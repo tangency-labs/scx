@@ -182,6 +182,7 @@ pub(crate) use seam::{one_ball, pole_points, seam_has_room};
 mod tests;
 mod touching;
 mod walls;
+mod wide;
 
 type Result<T> = core::result::Result<T, BuildError>;
 
@@ -472,6 +473,10 @@ pub struct Assembled {
     /// Each edge kept though its gap is past the body's size and the file's uncertainty, its
     /// faces being on one surface (row PF9173): the body's refusal if its check is not clean.
     pub kept_on_one: Vec<BuildError>,
+    /// Each edge of a solid kept though its gap is past a thousandth of the body's size and the
+    /// file's uncertainty (#3236, [`wide`], [`Note::WideGap`]): the body's refusal if its check is
+    /// not clean.
+    pub kept_wide: Vec<BuildError>,
     /// Each solid shell of the source written in pieces that touch along a line and built as
     /// a lump each (row PF2514): its key and a face of each piece. The build joins the
     /// pieces' copies of the line and refuses the shell (`ShellNotConnected`) unless that
@@ -581,6 +586,8 @@ pub struct Assembler<'a> {
     kept_past: Option<BuildError>,
     /// The edges kept as their faces are on one surface ([`Assembled::kept_on_one`]).
     kept_on_one: Vec<BuildError>,
+    /// The edges of a solid kept with a wide gap ([`Assembled::kept_wide`]).
+    kept_wide: Vec<BuildError>,
     /// Each solid shell built as pieces ([`pieces`]): its entity and the index in `faces` of
     /// a face of each piece.
     split: Vec<(u64, Vec<usize>)>,
@@ -692,6 +699,7 @@ impl<'a> Assembler<'a> {
             turned_rims: BTreeSet::new(),
             kept_past: None,
             kept_on_one: Vec::new(),
+            kept_wide: Vec::new(),
             split: Vec::new(),
             body: None,
         }
@@ -699,10 +707,39 @@ impl<'a> Assembler<'a> {
 
     /// This assembly with its forked sites under `proofs` (row SD147): under Defer and
     /// Sample an edge's gap from a spline or procedural face (row PF5824) is left to its
-    /// fitted pcurve ([`Owed::StepEdgeGap`], [`Self::gaps`]), whose bound is deferred too
-    /// (row PF2830).
+    /// fitted pcurve ([`Owed::StepEdgeGap`]), whose bound is deferred too
+    /// (row PF2830). The record of each such edge says so ([`scx_brep::op::deferred`]). An
+    /// assembly is made under [`Proofs::Prove`] until this is asked.
+    ///
+    /// **Under Sample or Defer the fit and the import check can both miss a gap.** An edge may stand
+    /// off its face by more than the zone along a stretch neither looks at: the assembly is then made
+    /// and the check ([`scx_check::check_proved`] at `Scope::Import`, with [`Assembled::proofs`])
+    /// has an empty list. Keep the recorded debts and the check's `unchecked` and `undecided` with
+    /// the body. Where proof is needed, check under [`Proofs::Prove`] and ask for
+    /// [`is_proved`](scx_check::Findings::is_proved), and assemble again under Prove where that
+    /// finds a gap.
+    ///
+    /// To do as [`build`](crate::build) does: where [`finish`](Self::finish) fails for any cause but
+    /// a stop, or the check's list is not empty, and a face is a spline's or a procedural surface's
+    /// ([`Self::has_spline_face`], asked before `finish` takes the assembly), give the same
+    /// vertices, edges and faces once to a new assembly under Prove and take what that gives. This
+    /// catches many edges that stand off their faces; it does not certify the body. For both tries:
+    /// - a stop already set ends it, and no second try begins;
+    /// - both draw on one budget ([`Self::finish_on`]), the second on what the first left;
+    /// - a mark of the scratch ([`scx_brep::op::Scratch::owed_mark`]) is taken before each, the
+    ///   notes of a try that is dropped are taken out ([`scx_brep::op::Scratch::take_owed`]), and
+    ///   those of the body kept are settled on it ([`scx_brep::op::settle`]).
+    ///
+    /// Under Sample a solid's shell, with or without such a face, also keeps the sides it was given
+    /// on an estimate of its volume, and where the sign of the volume stays undecided (row PF4357);
+    /// under Prove that sign is certified. The debt, [`Owed::SolidFacesOut`], is noted in the
+    /// scratch of the context given to [`finish`](Self::finish), not yet on the body:
+    /// [`scx_brep::op::settle`] puts it there and gives its warning. Under
+    /// Defer it is certified too, unless the context given to [`finish`](Self::finish) is itself
+    /// under Sample: give the context's own proofs here, or Prove. A caller who does not know which
+    /// way its faces point, or asks it of [`Note::TurnedShell`], assembles under Prove.
     #[must_use]
-    pub(crate) const fn under(mut self, proofs: Proofs) -> Self {
+    pub const fn under(mut self, proofs: Proofs) -> Self {
         self.mode = proofs;
         self
     }
@@ -721,8 +758,11 @@ impl<'a> Assembler<'a> {
     }
 
     /// Whether a face of the body is a spline's or a procedural surface's (where
-    /// [`Self::gaps`] leaves an edge's gap to the fit under Defer and Sample, row PF5824).
-    pub(crate) fn has_spline_face(&self) -> bool {
+    /// [`Self::under`] Defer and Sample leaves an edge's gap to the fit, row PF5824). It asks the
+    /// kinds of the faces alone. Whether a gap was left so is [`Assembled::left_to_fit`], which only
+    /// a body made can say.
+    #[must_use]
+    pub fn has_spline_face(&self) -> bool {
         self.faces
             .iter()
             .any(|f| matches!(f.surface, Surface::Nurbs(_) | Surface::Procedural(_)))
@@ -1396,6 +1436,7 @@ impl<'a> Assembler<'a> {
             proofs: self.proofs,
             kept_past: self.kept_past,
             kept_on_one: self.kept_on_one,
+            kept_wide: self.kept_wide,
             pieces: self
                 .split
                 .iter()
@@ -1692,6 +1733,8 @@ impl<'a> Assembler<'a> {
         let size = self.size();
         // Each edge whose gap past the zone is now its accuracy, with that accuracy.
         let mut recorded: Vec<(EdgeId, f64)> = Vec::new();
+        // The shortest edge of each face at an edge with a wide gap ([`wide`]).
+        let mut shortest = BTreeMap::new();
         for (((entity, id, curve, interval, owed), per), owe) in
             edges.into_iter().zip(found).zip(owes)
         {
@@ -1702,7 +1745,8 @@ impl<'a> Assembler<'a> {
             // Only a raise: a gap within the file's stated uncertainty is the accuracy the file
             // asserts of every entity, not a hidden one (row PF2029). Such a gap is kept, and
             // refuses the body only if its edges then coincide (row PF2063). So is a raise between
-            // faces on one surface, which covers no band (row PF9173).
+            // faces on one surface, which covers no band (row PF9173), and one up to a fiftieth of
+            // a solid's size between faces that come together there (#3236, [`wide`]).
             if let (Some(gap), Some(size)) = (worst, size)
                 && gap * MAX_ACCURACY_RATIO > size
             {
@@ -1718,6 +1762,21 @@ impl<'a> Assembler<'a> {
                     && self.meet_on_one_surface(faces, (&curve, interval), gap)
                 {
                     self.kept_on_one.push(past);
+                } else if gap > allowance
+                    && self.keeps_wide(
+                        &per,
+                        (&curve, interval),
+                        [gap, size],
+                        &mut shortest,
+                        (&mut *budget, stop),
+                    )?
+                {
+                    self.kept_wide.push(past);
+                    self.notes.push(Note::WideGap {
+                        edge: entity,
+                        gap,
+                        size,
+                    });
                 } else if gap > allowance {
                     self.held.get_or_insert(past);
                 } else {

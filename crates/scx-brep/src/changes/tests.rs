@@ -1470,3 +1470,73 @@ fn composing_is_paid_for_by_the_entries_it_skips() {
     // the merge three times, what it absorbed twice, the removal; both faces three times on their way out
     assert_eq!(merges(300) - merges(100), 200 * 12);
 }
+
+/// Two edits joined through a Boolean pay for it: what [`Changes::reunite`] gives, on the exact price and
+/// on no less, stopped at any payment, and for every coincidence and every origin it names.
+#[test]
+fn reuniting_is_paid_for_by_all_that_comes_from_the_other_edit() {
+    let id = FaceId::from_raw;
+    let of = |n: u32| {
+        let (body, _) = done(edit_of(1).0.draft);
+        // the other edit made one face of `n`; the Boolean lays that one on a face it made, on the survivor
+        // of a merge, on one it took away and on `n` it left alone, and `n` faces more on the first of these
+        let mut other = Changes::default();
+        let from = (0..n).map(|k| Origin::Face(id(10_000 + k))).collect();
+        other.faces.created.push((id(50_000), Origins::new(from)));
+        let mut first = Changes::default();
+        first.faces.removed.push(id(9_000));
+        let mut boolean = Changes::default();
+        let new = Origins::new(vec![Origin::Face(id(1))]);
+        boolean.faces.created.push((id(40_000), new));
+        boolean.faces.removed.push(id(2));
+        boolean.faces.merged.push(Merge {
+            survivor: id(3),
+            absorbed: vec![id(4)],
+            taken: Vec::new(),
+        });
+        let on = |onto: u32, face: u32| Coincidence {
+            onto: id(onto),
+            operand: Operand::from_raw(1),
+            entity: id(face),
+        };
+        let mut lie = vec![on(40_000, 50_000), on(3, 50_000), on(2, 50_000)];
+        lie.extend((0..n).map(|k| on(100 + k, 50_000)));
+        lie.extend((0..n).map(|k| on(40_000, 20_000 + k)));
+        boolean.faces.coincident = lie;
+        let run = |grant: usize, stop: Option<usize>| {
+            let (mut used, mut times) = (0, 0);
+            let got = first
+                .clone()
+                .reunite_by(&other, boolean.clone(), &body, |k| {
+                    assert!(k <= 1024, "{k} on one payment");
+                    if stop == Some(times) {
+                        return Err("stopped");
+                    }
+                    times += 1;
+                    used += k;
+                    if used > grant { Err("spent") } else { Ok(()) }
+                });
+            (got, used, times)
+        };
+        let (got, used, times) = run(usize::MAX, None);
+        let got = got.unwrap();
+        assert_eq!(got, first.clone().reunite(&other, boolean.clone(), &body));
+        assert!(run(used, None).0.is_ok());
+        assert_eq!(run(used - 1, None).0, Err("spent"));
+        for k in 0..times {
+            assert_eq!(run(usize::MAX, Some(k)).0, Err("stopped"));
+        }
+        // the new face has the `n` origins and the `n` faces, the merge and each other survivor the `n`
+        let made = got.faces.created.iter().find(|(f, _)| *f == id(40_000));
+        assert_eq!(made.unwrap().1.as_slice().len(), 2 * n as usize + 1);
+        let taken = got.faces.merged.iter().map(|m| m.taken.len());
+        let taken: usize = taken.sum();
+        assert_eq!(taken, (n * (n + 1)) as usize);
+        assert_eq!(got.faces.merged.len(), n as usize + 1);
+        (used, taken + 2 * n as usize)
+    };
+    for n in [1, 8, 40] {
+        let (used, named) = of(n);
+        assert!(used >= named, "{used} for {named}");
+    }
+}

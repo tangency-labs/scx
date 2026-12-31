@@ -886,6 +886,7 @@ pub(crate) fn chamfer_by_cone(
     let made: Vec<MadeFace> = faces
         .into_iter()
         .map(|face| MadeFace {
+            wedge: None,
             face,
             edge: crest,
             chain: 0,

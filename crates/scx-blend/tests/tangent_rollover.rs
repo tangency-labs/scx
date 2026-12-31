@@ -1709,3 +1709,212 @@ fn a_round_rolls_over_both_strips_at_once_inside_both_rims() {
         assert!(run(&bar, e, r).is_err(), "r {r}");
     }
 }
+
+/// A block `h` high whose front bows out by `bow` over its half width `w`, back at `-depth`: the
+/// front's upright corners rounded `upright`, its lower rim, front and sides, then rounded `low`.
+struct BowedBlock {
+    depth: f64,
+    w: f64,
+    bow: f64,
+    h: f64,
+    upright: f64,
+    low: f64,
+}
+
+impl BowedBlock {
+    /// The front arc's radius, half the angle left of it between the corners, and where the
+    /// corners' arcs are centred along the block.
+    fn front(&self) -> (f64, f64, f64) {
+        let big = (self.w * self.w + self.bow * self.bow) / (2.0 * self.bow);
+        let (side, arm) = (self.w - self.upright, big - self.upright);
+        let along = (arm * arm - side * side).sqrt();
+        (big, fmath::atan2(side, along), along - big)
+    }
+
+    /// The edges at height `z` but the back's.
+    fn rim(&self, body: &Brep, z: f64) -> Vec<EdgeId> {
+        body.edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let m = curve.point(interval.mid());
+                    (m.z - z).abs() < 1e-9 && m.x > 1e-6 - self.depth
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    }
+
+    fn body(&self) -> Brep {
+        let doc = Document::default();
+        let p = Point2::new;
+        let (w, back, side) = (self.w, -self.depth, -self.bow);
+        let region = Region::new(
+            vec![
+                Segment::arc(
+                    p(-self.front().0, 0.0),
+                    p(side, -w),
+                    p(side, w),
+                    scx_num::frame::Sense::Forward,
+                ),
+                Segment::line(p(side, w), p(back, w)),
+                Segment::line(p(back, w), p(back, -w)),
+                Segment::line(p(back, -w), p(side, -w)),
+            ],
+            vec![],
+            doc.resolution(),
+        )
+        .unwrap();
+        let span = Span::new(mm(0.0), mm(self.h));
+        let block = made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body;
+        let corners = self.rim(&block, 0.5 * self.h);
+        let block = run_all(&block, corners, self.upright).unwrap().done.body;
+        let lower = self.rim(&block, 0.0);
+        run_all(&block, lower, self.low).unwrap().done.body
+    }
+
+    /// The ball of `r` under the top and inside the lower round: how far its centre stands ahead
+    /// of the lower round's, and the way from the one to the other.
+    fn ball(&self, r: f64) -> (f64, f64) {
+        let (apart, down) = (self.low - r, self.h - r - self.low);
+        let ahead = (apart * apart - down * down).sqrt();
+        (ahead, fmath::atan2(down, ahead))
+    }
+
+    /// Its volume with the upper rim rounded `r` onto the lower round. At each height the section
+    /// is the outline moved in by one `d`; the outline is tangent all along, meets the back square
+    /// and turns by `pi`, so that section's area is `A - P d + pi/2 d^2`, and `d` follows the lower
+    /// round's circle, then the ball's.
+    fn volume(&self, r: f64) -> f64 {
+        let (big, bend, corner) = self.front();
+        let (w, c, back) = (self.w, self.upright, -self.depth);
+        let rest = PI / 2.0 - bend;
+        let around = 2.0 * (corner - back + c * rest + big * bend);
+        let meet = (big * fmath::cos(bend) - big, big * fmath::sin(bend));
+        let half = [
+            (back, 0.0),
+            (-big, 0.0),
+            meet,
+            (corner, w - c),
+            (corner, w),
+            (back, w),
+            (back, 0.0),
+        ]
+        .windows(2)
+        .map(|s| line(s[0], s[1]))
+        .sum::<f64>()
+            + 0.5 * (big * big * bend + c * c * rest);
+        // `d = m - s cos t`, `z = .. + s sin t`
+        let slab = |m: f64, s: f64, t0: f64, t1: f64| {
+            let g = |t: f64| {
+                let (one, two) = (fmath::sin(t), 0.5 * t + 0.25 * fmath::sin(2.0 * t));
+                let three = one - one * one * one / 3.0;
+                let d = s * (m * one - s * two);
+                let square = s * (m * m * one - 2.0 * m * s * two + s * s * three);
+                PI / 2.0 * square - around * d
+            };
+            g(t1) - g(t0)
+        };
+        let (ahead, turn) = self.ball(r);
+        2.0 * half * self.h
+            + slab(self.low, self.low, -PI / 2.0, turn)
+            + slab(self.low - ahead, r, turn, PI / 2.0)
+    }
+
+    /// What is wrong with `body`'s upper rim rounded `r`: a refusal, a foot of the ball on the
+    /// front's middle section that no edge passes, or the volume.
+    fn wrong(&self, body: &Brep, r: f64, proofs: Proofs) -> Vec<String> {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = [BlendAsk {
+            edges: self.rim(body, self.h),
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        let got = match blend(body, &asks, &mut cx) {
+            Ok(got) => got.done.body,
+            Err(e) => return vec![format!("{r} {proofs:?}: {e:?}")],
+        };
+        sound(&got);
+        let zone = doc.resolution().zone().mm();
+        let (ahead, turn) = self.ball(r);
+        let mut wrong = Vec::new();
+        let feet = [
+            (ahead - self.low, self.h),
+            (
+                self.low * (fmath::cos(turn) - 1.0),
+                self.low * (1.0 + fmath::sin(turn)),
+            ),
+        ];
+        for (x, z) in feet {
+            let foot = Point3::new(x, 0.0, z);
+            let off = got
+                .edges()
+                .filter_map(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => {
+                        Some((curve.point(interval.mid()) - foot).length())
+                    }
+                    EdgeShape::Collapsed => None,
+                })
+                .fold(f64::INFINITY, f64::min);
+            if off > zone {
+                wrong.push(format!("{r} {proofs:?}: {off:e} from the foot {foot:?}"));
+            }
+        }
+        let (v, truth) = (vol(&got), self.volume(r));
+        println!("{r} {proofs:?}: {v} by hand {truth}");
+        if (v - truth).abs() > 1e-6 * truth {
+            wrong.push(format!("{r} {proofs:?}: volume {v} vs {truth}"));
+        }
+        wrong
+    }
+}
+
+/// A ball of 3.461 to 3.577 under the top of a block of 7.21 stands on the top and inside the lower
+/// round of 6.06 all along its bowed front, corners and sides.
+#[test]
+fn a_round_near_half_the_height_rolls_onto_the_lower_rim_s_round() {
+    let block = BowedBlock {
+        depth: 14.43,
+        w: 11.56,
+        bow: 3.613,
+        h: 7.21,
+        upright: 7.87,
+        low: 6.06,
+    };
+    let body = block.body();
+    let wrong: Vec<String> = [3.461, 3.533, 3.577]
+        .into_iter()
+        .flat_map(|r| [(r, Proofs::Prove), (r, Proofs::Sample)])
+        .flat_map(|(r, proofs)| block.wrong(&body, r, proofs))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The same up to half the height, where the ball stands on the lower round's end and the two places
+/// it could stand at meet: short of it the right one is found, and from it on the round is refused.
+#[test]
+fn a_round_up_to_half_the_height_finds_the_lower_round_s_own_side() {
+    let block = BowedBlock {
+        depth: 14.43,
+        w: 11.56,
+        bow: 3.613,
+        h: 7.21,
+        upright: 7.87,
+        low: 6.06,
+    };
+    let body = block.body();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for r in [1.2, 3.2, 3.6, 3.6046] {
+            let wrong = block.wrong(&body, r, proofs);
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        }
+    }
+    for r in [3.605, 3.64] {
+        assert!(run_all(&body, block.rim(&body, block.h), r).is_err(), "{r}");
+    }
+}

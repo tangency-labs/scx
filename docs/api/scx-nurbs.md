@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: NURBS as plain data over `scx-num`.
 
-**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 410 (410 with a doc comment)
+**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 412 (412 with a doc comment)
 
 ### Entry-point functions
 
@@ -15,6 +15,7 @@
 | `scx_nurbs::arc_length::point_rounding` | `fn point_rounding(p: usize, size: f64) -> f64` | [arc_length.rs](../../crates/scx-nurbs/src/arc_length.rs) | How far an evaluated point of a curve of degree `p` and size `size` can be from the exact one: the pin's `evaluation_rounding` (`curve/length_bound.rs`), `gamma(16 (p + 2)) (1 + size)`. |
 | `scx_nurbs::bezier::bernstein` | `fn bernstein(degree: usize, i: usize, u: f64) -> Result<f64>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | The Bernstein polynomial `Bi, degree` (A1.2); `0` for `i > degree`. Any finite `u` is allowed: outside `[0, 1]` it is the same polynomial. |
 | `scx_nurbs::bezier::bezier_spans` | `fn bezier_spans<const D: usize>(c: &NurbsCurve<D>) -> Option<Vec<HomogeneousSpan<D>>>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | The Bezier spans of a clamped curve, in order, each its homogeneous control points (weighted point and weight; weight `1` for a polynomial curve): every interior knot raised to the degree, a span every `degree` points. |
+| `scx_nurbs::bezier::bezier_spans_paid` | `fn bezier_spans_paid<const D: usize, E>(c: &NurbsCurve<D>, pay: &mut dyn FnMut(usize) -> core::result::Result<(), E>) -> core::result::Result<Option<Vec<HomogeneousSpan<D>>>, E>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | `bezier_spans`, asking `pay` first for the stored knots and control points, and then before each knot it raises for the `degree + 1` points about it. |
 | `scx_nurbs::bezier::binomial` | `fn binomial(n: usize, k: usize) -> Option<f64>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | The binomial coefficient `C(n, k)`, exactly; `0` for `k > n`. `None` when it is above `2^53`, where not every integer is a double. |
 | `scx_nurbs::bezier::elevate` | `fn elevate<const D: usize>(points: &[[f64; D]], times: usize) -> Result<Vec<[f64; D]>>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | The control points of the Bezier curve `points` (degree `points.len() - 1`) with its degree raised by `times`. |
 | `scx_nurbs::bezier::product_matrix` | `fn product_matrix(p: usize, q: usize) -> Result<Vec<Vec<f64>>>` | [bezier.rs](../../crates/scx-nurbs/src/bezier.rs) | The Bernstein product matrix of degrees `p` and `q` (the pin's `bezier::product_matrix`), rows `0..=p+q` of `p + 1` entries: `k = C(p, i) C(q, k - i) / C(p + q, k)`, so the product of the Bezier curves `a` (degree `p`) and `b` (degree `q`) has the points `c[k] = sum_i k a[i] b[k - i]`. |
@@ -339,6 +340,7 @@
 | `AtEnd::bends` | `fn bends(&self, from: usize, point: impl Fn(usize) -> Option<f64>, size: f64, line: Option<Held>) -> bool` | [step.rs](../../crates/scx-nurbs/src/step.rs) | Whether a derivative of order `from` to `N` of the polygon `point` is there at the end, larger than one that is zero can come out by rounding (module docs, `line` as `Across::rounding`'s); a sum that is not finite is. |
 | `scx_nurbs::step::Held` | `struct Held` | [step.rs](../../crates/scx-nurbs/src/step.rs) | The rounding a stored control point may have: so many operations, on terms so many times larger than the points. |
 | `Held::and` | `fn and(self, other: Self) -> Self` | [step.rs](../../crates/scx-nurbs/src/step.rs) | A point both hold: one of a surface's net, continued along both directions. |
+| `Held::wider` | `fn wider(self, other: Self) -> Self` | [step.rs](../../crates/scx-nurbs/src/step.rs) | The rounding neither of the two passes. |
 | `scx_nurbs::zone_trim::ZoneTrimmed` | `struct ZoneTrimmed<const D: usize>` | [zone_trim.rs](../../crates/scx-nurbs/src/zone_trim.rs) | A curve cut by `NurbsCurve::<3>::zone_trimmed` or `NurbsCurve::<2>::zone_trimmed`. |
 
 ### Traits

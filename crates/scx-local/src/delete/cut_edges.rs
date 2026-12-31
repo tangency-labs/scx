@@ -204,7 +204,7 @@ fn runs(work: &mut Work<'_, '_>, met: &[Met]) -> Result<Option<Vec<Run>>, LocalE
 /// ellipses nowhere farther apart than the resolution, by a bound over the whole of both (two
 /// lines over both pieces and the gap between) that reads the same either way round. Two nets that
 /// are not one net are not shown to be, however near they pass at places.
-fn one_curve(work: &Work<'_, '_>, a: EdgeId, b: EdgeId) -> Result<bool, LocalError> {
+pub(super) fn one_curve(work: &Work<'_, '_>, a: EdgeId, b: EdgeId) -> Result<bool, LocalError> {
     let shape = |e: EdgeId| -> Result<_, LocalError> {
         Ok(work.body.edge(e).ok_or_else(|| absent(e.into()))?.shape())
     };

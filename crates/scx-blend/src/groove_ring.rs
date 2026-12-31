@@ -872,6 +872,7 @@ fn write_chains(
                 }
             };
             made.push(crate::MadeFace {
+                wedge: None,
                 face,
                 edge: first,
                 chain,

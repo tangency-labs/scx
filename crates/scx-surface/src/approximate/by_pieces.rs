@@ -222,6 +222,10 @@ impl<S: PieceBound> Measure<3> for ByPieces<'_, S> {
         self.boxes.kinks(axis)
     }
 
+    fn level_kinks(&self, axis: ParamAxis) -> &[f64] {
+        self.boxes.level_kinks(axis)
+    }
+
     fn seams(&self) -> [bool; 2] {
         self.boxes.seams()
     }

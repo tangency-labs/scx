@@ -35,6 +35,7 @@ mod placed;
 mod trimmed;
 
 use core::f64::consts::{FRAC_PI_2, TAU};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
@@ -958,7 +959,8 @@ impl Build<'_> {
                 self.place
                     .at(scx_planar::circle_point(*centre, *seam, rho, 0.0), h),
             )?;
-            let (f, (bottom, upper)) = self.whole_circle(&p, &[t], [None, None])?;
+            let (f, (bottom, upper)) =
+                self.whole_circle(&p, (&[t], None), &mut BTreeMap::new(), [None, None])?;
             return Ok((vec![f], bottom, upper, Vec::new()));
         }
         let mut base = Vec::with_capacity(n);

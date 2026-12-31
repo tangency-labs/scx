@@ -599,6 +599,7 @@ pub fn build_as(
             .iter()
             .filter_map(|&fi| index.faces.get(fi as usize).copied())
             .collect();
+        // (it has nothing to say here: each has both its sides in one open shell)
         draft.turn_over(doc, &ids).map_err(|e| {
             let at = match &e {
                 ReverseError::NotSheet { face } => index.faces.iter().position(|f| f == face),

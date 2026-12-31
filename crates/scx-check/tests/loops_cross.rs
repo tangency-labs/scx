@@ -435,6 +435,38 @@ fn arcs_that_leave_a_vertex_almost_together_are_clear() {
     }
 }
 
+/// A lens `wide` at its middle between two arcs of one radius over a chord `long`, their centres on either side.
+fn lens(long: f64, wide: f64) -> Brep {
+    let (half, sag) = (0.5 * long, 0.5 * wide);
+    let r = (half * half + sag * sag) / (2.0 * sag);
+    let (up, a) = (0.25 * TAU, fmath::asin(half / r));
+    let mut s = flat(&[[0.0, 0.0], [long, 0.0]]);
+    let low = s.arc([half, r - sag, 0.0], r, -up - a, -up + a, 0, 1);
+    let high = s.arc([half, sag - r, 0.0], r, up - a, up + a, 1, 0);
+    s.on(&plane(), &[vec![low, high]])
+}
+
+/// Centres far off add to what a width may be short of the resolution by and still count as it, by their own
+/// rounding and no more: up to 1e8 off, a lens a tenth of the resolution wide, or nine tenths, is still named, and
+/// one of the resolution stands.
+#[test]
+fn far_centres_hide_no_lens_thinner_than_the_resolution() {
+    for long in [0.77, 20.0] {
+        for (wide, named) in [(1e-6, true), (9e-6, true), (1e-5, false), (1.1e-5, false)] {
+            let f = with(&lens(long, wide), |b, cx| {
+                check(b, cx, Scope::Full).unwrap()
+            });
+            let one = |x: &Finding| matches!(x, Finding::EdgesWithinCoincidence { .. });
+            let what = format!("{long}, {wide:e}: {:?} {:?}", f.list, f.undecided);
+            assert_eq!(f.list.iter().any(one), named, "{what}");
+            assert!(
+                named || f.list.is_empty() && f.undecided.is_empty(),
+                "{what}"
+            );
+        }
+    }
+}
+
 /// A plate 40 x 30 whose bottom side touches a round hole of radius 10 at the origin, the
 /// face's one loop passing that vertex twice: in along the bottom, round the hole, out along
 /// the bottom. The hole's circle is split `turn` radians round from the touch (a boss's seam

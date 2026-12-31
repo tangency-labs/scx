@@ -633,18 +633,65 @@ impl fmt::Display for SmoothOrder {
 #[non_exhaustive]
 pub enum Fullness {
     /// The area between the section and the corner equals the circular round's (04, 11-27:
-    /// the default).
+    /// the default): exactly between flat faces and along rims, whose sections square to the edge are
+    /// straight. The weight is that of such a wedge, so beside a face that bends across the round the
+    /// area differs. Where one bends towards the ball and none away, a blend refuses a size that it
+    /// estimates more than 5 % off (issue #3382). It estimates at the sections it checks, from points
+    /// on the section and the walls, with no bound proved: one near the line, or between two sections
+    /// checked, can be further off. Where one bends away the section takes more than
+    /// the circle, the more the larger the ball, with no limit: 7 % at a ball of a quarter of a
+    /// round wall's radius standing at 120 degrees.
     #[default]
     EqualArea,
     /// The unique weight at which the symmetric planar section has zero curvature second
     /// derivative at its midpoint (`kappa''(1/2) = 0`), producing a unimodal curvature profile
-    /// without the double-hump overshoot of [`Fullness::EqualArea`].
+    /// without the double-hump overshoot of [`Fullness::EqualArea`]. It promises no area: beside a
+    /// face that bends towards the ball it can take more than the circular round, a third more at a
+    /// ball of half a round wall's radius.
     Unimodal,
     /// The section's radius of curvature at its middle (parameter 1/2) is this length.
     MiddleRadius(Length),
     /// The section starts further from the edge than the circular round it stands in for, by the
     /// lead-in, and passes through the middle of that round ([`LeadIn`]).
     LeadIn(LeadIn),
+    /// A section as scx up to 0.6.0 defined it, read from a record of that time ([`SavedFullness`]).
+    /// Not one to ask a new round for.
+    Saved(SavedFullness),
+}
+
+/// The fullness of a section defined by the rule of scx up to 0.6.0 (record formats up to 39), which
+/// a body saved then keeps: evaluated, certified, moved and saved again as what it was.
+///
+/// That rule drops the feet's travel along the supports from the section's highest order everywhere.
+/// Beside a face that bends towards the ball such a section can pass out through the face (issue
+/// #3382), where a new one keeps what holds it in. Between planes, and on the rims
+/// of cylinders and cones, the two are one section, and blends that differ in this alone are equal
+/// there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SavedFullness {
+    /// [`Fullness::EqualArea`] then.
+    EqualArea,
+    /// [`Fullness::Unimodal`] then.
+    Unimodal,
+}
+
+impl Fullness {
+    /// The fullness whose weight the section has: its own, and for a saved one what it was then.
+    #[must_use]
+    pub const fn weighed(self) -> Self {
+        match self {
+            Self::Saved(SavedFullness::EqualArea) => Self::EqualArea,
+            Self::Saved(SavedFullness::Unimodal) => Self::Unimodal,
+            own => own,
+        }
+    }
+
+    /// Whether the section keeps what of the feet's travel along the supports holds it between them
+    /// ([`SavedFullness`]). A lead-in does not: it is asked beside straight sections only, where there
+    /// is none.
+    pub(crate) const fn held_in(self) -> bool {
+        !matches!(self, Self::Saved(_) | Self::LeadIn(_))
+    }
 }
 
 /// The length of a lead-in, `0.2..=3`: how much further from the edge a smooth section starts than
@@ -761,6 +808,19 @@ pub enum Section {
     Conic(Rho),
 }
 
+impl Section {
+    /// The section with its [`Fullness::weighed`].
+    const fn weighed(self) -> Self {
+        match self {
+            Self::Smooth { order, fullness } => Self::Smooth {
+                order,
+                fullness: fullness.weighed(),
+            },
+            own => own,
+        }
+    }
+}
+
 impl fmt::Display for Section {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -773,7 +833,7 @@ impl fmt::Display for Section {
 }
 
 /// The blend definition (module docs): immutable data with no cache (R15).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Blend {
     supports: [Support; 2],
     spine: Spine,
@@ -793,6 +853,35 @@ pub struct Blend {
     /// march whose step turns back across one goes on on the whole supports
     /// ([`Blend::turned_back`], row PF2589).
     uncut: Option<Arc<Uncut>>,
+}
+
+/// Equal data, and between planes and on rims also a saved smooth section and the new one of its
+/// fullness: one surface there ([`SavedFullness`]).
+impl PartialEq for Blend {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            supports,
+            spine,
+            leads,
+            size,
+            section,
+            narrows,
+            opens,
+            creases,
+            uncut,
+        } = self;
+        let sections = *section == other.section
+            || section.weighed() == other.section.weighed() && exact::straight_across(self);
+        sections
+            && *narrows == other.narrows
+            && *size == other.size
+            && *spine == other.spine
+            && *leads == other.leads
+            && *supports == other.supports
+            && *opens == other.opens
+            && *creases == other.creases
+            && *uncut == other.uncut
+    }
 }
 
 /// Per support, whether the section runs into the face along the face's natural normal crossed

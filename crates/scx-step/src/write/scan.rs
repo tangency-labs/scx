@@ -19,13 +19,14 @@ use crate::tessellated::{MAX_CLOUD_POINTS, MAX_COORDINATE};
 /// The first edition with both `POINT_CLOUD_DATASET` and `SCAN_DATA_SHAPE_REPRESENTATION`.
 pub(super) const FIRST: Ap242Edition = Ap242Edition::Second;
 
-/// A point cloud in a part's frame. To place it independently of a body, give it
-/// a part of its own and place that part with one or more [children](super::Child).
-/// Each occurrence shares the same local samples. A scan contributes no body or volume.
+/// A scan in a part's frame: a point cloud, and with [`Self::more_clouds`] several. To place it
+/// independently of a body, give it a part of its own and place that part with one or more
+/// [children](super::Child). Each occurrence shares the same local samples. A scan contributes
+/// no body or volume.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Scan {
-    /// The name of the `POINT_CLOUD_DATASET`.
+    /// The name of the `POINT_CLOUD_DATASET`, and of the `SCAN_3D_MODEL` where there is a device.
     pub name: String,
     /// The part in the list of parts.
     pub part: usize,
@@ -40,6 +41,61 @@ pub struct Scan {
     pub intensities: Option<Vec<f64>>,
     /// The device at acquisition. Its frame describes the device only.
     pub scanner: Option<Scanner>,
+    /// The scan's other devices, written after [`Self::scanner`] in this order.
+    pub more_scanners: Vec<Scanner>,
+    /// The scan's other clouds, written after its own points in this order. They need a device
+    /// ([`ScanCause::NoScanner`]).
+    pub more_clouds: Vec<Cloud>,
+}
+
+/// One of several clouds of a [`Scan`], in the scan's frame. The lists are as the scan's own.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Cloud {
+    /// The name of the `POINT_CLOUD_DATASET`.
+    pub name: String,
+    /// The samples in order, in local millimetres.
+    pub points: Vec<Point3>,
+    /// Direction ratios, as [`Scan::normals`].
+    pub normals: Option<Vec<Vec3>>,
+    /// Red, green and blue, as [`Scan::colours`].
+    pub colours: Option<Vec<[u8; 3]>>,
+    /// Readings, as [`Scan::intensities`].
+    pub intensities: Option<Vec<f64>>,
+}
+
+impl Cloud {
+    /// A cloud with no channels.
+    #[must_use]
+    pub fn new(name: impl Into<String>, points: Vec<Point3>) -> Self {
+        Self {
+            name: name.into(),
+            points,
+            normals: None,
+            colours: None,
+            intensities: None,
+        }
+    }
+
+    fn samples(&self) -> Samples<'_> {
+        Samples {
+            name: &self.name,
+            points: &self.points,
+            normals: self.normals.as_deref(),
+            colours: self.colours.as_deref(),
+            intensities: self.intensities.as_deref(),
+        }
+    }
+}
+
+/// One cloud, the scan's own or another of it.
+#[derive(Clone, Copy)]
+struct Samples<'a> {
+    name: &'a str,
+    points: &'a [Point3],
+    normals: Option<&'a [Vec3]>,
+    colours: Option<&'a [[u8; 3]]>,
+    intensities: Option<&'a [f64]>,
 }
 
 impl Scan {
@@ -54,11 +110,33 @@ impl Scan {
             colours: None,
             intensities: None,
             scanner: None,
+            more_scanners: Vec::new(),
+            more_clouds: Vec::new(),
         }
+    }
+
+    /// Its clouds, its own first.
+    fn clouds(&self) -> impl Iterator<Item = Samples<'_>> {
+        core::iter::once(self.own()).chain(self.more_clouds.iter().map(Cloud::samples))
+    }
+
+    fn own(&self) -> Samples<'_> {
+        Samples {
+            name: &self.name,
+            points: &self.points,
+            normals: self.normals.as_deref(),
+            colours: self.colours.as_deref(),
+            intensities: self.intensities.as_deref(),
+        }
+    }
+
+    /// Its devices, in the order they are written.
+    fn scanners(&self) -> impl Iterator<Item = &Scanner> {
+        self.scanner.iter().chain(&self.more_scanners)
     }
 }
 
-/// The `SCANNER_BASIC_PROPERTIES` of one acquisition.
+/// The `SCANNER_BASIC_PROPERTIES` of a device at acquisition.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Scanner {
@@ -140,8 +218,11 @@ pub enum ScanCause {
         /// The sample, counted from zero.
         point: usize,
     },
-    /// The scanner's uncertainty is non-finite or not positive.
+    /// The uncertainty of one of its scanners is non-finite or not positive.
     ScannerUncertainty,
+    /// It has several clouds and no scanner. Only a `SCAN_3D_MODEL` holds them together, and the
+    /// schema wants at least one device in it.
+    NoScanner,
     /// The dataset exceeds the remaining budget for points or for all values together.
     TooMany {
         /// How many entries it needs from that budget.
@@ -177,6 +258,7 @@ impl ScanCause {
             Self::ChannelLength { .. } => "step_write_scan_channel_length",
             Self::ChannelValue { .. } => "step_write_scan_channel_value",
             Self::ScannerUncertainty => "step_write_scan_scanner_uncertainty",
+            Self::NoScanner => "step_write_scan_no_scanner",
             Self::TooMany { .. } => "step_write_scan_too_many",
             Self::Edition { .. } => "step_write_scan_edition",
         }
@@ -205,6 +287,7 @@ impl fmt::Display for ScanCause {
             Self::ScannerUncertainty => {
                 f.write_str("its scanner uncertainty must be a finite positive length")
             }
+            Self::NoScanner => f.write_str("several clouds are one scan only with a scanner"),
             Self::TooMany { count, left } => write!(f, "it needs {count} entries with {left} left"),
             Self::Edition { first } => write!(f, "it needs edition {} of AP242", first.number()),
         }
@@ -234,86 +317,126 @@ pub(super) fn check(
     stopped: &dyn Fn() -> bool,
 ) -> Result<BTreeMap<usize, Vec<usize>>, WriteError> {
     let mut by_part = BTreeMap::<_, Vec<_>>::new();
-    let mut points_left = MAX_CLOUD_POINTS;
-    let mut left = opts.max_scan_points;
-    for (scan, cloud) in opts.scans.iter().enumerate() {
+    let mut left = Left {
+        points: MAX_CLOUD_POINTS,
+        entries: opts.max_scan_points,
+    };
+    for (k, scan) in opts.scans.iter().enumerate() {
         go_on(stopped)?;
-        let fault = |cause| WriteError::Scan { scan, cause };
-        match reach.get(cloud.part) {
+        let fault = |cause| WriteError::Scan { scan: k, cause };
+        match reach.get(scan.part) {
             None => return Err(fault(ScanCause::NotAPart)),
             Some(false) => continue,
             Some(true) => {}
         }
+        for (at, cloud) in scan.clouds().enumerate() {
+            // Its own cloud is the scan itself, and so are its devices.
+            let fault = |cause| match at.checked_sub(1) {
+                None => fault(cause),
+                Some(cloud) => WriteError::ScanCloud {
+                    scan: k,
+                    cloud,
+                    cause,
+                },
+            };
+            if cloud.points.is_empty() {
+                return Err(fault(ScanCause::Empty));
+            }
+            if at == 0 {
+                devices(scan).map_err(fault)?;
+            }
+            left.take(cloud).map_err(fault)?;
+            samples(cloud, stopped, fault)?;
+        }
+        by_part.entry(scan.part).or_default().push(k);
+    }
+    Ok(by_part)
+}
+
+/// Whether the devices of `scan` can be written, and hold its clouds together.
+fn devices(scan: &Scan) -> Result<(), ScanCause> {
+    let mut uncertain = scan.scanners().filter_map(|s| s.uncertainty);
+    if uncertain.any(|u| !u.is_finite() || u <= 0.0) {
+        return Err(ScanCause::ScannerUncertainty);
+    }
+    if !scan.more_clouds.is_empty() && scan.scanners().next().is_none() {
+        return Err(ScanCause::NoScanner);
+    }
+    Ok(())
+}
+
+/// What the clouds of all scans together may still have.
+struct Left {
+    /// Points, as many as the reader takes.
+    points: usize,
+    /// Points and channel entries, as many as the caller allows.
+    entries: usize,
+}
+
+impl Left {
+    /// Count `cloud`, whose channels have one entry per point.
+    fn take(&mut self, cloud: Samples<'_>) -> Result<(), ScanCause> {
         let count = cloud.points.len();
-        if count == 0 {
-            return Err(fault(ScanCause::Empty));
-        }
-        if let Some(u) = cloud.scanner.as_ref().and_then(|s| s.uncertainty)
-            && (!u.is_finite() || u <= 0.0)
-        {
-            return Err(fault(ScanCause::ScannerUncertainty));
-        }
         let mut entries = count;
         for (channel, len) in [
-            (ScanChannel::Normals, cloud.normals.as_ref().map(Vec::len)),
-            (ScanChannel::Colours, cloud.colours.as_ref().map(Vec::len)),
-            (
-                ScanChannel::Intensities,
-                cloud.intensities.as_ref().map(Vec::len),
-            ),
+            (ScanChannel::Normals, cloud.normals.map(<[_]>::len)),
+            (ScanChannel::Colours, cloud.colours.map(<[_]>::len)),
+            (ScanChannel::Intensities, cloud.intensities.map(<[_]>::len)),
         ] {
             if let Some(len) = len {
                 if len != count {
-                    return Err(fault(ScanCause::ChannelLength {
+                    return Err(ScanCause::ChannelLength {
                         channel,
                         count: len,
                         points: count,
-                    }));
+                    });
                 }
                 entries = entries.saturating_add(len);
             }
         }
         // The reader limits coordinates. The caller budgets for the channels too.
-        if count > points_left {
-            return Err(fault(ScanCause::TooMany {
-                count,
-                left: points_left,
-            }));
+        for (count, left) in [(count, &mut self.points), (entries, &mut self.entries)] {
+            *left = left
+                .checked_sub(count)
+                .ok_or(ScanCause::TooMany { count, left: *left })?;
         }
-        if entries > left {
-            return Err(fault(ScanCause::TooMany {
-                count: entries,
-                left,
-            }));
-        }
-        points_left -= count;
-        left -= entries;
-        validate(
-            &cloud.points,
-            stopped,
-            |p| p.to_array().iter().all(|c| c.abs() < MAX_COORDINATE),
-            |point| fault(ScanCause::Coordinate { point }),
-        )?;
-        let bad = |channel| move |point| fault(ScanCause::ChannelValue { channel, point });
-        if let Some(normals) = &cloud.normals {
-            validate(
-                normals,
-                stopped,
-                |n| n.is_finite(),
-                bad(ScanChannel::Normals),
-            )?;
-        }
-        if let Some(intensities) = &cloud.intensities {
-            validate(
-                intensities,
-                stopped,
-                |i| i.is_finite(),
-                bad(ScanChannel::Intensities),
-            )?;
-        }
-        by_part.entry(cloud.part).or_default().push(scan);
+        Ok(())
     }
-    Ok(by_part)
+}
+
+/// Check the values of `cloud`.
+fn samples(
+    cloud: Samples<'_>,
+    stopped: &dyn Fn() -> bool,
+    fault: impl Fn(ScanCause) -> WriteError,
+) -> Result<(), WriteError> {
+    validate(
+        cloud.points,
+        stopped,
+        |p| p.to_array().iter().all(|c| c.abs() < MAX_COORDINATE),
+        |point| fault(ScanCause::Coordinate { point }),
+    )?;
+    let bad = |channel| {
+        let fault = &fault;
+        move |point| fault(ScanCause::ChannelValue { channel, point })
+    };
+    if let Some(normals) = cloud.normals {
+        validate(
+            normals,
+            stopped,
+            |n| n.is_finite(),
+            bad(ScanChannel::Normals),
+        )?;
+    }
+    if let Some(intensities) = cloud.intensities {
+        validate(
+            intensities,
+            stopped,
+            |i| i.is_finite(),
+            bad(ScanChannel::Intensities),
+        )?;
+    }
+    Ok(())
 }
 
 /// Check one list in order, naming the first bad sample. RGB bytes are valid by construction.
@@ -350,23 +473,42 @@ fn mapped<T, U>(
     Ok(rows)
 }
 
-impl Scan {
-    /// Copy one checked scan. Its first block of points is always nonempty.
-    pub(super) fn for_file(&self, stopped: &dyn Fn() -> bool) -> Result<Self, WriteError> {
+impl Samples<'_> {
+    /// Copy one checked cloud. Its first block of points is always nonempty.
+    fn copied(&self, stopped: &dyn Fn() -> bool) -> Result<Cloud, WriteError> {
         fn copy<T: Copy>(
             values: Option<&[T]>,
             stopped: &dyn Fn() -> bool,
         ) -> Result<Option<Vec<T>>, WriteError> {
             values.map(|v| mapped(v, stopped, |x| *x)).transpose()
         }
+        Ok(Cloud {
+            points: mapped(self.points, stopped, |p| *p)?,
+            name: self.name.to_owned(),
+            normals: copy(self.normals, stopped)?,
+            colours: copy(self.colours, stopped)?,
+            intensities: copy(self.intensities, stopped)?,
+        })
+    }
+}
+
+impl Scan {
+    /// Copy one checked scan.
+    pub(super) fn for_file(&self, stopped: &dyn Fn() -> bool) -> Result<Self, WriteError> {
+        let own = self.own().copied(stopped)?;
+        let more = self.more_clouds.iter();
         Ok(Self {
-            points: mapped(&self.points, stopped, |p| *p)?,
-            name: self.name.clone(),
+            name: own.name,
             part: self.part,
-            normals: copy(self.normals.as_deref(), stopped)?,
-            colours: copy(self.colours.as_deref(), stopped)?,
-            intensities: copy(self.intensities.as_deref(), stopped)?,
+            points: own.points,
+            normals: own.normals,
+            colours: own.colours,
+            intensities: own.intensities,
             scanner: self.scanner.clone(),
+            more_scanners: self.more_scanners.clone(),
+            more_clouds: more
+                .map(|c| c.samples().copied(stopped))
+                .collect::<Result<_, _>>()?,
         })
     }
 }
@@ -382,25 +524,25 @@ fn list<T>(
 /// AP242 editions 2–4 allow any combination of the three subtypes. A single leaf
 /// inherits the name and coordinates in order. With several leaves each declaring
 /// type supplies its own attributes once (Part 21 external mapping).
-fn dataset(scan: &Scan, stopped: &dyn Fn() -> bool) -> Result<Instance, WriteError> {
+fn dataset(cloud: Samples<'_>, stopped: &dyn Fn() -> bool) -> Result<Instance, WriteError> {
     let triple = |xyz: [f64; 3]| Param::List(xyz.map(Param::Real).to_vec());
-    let points = list(&scan.points, stopped, |p| triple(p.to_array()))?;
+    let points = list(cloud.points, stopped, |p| triple(p.to_array()))?;
     let mut channels = Vec::new();
-    if let Some(rgb) = &scan.colours {
+    if let Some(rgb) = cloud.colours {
         let values = list(rgb, stopped, |c| {
             Param::List(c.map(|v| Param::Int(i64::from(v))).to_vec())
         })?;
         channels.push(("POINT_CLOUD_DATASET_WITH_COLOURS", values));
     }
-    if let Some(intensities) = &scan.intensities {
+    if let Some(intensities) = cloud.intensities {
         let values = list(intensities, stopped, |i| Param::Real(*i))?;
         channels.push(("POINT_CLOUD_DATASET_WITH_INTENSITIES", values));
     }
-    if let Some(normals) = &scan.normals {
+    if let Some(normals) = cloud.normals {
         let values = list(normals, stopped, |n| triple(n.to_array()))?;
         channels.push(("POINT_CLOUD_DATASET_WITH_NORMALS", values));
     }
-    let name = s(&scan.name);
+    let name = s(cloud.name);
     if channels.is_empty() {
         return Ok(Instance::simple("POINT_CLOUD_DATASET", vec![name, points]));
     }
@@ -423,21 +565,31 @@ fn dataset(scan: &Scan, stopped: &dyn Fn() -> bool) -> Result<Instance, WriteErr
     Ok(Instance::complex(records))
 }
 
-/// Even identical properties belong to separate acquisitions.
-fn model(w: &mut Writer, name: &str, scanner: &Scanner, dataset: u64) -> Result<u64, WriteError> {
-    let location = axis_item(w, "", &scanner.location)?;
-    let device = w.add_distinct(Instance::simple(
-        "SCANNER_BASIC_PROPERTIES",
-        vec![
-            s(&scanner.name),
-            s(&scanner.identification),
-            r(location),
-            scanner.uncertainty.map_or(Param::Unset, Param::Real),
-        ],
-    ))?;
+/// The devices and clouds of one scan. Even identical properties belong to separate acquisitions.
+/// Hears a stop before each device.
+fn model(
+    w: &mut Writer,
+    scan: &Scan,
+    datasets: &[u64],
+    stopped: &dyn Fn() -> bool,
+) -> Result<u64, WriteError> {
+    let mut devices = Vec::new();
+    for scanner in scan.scanners() {
+        go_on(stopped)?;
+        let location = axis_item(w, "", &scanner.location)?;
+        devices.push(w.add_distinct(Instance::simple(
+            "SCANNER_BASIC_PROPERTIES",
+            vec![
+                s(&scanner.name),
+                s(&scanner.identification),
+                r(location),
+                scanner.uncertainty.map_or(Param::Unset, Param::Real),
+            ],
+        ))?);
+    }
     Ok(w.add_distinct(Instance::simple(
         "SCAN_3D_MODEL",
-        vec![s(name), refs(&[device]), refs(&[dataset])],
+        vec![s(&scan.name), refs(&devices), refs(datasets)],
     ))?)
 }
 
@@ -452,24 +604,26 @@ pub(super) fn write(
     ctx: u64,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Vec<(usize, u64)>, WriteError> {
-    let mut written = Vec::new();
+    let mut datasets = Vec::new();
     for (k, scan) in indices.iter().filter_map(|&k| Some((k, scans.get(k)?))) {
-        go_on(stopped)?;
-        let id = w.add_distinct_with(dataset(scan, stopped)?, stopped)?;
-        written.push((k, id));
+        let mut ids = Vec::new();
+        for cloud in scan.clouds() {
+            go_on(stopped)?;
+            ids.push(w.add_distinct_with(dataset(cloud, stopped)?, stopped)?);
+        }
+        datasets.push((k, scan, ids));
     }
     // Both sets on a SCAN_3D_MODEL must be nonempty. Without a device, the
     // dataset itself is the item in the representation and in Written::scans.
-    let mut items = Vec::with_capacity(written.len());
-    for (k, item) in &mut written {
-        if let Some(scan) = scans.get(*k)
-            && let Some(scanner) = &scan.scanner
-        {
-            go_on(stopped)?;
-            *item = model(w, &scan.name, scanner, *item)?;
-        }
-        items.push(*item);
+    let mut written = Vec::with_capacity(datasets.len());
+    for (k, scan, ids) in datasets {
+        let item = match ids[..] {
+            [alone] if scan.scanners().next().is_none() => alone,
+            _ => model(w, scan, &ids, stopped)?,
+        };
+        written.push((k, item));
     }
+    let items: Vec<_> = written.iter().map(|&(_, item)| item).collect();
     let rep = w.add_distinct(Instance::simple(
         "SCAN_DATA_SHAPE_REPRESENTATION",
         vec![s(name), refs(&items), r(ctx)],
@@ -534,6 +688,29 @@ mod tests {
         assert_eq!(looks, 3);
     }
 
+    /// The first cloud is one sample. The stop is heard in the blocks of the second.
+    #[test]
+    fn a_stop_in_another_cloud_ends_check_copy_and_write() {
+        let mut scan = Scan::new("scan", 0, vec![Point3::ORIGIN]);
+        scan.scanner = Some(Scanner::new("", "device", Frame::WORLD));
+        scan.more_clouds = vec![Cloud::new("large", large(0, 1.0).points)];
+        let opts = WriteOptions::default().with_scans([scan.clone()], 3 * BLOCK + 1);
+        // One look before the scan, one at the first cloud and three at the blocks of the second.
+        let (got, _) = stopping(4, |stop| check(&opts, &[true], stop));
+        assert_eq!(got.unwrap_err(), WriteError::Cancelled);
+        let (got, looks) = stopping(5, |stop| check(&opts, &[true], stop));
+        assert_eq!((got.unwrap().len(), looks), (1, 5));
+        let (got, _) = stopping(3, |stop| scan.for_file(stop));
+        assert_eq!(got.unwrap_err(), WriteError::Cancelled);
+        let (got, looks) = stopping(4, |stop| scan.for_file(stop));
+        assert_eq!((got.unwrap(), looks), (scan, 4));
+        let mut w = Writer::new();
+        let (got, _) = stopping(5, |stop| {
+            write(&mut w, &opts.scans, &[0], "part", 1, 2, stop)
+        });
+        assert_eq!(got.unwrap_err(), WriteError::Cancelled);
+    }
+
     #[test]
     fn a_stop_in_a_channel_ends_check_copy_and_write() {
         let mut scan = large(0, 1.);
@@ -575,7 +752,7 @@ mod tests {
         // first instance, the scan and its three point blocks through.
         let first = Instance::simple("A", vec![]);
         assert_eq!(w.add_distinct(first.clone()).unwrap(), 1);
-        let last = dataset(&scan, &|| false).unwrap();
+        let last = dataset(scan.own(), &|| false).unwrap();
         let data = DataSection::new(None, vec![(1, first), (2, last)]).0;
         let ex = Exchange::new(Header::default(), data);
         let (got, _) = stopping(5, |stop| File::from_exchange(ex.clone(), true, stop));

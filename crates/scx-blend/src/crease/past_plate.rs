@@ -1221,6 +1221,7 @@ fn filled(
             budget.charge(1)?;
             if cut.body.face(face).is_some() {
                 made.push(MadeFace {
+                    wedge: None,
                     face,
                     edge,
                     chain: 0,

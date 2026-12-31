@@ -59,6 +59,9 @@
 //! is left out only between closed forms: where a net ends at the vertex the corner stays refused,
 //! since two nets that part along a crease beside it can be past what the full check decides
 //! (a rim chamfer in pieces, offset by 0.1).
+//! Where the tangent edge runs into two faces that are tangent to each other (a wall and the round
+//! of its upright into two pieces of the chamfer round the foot, row `PF12044`), it crosses both at
+//! one point, and ends on the one that has the point on its own side of the edge between them.
 //!
 //! A corner closed in any of these ways is still refused where a plane face at it comes out with a
 //! loop that crosses itself, as a curved one's is everywhere: a round over a log grown past an end
@@ -321,7 +324,8 @@ impl Work<'_, '_> {
             let (Some((c, _, _)), Some(&foot)) = (runs.get(touch), ends.get(touch)) else {
                 return Ok(None);
             };
-            let clear = self.crossed_beside(v, *touch, (&c.clone(), foot), foot, corners)?;
+            let clear =
+                self.crossed_beside(v, *touch, (&c.clone(), foot), foot, (curves, corners))?;
             if !matches!(clear, Crossed::Neither) {
                 return Ok(None);
             }
@@ -552,13 +556,15 @@ impl Work<'_, '_> {
 
     /// Where the tangent edge `touch`'s new curve `c` crosses a face beside `v` on the way from
     /// `foot`, its foot nearest `v`'s old place, to its far end, more than the tolerance from `a`.
+    /// Two that are tangent along the edge between them it crosses at one point: the face crossed is
+    /// the one on whose own side of that edge the point lies (row `PF12044`).
     fn crossed_beside(
         &mut self,
         v: VertexId,
         touch: EdgeId,
         (c, foot): (&Curve, Point3),
         a: Point3,
-        corners: &[Point3; 8],
+        (curves, corners): (&BTreeMap<EdgeId, NewCurve>, &[Point3; 8]),
     ) -> Result<Crossed, LocalError> {
         let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).collect();
@@ -585,13 +591,55 @@ impl Work<'_, '_> {
             let way = far - foot;
             let along = (b - foot).dot(way);
             if along > 0.0 && along < way.dot(way) && a.distance(b) > self.tol {
-                if !matches!(crossed, Crossed::Neither) {
-                    return Ok(Crossed::Unread);
-                }
-                crossed = Crossed::Beside(b, [on, other], e);
+                let here = (b, [on, other], e);
+                crossed = match crossed {
+                    Crossed::Neither => Crossed::Beside(here.0, here.1, here.2),
+                    Crossed::Beside(p, ridge, last) => {
+                        let two = [(p, ridge, last), here];
+                        self.crossed_on_own_side(v, two, curves)?
+                    }
+                    Crossed::Unread => return Ok(crossed),
+                };
             }
         }
         Ok(crossed)
+    }
+
+    /// Of two crossings at one point, each with its face first and the edge at `v` by which that face
+    /// borders the tangent edge's, the one on its face's own side of the edge between the two faces,
+    /// which are tangent along it; [`Crossed::Unread`] where they are not at one point or that is not
+    /// proved of the one and disproved of the other ([`Work::past_tangent`]).
+    fn crossed_on_own_side(
+        &mut self,
+        v: VertexId,
+        two: [(Point3, [FaceId; 2], EdgeId); 2],
+        curves: &BTreeMap<EdgeId, NewCurve>,
+    ) -> Result<Crossed, LocalError> {
+        let [(p, [f, _], _), (q, [g, _], _)] = two;
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut between = (vx.edges().map(scx_brep::Edge::id)).filter(|&e| {
+            self.fins(e)
+                .is_ok_and(|fins| fins == [f, g] || fins == [g, f])
+        });
+        let (Some(edge), None) = (between.next(), between.next()) else {
+            return Ok(Crossed::Unread);
+        };
+        if p.distance(q) > self.tol {
+            return Ok(Crossed::Unread);
+        }
+        let mut own = [false; 2];
+        for (own, (at, [on, _], e)) in own.iter_mut().zip(two) {
+            match self.past_tangent(v, on, [edge, e], at, curves)? {
+                Some(past) => *own = !past,
+                None => return Ok(Crossed::Unread),
+            }
+        }
+        let [first, second] = two;
+        Ok(match own {
+            [true, false] => Crossed::Beside(first.0, first.1, first.2),
+            [false, true] => Crossed::Beside(second.0, second.1, second.2),
+            _ => Crossed::Unread,
+        })
     }
 
     /// The split of a vertex of four edges placed at `a`, on every face there within the tolerance,
@@ -640,7 +688,7 @@ impl Work<'_, '_> {
         let Some((touch, c, foot)) = found else {
             return Ok(None);
         };
-        let crossed = match self.crossed_beside(v, touch, (&c, foot), a, corners)? {
+        let crossed = match self.crossed_beside(v, touch, (&c, foot), a, (curves, corners))? {
             Crossed::Beside(b, ridge, e) => Some((b, ridge, e)),
             Crossed::Neither => None,
             Crossed::Unread => return Ok(None),

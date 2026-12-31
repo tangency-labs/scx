@@ -138,7 +138,7 @@ pub enum TraceError {
     /// The rolling ball of constant radius `radius` folds over itself along the edge: at a
     /// station of the pin's scan (`ball_is_regular`, row `PF1292`) a point of its section is
     /// not progressive, `|c'|^2 - (p - c) . c'' <= 0`, so its touch circles move back and the
-    /// balls' envelope folds on itself. `fits` is the largest radius regular along the edge
+    /// balls' envelope folds on itself. `fits` is a suggested smaller size, sampled along the edge
     /// (`None`: no smaller ball is regular there either, or the blend was built at it and
     /// refused, `insert::blend_with`, the pin's #27797, row `PF3343`). Sampling, a round that
     /// folds inside itself alone is cut along its crease instead ([`Owed::BallsCover`], row
@@ -150,7 +150,7 @@ pub enum TraceError {
         edge: EdgeId,
         /// The ball's radius, millimetres.
         radius: f64,
-        /// The largest radius that is regular along the edge, millimetres.
+        /// A suggested smaller size, millimetres; not shown to be the largest that rolls.
         fits: Option<f64>,
     },
     /// A ball as wide as face `face` (a cylinder or torus of the ball's radius, the ball inside

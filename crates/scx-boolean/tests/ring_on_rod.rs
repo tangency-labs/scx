@@ -362,3 +362,34 @@ fn a_dent_far_out_is_told_as_at_the_origin() {
         }
     }
 }
+
+/// A rod of the tube's own radius, or a rounding off it, up a ring's hole of radius 1.5, `2e-6` and `2e-5` short of the
+/// ring's inside, turned and not: the curves they cross in turn sharply where the two all but touch and nowhere else. Written that fine all
+/// along they held spans within `1e-6`, or bent too tightly at them, a definite finding (PF12570).
+/// The volumes are the common part's areas at each height, integrated.
+#[test]
+fn a_rod_a_hair_off_the_inside_of_a_ring_leaves_no_short_spans() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let turned = Vec3::new(0.8, 0.6, 0.0);
+    let hair = 0.499_999_999_999_999_8;
+    let (both, exact) = (&[Proofs::Prove, Proofs::Sample][..], &[Proofs::Prove][..]);
+    for (r, small, gap, x, modes, want) in [
+        (0.5, 0.5, 2e-6, turned, both, 1.618_205_157_715),
+        (0.5, hair, 2e-6, Vec3::X, both, 1.618_205_157_715),
+        (0.5, 0.5, 2e-5, Vec3::X, exact, 1.618_189_130_397),
+        (1.0, 1.0, 2e-6, Vec3::X, exact, 11.346_503_053_052),
+        (2.0, 2.0, 2e-6, Vec3::X, exact, 93.870_656_051_621),
+    ] {
+        let y = Vec3::Z.cross(x);
+        let ring = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        let rod = Point3::ORIGIN + x * (1.5 - gap - r) - y * 25.0;
+        let rod = Frame::new(rod, y, Vec3::Z).unwrap();
+        let ring = torus(&ring, mm(1.5 + r), mm(small), &doc).unwrap().body;
+        let rod = cylinder(&rod, mm(r), mm(50.0), &doc).unwrap().body;
+        for &proofs in modes {
+            let tag = format!("{r} {small} {gap:e} {x:?} {proofs:?}");
+            made([&ring, &rod], BooleanOp::Intersect, proofs, want, &tag);
+        }
+    }
+}

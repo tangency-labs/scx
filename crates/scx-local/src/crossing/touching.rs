@@ -44,7 +44,8 @@ use scx_surface::Surface;
 
 use super::{Resolved, absent, merge_into, pay, pay_uses, units};
 use crate::error::{LocalDefect, LocalError};
-use crate::loops::{loops_bound_until, place_error, plane_use_pieces, seg_box};
+use crate::least_gap::LeastGap;
+use crate::loops::{place_error, plane_use_pieces, seg_box};
 use crate::replace::LOOP_BOX_PAD;
 
 /// Newton's steps to a nearest approach: quadratic from a start within the resolution of it.
@@ -121,13 +122,14 @@ pub(super) fn joined(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Resolved>>, LocalError> {
     let mut found: Vec<Touch> = Vec::new();
+    let mut gaps = LeastGap::new(body);
     for &f in faces {
         // A face of one loop has nothing to read, and nothing to pay for.
         cx.stop.check().map_err(|_| LocalError::Stopped)?;
         let Some(face) = body.face(f) else {
             continue;
         };
-        touches_of(body, face, (&mut found, cut), budget, cx.stop)?;
+        touches_of(&mut gaps, body, face, (&mut found, cut), budget, cx.stop)?;
     }
     if found.is_empty() {
         return Ok(None);
@@ -155,6 +157,7 @@ pub(super) fn joined(
 // perf: a face of two loops or more is read into one box tree, and where two loops' boxes meet
 // it is read as a region once more, beside [`super::loops_cross_within`].
 fn near_uses(
+    gaps: &mut LeastGap<'_>,
     face: Face<'_>,
     res: Resolution,
     budget: &mut Budget,
@@ -213,11 +216,11 @@ fn near_uses(
     if near.is_empty() {
         return Ok(none);
     }
-    let loops = pieces
+    let mut loops = pieces
         .into_iter()
-        .map(|l| l.into_iter().flatten().collect())
-        .collect();
-    let bound = loops_bound_until(loops, plane.frame(), res, |n| pay(budget, stop, n))?;
+        .map(|l| l.into_iter().flatten().collect());
+    let outer = loops.next().unwrap_or_default();
+    let bound = gaps.bounds_by(face, (outer, loops.collect()), |n| pay(budget, stop, n))?;
     Ok(match bound {
         Err(PlanarError::Crossing { .. } | PlanarError::Touching { .. }) => near
             .into_iter()
@@ -229,6 +232,7 @@ fn near_uses(
 
 /// The touches of `face`'s loops with one another, added to `found`.
 fn touches_of(
+    gaps: &mut LeastGap<'_>,
     body: &Brep,
     face: Face<'_>,
     (found, cut): (&mut Vec<Touch>, &mut BTreeSet<FaceId>),
@@ -236,7 +240,7 @@ fn touches_of(
     stop: &Stop,
 ) -> Result<(), LocalError> {
     let zone = body.resolution().zone().mm();
-    let near = near_uses(face, body.resolution(), budget, stop)?;
+    let near = near_uses(gaps, face, body.resolution(), budget, stop)?;
     if near.is_empty() {
         return Ok(());
     }

@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! The edges a round rolls over and back, read off the plan once (row `PF12016`): each rail and
-//! each face written asks for them.
+//! The edges a round rolls over and back, read off the plan once (row `PF12016`): each rail, each
+//! face written and each seam in the round asks for them, by edge or by face.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,12 +8,14 @@ use scx_brep::{Brep, Draft, EdgeId, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 
 use super::{BlendFace, InsertError, Plan, spend};
+use crate::overflow::{Notched, OverflowPlan};
 use crate::plan::Back;
 
 /// How many of the draft's edge slots are read for one charge and one look at the stop.
 const BLOCK: usize = 64;
 
-/// The plan's roll-ons off a run's face and back onto it.
+/// The plan's roll-ons off a run's face and back onto it, and the links that lie over an edge whole
+/// ([`OverflowPlan::notched`]).
 #[derive(Debug, Default)]
 pub(super) struct Passed {
     /// The closed edge of a one-link chain whose run rolls on round it, and the edges it crosses
@@ -23,21 +25,34 @@ pub(super) struct Passed {
     pub(super) backs: Vec<Back>,
     /// By an edge of either: its chain and the edges its round crosses and comes back over.
     over: BTreeMap<EdgeId, (usize, BTreeSet<EdgeId>)>,
-    /// By an edge of [`Self::backs`]: the faces rolled off and onto.
-    faces: BTreeSet<(EdgeId, FaceId)>,
+    /// By an edge of one of [`Self::backs`] and a face its pieces are written on together: its place
+    /// there, the first where there are several.
+    faces: BTreeMap<(EdgeId, FaceId), usize>,
+    /// The edges that a closed chain's go over and back.
+    boundaries: BTreeSet<EdgeId>,
+    /// The faces that a closed chain's roll off, and those they keep.
+    beside: BTreeSet<FaceId>,
+    /// The faces that any of [`Self::backs`] rolls off.
+    left: BTreeSet<FaceId>,
+    /// The links over an edge whole, by the face they are on there.
+    whole: BTreeMap<FaceId, Vec<Notched>>,
+    /// By such a link's edge: the edges it is over.
+    whole_over: BTreeMap<EdgeId, BTreeSet<EdgeId>>,
+    /// Every edge gone over by one of [`Self::backs`] or a link whole, with the face rolled off there.
+    off_over: BTreeSet<(FaceId, EdgeId)>,
     /// By such a chain and a face it rolls onto: the one face it rolled off to get there, `None`
     /// where they are two.
     off: BTreeMap<(usize, FaceId), Option<FaceId>>,
 }
 
 impl Passed {
-    /// Reads `plan` of `body`: a unit a chain and a unit a roll-on.
+    /// Reads `plan` of `body` and its `rolls`: a unit a chain, a roll-on and a link over an edge whole.
     ///
     /// # Errors
     ///
     /// The budget's and the stop's.
     pub(super) fn read(
-        plan: &Plan,
+        (plan, rolls): (&Plan, &OverflowPlan),
         body: &Brep,
         budget: &mut Budget,
         stop: &Stop,
@@ -55,15 +70,26 @@ impl Passed {
                     creases.insert(s.boundary);
                 }
             }
-            let backs = c.backs(&mut || spend(budget, stop))?;
+            let backs = c.backs(body, &mut || spend(budget, stop))?;
             for b in &backs {
-                out.faces.extend([(b.edge, b.off), (b.edge, b.onto)]);
-                let over = out.over.entry(b.edge).or_default();
-                over.0 = chain;
-                over.1.extend([b.boundary, b.again]);
+                let place = out.backs.len();
+                out.backs.push(*b);
+                out.left.insert(b.off);
+                for e in b.edges {
+                    for f in [b.off, b.onto].into_iter().chain(b.kept) {
+                        out.faces.entry((e, f)).or_insert(place);
+                    }
+                    let over = out.over.entry(e).or_default();
+                    over.0 = chain;
+                    over.1.extend([b.boundary, b.again]);
+                }
+                out.off_over.extend([(b.off, b.boundary), (b.off, b.again)]);
+                if let Some(kept) = b.kept {
+                    out.boundaries.extend([b.boundary, b.again]);
+                    out.beside.extend([b.off, kept]);
+                }
             }
             let crossed = !backs.is_empty();
-            out.backs.extend(backs);
             let ring = match c.chain().links() {
                 [link] if !creases.is_empty() => (link.pieces().ends(body))
                     .is_some_and(|[a, b]| a == b)
@@ -90,6 +116,12 @@ impl Passed {
                     .or_insert(off);
             }
         }
+        for n in rolls.notched() {
+            spend(budget, stop)?;
+            out.whole.entry(n.onto).or_default().push(n);
+            out.whole_over.entry(n.edge).or_default().insert(n.far);
+            out.off_over.insert((n.off, n.far));
+        }
         Ok(out)
     }
 
@@ -106,9 +138,67 @@ impl Passed {
         self.creased.as_ref().is_some_and(|(e, _)| f.covers(*e))
     }
 
-    /// Whether the round of `f` rolls off `face` or onto it, and back before its link ends.
-    pub(super) fn is_back(&self, f: &BlendFace, face: FaceId) -> bool {
-        !self.faces.is_empty() && f.edges().iter().any(|e| self.faces.contains(&(e, face)))
+    /// The one of [`Self::backs`] that the round of `f` is of, where its pieces on `face` are written
+    /// together: the face rolled off or onto, and round a closed chain the one kept as well.
+    pub(super) fn back_of(&self, f: &BlendFace, face: FaceId) -> Option<&Back> {
+        if self.faces.is_empty() {
+            return None;
+        }
+        let i = (f.edges().iter()).find_map(|e| self.faces.get(&(e, face)))?;
+        self.backs.get(*i)
+    }
+
+    /// Whether a closed chain's round goes over the edge `e` and back.
+    pub(super) fn over_and_back(&self, e: EdgeId) -> bool {
+        self.boundaries.contains(&e)
+    }
+
+    /// Whether a closed chain's round rolls off `face` and back, or stays on it beside such a stretch.
+    pub(super) fn is_beside(&self, face: FaceId) -> bool {
+        self.beside.contains(&face)
+    }
+
+    /// Whether one of [`Self::backs`] rolls off `face`.
+    pub(super) fn leaves(&self, face: FaceId) -> bool {
+        self.left.contains(&face)
+    }
+
+    /// The links that are over an edge whole, on `onto` there.
+    pub(super) fn whole_on(&self, onto: FaceId) -> &[Notched] {
+        self.whole.get(&onto).map_or(&[], Vec::as_slice)
+    }
+
+    /// The edges that links of `got` are over whole, each once: a unit for each edge of theirs, and for
+    /// each edge one is over.
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's.
+    pub(super) fn whole_by(
+        &self,
+        got: &[BlendFace],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BTreeSet<EdgeId>, InsertError> {
+        let mut out = BTreeSet::new();
+        if self.whole_over.is_empty() {
+            return Ok(out);
+        }
+        for e in got.iter().flat_map(|f| f.edges().iter()) {
+            spend(budget, stop)?;
+            for far in self.whole_over.get(&e).into_iter().flatten() {
+                spend(budget, stop)?;
+                out.insert(*far);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The edges a round goes over off `face`, and back or whole.
+    pub(super) fn over_from(&self, face: FaceId) -> impl Iterator<Item = EdgeId> + '_ {
+        (self.off_over.range((face, EdgeId::from_raw(0))..))
+            .take_while(move |(f, _)| *f == face)
+            .map(|(_, e)| *e)
     }
 
     /// The face the round of `f` rolled off to get onto `face`; `None` where it is not one that

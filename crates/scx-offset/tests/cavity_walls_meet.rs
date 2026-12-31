@@ -262,8 +262,8 @@ fn with_zone<T>(zone: f64, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 
 /// zzJN Q2's boundaries on the signed width `4 - 2 w` as represented: with a dyadic zone
 /// (`2^-16` mm) and dyadic sizes every width below is exact. A width of exactly `+zone`
-/// stays (D190): the tube is built with it, the box refused by name (`NoRoom`: the cavity is under
-/// the intersection tolerance, row PF6031); one representable wall further (the width under the zone) is gone, as is every
+/// stays (D190, row PF10945): the tube's closed cavity is built, the box's is refused by name
+/// (`NoRoom`: the cavity is under the intersection tolerance, row PF6031); one representable wall further (the width under the zone) is gone, as is every
 /// width down to one representable wall short of `-zone`; exactly `-zone` is refused naming
 /// the room. For the box opened at its top (the convex reach) and the closed tube (its
 /// certificate).
@@ -307,25 +307,26 @@ fn the_bands_hold_at_their_boundaries_on_a_dyadic_zone() {
             let case = format!("{name} wall {w} (width {})", 4.0 - 2.0 * w);
             let made = shell_at(w);
             match band {
-                // a cavity exactly the zone wide stays (band 1): never gone
-                Band::Builds if name == "dyadic tube" => {
-                    let made = made.unwrap_or_else(|e| panic!("{case}: {e}"));
-                    let (r, s, h) = (12.0 - w, 8.0 + w, 10.0 - 2.0 * w);
-                    let want = PI * (800.0 - (r * r - s * s) * h);
-                    let got = vol(&made.body);
-                    assert!((got - want).abs() < 1e-9 * want, "{case}: {got} for {want}");
-                    // the check cannot tell the vertices one zone apart, and that alone
+                // a cavity exactly the zone wide stays (band 1): the closed one is built
+                Band::Builds if open.is_empty() => {
+                    let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    assert!(warned(&made).is_empty(), "{case}: {:?}", made.report);
                     let check = with_zone(zone, |cx| {
                         scx_check::check(&made.body, cx, scx_check::Scope::Full).unwrap()
                     });
-                    let near = |u: &scx_check::Undecided| {
-                        matches!(u, scx_check::Undecided::VerticesWithinCoincidence { .. })
-                    };
-                    let only = check.list.is_empty() && check.undecided.iter().all(near);
-                    assert!(only, "{case}: {check:?}");
+                    assert!(check.is_clean(), "{case}: {check:?}");
+                    let cavity = PI * 20.0 * (4.0 - 2.0 * w) * (10.0 - 2.0 * w);
+                    let left = vol(b) - vol(&made.body);
+                    assert!(
+                        (left - cavity).abs() < 1e-3 * cavity,
+                        "{case}: {left} {cavity}"
+                    );
+                    let (want, got) = (PI * 800.0 - cavity, vol(&made.body));
+                    assert!((got - want).abs() < 1e-9 * want, "{case}: {got} for {want}");
                 }
-                // the box's route builds none under the intersection tolerance: refused by the
-                // room test with no number (`NoRoom`, row PF6031)
+                // the open one's route builds none under the intersection tolerance: refused by
+                // the room test with no number (`NoRoom`, row PF6031), never gone and never the
+                // body returned
                 Band::Builds => {
                     let e = refused(&case, made);
                     assert!(matches!(e, OffsetError::NoRoom { .. }), "{case}: {e:?}");

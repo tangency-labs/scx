@@ -1625,3 +1625,239 @@ fn an_extruded_wall_under_a_spline_cap_checks_clean() {
         assert_eq!(found.class, scx_check::Class::Solid, "extruded {extruded}");
     }
 }
+
+mod where_it_was_made {
+    //! The box a face was made over ([`FaceRecord::made_box`]) after a turn of its seam (rows PF12617,
+    //! PF12807): the surface's points at its ends are the ones they were, the way round from one to the
+    //! other is as long, and the face's own region lies in it where it did.
+
+    use super::*;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::seam::Gap;
+    use scx_brep::{FaceId, FaceRecord};
+    use scx_make::Bound;
+    use scx_num::budget::Stop;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_surface::{Cone, Cylinder, Sphere, Surface, Torus};
+
+    /// The surfaces, each with the `v` a patch runs over. A cylinder's `u` is a length, `2 pi r` a turn.
+    fn surfaces() -> Vec<(Surface, [f64; 2])> {
+        let mm = Length::from_mm;
+        let cylinder = |r| {
+            let c = Cylinder::new(Frame::WORLD, mm(r), Sense::Forward).unwrap();
+            (Surface::Cylinder(c), [0.0, 1.0])
+        };
+        vec![
+            cylinder(10.0),
+            cylinder(1.0),
+            cylinder(0.2),
+            (
+                Surface::Cone(Cone::new(Frame::WORLD, mm(5.0), 0.4, Sense::Forward).unwrap()),
+                [0.0, 2.0],
+            ),
+            (
+                Surface::Sphere(Sphere::new(Frame::WORLD, mm(8.0), Sense::Reversed).unwrap()),
+                [0.4, 0.7],
+            ),
+            (
+                Surface::Torus(
+                    Torus::new(Frame::WORLD, mm(12.0), mm(2.0), Sense::Forward).unwrap(),
+                ),
+                [0.0, 0.2],
+            ),
+        ]
+    }
+
+    fn name(s: &Surface) -> String {
+        match s {
+            Surface::Cylinder(c) => format!("cylinder {}", c.radius().mm()),
+            Surface::Cone(_) => "cone".into(),
+            Surface::Sphere(_) => "sphere".into(),
+            _ => "torus".into(),
+        }
+    }
+
+    fn period(s: &Surface) -> f64 {
+        s.domain().u.period().unwrap()
+    }
+
+    /// The angle of the surface's point at `u` from its own seam, in turns within half a turn of `near`.
+    fn turns_at(s: &Surface, u: f64, v: f64, near: f64) -> f64 {
+        let p = s.point(Point2::new(u, v)) - Point3::ORIGIN;
+        let frame = seam_frame(s, FaceId::from_raw(0)).unwrap();
+        let (x, y) = (p.dot(frame.x().as_vec()), p.dot(frame.y().as_vec()));
+        let t = scx_num::fmath::atan2(y, x) / core::f64::consts::TAU;
+        t + (near - t).round()
+    }
+
+    /// The face of `s` over `uv`.
+    fn patch(s: &Surface, uv: Extent2d) -> (Brep, FaceId) {
+        let (settings, mut scratch) = (Settings::default(), Scratch::default());
+        let doc = doc();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = scx_make::face(s, &Bound::Box(uv), &mut cx).unwrap();
+        (made.body, made.faces)
+    }
+
+    /// Turns `f` by `by` turns, the box it was made over set to `made`; the records before and after,
+    /// and after the turn back. `None` where the seam is not turned so.
+    fn turned(b: &Brep, f: FaceId, made: Option<Extent2d>, by: f64) -> Option<[FaceRecord; 3]> {
+        let mut d = b.edit();
+        if made.is_some() {
+            d.edit_face(f, |r| *r = r.clone().made_on(made)).unwrap();
+        }
+        let record = |d: &scx_brep::Draft| d.face(f).unwrap().record().clone();
+        let before = record(&d);
+        let gap = Gap::WHOLE;
+        let t = turn_seam(&mut d, f, &SeamRoom::Turn { by, gap }, &doc()).ok()?;
+        let after = record(&d);
+        let back = turn_back(&mut d, &[t], &doc()).unwrap();
+        assert_eq!(back.back, vec![f]);
+        Some([before, after, record(&d)])
+    }
+
+    /// Asserts that `after` names the patch `before` does.
+    fn same_patch(before: &FaceRecord, after: &FaceRecord, what: &str) {
+        let of = |r: &FaceRecord| (r.made_for_pieces().unwrap(), r.uv_extent().unwrap());
+        let ((was, had), (now, has)) = (
+            of(before),
+            after.made_box().map(|m| (m, of(after).1)).unwrap(),
+        );
+        let p = period(&before.surface);
+        assert_eq!(
+            [now.y_min(), now.y_max()],
+            [was.y_min(), was.y_max()],
+            "{what}"
+        );
+        let v = 0.5 * (had.y_min() + had.y_max());
+        for (a, b) in [(was.x_min(), now.x_min()), (was.x_max(), now.x_max())] {
+            let gap = (before.surface.point(Point2::new(a, v))
+                - after.surface.point(Point2::new(b, v)))
+            .length();
+            assert!(
+                gap < 1e-11,
+                "{what}: an end moved by {gap:e}: {was:?} {now:?}"
+            );
+        }
+        // How far round each side of the box lies from the region's, in turns.
+        let past = |r: &FaceRecord, made: Extent2d, region: Extent2d| {
+            [
+                (made.x_min(), region.x_min()),
+                (made.x_max(), region.x_max()),
+            ]
+            .map(|(m, e)| turns_at(&r.surface, m, v, m / p) - turns_at(&r.surface, e, v, e / p))
+        };
+        let (old, new) = (past(before, was, had), past(after, now, has));
+        for i in 0..2 {
+            assert!((old[i] - new[i]).abs() < 1e-11, "{what}: {old:?} {new:?}");
+        }
+    }
+
+    const TURNS: [f64; 7] = [0.5, 0.625, 0.125, 0.1875, 0.25, 0.875, 0.6875];
+
+    /// A patch across the seam, beside it, and most of the way round, its own region the box; and boxes
+    /// wider than the region on one side, on both, and all round.
+    #[test]
+    fn a_turned_patch_was_made_where_it_was() {
+        let mut judged = 0;
+        for (s, [v0, v1]) in surfaces() {
+            let (p, arcs) = (period(&s), scx_curve::arcs::Arcs::turn(period(&s)));
+            for [a, b] in [[-0.1, 0.55], [-0.5, 2.1], [0.3, 1.2], [1.0, 6.0]] {
+                let [lo, hi] = [a, b].map(|x: f64| arcs.parameter(x));
+                let (body, f) = patch(&s, Extent2d::from_bounds(lo, v0, hi, v1).unwrap());
+                let own = body.face(f).unwrap().uv_extent().unwrap();
+                let wider = |down: f64, up: f64| {
+                    let (x, y) = (own.x_min() - down, own.x_max() + up);
+                    Extent2d::from_bounds(x, v0, y, v1 + 0.05)
+                };
+                let left = p - (own.x_max() - own.x_min());
+                let boxes = [
+                    None,
+                    wider(0.4 * left, 0.0),
+                    wider(0.3 * left, 0.45 * left),
+                    wider(0.35 * left, 0.65 * left),
+                ];
+                for (i, made) in boxes.into_iter().enumerate() {
+                    for by in TURNS {
+                        let what = format!("{} {a} to {b} box {i} by {by}", name(&s));
+                        let [before, after, back] = turned(&body, f, made, by)
+                            .unwrap_or_else(|| panic!("{what}: not turned"));
+                        same_patch(&before, &after, &what);
+                        same_patch(&before, &back, &what);
+                        judged += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(judged, 6 * 4 * 4 * TURNS.len());
+    }
+
+    /// Worked by hand: a torus made from 315 to 495 degrees, seen from a seam 225 degrees on, is made from
+    /// 90 to 270; and a quarter of a pipe of radius 10, 15.7 mm long, moves with its seam.
+    #[test]
+    fn two_boxes_worked_by_hand() {
+        let all = surfaces();
+        let quarters = |b: Extent2d, p: f64| [b.x_min() / p, b.x_max() / p];
+        let (s, _) = &all[5];
+        let arcs = scx_curve::arcs::Arcs::turn(1.0);
+        let uv = Extent2d::from_bounds(arcs.parameter(5.8), 0.0, arcs.parameter(8.4), 0.2).unwrap();
+        let (body, f) = patch(s, uv);
+        let copy = (body.face(f).unwrap().uv_extent().unwrap().x_min() - uv.x_min()).round();
+        let made = Extent2d::from_bounds(0.875 + copy, 0.0, 1.375 + copy, 0.25);
+        let [_, after, _] = turned(&body, f, made, 0.625).unwrap();
+        let [lo, hi] = quarters(after.made_box().unwrap(), 1.0);
+        let whole = (lo - 0.25).round();
+        assert!((lo - whole - 0.25).abs() < 1e-14 && (hi - whole - 0.75).abs() < 1e-14);
+        // Radius 10: from the seam a quarter on, turned by a half, the arc is from the half to three quarters.
+        let (s, _) = &all[0];
+        let p = period(s);
+        let (body, f) = patch(s, Extent2d::from_bounds(0.0, 0.0, 0.25 * p, 1.0).unwrap());
+        let [_, after, _] = turned(&body, f, None, 0.5).unwrap();
+        let [lo, hi] = quarters(after.made_box().unwrap(), p);
+        assert!(
+            (lo - 0.5).abs() < 1e-14 && (hi - 0.75).abs() < 1e-14,
+            "{lo} {hi}"
+        );
+    }
+
+    /// A face all round its axis was made all round it from its new seam too.
+    #[test]
+    fn a_face_all_round_stays_made_all_round() {
+        let mut judged = 0;
+        for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus] {
+            let b = generate(kind, 1, 1)
+                .unwrap()
+                .draft
+                .finish(&doc())
+                .unwrap()
+                .0;
+            for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+                if seam_frame(b.face(f).unwrap().surface(), f).is_err() {
+                    continue;
+                }
+                for by in TURNS {
+                    let Some([before, after, back]) = turned(&b, f, None, by) else {
+                        continue;
+                    };
+                    let was = before.uv_extent().unwrap();
+                    for r in [&after, &back] {
+                        let (made, own) = (r.made_box().unwrap(), r.uv_extent().unwrap());
+                        let near = |a: Extent2d, b: Extent2d| {
+                            let of = |e: Extent2d| [e.x_min(), e.x_max(), e.y_min(), e.y_max()];
+                            of(a).iter().zip(of(b)).all(|(x, y)| (x - y).abs() < 1e-12)
+                        };
+                        let what = format!("{} {f:?} by {by}: {made:?} {own:?}", kind.name());
+                        assert!(near(made, own), "{what}");
+                        assert_eq!([made.y_min(), made.y_max()], [was.y_min(), was.y_max()]);
+                    }
+                    judged += 1;
+                }
+            }
+        }
+        assert!(judged >= 4 * TURNS.len(), "{judged}");
+    }
+}

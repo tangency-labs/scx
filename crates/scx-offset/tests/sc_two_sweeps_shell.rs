@@ -135,27 +135,26 @@ fn shelled(proofs: Proofs) -> Result<(Brep, scx_check::Findings), String> {
     Ok((body, found))
 }
 
-/// The shell builds, under `Proofs::Prove` as SolidCraft's test runs it, one clean solid with
-/// the pin's counts and volume. The two walls' offsets meet in the plane `x = 0` from the
-/// rim's tangent point on past the source edge's far end (its end tangent run on): the meet's
-/// stations are fitted in pieces cut at both of the source edge's ends, where the station
-/// path turns onto its run-ons. Before, one cubic ran across each turn and its error only
-/// halved with each doubling of the stations (past 8192 stations a side, over 300 s in
-/// SolidCraft). The pin (a10f65bfd5) builds 13 faces, 24 edges, 16 vertices and
-/// 20388.1094934, its union the closed form 94510.9057044 as here.
-#[test]
-fn a_shell_of_two_sweeps_from_one_circle_meets_past_their_tangent_point() {
-    let (body, found) = shelled(Proofs::Prove).unwrap_or_else(|e| panic!("{e}"));
-    // No defect. The walls' offsets, tangent along their shared rim, leave the checker's own
-    // surface-surface pass undecided there (`SsiRefused`), as on the union: a checker limit.
+/// The shell builds one clean solid with the pin's counts and volume. The two walls' offsets meet
+/// in the plane `x = 0` from the rim's tangent point on past the source edge's far end (its end
+/// tangent run on): the meet's stations are fitted in pieces cut at both of the source edge's
+/// ends, where the station path turns onto its run-ons. Before, one cubic ran across each turn and
+/// its error only halved with each doubling of the stations (past 8192 stations a side, over 300 s
+/// in SolidCraft). The pin (a10f65bfd5) builds 13 faces, 24 edges, 16 vertices and 20388.1094934,
+/// its union the closed form 94510.9057044 as here.
+///
+/// The offset's own gate and the full check both prove the walls' offsets meet along their edges
+/// alone, their tangent point inside each edge too (row PF12572; before, the check left the pair
+/// undecided there and the shell owed it, `Owed::EditPairs`).
+fn meets_past_their_tangent_point(proofs: Proofs) {
+    let (body, found) = shelled(proofs).unwrap_or_else(|e| panic!("{e}"));
     assert!(found.list.is_empty(), "{:?}", found.list);
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
     assert_eq!(found.class, Class::Solid);
-    // The offset's own gate cannot settle that pair either, and the shell says so (row PF8936;
-    // before, it passed without a word).
     let owes = Basis::Sampled {
         owed: Owed::EditPairs,
     };
-    assert!(body.noted().contains(&owes), "{:?}", body.noted());
+    assert!(!body.noted().contains(&owes), "{:?}", body.noted());
     assert_eq!(
         [
             body.faces().count(),
@@ -169,6 +168,17 @@ fn a_shell_of_two_sweeps_from_one_circle_meets_past_their_tangent_point() {
         (got - pin).abs() < 1e-6 * pin,
         "{got} against the pin's {pin}"
     );
+}
+
+/// Under `Proofs::Prove`, as SolidCraft's test runs it.
+#[test]
+fn a_shell_of_two_sweeps_from_one_circle_meets_past_their_tangent_point() {
+    meets_past_their_tangent_point(Proofs::Prove);
+}
+
+#[test]
+fn a_shell_of_two_sweeps_from_one_circle_is_decided_under_sample_too() {
+    meets_past_their_tangent_point(Proofs::Sample);
 }
 
 /// A 16 x 12 bar with one side an arc 2 deep, carried parallel to itself 20 along a line and on

@@ -570,16 +570,28 @@ impl EdgeLaw {
     /// the old one's place, and each placed edge's place moved onto `edge`'s image, the
     /// edge found again on the same curve, so its place keeps its parameters. `None` where a
     /// placed edge has no image.
-    pub(crate) fn moved(
+    ///
+    /// # Errors
+    ///
+    /// The first `edge` gives.
+    pub(crate) fn moved<E>(
         mut self,
         from: VertexId,
-        edge: impl Fn(EdgeId) -> Option<EdgeId>,
-    ) -> Option<Self> {
+        mut edge: impl FnMut(EdgeId) -> Result<Option<EdgeId>, E>,
+    ) -> Result<Option<Self>, E> {
         self.from = from;
         for slot in &mut self.place {
-            slot.edge = edge(slot.edge)?;
+            let Some(now) = edge(slot.edge)? else {
+                return Ok(None);
+            };
+            slot.edge = now;
         }
-        Some(self)
+        Ok(Some(self))
+    }
+
+    /// How many edges the law is placed on.
+    pub(crate) fn places(&self) -> usize {
+        self.place.len()
     }
 
     /// The vertex the first value is at.
@@ -943,6 +955,16 @@ impl Held {
 }
 
 impl Chamfer {
+    /// The first face the chamfer names, if it does.
+    pub(crate) const fn along(self) -> Option<FaceId> {
+        match self {
+            Self::Equal(_) => None,
+            Self::Distances { along, .. }
+            | Self::Offsets { along, .. }
+            | Self::DistanceAngle { along, .. } => Some(along),
+        }
+    }
+
     /// The chamfer with its first face, if it names one, `to` of it.
     pub(crate) fn with_along(self, to: impl FnOnce(FaceId) -> FaceId) -> Self {
         match self {
@@ -1486,6 +1508,26 @@ pub enum SizeError {
         /// The edge.
         edge: EdgeId,
     },
+    /// The section of a smooth round of this size passes out through the face, beside which it bends: it
+    /// would leave material outside the part at an outer edge, or take some inside it at an inner one
+    /// (`crate::section_out`). A smaller round, or a circular one, may stay inside.
+    SectionLeavesFace {
+        /// The edge.
+        edge: EdgeId,
+        /// The face passed.
+        face: FaceId,
+        /// By how much at the least, millimetres.
+        by: f64,
+    },
+    /// A round of equal area ([`Fullness::EqualArea`]) beside a face that bends towards the ball takes
+    /// an area more than 5 % off the circular round's, as estimated at the sections checked
+    /// (`crate::section_out`).
+    AreaNotEqual {
+        /// The edge.
+        edge: EdgeId,
+        /// How much more it takes than the circle, as a share of that; below 0 for less.
+        more: f64,
+    },
     /// A chamfer by its offsets ([`Chamfer::Offsets`], the pin's constant round with a second
     /// radius) was asked with a section other than [`Section::Chord`] (module docs).
     OffsetsNeedChord {
@@ -1657,6 +1699,8 @@ impl SizeError {
         | Self::ChamferThroughFace { edge, .. }
         | Self::AngleNotHeld { edge, .. }
         | Self::LeadInBesideBend { edge }
+        | Self::SectionLeavesFace { edge, .. }
+        | Self::AreaNotEqual { edge, .. }
         | Self::ConicNotStraight { edge, .. }
         | Self::ConicFolds { edge, .. }
         | Self::ConicNoRoom { edge, .. } = &mut self
@@ -1689,6 +1733,8 @@ impl SizeError {
             Self::OffsetsNeedChord { .. } => "size_offsets_need_chord",
             Self::TouchesNeedsLeadIn { .. } => "size_touches_needs_lead_in",
             Self::LeadInBesideBend { .. } => "size_lead_in_beside_bend",
+            Self::SectionLeavesFace { .. } => "size_section_leaves_face",
+            Self::AreaNotEqual { .. } => "size_area_not_equal",
             Self::Law { .. } => "size_law",
             Self::LawNotOnEdge { .. } => "size_law_not_on_edge",
             Self::LawNotMapped { .. } => "size_law_not_mapped",
@@ -1760,6 +1806,18 @@ impl fmt::Display for SizeError {
                 f,
                 "a lead-in is built between two flat faces or along the rim of a round one, and a \
                  face at the edge bends across the round"
+            ),
+            Self::SectionLeavesFace { by, .. } => write!(
+                f,
+                "a smooth round of this size passes out through a face that bends beside it, by {by} mm; \
+                 a smaller or a circular one may fit"
+            ),
+            Self::AreaNotEqual { more, .. } => write!(
+                f,
+                "a round of equal area of this size would take about {:.0} % {} than the circular one beside a \
+                 face that bends, more than the 5 % allowed; a smaller or a circular one may fit",
+                100.0 * more.abs(),
+                if *more < 0.0 { "less" } else { "more" }
             ),
             Self::Law { cause } => write!(f, "the size law does not build: {cause}"),
             Self::LawNotOnEdge { .. } => write!(
@@ -1873,10 +1931,12 @@ impl scx_brep::Located for SizeError {
             | Self::LawChain { edge }
             | Self::AngleNotHeld { edge }
             | Self::LeadInBesideBend { edge }
+            | Self::AreaNotEqual { edge, .. }
             | Self::ConicNotStraight { edge }
             | Self::ConicFolds { edge } => edge.loci(),
             Self::NotAlong { edge, face }
             | Self::ChamferThroughFace { edge, face, .. }
+            | Self::SectionLeavesFace { edge, face, .. }
             | Self::ConicNoRoom { edge, face, .. } => [edge.loci(), face.loci()].concat(),
             Self::LawNotOnEdge { edge, from } => [edge.loci(), from.loci()].concat(),
             Self::NotPositive { .. }

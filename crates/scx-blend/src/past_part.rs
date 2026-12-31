@@ -19,7 +19,7 @@
 //! A reading that fails is [`Held::Unknown`], apart from in and out, and a column it leaves
 //! undecided declines the route ([`decide`]). So does a set of places that may be incomplete
 //! ([`Places::whole`]): an outline that is neither straight nor a circle, or a curved face
-//! that passes through the strip's plane. One place read in the open settles the face whatever was not read;
+//! that passes through the strip's plane, but a cylinder along it, whose two lines there are known. One place read in the open settles the face whatever was not read;
 //! that none was found does not.
 //!
 //! pin-shape: the pin reads its loop at 17 points and fills on their word. Those spans are read
@@ -32,7 +32,7 @@ mod sampled;
 use scx_bodyq::{PointClass, pick};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeShape, EntityKind, RegionId};
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve};
 use scx_num::budget::Budget;
 use scx_num::cert::DecisionSite;
 use scx_num::error::ErrorKind;
@@ -43,7 +43,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Measure;
-use scx_surface::{CurveSurfaceHit, Plane, Surface, intersect_curve};
+use scx_surface::{CurveSurfaceHit, Cylinder, Plane, Surface, intersect_curve};
 
 use crate::carry_on::{stopped, stops, wedge};
 use crate::insert::InsertError;
@@ -152,6 +152,54 @@ impl Strip {
         }
     }
 
+    /// Where the cylinder `c` cuts the strip's plane, its axis along that plane: in the two lines of
+    /// it there, each the plane's square to the strip's along it (row PF12540). `None` where the
+    /// axis leans to the plane more than moves a line by the tolerance over the strip, to first order.
+    ///
+    /// They are places to look at, not proved crossings: where the cylinder all but touches the plane
+    /// and its axis leans a little, one may end within the strip. A place where nothing changes adds a
+    /// division and no material.
+    fn cut_by_cylinder(&self, c: &Cylinder) -> Option<[CutBy; 2]> {
+        let (axis, r) = (c.frame().z().as_vec(), c.radius().mm());
+        let from = self.start - c.frame().origin();
+        let off = from.dot(self.normal);
+        let half = ((r - off) * (r + off)).max(0.0).sqrt();
+        // how far the axis comes nearer the plane from its origin to the strip's far end
+        let reach = from.length() + self.length + self.depth;
+        let lean = axis.dot(self.normal).abs() * reach;
+        // (written so that a not-a-number is no line)
+        if !(half > 0.0 && lean * r <= 1e-3 * self.tol * half) {
+            return None;
+        }
+        let across = Vec3::from(self.normal.cross(axis).normalized()?);
+        let foot = c.frame().origin() + self.normal * off;
+        let mut cuts = [CutBy::Misses; 2];
+        for (cut, side) in cuts.iter_mut().zip([-half, half]) {
+            let frame = Frame::new(foot + across * side, across, axis)?;
+            *cut = self.cut_by(&Plane::new(frame));
+        }
+        Some(cuts)
+    }
+
+    /// The two points where the circle `c`, carried on all round, passes through the strip's plane
+    /// (row PF12540). `None` where it leans to the plane, or comes near to touching it, so that a
+    /// rounding moves them far.
+    fn met_by_circle(&self, c: &Circle) -> Option<[Point3; 2]> {
+        let (centre, axis, r) = (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm());
+        let steep = self.normal - axis * self.normal.dot(axis);
+        let (sine, to) = steep.length_and_unit()?;
+        let to = Vec3::from(to);
+        let off = (self.start - centre).dot(self.normal) / sine;
+        let half = ((r - off) * (r + off)).max(0.0).sqrt();
+        // (written so that a not-a-number is no point)
+        if !(sine >= 0.5 && half >= 1e-3 * r) {
+            return None;
+        }
+        let across = axis.cross(to) * half;
+        let foot = centre + to * off;
+        Some([foot - across, foot + across])
+    }
+
     /// The part of the line between `ends` that lies in the strip or within its tolerance of it,
     /// each end along the edge and into the face.
     fn within(&self, ends: [Point3; 2]) -> Option<[[f64; 2]; 2]> {
@@ -223,7 +271,7 @@ enum CutBy {
 
 /// A piece of a body's outline in a strip's plane.
 struct InPlane {
-    /// `None` for a flat face's own line through the plane, which is no edge.
+    /// `None` for a face's own line through the plane, which is no edge.
     curve: Option<(Curve, Extent1d)>,
     ends: [Point3; 2],
     straight: bool,
@@ -728,8 +776,9 @@ fn circles_meet((c, r): ([f64; 2], f64), (d, q): ([f64; 2], f64), tol: f64) -> V
 /// The edges of `body` in the strip's plane that its box meets, their corners added to `cuts`
 /// (and the sides and the middle of a circle, where a line in from the edge touches it and where its
 /// way in from the edge turns), with the corners of the edges that stand on the plane and where
-/// straight ones pass through it. A flat face that passes through the plane is outlined there by a
-/// line, all of which is given ([`Strip::cut_by`]): the places past the face's own ends are places
+/// straight ones and circles pass through it. A flat face that passes through the plane is outlined there by a
+/// line, all of which is given ([`Strip::cut_by`]), and a cylinder along the plane by two
+/// ([`Strip::cut_by_cylinder`]): the places past the face's own ends are places
 /// where nothing changes. And whether the body passes through the plane in the strip any other
 /// way, so its outline there is not all known, and whether a curved edge there is no circle, whose
 /// turns are not cut at.
@@ -761,22 +810,25 @@ fn in_plane(body: &Brep, strip: &Strip, cuts: &mut Vec<f64>) -> (Vec<InPlane>, b
         if strip.misses(&c) || !(off(&c, 1.0) && off(&c, -1.0)) {
             continue;
         }
-        let Surface::Plane(plane) = f.surface() else {
-            through = true;
-            continue;
+        let lines = match f.surface() {
+            Surface::Plane(plane) => [strip.cut_by(plane), CutBy::Misses],
+            Surface::Cylinder(c) => strip.cut_by_cylinder(c).unwrap_or([CutBy::Unclear; 2]),
+            _ => [CutBy::Unclear; 2],
         };
-        match strip.cut_by(plane) {
-            CutBy::Misses => {}
-            CutBy::Line(ends) => {
-                cuts.extend(ends.map(|p| strip.place(p)[0]));
-                out.push(InPlane {
-                    curve: None,
-                    ends,
-                    straight: true,
-                    circle: None,
-                });
+        for line in lines {
+            match line {
+                CutBy::Misses => {}
+                CutBy::Line(ends) => {
+                    cuts.extend(ends.map(|p| strip.place(p)[0]));
+                    out.push(InPlane {
+                        curve: None,
+                        ends,
+                        straight: true,
+                        circle: None,
+                    });
+                }
+                CutBy::Unclear => through = true,
             }
-            CutBy::Unclear => through = true,
         }
     }
     for edge in body.edges() {
@@ -812,10 +864,18 @@ fn in_plane(body: &Brep, strip: &Strip, cuts: &mut Vec<f64>) -> (Vec<InPlane>, b
                     Point3::new(b.x.lo, b.y.lo, b.z.lo),
                     Point3::new(b.x.hi, b.y.hi, b.z.hi),
                 );
-                through |= c.is_none_or(|b| {
+                let passes = c.is_none_or(|b| {
                     let c = corners(b);
                     off(&c, 1.0) && off(&c, -1.0)
                 });
+                if passes {
+                    let met = match curve {
+                        Curve::Circle(c) => strip.met_by_circle(c),
+                        _ => None,
+                    };
+                    through |= met.is_none();
+                    cuts.extend(met.into_iter().flatten().map(|p| strip.place(p)[0]));
+                }
             }
             continue;
         }

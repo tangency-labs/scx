@@ -390,6 +390,7 @@ fn joined(
             .collect();
         if let Some(m) = filled.made.iter().find(|m| of_bar.contains(&m.face)) {
             made.push(MadeFace {
+                wedge: None,
                 face: f.id(),
                 edge: w.edge,
                 chain: 0,

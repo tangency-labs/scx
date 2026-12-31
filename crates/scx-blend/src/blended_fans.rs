@@ -72,9 +72,19 @@ pub(crate) struct Touch {
     edges: Vec<EdgeId>,
 }
 
+impl Touch {
+    /// The edge `split` parted, with an end `vertex` of it.
+    pub(crate) fn new(vertex: VertexId, split: &scx_local::TouchSplit) -> Self {
+        Self {
+            vertex,
+            edges: split.edges.clone(),
+        }
+    }
+}
+
 impl Split {
     /// `before`, then the edit of its body that gave `done`.
-    fn then(before: Option<Self>, done: Done<scx_local::NoItems>) -> Self {
+    pub(crate) fn then(before: Option<Self>, done: Done<scx_local::NoItems>) -> Self {
         match before {
             None => Self {
                 body: done.body,
@@ -92,7 +102,7 @@ impl Split {
 }
 
 /// Runs `f` on a budget of its own, whose work is noted however `f` ends.
-fn paid<T>(
+pub(crate) fn paid<T>(
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Budget, &Stop) -> Result<T, InsertError>,
 ) -> Result<T, InsertError> {
@@ -110,7 +120,7 @@ fn pay(budget: &mut Budget, stop: &Stop, items: usize) -> Result<(), InsertError
 
 /// `cause` of a split or a join at `vertex`: a stop and a spent budget as themselves, which no retry
 /// of the blend may take for a refusal.
-fn fans(vertex: VertexId, cause: LocalError, cx: &Cx<'_>) -> InsertError {
+pub(crate) fn fans(vertex: VertexId, cause: LocalError, cx: &Cx<'_>) -> InsertError {
     match cause.kind() {
         ErrorKind::Cancelled => InsertError::Stopped,
         ErrorKind::Exhausted => InsertError::Exhausted(Exhausted {
@@ -204,14 +214,12 @@ pub(crate) fn split(
         let points: Vec<Point3> = (split.made.iter())
             .filter_map(|&v| split.done.body.vertex(v).map(Vertex::point))
             .collect();
+        let touch = Touch::new(vertex, &split);
         done.extend(split.made);
         let next = Split::then(out.take(), split.done);
         let s = out.insert(next);
         s.points.extend(points);
-        s.touches.push(Touch {
-            vertex,
-            edges: split.edges,
-        });
+        s.touches.push(touch);
     }
     for &e in asks.iter().flat_map(|a| &a.edges) {
         let ends = match body.edge(e) {
@@ -474,6 +482,69 @@ fn after(said: Report<NoItems>, from: &Brep, joined: &Done<scx_local::NoItems>) 
     said
 }
 
+/// `body` without those of `edges` that one face alone has left, on both sides: it stood on the touch
+/// (a side that a pocket's corner lies on), and runs on across it. The ends no edge is left at go too, and
+/// two edges of one line that met there are one. `None` where there is none.
+///
+/// # Errors
+///
+/// A spent budget, a stop, and a body that does not finish.
+fn across(
+    body: &Brep,
+    edges: &[EdgeId],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<scx_local::NoItems>>, InsertError> {
+    let doc = *cx.doc;
+    let proofs = cx.settings.proofs;
+    paid(cx, |budget, stop| {
+        pay(budget, stop, edges.len())?;
+        let bare: BTreeSet<EdgeId> = (edges.iter())
+            .filter_map(|&e| body.edge(e))
+            .filter(|e| e.is_bare_slit())
+            .map(scx_brep::Edge::id)
+            .collect();
+        if bare.is_empty() {
+            return Ok(None);
+        }
+        let faces: BTreeSet<FaceId> = (bare.iter())
+            .filter_map(|&e| body.edge(e))
+            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+            .collect();
+        let uses = |f: &FaceId| {
+            let loops = body.face(*f).map(|f| f.loops().map(|l| l.uses().len()));
+            loops.map_or(0, Iterator::sum::<usize>)
+        };
+        pay(budget, stop, faces.iter().map(uses).sum())?;
+        let mut draft = body.edit();
+        let gone = draft.take_out_slits(bare, body.resolution().zone());
+        if gone.is_empty() {
+            return Ok(None);
+        }
+        let ends: BTreeSet<VertexId> = (gone.iter())
+            .filter_map(|&e| body.edge(e))
+            .flat_map(scx_brep::Edge::ends)
+            .collect();
+        for v in ends {
+            match draft.vertex(v).map_or(0, |v| v.edges().count()) {
+                0 => {
+                    draft.remove_vertex(v);
+                }
+                2 => {
+                    let join = draft.join_curves_at_fitting(v, &doc, proofs, budget, stop);
+                    if join.is_err() {
+                        // two that are not of one curve stay two; a spent budget and a stop end it
+                        pay(budget, stop, 0)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (made, changes) =
+            (draft.finish(&doc)).map_err(|u| InsertError::Finish(Box::new(u.cause), None))?;
+        Ok(Some(Done::new(made, changes, Report::empty(budget.used()))))
+    })
+}
+
 /// `blended`, the blend of `split`'s body, with the edges of each touch joined, and then its
 /// vertices still at one of the points split into the first of them there (module docs), its
 /// changes composed after `split`'s. The steps share one budget; what the blend said of what is still
@@ -501,34 +572,46 @@ pub(crate) fn join(
     // they and the searches between them charge, counted once at the end
     let mut said = done.report;
     let mut body = done.body;
-    // perf: the blend's changes read once, and a touch the blend took one side of read at its ends
+    // perf: the blend's changes read once; a touch the blend took one side of is read at its ends below
     let sides = if touches.is_empty() {
         Vec::new()
     } else {
         cx.metered(&mut left, |cx| {
             paid(cx, |budget, stop| {
-                let sides = now(&touches, &done.changes, &body, budget, stop)?;
-                for (t, sides) in touches.iter().zip(&sides) {
-                    if sides.iter().any(Vec::is_empty)
-                        && grazes(&body, &sides.concat(), budget, stop)?
-                    {
-                        return Err(InsertError::Fans {
-                            vertex: t.vertex,
-                            cause: scx_local::FanRefusal::Grazes.into(),
-                        });
-                    }
-                }
-                Ok(sides)
+                now(&touches, &done.changes, &body, budget, stop)
             })
         })?
     };
     let mut changes = before.then(done.changes, &body, |o| o);
+    // what the touches' sides have left
+    let mut stay: Vec<EdgeId> = Vec::new();
     // no touch has an edge of another's, so joining one leaves the others' edges as they are
     for (t, sides) in touches.iter().zip(sides) {
         let joined = cx.metered(&mut left, |cx| {
             scx_local::join_touching_edges(&body, &sides.concat(), cx)
                 .map_err(|cause| fans(t.vertex, cause, cx))
         })?;
+        let mut edges = sides.concat();
+        for cut in joined.iter().flat_map(|j| &j.changes.edges.split) {
+            edges.extend(&cut.pieces);
+        }
+        // read once the sides that still have an edge are one: they touch each other as before
+        if sides.iter().any(Vec::is_empty) {
+            let on = joined.as_ref().map_or(&body, |j| &j.body);
+            let beside = cx.metered(&mut left, |cx| {
+                paid(cx, |budget, stop| {
+                    pay(budget, stop, edges.len())?;
+                    grazes(on, &edges, budget, stop)
+                })
+            })?;
+            if beside {
+                return Err(InsertError::Fans {
+                    vertex: t.vertex,
+                    cause: scx_local::FanRefusal::Grazes.into(),
+                });
+            }
+        }
+        stay.extend(edges);
         if let Some(joined) = joined {
             said = after(said, &body, &joined);
             changes = changes.then(joined.changes, &joined.body, |o| o);
@@ -556,6 +639,11 @@ pub(crate) fn join(
             changes = changes.then(joined.changes, &joined.body, |o| o);
             body = joined.body;
         }
+    }
+    if let Some(joined) = cx.metered(&mut left, |cx| across(&body, &stay, cx))? {
+        said = after(said, &body, &joined);
+        changes = changes.then(joined.changes, &joined.body, |o| o);
+        body = joined.body;
     }
     // one raise of each entity, the joins' own among them
     let said = crate::insert::retold(said, &body, &Changes::default(), &body);

@@ -15,7 +15,9 @@
 //!
 //! **After.** A kept face whose net is the definition's closed form (a revolution or an
 //! extrusion of a line or conic, a screw with no approximation: the net is the definition to
-//! the rounding of its control data) is put back on its procedural surface. A fitted net (a
+//! the rounding of its control data) is put back on its procedural surface, unless the edit took the
+//! face past the end of what that surface is defined over (row `PF12664`, [`runs_past`]): it keeps
+//! the net, which was carried on and is as exact there. A fitted net (a
 //! sweep along a path, a screw's approximation, a surface in a volume, an offset, a draft
 //! wall) is within [`Procedural::bound`] of the definition, not on it: the face keeps the net,
 //! as the pin's B-spline does, and the operation owes [`Owed::FitNetRead`] (the proof that the
@@ -26,8 +28,14 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Entity, FaceId, FinishCause};
+use scx_curve::CurveError;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_surface::{Definition, Motion, NetProof, Procedural, Surface};
+
+use crate::{LocalDefect, LocalError};
 
 /// A face to read on its net.
 #[derive(Debug, Clone, Copy)]
@@ -64,6 +72,38 @@ fn fitted(p: &Procedural) -> bool {
         },
         _ => true,
     }
+}
+
+/// Whether `face`, an edit of a face on `own`'s net, runs past a side of what `own` is defined over
+/// (a barrel's wall whose end was moved out: the arc turned ends where it was drawn). By more than
+/// the extent is read to ([`scx_brep::Face::uv_enclosure_within`], a thousandth of [`READ`]): a side
+/// that stayed is the domain's own, to its rounding.
+///
+/// The work charged is the extent's search, a cell a unit.
+///
+/// # Errors
+///
+/// [`CurveError::Exhausted`] and [`CurveError::Stopped`] from `budget` and `stop`.
+fn runs_past(
+    own: &Surface,
+    face: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CurveError> {
+    /// Of the greater of 1 and the domain's largest parameter.
+    const READ: f64 = 1e-9;
+    let Some(over) = face.uv_enclosure_within(budget, stop)? else {
+        return Ok(false);
+    };
+    let past = |d: ParamDomain, e: Extent1d| match d {
+        ParamDomain::Bounded(b) => {
+            let read = READ * b.min().abs().max(b.max().abs()).max(1.0);
+            e.min() < b.min() - read || e.max() > b.max() + read
+        }
+        _ => false,
+    };
+    let d = own.domain();
+    Ok(past(d.u, over.x_interval()) || past(d.v, over.y_interval()))
 }
 
 /// `picks` put on their nets; `None` where none is on a procedural surface, or one has a net that
@@ -140,28 +180,39 @@ impl Read {
     }
 
     /// `done`, the edit of [`Read::body`], with the faces not `asked` put back on their own
-    /// surfaces where their nets were closed forms, and [`Owed::FitNetRead`] recorded where a
-    /// fitted net stays. Every id of `done` stands; some surfaces change.
+    /// surfaces where their nets were closed forms and the face ends within them, and [`Owed::FitNetRead`] recorded where a
+    /// fitted net stays. Every id of `done` stands; some surfaces change. What each such face covers is
+    /// read on a budget of its own, and that work is added to its report.
     ///
     /// # Errors
     ///
-    /// Why the body with the surfaces put back did not finish.
+    /// Why the body with the surfaces put back did not finish
+    /// ([`LocalDefect::Finish`](crate::LocalDefect::Finish)); [`LocalError::Stopped`], and the budget's exhaustion, of that kind.
     pub fn back<K>(
         self,
         asked: impl Fn(FaceId) -> bool,
         done: Done<K>,
         cx: &mut Cx<'_>,
-    ) -> Result<Done<K>, FinishCause> {
+    ) -> Result<Done<K>, LocalError> {
         let mark = cx.scratch.owed_mark();
         let faces = &done.changes.faces;
         let mut draft = done.body.edit();
-        for (f, own) in self.own {
-            let gone = faces.split_of(f).is_some() || faces.removed.binary_search(&f).is_ok();
-            if !gone && !asked(f) && !self.fitted.contains(&f) {
-                draft.edit_face(f, |r| r.surface = own);
+        let read = cx.own_budget(|budget, cx| {
+            for (f, own) in self.own {
+                let gone = faces.split_of(f).is_some() || faces.removed.binary_search(&f).is_ok();
+                if gone || asked(f) || self.fitted.contains(&f) {
+                    continue;
+                }
+                let Some(face) = done.body.face(f) else {
+                    continue;
+                };
+                if !runs_past(&own, face, budget, cx.stop)? {
+                    draft.edit_face(f, |r| r.surface = own);
+                }
             }
-        }
-        let (body, changes) = draft.finish(cx.doc).map_err(|un| un.cause)?;
+            Ok::<_, LocalError>(budget.used())
+        })?;
+        let (body, changes) = (draft.finish(cx.doc)).map_err(|un| LocalDefect::Finish(un.cause))?;
         // sampled: a face on a fitted net is within its bound of the definition, not on it
         // (Owed::FitNetRead; the pin's B-spline base is its net).
         for &f in &self.fitted {
@@ -174,6 +225,7 @@ impl Read {
                 .then(done.changes, &done.body, |o| o)
                 .then(changes, &body, |o| o);
         let mut out = Done::new(body, changes, done.report);
+        out.report.work += read;
         out.settle(cx.scratch, mark);
         Ok(out)
     }

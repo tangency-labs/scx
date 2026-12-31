@@ -3,7 +3,7 @@
 //!
 //! [`edge_faces_along`] tells which of an edge's two faces a direction points out of, the
 //! face a one-sided chamfer measures along when the caller gives a direction instead of a
-//! face.
+//! face, and [`wedge_faces_along`] the same of one wedge of an edge that more than two share.
 //!
 //! [`sides_kept_along_chains`] keeps that choice on one side along a tangent chain of edges
 //! (the pin's `chamfer_side::sides_kept_along_chains`, #24995), so a chamfer's sizes never
@@ -12,10 +12,11 @@
 use std::collections::BTreeMap;
 
 use scx_bodyq::{Turn, turn_at};
-use scx_brep::{Brep, EdgeId, FaceId, FaceSide, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, FaceSide, Fin, UseGeom, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 
 use crate::TraceError;
 use crate::chain::{curve_of, read};
@@ -39,6 +40,63 @@ pub fn edge_faces_along(
     stop: &Stop,
 ) -> Result<[(FaceId, f64); 2], TraceError> {
     Ok(outward(body, edge, budget, stop)?.map(|(face, n)| (face, n.dot(dir))))
+}
+
+/// [`edge_faces_along`] for one wedge of an edge that more than two faces share: the faces of its two
+/// `uses` ([`crate::Wedge::uses`], in either order), each with its outward unit normal at the edge's
+/// middle dotted with `dir`, in the same order. Of an edge of two faces its two uses give what
+/// [`edge_faces_along`] gives. It does not ask whether the uses bound a wedge: the blend does. The
+/// work is a walk over the edge's uses and those of the two faces, and two normals.
+///
+/// # Errors
+///
+/// [`TraceError::NoEdge`], [`TraceError::Collapsed`], [`TraceError::NotTwoFaces`] where the uses are not
+/// two of the edge's, [`TraceError::NoFoot`] where a face's normal is not found,
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`].
+pub fn wedge_faces_along(
+    body: &Brep,
+    edge: EdgeId,
+    uses: [Fin; 2],
+    dir: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[(FaceId, f64); 2], TraceError> {
+    let (_, [a, b]) = curve_of(body, edge)?;
+    let mid = 0.5 * (a + b);
+    let e = body.edge(edge).ok_or(TraceError::NoEdge { edge })?;
+    stop.check()?;
+    budget.charge(2 + e.fins().len() as u64)?;
+    let not_two = TraceError::NotTwoFaces { edge };
+    if uses[0] == uses[1] || !uses.iter().all(|u| e.fins().any(|f| f == *u)) {
+        return Err(not_two);
+    }
+    // a use is found among its face's loops
+    for (i, u) in uses.iter().enumerate() {
+        if i == 0 || u.face != uses[0].face {
+            let face = body.face(u.face).ok_or(not_two)?;
+            crate::picked_wedge::uses_paid::<TraceError>(face, budget, stop)?;
+        }
+    }
+    // the outward normal, and whether the use, seen from outside, runs against the edge
+    let read = |fin: Fin| -> Result<(FaceId, f64, bool), TraceError> {
+        let on = (e.uses_on(|f| f.id() == fin.face).find(|u| u.fin() == fin)).ok_or(not_two)?;
+        let lost = TraceError::NoFoot {
+            edge,
+            face: fin.face,
+        };
+        let UseGeom::Pcurve { curve, .. } = on.geom() else {
+            return Err(lost);
+        };
+        let n = (on.face().surface()).normal(curve.point(mid), [Approach::Above; 2]);
+        let n = n.ok_or(lost)?.as_vec();
+        let inward = on.face().shell(FaceSide::Front).region().is_solid();
+        let n = if inward { -n } else { n };
+        let runs_with = (fin.sense == Sense::Forward) != inward;
+        Ok((fin.face, n.dot(dir), runs_with))
+    };
+    let [a, b] = [read(uses[0])?, read(uses[1])?];
+    let [a, b] = if a.2 && !b.2 { [b, a] } else { [a, b] };
+    Ok([(a.0, a.1), (b.0, b.1)])
 }
 
 /// The two faces of `edge`, each with its outward unit normal at the edge's middle (the pin's

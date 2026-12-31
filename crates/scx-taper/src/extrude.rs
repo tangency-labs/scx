@@ -34,12 +34,12 @@
 //! no edge. Two walls whose tops ran along each other share that edge, a ridge.
 
 use core::f64::consts::TAU;
-use scx_brep::op::{Cx, Warning};
+use scx_brep::op::{Cx, Mm, Warning, WarningKind};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, Entity, FaceId, Fin, VertexId, pinched};
 use scx_curve::{Circle, Curve, Parabola};
 use scx_make::{Defect, Made, Span};
 use scx_num::extent1d::Extent1d;
@@ -62,6 +62,9 @@ use crate::writer::Writer;
 
 mod ended;
 mod general;
+mod tips;
+
+use tips::Tips;
 
 /// The taper: the walls' angle from the frame's z axis, radians, positive leaning inward
 /// (the region narrows toward the span's end) and negative outward, as the pin signs it;
@@ -103,11 +106,13 @@ pub struct TaperFaces {
     /// Each place where the extrusion, or an opening through it, ends short of the span's
     /// end because its walls meet ([`WarningKind::EndedShort`](scx_brep::op::WarningKind),
     /// row `PF7500`), or the one where they meet just at it and leave it no face
-    /// ([`WarningKind::FaceUsedUp`](scx_brep::op::WarningKind)): empty where all of it gets there.
+    /// ([`WarningKind::FaceUsedUp`](scx_brep::op::WarningKind)); and each vertex at which the body touches
+    /// itself alone ([`WarningKind::Pinched`]), where loops of the region, or of the section on
+    /// its way, touch. Empty where there is neither.
     pub warnings: Vec<Warning>,
 }
 
-/// The places it ends short ([`scx_make::Record`]).
+/// The places it ends short or touches itself ([`scx_make::Record`]).
 impl scx_make::Record for TaperFaces {
     fn warnings(&self) -> &[Warning] {
         &self.warnings
@@ -160,8 +165,9 @@ pub fn span_along(frame: &Frame, direction: Vec3, distance: Length) -> Result<Sp
 ///   the end; [`TaperRefusal::Rim`] where one ends so close to its fold that its rim is not
 ///   established to turn gently enough for an edge.
 /// - Unsupported: [`TaperUnsupported::CornerParts`] where a corner [`Corner::Extend`]
-///   continues parts below the end; [`TaperUnsupported::Past`] where walls meet and the
-///   section at the event makes no regions (a hole touching the outer loop at a point);
+///   continues parts below the end, or corners out of one point are neither one at the end
+///   nor a resolution apart; [`TaperUnsupported::Past`] where walls meet and the
+///   section at the event makes no regions (a meet the arrangement cannot settle);
 ///   [`TaperUnsupported::GeneralCurve`] for a segment the build cannot place;
 ///   [`TaperUnsupported::Seam`] where the SSI has no closed form for a seam, or, in a region
 ///   with ellipse arcs or cubics, at a joint neither smooth nor two lines;
@@ -295,6 +301,9 @@ fn drafted(
     // taper does (`prism::read`, #23378, #23598).
     let read = region.lines_within(floor.mm());
     let region = &read;
+    // PF10945: its walls in the planes of both ends, as the straight extrusion asks
+    scx_make::stands_at(core::slice::from_ref(region), frame, [start, end], cx)
+        .map_err(TaperError::Straight)?;
     let place = Place::of(frame, start, if end > start { 1.0 } else { -1.0 });
     let tol = floor.mm();
     if core::iter::once(region.outer())
@@ -328,10 +337,27 @@ fn drafted(
     cx.scratch.note_charged(budget.used());
     let stages = stages?;
     let mut b = Build::new(doc, place, draft.slope(), apart, tol)?;
-    let faces = b.staged(frame, start, &stages)?;
-    Ok(Made {
-        body: b.w.finish()?,
-        faces,
+    let mut faces = b.staged(frame, start, &stages)?;
+    let body = b.w.finish()?;
+    if stages.iter().any(|s| !s.region.pinches().is_empty()) {
+        faces.warnings.extend(touches(&body));
+        faces.warnings.sort();
+    }
+    Ok(Made { body, faces })
+}
+
+/// Each vertex at which `body` touches itself alone, as Booleans say it
+/// ([`WarningKind::Pinched`]): two holes drawn touching that open into each other part the
+/// start face's material there.
+pub(crate) fn touches(body: &Brep) -> impl Iterator<Item = Warning> + '_ {
+    pinched(body).into_iter().filter_map(|t| {
+        let p = body.vertex(t.vertex)?.point();
+        Some(Warning {
+            entity: Entity::Vertex(t.vertex),
+            kind: WarningKind::Pinched {
+                at: [p.x, p.y, p.z].map(Mm::new),
+            },
+        })
     })
 }
 
@@ -386,6 +412,10 @@ struct Stage {
     /// The offset and its plan; `None` for a stage at the span's end itself (an event
     /// within the resolution of the end), only a cap.
     off: Option<(Offset, Vec<PlanRing>)>,
+    /// The joints of each ring of the plan at `h_top`.
+    joints: Vec<Vec<Point2>>,
+    /// Those of them that are one corner there, below a cap or an event.
+    tips: Tips,
     h0: f64,
     h_top: f64,
     top: Top,
@@ -425,6 +455,8 @@ fn plan(
             stages.push(Stage {
                 region: r,
                 off: None,
+                joints: Vec::new(),
+                tips: Tips::default(),
                 h0,
                 h_top: 0.0,
                 top: Top::Cap,
@@ -476,9 +508,36 @@ fn plan(
             _ => (rest, Top::Cap),
         };
         let pl = off.plan();
+        let joints = off
+            .joints_at(h_top)
+            .map_err(|_| TaperError::Defect(TaperDefect::Plan))?;
+        let tips = match top {
+            Top::Close(_) => Tips::default(),
+            Top::Cap | Top::Event => {
+                let at = tips::Top {
+                    region: &r,
+                    rings: &pl,
+                    joints: &joints,
+                    slope: draft.slope(),
+                    capped: matches!(top, Top::Cap),
+                    h: h_top,
+                    h0,
+                    place,
+                    res: r.resolution(),
+                };
+                Tips::of(&at, budget, cx.stop).map_err(|e| {
+                    e.renamed(
+                        |a| origin(&stages, parent.as_ref(), a),
+                        |a| origin(&stages, parent.as_ref(), a),
+                    )
+                })?
+            }
+        };
         stages.push(Stage {
             region: r,
             off: Some((off, pl)),
+            joints,
+            tips,
             h0,
             h_top,
             top,
@@ -533,6 +592,21 @@ const fn segment_ref(li: usize, k: usize) -> SegmentRef {
     }
 }
 
+/// A cap's loops from its region's, each segment's rims (`loops[l][k]`): loops that touch are
+/// one, along the region's walks ([`Region::walks`]), since a face's loops share no vertex.
+fn walked(
+    region: &Region,
+    loops: &[Vec<Vec<(EdgeId, Sense)>>],
+) -> Result<Vec<Vec<(EdgeId, Sense)>>, TaperError> {
+    let rims = |at: &SegmentRef| loops.get(loop_index(at.in_loop))?.get(at.segment);
+    let along = |walk: Vec<SegmentRef>| walk.iter().map(rims).collect::<Option<Vec<_>>>();
+    let walks = region.walks().into_iter().map(along);
+    walks
+        .map(|w| Some(w?.into_iter().flatten().copied().collect()))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(TaperError::Defect(TaperDefect::Plan))
+}
+
 /// A stage's piece that is a whole circle given ([`Segment::Circle`]), alone in its ring.
 fn whole_circle_piece(st: &Stage, at: PlanRef) -> Option<&PlanPiece> {
     let ring = st.off.as_ref()?.1.get(at.ring)?;
@@ -554,6 +628,9 @@ fn whole_circle_piece(st: &Stage, at: PlanRef) -> Option<&PlanPiece> {
 /// of that face, so all of them are seamed at the first vertex of that event on the
 /// circle from its own seam in its sense, the vertex the arcs above start from. A seam
 /// anywhere else would end inside the joined face and leave it a loop round the cone. A
+/// circle that reaches another wall in one point is seamed there too (the stage above goes
+/// round it from that point and back). A circle drawn touching another loop is seamed at the
+/// touch, which is a vertex of both. A
 /// circle never parted keeps its own seam, unless its chain ends in a stage at the span's
 /// end (only a cap, its circle seamed afresh): then the chain takes the cap's seam, so the
 /// last band's top rim is the cap's whole edge. Circles not given here keep their own.
@@ -561,6 +638,11 @@ fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, Segme
     let mut out = BTreeMap::new();
     for (si, st) in stages.iter().enumerate() {
         let Some((_, plan)) = &st.off else { continue };
+        // the loops that meet another at a pinch
+        let touching: BTreeSet<LoopId> = (0..st.region.pinches().len())
+            .flat_map(|k| st.region.pinch_rays(k))
+            .map(|(s, _)| s.in_loop)
+            .collect();
         for ring in 0..plan.len() {
             let Some(root) = whole_circle_piece(st, PlanRef { ring, piece: 0 }) else {
                 continue;
@@ -573,6 +655,8 @@ fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, Segme
             else {
                 continue;
             };
+            // drawn touching another loop: the touch is its vertex at every height
+            let pinned = touching.contains(&root.source.in_loop);
             // the chain of stages the circle passes whole, up to the first that parts it
             let mut chain = vec![(si, root.source)];
             let mut cur = (si, PlanRef { ring, piece: 0 }, root);
@@ -621,6 +705,20 @@ fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, Segme
                 // passed whole: on to the child stage's piece on that circle
                 let Some((ci, src)) = next else { break };
                 let Some(child) = stages.get(ci) else { break };
+                if pinned && child.off.is_none() {
+                    chain.push((ci, src));
+                    break;
+                }
+                // it goes on from one point round to it, where another wall has reached it
+                let goes_round = child.off.as_ref().and_then(|(_, pl)| {
+                    let of = |p: &&PlanPiece| p.source == src && p.end.is_some();
+                    let piece = pl.iter().flat_map(|r| &r.pieces).find(of)?;
+                    Some(piece.base?.start())
+                });
+                if let Some(from) = goes_round {
+                    parted = Some((c, vec![from]));
+                    break;
+                }
                 if child.off.is_none() {
                     // a stage at the span's end, only its cap: the cap's rim is the child's
                     // circle as given (seamed afresh), so the whole chain takes its seam
@@ -662,6 +760,7 @@ fn whole_seams(stages: &[Stage], slope: f64, tol: f64) -> BTreeMap<(usize, Segme
                     Vec2::new(q.x - c.x, q.y - c.y).normalized()
                 })
                 .or(capped)
+                .filter(|_| !pinned)
                 .unwrap_or(own);
             for k in chain {
                 out.insert(k, seam);
@@ -680,6 +779,14 @@ enum Closing {
 struct RingIn<'a> {
     pieces: &'a [PlanPiece],
     tops: &'a [Point2],
+    /// Each joint's corner at the top, where it stands for several ([`Tips`]).
+    corners: Vec<Option<usize>>,
+}
+
+impl RingIn<'_> {
+    fn corner(&self, joint: usize) -> Option<usize> {
+        self.corners.get(joint).copied().flatten()
+    }
 }
 
 /// Where a point of the region at a height lands in space.
@@ -756,6 +863,9 @@ struct Build<'d> {
     /// Each whole circle's seam, by stage and segment of its region, planned before
     /// anything is written ([`whole_seams`]).
     seams: BTreeMap<(usize, SegmentRef), UnitVec2>,
+    /// The edge up to each corner that stands for several, by its stage, and the sense of a use
+    /// up it ([`Tips`]).
+    shared: BTreeMap<(usize, usize), (EdgeId, Sense)>,
 }
 
 /// A wall band: its stage, ring and piece; its face; whether a corner rule inserted the
@@ -803,6 +913,7 @@ impl<'d> Build<'d> {
             owed: Vec::new(),
             stage: 0,
             seams: BTreeMap::new(),
+            shared: BTreeMap::new(),
         })
     }
 }
@@ -855,13 +966,14 @@ impl Build<'_> {
                     }
                 }
             }
-            let Some((off, plan)) = &st.off else {
+            let Some((_, plan)) = &st.off else {
                 // A stage at the span's end itself: only its cap.
                 let loops = core::iter::once(st.region.outer())
                     .chain(st.region.holes())
-                    .map(|l| self.loop_rims(l.segments(), below))
+                    .enumerate()
+                    .map(|(li, l)| self.loop_rims(li, l.segments(), below))
                     .collect::<Result<Vec<_>, _>>()?;
-                let (_, end) = self.caps(None, loops, false)?;
+                let (_, end) = self.caps(None, walked(&st.region, &loops)?, false)?;
                 ends.extend(end);
                 continue;
             };
@@ -869,15 +981,16 @@ impl Build<'_> {
                 Top::Close(c) => Some(c),
                 Top::Cap | Top::Event => None,
             };
-            let tops = off
-                .joints_at(st.h_top)
-                .map_err(|_| TaperError::Defect(TaperDefect::Plan))?;
             let rings: Vec<RingIn<'_>> = plan
                 .iter()
-                .zip(&tops)
-                .map(|(r, t)| RingIn {
+                .zip(&st.joints)
+                .enumerate()
+                .map(|(ring, (r, t))| RingIn {
                     pieces: &r.pieces,
                     tops: t,
+                    corners: (0..t.len().max(1))
+                        .map(|j| st.tips.corner((ring, j)))
+                        .collect(),
                 })
                 .collect();
             if rings.len() != plan.len()
@@ -887,7 +1000,7 @@ impl Build<'_> {
             {
                 return Err(TaperError::Defect(TaperDefect::Plan));
             }
-            let top_v = self.top_vertices(&rings, closing, above)?;
+            let top_v = self.top_vertices(&rings, st.tips.places(), closing, above)?;
             let mut base_at: BTreeMap<(u64, u64), VertexId> = BTreeMap::new();
             let mut bottoms = Vec::with_capacity(rings.len());
             let mut top_loops = Vec::with_capacity(rings.len());
@@ -903,7 +1016,16 @@ impl Build<'_> {
                 bottoms.push(bottom);
                 top_loops.push(upper);
             }
-            short.extend(self.ended(stages, si, &tops, &top_v));
+            // the rings of loops that touch and part as they rise are the loops' own
+            if si == 0 && !st.region.pinches().is_empty() && self.slope < 0.0 {
+                let each = |l: Vec<(EdgeId, Sense)>| l.into_iter().map(|u| vec![u]).collect();
+                let loops: Vec<Vec<_>> = bottoms.into_iter().map(each).collect();
+                bottoms = walked(&st.region, &loops)?;
+            }
+            short.extend(self.ended(stages, si, &st.joints, &top_v));
+            if matches!(st.top, Top::Cap) && st.tips.joins_rings() {
+                top_loops = self.go_on(&st.tips, &rings, &top_v, &top_loops)?;
+            }
             let (sf, end) = self.caps(
                 (si == 0).then_some(bottoms),
                 top_loops,
@@ -918,6 +1040,7 @@ impl Build<'_> {
         let warnings = ended::said(short, !ends.is_empty(), self.slope, self.apart, self.tol);
         let joined = self.join_bands(stages, &bands)?;
         let face = |f: FaceId| joined.get(&f).copied().unwrap_or(f);
+        self.order_shared(stages, &bands, face)?;
         let region = &stages
             .first()
             .ok_or(TaperError::Defect(TaperDefect::Plan))?
@@ -975,23 +1098,36 @@ impl Build<'_> {
         Ok(v)
     }
 
-    /// A loop's rims at height 0 of a stage at the span's end, on the vertices of the event
-    /// `below`, along the loop.
+    /// The rims of the loop `li` at height 0 of a stage at the span's end, on the vertices of
+    /// the event `below`, along the loop: each segment's.
     fn loop_rims(
         &mut self,
+        li: usize,
         segs: &[Segment],
         below: Option<usize>,
-    ) -> Result<Vec<(EdgeId, Sense)>, TaperError> {
+    ) -> Result<Vec<Vec<(EdgeId, Sense)>>, TaperError> {
         let ev = below.ok_or(TaperError::Defect(TaperDefect::Plan))?;
         let at = SegmentRef {
             in_loop: LoopId::Outer,
             segment: 0,
         };
-        let mut out = Vec::new();
-        for s in segs {
+        let mut out = Vec::with_capacity(segs.len());
+        for (k, s) in segs.iter().enumerate() {
+            let s = match (*s, self.seams.get(&(self.stage, segment_ref(li, k)))) {
+                (
+                    Segment::Circle {
+                        centre,
+                        radius,
+                        sense,
+                        ..
+                    },
+                    Some(&seam),
+                ) => Segment::circle_from(centre, radius, seam, sense),
+                (s, _) => s,
+            };
             let a = self.shared_vertex(ev, s.start(), 0.0)?;
             let b = self.shared_vertex(ev, s.end(), 0.0)?;
-            out.extend(self.rims(s, 0.0, [a, b], at, Some(ev))?);
+            out.push(self.rims(&s, 0.0, [a, b], at, Some(ev))?);
         }
         Ok(out)
     }
@@ -1061,6 +1197,7 @@ impl Build<'_> {
         if stages.len() < 2 {
             return Ok(out);
         }
+        let shared: BTreeSet<EdgeId> = self.shared.values().map(|e| e.0).collect();
         let index: BTreeMap<(usize, usize, usize), usize> =
             bands.iter().enumerate().map(|(i, b)| (b.0, i)).collect();
         let mut up: Vec<usize> = (0..bands.len()).collect();
@@ -1137,11 +1274,11 @@ impl Build<'_> {
                     }
                 }
             }
-            // An edge between two bands goes; a whole circle's seam, used both ways by its
+            // An edge between two bands goes, unless other walls stand on it too; a whole circle's seam, used both ways by its
             // one band, stays (PF3212: the outer cone across a hole's closing).
             let inside: BTreeSet<EdgeId> = count
                 .iter()
-                .filter(|(_, c)| c.0 == 1 && c.1 == 1 && c.2.len() == 2)
+                .filter(|(e, c)| c.0 == 1 && c.1 == 1 && c.2.len() == 2 && !shared.contains(e))
                 .map(|(e, _)| *e)
                 .collect();
             uses.retain(|u| !inside.contains(&u.0));
@@ -1152,7 +1289,7 @@ impl Build<'_> {
             for e in &inside {
                 self.w.remove_edge(*e);
             }
-            let loops = self.w.chain(&uses)?;
+            let loops = self.w.chain(&uses, &shared)?;
             let joined = self.w.face(surface.clone(), &loops)?;
             self.made.insert(joined, (surface, uses));
             for f in faces {
@@ -1160,6 +1297,111 @@ impl Build<'_> {
             }
         }
         self.w.remove_loose_vertices();
+        Ok(out)
+    }
+
+    /// Puts the walls on each edge up to a corner that stands for several in their order round
+    /// it ([`Tips::round`]), each wall now the face `face` gives. A wall that comes to the
+    /// corner goes up the edge, one that leaves it down, seen from the front as the span
+    /// ascends; [`Build::face`] turns them where it descends.
+    fn order_shared(
+        &mut self,
+        stages: &[Stage],
+        bands: &[Band],
+        face: impl Fn(FaceId) -> FaceId,
+    ) -> Result<(), TaperError> {
+        if self.shared.is_empty() {
+            return Ok(());
+        }
+        let defect = || TaperError::Defect(TaperDefect::Plan);
+        let walls: BTreeMap<_, _> = bands.iter().map(|b| (b.0, b.1)).collect();
+        let ascends = self.place.g > 0.0;
+        for (&(si, corner), &(edge, up)) in &self.shared {
+            let st = stages.get(si).ok_or_else(defect)?;
+            let round = st.tips.round().get(corner).ok_or_else(defect)?;
+            if round.is_empty() {
+                continue;
+            }
+            let mut fins = round
+                .iter()
+                .map(|w| {
+                    let f = *walls.get(&(si, w.ring, w.piece)).ok_or_else(defect)?;
+                    let sense = if w.leaves == ascends {
+                        up.reversed()
+                    } else {
+                        up
+                    };
+                    Ok(Fin {
+                        face: face(f),
+                        sense,
+                    })
+                })
+                .collect::<Result<Vec<_>, TaperError>>()?;
+            // the order is about the plane's normal
+            if (up == Sense::Forward) != ascends {
+                fins.reverse();
+            }
+            self.w.set_fins(edge, fins)?;
+        }
+        Ok(())
+    }
+
+    /// The cap's loops where rings meet at a corner that stands for several joints: along
+    /// each ring to such a corner, and there on along the ring the region's own boundary goes
+    /// on along ([`Tips::onward`]), as a face's loops share no vertex.
+    fn go_on(
+        &self,
+        tips: &Tips,
+        rings: &[RingIn<'_>],
+        top: &[Vec<VertexId>],
+        loops: &[Vec<(EdgeId, Sense)>],
+    ) -> Result<Vec<Vec<(EdgeId, Sense)>>, TaperError> {
+        let defect = || TaperError::Defect(TaperDefect::Plan);
+        // the corner at each such vertex
+        let mut at: BTreeMap<VertexId, usize> = BTreeMap::new();
+        for (r, ids) in rings.iter().zip(top) {
+            for (j, &v) in ids.iter().enumerate() {
+                at.extend(r.corner(j).map(|c| (v, c)));
+            }
+        }
+        // where each ring leaves each corner
+        let mut leaves: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        for (ring, l) in loops.iter().enumerate() {
+            for (i, &u) in l.iter().enumerate() {
+                let [from, _] = self.w.ends(u)?;
+                leaves.extend(at.get(&from).map(|&c| ((c, ring), i)));
+            }
+        }
+        let mut used: Vec<Vec<bool>> = loops.iter().map(|l| vec![false; l.len()]).collect();
+        let mut out = Vec::new();
+        for (ring, l) in loops.iter().enumerate() {
+            for first in 0..l.len() {
+                let mut cur = (ring, first);
+                let mut lp = Vec::new();
+                while let Some(slot) = used.get_mut(cur.0).and_then(|u| u.get_mut(cur.1)) {
+                    if *slot {
+                        break;
+                    }
+                    *slot = true;
+                    let along = loops.get(cur.0).ok_or_else(defect)?;
+                    let u = *along.get(cur.1).ok_or_else(defect)?;
+                    lp.push(u);
+                    let [_, to] = self.w.ends(u)?;
+                    let over = at.get(&to).and_then(|&c| Some((c, tips.onward(c, cur.0)?)));
+                    cur = match over {
+                        Some((c, next)) => (next, *leaves.get(&(c, next)).ok_or_else(defect)?),
+                        None => (cur.0, (cur.1 + 1) % along.len()),
+                    };
+                }
+                if lp.is_empty() {
+                    continue;
+                }
+                if cur != (ring, first) {
+                    return Err(defect());
+                }
+                out.push(lp);
+            }
+        }
         Ok(out)
     }
 
@@ -1217,6 +1459,7 @@ impl Build<'_> {
     fn top_vertices(
         &mut self,
         rings: &[RingIn<'_>],
+        corners: &[Point2],
         closing: Option<Closing>,
         event: Option<usize>,
     ) -> Result<Vec<Vec<VertexId>>, TaperError> {
@@ -1225,6 +1468,21 @@ impl Build<'_> {
         self.ridge.clear();
         match closing {
             None => {
+                // the vertex of each corner that stands for several joints
+                let mut one: Vec<Option<VertexId>> = vec![None; corners.len()];
+                let mut top_at = |b: &mut Self, own: Option<usize>, q: Point2| {
+                    let Some((own, q)) =
+                        own.and_then(|c| Some((one.get_mut(c)?, *corners.get(c)?)))
+                    else {
+                        return b.top_vertex(q, h, event);
+                    };
+                    if let Some(v) = *own {
+                        return Ok(v);
+                    }
+                    let v = b.top_vertex(q, h, event)?;
+                    *own = Some(v);
+                    Ok(v)
+                };
                 for r in rings {
                     let mut ids = Vec::with_capacity(r.tops.len().max(1));
                     if let [p] = r.pieces
@@ -1233,10 +1491,10 @@ impl Build<'_> {
                         // at the circle's own seam, as its base vertex and both rims
                         let (c, rho) = moved_circle(p, self.slope * h)?;
                         let at = scx_planar::circle_point(c, self.whole_seam(p), rho, 0.0);
-                        ids.push(self.top_vertex(at, h, event)?);
+                        ids.push(top_at(self, r.corner(0), at)?);
                     }
-                    for &q in r.tops {
-                        ids.push(self.top_vertex(q, h, event)?);
+                    for (j, &q) in r.tops.iter().enumerate() {
+                        ids.push(top_at(self, r.corner(j), q)?);
                     }
                     out.push(ids);
                 }
@@ -1328,7 +1586,7 @@ impl Build<'_> {
         if let [p] = ring.pieces
             && p.end.is_none()
         {
-            let (f, uses) = self.whole_circle(p, top, [below, above])?;
+            let (f, uses) = self.whole_circle(p, (top, ring.corner(0)), base_at, [below, above])?;
             record(0, f, false, p.source);
             return Ok(uses);
         }
@@ -1337,17 +1595,7 @@ impl Build<'_> {
         let mut base = Vec::with_capacity(m);
         for p in ring.pieces {
             let at = p.end.ok_or(TaperError::Defect(TaperDefect::Plan))?.at;
-            let key = (at.x.to_bits(), at.y.to_bits());
-            let v = if let Some(ev) = below {
-                self.shared_vertex(ev, at, 0.0)?
-            } else if let Some(&v) = base_at.get(&key) {
-                v
-            } else {
-                let v = self.w.vertex(self.place.at(at, 0.0))?;
-                base_at.insert(key, v);
-                v
-            };
-            base.push(v);
+            base.push(self.base_vertex(at, base_at, below)?);
         }
         let surfaces = ring
             .pieces
@@ -1367,7 +1615,12 @@ impl Build<'_> {
                 return Err(TaperError::Defect(TaperDefect::Plan));
             };
             let kind = p.end.map_or(Joint::Lines, |e| e.kind);
-            let seam = if kind == Joint::Meet && self.slope != 0.0 {
+            let seam = if let Some(c) = ring.corner(j) {
+                // the walls of all the joints that are one corner there share it
+                let seam = self.w.line(b, t)?;
+                self.shared.insert((self.stage, c), seam);
+                seam
+            } else if kind == Joint::Meet && self.slope != 0.0 {
                 let (Some(sa), Some(sb)) = (surfaces.get(j), surfaces.get(next)) else {
                     return Err(TaperError::Defect(TaperDefect::Plan));
                 };
@@ -1394,6 +1647,10 @@ impl Build<'_> {
             let (Some(&(s0, u0)), Some(&(s1, u1))) = (seams.get(prev), seams.get(k)) else {
                 return Err(TaperError::Defect(TaperDefect::Plan));
             };
+            // a piece put in at a corner, whose ends are one corner at the top: no wall
+            if p.base.is_none() && ring.corner(k).is_some() && ring.corner(k) == ring.corner(prev) {
+                continue;
+            }
             let mut uses = Vec::with_capacity(4);
             // Along the base.
             match p.base {
@@ -1410,7 +1667,19 @@ impl Build<'_> {
             }
             uses.push((s1, u1));
             // Back along the top.
-            if t0 == t1 {
+            if let (Some(Segment::Circle { sense, .. }), true) = (p.base, t0 == t1) {
+                // a circle drawn touching, whose ends come to one corner: all of it
+                let (c, rho) = moved_circle(p, self.slope * self.h_top)?;
+                let q = ring
+                    .tops
+                    .get(k)
+                    .ok_or(TaperError::Defect(TaperDefect::Plan))?;
+                let seam = Vec2::new(q.x - c.x, q.y - c.y).normalized();
+                let seam = seam.ok_or(TaperError::Defect(TaperDefect::Plan))?;
+                let es = self.top_circle(c, rho, sense, seam, t0, p.source, above)?;
+                uses.extend(es.iter().rev().map(|e| (e.0, e.1.reversed())));
+                upper.extend(es);
+            } else if t0 == t1 {
                 if let PieceCarrier::Circle { .. } = p.carrier {
                     let (_, rho) = moved_circle(p, self.slope * self.h_top)?;
                     if rho.abs() <= self.tol {
@@ -1445,12 +1714,35 @@ impl Build<'_> {
         Ok((bottom, upper))
     }
 
+    /// The vertex at height 0 of a joint at `at`: the event `below`'s, or the one of the
+    /// joints that start there (`base_at`).
+    fn base_vertex(
+        &mut self,
+        at: Point2,
+        base_at: &mut BTreeMap<(u64, u64), VertexId>,
+        below: Option<usize>,
+    ) -> Result<VertexId, TaperError> {
+        if let Some(ev) = below {
+            return self.shared_vertex(ev, at, 0.0);
+        }
+        // the two zeros are one place
+        let key = ((at.x + 0.0).to_bits(), (at.y + 0.0).to_bits());
+        if let Some(&v) = base_at.get(&key) {
+            return Ok(v);
+        }
+        let v = self.w.vertex(self.place.at(at, 0.0))?;
+        base_at.insert(key, v);
+        Ok(v)
+    }
+
     /// A ring that is one whole circle: its cone (or cylinder) from the base circle to the
-    /// top circle or to the apex, with one seam up a ruling from the circle's seam point.
+    /// top circle or to the apex, with one seam up a ruling from the circle's seam point, which
+    /// may share its top with other joints (`corner`, [`Tips`]).
     fn whole_circle(
         &mut self,
         p: &PlanPiece,
-        top: &[VertexId],
+        (top, corner): (&[VertexId], Option<usize>),
+        base_at: &mut BTreeMap<(u64, u64), VertexId>,
         [below, above]: [Option<usize>; 2],
     ) -> Result<(FaceId, RimUses), TaperError> {
         let Some(seg) = p.base else {
@@ -1468,10 +1760,13 @@ impl Build<'_> {
             } => Segment::circle_from(centre, radius, self.whole_seam(p), sense),
             other => other,
         };
-        let b = self.top_vertex(seg.start(), 0.0, below)?;
+        let b = self.base_vertex(seg.start(), base_at, below)?;
         let surface = self.wall(p)?;
         let base = self.rim(&seg, 0.0, [b, b], p.source)?;
         let (seam, up) = self.w.line(b, t)?;
+        if let Some(c) = corner {
+            self.shared.insert((self.stage, c), (seam, up));
+        }
         let (c, rho) = moved_circle(p, self.slope * self.h_top)?;
         let mut uses = vec![base, (seam, up)];
         let mut upper = Vec::new();

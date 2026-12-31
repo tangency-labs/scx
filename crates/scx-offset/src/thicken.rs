@@ -44,7 +44,8 @@
 //! fitted.
 //!
 //! A sheet with an edge of three or more faces, a floor with a rib on it, is thickened as one
-//! piece where the wall is the same on both sides (row `PF7243`, `crate::shared_edge`).
+//! piece where the wall is the same on both sides (row `PF7243`, `crate::shared_edge`), and one
+//! whose walls pair into bends round the edge with any wall (row `PF12774`).
 //!
 //! **Not built** (research 74 §91 Open): a crease whose offsets meet past a spline face's
 //! net (the convex side of a crease beside a spline face: the net is not extended); a spline
@@ -98,6 +99,7 @@ use scx_surface::{
     WholeBox,
 };
 
+use crate::between::read;
 use crate::closed;
 use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
@@ -118,7 +120,13 @@ use crate::thick_tip::{self, Tip};
 /// shell of another empty region (a solid with its material taken out, or its faces stitched), the up
 /// side is the outside, whichever way the faces look: after a mirror or a turn of the normals `Out`
 /// still adds outside, and in a bore, which is outside too, so the bore gets narrower. A closed sheet
-/// with one shell round both sides of its faces records no inside, and its up side is its faces'.
+/// with one shell round both sides of its faces records no inside, and its up side is its faces': a tube
+/// swept or revolved until it closes looks outward as made, so `Out` adds outside; with its normals
+/// turned `Out` adds inside (ruled: the caller who turns a sheet's normals chooses that side).
+///
+/// **Walls that make bends round one line** (four or more, none running on into another): the up side is
+/// inside the bends, where each has less than a half turn between its walls, whichever way the faces look
+/// and in whatever order they were stitched. A [`Thicken::Toward`] point does not say a side there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Thicken {
     /// The solid on the natural normal's side of the sheet, this thick; outside a sheet that records
@@ -162,7 +170,7 @@ impl Thicken {
     }
 
     /// The parts as given, each of which must be finite and not negative.
-    fn parts(self) -> [f64; 2] {
+    pub(crate) fn parts(self) -> [f64; 2] {
         match self {
             Self::Out(t) | Self::In(t) | Self::Toward { thickness: t, .. } => [t.mm(), t.mm()],
             Self::Both { out, inside } => [out.mm(), inside.mm()],
@@ -323,7 +331,7 @@ fn metered_thicken(
     let sheet_body = read_as.as_ref().unwrap_or(sheet_body);
     // A closed sheet that says what it encloses is the shell of that solid, with the shell's own
     // refusals, its room's among them.
-    if let Some(region) = closed::enclosed_region(sheet_body, budget, cx.stop)? {
+    if let Some(region) = sheet_body.enclosed_region(|n| read(budget, n, cx.stop))? {
         return closed::thicken_closed(sheet_body, region, how, (budget, nested), cx);
     }
     let made = thickened(sheet_body, how, budget, nested, cx);
@@ -3205,6 +3213,14 @@ impl Read {
             }
             Ok(Some(p))
         };
+        // A vertex on the way of one crease, two edges of it between the same two faces: it ends
+        // nothing, and its offset is where the plane square to the crease there crosses the image
+        // (row `PF10683`).
+        if first.is_none()
+            && let Some(square) = self.on_the_way(body, vertex, e, [f, g])
+        {
+            return on_target(&square)?.ok_or_else(fail);
+        }
         if let Some(first) = first {
             if let Some(p) = on_target(first)? {
                 return Ok(p);
@@ -3241,6 +3257,45 @@ impl Read {
             }
         }
         Ok(p)
+    }
+
+    /// The plane through `v` square to the crease `e` between the faces `of`, where `v` is met by that
+    /// and one other edge alone, a crease between the same two that goes on from it the same way.
+    fn on_the_way(
+        &self,
+        body: &Brep,
+        v: scx_brep::Vertex<'_>,
+        e: EdgeId,
+        of: [FaceId; 2],
+    ) -> Option<Surface> {
+        let leaves = |e: scx_brep::Edge<'_>| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            match e.ends() {
+                [a, b] if a == b => None,
+                [a, _] if a == v.id() => curve.tangent_dir(interval.min(), Approach::Above),
+                _ => (curve.tangent_dir(interval.max(), Approach::Below)).map(|t| -t),
+            }
+        };
+        let mut others = v.edges().filter(|o| o.id() != e);
+        let (Some(next), None) = (others.next(), others.next()) else {
+            return None;
+        };
+        let Some(Kind::Crease([f, g])) = self.kinds.get(&next.id()) else {
+            return None;
+        };
+        if ![[*f, *g], [*g, *f]].contains(&of) {
+            return None;
+        }
+        let (a, b) = (leaves(body.edge(e)?)?, leaves(next)?);
+        if a.as_vec().dot(b.as_vec()) > -scx_num::fmath::cos(scx_surface::sweep_along::SMOOTH_ANGLE)
+        {
+            return None;
+        }
+        let (_, up) = *self.ups.get(&v.id())?.first()?;
+        let square = Frame::new(v.point(), a.as_vec(), up)?;
+        Some(Surface::Plane(Plane::new(square)))
     }
 
     /// The faces `faces` whose offsets collapse whole, mated across (the pin's executive,

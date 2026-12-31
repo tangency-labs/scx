@@ -42,7 +42,7 @@ use scx_nurbs::Approach;
 
 use crate::error::{LocalDefect, LocalError};
 use crate::fans::FanRefusal;
-use crate::part::{Ring, fans, split_ends, write_ends};
+use crate::part::{AtVertices, Pay, Ring, fans, halted, split_ends, write_ends};
 use crate::remove::NoItems;
 use crate::runs_on::Meter;
 
@@ -68,9 +68,6 @@ pub struct TouchSplit {
     /// The vertices made at the edge's ends.
     pub made: Vec<VertexId>,
 }
-
-/// Pays for so many items before they are read, and polls the stop.
-type Pay<'a> = dyn FnMut(usize) -> Result<(), LocalError> + 'a;
 
 /// Runs `f` on a budget of its own, whose work is noted however `f` ends: what it made, and the work.
 fn paid<T>(
@@ -137,8 +134,37 @@ pub fn split_touching_edge(
     side: TouchSide,
     cx: &mut Cx<'_>,
 ) -> Result<Option<TouchSplit>, LocalError> {
+    split_for(body, edge, (side, None), cx)
+}
+
+/// [`split_touching_edge`], where the pair of uses that holds `kept` keeps `edge` and every other
+/// pair gets an edge made from it. Which pair keeps it otherwise hangs on the order the uses are held in.
+///
+/// A face that holds the sides together at an end of the edge (the plate two posts stand on) has its loop
+/// cut in two there, as [`crate::split_vertex_fans`] cuts it, so that each side has a corner of its own.
+/// `None` too where `kept` is no use of the edge.
+///
+/// # Errors
+///
+/// As [`split_touching_edge`].
+pub fn split_touching_edge_keeping(
+    body: &Brep,
+    edge: EdgeId,
+    side: TouchSide,
+    kept: Fin,
+    cx: &mut Cx<'_>,
+) -> Result<Option<TouchSplit>, LocalError> {
+    split_for(body, edge, (side, Some(kept)), cx)
+}
+
+fn split_for(
+    body: &Brep,
+    edge: EdgeId,
+    how: (TouchSide, Option<Fin>),
+    cx: &mut Cx<'_>,
+) -> Result<Option<TouchSplit>, LocalError> {
     let doc = *cx.doc;
-    let (made, work) = paid(cx, |pay| parted(body, edge, side, doc, pay))?;
+    let (made, work) = paid(cx, |pay| parted(body, edge, how, doc, pay))?;
     Ok(made.map(|p| TouchSplit {
         done: Done::new(p.body, p.changes, Report::empty(work)),
         edges: p.edges,
@@ -155,11 +181,11 @@ struct Parted {
     made: Vec<VertexId>,
 }
 
-/// [`split_touching_edge`] on the caller's `pay`.
+/// [`split_touching_edge`] on the caller's `pay`, the pair of the use given keeping `edge`.
 fn parted(
     body: &Brep,
     edge: EdgeId,
-    side: TouchSide,
+    (side, kept): (TouchSide, Option<Fin>),
     doc: Document,
     pay: &mut Pay<'_>,
 ) -> Result<Option<Parted>, LocalError> {
@@ -174,9 +200,15 @@ fn parted(
     // read below: their sectors, the shells beside a pair, and their ways off the edge
     pay(3 * e.fins().len())?;
     let fins: Vec<Fin> = e.fins().collect();
-    let Some(pairs) = body.fins_across(&fins, side == TouchSide::Material) else {
+    let Some(mut pairs) = body.fins_across(&fins, side == TouchSide::Material) else {
         return Ok(None);
     };
+    if let Some(kept) = kept {
+        let Some(first) = pairs.iter().position(|p| p.contains(&kept)) else {
+            return Ok(None);
+        };
+        pairs.rotate_left(first);
+    }
     if !pairs.iter().all(|&[a, b]| closes(body, a, b)) || !opens(body, e, &pairs, pay)? {
         return Ok(None);
     }
@@ -208,12 +240,11 @@ fn parted(
     }
     let at: BTreeSet<VertexId> = geom.ends.into_iter().collect();
     let mut rings: BTreeMap<FaceId, Ring> = BTreeMap::new();
-    // the uses of the faces read, and the fins at the vertices
-    let (mut turned, mut corners) = (0, 0);
+    // the uses of the faces read
+    let mut turned = 0;
     for &v in &at {
         for e in body.vertex(v).ok_or_else(|| absent(v))?.edges() {
             pay(1 + e.fins().len())?;
-            corners += e.fins().len();
             ends.entry(e.id()).or_insert_with(|| e.geometry().ends);
             for fin in e.fins() {
                 if let std::collections::btree_map::Entry::Vacant(slot) = rings.entry(fin.face) {
@@ -227,11 +258,9 @@ fn parted(
         }
     }
     let mut made = Vec::new();
+    let stands = AtVertices::of(&ends, &rings, pay)?;
     for &v in &at {
-        // the ends there, which fans join two at a time, and every ring read for its corners
-        let there = ends.values().flatten().filter(|&&w| w == v).count();
-        pay(ends.len() + turned + corners + there.saturating_mul(there))?;
-        let Some(fans) = fans(body, v, &ends, &mut rings, false) else {
+        let Some(fans) = halted(fans(body, v, &stands, &mut rings, kept.is_some(), pay))? else {
             return Ok(None);
         };
         made.extend(split_ends(body, &mut draft, v, &fans, &mut ends)?);
@@ -1125,7 +1154,8 @@ mod tests {
         let (dense, line) = two_blocks();
         let body = sparse(&dense, 8192);
         let doc = Document::default();
-        let split = stopped_everywhere(|pay| parted(&body, line, TouchSide::Material, doc, pay));
+        let split =
+            stopped_everywhere(|pay| parted(&body, line, (TouchSide::Material, None), doc, pay));
         let (back, _) = stopped_everywhere(|pay| joined(&split.body, &split.edges, doc, pay));
         assert_eq!(back.edges().len(), dense.edges().len());
         assert_eq!(back.vertices().len(), dense.vertices().len());
@@ -1135,7 +1165,8 @@ mod tests {
     fn a_stop_at_any_payment_ends_the_split_and_the_join() {
         let (body, line) = two_blocks();
         let doc = Document::default();
-        let split = stopped_everywhere(|pay| parted(&body, line, TouchSide::Material, doc, pay));
+        let split =
+            stopped_everywhere(|pay| parted(&body, line, (TouchSide::Material, None), doc, pay));
         let (back, _) = stopped_everywhere(|pay| joined(&split.body, &split.edges, doc, pay));
         assert_eq!(back.edges().len(), body.edges().len());
     }

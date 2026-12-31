@@ -671,25 +671,56 @@ fn piece_of(body: &Brep, made: &Brep, changes: &Changes, e: EdgeId, old: EdgeId)
 /// is no piece ([`piece_of`]) of one `body` touches itself along (the pin's `Expect::touching`,
 /// #38821, takes any). A cavity that touches a pocket along an edge still does once the walls are
 /// there.
-fn touches_as_before(body: &Brep, made: &Brep, changes: &Changes) -> Result<(), OffsetError> {
-    let touch = |e: EdgeId| body.edge(e).is_some_and(|e| e.fins().len() > 2);
-    let kept = |e: EdgeId, old: EdgeId| touch(old) && piece_of(body, made, changes, e, old);
-    let new = made.edges().filter(|e| e.fins().len() > 2).find(|e| {
-        !changes.edges.origins(e.id()).map_or_else(
-            || kept(e.id(), e.id()),
+///
+/// Paid out of `look`: the ids of `made`'s edges, and for each edge it touches itself along the edges it
+/// came from, with their walls matched against its own.
+///
+/// # Errors
+///
+/// The contact, and [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], which are none.
+pub(crate) fn touches_as_before(
+    body: &Brep,
+    made: &Brep,
+    changes: &Changes,
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    let lines = scx_local::touching_edges(made, look, stop).map_err(OffsetError::of_read)?;
+    for e in lines {
+        let from: Vec<EdgeId> = changes.edges.origins(e).map_or_else(
+            || vec![e],
             |from| {
-                from.iter()
-                    .any(|o| matches!(o, Origin::Edge(b) if kept(e.id(), *b)))
+                (from.iter())
+                    .filter_map(|o| match o {
+                        Origin::Edge(b) => Some(*b),
+                        _ => None,
+                    })
+                    .collect()
             },
-        )
-    });
-    new.map_or(Ok(()), |e| {
-        Err(OffsetError::Boolean(BooleanError::Unsupported(
-            BooleanUnsupported::NonManifold {
-                at: Entity::Edge(e.id()),
-            },
-        )))
-    })
+        );
+        let walls = |b: &Brep, e: EdgeId| b.edge(e).map_or(0, |e| e.fins().len());
+        let mut kept = false;
+        for old in from {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            let held = walls(body, old);
+            // the two curves are compared over all they store
+            let stored = |b: &Brep, e: EdgeId| match b.edge(e).map(scx_brep::Edge::shape) {
+                Some(EdgeShape::Curve { curve, .. }) => curve.stored_len(),
+                _ => 0,
+            };
+            let units = 1 + held * walls(made, e) + stored(body, old) + stored(made, e);
+            let units = u64::try_from(units).unwrap_or(u64::MAX);
+            look.charge(units).map_err(|_| OffsetError::Exhausted)?;
+            kept = held > 2 && piece_of(body, made, changes, e, old);
+            if kept {
+                break;
+            }
+        }
+        if !kept {
+            return Err(crate::features::contact(e));
+        }
+    }
+    Ok(())
 }
 
 /// `body` shelled with a wall inward (`thickness` < 0) shell by shell, `open` its faces left
@@ -767,7 +798,11 @@ pub(crate) fn shell_by_shell(
         let own = operands_as(done.changes, |x| Origin::of(x).into_iter().collect());
         changes = changes.then(own, &done.body, |o| o);
         made = done.body;
-        touches_as_before(body, &made, &changes)?;
+        let looked = cx.own_budget(|look, cx| {
+            touches_as_before(body, &made, &changes, look, cx.stop)?;
+            Ok::<_, OffsetError>(look.used())
+        })?;
+        report.extend(Report::empty(looked));
     }
     Ok(Some(Done::new(made, changes, report)))
 }
@@ -783,6 +818,12 @@ mod tests {
     use scx_num::math::Affine;
 
     use super::*;
+
+    /// [`super::touches_as_before`] on a budget of its own.
+    fn touches_as_before(b: &Brep, made: &Brep, changes: &Changes) -> Result<(), OffsetError> {
+        let look = &mut Budget::unlimited();
+        super::touches_as_before(b, made, changes, look, &Stop::new())
+    }
 
     fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
         let doc = Document::default();

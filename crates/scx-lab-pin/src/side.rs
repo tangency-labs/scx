@@ -455,10 +455,13 @@ fn selected(
                 .map_err(|e| pin_error(i, &e))?
                 .map_err(|name| lab_refusal(i, name));
         }
-        Edges::At { ref points } => {
+        Edges::At { ref points } | Edges::Outline { ref points } => {
             let opened = open(record.clone()).map_err(|_| lab_refusal(i, "lab_pick_unread"))?;
-            let picked = scx_lab::hollow::edges_at(&opened.body, points)
-                .map_err(|name| lab_refusal(i, name))?;
+            let picked = match sel {
+                Edges::Outline { .. } => scx_lab::hollow::outline_at(&opened.body, points),
+                _ => scx_lab::hollow::edges_at(&opened.body, points),
+            }
+            .map_err(|name| lab_refusal(i, name))?;
             // the record's edges by the ids they opened as
             return Ok((0..record.edges.len())
                 .filter(|&e| {

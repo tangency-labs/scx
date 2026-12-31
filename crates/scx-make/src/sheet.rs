@@ -184,6 +184,7 @@ pub fn sheet_joined(
     for region in regions {
         region.unpinched()?;
     }
+    crate::stands::stands_flat(regions, frame, cx)?;
     let place = Place::of(frame);
     let zone = doc.resolution().zone().mm();
     let plane = Frame::new(place.at(Point2::new(0.0, 0.0), 0.0), *frame.z(), *frame.x())

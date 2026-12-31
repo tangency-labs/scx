@@ -21,7 +21,9 @@
 //   the same + thread             143258.774   (the groove takes 57.666, cut off at the top)
 //   the whole, wall 1.2, rounds    22421 +- 1    (the groove grown by the wall is wider than the
 //                                 pitch, so the bore's own wall in the void is r 4.2 there; how the
-//                                 groove begins and how the rounds meet the notch are left out)
+//                                 groove begins is left out)
+//   the top outline's rounds take 14.974, with the notch 15.003: every wall is upright, so at each depth
+//                                 the outline is drawn in by one distance
 //   pads, wall 1.2                 20738.304
 //   pads, wall 1.2, rounds         20723.330
 //   pads + drilled, wall 1.2      22311.894   (the void is the block's, less the bores grown by the
@@ -39,7 +41,7 @@
 // The notch at 1e-5 leaves a wall as thick as the resolution along a line; scx closes it there, with a
 // warning (PF8251).
 
-describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded. Fails today: final, at the rounds beside the notch (PF11098)");
+describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded.");
 
 let drilled = choice("drilled", "yes", ["yes", "no", "slot"]);
 let threaded = choice("threaded", "no", ["no", "yes"]);      // with the bores
@@ -118,17 +120,14 @@ if wall > 0.0 {
     show(out);
 }
 if rounds == "yes" {
-    let picks = [[33.0, 0.0, 30.0], [80.0, 33.0, 30.0], [33.0, 60.0, 30.0], [0.0, 33.0, 30.0]];
-    if notch > 0.0 {
-        // the notch's arc, and what it leaves of the edge beside it
-        picks.push([1.5 + notch, 1.5, 30.0]);
-        picks.push([0.5 * notch, 0.0, 30.0]);
-    }
-    out = round(out, edges_at(picks), 0.5);
+    // all of the top's outline, as the test says it: with the notch its arc too, and what it
+    // leaves of the edge beside it, which no point tells from its neighbours at 1e-5 (PF11176)
+    out = round(out, outline_at([[10.0, 10.0, 30.0]]), 0.5);
     if threaded == "yes" && notch == 0.00001 && wall == 1.2 {
         expect(out, #{ check: "clean", solids: 1, volume: [22421.0, 1.0] });
-    } else if truth > 0.0 && notch == 0.0 {
-        expect(out, #{ check: "clean", solids: 1, volume: [truth - 14.974, 0.01] });
+    } else if truth > 0.0 && (notch == 0.0 || notch == 0.00001) {
+        let off = if notch == 0.0 { 14.974 } else { 15.003 };
+        expect(out, #{ check: "clean", solids: 1, volume: [truth - off, 0.01] });
     } else {
         expect(out, #{ check: "clean", solids: 1 });
     }

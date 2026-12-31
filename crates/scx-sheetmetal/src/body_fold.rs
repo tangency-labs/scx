@@ -117,6 +117,10 @@ pub fn fold_region(
         Surface::Cylinder(c) => c,
         _ => return Err(FoldError::Fold(FoldRefusal::NoExactImage)),
     };
+    // The bend carries it through more places than its flat's, which alone are asked about (PF10945).
+    region
+        .stands_unrounded()
+        .map_err(|e| FoldError::Make(e.into()))?;
     let sense = cylinder.sense().sign();
     let neutral = cylinder.radius().mm() + sense * chart.depth();
     let r_at = cylinder.radius().mm() + sense * at;

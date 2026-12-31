@@ -55,7 +55,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
 use crate::boolean::{RegionBooleanError, RegionOp, boolean};
-use crate::contact::{Contact, Shape, contact};
+use crate::contact::{Contact, Shape, Zone, contact};
 use crate::error::{LoopId, PlanarError};
 use crate::region::{Place, Region};
 use crate::segment::Segment;
@@ -1761,7 +1761,7 @@ impl Planner<'_> {
             let reached = probe.contains(edge.start)
                 || sh
                     .iter()
-                    .any(|s| contact(s, &edge.shape, &[], *tol) != Contact::Apart);
+                    .any(|s| contact(s, &edge.shape, &[], &Zone::sharp(*tol)) != Contact::Apart);
             if reached {
                 if edge.keepout {
                     hits.keepout = true;
@@ -1797,9 +1797,9 @@ impl Planner<'_> {
             .overlapping_in(&q, zone, &mut self.space)
             .iter()
             .all(|&e| {
-                edges
-                    .get(e)
-                    .is_some_and(|edge| contact(&link, &edge.shape, &[], zone) == Contact::Apart)
+                edges.get(e).is_some_and(|edge| {
+                    contact(&link, &edge.shape, &[], &Zone::sharp(zone)) == Contact::Apart
+                })
             })
     }
 

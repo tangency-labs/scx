@@ -139,3 +139,7 @@ definitions. None of it comes from another program. Same licence as scx (Apache-
 
 nets_v1.txt is a text of saved nets written by hand for this crate, not a file of a program: every
 kind of entry and anchor of version 1.
+
+block_wall_two_breaks_a_hair_apart.step is written by a short script for this crate from sizes of its own: a
+block of 30 x 15 x 8 mm whose back wall is a cubic with two triple knots 7.5e-10 apart. Same licence as scx
+(Apache-2.0).

@@ -45,9 +45,9 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 
 use crate::cert::Iv;
 use crate::error::{LoopId, SegmentRef};
-use crate::region::Region;
+use crate::pinch::position;
+use crate::region::{Loop, Region};
 use crate::segment::Segment;
-use crate::sources::SourceMap;
 
 mod past;
 
@@ -157,7 +157,8 @@ pub struct Event {
 }
 
 /// The section of an offset at one height: the moved outer loop and holes, in the
-/// region's orientation (outer counter-clockwise, holes clockwise).
+/// region's orientation (outer counter-clockwise, holes clockwise). Loops that meet at a pinch
+/// ([`Region::pinches`]) are one loop where the region narrows, as in [`Offset::plan`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
     /// The outer loop.
@@ -229,10 +230,12 @@ pub struct PlanPiece {
     pub end: Option<JointPlan>,
 }
 
-/// One loop's moved pieces: the outer loop first, then the holes in the region's order.
+/// One loop's moved pieces: the outer loop first, then the holes in the region's order. Loops
+/// that meet at pinches ([`Region::pinches`]) are one ring where the region narrows, the
+/// pieces in the order of [`Region::walks`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanRing {
-    /// The loop.
+    /// The loop, the first of several.
     pub in_loop: LoopId,
     /// Its pieces, in the region's orientation (outer counter-clockwise, holes clockwise).
     pub pieces: Vec<PlanPiece>,
@@ -389,16 +392,43 @@ pub fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) 
         return o;
     }
     let dir = o.slope.signum();
-    o.add_ring(&outer, LoopId::Outer, region.outer().sources(), corner, dir);
-    for (i, (h, given)) in holes.iter().zip(region.holes()).enumerate() {
-        o.add_ring(h, LoopId::Hole(i), given.sources(), corner, dir);
+    for ring in moving_loops(region, o.slope) {
+        o.add_ring(&ring, region.pinches(), corner, dir);
     }
     o.outer = outer;
     o.holes = holes;
-    if o.slope != 0.0 {
+    if o.slope != 0.0 && o.first.is_none() {
         o.first = o.find_first(64.0 * f64::EPSILON * big.max(1.0));
     }
     o
+}
+
+/// The loops the draft moves, each segment with the one it is in the region. Where loops meet
+/// at a pinch ([`Region::pinches`]) the joints a draft takes apart are not the loops' own if
+/// the region narrows: the material between two loops there runs out, so the wedge of it on
+/// either side of the pinch closes on its own, and the loops go on as one, along the region's
+/// [`walks`](Region::walks) (a hole that reaches the side opens there). If it widens, the
+/// openings part and each loop keeps to itself.
+fn moving_loops(region: &Region, slope: f64) -> Vec<Vec<(Segment, SegmentRef)>> {
+    let given = |at: SegmentRef| {
+        let l = region.in_loop(at.in_loop)?;
+        let segment = l.sources().given_index(at.segment).unwrap_or(at.segment);
+        let seg = l.segments().get(at.segment)?;
+        Some((*seg, SegmentRef { segment, ..at }))
+    };
+    let along = |l: Vec<SegmentRef>| l.into_iter().filter_map(given).collect();
+    if slope > 0.0 && !region.pinches().is_empty() {
+        return region.walks().into_iter().map(along).collect();
+    }
+    let own = |(in_loop, l): (LoopId, &Loop)| {
+        let refs = (0..l.segments().len()).map(|segment| SegmentRef { in_loop, segment });
+        along(refs.collect())
+    };
+    let holes = region.holes().iter().enumerate();
+    core::iter::once((LoopId::Outer, region.outer()))
+        .chain(holes.map(|(i, l)| (LoopId::Hole(i), l)))
+        .map(own)
+        .collect()
 }
 
 /// The first ellipse arc or cubic of the region, outer loop first.
@@ -601,25 +631,25 @@ impl Offset {
 
     fn add_ring(
         &mut self,
-        segs: &[Segment],
-        in_loop: LoopId,
-        sources: &SourceMap,
+        segs: &[(Segment, SegmentRef)],
+        pinches: &[Point2],
         corner: Corner,
         dir: f64,
     ) {
-        let n = segs.len();
-        let first = self.pieces.len();
-        let src = |i: usize| SegmentRef {
-            in_loop,
-            segment: sources.given_index(i).unwrap_or(i),
+        let Some(&(_, SegmentRef { in_loop, .. })) = segs.first() else {
+            return;
         };
+        let first = self.pieces.len();
         if let [
-            Segment::Circle {
-                centre,
-                radius,
-                seam,
-                sense,
-            },
+            (
+                Segment::Circle {
+                    centre,
+                    radius,
+                    seam,
+                    sense,
+                },
+                src,
+            ),
         ] = segs
         {
             self.pieces.push(Piece {
@@ -628,7 +658,7 @@ impl Offset {
                     r: *radius,
                     s: sigma(*sense),
                 },
-                src: src(0),
+                src: *src,
                 base: Some(Segment::circle_from(*centre, *radius, *seam, *sense)),
                 from: None,
                 to: None,
@@ -641,12 +671,11 @@ impl Offset {
             return;
         }
         let ang_tol = self.tol / self.scale;
-        for (i, a) in segs.iter().enumerate() {
-            let b = segs.get((i + 1) % n).unwrap_or(a);
+        for ((a, src), (b, src_b)) in segs.iter().zip(segs.iter().cycle().skip(1)) {
             let left = self.pieces.len();
             self.pieces.push(Piece {
                 car: carrier(a),
-                src: src(i),
+                src: *src,
                 base: Some(*a),
                 from: None,
                 to: None,
@@ -665,6 +694,21 @@ impl Offset {
             }
             let smooth = t_in.dot(t_out) > 0.0 && turn.abs() <= ang_tol;
             let gap = turn * dir < 0.0;
+            // Two loops' corners tip to tip, and the wedge between them more than a half turn:
+            // no corner rule says how the two tips go on past each other. A loop that keeps to
+            // itself (`moving_loops`) turns a corner of its own there, as anywhere.
+            let tips = src.in_loop != src_b.in_loop && gap && !smooth;
+            if tips && self.first.is_none() && position(pinches, a.end()).is_some() {
+                self.first = Some(Event {
+                    height: 0.0,
+                    bracket: [0.0; 2],
+                    proved: true,
+                    kind: EventKind::Apart {
+                        at: a.end(),
+                        between: [*src, *src_b],
+                    },
+                });
+            }
             let next = |o: &Self| o.pieces.len();
             let car_b = carrier(b);
             if smooth {
@@ -687,7 +731,7 @@ impl Offset {
                         r: 0.0,
                         s: turn.signum(),
                     },
-                    src: src(i),
+                    src: *src,
                     base: None,
                     from: None,
                     to: None,
@@ -703,7 +747,7 @@ impl Offset {
                             n: n_in,
                             c: n_in.dot(p),
                         },
-                        src: src(i),
+                        src: *src,
                         base: None,
                         from: None,
                         to: None,
@@ -718,7 +762,7 @@ impl Offset {
                             n: n_out,
                             c: n_out.dot(p),
                         },
-                        src: src((i + 1) % n),
+                        src: *src_b,
                         base: None,
                         from: None,
                         to: None,
@@ -2031,7 +2075,7 @@ fn tangent_at(seg: &Segment, at_end: bool) -> V {
                 .perp()
                 .scale(sigma(sense))
         }
-        Segment::Circle { sense, .. } => V::new(0.0, sigma(sense)),
+        Segment::Circle { seam, sense, .. } => V::new(seam.x, seam.y).perp().scale(sigma(sense)),
         // Not reached: `offset_within` stops at a general segment.
         Segment::Ellipse { .. }
         | Segment::Cubic { .. }
