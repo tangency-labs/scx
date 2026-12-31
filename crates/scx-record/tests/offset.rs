@@ -161,6 +161,39 @@ fn variants(s: &Surface) -> Vec<Surface> {
         .collect()
 }
 
+/// An offset's net is proved again as it is read, within the reader's budget and its stop flag, in
+/// both encodings.
+#[test]
+fn an_offset_reads_within_a_budget_and_ends_on_a_stop() {
+    let s = face(offset(&bump(), 0.5, boxed(0.0, 0.0, 10.0, 10.0)));
+    let (bytes, text) = (bin(&s), txt(&s));
+    let read = |limit: u64, stop: &Stop| {
+        let mut b = Reader::new(&bytes).within(Budget::new(limit), stop);
+        let mut t = TextReader::new(&text).within(Budget::new(limit), stop);
+        let (from_b, from_t) = (Surface::take(&mut b), Surface::take(&mut t));
+        let used = b.work().0.used();
+        assert_eq!(used, t.work().0.used());
+        assert_eq!(from_b.as_ref().ok(), from_t.as_ref().ok());
+        assert_eq!(
+            from_b.as_ref().err().map(ReadError::kind),
+            from_t.err().map(|e| e.kind())
+        );
+        (from_b, used)
+    };
+    let (whole, used) = read(u64::MAX, &Stop::new());
+    assert_eq!(whole.unwrap(), s);
+    assert!(used > 1);
+    assert_eq!(read(used, &Stop::new()).0.unwrap(), s);
+    for limit in [0, 1, used / 2, used - 1] {
+        let e = read(limit, &Stop::new()).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let e = read(u64::MAX, &stop).0.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+}
+
 /// The pin's offset sheet record, over a free-form base: the sheet read back is the sheet
 /// written, net, bound, aim and placement to the bit, however it was reversed or moved.
 #[test]

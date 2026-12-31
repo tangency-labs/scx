@@ -112,7 +112,8 @@ mod wire;
 
 pub use binary::{Reader, Writer};
 pub use body::{
-    BODY, Limits, decode, decode_written_by, encode, read_text, read_text_written_by, write_text,
+    BODY, Limits, decode, decode_within, decode_written_by, encode, read_text, read_text_within,
+    read_text_written_by, write_text,
 };
 pub use error::{ReadCause, ReadError, WriteCause, WriteError};
 pub use geom::Record;

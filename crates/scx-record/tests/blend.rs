@@ -23,6 +23,7 @@ use scx_brep::{Brep, Document, UseGeom};
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, Sense};
@@ -2354,6 +2355,66 @@ fn a_blend_face_without_its_net_is_rebuilt() {
         matches!(e.cause, ReadCause::BadTag { found: 3, .. }),
         "{e:?}"
     );
+}
+
+/// A net built again as its face is read charges the reader's budget: the same face within what it
+/// takes, refused as out of budget one unit under it, not read with spans left unproved, and
+/// refused as stopped where the flag is set.
+#[test]
+fn a_net_built_again_ends_on_a_spent_budget_and_on_a_stop() {
+    let text = format!(
+        "blend\n{}\n0 1.2 0.000001 0 0\n1 0 0 0 1 0 0 0 1 0 0 0 false true\n",
+        txt(&chord_rim()).trim_end()
+    );
+    let read = |limit: u64, stop: &Stop| {
+        let mut r = TextReader::new(&text).within(Budget::new(limit), stop);
+        let face = Surface::take(&mut r);
+        (face, r.work().0.used())
+    };
+    let (whole, used) = read(u64::MAX, &Stop::new());
+    let whole = whole.unwrap();
+    assert_eq!(whole, from_txt(&text).unwrap());
+    assert!(used > 1);
+    assert_eq!(read(used, &Stop::new()).0.unwrap(), whole);
+    for limit in [0, 1, used / 2, used - 1] {
+        let e = read(limit, &Stop::new()).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let e = read(u64::MAX, &stop).0.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+}
+
+/// So does a body read through [`scx_record::read_text_within`] and [`scx_record::decode_within`]:
+/// the net of its one round is built again, which this takes a unit for, and the caller's budget has
+/// what was spent.
+#[test]
+fn a_body_ends_on_a_spent_budget_and_on_a_stop() {
+    let (doc, limits) = (Document::default(), Limits::default());
+    let whole = blend_body(OLD[1]);
+    let written = scx_record::write_text(&whole).unwrap();
+    let read = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let body = scx_record::read_text_within(OLD[1], &doc, limits, &mut budget, stop);
+        (body, budget.used())
+    };
+    let (body, used) = read(u64::MAX, &Stop::new());
+    assert_eq!(scx_record::write_text(&body.unwrap()).unwrap(), written);
+    assert_eq!(used, 1);
+    assert!(read(1, &Stop::new()).0.is_ok());
+    let e = read(0, &Stop::new()).0.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
+    let stop = Stop::new();
+    stop.set();
+    let e = read(u64::MAX, &stop).0.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+
+    // Written today the body has its net, which is not built again.
+    let bytes = scx_record::encode(&whole).unwrap();
+    let mut budget = Budget::new(0);
+    let body = scx_record::decode_within(&bytes, &doc, limits, &mut budget, &Stop::new());
+    assert_eq!(scx_record::write_text(&body.unwrap()).unwrap(), written);
 }
 
 /// Faces of revolution nets the builder before row `PF9133` wrote, over a run from 0 to a

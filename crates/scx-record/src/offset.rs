@@ -21,7 +21,6 @@
 
 use std::sync::Arc;
 
-use scx_num::budget::{Budget, Stop};
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -143,8 +142,7 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
     r.line();
     let net = NurbsSurface::take(r)?;
     let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
-    // No budget: the record was proved once within one where the offset was made.
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (budget, stop) = r.work();
     let written = OffsetWritten {
         place,
         aim,
@@ -152,15 +150,8 @@ pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, Read
         ended,
         deferred,
     };
-    let o = Offset::from_written(
-        base,
-        Length::from_mm(distance),
-        net,
-        written,
-        &mut budget,
-        &stop,
-    )
-    .map_err(refused)?;
+    let o = Offset::from_written(base, Length::from_mm(distance), net, written, budget, stop)
+        .map_err(refused)?;
     let p = Procedural::new(o).map_err(refused)?;
     Ok(Surface::Procedural(Arc::new(flipped(&p, flips, false))))
 }
