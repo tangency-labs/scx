@@ -8835,8 +8835,10 @@ fn past_split(
 /// surface touches the support along it and never crosses the rail (the plane test of
 /// [`past_end_face`] does not hold). Its curve continues as itself (a line, a circle or an
 /// ellipse), and that continuation from `v` to the leave's foot is certified on the support
-/// within the approximation tolerance, as the pin's run-on lies on the surface itself. The
-/// rail's point at the run's edge's middle (`mid`) and the leave's point lie on opposite sides of it on
+/// within the approximation tolerance, as the pin's run-on lies on the surface itself. Where
+/// that foot is on the edge again, the rail having passed the vertex and run on beside the edge to a far
+/// side of its face, the continuation is asked as far as the rail's own crossing of it ([`crosses_seam`],
+/// scx #3699). The rail's point at the run's edge's middle (`mid`) and the leave's point lie on opposite sides of it on
 /// the support, by more than `tol` and the leave's bound past `tol`. A concave round between
 /// a revolved end cap and a ring's round band, the cap closing to a cusp against a flat side
 /// running tangent into the band: the band's rail crosses the seam's circle continued at the
@@ -8906,11 +8908,29 @@ fn past_tangent_seam(
         let tau = core::f64::consts::TAU;
         to += tau * ((near - to) / tau).round();
     }
-    // the foot past the vertex end, off the edge itself
-    if interval.contains_value(to, 0.0) {
-        return Ok(Retried::clean(false));
-    }
     let surface = support.surface();
+    // off the edge itself, past the vertex end; where the leave's foot is on the edge again, the place where
+    // the rail crosses the curve is asked (scx #3699)
+    if interval.contains_value(to, 0.0) {
+        let [lo, hi] = l.t();
+        let span = [mid, if l.end() == 0 { hi } else { lo }];
+        let Some(p) = crosses_seam(support, curve, span, budget, stop)? else {
+            return Ok(Retried::clean(false));
+        };
+        let found = match curve.invert_within(p, None, budget, stop) {
+            Ok(found) => found,
+            Err(e) => return curve_out(e).map_or(Ok(Retried::clean(false)), Err),
+        };
+        to = found.foot().at;
+        if periodic {
+            let tau = core::f64::consts::TAU;
+            to += tau * ((near - to) / tau).round();
+        }
+        let before = near <= interval.min();
+        if before != (to < near) || (curve.point(to) - curve.point(near)).length() <= tol {
+            return Ok(Retried::clean(false));
+        }
+    }
     let Some(over) = scx_num::extent1d::Extent1d::new(near.min(to), near.max(to)) else {
         return Ok(Retried::clean(false));
     };
@@ -8938,31 +8958,79 @@ fn past_tangent_seam(
     if !on {
         return Ok(Retried::clean(false));
     }
-    // the side of the seam's curve on the support a point lies on: `None` where a foot is
-    // decided missing
-    let mut side = |p: Point3| -> Result<Option<f64>, PlanError> {
-        // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
-        let Some(i) = crate::foot::on_surface(surface.invert(p, None, None, budget, stop))? else {
-            return Ok(None);
-        };
-        let uv = i.into_foot().at;
-        let Some(n) = surface.normal(uv, [Approach::Above; 2]) else {
-            return Ok(None);
-        };
-        let at = match curve.invert_within(p, None, budget, stop) {
-            Ok(i) => i.foot().at,
-            Err(e) => return curve_out(e).map_or(Ok(None), Err),
-        };
-        let Some(tau) = curve.tangent_dir(at, Approach::Above) else {
-            return Ok(None);
-        };
-        let (n, tau) = (Vec3::from(n), Vec3::from(tau));
-        Ok(Some((p - curve.point(at)).dot(n.cross(tau))))
-    };
-    let mid = side(surface.point(support.rail().point(mid)))?;
-    let out = side(l.point())?;
+    let mid = surface.point(support.rail().point(mid));
+    let mid = seam_side(surface, curve, mid, budget, stop)?;
+    let out = seam_side(surface, curve, l.point(), budget, stop)?;
     Ok(Retried::clean(matches!((mid, out), (Some(m), Some(o))
         if m.abs() > tol && o.abs() > l.bound() + tol && (m > 0.0) != (o > 0.0))))
+}
+
+/// The side of a seam's `curve` on the support `surface` that `p` lies on, by how far; `None` where a
+/// foot is decided missing.
+fn seam_side(
+    surface: &Surface,
+    curve: &Curve,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, PlanError> {
+    // an undecided foot is none, any other failure the step's refusal (row `PF1555`)
+    let Some(i) = crate::foot::on_surface(surface.invert(p, None, None, budget, stop))? else {
+        return Ok(None);
+    };
+    let uv = i.into_foot().at;
+    let Some(n) = surface.normal(uv, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let at = match curve.invert_within(p, None, budget, stop) {
+        Ok(i) => i.foot().at,
+        Err(scx_curve::CurveError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+        Err(scx_curve::CurveError::Stopped) => return Err(PlanError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let Some(tau) = curve.tangent_dir(at, Approach::Above) else {
+        return Ok(None);
+    };
+    let (n, tau) = (Vec3::from(n), Vec3::from(tau));
+    Ok(Some((p - curve.point(at)).dot(n.cross(tau))))
+}
+
+/// Where the rail on `support` comes to the seam's `curve`, continued, between the parameters `from` and
+/// `to`, by halving; `None` where the two ends are not on opposite sides of it. The rail is on its face all the
+/// way, and the seam is that face's edge, so it comes to the curve beside the seam and not on it: which end
+/// it passes is what the caller asks.
+// perf: scx #3699: at a leave past a tangent seam alone whose foot is on the seam, [`BISECTIONS`] feet
+fn crosses_seam(
+    support: &scx_surface::blend::Support,
+    curve: &Curve,
+    [mut from, mut to]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, PlanError> {
+    let surface = support.surface();
+    let point = |t: f64| surface.point(support.rail().point(t));
+    let (Some(a), Some(b)) = (
+        seam_side(surface, curve, point(from), budget, stop)?,
+        seam_side(surface, curve, point(to), budget, stop)?,
+    ) else {
+        return Ok(None);
+    };
+    if a == 0.0 || b == 0.0 || (a > 0.0) == (b > 0.0) {
+        return Ok(None);
+    }
+    for _ in 0..BISECTIONS {
+        budget.charge(1)?;
+        let mid = 0.5 * (from + to);
+        let Some(m) = seam_side(surface, curve, point(mid), budget, stop)? else {
+            return Ok(None);
+        };
+        if (m > 0.0) == (a > 0.0) {
+            from = mid;
+        } else {
+            to = mid;
+        }
+    }
+    Ok(Some(point(0.5 * (from + to))))
 }
 
 /// Bisections of a stretch of the rail: to the spine's rounding from any start.
