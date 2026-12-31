@@ -683,6 +683,7 @@ mod slanted_cut_flat_top;
 mod slanted_hole_pocket_rim;
 mod slight_turn_smooth_end;
 mod sliver_rim_spline_wall;
+mod slope_foot_round;
 mod slope_joins;
 mod slot_across_pieces;
 mod slot_beside_round;
