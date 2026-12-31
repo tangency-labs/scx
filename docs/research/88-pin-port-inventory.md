@@ -180669,3 +180669,12 @@ between the two places, the section's and the seam's, and a face between them th
 - **Corners nearer than the resolution** (`extrude/tips.rs`). At a small draft, or a little above a touch, the corners that come out of one touch stand nearer to each other than 1e-5 mm at the end of the height: 3.4e-6 for a hole's point in the plate's corner at 0.00001 degrees over 5 mm. `Tips::of` reads the real distance of the places as stored, with the full check's bar (`least_apart_along`). Below it they are one corner, at their mean; an isolated pair exactly 1e-5 apart or more stays two. A group is joined first, and each member is then checked against the mean. The walls then share one straight edge from the touch up, in the order the region certified, as the straight extrusion of that outline has, and nothing is `Pinched`. The same for the two ends of a piece that a corner rule put in at a corner, which gave an edge too short to write. Refused by name (`CornerParts`): a chain of corners where the mean is too far from a member, and a curved seam that goes sideways by more than the resolution.
 - sampled: none. retries: none. slow-downs: a body whose section touches itself is walked once more for the warning, and the corners out of each touch are compared pair by pair, a unit each. splits: none.
 - Tests: `scx-taper/tests/opened_holes.rs`, `scx-taper/src/extrude/tips.rs`, `scx-planar/tests/offset.rs` (`past_a_touch_the_section_is_pinched`).
+
+## `OffsetField::plus`, as built (12-31): control points moved by a weight each, on top of earlier moves
+
+`OffsetField::from_moves` starts from zero, so an edit made of several moves could not be added up (#2248, `scx_nurbs_surface::offset_field`).
+
+- **`plus(weights, by, locks)`** gives a new field on the same net and knots: each named point moves by its weight of `by` more. No points give the field back as it is.
+- **Refused:** a point past the net, one named twice (`FieldError::Twice`, new), one that `locks` holds at any weight, and a weight, a move or a sum that is not finite. The field does not keep its locks, so they are given again.
+- Not here: the second part of #2248, an outline without its slits.
+- Tests: `offset_field_tests`, heights by hand from the Bernstein weights. sampled: none. retries: none. slow-downs: none.
