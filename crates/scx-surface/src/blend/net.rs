@@ -6639,6 +6639,24 @@ impl BlendNet {
     /// [`NetError::NotProved`]
     /// where a certified span, or a joint beside one, is not proved.
     pub fn from_parts(parts: NetParts) -> Result<Self, NetError> {
+        Self::from_parts_by(parts, None)
+    }
+
+    /// [`Self::from_parts`] within `budget`, one unit a joint or a certificate proved again, and
+    /// ended by `stop`: the same net where both suffice, and none where they do not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_parts`], and [`NetError::Exhausted`] and [`NetError::Stopped`].
+    pub fn from_parts_within(
+        parts: NetParts,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, NetError> {
+        Self::from_parts_by(parts, Some(&mut Spend::new(budget, stop)))
+    }
+
+    fn from_parts_by(parts: NetParts, mut spend: Option<&mut Spend<'_>>) -> Result<Self, NetError> {
         let NetParts {
             blend,
             tolerance,
@@ -6650,6 +6668,10 @@ impl BlendNet {
             reserve,
         } = parts;
         if let Some(along) = revolved {
+            // each span is written again, for the one writer or the other
+            if let Some(spend) = spend {
+                claims.iter().try_for_each(|_| spend.pay())?;
+            }
             return Self::revolved_from(&blend, along, tolerance, fit, &joints, &claims, &net);
         }
         let ku = net.knot_vector(ParamAxis::U);
@@ -6742,8 +6764,11 @@ impl BlendNet {
         if kept != n.joints || !at.iter().flat_map(|a| &a.inside).all(placed) {
             return Err(NetError::Parts(PartsCause::Joint));
         }
+        if let Some(spend) = spend.as_deref_mut() {
+            n.joints.iter().try_for_each(|_| spend.pay())?;
+        }
         let bounds = n
-            .proved(open, at.as_ref(), Radii::Common, None)
+            .proved(open, at.as_ref(), Radii::Common, spend.as_deref_mut())
             .map_err(|e| match e {
                 // a joint with no crossing, cut support or enclosed sections to prove it by
                 NetError::Joint { t } => NetError::NotProved {
@@ -6758,10 +6783,11 @@ impl BlendNet {
             }
         }
         // the coarse net is a function of the certified one and the reserve: made again
-        Ok(match reserve {
-            Some(r) => n.coarsened(r),
-            None => n,
-        })
+        match (reserve, spend) {
+            (Some(r), Some(spend)) => n.coarsened_by(r, Some(spend)),
+            (Some(r), None) => Ok(n.coarsened(r)),
+            (None, _) => Ok(n),
+        }
     }
 
     /// A revolution net's parts ([`NetParts::revolved`]): the net is exact from the
@@ -6822,7 +6848,7 @@ impl BlendNet {
         if self.degree() != HERMITE_DEGREE {
             // a walled net, proved by its closed form's certificate (from_parts routed it)
             return self
-                .walled_proved()
+                .walled_proved(spend)
                 .unwrap_or(Err(NetError::Parts(PartsCause::Spans)));
         }
         let (regions, owed) = match at {

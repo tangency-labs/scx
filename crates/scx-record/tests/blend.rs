@@ -2410,11 +2410,22 @@ fn a_body_ends_on_a_spent_budget_and_on_a_stop() {
     let e = read(u64::MAX, &stop).0.unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
 
-    // Written today the body has its net, which is not built again.
+    // Written today the body has its net, whose certified spans are proved again: the budget pays
+    // for each, one unit short of them ends the reading, and so does the stop.
     let bytes = scx_record::encode(&whole).unwrap();
-    let mut budget = Budget::new(0);
-    let body = scx_record::decode_within(&bytes, &doc, limits, &mut budget, &Stop::new());
+    let read = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let body = scx_record::decode_within(&bytes, &doc, limits, &mut budget, stop);
+        (body, budget.used())
+    };
+    let (body, used) = read(u64::MAX, &Stop::new());
     assert_eq!(scx_record::write_text(&body.unwrap()).unwrap(), written);
+    assert!(used > 0);
+    assert!(read(used, &Stop::new()).0.is_ok());
+    let e = read(used - 1, &Stop::new()).0.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
+    let e = read(u64::MAX, &stop).0.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
 }
 
 /// Faces of revolution nets the builder before row `PF9133` wrote, over a run from 0 to a

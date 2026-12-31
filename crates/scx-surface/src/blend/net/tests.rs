@@ -2406,6 +2406,30 @@ fn a_stored_net_reads_back_the_same() {
     }
 }
 
+/// A net read within a budget is the net read without one, a unit for each certified span at
+/// least. One unit short of what it takes it is no net, nor is it one once the stop is set.
+#[test]
+fn a_stored_net_is_proved_again_within_the_budget() {
+    let b = square(1.0, Section::Circle, bent(1.0));
+    let exact = net(&b, run(1.2, 1.8), 1e-7);
+    let round = net(&rim(), run(0.0, 1.2), 1e-6);
+    for n in [&exact, &exact.coarsened(5e-8), &round] {
+        let read = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let back = BlendNet::from_parts_within(parts(n), &mut budget, stop);
+            (back, budget.used())
+        };
+        let (go, set) = (Stop::new(), Stop::new());
+        set.set();
+        let (back, used) = read(u64::MAX, &go);
+        assert_eq!(back.unwrap(), stored(n).unwrap());
+        assert!(used >= u64::try_from(n.spans().len()).unwrap(), "{used}");
+        assert!(read(used, &go).0.is_ok());
+        assert!(matches!(read(used - 1, &go).0, Err(NetError::Exhausted(_))));
+        assert!(matches!(read(u64::MAX, &set).0, Err(NetError::Stopped)));
+    }
+}
+
 /// A net that is not one a build gives is refused, each fault by its name.
 #[test]
 fn a_net_that_is_not_a_blends_is_refused() {
