@@ -6,12 +6,12 @@
 //! 60 and rises by a slope for each unit of x + y past each of its folds. The same as a pocket in a
 //! block.
 //!
-//! **Truth.** By hand: over a rectangle the integral of what `x + y - f` is over 0 is `G(b + d) - G(a + d) - G(b + c)
-//! + G(a + c)`, with `G(t) = max(t - f, 0)^3 / 6` and the rectangle from a to b and from c to d ([`Fold::over`]).
+//! **Truth.** By hand: over the rectangle from a to b and from c to d the integral of what `x + y - f` is over 0 is
+//! `G(b + d) - G(a + d) - G(b + c) + G(a + c)`, with `G(t) = max(t - f, 0)^3 / 6` ([`Fold::over`]).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use scx_brep::Brep;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
 use scx_num::Proofs;
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
@@ -96,7 +96,7 @@ fn ell_body(folds: &[Fold]) -> Brep {
 /// Moves the faces at `asks` and gives the volume, or what it is refused with. The body has to be a sound one.
 fn moved(body: &Brep, asks: &[([f64; 3], f64)], proofs: Proofs) -> Result<f64, OffsetError> {
     let settings = Settings::new().with_proofs(proofs);
-    let (doc, mut scratch, stop) = (Default::default(), Scratch::new(), Stop::new());
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let asks: Vec<_> = asks
         .iter()
@@ -209,7 +209,7 @@ fn below([p, q, r]: Slope) -> Brep {
     let flat = Frame::new(Point3::new(0.0, 0.0, 60.0 + r), down, Vec3::X).unwrap();
     let corner = flat.origin() - (flat.x().as_vec() + flat.y().as_vec()) * 150.0;
     let on = Frame::new(corner, down, Vec3::X).unwrap();
-    let (doc, settings) = (Default::default(), Settings::new());
+    let (doc, settings) = (Document::default(), Settings::new());
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let size = [300.0, 300.0, 150.0].map(mm);
