@@ -6998,6 +6998,59 @@ impl BlendNet {
         Ok(out)
     }
 
+    /// Construct a [`BlendNet`] for a Mode B sharp cliff-edge hold-line blend
+    /// ([`Blend::with_hold_line`], Q5 Option B).
+    ///
+    /// Wraps a lofted or swept rational NURBS surface `net` with first-class `Blend` hold-line
+    /// metadata so `Definition::Blend` surfaces carry their kept tangent support, cliff curve,
+    /// parameter span, and minimum effective radius through `scx-record`, transforms, and
+    /// downstream operations. Marks the net as sampled and owing [`Owed::Tier3SpatialPlan`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NetError::Refused`] if `blend` has no [`super::HoldLine`], `tolerance` is not
+    /// finite and positive, or `along` has zero/non-finite width.
+    pub fn from_hold_line(
+        blend: Blend,
+        along: Extent1d,
+        tolerance: f64,
+        net: NurbsSurface<3>,
+    ) -> Result<Self, NetError> {
+        if blend.hold_line().is_none()
+            || !tolerance.is_finite()
+            || tolerance <= 0.0
+            || !(along.min().is_finite() && along.max().is_finite() && along.min() < along.max())
+        {
+            return Err(NetError::Refused);
+        }
+        let span = SpanBound::new(
+            along.min(),
+            along.max(),
+            SpanProof::Unproven {
+                sampled: 0.0,
+                why: Undecided::Sampled,
+            },
+        )
+        .ok_or(NetError::Refused)?;
+        let layout = blend.layout();
+        Ok(Self {
+            blend,
+            along,
+            tolerance,
+            fit: NetFit::Exact,
+            layout,
+            spans: vec![span],
+            joints: Vec::new(),
+            how: How::Sampled,
+            leader: Leader::Spine,
+            net,
+            owed: Some(Owed::Tier3SpatialPlan),
+            foot: Foot(None),
+            coarse: None,
+            reserve: None,
+        })
+    }
+
     /// The part of the run `along` its allowance is measured over: `along` less the closing
     /// pieces an edit to it keeps at its ends. `None` where that is empty.
     fn open(&self, along: Extent1d) -> Option<Extent1d> {
@@ -7694,6 +7747,7 @@ impl BlendNet {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NetError> {
+<<<<<<< HEAD
         self.edited_as(along, budget, stop, false)
     }
 
@@ -7780,6 +7834,12 @@ impl BlendNet {
         paid: bool,
     ) -> Result<Self, NetError> {
         let net = self.edited_fine(along, budget, stop, paid)?;
+=======
+        if self.blend.hold_line().is_some() {
+            return Err(NetError::Refused);
+        }
+        let net = self.edited_fine(along, budget, stop)?;
+>>>>>>> 38b72cda (tier3: wave 3 — first-class HoldLine Definition::Blend, mixed corners, and contract_since)
         match self.reserve {
             Some(r) => net.coarsened_by(r, Some(&mut Spend::new(budget, stop))),
             None => Ok(net),

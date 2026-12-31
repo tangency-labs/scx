@@ -1,18 +1,15 @@
 // Written for solidcorex. Apache-2.0.
 //! Mode B sharp cliff-edge hold-line (`Edge-Face`) procedural blend builder (Milestone 2, `D4`).
 //!
-//! # Pre-Merge Architectural Note (Q5: Option A -> Option B)
+//! # First-Class `Definition::Blend` Hold-Line Semantics (Q5 Option B)
 //!
-//! In this prototype, procedural curved/NURBS Mode B hold-line blends are represented using
-//! [`MadeBlend::OnEdge`] ([`EdgeRoll`] with `round: None`) backed by a `Surface::Nurbs` face
-//! on the `Brep` (Option A), avoiding cross-crate schema churn across `scx-surface` and
-//! `scx-record` during Tier-3 validation.
-//!
-//! **STRONG PRE-MERGE REQUIREMENT:** Before merging Tier-3 to `main` for production use,
-//! promote procedural Edge-Face hold-line blends into [`scx_surface::Definition::Blend`] /
-//! [`scx_surface::blend::Blend`] (Option B) so `scx-record`, `scx-local` (fillet removal),
-//! `scx-offset` (reblending), and `scx-step` hold first-class procedural Edge-Face semantics
-//! and exact on-demand station/jet evaluation.
+//! Analytic straight/revolved Mode B hold-line faces remain exact `Surface::Cylinder`,
+//! `Surface::Torus`, or `Surface::Plane` surfaces carrying [`MadeBlend::OnEdge`] with their
+//! exact [`ExactRound`]. Non-analytic curved/NURBS Mode B hold-line faces are promoted in-place
+//! into first-class [`scx_surface::Definition::Blend`] (`Surface::Procedural` wrapping a
+//! [`BlendSurface`] whose [`Blend`] carries [`HoldLine`] metadata) and recorded as
+//! [`MadeBlend::Rolled`], enabling `scx-record` (`SurfaceKind::BlendHoldLine`) round-tripping
+//! and exact on-demand station evaluation via [`Blend::hold_line_station`].
 
 use core::f64::consts::PI;
 use std::sync::Arc;
@@ -34,9 +31,11 @@ use scx_num::{
     vector2d::{Point2, Vec2},
     vector3d::{Point3, Vec3},
 };
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{
-    Surface,
-    blend::{Section, Side, Support},
+    BlendSurface, Definition, Procedural, Surface,
+    blend::{Blend, BlendNet, ExactRound, HoldLine, Section, Side, Support},
 };
 
 use crate::{
@@ -196,9 +195,20 @@ pub fn build_cliff_hold_line_blends_with_options(
         }
     }
 
-    let Some(final_changes) = composed_changes else {
+    let Some(mut final_changes) = composed_changes else {
         return Ok(None);
     };
+
+    // Q5 Option B: promote newly created non-analytic Mode B NURBS strip faces in-place into
+    // first-class `Surface::Procedural(Definition::Blend(BlendSurface))` carrying `HoldLine`.
+    promote_nurbs_hold_line_faces(
+        body,
+        &mut current_body,
+        &mut final_changes,
+        events,
+        asks,
+        cx,
+    );
 
     // Identify newly created hold-line blend face(s) and emit structured warnings per event.
     let mut made = Vec::new();
@@ -1328,6 +1338,203 @@ fn stations_are_straight(stations: &[HoldLineStation]) -> bool {
     true
 }
 
+/// Build a first-class [`Blend`] carrying [`HoldLine`] metadata (Q5 Option B) for a Mode B
+/// sharp cliff-edge hold-line event.
+fn build_hold_line_blend(orig: &Brep, event: &CliffHoldLineEvent, ask: &BlendAsk) -> Option<Blend> {
+    let kept_surface = orig.face(event.kept_face)?.surface().clone();
+    let cliff_surface = orig.face(event.cliff_face)?.surface().clone();
+    let cliff_edge_view = orig.edge(event.cliff_edge)?;
+    let EdgeShape::Curve {
+        curve: rim_curve, ..
+    } = cliff_edge_view.shape()
+    else {
+        return None;
+    };
+    if event.stations.len() < 2 {
+        return None;
+    }
+
+    // Order stations by monotonically increasing `cliff_param` so the UV rail matches `rim_curve`.
+    let mut ordered = event.stations.clone();
+    if ordered.first()?.cliff_param > ordered.last()?.cliff_param {
+        ordered.reverse();
+    }
+    let t0 = ordered.first()?.cliff_param;
+    let t1 = ordered.last()?.cliff_param;
+    if !(t0.is_finite() && t1.is_finite() && t1 > t0) {
+        return None;
+    }
+
+    // Determine the exact ball-side normal sense on the kept support surface.
+    let mid = ordered.get(ordered.len() / 2)?;
+    let jet = kept_surface.jet::<1>(mid.kept_uv, [Approach::Above; 2]);
+    let kept_side = if let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) {
+        if (mid.center - mid.kept_point).dot(su.cross(sv)) >= 0.0 {
+            Side::Front
+        } else {
+            Side::Back
+        }
+    } else {
+        Side::Front
+    };
+
+    let kept_rail = build_uv_rail_from_stations(&ordered)?;
+    let fallback_cliff_rail = Curve2::Line(Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).ok()?);
+
+    let kept_support = Support::new(Arc::new(kept_surface), kept_side, kept_rail);
+    let cliff_support = Support::new(Arc::new(cliff_surface), Side::Front, fallback_cliff_rail);
+    let nominal_r = event.requested_r.max(event.min_effective_r).max(1.0e-6);
+    let size = scx_surface::blend::Size::Constant(Length::from_mm(nominal_r));
+    let blend = Blend::new(
+        [kept_support, cliff_support],
+        rim_curve.clone(),
+        size,
+        ask.section,
+    )
+    .ok()?;
+    Some(blend.with_hold_line(HoldLine {
+        kept_support: 0,
+        cliff_curve: rim_curve.clone(),
+        cliff_span: [t0, t1],
+        min_effective_r: Length::from_mm(event.min_effective_r.max(1.0e-9)),
+    }))
+}
+
+/// Build a 2D UV rail `Curve2` mapping `cliff_param` directly to each station's `kept_uv`.
+///
+/// Uses an exact `Curve2::Line` when all stations lie collinearly in UV, and a clamped degree-1
+/// `Curve2::Nurbs` interpolating every station knot `(cliff_param, kept_uv)` otherwise.
+fn build_uv_rail_from_stations(ordered: &[HoldLineStation]) -> Option<Curve2> {
+    let first = ordered.first()?;
+    let last = ordered.last()?;
+    let dt = last.cliff_param - first.cliff_param;
+    if !(dt.is_finite() && dt > 1.0e-12) {
+        return None;
+    }
+    let duv = last.kept_uv - first.kept_uv;
+    let vel = Vec2::new(duv.x / dt, duv.y / dt);
+    let origin = first.kept_uv - vel * first.cliff_param;
+    let collinear = vel.length() > 1.0e-12
+        && ordered.iter().all(|st| {
+            let pred = origin + vel * st.cliff_param;
+            (st.kept_uv - pred).length() <= 1.0e-6
+        });
+    if collinear && let Ok(line) = Line2::new(origin, vel) {
+        return Some(Curve2::Line(line));
+    }
+
+    // Deduplicate non-increasing parameters and build a clamped degree-1 NURBS UV polyline.
+    let mut ts = Vec::with_capacity(ordered.len());
+    let mut pts = Vec::with_capacity(ordered.len());
+    for st in ordered {
+        if ts
+            .last()
+            .is_none_or(|&prev| st.cliff_param > prev + 1.0e-12)
+        {
+            ts.push(st.cliff_param);
+            pts.push([st.kept_uv.x, st.kept_uv.y]);
+        }
+    }
+    if ts.len() >= 2 {
+        let mut knots = Vec::with_capacity(ts.len() + 2);
+        if let Some(&first_t) = ts.first() {
+            knots.push(first_t);
+        }
+        knots.extend_from_slice(&ts);
+        if let Some(&last_t) = ts.last() {
+            knots.push(last_t);
+        }
+        if let Ok(kv) = KnotVector::new(1, knots)
+            && let Ok(nc) = NurbsCurve::new(kv, pts, None)
+        {
+            return Some(Curve2::Nurbs(Arc::new(nc)));
+        }
+    }
+    Line2::new(first.kept_uv, Vec2::new(1.0, 0.0))
+        .ok()
+        .map(Curve2::Line)
+}
+
+/// Promote newly created non-analytic Mode B NURBS strip faces in-place into first-class
+/// `Surface::Procedural(Definition::Blend(BlendSurface))` carrying [`HoldLine`] metadata
+/// (Q5 Option B).
+fn promote_nurbs_hold_line_faces(
+    orig: &Brep,
+    current_body: &mut Brep,
+    final_changes: &mut scx_brep::Changes,
+    events: &[CliffHoldLineEvent],
+    asks: &[BlendAsk],
+    cx: &Cx<'_>,
+) {
+    let mut promotions: Vec<(FaceId, Surface)> = Vec::new();
+    let tol = current_body.resolution().zone().mm().max(1.0e-6);
+
+    for event in events {
+        let Some(ask) = asks.get(event.ask_index) else {
+            continue;
+        };
+        let Some(blend) = build_hold_line_blend(orig, event, ask) else {
+            continue;
+        };
+        let cliff_span = blend.hold_line().map(|hl| hl.cliff_span);
+        for &(fid, _) in &final_changes.faces.created {
+            if promotions.iter().any(|(existing, _)| *existing == fid) {
+                continue;
+            }
+            let Some(face_view) = current_body.face(fid) else {
+                continue;
+            };
+            if !is_blend_strip_face(face_view, &event.stations) {
+                continue;
+            }
+            let Surface::Nurbs(nurbs_arc) = face_view.surface() else {
+                continue;
+            };
+            let along = cliff_span
+                .and_then(|[a, b]| Extent1d::new(a, b))
+                .unwrap_or_else(|| nurbs_arc.knot_vector(ParamAxis::U).domain());
+            let Ok(blend_net) =
+                BlendNet::from_hold_line(blend.clone(), along, tol, (**nurbs_arc).clone())
+            else {
+                continue;
+            };
+            let blend_surface = BlendSurface::from(blend_net);
+            let Ok(proc_surface) = Procedural::new(blend_surface) else {
+                continue;
+            };
+            promotions.push((fid, Surface::Procedural(Arc::new(proc_surface))));
+        }
+    }
+
+    if promotions.is_empty() {
+        return;
+    }
+
+    let prev_body = current_body.clone();
+    let mut draft = current_body.clone().into_draft();
+    for (fid, surface) in promotions {
+        if let Some(fr) = draft.face_mut(fid) {
+            fr.surface = surface;
+        }
+    }
+    if let Ok((promoted, promo_changes)) = draft.finish_sides_carried(cx.doc, &[&prev_body]) {
+        let prev_changes = core::mem::take(final_changes);
+        *final_changes = prev_changes.then(promo_changes, &promoted, |o| o);
+        *current_body = promoted;
+    }
+}
+
+fn exact_round_of_surface(surface: &Surface) -> Option<ExactRound> {
+    match surface {
+        Surface::Plane(p) => Some(ExactRound::Plane(*p)),
+        Surface::Cylinder(c) => Some(ExactRound::Cylinder(*c)),
+        Surface::Cone(c) => Some(ExactRound::Cone(*c)),
+        Surface::Sphere(s) => Some(ExactRound::Sphere(*s)),
+        Surface::Torus(t) => Some(ExactRound::Torus(*t)),
+        _ => None,
+    }
+}
+
 fn collect_edge_roll_made_faces(
     orig: &Brep,
     result: &Brep,
@@ -1381,7 +1588,7 @@ fn collect_edge_roll_made_faces(
         Side::Front,
         Curve2::Line(rail_line),
     );
-    let edge_roll = EdgeRoll {
+    let base_edge_roll = EdgeRoll {
         support,
         rim: event.cliff_edge,
         rim_curve: rim_curve.clone(),
@@ -1391,25 +1598,36 @@ fn collect_edge_roll_made_faces(
         round: None,
     };
 
-    // Every newly created face from operand 1 (the tool) whose surface is closest to the
-    // solved arc midpoints is recorded as `MadeBlend::OnEdge(edge_roll)`.
+    // Promoted `Definition::Blend` hold-line faces carry `MadeBlend::Rolled(blend)`; analytic
+    // Mode B faces carry `MadeBlend::OnEdge` with their exact `ExactRound`.
     let mut out = Vec::new();
     for &(fid, _) in &changes.faces.created {
-        if result.face(fid).is_none() {
+        let Some(f) = result.face(fid) else {
+            continue;
+        };
+        if !is_blend_strip_face(f, &event.stations) {
             continue;
         }
-        // Filter out any cap faces by checking proximity to the middle station's arc point.
-        if let Some(f) = result.face(fid)
-            && is_blend_strip_face(f, &event.stations)
-        {
-            out.push(MadeFace {
-                face: fid,
-                edge: event.blend_edge,
-                chain: 0,
-                ask: event.ask_index,
-                blend: MadeBlend::OnEdge(edge_roll.clone()),
-            });
-        }
+        let blend = match f.surface() {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Blend(bs) if bs.base().blend().hold_line().is_some() => {
+                    MadeBlend::Rolled(bs.base().blend().clone())
+                }
+                _ => MadeBlend::OnEdge(base_edge_roll.clone()),
+            },
+            other => {
+                let mut er = base_edge_roll.clone();
+                er.round = exact_round_of_surface(other);
+                MadeBlend::OnEdge(er)
+            }
+        };
+        out.push(MadeFace {
+            face: fid,
+            edge: event.blend_edge,
+            chain: 0,
+            ask: event.ask_index,
+            blend,
+        });
     }
     out
 }

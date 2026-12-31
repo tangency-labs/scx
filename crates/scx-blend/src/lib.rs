@@ -393,7 +393,7 @@ pub use square_end::{SquareEnd, folds_back, square_end_at, square_ends, square_e
 pub use tangent_roll::ROLL_BASIS;
 pub use tier3::{
     SpatialPolicy, Tier3Diagnosis, blend_tier3, blend_with_options_and_oracle, blend_with_oracle,
-    diagnose_tier3,
+    diagnose_tier3, verify_tier3_incremental,
 };
 pub use too_small::{least_round, radius_supported};
 pub use touching_faces::TouchingError;

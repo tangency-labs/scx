@@ -833,6 +833,39 @@ impl fmt::Display for Section {
     }
 }
 
+/// Mode B sharp cliff-edge hold-line metadata on a [`Blend`] definition (Q5 Option B).
+///
+/// Constrains a rolling-ball blend to stay tangent to one kept support surface
+/// (`Blend::supports()[kept_support]`) while its opposite boundary rolls along a sharp cliff
+/// curve (`cliff_curve` over `cliff_span`), clamping the effective radius down to
+/// `min_effective_r`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HoldLine {
+    /// Index (`0` or `1`) of the kept tangent support in [`Blend::supports`].
+    pub kept_support: usize,
+    /// The 3D sharp cliff edge curve holding the opposite boundary of the blend.
+    pub cliff_curve: scx_curve::Curve,
+    /// Parameter span `[t0, t1]` along `cliff_curve`.
+    pub cliff_span: [f64; 2],
+    /// Minimum effective rolling-ball radius encountered along the hold-line span.
+    pub min_effective_r: Length,
+}
+
+/// Exact on-demand station evaluation of a [`HoldLine`] blend at cliff curve parameter `t`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HoldLineEval {
+    /// Parameter `(u, v)` of the tangent contact foot on the kept support surface.
+    pub kept_uv: Point2,
+    /// 3D tangent contact foot on the kept support surface.
+    pub kept_point: Point3,
+    /// 3D hold-line contact point on the cliff curve at `t`.
+    pub cliff_point: Point3,
+    /// 3D rolling-ball center equidistant from `kept_point` and `cliff_point`.
+    pub center: Point3,
+    /// Effective rolling-ball radius at `t`.
+    pub effective_r: f64,
+}
+
 /// The blend definition (module docs): immutable data with no cache (R15).
 #[derive(Debug, Clone)]
 pub struct Blend {
@@ -854,6 +887,8 @@ pub struct Blend {
     /// march whose step turns back across one goes on on the whole supports
     /// ([`Blend::turned_back`], row PF2589).
     uncut: Option<Arc<Uncut>>,
+    /// Mode B sharp cliff-edge hold-line metadata ([`Blend::with_hold_line`]).
+    hold_line: Option<Arc<HoldLine>>,
 }
 
 /// Equal data, and between planes and on rims also a saved smooth section and the new one of its
@@ -870,6 +905,7 @@ impl PartialEq for Blend {
             opens,
             creases,
             uncut,
+            hold_line,
         } = self;
         let sections = *section == other.section
             || section.weighed() == other.section.weighed() && exact::straight_across(self);
@@ -882,6 +918,7 @@ impl PartialEq for Blend {
             && *opens == other.opens
             && *creases == other.creases
             && *uncut == other.uncut
+            && *hold_line == other.hold_line
     }
 }
 
@@ -1035,6 +1072,7 @@ impl Blend {
             opens: Opens::default(),
             creases: KeepCreases::default(),
             uncut: None,
+            hold_line: None,
         };
         // one wall for every proof of this blend (row PF6407): the corrected one where a varying
         // ball's fold test may cross its lines, else the stored one. Nothing proved of a
@@ -1381,6 +1419,78 @@ impl Blend {
         let s = station::solve(self, t)?;
         cache.put(self, s);
         Ok(s)
+    }
+
+    /// Attach Mode B sharp cliff-edge hold-line metadata ([`HoldLine`], Q5 Option B) to this
+    /// blend definition.
+    #[must_use]
+    pub fn with_hold_line(mut self, mut hold_line: HoldLine) -> Self {
+        hold_line.kept_support = hold_line.kept_support.min(1);
+        self.hold_line = Some(Arc::new(hold_line));
+        self
+    }
+
+    /// The Mode B sharp cliff-edge hold-line metadata, where this blend is an Edge-Face
+    /// hold-line blend.
+    #[must_use]
+    pub fn hold_line(&self) -> Option<&HoldLine> {
+        self.hold_line.as_deref()
+    }
+
+    /// Evaluate the exact rolling-ball hold-line station at cliff parameter `t` on demand.
+    ///
+    /// Reads the cliff contact point `P = cliff_curve(t)` and the kept-support contact foot
+    /// `K = S(rail(t))` with ball-side unit normal `m`, then solves the exact rolling-ball
+    /// sphere tangent to `S` at `K` and passing through `P`:
+    /// `r_eff = |P - K|^2 / (2 (P - K) . m)`, `C = K + r_eff m`.
+    ///
+    /// Returns `None` if this blend has no [`HoldLine`] metadata, `t` is non-finite, the kept
+    /// support has a degenerate normal, or `P` does not lie on the ball side of `K`.
+    #[must_use]
+    pub fn hold_line_station(&self, t: f64) -> Option<HoldLineEval> {
+        if !t.is_finite() {
+            return None;
+        }
+        let hl = self.hold_line.as_deref()?;
+        let kept = self.supports.get(hl.kept_support)?;
+        let cliff_point = hl.cliff_curve.point(t);
+        if !cliff_point.is_finite() {
+            return None;
+        }
+        let kept_uv = kept.rail().point(t);
+        if !kept_uv.is_finite() {
+            return None;
+        }
+        let kept_surface = kept.surface();
+        let kept_point = kept_surface.point(kept_uv);
+        if !kept_point.is_finite() {
+            return None;
+        }
+        let jet = kept_surface.jet::<1>(kept_uv, [scx_nurbs::Approach::Above; 2]);
+        let su = jet.get(1, 0)?;
+        let sv = jet.get(0, 1)?;
+        let n_unit = su.cross(sv).normalized()?;
+        let m = n_unit.as_vec() * kept.side().sign();
+        let d = cliff_point - kept_point;
+        let denom = 2.0 * d.dot(m);
+        if !denom.is_finite() || denom <= 1.0e-12 {
+            return None;
+        }
+        let effective_r = d.dot(d) / denom;
+        if !effective_r.is_finite() || effective_r <= 0.0 {
+            return None;
+        }
+        let center = kept_point + m * effective_r;
+        if !center.is_finite() {
+            return None;
+        }
+        Some(HoldLineEval {
+            kept_uv,
+            kept_point,
+            cliff_point,
+            center,
+            effective_r,
+        })
     }
 }
 

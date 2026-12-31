@@ -2036,3 +2036,184 @@ fn wave2_analytic_rib_conic_g2_cliffs_and_partial_arc_revolve() {
         "open circular-arc cliff should revolve an exact analytic Surface::Torus via Turn::Partial"
     );
 }
+
+#[test]
+fn wave3_hold_line_definition_blend_record_roundtrip_and_station_eval() {
+    // Thin plate (20x20x3) with a Section::Conic(0.6) cliff hold-line (r=4 > h=3):
+    // produces a non-analytic curved NURBS strip face that Q5 Option B promotes in-place into
+    // `Surface::Procedural(Definition::Blend(BlendSurface))` carrying `HoldLine`, round-tripped
+    // bit-identically through both binary and text `scx-record`, with exact on-demand station eval.
+    let plate = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(20.0),
+                Length::from_mm(3.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let top_front = edge_near(&plate, Point3::new(10.0, 0.0, 3.0), 1.0e-3);
+    let asks = vec![BlendAsk {
+        edges: vec![top_front],
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Conic(scx_surface::blend::Rho::new(0.6).unwrap()),
+    }];
+    let res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &plate,
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res.done.body, "wave3_hold_line_definition_blend");
+
+    // 1. Verify promoted `Definition::Blend` surface carries `HoldLine` and exact station eval.
+    let mut found_proc_hold_line = false;
+    for f in res.done.body.faces() {
+        if let scx_surface::Surface::Procedural(p) = f.surface()
+            && let scx_surface::Definition::Blend(bs) = p.definition()
+            && let Some(hl) = bs.base().blend().hold_line()
+        {
+            found_proc_hold_line = true;
+            assert_eq!(hl.kept_support, 0);
+            assert!(
+                hl.min_effective_r.mm() > 0.0 && hl.min_effective_r.mm() <= 4.0 + 1.0e-6,
+                "unexpected min_effective_r: {}",
+                hl.min_effective_r.mm()
+            );
+            let t_mid = 0.5 * (hl.cliff_span[0] + hl.cliff_span[1]);
+            let st = bs
+                .base()
+                .blend()
+                .hold_line_station(t_mid)
+                .expect("on-demand HoldLine station evaluation must succeed at mid-span");
+            let d_kept = (st.center - st.kept_point).length();
+            let d_cliff = (st.center - st.cliff_point).length();
+            assert!(
+                (d_kept - st.effective_r).abs() < 1.0e-9
+                    && (d_cliff - st.effective_r).abs() < 1.0e-9,
+                "HoldLine station center must be equidistant from kept_point and cliff_point: \
+                 d_kept={d_kept}, d_cliff={d_cliff}, r={}",
+                st.effective_r
+            );
+        }
+    }
+    assert!(
+        found_proc_hold_line,
+        "expected non-analytic Mode B hold-line face to be promoted to Definition::Blend(HoldLine)"
+    );
+    assert!(
+        res.made
+            .iter()
+            .any(|m| matches!(m.blend(), MadeBlend::Rolled(b) if b.hold_line().is_some())),
+        "expected MadeBlend::Rolled with HoldLine metadata on promoted Mode B face"
+    );
+
+    // 2. Binary & text `scx-record` canonical bit-identical round-trip (`SurfaceKind::BlendHoldLine`).
+    let doc = Document::default();
+    let limits = scx_record::Limits::default();
+    let bin = scx_record::encode(&res.done.body).expect("binary encode BlendHoldLine");
+    let from_bin = scx_record::decode(&bin, &doc, limits).expect("binary decode BlendHoldLine");
+    assert_eq!(
+        scx_record::encode(&from_bin).unwrap(),
+        bin,
+        "binary encode -> decode -> encode must be bit-identical for BlendHoldLine"
+    );
+    let txt = scx_record::write_text(&res.done.body).expect("text encode BlendHoldLine");
+    assert!(
+        txt.contains("blend_hold_line"),
+        "expected text record to contain blend_hold_line tag"
+    );
+    let from_txt = scx_record::read_text(&txt, &doc, limits).expect("text decode BlendHoldLine");
+    assert_eq!(
+        scx_record::encode(&from_txt).unwrap(),
+        bin,
+        "text -> binary round-trip must be bit-identical to direct binary encode"
+    );
+    assert_contract_valid(&from_bin, "wave3_hold_line_decoded_binary");
+}
+
+#[test]
+fn wave3_vertex_sharing_mixed_cliff_corner_and_contract_since() {
+    // Thin plate (20x20x3), proved upfront so `base.contract_proof()` is populated.
+    // Blend BOTH a top horizontal cliff edge (r=4 > h=3, Mode B KeepEdges) AND an adjacent
+    // vertical corner edge sharing a corner vertex (r=2.0) in one `blend_tier3` call!
+    let plate = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(20.0),
+                Length::from_mm(3.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let proved_base = under(Proofs::Prove, |cx| {
+        contract(&plate, cx, scx_brep::Contacts::default()).unwrap()
+    });
+    assert!(
+        proved_base.body().contract_proof().is_some(),
+        "proved base body must carry contract_proof for contract_since"
+    );
+
+    let top_front = edge_near(proved_base.body(), Point3::new(10.0, 0.0, 3.0), 1.0e-3);
+    let vert_front_right = edge_near(proved_base.body(), Point3::new(20.0, 0.0, 1.5), 1.0e-3);
+    let asks = vec![
+        BlendAsk {
+            edges: vec![top_front],
+            size: Size::Radius(Length::from_mm(4.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![vert_front_right],
+            size: Size::Radius(Length::from_mm(2.0)),
+            section: Section::Circle,
+        },
+    ];
+    let res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            proved_base.body(),
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+
+    // Verify incrementally via `verify_tier3_incremental` (`scx_check::contract_since`) and
+    // compare against full `scx_check::contract` volume enclosure.
+    let inc = under(Proofs::Prove, |cx| {
+        scx_blend::verify_tier3_incremental(
+            proved_base.body(),
+            &res.done.body,
+            scx_brep::Contacts::default(),
+            cx,
+        )
+        .expect("verify_tier3_incremental must succeed on vertex-sharing mixed cliff corner")
+    });
+    let full = under(Proofs::Prove, |cx| {
+        contract(&res.done.body, cx, scx_brep::Contacts::default()).unwrap()
+    });
+    let v_base = body_volume(proved_base.body());
+    let v_out = body_volume(&res.done.body);
+    assert!(
+        v_out < v_base - 10.0 && v_out > 0.0,
+        "expected material removed by both top cliff and vertical corner rounds: base={v_base}, out={v_out}"
+    );
+    let (iv, fv) = (inc.volume(), full.volume());
+    assert!(
+        iv.lo <= fv.hi && fv.lo <= iv.hi && iv.lo <= v_out && v_out <= iv.hi,
+        "incremental contract_since volume enclosure {iv:?} must overlap full {fv:?} and enclose {v_out}"
+    );
+}

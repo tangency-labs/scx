@@ -429,9 +429,11 @@ fn all_asked_edges_have_cliffs(asks: &[BlendAsk], cliffs: &[CliffHoldLineEvent])
     any
 }
 
-/// Partition `asks` into cliff-handled edges and vertex-disjoint remaining edges (e.g.
-/// `low_step_edges` with `edges = both`), run Tier-3 on the cliff subset first, then run
-/// the clean remaining edges on the updated body and compose `Changes`, `Report`, and `MadeFace`.
+/// Partition `asks` into cliff-handled edges and remaining edges (both vertex-disjoint cases like
+/// `low_step_edges` and vertex-sharing mixed corners under `EdgeOverflow::KeepEdges`), run Tier-3
+/// on the cliff subset first, remap surviving remaining edges (and any chamfer reference faces),
+/// then run the remaining edges on the updated body and compose `Changes`, `Report`, and
+/// `MadeFace`.
 fn try_mixed_disjoint_cliffs(
     body: &Brep,
     asks: &[BlendAsk],
@@ -448,7 +450,11 @@ fn try_mixed_disjoint_cliffs(
         .iter()
         .flat_map(|a| a.edges.iter().copied())
         .collect();
-    if edge_sets_share_vertex(body, &cliff_edges, &rem_edges) {
+    let shares_vertex = edge_sets_share_vertex(body, &cliff_edges, &rem_edges);
+    // Under RollPast, simultaneous 3-way vertex corners stay on the native corner engine.
+    // Under KeepEdges (Mode B cliff hold-lines), sequential cliff-first then remaining-edges
+    // rolls the remaining edges cleanly onto the newly created cliff blend face.
+    if shares_vertex && !matches!(opts.edge_overflow, crate::EdgeOverflow::KeepEdges) {
         return Ok(None);
     }
     // Remap each cliff event's `ask_index` to match `tier3_asks`.
@@ -474,11 +480,20 @@ fn try_mixed_disjoint_cliffs(
     else {
         return Ok(None);
     };
-    compose_with_remaining_asks(step1, asks, &rem_asks, &rem_orig_idx, opts, cx)
+    compose_with_remaining_asks(
+        step1,
+        asks,
+        &rem_asks,
+        &rem_orig_idx,
+        opts,
+        shares_vertex,
+        cx,
+    )
 }
 
-/// Partition `asks` into foreign-obstructed edges and vertex-disjoint remaining edges, run
-/// Tier-3 foreign handler on the obstructed subset first, then run remaining edges and compose.
+/// Partition `asks` into foreign-obstructed edges and remaining edges (both vertex-disjoint and
+/// vertex-sharing mixed corners with safe fallback), run Tier-3 foreign handler on the obstructed
+/// subset first, then run remaining edges and compose.
 fn try_mixed_disjoint_foreign(
     body: &Brep,
     asks: &[BlendAsk],
@@ -495,15 +510,21 @@ fn try_mixed_disjoint_foreign(
         .iter()
         .flat_map(|a| a.edges.iter().copied())
         .collect();
-    if edge_sets_share_vertex(body, &obs_edges, &rem_edges) {
-        return Ok(None);
-    }
+    let shares_vertex = edge_sets_share_vertex(body, &obs_edges, &rem_edges);
     let Some(step1) =
         foreign::build_foreign_obstruction_blend(body, &tier3_asks, opts, events, cx)?
     else {
         return Ok(None);
     };
-    compose_with_remaining_asks(step1, asks, &rem_asks, &rem_orig_idx, opts, cx)
+    compose_with_remaining_asks(
+        step1,
+        asks,
+        &rem_asks,
+        &rem_orig_idx,
+        opts,
+        shares_vertex,
+        cx,
+    )
 }
 
 fn split_asks_by_edge_set(
@@ -575,12 +596,46 @@ fn edge_sets_share_vertex(body: &Brep, set_a: &BTreeSet<EdgeId>, set_b: &BTreeSe
     false
 }
 
+fn remap_size_faces(size: &crate::Size, step1: &Blended) -> Option<crate::Size> {
+    let map_face = |fid| {
+        step1
+            .done
+            .changes
+            .faces
+            .kept(fid)
+            .into_iter()
+            .find(|&f| step1.done.body.face(f).is_some())
+    };
+    match size {
+        crate::Size::Chamfer(crate::Chamfer::Distances {
+            first,
+            second,
+            along,
+        }) => Some(crate::Size::Chamfer(crate::Chamfer::Distances {
+            first: *first,
+            second: *second,
+            along: map_face(*along)?,
+        })),
+        crate::Size::Chamfer(crate::Chamfer::DistanceAngle {
+            distance,
+            angle,
+            along,
+        }) => Some(crate::Size::Chamfer(crate::Chamfer::DistanceAngle {
+            distance: *distance,
+            angle: *angle,
+            along: map_face(*along)?,
+        })),
+        other => Some(other.clone()),
+    }
+}
+
 fn compose_with_remaining_asks(
     step1: Blended,
     orig_asks: &[BlendAsk],
     rem_asks: &[BlendAsk],
     rem_orig_idx: &[usize],
     opts: &BlendOptions,
+    allow_fallback_on_step2_err: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let mut remapped = Vec::with_capacity(rem_asks.len());
@@ -597,15 +652,23 @@ fn compose_with_remaining_asks(
             }
             new_edges.extend(live);
         }
+        let Some(mapped_size) = remap_size_faces(&ask.size, &step1) else {
+            return Ok(None);
+        };
         remapped.push(BlendAsk {
             edges: new_edges,
-            size: ask.size.clone(),
+            size: mapped_size,
             section: ask.section,
         });
     }
 
     let step2 =
-        crate::insert::blend_with_gear1_clear(&step1.done.body, &remapped, opts, false, cx)?;
+        match crate::insert::blend_with_gear1_clear(&step1.done.body, &remapped, opts, false, cx) {
+            Ok(b) => b,
+            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+            Err(_) if allow_fallback_on_step2_err => return Ok(None),
+            Err(e) => return Err(e),
+        };
     let changes = step1
         .done
         .changes
@@ -641,4 +704,23 @@ fn compose_with_remaining_asks(
 
     let done = scx_brep::op::Done::new(step2.done.body, changes, report);
     Ok(Some(Blended::new(done, made, step2.corners)))
+}
+
+/// Incrementally verify a Tier-3 blended body `out` against its input `base` via
+/// [`scx_check::contract_since`].
+///
+/// When `base` already carries a contract proof under `contacts` ([`Brep::contract_proof`]),
+/// only faces, edges, and shell volume deltas touched by the blend are re-verified; otherwise
+/// falls back transparently to a full [`scx_check::contract`] proof.
+///
+/// # Errors
+///
+/// Returns [`scx_check::ContractError`] if any contract check fails or the budget runs out.
+pub fn verify_tier3_incremental(
+    base: &Brep,
+    out: &Brep,
+    contacts: scx_check::Contacts,
+    cx: &mut Cx<'_>,
+) -> Result<scx_check::Proved, scx_check::ContractError> {
+    scx_check::contract_since(out, base, cx, contacts)
 }

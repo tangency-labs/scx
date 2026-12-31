@@ -44,9 +44,10 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
-    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, LeadIn, Measure,
-    NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SavedFullness,
-    SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, Spine, Support, Undecided,
+    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, HoldLine, KnotLine, Law, LawRound, LeadIn,
+    Measure, NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff,
+    SavedFullness, SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, Spine, Support,
+    Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface, SurfaceError};
 
@@ -1386,6 +1387,65 @@ fn take_parts<R: Source>(
     let face = BlendSurface::placed_across(net, &place, flip, across).map_err(surface_at(at))?;
     let p = Procedural::new(face).map_err(face_refused(at))?;
     Ok(Surface::Procedural(Arc::new(p)))
+}
+
+/// A Mode B sharp cliff-edge hold-line blend's face (the `blend_hold_line` kind, Q5 Option B):
+/// its base [`Blend`] fields, its [`HoldLine`] metadata (`kept_support`, `cliff_curve`,
+/// `cliff_span`, `min_effective_r`), its run `along` and `tolerance`, its NURBS net, and its
+/// placement and flips.
+pub(crate) fn put_hold_line<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
+    let base = b.base();
+    let Some(hl) = base.blend().hold_line() else {
+        return Err(no_record(w, "blend_hold_line"));
+    };
+    stands(w, base.blend(), Some(base.along()))?;
+    put_fields(w, base.blend())?;
+    w.line();
+    w.bool(hl.kept_support != 0);
+    hl.cliff_curve.put(w)?;
+    w.f64(hl.cliff_span[0])?;
+    w.f64(hl.cliff_span[1])?;
+    w.f64(hl.min_effective_r.mm())?;
+    w.line();
+    w.f64(base.along().min())?;
+    w.f64(base.along().max())?;
+    w.f64(base.tolerance())?;
+    w.line();
+    base.hermite().put(w)?;
+    w.line();
+    put_placing(w, b)
+}
+
+/// The Mode B hold-line blend face [`put_hold_line`] wrote, read back through
+/// [`BlendNet::from_hold_line`] and [`BlendSurface::placed`].
+pub(crate) fn take_hold_line<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
+    let at_blend = r.at();
+    let (blend, unsided) = take_blend(r)?;
+    r.line();
+    let kept_support = usize::from(r.bool()?);
+    let cliff_curve = Curve::take(r)?;
+    let cliff_span = [r.f64()?, r.f64()?];
+    let min_effective_r = Length::from_mm(r.f64()?);
+    let blend = blend.with_hold_line(HoldLine {
+        kept_support,
+        cliff_curve,
+        cliff_span,
+        min_effective_r,
+    });
+    r.line();
+    let (lo, hi) = (r.f64()?, r.f64()?);
+    let tolerance = r.f64()?;
+    let along =
+        Extent1d::new(lo, hi).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))?;
+    let blend = sided(blend, unsided, [lo, hi]);
+    r.line();
+    let net = NurbsSurface::take(r)?;
+    r.line();
+    let (place, flip) = take_placing(r)?;
+    let blend_net =
+        BlendNet::from_hold_line(blend, along, tolerance, net).map_err(net_refused(at))?;
+    stood(blend_net.blend(), Some(blend_net.along()), at_blend)?;
+    face(blend_net, &place, flip, at)
 }
 
 /// The blend's face of format versions 1 and 2, which stored no net: the blend, the run, the
