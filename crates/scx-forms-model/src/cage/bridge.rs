@@ -47,11 +47,12 @@
 //! it.
 //!
 //! In a handle, which leaves a wall and comes back to it, the straight strands cross halfway as
-//! well, but the outer ones rise higher than the inner ones. So where the straight strands are that
-//! close, only the distance of the strands themselves counts, not the way they point. That is right
-//! for openings that look the same way to within 12 degrees. Where they lean further toward each
-//! other or apart, the straight strands say little about which strand belongs outside, and a good
-//! handle can still be refused as turned inside out. A smaller `blend` may help there.
+//! well, but the outer ones rise higher than the inner ones. So where the straight strands are
+//! that close, only the distance of the strands themselves counts, not the way they point. That is
+//! right for openings of the same width that look the same way to within about 11 degrees, and a
+//! little less for unequal ones. Where they lean further toward each other or apart, the straight
+//! strands say little about which strand belongs outside, and a good handle can still be refused
+//! as turned inside out. A smaller `blend` may help there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
