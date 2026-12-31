@@ -835,6 +835,46 @@ fn a_round_does_not_fill_a_pocket_in_the_side_of_a_boss_across_a_hole() {
     }
 }
 
+/// A leaning boss lower than the fill over the mouth is refused by name whatever its top is, as with a flat one:
+/// how its walls go on through the fill on it is not told. Where it stands out of the fill, or the fill keeps off
+/// the mouth, the round goes round it. The fill is 0.127 high at the hole's middle at 4, and 0.804 at 6.
+#[test]
+fn a_leaning_boss_under_the_fill_is_refused_by_name_whatever_its_top() {
+    // seen along y: from x 30.2 to 32.2, its top rising from the first height to the other
+    let tilted = |lo: f64, hi: f64| {
+        let at = frame(
+            p3(0.0, -2.5, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        extrude_on(
+            &at,
+            polygon(&[[30.2, 0.0], [32.2, 0.0], [32.2, hi], [30.2, lo]]),
+            vec![],
+            0.0,
+            1.1,
+        )
+    };
+    let edge = [p3(2.0, 0.0, 0.0)];
+    let hole = |b: &Brep| cut(b, &post([30.0, -3.0], 1.0, [-30.0, 20.0], 0.0));
+    for (lo, hi, buried) in [(0.3, 0.5, true), (0.49, 0.5, true), (1.0, 3.0, false)] {
+        let boss = tilted(lo, hi);
+        for r in [2.5, 4.0, 6.0] {
+            let what = format!("top from {lo} to {hi}, round {r}");
+            let made = fillet(&union(&hole(&step()), &boss), &edge, r);
+            if buried && r > 5.0 {
+                let e = made.map(|b| vol(&b)).expect_err(&what);
+                assert!(sealed(&e), "{what}: {e}");
+            } else {
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                full_clean(&made, &what);
+                let first = union(&hole(&fillet(&step(), &edge, r).unwrap()), &boss);
+                close(vol(&made), vol(&first), 2e-9, &what);
+            }
+        }
+    }
+}
+
 /// With a bore through its side, which the fill would run into.
 #[test]
 fn a_boss_bored_through_its_side_across_a_hole_is_refused_by_name() {
