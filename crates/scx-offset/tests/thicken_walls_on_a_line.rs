@@ -829,3 +829,74 @@ fn a_floor_that_goes_on_past_its_walls_in_another_floor() {
     let (one, other) = (read(inside, outside), read(outside, inside));
     assert!(one.is_empty() || other.is_empty(), "{one:#?} {other:#?}");
 }
+
+/// Two walls that are uneven at both ends of their bend: the one past the other at both, or each at
+/// one. Along the line they have the mitre where both are and a square end where one is alone.
+#[test]
+fn walls_uneven_at_both_ends_of_their_bend() {
+    // where on the line each wall is
+    let along = [
+        [[0.0, 10.0], [2.0, 8.0]],
+        [[2.0, 8.0], [0.0, 10.0]],
+        [[0.0, 10.0], [4.0, 14.0]],
+    ];
+    for deg in [90.0, 60.0, 130.0] {
+        let walls: [Wall; 2] = [(0.0, 20.0), (deg, 15.0)];
+        for [a, b] in along {
+            let all: Vec<Brep> = (walls.iter().zip([a, b]))
+                .map(|(&(d, long), [from, to])| {
+                    let [x, y] = dir(d);
+                    rect(
+                        [0.0, 0.0, from],
+                        [x * long, y * long, 0.0],
+                        [0.0, 0.0, to - from],
+                    )
+                })
+                .collect();
+            let sheet = stitched(&all);
+            let shared = f64::min(a[1], b[1]) - f64::max(a[0], b[0]);
+            let want = |[lo, hi]: [f64; 2]| {
+                let alone = (a[1] - a[0] - shared) * 20.0 + (b[1] - b[0] - shared) * 15.0;
+                shared * section(&walls, &[[0, 1]], [lo, hi]) + alone * (hi - lo)
+            };
+            let name = format!("{deg} {a:?} {b:?}");
+            let mut found = wrong(&name, &sheet, both(0.5), want([-0.5, 0.5]), 1);
+            let [inside, outside] = [want([0.0, 1.0]), want([-1.0, 0.0])];
+            let read = |out: f64, inner: f64| {
+                let mut found = wrong(&name, &sheet, Thicken::Out(mm(1.0)), out, 1);
+                found.extend(wrong(&name, &sheet, Thicken::In(mm(1.0)), inner, 1));
+                found
+            };
+            let (one, other) = (read(inside, outside), read(outside, inside));
+            if !one.is_empty() && !other.is_empty() {
+                found.extend(one);
+                found.extend(other);
+            }
+            assert!(found.is_empty(), "{found:#?}");
+        }
+    }
+}
+
+/// The lower wall's top rises from the bend, 6 high there and 9 at its end, 15 off. Inside the bend the
+/// two slabs share the corner, 1 x 1 and 6.1 high in the mean: 200 + 112.5 - 6.1. Outside, each
+/// wall runs on to the mitre under the top's line: a strip `h` wide at `h` off, of `6 h - h² / 10`,
+/// which is 3 - 1 / 30 a wall.
+#[test]
+fn a_lower_wall_with_a_sloped_top() {
+    let sloped = with_cx(|cx| {
+        let outline = polygon(&[[0.0, 0.0], [15.0, 0.0], [15.0, 9.0], [0.0, 6.0]]);
+        let r = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+        let on = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        scx_make::sheet(&[r], &on, cx).unwrap().body
+    });
+    let sheet = stitched(&[standing((0.0, 20.0), 10.0), sloped]);
+    let inside = 200.0 + 112.5 - 6.1;
+    let outside = 200.0 + 112.5 + 2.0 * (3.0 - 1.0 / 30.0);
+    let read = |out: f64, inner: f64| {
+        let mut found = wrong("sloped", &sheet, Thicken::Out(mm(1.0)), out, 1);
+        found.extend(wrong("sloped", &sheet, Thicken::In(mm(1.0)), inner, 1));
+        found
+    };
+    let (one, other) = (read(inside, outside), read(outside, inside));
+    assert!(one.is_empty() || other.is_empty(), "{one:#?} {other:#?}");
+}
