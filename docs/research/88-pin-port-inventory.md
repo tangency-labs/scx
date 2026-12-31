@@ -180259,3 +180259,13 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## A fold straight through an inside corner, as built (12-30)
+
+Offset Face of a wall or a roof was refused (`TopologyChanges`) where two walls meet in an inside corner and the fold of the roof over them runs straight through its top. Five faces meet there, two of them pieces of one plane, and the raw offset knew corners of three and four (`scx_offset` `planar::fold_through`).
+
+- **Read:** the two edges in line, the face beside both, and two pieces of one plane across them. Moved, the four planes there part in one of two ways: the walls' corner has gone over the fold, and the far face gets three corners, or it has drawn back, and the fold runs through whole. Which one is read from where the walls' moved line meets the near plane.
+- **Left alone:** a corner of five faces of any other kind, and the offset of every face at once, which has its own reading.
+- **Refused, as before:** a piece of the roof raised at a valley, so that the fold passes the corner. Whether it cuts through what rises beyond or keeps a step is open (#3183), and a fold a little beside the corner keeps the step today. The sloping roof of a body, not of a pocket, is raised by an earlier route, which cuts through, as before.
+- **Owed:** a ridge that passes the corner within the zone. By 5e-6 the sloping roof of a pocket raised is refused, by 1e-5 both walls as well, body and pocket, as before (`TopologyChanges`). Never a wrong body.
+- Tests: scx-offset `fold_through_corner`, by volumes by hand. sampled: none. retries: none. slow-downs: one reading at each corner of five edges or more.

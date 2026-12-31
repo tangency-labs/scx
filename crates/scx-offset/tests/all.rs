@@ -77,6 +77,7 @@ mod flat_to_a_bars_side;
 mod flush_notch;
 mod flush_rib;
 mod fold_past_face;
+mod fold_through_corner;
 mod folding_form_wall;
 mod form_box_shell;
 mod gone_by_its_own_walls;
