@@ -174,8 +174,12 @@ pub(crate) fn check_wedges<E>(
                 let followed = a.short || b.short;
                 let once = |s: &Segment| {
                     let alone = |t: &Segment| {
-                        (!followed && !(crate::run::known(s) && crate::run::known(t)))
-                            || crate::run::meet_once(s, t, p)
+                        let told = crate::run::known(s) && crate::run::known(t);
+                        if followed || told {
+                            crate::run::meet_once(s, t, p)
+                        } else {
+                            true
+                        }
                     };
                     b.ends.iter().all(alone)
                 };
