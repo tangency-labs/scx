@@ -8842,9 +8842,10 @@ fn past_split(
 /// [`past_end_face`] does not hold). Its curve continues as itself (a line, a circle or an
 /// ellipse), and that continuation from `v` to the leave's foot is certified on the support
 /// within the approximation tolerance, as the pin's run-on lies on the surface itself. Where
-/// that foot is on the edge again, the rail having passed the vertex and run on beside the edge to a far
-/// side of its face, the continuation is asked as far as the rail's own crossing of it ([`crosses_seam`],
-/// scx #3699). The rail's point at the run's edge's middle (`mid`) and the leave's point lie on opposite sides of it on
+/// that foot is on the edge again, or the leave is not `past` the vertex along the spine, the
+/// continuation is asked as far as the rail's own crossing of it ([`crosses_seam`], scx #3699): the rail has
+/// passed the vertex and run on beside the edge to a far side of its face, or it crosses the
+/// seam askew. The rail's point at the run's edge's middle (`mid`) and the leave's point lie on opposite sides of it on
 /// the support, by more than `tol` and the leave's bound past `tol`. A concave round between
 /// a revolved end cap and a ring's round band, the cap closing to a cusp against a flat side
 /// running tangent into the band: the band's rail crosses the seam's circle continued at the
