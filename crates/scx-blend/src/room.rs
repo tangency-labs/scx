@@ -711,6 +711,25 @@ pub(crate) fn room(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(), InsertError> {
+    room_checked(out, changes, made, corners, false, budget, cx)
+}
+
+/// [`room`] with optional skip of distant breakthrough checks (`breaks`) when Tier-3 Gear-1 has
+/// already proved strict AABB isolation of every selected edge's swept band from all non-support,
+/// non-end-vertex faces.
+///
+/// # Errors
+///
+/// [`InsertError::Consumed`] for a loop left outside its face, and [`breaks`]' errors when run.
+pub(crate) fn room_checked(
+    out: &Brep,
+    changes: &Changes,
+    made: &[MadeFace],
+    corners: &[MadeCorner],
+    skip_breaks: bool,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), InsertError> {
     let made_ids: BTreeSet<FaceId> = made
         .iter()
         .map(MadeFace::face)
@@ -773,6 +792,9 @@ pub(crate) fn room(
                     .rest_on_at(Owed::ChamferWall, Some(Entity::Face(face.id())));
             }
         }
+    }
+    if skip_breaks {
+        return Ok(());
     }
     breaks(out, changes, made, corners, budget, cx)
 }

@@ -143,14 +143,154 @@ pub fn check_gear1(
     asks: &[BlendAsk],
     stop: &Stop,
 ) -> Result<Gear1Verdict, InsertError> {
+    let (verdict, _) = check_gear1_with_isolation(body, asks, None, stop)?;
+    Ok(verdict)
+}
+
+/// Run the fast Gear-1 pre-check using [`scx_brep::op::Scratch::memo`] to cache per-edge
+/// dihedral/convexity and smoothness summaries across repeated calls on the same immutable body
+/// (e.g. `fit_search` retries), and also return whether every selected edge's swept AABB is
+/// strictly disjoint from all non-support, non-end-vertex faces (`aabb_isolated`).
+///
+/// # Errors
+///
+/// Returns [`InsertError::Stopped`] if `cx.stop` is triggered during inspection.
+pub(crate) fn check_gear1_cached(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut scx_brep::op::Cx<'_>,
+) -> Result<(Gear1Verdict, bool), InsertError> {
+    let fp = body_fingerprint(body);
+    check_gear1_with_isolation(body, asks, Some((fp, cx.scratch)), cx.stop)
+}
+
+/// Compact O(1) fingerprint of an immutable `Brep` for per-edge `Scratch::memo` lookups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BodyFingerprint {
+    faces: usize,
+    edges: usize,
+    vertices: usize,
+    res_bits: u64,
+    bbox_bits: [u64; 6],
+}
+
+/// Per-edge cache key stored in [`scx_brep::op::Scratch::memo`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EdgeMemoKey {
+    body: BodyFingerprint,
+    edge: EdgeId,
+    faces: [FaceId; 2],
+}
+
+impl scx_brep::op::Weigh for EdgeMemoKey {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+/// Cached per-edge dihedral angle, convexity, and smooth-seam classification.
+#[derive(Debug, Clone, Copy)]
+struct EdgeMemoVal {
+    dihedral_rad: f64,
+    is_convex: bool,
+    is_smooth: bool,
+}
+
+impl scx_brep::op::Weigh for EdgeMemoVal {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+fn body_fingerprint(body: &Brep) -> BodyFingerprint {
+    let bbox_bits = body.bounding_box().map_or([0_u64; 6], |b| {
+        let lo = b.min();
+        let hi = b.max();
+        [
+            lo.x.to_bits(),
+            lo.y.to_bits(),
+            lo.z.to_bits(),
+            hi.x.to_bits(),
+            hi.y.to_bits(),
+            hi.z.to_bits(),
+        ]
+    });
+    BodyFingerprint {
+        faces: body.faces().count(),
+        edges: body.edges().count(),
+        vertices: body.vertices().count(),
+        res_bits: body.resolution().zone().mm().to_bits(),
+        bbox_bits,
+    }
+}
+
+fn lookup_edge_memo(
+    body: &Brep,
+    edge: EdgeId,
+    faces: [FaceId; 2],
+    memo: &mut Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
+) -> EdgeMemoVal {
+    if let Some((fp, scratch)) = memo.as_mut() {
+        let key_data = EdgeMemoKey {
+            body: *fp,
+            edge,
+            faces,
+        };
+        let hash_key = u64::from(edge.raw()).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ (u64::from(faces[0].raw()) << 32)
+            ^ u64::from(faces[1].raw())
+            ^ fp.bbox_bits[0].rotate_left(13)
+            ^ fp.bbox_bits[5].rotate_left(29)
+            ^ (fp.faces as u64).rotate_left(7);
+        match scratch.memo::<EdgeMemoKey, EdgeMemoVal>(hash_key, key_data) {
+            scx_brep::op::Memo::Hit(hit) => {
+                if let Ok(val) = hit.charge(|_| Ok::<(), ()>(())) {
+                    return val;
+                }
+            }
+            scx_brep::op::Memo::Miss(miss) => {
+                let (dihedral_rad, is_convex) = edge_dihedral_and_convexity(body, edge, faces);
+                let is_smooth = is_smooth_seam(body, edge, SMOOTH_G1_ANGLE_RAD);
+                let val = EdgeMemoVal {
+                    dihedral_rad,
+                    is_convex,
+                    is_smooth,
+                };
+                miss.keep(scratch, val, 1);
+                return val;
+            }
+        }
+    }
+    let (dihedral_rad, is_convex) = edge_dihedral_and_convexity(body, edge, faces);
+    let is_smooth = is_smooth_seam(body, edge, SMOOTH_G1_ANGLE_RAD);
+    EdgeMemoVal {
+        dihedral_rad,
+        is_convex,
+        is_smooth,
+    }
+}
+
+/// Core Gear-1 pre-check returning `(verdict, aabb_isolated)`.
+///
+/// `aabb_isolated` is `true` only when every selected edge's conservative swept box
+/// `ebox.expanded(reach + res)` meets ONLY its own two support faces and faces sharing one of its
+/// end vertices, AND no two non-vertex-sharing selected edges have overlapping swept boxes.
+fn check_gear1_with_isolation(
+    body: &Brep,
+    asks: &[BlendAsk],
+    mut memo: Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
+    stop: &Stop,
+) -> Result<(Gear1Verdict, bool), InsertError> {
     let res = body.resolution().zone().mm();
-    let edges = collect_selected_edges(body, asks, stop)?;
+    let edges = collect_selected_edges_with_memo(body, asks, &mut memo, stop)?;
     if edges.is_empty() {
-        return Ok(Gear1Verdict::Clear);
+        return Ok((Gear1Verdict::Clear, false));
     }
 
     let selected_set: BTreeSet<EdgeId> = edges.iter().map(|e| e.edge).collect();
     let mut flags: Vec<Gear1Flag> = Vec::new();
+    let mut aabb_isolated = true;
+    let mut swept_boxes: Vec<(EdgeId, Extent3d)> = Vec::with_capacity(edges.len());
 
     // Index selected edges by the support faces they touch to catch competing blends across
     // a shared narrow rib/saddle in O(E).
@@ -206,6 +346,7 @@ pub fn check_gear1(
     for info in &edges {
         stop.check().map_err(|_| InsertError::Stopped)?;
         let Some(e_view) = body.edge(info.edge) else {
+            aabb_isolated = false;
             continue;
         };
         let end_verts = e_view.ends();
@@ -218,6 +359,7 @@ pub fn check_gear1(
                 face_id,
                 end_verts,
                 &selected_set,
+                &mut memo,
                 res,
                 &mut flags,
             );
@@ -229,6 +371,7 @@ pub fn check_gear1(
             // represent non-local boss/wall obstructions.
             let reach = info.footprint.setback_reach.max(info.footprint.r_eff_max);
             if let Some(query_box) = ebox.expanded(reach + res) {
+                swept_boxes.push((info.edge, query_box));
                 let incident_verts: BTreeSet<VertexId> = end_verts.into_iter().collect();
                 let mut neighbor_faces: BTreeSet<FaceId> = BTreeSet::new();
                 neighbor_faces.insert(info.faces[0]);
@@ -243,6 +386,9 @@ pub fn check_gear1(
                     if face_uses_any_vertex(body, fid, &incident_verts) {
                         continue;
                     }
+                    // Any non-support, non-end-vertex face overlapping the conservative swept box
+                    // disqualifies strict AABB isolation (even if it shares an edge with a support).
+                    aabb_isolated = false;
                     // Also exempt immediate smooth-continuation or sharp-boundary neighbors
                     // that share an edge with either support face: those are handled by
                     // boundary-overflow checks above (2a), not foreign-obstacle checks.
@@ -262,14 +408,43 @@ pub fn check_gear1(
                         }
                     }
                 }
+            } else {
+                aabb_isolated = false;
+            }
+        } else {
+            aabb_isolated = false;
+        }
+    }
+
+    // Also require non-vertex-sharing selected edges' swept boxes to be pairwise disjoint for
+    // strict AABB isolation (so two new blend faces cannot break through each other).
+    if aabb_isolated && swept_boxes.len() > 1 {
+        'outer: for (i, &(ea, ba)) in swept_boxes.iter().enumerate() {
+            let amin = ba.min();
+            let amax = ba.max();
+            if let Some(tail) = swept_boxes.get(i + 1..) {
+                for &(eb, bb) in tail {
+                    let bmin = bb.min();
+                    let bmax = bb.max();
+                    let overlaps = amin.x <= bmax.x
+                        && amax.x >= bmin.x
+                        && amin.y <= bmax.y
+                        && amax.y >= bmin.y
+                        && amin.z <= bmax.z
+                        && amax.z >= bmin.z;
+                    if !shares_vertex(body, ea, eb) && overlaps {
+                        aabb_isolated = false;
+                        break 'outer;
+                    }
+                }
             }
         }
     }
 
     if flags.is_empty() {
-        Ok(Gear1Verdict::Clear)
+        Ok((Gear1Verdict::Clear, aabb_isolated))
     } else {
-        Ok(Gear1Verdict::Escalate { edges, flags })
+        Ok((Gear1Verdict::Escalate { edges, flags }, false))
     }
 }
 
@@ -281,6 +456,16 @@ pub fn check_gear1(
 pub fn collect_selected_edges(
     body: &Brep,
     asks: &[BlendAsk],
+    stop: &Stop,
+) -> Result<Vec<SelectedEdgeInfo>, InsertError> {
+    let mut none = None;
+    collect_selected_edges_with_memo(body, asks, &mut none, stop)
+}
+
+fn collect_selected_edges_with_memo(
+    body: &Brep,
+    asks: &[BlendAsk],
+    memo: &mut Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
     stop: &Stop,
 ) -> Result<Vec<SelectedEdgeInfo>, InsertError> {
     let mut by_edge: BTreeMap<EdgeId, SelectedEdgeInfo> = BTreeMap::new();
@@ -298,16 +483,16 @@ pub fn collect_selected_edges(
             } else {
                 [pair[1], pair[0]]
             };
-            let (dihedral_rad, is_convex) = edge_dihedral_and_convexity(body, edge, faces);
-            let footprint = FootprintRange::from_ask(ask, dihedral_rad);
+            let em = lookup_edge_memo(body, edge, faces, memo);
+            let footprint = FootprintRange::from_ask(ask, em.dihedral_rad);
             by_edge.insert(
                 edge,
                 SelectedEdgeInfo {
                     edge,
                     ask_index,
                     faces,
-                    is_convex,
-                    dihedral_rad,
+                    is_convex: em.is_convex,
+                    dihedral_rad: em.dihedral_rad,
                     footprint,
                 },
             );
@@ -316,12 +501,14 @@ pub fn collect_selected_edges(
     Ok(by_edge.into_values().collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_support_boundary_and_curvature(
     body: &Brep,
     info: &SelectedEdgeInfo,
     face_id: FaceId,
     end_verts: [VertexId; 2],
     selected_set: &BTreeSet<EdgeId>,
+    memo: &mut Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
     res: f64,
     flags: &mut Vec<Gear1Flag>,
 ) {
@@ -415,7 +602,16 @@ fn check_support_boundary_and_curvature(
         let remaining = edge_to_boundary - info.footprint.setback_reach;
         // D190: strictly `< res` collapses; also flag if rail is outside UV loop.
         if remaining < res || rail_outside_uv {
-            let is_smooth = is_smooth_seam(body, be, SMOOTH_G1_ANGLE_RAD);
+            let is_smooth = if let Some(pair) = body.edge_face_pair(be) {
+                let ordered = if pair[0] <= pair[1] {
+                    pair
+                } else {
+                    [pair[1], pair[0]]
+                };
+                lookup_edge_memo(body, be, ordered, memo).is_smooth
+            } else {
+                is_smooth_seam(body, be, SMOOTH_G1_ANGLE_RAD)
+            };
             flags.push(Gear1Flag::BoundaryOverflow {
                 edge: info.edge,
                 face: face_id,

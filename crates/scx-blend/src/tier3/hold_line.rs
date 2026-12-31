@@ -124,6 +124,7 @@ pub fn build_cliff_hold_line_blends_with_options(
     let mut current_body = body.clone();
     let mut composed_changes: Option<scx_brep::Changes> = None;
     let mut composed_report = Report::empty(0);
+    let mut all_analytic = true;
 
     for event in events {
         let Some(ask) = asks.get(event.ask_index) else {
@@ -133,9 +134,10 @@ pub fn build_cliff_hold_line_blends_with_options(
             return Ok(None);
         }
         let tools = build_event_tools(body, ask, opts, event, cx)?;
-        let Some(tools) = tools else {
+        let Some((tools, event_analytic)) = tools else {
             return Ok(None);
         };
+        all_analytic &= event_analytic;
         let bool_op = if event.is_convex {
             BooleanOp::Subtract
         } else {
@@ -219,7 +221,11 @@ pub fn build_cliff_hold_line_blends_with_options(
         }
     }
 
-    cx.scratch.owe(Owed::Tier3SpatialPlan, None);
+    // Q6 selective certification: exact analytic Cylinder/Torus/Plane tools certify cleanly via
+    // scx_make + scx_boolean; only NURBS loft fallbacks stamp Owed::Tier3SpatialPlan.
+    if !all_analytic {
+        cx.scratch.owe(Owed::Tier3SpatialPlan, None);
+    }
     let owed_warnings = settle(&mut current_body, cx.scratch, owed_mark);
     composed_report.warnings.extend(owed_warnings);
     canonicalize_warnings(&mut composed_report.warnings);
@@ -245,7 +251,7 @@ fn build_event_tools(
     opts: &BlendOptions,
     event: &CliffHoldLineEvent,
     cx: &mut Cx<'_>,
-) -> Result<Option<Vec<Brep>>, InsertError> {
+) -> Result<Option<(Vec<Brep>, bool)>, InsertError> {
     if matches!(ask.size, Size::Chamfer(_)) {
         if !matches!(ask.section, Section::Chord) {
             return Ok(None);
@@ -279,7 +285,7 @@ fn build_event_tools(
         else {
             return Ok(None);
         };
-        return Ok(Some(vec![tool]));
+        return Ok(Some((vec![tool], true)));
     }
 
     if matches!(opts.edge_overflow, EdgeOverflow::RollPast) {
@@ -308,16 +314,17 @@ fn build_event_tools(
         if full_stations.len() < 2 {
             return Ok(None);
         }
-        let Some(tool) = loft_station_arc(body.resolution(), &full_stations, is_convex, true, cx)?
+        let Some((tool, analytic)) =
+            loft_station_arc(body.resolution(), &full_stations, is_convex, true, cx)?
         else {
             return Ok(None);
         };
-        return Ok(Some(vec![tool]));
+        return Ok(Some((vec![tool], analytic)));
     }
 
     if is_closed_station_loop(&event.stations) {
         if let Some(revolved) = try_revolve_circular_cliff_tool(body, event, cx)? {
-            return Ok(Some(vec![revolved]));
+            return Ok(Some((vec![revolved], true)));
         }
         let n = event.stations.len();
         // Station `n - 1` coincides with station `0`; keep the unique ring `0..n-1`.
@@ -338,17 +345,19 @@ fn build_event_tools(
                 arc1.push(st);
             }
         }
-        let Some(t0) = loft_station_arc(body.resolution(), &arc0, event.is_convex, false, cx)?
+        let Some((t0, a0)) =
+            loft_station_arc(body.resolution(), &arc0, event.is_convex, false, cx)?
         else {
             return Ok(None);
         };
-        let Some(t1) = loft_station_arc(body.resolution(), &arc1, event.is_convex, false, cx)?
+        let Some((t1, a1)) =
+            loft_station_arc(body.resolution(), &arc1, event.is_convex, false, cx)?
         else {
             return Ok(None);
         };
-        Ok(Some(vec![t0, t1]))
+        Ok(Some((vec![t0, t1], a0 && a1)))
     } else {
-        let Some(t) = loft_station_arc(
+        let Some((t, analytic)) = loft_station_arc(
             body.resolution(),
             &event.stations,
             event.is_convex,
@@ -358,7 +367,7 @@ fn build_event_tools(
         else {
             return Ok(None);
         };
-        Ok(Some(vec![t]))
+        Ok(Some((vec![t], analytic)))
     }
 }
 
@@ -870,14 +879,14 @@ pub(crate) fn loft_station_arc(
     is_convex: bool,
     extend_ends: bool,
     cx: &mut Cx<'_>,
-) -> Result<Option<Brep>, InsertError> {
+) -> Result<Option<(Brep, bool)>, InsertError> {
     let used = if extend_ends {
         extend_end_stations(stations)
     } else {
         stations.to_vec()
     };
     if let Some(extruded) = try_extrude_straight_tool(resolution, &used, is_convex, false, cx)? {
-        return Ok(Some(extruded));
+        return Ok(Some((extruded, true)));
     }
     let mut sections: Vec<Vec<PatchSide>> = Vec::with_capacity(used.len());
     for st in &used {
@@ -892,7 +901,7 @@ pub(crate) fn loft_station_arc(
         3.min(sections.len().saturating_sub(1)).max(1)
     };
     match loft_capped(&sections, degree, cx) {
-        Ok(made) => Ok(Some(made.body)),
+        Ok(made) => Ok(Some((made.body, false))),
         Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
             Err(InsertError::Exhausted(Exhausted {
                 limit: cx.settings.budget().limit(),

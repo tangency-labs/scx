@@ -1280,13 +1280,18 @@ fn milestone3_foreign_boss_stop_and_cut_under() {
     .unwrap();
     assert_contract_valid(&t3_stop.done.body, "foreign_boss_stop_tier3");
     assert!(
-        t3_stop.done.report.warnings.iter().any(|w| matches!(
+        !t3_stop.done.report.warnings.iter().any(|w| matches!(
             w.kind,
             WarningKind::Sampled {
                 owed: Owed::Tier3SpatialPlan
             }
         )),
-        "expected Tier3 foreign-obstacle handler to execute directly (Owed::Tier3SpatialPlan)"
+        "exact analytic Tier-3 foreign-obstacle build should certify clean without Owed::Tier3SpatialPlan, got {:?}",
+        t3_stop.done.report.warnings
+    );
+    assert!(
+        !t3_stop.made.is_empty(),
+        "expected MadeFace records on analytic Tier-3 foreign-obstacle blend"
     );
     let leg_vol = body_volume(&leg_stop.done.body);
     let t3_vol = body_volume(&t3_stop.done.body);
@@ -1601,4 +1606,257 @@ fn milestone4_collinear_slot_bridge_and_boss_revolve() {
         leg_boss.done.body.faces().count()
     );
     assert!((body_volume(&t3_boss.done.body) - body_volume(&leg_boss.done.body)).abs() < 1.0e-3);
+    // Analytic revolved boss torus must certify clean with 0 Owed::Tier3SpatialPlan debt.
+    assert!(
+        !t3_boss.done.report.warnings.iter().any(|w| matches!(
+            w.kind,
+            WarningKind::Sampled {
+                owed: Owed::Tier3SpatialPlan
+            }
+        )),
+        "analytic boss revolve should not owe Tier3SpatialPlan: {:?}",
+        t3_boss.done.report.warnings
+    );
+}
+
+#[test]
+fn wave1_overhanging_boss_cylindrical_pocket_and_analytic_certification() {
+    // 1. Overhanging boss standing over a block's front edge (`boss_over_edge`, inset = 0, r = 2):
+    //    block 40x30x5 + cylinder(R=10.5, H=30) at (0, 0, 5).
+    let over_body = under(Proofs::Prove, |cx| {
+        let blk = block(
+            &Frame::from_axes(
+                Point3::new(-20.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(30.0),
+                Length::from_mm(5.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let boss = cylinder(
+            &Frame::from_axes(
+                Point3::new(0.0, 0.0, 5.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+            Length::from_mm(10.5),
+            Length::from_mm(30.0),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&blk, &boss, BooleanOp::Union, cx).unwrap().body
+    });
+    let over_foot = over_body
+        .edges()
+        .find(|e| {
+            e.middle()
+                .is_some_and(|m| (m.z - 5.0).abs() < 1.0e-3 && m.y > 5.0 && m.y < 15.0)
+        })
+        .unwrap()
+        .id();
+    let over_asks = vec![BlendAsk {
+        edges: vec![over_foot],
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    }];
+    let t3_over = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &over_body,
+            &over_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&t3_over.done.body, "wave1_boss_over_edge");
+    assert_eq!(t3_over.done.body.faces().count(), 10);
+    let r_b = 10.5_f64;
+    let r_f = 2.0_f64;
+    let expected_over_vol = 6000.0
+        + 30.0 * PI * r_b * r_b
+        + PI * (r_f * r_f * (r_b + 0.5 * r_f)
+            - (0.25 * PI * r_f * r_f * (r_b + r_f) - r_f * r_f * r_f / 3.0));
+    let got_over_vol = body_volume(&t3_over.done.body);
+    assert!(
+        (got_over_vol - expected_over_vol).abs() < 1.0e-3,
+        "boss_over_edge volume mismatch: got {got_over_vol}, expected {expected_over_vol}"
+    );
+    assert!(
+        !t3_over.done.report.warnings.iter().any(|w| matches!(
+            w.kind,
+            WarningKind::Sampled {
+                owed: Owed::Tier3SpatialPlan
+            }
+        )),
+        "boss_over_edge should certify clean without Owed::Tier3SpatialPlan"
+    );
+
+    // 2. Step edge parted by a round cylindrical pocket (`step_edge_pocket`, a=1.3, d=1.0, r=1.0):
+    //    both collinear spans blended into one analytic cylinder with cylindrical pocket subtracted.
+    let pocket_body = under(Proofs::Prove, |cx| {
+        let base = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(20.0),
+                Length::from_mm(12.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let step = block(
+            &Frame::from_axes(
+                Point3::new(8.0, -1.0, 6.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+            [
+                Length::from_mm(13.0),
+                Length::from_mm(22.0),
+                Length::from_mm(7.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let stepped = boolean(&base, &step, BooleanOp::Subtract, cx).unwrap().body;
+        let pock = cylinder(
+            &Frame::from_axes(
+                Point3::new(7.0, 10.0, 2.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+            Length::from_mm(1.3),
+            Length::from_mm(11.0),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&stepped, &pock, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let e_lo = pocket_body
+        .edges()
+        .find(|e| {
+            e.middle().is_some_and(|m| {
+                (m.x - 8.0).abs() < 1.0e-3 && (m.z - 6.0).abs() < 1.0e-3 && m.y < 8.0
+            })
+        })
+        .unwrap()
+        .id();
+    let e_hi = pocket_body
+        .edges()
+        .find(|e| {
+            e.middle().is_some_and(|m| {
+                (m.x - 8.0).abs() < 1.0e-3 && (m.z - 6.0).abs() < 1.0e-3 && m.y > 12.0
+            })
+        })
+        .unwrap()
+        .id();
+    let pock_asks = vec![BlendAsk {
+        edges: vec![e_lo, e_hi],
+        size: Size::Radius(Length::from_mm(1.0)),
+        section: Section::Circle,
+    }];
+    let leg_pock = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &pocket_body,
+            &pock_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::LegacyOnly,
+            cx,
+        )
+    })
+    .unwrap();
+    let t3_pock = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &pocket_body,
+            &pock_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&t3_pock.done.body, "wave1_step_edge_pocket_cyl");
+    assert!(
+        (body_volume(&t3_pock.done.body) - body_volume(&leg_pock.done.body)).abs() < 1.0e-3,
+        "step_edge_pocket volume mismatch: t3={} leg={}",
+        body_volume(&t3_pock.done.body),
+        body_volume(&leg_pock.done.body)
+    );
+    assert!(
+        !t3_pock.done.report.warnings.iter().any(|w| matches!(
+            w.kind,
+            WarningKind::Sampled {
+                owed: Owed::Tier3SpatialPlan
+            }
+        )),
+        "cylindrical pocket bridge should certify clean without Owed::Tier3SpatialPlan"
+    );
+
+    // 3. Repeated Gear-1 call on the same Scratch reuses Scratch::memo cleanly and skips breaks on
+    //    AABB-isolated clean rounds.
+    let clean_blk = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(30.0),
+                Length::from_mm(30.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let top_e = edge_near(&clean_blk, Point3::new(15.0, 0.0, 30.0), 0.1);
+    let clean_asks = vec![BlendAsk {
+        edges: vec![top_e],
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    }];
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(Proofs::Prove);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let r1 = {
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_tier3(
+            &clean_blk,
+            &clean_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            &mut cx,
+        )
+        .unwrap()
+    };
+    let r2 = {
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_tier3(
+            &clean_blk,
+            &clean_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            &mut cx,
+        )
+        .unwrap()
+    };
+    assert_contract_valid(&r1.done.body, "wave1_isolated_clean_1");
+    assert_contract_valid(&r2.done.body, "wave1_isolated_clean_2");
+    assert!((body_volume(&r1.done.body) - body_volume(&r2.done.body)).abs() < 1.0e-9);
 }

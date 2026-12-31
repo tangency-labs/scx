@@ -137,19 +137,23 @@ pub fn blend_with_options_and_oracle(
         return blend_with(body, asks, opts, cx);
     }
 
-    // Gear 1: microsecond BoxTree + boundary-margin + curvature pre-check.
-    let gear1 = check_gear1(body, asks, cx.stop)?;
+    // Gear 1: microsecond BoxTree + boundary-margin + curvature pre-check (with Scratch::memo).
+    let (gear1, aabb_isolated) = gear1::check_gear1_cached(body, asks, cx)?;
     let (edges, flags) = match gear1 {
         Gear1Verdict::Clear => {
             // Clean mechanical edges skip Tier 3 AND legacy speculative overflow/boss probes (D2).
-            return crate::insert::blend_with_gear1_clear(body, asks, opts, cx);
+            return crate::insert::blend_with_gear1_clear(body, asks, opts, aabb_isolated, cx);
         }
         Gear1Verdict::Escalate { edges, flags } => (edges, flags),
     };
 
-    // Fast analytic concave paths (axisymmetric boss feet over split lines, collinear slot bridges)
-    // can run immediately under Tier3First before building a full Gear-2 BVH snapshot!
-    if matches!(policy, SpatialPolicy::Tier3First) {
+    // Fast analytic concave paths (axisymmetric boss feet over split lines/overhanging edges,
+    // collinear slot/pocket bridges, and floor hole/bored-pin blends) run directly before
+    // building a full Gear-2 BVH snapshot.
+    if matches!(
+        policy,
+        SpatialPolicy::Tier3First | SpatialPolicy::AutoTwoGear
+    ) {
         if let Some(made) = concave_revolve::try_build_concave_boss_revolve(body, asks, cx)? {
             return Ok(made);
         }
@@ -599,7 +603,8 @@ fn compose_with_remaining_asks(
         });
     }
 
-    let step2 = crate::insert::blend_with_gear1_clear(&step1.done.body, &remapped, opts, cx)?;
+    let step2 =
+        crate::insert::blend_with_gear1_clear(&step1.done.body, &remapped, opts, false, cx)?;
     let changes = step1
         .done
         .changes

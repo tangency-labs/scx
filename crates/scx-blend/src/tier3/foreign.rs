@@ -115,6 +115,7 @@ pub fn build_foreign_obstruction_blend(
     let mut composed_report = Report::empty(0);
 
     let mut built_edges: Vec<(SelectedEdgeInfo, Vec<HoldLineStation>)> = Vec::new();
+    let mut all_analytic = true;
 
     for (edge_id, ask_idx) in edge_tasks {
         let Some(ask) = asks.get(ask_idx) else {
@@ -146,13 +147,15 @@ pub fn build_foreign_obstruction_blend(
         if stations.len() < 2 {
             return Ok(None);
         }
-        let Some(mut tool) = (if matches!(ask.size, Size::Chamfer(_)) {
+        let Some((mut tool, edge_analytic)) = (if matches!(ask.size, Size::Chamfer(_)) {
             super::hold_line::try_extrude_straight_chamfer_tool(body, info, ask, true, None, cx)?
+                .map(|t| (t, true))
         } else {
             loft_flush_spandrel_tool(body.resolution(), &stations, is_convex, cx)?
         }) else {
             return Ok(None);
         };
+        all_analytic &= edge_analytic;
 
         // Under WallFoot::Stop, clip the blend tool solid against every foreign obstacle's
         // keep-column carried into the blend band along the incident support normal.
@@ -222,7 +225,11 @@ pub fn build_foreign_obstruction_blend(
         }
     }
 
-    cx.scratch.owe(Owed::Tier3SpatialPlan, None);
+    // Q6 selective certification: exact analytic Cylinder/Plane tools certify cleanly;
+    // only NURBS loft fallbacks stamp Owed::Tier3SpatialPlan.
+    if !all_analytic {
+        cx.scratch.owe(Owed::Tier3SpatialPlan, None);
+    }
     let owed_warnings = settle(&mut current_body, cx.scratch, owed_mark);
     composed_report.warnings.extend(owed_warnings);
     canonicalize_warnings(&mut composed_report.warnings);
@@ -323,7 +330,7 @@ fn loft_flush_spandrel_tool(
     stations: &[HoldLineStation],
     is_convex: bool,
     cx: &mut Cx<'_>,
-) -> Result<Option<Brep>, InsertError> {
+) -> Result<Option<(Brep, bool)>, InsertError> {
     let n = stations.len();
     if n < 2 {
         return Ok(None);
@@ -348,7 +355,7 @@ fn loft_flush_spandrel_tool(
     if let Some(extruded) =
         super::hold_line::try_extrude_straight_tool(resolution, &ext, is_convex, true, cx)?
     {
-        return Ok(Some(extruded));
+        return Ok(Some((extruded, true)));
     }
 
     let mut sections: Vec<Vec<PatchSide>> = Vec::with_capacity(ext.len());
@@ -360,7 +367,7 @@ fn loft_flush_spandrel_tool(
     }
     let degree = if ext.len() <= 3 { 1 } else { 3 };
     match loft_capped(&sections, degree, cx) {
-        Ok(made) => Ok(Some(made.body)),
+        Ok(made) => Ok(Some((made.body, false))),
         Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
             Err(InsertError::Exhausted(Exhausted {
                 limit: cx.settings.budget().limit(),

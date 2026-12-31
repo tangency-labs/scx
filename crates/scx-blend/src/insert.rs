@@ -3590,6 +3590,7 @@ pub(crate) fn blend_with_gear1_clear(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    aabb_isolated: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let eligible = opts.end_at.is_empty()
@@ -3617,7 +3618,11 @@ pub(crate) fn blend_with_gear1_clear(
         return Err(refused);
     }
 
-    match blend_clean(body, asks, opts, Earlier::default(), cx) {
+    let earlier = Earlier {
+        spatial_clear: aabb_isolated,
+        ..Earlier::default()
+    };
+    match blend_clean(body, asks, opts, earlier, cx) {
         Ok(mut done) => {
             done.ends = crate::ends::records_as_before(body, asks, &done.made, cx.stop);
             Ok(done)
@@ -11575,6 +11580,7 @@ fn blend_meeting(
         cut,
         rims: None,
         beside: None,
+        spatial_clear: false,
     };
     blend_turned(body, asks, opts, earlier, cx)
 }
@@ -17089,9 +17095,12 @@ fn finish_plan(
     in_scratch: &mut u64,
 ) -> Result<Blended, InsertError> {
     let tolerance = cx.doc.resolution().approx();
+    let spatial_clean = earlier.spatial_clear && plan.overflows().is_empty();
     // the rounds wider than their faces go first, the others round what they leave (row
     // PF1271, the pin's `overflow_first`), decided from the plan
-    if let Some(done) = overflow_first(body, &plan, asks, opts, earlier, cx, budget)? {
+    if !spatial_clean
+        && let Some(done) = overflow_first(body, &plan, asks, opts, earlier, cx, budget)?
+    {
         return Ok(done);
     }
     let mut routes = route(body, &plan, asks, opts, budget, cx.stop)?;
@@ -17162,7 +17171,10 @@ fn finish_plan(
     // perf: PF12152, PF12078: also on a plan with a rail that leaves its face; the same where the crease trim
     // has no cut for it
     let noted = cx.scratch.charged();
-    let past = if earlier.ends.is_empty() && (opts.ends.stops() || earlier.faces.is_empty()) {
+    let past = if !spatial_clean
+        && earlier.ends.is_empty()
+        && (opts.ends.stops() || earlier.faces.is_empty())
+    {
         let how = (opts, earlier.faces);
         crate::past_opening::past_bevel::carried(body, &plan, asks, &routes, how, cx, budget)
     } else {
@@ -17214,8 +17226,18 @@ fn finish_plan(
             Rolled::Refused(why) => refused = why,
         }
     }
-    let made = passes(body, &plan, &routes, asks, opts, cx, budget, in_scratch)
-        .and_then(|made| clear_of_walls((body, &plan, asks), made, budget, cx));
+    let made = passes(
+        body,
+        &plan,
+        &routes,
+        asks,
+        opts,
+        spatial_clean,
+        cx,
+        budget,
+        in_scratch,
+    )
+    .and_then(|made| clear_of_walls((body, &plan, asks), made, budget, cx));
     match made {
         // a concave chain whose end face is split on its own plane, as a Roll-over's first pass
         // leaves it: blended on the body with the two faces one (the second pass, and the same
@@ -17675,6 +17697,7 @@ pub(crate) fn after_lead(
                     cut,
                     rims: None,
                     beside: None,
+                    spatial_clear: false,
                 };
                 match onward {
                     Onward::Together => blend_after(at, &second, &opts, earlier, cx),
@@ -19932,6 +19955,7 @@ fn passes(
     routes: &[(VertexId, CornerRoute)],
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    skip_breaks: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     in_scratch: &mut u64,
@@ -20004,8 +20028,26 @@ fn passes(
         // does not hold
         let replanned = ran_out.is_some();
         let tried = match &ran_out {
-            Some((plan, routes)) => once(body, plan, asks, routes, opts, (budget, in_scratch), cx),
-            None => once(body, plan, asks, routes, opts, (budget, in_scratch), cx),
+            Some((plan, routes)) => once(
+                body,
+                plan,
+                asks,
+                routes,
+                opts,
+                false,
+                (budget, in_scratch),
+                cx,
+            ),
+            None => once(
+                body,
+                plan,
+                asks,
+                routes,
+                opts,
+                skip_breaks,
+                (budget, in_scratch),
+                cx,
+            ),
         };
         // a round that takes the whole wall beside an earlier round its ball does not fit in names the
         // size up to which the two trim each other, not the one its rail alone stays on the wall to
@@ -20230,8 +20272,16 @@ fn mixed_passes(
         .map_err(|vertex| InsertError::MixedOrder { vertex })?;
     if order.count() == 1 {
         let routes = filled(routes, &order);
-        let (out, changes, made, corners) =
-            once(body, plan, asks, &routes, opts, (budget, in_scratch), cx)?;
+        let (out, changes, made, corners) = once(
+            body,
+            plan,
+            asks,
+            &routes,
+            opts,
+            false,
+            (budget, in_scratch),
+            cx,
+        )?;
         let report = reported(&out, budget.used());
         let done = Done::new(out, changes, report);
         return Ok(Blended::new(done, made, corners));
@@ -20404,7 +20454,7 @@ fn mixed_passes(
             });
         }
         let (out, changes, made, corners) =
-            once(&at, &p, &part, &r, opts, (budget, in_scratch), cx)?;
+            once(&at, &p, &part, &r, opts, false, (budget, in_scratch), cx)?;
         at = out;
         laid.extend(made.iter().map(MadeFace::face));
         laid.extend(made_corner::fill_faces(&corners));
@@ -23283,10 +23333,20 @@ fn once(
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
     opts: &BlendOptions,
+    skip_breaks: bool,
     (budget, in_scratch): (&mut Budget, &mut u64),
     cx: &mut Cx<'_>,
 ) -> Result<Made, InsertError> {
-    let mut made = once_made(body, plan, asks, routes, opts, (budget, in_scratch), cx)?;
+    let mut made = once_made(
+        body,
+        plan,
+        asks,
+        routes,
+        opts,
+        skip_breaks,
+        (budget, in_scratch),
+        cx,
+    )?;
     places_owed(&mut made.0, plan, &made.2, budget, cx)?;
     Ok(made)
 }
@@ -23357,12 +23417,14 @@ pub(crate) fn places_index<'a>(
 }
 
 /// [`once`], before what its rails' places owe is noted.
+#[allow(clippy::too_many_arguments)]
 fn once_made(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
     opts: &BlendOptions,
+    skip_breaks: bool,
     (budget, in_scratch): (&mut Budget, &mut u64),
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
@@ -24032,7 +24094,7 @@ fn once_made(
         budget.charge(1)?;
         crate::saddle_mitre::join(&pieces, made, cx)?
     };
-    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+    crate::room::room_checked(&made.0, &made.1, &made.2, &made.3, skip_breaks, budget, cx)?;
     Ok(made)
 }
 

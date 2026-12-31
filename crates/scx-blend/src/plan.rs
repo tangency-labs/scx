@@ -3668,6 +3668,9 @@ pub(crate) struct Earlier<'a> {
     /// The hole's rim and the straight edge beside it asked together (issue 3356): no pass of others
     /// has them.
     pub(crate) beside: Option<RimBesideEdge>,
+    /// Set by Tier-3 Gear-1 when every selected edge's swept AABB is strictly disjoint from all
+    /// non-support, non-end-vertex faces, certifying that distant breakthrough checks can be skipped.
+    pub(crate) spatial_clear: bool,
 }
 
 /// Equal chamfers of two whole rims that overlap and may be cut all the same (#649), decided before
@@ -3716,6 +3719,7 @@ impl<'a> Earlier<'a> {
             cut: CutEdges::none(),
             rims: None,
             beside: None,
+            spatial_clear: false,
         }
     }
 
@@ -3960,6 +3964,7 @@ impl Plan {
             cut: &self.rest.cut,
             rims: self.rest.rims,
             beside: self.rest.beside,
+            spatial_clear: false,
         }
     }
 
