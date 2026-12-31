@@ -51,6 +51,7 @@ pub const MAX_TREE_NODES: usize = 10_000;
 pub const MAX_TREE_DEPTH: usize = 1_000;
 /// Most work of the operations and copies of one tree together, in the units of [`Budget`], where the caller's
 /// budget leaves as much. 5,000 holes drilled one after another take half of it.
+/// The control points of copied solids count too, four units each.
 pub const MAX_TREE_WORK: u64 = 200_000_000;
 /// What a control point of a copied solid is charged, in the units of [`Budget`]: one for each of its
 /// numbers and its weight.
