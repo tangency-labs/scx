@@ -1153,3 +1153,53 @@ fn a_contact_needs_the_two_walls_it_was_noted_at() {
         assert!(body.noted().is_empty(), "{gone} {moved}");
     }
 }
+
+/// Reading what a sheet encloses reads records alone, a unit a slot, and a charge refused ends it:
+/// the star of every vertex is not built for it, however sparse the tables are.
+#[test]
+fn the_enclosed_region_is_read_without_the_adjacency() {
+    let closed = |gaps: u32| {
+        let mut sh = sheet();
+        for kind in [EntityKind::Region, EntityKind::Shell] {
+            sh.draft.skip(kind, gaps).unwrap();
+        }
+        let within = sh.draft.add_region(false).unwrap();
+        let shell = sh.draft.add_shell(ShellRecord::new(within)).unwrap();
+        sh.draft.face_mut(sh.face).unwrap().sides = [sh.shell, shell];
+        sh.draft.skip(EntityKind::Face, gaps).unwrap();
+        (sh.draft.finish(&Document::default()).unwrap().0, within)
+    };
+    for gaps in [0, 1000] {
+        let (mut body, within) = closed(gaps);
+        body.shed_cells();
+        let mut asked = 0;
+        let read = body.enclosed_region(|n| {
+            asked += n;
+            Ok::<(), ()>(())
+        });
+        assert_eq!(read, Ok(Some(within)));
+        // the gaps of three tables, a face and two shells
+        assert_eq!(asked, 3 * gaps as usize + 3);
+        assert!(body.body_cells().built_adjacency().is_none());
+        for grant in [0, asked / 2, asked - 1] {
+            let mut left = grant;
+            let cut = body.enclosed_region(|n| {
+                left = left.checked_sub(n).ok_or(())?;
+                Ok(())
+            });
+            assert_eq!((cut, left), (Err(()), 0));
+        }
+
+        let mut solid = body.edit();
+        solid.region_mut(within).unwrap().solid = true;
+        let mut solid = solid.finish(&Document::default()).unwrap().0;
+        solid.shed_cells();
+        let mut asked = 0;
+        let read = solid.enclosed_region(|n| {
+            asked += n;
+            Ok::<(), ()>(())
+        });
+        assert_eq!((read, asked), (Ok(None), gaps as usize));
+        assert!(solid.body_cells().built_adjacency().is_none());
+    }
+}

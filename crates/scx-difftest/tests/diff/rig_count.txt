@@ -1316,12 +1316,12 @@ fillets/38397-floor-round-a-hair-under-the-upright-ones#4 blend_dropping built p
 fillets/38397-floor-round-a-hair-under-the-upright-ones#6 blend_dropping built pin=built
 fillets/3868-chamfer-concave-edge-adds-material built truth rig=pass
 fillets/3868-chamfer-concave-edge-adds-material#3 blend_dropping built pin=built
-fillets/38749-chamfer-round-a-slanted-hole-rim refused #6 blend_dropping geom_past_side_edge rig=pass
+fillets/38749-chamfer-round-a-slanted-hole-rim built truth PF12090 rig=pass
 fillets/38749-chamfer-round-a-slanted-hole-rim#0 extrude built pin=built
 fillets/38749-chamfer-round-a-slanted-hole-rim#2 chamfer_sides built pin=built
 fillets/38749-chamfer-round-a-slanted-hole-rim#3 extrude built pin=built
 fillets/38749-chamfer-round-a-slanted-hole-rim#4 boolean_tagged built pin=built
-fillets/38749-chamfer-round-a-slanted-hole-rim#6 blend_dropping refused geom_past_side_edge pin=built
+fillets/38749-chamfer-round-a-slanted-hole-rim#6 blend_dropping built pin=built
 fillets/39425-chamfer-rod-rim-wall-leaning-1-3e-9 built rig rig=pass
 fillets/39425-chamfer-rod-rim-wall-leaning-1-3e-9#0 revolve built pin=built
 fillets/39425-chamfer-rod-rim-wall-leaning-1-3e-9#2 blend_dropping built pin=built

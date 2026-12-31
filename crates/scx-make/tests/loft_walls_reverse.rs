@@ -230,9 +230,11 @@ fn walls_alone_that_cross_have_the_same_name() {
 }
 
 /// The slot's outline turned in its plane, so that its bottom is along no axis, and with the
-/// bottom drawn as two lines.
+/// bottom drawn as two lines. Its slices are then seen to cross themselves, and the walls are made
+/// again; with the walls along the axes they lie on each other there, which is not seen, and the
+/// crossing found after is refused (solidcore, pin ad0b97bd24, does both alike, and this volume).
 #[test]
-fn a_slot_turned_in_its_plane_or_with_its_bottom_in_two_is_refused() {
+fn a_slot_turned_in_its_plane_or_with_its_bottom_in_two_is_made_again() {
     let turned = |x: f64, width: f64, h: f64, halves: bool| {
         let right = 6.0 + width;
         let mut at = vec![
@@ -253,11 +255,13 @@ fn a_slot_turned_in_its_plane_or_with_its_bottom_in_two_is_refused() {
         outline(x, &at)
     };
     for halves in [false, true] {
-        walls_cross(&[
+        let got = vol(&sound(&[
             turned(0.0, 8.0, 5.0, halves),
             turned(30.0, 0.2, 3.0, halves),
             turned(60.0, 0.2, 5.0, halves),
-        ]);
+        ]));
+        let want = 11_282.828_571_429;
+        assert!((got - want).abs() < 1e-8 * want, "{halves}: {got}");
     }
 }
 

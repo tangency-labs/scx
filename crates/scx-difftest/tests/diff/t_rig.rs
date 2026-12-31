@@ -846,6 +846,13 @@ struct ResultTruth {
 const RESULT_TRUTHS: &[ResultTruth] = &[
     // t_fillets `TRUTHS`, with its derivation
     ResultTruth {
+        case: "fillets/38749-chamfer-round-a-slanted-hole-rim",
+        volume: 19_549.155_706_6,
+        rel: 1e-8,
+        row: "PF12090",
+    },
+    // t_fillets `TRUTHS`, with its derivation
+    ResultTruth {
         case: "fillets/12342-round-wall-and-ledge-edges-r5-refused",
         volume: 9_259.397581,
         rel: 1e-8,

@@ -541,6 +541,8 @@ mod tests {
             on: (0..sides.len()).collect(),
             joined: BTreeMap::new(),
             welded: None,
+            fronts: BTreeSet::new(),
+            stood: None,
             swept: Vec::new(),
             ways: Vec::new(),
             given: None,

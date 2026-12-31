@@ -102,6 +102,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod carried;
 mod clearance;
 mod crease_turn;
 mod cross;

@@ -127,13 +127,13 @@ pub use offset::{
     Place, WholeBox, fit_floor,
 };
 pub use path::{Carry, PathMotion, RailPiece};
-pub(crate) use revolved::revolution_offset;
 pub use revolved::{
     MAX_PIECES as MAX_REVOLVED_PIECES, NetRevolution, PLANE as REVOLVED_PLANE,
     RECOGNISED as REVOLVED_RECOGNISED, RevolvedError, RevolvedOffset, Turning,
     collapses_everywhere, continued_along_meridian, net_revolution, net_revolution_proved,
     offset_revolved, offset_revolved_rimmed, revolution_axis, turning,
 };
+pub(crate) use revolved::{longest, net_revolution_proved_paid, revolution_offset};
 pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
 pub use screwed::{

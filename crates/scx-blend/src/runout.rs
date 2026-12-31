@@ -45,6 +45,7 @@ use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Recorded;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -60,6 +61,7 @@ use scx_surface::{Plane, Recognized, Surface, SurfaceError, recognize};
 
 use crate::crease_end::EndSolid;
 use crate::end_sheet::{Sheet, SheetExit};
+use crate::end_trim::{self, Rail, Trim};
 use crate::flat::Halt;
 use crate::own_turn::OwnTurn;
 use crate::pieces::EdgePieces;
@@ -693,7 +695,7 @@ pub(crate) fn crossing(
                 run.blend()
                     .supports()
                     .get(k)
-                    .is_some_and(|s| b.is_near(s.surface().point(s.rail().point(t))))
+                    .is_some_and(|s| b.is_at(s.surface().point(s.rail().point(t))))
             });
             own.then_some((t, past)).ok_or(Missed::NoCrossing)
         }),
@@ -1977,14 +1979,16 @@ pub(crate) fn turned_away(
     Ok((!near).then_some((f, side)))
 }
 
-/// How the rail of [`near_branch`]'s family meets the end's cylinder, cone or ball.
+/// How the rail of [`near_branch`]'s family meets the end face carried on.
 #[derive(Debug, Clone, Copy)]
 enum Meets {
     /// It passes through it.
     At(Branch),
     /// It does not, or the body's accuracy does not tell: the blend is wider there than the
     /// cylinder reaches, and nothing carried on from the vertex ends it (row `PF7728`). Where the
-    /// rail passes nearest the cylinder's axis, along `way` from `vertex`.
+    /// rail passes nearest the cylinder's axis, along `way` from `vertex`. On another face, two
+    /// crossings may also compete ([`on_trim`]), and the place is where the trim comes nearest the
+    /// rail.
     Misses {
         vertex: Point3,
         way: Vec3,
@@ -2000,8 +2004,13 @@ struct Branch {
     way: Vec3,
     /// The one the blend ends at: the cylinder carried on from the vertex.
     near: f64,
-    /// The other: the cylinder's far side.
+    /// The other: the cylinder's far side. On another face the next one out of the body, infinite
+    /// where there is none.
     far: f64,
+    /// The next one on the other side of `near`, infinite where there is none.
+    inner: f64,
+    /// How far from `near` the rail's own crossing may be read.
+    within: f64,
 }
 
 impl Branch {
@@ -2010,14 +2019,21 @@ impl Branch {
         (p - self.vertex).dot(self.way)
     }
 
-    /// Whether the rail's point `p` lies on the near crossing's side of the chord's middle.
+    /// Whether the rail's point `p` lies nearer the near crossing than any other. That it is that
+    /// crossing, it doesn't say ([`Self::is_at`]).
     fn is_near(&self, p: Point3) -> bool {
         let at = self.along(p);
-        (at - self.near).abs() < (at - self.far).abs()
+        let to = |x: f64| (at - x).abs();
+        to(self.near) < to(self.far) && to(self.near) < to(self.inner)
+    }
+
+    /// Whether the rail's crossing read at `p` is the near one, as well as that is known.
+    fn is_at(&self, p: Point3) -> bool {
+        self.is_near(p) && (self.along(p) - self.near).abs() <= self.within
     }
 
     /// The part of the rail about the near crossing: from the chord's middle to as far the other
-    /// side of the crossing, within `[inner, out]`, the rail's other end and where its trace
+    /// side of the crossing, or half way to a crossing there, within `[inner, out]`, the rail's other end and where its trace
     /// stopped; `along` is [`Self::along`] of the rail's point at a parameter. Where the trace
     /// stopped decides nothing else, on the far crossing or anywhere past the middle. `None` where
     /// the near crossing is not between the two ends found.
@@ -2041,36 +2057,46 @@ impl Branch {
                 bisect(true, [inner, out], side, budget)
             }
         };
-        let middle = 0.5 * (self.near + self.far);
-        let ends = [at(2.0 * self.near - middle)?, at(middle)?];
+        // a crossing known to `within` is looked for no further off: past its face's end the side
+        // edge's own curve, which the rail is read against, may be another curve than the face's
+        let room = 100.0 * self.within;
+        let [out, inward] =
+            [self.far, self.inner].map(|x| (0.5 * (x - self.near)).clamp(-room, room));
+        let other = if inward.abs() < out.abs() {
+            inward
+        } else {
+            -out
+        };
+        let ends = [at(self.near + other)?, at(self.near + out)?];
         let [a, b] = ends.map(|t| along(t) - self.near);
         Ok(((a <= 0.0 && b >= 0.0) || (a >= 0.0 && b <= 0.0)).then_some(ends))
     }
 }
 
-/// Row `PF7421`: where rail `k` of `run` meets end face `f`'s cylinder, cone or ball carried on past
-/// `v` (a cone since issue 3389), for the one family in which that crossing is certain; `None` for
-/// every other end.
+/// Row `PF7421`: where rail `k` of `run` meets end face `f`, carried on past `v`, for the one family
+/// whose end can lie behind a face that turned back; `None` for every other end.
 ///
 /// The family: a straight edge between two planes, blended at one size all along, ending at `v` on
-/// such a face, whose edge `x` with the rail's support is curved and leaves `v` away from the rail.
-/// A net counts as the plane or the round face it is proved to be, the round one over its surface
-/// carried on as well ([`carried_solid`]), which is where the end is read.
+/// a curved face, whose edge `x` with the rail's support is curved and leaves `v` away from the
+/// rail. A net counts as the plane or the round face it is proved to be, the round one over its
+/// surface carried on as well ([`carried_solid`]), which is where the end is read.
 ///
-/// Why the crossing is certain there: at a size growing from nothing to the asked one the rail is a
-/// line moving parallel to itself, from the edge to where it is. The inside of a cylinder, a ball
-/// or one nappe of a cone is
-/// convex, so if the first and the last of these lines pass through it, all between do, and none
-/// touches its wall: each meets it once going in and once coming out, and the two
-/// never change places. A line that goes into a cone and never comes out (steeper than its sides) is
-/// left out. The vertex is one of the two on the first line, so the end is the same one
-/// on the last. The first line is held to pass through the solid thinner by the body's accuracy,
-/// and for a net the last too, so neither the net's deviation nor the vertex's place can change which
-/// one it is. Where the first
-/// does and the last does not, the end is refused by name ([`Meets::Misses`]). For another
-/// surface, a spline that bends back say, no such order holds.
+/// On a cylinder, a cone or a ball the crossing is certain (a cone and a ball: issue 3389): at a size
+/// growing from nothing to the asked one the rail is a line moving parallel to itself, from the edge
+/// to where it is. The inside of a cylinder, a ball or one nappe of a cone is convex, so if the first
+/// and the last of these lines pass through it, all between do, and none touches its wall: each
+/// meets it once going in and once coming out, and the two never change places. A line that goes into
+/// a cone and never comes out (steeper than its sides) is left out. The vertex is one of the two on
+/// the first line, so the end is the same one on the last. The first line is held to pass through
+/// the solid thinner by the body's accuracy, and for a net the last too, so neither the net's
+/// deviation nor the vertex's place can change which one it is. Where the first does and the last
+/// does not, the end is refused by name ([`Meets::Misses`]).
 ///
-/// perf: closed form on analytic faces; a net costs a recognition for each of the three faces.
+/// On any other face the crossings have no such order, and the end is read off the face's trim from
+/// the vertex to the rail ([`on_trim`]).
+///
+/// perf: closed form on analytic faces; a net costs a recognition for each of the three faces, and a
+/// face of another kind one to three plane sections.
 fn near_branch(
     body: &Brep,
     run: &Run,
@@ -2088,7 +2114,7 @@ fn near_branch(
         || run.blend().supports().iter().any(|s| s.lead().is_some())
         || !matches!(
             body.face(f).map(scx_brep::Face::surface),
-            Some(Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Nurbs(_))
+            Some(x) if !matches!(x, Surface::Plane(_))
         )
     {
         return Ok(None);
@@ -2134,7 +2160,11 @@ fn near_branch(
         }
     }
     let Some(solid) = carried_solid(body, f, budget, stop)? else {
-        return Ok(None);
+        // the edge's other end, along it from the vertex
+        let [a, b] = [edge.start(), edge.end()].map(|x| (x.point() - vertex.point()).dot(way));
+        let inward = a + b;
+        let inward = way * inward.signum();
+        return on_trim(body, f, [vertex.point(), beside], inward, budget, stop);
     };
     // how far the solid's wall may stand from the end face, and the vertex from it
     let slack = 2.0 * approx.mm() + crate::chain::accuracy(body, side);
@@ -2177,7 +2207,131 @@ fn near_branch(
         way,
         near: from + m + out,
         far: from + m - out,
+        inner: if out > 0.0 {
+            f64::INFINITY
+        } else {
+            f64::NEG_INFINITY
+        },
+        within: f64::INFINITY,
     })))
+}
+
+/// [`near_branch`] on an end face that is no cylinder, cone or ball (row `PF12742`): a barrel, an
+/// oval, a wall turned or drawn from a spline. The blend's end is where the face's own trim, carried
+/// on from the vertex over the support, first reaches the rail's line ([`crate::end_trim`]), read
+/// at the asked size alone.
+///
+/// - Reached by a simple trim: [`Meets::At`], with the next places beside it where the face meets the
+///   line, whichever part of the face they are on.
+/// - Not reached so, and the line meets the face in two places or more: they compete, and nothing
+///   tells which is the end. [`Meets::Misses`], refused by name. So is a trim that turns back over the
+///   edge while the line meets the face nowhere: the blend is wider than the face. And so is one that
+///   goes back over the edge inside the body on its way to the rail: it cuts the edge in pieces, and a
+///   chamfer built there was no valid body.
+/// - Read, but as well one way as another ([`Trim::Unsure`]): refused by name too.
+/// - Else `None`: the trim couldn't be read, or the one place there is isn't shown to be on it. The
+///   end is read as at any other face, and the cut has to pass its own checks.
+///
+/// A small face may end short of the rail, so it is carried on by up to sixteen times its own size.
+///
+/// perf: a plane section of the face, up to three where its trim ends on the rim
+fn on_trim(
+    body: &Brep,
+    f: FaceId,
+    [vertex, beside]: [Point3; 2],
+    inward: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Meets>, Halt> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    let over = beside - vertex;
+    let over = over - inward * over.dot(inward);
+    let rail = Rail {
+        vertex,
+        inward,
+        over,
+        reach: body.span() + over.length(),
+    };
+    let mut lost = None;
+    for grow in [1.0, 4.0, 16.0] {
+        let carried = carried_on_by(face, grow);
+        let (surface, on) = match &carried {
+            Some((surface, on)) => (surface, *on),
+            None => match round_the_vertex(face.surface(), vertex, budget, stop)? {
+                Some(on) => (face.surface(), on),
+                None => return Ok(None),
+            },
+        };
+        match end_trim::trim((surface, &on), &rail, body.resolution(), budget, stop)? {
+            None => break,
+            Some(Trim::Unsure) => {
+                return Ok(Some(Meets::Misses {
+                    vertex,
+                    way: inward,
+                    middle: 0.0,
+                }));
+            }
+            Some(Trim::End {
+                near,
+                others: [far, inner],
+                within,
+            }) => {
+                return Ok(Some(Meets::At(Branch {
+                    vertex,
+                    way: inward,
+                    near,
+                    far,
+                    inner,
+                    within,
+                })));
+            }
+            Some(Trim::Lost {
+                met,
+                middle,
+                rim,
+                back,
+                parted,
+            }) => {
+                lost = (met > 1 || parted || (met == 0 && back)).then_some(Meets::Misses {
+                    vertex,
+                    way: inward,
+                    middle,
+                });
+                if !rim || carried.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(lost)
+}
+
+/// The whole of a closed surface, in a box about `p`'s foot on it, so that a curve through `p` isn't
+/// cut at a seam beside it: one period where it closes, else as far as it goes (a barrel's arc,
+/// turned about an axis that its circle crosses). `None` for a surface without an end.
+fn round_the_vertex(
+    s: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, Halt> {
+    let at = match s.invert(p, None, None, budget, stop) {
+        Ok(i) => i.into_foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let domain = s.domain();
+    let over = |d: &ParamDomain, at: f64| match (d.period(), d) {
+        (Some(turn), _) => Extent1d::new(at - 0.5 * turn, at + 0.5 * turn),
+        (None, ParamDomain::Bounded(b)) => Some(*b),
+        _ => None,
+    };
+    Ok(over(&domain.u, at.x)
+        .zip(over(&domain.v, at.y))
+        .map(|(u, v)| Extent2d::from_intervals(u, v)))
 }
 
 /// The end of a rail `s` (on face `support`) that runs past the vertex `v` along its edge on
@@ -2387,6 +2541,11 @@ fn continued<'a>(
 /// every side, and that grown box: [`continued`]'s surface, as it is written. `None` for an
 /// analytic kind, its own continuation, and where it is not carried on.
 fn carried_on(face: scx_brep::Face<'_>) -> Option<(Surface, Extent2d)> {
+    carried_on_by(face, 1.0)
+}
+
+/// [`carried_on`], the box grown by `grow` times its own size on every side.
+fn carried_on_by(face: scx_brep::Face<'_>, grow: f64) -> Option<(Surface, Extent2d)> {
     let fs = face.surface();
     if !matches!(fs, Surface::Nurbs(_) | Surface::Procedural(_)) {
         return None;
@@ -2394,10 +2553,10 @@ fn carried_on(face: scx_brep::Face<'_>) -> Option<(Surface, Extent2d)> {
     let b = face.uv_box()?;
     let (x, y) = (b.x_interval(), b.y_interval());
     let to = Extent2d::from_bounds(
-        x.min() - x.length(),
-        y.min() - y.length(),
-        x.max() + x.length(),
-        y.max() + y.length(),
+        x.min() - grow * x.length(),
+        y.min() - grow * y.length(),
+        x.max() + grow * x.length(),
+        y.max() + grow * y.length(),
     )?;
     // a net's pole is not passed (row PF9540)
     let to = scx_surface::short_of_poles(fs, to);
@@ -4258,6 +4417,12 @@ mod tests {
             way: Vec3::new(1.0, 0.0, 0.0),
             near,
             far,
+            inner: if near > far {
+                f64::INFINITY
+            } else {
+                f64::NEG_INFINITY
+            },
+            within: f64::INFINITY,
         };
         let window = |b: Branch, sign: f64, ends: [f64; 2]| {
             b.window(|t| sign * t, ends, &mut Budget::unlimited())

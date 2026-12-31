@@ -77,6 +77,13 @@
 //!   side of its box is so decided in a few cells: its box ends where the pcurve does, to the
 //!   rounding of the two, and the cells there were halved down to the corner's allowance.
 //!
+//! **A ring** (rows `PF12807`, `PF12617`, issue #3301). A plane meets a torus in circles, which the closed
+//! forms give, or in a spiric curve, which they do not. There the torus is the wall: its height
+//! over the plane and both partials are enclosed from its own formulas ([`Surface::along`],
+//! [`Surface::jet1_over_unless`]), and every rule above holds as it stands. Where the plane cuts
+//! the ring again past the plane's face, "Aside" clears it. The pair is asked once the closed
+//! forms have no answer, before the strips and bands, in place of the pair's trace where it decides.
+//!
 //! No common point of the faces then has a score past the allowance: the pair holds no
 //! crossing, decided from certified enclosures before the intersector is called. Nothing here
 //! reads the crease's angle; `e |J d| / g` is the crease's `e / sin theta`, the band's
@@ -224,9 +231,10 @@ fn plane_and_wall<'a>(
     kept: &mut BTreeMap<FaceId, Kept<'a>>,
 ) -> Option<Sides<'a>> {
     // the exact net alone: a fitted one, even with a small gap bound, cannot certify the climb of
-    // the surface it approximates
+    // the surface it approximates; a ring is read by its own formulas
     let on_plane = |flat, wall: Face<'a>, n| {
-        wall.surface().exact_net().map(|_| Sides {
+        let read = is_ring(wall.surface()) || wall.surface().exact_net().is_some();
+        read.then_some(Sides {
             flat,
             wall,
             n,
@@ -254,6 +262,18 @@ fn plane_and_wall<'a>(
             on_net(a, na, b).or_else(|| on_net(b, nb, a))
         }
     }
+}
+
+/// Whether `s` is a ring, a wall the proof reads by its own formulas ("A ring").
+const fn is_ring(s: &Surface) -> bool {
+    matches!(s, Surface::Torus(_))
+}
+
+/// Whether `faces` are a plane and a ring ("A ring"): the proof is asked of them once the closed
+/// forms have no answer, not before.
+pub(in crate::cross) const fn plane_and_ring(faces: [&Surface; 2]) -> bool {
+    let [a, b] = faces;
+    (matches!(a, Surface::Plane(_)) && is_ring(b)) || (matches!(b, Surface::Plane(_)) && is_ring(a))
 }
 
 /// Whether the pair has a flat face, a plane or a net read as one: the crease proof's own.
@@ -369,11 +389,13 @@ pub(in crate::cross) fn across_the_box<'a>(
 
 /// Whether the plane or flat net and the NURBS face of `faces` (either order), which share the
 /// edges `shared`, are proved to hold no crossing past `allowed` (module doc); false for any
-/// other pair of kinds and wherever a cell is left undecided. `zone` is the
+/// other pair of kinds and wherever a cell is left undecided. Each face comes with the box
+/// of its region in uv, as the pair asks it: on a ring whose rims are charted a face's own box runs far past its
+/// region, over cells only the face's sides can clear. `zone` is the
 /// resolution's; `kept` keeps what is read of each NURBS face for its other pairs
 /// ([`Kept`]); `budget` is charged the work whether the pair is decided or not.
 pub(in crate::cross) fn plane_crease_clean<'a>(
-    faces: [Face<'a>; 2],
+    faces: [(Face<'a>, Extent2d); 2],
     shared: &[EdgeId],
     allowed: f64,
     zone: f64,
@@ -389,13 +411,16 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
         wall: face,
         n,
         heights,
-    }) = plane_and_wall(faces, allowed, kept)
+    }) = plane_and_wall(faces.map(|(f, _)| f), allowed, kept)
     else {
         return false;
     };
     let surface = face.surface();
-    let (Some(uv), Some(plane_box)) = (face.uv_box(), plane_face.uv_box()) else {
-        return false;
+    let [(first, of_first), (_, of_second)] = faces;
+    let (uv, plane_box) = if first.id() == face.id() {
+        (of_first, of_second)
+    } else {
+        (of_second, of_first)
     };
     let n_len = {
         let [x, y, z] = [n.x, n.y, n.z].map(Ivl::from);
@@ -689,6 +714,8 @@ fn cells(
     let stopped = || stop.is_some_and(|s| s.check().is_err());
     let mut stack = vec![uv];
     let mut count = 0usize;
+    // The cells near one stretch of the rim halve the same pieces of its pcurves: kept.
+    let mut sides = face.cell_sides();
     while let Some(cell) = stack.pop() {
         count += 1;
         if stopped() || count > most || budget.charge(1).is_err() {
@@ -733,7 +760,7 @@ fn cells(
             continue;
         }
         *tests += 1;
-        if matches!(face.side_of_cell(cell), Some(UvSide::Outside)) {
+        if sides.side_of(cell) == Some(UvSide::Outside) {
             continue;
         }
         let mut by_edge = false;
@@ -964,6 +991,9 @@ fn steepest(surface: &Surface, at: Point2, n: Vec3) -> Option<Vec2> {
     let len = d.length();
     (len.is_finite() && len > 0.0).then(|| d / len)
 }
+
+#[cfg(test)]
+mod rings;
 #[cfg(test)]
 mod tests {
     //! Closed forms: a flat sheet at `z = 0` and a flat wall leaning off it along a shared line
@@ -1062,12 +1092,17 @@ mod tests {
         (body, [ids[0], ids[1]], ab)
     }
 
+    fn boxed(body: &Brep, f: FaceId) -> (Face<'_>, Extent2d) {
+        let f = body.face(f).unwrap();
+        (f, f.uv_box().unwrap())
+    }
+
     fn decided(body: &Brep, faces: [FaceId; 2], edge: EdgeId) -> bool {
         decided_in(body, faces, edge, Cells::Most)
     }
 
     fn decided_in(body: &Brep, faces: [FaceId; 2], edge: EdgeId, most: Cells) -> bool {
-        let faces = faces.map(|f| body.face(f).unwrap());
+        let faces = faces.map(|f| boxed(body, f));
         let zone = body.resolution().zone().mm();
         let mut budget = Budget::new(1 << 20);
         plane_crease_clean(
@@ -1167,7 +1202,7 @@ mod tests {
         let tried = |limit| {
             let mut budget = Budget::new(limit);
             let clean = plane_crease_clean(
-                faces.map(|f| body.face(f).unwrap()),
+                faces.map(|f| boxed(&body, f)),
                 &[edge],
                 1e-5,
                 body.resolution().zone().mm(),

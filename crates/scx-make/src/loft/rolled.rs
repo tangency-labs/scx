@@ -55,11 +55,11 @@ const OPPOSITE: f64 = 1e-6;
 const LEAST: f64 = 0.05;
 
 /// A turn as its three columns.
-type Turn = [Vec3; 3];
+pub(super) type Turn = [Vec3; 3];
 
-const NONE: Turn = [Vec3::X, Vec3::Y, Vec3::Z];
+pub(super) const NONE: Turn = [Vec3::X, Vec3::Y, Vec3::Z];
 
-fn turned(m: &Turn, v: Vec3) -> Vec3 {
+pub(super) fn turned(m: &Turn, v: Vec3) -> Vec3 {
     m[0] * v.x + m[1] * v.y + m[2] * v.z
 }
 
@@ -68,13 +68,13 @@ fn back(m: &Turn, v: Vec3) -> Vec3 {
 }
 
 /// The turn by `angle` about the unit `axis`.
-fn about(axis: Vec3, angle: f64) -> Turn {
+pub(super) fn about(axis: Vec3, angle: f64) -> Turn {
     let (s, c) = fmath::sin_cos(angle);
     NONE.map(|v| v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c)))
 }
 
 /// `a` then `b`.
-fn then(a: &Turn, b: &Turn) -> Turn {
+pub(super) fn then(a: &Turn, b: &Turn) -> Turn {
     a.map(|v| turned(b, v))
 }
 
@@ -92,7 +92,7 @@ impl Corner {
     /// each turned about the corner's axis as far as the section is a mitre of the two legs, the part of
     /// the corner between it and the nearer one. Halfway between them that is each leg's own; square to
     /// one of them it is nothing, and the section leans as it is drawn.
-    fn beside(&self, n: Vec3) -> [Vec3; 2] {
+    pub(super) fn beside(&self, n: Vec3) -> [Vec3; 2] {
         let axis = self.into.cross(self.on);
         let Some(axis) = axis.normalized().map(UnitVec3::as_vec) else {
             return [n; 2];
@@ -135,7 +135,8 @@ impl Motion {
 impl Rolled {
     /// The turns between the planes of `normals`, each facing on along the loft, of the sections
     /// `curves`; `None` where no two neighbours turn. A section is taken as it is unless `drawn` says it
-    /// has a plane, and one the rail turns a corner at has its `corners`.
+    /// has a plane, and one the rail turns a corner at has its `corners`. Nothing turns over the spans
+    /// `legs`.
     ///
     /// # Errors
     ///
@@ -145,6 +146,7 @@ impl Rolled {
         normals: &[Vec3],
         drawn: &[bool],
         corners: &[(usize, Corner)],
+        legs: &[bool],
         apex: bool,
     ) -> Result<Option<Self>, LoftError> {
         let bad = LoftError::Defect(LoftDefect::Matching);
@@ -160,8 +162,9 @@ impl Rolled {
                 normals.get(span + 1).ok_or(bad)?,
             );
             let (before, after) = (corner(span), corner(span + 1));
-            let straight =
-                before.is_some_and(|c| c.straight[1]) || after.is_some_and(|c| c.straight[0]);
+            let straight = legs.get(span) == Some(&true)
+                || before.is_some_and(|c| c.straight[1])
+                || after.is_some_and(|c| c.straight[0]);
             let has = |k: usize| drawn.get(k) == Some(&true);
             // (before the mitre is taken off: parallel sections do not bend, whatever the corner beside them)
             let level = angle_between(n0, n1) <= PARALLEL;
@@ -372,7 +375,7 @@ mod tests {
         let angles = [0.0, 0.3, 1.1, PI / 2.0];
         let places = angles.map(|a| round(a, 5.0 * a));
         let (curves, normals) = squares(&places);
-        let rolled = Rolled::of(&curves, &normals, &[true; 4], &[], false)
+        let rolled = Rolled::of(&curves, &normals, &[true; 4], &[], &[], false)
             .unwrap()
             .unwrap();
         let laid = rolled.unrolled(&curves).unwrap();
@@ -401,13 +404,28 @@ mod tests {
     fn no_turn_and_no_shorter_turn() {
         let at = |x: f64, n: Vec3| (Point3::new(x, 10.0 * x, 0.0), n);
         let (curves, normals) = squares(&[at(0.0, Vec3::Y), at(1.0, Vec3::Y), at(3.0, Vec3::Y)]);
-        let none = Rolled::of(&curves, &normals, &[true; 3], &[], false).unwrap();
+        let none = Rolled::of(&curves, &normals, &[true; 3], &[], &[], false).unwrap();
         assert!(none.is_none());
         let (curves, normals) = squares(&[at(0.0, Vec3::Y), at(1.0, -Vec3::Y)]);
         assert!(matches!(
-            Rolled::of(&curves, &normals, &[true; 2], &[], false),
+            Rolled::of(&curves, &normals, &[true; 2], &[], &[], false),
             Err(LoftError::Refused(LoftRefusal::Turning { span: 0 }))
         ));
+    }
+
+    // A leg is not turned over, though its two sections lean to each other: the turn is all in the spans beside.
+    #[test]
+    fn a_leg_does_not_turn() {
+        let (curves, normals) = squares(&[0.0, 0.3, 1.1, 1.5].map(|a| round(a, 0.0)));
+        let of =
+            |legs: &[bool]| Rolled::of(&curves, &normals, &[true; 4], &[], legs, false).unwrap();
+        for legs in [[false, true, false], [true, false, true]] {
+            let rolled = of(&legs).unwrap();
+            for (span, leg) in legs.into_iter().enumerate() {
+                assert_eq!(rolled.turn(span).is_none(), leg, "{legs:?}, {span}");
+            }
+        }
+        assert!(of(&[true; 3]).is_none());
     }
 
     // A mitre between straight legs leans and nothing turns; before a bend, only the bend turns.
@@ -426,13 +444,13 @@ mod tests {
             on: leg(turn),
             straight,
         };
-        let of = |c| Rolled::of(&curves, &normals, &[true; 3], &[(1, c)], false).unwrap();
+        let of = |c| Rolled::of(&curves, &normals, &[true; 3], &[(1, c)], &[], false).unwrap();
         assert!(of(corner([true; 2])).is_none());
         assert!(of(corner([false; 2])).is_none());
         let mut bent = normals.clone();
         bent[2] = leg(turn + 0.5);
         let c = [(1, corner([true, false]))];
-        let rolled = Rolled::of(&curves, &bent, &[true; 3], &c, false)
+        let rolled = Rolled::of(&curves, &bent, &[true; 3], &c, &[], false)
             .unwrap()
             .unwrap();
         assert!(rolled.turn(0).is_none());
@@ -451,7 +469,8 @@ mod tests {
             on: leg(0.8),
             straight: [true, false],
         };
-        let of = |n: &[Vec3]| Rolled::of(&curves, n, &[true; 3], &[(1, corner)], false).unwrap();
+        let of =
+            |n: &[Vec3]| Rolled::of(&curves, n, &[true; 3], &[(1, corner)], &[], false).unwrap();
         assert!(of(&normals).is_none());
         let mut leaning = normals;
         leaning[2] = leg(1e-3);
@@ -476,8 +495,9 @@ mod tests {
                 on: leg(0.4),
                 straight,
             };
-            let of =
-                |n: &[Vec3]| Rolled::of(&curves, n, &[true; 3], &[(1, corner)], false).unwrap();
+            let of = |n: &[Vec3]| {
+                Rolled::of(&curves, n, &[true; 3], &[(1, corner)], &[], false).unwrap()
+            };
             assert!(of(&normals).is_none(), "{straight:?}");
             let mut leaning = normals.clone();
             leaning[end] = leg(1e-3);

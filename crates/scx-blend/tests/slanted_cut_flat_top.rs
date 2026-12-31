@@ -39,6 +39,7 @@ use scx_brep::{
     VertexRecord,
 };
 use scx_curve::{Curve, Line};
+use scx_make::cylinder;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
@@ -87,11 +88,7 @@ fn slanted(post: Post, h: f64, t: f64, seam: f64) -> Slanted {
                 .unwrap()
                 .body
         }
-        Post::Cylinder => {
-            scx_make::cylinder(&up, mm(10.0), mm(40.0), cx)
-                .unwrap()
-                .body
-        }
+        Post::Cylinder => cylinder(&up, mm(10.0), mm(40.0), cx).unwrap().body,
     });
     let along = frame([-40.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
     let above = polygon(&[
@@ -854,6 +851,43 @@ fn holds(b: &Brep, p: Point3) -> bool {
     match scx_bodyq::classify_point(b, p, &mut budget, &Stop::new()).unwrap() {
         scx_bodyq::PointClass::In(r) => b.region(r).unwrap().is_solid(),
         on => panic!("{p:?}: {on:?}"),
+    }
+}
+
+/// Two rods of radius 5 and height 10 that stand 5e-6 into each other, far from the post, go
+/// aside with the block that is in the band's way. The neck between them is left out, and its
+/// record still names the line they keep once the band is on: a block laid over the line takes the record
+/// away, as the neck is in the solid then. The block shares `2 sqrt 21 + 25 asin 0.4 - 8` with
+/// each rod's circle.
+#[test]
+fn a_neck_set_aside_with_the_others_is_still_filled_by_a_later_block() {
+    let s = slanted(Post::Cylinder, 37.6, 0.3, 30.0);
+    let rod = |x: f64| {
+        let at = frame([x, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        with_cx(|cx| cylinder(&at, mm(5.0), mm(10.0), cx))
+            .unwrap()
+            .body
+    };
+    let rods = union(&rod(100.0), &rod(110.0 - 5e-6));
+    let near_by = block([10.6, -0.2, 38.65], [10.8, 0.2, 38.85]);
+    let body = union(&union(&s.body, &near_by), &rods);
+    assert!(body.removed_on(0).is_some(), "{:?}", body.removed());
+    let two = Slanted { body, ..s };
+    let (picks, _) = two.all_round();
+    let over = block([102.0, -2.0, -1.0], [108.0, 2.0, 11.0]);
+    let covered = 2.0 * 21.0_f64.sqrt() + 25.0 * fmath::asin(0.4) - 8.0;
+    let rest = 11_776.638_879 + vol(&near_by) + 500.0 * core::f64::consts::PI;
+    for proofs in MODES {
+        let name = format!("{proofs:?}");
+        let made = run(&two.body, picks.clone(), flat(1.0), proofs)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let out = &made.done.body;
+        assert_eq!(out.removed(), two.body.removed(), "{name}");
+        assert_eq!(out.removed_on(0), two.body.removed_on(0), "{name}");
+        near(&name, out, rest, 1e-3);
+        let filled = union(out, &over);
+        assert!(filled.removed().is_empty(), "{:?}", filled.removed());
+        near(&name, &filled, rest + 288.0 - 20.0 * covered, 1e-3);
     }
 }
 

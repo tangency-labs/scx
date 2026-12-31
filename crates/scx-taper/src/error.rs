@@ -127,7 +127,8 @@ pub enum TaperUnsupported {
     },
     /// The walls of a corner [`Corner::Extend`](scx_planar::Corner::Extend) continues
     /// part below the span's end: there they no longer meet, and the rule has nothing to
-    /// fill the gap with.
+    /// fill the gap with. Or corners out of one point stand at the end nearer to each other
+    /// than the resolution, and no one corner stands for them all.
     CornerParts {
         /// The height above the span's start.
         at: Length,
@@ -149,8 +150,7 @@ pub enum TaperUnsupported {
         between: [SegmentRef; 2],
     },
     /// Walls meet below the span's end and the section at that height makes no regions to
-    /// go on from ([`PastError`]): a hole touching the outer loop at a point, which no
-    /// region holds, or a meet the arrangement cannot settle.
+    /// go on from ([`PastError`]): a meet the arrangement cannot settle.
     Past {
         /// The event's height above the span's start.
         at: Length,

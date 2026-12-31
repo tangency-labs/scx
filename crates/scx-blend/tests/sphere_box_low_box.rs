@@ -7,8 +7,8 @@
 //!   measured (`blend_crease`, the curve search).
 //! - The box 14 x 8, rounds of 2.2: the long side's round rises 0.007 past the top, so its line
 //!   on the top leaves the box's edge by 1.2e-5 at most, over 0.77. The traced line, 1.8e-7 off at
-//!   its ends, crosses the edge again 0.021 from each: under Sample still refused (`blend_crease`, a
-//!   piece missing), so only Prove is asked here.
+//!   its ends, crosses the edge again 0.021 from each, where it has not left it yet: read as places of
+//!   their own, the two crossings left a piece missing under Sample (`blend_crease`, issue 1088).
 //!
 //! Truth: with the ball of the round at `h + r` from the axis plane of a side at `h`, and
 //! `R + r` from the ball's centre, the round's height over the plan is
@@ -92,6 +92,9 @@ fn a_low_box_s_foot_rounds_trim_each_other_and_the_box_s_top() {
     let cases = [
         ([18.0, 3.0, 0.8], 4_308.573_474),
         ([18.0, 1.0, 1.2], 4_236.789_996),
+        ([14.0, 8.0, 2.2], 4_389.466_112),
+        ([14.0, 8.0, 2.201], 4_389.474_901),
+        ([14.0, 8.0, 2.25], 4_389.909_033),
     ];
     let built = |case: [f64; 3], proofs: Proofs, truth: f64| {
         let (v, faces) = rounded(case, proofs);
@@ -103,7 +106,6 @@ fn a_low_box_s_foot_rounds_trim_each_other_and_the_box_s_top() {
             built(case, proofs, truth);
         }
     }
-    built([14.0, 8.0, 2.2], Proofs::Prove, 4_389.466_112);
     // under Prove the two rounds' touch on the ball is not proved below r = 1
     built([18.0, 1.0, 0.8], Proofs::Sample, 4_231.505_864);
 }

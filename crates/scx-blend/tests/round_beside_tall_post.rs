@@ -1,0 +1,506 @@
+// Written for solidcorex. Apache-2.0.
+//! A round of a short plate's top edge that ends at a post standing higher than the plate (row
+//! `PF12843`, issue #3566).
+//!
+//! **The part.** A plate `x` -2.5 to `x1`, `y` 0 to 12, `z` 0 to 30, joined with an upright cylinder of
+//! radius 8 about (-2.5, 6), `z` 0 to `h`. The edge at `y` = 0 runs from the post to the plate's end;
+//! the post cuts the edge at `x1` in two, and the piece from `y` = 0 is taken.
+//!
+//! **What is right.** The post's wall stands there above the plate, so the round ends on it whatever
+//! [`SurfaceExtension`] says of faces that stop. The choice is the caller's only where the post is
+//! level with the plate.
+//!
+//! **Truth.** The round takes the plate less the post: at each distance `t` from the edge's wall the
+//! depth `r - sqrt(2 r t - t^2)` times the length of plate left beside the post there.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::disallowed_methods
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, BlendOptions, Size, SurfaceExtension, blend_with};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_make::Span;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::blend::Section;
+
+const MODES: [Proofs; 2] = [Proofs::Sample, Proofs::Prove];
+const CHOICES: [SurfaceExtension; 3] = [
+    SurfaceExtension::Tangent,
+    SurfaceExtension::Follow,
+    SurfaceExtension::FollowUnlessLevel,
+];
+const POST: f64 = 8.0;
+const TOP: f64 = 30.0;
+
+fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The plate to `x1` joined with the post to `h`.
+fn part(x1: f64, h: f64) -> Brep {
+    let mm = Length::from_mm;
+    let at = |y| Frame::new(Point3::new(-2.5, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+    with_cx(Proofs::Prove, |cx| {
+        let size = [mm(x1 + 2.5), mm(12.0), mm(TOP)];
+        let plate = scx_make::block(&at(0.0), size, cx).unwrap().body;
+        let post = scx_make::cylinder(&at(6.0), mm(POST), mm(h), cx)
+            .unwrap()
+            .body;
+        boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body
+    })
+}
+
+/// The plate to `x1` joined with a post of the outline `post`, in the plate's own `x` and `y`, to `h`.
+fn part_with(x1: f64, post: Vec<Segment>, h: f64) -> Brep {
+    let mm = Length::from_mm;
+    let at = Frame::new(Point3::new(-2.5, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    with_cx(Proofs::Prove, |cx| {
+        let size = [mm(x1 + 2.5), mm(12.0), mm(TOP)];
+        let plate = scx_make::block(&at, size, cx).unwrap().body;
+        let region = Region::new(post, vec![], cx.doc.resolution()).unwrap();
+        let span = Span::new(mm(0.0), mm(h));
+        let post = scx_make::extrude(&region, &Frame::WORLD, span, cx);
+        let post = post.unwrap().body;
+        boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body
+    })
+}
+
+const AXIS: Point2 = Point2::new(-2.5, 6.0);
+
+/// The post's outline as arcs that begin at the points `at` round it, counter-clockwise.
+fn arcs(at: &[Point2]) -> Vec<Segment> {
+    let next = at.iter().cycle().skip(1);
+    (at.iter().zip(next))
+        .map(|(&a, &b)| Segment::arc(AXIS, a, b, Sense::Forward))
+        .collect()
+}
+
+/// The point where the post's wall crosses the edge at `y` = 0, and the one opposite.
+fn at_the_pick() -> [Point2; 2] {
+    let x = chord(6.0);
+    [Point2::new(AXIS.x + x, 0.0), Point2::new(AXIS.x - x, 12.0)]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pick {
+    /// The edge at `y` = 0.
+    Side,
+    /// The piece of the edge at `x1` from `y` = 0 to the post.
+    End,
+}
+
+/// The top edge through the point the pick is known by.
+fn picked(b: &Brep, pick: Pick, x1: f64) -> EdgeId {
+    let mut all = b.edges().filter(|e| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        let m = curve.point(interval.mid());
+        (m.z - TOP).abs() < 1e-6
+            && match pick {
+                Pick::Side => m.y.abs() < 1e-6 && m.x > 0.0,
+                Pick::End => (m.x - x1).abs() < 1e-6 && m.y < 6.0,
+            }
+    });
+    let one = all.next().unwrap().id();
+    assert!(all.next().is_none());
+    one
+}
+
+/// The integral of `f` over `[a, b]`, the steps crowded toward both ends.
+fn integral(f: impl Fn(f64) -> f64, a: f64, b: f64) -> f64 {
+    let n = 20_000_u32;
+    let at = |i: u32| {
+        let u = (f64::from(i) + 0.5) / f64::from(n);
+        let t = u * u * (3.0 - 2.0 * u);
+        f(a + (b - a) * t) * 6.0 * u * (1.0 - u) / f64::from(n) * (b - a)
+    };
+    (0..n).map(at).sum()
+}
+
+/// Half the post's chord at `d` from its axis.
+fn chord(d: f64) -> f64 {
+    (POST * POST - d * d).max(0.0).sqrt()
+}
+
+/// The part's volume with the round of `r` (`0`: as it is).
+fn truth(x1: f64, h: f64, pick: Pick, r: f64) -> f64 {
+    let w = x1 + 2.5;
+    let shared = integral(|y| w.min(chord(y - 6.0)), 0.0, 12.0);
+    let whole = (PI * POST * POST + 12.0 * w - shared) * TOP + PI * POST * POST * (h - TOP);
+    let left = |t: f64| match pick {
+        Pick::Side => w - chord(t - 6.0),
+        Pick::End => 6.0 - chord(w - t),
+    };
+    let depth = |t: f64| r - (2.0 * r * t - t * t).max(0.0).sqrt();
+    whole - integral(|t| left(t).max(0.0) * depth(t), 0.0, r)
+}
+
+fn volume_of(b: &Brep) -> f64 {
+    let rel = RelAccuracy::new(1e-10).unwrap();
+    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+    let got = volume(b, rel, &mut scratch, &mut budget, &Stop::new());
+    got.unwrap().value
+}
+
+fn rounded(b: &Brep, edge: EdgeId, r: f64, end: SurfaceExtension, proofs: Proofs) -> Brep {
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        surface_extension: end,
+        ..BlendOptions::default()
+    };
+    with_cx(proofs, |cx| {
+        let made = blend_with(b, std::slice::from_ref(&ask), &opts, cx);
+        made.unwrap_or_else(|e| panic!("{r} {end:?} {proofs:?}: {e}"))
+            .done
+            .body
+    })
+}
+
+fn holds(x1: f64, h: f64, pick: Pick, r: f64) {
+    holds_on(&part(x1, h), (x1, h, pick, r));
+}
+
+/// [`holds`] on `b`, the same part with its faces divided otherwise.
+fn holds_on(b: &Brep, (x1, h, pick, r): (f64, f64, Pick, f64)) {
+    let edge = picked(b, pick, x1);
+    let want = truth(x1, h, pick, r);
+    for end in CHOICES {
+        for proofs in MODES {
+            let what = format!("x1 {x1} h {h} {pick:?} r {r} {end:?} {proofs:?}");
+            let made = rounded(b, edge, r, end, proofs);
+            let got = volume_of(&made);
+            assert!((got - want).abs() < 2e-4, "{what}: {got} for {want}");
+            let found = with_cx(Proofs::Prove, |cx| scx_check::check(&made, cx, Scope::Full));
+            let found = found.unwrap();
+            assert!(found.is_clean(), "{what}: {found:?}");
+            assert_eq!(found.class, Class::Solid, "{what}");
+        }
+    }
+}
+
+/// On both sides of the sizes at which the round's inner line passes the place where the plate's end
+/// meets the post, 3.8306, and of the 4.15 up to which the round once ended flat.
+#[test]
+fn the_side_edge_ends_on_the_post_at_every_size() {
+    for r in [2.0, 3.8, 3.84, 4.0, 4.15, 4.2, 5.0] {
+        holds(5.2, 40.0, Pick::Side, r);
+    }
+}
+
+#[test]
+fn the_end_edge_ends_on_the_post_at_every_size() {
+    for r in [2.0, 2.5, 3.0, 3.8, 4.2, 5.0, 5.9] {
+        holds(5.2, 40.0, Pick::End, r);
+    }
+}
+
+#[test]
+fn a_little_higher_post_and_other_plates_are_the_same() {
+    for (x1, h, pick, r) in [
+        (5.2, 30.01, Pick::Side, 4.0),
+        (5.2, 31.0, Pick::Side, 4.0),
+        (5.0, 40.0, Pick::End, 3.0),
+        (3.5, 40.0, Pick::Side, 3.0),
+        (4.5, 40.0, Pick::Side, 4.0),
+        (7.0, 40.0, Pick::Side, 4.0),
+    ] {
+        holds(x1, h, pick, r);
+    }
+}
+
+/// A post level with the plate stops at its wall, so the end is the caller's to choose, as before.
+#[test]
+fn at_a_level_post_the_choice_still_decides() {
+    let b = part(20.0, TOP);
+    let edge = picked(&b, Pick::Side, 20.0);
+    let on_post = truth(20.0, TOP, Pick::Side, 3.0);
+    for proofs in MODES {
+        let of = |end| volume_of(&rounded(&b, edge, 3.0, end, proofs));
+        let follow = of(SurfaceExtension::Follow);
+        assert!((follow - on_post).abs() < 2e-4, "{proofs:?}: {follow}");
+        let tangent = of(SurfaceExtension::Tangent);
+        assert!(
+            (tangent - on_post - 0.251918).abs() < 2e-4,
+            "{proofs:?}: {tangent}"
+        );
+    }
+}
+
+/// The post's wall in two faces that part where it meets the pick: one stands on the plate, the other
+/// runs down beside it. It is one wall all the same.
+#[test]
+fn a_post_divided_at_the_pick_is_one_wall() {
+    for (r, h) in [
+        (3.0, 40.0),
+        (3.84, 40.0),
+        (4.0, 40.0),
+        (4.15, 30.01),
+        (5.0, 40.0),
+    ] {
+        let b = part_with(5.2, arcs(&at_the_pick()), h);
+        holds_on(&b, (5.2, h, Pick::Side, r));
+    }
+    // where the wall leaves the plate's end
+    let v = Point2::new(5.2, 6.0 - chord(7.7));
+    let opposite = Point2::new(2.0 * AXIS.x - v.x, 2.0 * AXIS.y - v.y);
+    let b = part_with(5.2, arcs(&[v, opposite]), 40.0);
+    for r in [2.5, 4.0, 5.0] {
+        holds_on(&b, (5.2, 40.0, Pick::End, r));
+    }
+}
+
+#[test]
+fn a_post_divided_elsewhere_is_too() {
+    for turn in [20.0_f64, 77.0, 196.31] {
+        let (s, c) = turn.to_radians().sin_cos();
+        let at = [1.0, -1.0].map(|k| Point2::new(AXIS.x + k * POST * c, AXIS.y + k * POST * s));
+        let b = part_with(5.2, arcs(&at), 40.0);
+        holds_on(&b, (5.2, 40.0, Pick::Side, 4.0));
+        holds_on(&b, (5.2, 40.0, Pick::End, 4.0));
+    }
+}
+
+/// The same circle as rational quadratics, four from the pick round: walls stored as nets, which are
+/// the cylinder they lie on.
+#[test]
+fn a_post_of_nets_divided_at_the_pick_is_one_wall() {
+    let [v, _] = at_the_pick();
+    let d = v - AXIS;
+    // the quarter turns of the pick's point about the axis, and the corners between them
+    let turned = |k: usize| [d, Vec2::new(-d.y, d.x), -d, Vec2::new(d.y, -d.x)][k % 4];
+    let post = (0..4).map(|k| {
+        let (a, b) = (turned(k), turned(k + 1));
+        Segment::conic(AXIS + a, AXIS + a + b, AXIS + b, 0.5_f64.sqrt()).unwrap()
+    });
+    let b = part_with(5.2, post.collect(), 40.0);
+    holds_on(&b, (5.2, 40.0, Pick::Side, 4.0));
+}
+
+/// The volume of `b` with the round of `r` up to a wall at `x` = `wall(y)`.
+fn round_to(b: &Brep, r: f64, wall: impl Fn(f64) -> f64) -> f64 {
+    let depth = |t: f64| r - (2.0 * r * t - t * t).max(0.0).sqrt();
+    volume_of(b) - integral(|y| (5.2 - wall(y)).max(0.0) * depth(y), 0.0, r)
+}
+
+/// `x` of the circle on the pick's side at `y`, and of its tangent where it meets the pick.
+fn circle(y: f64) -> f64 {
+    AXIS.x + chord(y - 6.0)
+}
+
+fn tangent(y: f64) -> f64 {
+    let x = chord(6.0);
+    AXIS.x + x + y * 6.0 / x
+}
+
+/// The outline that is the circle up to the pick, then an arc about `centre` to `end`, and back over the
+/// plate at `y` = 9.
+fn circle_then_arc(centre: Point2, end: Point2, sense: Sense) -> Vec<Segment> {
+    let [v, _] = at_the_pick();
+    let left = Point2::new(2.0 * AXIS.x - v.x, 0.0);
+    let (over, back) = (Point2::new(end.x, 9.0), Point2::new(left.x, 9.0));
+    let mut out = vec![
+        Segment::arc(AXIS, left, v, Sense::Forward),
+        Segment::arc(centre, v, end, sense),
+    ];
+    if end.y < 9.0 {
+        out.push(Segment::line(end, over));
+    }
+    out.extend([Segment::line(over, back), Segment::line(back, left)]);
+    out
+}
+
+fn all_give(b: &Brep, r: f64, wants: [f64; 3]) {
+    let edge = picked(b, Pick::Side, 5.2);
+    for proofs in MODES {
+        for (end, want) in CHOICES.into_iter().zip(wants) {
+            let got = volume_of(&rounded(b, edge, r, end, proofs));
+            assert!(
+                (got - want).abs() < 2e-4,
+                "{end:?} {proofs:?}: {got} for {want}"
+            );
+        }
+    }
+}
+
+/// At a crease the wall beside the plate stops, and another stands on it: what closes the round is
+/// the caller's to choose, and what stands there is kept.
+#[test]
+fn at_a_crease_the_choice_decides() {
+    let [v, _] = at_the_pick();
+    let centre = Point2::new(v.x - 9.0, 63.0_f64.sqrt());
+    let post = circle_then_arc(
+        centre,
+        Point2::new(centre.x + 12.0, centre.y),
+        Sense::Forward,
+    );
+    let b = part_with(5.2, post, 40.0);
+    let wall = |y: f64| centre.x + (144.0 - (y - centre.y).powi(2)).sqrt();
+    let r = 4.5;
+    let flat = round_to(&b, r, |y| tangent(y).max(wall(y)));
+    let follow = round_to(&b, r, |y| circle(y).max(wall(y)));
+    assert!(flat - follow > 0.1);
+    all_give(&b, r, [flat, follow, follow]);
+}
+
+/// The circle runs on smoothly into a flatter one, and into one that bends the other way. Neither the
+/// circle nor, at the second, its tangent plane stands out of the wall.
+#[test]
+fn a_round_wall_that_runs_on_flatter_is_kept_whole() {
+    let [v, _] = at_the_pick();
+    let n = (v - AXIS) * (1.0 / POST);
+    let r = 4.0;
+    let flatter = v - n * 12.0;
+    let post = circle_then_arc(
+        flatter,
+        Point2::new(flatter.x + 12.0, flatter.y),
+        Sense::Forward,
+    );
+    let b = part_with(5.2, post, 40.0);
+    let wall = |y: f64| flatter.x + (144.0 - (y - flatter.y).powi(2)).sqrt();
+    all_give(&b, r, [round_to(&b, r, wall); 3]);
+    let other = v + n * 12.0;
+    let wall = |y: f64| other.x - (144.0 - (y - other.y).powi(2)).max(0.0).sqrt();
+    let post = circle_then_arc(other, Point2::new(wall(2.5), 2.5), Sense::Reversed);
+    let b = part_with(5.2, post, 40.0);
+    all_give(&b, r, [round_to(&b, r, wall); 3]);
+}
+
+/// A crease is one however slight, on either side of straight on: turned by 0.001 degrees the wall is already
+/// further off over the round than the body tells apart.
+#[test]
+fn at_a_slight_crease_the_choice_decides() {
+    let [v, _] = at_the_pick();
+    let n = (v - AXIS) * (1.0 / POST);
+    for (big, turn) in [11.0, 8.0]
+        .into_iter()
+        .flat_map(|big| [0.51, 0.48, 0.01, 0.001].map(|t| (big, t)))
+        .flat_map(|(big, t)| [(big, t), (big, -t)])
+    {
+        let (s, c) = f64::to_radians(turn).sin_cos();
+        let centre = v - Vec2::new(c * n.x - s * n.y, s * n.x + c * n.y) * big;
+        let end = Point2::new(centre.x + big, centre.y);
+        let b = part_with(5.2, circle_then_arc(centre, end, Sense::Forward), 40.0);
+        let wall = |y: f64| centre.x + (big * big - (y - centre.y).powi(2)).sqrt();
+        let r = 4.0;
+        let flat = round_to(&b, r, |y| tangent(y).max(wall(y)));
+        let follow = round_to(&b, r, |y| circle(y).max(wall(y)));
+        assert!(flat - follow > 0.1);
+        all_give(&b, r, [flat, follow, follow]);
+    }
+}
+
+/// What a blend that may be refused gives, where it gives anything.
+fn gives_only(b: &Brep, r: f64, end: SurfaceExtension, proofs: Proofs, want: f64) {
+    let ask = BlendAsk {
+        edges: vec![picked(b, Pick::Side, 5.2)],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        surface_extension: end,
+        ..BlendOptions::default()
+    };
+    let made = with_cx(proofs, |cx| {
+        blend_with(b, std::slice::from_ref(&ask), &opts, cx)
+    });
+    match made {
+        Ok(made) => {
+            let got = volume_of(&made.done.body);
+            assert!(
+                (got - want).abs() < 2e-4,
+                "{end:?} {proofs:?}: {got} for {want}"
+            );
+        }
+        Err(e) => println!("{end:?} {proofs:?}: {e}"),
+    }
+}
+
+/// The circle runs on smoothly into a parabola, no plane and no cylinder. How that bends isn't read, so no
+/// flat end is made for the post; asked to follow, the round does.
+#[test]
+fn a_wall_that_is_not_read_gets_no_made_end() {
+    let [v, _] = at_the_pick();
+    let slope = 6.0 / chord(6.0);
+    let wall = |y: f64| v.x + slope * y - 0.07 * y * y;
+    let left = Point2::new(2.0 * AXIS.x - v.x, 0.0);
+    let (far, back) = (Point2::new(wall(9.0), 9.0), Point2::new(left.x, 9.0));
+    let apex = Point2::new(v.x + slope * 4.5, 4.5);
+    let post = vec![
+        Segment::arc(AXIS, left, v, Sense::Forward),
+        Segment::conic(v, apex, far, 1.0).unwrap(),
+        Segment::line(far, back),
+        Segment::line(back, left),
+    ];
+    let b = part_with(5.2, post, 40.0);
+    let want = round_to(&b, 4.0, wall);
+    assert!(round_to(&b, 4.0, tangent) - want > 0.1);
+    for proofs in MODES {
+        for end in CHOICES {
+            gives_only(&b, 4.0, end, proofs, want);
+        }
+        let got = volume_of(&rounded(
+            &b,
+            picked(&b, Pick::Side, 5.2),
+            4.0,
+            SurfaceExtension::Follow,
+            proofs,
+        ));
+        assert!((got - want).abs() < 2e-4, "{proofs:?}: {got} for {want}");
+    }
+}
+
+/// A wall in front of the plate runs on into the circle on it, flat or as an arc of 12, smoothly or at a slight
+/// crease: neither that wall carried on nor its tangent plane is the post's, and no blend ends there.
+#[test]
+fn a_front_that_runs_on_rounder_is_not_carried_on() {
+    let [v, _] = at_the_pick();
+    let n = (v - AXIS) * (1.0 / POST);
+    let slope = 6.0 / chord(6.0);
+    let flat = |t: f64| Point2::new(v.x - 5.0 * t * slope, -5.0);
+    let big = v - n * 12.0;
+    let low = Point2::new(big.x + (144.0 - 11.5_f64.powi(2)).sqrt(), big.y - 11.5);
+    let top = Point2::new(AXIS.x, 14.0);
+    for (from, first) in [
+        (flat(1.0), Segment::line(flat(1.0), v)),
+        (flat(0.99), Segment::line(flat(0.99), v)),
+        (flat(1.01), Segment::line(flat(1.01), v)),
+        (low, Segment::arc(big, low, v, Sense::Forward)),
+    ] {
+        let post = vec![
+            first,
+            Segment::arc(AXIS, v, top, Sense::Forward),
+            Segment::line(top, Point2::new(-12.0, 14.0)),
+            Segment::line(Point2::new(-12.0, 14.0), Point2::new(-12.0, from.y)),
+            Segment::line(Point2::new(-12.0, from.y), from),
+        ];
+        let b = part_with(5.2, post, 40.0);
+        for proofs in MODES {
+            for end in CHOICES {
+                gives_only(&b, 4.0, end, proofs, round_to(&b, 4.0, circle));
+            }
+        }
+    }
+}

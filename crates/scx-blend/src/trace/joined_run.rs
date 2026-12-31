@@ -447,6 +447,7 @@ fn march_joined(
         far_edge: [None; 2],
         after_exit: AfterExit::RollsOn,
         creased: None,
+        scanned: None,
     };
     // each rail's control at the span's end the march leaves from
     let seeds = span

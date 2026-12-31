@@ -12,8 +12,8 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # Only the layer below.
 [dependencies]
-scx-base = { path = "../scx-base", version = "=0.8.0" }
-scx-num = { path = "../scx-num", version = "=0.8.0" }
+scx-base = { path = "../scx-base", version = "=0.9.0" }
+scx-num = { path = "../scx-num", version = "=0.9.0" }
 
 # The exact truths of the polynomial tests.
 [dev-dependencies]

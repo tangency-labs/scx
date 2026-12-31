@@ -32,6 +32,10 @@
 //! no section to trace there: those rows are the moved edges, given to the replacement, which
 //! holds them to both faces.
 //!
+//! **The joins.** Two pieces of one round, over a division of a wall, end on one section. Their nets run
+//! smoothly on into each other there, so there is no section to trace either: the moved edge is the
+//! nets' column ([`joins`]).
+//!
 //! **The mitres.** The edge between a moved round and the round beside it, at a corner that
 //! moves as one point, is not met on the net but solved on the moved round itself
 //! ([`MovedRound::exact`], `crate::stations::mitre`, row PF9011).
@@ -623,6 +627,43 @@ fn rails(face: Face<'_>, net: &NurbsSurface<3>) -> BTreeMap<EdgeId, Curve> {
         }
         if let Ok(row) = net.iso(ParamAxis::V, m.y) {
             out.insert(edge.id(), Curve::Nurbs(Arc::new(row)));
+        }
+    }
+    out
+}
+
+/// The edges between two of `rounds`, each with the net it moves onto, where both end on one section
+/// (one `u` throughout): two pieces of one round over a division of a wall (issue 2829). The ball stands
+/// at one place for both, so the moved edge is the moved section, a column of either net.
+pub(crate) fn joins<'a>(
+    body: &Brep,
+    rounds: impl Iterator<Item = (FaceId, &'a Surface)>,
+) -> BTreeMap<EdgeId, Curve> {
+    let mut out = BTreeMap::new();
+    // the edges one round ends on so far, each with its column of that round's net
+    let mut ends: BTreeMap<EdgeId, Curve> = BTreeMap::new();
+    for (f, net) in rounds {
+        let (Some(face), Surface::Nurbs(net)) = (body.face(f), net) else {
+            continue;
+        };
+        for u in face.uses() {
+            let edge = u.edge();
+            let (UseGeom::Pcurve { curve, interval }, true) =
+                (u.geom(), edge.fins().any(|n| n.face != f))
+            else {
+                continue;
+            };
+            let [a, m, b] =
+                [interval.min(), interval.mid(), interval.max()].map(|t| curve.point(t));
+            let slack = 1.0e-9 * (b.y - a.y).abs();
+            if (a.x - m.x).abs() > slack || (b.x - m.x).abs() > slack {
+                continue;
+            }
+            if let Some(column) = ends.remove(&edge.id()) {
+                out.insert(edge.id(), column);
+            } else if let Ok(column) = net.iso(ParamAxis::U, m.x) {
+                ends.insert(edge.id(), Curve::Nurbs(Arc::new(column)));
+            }
         }
     }
     out

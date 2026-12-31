@@ -40,6 +40,7 @@ mod joins;
 mod kept_patch;
 mod loose_corner;
 mod loss;
+mod meets_before_leaving;
 mod nary;
 mod nonmanifold;
 mod own_crossing;

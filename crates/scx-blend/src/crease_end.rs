@@ -69,7 +69,7 @@ pub(crate) use band::Band;
 const PAST: f64 = 1.0;
 
 /// The solid one of a curved end face's surfaces bounds, continued as itself.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // a plain `Copy` value carried in each `Cut`; a band holds its section inline
 pub(crate) enum EndSolid {
     /// The solid cylinder about the axis through `foot` along the unit `axis`.
@@ -275,6 +275,42 @@ impl EndSolid {
                 Some((from(e, axis) - slope * e.dot(axis)) / (1.0 + slope * slope).sqrt())
             }
             Self::Torus { .. } | Self::Slab { .. } | Self::Band(_) => None,
+        }
+    }
+
+    /// How far `p` stands out of the solid, negative inside it: a convex function of the point, as the
+    /// solid is convex. [`Self::off`] for its kinds. A torus is its hull. A band has no closed form:
+    /// the length of its chord along `d` on the nearer side of `p`, and `None` where that line misses it.
+    pub(crate) fn off_along(&self, p: Point3, d: Vec3) -> Option<f64> {
+        let split = |o: Point3, axis: Vec3| {
+            let e = p - o;
+            let along = e.dot(axis);
+            (along, e - axis * along)
+        };
+        match *self {
+            Self::Cylinder { .. } | Self::Sphere { .. } | Self::Cone { .. } => self.off(p),
+            Self::Torus {
+                centre,
+                axis,
+                major,
+                minor,
+            } => {
+                let (along, across) = split(centre, axis);
+                Some(fmath::hypot((across.length() - major).max(0.0), along) - minor)
+            }
+            Self::Slab {
+                foot,
+                axis,
+                radius,
+                toward,
+            } => {
+                let across = split(foot, axis).1;
+                Some((across - toward * across.dot(toward).max(0.0)).length() - radius)
+            }
+            Self::Band(band) => {
+                let [lo, hi] = band.chord(p, d)?;
+                Some(lo.max(-hi))
+            }
         }
     }
 
@@ -1502,6 +1538,73 @@ mod tests {
 
     fn near(a: f64, b: f64) -> bool {
         (a - b).abs() <= 1e-12 * (1.0 + b.abs())
+    }
+
+    /// How far a point is out of each kind, against its chord: a point is in the solid where its
+    /// line is there, and the step out is no longer than the way along any line.
+    #[test]
+    fn a_point_is_out_of_a_solid_as_its_chord_says() {
+        let (foot, centre) = (Point3::new(0.3, -0.2, 0.1), Point3::new(-0.1, 0.4, 0.2));
+        let axis = unit(Vec3::new(0.2, -0.1, 1.0)).unwrap();
+        let toward = unit(axis.cross(Vec3::new(0.0, 1.0, 0.3))).unwrap();
+        let solids = [
+            EndSolid::Cylinder {
+                foot,
+                axis,
+                radius: 1.5,
+            },
+            EndSolid::Cone {
+                apex: foot,
+                axis,
+                slope: 0.7,
+            },
+            EndSolid::Sphere {
+                centre,
+                radius: 1.8,
+            },
+            EndSolid::Torus {
+                centre,
+                axis,
+                major: 1.2,
+                minor: 0.6,
+            },
+            EndSolid::Slab {
+                foot,
+                axis,
+                radius: 1.1,
+                toward,
+            },
+        ];
+        let d = unit(Vec3::new(0.8, 0.5, -0.2)).unwrap();
+        for solid in solids {
+            let (mut inside, mut outside) = (0, 0);
+            for i in 0..1331 {
+                let at = |k: i32| f64::from(i / k % 11) * 0.6 - 2.97;
+                let p = Point3::new(at(1), at(11), at(121));
+                let off = solid.off_along(p, d).unwrap();
+                match solid.chord(p, d) {
+                    Some([lo, hi]) if lo < 0.0 && hi > 0.0 => {
+                        inside += 1;
+                        assert!(
+                            off < 1e-12 && -off <= hi.min(-lo) + 1e-12,
+                            "{solid:?} {p:?}"
+                        );
+                    }
+                    Some([lo, hi]) => {
+                        outside += 1;
+                        assert!(
+                            off > -1e-12 && off <= lo.max(-hi) + 1e-12,
+                            "{solid:?} {p:?}"
+                        );
+                    }
+                    None => {
+                        outside += 1;
+                        assert!(off > -1e-12, "{solid:?} {p:?}");
+                    }
+                }
+            }
+            assert!(inside > 20 && outside > 20, "{solid:?}");
+        }
     }
 
     /// Each kind's chord against its closed form: a ball's through its centre is its

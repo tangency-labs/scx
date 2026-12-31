@@ -12,6 +12,8 @@
 //! - a definite finding fails the result, as the pin's refused check fails the feature;
 //! - [`Finding::VertexNotManifold`] alone passes, with a warning (the pin has no such test);
 //! - what the check leaves undecided passes, with a warning naming it;
+//! - a fault the body had before the step, on what the step left alone or only trimmed, passes with
+//!   a warning, where the check is given that body ([`Findings::carried`], row PF12554);
 //! - a check that runs out of budget ([`CheckError::Exhausted`]) reads as undecided;
 //! - a cancelled check is cancelled.
 //!
@@ -40,12 +42,16 @@ pub enum Verdict {
     /// Nothing found, nothing undecided.
     Clean,
     /// Passes with a warning: `undecided` items left open, `non_manifold` vertices found (the
-    /// only findings, if any), or the check ran out of budget (`exhausted`).
+    /// only findings, if any), `carried` faults the body had before the step, or the check ran out
+    /// of budget (`exhausted`).
     Warned {
         /// Items the check left undecided.
         undecided: usize,
         /// [`Finding::VertexNotManifold`] findings, passed with a warning.
         non_manifold: usize,
+        /// Faults the body had before the step, on what it left alone or only trimmed
+        /// ([`Findings::carried`], row PF12554).
+        carried: usize,
         /// The check ran out of budget.
         exhausted: bool,
     },
@@ -73,6 +79,7 @@ pub fn verdict(body: &Brep, cx: &mut Cx<'_>) -> Result<Verdict, CheckError> {
         Err(CheckError::Exhausted { .. }) => Ok(Verdict::Warned {
             undecided: 0,
             non_manifold: 0,
+            carried: 0,
             exhausted: true,
         }),
         Err(e) => Err(e),
@@ -125,6 +132,7 @@ pub fn verdict_feature(
             Verdict::Warned {
                 undecided: 0,
                 non_manifold: 0,
+                carried: 0,
                 exhausted: true,
             },
             Vec::new(),
@@ -156,12 +164,13 @@ pub fn read(found: &Findings) -> Verdict {
     kinds.dedup();
     if !kinds.is_empty() {
         Verdict::Fails(kinds)
-    } else if non_manifold == 0 && found.undecided.is_empty() {
+    } else if non_manifold == 0 && found.undecided.is_empty() && found.carried.is_empty() {
         Verdict::Clean
     } else {
         Verdict::Warned {
             undecided: found.undecided.len(),
             non_manifold,
+            carried: found.carried.len(),
             exhausted: false,
         }
     }
@@ -487,6 +496,7 @@ pub fn verdict_from(
             return Ok(plain(Verdict::Warned {
                 undecided: 0,
                 non_manifold: 0,
+                carried: 0,
                 exhausted: true,
             }));
         }
@@ -894,6 +904,7 @@ mod tests {
         let warned = Verdict::Warned {
             undecided: 0,
             non_manifold: 1,
+            carried: 0,
             exhausted: true,
         };
         assert!(warned.passes());

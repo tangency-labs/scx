@@ -29,6 +29,14 @@
 //! `B` on `F_{k+3}`'s, both on the line of `F_k` and `F_{k+2}`. Taken where exactly one pair
 //! is so, before the cone test.
 //!
+//! A saddle with a curved face, or with planes kept as nets (row PF12993: a cylinder standing on a
+//! box and hanging over its side, shelled inward) is the same corner. The two opposite faces are
+//! told by their normals out of the solid at the old vertex, one line and opposite ways, and the
+//! corners are where the edges' sections cross the third face, as below. Each corner stands
+//! outside the other face, which the rule for curved faces below takes for no corner, so the
+//! saddle is asked first. Where the two faces move towards each other (the same body
+//! shelled outward) each corner stands inside the other face, and the rule below takes it.
+//!
 //! Curved faces (the pin's `curved_corner_split`, #24317; #21215's offset tube and flare
 //! rounds): any of the four faces may be curved. `A` and `B` are then where the edges' new
 //! sections cross the third face: `A` is edge `k`'s section on `F_{k+2}` (or edge `k + 1`'s
@@ -362,6 +370,12 @@ impl Work<'_, '_> {
             }
             return self.flat_corners(v, &new, &side, &at, &edge, &edges);
         }
+        // A saddle of two faces of one plane moved apart, beside a curved face.
+        if let Some((k, a, b)) =
+            self.curved_saddle((old, reach), &new, curves, corners, &at, &edge)?
+        {
+            return self.run_on(v, (k, a, b), &new, curves, &at, &edge, &edges);
+        }
         // With a curved face, inside is below every face's outward normal, as the pin's
         // `inside_surf` reads it: an edge off a round may leave on either side of its
         // continued surface, so the edges tell nothing. Where the plane faces tell which side of
@@ -467,7 +481,24 @@ impl Work<'_, '_> {
         let Some((k, a, b)) = found else {
             return Ok(None);
         };
-        let Some(mut split) = self.planned(v, k, a, b, &at, &edge, &edges)? else {
+        self.run_on(v, (k, a, b), &new, curves, &at, &edge, &edges)
+    }
+
+    /// The split at `v` with ridge pair `k` and corners `a`, `b`, a face there curved: the new edge is the
+    /// ridge pair's section between the two, or their line where both are planes (module docs). `None`
+    /// where there is no one such piece.
+    #[allow(clippy::too_many_arguments)]
+    fn run_on(
+        &mut self,
+        v: VertexId,
+        (k, a, b): (usize, Point3, Point3),
+        new: &[Side],
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        at: &dyn Fn(usize) -> Result<FaceId, LocalError>,
+        edge: &dyn Fn(usize) -> Result<EdgeId, LocalError>,
+        edges: &[EdgeId],
+    ) -> Result<Option<Split>, LocalError> {
+        let Some(mut split) = self.planned(v, k, a, b, at, edge, edges)? else {
             return Ok(None);
         };
         if !matches!(
@@ -951,6 +982,95 @@ impl Work<'_, '_> {
             return Ok(None);
         };
         self.planned(v, k, a, b, at, edge, edges)
+    }
+
+    /// [`saddle`](Self::saddle) where a face of the corner is curved, or a plane kept as a net: the ridge
+    /// pair `k` and the two corners. The faces `F_{k+1}` and `F_{k+3}` have one tangent plane at the old
+    /// corner, over the edges' `reach`, and face opposite ways, out of the solid; the other two cross it.
+    /// Moved, each corner stands outside the other's face. The corners are the edges' sections' own
+    /// crossings ([`triple`](Self::triple)). `None` where no pair, or both, is so.
+    #[allow(clippy::too_many_arguments)]
+    fn curved_saddle(
+        &mut self,
+        (old, reach): (Point3, f64),
+        new: &[Side],
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        corners: &[Point3; 8],
+        at: &dyn Fn(usize) -> Result<FaceId, LocalError>,
+        edge: &dyn Fn(usize) -> Result<EdgeId, LocalError>,
+    ) -> Result<Option<(usize, Point3, Point3)>, LocalError> {
+        let mut out = [Vec3::ZERO; 4];
+        for (i, n) in out.iter_mut().enumerate() {
+            let Some(w) = self.outward(at(i)?, old)? else {
+                return Ok(None);
+            };
+            *n = w;
+        }
+        let turned = |i: usize| out.get(i % 4).copied().unwrap_or(Vec3::ZERO);
+        let mut found = None;
+        for k in 0..2 {
+            let (w1, w3) = (turned(k + 1), turned(k + 3));
+            let crosses = |w: Vec3| w.cross(w1).length() > TANGENT_ANGLE;
+            if w1.dot(w3) >= 0.0
+                || w1.cross(w3).length() * reach > self.tol
+                || !crosses(turned(k))
+                || !crosses(turned(k + 2))
+            {
+                continue;
+            }
+            let a = self.triple(
+                &[(edge(k)?, at(k + 2)?), (edge(k + 1)?, at(k)?)],
+                [at(k)?, at(k + 1)?, at(k + 2)?],
+                old,
+                curves,
+                corners,
+            )?;
+            let b = self.triple(
+                &[(edge(k + 2)?, at(k)?), (edge(k + 3)?, at(k + 2)?)],
+                [at(k + 2)?, at(k + 3)?, at(k)?],
+                old,
+                curves,
+                corners,
+            )?;
+            let (Some(a), Some(b)) = (a, b) else {
+                continue;
+            };
+            if a.distance(b) <= self.tol
+                || !self.outside(at(k + 3)?, new.get((k + 3) % 4), a)?
+                || !self.outside(at(k + 1)?, new.get((k + 1) % 4), b)?
+            {
+                continue;
+            }
+            if found.replace((k, a, b)).is_some() {
+                return Ok(None);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether `x` stands more than the tolerance out of the solid from face `f`, moved to `new`.
+    fn outside(&mut self, f: FaceId, new: Option<&Side>, x: Point3) -> Result<bool, LocalError> {
+        let h = match new {
+            Some(Side::Flat(s)) => Some(s.height(x)),
+            Some(Side::Curved(s)) => self.height(s, x)?,
+            None => None,
+        };
+        let behind = self.solid_behind(f);
+        Ok(matches!((h, behind), (Some(h), Some(b)) if (if b { h } else { -h }) > self.tol))
+    }
+
+    /// The unit normal of face `f` as given, out of the solid, at the foot of `x`.
+    fn outward(&mut self, f: FaceId, x: Point3) -> Result<Option<Vec3>, LocalError> {
+        let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
+        let Some(behind) = self.solid_behind(f) else {
+            return Ok(None);
+        };
+        let s = face.surface().clone();
+        let (uv, _) = self.foot(&s, x)?;
+        let n = s
+            .normal(uv, [Approach::Above; 2])
+            .map(scx_num::math::UnitVec3::as_vec);
+        Ok(n.map(|n| if behind { n } else { -n }))
     }
 
     /// The point where three faces' new surfaces meet, from the two edges' sections given

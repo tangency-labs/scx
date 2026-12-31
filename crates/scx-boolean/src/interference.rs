@@ -266,7 +266,7 @@ const fn unsupported(c: InterferenceUnsupported) -> BooleanError {
 }
 
 /// A body query's error as the interference's.
-const fn query(e: BodyqError) -> BooleanError {
+pub(crate) const fn query(e: BodyqError) -> BooleanError {
     match e {
         BodyqError::Exhausted { limit } => BooleanError::Exhausted { limit },
         BodyqError::Cancelled => BooleanError::Cancelled,

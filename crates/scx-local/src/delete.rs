@@ -175,6 +175,7 @@ mod prism;
 mod rail;
 mod rebuild;
 mod rejoin;
+mod ring_over;
 mod sections;
 mod slide;
 pub(crate) mod spread;
@@ -5555,13 +5556,15 @@ fn close(
         && b0.face != b1.face
     {
         let measure = ring_reach(work, faces, [c0, c1], reach)?;
-        return ring(
+        let proofs = cx.settings.proofs;
+        let made = ring(
             work,
             faces,
             ([*b0, *b1], [&[], &[]]),
             measure,
-            (plan, cx.settings.proofs),
+            (plan, proofs),
         );
+        return touched(work, faces, cycles, reach, (plan, proofs), made);
     }
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut rails = [None, None];
@@ -5577,13 +5580,9 @@ fn close(
             && b0.face != b1.face
         {
             let measure = ring_reach(work, faces, [c0, c1], reach)?;
-            return ring(
-                work,
-                faces,
-                ([*b0, *b1], [r0, r1]),
-                measure,
-                (plan, cx.settings.proofs),
-            );
+            let proofs = cx.settings.proofs;
+            let made = ring(work, faces, ([*b0, *b1], [r0, r1]), measure, (plan, proofs));
+            return touched(work, faces, cycles, reach, (plan, proofs), made);
         }
     }
     if let Some(r) = mouths::ring(work, faces, cycles, &rails, reach, plan)? {
@@ -5611,7 +5610,18 @@ fn close(
                     ..
                 })),
             ) => {
-                // Rounds that turn a corner in a patch, or run on past one ([`rebuild`], asked last).
+                // A ring a seam or a division of its neighbours runs into ([`ring_over`]).
+                let proofs = cx.settings.proofs;
+                let e = match ring_over::or(work, faces, cycles, reach, (plan, proofs), e) {
+                    Err(
+                        e @ LocalError::Unsupported(LocalCause::Delete(
+                            DeleteUnsupported::MixedLoops { .. },
+                        )),
+                    ) => e,
+                    r => return r,
+                };
+                // Rounds that turn a corner in a patch, or run on past one ([`rebuild`], asked last:
+                // it names a cause of its own where it reads a seam's ends as corners).
                 if let Some(reach) = rebuild::close(work, faces, cycles, (limits, true), plan)? {
                     return Ok(reach);
                 }
@@ -5985,6 +5995,24 @@ fn ring_grown(
         each.push((face, face_curves(body, face)?, pieces));
     }
     grown_reach(work, faces, &each, reach)
+}
+
+/// `made`, or where a ring's rail has more kept edges at a vertex than [`ring`] takes there, the
+/// ring closed beside the seam it touches ([`ring_over`]). [`ring`] plans nothing before it says so.
+fn touched(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    cycles: &[Vec<Bound>],
+    reach: &BTreeMap<FaceId, Length>,
+    to: (&mut Plan, Proofs),
+    made: Result<Reach, LocalError>,
+) -> Result<Reach, LocalError> {
+    match made {
+        Err(
+            e @ LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::Junction { .. })),
+        ) => ring_over::or(work, faces, cycles, reach, to, e),
+        r => r,
+    }
 }
 
 /// A band's closure (LO14) where `band` finds one, else `old`: the cause the gap had before.

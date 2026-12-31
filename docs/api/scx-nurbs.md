@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: NURBS as plain data over `scx-num`.
 
-**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 411 (411 with a doc comment)
+**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 412 (412 with a doc comment)
 
 ### Entry-point functions
 
@@ -340,6 +340,7 @@
 | `AtEnd::bends` | `fn bends(&self, from: usize, point: impl Fn(usize) -> Option<f64>, size: f64, line: Option<Held>) -> bool` | [step.rs](../../crates/scx-nurbs/src/step.rs) | Whether a derivative of order `from` to `N` of the polygon `point` is there at the end, larger than one that is zero can come out by rounding (module docs, `line` as `Across::rounding`'s); a sum that is not finite is. |
 | `scx_nurbs::step::Held` | `struct Held` | [step.rs](../../crates/scx-nurbs/src/step.rs) | The rounding a stored control point may have: so many operations, on terms so many times larger than the points. |
 | `Held::and` | `fn and(self, other: Self) -> Self` | [step.rs](../../crates/scx-nurbs/src/step.rs) | A point both hold: one of a surface's net, continued along both directions. |
+| `Held::wider` | `fn wider(self, other: Self) -> Self` | [step.rs](../../crates/scx-nurbs/src/step.rs) | The rounding neither of the two passes. |
 | `scx_nurbs::zone_trim::ZoneTrimmed` | `struct ZoneTrimmed<const D: usize>` | [zone_trim.rs](../../crates/scx-nurbs/src/zone_trim.rs) | A curve cut by `NurbsCurve::<3>::zone_trimmed` or `NurbsCurve::<2>::zone_trimmed`. |
 
 ### Traits

@@ -49,7 +49,7 @@ use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeo
 use crate::tables::Tables;
 
 /// Segments per edge and per use: `SEGMENTS + 1` samples, the ends exact.
-const SEGMENTS: usize = 8;
+pub(crate) const SEGMENTS: usize = 8;
 
 /// Consecutive samples this fraction of a period apart in a closed direction are a jump
 /// (the pin's Edgeuse 7 threshold, on its control points).
@@ -89,7 +89,7 @@ pub fn least_pole_reach(res: Resolution) -> f64 {
 }
 
 /// `SEGMENTS + 1` parameters evenly across `over`, its ends exact.
-fn params(over: Extent1d) -> [f64; SEGMENTS + 1] {
+pub(crate) fn params(over: Extent1d) -> [f64; SEGMENTS + 1] {
     let (lo, hi) = (over.min(), over.max());
     let mut ts = [0.0; SEGMENTS + 1];
     for (k, t) in ts.iter_mut().enumerate() {

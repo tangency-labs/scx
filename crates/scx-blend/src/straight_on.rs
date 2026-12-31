@@ -599,6 +599,7 @@ fn on_planes(
                 }
                 match scx_bodyq::face_uv(&done.body, f, run.out.face_point, budget, cx.stop) {
                     Ok(foot) if foot.gap <= tolerance => made.push(MadeFace {
+                        wedge: None,
                         face: f,
                         edge: run.out.edge,
                         chain: *k,

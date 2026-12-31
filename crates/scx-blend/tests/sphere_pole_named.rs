@@ -44,9 +44,6 @@ enum Ends {
     Built(f64),
     /// Refused at the pole by its witness: a rail through it.
     Rail,
-    /// All three edges, the seam at 200 degrees: a loop of the ball's face misses closing
-    /// by a turn. A defect, the pole told beside it.
-    Open,
 }
 
 fn ends(body: &Brep, picks: &[[f64; 3]], r: f64, proofs: Proofs, case: &str) -> Ends {
@@ -76,14 +73,6 @@ fn ends(body: &Brep, picks: &[[f64; 3]], r: f64, proofs: Proofs, case: &str) -> 
             assert_eq!(*vertex, pole, "{case}");
             Ends::Rail
         }
-        InsertError::BesidePole { vertex, .. } => {
-            assert_eq!(e.kind(), ErrorKind::Defect, "{case}");
-            assert_eq!(*vertex, pole, "{case}");
-            match e.name() {
-                "blend_finish" => Ends::Open,
-                _ => panic!("{case}: {e:?}"),
-            }
-        }
         _ => panic!("{case}: {e:?}"),
     }
 }
@@ -112,7 +101,8 @@ fn checked(b: &Brep, proofs: Proofs, case: &str) -> f64 {
 /// Every set of the corner's edges on the pole, the ball's own seam at four places and in both
 /// modes: what builds has the volume of its integral, which knows no seam and no pole, and each
 /// failure is refused by its own name. The seam at 0 and 90 degrees runs along an asked arc, at 30
-/// out into the post's foot, at 200 out of the corner over the ball.
+/// out into the post's foot, at 200 out of the corner over the ball: there the three edges' foot runs once
+/// round the pole, and the pole goes with the corner (row PF12538).
 ///
 /// The volumes are quadratures of the shapes, written without the kernel: the post's square (or
 /// its square rounded at the upright) under or over the ball; along an arc the section between the
@@ -121,7 +111,7 @@ fn checked(b: &Brep, proofs: Proofs, case: &str) -> f64 {
 /// the rounded upright, the same section in the planes square to the rolling ball's path round it.
 #[test]
 fn a_blend_ending_on_a_balls_pole_builds_or_names_its_failure() {
-    use Ends::{Built, Open, Rail};
+    use Ends::{Built, Rail};
     // the three edges, both arcs, one arc, the upright
     let volumes = [
         (
@@ -171,13 +161,7 @@ fn a_blend_ending_on_a_balls_pole_builds_or_names_its_failure() {
             let body = on_pole(joined, seam);
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 for (picks, want) in [
-                    (
-                        &[ARC_X, ARC_Y, up][..],
-                        match (joined, seam < 100.0) {
-                            (_, true) => Built(all),
-                            (_, false) => Open,
-                        },
-                    ),
+                    (&[ARC_X, ARC_Y, up][..], Built(all)),
                     (&[ARC_X, ARC_Y], Built(arcs)),
                     (&[ARC_X], Built(arc)),
                     (&[ARC_Y], Built(arc)),

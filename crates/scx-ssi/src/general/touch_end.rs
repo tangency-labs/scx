@@ -1071,6 +1071,27 @@ pub(super) fn nearest(s: &Surface, e: &Extent2d, uv: Point2) -> Point2 {
     Point2::new(along(uv.x, mid.x, d.u), along(uv.y, mid.y, d.v))
 }
 
+/// The places in the extent `e` of the point of `s` at `uv`: `uv`, and each place at an end of `e`
+/// where `s` closes there along a parameter it records no period of (a net, a blend's surface): the
+/// point at the end across the extent, where that is the one at `uv` within `res`. A part of the
+/// surface there meets at the point as the parts beside `uv` do.
+pub(super) fn places(s: &Surface, e: &Extent2d, uv: Point2, res: f64) -> Vec<Point2> {
+    let (d, at, mid) = (s.domain(), s.point(uv), e.mid());
+    let across = |x: f64, mid: f64, [lo, hi]: [f64; 2]| if x < mid { hi } else { lo };
+    let mut out = vec![uv];
+    if d.u.period().is_none() {
+        let x = across(uv.x, mid.x, [e.x_min(), e.x_max()]);
+        out.push(Point2::new(x, uv.y));
+    }
+    if d.v.period().is_none() {
+        let y = across(uv.y, mid.y, [e.y_min(), e.y_max()]);
+        let there: Vec<Point2> = out.iter().map(|q| Point2::new(q.x, y)).collect();
+        out.extend(there);
+    }
+    out.retain(|&q| q == uv || (s.point(q) - at).length() <= res);
+    out
+}
+
 /// The tangency's parameters `uv` on `s` as a point of the extent `e`: `uv` itself inside
 /// it or moved there by whole periods ([`in_extent`]), else `uv` clamped onto it where it lies past
 /// a side by no more than `past` allows; `None` past that. At [`Past::Slack`] that is the slack of

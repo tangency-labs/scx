@@ -355,3 +355,67 @@ fn an_edge_as_read_is_the_same_for_every_reader() {
         }
     }
 }
+
+/// Whether an edge is kept with a wide gap is paid for before it is read, each edge of its faces and
+/// each face at each point, and hears the stop: neither ends as "not kept", which would refuse the
+/// body for its gap.
+#[test]
+fn a_wide_gap_is_paid_for_and_hears_the_stop() {
+    use scx_num::error::ErrorKind;
+    use scx_num::vector3d::{Point3, Vec3};
+    let doc = scx_brep::Document::default();
+    // Two faces on one edge `length` long, a flat spline 10 wide and a plane across it, each edge used
+    // `uses` times.
+    let on = |length: f64, uses: usize, budget: &mut Budget, stop: &Stop| {
+        let mut asm = one_edge(&doc, 1e-5, crate::ProvedTo::Document, length);
+        let (id, curve, over) = {
+            let e = asm.edges.first().unwrap();
+            (e.id, e.curve.clone(), e.interval)
+        };
+        let across = scx_surface::Plane::new(
+            scx_num::frame::Frame::new(Point3::new(1.0, 2.0, 3.0), Vec3::Y, Vec3::X).unwrap(),
+        );
+        for (entity, surface) in [(20, flat()), (21, Surface::Plane(across))] {
+            asm.add_face(super::FaceSpec {
+                entity,
+                shell: 0,
+                surface,
+                natural: true,
+                bounds: vec![super::BoundSpec {
+                    uses: vec![(id, scx_num::frame::Sense::Forward); uses],
+                    outer: true,
+                    pcurves: Vec::new(),
+                }],
+                points: Vec::new(),
+            });
+        }
+        let faces = [(0, Some(1.0)), (1, None)];
+        let mut shortest = std::collections::BTreeMap::new();
+        asm.keeps_wide(
+            &faces,
+            (&curve, over),
+            [1.0, 500.0],
+            &mut shortest,
+            (budget, stop),
+        )
+    };
+    let ask = |uses, budget: &mut Budget, stop: &Stop| on(8.0, uses, budget, stop);
+    // An edge that runs on past the spline has no joint there: refused, and that is no error.
+    assert!(!on(100.0, 4, &mut Budget::new(1 << 24), &Stop::new()).unwrap());
+    let used = |uses| {
+        let mut budget = Budget::new(1 << 24);
+        assert!(ask(uses, &mut budget, &Stop::new()).unwrap());
+        budget.used()
+    };
+    let (few, many) = (used(4), used(4096));
+    assert!(many >= few + 2 * 4092, "{few} {many}");
+    let kind = |units| ask(4096, &mut Budget::new(units), &Stop::new()).map_err(|e| e.kind());
+    assert!(kind(many).is_ok());
+    assert_eq!(kind(many - 1), Err(ErrorKind::Exhausted));
+    assert_eq!(kind(100), Err(ErrorKind::Exhausted));
+    let stop = Stop::new();
+    stop.set();
+    let mut budget = Budget::new(1 << 24);
+    let stopped = ask(4096, &mut budget, &stop).map_err(|e| e.kind());
+    assert_eq!((stopped, budget.used()), (Err(ErrorKind::Cancelled), 0));
+}

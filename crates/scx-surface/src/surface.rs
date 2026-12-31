@@ -704,9 +704,12 @@ impl Surface {
     /// ([`BlendSurface::bound`]), which bounds no curvature. It is `32 bound / h^2`, `h` the
     /// shorter way across the net's span at `uv`: a cubic that meets a curve's ends and tangents
     /// over a length `h` stands off it by at most `h^4 M / 384` and off its second derivative by
-    /// at most `h^2 M / 12`, `M` the fourth derivative's size. Infinite where the net's bound is.
+    /// at most `h^2 M / 12`, `M` the fourth derivative's size. A net fitted by samples states no
+    /// bound: its largest sampled distance ([`BlendNet::sampled`]), doubled, is read in its place.
+    /// Infinite where there is neither.
     ///
     /// [`BlendSurface::bound`]: crate::BlendSurface::bound
+    /// [`BlendNet::sampled`]: crate::blend::BlendNet::sampled
     #[must_use]
     pub fn drawn_curvatures(&self, uv: Point2, side: [Approach; 2]) -> Option<([f64; 2], f64)> {
         use scx_nurbs_surface::ParamAxis;
@@ -729,7 +732,7 @@ impl Surface {
         let [su, sv] = first;
         let h =
             across(ParamAxis::U, uv.x, side[0], su)?.min(across(ParamAxis::V, uv.y, side[1], sv)?);
-        let off = 32.0 * b.bound() / (h * h);
+        let off = 32.0 * b.gap_estimate() / (h * h);
         Some((k, if off.is_nan() { f64::INFINITY } else { off }))
     }
 

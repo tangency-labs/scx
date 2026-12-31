@@ -688,16 +688,19 @@ fn a_procedural_round_across_the_bottom_does_not_stop_the_rim() {
 
 /// A face beside the wall with an edge not proved to stay on its plane (here one that records
 /// an accuracy) is left on its net, chosen before anything is made: a small blend, which does
-/// not need it, is made on the rest; one past the bite, which does, keeps its named refusal.
+/// not need it, is made on the rest; one past the bite, which does, is the whole rim's blend cut off by
+/// the bite (`past_opening::rim_past_edge`): the Booleans write the bottom as its plane, and the edge
+/// still says how far from it it may be.
 #[test]
 fn a_bottom_not_proved_flat_to_its_edges_is_left_on_its_net() {
-    let (b, _) = mouth_recorded(1e-6, Basis::Measured);
+    let (b, e) = mouth_recorded(1e-6, Basis::Measured);
     for ask in [Ask::Round(5.0, KEEP), Ask::Bevel(5.0)] {
         let out = blended_beside_the_pocket("recorded", &b, ask);
         assert!(bottom_is_a_net(&out), "{ask:?}");
     }
-    let past = blended(&b, rim(&b), ROUND, Proofs::Sample).unwrap_err();
-    assert!(past.contains("PassesOverEndFace"), "{past}");
+    let past = blended_beside_the_pocket("recorded", &b, ROUND);
+    let r = past.edge(e).unwrap().accuracy().unwrap();
+    assert!(r.acc.length().mm() >= 1e-6, "{r:?}");
 }
 
 /// t2 1253F: a zero beside a debt states no accuracy, so the bottom goes on its plane, and the

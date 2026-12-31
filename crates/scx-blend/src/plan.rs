@@ -73,6 +73,7 @@ use scx_surface::{StandIn, Surface};
 use crate::chain::{curve_of, read, rolls_on, runs_on};
 use crate::foot_on_foot::Beside;
 use crate::retried::Retried;
+use crate::rim_beside_edge::RimBesideEdge;
 use crate::trace::{
     Crossing, Toward, roll_on_chained, roll_on_next, trace_on_rims, trace_tried, traced_past,
 };
@@ -3566,6 +3567,8 @@ struct Rest {
     cut: CutEdges,
     /// [`Earlier::rims`].
     rims: Option<RimPair>,
+    /// [`Earlier::beside`].
+    beside: Option<RimBesideEdge>,
     /// Row `PF10807`: the pairs of vertices whose new ones stay two ([`Reads::opened`]).
     opened: Vec<[VertexId; 2]>,
     /// Row `PF11166`: the ends with a style of their own ([`Reads::end_at`]).
@@ -3576,6 +3579,8 @@ struct Rest {
     ball_turns: Vec<BallTurn>,
     /// Row `PF12542`: whether a crossing was settled by such a turn ([`Plan::with_balls_made`]).
     rests_on_ball: bool,
+    /// The vertices a chain's faces end at ([`Reads::pinched`]).
+    pinched: Vec<VertexId>,
     /// Row `PF9585`: the ends where a rail runs on over a hollow edge past the end of the blend
     /// beside it ([`crate::past_first`]).
     past_firsts: BTreeMap<(EdgeId, VertexId), crate::past_first::PastFirst>,
@@ -3611,6 +3616,9 @@ pub(crate) struct Earlier<'a> {
     pub(crate) cut: &'a CutEdges,
     /// The two rims' chamfers let past the contact of their bands (#649): no pass of others has them.
     pub(crate) rims: Option<RimPair>,
+    /// The hole's rim and the straight edge beside it asked together (issue 3356): no pass of others
+    /// has them.
+    pub(crate) beside: Option<RimBesideEdge>,
 }
 
 /// Equal chamfers of two whole rims that overlap and may be cut all the same (#649), decided before
@@ -3658,6 +3666,7 @@ impl<'a> Earlier<'a> {
             stops: true,
             cut: CutEdges::none(),
             rims: None,
+            beside: None,
         }
     }
 
@@ -3737,6 +3746,7 @@ impl Plan {
                 crate::EndStyle::AsBefore
             },
             opened: self.rest.opened.as_slice(),
+            pinched: self.rest.pinched.as_slice(),
             wall_foot: self.rest.wall_foot,
             end_at: self.rest.end_at.as_slice(),
         }
@@ -3758,6 +3768,11 @@ impl Plan {
     /// The pairs of the body's vertices whose new ones stay two ([`Reads::opened`]).
     pub(crate) fn opened(&self) -> &[[VertexId; 2]] {
         &self.rest.opened
+    }
+
+    /// The vertices a chain's faces end at ([`Reads::pinched`]).
+    pub(crate) fn pinched(&self) -> &[VertexId] {
+        &self.rest.pinched
     }
 
     /// Whether the blend of `e` is a chamfer. [`crate::BlendOptions::surface_extension`] is a round's
@@ -3874,6 +3889,7 @@ impl Plan {
         if !self.rest.stops {
             return Earlier {
                 rims: self.rest.rims,
+                beside: self.rest.beside,
                 ..Earlier::default().cutting(&self.rest.cut)
             };
         }
@@ -3883,12 +3899,18 @@ impl Plan {
             stops: true,
             cut: &self.rest.cut,
             rims: self.rest.rims,
+            beside: self.rest.beside,
         }
     }
 
     /// The two rims' chamfers let past the contact of their bands ([`Earlier::rims`]).
     pub(crate) fn rims(&self) -> Option<&RimPair> {
         self.rest.rims.as_ref()
+    }
+
+    /// The hole's rim and the straight edge beside it the plan is of ([`Earlier::beside`]).
+    pub(crate) fn beside(&self) -> Option<&RimBesideEdge> {
+        self.rest.beside.as_ref()
     }
 
     /// Row `PF102`: the arcs bridged.
@@ -4136,6 +4158,9 @@ pub struct Reads<'a> {
     /// The pairs of vertices made of one by opening a line two rounds touch along
     /// ([`crate::BlendOptions`], row `PF10807`).
     pub opened: &'a [[VertexId; 2]],
+    /// The vertices at which a blend's faces end though its chain runs on
+    /// ([`crate::BlendOptions`]).
+    pub pinched: &'a [VertexId],
     /// What a blend does at the foot of a wall ([`crate::BlendOptions::wall_foot`]).
     pub wall_foot: crate::WallFoot,
     /// The ends where the opening widens that don't stop square under [`Reads::ends`]
@@ -4152,6 +4177,7 @@ impl From<Proofs> for Reads<'_> {
             listed: &[],
             ends: crate::EndStyle::AsBefore,
             opened: &[],
+            pinched: &[],
             wall_foot: crate::WallFoot::Stop,
             end_at: &[],
         }
@@ -4672,6 +4698,7 @@ fn plan_body(
         listed,
         ends: style,
         opened,
+        pinched,
         wall_foot,
         end_at: own_styles,
     } = reads;
@@ -6243,8 +6270,10 @@ fn plan_body(
         wall_foot,
         ball_turns,
         rests_on_ball: false,
+        pinched: pinched.to_vec(),
         past_firsts,
         rims: earlier.rims,
+        beside: earlier.beside,
         ends_owed,
         touch_owed,
         rolls_owed,
@@ -8937,7 +8966,8 @@ enum Past {
     /// Past a tangent seam's continuation on its support ([`past_tangent_seam`], row `PF1160`).
     Seam,
     /// On the far side of a round end face whose arc turned back
-    /// ([`crate::runout::turned_away`], row `PF7421`): the rail runs out there instead. The end face and its side edge there.
+    /// ([`crate::runout::turned_away`], row `PF7421`): the rail runs out there instead. The end
+    /// face and its side edge there.
     Turned(FaceId, EdgeId),
     /// Past the end face's surface carried on, on a support split at the vertex ([`past_split`]).
     Split,
