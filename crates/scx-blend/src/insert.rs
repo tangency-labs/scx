@@ -25311,6 +25311,14 @@ struct OnGrown {
     run_on: bool,
 }
 
+/// The pieces of one closed round on a face, each with its ends ([`Insert::creased_ring`]).
+struct RingOn {
+    edge: EdgeId,
+    /// The edge's vertex.
+    v: VertexId,
+    pieces: Vec<FacePiece>,
+}
+
 /// A spoke end to build ([`Insert::add_spoke`]): the old vertex, the end face, the shape,
 /// the cut beyond the end face's edge and its pcurve on that face's surface.
 /// A free rail piece to splice: the support, the rail's uses, its end vertices and the old
@@ -31706,34 +31714,44 @@ impl Insert<'_> {
             ring::pay(free.len(), budget, self.stop)?;
             let (mine, others): (Vec<_>, Vec<_>) = free.into_iter().partition(|p| p.0 == face);
             free = others;
-            let mut pieces: Vec<FacePiece> = Vec::with_capacity(mine.len());
-            // whether the way its face's loop runs is known of every piece
-            let mut told = true;
-            for piece in mine {
-                for (_, mut news, mut ends, _) in self.parted_at(piece, &carried, budget)? {
-                    ring::pay(news.len(), budget, self.stop)?;
-                    let way = news
-                        .first()
-                        .and_then(|u| Some((u.sense, *self.ways.get(&u.edge)?)));
-                    match way {
-                        Some((sense, back)) if (sense == Sense::Reversed) != back => {
-                            turned_uses(&mut news);
-                            ends.reverse();
-                        }
-                        Some(_) => {}
-                        None => told = false,
-                    }
-                    pieces.push((news, ends));
-                }
-            }
-            let pieces = if told {
-                chained::Rails::Told(pieces)
-            } else {
-                chained::Rails::Untold(pieces)
-            };
+            let pieces = self.told_on(mine, &carried, budget)?;
             self.reloop(face, &edges, pieces, &carried, budget)?;
         }
         Ok(free)
+    }
+
+    /// The rails' `pieces` on one face, each parted at the vertices `at` (sorted) and turned the way the
+    /// face's loop runs along it, where that is known of every one ([`Self::ways`]).
+    fn told_on(
+        &self,
+        pieces: Vec<FreePiece>,
+        at: &[VertexId],
+        budget: &mut Budget,
+    ) -> Result<chained::Rails, InsertError> {
+        let mut out: Vec<FacePiece> = Vec::with_capacity(pieces.len());
+        let mut told = true;
+        for piece in pieces {
+            for (_, mut news, mut ends, _) in self.parted_at(piece, at, budget)? {
+                ring::pay(news.len(), budget, self.stop)?;
+                let way = news
+                    .first()
+                    .and_then(|u| Some((u.sense, *self.ways.get(&u.edge)?)));
+                match way {
+                    Some((sense, back)) if (sense == Sense::Reversed) != back => {
+                        turned_uses(&mut news);
+                        ends.reverse();
+                    }
+                    Some(_) => {}
+                    None => told = false,
+                }
+                out.push((news, ends));
+            }
+        }
+        Ok(if told {
+            chained::Rails::Told(out)
+        } else {
+            chained::Rails::Untold(out)
+        })
     }
 
     /// Notches edge `crease` at the two of the rails' vertices `ends` on it: the stretch between them,
@@ -31748,12 +31766,13 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         match self.taken_vertex(crease, pieces, ends, v, budget)? {
-            None => self.notch_at(crease, ends, v, budget),
+            None => self.notch_at(crease, ends, v, budget)?,
             Some(foot) => {
                 self.drop_whole(foot, budget)?;
-                self.notch_round(crease, foot, ends, v, budget)
+                self.notch_round(crease, foot, ends, v, budget)?
             }
-        }
+        };
+        Ok(())
     }
 
     /// Whether a link rolls over a closed edge onto `face` whole, the links beside it crossing that edge
@@ -31828,48 +31847,89 @@ impl Insert<'_> {
     /// [`InsertError::Loop`] where a face's loops do not close or turn as read.
     fn creased_ring(
         &mut self,
-        free: Vec<FreePiece>,
+        mut free: Vec<FreePiece>,
         budget: &mut Budget,
     ) -> Result<Vec<FreePiece>, InsertError> {
-        let Some((edge, creases)) = self.passed.creased.clone() else {
+        if self.passed.creased.is_empty() {
             return Ok(free);
-        };
-        let Some([v, _]) = self.draft.edge(edge).map(scx_brep::Edge::ends) else {
-            return Ok(free);
-        };
-        // the pieces of this round: those whose join is the edge's vertex
-        let (mine, others): (Vec<_>, Vec<_>) = free.into_iter().partition(|p| p.3 == v);
-        let mut ends: Vec<VertexId> = mine.iter().flat_map(|p| p.2).collect();
-        ends.sort_unstable();
-        ends.dedup();
-        for crease in creases {
-            budget.charge(1)?;
-            let foot = self.taken_vertex(crease, &mine, &ends, v, budget)?;
-            match foot {
-                None => self.notch_at(crease, &ends, v, budget)?,
-                Some(foot) => self.notch_round(crease, foot, &ends, v, budget)?,
+        }
+        // a round before may have crossed the same edge (row PF2674: both rims of a post over the
+        // round at a boss's foot): what it left of that edge
+        let mut left: BTreeMap<EdgeId, Vec<EdgeId>> = BTreeMap::new();
+        let mut rings: Vec<(EdgeId, VertexId, Vec<FreePiece>)> = Vec::new();
+        for k in 0..self.passed.creased.len() {
+            let Some((edge, creases)) = self.passed.creased.get(k) else {
+                break;
+            };
+            ring::pay(1 + creases.len(), budget, self.stop)?;
+            let (edge, creases) = (*edge, creases.clone());
+            let Some([v, _]) = self.draft.edge(edge).map(scx_brep::Edge::ends) else {
+                continue;
+            };
+            // the pieces of this round: those whose join is the edge's vertex
+            let (mine, others): (Vec<_>, Vec<_>) = free.into_iter().partition(|p| p.3 == v);
+            free = others;
+            let mut ends: Vec<VertexId> = mine.iter().flat_map(|p| p.2).collect();
+            ends.sort_unstable();
+            ends.dedup();
+            for crease in creases {
+                budget.charge(1)?;
+                let parts = left.entry(crease).or_insert_with(|| vec![crease]);
+                self.notch_left(crease, parts, &mine, &ends, v, budget)?;
             }
+            rings.push((edge, v, mine));
         }
         // a seam carried across a rail parts it: on a face the rails only pass, each part fills
         // its own gap
         let carried = self.carried_to(budget)?;
-        let mut parts: Vec<FreePiece> = Vec::with_capacity(mine.len());
-        for piece in mine {
-            parts.extend(self.parted_at(piece, &carried, budget)?);
-        }
-        let mut on_faces: Vec<(FaceId, Vec<FacePiece>)> = Vec::new();
-        for (face, news, ends, _) in parts {
-            spend(budget, self.stop)?;
-            if ends[0] == ends[1] {
-                self.ring_on(face, edge, v, &news, budget)?;
-                continue;
+        let mut on_faces: Vec<(FaceId, Vec<RingOn>)> = Vec::new();
+        for (edge, v, mine) in rings {
+            let mut parts: Vec<FreePiece> = Vec::with_capacity(mine.len());
+            for piece in mine {
+                parts.extend(self.parted_at(piece, &carried, budget)?);
             }
-            match on_faces.iter_mut().find(|f| f.0 == face) {
-                Some((_, pieces)) => pieces.push((news, ends)),
-                None => on_faces.push((face, vec![(news, ends)])),
+            for (face, news, ends, _) in parts {
+                spend(budget, self.stop)?;
+                if ends[0] == ends[1] {
+                    self.ring_on(face, edge, v, &news, budget)?;
+                    continue;
+                }
+                let ring = RingOn {
+                    edge,
+                    v,
+                    pieces: vec![(news, ends)],
+                };
+                match on_faces.iter_mut().find(|f| f.0 == face) {
+                    Some((_, on)) => match on.last_mut() {
+                        // the rounds come one after the other
+                        Some(last) if last.edge == edge => last.pieces.extend(ring.pieces),
+                        _ => on.push(ring),
+                    },
+                    None => on_faces.push((face, vec![ring])),
+                }
             }
         }
-        for (face, pieces) in on_faces {
+        for (face, on) in on_faces {
+            self.rings_on_face(face, on, &carried, budget)?;
+        }
+        Ok(free)
+    }
+
+    /// The pieces of the closed rounds `on` that run on `face`, written into it. Where a round only
+    /// passes the face each piece fills its gap. The others are chained with the face's loops at once,
+    /// whichever rounds they are of: the face's own seam may end on several (a post's side, between its
+    /// two rims).
+    fn rings_on_face(
+        &mut self,
+        face: FaceId,
+        on: Vec<RingOn>,
+        carried: &[VertexId],
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let mut edges: Vec<EdgeId> = Vec::with_capacity(on.len());
+        let mut all: Vec<FreePiece> = Vec::new();
+        let mut at = carried.to_vec();
+        for RingOn { edge, v, pieces } in on {
             let holds_edge = self.draft.face(face).is_some_and(|f| {
                 f.record()
                     .loops
@@ -31887,28 +31947,74 @@ impl Insert<'_> {
             }
             // the face's own seam ends at the edge's vertex, where a piece passes it (row PF12016:
             // a post's side, whose rim the round is of): it ends on that piece from now on
-            let Some(w) = self.seam_onto_ring(face, v, &pieces, budget)? else {
-                self.reloop(
-                    face,
-                    &[edge],
-                    chained::Rails::Untold(pieces),
-                    &carried,
-                    budget,
-                )?;
-                continue;
-            };
-            let mut at = carried.clone();
-            at.push(w);
-            at.sort_unstable();
-            at.dedup();
-            let mut parts: Vec<FacePiece> = Vec::with_capacity(pieces.len() + 1);
-            for (news, ends) in pieces {
-                let cut = self.parted_at((face, news, ends, v), &at, budget)?;
+            at.extend(self.seam_onto_ring(face, v, &pieces, budget)?);
+            edges.push(edge);
+            all.extend(pieces.into_iter().map(|p| (face, p.0, p.1, v)));
+        }
+        if edges.is_empty() {
+            return Ok(());
+        }
+        at.sort_unstable();
+        at.dedup();
+        // a seam between two of the rounds comes to a rail at both its ends: only the way each rail
+        // runs says where the loop goes on
+        let rails = if edges.len() > 1 {
+            self.told_on(all, &at, budget)?
+        } else {
+            let mut parts: Vec<FacePiece> = Vec::with_capacity(all.len() + 1);
+            for piece in all {
+                let cut = self.parted_at(piece, &at, budget)?;
                 parts.extend(cut.into_iter().map(|p| (p.1, p.2)));
             }
-            self.reloop(face, &[edge], chained::Rails::Untold(parts), &at, budget)?;
+            chained::Rails::Untold(parts)
+        };
+        self.reloop(face, &edges, rails, &at, budget)
+    }
+
+    /// Notches the edge `crease`, of which the edges `parts` are left, at the two of the rails'
+    /// vertices `ends` on them ([`Self::notch_at`], [`Self::notch_round`]). Where each is on a part of
+    /// its own, the stretch between runs over a vertex of `crease` ([`Self::notch_between`]). `parts`
+    /// is what is left then.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Trim`] where the crossings are not two.
+    fn notch_left(
+        &mut self,
+        crease: EdgeId,
+        parts: &mut Vec<EdgeId>,
+        mine: &[FreePiece],
+        ends: &[VertexId],
+        v: VertexId,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let met = if let &[one] = parts.as_slice() {
+            vec![one]
+        } else {
+            let mut met = Vec::with_capacity(2);
+            for &part in parts.iter() {
+                spend(budget, self.stop)?;
+                if !self.crossed_on(part, ends, v, budget)?.is_empty() {
+                    met.push(part);
+                }
+            }
+            met
+        };
+        match *met.as_slice() {
+            [one] => match self.taken_vertex(one, mine, ends, v, budget)? {
+                None => parts.push(self.notch_at(one, ends, v, budget)?),
+                Some(foot) => parts.push(self.notch_round(one, foot, ends, v, budget)?),
+            },
+            [a, b] => parts.extend(self.notch_between([a, b], mine, ends, v, budget)?),
+            _ => {
+                return Err(InsertError::Trim {
+                    edge: crease,
+                    vertex: v,
+                });
+            }
         }
-        Ok(others)
+        parts.retain(|e| self.draft.edge(*e).is_some());
+        Ok(())
     }
 
     /// The vertices on the round's rails that a seam under the round was carried to
@@ -32066,7 +32172,7 @@ impl Insert<'_> {
     /// Splits the closed edge `crease` at the two of the rails' vertices `ends` on it, and takes
     /// the two pieces beside its one vertex `foot` out of both its faces' loops: the arc the round
     /// takes runs over that vertex ([`Self::taken_vertex`]). Each seam that ended at `foot` ends
-    /// from then on where it leaves the round's strip ([`Self::crossed`]).
+    /// from then on where it leaves the round's strip ([`Self::crossed`]). Gives the piece that stays.
     ///
     /// # Errors
     ///
@@ -32078,7 +32184,7 @@ impl Insert<'_> {
         ends: &[VertexId],
         v: VertexId,
         budget: &mut Budget,
-    ) -> Result<(), InsertError> {
+    ) -> Result<EdgeId, InsertError> {
         let trim = |edge: EdgeId| InsertError::Trim { edge, vertex: v };
         let [(lo, w_lo), (hi, w_hi)] = self.crossed_at_two(crease, ends, v, budget)?;
         let (cut_lo, kept) = (self.draft.split_edge(crease, lo)).map_err(|_| trim(crease))?;
@@ -32087,7 +32193,8 @@ impl Insert<'_> {
         self.merge_vertex(cut_hi, w_hi, budget)?;
         self.drop_edge(crease)?;
         self.drop_edge(tail)?;
-        self.leave_feet(&BTreeSet::from([foot]), w_lo, v, budget)
+        self.leave_feet(&BTreeSet::from([foot]), w_lo, v, budget)?;
+        Ok(kept)
     }
 
     /// Takes out the vertices `feet` of the edges the round rolled over, the pieces of those edges
@@ -32151,7 +32258,7 @@ impl Insert<'_> {
     /// there: from its crossing of `off`, over which it leaves the face, to that of `on`, over which
     /// it comes back, with every edge between. Which way that is, the rails' `pieces` tell, as
     /// [`Self::taken_vertex`] has it. A seam that ended at a vertex between ends where it leaves the
-    /// round's strip ([`Self::leave_feet`]).
+    /// round's strip ([`Self::leave_feet`]). Gives the part past each cut, which may be gone.
     ///
     /// # Errors
     ///
@@ -32164,9 +32271,10 @@ impl Insert<'_> {
         ends: &[VertexId],
         v: VertexId,
         budget: &mut Budget,
-    ) -> Result<(), InsertError> {
+    ) -> Result<Vec<EdgeId>, InsertError> {
         let trim = |edge: EdgeId| InsertError::Trim { edge, vertex: v };
         let mut inner = Vec::with_capacity(2);
+        let mut tails = Vec::with_capacity(2);
         for x in [off, on] {
             let met = self.crossed_on(x, ends, v, budget)?;
             let &[(t, w)] = met.as_slice() else {
@@ -32177,6 +32285,7 @@ impl Insert<'_> {
                 .ok_or_else(|| trim(x))?;
             let (cut, tail) = self.draft.split_edge(x, t).map_err(|_| trim(x))?;
             self.merge_vertex(cut, w, budget)?;
+            tails.push(tail);
             let gone = if kept_past { x } else { tail };
             let far = (self.draft.edge(gone).map(scx_brep::Edge::ends))
                 .and_then(|e| e.into_iter().find(|u| *u != w))
@@ -32214,7 +32323,8 @@ impl Insert<'_> {
             at = far;
         }
         passed.insert(last);
-        self.leave_feet(&passed, w, v, budget)
+        self.leave_feet(&passed, w, v, budget)?;
+        Ok(tails)
     }
 
     /// Whether what is left of the edge `x`, which the rails cross at their vertex `w`, lies past
@@ -32375,14 +32485,14 @@ impl Insert<'_> {
     }
 
     /// Splits crease edge `crease` at the two of the rails' vertices `ends` on it and takes
-    /// its middle out of both its faces' loops ([`Self::creased_ring`]).
+    /// its middle out of both its faces' loops ([`Self::creased_ring`]). Gives the part past it.
     fn notch_at(
         &mut self,
         crease: EdgeId,
         ends: &[VertexId],
         v: VertexId,
         budget: &mut Budget,
-    ) -> Result<(), InsertError> {
+    ) -> Result<EdgeId, InsertError> {
         let trim = InsertError::Trim {
             edge: crease,
             vertex: v,
@@ -32392,7 +32502,7 @@ impl Insert<'_> {
             .draft
             .split_edge(crease, lo)
             .map_err(|_| trim.clone())?;
-        let (cut_hi, _) = self
+        let (cut_hi, tail) = self
             .draft
             .split_edge(middle, hi)
             .map_err(|_| trim.clone())?;
@@ -32412,7 +32522,7 @@ impl Insert<'_> {
                 .ok_or(InsertError::Loop { face: f })?;
         }
         self.draft.remove_edge(middle);
-        Ok(())
+        Ok(tail)
     }
 
     /// The round's rails on the face it runs on whole, one ring `news` closed at a vertex on

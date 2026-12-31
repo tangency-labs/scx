@@ -822,6 +822,7 @@ mod two_distance_conic;
 mod two_distance_rim;
 mod two_end_faces;
 mod two_pillars;
+mod two_rims_over_foot;
 mod two_rotated_boxes;
 mod u_rim_roll_on;
 mod under_a_standing_box;

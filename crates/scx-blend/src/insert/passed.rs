@@ -18,9 +18,9 @@ const BLOCK: usize = 64;
 /// ([`OverflowPlan::notched`]).
 #[derive(Debug, Default)]
 pub(super) struct Passed {
-    /// The closed edge of a one-link chain whose run rolls on round it, and the edges it crosses
+    /// The closed edge of each one-link chain whose run rolls on round it, and the edges it crosses
     /// ([`super::Insert::creased_ring`]).
-    pub(super) creased: Option<(EdgeId, Vec<EdgeId>)>,
+    pub(super) creased: Vec<(EdgeId, Vec<EdgeId>)>,
     /// The roll-ons that come back before their link ends ([`crate::plan::Planned::backs`]).
     pub(super) backs: Vec<Back>,
     /// By an edge of either: its chain and the edges its round crosses and comes back over.
@@ -100,8 +100,7 @@ impl Passed {
                 let over = out.over.entry(edge).or_default();
                 over.0 = chain;
                 over.1.extend(&creases);
-                out.creased
-                    .get_or_insert_with(|| (edge, creases.into_iter().collect()));
+                out.creased.push((edge, creases.into_iter().collect()));
             }
             if !crossed && ring.is_none() {
                 continue;
@@ -133,9 +132,9 @@ impl Passed {
         f.edges().iter().find_map(|e| self.over.get(&e))
     }
 
-    /// Whether `f` is of the closed round ([`Self::creased`]).
+    /// Whether `f` is of a closed round ([`Self::creased`]).
     pub(super) fn is_creased(&self, f: &BlendFace) -> bool {
-        self.creased.as_ref().is_some_and(|(e, _)| f.covers(*e))
+        self.creased.iter().any(|(e, _)| f.covers(*e))
     }
 
     /// The one of [`Self::backs`] that the round of `f` is of, where its pieces on `face` are written
