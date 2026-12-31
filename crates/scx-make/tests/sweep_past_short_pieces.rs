@@ -84,6 +84,8 @@ enum Section {
     Bar([f64; 4]),
     /// [`Section::Bar`], each side a cubic spline.
     Spline([f64; 4]),
+    /// [`Section::Bar`], each side a spline of degree 4.
+    Quartic([f64; 4]),
     /// A bar with a hole through it.
     Tube([f64; 4], [f64; 4]),
     /// A circle about the path: its radius.
@@ -108,6 +110,13 @@ impl Section {
             Self::Spline(b) => (
                 round(&corners(b), &|a, b| {
                     Segment::cubic(a, a.lerp(b, 0.2), a.lerp(b, 0.7), b)
+                }),
+                vec![],
+            ),
+            Self::Quartic(b) => (
+                round(&corners(b), &|a, b| {
+                    let on = [0.0, 0.1, 0.3, 0.8, 1.0];
+                    Segment::bezier(&on.map(|t| a.lerp(b, t))).unwrap()
                 }),
                 vec![],
             ),
@@ -138,7 +147,7 @@ impl Section {
             to(b) - to(a) + other(-a) - other(-b)
         };
         match self {
-            Self::Bar(b) | Self::Spline(b) => bar(b),
+            Self::Bar(b) | Self::Spline(b) | Self::Quartic(b) => bar(b),
             Self::Tube(b, h) => bar(b) - bar(h),
             Self::Rod(r) => {
                 let chord = |d: f64| 2.0 * (r * r - d * d).max(0.0).sqrt();
@@ -278,6 +287,18 @@ fn a_bar_beside_a_short_piece_between_opposite_turns_keeps_its_side_whole() {
                 right(Section::Bar(bar), &lens, &turns, stand, proofs);
                 right(Section::Spline(bar), &lens, &turns, stand, proofs);
             }
+        }
+    }
+}
+
+/// The same bar with every side drawn as a spline of degree 4, which stays a spline in the region: its
+/// level sides neither rise nor fall anywhere, and are taken whole.
+#[test]
+fn a_bar_of_quartic_sides_is_swept_as_one_of_lines() {
+    let (lens, turns) = ([60.0, 2.0, 60.0], [80.0, -30.0]);
+    for bar in [[0.0, 12.0, 0.0, 5.0], [-7.0, 12.0, -3.0, 5.0]] {
+        for stand in STANDS {
+            right(Section::Quartic(bar), &lens, &turns, stand, Proofs::Sample);
         }
     }
 }
