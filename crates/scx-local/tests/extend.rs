@@ -462,7 +462,8 @@ fn a_curved_neighbour_at_an_inner_corner_is_cut_at_the_nearer_crossing() {
     let bent = on(cubic([4.0, 5.0], [3.0, 8.0], [1.0, 8.0], [0.0, 5.0]));
     // y = 5 + 9 t (1 - t), x = 4 - 3 t - 3 t^2 + 2 t^3, 6.3 between them: y is 6 first at this t
     let t = (1.0 - (5f64 / 9.0).sqrt()) / 2.0;
-    let beside = 9.0 * t * (8.0 - 6.5 * t - t * t - 2.0 * t.powi(3) + 0.8 * t.powi(4));
+    let (cubed, fourth) = (fmath::powi(t, 3), fmath::powi(t, 4));
+    let beside = 9.0 * t * (8.0 - 6.5 * t - t * t - 2.0 * cubed + 0.8 * fourth);
     grows_to(&bent, top, 1.0, 60.0 + 6.3 + beside);
 }
 
