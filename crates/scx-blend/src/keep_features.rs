@@ -119,7 +119,8 @@
 //! rim edges of both kinds: a boss's foot, and the mouth of the cut it stands across. Kept by
 //! `(R0 \ M) ∪ D`, with `M` the cut's void run on up through the fill from the part of its mouth the
 //! boss leaves open ([`open_beside`]), and `D` the boss alone. So the cut stays open under the
-//! boss, and where the boss is lower than the fill, the fill lies on it. Where the pair is not kept so (a boss that leans or has a bore),
+//! boss, and where the boss is lower than the fill, the fill lies on it. Where the pair is not kept so (a boss
+//! that leans and is lower than the fill, or a bore that is not opened),
 //! the blend is made with the two on the body only where the fill is told to keep off the open mouth
 //! ([`mouth`]): over it the insert would close it or count part of the fill twice, so that is refused.
 //!
@@ -471,7 +472,8 @@ pub enum KeepError {
     /// A cut on a curved face, or one whose rim is not made of segments, lies whole in the band of
     /// a concave asked edge (ruled 12-05): the round's fill would seal its mouth, leaving a
     /// closed cavity. Or the fill reaches the mouth of a cut with a boss across it, and the two are not kept:
-    /// the boss leans or has a bore, or something of the part is over the mouth (scx issue 2834).
+    /// the boss leans and the fill lies on it, has a bore that is not opened, or something of the part is over
+    /// the mouth (scx issue 2834).
     SealedCut {
         /// The concave asked edge whose fill covers the cut.
         edge: scx_brep::EdgeId,
@@ -7174,10 +7176,43 @@ fn ends_beside(
     Ok(Some(ends))
 }
 
+/// Whether something of `body` in the `run` of a cut lies whole in the `round`: a boss lower than the fill there,
+/// with a flat, a slanting or a round top. The fill lies on it, and how its walls go on through that is not
+/// told. Each solid there is asked by itself.
+///
+/// # Errors
+///
+/// Those of a Boolean, and within them a spent budget and a stop.
+fn buried(
+    since: u64,
+    (run, body, round): (&Brep, &Brep, &Brep),
+    cx: &mut Cx<'_>,
+) -> Result<Result<bool, InsertError>, BooleanError> {
+    let met = op(since, run, body, BooleanOp::Intersect, cx)?;
+    let out = op(since, &met.body, round, BooleanOp::Subtract, cx)?;
+    Ok(reading(since, cx, |budget, cx| {
+        let mut walk = Walk::new(budget, cx.stop);
+        let mut of: BTreeMap<scx_brep::RegionId, Vec<FaceId>> = BTreeMap::new();
+        for face in met.body.faces() {
+            walk.step()?;
+            for r in solids(face) {
+                of.entry(r).or_default().push(face.id());
+            }
+        }
+        for faces in of.values() {
+            if solids_of(&out.body, faces, &out.changes, &mut walk)?.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }))
+}
+
 /// What of the round the cut of `f` opens where a boss stands across its mouth ([`beside`]): its void
 /// `without \ body`, the part of the mouth the boss leaves open moved out past the `fill`'s height over the
 /// support, the walls running on to it, less what of the body stands there. Beside a boss that leans, its
-/// ends and its faces on the boss's tops too: none of them is to show in the round less the run.
+/// ends and its faces on the boss's tops too: none of them is to show in the round less the run. `round` is the
+/// blend of `without`: such a boss is to stand out of it over the mouth, whatever its top is ([`buried`]).
 ///
 /// # Errors
 ///
@@ -7186,7 +7221,7 @@ fn ends_beside(
 /// fill's top.
 fn open_beside(
     body: &Brep,
-    without: &Brep,
+    [without, round]: [&Brep; 2],
     fill: f64,
     (f, cuts): (&Feature, &BTreeSet<FaceId>),
     cx: &mut Cx<'_>,
@@ -7321,6 +7356,11 @@ fn open_beside(
                 Ok(!apart_from(&low.body, &held).is_empty())
             })?;
         if closed {
+            return Err(in_the_way());
+        }
+        if buried(since, (&first.body, body, round), cx)
+            .map_err(|e| refuse(KeepError::Boolean(e)))??
+        {
             return Err(in_the_way());
         }
         let tops = reading(since, cx, |budget, cx| {
@@ -8492,7 +8532,7 @@ fn kept_in_steps(
         let (void, ends) = noted(
             since,
             cx,
-            |cx| open_beside(body, &deleted.body, fill, (f, &cuts), cx),
+            |cx| open_beside(body, [&deleted.body, &at], fill, (f, &cuts), cx),
             |v| v.0.work,
         )?;
         let step = op(since, &at, &void.body, BooleanOp::Subtract, cx)
