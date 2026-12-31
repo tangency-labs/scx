@@ -17,7 +17,8 @@
 //! floors. A flat face across from the floors, or leaning to the run, bounds the column too. Along
 //! the run it ends at a flat face square to it, or comes out of the part, or, where it goes on past
 //! the blend, the filling stops there. An opening of another shape is not read, and leaves the pieces
-//! to the ordinary blend, whose ends lie on the walls.
+//! to the ordinary blend, whose ends lie on the walls; but one that is not read for a hole in its floor
+//! is refused by name.
 //!
 //! **Where something stands in it** (a post on the floor, #3597), what counts at a convex edge is
 //! whether the blend reaches it, in a slot that the blend passes under. Before what begins past the
@@ -928,7 +929,7 @@ fn read_pairs(
             });
         }
         // so it would where a slot is not read for a hole in its floor
-        if reader.blocked && !reader.stands && reader.under && slot.is_none() {
+        if reader.blocked && reader.under && slot.is_none() {
             return Err(InsertError::BesideOpening {
                 edge: a.edge,
                 wall: a.wall,
@@ -1341,6 +1342,7 @@ impl Reader<'_> {
                 && matches!(way, Way::Line(_))
                 && matches!(sides, [Side::Flat(_), Side::Flat(_)])
         });
+        let wedge = flat_rails.and_then(|r| Wedge::of(a.ask, r));
         for &(e, _) in &starts {
             let Some(run) = self.straight(e, near) else {
                 continue;
@@ -1360,7 +1362,7 @@ impl Reader<'_> {
             };
             // where it takes nothing under the floors each piece ends on its wall
             if let Some(rails) = flat_rails
-                && !self.reaches_under(&chain, (a, rails), fine, cx)?
+                && !self.reaches_under(&chain, (a, rails, wedge), fine, cx)?
             {
                 continue;
             }
@@ -1379,10 +1381,7 @@ impl Reader<'_> {
             // what the first reading tells of the opening holds: the others are for one in which
             // something stands
             told.get_or_insert((self.under, self.guessed));
-            readings.push(Slot {
-                wedge: flat_rails.and_then(|r| Wedge::of(a.ask, r)),
-                ..read
-            });
+            readings.push(Slot { wedge, ..read });
         }
         if let Some((under, guessed)) = told {
             (self.under, self.guessed) = (under, guessed);
@@ -2117,29 +2116,27 @@ impl Reader<'_> {
         Ok(past || rises)
     }
 
-    /// Whether the blend of a straight convex edge between flat faces, whose section lies within the
-    /// triangle of the edge at `end` and its two `rails`, takes anything from under the floors of
-    /// `chain`. A floor lies under both faces, so a point of it is in the triangle where its shares of
-    /// the two rails come to less than 1; on a flat floor the least is at its border. A round floor
-    /// counts as reached.
+    /// Whether the blend of a straight convex edge between flat faces takes anything from under the floors
+    /// of `chain`, seen from the edge at `end`: by the `wedge` it takes, or where that is not known by the
+    /// triangle to its `rails`, that holds it. A flat floor lies under both faces, and is reached first at
+    /// its border: it is asked at the points read there. A round one counts as reached.
     fn reaches_under(
         &mut self,
         chain: &[Floor],
-        (end, rails): (&End<'_>, [Vec3; 2]),
+        (end, rails, wedge): (&End<'_>, [Vec3; 2], Option<Wedge>),
         fine: f64,
         cx: &Cx<'_>,
     ) -> Result<bool, InsertError> {
-        let short = fine
-            / rails
-                .iter()
-                .map(|r| r.length())
-                .fold(f64::INFINITY, f64::min);
+        let wedge = wedge.unwrap_or(Wedge {
+            rails,
+            round: false,
+        });
         for (f, _, q) in chain.iter().take(chain.len().saturating_sub(1)) {
             if !matches!(q, Quadric::Plane { .. }) {
                 return Ok(true);
             }
-            let before = |p: &Point3| Wedge::share(rails, *p - end.at) < 1.0 - short;
-            if self.border(*f, cx)?.iter().any(before) {
+            let border = self.border(*f, cx)?;
+            if border.iter().any(|p| wedge.takes(*p - end.at, fine)) {
                 return Ok(true);
             }
         }

@@ -392,22 +392,30 @@ fn a_stepped_floor_is_crossed_past_a_post() {
     }
 }
 
-/// A slot 4 deep at the front whose floor climbs to 1 deep at 1.6 behind the edge, past where the chamfer
-/// reaches that low: nothing of the floor is in reach, and each piece ends on its wall.
+/// A slot 4 deep at the front whose floor climbs to 1 deep, at 1.6 behind the edge or for a round at 1.2,
+/// past where the blend reaches that low (1.5, and the round 0.5): nothing of the floor is in reach, and
+/// each piece ends on its wall.
 #[test]
 fn a_ramp_up_to_the_floor_out_of_reach_is_left_alone() {
     let side = frame([29.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-    let outline = polygon(&[
-        [-1.0, 16.0],
-        [0.0, 16.0],
-        [1.6, 19.0],
-        [31.0, 19.0],
-        [31.0, 25.0],
-        [-1.0, 25.0],
-    ]);
-    let tool = extrude_in(&side, outline, Vec::new(), 0.0, 2.0);
-    let b = cut(&block([0.0; 3], [60.0, 30.0, 20.0]), &tool);
-    takes("a ramp", &b, &[asked(&b, &[LEFT, RIGHT], false)], ON_WALLS);
+    for (from, round) in [(1.6, false), (1.6, true), (1.2, true)] {
+        let floor = [[-1.0, 16.0], [0.0, 16.0], [from, 19.0], [31.0, 19.0]];
+        let outline = [&floor[..], &[[31.0, 25.0], [-1.0, 25.0]]].concat();
+        let tool = extrude_in(&side, polygon(&outline), Vec::new(), 0.0, 2.0);
+        let b = cut(&block([0.0; 3], [60.0, 30.0, 20.0]), &tool);
+        stays(&format!("a ramp to {from}, {round}"), &b, round);
+    }
+}
+
+/// A hole in the floor within reach is refused by name, also where a post stands in the slot.
+#[test]
+fn a_hole_in_the_floor_in_reach_is_refused_beside_a_post_too() {
+    let hole = block([29.6, 1.0, 10.0], [0.8, 0.8, 20.0]);
+    let holed = cut(&slotted(), &hole);
+    for b in [holed.clone(), union(&holed, &by_the_wall(3.0, 1.0))] {
+        let refused = blended(&b, &[asked(&b, &[LEFT, RIGHT], false)], Proofs::Prove);
+        assert!(matches!(refused, Err(InsertError::BesideOpening { .. })));
+    }
 }
 
 /// A slot that gets 3 deep farther in is 1 deep as far as the chamfer goes below its floor, 1.5 behind

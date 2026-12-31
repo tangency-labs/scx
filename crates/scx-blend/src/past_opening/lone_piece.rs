@@ -3145,8 +3145,8 @@ fn on_quadrics(
     cx: &mut Cx<'_>,
 ) -> Result<Result<Option<Blended>, (EdgeId, FaceId, BesideWhy)>, InsertError> {
     let mark = cx.scratch.owed_mark();
-    // the slots both of whose pieces are picked, but one at a foot in which something stands: there
-    // each piece ends on its wall
+    // the slots both of whose pieces are picked, but one in which something stands at a foot, or in the
+    // way of the blend of a convex edge: there each piece ends on its wall
     // perf: PF7443: per such slot, a prism, its cuts and two Booleans before the blend
     let mut standing: Vec<(usize, Brep)> = Vec::new();
     let mut run_on: Vec<(PastOpening, Column)> = Vec::with_capacity(slots.len());
@@ -3154,6 +3154,7 @@ fn on_quadrics(
     for (i, s) in slots.iter().enumerate() {
         let (mut read, mut made, mut failed) = (Some(s), false, false);
         while let Some(r) = read {
+            let tried = cx.scratch.owed_mark();
             let got = match r.plan(body) {
                 Some(plan) => match filled_round(body, &plan, meter, cx)? {
                     Columns::Made(columns) => {
@@ -3163,6 +3164,7 @@ fn on_quadrics(
                             cut |= r.cuts(b, |work| meter.pay(work, cx))?;
                         }
                         if cut {
+                            drop(cx.scratch.take_owed(tried));
                             break;
                         }
                         for mut c in columns {
@@ -3354,7 +3356,10 @@ fn on_quadrics(
             let mut cut = BTreeSet::new();
             for (i, stood) in &standing {
                 let lost = meter.op(stood, &d.done.body, scx_boolean::BooleanOp::Subtract, cx)?;
-                if lost.is_none_or(|x| x.body.faces().len() > 0) {
+                let Some(lost) = lost else {
+                    return Ok(Err((edge, wall, BesideWhy::NotBuilt)));
+                };
+                if lost.body.faces().len() > 0 {
                     cut.insert(*i);
                 }
             }
