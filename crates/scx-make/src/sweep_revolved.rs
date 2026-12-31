@@ -1098,7 +1098,7 @@ fn square(
         why: "the slide has no frame",
     })?;
     let band_region = region_mapped(&hull.full, true, 0.0, doc.resolution())?;
-    let band = extrude_walls(&band_region, &frame_s, [0.0, len], doc)?;
+    let band = extrude_walls(&band_region, &frame_s, [0.0, len], cx)?;
     let [back, front] = halves(&hull, &frame_b, cx)?;
     let front = moved(&front, &end, doc)?;
     let filled = stitched(&[back, band, front], cx)?;

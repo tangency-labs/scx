@@ -802,7 +802,13 @@ fn stages_4_to_6(
     for &[fa, fb] in &ff.by_cut {
         sampling.owe_on(Owed::SharedCut, vec![(Side::A, fa), (Side::B, fb)]);
     }
+    for &(owed, [fa, fb]) in &ff.passed {
+        sampling.owe_on(owed, vec![(Side::A, fa), (Side::B, fb)]);
+    }
     crate::mouth::drop_lying(ops, &mut ff);
+    if found.pinch.is_some_and(crate::corner_strip::folds) {
+        crate::corner_strip::fold(ops, &found.points, &mut ff, budget, stop)?;
+    }
     given.judge_faces(&ff)?;
     let imprinted = imprint(
         ops,

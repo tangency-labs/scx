@@ -901,15 +901,14 @@ fn turned_slits(
                 .collect();
             kinds.sort_unstable();
             kinds.dedup();
+            // The slit cut under Sample owed a retry of the march too, until a sheet that leaves the
+            // torus along its rim was proved to meet it nowhere else (row PF12602).
             let mut known = vec![
                 Owed::ChamferAlong,
                 Owed::EditPairs,
                 Owed::NetGap,
                 Owed::NurbsEdgeFoot,
             ];
-            if cut == Proofs::Sample {
-                known.push(Owed::ScxRetry);
-            }
             known.sort_unstable();
             let pairs = scx_num::cert::Basis::Sampled {
                 owed: Owed::EditPairs,

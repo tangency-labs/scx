@@ -120,7 +120,8 @@ fn barrel_shell_opens_either_or_both_caps_and_refuses_a_vanished_cavity() {
 /// cavity is the lemon between the two crossings, `z = 13.4 -+ sqrt(44)`, capped by the top
 /// moved down to 14.8: sealed off from the open floor, a void inside the barrel. The pin builds
 /// it (5 faces, 5 edges, 4 vertices; volume 13610.976066038207); the closed form is the barrel
-/// less the lemon below 14.8. A wall of 11 is the same shape, the lemon of radius 13 from
+/// less the lemon below 14.8. The floor is covered, so here it keeps its own wall (row PF11994): the lemon is cut at 12
+/// too, as with nothing picked. A wall of 11 is the same shape, the lemon of radius 13 from
 /// `13.4 - sqrt(69)` up to 15.8: the side is 7.28 from the axis at the floor, so the cavity
 /// does not reach it. The pin refuses 11 (`LoopGapUncertified`, its loop check, not the shape;
 /// SolidCraft's test took that refusal as a vanished cavity): scx builds it.
@@ -133,18 +134,19 @@ fn walls_of_11_and_12_seal_the_lemon_cavity_off_the_open_floor() {
         // the outer skin and the void's
         assert_eq!(solid_shells(&r), 2, "{t}");
         let inner = RADIUS - t;
-        let lemon_low = HALF_HEIGHT - (inner * inner - CENTRE * CENTRE).sqrt();
+        // the lemon's lower tip is under the floor's own wall
+        let low = t.max(HALF_HEIGHT - (inner * inner - CENTRE * CENTRE).sqrt());
         let top = 2.0 * HALF_HEIGHT - t;
         let want = integral(RADIUS, 2.0 * HALF_HEIGHT)
             - integral(RADIUS, 0.0)
-            - (integral(inner, top) - integral(inner, lemon_low));
+            - (integral(inner, top) - integral(inner, low));
         near("barrel shell", vol(&r), want, 1e-6);
         // the void's radius at mid height
         let mid = CENTRE + inner;
         assert!(inside(&r, [0.0, 0.0, 1.0]), "{t}: the floor stays");
         assert!(
-            inside(&r, [0.0, 0.0, lemon_low - 0.5]),
-            "{t}: solid below the pole"
+            inside(&r, [0.0, 0.0, low - 0.5]),
+            "{t}: solid below the cavity"
         );
         assert!(!inside(&r, [0.0, 0.0, HALF_HEIGHT]), "{t}: the void");
         assert!(

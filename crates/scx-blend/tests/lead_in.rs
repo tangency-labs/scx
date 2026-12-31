@@ -16,9 +16,10 @@
 use std::f64::consts::{PI, TAU};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chain, InsertError, PlanError, SetbackError, Size, SizeError,
-    Trace, TraceError, blend, blend_ends, blend_step, classify, plan, plan_across_seams,
-    plan_under, setbacks, trace, trace_across_seams, trace_past,
+    BlendAsk, BlendOptions, Blended, Chain, InsertError, PlanError, ScaleGrid, SetbackError, Size,
+    SizeError, Trace, TraceError, blend, blend_ends, blend_step, classify, g1_scale, least_setback,
+    open_scale, plan, plan_across_seams, plan_under, setback_hole, setbacks, trace,
+    trace_across_seams, trace_past,
 };
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Proofs, Scratch};
@@ -401,34 +402,51 @@ fn a_circle_touched_on_no_edge_is_refused_by_name() {
     }
 }
 
-/// What is read of a corner of a plan is the same for the circle touched as for its ball.
+/// What a corner of two and of three lead-ins is told to be does not hang on how their size is asked:
+/// by the circle touched, or by its ball.
 #[test]
-fn a_corner_is_read_the_same_by_the_circle_touched_and_by_its_ball() {
+fn a_corner_is_read_alike_by_the_circle_touched_and_by_its_ball() {
     let block = block();
-    let meet = edges_where(&block, |p| {
-        [p.x, p.y, p.z].iter().filter(|x| x.abs() < 1e-9).count() == 2
-    });
+    let at = Point3::new(40.0, 30.0, 20.0);
+    let meet: Vec<EdgeId> = (block.edges())
+        .filter(|e| {
+            (e.ends().iter()).any(|&v| (block.vertex(v).unwrap().point() - at).length() < 1e-9)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
     assert_eq!(meet.len(), 3);
-    let ball = LeadIn::new(1.0).unwrap().ball(mm(1.5));
-    let doc = Document::default();
-    let opts = BlendOptions::default();
-    let read = |size: Size| {
-        let asks = [BlendAsk {
-            edges: meet.clone(),
-            size,
-            section: section(1.0),
-        }];
-        let (mut budget, stop, tol) = (Budget::unlimited(), Stop::new(), doc.resolution().zone());
-        let plan = plan(&block, &asks, tol, &mut budget, &stop).unwrap();
-        let corner = (plan.corners().iter())
-            .find(|c| c.blended().len() == 3)
-            .unwrap();
-        (
-            classify(&block, &plan, &asks, corner, &opts),
-            setbacks(&block, &plan, &asks, corner, &opts, &mut budget, &stop).unwrap(),
-        )
-    };
-    assert_eq!(read(Size::Touches(mm(1.5))), read(Size::Radius(ball)));
+    let (opts, stop) = (BlendOptions::default(), Stop::new());
+    let tol = Document::default().resolution().approx();
+    let grid = ScaleGrid::new(10, 12, 10).unwrap();
+    for edges in [meet[..2].to_vec(), meet] {
+        let asked = |size| {
+            [BlendAsk {
+                edges: edges.clone(),
+                size,
+                section: section(1.0),
+            }]
+        };
+        let read = |asks: &[BlendAsk]| {
+            let mut budget = Budget::unlimited();
+            let plan = plan(&block, asks, tol, &mut budget, &stop).unwrap();
+            let corner = (plan.corners().iter())
+                .find(|c| (block.vertex(c.vertex()).unwrap().point() - at).length() < 1e-9)
+                .unwrap();
+            let sets = setbacks(&block, &plan, asks, corner, &opts, &mut budget, &stop);
+            assert!(edges.len() < 3 || sets.is_ok(), "{sets:?}");
+            (
+                classify(&block, &plan, asks, corner, &opts),
+                sets,
+                least_setback(&block, &plan, asks, corner, &mut budget, &stop),
+                setback_hole(&block, &plan, asks, corner, &opts, &mut budget, &stop),
+                open_scale(&block, &plan, asks, corner, &opts, grid, &mut budget, &stop),
+                g1_scale(&block, &plan, asks, corner, &opts, grid, &mut budget, &stop),
+            )
+        };
+        let ball = LeadIn::new(1.0).unwrap().ball(mm(2.0));
+        let (circle, ball) = (asked(Size::Touches(mm(2.0))), asked(Size::Radius(ball)));
+        assert_eq!(read(&circle), read(&ball), "{} edges", edges.len());
+    }
 }
 
 /// Beside a face that bends across the round a lead-in would miss its circle, and a large one would

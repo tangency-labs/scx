@@ -3283,7 +3283,8 @@ impl Procedural {
     /// How many stored numbers (knots, control points, stations, path pieces, volume maps) one
     /// evaluation of the definition over a box may read, its bases' included, at least 1. Read,
     /// not counted: no list and no base is visited.
-    pub(crate) const fn reads(&self) -> usize {
+    #[must_use]
+    pub const fn reads(&self) -> usize {
         self.reads
     }
 

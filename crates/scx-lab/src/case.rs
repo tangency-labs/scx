@@ -446,6 +446,12 @@ pub enum Edges {
         /// A point on each edge.
         points: Vec<[f64; 3]>,
     },
+    /// The edges of the outer boundary of the faces at these points
+    /// ([`crate::hollow::outline_at`], PF11176).
+    Outline {
+        /// A point on each face.
+        points: Vec<[f64; 3]>,
+    },
     /// `between(a, b)`: those between a face side `a` picks and a face side `b` picks
     /// ([`Pick`]: a shape's primitives' faces, or one named face of a primitive).
     Between(Pick, Pick),
@@ -626,7 +632,7 @@ impl Edges {
             Self::Between(a, b) => vec![a.node(), b.node()],
             Self::Side { ref of, .. } => of.shapes(),
             // chosen on the blended body itself
-            Self::At { .. } => Vec::new(),
+            Self::At { .. } | Self::Outline { .. } => Vec::new(),
             Self::InPlane { of, .. }
             | Self::Meeting { of, .. }
             | Self::Bent { of, .. }

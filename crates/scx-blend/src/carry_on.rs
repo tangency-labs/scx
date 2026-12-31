@@ -36,7 +36,7 @@
 //! ends the route with its own cause. All the geometry is exact: planes, the edge's line, the round's circle
 //! and the part's own faces, joined by the Booleans.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_bodyq::{
@@ -2976,17 +2976,40 @@ fn build(
     )))
 }
 
-/// The composed Booleans' changes as the blend's own: each made face is made from its edge,
-/// what came of the prisms and pieces is new, and their coincidences are dropped (the blend
-/// has no other operand).
-pub(crate) fn own(mut c: Changes, made: &[MadeFace]) -> Changes {
-    c.map_operand_origins(|_, _| Vec::new());
+/// The composed Booleans' changes as the blend's own: each made face is made from its edge (from
+/// each of them, where it is recorded with several), what came of the prisms and pieces is new,
+/// and their coincidences are dropped (the blend has no other operand).
+pub(crate) fn own(c: Changes, made: &[MadeFace]) -> Changes {
+    match own_by(c, made, |_| Ok::<(), core::convert::Infallible>(())) {
+        Ok(c) => c,
+        Err(never) => match never {},
+    }
+}
+
+/// [`own`] for a caller with a budget and a stop: `pay` is told of each entry, each origin and each made face
+/// before it is read.
+///
+/// # Errors
+///
+/// The one `pay` gives.
+pub(crate) fn own_by<E>(
+    c: Changes,
+    made: &[MadeFace],
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Changes, E> {
+    let mut c = c.map_operand_origins_by(|_, _, _| Ok(Vec::new()), &mut pay)?;
+    let mut from: BTreeMap<FaceId, Vec<Origin>> = BTreeMap::new();
+    for m in made {
+        pay(1)?;
+        from.entry(m.face).or_default().push(Origin::Edge(m.edge));
+    }
     for (f, os) in &mut c.faces.created {
-        if let Some(m) = made.iter().find(|m| m.face == *f) {
-            *os = Origins::new(vec![Origin::Edge(m.edge)]);
+        pay(1)?;
+        if let Some(from) = from.remove(f) {
+            *os = Origins::new(from);
         }
     }
-    c
+    Ok(c)
 }
 
 #[cfg(test)]

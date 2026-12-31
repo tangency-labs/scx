@@ -538,6 +538,7 @@ fn screwed(
 ) -> Result<Made<ScrewFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
+    region.stands_unrounded()?;
     let zone = doc.resolution().zone().mm();
     let k = axis.unit()?;
     let n = *plane.z();
@@ -550,6 +551,9 @@ fn screwed(
         let frame =
             Frame::new(axis.origin, n, k.cross(n)).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
         let moved = moved_region(region, plane, &frame)?;
+        moved
+            .stands_unrounded()
+            .map_err(|e| given_error(e.into(), region))?;
         let mut made =
             build(&moved, &frame, None, motion, cx).map_err(|e| given_error(e, region))?;
         given_walls(&mut made.faces.walls, region);

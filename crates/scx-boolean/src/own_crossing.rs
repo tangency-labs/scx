@@ -105,6 +105,11 @@ pub(crate) struct OwnCrossings {
     /// Each seam, and each end of one, with the pairs of `asked` whose other wall it is apart from.
     edges: BTreeMap<(Side, EdgeId), Vec<usize>>,
     vertices: BTreeMap<(Side, VertexId), Vec<usize>>,
+    /// The edges held apart from the other side's face of a pair of faces, of `a` and of `b` ([`Self::hold`]).
+    held: BTreeMap<[FaceId; 2], Vec<(Side, EdgeId)>>,
+    /// Each such edge, and each end of one, with the face of the other side it is held apart from.
+    held_edges: BTreeSet<(Side, EdgeId, FaceId)>,
+    held_ends: BTreeSet<(Side, VertexId, FaceId)>,
     /// A wall's rim, with the faces past the other wall's rim at its level ([`Past`]).
     rims: BTreeMap<(Side, EdgeId), Vec<FaceId>>,
     /// A corner on such a rim, off the lines, with the same faces; and one where a net ring's seams
@@ -876,6 +881,7 @@ impl OwnCrossings {
             && self.vertices.is_empty()
             && self.rims.is_empty()
             && self.tips.is_empty()
+            && self.held.is_empty()
     }
 
     /// Whether the seam `e` of `side` is apart from one of `faces`, faces of the other side:
@@ -886,7 +892,33 @@ impl OwnCrossings {
         e: EdgeId,
         faces: impl IntoIterator<Item = FaceId>,
     ) -> bool {
-        self.meets(side, self.edges.get(&(side, e)), faces)
+        let pairs = self.edges.get(&(side, e));
+        if self.held_edges.is_empty() {
+            return self.meets(side, pairs, faces);
+        }
+        let mut faces = faces.into_iter();
+        faces.any(|f| self.held_edges.contains(&(side, e, f)) || self.meets(side, pairs, [f]))
+    }
+
+    /// Holds the edge `e` of `side`, and its ends, apart from the other side's face of the pair `faces`
+    /// ([`crate::flat_dip::seams`]).
+    pub(crate) fn hold(
+        &mut self,
+        (side, e, ends): (Side, EdgeId, [VertexId; 2]),
+        [fa, fb]: [FaceId; 2],
+    ) {
+        let across = match side {
+            Side::A => fb,
+            Side::B => fa,
+        };
+        self.held_edges.insert((side, e, across));
+        self.held_ends.extend(ends.map(|v| (side, v, across)));
+        self.held.entry([fa, fb]).or_default().push((side, e));
+    }
+
+    /// The edges of the faces `faces`, of `a` and of `b`, held apart from the other of them ([`Self::hold`]).
+    pub(crate) fn held(&self, faces: [FaceId; 2]) -> &[(Side, EdgeId)] {
+        self.held.get(&faces).map_or(&[], Vec::as_slice)
     }
 
     /// Holds the vertex `v` of `side` apart from the face `f` of the other side.
@@ -903,11 +935,15 @@ impl OwnCrossings {
         faces: impl IntoIterator<Item = FaceId>,
     ) -> bool {
         let (tip, pairs) = (self.tips.get(&(side, v)), self.vertices.get(&(side, v)));
-        if tip.is_none() {
+        if tip.is_none() && self.held_ends.is_empty() {
             return self.meets(side, pairs, faces);
         }
         let mut faces = faces.into_iter();
-        faces.any(|f| tip.is_some_and(|x| x.contains(&f)) || self.meets(side, pairs, [f]))
+        faces.any(|f| {
+            self.held_ends.contains(&(side, v, f))
+                || tip.is_some_and(|x| x.contains(&f))
+                || self.meets(side, pairs, [f])
+        })
     }
 
     /// Whether one of `faces` is of the wall across `side`'s in one of `pairs`.

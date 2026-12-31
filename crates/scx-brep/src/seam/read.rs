@@ -838,7 +838,7 @@ impl SeamPiece {
     /// What the wall's speed over the box `c` across a line and `w` along it takes
     /// ([`SeamPiece::speed`]), read twice, and its steps where they are not read yet. More than any
     /// payer gives where the wall's pieces there are too many, or cannot be told: a net's patches, and
-    /// the spans of a turned or a drawn-out curve.
+    /// the spans of a turned or a drawn-out curve. Each place as [`place_work`] says.
     fn wall_work(&self, across: usize, c: Ivl, w: Ivl) -> usize {
         /// The most pieces of the wall counted for one box.
         const MOST: usize = 1 << 12;
@@ -875,7 +875,7 @@ impl SeamPiece {
                 all += 2 * (more + PLACES);
             }
         }
-        all
+        all.saturating_mul(place_work(&self.wall))
     }
 
     /// The wall's point and partials over a box of its chart, in any period; `None` where it has
@@ -1555,8 +1555,9 @@ pub fn seam_edges(draft: &Draft, face: FaceId, zone: f64) -> Result<Vec<SeamEdge
 
 /// [`seam_edges`] for a caller with a budget: `pay` is asked before each step for what it takes, in
 /// enclosures of one span of a curve or one piece of the wall, and one unit for each use of the face.
-/// A wall of too many pieces to count within a step is not read, nor is one carried through a volume
-/// map, whose every point goes through all of the map: its seams are undecided.
+/// A place on a wall carried through a volume map takes a unit for each map it goes through and each
+/// number under them ([`Procedural::reads`](scx_surface::Procedural::reads)). A wall of too many pieces to
+/// count within a step, or of too many maps, is not read: its seams are undecided.
 ///
 /// # Errors
 ///
@@ -1570,19 +1571,18 @@ pub fn seam_edges_paid<E>(
     paid(pay, |pay| read_edges(draft, face, zone, pay))
 }
 
-/// Whether `wall` is carried through a volume map, or moved off one that is: a point of it takes as
-/// much as the maps are long. The wall keeps a count of its maps and its domain, but no reading here
-/// is priced by them.
-fn is_carried(wall: &Surface) -> bool {
-    let mut wall = wall;
-    while let Surface::Procedural(p) = wall {
-        match p.definition() {
-            Definition::InVolume(_) => return true,
-            Definition::Offset(o) => wall = o.base(),
-            _ => return false,
+/// What one place on `wall` takes: 1, or where it is carried through a volume map, or moved off a wall
+/// that is, the count it keeps of its maps and what lies under them, as a point goes through them all.
+fn place_work(wall: &Surface) -> usize {
+    let mut base = wall;
+    while let Surface::Procedural(p) = base {
+        match (p.definition(), wall) {
+            (Definition::InVolume(_), Surface::Procedural(whole)) => return whole.reads(),
+            (Definition::Offset(o), _) => base = o.base(),
+            _ => return 1,
         }
     }
-    false
+    1
 }
 
 fn read_edges(
@@ -1616,7 +1616,6 @@ fn read_edges(
     };
     // its rows compared and its poles gone over for each direction, and all of them copied
     let closing = || match f.surface() {
-        s if is_carried(s) => usize::MAX,
         Surface::Nurbs(net) => 1 + 4 * net.points().points().len() / READ_PER_UNIT,
         _ => 1,
     };
@@ -3322,10 +3321,11 @@ mod tests {
         assert!(!steps(&stepped(9e-6)).1);
     }
 
-    /// A wall carried through a long chain of maps, and one moved off it, is not read for a payer,
-    /// whatever the grant: no point of it is asked for. With no payer it is read as before.
+    /// A wall carried through a long chain of maps, and one moved off it, is read as nobody pays for it,
+    /// each place paid for by the maps it goes through: twice the maps, twice the units. A grant that
+    /// ends before the wall's first place reads none of it, and a chain too long for one step is not read.
     #[test]
-    fn a_wall_through_a_chain_of_maps_is_read_by_no_payer() {
+    fn a_wall_through_a_chain_of_maps_is_paid_for_by_its_maps() {
         use scx_num::budget::Budget;
         use scx_surface::{InVolume, Offset, Plane, Procedural, Twist, VolumeMap, WholeBox};
 
@@ -3336,19 +3336,17 @@ mod tests {
         };
         let wide = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let chain: Vec<_> = (0..64).flat_map(|_| [twist(1e6), twist(-1e6)]).collect();
         let plane = Surface::from(Plane::new(Frame::WORLD));
-        let through = InVolume::new(
-            plane.clone(),
-            VolumeMap::Chain(scx_surface::MapChain::new(chain)),
-            wide,
-            1e-3,
-            &mut budget,
-            &stop,
-        );
-        let through = Surface::from(Procedural::new(through.unwrap()).unwrap());
+        let mut through = |pairs: usize| {
+            let chain = (0..pairs).flat_map(|_| [twist(1e6), twist(-1e6)]);
+            let chain = scx_surface::MapChain::new(chain.collect::<Vec<_>>());
+            let map = VolumeMap::Chain(chain);
+            let of = InVolume::new(plane.clone(), map, wide, 1e-3, &mut budget, &stop);
+            Surface::from(Procedural::new(of.unwrap()).unwrap())
+        };
+        let [short, twice, long] = [64, 128, 2048].map(&mut through);
         let off = Offset::regular_on(
-            through.clone(),
+            short.clone(),
             Length::from_mm(1.0),
             wide,
             (wide, &WholeBox),
@@ -3357,8 +3355,15 @@ mod tests {
             &stop,
         );
         let off = Surface::from(Procedural::new(off.unwrap()).unwrap());
-        for (wall, z, carried) in [(plane, 0.0, false), (through, 0.0, true), (off, 1.0, true)] {
-            assert_eq!(is_carried(&wall), carried);
+        let mut spent_on = Vec::new();
+        for (wall, z, maps) in [
+            (plane, 0.0, 0),
+            (short, 0.0, 128),
+            (twice, 0.0, 256),
+            (off, 1.0, 128),
+            (long, 0.0, 4096),
+        ] {
+            assert!(place_work(&wall) > maps && place_work(&wall) <= maps + 2);
             let mut d = Draft::new();
             let at = |y: f64| Point3::new(0.5, y, z);
             let ends = [0.2, 0.8].map(|y| d.add_vertex(VertexRecord::new(at(y))).unwrap());
@@ -3385,27 +3390,39 @@ mod tests {
             let zone = 1e-5;
             let free = seam_edges(&d, face, zone).unwrap();
             assert_eq!(free.len(), 1);
-            for grant in [5, u64::MAX] {
+            let paid = |grant: u64| {
                 let (mut left, mut spent) = (grant, 0);
                 let got = seam_edges_paid(&d, face, zone, &mut |n| {
                     left = left.checked_sub(n).ok_or(())?;
                     spent += n;
                     Ok::<_, ()>(())
                 });
-                if carried {
-                    assert!(
-                        matches!(got, Ok(Err(SeamError::Undecided { .. }))),
-                        "{got:?}"
-                    );
-                    // its one loop's two uses alone
-                    assert_eq!(spent, 3);
-                } else if grant > 5 {
-                    assert_eq!(format!("{:?}", got.unwrap().unwrap()), format!("{free:?}"));
-                } else {
-                    assert!(got.is_err());
-                }
+                (got, spent)
+            };
+            let (got, spent) = paid(u64::MAX);
+            if maps == 4096 {
+                let undecided = matches!(got, Ok(Err(SeamError::Undecided { .. })));
+                assert!(undecided, "{got:?}");
+                // its uses and its pcurves alone
+                assert!(spent < 100, "{spent}");
+                continue;
             }
+            assert_eq!(format!("{:?}", got.unwrap().unwrap()), format!("{free:?}"));
+            assert!(spent > maps as u64, "{maps}: {spent}");
+            for grant in [0, 5, maps as u64, spent - 1] {
+                let (got, before) = paid(grant.min(spent - 1));
+                assert!(got.is_err(), "{maps}: {grant}");
+                // no place of the wall is asked for with less than one takes
+                assert!(maps == 0 || grant > maps as u64 || before < 100, "{before}");
+            }
+            spent_on.push(spent);
         }
+        let [plain, short, twice, off] = <[u64; 4]>::try_from(spent_on.clone()).unwrap();
+        assert!(plain < 200 && off >= short, "{spent_on:?}");
+        assert!(
+            10 * twice > 19 * short && twice <= 2 * short,
+            "{spent_on:?}"
+        );
     }
 
     /// A place where a wall has no finite point is not forgotten for the ones after it.

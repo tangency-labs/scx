@@ -5,15 +5,19 @@
 //! arc the section crosses twice. The Booleans the rule is for are `tests/wedge_tip.rs` and
 //! `tests/bowed_tip.rs`.
 
+use std::sync::Arc;
+
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, VertexId};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
@@ -94,7 +98,7 @@ fn line_passes(
     passed_by(
         faces,
         [&points, &[]],
-        (&line, Extent1d::new(-1.0, 1.0).unwrap()),
+        (&line, Extent1d::new(-1.0, 1.0).unwrap(), false),
         REACH,
         at[0],
         &at[1..],
@@ -102,6 +106,13 @@ fn line_passes(
         &Stop::new(),
     )
     .unwrap()
+    .inspect(|owes| {
+        assert!(
+            owes.is_empty(),
+            "every meeting of two lines or a line and an arc is proved"
+        );
+    })
+    .is_some()
 }
 
 /// `p` with the operands swapped.
@@ -326,4 +337,83 @@ fn a_wall_passes_a_face_beside_a_corner_only_where_it_crosses_it_and_goes_on() {
     let twin = scx_bodyq::nurbs_twin(&unit(Document::default()), &[]).unwrap();
     let net = twin.body.faces().next().unwrap().surface().clone();
     assert!(!passes(&net, [0.0, 0.0, 5e-6]));
+}
+
+/// The curve `y = k (x - a) (x - b) (x - c) + up` in the plane `z = 0` over `x` from -0.1 to 0.5, as a spline whose
+/// parameter runs evenly with `x`.
+fn cubic(k: f64, roots: [f64; 3], up: f64) -> Curve {
+    let (lo, hi) = (-0.1, 0.5);
+    let [a, b, c] = roots;
+    // the polynomial's blossom at the ends gives the control points
+    let y = |[u, v, w]: [f64; 3]| {
+        let of = |u: f64, v: f64, w: f64| (u - a) * (v - b) * (w - c);
+        k * (of(u, v, w) + of(u, w, v) + of(v, u, w) + of(v, w, u) + of(w, u, v) + of(w, v, u))
+            / 6.0
+            + up
+    };
+    let points = [[lo; 3], [lo, lo, hi], [lo, hi, hi], [hi; 3]]
+        .map(|at| [at.iter().sum::<f64>() / 3.0, y(at), 0.0]);
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+    ))
+}
+
+/// Whether `curve` passes the block's corner at the origin by, cut at the places `at` of the edge along x; what
+/// that rests on. `loose` where the curve is known no closer than an edge may be.
+fn curve_passes(curve: &Curve, at: &[f64], loose: bool) -> Option<Vec<Owed>> {
+    let body = unit(Document::default());
+    let bottom = face_of(&body, 0, 1);
+    let origin = pt([0.0; 3]);
+    let mut points = vec![point(origin, On::Vertex(vertex_at(&body, origin)), 0.0)];
+    let edge = axis_edge(&body, 0);
+    points.extend((at.iter()).map(|&x| point(pt([x, 0.0, 0.0]), inside(edge, x), 0.0)));
+    let cuts: Vec<(f64, usize)> = (points.iter().enumerate())
+        .map(|(i, p)| ((p.at.x + 0.1) / 0.6, i))
+        .collect();
+    let passes = passed_by(
+        [bottom, bottom],
+        [&points, &[]],
+        (curve, Extent1d::new(0.0, 1.0).unwrap(), loose),
+        REACH,
+        cuts[0],
+        &cuts[1..],
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    passes.map(|owes| owes.into_iter().collect())
+}
+
+/// PF12521: a section that crosses the corner's edge twice, 0.001 off the corner. Every meeting is proved, so with a
+/// cut at both it passes and owes nothing. With one only at the far crossing, the near one, between the corner
+/// and that cut, leaves the corner's cut standing.
+#[test]
+fn a_section_proved_to_meet_the_edge_only_at_its_cuts_owes_nothing() {
+    let curve = cubic(4e-3, [0.25, 0.5, 2.0], 0.0);
+    assert_eq!(curve_passes(&curve, &[0.25, 0.5], false), Some(vec![]));
+    assert_eq!(curve_passes(&curve, &[0.5], false), None);
+    assert_eq!(curve_passes(&curve, &[0.25], false), None);
+}
+
+/// PF12521: a section outside the corner that turns back at 0.25 off the edge and comes down to it at about 0.49. A
+/// hair past the reach at 0.25, the search neither meets the edge there nor proves that nothing does, so passing
+/// rests on the search, and says so. A hair inside the reach it meets the edge there with no cut of its own, between
+/// the corner and the next cut, and the corner's cut stands.
+#[test]
+fn a_section_that_passes_on_an_unproved_search_owes_it() {
+    let [near, down] = [0.25_f64, 0.49];
+    let turning = |off: f64| {
+        let end = (0..20).fold(down, |x, _| down + off / ((x - near) * (x - near)));
+        (cubic(1.0, [near, near, down], -off), end)
+    };
+    let (curve, end) = turning(1.0001 * REACH);
+    assert_eq!(
+        curve_passes(&curve, &[end], false),
+        Some(vec![Owed::PassedCorner])
+    );
+    // known no closer than an edge may be, it isn't told to pass
+    assert_eq!(curve_passes(&curve, &[end], true), None);
+    let (curve, end) = turning(0.9999 * REACH);
+    assert_eq!(curve_passes(&curve, &[end], false), None);
 }

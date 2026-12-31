@@ -14,16 +14,16 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 [dependencies]
 # Guide curves take scx's analytic curves and their exact NURBS forms (the pin's
 # `geometry::Curve` and `form::curve`).
-scx-curve = { path = "../scx-curve", version = "=0.7.1" }
+scx-curve = { path = "../scx-curve", version = "=0.8.0" }
 # The cage and its subdivision (PF2556), re-exported as `cage` and `subdivision`.
-scx-forms-model = { path = "../scx-forms-model", version = "=0.7.1" }
-scx-num = { path = "../scx-num", version = "=0.7.1" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.7.1" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.7.1" }
+scx-forms-model = { path = "../scx-forms-model", version = "=0.8.0" }
+scx-num = { path = "../scx-num", version = "=0.8.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.8.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.8.0" }
 # The linkage jet reads any surface kind's partials (`fill::linkage`), rechart::chart takes
 # the certified nearest point (`Surface::invert`), and `surface_replace` qualifies supports
 # of every surface kind.
-scx-surface = { path = "../scx-surface", version = "=0.7.1" }
+scx-surface = { path = "../scx-surface", version = "=0.8.0" }
 
 [lints]
 workspace = true

@@ -296,6 +296,20 @@ impl Chord {
 }
 
 impl Curve {
+    /// How many numbers and points this curve is stored in, 1 for a kind of a few: what a caller
+    /// that compares it, or goes through all of it, pays for.
+    #[must_use]
+    pub fn stored_len(&self) -> usize {
+        match self {
+            Self::Nurbs(n) => n.knots().len() + n.points().len(),
+            Self::Line(_)
+            | Self::Circle(_)
+            | Self::Ellipse(_)
+            | Self::Parabola(_)
+            | Self::Hyperbola(_) => 1,
+        }
+    }
+
     /// The parameter's domain: [`ParamDomain::Unbounded`] for a line, a parabola and a
     /// hyperbola, [`ParamDomain::TURN`] for a circle and an ellipse, [`ParamDomain::Bounded`] by its knots for a NURBS
     /// curve.
@@ -701,6 +715,24 @@ fn held_by(n: &NurbsCurve<2>, at: core::ops::Range<usize>) -> [Option<f64>; 2] {
 }
 
 impl Curve2 {
+    /// How many numbers and points this curve is stored in, as [`Curve::stored_len`]: of one
+    /// through a chart ([`OnChart`]), the 3-D curve's.
+    #[must_use]
+    pub fn stored_len(&self) -> usize {
+        match self {
+            Self::Nurbs(n) => n.knots().len() + n.points().len(),
+            Self::OnChart(on) => 1 + on.curve().stored_len(),
+            Self::Line(_)
+            | Self::Circle(_)
+            | Self::Ellipse(_)
+            | Self::Parabola(_)
+            | Self::Hyperbola(_)
+            | Self::AngleLine(_)
+            | Self::AngleWave(_)
+            | Self::BoostLine(_) => 1,
+        }
+    }
+
     /// The line this curve is, by the same parameter, as [`Curve::as_line`]: a
     /// [`Curve2::Line`] as it is, or a NURBS curve of degree 1 with two control points of one
     /// weight (a recorded pcurve's straight piece). `None` for every other curve, and for two

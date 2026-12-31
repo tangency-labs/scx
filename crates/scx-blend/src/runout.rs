@@ -2668,6 +2668,9 @@ const SLACK: f64 = 0.1;
 /// each run between a support and one end face ([`end_face`]'s corner). `None` at an end
 /// that needs none (a joined end, rails that crossed or left, a side that does not fall, or
 /// an edge continuing the run's, as at a near-straight turn).
+///
+/// Two asked edges that `turned` says the plan holds in two chains are a corner, however straight
+/// the one continues the other, where no third edge is asked at the vertex (row `PF12455`).
 pub(crate) fn run_on(
     body: &Brep,
     run: &Run,
@@ -2676,6 +2679,7 @@ pub(crate) fn run_on(
     on: [Option<f64>; 2],
     asked: impl Fn(EdgeId) -> bool,
     meets: impl Fn(VertexId) -> bool,
+    turned: impl Fn(EdgeId, EdgeId) -> bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Option<f64>; 2], Missed> {
@@ -2690,14 +2694,25 @@ pub(crate) fn run_on(
         return Ok(further);
     }
     let edge_reach = REACH * (tv[1] - tv[0]).abs();
-    // another asked edge comes in at the vertex and is not the traced one running on: a corner
-    // of two rounds
+    // the plan turns at the vertex from `own`'s round to `other`'s, the only two asked there (row
+    // PF12455): with a third asked edge each rail meets that one's round instead
+    let turned = |own: EdgeId, other: EdgeId, v: VertexId| {
+        let two = |x: VertexId| {
+            let on = body
+                .vertex(x)
+                .map(|x| x.edges().filter(|e| asked(e.id())).count());
+            on == Some(2)
+        };
+        turned(own, other) && two(v)
+    };
+    // another asked edge comes in at the vertex and is not the traced one running on, or the plan
+    // turns there from one round to the other: a corner of two rounds
     let corner_at = |own: EdgeId, v: VertexId| {
         body.vertex(v).is_some_and(|x| {
             x.edges().any(|x| {
                 !run.covers(x.id())
                     && asked(x.id())
-                    && !crate::plan::continues_at(body, own, x.id(), v)
+                    && (turned(own, x.id(), v) || !crate::plan::continues_at(body, own, x.id(), v))
             })
         })
     };
@@ -2805,12 +2820,18 @@ pub(crate) fn run_on(
                 // edge use, `end_at_smooth_vertex`), and each rail is owed its crossing with
                 // the edge between the two rounds however near that edge is to its tangent (row
                 // PF6523); nor at an end that meets a chamfer of another pass (`meets`, row
-                // PF7768), the same corner built in turns. A chain that runs on through the vertex is one round, not a corner
+                // PF7768), the same corner built in turns. A chain that runs on through the
+                // vertex is one round, not a corner. Two edges the plan turns between, the only
+                // two asked there, are a corner
+                // however straight they run on (row PF12455: a wall across a tunnel that starts
+                // to climb): the rail beside the edge between them is owed its crossing with it,
+                // and the one on the face both share meets the other round's rail, not its edge
                 if (at - t_v).abs() > reach
                     || (!meets(v)
                         && (asked(next) || !corner_at(own, v))
                         && crate::plan::continues_at(body, own, next, v)
                         && (run.stops()
+                            || turned(own, next, v)
                             || !crate::plan::run_on_leaves(
                                 body,
                                 v,

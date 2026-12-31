@@ -12,8 +12,8 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # Only the layer below.
 [dependencies]
-scx-base = { path = "../scx-base", version = "=0.7.1" }
-scx-num = { path = "../scx-num", version = "=0.7.1" }
+scx-base = { path = "../scx-base", version = "=0.8.0" }
+scx-num = { path = "../scx-num", version = "=0.8.0" }
 
 # The exact references the unit tests check against (layers.txt [testkit]).
 [dev-dependencies]

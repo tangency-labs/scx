@@ -10,7 +10,7 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath::{cos, sin};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_planar::Segment;
+use scx_planar::{Region, Segment};
 use scx_surface::Cylinder;
 
 /// The flat net over `x` in `[x0, x0 + 1]` and `y` in `[0, 1]` at height `z`, facing up.

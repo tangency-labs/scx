@@ -18,6 +18,7 @@ use crate::draft::Draft;
 use crate::id::{EdgeId, Entity, FaceId, IdMap, RegionId, ShellId, VertexId};
 use crate::line_piece::LinePiece;
 use crate::op::{Removed, owing};
+use crate::paying::READ_PER_UNIT;
 use crate::record::{EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, ShellRecord};
 use crate::table::{Id, Table};
 use crate::tables::Tables;
@@ -646,6 +647,37 @@ impl Brep {
         Ok(())
     }
 
+    /// The live faces in id order, for a caller that pays: `pay` is told a unit before every 16
+    /// slots, freed ones too.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the walk.
+    pub fn faces_by<E>(&self, pay: impl FnMut(usize) -> Result<(), E>) -> Result<Vec<Face<'_>>, E> {
+        live_by(&self.t.faces, pay, |id| self.face(id))
+    }
+
+    /// The live edges, as [`Brep::faces_by`] gives the faces.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the walk.
+    pub fn edges_by<E>(&self, pay: impl FnMut(usize) -> Result<(), E>) -> Result<Vec<Edge<'_>>, E> {
+        live_by(&self.t.edges, pay, |id| self.edge(id))
+    }
+
+    /// The live vertices, as [`Brep::faces_by`] gives the faces.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the walk.
+    pub fn vertices_by<E>(
+        &self,
+        pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Vec<Vertex<'_>>, E> {
+        live_by(&self.t.vertices, pay, |id| self.vertex(id))
+    }
+
     /// Pays for the edges at each vertex ([`Vertex::edges`]) and finds them, so that the reads after it are
     /// short: a unit for each slot of the tables they are found from, told before they are read and the same
     /// whether or not an earlier read has found them.
@@ -1025,6 +1057,22 @@ impl Brep {
     pub(crate) fn meetings(&self) -> &crate::meeting::Meetings {
         self.cells.meetings()
     }
+}
+
+/// The live records of `table` as `look` shows them, [`READ_PER_UNIT`] slots paid for before they are gone through.
+fn live_by<I: Id, T, V, E>(
+    table: &Table<I, T>,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+    look: impl Fn(I) -> Option<V>,
+) -> Result<Vec<V>, E> {
+    let mut live = Vec::new();
+    for slot in 0..table.slots() {
+        if slot % READ_PER_UNIT == 0 {
+            pay(1)?;
+        }
+        live.extend(table.at(slot).and_then(|(id, _)| look(id)));
+    }
+    Ok(live)
 }
 
 /// The same iterator drives both the id map and the corresponding

@@ -2,22 +2,25 @@
 //! A ring's face with the seam round its tube in many pieces, cut across its holes by the entry that
 //! pays for the whole of it (`scx_brep::seam::cut_across_holes_paid`): the work grows with the pieces,
 //! not with their square, whether a hole stands across the seam or none; a short grant and a stop end
-//! it, the draft as it was.
+//! it, the draft as it was. The look whether there is anything to cut
+//! (`scx_brep::seam::crossed_by_holes`) is paid for by the same reading.
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_brep::op::PlainCx;
 use scx_brep::record::{EdgeGeom, EdgeShape, EdgeUse, LoopRecord, UseGeom, VertexRecord};
-use scx_brep::seam::{SeamCut, SeamError, cut_across_holes_paid, seam_edges};
+use scx_brep::seam::{SeamCut, SeamError, crossed_by_holes, cut_across_holes_paid, seam_edges};
 use scx_brep::{Document, Draft, FaceId};
-use scx_curve::{Circle, Curve};
-use scx_make::torus;
+use scx_curve::{Circle, Curve, Curve2};
+use scx_make::{cylinder, torus};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::pcurve_of;
 
 /// The ring 20 and 6 about z, at the angle `u` about its axis and `v` about its tube.
@@ -183,4 +186,106 @@ fn a_short_grant_and_a_stop_leave_the_seam_as_it_was() {
             assert_eq!(d.edge_slots(), ring(256, hole).0.edge_slots());
         }
     }
+}
+
+/// The side of a cylinder of radius 10 and height 12, both trims of its seam each a clamped linear
+/// spline of `n` spans through its own points.
+fn long_trims(n: usize) -> (Draft, FaceId) {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let made = cylinder(
+        &Frame::WORLD,
+        mm(10.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&doc),
+    );
+    let mut d = made.unwrap().body.edit();
+    let zone = doc.resolution().zone().mm();
+    let sides: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
+    let on = |f: &FaceId| seam_edges(&d, *f, zone).unwrap().first().map(|s| s.edge);
+    let (face, seam) = (sides.iter().find_map(|f| Some((*f, on(f)?)))).unwrap();
+    let mut long = 0;
+    d.edit_face(face, |f| {
+        for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+            if u.edge != seam {
+                continue;
+            }
+            let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                panic!("a trim");
+            };
+            let at = |i: usize| interval.min() + interval.length() * i as f64 / n as f64;
+            let points = (0..=n).map(|i| curve.point(at(i))).map(|p| [p.x, p.y]);
+            let ends = [interval.min(), interval.max()];
+            let knots = (core::iter::once(ends[0]).chain((0..=n).map(at))).chain([ends[1]]);
+            let mut knots: Vec<f64> = knots.collect();
+            // the last inner one is the end itself
+            knots[n + 1] = ends[1];
+            let of = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.collect(), None);
+            *curve = Curve2::Nurbs(std::sync::Arc::new(of.unwrap()));
+            long += 1;
+        }
+    })
+    .unwrap();
+    assert_eq!(long, 2);
+    (d, face)
+}
+
+fn look(d: &Draft, face: FaceId, grant: u64, stop: &Stop) -> (Result<bool, SeamError>, u64) {
+    let mut budget = Budget::new(grant);
+    let got = crossed_by_holes(d, face, &Document::default(), &mut budget, stop);
+    (got.map(|x| x.0), budget.used())
+}
+
+/// Trims of many poles are walked only once paid for, by the look and by the cut alike: both take the
+/// same units, as many as the trims are long. A stop set before and a grant of nothing end both before
+/// the seam is read at all: with its trims spoiled the free reading says so, and these still say that
+/// they did not read.
+#[test]
+fn long_trims_are_paid_for_before_they_are_walked() {
+    let go = Stop::new();
+    let set = Stop::new();
+    set.set();
+    let mut work = Vec::new();
+    for n in [8, 256, 32768] {
+        let (d, face) = long_trims(n);
+        let (crossed, used) = look(&d, face, u64::MAX, &go);
+        assert_eq!(crossed, Ok(false), "{n}");
+        let (whole, by_cut) = cut(&mut d.clone(), face, u64::MAX, &go);
+        assert!(!whole.unwrap().cut, "{n}");
+        assert_eq!(used, by_cut, "{n}");
+        work.push(used);
+
+        let mut spoiled = d.clone();
+        spoiled
+            .edit_face(face, |f| {
+                for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    u.geom = UseGeom::Point(Point2::new(0.0, 0.0));
+                }
+            })
+            .unwrap();
+        let free = seam_edges(&spoiled, face, 1e-5).map(|s| s.len());
+        assert!(matches!(free, Err(SeamError::Undecided { .. })), "{free:?}");
+        for d in [&d, &spoiled] {
+            // the budget counts the charge it refuses: the first, for the face's one loop
+            for (grant, stop, stopped, asks) in [(u64::MAX, &set, true, 0), (0, &go, false, 1)] {
+                let unread = SeamError::Unread { face, stopped };
+                let asked = look(d, face, grant, stop);
+                assert_eq!(asked, (Err(unread.clone()), asks), "{n}");
+                let (asked, used) = cut(&mut d.clone(), face, grant, stop);
+                assert_eq!((asked.map(|c| c.cut), used), (Err(unread), asks), "{n}");
+            }
+        }
+        // short of the whole it ends in the reading, not after it
+        for part in 1..8 {
+            let grant = used * part / 8;
+            let (short, spent) = look(&d, face, grant, &go);
+            let unread = SeamError::Unread {
+                face,
+                stopped: false,
+            };
+            assert_eq!(short, Err(unread), "{n}: {grant}");
+            assert!(grant < spent && spent <= used, "{n}: {spent} of {grant}");
+        }
+    }
+    assert!(work[2] > 32768 && work[2] > 50 * work[1], "{work:?}");
 }

@@ -8,7 +8,7 @@
 //!    conic form for [`crossings`]. Cubics and Béziers are cut as chords first
 //!    ([`boolean_chorded`]).
 //! 2. **Cuts.** Every pair of atoms whose boxes meet is crossed; each meet, and the two ends
-//!    of each shared stretch, cuts both atoms. Points within the resolution of each other
+//!    of each shared stretch, cuts both atoms. Points less than a resolution apart
 //!    are one vertex, and an operand's own ends are the vertices they sit at.
 //! 3. **Sides.** The pieces between cuts are grouped where two lie on one curve. Each group
 //!    knows, for each operand, the regions on its left and on its right: from the operand's
@@ -39,7 +39,7 @@ use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 
-use crate::contact::joint_reach;
+use crate::contact::{Shape, joint_reach, point_clear};
 use crate::profiles::{Made, Origin, Restored, at, chords, exact_loop_on};
 use scx_num::vector2d::Vec2;
 
@@ -2039,9 +2039,20 @@ pub(crate) fn cut_pairs(
         };
         let ends_on = |at: &mut BTreeMap<usize, Vec<Point2>>| {
             for (on, atom, end) in [(j, q, p.a), (j, q, p.b), (i, p, q.a), (i, p, q.b)] {
-                if lies_on(atom, end, pad) {
-                    at.entry(on).or_default().push(end);
+                // An end across a straight strip of width `pad` is a distinct vertex.
+                // Do not add a cut on the far side at that end.
+                if !lies_on(atom, end, pad) {
+                    continue;
                 }
+                if touches == Touches::Crossings
+                    && matches!((p.geo, q.geo), (Geo::Line, Geo::Line))
+                    && end != atom.a
+                    && end != atom.b
+                    && point_clear(end, &Shape::new(&Segment::line(atom.a, atom.b)), pad)
+                {
+                    continue;
+                }
+                at.entry(on).or_default().push(end);
             }
         };
         if touches == Touches::Decided
@@ -2181,6 +2192,8 @@ pub(crate) struct Vtx {
 pub(crate) struct Vertices {
     reps: Vec<Point2>,
     tol: f64,
+    /// In a region Boolean, two vertices a resolution apart can bound a side.
+    keep_limit: bool,
     /// The vertices of each cell, filed once there are more than `SCAN_LIMIT` vertices.
     /// Only looked up, never walked, so a hash map (the fixed hash) holds them.
     grid: HashMap<(i64, i64), Vec<usize>, FixedState>,
@@ -2201,6 +2214,7 @@ impl Vertices {
         Self {
             reps: Vec::new(),
             tol,
+            keep_limit: false,
             grid: HashMap::with_hasher(FixedState),
             apart: Vec::new(),
             crowd: 0,
@@ -2244,8 +2258,7 @@ impl Vertices {
 
     /// The earliest vertex within `tol` of `p` once the grid is filed.
     fn near_filed(&self, p: Point2) -> Option<usize> {
-        let tol = self.tol;
-        let within = |id: &usize| self.reps.get(*id).is_some_and(|r| dist(*r, p) <= tol);
+        let within = |id: &usize| self.reps.get(*id).is_some_and(|r| self.same(*r, p));
         let Some((u, v)) = self.cell(p) else {
             return (0..self.reps.len()).find(|id| within(id));
         };
@@ -2265,13 +2278,21 @@ impl Vertices {
         best
     }
 
+    fn same(&self, a: Point2, b: Point2) -> bool {
+        if self.keep_limit {
+            crate::cert::shorter(a, b, self.tol)
+        } else {
+            dist(a, b) <= self.tol
+        }
+    }
+
     /// The earliest vertex within `tol` of `p`.
     pub(crate) fn find(&self, p: Point2) -> Option<Vtx> {
         if self.reps.len() <= SCAN_LIMIT {
             self.reps
                 .iter()
                 .enumerate()
-                .find(|(_, r)| dist(**r, p) <= self.tol)
+                .find(|(_, r)| self.same(**r, p))
                 .map(|(id, at)| Vtx { id, at: *at })
         } else {
             self.near_filed(p)
@@ -2391,7 +2412,11 @@ pub(crate) fn mid(geo: Geo, p: Point2, q: Point2) -> Point2 {
 /// The pieces of the atoms between cuts, grouped where several lie on one curve between the
 /// same two vertices: each group is the pieces that coincide.
 pub(crate) fn pieces(atoms: &[Atom], cuts: &Cuts, zone: f64) -> Vec<Vec<Sub>> {
-    let mut verts = Vertices::new(zone);
+    pieces_with(atoms, cuts, Vertices::new(zone))
+}
+
+fn pieces_with(atoms: &[Atom], cuts: &Cuts, mut verts: Vertices) -> Vec<Vec<Sub>> {
+    let zone = verts.tol;
     let ends: Vec<(Vtx, Vtx)> = atoms
         .iter()
         .map(|a| (verts.of(a.a), verts.of(a.b)))
@@ -2465,7 +2490,11 @@ fn arrange(
             *slot = Some(slot.map_or(a.bbox, |b| b.join(&a.bbox)));
         }
     }
-    let groups_of = pieces(atoms, cuts, zone);
+    let verts = Vertices {
+        keep_limit: true,
+        ..Vertices::new(zone)
+    };
+    let groups_of = pieces_with(atoms, cuts, verts);
     let mut groups = Vec::new();
     let mut pieces_of = vec![0; sources];
     for members in groups_of {
@@ -2526,7 +2555,10 @@ fn arrange(
                 if far {
                     continue;
                 }
-                let at = match (p.classify(m).map(|at| by_ends(p, &rep, at)), points) {
+                let read = |q| {
+                    p.classify_band(q, p.resolution().zone().mm(), matches!(rep.geo, Geo::Line))
+                };
+                let at = match (read(m).map(|at| by_ends(&read, &rep, at)), points) {
                     (Ok(Place::Boundary), Some(fine)) => p.classify_within(m, fine.zone().mm()),
                     (at, _) => at,
                 };
@@ -2568,19 +2600,18 @@ pub(crate) struct Kept {
     pub(crate) chord: bool,
 }
 
-/// Where piece `rep` lies against region `p`, given `at`, where its midpoint lies: where the
-/// midpoint is within the resolution of `p`'s boundary, where an end proved clear of it lies
-/// (PF2719). Every crossing of the piece's atom with `p`'s boundary is a cut, so the piece
-/// crosses that boundary nowhere between its ends, and an end more than the resolution from
-/// it is on the side the whole piece is: a piece as short as a little over the resolution
+/// Where piece `rep` lies against the other region. If its midpoint lies in the boundary
+/// band, ask both ends by the same rule (PF2719). Every crossing of the piece's atom with
+/// the boundary is a cut, so the piece crosses it nowhere between its ends. An end proved
+/// clear is on the side the whole piece is. A piece as short as a little over the resolution
 /// (an edge crossing another `1.4e-7` from its end, at `1e-7`) has its middle on the
 /// boundary but an end clear inside. Ends proved on two sides, or neither proved clear,
 /// leave it on the boundary (undecided).
-fn by_ends(p: &Region, rep: &Sub, at: Place) -> Place {
+fn by_ends(read: &impl Fn(Point2) -> Result<Place, PlanarError>, rep: &Sub, at: Place) -> Place {
     if at != Place::Boundary {
         return at;
     }
-    let ends = [rep.from.at, rep.to.at].map(|e| p.classify(e).ok());
+    let ends = [rep.from.at, rep.to.at].map(|e| read(e).ok());
     match ends {
         [Some(x), Some(y)] if x != Place::Boundary && y != Place::Boundary && x != y => {
             Place::Boundary

@@ -1040,7 +1040,7 @@ fn hull_beyond(n: &NurbsCurve<3>, interval: Extent1d, p: Point3, reach: f64) -> 
 }
 
 /// [`hull_beyond`], one unit a span read, `stop` asked at each: a curve may have any number of knots.
-fn hull_beyond_by_span(
+pub(crate) fn hull_beyond_by_span(
     n: &NurbsCurve<3>,
     interval: Extent1d,
     p: Point3,

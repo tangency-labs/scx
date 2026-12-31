@@ -649,8 +649,9 @@ pub(crate) fn run(
     } else {
         DeferredRecords::Prove
     };
+    let whole = Whole::new(body);
     each_edge(
-        edges, res, scope, &by_edge, deferred, open, budget, stop, &mut out,
+        edges, &whole, scope, &by_edge, deferred, open, budget, stop, &mut out,
     )?;
     Ok(out)
 }
@@ -668,7 +669,7 @@ pub(crate) fn run_on(
     let none = BTreeMap::new();
     each_edge(
         edges,
-        body.resolution(),
+        &Whole::new(body),
         Scope::Full,
         &none,
         DeferredRecords::Prove,
@@ -680,11 +681,37 @@ pub(crate) fn run_on(
     Ok(out)
 }
 
+/// The body the edges are of, for what one of them asks of the whole.
+struct Whole<'a> {
+    body: &'a Brep,
+    /// [`Self::farthest`]'s answer.
+    farthest: OnceCell<[f64; 3]>,
+}
+
+impl<'a> Whole<'a> {
+    const fn new(body: &'a Brep) -> Self {
+        let farthest = OnceCell::new();
+        Self { body, farthest }
+    }
+
+    /// The largest coordinate of the body's vertices on each axis: a unit a vertex, once a check, and
+    /// only for an edge whose ends come within two zones of each other. `None` where the budget doesn't
+    /// reach.
+    fn farthest(&self, budget: &mut Budget) -> Option<[f64; 3]> {
+        if let Some(&at) = self.farthest.get() {
+            return Some(at);
+        }
+        budget.charge(self.body.vertices().len() as u64).ok()?;
+        let points = self.body.vertices().map(scx_brep::Vertex::point);
+        Some(*self.farthest.get_or_init(|| scx_brep::farthest(points)))
+    }
+}
+
 /// `edges`' questions in order, each getting an equal share of what is left of `budget`.
 #[allow(clippy::too_many_arguments)]
 fn each_edge(
     edges: Vec<Edge<'_>>,
-    res: Resolution,
+    whole: &Whole<'_>,
     scope: Scope,
     by_edge: &BTreeMap<EdgeId, Vec<&UseProof>>,
     deferred: DeferredRecords,
@@ -700,7 +727,7 @@ fn each_edge(
         let mut sub = Budget::new(share);
         let proofs = by_edge.get(&edge.id()).map_or(&[][..], Vec::as_slice);
         edge_gaps(
-            edge, res, scope, proofs, deferred, open, &mut sub, stop, out,
+            edge, whole, scope, proofs, deferred, open, &mut sub, stop, out,
         )?;
         // A share is at most what is left, so this charge fits.
         budget.record(sub.used().min(share));
@@ -962,7 +989,7 @@ const fn decide(allowance: f64) -> Aim {
 #[allow(clippy::too_many_arguments)]
 fn edge_gaps(
     edge: Edge<'_>,
-    res: Resolution,
+    whole: &Whole<'_>,
     scope: Scope,
     proofs: &[&UseProof],
     deferred: DeferredRecords,
@@ -972,6 +999,7 @@ fn edge_gaps(
     out: &mut Found,
 ) -> Result<(), CheckError> {
     let id = edge.id();
+    let res = whole.body.resolution();
     let re = reach(edge.accuracy(), res);
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         let v = edge.start();
@@ -1142,7 +1170,28 @@ fn edge_gaps(
             }),
         }
     }
-    degenerate(id, curve, interval, re, budget, out);
+    // An edge exactly the resolution long is one: the least length allows for its rounding (PF10945).
+    let start = curve.point(interval.min());
+    let chord = curve.point(interval.max()) - start;
+    let far = |t: f64| curve.point(t).distance(start) > 2.0 * re;
+    let least = if far(interval.max()) || far(interval.mid()) {
+        re
+    } else if let Some(at) = whole.farthest(budget) {
+        let ends = [edge.start(), edge.end()].map(scx_brep::Vertex::accuracy);
+        let known = scx_brep::ends_rounding(ends, res);
+        scx_brep::shortest_edge(res, re, chord, at, known)
+    } else {
+        if let Some(extent) = Bracket::new(0.0, f64::INFINITY) {
+            out.undecided.push(Undecided::DegenerateEdge {
+                edge: id,
+                extent,
+                allowed: Length::from_mm(re),
+                why: Why::Exhausted,
+            });
+        }
+        return Ok(());
+    };
+    degenerate(id, curve, interval, least, budget, out);
     Ok(())
 }
 
@@ -1519,7 +1568,7 @@ fn lift_gap(
     }
 }
 
-/// A curve edge no wider than its reach (74 Q5). Its diameter is bounded below by points and
+/// A curve edge no wider than `re`, the least it may be ([`scx_brep::shortest_edge`]; 74 Q5). Its diameter is bounded below by points and
 /// above by the farthest pair of piece boxes; a lower bound past the reach (every real edge)
 /// ends it at once.
 fn degenerate(

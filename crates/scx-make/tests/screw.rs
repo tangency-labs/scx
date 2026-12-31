@@ -1811,8 +1811,9 @@ fn a_wire_coils_full_check_bounds_its_seam_by_its_hulls() {
     let found = scx_check::check(&b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert_eq!(found.class, Class::Solid);
     assert!(found.list.is_empty(), "{:?}", found.list);
-    // The check's units: 450 711 with the interval evaluator's jets, 68 623 with the hulls.
-    assert!(found.spent.work < 150_000, "{}", found.spent.work);
+    // The check's units: 450 711 with the interval evaluator's jets, 68 623 with the hulls. Since then other
+    // searches have brought it to 143 657, and telling places the resolution apart (PF10945) to 151 856.
+    assert!(found.spent.work < 160_000, "{}", found.spent.work);
 }
 
 /// TG48 (solidcore #24205, `Meeting::decide_caps`): a coil of one turn whose end cap meets its

@@ -85,9 +85,9 @@ fn three_ways(name: &str, sheet: &Brep, w: f64, tol: f64, volume: impl Fn(f64) -
     assert!(found.is_empty(), "{name}:\n{}", found.join("\n"));
 }
 
-const SIZE: [f64; 3] = [40.0, 30.0, 12.0];
+pub(crate) const SIZE: [f64; 3] = [40.0, 30.0, 12.0];
 
-fn block_moved(w: f64) -> f64 {
+pub(crate) fn block_moved(w: f64) -> f64 {
     SIZE.iter().map(|s| s + 2.0 * w).product()
 }
 
@@ -136,7 +136,7 @@ fn faces_of_one_and_two_and_of_a_step_and_a_bore_do_so_too() {
 type Side = ([f64; 3], [f64; 3], [f64; 3], f64, f64, [f64; 3], f64);
 
 /// Six rectangles `gap` short of every edge of the block, their normals out of it or into it.
-fn six(gap: f64, out: bool) -> Vec<Brep> {
+pub(crate) fn six(gap: f64, out: bool) -> Vec<Brep> {
     let [a, b, c] = SIZE;
     let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
     let sides = [
@@ -166,7 +166,7 @@ fn six(gap: f64, out: bool) -> Vec<Brep> {
     sides.map(rect).into()
 }
 
-fn stitched(faces: &[Brep], within: f64) -> Brep {
+pub(crate) fn stitched(faces: &[Brep], within: f64) -> Brep {
     let refs: Vec<&Brep> = faces.iter().collect();
     with_cx(|cx| stitch_within(&refs, mm(within), Want::Closed, cx))
         .unwrap()

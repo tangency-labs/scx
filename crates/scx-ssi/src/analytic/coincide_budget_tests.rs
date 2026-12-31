@@ -16,8 +16,8 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Closed, Surface};
 
 use super::{
-    Beyond, Contact, Intersection, Places, Rims, ThinLens, intersect, intersect_lens_under,
-    intersect_unless_one, lens_by,
+    Beyond, Contact, Intersection, Places, Rims, ThinLens, coincident, intersect,
+    intersect_lens_under, intersect_unless_one, lens_by,
 };
 
 const SPANS: u32 = 75;
@@ -231,7 +231,7 @@ fn a_strip_at_the_end_of_one_surface_is_no_line_of_touch() {
                 &ae,
                 b,
                 &be,
-                acc,
+                coincident(res, acc[0], acc[1]),
                 res,
                 Rims::default(),
                 ThinLens::Touch,

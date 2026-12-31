@@ -508,7 +508,9 @@ impl Build<'_> {
         if turn.is_empty() {
             return Ok(());
         }
-        self.draft.turn_over(&doc, &turn).map_err(|e| match e {
+        // (it has nothing to say here: each face listed has both its sides in one shell)
+        let turned = self.draft.turn_over(&doc, &turn).map(|_| ());
+        turned.map_err(|e| match e {
             ReverseError::Pcurve(
                 TransformError::Pcurve { face, .. }
                 | TransformError::PcurveKind { face, .. }

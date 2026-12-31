@@ -68,6 +68,23 @@ fn a_round_takes_the_edges_at_the_points() {
     );
 }
 
+/// The outer edges of a face are one pick, its holes' rims left out (PF11176): the top's four, the
+/// bore's rim sharp.
+#[test]
+fn a_round_takes_the_outline_of_the_face_at_a_point() {
+    let k = 1.0 - core::f64::consts::FRAC_PI_4;
+    let square = 5.0 / 3.0 - core::f64::consts::FRAC_PI_2;
+    builds(
+        "let c = subtract(b, cylinder(frame([10.0, 10.0, -1.0], [0.0, 0.0, 1.0]), 3.0, 12.0));\n\
+         show(round(c, outline_at([[3.0, 3.0, 10.0]]), 1.0));",
+        4000.0 - 90.0 * core::f64::consts::PI - (80.0 * k - 4.0 * square),
+    );
+    refused(
+        "show(round(b, outline_at([[20.0, 3.0, 10.0]]), 1.0));",
+        "lab_pick_undecided",
+    );
+}
+
 #[test]
 fn a_pick_that_means_no_face_or_two_is_refused() {
     refused(

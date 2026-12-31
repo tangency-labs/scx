@@ -5,7 +5,7 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 122 (122 with a doc comment)
+**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 126 (126 with a doc comment)
 
 ### Entry-point functions
 
@@ -58,9 +58,12 @@
 | `Written::refusing_left_out` | `fn refusing_left_out(self) -> Result<Self, QifError>` | [write.rs](../../crates/scx-qif/src/write.rs) | This document, if nothing was left out of it. |
 | `Written::provenance` | `const fn provenance(&self) -> &Provenance` | [write.rs](../../crates/scx-qif/src/write.rs) | What in the text is not certified. |
 | `scx_qif::read::ActionMethod` | `struct ActionMethod` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | One definition in `ActionMethods`. |
+| `scx_qif::read::Calibration` | `struct Calibration` | [history.rs](../../crates/scx-qif/src/read/results/history.rs) | A calibration as reported, even if a date cannot be read. |
+| `scx_qif::read::CalibrationMaster` | `struct CalibrationMaster` | [history.rs](../../crates/scx-qif/src/read/results/history.rs) | The master named in one calibration, distinct from the instrument and the workpiece. |
 | `scx_qif::read::Characteristic` | `enum Characteristic` | [results.rs](../../crates/scx-qif/src/read/results.rs) | The two elements that lead from a measurement to its requirement. |
 | `scx_qif::read::Component` | `struct Component` | [results.rs](../../crates/scx-qif/src/read/results.rs) | A part that was measured (`ActualComponent`). |
-| `scx_qif::read::DeviceId` | `struct DeviceId` | [resources.rs](../../crates/scx-qif/src/read/results/resources.rs) | A device in this document's `MeasurementResources/MeasurementDevices`. |
+| `scx_qif::read::DeviceId` | `struct DeviceId` | [resources.rs](../../crates/scx-qif/src/read/results/resources.rs) | A device in this document's `MeasurementResources/MeasurementDevices`, keyed in `Results::devices`. |
+| `scx_qif::read::DeviceIssue` | `enum DeviceIssue` | [history.rs](../../crates/scx-qif/src/read/results/history.rs) | What could not be read on a device or one of its calibrations. |
 | `scx_qif::read::ExternalItem` | `struct ExternalItem<'a>` | [items.rs](../../crates/scx-qif/src/read/items.rs) | One measurement's requested external target and the result of checking it. |
 | `scx_qif::read::ItemDocument` | `struct ItemDocument` | [items.rs](../../crates/scx-qif/src/read/items.rs) | One supplied document's characteristic items, indexed by their local numbers. |
 | `ItemDocument::document` | `const fn document(&self) -> &Uuid` | [items.rs](../../crates/scx-qif/src/read/items.rs) | The document's own `QPId`. |
@@ -70,6 +73,7 @@
 | `scx_qif::read::Malformed` | `enum Malformed` | [error.rs](../../crates/scx-qif/src/read/error.rs) | What is wrong with an element. |
 | `Malformed::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-qif/src/read/error.rs) | The stable name of the cause. |
 | `scx_qif::read::Measurement` | `struct Measurement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | A measured characteristic. |
+| `scx_qif::read::MeasurementDevice` | `struct MeasurementDevice` | [history.rs](../../crates/scx-qif/src/read/results/history.rs) | One instrument in `Results::devices`. Its number is local to that document. Neither a model nor a serial number is used to join records. |
 | `scx_qif::read::Model` | `struct Model` | [model.rs](../../crates/scx-qif/src/read/model.rs) | A part read from a document. |
 | `scx_qif::read::ModelBody` | `struct ModelBody` | [model.rs](../../crates/scx-qif/src/read/model.rs) | A body read from a document. |
 | `scx_qif::read::NotRead` | `struct NotRead` | [document.rs](../../crates/scx-qif/src/read/document.rs) | An element that is not read. |
@@ -180,9 +184,12 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::Uuid` | `Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Written` | `Written` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::read::ActionMethod` | `ActionMethod` | [choices.rs](../../crates/scx-qif/src/read/plan/choices.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::Calibration` | `Calibration` | [history.rs](../../crates/scx-qif/src/read/results/history.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::CalibrationMaster` | `CalibrationMaster` | [history.rs](../../crates/scx-qif/src/read/results/history.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Characteristic` | `Characteristic` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Component` | `Component` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::DeviceId` | `DeviceId` | [resources.rs](../../crates/scx-qif/src/read/results/resources.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::DeviceIssue` | `DeviceIssue` | [history.rs](../../crates/scx-qif/src/read/results/history.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ExternalItem` | `ExternalItem` | [items.rs](../../crates/scx-qif/src/read/items.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ItemDocument` | `ItemDocument` | [items.rs](../../crates/scx-qif/src/read/items.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ItemResolution` | `ItemResolution` | [items.rs](../../crates/scx-qif/src/read/items.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
@@ -196,6 +203,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::read::MAX_WORK` | `MAX_WORK` | [tree.rs](../../crates/scx-qif/src/read/tree.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Malformed` | `Malformed` | [error.rs](../../crates/scx-qif/src/read/error.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Measurement` | `Measurement` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
+| `scx_qif::read::MeasurementDevice` | `MeasurementDevice` | [history.rs](../../crates/scx-qif/src/read/results/history.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::Model` | `Model` | [model.rs](../../crates/scx-qif/src/read/model.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::ModelBody` | `ModelBody` | [model.rs](../../crates/scx-qif/src/read/model.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
 | `scx_qif::read::NotRead` | `NotRead` | [document.rs](../../crates/scx-qif/src/read/document.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |

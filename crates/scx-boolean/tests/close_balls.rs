@@ -19,7 +19,7 @@ use core::f64::consts::PI;
 use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Contacts, Finding, Findings};
+use scx_check::{Contacts, Findings};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
@@ -739,39 +739,11 @@ fn placed(
     Ok((body, volume, full))
 }
 
-/// Whether all `full` holds is one finding: the two facing poles, the two points on the line of
-/// centres at `x` and 1e-5 past it, their distance measured to a few roundings of 1e-5 and not above the allowance.
-fn names_the_facing_poles(body: &Brep, full: &Findings, [x, y]: [f64; 2]) -> bool {
-    let [
-        Finding::VerticesWithinCoincidence {
-            a,
-            b,
-            distance,
-            allowed,
-        },
-    ] = full.list[..]
-    else {
-        return false;
-    };
-    let mut at = [a, b].map(|v| body.vertex(v).unwrap().point());
-    at.sort_by(|p, q| p.x.total_cmp(&q.x));
-    let poles = [x, x + 1e-5];
-    full.undecided.is_empty()
-        && at
-            .iter()
-            .zip(poles)
-            .all(|(p, x)| (p.y - y).hypot(p.z) < 1e-12 && (p.x - x).abs() < 1e-14)
-        && allowed.mm() == 1e-5
-        && distance.upper() <= allowed.mm()
-        && distance.lower() > 1e-5 - 1e-14
-}
-
 /// Two balls sunk into each other by the resolution, or a little more, a seam or a pole of either
 /// in the lens or away from it (PF6889). The balls cross in a circle of radius 7e-3, and nothing
 /// of one lies on the other between: the seam read as lying there gave the lens an edge of four
-/// fins, and the pole was refused. Every result is clean in the Full check but one: two poles
-/// facing each other exactly the resolution apart are two corners of the lens, stored a rounding
-/// less than the allowance apart, and the check names that pair and nothing else.
+/// fins, and the pole was refused. Every result is clean in the Full check, also where two poles
+/// face each other exactly the resolution apart: two corners of the lens, two places (D190).
 #[test]
 fn a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither() {
     let mut bad = Vec::new();
@@ -799,13 +771,7 @@ fn a_seam_or_a_pole_in_the_lens_of_two_balls_lies_on_neither() {
                     {
                         bad.push(format!("{tag}: {got} against {}", want(op, d)));
                     }
-                    let facing = depth == 1e-5 && (i, j) == (3, 3) && op == BooleanOp::Intersect;
-                    let as_known = if facing {
-                        names_the_facing_poles(&body, &full, [R - 1e-5, 0.0])
-                    } else {
-                        full.is_clean()
-                    };
-                    if !as_known {
+                    if !full.is_clean() {
                         bad.push(format!("{tag}: {full:?}").chars().take(400).collect());
                     }
                 }
@@ -839,7 +805,7 @@ fn a_thin_lens_does_not_depend_on_where_the_balls_stand() {
             let d = 2.0 * R - 1e-5;
             for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
                 let tag = format!("{y:e} {i} {j} {op:?}");
-                let (body, got, full) = match placed(two(d), y, op) {
+                let (_, got, full) = match placed(two(d), y, op) {
                     Ok(got) => got,
                     Err(e) => {
                         bad.push(format!("{tag}: {e}"));
@@ -851,13 +817,7 @@ fn a_thin_lens_does_not_depend_on_where_the_balls_stand() {
                 } else {
                     1e-8
                 };
-                let facing = (i, j) == (3, 3) && op == BooleanOp::Intersect;
-                let as_known = if facing {
-                    names_the_facing_poles(&body, &full, [R - 1e-5, y])
-                } else {
-                    full.is_clean()
-                };
-                if (got - want(op, d)).abs() > within || !as_known {
+                if (got - want(op, d)).abs() > within || !full.is_clean() {
                     bad.push(format!("{tag}: {got} {full:?}").chars().take(400).collect());
                 }
             }
@@ -914,20 +874,14 @@ fn a_seam_or_a_pole_in_a_thin_crescent_lies_on_neither() {
                     ),
                 ] {
                     let tag = format!("{y:e} {out:e} {i} {j} {what}");
-                    let (body, got, full) = match placed(pair, y, op) {
+                    let (_, got, full) = match placed(pair, y, op) {
                         Ok(got) => got,
                         Err(e) => {
                             bad.push(format!("{tag}: {e}"));
                             continue;
                         }
                     };
-                    let facing = out == 1e-5 && (i, j) == (3, 3) && what == "crescent";
-                    let as_known = if facing {
-                        names_the_facing_poles(&body, &full, [R, y])
-                    } else {
-                        full.is_clean()
-                    };
-                    if (got - want).abs() > within || !as_known {
+                    if (got - want).abs() > within || !full.is_clean() {
                         let line = format!("{tag}: {got} against {want}, {full:?}");
                         bad.push(line.chars().take(400).collect());
                     }

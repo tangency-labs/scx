@@ -24,6 +24,8 @@ use scx_num::interval::{Ivl, cmax, cmin};
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 
+use crate::blend::section::{RESTS, SHARE, WHOLE_AT};
+
 /// The coefficients held: `sigma^0` to `sigma^5`. The cubic Hermite remainder reads the
 /// fourth over a span, bounded from the ends' series and the last over the span (row
 /// `BL7n-tm`).
@@ -112,6 +114,56 @@ impl Ser {
             out.c[0] = out.c[0] + fk;
         }
         out
+    }
+
+    /// [`section::share`](crate::blend::section) of the series; `None` where it is none for certain, or
+    /// under the rounding of 1 with all its coefficients. Its pieces join with four continuous
+    /// derivatives, so where the run holds a joint the fifth is bounded by the hull of both pieces'.
+    pub(super) fn share(self) -> Option<Self> {
+        let x = self.scaled(Ivl::from(1.0 / WHOLE_AT));
+        let v = x.value();
+        if v.hi <= 0.0
+            || x.c
+                .iter()
+                .take(x.n)
+                .all(|c| -RESTS <= c.lo && c.hi <= RESTS)
+        {
+            return None;
+        }
+        // the Taylor coefficients of each piece the value may lie on
+        let mut f: Option<[Ivl; K]> = None;
+        let mut join = |g: [Ivl; K]| {
+            f = Some(match f {
+                None => g,
+                Some(mut f) => {
+                    for (a, b) in f.iter_mut().zip(g) {
+                        *a = a.hull(b);
+                    }
+                    f
+                }
+            });
+        };
+        if v.lo <= RESTS {
+            join([zero(); K]);
+        }
+        if v.hi > 1.0 {
+            join(core::array::from_fn(|k| {
+                Ivl::from(f64::from(u8::from(k == 0)))
+            }));
+        }
+        let (lo, hi) = (cmax(v.lo, 0.0), cmin(v.hi, 1.0));
+        if lo <= hi {
+            let at = Ivl::new(lo, hi);
+            // coefficient k: the sum over the powers p of a_p C(p, k) at^(p - k)
+            join(core::array::from_fn(|k| {
+                let mut sum = zero();
+                for (&a, p) in SHARE.iter().zip(5_usize..10).rev() {
+                    sum = sum * at + Ivl::from(a * scx_algo::bernstein::binomial(p, k));
+                }
+                (k..5).fold(sum, |x, _| x * at)
+            }));
+        }
+        Some(x.compose(f?))
     }
 
     /// `1 / self`: whole where the value may hold zero.

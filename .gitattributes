@@ -9,3 +9,9 @@ docs/05-status.md merge=sampled-ledger
 crates/scx-check/tests/data/*.scx.txt text eol=lf
 # Saved nets are compared with what is written, byte for byte.
 crates/scx-step/tests/data/nets_v1.txt text eol=lf
+# 0.5.0's own bodies, compared with what is written, byte for byte.
+crates/scx-blend/tests/data/smooth_v38_*.txt text eol=lf
+crates/scx-blend/tests/data/smooth_v38_*.bin binary
+# The same for the version that brought format 40.
+crates/scx-blend/tests/data/smooth_v40_*.txt text eol=lf
+crates/scx-blend/tests/data/smooth_v40_*.bin binary

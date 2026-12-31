@@ -1,12 +1,15 @@
 // Written for solidcorex. Apache-2.0.
 //! The three independent resource references of a reading (QIF 3.0, issue 2426).
 
-use super::{At, BTreeMap, BTreeSet, ReadError, Reader, Skipped, Tree, Work, id};
+use super::{
+    At, BTreeMap, BTreeSet, MeasurementDevice, ReadError, Reader, Skipped, Tree, Work, id,
+};
 use crate::read::tree::xml_space;
 use crate::read::xml;
 
-/// A device in this document's `MeasurementResources/MeasurementDevices`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A device in this document's `MeasurementResources/MeasurementDevices`, keyed in
+/// [`Results::devices`](super::Results::devices).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DeviceId(pub u32);
 
 /// A traceability in this document's `ManufacturingProcessTraceabilities`.
@@ -97,36 +100,41 @@ pub(super) fn is_device(name: &str) -> bool {
     )
 }
 
-/// Whether the element `name` in `parent` is one of the three links or a target of theirs, or
-/// what is read of a study, down to its status word. A no-break space is part of what these say,
-/// so with one a number or a word is none.
+/// Only XML white space may surround a link, a target number, a study's status word
+/// or a calibration date. The device and master strings keep even that white space, but for the
+/// device's name, a token.
 pub(super) fn is_exact(parent: &str, name: &str) -> bool {
     match parent {
         "MeasurementDeviceIds" | "ResultsIds" => name == "Id",
         "StatisticalStudiesResults"
         | "StatisticalStudyPlans"
         | "SimpleStudyResults"
-        | "SimpleStudyPlan" => true,
+        | "SimpleStudyPlan"
+        | "Calibration"
+        | "CalibrationMaster" => true,
         "Status" => name == "StatsEvalStatusEnum",
         "MeasurementDevices" => is_device(name),
         "ManufacturingProcessTraceabilities" => name == "ManufacturingProcessTraceability",
-        _ => name == "ManufacturingProcessId",
+        _ => {
+            name == "ManufacturingProcessId"
+                || (super::history::device_field(name) && is_device(parent))
+        }
     }
 }
 
-/// How many QIF elements of the document have each number that a link asks for: one, or two for
-/// any more.
+/// How many QIF elements have each device number or number a link asks for, up to two.
 pub(super) struct Numbers(BTreeMap<u32, u8>);
 
 impl Numbers {
     /// Counts them in one more pass over the text, for the tree holds only what the results are
-    /// read from. A document without links takes none.
+    /// read from. A document without devices or local links takes none.
     pub(super) fn count(tree: &Tree<'_>, nodes: usize) -> Result<Self, ReadError> {
-        let links = tree.exact().filter(|e| {
-            matches!(e.name(), "Id" | "ManufacturingProcessId" | "StudyId")
-                && e.given("xId").is_none()
+        let numbers = tree.exact().filter_map(|e| match e.name() {
+            "Id" | "ManufacturingProcessId" | "StudyId" if e.given("xId").is_none() => id(e.text()),
+            kind if is_device(kind) => e.number(),
+            _ => None,
         });
-        let mut found: BTreeMap<_, _> = links.filter_map(|e| Some((id(e.text())?, 0))).collect();
+        let mut found: BTreeMap<_, _> = numbers.map(|number| (number, 0)).collect();
         if found.is_empty() {
             return Ok(Self(found));
         }
@@ -163,7 +171,7 @@ pub(super) struct Tables {
     /// is read, but has not the number a link asks for.
     pub(super) reports: BTreeSet<u32>,
     /// The documents of `ExternalQIFReferences`, by the same rule.
-    listed: BTreeSet<u32>,
+    pub(super) listed: BTreeSet<u32>,
     /// The simple study plans, which a study names.
     pub(super) study_plans: BTreeSet<u32>,
     numbers: Numbers,
@@ -173,7 +181,12 @@ pub(super) struct Tables {
 }
 
 impl Tables {
-    pub(super) fn read(root: At<'_, '_>, numbers: Numbers, most: usize) -> Self {
+    pub(super) fn read(
+        root: At<'_, '_>,
+        numbers: Numbers,
+        most: usize,
+        devices: &mut BTreeMap<DeviceId, MeasurementDevice>,
+    ) -> Self {
         let section = |name: &'static str| {
             root.children()
                 .filter(move |e| e.name() == name)
@@ -181,7 +194,18 @@ impl Tables {
         };
         let [resources, traceabilities, statistics] = SECTIONS;
         // Of the resources only `MeasurementDevices` is kept.
-        let devices = section(resources).flat_map(At::children);
+        // Keep ambiguous numbers for link diagnostics, but never choose a history for one.
+        let mut targets = BTreeSet::new();
+        for device in section(resources).flat_map(At::children) {
+            if is_device(device.name())
+                && let Some(number) = device.number()
+            {
+                targets.insert(number);
+                if numbers.of(number) == 1 {
+                    devices.insert(DeviceId(number), MeasurementDevice::read(device));
+                }
+            }
+        }
         let processes = section(traceabilities);
         let reports = section("Results")
             .filter(|e| e.name() == "MeasurementResultsSet")
@@ -190,10 +214,7 @@ impl Tables {
             .filter(|e| e.name() == "StatisticalStudyPlans")
             .flat_map(At::children);
         Self {
-            devices: devices
-                .filter(|e| is_device(e.name()))
-                .filter_map(At::number)
-                .collect(),
+            devices: targets,
             processes: processes
                 .filter(|e| e.name() == "ManufacturingProcessTraceability")
                 .filter_map(At::number)

@@ -130,12 +130,10 @@ fn mirrored_and_cut(used: &[usize], modes: &[Proofs], scale: f64) {
     }
 }
 
-/// Sampled proofs only: the exact ones refuse this join for a foot edge's span that ends 1e-5 past
-/// the edge, with or without the search.
 #[test]
 fn a_mirrored_loft_of_six_sections_is_joined_and_cut_without_a_search_along_its_straight_sides() {
     for scale in [1.0, 0.1] {
-        mirrored_and_cut(&[0, 1, 2, 3, 4, 5], &[Proofs::Sample], scale);
+        mirrored_and_cut(&[0, 1, 2, 3, 4, 5], &[Proofs::Prove, Proofs::Sample], scale);
     }
 }
 

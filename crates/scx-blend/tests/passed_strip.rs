@@ -18,6 +18,7 @@ use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 
+use crate::climbing_bore::{Shape, faultless};
 use crate::sc::{
     arc, block, cut, cylinder, edge_at, extrude_in, frame, line, mm, round, sound, vol, with_cx,
 };
@@ -206,14 +207,33 @@ fn a_round_past_the_strip_of_a_net_is_the_one_without_it() {
 
 /// The strip is widest at the tunnel's side, `tan 3` deep; there the wall and the side stand 93
 /// degrees apart, so the ball's contact is `r / tan 46.5` from the rim. A radius that brings it
-/// past the crease rolls past the strip, a smaller one touches the strip and is not rolled.
+/// past the crease rolls past the strip. A smaller one touches the strip and turns there into the
+/// round ahead (row `PF12455`): what it takes is the integral of [`Shape`], this tunnel's own
+/// numbers from its circle's middle.
 #[test]
-fn a_ball_that_touches_the_strip_is_not_rolled_past_it() {
+fn a_ball_that_touches_the_strip_turns_there_into_the_round_ahead() {
     let least = tan(3.0) * tan(46.5);
     rolls_past(AHEAD, 1.01 * least);
+    let shape = Shape {
+        radius: 3.0,
+        climb: tan(AHEAD.ahead),
+        lean: tan(3.0),
+        turn: 2.0,
+        near: 0.8,
+        far: 5.0,
+        bottom: -1.2,
+        top: 3.8,
+    };
+    assert!((shape.limit() - least).abs() < 1e-12);
     let b = tunnel(AHEAD, false, true);
     for r in [0.99 * least, 0.5 * least] {
-        assert!(rounded(&b, near(AHEAD, true), r).is_err(), "r {r}");
+        let got = round(&b, &chain(&b, near(AHEAD, true)), r).unwrap();
+        faultless("rounded", &got);
+        let (took, want) = (vol(&b) - vol(&got), shape.taken(r));
+        assert!(
+            (took - want).abs() < 3e-4 * want,
+            "r {r}: takes {took}, not {want}"
+        );
     }
 }
 

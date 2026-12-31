@@ -667,8 +667,8 @@ fn an_arc_a_hair_past_a_fold_halves_the_sheet() {
     }
 }
 
-/// A face's box with a side no longer than the resolution's zone is refused by name
-/// (PF2810), on a plane and on a cylinder; one just past the zone is made.
+/// A face's box with a side shorter than the resolution's zone is refused by name
+/// (PF2810), on a plane and on a cylinder; one the zone long is made (PF10945).
 #[test]
 fn a_box_thinner_than_the_resolution_is_refused() {
     let zone = Document::default().resolution().zone().mm();
@@ -677,8 +677,9 @@ fn a_box_thinner_than_the_resolution_is_refused() {
         Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap(),
     );
     with_cx(|cx| {
-        for s in [&plane, &cyl] {
-            for (du, dv) in [(0.5 * zone, 10.0), (10.0, 0.5 * zone), (zone, 10.0)] {
+        // a cylinder's `u` runs 0.9003 of its arc there, so its box is 1.08e-5 wide on the wall
+        for (s, stays) in [(&plane, zone), (&cyl, 1.2 * zone)] {
+            for (du, dv) in [(0.5 * zone, 10.0), (10.0, 0.5 * zone), (0.99 * zone, 10.0)] {
                 let b = Extent2d::from_bounds(0.0, 0.0, du, dv).unwrap();
                 let e = face(s, &Bound::Box(b), cx).map(|_| ()).unwrap_err();
                 assert!(
@@ -686,7 +687,7 @@ fn a_box_thinner_than_the_resolution_is_refused() {
                     "{du} x {dv}: {e:?}"
                 );
             }
-            let b = Extent2d::from_bounds(0.0, 0.0, 2.0 * zone, 10.0).unwrap();
+            let b = Extent2d::from_bounds(0.0, 0.0, stays, 10.0).unwrap();
             let made = face(s, &Bound::Box(b), cx).unwrap();
             let found = scx_check::check(&made.body, cx, Scope::Full).unwrap();
             assert!(

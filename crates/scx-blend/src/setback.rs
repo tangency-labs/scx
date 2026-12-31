@@ -1898,6 +1898,9 @@ pub fn open_scale(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<ScaleSearch, HoleError> {
+    // read once, for every scale of the search
+    let asks = &*crate::touching::as_balls(asks, budget, stop)
+        .map_err(|e| HoleError::Setback(e.into()))?;
     // the argument is of straight rails: on a net they may bend, and nothing is proved
     let monotone = if general::takes(body, plan, corner) {
         Monotone::unproven()

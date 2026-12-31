@@ -396,7 +396,12 @@ pub(crate) struct Meter {
 
 impl Meter {
     /// The caller's limit, `spent` already charged to it.
-    fn new(cx: &Cx<'_>, spent: u64, hard: bool, wall: Option<FaceId>) -> Result<Self, InsertError> {
+    pub(crate) fn new(
+        cx: &Cx<'_>,
+        spent: u64,
+        hard: bool,
+        wall: Option<FaceId>,
+    ) -> Result<Self, InsertError> {
         let mut budget = cx.budget();
         budget.charge(spent)?;
         Ok(Self { budget, hard, wall })
@@ -2293,26 +2298,31 @@ fn slot_read(i: usize, slots: usize, m: &mut Meter, cx: &mut Cx<'_>) -> Result<(
     Ok(())
 }
 
-/// Whether an entity with the origins `from` (`None`: one that was there before) is new, none of them being
-/// `own`, one of its kind. The origins are paid for before they are read.
+/// Whether the entity `id` with the origins `from` (`None`: one that was there before, its own origin) is to
+/// be taken for new, none of them being `own`, one of its kind that stays. The origins are paid for before
+/// they are read.
 fn is_new(
+    id: Origin,
     from: Option<&scx_brep::Origins>,
     own: impl Fn(&Origin) -> bool,
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
     let Some(from) = from else {
-        return Ok(false);
+        return Ok(!own(&id));
     };
     m.pay(from.as_slice().len() as u64, cx)?;
     Ok(!from.iter().any(own))
 }
 
+/// Edges and vertices of the part as it was given that are taken for a route's own: what they bounded is gone.
+pub(crate) type Gone = (BTreeSet<EdgeId>, BTreeSet<VertexId>);
+
 /// `body` with the ends of the fills within their openings taken out again: for each of `caps`, planes (a
 /// point and the normal) and the column the fill was of, the faces either side of each edge that lies on such
 /// a plane and on or in that column merged where they lie on one surface, and the curves parted there
 /// joined. Only what is not the part's own by `changes`, all that was done to the part so far from the part as
-/// it was given: a line drawn on it stays, level with a fill's end or on it (row `PF12375`). A division that
+/// it was given but for `gone`: a line drawn on it stays, level with a fill's end or on it (row `PF12375`). A division that
 /// does not merge or join stays too, so the part's edges are not counted on to be as many as before.
 /// `None` where nothing merges or the draft does not finish.
 ///
@@ -2321,10 +2331,11 @@ fn is_new(
 /// A spent balance or a stop, looked at in every walk and before each merge and each join.
 // perf: PF12375: a point of each new edge and vertex on such a plane is classified against the column; a
 // merge or a join passes over the tables, which is paid before it is made
-fn caps_merged(
+pub(crate) fn caps_merged(
     body: &Brep,
     caps: &[(&[(Point3, Vec3)], &Brep)],
     changes: &Changes,
+    gone: &Gone,
     near: f64,
     m: &mut Meter,
     cx: &mut Cx<'_>,
@@ -2347,8 +2358,8 @@ fn caps_merged(
             if !(on(planes, e.start().point()) && on(planes, e.end().point())) {
                 continue;
             }
-            let own = |o: &Origin| matches!(o, Origin::Edge(_));
-            if !is_new(changes.edges.origins(id), own, m, cx)? {
+            let own = |o: &Origin| matches!(o, Origin::Edge(e) if !gone.0.contains(e));
+            if !is_new(Origin::Edge(id), changes.edges.origins(id), own, m, cx)? {
                 continue;
             }
             let Some(mid) = edge_middle(body, id).filter(|p| on(planes, *p)) else {
@@ -2384,9 +2395,9 @@ fn caps_merged(
             let Some(v) = body.vertex(id).filter(|_| !held.contains(&id)) else {
                 continue;
             };
-            let own = |o: &Origin| matches!(o, Origin::Vertex(_));
+            let own = |o: &Origin| matches!(o, Origin::Vertex(v) if !gone.1.contains(v));
             if on(planes, v.point())
-                && is_new(changes.vertices.origins(id), own, m, cx)?
+                && is_new(Origin::Vertex(id), changes.vertices.origins(id), own, m, cx)?
                 && m.class(column, v.point(), cx)?
                     .is_some_and(|c| c != OUTSIDE)
             {
@@ -2474,7 +2485,55 @@ pub(crate) fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(B
     draft.finish(cx.doc).ok()
 }
 
-/// The edges of `body` through `p`: on each of the edge's faces and within `tol` of the
+/// The edges of a body with the faces beside each, gathered once for the reads of [`edges_through`].
+pub(crate) struct Beside(Vec<(EdgeId, Vec<FaceId>)>);
+
+impl Beside {
+    /// The edges, in the order of their ids.
+    pub(crate) fn edges(&self) -> impl ExactSizeIterator<Item = EdgeId> {
+        self.0.iter().map(|(e, _)| *e)
+    }
+}
+
+/// The edges of `body` that have a face, in the order of their ids: every slot, a deleted edge's too, and
+/// every fin is paid for before it is read.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn edges_beside(body: &Brep, cx: &mut Cx<'_>) -> Result<Beside, InsertError> {
+    let mut budget = cx.budget();
+    let mut read = || {
+        let slots = body.edge_slots();
+        let mut out = Vec::new();
+        for i in 0..slots {
+            if i.is_multiple_of(SLOTS) {
+                crate::opposite::pay(&mut budget, cx.stop, SLOTS.min(slots - i))?;
+            }
+            let id = EdgeId::from_raw(u32::try_from(i).unwrap_or(u32::MAX));
+            let Some(edge) = body.edge(id) else { continue };
+            let (mut faces, mut held) = (Vec::new(), BTreeSet::new());
+            for (k, f) in edge.fins().enumerate() {
+                if k.is_multiple_of(SLOTS) {
+                    let left = edge.fins().len() - k;
+                    crate::opposite::pay(&mut budget, cx.stop, SLOTS.min(left))?;
+                }
+                if held.insert(f.face) {
+                    faces.push(f.face);
+                }
+            }
+            if !faces.is_empty() {
+                out.push((id, faces));
+            }
+        }
+        Ok(Beside(out))
+    };
+    let got = read();
+    cx.scratch.note_charged(budget.used());
+    got
+}
+
+/// The edges of `body`, `edges` with their faces, through `p`: on each of the edge's faces and within `tol` of the
 /// edge itself (the pin's `edges_through`): of two spans of one curve between the same two
 /// faces, only the span holding `p`. Of those, the edges that run along `along`, the
 /// direction there of the edge `p` was read on, to the angle a chain runs on over
@@ -2482,8 +2541,8 @@ pub(crate) fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(B
 /// the edge meant (row PF7104: a rim's middle at the top of its wall's seam).
 pub(crate) fn edges_through(
     body: &Brep,
-    p: Point3,
-    along: Vec3,
+    edges: &Beside,
+    (p, along): (Point3, Vec3),
     tol: f64,
     over: Option<FaceId>,
     cx: &mut Cx<'_>,
@@ -2503,14 +2562,14 @@ pub(crate) fn edges_through(
     };
     let mut budget = cx.budget();
     let mut out = Vec::new();
-    let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
-    for e in ids {
-        let faces = faces_of(body, e);
-        if faces.is_empty() {
-            continue;
+    for (e, faces) in &edges.0 {
+        let e = *e;
+        if let Err(end) = crate::opposite::pay(&mut budget, cx.stop, 1) {
+            cx.scratch.note_charged(budget.used());
+            return Err(end);
         }
         let mut on = true;
-        for f in faces {
+        for &f in faces {
             let read = face_contains(body, f, p, &mut budget, cx.stop);
             // a defect put in this read on the round over an opening (the tests)
             #[cfg(test)]
@@ -3479,11 +3538,12 @@ fn built(
     // each filled edge with the pick found on it
     let mut found_by: Vec<(EdgeId, EdgeId)> = Vec::new();
     let over = m.hard_wall();
-    for &(pick, (mid, along)) in &mids {
+    let beside = m.run(cx, |cx| edges_beside(&filled, cx), |_| 0)??;
+    for &(pick, at_mid) in &mids {
         let tolerance = near_by(pick);
         let Some(through) = m.run(
             cx,
-            |cx| edges_through(&filled, mid, along, tolerance, over, cx),
+            |cx| edges_through(&filled, &beside, at_mid, tolerance, over, cx),
             |_| 0,
         )??
         else {
@@ -3696,7 +3756,9 @@ fn built(
         .collect();
     if !caps.is_empty() {
         let so_far = composed(&changes, cuts.as_ref(), &out, m, cx)?;
-        if let Some((merged, merge_changes)) = caps_merged(&out, &caps, &so_far, near, m, cx)? {
+        if let Some((merged, merge_changes)) =
+            caps_merged(&out, &caps, &so_far, &Gone::default(), near, m, cx)?
+        {
             cuts = Some(match cuts {
                 Some(c) => c.then_by(merge_changes, &merged, |o| o, |n| m.pay(n as u64, cx))?,
                 None => merge_changes,
@@ -5089,8 +5151,9 @@ pub(crate) mod tests {
             let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let mut m = Meter::new(cx, 0, false, None).unwrap();
             let step = stop_at.map(|k| fail_after(&stop, ("pay", k)));
-            let got = composed(changes, None, body, &mut m, cx)
-                .and_then(|so_far| caps_merged(body, &caps, &so_far, 1e-6, &mut m, cx));
+            let got = composed(changes, None, body, &mut m, cx).and_then(|so_far| {
+                caps_merged(body, &caps, &so_far, &Gone::default(), 1e-6, &mut m, cx)
+            });
             let not_reached = step.is_some_and(|s| s.waits());
             (got, m.used(), not_reached)
         };

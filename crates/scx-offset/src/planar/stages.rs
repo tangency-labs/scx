@@ -19,6 +19,8 @@
 //! the same distance (`super::grows`). What a gap that closes leaves is then nothing, for good. Where faces
 //! go by distances of their own a stage would give a face that is only passed, a void's floor under a
 //! floor pushed down, a place of its own to go on from.
+//! A body walled outward with a face that stands is one that only grows, too (`super::in_stages`, row
+//! PF11527).
 //!
 //! **So** the move is made in one go where no loop has two contacts that matter to each other, and
 //! is otherwise split (`join.rs`, `staged`) between the first one and the second, the body cleaned
@@ -28,7 +30,8 @@
 //! show at their ends). Then the split is that moment itself: there the closed part has no width left.
 //!
 //! What neither sees would leave a face of the result that looks the other way from the one that moved there.
-//! No such result is given (`Soup::faces_on`): the move is refused by name.
+//! No such result of a move of the whole body is given (`Soup::faces_on`): the move is refused by name.
+//! Beside a face that stands, such a face may be right, and it is given.
 //!
 //! **The contacts are exact events.** Every corner is the meet of three planes that keep their
 //! directions, so it goes on a straight line, evenly, and every edge keeps its direction. A corner

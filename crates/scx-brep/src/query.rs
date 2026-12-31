@@ -1042,7 +1042,7 @@ impl<S: Stage> Face<'_, S> {
         p: Point2,
         mut charge: impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Option<UvSide>, E> {
-        Boundary::of(self.rec).side_by(self.rec, p, &mut charge)
+        Boundary::of(self.rec).side_by(self.rec, p, None, &mut charge)
     }
 }
 
@@ -1069,7 +1069,7 @@ impl<'a, S: Stage> Face<'a, S> {
         cell: Extent2d,
         mut charge: impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Option<UvSide>, E> {
-        Boundary::of(self.rec).side_cell_by(self.rec, cell, &mut charge)
+        Boundary::of(self.rec).side_cell_by(self.rec, cell, None, &mut charge)
     }
 
     /// [`Face::side_of_cell`] (and [`Face::contains_uv`]) for many cells and points, the
@@ -1104,6 +1104,36 @@ impl CellSides<'_> {
     /// asked near one stretch of the boundary halve the same pieces down the same ranges.
     pub fn side_of_point(&mut self, p: Point2) -> Option<UvSide> {
         Boundary::of(self.rec).side_kept(self.rec, p, Some(&mut self.kept))
+    }
+
+    /// [`CellSides::side_of`] for a caller that pays for it or may stop it: `charge` is told before each
+    /// step of the look what it comes to, and the answer is the same. An enclosure kept from an earlier
+    /// query is charged like a new one.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn side_of_by<E>(
+        &mut self,
+        cell: Extent2d,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        let kept = Some(&mut self.kept);
+        Boundary::of(self.rec).side_cell_by(self.rec, cell, kept, &mut charge)
+    }
+
+    /// [`CellSides::side_of_point`], paid for as [`CellSides::side_of_by`] is.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn side_of_point_by<E>(
+        &mut self,
+        p: Point2,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        let kept = Some(&mut self.kept);
+        Boundary::of(self.rec).side_by(self.rec, p, kept, &mut charge)
     }
 
     /// Whether these are the queries of `face` (the same face record).

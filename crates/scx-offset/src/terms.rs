@@ -2664,20 +2664,24 @@ mod tests {
             bends > 0 && charged == 0 && noted == bends,
             "{bends} {charged} {noted}"
         );
-        let all = count(&mut |cx| {
+        // all of it is told with the shell, and none is left as in no report
+        let mut told = 0;
+        let (_, left) = count(&mut |cx| {
             let made =
                 crate::shell::hollow(&body, &ends, mm(-2.0), crate::join::Join::Extend, None, cx);
-            assert!(made.is_ok());
+            let Report { work, .. } = made.unwrap().report;
+            told = work;
         });
-        let last = count(&mut |cx| {
-            assert!(run(&mut Budget::unlimited(), cx).unwrap().is_some());
-        });
-        let before = (all.0 - last.0).max(all.1 - last.1 - bends) + bends;
-        let short = shell(need + before - 1);
+        assert!(
+            told >= need + bends && left == 0,
+            "{told} {need} {bends} {left}"
+        );
+        let short = shell(told - 1);
         assert!(
             matches!(&short, Err(e) if e.kind() == ErrorKind::Exhausted),
-            "{need} {before} {bends}: {short:?}"
+            "{told} {need} {bends}: {short:?}"
         );
+        assert!(shell(told).is_ok(), "{told} {need} {bends}");
 
         let stop = Stop::new();
         stop.set();
