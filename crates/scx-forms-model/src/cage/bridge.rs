@@ -31,28 +31,29 @@
 //! against the way between the two straight strands there. At a `blend` of 0 the two ways are the
 //! same, so a smaller `blend` always helps.
 //!
-//! **Rings that a twist draws together are refused too.** A pairing shifted by half a turn leads
-//! every strand to the other side of the axis. Between equal openings all of them meet halfway, in
-//! one point; between unequal ones they pass each other closely. A pairing turned by the angle `a`
-//! leaves the ring halfway `cos(a/2)` times as wide as the openings: 0.71 for a square shifted by
-//! one corner, 0.5 for a triangle. A ring on which two strands are nearer to each other than a
-//! tenth of the width without a twist is refused. That is a turn of more than 168 degrees, so no
-//! pairing but one close to half a turn is lost. The width without a twist is the distance of the
-//! two strands on the one opening going over evenly into that on the other.
+//! **Strands that a twist leads across each other are refused too**, also where they meet between
+//! two rings. The faces of a row run straight from ring to ring, and so do the strands on them. So
+//! the way from a strand to the one beside it is followed along each row, from the first opening
+//! over the rings to the second, and measured against the width without a twist: the distance of
+//! the two strands on the one opening going over evenly into that on the other. Where it is a tenth
+//! of that or less, the two are taken as meeting. The number of rows doesn't matter for this.
 //!
-//! Half a turn between equal openings has no ring halfway where the number of rows is odd. With
-//! straight strands the middle rings of `n` rows are `1/n` as wide as the openings, so up to nine
-//! rows are built; at a `blend` of 1, where the rings keep further from the middle, up to thirteen.
-//! The strands still cross between two rings. Less twist helps, another number of rows only hides
-//! it.
+//! A pairing shifted by half a turn leads every strand to the other side of the axis, and all of
+//! them meet in one point: halfway between equal openings, nearer the smaller one between unequal
+//! ones. A pairing turned by the angle `a` brings straight strands to `cos(a/2)` of the width: 0.71
+//! for a square shifted by one corner, 0.5 for a triangle. So a tenth is a turn of about 168
+//! degrees, and no pairing but one close to half a turn is lost.
 //!
-//! In a handle, which leaves a wall and comes back to it, the straight strands cross halfway as
-//! well, but the outer ones rise higher than the inner ones. So where the straight strands are
-//! that close, only the distance of the strands themselves counts, not the way they point. That is
-//! right for openings of the same width that look the same way to within about 11 degrees, and a
-//! little less for unequal ones. Where they lean further toward each other or apart, the straight
-//! strands say little about which strand belongs outside, and a good handle can still be refused
-//! as turned inside out. A smaller `blend` may help there.
+//! In a handle, which leaves a wall and comes back to it, the straight strands cross as well, but
+//! the outer ones rise higher than the inner ones. So a bridge is only refused as crossing where
+//! both the straight strands and the strands themselves meet. A single row has no ring that could
+//! rise: a handle needs two rows or more.
+//!
+//! On a ring where the straight strands are that close, the way they point says nothing, and only
+//! the distance counts. That is right for handles between openings of the same width that look the
+//! same way to within about 11 degrees, and a little less for unequal ones. Where they lean further
+//! toward each other or apart, the straight strands say little about which strand belongs outside,
+//! and a good handle can still be refused as turned inside out. A smaller `blend` may help there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,8 +71,8 @@ pub const MAX_STRANDS: usize = 1024;
 /// the coordinates alone leaves more than nothing.
 const CANCELLED: f64 = 1e-6;
 
-/// Two strands are drawn together where they are at most this part of their distance without a
-/// twist apart: a turn of more than 168 degrees (see the module text).
+/// Two strands meet where they are at most this part of their distance without a twist apart: for
+/// straight ones a turn of more than 168 degrees (see the module text).
 const DRAWN_TOGETHER: f64 = 0.1;
 
 /// Two strands start or end in one point where they are at most this part of the longer one's
@@ -96,7 +97,7 @@ const ROUNDING: f64 = 1e-14;
 /// `rows` outside 1..=[`MAX_ROWS`], `blend` outside 0..=1, no strand or more than
 /// [`MAX_STRANDS`], a cage over its budget, an index with no point, a point not finite or
 /// outside the coordinate budget, a ring that would leave that budget or turn
-/// over, and one on which a twist draws two strands beside each other together.
+/// over, and two strands beside each other that a twist leads together, on a ring or between two.
 pub fn bridge_rings(
     points: &[Point3],
     faces: &[Vec<usize>],
@@ -133,21 +134,22 @@ pub fn bridge_rings(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let beside = beside(&ends, strands);
-    (1..rows)
+    let rings = (1..rows)
         .map(|row| {
             let t = row as f64 / rows as f64;
-            let ring = curves.iter().map(|c| bounded(c.at(t)));
-            let ring = ring.collect::<Result<Vec<_>>>()?;
-            for &[a, b] in &beside {
-                let (Some(one), Some(other)) = (curves.get(a), curves.get(b)) else {
-                    continue;
-                };
-                one.beside(other, place(&ring, b)? - place(&ring, a)?, t)?;
-            }
-            Ok(ring)
+            curves.iter().map(|c| bounded(c.at(t))).collect()
         })
-        .collect()
+        .collect::<Result<Vec<Vec<_>>>>()?;
+    for [a, b] in beside(&ends, strands) {
+        let (Some(one), Some(other)) = (curves.get(a), curves.get(b)) else {
+            continue;
+        };
+        let ways = rings
+            .iter()
+            .map(|ring| Ok(place(ring, b)? - place(ring, a)?));
+        one.beside(other, &ways.collect::<Result<Vec<_>>>()?)?;
+    }
+    Ok(rings)
 }
 
 /// One strand's cubic: where it starts, its chord and its two end tangents.
@@ -171,30 +173,68 @@ impl Strand {
         self.start + self.chord * t
     }
 
-    /// Whether `way`, from here to the strand `other` beside this one, may be on the ring at `t`.
-    fn beside(&self, other: &Self, way: Vec3, t: f64) -> Result<()> {
+    /// Whether the strand `other` may be beside this one, where `ways` lead from here to it on
+    /// the rings, which divide both evenly.
+    fn beside(&self, other: &Self, ways: &[Vec3]) -> Result<()> {
         let from_origin = |s: &Self| s.start.to_vec().length() + s.chord.length();
         let nothing = MEETING * self.chord.length().max(other.chord.length())
             + ROUNDING * from_origin(self).max(from_origin(other));
         let straight = |t: f64| other.straight(t) - self.straight(t);
-        let untwisted = (1.0 - t) * straight(0.0).length() + t * straight(1.0).length();
-        // Strands that share a point of both openings may run together.
-        if untwisted <= nothing {
-            return Ok(());
-        }
-        let together = DRAWN_TOGETHER * untwisted;
-        if straight(t).length() > together {
-            if way.dot(straight(t)) <= 0.0 {
-                return Err(bad("the bridge turns inside out, take a smaller blend"));
-            }
-        } else if way.length() <= together {
+        let untwisted = |t: f64| (1.0 - t) * straight(0.0).length() + t * straight(1.0).length();
+        // A way as a part of the width without a twist. Strands may share a point of an opening:
+        // there is no such part there.
+        let part = |way: Vec3, t: f64| {
+            let width = untwisted(t);
+            (width > nothing).then(|| way / width)
+        };
+        let first = part(straight(0.0), 0.0);
+        let last = part(straight(1.0), 1.0);
+        let rows = (ways.len() + 1) as f64;
+        let rings = ways
+            .iter()
+            .zip(1..)
+            .map(|(&way, row)| (way, f64::from(row) / rows));
+        // Along a row the way and the width change evenly, so the part runs on a straight line.
+        let on_rings = rings.clone().map(|(way, t)| part(way, t));
+        let along = std::iter::once(first).chain(on_rings).chain([last]);
+        if nearest([first, last].into_iter().flatten()) <= DRAWN_TOGETHER
+            && nearest(along.flatten()) <= DRAWN_TOGETHER
+        {
             return Err(bad(
-                "two strands of the bridge meet on a ring, pair the points with less twist, \
+                "two strands of the bridge meet, pair the points with less twist, \
                  or for a handle take a larger blend",
             ));
         }
+        for (way, t) in rings {
+            let width = untwisted(t);
+            if width > nothing
+                && straight(t).length() > DRAWN_TOGETHER * width
+                && way.dot(straight(t)) <= 0.0
+            {
+                return Err(bad("the bridge turns inside out, take a smaller blend"));
+            }
+        }
         Ok(())
     }
+}
+
+/// How near the line through `points`, straight from each to the next, comes to the origin.
+fn nearest(points: impl Iterator<Item = Vec3>) -> f64 {
+    let mut least = f64::INFINITY;
+    let mut before: Option<Vec3> = None;
+    for point in points {
+        let from = before.unwrap_or(point);
+        let step = point - from;
+        let square = step.dot(step);
+        let along = if square > 0.0 {
+            (-from.dot(step) / square).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        least = least.min((from + step * along).length());
+        before = Some(point);
+    }
+    least
 }
 
 /// `point`, if a cage may have it.

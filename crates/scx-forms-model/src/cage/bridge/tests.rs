@@ -196,11 +196,11 @@ fn a_bridge_that_would_turn_inside_out_is_refused() {
     assert!(!builds(plate_and_tube(9.55), 3, 1.0));
 }
 
-/// A pairing shifted by half a turn: each strand goes to the corner across, so all four are on
-/// the axis halfway. Three rows have rings at 1/3 and 2/3, where the straight strands are 1/3 of
-/// the way out, before and after they cross. Shifted by one corner they keep 1/sqrt 2 of it.
+/// A pairing shifted by half a turn: each strand goes to the corner across, so all four meet on
+/// the axis halfway. With an odd number of rows no ring lies there. Shifted by one corner the
+/// strands keep 1/sqrt 2 of the way out.
 #[test]
-fn half_a_turn_is_refused_where_a_ring_lies_on_the_crossing() {
+fn half_a_turn_is_refused_whatever_the_number_of_rows() {
     let (near, faces) = two_tubes();
     let shifted = |by: usize| [0, 1, 2, 3].map(|i| [4 + i, 8 + (i + by) % 4]);
     let far: Vec<Point3> = near
@@ -208,52 +208,57 @@ fn half_a_turn_is_refused_where_a_ring_lies_on_the_crossing() {
         .map(|&q| q + Vec3::new(50_000.1, 40_000.3, 30_000.7))
         .collect();
     for points in [&near, &far] {
-        for blend in [0.0, 1.0] {
+        for blend in [0.0, 0.5, 1.0] {
             let made = |by, rows| bridge_rings(points, &faces, &shifted(by), rows, blend);
-            for rows in [2, 4] {
+            for rows in [1, 2, 3, 4, 5, 15, 63, 64] {
                 let why = made(2, rows).unwrap_err().to_string();
-                assert!(why.contains("with less twist"), "{why}");
+                assert!(why.contains("with less twist"), "{rows}: {why}");
                 assert!(made(1, rows).is_ok() && made(3, rows).is_ok());
             }
-            assert!(made(2, 3).is_ok());
         }
-    }
-    let third = &bridge_rings(&near, &faces, &shifted(2), 3, 0.0).unwrap()[0];
-    for (&found, corner) in third.iter().zip(squares(&[0.0])) {
-        assert_close(found, p(corner.x / 3.0, corner.y / 3.0, 4.0 / 3.0));
     }
 }
 
-/// Half a turn between a square of side 2 and one `size` times as wide: halfway the ring is
-/// `(size - 1)/2` of the first, and without the twist it would be `(size + 1)/2`. That is a tenth
-/// at `size = 11/9 = 1.2222`. At 1.05 it is a square of side 0.05, and at 2 one of side 1, turned
-/// by the half turn.
+/// The two tubes, the upper one `size` times as wide and turned about the axis, so that each
+/// strand of the plain pairing turns by `degrees`.
+fn turned_tubes(size: f64, degrees: f64) -> (Vec<Point3>, Vec<Vec<usize>>) {
+    let (mut points, faces) = two_tubes();
+    let turn = degrees.to_radians();
+    let (sin, cos) = (size * fmath::sin(turn), size * fmath::cos(turn));
+    for q in points.iter_mut().skip(8) {
+        *q = p(cos * q.x - sin * q.y, sin * q.x + cos * q.y, q.z);
+    }
+    (points, faces)
+}
+
+/// Straight strands turned by `a` come within `cos(a/2)` of the width without the twist, for
+/// openings of different size too: that width is `1 - t + t size` of the first opening's, and the
+/// way comes nearest where both openings have an equal part in it, at `t = 1/(1 + size)`.
+/// `cos 84 = 0.1045` is over the tenth and `cos 84.5 = 0.0958` under it. For sizes 1, 1.5 and 2
+/// the place is 1/2, 2/5 and 1/3: between two rings of three rows, of three and of five.
 #[test]
-fn half_a_turn_between_unequal_openings_is_refused_up_to_a_tenth() {
-    let (tubes, faces) = two_tubes();
-    let half_turn = [[4, 10], [5, 11], [6, 8], [7, 9]];
-    let wider = |size: f64| -> Vec<Point3> {
-        let scaled = |(i, q): (usize, &Point3)| match i {
-            8.. => p(q.x * size, q.y * size, q.z),
-            _ => *q,
+fn a_turn_is_built_until_the_strands_meet_between_two_rings() {
+    let strands = [[4, 8], [5, 9], [6, 10], [7, 11]];
+    for (size, rows) in [(1.0, 3), (1.5, 3), (2.0, 5), (1.0, 1), (1.0, 2), (2.0, 3)] {
+        let made = |degrees, blend| {
+            let (points, faces) = turned_tubes(size, degrees);
+            bridge_rings(&points, &faces, &strands, rows, blend)
         };
-        tubes.iter().enumerate().map(scaled).collect()
-    };
-    for blend in [0.0, 1.0] {
-        let made = |size, rows| bridge_rings(&wider(size), &faces, &half_turn, rows, blend);
-        for size in [1.0, 1.05, 1.222] {
-            let why = made(size, 2).unwrap_err().to_string();
+        assert!(made(168.0, 0.0).is_ok(), "{size}");
+        for degrees in [169.0, 180.0, 191.0] {
+            let why = made(degrees, 0.0).unwrap_err().to_string();
             assert!(why.contains("with less twist"), "{size}: {why}");
         }
-        assert!(made(1.223, 2).is_ok());
-        for (&found, corner) in made(2.0, 2).unwrap()[0].iter().zip(squares(&[0.0])) {
-            assert_close(found, p(-corner.x / 2.0, -corner.y / 2.0, 2.0));
-        }
-        // Between equal openings an odd number of rows n leaves the middle rings, at
-        // t = (n - 1)/2n, |1 - 2h| wide: h is t at a blend of 0, so 1/n, and t^2 (3 - 2t) at 1,
-        // so 0.1152 for 13 rows and 0.0999 for 15.
-        let last = if blend == 0.0 { 9 } else { 13 };
-        assert!(made(1.0, last).is_ok() && made(1.0, last + 2).is_err());
+        // At a blend of 1 the rings lie elsewhere, but half a turn crosses all the same.
+        assert!(made(150.0, 1.0).is_ok() && made(180.0, 1.0).is_err());
+    }
+    // Halfway between a corner, sqrt 2 from the axis, and the same corner turned by 168 degrees.
+    let (points, faces) = turned_tubes(1.0, 168.0);
+    let ring = &bridge_rings(&points, &faces, &strands, 2, 0.0).unwrap()[0];
+    for q in ring {
+        let from_axis = q.distance(p(0.0, 0.0, 2.0));
+        let wanted = SQRT_2 * fmath::cos(84f64.to_radians());
+        assert!((from_axis - wanted).abs() < 1e-12, "{q:?}");
     }
 }
 
@@ -289,9 +294,13 @@ fn a_handles_strands_rise_over_each_other() {
         {
             assert_close(found, p(x, y, z));
         }
-        // Straight strands do meet there.
-        let why = bridge_rings(&points, &faces, &strands, 2, 0.0).unwrap_err();
-        assert!(why.to_string().contains("with less twist"), "{why}");
+        // No ring lies halfway with three rows, and the strands still stay apart.
+        assert!(bridge_rings(&points, &faces, &strands, 3, 1.0).is_ok());
+        // Straight strands do meet, and those of a single row are straight.
+        for (rows, blend) in [(2, 0.0), (3, 0.0), (1, 1.0)] {
+            let why = bridge_rings(&points, &faces, &strands, rows, blend).unwrap_err();
+            assert!(why.to_string().contains("with less twist"), "{why}");
+        }
     }
 }
 
