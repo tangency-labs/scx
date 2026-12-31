@@ -3,8 +3,8 @@
 //! record a distance 1e-6 to 9e-6, inside the resolution, thickens as it does with none
 //! (a record inside the resolution never tightens a check), and what the solid records
 //! covers it: the checker's gaps are clean, the volume is the closed form's, and the same
-//! after the solid is moved 10 mm. A record past the resolution is not read as an image and
-//! the sheet is refused.
+//! after the solid is moved 10 mm. A record past the resolution on a rim goes
+//! into the solid as it is, and one of 0.01 or more is refused.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -22,7 +22,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_offset::{Join, Thicken, thicken};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, SheetWhy, Thicken, thicken};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -155,14 +155,46 @@ fn a_sheet_recording_a_distance_inside_the_resolution_thickens_and_closes_the_vo
     }
 }
 
-/// Past the resolution a record is a gap the image cannot take as its own: the sheet is
-/// refused, not thickened as if it were exact.
+/// A gap past the resolution on the rim of a NURBS face is not taken for none: the solid has the sheet's
+/// own rim with its record, and checks clean with it (scx#2769). From 0.01 on, where the check calls an
+/// edge too wide, the sheet is refused at that edge.
 #[test]
-fn a_sheet_recording_a_distance_past_the_resolution_is_refused() {
+fn a_rim_recording_a_distance_past_the_resolution_keeps_it_and_a_wide_one_is_refused() {
     let doc = Document::default();
-    let sheet = trough(2e-5);
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let got = thicken(&sheet, toward(), Join::Extend, &mut cx);
-    assert!(got.is_err(), "thickened a sheet that records 2e-5");
+    let made = |acc: f64| {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        thicken(&trough(acc), toward(), Join::Extend, &mut cx).map(|done| done.body)
+    };
+    for acc in [2e-5, 1e-3, 9e-3] {
+        let what = format!("record {acc}");
+        let body = made(acc).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        sound(&body, &what);
+        let kept = (body.edges())
+            .filter(|e| {
+                e.accuracy()
+                    .is_some_and(|r| r.acc.length().mm() >= acc * (1.0 - 1e-9))
+            })
+            .count();
+        assert_eq!(kept, 4, "{what}: the sheet's four edges");
+        // the curves lie on the face for all their records say: the exact sheet's volume
+        let want = trough_volume(1.0);
+        assert!(
+            (vol(&body) - want).abs() <= 1e-6 * 110.0,
+            "{what}: {}",
+            vol(&body)
+        );
+    }
+    for acc in [0.0101, 0.1] {
+        let refused = made(acc);
+        assert!(
+            matches!(
+                refused,
+                Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(
+                    SheetWhy::Edge { .. }
+                )))
+            ),
+            "record {acc}: {refused:?}"
+        );
+    }
 }
