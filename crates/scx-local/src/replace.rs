@@ -9954,6 +9954,18 @@ pub(crate) mod reach_extent_tests {
         }
     }
 
+    /// A stop met while an open face's net is read as a round is the caller's, no defect of the
+    /// surface.
+    #[test]
+    fn an_open_round_read_when_stopped_says_so() {
+        let [_, long] = round_bars();
+        let (open, new, changed) = walls_in(&long, true);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        stop.set();
+        let mut work = beside_open(&long, new, open, &mut budget, &stop);
+        assert_eq!(work.read_open_rounds(&changed), Err(LocalError::Stopped));
+    }
+
     /// The net bar of [`round_bars`] with the trim of its round's rim at height 0 bowed up the net,
     /// `up` at its middle and nothing at its ends, its use stating `states`. The rim is a circle
     /// square to the axis.
