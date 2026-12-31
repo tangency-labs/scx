@@ -19,7 +19,7 @@ use core::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve};
 use scx_make::{Bound, EndOrder, PatchError, PatchRefusal, PatchSide};
@@ -885,8 +885,14 @@ fn a_third_curve_that_touches_the_loop_at_its_corner_crosses_a_side_twice() {
     }
 }
 
-/// A flat sheet in the plane of `place`, over `x` and `y`, and its edge along the line y = 0.
-fn sheet_beside(place: &Place, x: [f64; 2], y: [f64; 2]) -> (Brep, EdgeId) {
+/// A flat sheet in the plane of `place`, over `x` and `y`, and its edge along `side`, a line, held
+/// in the `order`. With the line the way that edge is drawn.
+fn sheet_beside(
+    place: &Place,
+    [x, y]: [[f64; 2]; 2],
+    side: Side,
+    order: EndOrder,
+) -> (Brep, BoundaryCurve, Side) {
     let over = |[a, b]: [f64; 2]| Extent1d::new(0.0, b - a).unwrap();
     let f = Frame::new(place.at([x[0], y[0]]), place.x.cross(place.y), place.x).unwrap();
     let b = scx_make::face(
@@ -896,25 +902,38 @@ fn sheet_beside(place: &Place, x: [f64; 2], y: [f64; 2]) -> (Brep, EdgeId) {
     )
     .unwrap()
     .body;
-    let mid = place.at([0.5 * (x[0] + x[1]), 0.0]);
-    let e = b
+    let [from, to] = ends(&side).map(|p| place.at(p));
+    let (edge, drawn) = b
         .edges()
-        .find(|e| match e.shape() {
-            EdgeShape::Curve { curve, interval } => {
-                curve
-                    .point(0.5 * (interval.min() + interval.max()))
-                    .distance(mid)
-                    < 1e-9
+        .find_map(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t));
+            let runs = |a: Point3, b: Point3| p.distance(a) < 1e-9 && q.distance(b) < 1e-9;
+            if runs(from, to) {
+                Some((e.id(), side))
+            } else {
+                runs(to, from).then(|| (e.id(), back(side)))
             }
-            EdgeShape::Collapsed => false,
         })
-        .unwrap()
-        .id();
-    (b, e)
+        .unwrap();
+    let source = CurveSource::Edge {
+        body: b.clone(),
+        edge,
+    };
+    let curve = BoundaryCurve {
+        source,
+        order,
+        strength: 1.0,
+    };
+    (b, curve, drawn)
 }
 
 /// The loop with its first side held to the flat sheet `beside` it: the sheet, the result, the
-/// way its face looks. The held direction is given first, then second.
+/// way its face looks. The held direction is given first, then second, and the first curve across
+/// it, the loop's last side, is drawn with the loop, then against it: the patch starts at the side
+/// across from the held one, then at the held one.
 #[allow(clippy::type_complexity)]
 fn held(
     sides: &[Side; 4],
@@ -928,27 +947,25 @@ fn held(
 )> {
     let mut out = Vec::new();
     for (n, place) in places().into_iter().enumerate() {
-        let (sheet, edge) = sheet_beside(&place, [0.0, 20.0], y);
-        let [_, b, c, d] = sides.each_ref().map(|s| place.curve(s));
-        let a = BoundaryCurve {
-            source: CurveSource::Edge {
-                body: sheet.clone(),
-                edge,
-            },
-            order,
-            strength: 1.0,
-        };
-        let up = place.x.cross(place.y);
-        for (swap, ways) in [
-            (
-                false,
-                [vec![a.clone(), c.clone()], vec![d.clone(), b.clone()]],
-            ),
-            (true, [vec![d, b], vec![a, c]]),
-        ] {
-            // held only the second way, the ways are taken the other way round
-            let what = format!("place {n}, {order:?}, swapped {swap}");
-            out.push((what, sheet.clone(), up, network(&ways)));
+        let (sheet, a, drawn) = sheet_beside(&place, [[0.0, 20.0], y], sides[0], order);
+        for against in [false, true] {
+            let [_, b, c, mut d] = *sides;
+            if against {
+                d = back(d);
+            }
+            let up = place.x.cross(place.y) * faces(sides, &[drawn, c], &[d, b]);
+            let [b, c, d] = [b, c, d].map(|s| place.curve(&s));
+            for (swap, ways) in [
+                (
+                    false,
+                    [vec![a.clone(), c.clone()], vec![d.clone(), b.clone()]],
+                ),
+                (true, [vec![d, b], vec![a.clone(), c]]),
+            ] {
+                // held only the second way, the ways are taken the other way round
+                let what = format!("place {n}, {order:?}, against {against}, swapped {swap}");
+                out.push((what, sheet.clone(), up, network(&ways)));
+            }
         }
     }
     out
@@ -973,6 +990,53 @@ fn a_loop_held_to_a_flat_sheet_is_the_face_inside_it() {
                 let got = area_of(&joined);
                 assert!((got - want - 200.0).abs() < 1e-6, "{what}: joined {got}");
             }
+        }
+    }
+}
+
+/// Four lines round the corner (3, 3), which points in, the first and the last each held to a flat
+/// sheet of 200 on its other side, so that a curve is held both ways: the face inside them, by the
+/// shoelace formula `(20 * 3 + 3 * 20) / 2 = 60`, and 460 joined to both sheets. The other two are
+/// drawn either way and either direction is given first, from either end, so each held curve comes
+/// first in the patch and last. The corner is so far in that the patch is turned over at the
+/// middle of the sides across from the held ones: only at the held ones does it face as the loop.
+#[test]
+fn a_loop_held_to_flat_sheets_both_ways_is_the_face_inside_it() {
+    let sides = lines([[0.0, 0.0], [20.0, 0.0], [3.0, 3.0], [0.0, 20.0]]);
+    for (n, place) in places().into_iter().enumerate() {
+        let below = [[0.0, 20.0], [-10.0, 0.0]];
+        let left = [[-10.0, 0.0], [0.0, 20.0]];
+        let (under, a, a_drawn) = sheet_beside(&place, below, sides[0], EndOrder::G1);
+        let (beside, d, d_drawn) = sheet_beside(&place, left, sides[3], EndOrder::G1);
+        for turned in 0..16 {
+            let [back_b, back_c, flip, swap] = [1, 2, 4, 8].map(|bit| turned & bit != 0);
+            let what = format!("place {n}, turned {turned:04b}");
+            let run = |s: Side, turn: bool| {
+                let s = if turn { back(s) } else { s };
+                (s, place.curve(&s))
+            };
+            let mut u = vec![(a_drawn, a.clone()), run(sides[2], back_c)];
+            let mut v = vec![(d_drawn, d.clone()), run(sides[1], back_b)];
+            if swap {
+                core::mem::swap(&mut u, &mut v);
+            }
+            if flip {
+                v.reverse();
+            }
+            let ([u_drawn, v_drawn], ways): ([Vec<Side>; 2], Ways) = {
+                let ((us, u), (vs, v)) = (u.into_iter().unzip(), v.into_iter().unzip());
+                ([us, vs], [u, v])
+            };
+            let up = place.x.cross(place.y) * faces(&sides, &u_drawn, &v_drawn);
+            let (b, made) = network(&ways).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            is_the_face(&what, (&b, made.face), (60.0, 1e-6), 4, up, true);
+            let doc = Document::default();
+            let mut joined = b;
+            for sheet in [&under, &beside] {
+                joined = boundary_join(sheet, &joined, &mut PlainCx::new().cx(&doc)).unwrap();
+            }
+            let got = area_of(&joined);
+            assert!((got - 460.0).abs() < 1e-6, "{what}: joined {got}");
         }
     }
 }
