@@ -537,6 +537,7 @@ fn hole(
         bores: Vec::new(),
         open: leaves,
         beside: None,
+        leans: false,
     }))
 }
 

@@ -19,8 +19,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::sc::b3::{
-    block, close, cut, edge_near, fillet, frame, full_clean, mm, p3, round_ask, shells, union, vol,
-    with_cx,
+    block, close, cut, edge_near, extrude_on, fillet, frame, full_clean, mm, p3, polygon,
+    round_ask, shells, union, vol, with_cx,
 };
 use crate::sc::b5::with_settings;
 
@@ -90,10 +90,26 @@ fn under(r: f64, y: f64) -> f64 {
 }
 
 fn right(b: &Brep, r: f64, want: f64, what: &str) {
+    right_within(b, r, want, 2e-9, what);
+}
+
+fn right_within(b: &Brep, r: f64, want: f64, tol: f64, what: &str) {
     let made = fillet(b, &[p3(2.0, 0.0, 0.0)], r).unwrap_or_else(|e| panic!("{what}: {e}"));
     full_clean(&made, what);
     assert_eq!(shells(&made), 1, "{what}");
-    close(vol(&made), want, 2e-9, what);
+    close(vol(&made), want, tol, what);
+}
+
+/// An upright cone about `(x, y)` whose radius goes from the first of `radii` at `z0` to the other at `z1`.
+fn cone([x, y]: [f64; 2], radii: [f64; 2], [z0, z1]: [f64; 2]) -> Brep {
+    let at = frame(
+        p3(x, y, z0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    with_cx(|cx| scx_make::cone(&at, radii.map(mm), mm(z1 - z0), cx))
+        .unwrap()
+        .body
 }
 
 /// The hole of radius 1 at `(30, -3)` and the boss of radius 1 at `(x, y)`.
@@ -408,20 +424,19 @@ fn leaning_volume(r: f64, at: [f64; 2], top: f64, slope: f64) -> f64 {
 /// touch the hole's far side, with 0.1 to either side.
 const OVER_AND_TOUCHING: [f64; 9] = [1.5, 1.9, 2.4, 2.5, 3.4, 3.9, 4.0, 4.1, 6.0];
 
-/// Rounds `b` with each of [`OVER_AND_TOUCHING`]: up to `clear`, where the round does not reach the open
-/// mouth, the volume is `want`; wider, it is refused, by a name and not as a defect or a spent budget.
-fn right_or_refused(b: &Brep, clear: f64, want: impl Fn(f64) -> f64, what: &str) {
+/// Rounds `b` with each of [`OVER_AND_TOUCHING`]: up to `built` it is the volume `want`; wider, it is that or
+/// refused, by a name and not as a defect or a spent budget.
+fn right_or_refused(b: &Brep, built: f64, want: impl Fn(f64) -> f64, what: &str) {
     full_clean(b, what);
     for r in OVER_AND_TOUCHING {
         let what = format!("{what}, round {r}");
         match fillet(b, &[p3(2.0, 0.0, 0.0)], r) {
             Ok(made) => {
-                assert!(r < clear, "{what}: built");
                 full_clean(&made, &what);
                 close(vol(&made), want(r), 1e-7, &what);
             }
             Err(e) => {
-                assert!(r > clear, "{what}: {e}");
+                assert!(r > built, "{what}: {e}");
                 let kind = e.kind();
                 assert!(
                     matches!(kind, ErrorKind::Refused | ErrorKind::Unsupported),
@@ -432,39 +447,147 @@ fn right_or_refused(b: &Brep, clear: f64, want: impl Fn(f64) -> f64, what: &str)
     }
 }
 
-/// A boss that isn't all upright walls between flat ends is not kept beside the hole: tapered in, or
-/// out, or with a bore through its side. Where the fill goes over the hole's mouth the round is refused
-/// by name.
+/// A boss tapered in, or out, across the hole: the hole goes up through the fill beside it. Where fill lies
+/// on the boss, a round over 3.9 at the low one, there is no telling how the boss's walls go on, and the round
+/// is refused by name.
 #[test]
 fn a_leaning_boss_across_a_hole_is_right_or_refused() {
     let holed = cut(&step(), &post([30.0, -3.0], 1.0, [-30.0, 1.0], 0.0));
-    let foot = |[x, y]: [f64; 2]| {
-        frame(
-            p3(x, y, 0.0),
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(1.0, 0.0, 0.0),
-        )
-    };
     for top in [0.5, 5.0] {
         for degrees in [-5.0_f64, 5.0] {
             let a = degrees.to_radians();
             let slope = fmath::sin(a) / fmath::cos(a);
             // the boss beside the hole, on its far side and on its near one
-            for (at, clear) in [
-                ([31.0, -3.0], 2.0),
-                ([30.0, -4.5], 2.0),
-                ([30.0, -1.9], 2.45),
-            ] {
+            for at in [[31.0, -3.0], [30.0, -4.5], [30.0, -1.9]] {
                 let what = format!("walls at {degrees} degrees, {top} high, at {at:?}");
-                let radii = [1.0, 1.0 + top * slope].map(mm);
-                let boss = with_cx(|cx| scx_make::cone(&foot(at), radii, mm(top), cx))
-                    .unwrap()
-                    .body;
+                let boss = cone(at, [1.0, 1.0 + top * slope], [0.0, top]);
                 let volume = |r: f64| leaning_volume(r, at, top, slope);
-                right_or_refused(&union(&holed, &boss), clear, volume, &what);
+                let built = if top < 1.0 { 3.9 } else { 6.0 };
+                right_or_refused(&union(&holed, &boss), built, volume, &what);
             }
         }
     }
+}
+
+/// The rows of issue 3342: the round's edge just touches the hole's far side, beside a boss that leans in, or
+/// out, by 5 degrees from its foot.
+#[test]
+fn a_round_that_touches_a_hole_past_a_leaning_boss_does_not_close_it() {
+    let low = union(
+        &block([0.0, -40.0, -20.0], [60.0, 20.0, 0.0]),
+        &block([0.0, 0.0, -20.0], [60.0, 20.0, 6.0]),
+    );
+    let holed = cut(&low, &post([30.0, -3.0], 2.5, [-30.0, 10.0], 0.0));
+    let slope = fmath::sin(5.0_f64.to_radians()) / fmath::cos(5.0_f64.to_radians());
+    for (slope, rows) in [
+        (-slope, [(5.4, 79182.392), (5.5, 79195.648)]),
+        (slope, [(5.4, 79187.525), (5.5, 79200.778)]),
+    ] {
+        let boss = cone([28.5, -4.0], [1.5, 1.5 + 2.5 * slope], [0.0, 2.5]);
+        let b = union(&holed, &boss);
+        full_clean(&b, "the part");
+        for (r, want) in rows {
+            right_within(&b, r, want, 1e-8, &format!("slope {slope}, round {r}"));
+        }
+    }
+}
+
+/// Leaning bosses of more shapes, bored and not, beside a through and a blind hole: each round is what the
+/// hole and the boss make of a step rounded before them.
+#[test]
+fn a_round_goes_round_leaning_bosses_as_if_it_was_made_first() {
+    let slant = |lean: f64| {
+        let at = frame(
+            p3(30.2, -2.5, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let side = polygon(&[[0.0, 0.0], [2.0, 0.0], [2.0 + lean, 5.0], [lean, 5.0]]);
+        extrude_on(&at, side, vec![], 0.0, 1.1)
+    };
+    // a post that leans by 10 degrees
+    let (s, c) = (
+        fmath::sin(10.0_f64.to_radians()),
+        fmath::cos(10.0_f64.to_radians()),
+    );
+    let at = frame(
+        p3(31.0 - 4.0 * s / c, -3.0, -4.0),
+        Vec3::new(s, 0.0, c),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let long = with_cx(|cx| scx_make::cylinder(&at, mm(1.0), mm(12.0), cx))
+        .unwrap()
+        .body;
+    let long = cut(&long, &block([0.0, -20.0, -10.0], [60.0, 20.0, 0.0]));
+    let leaning = cut(&long, &block([0.0, -20.0, 5.0], [60.0, 20.0, 20.0]));
+    let on = [31.0, -3.0];
+    let bore = |x: f64, floor: f64| Some(post([x, -3.0], 0.2, [floor, 9.0], 20.0));
+    let bosses = [
+        ("a cone", cone(on, [1.0, 0.2], [0.0, 5.0]), None),
+        (
+            "a cone, bored",
+            cone(on, [1.0, 0.8], [0.0, 5.0]),
+            bore(31.4, 0.3),
+        ),
+        (
+            "a cone, bored over the mouth",
+            cone(on, [1.0, 0.8], [0.0, 5.0]),
+            bore(30.5, 0.0),
+        ),
+        (
+            "a post on a cone",
+            union(
+                &cone(on, [1.0, 0.6], [0.0, 0.3]),
+                &post(on, 0.6, [0.3, 5.0], 0.0),
+            ),
+            None,
+        ),
+        ("a slanted block", slant(0.8), None),
+        ("a block slanted off", slant(-0.8), None),
+        ("a leaning post", leaning, None),
+    ];
+    for deep in [30.0, 6.0] {
+        let hole = post([30.0, -3.0], 1.0, [-deep, 10.0], 0.0);
+        for (name, boss, bore) in &bosses {
+            let all = |of: &Brep| {
+                let b = union(&cut(of, &hole), boss);
+                bore.iter().fold(b, |b, q| cut(&b, q))
+            };
+            let b = all(&step());
+            for r in [2.5, 6.0] {
+                let first = all(&fillet(&step(), &[p3(2.0, 0.0, 0.0)], r).unwrap());
+                let what = format!("{name}, a hole {deep} deep, round {r}");
+                right_within(&b, r, vol(&first), 1e-8, &what);
+            }
+        }
+    }
+}
+
+/// A boss that spreads over all of a hole's mouth: a hole through the plate goes up to it, a blind one, which the
+/// fill would shut in, is refused by name.
+#[test]
+fn a_round_under_a_boss_that_spreads_over_the_mouth_opens_a_through_hole_alone() {
+    let slope = fmath::sin(20.0_f64.to_radians()) / fmath::cos(20.0_f64.to_radians());
+    let boss = cone([31.0, -3.0], [1.0, 1.0 + 5.0 * slope], [0.0, 5.0]);
+    let all = |of: &Brep, deep: f64| {
+        let hole = post([30.0, -3.0], 1.0, [-deep, 10.0], 0.0);
+        union(&cut(of, &hole), &boss)
+    };
+    let r = 4.0;
+    let first = fillet(&step(), &[p3(2.0, 0.0, 0.0)], r).unwrap();
+    right_within(
+        &all(&step(), 30.0),
+        r,
+        vol(&all(&first, 30.0)),
+        1e-8,
+        "through",
+    );
+    let e = fillet(&all(&step(), 6.0), &[p3(2.0, 0.0, 0.0)], r).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
+    assert!(
+        e.to_string().contains("make the round before the cut"),
+        "{e}"
+    );
 }
 
 /// What a bore of `q` about `y` from `floor` up takes of the boss `top` high and of the fill of the
