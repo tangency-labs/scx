@@ -23,6 +23,7 @@ use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
@@ -1436,6 +1437,40 @@ fn deleting_a_pocket_round_whose_sharp_corner_breaks_through_the_side() {
         (vol(&done.body) - want).abs() < 1e-6,
         "{} against {want}",
         vol(&done.body)
+    );
+}
+
+/// The same corner on every seventh budget below one that is enough: each says that the budget ran out, and none
+/// that the grown walls run through the plate's side, which the wedge gets round.
+#[test]
+fn a_pocket_round_closed_by_its_wedge_short_of_budget_says_so() {
+    let pocketed = plate_with_a_pocket();
+    let round = [pocket_round(&pocketed, 3.0, 17.0)];
+    let run = |limit| {
+        delete_faces(
+            &pocketed,
+            &round,
+            &mut PlainCx::with_budget(limit).cx(&doc()),
+        )
+    };
+    let mut other = Vec::new();
+    let enough = (0..20_000_u64).step_by(7).find(|&limit| match run(limit) {
+        Ok(_) => true,
+        Err(e) => {
+            if e.kind() != ErrorKind::Exhausted {
+                other.push((limit, e));
+            }
+            false
+        }
+    });
+    let enough = enough.unwrap();
+    assert!(enough > 1000, "{enough}");
+    assert!(
+        other.is_empty(),
+        "{} below {enough}, {:?} to {:?}",
+        other.len(),
+        other.first(),
+        other.last()
     );
 }
 
