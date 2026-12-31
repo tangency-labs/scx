@@ -55,6 +55,7 @@ mod bead;
 mod beads;
 mod carry;
 mod corner;
+mod corner_piece;
 mod error;
 mod foot;
 mod joint_run;
@@ -72,6 +73,7 @@ pub use beads::{
     BeadJoint, BeadsError, CornerBuild, HoleUnder, Leaning, Weld, beads, beads_with, holes_under,
 };
 pub use corner::{CornerWhy, OutsideCorner};
+pub use corner_piece::{CornerError, CornerPiece, corner_between};
 pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported, JointFailure};
 pub use joint_run::{Beside, JointRun, RunPart};
 pub use joints::{

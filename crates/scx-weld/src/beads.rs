@@ -29,6 +29,7 @@ use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
 use scx_make::MakeError;
+use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -82,7 +83,11 @@ impl BeadJoint {
     /// Its curve's ends and its unit directions away from them, at its start and at its end;
     /// `None` for an edge not in its part or with no curve, or a curve with no tangent at an
     /// end (the bead refuses those itself).
-    fn ends(&self, parts: &[&Brep], chain: &[EdgeId]) -> Option<[(Point3, Option<Vec3>); 2]> {
+    pub(crate) fn ends(
+        &self,
+        parts: &[&Brep],
+        chain: &[EdgeId],
+    ) -> Option<[(Point3, Option<Vec3>); 2]> {
         let (curve, interval) = match self {
             Self::Edge { part, .. } => {
                 let (curve, interval, _) = crate::bead::reach(parts.get(*part)?, chain)?;
@@ -105,7 +110,7 @@ impl BeadJoint {
 
     /// Whether its curve (along `chain` for an edge) is a line within the approximation
     /// tolerance `approx`, as the planar bead reads it.
-    fn straight(&self, parts: &[&Brep], chain: &[EdgeId], approx: f64) -> bool {
+    pub(crate) fn straight(&self, parts: &[&Brep], chain: &[EdgeId], approx: f64) -> bool {
         let (curve, interval) = match self {
             Self::Edge { part, .. } => {
                 match parts.get(*part).and_then(|b| crate::bead::reach(b, chain)) {
@@ -163,7 +168,7 @@ impl BeadJoint {
     }
 
     /// Its legs, two distances, mm; `None` for legs given otherwise.
-    fn distances(&self) -> Option<[f64; 2]> {
+    pub(crate) fn distances(&self) -> Option<[f64; 2]> {
         let legs = match self {
             Self::Edge { joint, .. } => joint.legs,
             Self::Faces { legs, .. } => *legs,
@@ -174,20 +179,58 @@ impl BeadJoint {
         }
     }
 
+    /// Refuses what its bead is refused for at its start (`at_start`) or its end alone, for a
+    /// corner's piece made without its beads ([`crate::corner_between`]).
+    pub(crate) fn end_holds(
+        &self,
+        parts: &[&Brep],
+        crown: Crown,
+        at_start: bool,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), BeadError> {
+        let part = |i: usize| {
+            let none = BeadError::Defect(crate::error::BeadDefect::Frame);
+            parts.get(i).copied().ok_or(none)
+        };
+        match self {
+            Self::Edge { part: p, joint } => {
+                crate::foot::end_of_edge_holds(part(*p)?, *joint, crown, at_start, budget, cx)
+            }
+            Self::Faces {
+                parts: [a, b],
+                faces,
+                legs,
+                curve,
+                interval,
+            } => crate::foot::end_of_faces_holds(
+                [part(*a)?, part(*b)?],
+                *faces,
+                *legs,
+                (curve, *interval),
+                crown,
+                at_start,
+                budget,
+                cx,
+            ),
+        }
+    }
+
     /// Its bead's end at its start (`at_start`) or its end, as a corner reads it.
-    fn end(
+    pub(crate) fn end(
         &self,
         parts: &[&Brep],
         chain: &[EdgeId],
         crown: Crown,
         at_start: bool,
+        budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<crate::foot::EndReading, BeadError> {
         let none = || BeadError::Defect(crate::error::BeadDefect::Frame);
         match self {
             Self::Edge { part, joint } => {
                 let body = parts.get(*part).ok_or_else(none)?;
-                crate::foot::end_of_edge(body, *joint, chain, crown, at_start, cx)
+                crate::foot::end_of_edge(body, *joint, chain, crown, at_start, budget, cx)
             }
             Self::Faces {
                 parts: [a, b],
@@ -208,6 +251,7 @@ impl BeadJoint {
                     *interval,
                     crown,
                     at_start,
+                    budget,
                     cx,
                 )
             }
@@ -321,7 +365,7 @@ impl core::fmt::Display for CornerBuild {
 
 /// How near two joints' ends lie to meet at a corner, mm: the weld's fit (the pin's
 /// `WELD_FIT_TOLERANCE`).
-const MEET: f64 = 0.01;
+pub(crate) const MEET: f64 = 0.01;
 
 /// Why no beads were made.
 #[derive(Debug, Clone, PartialEq)]
@@ -692,7 +736,7 @@ fn built(
             if let Some([start, end]) = square.get_mut(j) {
                 *if at_start { start } else { end } = true;
             }
-            match joint.end(parts, &unit.edges, crown, at_start, cx) {
+            match joint.end(parts, &unit.edges, crown, at_start, &mut cx.budget(), cx) {
                 Ok(mut end) => {
                     // the bead's length at the corner: its span there
                     let share = run.reaching(at_start).map_or(1.0, |s| s.to() - s.from());
@@ -1277,7 +1321,7 @@ fn unit(
 }
 
 /// An edge joint's own edge, as its chain alone; none for a joint between faces.
-fn own_edge(joint: &BeadJoint) -> Vec<EdgeId> {
+pub(crate) fn own_edge(joint: &BeadJoint) -> Vec<EdgeId> {
     match joint {
         BeadJoint::Edge { joint, .. } => vec![joint.edge],
         BeadJoint::Faces { .. } => Vec::new(),

@@ -390,21 +390,16 @@ pub(crate) fn end_of_edge(
     chain: &[EdgeId],
     crown: Crown,
     at_start: bool,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<EndReading, BeadError> {
-    let mut budget = cx.budget();
     let Legs::Distances(legs) = asked.legs else {
         return Err(BeadError::Unsupported(BeadUnsupported::CurvedJoint {
             edge: asked.edge,
         }));
     };
     let sagitta = legs_and_sagitta(legs, crown, cx.doc.resolution().zone())?;
-    Joint::of_edge(body, asked, chain, &mut budget, cx)?.end_reading(
-        at_start,
-        sagitta,
-        &mut budget,
-        cx,
-    )
+    Joint::of_edge(body, asked, chain, budget, cx)?.end_reading(at_start, sagitta, budget, cx)
 }
 
 /// The end of the bead between two faces ([`bead_between`]) at its start or end.
@@ -417,19 +412,57 @@ pub(crate) fn end_of_faces(
     interval: Extent1d,
     crown: Crown,
     at_start: bool,
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<EndReading, BeadError> {
-    let mut budget = cx.budget();
     let Legs::Distances(l) = legs else {
         return Err(BeadError::Unsupported(BeadUnsupported::FacesLegs));
     };
     let sagitta = legs_and_sagitta(l, crown, cx.doc.resolution().zone())?;
-    Joint::of_faces(parts, faces, legs, curve, interval, &mut budget, cx)?.end_reading(
-        at_start,
-        sagitta,
-        &mut budget,
-        cx,
-    )
+    Joint::of_faces(parts, faces, legs, curve, interval, budget, cx)?
+        .end_reading(at_start, sagitta, budget, cx)
+}
+
+/// Refuses what the bead along `asked.edge` of `body` is refused for at its start or end alone
+/// ([`Joint::end_holds`]), and an edge that is no inside corner: for a corner's piece made
+/// without its beads.
+pub(crate) fn end_of_edge_holds(
+    body: &Brep,
+    asked: Asked,
+    crown: Crown,
+    at_start: bool,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), BeadError> {
+    let Legs::Distances(legs) = asked.legs else {
+        return Err(BeadError::Unsupported(BeadUnsupported::CurvedJoint {
+            edge: asked.edge,
+        }));
+    };
+    let sagitta = legs_and_sagitta(legs, crown, cx.doc.resolution().zone())?;
+    let joint = Joint::of_edge(body, asked, &[asked.edge], budget, cx)?;
+    joint.inside_corner(asked.edge, budget, cx)?;
+    joint.end_holds(at_start, sagitta, budget, cx)
+}
+
+/// [`end_of_edge_holds`] for the bead between two faces ([`bead_between`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn end_of_faces_holds(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    legs: Legs,
+    (curve, interval): (&Curve, Extent1d),
+    crown: Crown,
+    at_start: bool,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), BeadError> {
+    let Legs::Distances(l) = legs else {
+        return Err(BeadError::Unsupported(BeadUnsupported::FacesLegs));
+    };
+    let sagitta = legs_and_sagitta(l, crown, cx.doc.resolution().zone())?;
+    Joint::of_faces(parts, faces, legs, curve, interval, budget, cx)?
+        .end_holds(at_start, sagitta, budget, cx)
 }
 
 /// Which toes of the bead along `asked.edge` of `body` (its legs, two distances) lie over a
@@ -2470,6 +2503,30 @@ impl Joint<'_> {
             length: run::length(self.curve, &self.breaks, self.lo, self.hi),
             rows,
         })
+    }
+
+    /// Refuses the section at the joint's start (`at_start`) or end where its crown reaches a
+    /// face (the station's bound, [`Self::arc_bound`]) or a toe lies off its face
+    /// ([`Self::toes_on_faces`]).
+    fn end_holds(
+        &self,
+        at_start: bool,
+        sagitta: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(), BeadError> {
+        let t = if at_start { self.lo } else { self.hi };
+        let s = self.station(t, LegLaw::whole(self.legs()), None, None, budget, cx)?;
+        if sagitta != 0.0 {
+            let bound = self.arc_bound(&s, sagitta)?;
+            if sagitta.abs() >= bound {
+                return Err(BeadError::Refused(BeadRefusal::BeadCutsFace {
+                    asked: Length::from_mm(sagitta.abs()),
+                    fit: Length::from_mm(bound.next_down().max(0.0)),
+                }));
+            }
+        }
+        self.toes_on_faces(&s, self.legs(), &self.plan(&BeadRun::whole()), budget, cx)
     }
 
     /// Whether the toe `at` (at `uv` on `sup`'s surface) is off `sup`'s face: outside it at
