@@ -711,9 +711,10 @@ impl Wedge {
         (v.cross(r1).dot(across) + r0.cross(v).dot(across)) / across.dot(across)
     }
 
-    /// Whether the blend takes the place `v` from the edge, that lies under both faces, by more than
-    /// `fine`.
-    fn takes(&self, v: Vec3, fine: f64) -> bool {
+    /// Whether the blend takes the place `v` from the edge, that lies under both faces: by more than
+    /// `fine` before the chord, and by more than `past` outside a round's circle. Beside a rail the circle
+    /// runs along the face: a place a thousandth before the rail is out of it by far less.
+    fn takes(&self, v: Vec3, fine: f64, past: f64) -> bool {
         let [r0, r1] = self.rails;
         let before = Self::share(self.rails, v) < 1.0 - fine / r0.length().min(r1.length());
         if !(before && self.round) {
@@ -723,7 +724,7 @@ impl Wedge {
         let across = r0.cross(r1);
         let v = v - across * (v.dot(across) / across.dot(across));
         let centre = (r0 + r1) * (r0.dot(r0) / (r0.dot(r0) + r0.dot(r1)));
-        (v - centre).length() > (r0 - centre).length() + fine
+        (v - centre).length() > (r0 - centre).length() + past
     }
 }
 
@@ -2136,7 +2137,7 @@ impl Reader<'_> {
                 return Ok(true);
             }
             let border = self.border(*f, cx)?;
-            if border.iter().any(|p| wedge.takes(*p - end.at, fine)) {
+            if border.iter().any(|p| wedge.takes(*p - end.at, fine, 0.0)) {
                 return Ok(true);
             }
         }
@@ -2898,7 +2899,7 @@ impl Slot {
         for e in stood.edges() {
             pay(POINTS)?;
             let mut points = points_of(stood, e.id()).into_iter();
-            if points.any(|p| wedge.takes(p - self.at, self.fine)) {
+            if points.any(|p| wedge.takes(p - self.at, self.fine, self.fine)) {
                 return Ok(true);
             }
         }
