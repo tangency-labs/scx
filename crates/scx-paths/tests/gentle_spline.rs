@@ -79,10 +79,11 @@ fn a_triangle_along_a_spline_that_hardly_bends() {
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
                 check(&body, &mut cx, Scope::Full).unwrap()
             };
-            if !report.list.is_empty() || report.class != Class::Solid {
+            let open = proofs == Proofs::Prove && !report.undecided.is_empty();
+            if !report.list.is_empty() || open || report.class != Class::Solid {
                 failed.push(format!(
-                    "{radius} {proofs:?}: {:?} {:?}",
-                    report.class, report.list
+                    "{radius} {proofs:?}: {:?} {:?} {:?}",
+                    report.class, report.list, report.undecided
                 ));
             }
             let accuracy = RelAccuracy::new(1e-10).unwrap();
