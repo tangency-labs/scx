@@ -1034,6 +1034,7 @@ fn a_bend_stands_on_the_spans_the_net_stores() {
                 &mut budget,
                 &stop,
                 how,
+                false,
             )
             .unwrap()
         };
@@ -1089,6 +1090,7 @@ fn a_crease_a_net_stores_stays_one() {
                 &mut budget,
                 &stop,
                 how,
+                false,
             )
             .unwrap()
         };
@@ -6286,6 +6288,7 @@ fn hermite_nets(b: &Blend) -> [BlendNet; 2] {
             &mut Budget::unlimited(),
             &Stop::new(),
             how,
+            false,
         )
         .unwrap()
     })
@@ -6612,10 +6615,133 @@ fn a_coarse_nets_edit_pays_for_every_span_it_proves_again() {
         assert_eq!(short.used(), limit + 1);
     }
     // a flag set once the edit's own spans are done: the proof asks it before it pays
-    let fine = old.edited_fine(along, &mut Budget::unlimited(), &go);
+    let fine = old.edited_fine(along, &mut Budget::unlimited(), &go, false);
     let paid = &mut Budget::new(29);
     let ended = fine.and_then(|n| n.coarsened_by(0.0, Some(&mut Spend::new(paid, &set))));
     assert_eq!((ended, paid.used()), (Err(NetError::Stopped), 0));
+
+    // for a caller with no use for a net the budget ran out on, one unit more for the edit, and no
+    // net of any shorter grant; the stop is asked first
+    let just = &mut Budget::new(30);
+    assert_eq!(old.edited_paid(along, just, &go).as_ref(), Ok(&kept));
+    for limit in 0..30 {
+        let ended = old.edited_paid(along, &mut Budget::new(limit), &go);
+        assert!(
+            matches!(ended, Err(NetError::Exhausted(e)) if e.limit == limit),
+            "{limit}"
+        );
+    }
+    let unasked = &mut Budget::new(30);
+    let ended = old.edited_paid(along, unasked, &set);
+    assert_eq!((ended, unasked.used()), (Err(NetError::Stopped), 0));
+}
+
+/// A paid edit that builds the net afresh (across a rail joint, past it, a walled round) is refused
+/// at every grant short of what it takes, soon, and its rebuild hears a stop.
+#[test]
+fn a_paid_edit_built_afresh_is_no_net_of_a_short_grant() {
+    const R: f64 = 0.1;
+    let (all, go, set) = (Budget::unlimited, Stop::new(), Stop::new());
+    set.set();
+    let paid = |n: &BlendNet, along: Extent1d, what: &str| {
+        let plenty = &mut all();
+        let made = n.edited_paid(along, plenty, &go).unwrap();
+        let need = plenty.used();
+        assert!(need > 1, "{what}: {need}");
+        let just = &mut Budget::new(need);
+        assert_eq!(n.edited_paid(along, just, &go), Ok(made), "{what}");
+        assert_eq!(just.used(), need, "{what}");
+        for limit in 0..need {
+            let short = &mut Budget::new(limit);
+            let ended = n.edited_paid(along, short, &go);
+            assert!(
+                matches!(ended, Err(NetError::Exhausted(e)) if e.limit == limit),
+                "{what} at {limit} of {need}: {ended:?}"
+            );
+            assert!(short.used() <= limit + 2, "{what}: {}", short.used());
+        }
+        // a flag set once the edit itself is paid for
+        let unasked = &mut all();
+        let ended = n.edited_fine(along, unasked, &set, true);
+        let stopped = NetError::Offset(scx_curve::CurveError::Stopped);
+        assert!(
+            matches!(&ended, Err(e) if *e == NetError::Stopped || *e == stopped),
+            "{what}: {ended:?}"
+        );
+        assert!(unasked.used() < need, "{what}");
+    };
+
+    let floor = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let spine = Line::new(Point3::new(0.0, R, R), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    for section in [Section::Circle, Section::Chord] {
+        let on = |s: Surface| Support::new(Arc::new(s), Side::Front, edge_rail());
+        let b = Blend::new(
+            [
+                on(Surface::Nurbs(Arc::new(bent_wall()))),
+                on(Surface::Plane(Plane::new(floor))),
+            ],
+            Curve::Line(spine),
+            Size::Constant(mm(R)),
+            section,
+        )
+        .unwrap();
+        let line = KnotLine {
+            support: 0,
+            axis: ParamAxis::U,
+            knot: 0.5,
+        };
+        let seed = [Point2::new(0.5, (R + 1.0) / 3.0), Point2::new(0.5, -R)];
+        let j = [b.rail_joint(line, 0.5, seed, 1.0).unwrap().net];
+        let (over, tol, fit) = (run(0.2, 0.8), 1e-7, NetFit::Exact);
+        let sampled = b
+            .to_nurbs_sampled(over, &j, &[], tol, fit, &mut all(), &go)
+            .unwrap();
+        let proved = b
+            .to_nurbs_across(over, &j, &[], tol, fit, &mut all(), &go)
+            .unwrap();
+        for (n, how) in [(&sampled, "sampled"), (&proved, "proved")] {
+            paid(n, run(0.19, 0.81), &format!("{section:?} {how} across"));
+            paid(n, run(0.55, 0.81), &format!("{section:?} {how} past"));
+        }
+    }
+
+    // a round on the edge between a floor and an extruded wall, a parabola
+    let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(1, vec![-1.0, -1.0, 2.0, 2.0]).unwrap();
+    let poles = [[0.0, 0.0], [0.5, 0.0], [1.0, 0.05]];
+    let up = poles.iter().flat_map(|&[x, y]| [[x, y, -1.0], [x, y, 2.0]]);
+    let up = Net::new(3, 2, up.collect()).unwrap();
+    let wall = NurbsSurface::new(ku.clone(), kv, up, None).unwrap();
+    let edge = poles.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+    let edge = NurbsCurve::new(ku, edge, None).unwrap();
+    let b = Blend::new(
+        [
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(wall))),
+                Side::Back,
+                edge_rail(),
+            ),
+            Support::new(
+                Arc::new(plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0))),
+                Side::Front,
+                edge_rail(),
+            ),
+        ],
+        Curve::Nurbs(Arc::new(edge)),
+        Size::Constant(mm(R)),
+        Section::Circle,
+    )
+    .unwrap();
+    let n = b
+        .to_nurbs(run(0.2, 0.8), 1e-6, NetFit::Exact, &mut all(), &go)
+        .unwrap();
+    assert!(n.walled_foot().is_some());
+    paid(&n, run(0.1, 0.9), "walled");
 }
 
 /// The geometry's answer and the grant's stay apart: a net whose spans the radii apart do not

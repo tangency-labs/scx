@@ -118,11 +118,11 @@ pub use patch::{
     MAX_ISO_SPANS, MAX_MATCHED_SIDES, MAX_MATCHED_SPANS, MAX_SIDES, MAX_STRENGTH, MIN_CROWN,
     MIN_CURVES, MIN_SIDES, MIN_STRENGTH, MatchedAcross, MatchedFill, MatchedSpec, MatchedStation,
     MatchedStationsFn, NSidedFaces, Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide,
-    PatchUnsupported, RING_LENGTH_SAMPLES, RingBreak, RingEdge, Seamed, TWIST_TOLERANCE, Tangency,
-    TangentFaces, chain_side, coons, coons_bicubic, coons_chamfer, cross_derivative, dome_loop,
-    fill_matched, fill_matched_held, fit_cross_ends, gordon, gordon_across, is_ring, iso_fill,
-    loft_curves, loft_curves_across, n_sided, n_sided_curvature, n_sided_tangent, ring_breaks,
-    seamed, stands_as_height_field, tube,
+    PatchUnsupported, RING_LENGTH_SAMPLES, RingBreak, RingEdge, Seamed, SpokeFoot, TWIST_TOLERANCE,
+    Tangency, TangentFaces, chain_side, coons, coons_bicubic, coons_chamfer, cross_derivative,
+    dome_loop, fill_matched, fill_matched_held, fit_cross_ends, gordon, gordon_across, is_ring,
+    iso_fill, loft_curves, loft_curves_across, n_sided, n_sided_curvature, n_sided_tangent,
+    ring_breaks, seamed, spoke_foot, stands_as_height_field, tube,
 };
 pub use pieces::{error_of_region, joins_of_chain, joins_of_region};
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};

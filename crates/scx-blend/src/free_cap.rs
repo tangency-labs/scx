@@ -205,6 +205,10 @@ fn unwalked_cap(
     if c.hold().is_some() {
         return Ok(Ok(None));
     }
+    // the end faces' nets, read for a flush overhang ([`flush_overhang`])
+    if let Some((_, ends)) = corner::two_end_faces(body, c.others(), supports) {
+        meter.pay(flat_work(body, supports.into_iter().chain(ends)))?;
+    }
     match walls(body, plan, (v, e), c.others(), supports) {
         Some(Walls::Plane(on)) => {
             // a net is not continued past its domain: the cap that closes the round on its
@@ -216,7 +220,8 @@ fn unwalked_cap(
             };
             let cap = corner::cap_by(body, plan, v, e, corner::Next::One, cap_on);
             return Ok(match cap.filter(|cap| sections_straight(body, cap)) {
-                Some(cap) if proved_by(body, e, &cap, true, meter)? => {
+                Some(mut cap) if proved_by(body, e, &cap, true, meter)? => {
+                    cap.beside = cap.on.is_none().then_some(on.face);
                     let walked = (!net_round(body, e, supports)).then_some(on.face);
                     Ok(Some((cap, walked)))
                 }
@@ -1083,14 +1088,20 @@ pub(crate) fn end_hold(
         return Ok(None);
     };
     if others.len() == 3 {
-        return Ok(if cliffs {
+        if !cliffs {
+            return Ok(None);
+        }
+        match held_at_overhang(body, (v, e, mine), others, supports, budget, stop)? {
+            Overhang::Not => {}
+            Overhang::Flat => return Ok(None),
+            Overhang::Curved(held) => return Ok(Some(EndHold::Crowded(held))),
+        }
+        return Ok(
             match holding_end_face(body, others, supports, budget, stop)? {
                 Holding::One(f) => Some(EndHold::Two(f)),
                 Holding::Neither | Holding::Both => None,
-            }
-        } else {
-            None
-        });
+            },
+        );
     }
     let Some(Crowd {
         ends,
@@ -3984,6 +3995,9 @@ pub(crate) fn tangent_outward_by(
 /// the end: with faces between the two the cap is on the plane through both side edges
 /// ([`side_lines`]), as where a side edge leaves by less than the tangency.
 ///
+/// **A flush overhang** (row PF13148). Where the other end face carries a support's own plane on, the
+/// support's end face, whatever the side edges leave by ([`flush_overhang`]).
+///
 /// **A tie** has no squarer face, and is row `BL14h`'s cut by both, which treats the two
 /// alike. Two measures tie where they differ by no more than their rounding. The directions
 /// are differences of points of coordinates up to `c` over edges of length `l` or more, each
@@ -4044,25 +4058,11 @@ pub(crate) fn end_plane(
     }
     let out = -leaving(body, e, v)?;
     let taus = [leaving(body, sides[0], v)?, leaving(body, sides[1], v)?];
-    // At a flush overhang the underside continues the landing's
-    // plane with the opposite normal. Cutting on both planes would
-    // run the section along the shared seam. Close on the transverse
-    // wall instead, extending its boundary up to the round.
-    if middle.len() == 1 && bend == Bend::Concave && sharp == [true, true] {
-        let first = (f0, normals[0], taus[0], outward_at(body, s0, v)?);
-        let second = (f1, normals[1], taus[1], outward_at(body, s1, v)?);
-        for ((face, n, tau, landing), (under, back, along, wall)) in
-            [(first, second), (second, first)]
-        {
-            if (n - out).length() < 64. * f64::EPSILON
-                && (along - out).length() < 64. * f64::EPSILON
-                && (back + landing).length() < 64. * f64::EPSILON
-                && (tau - wall).length() < 64. * f64::EPSILON
-                && (net || (is_plane(body, under) && is_plane(body, face)))
-            {
-                return Some(EndPlane { face, out });
-            }
-        }
+    if same == [false, false]
+        && middle.len() == 1
+        && let Some(on) = flush_overhang(body, (v, bend), (supports, ends), (normals, taus), out)
+    {
+        return Some(on);
     }
     if same != [false, false] {
         return cliff_and_same((middle, ends, normals), (same, sharp), out, taus);
@@ -4096,6 +4096,172 @@ pub(crate) fn end_plane(
         face,
         out: if along < 0.0 { -n } else { n },
     })
+}
+
+/// The end face that closes a round's end beside a flush overhang (row `PF13148`): one support, the
+/// landing, stops at its end face, and the other end face carries the landing's plane on, facing the
+/// other way, under a wall that runs on past the vertex (the foot of a step longer than the plate it
+/// stands on). The round ends on the landing's end face, whose plane both rails reach. Cut by both
+/// end faces, its section would run on over the underside, which lies along the landing's rail and
+/// closes nothing, to the overhang's far end.
+///
+/// `normals` are the end faces' outward ones at the vertex, `taus` the side edges' directions
+/// leaving it, both in the order of `supports`, and `out` the round's edge's direction out through
+/// the vertex.
+///
+/// **What is asked.** The underside is flat ([`is_flat`]) and its plane is the landing's within the
+/// pin's tangency, and the wall's side edge runs on through the plane of the landing's end face, off
+/// it by more than that tangency. Nothing is asked of the faces' kind, nor whether the edges and
+/// faces are square to one another: a net, a leaning wall and a leaning end are read alike. The pin's
+/// bodies (`finish_nx1_end`) end on the landing's end face there too.
+///
+/// An underside that sinks from the vertex, away from the round, is taken at any angle: for a cut,
+/// `bend` convex, the same edge of the cavity such a part leaves. One that rises by more than the
+/// tangency is no overhang here and ends by [`end_plane`]'s other rules: a round down a rib's sloping
+/// end stands beside the top of the block that way.
+///
+/// Whether the round's supports reach the plane clear of the body is the cap's own proof.
+fn flush_overhang(
+    body: &Brep,
+    (v, bend): (VertexId, Bend),
+    (supports, ends): ([FaceId; 2], [FaceId; 2]),
+    (normals, taus): ([Vec3; 2], [Vec3; 2]),
+    out: Vec3,
+) -> Option<EndPlane> {
+    let [n0, n1] = normals;
+    let [t0, t1] = taus;
+    let [s0, s1] = supports;
+    let [f0, f1] = ends;
+    let at = [(s0, (f0, n0), (f1, n1), t1), (s1, (f1, n1), (f0, n0), t0)];
+    at.into_iter()
+        .find_map(|(landing, (face, n), (under, back), along)| {
+            let up = outward_at(body, landing, v)?;
+            let faces_away = back.dot(up) < 0.0;
+            let flush = faces_away && back.cross(up).length() <= corner::PIN_TANGENCY_SIN;
+            // the wall's side edge leaves the vertex on the side of the landing's plane the round does
+            // not lie on (below it for a fill, above it for a cut): the underside bounds nothing of the
+            // round there, however steeply it sinks, and a cut by it as well would hang the round there
+            let side = along.dot(up);
+            let sinks = faces_away
+                && match bend {
+                    Bend::Concave => side < 0.0,
+                    Bend::Convex => side > 0.0,
+                };
+            let reach = n.dot(along);
+            let ahead = n.dot(out);
+            ((flush || sinks)
+            && reach.abs() > corner::PIN_TANGENCY_SIN
+            && (reach > 0.0) == (ahead > 0.0)
+            // perf: a net's control points read last, only where the directions agree
+            && is_flat(body, landing)
+            && is_flat(body, under))
+            .then(|| EndPlane {
+                face,
+                out: if ahead < 0.0 { -n } else { n },
+            })
+        })
+}
+
+/// Whether a face lies on one plane: a plane, or a net within the approximation tolerance of its
+/// tangent plane ([`near_plane`]).
+fn is_flat(body: &Brep, f: FaceId) -> bool {
+    is_plane(body, f)
+        || body
+            .face(f)
+            .is_some_and(|x| near_plane(x, body.resolution().approx().mm()).is_some())
+}
+
+/// The units of work to read the nets of `faces` for [`is_flat`], a unit for each [`BLOCK`] of their
+/// control points and one a face.
+fn flat_work(body: &Brep, faces: impl IntoIterator<Item = FaceId>) -> usize {
+    faces
+        .into_iter()
+        .filter_map(|f| match body.face(f)?.surface() {
+            Surface::Nurbs(net) => Some(1 + net.points().points().len().div_ceil(BLOCK)),
+            _ => Some(1),
+        })
+        .sum()
+}
+
+/// The end of a round read for a flush overhang ([`held_at_overhang`]).
+#[derive(Debug, Clone, Copy)]
+enum Overhang {
+    /// None there.
+    Not,
+    /// The landing's end face is flat and holds nothing: its plane closes the end ([`walls`]).
+    Flat,
+    /// The landing's end face is curved, the surface the round is cut by, the rail on the wall run
+    /// on to it.
+    Curved(Held),
+}
+
+/// What holds the end of the round of `e` at `v` beside a flush overhang ([`flush_overhang`], row
+/// `PF13148`). The underside never holds the end: a net's surface holds the landing's side edge
+/// only as the plane it lies on does, along the landing.
+///
+/// # Errors
+///
+/// [`PlanError::Exhausted`] and [`PlanError::Stopped`], from reading a curved end face's normal and the
+/// nets' control points.
+fn held_at_overhang(
+    body: &Brep,
+    (v, e, mine): (VertexId, EdgeId, Bend),
+    others: &[EdgeId],
+    supports: [FaceId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Overhang, PlanError> {
+    let (Some((_, ends)), Some(sides), Some(back)) = (
+        corner::two_end_faces(body, others, supports),
+        side_edges(body, v, e, supports),
+        leaving(body, e, v),
+    ) else {
+        return Ok(Overhang::Not);
+    };
+    let mut meter = Meter { budget, stop };
+    match meter.pay(flat_work(body, supports.into_iter().chain(ends))) {
+        Ok(()) => {}
+        Err(Halt::Stopped) => return Err(PlanError::Stopped),
+        Err(Halt::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+    }
+    let mut normals = [Vec3::ZERO; 2];
+    for (n, &f) in normals.iter_mut().zip(&ends) {
+        let read = if let Some(read) = outward_at(body, f, v) {
+            Some(read)
+        } else {
+            let side = side_on(body, others, supports, f);
+            match tangent_outward_by(body, f, v, side, budget, stop) {
+                Ok(read) => read,
+                Err(SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(PlanError::Stopped),
+                Err(_) => None,
+            }
+        };
+        let Some(read) = read else {
+            return Ok(Overhang::Not);
+        };
+        *n = read;
+    }
+    let taus = sides.map(|(_, tau)| tau);
+    let found = flush_overhang(body, (v, mine), (supports, ends), (normals, taus), -back);
+    let Some(EndPlane { face, .. }) = found else {
+        return Ok(Overhang::Not);
+    };
+    if is_flat(body, face) {
+        return Ok(Overhang::Flat);
+    }
+    let [(first, _), (second, _)] = sides;
+    let (side, wall) = if face == ends[0] {
+        (first, supports[1])
+    } else {
+        (second, supports[0])
+    };
+    Ok(Overhang::Curved(Held {
+        face,
+        sides: [Some(side), None],
+        on: wall,
+        meets: wall,
+    }))
 }
 
 /// The end plane where one side edge is a cliff and the other a sharp edge of the round's own
@@ -8562,6 +8728,7 @@ mod tests {
             plane: Surface::Plane(scx_surface::Plane::new(frame)),
             on: None,
             tilted: false,
+            beside: None,
             wall: None,
             sides: [face.shell(FaceSide::Front).id(); 2],
             retried: Vec::new(),
@@ -9967,6 +10134,96 @@ mod tests {
                     for got in read(1.0, &outer) {
                         assert!(got.is_none() || near(got, n), "{of}, {outer:?}: {got:?}");
                     }
+                }
+            }
+        }
+    }
+
+    /// Row `PF13148`: at the foot of a step longer than its plate the plate's flat end closes the
+    /// round, on planes and on nets, in whatever order the vertex's edges come. The reading is paid
+    /// for: one unit short it is `Exhausted`, and a stop is `Stopped`.
+    #[test]
+    fn a_flush_overhang_is_read_within_its_grant() {
+        use scx_brep::Document;
+        use scx_brep::op::PlainCx;
+        let points = [
+            [0.0, 0.0, -10.0],
+            [30.0, 0.0, -10.0],
+            [30.0, 26.0, -10.0],
+            [0.0, 26.0, -10.0],
+            [0.0, 0.0, 0.0],
+            [30.0, 0.0, 0.0],
+            [30.0, 14.0, 0.0],
+            [0.0, 14.0, 0.0],
+            [30.0, 26.0, 0.0],
+            [33.0, 14.0, 0.0],
+            [33.0, 26.0, 0.0],
+            [0.0, 14.0, 8.0],
+            [33.0, 14.0, 8.0],
+            [33.0, 26.0, 8.0],
+            [0.0, 26.0, 8.0],
+        ]
+        .map(|[x, y, z]| Point3::new(x, y, z));
+        let rings: [&[usize]; 10] = [
+            &[0, 3, 2, 1],
+            &[0, 1, 5, 4],
+            &[1, 2, 8, 6, 5],
+            &[4, 5, 6, 7],
+            &[7, 6, 9, 12, 11],
+            &[6, 8, 10, 9],
+            &[9, 10, 13, 12],
+            &[11, 12, 13, 14],
+            &[3, 14, 13, 10, 8, 2],
+            &[0, 4, 7, 11, 14, 3],
+        ];
+        let doc = Document::default();
+        let planes = scx_make::polyhedron(&points, &rings, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for body in [&planes, &nets] {
+            let near =
+                |v: VertexId, p: Point3| (body.vertex(v).unwrap().point() - p).length() < 1e-9;
+            let v = body.vertices().find(|v| near(v.id(), points[6])).unwrap();
+            let other = |e: &scx_brep::Edge<'_>| {
+                if e.start().id() == v.id() {
+                    e.end().id()
+                } else {
+                    e.start().id()
+                }
+            };
+            let e = v.edges().find(|e| near(other(e), points[7])).unwrap().id();
+            let mut others: Vec<EdgeId> = v
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&x| x != e)
+                .collect();
+            let fins: Vec<FaceId> = body.edge(e).unwrap().fins().map(|f| f.face).collect();
+            for _ in 0..others.len() {
+                others.rotate_left(1);
+                for supports in [[fins[0], fins[1]], [fins[1], fins[0]]] {
+                    let read = |budget: &mut Budget, stop: &Stop| {
+                        held_at_overhang(
+                            body,
+                            (v.id(), e, Bend::Concave),
+                            &others,
+                            supports,
+                            budget,
+                            stop,
+                        )
+                    };
+                    let least = (0..64)
+                        .find(|&n| read(&mut Budget::new(n), &Stop::new()).is_ok())
+                        .unwrap();
+                    assert!(least > 0);
+                    let got = read(&mut Budget::new(least), &Stop::new()).unwrap();
+                    assert!(matches!(got, Overhang::Flat), "{got:?}");
+                    let short = read(&mut Budget::new(least - 1), &Stop::new());
+                    assert!(matches!(short, Err(PlanError::Exhausted(_))), "{short:?}");
+                    let stop = Stop::new();
+                    stop.set();
+                    let stopped = read(&mut Budget::unlimited(), &stop);
+                    assert!(matches!(stopped, Err(PlanError::Stopped)), "{stopped:?}");
                 }
             }
         }

@@ -6,6 +6,7 @@
 use super::common::{
     Comparison, Covered, HOSTILE_F64, HOSTILE_TEXT, HOSTILE_U64, compare, failure, read_csv,
 };
+use crate::catalogue;
 use crate::error::{Broken, ThreadError};
 use crate::num::{Decimal, Rounding};
 use crate::types::{Inches, Provenance, Side};
@@ -382,9 +383,20 @@ fn names_round_trip() {
             Some(t)
         );
         for sp in [unified::Spelling::Spaced, unified::Spelling::Hyphenated] {
+            let written = t.designation_spelled(sp);
+            assert_eq!(unified::Thread::from_designation(&written), Ok(t));
+            let (size, tpi) = (t.size().label(sp), t.tpi_exact().label(sp));
+            let spaced = format!("{size} - {tpi} {}", t.series().symbol());
+            assert_eq!(spaced.replace(" - ", "-"), written);
             assert_eq!(
-                unified::Thread::from_designation(&t.designation_spelled(sp)),
-                Ok(t)
+                unified::Thread::from_designation(&spaced),
+                Ok(t),
+                "{spaced}"
+            );
+            assert_eq!(
+                catalogue::read(&spaced).map(|r| r.thread.designation()),
+                Ok(t.designation()),
+                "{spaced}"
             );
         }
         assert_eq!(
@@ -689,9 +701,35 @@ fn designations_parse_in_either_spelling() {
         unified::Thread::from_designation("  1/4-20   unc ").map(unified::Thread::designation),
         Ok("1/4-20 UNC".to_string())
     );
+    // spaces round the hyphen before the threads per inch
+    for (text, want) in [
+        ("1/4 - 20 UNC", "1/4-20 UNC"),
+        ("#10 -24 unc", "#10-24 UNC"),
+        ("1 1/8- 7 UNC", "1 1/8-7 UNC"),
+        ("1-1/8\t-\u{a0}7 UNC", "1 1/8-7 UNC"),
+        ("2 - 4 1/2 UNC", "2-4 1/2 UNC"),
+        ("0.390 - 27 UNS", "0.390-27 UNS"),
+    ] {
+        assert_eq!(
+            unified::Thread::from_designation(text).map(unified::Thread::designation),
+            Ok(want.to_string()),
+            "{text}"
+        );
+    }
     for bad in [
         "",
         "UNC",
+        "1/4-20UNC",
+        "1/4 20 UNC",
+        "1/ 4-20 UNC",
+        "1/4 - - 20 UNC",
+        "1/4 - 21 UNC",
+        // four holes of 1/2-16 as well as 4 1/2-16
+        "4 - 1/2-16 UN",
+        "1 - 1/8 - 7 UNC",
+        "1 -1/8-7 UNC",
+        "2-4 - 1/2 UNC",
+        "2-4 -1/2 UNC",
         "1/4-21 UNC",
         "1/4-20 UNF",
         "1/4-20",
@@ -701,6 +739,7 @@ fn designations_parse_in_either_spelling() {
     ] {
         assert!(unified::Thread::from_designation(bad).is_err(), "{bad:?}");
     }
+    assert!(catalogue::read("4 - 1/2-16 UN").is_err());
 }
 
 /// The handbook's sentence on table 2.21: 14 secondary 4UN sizes over 2.5 in, 8 6UN sizes over 5 in, 16 8UN

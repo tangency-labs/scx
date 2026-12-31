@@ -95,7 +95,10 @@
 //! run on past its corners, cut back and united, so round a closed path whose sides meet the
 //! union fills what they meet round. Such a path is decided up front from the section's reach
 //! ([`walls::mitres_meet`], the walls' own test) and the corners of each such line are cut
-//! ([`takes_region`]).
+//! ([`takes_region`]). From where such a line has no length left the runs on either
+//! side of it are cut on the plane halving the turn between the two of them (module `outrun`): on the
+//! line's own planes the union would have a notch between opposite turns, and between turns to one
+//! side a profile off the path, or one with a hole, would run on across its neighbour.
 //!
 //! **On an axis.** On the routes above (lines whose mitres meet, a path swept in its smooth
 //! runs) a section reaching to within the corner band of an arc piece's axis (neither short
@@ -160,6 +163,7 @@ use super::ends::kept;
 use super::flat_loss::{self, Told};
 use super::gap;
 use super::locus;
+use super::outrun::{self, Leg, Outruns};
 use super::ring::Ring;
 use super::started;
 use super::touch::Route;
@@ -597,6 +601,54 @@ pub(super) fn ends(p: &Piece) -> (Point3, Point3) {
             (start, end)
         }
     }
+}
+
+/// The path's straight lines and its other pieces, one after the other, `all` its corners: lines
+/// joined with no corner are one, through the start of a closed path too.
+fn legs(pieces: &[(Piece, f64)], all: &Cuts) -> Vec<Leg> {
+    let mut out: Vec<Leg> = Vec::with_capacity(pieces.len());
+    let line = |p: &Piece| match *p {
+        Piece::Line { from, to } => Some((from, to)),
+        Piece::Arc { .. } | Piece::Helix { .. } => None,
+    };
+    let ways = |p: &Piece| p.tangents().map(|(a, b)| [a.as_vec(), b.as_vec()]);
+    for (i, (piece, _)) in pieces.iter().enumerate() {
+        let corner = all.corner_at(i).map(|m| m.corner);
+        match (out.last_mut(), line(piece)) {
+            (
+                Some(Leg {
+                    pieces,
+                    ends: Some((_, end)),
+                    ..
+                }),
+                Some((_, to)),
+            ) if corner.is_none() => {
+                pieces.push(i);
+                *end = to;
+            }
+            (_, ends) => out.push(Leg {
+                pieces: vec![i],
+                ends,
+                ways: ways(piece),
+                corner,
+            }),
+        }
+    }
+    if all.closed
+        && all.closing.is_none()
+        && out.len() > 1
+        && let (Some((_, to)), Some((from, _))) = (
+            out.first().and_then(|l| l.ends),
+            out.last().and_then(|l| l.ends),
+        )
+        && let Some(last) = out.pop()
+        && let Some(first) = out.first_mut()
+    {
+        first.pieces.splice(0..0, last.pieces);
+        first.ends = Some((from, to));
+        first.corner = last.corner;
+    }
+    out
 }
 
 /// `meet`: by piece, a line whose two mitres meet inside the section
@@ -2505,9 +2557,11 @@ pub(super) struct AtCorner {
     corner: usize,
     /// A lead's wall, by `(loop, segment)`, or `None` for a face on the mitre plane.
     lead: Option<(usize, usize)>,
-    /// Whether the mitre's own cut of a run left it there: every such face of one corner was made by one
-    /// plane.
-    cut: bool,
+    /// The plane it lies on where the mitre's own cut of a run left it there: every such face of one
+    /// number was made by one plane, and it is `None` where which one is not told. That is the corner's
+    /// own number, but for a plane halving the turn past a lost piece ([`outrun::End::planes`]), which
+    /// two corners share.
+    cut: Option<usize>,
     face: FaceId,
 }
 
@@ -3518,6 +3572,56 @@ fn swept(
         stop: &going,
     };
     let is_arc = |i: usize| matches!(pieces.get(i), Some((Piece::Arc { .. }, _)));
+    // where the profile outruns a line between two turns, how the runs end that are left to meet
+    // there (module `outrun`): each line of such a stretch is a run of its own
+    let outruns = match (profile, cuts(path, res, &vec![true; n], true)) {
+        (Profile::Region(r), Some(all)) => {
+            let legs = legs(&pieces, &all);
+            let reach = |k: usize, d: Vec3| {
+                let at = legs.get(k).and_then(|l| l.pieces.first());
+                at.and_then(|&i| stations.get(i)).map_or(0.0, |st| {
+                    section((st.at, st.turn.apply(x), st.turn.apply(y))).reach(st.at, d)
+                })
+            };
+            let place = |k: usize| {
+                let i = *legs.get(k)?.pieces.first()?;
+                let st = stations.get(i)?;
+                Some((st.turn.apply(x), st.turn.apply(y)))
+            };
+            let mut lines: Option<Vec<bool>> = None;
+            let mut outrun = |piece: usize| {
+                let lines = match &mut lines {
+                    Some(l) => l,
+                    none => none.insert(walls::mitres_meet(r, plane, path, zone)?),
+                };
+                Ok(lines.get(piece).copied().unwrap_or(false))
+            };
+            // each line asks a few times how far the profile reaches
+            // (and whether a line is outrun is read by each piece of it for the whole of it)
+            let read: usize = legs.iter().map(|l| l.pieces.len() * l.pieces.len()).sum();
+            crossing::charge(asks, (legs.len() * outer.len() + read) as u64, cx.stop)?;
+            let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
+            outrun::outruns(
+                &legs,
+                (all.closed, ring == Ring::Folded),
+                r,
+                &place,
+                &reach,
+                &mut outrun,
+                zone,
+                &mut pay,
+            )?
+        }
+        _ => Outruns::default(),
+    };
+    if !outruns.pieces.is_empty() {
+        meet.resize(n, false);
+        for &i in &outruns.pieces {
+            if let Some(m) = meet.get_mut(i) {
+                *m = true;
+            }
+        }
+    }
 
     let round = path.is_closed(res);
     // what a run on through the close of a closed path turns by the way round, back at the
@@ -3550,6 +3654,12 @@ fn swept(
         return whole_path(profile, joins, plane, path, asks, cx);
     };
 
+    // a run that ends past its corner's plane is swept on as much farther, with the lead's margin
+    let farther = |lead: f64, m: &Mitre, exit: bool| {
+        outruns
+            .end(m.corner, exit)
+            .map_or(lead, |e| lead.max(e.lead() * 1.1 + zone))
+    };
     // Every run planned before any is built, so a corner whose runs do not meet is refused
     // at the cost of the plan alone.
     let plan = |c: &Cuts| -> Result<Vec<Planned>, MakeError> {
@@ -3626,8 +3736,12 @@ fn swept(
             };
             let entry = cut(run.entry, start, t0)?;
             let exit = cut(run.exit, end, t1)?;
-            let pre = entry.map_or(Ok(0.0), |m| section(start).lead(&m, false))?;
-            let post = exit.map_or(Ok(0.0), |m| section(end).lead(&m, true))?;
+            let pre = entry.map_or(Ok(0.0), |m| {
+                Ok::<_, MakeError>(farther(section(start).lead(&m, false)?, &m, false))
+            })?;
+            let post = exit.map_or(Ok(0.0), |m| {
+                Ok::<_, MakeError>(farther(section(end).lead(&m, true)?, &m, true))
+            })?;
             // the free rims (an open path's ends): the section's plane there, facing the run
             let rim = |at: Point3, (x, y): (Vec3, Vec3), into: Vec3| {
                 let n = x.cross(y);
@@ -3935,6 +4049,10 @@ fn swept(
                                 break;
                             }
                         }
+                    }
+                    if let Some(end) = outruns.end(m.corner, exit) {
+                        let axes = (c.frame.x().as_vec(), c.frame.y().as_vec());
+                        whole = end.outline(lead, axes.0, axes.1);
                     }
                     mitre_cuts.push(MitreCut {
                         corner: m.corner,
@@ -4605,7 +4723,7 @@ fn swept(
                         leads.push(AtCorner {
                             corner: m.corner,
                             lead: Some((l, g)),
-                            cut: false,
+                            cut: None,
                             face,
                         });
                     }
@@ -4622,7 +4740,7 @@ fn swept(
                 leads.extend(faces.iter().map(|&face| AtCorner {
                     corner: m.corner,
                     lead: None,
-                    cut: false,
+                    cut: None,
                     face,
                 }));
             }
@@ -4846,7 +4964,7 @@ fn swept(
                                     AtCorner {
                                         corner: m.corner,
                                         lead: Some((l, g)),
-                                        cut: false,
+                                        cut: None,
                                         face,
                                     }
                                 }));
@@ -4864,7 +4982,7 @@ fn swept(
                         at_corners.push(AtCorner {
                             corner: m.corner,
                             lead: None,
-                            cut: false,
+                            cut: None,
                             face,
                         });
                     }
@@ -4904,13 +5022,21 @@ fn swept(
                     let done =
                         boolean_all(&made.body, &rest, BooleanOp::Subtract, cx).map_err(joined)?;
                     // what the boxes leave on the run: its faces on the mitre planes
+                    let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
                     for (face, os) in &done.changes.faces.created {
                         if os.iter().any(|o| matches!(o, Origin::Operand(..))) {
-                            let corner = on_mitre(&done.body, *face, &cut_corners)?;
+                            let (corner, plane) = on_mitre(
+                                &done.body,
+                                *face,
+                                &cut_corners,
+                                &outruns,
+                                zone,
+                                &mut pay,
+                            )?;
                             mitres.push(AtCorner {
                                 corner,
                                 lead: None,
-                                cut: true,
+                                cut: plane,
                                 face: *face,
                             });
                         }
@@ -5238,7 +5364,7 @@ fn swept(
                         .map(|f| AtCorner {
                             corner,
                             lead: None,
-                            cut: false,
+                            cut: None,
                             face: f.id(),
                         })
                         .collect(),
@@ -5337,7 +5463,17 @@ fn swept(
 /// The corner of `cuts` on whose mitre plane the face `face` of `body`, made of a cutter box,
 /// lies: the one whose plane is nearest the face's plane when the run is cut at both ends (a
 /// box leaves faces on its mitre plane only).
-fn on_mitre(body: &Brep, face: FaceId, cuts: &[Mitre]) -> Result<usize, MakeError> {
+///
+/// With it the plane's number ([`AtCorner::cut`]): the corner's, or where a piece is lost beside one of
+/// `cuts` the one of the planes there that is the face's; `None` where that is not one alone.
+fn on_mitre(
+    body: &Brep,
+    face: FaceId,
+    cuts: &[Mitre],
+    outruns: &Outruns,
+    zone: f64,
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+) -> Result<(usize, Option<usize>), MakeError> {
     let absent = || {
         MakeError::Defect(Defect::Absent(Absent {
             entity: Entity::Face(face),
@@ -5357,8 +5493,37 @@ fn on_mitre(body: &Brep, face: FaceId, cuts: &[Mitre]) -> Result<usize, MakeErro
                 }
             }
         }
-        return best.map(|b| b.1).ok_or_else(absent);
+        return best.map(|b| (b.1, Some(b.1))).ok_or_else(absent);
     };
+    if cuts.iter().any(|m| outruns.ends.contains_key(&m.corner)) {
+        // the face's own plane, by three points of it about the corner: its corners alone may lie on
+        // two (the chord of an arc, the one corner of a closed curve)
+        let (o, u, v) = (p.frame().origin(), p.frame().x(), p.frame().y());
+        let (u, v) = (u.as_vec(), v.as_vec());
+        let mut fits: Vec<(f64, (usize, usize))> = Vec::new();
+        for m in cuts {
+            let q = o + u * (m.at - o).dot(u) + v * (m.at - o).dot(v);
+            if let Some(ends) = outruns.ends.get(&m.corner) {
+                // (the plane of a corner's two runs is one: either end says it)
+                for e in ends {
+                    pay(e.count())?;
+                    let far = e.lead().max(1.0);
+                    let on = [q, q + u * far, q + v * far];
+                    let near = e.planes(m.at, &on);
+                    fits.extend(near.map(|(d, own)| (d, (m.corner, own.unwrap_or(m.corner)))));
+                }
+            } else {
+                let (n, ..) = m.frame()?;
+                let off = [q, q + u, q + v].map(|p| (p - m.at).dot(n).abs());
+                fits.push((off.into_iter().fold(0.0, f64::max), (m.corner, m.corner)));
+            }
+        }
+        let near = fits.iter().min_by(|a, b| a.0.total_cmp(&b.0));
+        let &(off, (corner, plane)) = near.ok_or_else(absent)?;
+        // told of one plane only: where another fits as well, or none does, nothing is said of it
+        let alone = fits.iter().all(|f| f.1.1 == plane || f.0 > zone);
+        return Ok((corner, (alone && off <= zone).then_some(plane)));
+    }
     let origin = p.frame().origin();
     for m in cuts {
         let (n, ..) = m.frame()?;
@@ -5367,7 +5532,7 @@ fn on_mitre(body: &Brep, face: FaceId, cuts: &[Mitre]) -> Result<usize, MakeErro
             best = Some((d, m.corner));
         }
     }
-    best.map(|(_, c)| c)
+    best.map(|(_, c)| (c, Some(c)))
         .ok_or(MakeError::Defect(Defect::Interval))
 }
 
@@ -5778,7 +5943,11 @@ fn one_rim(
     // by corner and by run, the edges its cut left there
     let mut rims: BTreeMap<usize, BTreeMap<usize, Vec<EdgeId>>> = BTreeMap::new();
     for (k, p) in parts.iter().enumerate() {
-        for c in p.at_corners.iter().filter(|c| c.cut && on(c.corner)) {
+        for c in p
+            .at_corners
+            .iter()
+            .filter(|c| c.cut.is_some() && on(c.corner))
+        {
             let rim = rims.entry(c.corner).or_default().entry(k).or_default();
             for l in p
                 .body
@@ -6056,7 +6225,7 @@ fn joined_on_locus(
             let gone: Vec<FaceId> = p
                 .at_corners
                 .iter()
-                .filter(|c| c.cut && on(c.corner))
+                .filter(|c| c.cut.is_some() && on(c.corner))
                 .map(|c| c.face)
                 .collect();
             p.body
@@ -6107,7 +6276,7 @@ fn joined_on_locus(
         let left = p
             .at_corners
             .into_iter()
-            .filter(|c| !(c.cut && on(c.corner)))
+            .filter(|c| !(c.cut.is_some() && on(c.corner)))
             .collect();
         out.at_corners.extend(descended(left, &all));
         out.warnings.extend(warned(
@@ -6248,19 +6417,21 @@ pub(super) fn unite(
 ) -> Result<Part, MakeError> {
     // the faces the two hold of one mitre's cut: one plane made both, whatever their coordinates say
     let cut = |p: &Part| {
-        let mut by_corner: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
-        for c in p.at_corners.iter().filter(|c| c.cut) {
+        let mut by_plane: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+        for c in &p.at_corners {
             let face = p.body.face(c.face);
-            if face.is_some_and(|f| matches!(f.surface(), Surface::Plane(_))) {
-                by_corner.entry(c.corner).or_default().push(c.face);
+            if let Some(plane) = c.cut
+                && face.is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+            {
+                by_plane.entry(plane).or_default().push(c.face);
             }
         }
-        by_corner
+        by_plane
     };
     let (of_a, of_b) = (cut(&a), cut(&b));
     let mut facts = Vec::new();
-    for (corner, faces) in &of_a {
-        for &g in of_b.get(corner).into_iter().flatten() {
+    for (plane, faces) in &of_a {
+        for &g in of_b.get(plane).into_iter().flatten() {
             facts.extend(faces.iter().map(|&f| Fact::OneCut { a: f, b: g }));
         }
     }
@@ -6809,7 +6980,7 @@ mod tests {
                 at_corners: vec![AtCorner {
                     corner: 0,
                     lead: None,
-                    cut: true,
+                    cut: Some(0),
                     face,
                 }],
                 warnings: Vec::new(),

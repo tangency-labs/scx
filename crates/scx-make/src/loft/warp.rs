@@ -522,7 +522,7 @@ mod tests {
         let normal = Vec3::new(0.0, 0.5, 0.75f64.sqrt());
         for step in [Vec3::ZERO, Vec3::new(1.0, -2.0, 3.0)] {
             let targets = us.map(|u| point_at(&station, u).unwrap() + step);
-            let (place, rules) = ((0, 0.5), LoftRules::new());
+            let (place, rules) = ((0, 0.5), LoftRules::as_saved());
             let moved = warp_station(&station, &us, &targets, normal, 20.0, place, rules).unwrap();
             for (got, from) in points_of(&moved).iter().zip(points_of(&station)) {
                 assert!(got.distance(from + step) < 1e-12, "{got:?} from {from:?}");

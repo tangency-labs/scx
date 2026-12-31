@@ -264,7 +264,7 @@ fn parabola(curve: &Curve, t0: f64, t1: f64, lens: &Lens) -> Piece {
         },
         map: Map::Linear { t0, t1 },
         t: [t0, t1],
-        bounds: hull(&[ps, pa, pe]),
+        bounds: hull([ps, pa, pe]),
         depth: [ds.min(de).min(dapex), ds.max(de).max(dapex)],
         sag: 0.0,
     }
@@ -315,7 +315,7 @@ fn hyperbola(
                 k: fmath::tanh(0.5 * h),
             },
             t: [lo, hi],
-            bounds: hull(&[ps, pa, pe]),
+            bounds: hull([ps, pa, pe]),
             depth: [ds.min(de).min(dapex), ds.max(de).max(dapex)],
             sag: 0.0,
         });
@@ -337,7 +337,7 @@ fn line(a: Point3, b: Point3, t0: f64, t1: f64, lens: &Lens) -> Result<Vec<Piece
         },
         map: Map::Linear { t0, t1 },
         t: [t0, t1],
-        bounds: hull(&[pa, pb]),
+        bounds: hull([pa, pb]),
         depth: [da.min(db), da.max(db)],
         sag: 0.0,
     }])
@@ -391,7 +391,7 @@ fn conic(
                 k: fmath::tan(0.5 * h),
             },
             t: [lo, hi],
-            bounds: hull(&[ps, pa, pe]),
+            bounds: hull([ps, pa, pe]),
             depth: [ds.min(de).min(dapex), ds.max(de).max(dapex)],
             sag: 0.0,
         });
@@ -469,7 +469,7 @@ fn edge_on(
                 g1: g(hi),
             },
             t: [lo, hi],
-            bounds: hull(&[ps, pe]),
+            bounds: hull([ps, pe]),
             depth: [ds.min(de), ds.max(de)],
             sag: 0.0,
         });
@@ -604,7 +604,7 @@ pub(crate) fn chorded(
         {
             continue;
         }
-        let mut bounds = hull(&[a.1, b.1]);
+        let mut bounds = hull([a.1, b.1]);
         bounds = [
             bounds[0] - sag,
             bounds[1] - sag,
@@ -653,7 +653,7 @@ pub(crate) fn finer(curve: &Drawn, piece: &Piece, lens: &Lens, n: usize) -> Vec<
                 },
                 map: Map::Linear { t0: a.0, t1: b.0 },
                 t: [a.0, b.0],
-                bounds: hull(&[a.1, b.1]),
+                bounds: hull([a.1, b.1]),
                 depth: piece.depth,
                 sag: piece.sag,
             })
@@ -755,14 +755,16 @@ pub(crate) fn flush(p: Point2) -> Point2 {
     Point2::new(f(p.x), f(p.y))
 }
 
-fn hull(ps: &[Point2]) -> [f64; 4] {
+/// The box `[x0, y0, x1, y1]` of `points`; of none it is inside out, and meets no
+/// finite box.
+pub(crate) fn hull(points: impl IntoIterator<Item = Point2>) -> [f64; 4] {
     let mut b = [
         f64::INFINITY,
         f64::INFINITY,
         f64::NEG_INFINITY,
         f64::NEG_INFINITY,
     ];
-    for p in ps {
+    for p in points {
         b[0] = b[0].min(p.x);
         b[1] = b[1].min(p.y);
         b[2] = b[2].max(p.x);
@@ -949,5 +951,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_box_of_points_holds_them_and_one_of_none_meets_no_finite_box() {
+        let points = [[1.0, 5.0], [-2.0, 3.0], [0.5, 7.0]].map(Point2::from_array);
+        assert_eq!(hull(points), [-2.0, 3.0, 1.0, 7.0]);
+        let none = hull([]);
+        assert!(!meet(&none, &[-1e300, -1e300, 1e300, 1e300], 1.0));
     }
 }

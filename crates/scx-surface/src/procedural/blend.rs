@@ -70,7 +70,7 @@ use scx_nurbs_surface::{Boundary, ExactContinuity, Growth, SideRows};
 use super::ProceduralError;
 use super::base::mapped_net;
 
-use crate::blend::{BlendNet, Crossing, Section, crossing_of, order_of};
+use crate::blend::{BlendNet, Crossing, NetError, Section, crossing_of, order_of};
 use crate::error::SurfaceError;
 
 /// A blend's face: its net, placed (module docs).
@@ -640,7 +640,12 @@ impl BlendSurface {
     /// station or section at a new end; [`SurfaceError::WeightVanishes`] where a weight of
     /// the net continued across is not positive; those of [`BlendSurface::placed`] and of
     /// [`BlendSurface::across_by`].
-    pub(crate) fn extended(&self, to: Extent2d) -> Result<Option<Self>, SurfaceError> {
+    pub(crate) fn extended(
+        &self,
+        to: Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, SurfaceError> {
         let d = self.net.domain();
         let (have, want) = (d.x_interval(), to.x_interval());
         let (hv, wv) = (d.y_interval(), to.y_interval());
@@ -650,7 +655,7 @@ impl BlendSurface {
             return Ok(None);
         }
         let face = if along {
-            self.along_to(have.union(want))?
+            self.along_to(have.union(want), budget, stop)?
         } else {
             self.clone()
         };
@@ -671,9 +676,35 @@ impl BlendSurface {
             .ok_or(SurfaceError::WeightVanishes { workable: None })
     }
 
+    /// At least how fast the surface runs along its spine at `u`, past its domain, read from the
+    /// blend there and not from a net made as far ([`BlendNet::speed_past`], a unit).
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::Exhausted`] and [`SurfaceError::Stopped`].
+    pub(crate) fn speed_at(
+        &self,
+        u: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, SurfaceError> {
+        let t = self.base.leader().t(if self.flip[0] { -u } else { u });
+        let speed = self
+            .base
+            .speed_past(t, budget, stop)
+            .map_err(edit_refused)?;
+        let scale = self.place.axis_lengths().into_iter().fold(0.0, f64::max);
+        Ok(speed.map(|v| v * scale))
+    }
+
     /// The face with its spine run over `wide`, the surface's `u` (the net edited, only the
-    /// spans it adds certified).
-    fn along_to(&self, wide: Extent1d) -> Result<Self, SurfaceError> {
+    /// spans it adds certified, a unit each on the caller's budget).
+    fn along_to(
+        &self,
+        wide: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, SurfaceError> {
         // the spine edit rebuilds the net on the section only (PF1203); a face restricted
         // within the feet is restricted again on the rebuilt net (row PF6214)
         let section = self.base.net().domain().y_interval();
@@ -698,9 +729,18 @@ impl BlendSurface {
             .ok_or(SurfaceError::Procedural(ProceduralError::NotFinite))?;
         let base = self
             .base
-            .edited(along, &mut Budget::unlimited(), &Stop::new())
-            .map_err(|e| SurfaceError::Procedural(ProceduralError::BlendNet(e)))?;
+            .edited_paid(along, budget, stop)
+            .map_err(edit_refused)?;
         Self::placed_across(base, &self.place, self.flip, within)
+    }
+}
+
+/// A net's edit refused, the caller's budget and stop as themselves.
+fn edit_refused(e: NetError) -> SurfaceError {
+    match e {
+        NetError::Exhausted(e) => SurfaceError::Exhausted(e),
+        NetError::Stopped => SurfaceError::Stopped,
+        e => SurfaceError::Procedural(ProceduralError::BlendNet(e)),
     }
 }
 

@@ -9726,15 +9726,25 @@ fn pairs<'o>(
         // a common part take the touch's curves. A cut asks for the walls as stored, which gives
         // the touch only within the radius' own rounding: both its faces lie on one side of the
         // touch, so past that a gap the stored numbers do hold would be told as a pinch, and no
-        // reading of the numbers tells it from a touch (PF10301, PF10309).
-        let places = if found.pinch.is_some_and(|p| !p.parts()) {
+        // reading of the numbers tells it from a touch (PF10301, PF10309). A cut whose operands lie on
+        // unlike sides of two rods' walls is a join or a common part there, and is read as one. So is any
+        // cut in a corner of both walls, where they pinch none, within the opening its faces allow (PF12295).
+        let joined = match found.pinch {
+            Some(p) if p.cuts() => crate::read_touch::joined_by_a_cut(ops, [face_a, face_b])?,
+            Some(p) => !p.parts(),
+            None => false,
+        };
+        let places = if joined {
             let reach = Accuracy::new(Length::from_mm(ops.coincidence(pa_acc, pb_acc)))
                 .ok_or_else(unbounded)?;
             let res = ops.a.resolution();
             let own = |budget: &mut Budget| ix.paid_capture(ops, budget, stop);
             let held = (reach, res);
             crate::read_touch::places([face_a, face_b], [&ua, &ub], held, own, budget, stop)?
+        } else if found.pinch.is_some_and(crate::mouth::Pinch::cuts) {
+            crate::read_touch::cut_places(ops, [face_a, face_b], [&ua, &ub], budget, stop)?
         } else {
+            // A symmetric difference, an arrangement kept for any selection, an imprint.
             analytic::Places::AsStored
         };
         // perf: the pair's class once more, only for a cone and a cylinder.
@@ -11790,6 +11800,12 @@ fn pole_edge_along(
     stop: &Stop,
 ) -> Result<Vec<PoleAlong>, BooleanError> {
     let mut out = Vec::new();
+    // PF12791: where a ball stands about the middle of a wall's rim and a pole of it on the rim, its seam
+    // is cut where the two cross, and the stretch from the pole to there is built as any seam's.
+    let [sa, sb] = of.each_ref().map(|o| o.face.surface());
+    if crate::ball_wall::about_one_axis(sa, sb, reach) {
+        return Ok(out);
+    }
     for (k, (o, other)) in of.iter().zip(of.iter().rev()).enumerate() {
         let body = ops.of(o.side);
         for pole in poles(o.face.surface()) {
@@ -12166,6 +12182,16 @@ fn sections(
                 passed.push((t, i));
             }
         }
+    }
+    // PF12791: a circle a ball crosses a wall in has one cut at one place, the nearest point's.
+    if let Curve::Circle(ring) = &c.curve
+        && crate::ball_wall::pair(of[0].face.surface(), of[1].face.surface())
+    {
+        let off = |&(t, i): &(f64, usize)| {
+            merged(points, i).map_or(f64::INFINITY, |p| p.at.distance(c.curve.point(t)))
+        };
+        let both = [&mut cuts, &mut widened];
+        crate::ball_wall::nearest_cuts(ring, both, off, reach, budget, stop)?;
     }
     // A point cut only obliquely, on an edge where a point on the curve cuts it already
     // ([`on_edge_of`]), stands beside that cut: the curve meets the edge once there, the
@@ -14316,11 +14342,11 @@ fn crossings_depth(
                     stop,
                 ) {
                     Ok(gap) if gap.exceeds(within) == Some(false) => gap,
-                    Err(GapError::Undecided {
-                        why: Short::Stopped,
-                        ..
-                    }) => return Err(BooleanError::Cancelled),
-                    Ok(_) | Err(_) => return Ok(None),
+                    Ok(_) => return Ok(None),
+                    Err(x) => {
+                        crate::returning::unproved(&x)?;
+                        return Ok(None);
+                    }
                 };
                 let d = dip_depth(
                     ops,
@@ -14374,11 +14400,7 @@ fn dip_depth(
         |aim: f64, budget: &mut Budget| -> Result<Option<scx_surface::Bracket>, BooleanError> {
             match curve_surface_gap(e, over, face.surface(), Aim::Against(aim), budget, stop) {
                 Ok(gap) => Ok(Some(gap)),
-                Err(GapError::Undecided {
-                    why: Short::Stopped,
-                    ..
-                }) => Err(BooleanError::Cancelled),
-                Err(_) => Ok(None),
+                Err(x) => crate::returning::unproved(&x).map(|()| None),
             }
         };
     if proved.upper() <= own {
@@ -14530,11 +14552,11 @@ fn spread_end(
                             budget,
                             stop,
                         )?),
-                        Err(GapError::Undecided {
-                            why: Short::Stopped,
-                            ..
-                        }) => return Err(BooleanError::Cancelled),
-                        Ok(_) | Err(_) => None,
+                        Ok(_) => None,
+                        Err(x) => {
+                            crate::returning::unproved(&x)?;
+                            None
+                        }
                     },
                     None => None,
                 };
@@ -15663,11 +15685,8 @@ fn in_dip(
                     stop,
                 ) {
                     Ok(gap) if gap.exceeds(within) == Some(false) => return Ok(true),
-                    Err(GapError::Undecided {
-                        why: Short::Stopped,
-                        ..
-                    }) => return Err(BooleanError::Cancelled),
-                    _ => {}
+                    Ok(_) => {}
+                    Err(x) => crate::returning::unproved(&x)?,
                 }
             }
         }
@@ -17593,11 +17612,10 @@ fn missed_end(
                     stop,
                 ) {
                     Ok(gap) => gap.exceeds(within) == Some(false),
-                    Err(GapError::Undecided {
-                        why: Short::Stopped,
-                        ..
-                    }) => return Err(BooleanError::Cancelled),
-                    Err(_) => false,
+                    Err(x) => {
+                        crate::returning::unproved(&x)?;
+                        false
+                    }
                 };
                 if proved {
                     if foot.owed.is_some() {
@@ -17821,11 +17839,11 @@ fn edge_end(
                             )
                         }) {
                             Some(Ok(proved)) => proved,
-                            Some(Err(GapError::Undecided {
-                                why: Short::Stopped,
-                                ..
-                            })) => return Err(BooleanError::Cancelled),
-                            _ => false,
+                            Some(Err(x)) => {
+                                crate::returning::unproved(&x)?;
+                                false
+                            }
+                            None => false,
                         };
                     if proved {
                         chosen = Some((pieces, related.unwrap_or(within)));

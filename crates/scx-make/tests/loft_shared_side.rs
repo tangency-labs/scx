@@ -15,7 +15,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Findings, Scope, Undecided};
 use scx_make::MakeError;
-use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, loft};
+use scx_make::loft::{Loft, LoftError, LoftRefusal, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -52,7 +52,12 @@ fn rectangle(hinge: Hinge, degrees: f64, x: [f64; 2], h: f64, first: usize) -> S
 
 fn lofted(sections: &[Section]) -> Result<Brep, MakeError> {
     let doc = Document::default();
-    loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).map(|m| m.body)
+    loft(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map(|m| m.body)
 }
 
 /// The full check finds nothing, every face has an area, and the volume is `want`.

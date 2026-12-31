@@ -3,9 +3,10 @@
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::loft::LoftError;
+use scx_make::loft::{Loft, LoftError, LoftRules, loft};
 use scx_make::{MakeError, PathFrame, Shape, Spread};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::rational::scale_by_pow2;
@@ -16,9 +17,10 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
 
 use super::{
-    Across, PAID_AT_ONCE, PathSweepCause, Placed, Walk, fit_holds, least_along, span_least_along,
-    span_least_sine, sweep_point_path, used_part,
+    Across, PAID_AT_ONCE, PathSweepCause, Placed, Walk, entered, fit_holds, least_along, opened,
+    paid, sections, span_least_along, span_least_sine, sweep_point_path, used_part,
 };
+use crate::error::Caused;
 use crate::point_path::{PathPiece, PointPath};
 use crate::space_path::{PathSeg, SpaceBezier};
 
@@ -553,4 +555,134 @@ fn the_reading_of_the_walls_is_paid_as_it_goes() {
         &stop
     )));
     assert_eq!(budget.used(), 0);
+}
+
+/// A regular polygon of `n` sides of the circumradius 10.
+fn polygon(n: usize) -> Vec<Segment> {
+    let at = |i: usize| {
+        let turn = core::f64::consts::TAU * (i % n) as f64 / n as f64;
+        let (s, c) = scx_num::fmath::sin_cos(turn);
+        Point2::new(10.0 * c, 10.0 * s)
+    };
+    (0..n).map(|i| Segment::line(at(i), at(i + 1))).collect()
+}
+
+/// `count` sections a millimetre apart up Z.
+fn stack(count: usize) -> Vec<Placed> {
+    let up = |i: usize| Placed {
+        origin: Point3::new(0.0, 0.0, i as f64),
+        x: Vec3::X,
+        y: Vec3::Y,
+        u: i as f64 / count as f64,
+        along: Vec3::Z,
+    };
+    (0..count).map(up).collect()
+}
+
+/// What a step was asked: how often it asked, on `grant` units and with the stop set at ask `last`.
+fn asked<T>(
+    (grant, last): (u64, usize),
+    step: impl FnOnce(super::Pay<'_>) -> Result<T, PathSweepCause>,
+) -> (Result<T, ErrorKind>, usize, u64) {
+    let (mut budget, stop, mut asks) = (Budget::new(grant), Stop::new(), 0);
+    let made = step(&mut |units| {
+        asks += 1;
+        if asks > last {
+            stop.set();
+        }
+        paid(units, &mut budget, &stop)
+    });
+    (made.map_err(|e| e.kind()), asks, budget.used())
+}
+
+/// The sections of a shrinking end are made one by one, each paid for before it, and its segments a
+/// block at a time: where the grant ends or the stop comes no further section is begun.
+#[test]
+fn a_section_is_paid_for_before_it_is_made() {
+    let (sides, count) = (PAID_AT_ONCE + 44, 5);
+    let (outline, run) = (polygon(sides), stack(count));
+    let read = |limits: (u64, usize)| {
+        let mut begun = 0;
+        let run = run.iter().inspect(|_| begun += 1);
+        let (made, asks, used) = asked(limits, |pay| sections(&outline, run, None, pay));
+        (made.map(|s| s.len()), asks, used, begun)
+    };
+    let all = (count * (1 + sides)) as u64;
+    // the section itself and two blocks of its sides
+    assert_eq!(
+        read((u64::MAX, usize::MAX)),
+        (Ok(count), 3 * count, all, count)
+    );
+    // a grant spent just before the map, one spent by the first section, and one a unit short
+    let one = 1 + sides as u64;
+    for (grant, begun) in [(0, 1), (one, 2), (all - 1, count)] {
+        let (made, _, _, at) = read((grant, usize::MAX));
+        assert_eq!((made, at), (Err(ErrorKind::Exhausted), begun), "{grant}");
+    }
+    for last in 0..3 * count {
+        let (made, asks, _, begun) = read((u64::MAX, last));
+        assert_eq!(
+            (made, asks, begun),
+            (Err(ErrorKind::Cancelled), last + 1, last / 3 + 1)
+        );
+    }
+}
+
+/// Taking the caps off is paid for by the body, before each step that goes over it: a stop and a grant
+/// that end after the first body leave the second one alone.
+#[test]
+fn a_second_wall_is_not_opened_past_a_stop() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let outline = polygon(6);
+    let placed = sections(&outline, &stack(3), None, &mut |_| Ok(())).unwrap();
+    let made = loft(&placed, &Loft::new(LoftRules::as_saved()), &mut cx).unwrap();
+    assert_eq!(made.body.faces().len(), 8);
+    let walls = [(made.clone(), [true, false]), (made, [false, true])];
+    let open = |limits: (u64, usize)| {
+        let (made, asks, used) = asked(limits, |pay| opened(&walls, doc, pay));
+        let faces = made.map(|w| w.iter().map(|b| b.faces().len()).collect::<Vec<_>>());
+        (faces, asks, used)
+    };
+    let (faces, asks, all) = open((u64::MAX, usize::MAX));
+    assert_eq!((faces, asks), (Ok(vec![7, 7]), 6));
+    // 8 faces, 18 edges and 12 corners at least
+    assert!(all >= 6 * 38, "{all}");
+    for last in 0..6 {
+        let (faces, asks, _) = open((u64::MAX, last));
+        assert_eq!((faces, asks), (Err(ErrorKind::Cancelled), last + 1));
+    }
+    let (faces, asks, _) = open((all / 2, usize::MAX));
+    assert_eq!((faces, asks), (Err(ErrorKind::Exhausted), 4));
+}
+
+/// The path's list is paid for by its length before it is gone over, and then its pieces a block at a
+/// time, empty ones too.
+#[test]
+fn a_long_list_of_pieces_is_paid_for_before_it_is_read() {
+    let (blocks, sides) = (16, 16);
+    let mut pieces = vec![PathPiece::Exact(Vec::new()); blocks * PAID_AT_ONCE - 1];
+    pieces.push(PathPiece::Polyline(vec![Point3::ORIGIN; 5]));
+    let list = (1 + sides + pieces.len()) as u64;
+    let path = PointPath { pieces };
+    let read = |limits: (u64, usize)| asked(limits, |pay| entered(&path, sides, pay));
+    let all = list + blocks as u64 + 5;
+    assert_eq!(read((u64::MAX, usize::MAX)), (Ok(()), 1 + blocks, all));
+    // a grant that does not pay for the list, and one that pays for it and no block
+    for (grant, asks) in [
+        (0, 1),
+        (19, 1),
+        (list - 1, 1),
+        (list, 2),
+        (all - 1, 1 + blocks),
+    ] {
+        let (made, at, _) = read((grant, usize::MAX));
+        assert_eq!((made, at), (Err(ErrorKind::Exhausted), asks), "{grant}");
+    }
+    for last in 0..=blocks {
+        let (made, asks, used) = read((u64::MAX, last));
+        assert_eq!((made, asks), (Err(ErrorKind::Cancelled), last + 1));
+        assert!(last > 0 || used == 0);
+    }
 }

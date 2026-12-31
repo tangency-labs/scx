@@ -907,9 +907,10 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use scx_num::cert::{Owed, Proofs};
+    use scx_num::vector3d::{Point3, Vec3};
 
     use super::{Meeting, Ranged, Search};
-    use crate::{Curve, CurveError};
+    use crate::{Curve, CurveError, Line};
 
     const REACH: f64 = 1e-5;
 
@@ -1142,6 +1143,249 @@ mod tests {
             assert_eq!(w.min(), 0.0, "case {k}: {met:?}");
             assert!((w.max() - 0.5).abs() < 1e-7, "case {k}: {met:?}");
             assert_eq!((h.min(), h.max()), (0.0, 1.0), "case {k}: {met:?}");
+        }
+    }
+
+    /// Under `Proofs::Sample`, a line tangent to a quadratic NURBS parabola at its interior
+    /// (`t = 0.5`) returns a single point meeting at `(0.5, 0.5)` matching `Proofs::Prove`,
+    /// never a spurious overlap range.
+    #[test]
+    fn a_tangent_parabola_and_line_give_one_point_under_sample() {
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let line = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                None,
+            )
+            .unwrap(),
+        ));
+        let c = 0.05;
+        let parabola = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![
+                    [0.0, c / 4.0, 0.0],
+                    [0.5, -c / 4.0, 0.0],
+                    [1.0, c / 4.0, 0.0],
+                ],
+                None,
+            )
+            .unwrap(),
+        ));
+        for (a, b) in [(&line, &parabola), (&parabola, &line)] {
+            let sample = a
+                .meetings_under(
+                    Proofs::Sample,
+                    unit,
+                    b,
+                    unit,
+                    REACH,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+            assert_eq!(sample.owed, Some(Owed::MeetingsSeeded), "{sample:?}");
+            assert!(
+                matches!(sample.meets[..], [Meeting::Point { t, gap }] if (t[0] - 0.5).abs() < 1e-5 && (t[1] - 0.5).abs() < 1e-5 && gap < 1e-10),
+                "{sample:?}"
+            );
+        }
+    }
+
+    /// `y = k x^2` over `x` from `x0` to `x1`, a quadratic over `over`.
+    fn dish(k: f64, x0: f64, x1: f64, over: Extent1d) -> (Curve, Extent1d) {
+        let (lo, hi) = (over.min(), over.max());
+        let n = NurbsCurve::new(
+            KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).unwrap(),
+            vec![
+                [x0, k * x0 * x0, 0.0],
+                [0.5 * (x0 + x1), k * x0 * x1, 0.0],
+                [x1, k * x1 * x1, 0.0],
+            ],
+            None,
+        );
+        (Curve::Nurbs(Arc::new(n.unwrap())), over)
+    }
+
+    fn both_modes(a: &(Curve, Extent1d), b: &(Curve, Extent1d)) -> [Vec<Meeting>; 2] {
+        [Proofs::Prove, Proofs::Sample].map(|proofs| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let met =
+                a.0.meetings_under(proofs, a.1, &b.0, b.1, REACH, &mut budget, &stop);
+            met.unwrap().meets
+        })
+    }
+
+    /// A line that ends at `x = 4` beside the dish `y = 5e-7 x^2`, which starts at `x = -4` or, the
+    /// second time, at the touch itself: the two lie within 8e-6 of each other over 8 mm, or 4 mm,
+    /// from one curve's end to the other's. That is one overlap in either mode and order, not the
+    /// touch alone. The same shape 4e-4 mm long is one point in either mode.
+    #[test]
+    fn a_stretch_within_the_reach_between_two_ends_is_an_overlap_in_either_mode() {
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        for (k, from, to, whole) in [
+            (5e-7, -4.0, 4.0, true),
+            (5e-7, 0.0, 4.0, true),
+            (2e2, -2e-4, 2e-4, false),
+        ] {
+            let line = dish(0.0, -20.0, to, unit);
+            let curve = dish(k, from, if whole { 30.0 } else { 0.02 }, unit);
+            for (x, y) in [(&line, &curve), (&curve, &line)] {
+                for (mode, met) in ["Prove", "Sample"].into_iter().zip(both_modes(x, y)) {
+                    match met[..] {
+                        [Meeting::Overlap { over, .. }] if whole => {
+                            let ends = [over[0].min(), over[0].max()].map(|t| x.0.point(t).x);
+                            assert!(
+                                (ends[0] - from).abs() < 1e-4 && (ends[1] - to).abs() < 1e-4,
+                                "{mode} from {from}: {ends:?}"
+                            );
+                        }
+                        [Meeting::Point { t, .. }] if !whole => {
+                            assert!(x.0.point(t[0]).x.abs() <= 2e-4, "{mode}: {t:?}");
+                        }
+                        _ => panic!("{mode} from {from}: {met:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The x axis and a curve of two zigzags, the first in the plane of `x` and `y`, the second
+    /// in that of `x` and `z`, going back between the crossings of the first: twelve crossings half a millimetre
+    /// apart, their places on the second curve far from one zigzag to the other, with a long piece off the axis
+    /// between them. Each is found once, in either mode and order and at three sizes.
+    #[test]
+    fn crossings_between_those_of_another_pass_are_all_found() {
+        let side = |i: i32| if i % 2 == 0 { 1.0 } else { -1.0 };
+        for scale in [1.0, 0.2, 0.1] {
+            let mut poles: Vec<[f64; 3]> = (0..7)
+                .map(|i| [f64::from(i) * scale, side(i), 0.0])
+                .collect();
+            poles.push([6.0 * scale, 2.0, 0.0]);
+            poles.extend(
+                (0..7)
+                    .rev()
+                    .map(|i| [(f64::from(i) + 0.5) * scale, 0.0, side(i)]),
+            );
+            let mut knots = vec![0.0];
+            knots.extend((0..7).map(f64::from));
+            knots.push(500.0);
+            knots.extend((994..=1000).map(f64::from));
+            knots.push(1000.0);
+            let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), poles, None).unwrap();
+            let zigzags = (
+                Curve::Nurbs(Arc::new(n)),
+                Extent1d::new(0.0, 1000.0).unwrap(),
+            );
+            let end = if scale < 1.0 { 8.0 * scale + 1.0 } else { 9.0 };
+            let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap();
+            let axis = (Curve::Line(line), Extent1d::new(-1.0, end).unwrap());
+            for (x, y) in [(&axis, &zigzags), (&zigzags, &axis)] {
+                for (mode, met) in ["Prove", "Sample"].into_iter().zip(both_modes(x, y)) {
+                    let mut at: Vec<f64> = met.iter().map(|m| x.0.point(m.start()).x).collect();
+                    at.sort_by(f64::total_cmp);
+                    assert_eq!(at.len(), 12, "{mode}, scale {scale}: {at:?}");
+                    for (k, x) in (1..).zip(&at) {
+                        let want = 0.5 * f64::from(k) * scale;
+                        assert!((x - want).abs() < 1e-9, "{mode}, scale {scale}: {at:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The x axis and a zigzag over it in several passes, there and back, each moved `off` steps
+    /// from the one before, its corners `height` reaches off the axis: every piece crosses it once,
+    /// the link from pass to pass not at all. With corners past the reach each crossing is found in
+    /// Sample in either order, though the even places of the coincidence check may miss the corners.
+    /// With corners half a reach off, one pass runs along the axis: one overlap that takes them all.
+    #[test]
+    fn a_run_of_crossings_is_no_range_that_takes_or_hides_them() {
+        for (height, step, pieces, passes, off) in [
+            // corners missed within fifty reaches; the same found as such; a long run missed
+            (1.2, 5.0, 10, 2, 0.5),
+            (1.3, 5.0, 10, 2, 0.5),
+            (1.2, 15.0, 12, 3, 0.4),
+            (0.5, 20.0, 10, 1, 0.0),
+        ] {
+            let d = step * REACH;
+            let mut poles: Vec<[f64; 3]> = Vec::new();
+            for pass in 0..passes {
+                poles.extend((0..=pieces).map(|i| {
+                    let i = if pass % 2 == 0 { i } else { pieces - i };
+                    let side = if i % 2 == 0 { REACH } else { -REACH };
+                    let x = f64::from(i) + off * f64::from(pass);
+                    [x * d, height * side, 0.0]
+                }));
+            }
+            let mut want: Vec<f64> = (poles.windows(2))
+                .filter(|w| w[0][1] * w[1][1] < 0.0)
+                .map(|w| 0.5 * (w[0][0] + w[1][0]))
+                .collect();
+            want.sort_by(f64::total_cmp);
+            assert_eq!(want.len(), (passes * pieces) as usize);
+            let end = f64::from(passes * (pieces + 1) - 1);
+            let mut knots = vec![0.0];
+            knots.extend((0..passes * (pieces + 1)).map(f64::from));
+            knots.push(end);
+            let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), poles, None).unwrap();
+            let zigzag = (Curve::Nurbs(Arc::new(n)), Extent1d::new(0.0, end).unwrap());
+            let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap();
+            let over = Extent1d::new(-d, f64::from(pieces + 2) * d).unwrap();
+            let axis = (Curve::Line(line), over);
+            for (x, y) in [(&axis, &zigzag), (&zigzag, &axis)] {
+                let [_, met] = both_modes(x, y);
+                if height < 1.0 {
+                    assert!(matches!(met[..], [Meeting::Overlap { .. }]), "{met:?}");
+                    continue;
+                }
+                let at: Vec<f64> = (met.iter())
+                    .filter(|m| matches!(m, Meeting::Point { .. }))
+                    .map(|m| x.0.point(m.start()).x)
+                    .collect();
+                for want in &want {
+                    assert!(
+                        at.iter().any(|x| (x - want).abs() < 1e-12),
+                        "height {height}, step {step}: no {want} in {met:?}"
+                    );
+                }
+                assert_eq!(
+                    at.len(),
+                    want.len(),
+                    "height {height}, step {step}: {met:?}"
+                );
+            }
+        }
+    }
+
+    /// A line of 100 mm and a dish that cross at `x = -20` and `x = 20`, each asked over
+    /// parameters near nought and near 1e5 either side of it. There a parameter's last digit is
+    /// 1e-9 mm of the line, so a crossing's gap is not nought; both crossings are found all the same.
+    #[test]
+    fn crossings_far_along_a_curves_parameter_are_found_on_either_side_of_nought() {
+        for from in [0.0, 1e5, -1e5 - 1.0] {
+            let over = Extent1d::new(from, from + 1.0).unwrap();
+            for turned in 0..12 {
+                // the line leans through both crossings of the lifted dish
+                let k = 0.01 * (1.0 + 0.07 * f64::from(turned));
+                let (dish, unit) = dish(k, -40.0, 45.0, Extent1d::new(0.0, 1.0).unwrap());
+                let up = k * 400.0;
+                let n = NurbsCurve::new(
+                    KnotVector::new(1, vec![from, from, from + 1.0, from + 1.0]).unwrap(),
+                    vec![[-50.0, up, 0.0], [50.0, up, 0.0]],
+                    None,
+                );
+                let line = (Curve::Nurbs(Arc::new(n.unwrap())), over);
+                for met in both_modes(&line, &(dish, unit)) {
+                    let at: Vec<f64> = met.iter().map(|m| line.0.point(m.start()).x).collect();
+                    assert_eq!(at.len(), 2, "from {from}, k {k}: {met:?}");
+                    assert!(
+                        (at[0] + 20.0).abs() < 1e-6 && (at[1] - 20.0).abs() < 1e-6,
+                        "from {from}, k {k}: {at:?}"
+                    );
+                }
+            }
         }
     }
 

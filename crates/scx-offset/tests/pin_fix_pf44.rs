@@ -215,14 +215,14 @@ fn ruled_loft(a: Vec<Segment>, za: f64, b: Vec<Segment>, zb: f64) -> Brep {
 
 /// The loft through the sections `(profile, height)`, bottom up.
 fn loft_through(at: Vec<(Vec<Segment>, f64)>) -> Brep {
-    use scx_make::loft::{Loft, Section, loft};
+    use scx_make::loft::{Loft, LoftRules, Section, loft};
     let sections: Vec<Section> = at
         .into_iter()
         .map(|(p, z)| Section::new(turned([0.0, 0.0, z], 0.0), p))
         .collect();
     loft(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()

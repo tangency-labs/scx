@@ -15,3 +15,7 @@ crates/scx-blend/tests/data/smooth_v38_*.bin binary
 # The same for the version that brought format 40.
 crates/scx-blend/tests/data/smooth_v40_*.txt text eol=lf
 crates/scx-blend/tests/data/smooth_v40_*.bin binary
+# Published versions' own bodies and their lists of ids, compared the same way.
+crates/scx-record/tests/data/body_v*_gaps.txt text eol=lf
+crates/scx-record/tests/data/body_v*_gaps.ids text eol=lf
+crates/scx-record/tests/data/body_v*_gaps.bin binary

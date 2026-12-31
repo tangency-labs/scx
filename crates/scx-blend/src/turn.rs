@@ -7965,7 +7965,12 @@ fn mixed_apex(
         let v = Extent1d::new(v.min().min(to - room), v.max().max(to + room))
             .ok_or(CornerError::Shape)?;
         let over = Extent2d::from_intervals(d.x_interval(), v);
-        let wide = scx_surface::extend(&f.surface, over).map_err(|_| CornerError::Shape)?;
+        let wide =
+            scx_surface::extend_paid(&f.surface, over, budget, stop).map_err(|e| match e {
+                SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
+                SurfaceError::Stopped => CornerError::Stopped,
+                _ => CornerError::Shape,
+            })?;
         let f = face_mut(all, x)?;
         f.surface = wide.surface;
         *slot = queried(f)?;

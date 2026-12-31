@@ -284,3 +284,26 @@ fn a_straight_span_with_its_control_at_the_joint_is_the_line_up_to_it() {
         assert!(straight.derivative_at(1.0).length() > 4.0);
     }
 }
+
+/// One factor of a rational span's three weights changes no point of it: the conic is the same where
+/// the product of its end weights is no float with all its digits, is none, or overflows.
+#[test]
+fn a_factor_of_the_weights_leaves_the_conic() {
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let pts = [[0.0, 0.0], [1.0, 2.0], [3.0, 0.0]];
+    for [w0, w1, w2] in [[1.0, 0.5, 1.0], [1.0, 3.0, 2.0], [1.0, 6e8, 1e17]] {
+        let weight = |f: f64| {
+            let c = curve(2, &knots, &pts, Some(&[f * w0, f * w1, f * w2]));
+            let [s] = nurbs_segments(&c).unwrap()[..] else {
+                panic!("one span");
+            };
+            // Half way along the control polygon's middle: where the weight shows most.
+            (s.kind(), s.point_at(0.5))
+        };
+        let (kind, mid) = weight(1.0);
+        for f in [1e-300, 1e-168, 1e-162, 1e-160, 1e-155, 1e150, 1e158, 1e280] {
+            let (k, m) = weight(f);
+            assert!(k == kind && m.distance(mid) < 1e-13, "{w1} by {f:e}: {m:?}");
+        }
+    }
+}

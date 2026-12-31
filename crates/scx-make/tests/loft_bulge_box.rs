@@ -17,7 +17,7 @@ use scx_bodyq::tight_box;
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Document, Entity};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::budget::Stop;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -45,7 +45,12 @@ fn a_loft_wall_bulging_between_its_sections_is_boxed_to_the_bulge() {
             )
         })
         .collect();
-    let m = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+    let m = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
     assert_eq!(m.faces.walls.len(), 1);
     let wall = m.body.face(m.faces.walls[0]).unwrap();
     // The face's points over its domain, densely.

@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -381,7 +381,7 @@ fn a_shell_refused_for_a_covered_pick_is_paid_for_with_the_one_made_after_it() {
         let both = [step.clone(), on(&b, 0, 0.)].concat();
         (b, step, both)
     };
-    for (w, one, two) in [(1.25, 704, 973), (2.25, 698, 882)] {
+    for (w, one, two) in [(1.25, 704, 1201), (2.25, 746, 974)] {
         let (b, step, both) = part(w);
         assert_eq!(told_whole(&b, &step), one, "{w}");
         assert_eq!(told_whole(&b, &both), two, "{w}");
@@ -503,11 +503,11 @@ fn a_rim_that_touches_the_circle_beside_it_is_no_wall() {
     }
 }
 
-/// A slab 4 thick between a ledge and its top, walled 5: the cavity ends in the ledge's plane under the slab and leaves 4 of it.
-/// A second bar over the front of the slab ends the cavity 3 behind the ledge, before the 5 at which the ledge's wall
-/// would end. The thin wall is said all the same, as without that bar.
+/// A slab 4 thick between a ledge and its top, walled 5: the wall under the top is whole, though the ledge is only 4
+/// wide beside the opening. A second bar over the front of the slab ends the cavity 3 behind the ledge, before the 5
+/// at which the ledge's wall would end, and changes nothing in that. No thin wall is said.
 #[test]
-fn a_thin_wall_beside_an_opening_is_said_where_another_wall_ends_the_cavity_first() {
+fn a_wall_beside_an_opening_is_whole_where_another_wall_ends_the_cavity_first() {
     let slab: [Bx; 4] = [
         [[0., 12.], [12., 16.], [4., 12.]],
         [[8., 16.], [8., 16.], [0., 12.]],
@@ -515,10 +515,11 @@ fn a_thin_wall_beside_an_opening_is_said_where_another_wall_ends_the_cavity_firs
         [[4., 16.], [0., 12.], [0., 16.]],
     ];
     let bar: Bx = [[4., 20.], [4., 8.], [8., 20.]];
-    // by hand: 2944 and 3328 of the bars less 108 and 104 of the cavity, 2 wide, counted by unit cubes
+    // by hand: 2944 and 3328 of the bars less the cavity's 100, 2 wide, counted by unit cubes: every cube no
+    // nearer than 5 to any that is outside, but for what is outside in front of the openings
     for (blocks, want) in [
-        (slab.to_vec(), 2836.0),
-        ([slab.as_slice(), &[bar]].concat(), 3224.0),
+        (slab.to_vec(), 2844.0),
+        ([slab.as_slice(), &[bar]].concat(), 3228.0),
     ] {
         let b = joined(&[], &blocks);
         let ledge = on(&b, 2, 12.0);
@@ -528,19 +529,9 @@ fn a_thin_wall_beside_an_opening_is_said_where_another_wall_ends_the_cavity_firs
                 shell(&b, &open, Length::from_mm(-5.0), Join::Extend, cx).unwrap()
             });
             assert!((volume(&done.body) - want).abs() < 1e-6, "{want}");
-            let said: Vec<_> = (done.report.warnings.iter())
-                .filter_map(|w| match (w.entity, &w.kind) {
-                    (Entity::Face(f), WarningKind::ThinBesideOpening { thinnest, .. }) => {
-                        Some((f, thinnest.unwrap().mm()))
-                    }
-                    _ => None,
-                })
-                .collect();
-            let [(lip, thinnest)] = said.as_slice() else {
-                panic!("{want}: {:?}", done.report.warnings);
-            };
-            assert!(on(&b, 1, 12.0).contains(lip), "{want}");
-            assert!((thinnest - 4.0).abs() < 1e-9, "{want}: {thinnest}");
+            let thin = |w: &&Warning| matches!(w.kind, WarningKind::ThinBesideOpening { .. });
+            let said = done.report.warnings.iter().find(thin);
+            assert!(said.is_none(), "{want}: {said:?}");
         }
     }
 }

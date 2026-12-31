@@ -26,6 +26,7 @@ use super::super::walls::heights;
 use super::super::{Assembler, EdgeIn, FaceIn, Result, reversed};
 use super::{Lifted, Work, co};
 use crate::import::{BuildError, Note};
+use crate::places::Made;
 
 /// Most pairs of edges [`Assembler::rims_apart`] looks at (the pin's `MAX_APART_PAIRS`).
 const MAX_APART_PAIRS: usize = 10_000;
@@ -73,6 +74,7 @@ impl Assembler<'_> {
             .iter()
             .map(|b| FaceIn {
                 entity: f.entity,
+                of: (f.of.0, Made::Piece),
                 shell: f.shell,
                 surface: f.surface.clone(),
                 natural: f.natural,

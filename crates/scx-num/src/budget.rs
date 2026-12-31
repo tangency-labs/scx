@@ -45,13 +45,64 @@ use crate::error::ErrorKind;
 pub struct Budget {
     limit: u64,
     used: u64,
+    /// What whoever pays has for it, no more than `limit` ([`Budget::within`]).
+    payer: u64,
+    /// The work the payer is asked for: `used` without what was set aside ([`Budget::hold`]). Counted
+    /// by itself, so that a count at its end (`u64::MAX`) hides nothing of a finite payer.
+    asked: u64,
 }
 
 impl Budget {
     /// A budget of `limit` units, none used.
     #[must_use]
     pub const fn new(limit: u64) -> Self {
-        Self { limit, used: 0 }
+        Self::within(limit, limit)
+    }
+
+    /// A budget of `limit` units for a step whose shares are worked out from its limit, of which
+    /// the caller has `left` to pay. [`limit`] and [`remaining`] say the same whatever `left` is,
+    /// so the step goes the same way; it ends at the first charge past `left`.
+    ///
+    /// The caller records what was used and asks its own budget: where that ran out, the step's
+    /// answer is none.
+    ///
+    /// [`limit`]: Budget::limit
+    /// [`remaining`]: Budget::remaining
+    #[must_use]
+    pub const fn within(limit: u64, left: u64) -> Self {
+        let payer = if left < limit { left } else { limit };
+        Self {
+            limit,
+            used: 0,
+            payer,
+            asked: 0,
+        }
+    }
+
+    /// A budget of `limit` units for a part of this one's work, which ends where this one's
+    /// payer has no more ([`Budget::within`]).
+    ///
+    /// Its work is recorded here afterwards: `whole.record(part.charged())` ([`record`],
+    /// [`charged`]). Its [`used`] would ask this one's payer for what was only set aside too
+    /// ([`hold`]), and says nothing more once it is at its end.
+    ///
+    /// [`record`]: Budget::record
+    /// [`charged`]: Budget::charged
+    /// [`used`]: Budget::used
+    /// [`hold`]: Budget::hold
+    #[must_use]
+    pub const fn part(&self, limit: u64) -> Self {
+        if self.payer == u64::MAX {
+            return Self::new(limit);
+        }
+        let left = self.payer.saturating_sub(self.asked);
+        // a limit without end has room whatever its count says, which may be at its own end
+        let room = if self.limit == u64::MAX {
+            u64::MAX
+        } else {
+            self.remaining()
+        };
+        Self::within(limit, if left < room { left } else { room })
     }
 
     /// A budget that never runs out (`u64::MAX` units).
@@ -66,10 +117,20 @@ impl Budget {
         self.limit
     }
 
-    /// The work charged so far. Past the limit after the charge that ran out.
+    /// The units used so far: the work charged and recorded, and what was set aside
+    /// ([`hold`](Budget::hold)). Past the limit after the charge that ran out, but not always where
+    /// the payer had less than the limit ([`within`](Budget::within)): such a budget can run out with
+    /// fewer units used than its limit.
     #[must_use]
     pub const fn used(&self) -> u64 {
         self.used
+    }
+
+    /// The work done, which the payer is asked for: what was charged and recorded, without what was
+    /// set aside ([`hold`](Budget::hold)). It is what a [`part`](Budget::part) is settled by.
+    #[must_use]
+    pub const fn charged(&self) -> u64 {
+        self.asked
     }
 
     /// The units left before the budget runs out: 0 once it has.
@@ -78,21 +139,38 @@ impl Budget {
         self.limit.saturating_sub(self.used)
     }
 
-    /// Charges `work` units. The work is recorded even when it runs out, so [`used`] is the
-    /// work done (saturating at `u64::MAX`).
+    /// Charges `work` units. The work is recorded even when it runs out, so [`charged`] is the
+    /// work done (saturating at `u64::MAX`), and [`used`] that with what was set aside.
     ///
+    /// [`charged`]: Budget::charged
     /// [`used`]: Budget::used
     ///
     /// # Errors
     ///
-    /// [`Exhausted`] when the running sum passes the limit. A limit of `n` admits `n`
-    /// charges of one unit and refuses the next.
+    /// [`Exhausted`] when the running sum passes the limit, or what its payer has
+    /// ([`Budget::within`]). A limit of `n` admits `n` charges of one unit and refuses the next.
     pub const fn charge(&mut self, work: u64) -> Result<(), Exhausted> {
-        self.used = self.used.saturating_add(work);
-        if self.used > self.limit {
+        self.record(work);
+        self.fits()
+    }
+
+    /// Whether what was used is within the limit, and what the payer is asked for within what it has.
+    const fn fits(&self) -> Result<(), Exhausted> {
+        if self.used > self.limit || self.asked > self.payer {
             return Err(Exhausted { limit: self.limit });
         }
         Ok(())
+    }
+
+    /// Sets `units` of the limit aside for a later step: they count as used here, and nothing is
+    /// asked of the payer for them ([`Budget::within`]), as no work was done.
+    ///
+    /// # Errors
+    ///
+    /// [`Exhausted`] where the limit does not hold them, and where the budget had run out before.
+    pub const fn hold(&mut self, units: u64) -> Result<(), Exhausted> {
+        self.used = self.used.saturating_add(units);
+        self.fits()
     }
 
     /// Records `work` units already done, as [`charge`](Budget::charge) does, without asking
@@ -100,6 +178,7 @@ impl Budget {
     /// refuses if this one ran out.
     pub const fn record(&mut self, work: u64) {
         self.used = self.used.saturating_add(work);
+        self.asked = self.asked.saturating_add(work);
     }
 }
 
@@ -234,6 +313,108 @@ mod tests {
         assert_eq!(b.charge(0), Err(Exhausted { limit: 10 }));
         b.record(u64::MAX);
         assert_eq!(b.used(), u64::MAX);
+    }
+
+    #[test]
+    fn a_step_reads_its_limit_and_ends_where_its_payer_does() {
+        let mut b = Budget::within(100, 10);
+        assert_eq!((b.limit(), b.remaining()), (100, 100));
+        assert_eq!(b.charge(4), Ok(()));
+        assert_eq!(b.remaining(), 96);
+        // a part ends with the payer too, whatever its own limit
+        let mut part = b.part(50);
+        assert_eq!((part.limit(), part.charge(6)), (50, Ok(())));
+        assert_eq!(part.charge(1), Err(Exhausted { limit: 50 }));
+        // what is set aside is off the limit, not off what the payer has
+        assert_eq!(b.hold(40), Ok(()));
+        assert_eq!((b.used(), b.remaining()), (44, 56));
+        assert_eq!(b.charge(6), Ok(()));
+        assert_eq!(b.charge(1), Err(Exhausted { limit: 100 }));
+        assert_eq!(b.hold(60), Err(Exhausted { limit: 100 }));
+        // a payer with more than the limit adds nothing
+        assert_eq!(Budget::within(3, 9), Budget::new(3));
+        assert_eq!(Budget::new(7).part(3), Budget::new(3));
+        assert_eq!(Budget::new(3).hold(4), Err(Exhausted { limit: 3 }));
+    }
+
+    #[test]
+    fn a_finite_payer_stays_finite_whatever_is_set_aside() {
+        let out = Err(Exhausted { limit: u64::MAX });
+        for n in [0_u64, 1, 2, 128] {
+            let mut b = Budget::within(u64::MAX, n);
+            assert_eq!(b.hold(u64::MAX - n), Ok(()));
+            assert_eq!(b.charge(n), Ok(()), "{n}");
+            // the count is at its end, and the payer has no more
+            assert_eq!(b.used(), u64::MAX);
+            assert_eq!((b.charge(1), b.charge(0)), (out, out), "{n}");
+            // and so for a part with a limit without end
+            let mut whole = Budget::within(u64::MAX, n);
+            let mut part = whole.part(u64::MAX);
+            assert_eq!(part.hold(u64::MAX), Ok(()));
+            assert_eq!((part.charge(n), part.charge(1)), (Ok(()), out), "{n}");
+            whole.record(n);
+            assert_eq!(whole.charge(1), out, "{n}");
+        }
+        // what ran out stays so, whatever is set aside after it
+        for limit in [100, u64::MAX] {
+            let mut b = Budget::within(limit, 10);
+            let out = Err(Exhausted { limit });
+            assert_eq!((b.charge(11), b.hold(50), b.charge(0)), (out, out, out));
+        }
+        // one without end never runs out, nor does its part
+        let mut free = Budget::unlimited();
+        assert_eq!((free.hold(u64::MAX), free.charge(9)), (Ok(()), Ok(())));
+        assert_eq!(free.part(u64::MAX), Budget::unlimited());
+        // a part ends with its limit's room too, where the payer has more than that
+        let mut b = Budget::new(10);
+        assert_eq!(b.hold(4), Ok(()));
+        assert_eq!(b.part(8), Budget::within(8, 6));
+    }
+
+    #[test]
+    fn a_part_that_set_units_aside_is_settled_by_its_work() {
+        let mut b = Budget::within(32, 7);
+        let mut part = b.part(23);
+        assert_eq!(part.hold(12), Ok(()));
+        let mut inner = part.part(9);
+        assert_eq!(inner.charge(6), Ok(()));
+        part.record(inner.used());
+        assert_eq!(part.used(), 18);
+        assert_eq!(part.charged(), 6);
+        b.record(part.charged());
+        assert_eq!(b.charge(1), Ok(()));
+        assert_eq!(b.charge(1), Err(Exhausted { limit: 32 }));
+    }
+
+    /// A part whose count is at its end is still settled by its work, and hands on what is left.
+    #[test]
+    fn a_part_at_the_end_of_its_count_is_settled_by_its_work() {
+        let out = Err(Exhausted { limit: u64::MAX });
+        // its own work
+        let mut whole = Budget::new(1);
+        let mut part = whole.part(u64::MAX);
+        assert_eq!((part.hold(u64::MAX), part.charge(1)), (Ok(()), Ok(())));
+        assert_eq!((part.used(), part.charged()), (u64::MAX, 1));
+        whole.record(part.charged());
+        assert_eq!(whole.charge(1), Err(Exhausted { limit: 1 }));
+        // the work of a part of its own
+        let mut whole = Budget::new(2);
+        let mut part = whole.part(u64::MAX);
+        assert_eq!(part.hold(u64::MAX), Ok(()));
+        let mut inner = part.part(1);
+        assert_eq!(inner.charge(1), Ok(()));
+        assert_eq!(inner.charge(1), Err(Exhausted { limit: 1 }));
+        part.record(inner.charged());
+        // the inner one overran by one, so the payer has no more
+        assert_eq!((part.charged(), part.charge(0)), (2, Ok(())));
+        assert_eq!(part.part(9), Budget::within(9, 0));
+        assert_eq!(part.charge(1), out);
+        whole.record(part.charged());
+        assert_eq!(whole.charge(0), Err(Exhausted { limit: 2 }));
+        // a finite limit keeps its room, whatever the payer has
+        let mut b = Budget::new(10);
+        assert_eq!(b.hold(10), Ok(()));
+        assert_eq!(b.part(4), Budget::within(4, 0));
     }
 
     #[test]

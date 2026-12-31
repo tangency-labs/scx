@@ -2223,11 +2223,15 @@ impl<'a> Engine<'a, '_> {
         // A cell that ends on a net's line, or runs along one, passes it by its range's rounding
         // however far it is split: one formula reads it all, and `rim` bounds what that leaves out.
         // Nothing is read where the lines cannot all be told: `patches` gives no part there.
+        // Off a net only the factors are taken, and the parts are read one by one below. Every cell
+        // under the seam of a cylinder is over a line of it, and where the trim's `u` is known to its
+        // rounding only (a spline on the chart) nothing else shows that it takes in nothing (#3629).
         let (mut factors, mut one) = (Ivl::whole(), None);
         // perf: one unit more than without `rim`, and one part in four over a few.
         let on_net = (on_u || on_v) && surface.net().is_some();
+        let factored = on_net || on_u;
         let mut parts = None;
-        if on_net {
+        if factored {
             self.charge(face, 1)?;
             parts = patches(surface, u, vr);
         }
@@ -2251,6 +2255,7 @@ impl<'a> Engine<'a, '_> {
                 hits,
             };
             (factors, one) = rim(fc, flux, parts, (u, vr), &run)?;
+            one = one.filter(|_| on_net);
         }
         if (on_u || on_v) && one.is_none() {
             // Over a line where the surface may not be smooth: the integrand's range,
@@ -2269,7 +2274,7 @@ impl<'a> Engine<'a, '_> {
             cell.split_t = on_u || (on_v && from_t >= from_s) || !cuts.is_empty();
             self.charge(face, 1)?;
             let memo = &mut self.memo;
-            if !on_net {
+            if !factored {
                 parts = patches(surface, u, vr);
             }
             let Some(near) = parts else {

@@ -280,22 +280,56 @@ pub(super) fn meet(
     })
 }
 
-/// The faces along the rulings of the round `c` that it does not roll on: the walls of cuts that run
-/// along it. None for a round of a chain, whose others are along it, and for a stored or a net one.
-pub(super) fn walls(body: &Brep, c: &Carried) -> BTreeSet<FaceId> {
-    let Some(face) = body
-        .face(c.face)
+/// The uses of the round `c` that run along its rulings, where [`walls_along`] may find the walls of
+/// cuts. None for a round of a chain, whose others are along it, and for a stored or a net one.
+fn uses_along<'a>(body: &'a Brep, c: &Carried) -> impl Iterator<Item = Option<scx_brep::Use<'a>>> {
+    body.face(c.face)
         .filter(|_| !c.linked && !matches!(c.route, Route::Stays(_)))
         .filter(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Torus(_)))
-    else {
-        return BTreeSet::new();
-    };
-    face.uses()
-        .filter(|u| rules(face.surface(), u.edge().shape()))
-        .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
-        .filter(|g| *g != c.face && !c.supports.contains(g))
-        .filter(|g| body.face(*g).is_some_and(|h| h.surface() != face.surface()))
+        .into_iter()
+        .flat_map(|f| {
+            f.uses()
+                .map(move |u| rules(f.surface(), u.edge().shape()).then_some(u))
+        })
+}
+
+/// The faces at the use `u` of the round `c` that it does not roll on and that are not more of it:
+/// the test of a wall that cuts the round along it.
+fn walls_along<'a>(
+    body: &'a Brep,
+    c: &'a Carried,
+    u: scx_brep::Use<'a>,
+) -> impl Iterator<Item = FaceId> + 'a {
+    let round = body.face(c.face).map(Face::surface);
+    let fins: Vec<FaceId> = u.edge().fins().map(|n| n.face).collect();
+    fins.into_iter()
+        .filter(move |g| *g != c.face && !c.supports.contains(g))
+        .filter(move |g| body.face(*g).is_some_and(|h| Some(h.surface()) != round))
+}
+
+/// The faces along the rulings of the round `c` that it does not roll on: the walls of cuts that run
+/// along it. Where it only matters whether there is one, [`is_cut`] tells.
+pub(super) fn walls(body: &Brep, c: &Carried) -> BTreeSet<FaceId> {
+    uses_along(body, c)
+        .flatten()
+        .flat_map(|u| walls_along(body, c, u))
         .collect()
+}
+
+/// Whether the round `c` has [`walls`], read no further than the first. `step` is asked before each
+/// use of the round is read, and its refusal ends the walk.
+pub(super) fn is_cut(
+    body: &Brep,
+    c: &Carried,
+    mut step: impl FnMut() -> Result<(), OffsetError>,
+) -> Result<bool, OffsetError> {
+    for u in uses_along(body, c) {
+        step()?;
+        if u.is_some_and(|u| walls_along(body, c, u).next().is_some()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The refusal `e` of the rounds `carried` made again, named after the one it is of where that one is
@@ -613,7 +647,9 @@ mod tests {
     use scx_curve::{Ellipse, Line};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
+    use scx_surface::blend::Section;
 
+    use super::super::AskSize;
     use super::*;
 
     const ZONE: f64 = 1e-5;
@@ -634,6 +670,87 @@ mod tests {
             panic!("not one face");
         };
         f.id()
+    }
+
+    /// A round with `bars` bars through its lower rail, and the round read of it: a block of 20
+    /// about the origin, the edge of its lid towards -Y rounded by 2.5.
+    fn barred(bars: u32, cx: &mut Cx<'_>) -> (Brep, Carried) {
+        let b = block([-10.0; 3], [20.0; 3], cx);
+        let on = |p: Point3| (p.y + 10.0).abs() < 1e-9 && (p.z - 10.0).abs() < 1e-9;
+        let edge = b
+            .edges()
+            .find(|e| on(e.start().point()) && on(e.end().point()))
+            .unwrap()
+            .id();
+        let r = Length::from_mm(2.5);
+        let ask = scx_blend::BlendAsk {
+            edges: vec![edge],
+            size: scx_blend::Size::Radius(r),
+            section: Section::Circle,
+        };
+        let mut b = scx_blend::blend(&b, &[ask], cx).unwrap().done.body;
+        for k in 0..bars {
+            let x = -8.0 + 3.0 * f64::from(k);
+            let bar = block([x, -10.4, 7.35], [0.8, 1.4, 0.25], cx);
+            b = boolean(&b, &bar, BooleanOp::Union, cx).unwrap().body;
+        }
+        let of = |on: &dyn Fn(&Surface) -> bool| {
+            let mut it = b.faces().filter(|f| on(f.surface()));
+            it.next().unwrap().id()
+        };
+        let flat = |n: Vec3| {
+            let on = |p: Point3| (p.to_vec().dot(n) - 10.0).abs() < 1e-9;
+            face(&b, on)
+        };
+        let c = Carried {
+            face: of(&|s| matches!(s, Surface::Cylinder(_))),
+            supports: [flat(Vec3::Z), flat(-Vec3::Y)],
+            size: AskSize::Radius(r),
+            section: Section::Circle,
+            route: Route::Reblend,
+            linked: false,
+            picked: false,
+            stretches: None,
+        };
+        (b, c)
+    }
+
+    /// Whether a round is cut is told at its first wall, and as [`walls`] has it; the whole round
+    /// is read only where nothing cuts it. A stop ends the walk where it is asked, and a round that
+    /// is not read for cuts asks for none.
+    #[test]
+    fn a_cut_round_is_told_at_its_first_wall() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let told = |b: &Brep, c: &Carried, most: usize| {
+            let mut steps = 0;
+            let cut = is_cut(b, c, || {
+                if steps == most {
+                    return Err(OffsetError::Stopped);
+                }
+                steps += 1;
+                Ok(())
+            });
+            (cut, steps)
+        };
+        for bars in [0, 1, 4] {
+            let (b, mut c) = barred(bars, cx);
+            let uses = b.face(c.face).unwrap().uses().count();
+            assert_eq!(walls(&b, &c).is_empty(), bars == 0, "{bars}");
+            let (cut, steps) = told(&b, &c, usize::MAX);
+            assert_eq!(cut.unwrap(), bars > 0, "{bars}");
+            if bars == 0 {
+                assert_eq!(steps, uses);
+            } else {
+                assert!(steps < uses, "{bars}: {steps} of {uses}");
+            }
+            assert!(matches!(told(&b, &c, 0), (Err(OffsetError::Stopped), 0)));
+            let last = told(&b, &c, steps - 1);
+            assert!(matches!(last, (Err(OffsetError::Stopped), _)), "{bars}");
+            c.linked = true;
+            assert!(matches!(told(&b, &c, 0), (Ok(false), 0)), "{bars}");
+        }
     }
 
     /// A round's low end taken in by 3 or 2 steps of 2^-18: over the resolution and under it, and

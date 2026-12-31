@@ -9,6 +9,7 @@
 //! iostream, with sticky state bits to test and `clear()`, and `Option` per extracted field;
 //! here each read returns `Result` and is chained with `?`.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::units::Resolution;
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
@@ -83,6 +84,9 @@ impl Sink for Writer {
     fn line(&mut self) {}
 }
 
+/// Never set: the stop flag of a reader given none.
+static NEVER: Stop = Stop::new();
+
 /// Reads a record from its bytes.
 #[derive(Debug, Clone)]
 pub struct Reader<'a> {
@@ -92,6 +96,8 @@ pub struct Reader<'a> {
     by: WrittenBy,
     resolution: Resolution,
     depth: u32,
+    budget: Budget,
+    stop: &'a Stop,
 }
 
 impl<'a> Reader<'a> {
@@ -105,6 +111,8 @@ impl<'a> Reader<'a> {
             by: WrittenBy::Unstated,
             resolution: Resolution::DEFAULT,
             depth: 0,
+            budget: Budget::unlimited(),
+            stop: &NEVER,
         }
     }
 
@@ -112,6 +120,17 @@ impl<'a> Reader<'a> {
     #[must_use]
     pub const fn written_by(mut self, by: WrittenBy) -> Self {
         self.by = by;
+        self
+    }
+
+    /// The same reader, whose proofs and fits work within `budget` and end when `stop` is set.
+    /// Not yet within the budget nor ended by `stop`: path sweeps, canals, tapered walls and the
+    /// check of a stored blend net ([`scx_surface::blend::BlendNet::from_parts`]). Reading the
+    /// numbers themselves charges nothing and does not look at `stop`.
+    #[must_use]
+    pub const fn within(mut self, budget: Budget, stop: &'a Stop) -> Self {
+        self.budget = budget;
+        self.stop = stop;
         self
     }
 
@@ -136,6 +155,10 @@ impl<'a> Reader<'a> {
 }
 
 impl Source for Reader<'_> {
+    fn work(&mut self) -> (&mut Budget, &Stop) {
+        (&mut self.budget, self.stop)
+    }
+
     fn at(&self) -> usize {
         self.pos
     }

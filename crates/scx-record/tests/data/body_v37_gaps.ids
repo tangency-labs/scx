@@ -1,0 +1,115 @@
+slots [5, 8, 33, 54, 34]
+region 0 solid false
+region 1 solid true
+shell 0 region 0
+shell 1 region 1
+face 3 plane 40.0 0.0 0.0 normal 1.0 0.0 0.0 shells [0, 1]
+ loop
+  edge 2 Reversed 0.16666666666666666 1.0
+  edge 50 Forward 0.0 1.0
+  edge 5 Reversed 0.0 0.8333333333333334
+  edge 8 Reversed 0.0 1.0
+face 4 plane 40.0 30.0 0.0 normal 0.0 1.0 0.0 shells [0, 1]
+ loop
+  edge 1 Reversed 0.0 0.875
+  edge 11 Forward 0.0 1.0
+  edge 6 Reversed 0.125 1.0
+  edge 51 Reversed 0.0 1.0
+face 5 plane 0.0 30.0 0.0 normal -1.0 -0.0 -0.0 shells [0, 1]
+ loop
+  edge 26 Reversed 0.4666666666666667 1.0
+  edge 49 Reversed -9.999999999999996 10.000000000000004
+  edge 29 Forward 0.4666666666666667 1.0
+  edge 11 Reversed 0.0 1.0
+face 16 cylinder 28.0 15.0 -1.0 radius 4.0 shells [1, 0]
+ loop
+  edge 22 Forward 0.045454545454545456 0.9545454545454546
+  edge 25 Reversed 0.0 6.283185307179586
+  edge 22 Reversed 0.045454545454545456 0.9545454545454546
+  edge 24 Reversed 0.0 6.283185307179586
+face 20 plane 0.0 0.0 0.0 normal -0.0 -0.0 -1.0 shells [0, 1]
+ loop
+  edge 26 Forward 0.4666666666666667 1.0
+  edge 1 Forward 0.0 0.875
+  edge 52 Forward -1.0 -0.0
+  edge 2 Forward 0.16666666666666666 1.0
+  edge 27 Reversed 0.35 1.0
+  edge 44 Reversed 1.0000000000000036 15.000000000000004
+  edge 45 Reversed -20.000000000000007 -6.000000000000007
+ loop
+  edge 24 Reversed 0.0 6.283185307179586
+face 21 plane 0.0 0.0 20.0 normal 0.0 0.0 1.0 shells [0, 1]
+ loop
+  edge 28 Forward 0.35 1.0
+  edge 5 Forward 0.0 0.8333333333333334
+  edge 53 Reversed -1.0 -0.0
+  edge 6 Forward 0.125 1.0
+  edge 29 Reversed 0.4666666666666667 1.0
+  edge 47 Reversed 6.0000000000000036 20.000000000000004
+  edge 46 Reversed -15.000000000000007 -1.000000000000007
+ loop
+  edge 25 Reversed 0.0 6.283185307179586
+face 22 plane 0.0 0.0 0.0 normal -0.0 -1.0 -0.0 shells [0, 1]
+ loop
+  edge 27 Forward 0.35 1.0
+  edge 8 Forward 0.0 1.0
+  edge 28 Reversed 0.35 1.0
+  edge 48 Reversed -10.000000000000004 9.999999999999996
+face 28 plane 14.0 -1.0 -1.0 normal 1.0 0.0 0.0 shells [1, 0]
+ loop
+  edge 41 Forward 0.045454545454545456 0.9545454545454546
+  edge 46 Reversed -15.000000000000007 -1.000000000000007
+  edge 48 Reversed -10.000000000000004 9.999999999999996
+  edge 44 Reversed 1.0000000000000036 15.000000000000004
+face 30 plane 14.0 14.0 -1.0 normal 0.0 1.0 0.0 shells [1, 0]
+ loop
+  edge 41 Reversed 0.045454545454545456 0.9545454545454546
+  edge 45 Reversed -20.000000000000007 -6.000000000000007
+  edge 49 Reversed -9.999999999999996 10.000000000000004
+  edge 47 Reversed 6.0000000000000036 20.000000000000004
+face 32 round shells [0, 1]
+ loop
+  edge 52 Reversed -1.0 -0.0
+  edge 51 Forward 0.0 1.0
+  edge 53 Forward -1.0 -0.0
+  edge 50 Reversed 0.0 1.0
+edge 1 vertices [1, 32] faces ["4 Reversed", "20 Forward"]
+edge 2 vertices [30, 3] faces ["3 Reversed", "20 Forward"]
+edge 5 vertices [5, 31] faces ["3 Reversed", "21 Forward"]
+edge 6 vertices [33, 7] faces ["4 Reversed", "21 Forward"]
+edge 8 vertices [3, 5] faces ["3 Reversed", "22 Forward"]
+edge 11 vertices [1, 7] faces ["4 Forward", "5 Reversed"]
+edge 22 vertices [12, 13] faces ["16 Forward", "16 Reversed"]
+edge 24 vertices [12, 12] faces ["16 Reversed", "20 Reversed"]
+edge 25 vertices [13, 13] faces ["16 Reversed", "21 Reversed"]
+edge 26 vertices [16, 1] faces ["20 Forward", "5 Reversed"]
+edge 27 vertices [17, 3] faces ["20 Reversed", "22 Forward"]
+edge 28 vertices [18, 5] faces ["21 Forward", "22 Reversed"]
+edge 29 vertices [19, 7] faces ["21 Reversed", "5 Forward"]
+edge 41 vertices [20, 21] faces ["28 Forward", "30 Reversed"]
+edge 44 vertices [20, 17] faces ["20 Reversed", "28 Reversed"]
+edge 45 vertices [16, 20] faces ["20 Reversed", "30 Reversed"]
+edge 46 vertices [18, 21] faces ["21 Reversed", "28 Reversed"]
+edge 47 vertices [21, 19] faces ["21 Reversed", "30 Reversed"]
+edge 48 vertices [17, 18] faces ["22 Reversed", "28 Reversed"]
+edge 49 vertices [19, 16] faces ["5 Reversed", "30 Reversed"]
+edge 50 vertices [30, 31] faces ["3 Forward", "32 Reversed"]
+edge 51 vertices [32, 33] faces ["4 Reversed", "32 Forward"]
+edge 52 vertices [32, 30] faces ["20 Forward", "32 Reversed"]
+edge 53 vertices [33, 31] faces ["21 Reversed", "32 Forward"]
+vertex 1 0.0 30.0 0.0
+vertex 3 40.0 0.0 0.0
+vertex 5 40.0 0.0 20.0
+vertex 7 0.0 30.0 20.0
+vertex 12 32.0 15.0 0.0
+vertex 13 32.0 15.0 20.0
+vertex 16 0.0 14.0 0.0
+vertex 17 14.0 0.0 0.0
+vertex 18 14.0 0.0 20.0
+vertex 19 0.0 14.0 20.0
+vertex 20 14.0 14.0 0.0
+vertex 21 14.0 14.0 20.0
+vertex 30 40.0 25.0 4.440892098500626e-16
+vertex 31 40.0 25.0 20.0
+vertex 32 35.0 30.0 4.440892098500626e-16
+vertex 33 35.0 30.0 20.0

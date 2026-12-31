@@ -7,7 +7,7 @@ use scx_num::fmath;
 
 use scx_brep::Brep;
 use scx_make::Turn;
-use scx_make::loft::{Loft, Section};
+use scx_make::loft::{Loft, LoftRules, Section};
 use scx_planar::{Region, Segment, Sense};
 
 use super::{
@@ -250,7 +250,7 @@ fn shell_of_a_basin_past_its_rim_keeps_the_rim_solid() {
                 rect_at(30.0, 20.0, 4.0, 80.0, 50.0),
                 rect_at(10.0, 30.0, 20.0, 70.0, 40.0),
             ],
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             cx,
         )
         .unwrap()

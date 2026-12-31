@@ -48,6 +48,7 @@
 
 mod analytics;
 mod ball_ring;
+mod ball_wall;
 mod band;
 mod boolean;
 mod build;
@@ -116,6 +117,7 @@ mod returning;
 mod rim_crossings;
 mod rim_section;
 mod rim_touch;
+mod round_start;
 mod sampled;
 mod seam_strip;
 mod section;
@@ -139,7 +141,7 @@ mod witness;
 
 pub use analytics::{
     ReadRepaired, Repair, analytic_reading, poles_stay, repaired, with_analytics,
-    with_analytics_repaired, with_flat_nets, with_nets,
+    with_analytics_repaired, with_flat_nets, with_nets, with_rounds,
 };
 pub use boolean::{
     BooleanOp, Failed, NoItems, boolean, boolean_marked, boolean_proved, boolean_with, combine,

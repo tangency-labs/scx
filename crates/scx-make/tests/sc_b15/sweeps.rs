@@ -8,7 +8,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_brep::op::PlainCx;
 use scx_check::{Class, Finding, Scope, check};
-use scx_make::loft::{Loft, LoftEnd, Section, loft, loft_to_point};
+use scx_make::loft::{Loft, LoftEnd, LoftRules, Section, loft, loft_to_point};
 use scx_make::{
     Dimension, MakeError, PathFrame, Rail, RailFit, Rails, Refusal, Screw, ScrewAxis, Shape, Span,
     Turn, Wall, cylinder, extrude, extrude_joined, revolve, screw, sweep, torus,
@@ -264,7 +264,7 @@ fn a_loft_and_a_screw_sweep_name_their_ends() {
     let sq = || polygon(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
     let m = loft(
         &[Section::new(xy(0.0), sq()), Section::new(xy(8.0), sq())],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
@@ -989,7 +989,12 @@ fn a_piece_in_halves_stays_in_halves_at_a_matched_tangent_joint() {
     };
     let (s0, a0) = section(0.0, 10.0);
     let (s1, a1) = section(10.0, 20.0);
-    let m = loft(&[s0, s1], &Loft::new(), &mut PlainCx::new().cx(&doc())).unwrap();
+    let m = loft(
+        &[s0, s1],
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     solid(&m.body);
     assert_eq!(m.faces.walls.len(), 5);
     assert_eq!(m.body.faces().count(), 7);

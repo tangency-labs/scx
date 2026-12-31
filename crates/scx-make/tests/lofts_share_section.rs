@@ -14,7 +14,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_check::{Class, Contacts, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -70,7 +70,9 @@ fn joined(low: Drawn, high: Drawn, scale: f64) {
         let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let [a, b] = [(0, low), (1, high)].map(|(k, drawn)| {
             let sections = [k, k + 1].map(|k| section(k, drawn, scale));
-            loft(&sections, &Loft::new(), cx).unwrap().body
+            loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+                .unwrap()
+                .body
         });
         let done = boolean(&a, &b, BooleanOp::Union, cx).unwrap();
         let work = done.report.work;

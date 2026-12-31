@@ -231,6 +231,12 @@ impl File {
     pub(crate) fn imported(&self) -> Imported {
         scx_step::read(&self.exchange(), &ReadOptions::default()).unwrap()
     }
+
+    /// [`Self::imported`] by the numbers of 0.8.0.
+    pub(crate) fn imported_as_0_8(&self) -> Imported {
+        let old = ReadOptions::default().numbering_by(scx_step::Numbering::V0_8);
+        scx_step::read(&self.exchange(), &old).unwrap()
+    }
 }
 
 /// What a layer of [`plate`] is.

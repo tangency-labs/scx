@@ -147,15 +147,13 @@ fn a_v_left_closed_narrows_no_mouth() {
     }
 }
 
-/// Four sides meet where the V ends on the bars' walls. With one bar's end closed, its wall alone
-/// moves in, and the corner parts into two of three sides.
+/// With one bar's end closed beside the other's open one, the step between the two narrows to nothing at the V's
+/// ends: the wall under the closed end passes the opening there, and the shell is refused by the step's name (row
+/// `PF13047`). With the wall whole there the volumes would be 14852.49334, 16685.47588 and 17625.87922; it was built with
+/// the open bar's cavity running on under the closed end, 14341.73251, 16560.98825 and 17606.70991.
 #[test]
-fn bars_with_one_end_open_and_the_other_closed_are_shelled() {
-    for (angle, want) in [
-        (5.0, 14341.732511),
-        (12.7, 16560.988254),
-        (16.0, 17606.709907),
-    ] {
+fn bars_with_one_end_open_and_the_other_closed_are_refused_for_the_step_between() {
+    for angle in [5.0, 12.7, 16.0] {
         let (body, ends) = bars(angle, [false; 2]);
         let open: Vec<FaceId> = (ends.into_iter())
             .filter(|&f| {
@@ -166,11 +164,12 @@ fn bars_with_one_end_open_and_the_other_closed_are_shelled() {
             .collect();
         assert_eq!(open.len(), 2, "{angle} degrees");
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            let case = format!("{angle} degrees, one end closed, {proofs:?}");
-            let made =
-                shelled(&body, &open, 2.0, proofs).unwrap_or_else(|e| panic!("{case}: {e:?}"));
-            sound(&case, &made);
-            assert!(rel(vol(&made), want) < 1e-9, "{case}: {}", vol(&made));
+            let made = shelled(&body, &open, 2.0, proofs);
+            assert!(
+                matches!(made, Err(OffsetError::FaceCloses { largest, .. }) if largest.mm() < 0.2),
+                "{angle} degrees, one end closed, {proofs:?}: {:?}",
+                made.map(|m| vol(&m))
+            );
         }
     }
 }

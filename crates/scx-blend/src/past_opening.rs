@@ -78,6 +78,7 @@ mod own_ends;
 pub(crate) mod past_bevel;
 pub(crate) mod past_face;
 pub(crate) mod past_side;
+mod put_back;
 pub(crate) mod rim_past_edge;
 mod shares;
 pub(crate) mod slot;
@@ -2762,6 +2763,15 @@ pub(crate) fn edge_middle_along(body: &Brep, e: EdgeId) -> Option<(Point3, Vec3)
     Some((curve.point(at), direction(curve, interval, at)?))
 }
 
+/// The unit directions of edge `e` at its start and at its end, both the way it runs.
+pub(crate) fn edge_ends_along(body: &Brep, e: EdgeId) -> Option<[Vec3; 2]> {
+    let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    let along = |at: f64| direction(curve, interval, at);
+    Some([along(interval.min())?, along(interval.max())?])
+}
+
 /// The middle point of edge `e`.
 pub(crate) fn edge_middle(body: &Brep, e: EdgeId) -> Option<Point3> {
     let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
@@ -3919,9 +3929,11 @@ fn built(
             .flat_map(|f| cut.changes.faces.kept(f))
             .collect();
         keep_off.extend(notch.others(&new, &cut.body));
+        // (the piece is the part's, and named so once it is back)
+        let whole = composed(&before, Some(&plug.changes), &plug.body, m, cx)?;
+        taken.push((plug.body, put_back::Names::of(&whole, m, cx)?));
         before = then(Some(before), cut.changes, &cut.body);
         filled = cut.body;
-        taken.push(plug.body);
         notch_solids.push(solid);
     }
     // the picked edges on the filled part, and their run-on within the columns
@@ -4111,11 +4123,12 @@ fn built(
     let mut out = done.body;
     let mut cuts: Option<Changes> = None;
     // what the notches took, put back: the part's own faces and edges whole again
-    for plug in &taken {
+    for (plug, names) in &taken {
         let Some(joined) = m.op(&out, plug, BooleanOp::Union, cx)? else {
             return Ok(None);
         };
-        cuts = Some(then(cuts, joined.changes, &joined.body));
+        let changes = names.mark(joined.changes, m, cx)?;
+        cuts = Some(then(cuts, changes, &joined.body));
         out = joined.body;
     }
     if !taken.is_empty() {
@@ -4264,6 +4277,9 @@ fn built(
         return Ok(None);
     }
     changes = changes.then(cuts, &out, |o| o);
+    if !taken.is_empty() {
+        changes = put_back::named(changes, &out, m, cx)?;
+    }
     let mut changes = own(changes, &faces);
     let on: BTreeSet<FaceId> = faces.iter().map(|f| f.face).collect();
     pieces.give_back(&mut changes, &out, body, &on, m, cx)?;
@@ -5984,6 +6000,74 @@ pub(crate) mod tests {
                 assert!(matches!(got, Err(InsertError::Stopped)), "{k}");
             }
         }
+    }
+
+    /// What comes back as an operand is named as the part's own: the pieces of parted walls as the walls, a
+    /// face that took others in as all of them, what is no part of it as new. Every entry is paid for, in
+    /// proportion to their number; a unit short, or stopped at any payment, the naming ends there.
+    #[test]
+    fn what_is_put_back_gets_the_parts_own_names_in_paid_steps() {
+        use scx_brep::{Merge, Operand, Origins};
+        let run = |(body, whole): &(Brep, Changes), limit: u64, stop_at: Option<usize>| {
+            let doc = Document::default();
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut m = Meter::new(cx, 0, false, None).unwrap();
+            let step = stop_at.map(|k| fail_after(&stop, ("pay", k)));
+            // every new face is one of the operand's
+            let mut joined = whole.clone();
+            for (f, from) in &mut joined.faces.created {
+                *from = Origins::new(vec![Origin::Operand(Operand::from_raw(1), (*f).into())]);
+            }
+            let got = put_back::Names::of(whole, &mut m, cx)
+                .and_then(|names| names.mark(joined, &mut m, cx))
+                .and_then(|marked| put_back::named(marked, body, &mut m, cx));
+            (got, m.used(), step.is_some_and(|s| s.waits()))
+        };
+        let (few, many) = (parted_prism(24), parted_prism(96));
+        let (got, used, _) = run(&many, 1_000_000_000, None);
+        assert_eq!(got.unwrap().faces.created, many.1.faces.created);
+        let (_, less, _) = run(&few, 1_000_000_000, None);
+        assert!((3 * less..=5 * less).contains(&used), "{less} and {used}");
+        assert!(run(&many, used, None).0.is_ok());
+        for limit in (0..12).map(|k| used * k / 12).chain([used - 1]) {
+            let short = run(&many, limit, None).0;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{limit}");
+        }
+        for k in 0.. {
+            let (got, _, not_reached) = run(&few, 1_000_000_000, Some(k));
+            if not_reached {
+                break;
+            }
+            assert!(matches!(got, Err(InsertError::Stopped)), "{k}");
+        }
+        // a face that took two in, and one of no part
+        let id = FaceId::from_raw;
+        let mut whole = Changes::default();
+        whole.faces.merged = vec![Merge {
+            survivor: id(0),
+            absorbed: vec![id(1)],
+            taken: vec![Origin::Face(id(2))],
+        }];
+        whole.faces.created = vec![(id(7), Origins::new(vec![Origin::Free]))];
+        let mut joined = Changes::default();
+        joined.faces.created = [0, 7, 3]
+            .map(|f| Origin::Operand(Operand::from_raw(1), id(f).into()))
+            .into_iter()
+            .zip(8..)
+            .map(|(o, f)| (id(f), Origins::new(vec![o])))
+            .collect();
+        let got = in_cx(|cx| {
+            let mut m = Meter::new(cx, 0, false, None).unwrap();
+            let names = put_back::Names::of(&whole, &mut m, cx).unwrap();
+            let marked = names.mark(joined, &mut m, cx).unwrap();
+            put_back::named(marked, &few.0, &mut m, cx).unwrap()
+        });
+        let from = |f: u32| got.faces.origins(id(f)).unwrap().as_slice().to_vec();
+        assert_eq!(from(8), [0, 1, 2].map(|f| Origin::Face(id(f))));
+        assert_eq!(from(9), [Origin::Free]);
+        assert_eq!(from(10), [Origin::Face(id(3))]);
     }
 
     /// Histories are paid for by every entry and all it names, as often as it is read: 50 edges the second makes

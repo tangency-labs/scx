@@ -269,6 +269,10 @@ pub(crate) struct Member {
 
 /// An entity of `a` and one of `b` within coincidence of each other.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "facts read independently of each other, not a state"
+)]
 pub(crate) struct Contact {
     /// `a`'s member, then `b`'s.
     pub(crate) members: [Member; 2],
@@ -297,6 +301,10 @@ pub(crate) struct Contact {
     /// within its reach of a corner on its own rim, though the corners may stand farther apart
     /// (PF7022): one place all the same, on the curve, not at either corner.
     pub(crate) closing: bool,
+    /// Whether an edge member is a seam that crosses here because its surface and the other face's cross
+    /// here all round ([`crate::ball_wall`], PF12791): the section's place, never the touch of an end of
+    /// the seam, however near the two surfaces stay between.
+    pub(crate) by_section: bool,
 }
 
 impl Contact {
@@ -321,6 +329,7 @@ impl Contact {
             off_end: None,
             placed_by: None,
             closing: false,
+            by_section: false,
         }
     }
 
@@ -335,6 +344,12 @@ impl Contact {
     /// The contact, placed by `side`'s member (see its `placed_by`).
     const fn placed_by(mut self, side: Option<Side>) -> Self {
         self.placed_by = side;
+        self
+    }
+
+    /// The contact, the section's own place on a seam where `by_section` (see its `by_section`).
+    const fn by_section(mut self, by_section: bool) -> Self {
+        self.by_section = by_section;
         self
     }
 
@@ -1616,7 +1631,10 @@ pub(crate) fn interferences(
         // made again without it; elsewhere they are made once.
         let hits = found.contacts.len();
         read_spans(ops, &touched, found, sampling, budget, stop)?;
-        let doubles = runs_beside_an_edge(ops, found, budget, stop)?;
+        let mut doubles = runs_beside_an_edge(ops, found, budget, stop)?;
+        doubles.extend(runs_grazing_from_a_vertex(ops, found, budget, stop)?);
+        doubles.sort_unstable();
+        doubles.dedup();
         if !doubles.is_empty() {
             found.contacts.truncate(hits);
             drop_runs(ops, found, &doubles, budget, stop)?;
@@ -1716,7 +1734,7 @@ fn read_spans(
 struct FromVertex {
     /// The vertex.
     vertex: VertexId,
-    /// The edge's point there.
+    /// The edge's point at the inner end.
     at: Point3,
     /// The contact [`inner_end`] made there, by its place in the contacts.
     made: usize,
@@ -1741,9 +1759,31 @@ impl Scanned {
     }
 }
 
-/// `g` as a run from a vertex of its edge to a place inside it, where [`inner_end`] made one
-/// contact at that place. `None` for any other span: one with both ends at vertices or neither,
-/// and one whose inner end is on the face's boundary, which is a place of its own.
+/// Where `g` starts and ends if it runs from a vertex of its edge to a place inside it: the vertex, and
+/// the edge's parameters there and at the inner end. `None` for a span with both ends at vertices or
+/// neither.
+fn vertex_run(ops: Operands<'_>, g: &Span) -> Option<(VertexId, [f64; 2])> {
+    let ed = ops.of(g.side).edge(g.edge)?;
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return None;
+    };
+    // an end of the edge by its point, as [`inner_end`] reads it: a span's end is read a
+    // rounding off the interval's
+    let coincidence = ops.coincidence(recorded(ed.accuracy()), None);
+    let at_end = |x: f64, y: f64| curve.point(x).distance(curve.point(y)) <= coincidence;
+    match (
+        at_end(g.t.min(), interval.min()),
+        at_end(g.t.max(), interval.max()),
+    ) {
+        (true, false) => Some((ed.ends()[0], [interval.min(), g.t.max()])),
+        (false, true) => Some((ed.ends()[1], [interval.max(), g.t.min()])),
+        _ => None,
+    }
+}
+
+/// `g` as a run from a vertex of its edge to a place inside it ([`vertex_run`]), where [`inner_end`]
+/// made one contact at that place. `None` for any other span, and for one whose inner end is on the
+/// face's boundary, which is a place of its own.
 fn run_from_vertex(
     ops: Operands<'_>,
     found: &Found,
@@ -1751,23 +1791,11 @@ fn run_from_vertex(
     scanned: &mut Scanned,
     budget: &mut Budget,
 ) -> Result<Option<FromVertex>, BooleanError> {
-    let Some(ed) = ops.of(g.side).edge(g.edge) else {
+    let Some((vertex, [_, inner])) = vertex_run(ops, g) else {
         return Ok(None);
     };
-    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+    let Some(EdgeShape::Curve { curve, .. }) = ops.of(g.side).edge(g.edge).map(Edge::shape) else {
         return Ok(None);
-    };
-    // an end of the edge by its point, as [`inner_end`] reads it: a span's end is read a
-    // rounding off the interval's
-    let coincidence = ops.coincidence(recorded(ed.accuracy()), None);
-    let at_end = |x: f64, y: f64| curve.point(x).distance(curve.point(y)) <= coincidence;
-    let (vertex, inner) = match (
-        at_end(g.t.min(), interval.min()),
-        at_end(g.t.max(), interval.max()),
-    ) {
-        (true, false) => (ed.ends()[0], g.t.max()),
-        (false, true) => (ed.ends()[1], g.t.min()),
-        _ => return Ok(None),
     };
     scanned.pass(found.contacts.len(), budget)?;
     let made = found.contacts.iter().position(|c| {
@@ -1962,8 +1990,108 @@ pub(crate) fn runs_beside_an_edge(
         .collect())
 }
 
-/// Takes the spans at `doubles` ([`runs_beside_an_edge`], in rising order) out of `found`, each
-/// with the one contact its inner end made.
+/// The spans, by place, that are only the start of an edge leaving the other side's face `f`
+/// slowly from a vertex `v` that lies on it (issue 3647: the edge between a curvature-continuous
+/// round and the round over its end leaves the flat top both start at by the fourth power of the
+/// way, so 0.11 mm of it are within coincidence of the top's plane). Kept, the span was a line
+/// lying in `f`, a slit in it with the body on one side alone, and a union kept both sides of the
+/// slit and both the body's faces: an edge of four fins that agree to second order, refused
+/// (`NonManifold`). The edge meets `f` at `v`, and so do its faces.
+///
+/// Only where all of these hold; any other span stays:
+/// - `f` is a plane, and the span runs from `v` to an end inside its edge ([`vertex_run`]) and clear
+///   of `f`'s boundary ([`run_from_vertex`]), nothing else that stage 2 finds is at that end
+///   ([`other_event_at`]), and `v` has a contact with `f` of its own, which stays;
+/// - the edge is proved to leave `f` at `v` with no level stretch, however short, and to stand off it
+///   on one side from there on;
+/// - its two faces are proved to stay on that side with it, beside the whole span and as far to
+///   either side as the span is long ([`crate::round_start`]).
+///
+/// The pin's `drop_grazing_edge_spurs` (`duplicate_edge_run.rs`), which reads the same stub on
+/// the section curve of a face pair, drops it where nothing else is at its free end and keeps the
+/// contact at the vertex.
+// perf: per span on a plane that ends at a vertex of its edge and inside it, the proofs of
+// [`crate::round_start`], each part charged where it is made; where they hold, passes over the
+// contacts and the spans, charged ([`Scanned`]).
+pub(crate) fn runs_grazing_from_a_vertex(
+    ops: Operands<'_>,
+    found: &Found,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<usize>, BooleanError> {
+    let mut gone = Vec::new();
+    let mut scanned = Scanned::default();
+    for (k, g) in found.spans.iter().enumerate() {
+        stop.check()?;
+        // the geometry first: most spans end here, and none of it reads the contacts
+        let Some(on) = ops.of(g.side.other()).face(g.face) else {
+            continue;
+        };
+        let Surface::Plane(plane) = on.surface() else {
+            continue;
+        };
+        let (Some(ed), Some((_, over))) = (ops.of(g.side).edge(g.edge), vertex_run(ops, g)) else {
+            continue;
+        };
+        if !crate::round_start::leaves_with_its_faces(ed, over, plane, g.read, budget, stop)? {
+            continue;
+        }
+        let Some(run) = run_from_vertex(ops, found, g, &mut scanned, budget)? else {
+            continue;
+        };
+        if vertex_meets(ops, found, g, run.vertex, &mut scanned, budget, stop)? {
+            scanned.pass(found.contacts.len() + found.spans.len(), budget)?;
+            if !other_event_at(ops, found, k, &run) {
+                gone.push(k);
+            }
+        }
+    }
+    Ok(gone)
+}
+
+/// Whether `v`, a vertex of `g`'s edge, has a contact of its own with `g`'s face: with the face, or
+/// with an edge or a vertex the face is at.
+///
+/// perf: one pass over the contacts, and for each at `v` one over the fins of the edges at its other
+/// member, all charged ([`Scanned`]).
+fn vertex_meets(
+    ops: Operands<'_>,
+    found: &Found,
+    g: &Span,
+    v: VertexId,
+    scanned: &mut Scanned,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    scanned.pass(found.contacts.len(), budget)?;
+    let other = ops.of(g.side.other());
+    for c in &found.contacts {
+        let [mine, theirs] = match g.side {
+            Side::A => c.members,
+            Side::B => [c.members[1], c.members[0]],
+        };
+        if !matches!(mine.on, On::Vertex(at) if at == v) {
+            continue;
+        }
+        stop.check()?;
+        if let On::Face { face, .. } = theirs.on {
+            if face == g.face {
+                return Ok(true);
+            }
+            continue;
+        }
+        for e in crate::points::edges_at(other, theirs.on) {
+            scanned.pass(1 + e.fins().len(), budget)?;
+            if e.fins().any(|f| f.face == g.face) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Takes the spans at `doubles` ([`runs_beside_an_edge`], [`runs_grazing_from_a_vertex`], in rising
+/// order) out of `found`, each with the one contact its inner end made.
 ///
 /// # Errors
 ///
@@ -5191,6 +5319,20 @@ fn on_face(
             })
             .collect();
     }
+    // PF12791: a seam of a ball or of the rod or cone about its middle crosses the other where their
+    // circles are, though between the two it is within the reach all the way. The wall may end there, and
+    // before the middle: the seam's touch is then past it, and no hit.
+    // perf: one kind match per edge and face; the pair's closed form for a seam with a touch, an end or
+    // no hit.
+    let mut by_section = false;
+    if (hits.is_empty() || hits.iter().any(touching))
+        && let Some(at) =
+            crate::ball_wall::seam_crossings(ops, (side, ed), (curve, *interval), fc, reach)?
+    {
+        hits =
+            crossings_on(curve, &at, &surface, &over, reach, budget, stop).map_err(on_surface)?;
+        by_section = true;
+    }
     // PF2882: an end of the edge at a sphere's pole apart from the face (its sphere crosses
     // the face beyond the reach, `pole_apart`) stands for no crossing: the run's root is the
     // crossing, and the end is no hit (a ball's seam from a pole in the band of a shallow
@@ -6272,7 +6414,8 @@ fn on_face(
                                 )
                                 .owing(owed, fside, edge)
                                 .owing(touch, side, e)
-                                .off_end_where(off_end, side),
+                                .off_end_where(off_end, side)
+                                .by_section(by_section),
                             );
                         }
                     }
@@ -6304,6 +6447,7 @@ fn on_face(
                             )
                             .owing(touch, side, e)
                             .off_end_where(off_end, side)
+                            .by_section(by_section)
                             .placed_by(if by_surfaces {
                                 Some(fside)
                             } else {

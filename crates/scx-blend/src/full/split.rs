@@ -578,8 +578,13 @@ impl Walls {
         opts: &BlendOptions,
         cx: &mut Cx<'_>,
     ) -> Result<Blended, InsertError> {
-        crate::split_back::restore(self.changes, &self.cuts, true, &mut cx.budget(), cx, |cx| {
-            blend_with(&self.body, asks, opts, cx)
-        })
+        crate::split_back::restore(
+            self.changes,
+            (&self.cuts, &[]),
+            crate::split_back::MayGo::Yes,
+            &mut cx.budget(),
+            cx,
+            |cx| blend_with(&self.body, asks, opts, cx),
+        )
     }
 }

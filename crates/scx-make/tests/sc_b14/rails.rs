@@ -11,8 +11,8 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
-    CurveSection, Loft, LoftError, LoftRefusal, Section, SpaceEnds, SpaceLoft, SpaceSkin, WireAt,
-    loft, loft_rails, loft_rails_space, unify_columns,
+    CurveSection, Loft, LoftError, LoftRefusal, LoftRules, Section, SpaceEnds, SpaceLoft,
+    SpaceSkin, WireAt, loft, loft_rails, loft_rails_space, unify_columns,
 };
 use scx_make::{Made, MakeError, RailFault, RailFit};
 use scx_num::budget::{Budget, Stop};
@@ -135,11 +135,23 @@ fn railed(sections: &[Section], rails: &[Vec<Point3>], fit: RailFit) -> Result<B
     let curves: Vec<NurbsCurve<3>> = rails.iter().map(|r| polyline(r)).collect();
     let pts = section_points(sections);
     let tol = tol(pts.iter().chain(rails.iter().flatten()));
-    run(|cx| loft_rails(sections, &Loft::new(), &curves, fit, tol, cx)).map(|m| m.body)
+    run(|cx| {
+        loft_rails(
+            sections,
+            &Loft::new(LoftRules::as_saved()),
+            &curves,
+            fit,
+            tol,
+            cx,
+        )
+    })
+    .map(|m| m.body)
 }
 
 fn plain(sections: &[Section]) -> Brep {
-    run(|cx| loft(sections, &Loft::new(), cx)).unwrap().body
+    run(|cx| loft(sections, &Loft::new(LoftRules::as_saved()), cx))
+        .unwrap()
+        .body
 }
 
 fn refusal(e: MakeError) -> LoftRefusal {
@@ -362,7 +374,7 @@ fn sections_of_an_arc_and_a_line_take_rails() {
         let set = Settings::new().with_proofs(proofs);
         let b = loft_rails(
             &s,
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             &[polyline(&r)],
             RailFit::Scale,
             within,
@@ -1397,8 +1409,17 @@ fn a_loft_either_side_of_its_first_station_holds_its_sections_and_far_walls() {
     let unrailed = volume(&plain(&s));
     for (tol, stations) in [(1.5, false), (1.3, true)] {
         let within = Accuracy::new(Length::from_mm(tol)).unwrap();
-        let made =
-            run(|cx| loft_rails(&s, &Loft::new(), &curves, RailFit::Scale, within, cx)).unwrap();
+        let made = run(|cx| {
+            loft_rails(
+                &s,
+                &Loft::new(LoftRules::as_saved()),
+                &curves,
+                RailFit::Scale,
+                within,
+                cx,
+            )
+        })
+        .unwrap();
         let wires = made.faces.certificate.wires;
         assert_eq!(wires > 3, stations, "{tol}: {wires} wires");
         let b = made.body;

@@ -21,7 +21,7 @@ use scx_nurbs_surface::Boundary;
 use scx_surface::{Recognized, Surface, recognize};
 
 use super::{Work, absent};
-use crate::error::{LocalDefect, LocalError};
+use crate::error::LocalError;
 
 impl Work<'_, '_> {
     /// Gives each kept face that continues as a plane (module docs) its plane among the new
@@ -80,8 +80,7 @@ impl Work<'_, '_> {
                 continue;
             };
             // the pole is on the face, whose side the plane takes: one is asked for there too
-            let found = recognize(face.surface(), &net.domain(), zone, self.budget, self.stop)
-                .map_err(LocalDefect::Surface)?
+            let found = recognize(face.surface(), &net.domain(), zone, self.budget, self.stop)?
                 .filter(Recognized::side_reaches_ends);
             if let Some(found) = found
                 && let Surface::Plane(_) = found.surface

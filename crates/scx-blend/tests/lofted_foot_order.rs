@@ -22,7 +22,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
-use scx_make::loft::{Loft, Section as Profile, loft};
+use scx_make::loft::{Loft, LoftRules, Section as Profile, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -85,7 +85,9 @@ fn foot(scale: f64, mirrored: bool, turn: f64) -> Foot {
         Profile::new(level(18.0 * scale), sides.collect()),
     ];
     let body = with(Proofs::Sample, |cx| {
-        let loft = loft(&sections, &Loft::new(), cx).unwrap().body;
+        let loft = loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body;
         let low = Point3::new(-35.0 * scale, -30.0 * scale, -8.0 * scale);
         let size = [70.0, 60.0, 8.0].map(|x| Length::from_mm(x * scale));
         let frame = Frame::new(low, Vec3::Z, Vec3::X).unwrap();

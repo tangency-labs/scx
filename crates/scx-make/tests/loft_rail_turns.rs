@@ -254,7 +254,7 @@ fn any(
 ) -> Result<Made<LoftFaces>, MakeError> {
     loft_rails(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         core::slice::from_ref(rail),
         fit,
         accuracy(TOL),
@@ -1620,7 +1620,7 @@ fn ended(
 ) -> Result<Made<LoftFaces>, LoftError> {
     let made = loft_rails(
         sections,
-        &Loft::new().with_ends(ends[0], ends[1]),
+        &Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]),
         core::slice::from_ref(rail),
         RailFit::Scale,
         accuracy(TOL),
@@ -1707,7 +1707,7 @@ fn a_loft_made_again_by_the_earlier_spacing_has_nothing_laid_in() {
     let by = |rules: LoftRules| {
         let made = loft_rails(
             &sections,
-            &Loft::new().with_rules(rules),
+            &Loft::new(LoftRules::as_saved()).with_rules(rules),
             core::slice::from_ref(&rail),
             RailFit::Scale,
             accuracy(TOL),
@@ -1716,10 +1716,10 @@ fn a_loft_made_again_by_the_earlier_spacing_has_nothing_laid_in() {
         let made = made.expect("a loft");
         (volume(&made.body), made.faces.walls.len())
     };
-    let (new, walls) = by(LoftRules::new());
+    let (new, walls) = by(LoftRules::as_saved());
     near(new, 6000.0, 1e-9, "new");
     assert_eq!(walls, 8);
-    let (again, walls) = by(LoftRules::new().with_weighted_spacing(true));
+    let (again, walls) = by(LoftRules::as_saved().with_weighted_spacing(true));
     near(again, 14_680.0, 1e-3, "again");
     assert_eq!(walls, 4);
 }

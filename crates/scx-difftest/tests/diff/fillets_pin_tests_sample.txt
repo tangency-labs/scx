@@ -1,7 +1,7 @@
 pt-00f46baa24a6ffc1#0 built sampled pin=built owed=TraceMargin
 pt-034fcdcae814542d#0 built sampled pin=built owed=NurbsEdgeFoot
 pt-0608568c3da11c37#0 built sampled pin=built owed=BandCutSections differs=1e-6
-pt-062092aada2c187e#0 built sampled pin=built owed=BandCutSections differs=1e-3
+pt-062092aada2c187e#0 built sampled pin=built owed=BandCutSections differs=1e-6
 pt-070317a705827738#0 built sampled pin=built owed=NurbsEdgeFoot
 pt-0b3b457907d52464#0 built sampled pin=built owed=PinRetry
 pt-0b73782872dee89d#0 built sampled pin=built owed=PinRetry
@@ -73,7 +73,7 @@ pt-b35beecd3c55ed55#0 built sampled pin=built owed=BandCutSections differs=1e-6
 pt-b407e343ca9b8224#0 built - pin=built -
 pt-b527babfa5f81020#0 built - pin=built -
 pt-b66d1ca16293d90b#0 built sampled pin=built owed=PinRetry
-pt-bac8e6ead49a6121#0 built sampled pin=built owed=BandCutSections differs=1e-3
+pt-bac8e6ead49a6121#0 built sampled pin=built owed=BandCutSections differs=1e-6
 pt-bbaead607e2269fa#0 built sampled pin=built owed=NurbsEdgeFoot
 pt-bbc25eaba702c7e2#0 refused - pin=refused blend_into_material
 pt-bd13874c68a9a696#0 built sampled pin=built owed=BandCutSections

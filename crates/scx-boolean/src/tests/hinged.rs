@@ -34,7 +34,7 @@ use crate::removed::contrary_parts;
 use crate::{BooleanError, BooleanOp, NoItems, boolean};
 
 /// The section `points` (x, then z), extruded over `y`.
-fn prism(points: &[[f64; 2]], y: [f64; 2]) -> Brep {
+pub(crate) fn prism(points: &[[f64; 2]], y: [f64; 2]) -> Brep {
     let doc = Document::default();
     let q = |&[x, z]: &[f64; 2]| Point2::new(x, z);
     let next = points.iter().cycle().skip(1);
@@ -70,7 +70,8 @@ fn wide() -> Brep {
     )
 }
 
-fn met(ops: Operands<'_>) -> (FaceFace, Imprint) {
+/// The two bodies met and imprinted.
+pub(crate) fn met(ops: Operands<'_>) -> (FaceFace, Imprint) {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut i = run(ops.a, ops.b).unwrap();
     let f = face_face(ops, &mut i, &mut budget, &stop).unwrap();

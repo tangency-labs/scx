@@ -20,8 +20,8 @@
 //! order over all of the section: N2 bounds the cavity there, and P' runs from it back to N1' as
 //! the lip's top, turned over. That shell is whole and is left alone ([`Station::stays_beside`]). It is
 //! read from the finite section, not from the angle between N1 and N2: the two may be parallel, or
-//! cross far past the body on either side. The wall N1 is thinner than asked beside that lip, since a
-//! whole one would close the opening, and the shell says so ([`thin_lips`]).
+//! cross far past the body on either side. The wall N1 is thinner than asked beside that lip. The shell
+//! makes it whole up to P afterwards ([`crate::ledge`]), and says where one is thinner all the same ([`thin_lips`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1271,11 +1271,12 @@ mod tests {
             let open = flat(&|n, p| n.x < -0.9 && p.x > 0.2);
             let lip = flat(&|n, p| n.y > 0.9 && p.y < 2.5);
             let wall = Length::from_mm(-0.4);
-            let made = crate::shell(
+            // before the wall over the lip is made whole
+            let made = crate::shell::hollowed_once_or_twice(
                 &body,
                 &[open],
-                wall,
-                crate::Join::Extend,
+                None,
+                (wall, crate::Join::Extend),
                 &mut plain.cx(&doc),
             )
             .unwrap()

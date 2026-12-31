@@ -61,6 +61,7 @@ mod dips;
 mod end_ball;
 mod joined_run;
 mod neighbour;
+mod next_runs;
 mod other_way;
 mod past_end;
 mod past_seam;
@@ -77,12 +78,13 @@ mod sheet_foot;
 pub(crate) use ball_regular::section_at as ball_section_at;
 use end_ball::{End, NoEnd, NoSpine};
 pub(crate) use joined_run::{JoinedRun, NextLink, joined_run};
+pub(crate) use next_runs::NextRuns;
 pub(crate) use past_end::{EXTENSION, past_end};
 pub(crate) use roll_on::{
     Crossing, Toward, chained as roll_on_chained, joins_at_crossing as roll_on_joins_at_crossing,
     joins_at_crossing_on as roll_on_joins_at_crossing_on, meets_across as roll_on_meets_across,
-    meets_at as roll_on_meets_at, next_of as roll_on_next, next_on as roll_on_next_on,
-    piece as roll_on_piece, pieces_meet as roll_on_pieces_meet, to_end as roll_on_to_end,
+    meets_at as roll_on_meets_at, next_of as roll_on_next, piece as roll_on_piece,
+    pieces_meet as roll_on_pieces_meet, to_end as roll_on_to_end,
 };
 pub(crate) use seam_ball::SeamCross;
 pub(crate) use sections::SETTLED;
@@ -637,6 +639,13 @@ impl Run {
     pub(crate) const fn with_swapped(mut self, swapped: [Option<f64>; 2]) -> Self {
         self.swapped = swapped;
         self
+    }
+
+    /// Per support, the axis along which it is its face's own net unrolled ([`crate::unroll`]) or a
+    /// closed chamfer's net in its place is ([`Run::swapped`]), with the length; `None` for a support
+    /// that is not.
+    pub(crate) const fn unrolled(&self) -> [Option<(ParamAxis, f64)>; 2] {
+        self.unrolled
     }
 
     /// Per support, whether it is its face's own NURBS surface continued past the face's
@@ -7860,11 +7869,18 @@ fn run<R: Reach>(
     let mut nears = [reading.p; 2];
     let mut supports = Vec::with_capacity(2);
     // a closed NURBS face whose own seam the rails must cross is unrolled across it
-    // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
+    // (crate::unroll, research 80 BL45f); one that does not close, exactly or to rounding, is refused below.
+    // How each closes is read once here for all that is decided on it
+    let mut closes = [unroll::Closes::default(); 2];
+    for (f, slot) in reading.faces.iter().zip(&mut closes) {
+        if let Some(face) = body.face(*f) {
+            *slot = unroll::Closes::paid(face.surface(), tol, budget, stop)?;
+        }
+    }
     let crossed_at = seam_crossed(body, e, reading.faces).map(|f| (f, lapped_along(body, e, f)));
     let seam_cut = crossed_at
         .or_else(|| {
-            seam_at_joint(body, e, reading.faces, joins, asked.scale().mm())
+            seam_at_joint(body, e, (reading.faces, &closes), joins, asked.scale().mm())
                 .map(|(f, axis)| (f, Some(axis)))
         })
         // or the ball at the seam's own joint stands off it (row PF8037), told before the trace
@@ -7878,11 +7894,12 @@ fn run<R: Reach>(
                 .map(|f| (f, None))
         })
         .or_else(|| {
-            seam_at_turn(body, e, reading.faces, joins, rims, asked.scale().mm()).map(|f| (f, None))
+            let on = (reading.faces, &closes);
+            seam_at_turn(body, e, on, joins, rims, asked.scale().mm()).map(|f| (f, None))
         });
     let seam_face = seam_cut.map(|c| c.0);
     let seam_near = match seam_face {
-        None => seam_beside(body, e, reading.faces, [d_hi, tol], stop)?,
+        None => seam_beside(body, e, (reading.faces, &closes), [d_hi, tol], budget, stop)?,
         Some(_) => None,
     };
     // the edge's ends its run goes on past (row PF1602)
@@ -8016,7 +8033,7 @@ fn run<R: Reach>(
         // offset's bound, unrolled (research 88 `PF960`); the face keeps its exact offset
         if let Some((net, gap)) = closed_chamfer_support(body, e, s, section, tol, budget, stop)?
             && let Some((axis, l)) = unroll::closed_axis(&net)
-            && let Some(u) = unroll::unrolled(&net, axis, l)
+            && let Some(u) = unroll::unrolled_paid(&net, axis, l, budget, stop)?
             && let Some(copy) = unroll::copy_gap(&net, axis, l)
         {
             surface = Surface::Nurbs(Arc::new(u));
@@ -8030,8 +8047,8 @@ fn run<R: Reach>(
             && let Some((axis, l)) = seam_cut
                 .filter(|c| c.0 == *face_id)
                 .and_then(|c| c.1)
-                .and_then(|axis| Some((axis, unroll::closed_exactly(n, axis)?)))
-                .or_else(|| unroll::closed_axis(n))
+                .and_then(|axis| Some((axis, closes.get(k)?.along(axis)?)))
+                .or_else(|| closes.get(k)?.one())
             // the face's own seam, or a net with a period there whose rail, run on past an
             // open end, may reach the domain's end, where each piece's polynomial continued is
             // not the surface (row PF1602, pt-72731fcb); unrolled, the end is a knot line the
@@ -8043,7 +8060,7 @@ fn run<R: Reach>(
                     && rims.analytic(*face_id).is_none()
                     && (on.iter().any(Option::is_some)
                         || runs_to_end(n, axis, &open_ends, reach + d_hi))))
-            && let Some(u) = unroll::unrolled(n, axis, l)
+            && let Some(u) = unroll::unrolled_paid(n, axis, l, budget, stop)?
         {
             surface = Surface::Nurbs(Arc::new(u));
             own = false;
@@ -9367,7 +9384,7 @@ fn run<R: Reach>(
                         from: f64,
                         first: Station,
                         [lims, caps]: [[f64; 2]; 2],
-                        reach: f64,
+                        (middle, reach): (Point3, f64),
                         budget: &mut Budget| {
         // #2401: classify a foot on a smooth ruling from the proved section, before
         // asking the region. Only the transverse coordinate changes for that query.
@@ -9423,7 +9440,7 @@ fn run<R: Reach>(
         // over its own face onto the next ([`neighbour::on_neighbour`]), which builds a rim's
         // chamfer beside a round where the end's run is refused
         let start = if from == tm || asked.held_law(section) {
-            reading.p
+            middle
         } else {
             tracer.blend.spine().point(from)
         };
@@ -9444,7 +9461,14 @@ fn run<R: Reach>(
     };
     let marched_from =
         |tracer: &Tracer<'_>, from: f64, first: Station, lims: [f64; 2], budget: &mut Budget| {
-            marched_with(tracer, from, first, [lims, caps], reach, budget)
+            marched_with(
+                tracer,
+                from,
+                first,
+                [lims, caps],
+                (reading.p, reach),
+                budget,
+            )
         };
     let marched = |tracer: &Tracer<'_>, first: Station, lims: [f64; 2], budget: &mut Budget| {
         marched_from(tracer, tm, first, lims, budget)
@@ -9644,17 +9668,28 @@ fn run<R: Reach>(
             held: Arc::clone(&tracer.held),
             ..tracer
         };
-        // row PF8634: the centre curve's stations are its own, not the edge's at the same
-        // parameter. Round a bend its planes fold at (`folded`) the two part: on a loft's seam a
-        // ball of 0.1 touched 1.2 from the edge's point. So the first ball's feet are looked for
-        // as far as they stand there, as on the centre's ellipse (row PF7615), where that ball is
-        // the one on the curve
+        // A ring's centre curve runs by its own arc length. Half a lap on it can be
+        // far from the edge's middle even without a fold at a bend (#3575). For a ball
+        // on that curve measure the first feet from its point, with the same reach,
+        // both when looking for a roll across and when starting the march.
         let about = |first: &Station, t: f64| {
-            if !folded || !((first.centre() - on.blend.spine().point(t)).length() <= tol) {
-                return reach;
+            // An end start keeps its reach. A held chamfer can then start at
+            // the quarter on its face instead (PF8638).
+            let ring_middle = ring && t == tm;
+            let at = on.blend.spine().point(t);
+            if !(folded || ring_middle) || !((first.centre() - at).length() <= tol) {
+                return (reading.p, reach);
             }
+            if ring_middle {
+                return (at, reach);
+            }
+            // Row PF8634: round a bend the edge's planes fold at, a ball of 0.1
+            // touched 1.2 from the edge's point on a loft's seam.
             let far = |foot: &Point3| (*foot - reading.p).length();
-            first.feet().iter().map(far).fold(reach, f64::max)
+            (
+                reading.p,
+                first.feet().iter().map(far).fold(reach, f64::max),
+            )
         };
         let across = |first: &Station, budget: &mut Budget| {
             rolls_across(&on, &reading, first, about(first, tm), budget, stop)
@@ -9799,7 +9834,14 @@ fn run<R: Reach>(
             // link is off its face from the start, as before
             Ok(at_first)
                 if centre_start
-                    && rolls_across(&tracer, &reading, &at_first, reach, budget, stop)?
+                    && rolls_across(
+                        &tracer,
+                        &reading,
+                        &at_first,
+                        (reading.p, reach),
+                        budget,
+                        stop,
+                    )?
                     && let Some(from) =
                         end_on_faces(&tracer, &reading, [ta, tb], joins, reach, budget, stop)? =>
             {
@@ -11994,20 +12036,11 @@ fn rolls_across(
     tracer: &Tracer<'_>,
     reading: &crate::chain::Reading,
     first: &Station,
-    reach: f64,
+    near: (Point3, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let Some(face) = feet_off(
-        tracer,
-        reading,
-        first,
-        (reading.p, reach),
-        false,
-        budget,
-        stop,
-    )?
-    else {
+    let Some(face) = feet_off(tracer, reading, first, near, false, budget, stop)? else {
         return Ok(false);
     };
     let k = usize::from(reading.faces.first() != Some(&face));
@@ -14731,7 +14764,7 @@ fn seam_crossed(body: &Brep, e: &LinkEdge<'_>, faces: [FaceId; 2]) -> Option<Fac
 /// The face of `faces` whose own seam meets `e` at a joined end and is crossed by `e`'s rail
 /// before the joint (row PF2742), with the axis that seam cuts its net across: a NURBS face
 /// whose loop holding `e` holds another edge twice (the face's cut along its closing,
-/// [`cut_by`]), its net closing exactly along that axis ([`unroll::closed_exactly`]) with no period
+/// [`cut_by`]), its net closing along that axis ([`unroll::Closes`]) with no period
 /// recorded there (a torus's net closes along the other too, row PF6337, and may record that one
 /// alone, row PF5973), and that edge ends at one of `e`'s joined vertices
 /// leaning back along `e` there ([`leans_toward`] `e`, at the blend's `size`). Then the rail beside
@@ -14751,11 +14784,11 @@ fn seam_crossed(body: &Brep, e: &LinkEdge<'_>, faces: [FaceId; 2]) -> Option<Fac
 fn seam_at_joint(
     body: &Brep,
     e: &LinkEdge<'_>,
-    faces: [FaceId; 2],
+    (faces, closes): ([FaceId; 2], &[unroll::Closes; 2]),
     joins: [Option<VertexId>; 2],
     size: f64,
 ) -> Option<(FaceId, ParamAxis)> {
-    faces.into_iter().find_map(|f| {
+    faces.into_iter().zip(closes).find_map(|(f, closes)| {
         let face = body.face(f)?;
         let Surface::Nurbs(n) = face.surface() else {
             return None;
@@ -14766,7 +14799,7 @@ fn seam_at_joint(
             .filter(|&x| !e.covers(x))
             .find_map(|x| {
                 let axis = cut_by(face, n, x).filter(|&a| n.period(a).is_none())?;
-                unroll::closed_exactly(n, axis)?;
+                closes.along(axis)?;
                 let xe = body.edge(x)?;
                 let crossed = joins.iter().flatten().any(|v| {
                     (*v == xe.start().id() || *v == xe.end().id())
@@ -14799,8 +14832,9 @@ fn seam_at_joint(
 fn seam_beside(
     body: &Brep,
     e: &LinkEdge<'_>,
-    faces: [FaceId; 2],
+    (faces, closes): ([FaceId; 2], &[unroll::Closes; 2]),
     [far, tol]: [f64; 2],
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FaceId>, TraceError> {
     let own = e.ends(body)?;
@@ -14810,7 +14844,7 @@ fn seam_beside(
     let Some(interval) = Extent1d::new(over[0], over[1]) else {
         return Ok(None);
     };
-    for f in faces {
+    for (f, closes) in faces.into_iter().zip(closes) {
         let Some(face) = body.face(f) else {
             continue;
         };
@@ -14821,7 +14855,7 @@ fn seam_beside(
         if d.u.period().is_some() || d.v.period().is_some() {
             continue;
         }
-        let Some((axis, _)) = unroll::closed_axis(n) else {
+        let Some((axis, _)) = closes.one() else {
             continue;
         };
         for lp in face.loops() {
@@ -14858,7 +14892,7 @@ fn seam_beside(
                         .map_err(|_| TraceError::Stopped)?;
                 }
                 // a crease at the cut is an edge of the body: no rail runs on across it
-                if !apart && unroll::one_plane_at_cut(n, axis) {
+                if !apart && unroll::one_plane_at_cut(n, axis, budget, stop)? {
                     return Ok(Some(f));
                 }
             }
@@ -15030,7 +15064,7 @@ fn uses_apart(face: scx_brep::Face<'_>, x: EdgeId) -> Option<[f64; 2]> {
 fn seam_at_turn(
     body: &Brep,
     e: &LinkEdge<'_>,
-    faces: [FaceId; 2],
+    (faces, closes): ([FaceId; 2], &[unroll::Closes; 2]),
     joins: [Option<VertexId>; 2],
     rims: &closed::Rims<'_>,
     size: f64,
@@ -15047,12 +15081,10 @@ fn seam_at_turn(
     if turns.is_empty() {
         return None;
     }
-    faces.into_iter().find(|&f| {
+    let each = faces.into_iter().zip(closes);
+    let found = each.into_iter().find(|&(f, closes)| {
         body.face(f).is_some_and(|face| {
             let d = face.surface().domain();
-            let Surface::Nurbs(n) = face.surface() else {
-                return false;
-            };
             // the other asked edges on `f` at `v`: the turn's two blends share `f`
             let turning = |v: VertexId| -> Vec<EdgeId> {
                 body.vertex(v).map_or_else(Vec::new, |vx| {
@@ -15081,7 +15113,7 @@ fn seam_at_turn(
             };
             d.u.period().is_none()
                 && d.v.period().is_none()
-                && unroll::closed_axis(n).is_some()
+                && closes.one().is_some()
                 && face.loops().any(|lp| {
                     let twice = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count() == 2;
                     lp.uses().any(|u| e.covers(u.record().edge))
@@ -15098,7 +15130,8 @@ fn seam_at_turn(
                         })
                 })
         })
-    })
+    });
+    found.map(|x| x.0)
 }
 
 /// Whether seam `x` leaves the turn's vertex `v` between the run-ons past `v` of its two edges
@@ -15422,6 +15455,18 @@ impl<'a> Tracer<'a> {
             sides: self.sides.clone(),
             held: Arc::clone(&self.held),
             ..*self
+        }
+    }
+
+    /// On a piece cut at a knot line, a step whose feet turn back across the line
+    /// goes on the whole supports, where it meets the line again. The first span
+    /// from the joint still owes it ([`Blend::turned_back`], row PF2589).
+    fn turn_back(&mut self, cur: &RailKnot, t1: f64) {
+        if self.entry.is_none_or(|j| j.t != cur.t())
+            && let Some(whole) = self.blend.turned_back(cur.ahead(t1 - cur.t()))
+        {
+            self.blend = whole;
+            self.entry = None;
         }
     }
 
@@ -17073,18 +17118,7 @@ impl<'a> Tracer<'a> {
             }
             at_bound = None;
             let t1 = bound.map_or(t1, |(b, _)| b);
-            // on a piece cut at a knot line, a step whose feet turn back across the line goes
-            // on on the whole supports, where it meets the line as a knot line again; not at
-            // the joint itself, whose first span owes it ([`Blend::turned_back`], row PF2589)
-            if here.entry.is_none_or(|j| j.t != cur.t())
-                && let Some(whole) = here.blend.turned_back(cur.ahead(t1 - cur.t()))
-            {
-                here = Tracer {
-                    blend: whole,
-                    entry: None,
-                    ..here
-                };
-            }
+            here.turn_back(&cur, t1);
             // a span ends at a break of what its proof reads; a span of the trace the caller
             // samples at a knot of the spine where the feet's derivative takes two values,
             // which one Hermite span across it cannot follow (row PF4411: hell.sc F20's
@@ -17101,6 +17135,13 @@ impl<'a> Tracer<'a> {
             };
             let t1 = aim.t;
             let cut_short = (t1 - cur.t()).abs() < asked;
+            // #3575: spacing the steps towards a spine knot can also lengthen
+            // one (STRETCH). Its new end can be across the very line the piece
+            // was cut at. Meet that line on the whole support before knot_free
+            // would take the cut piece's end polynomial past it.
+            if !here.sampled() && (t1 - cur.t()).abs() > asked {
+                here.turn_back(&cur, t1);
+            }
             // a sampled trace reads its stations in `f64`, across a knot line as anywhere
             // (research 80 `SE1j`): the crossing is not refused, and no joint is proved
             if !here.sampled()
@@ -22775,6 +22816,7 @@ mod tests {
                     &rails[wall],
                     own_run,
                     &mut Budget::unlimited(),
+                    &Stop::new(),
                 )
                 .unwrap();
                 (off, homes.len(), past)

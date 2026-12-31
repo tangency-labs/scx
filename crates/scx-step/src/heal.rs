@@ -102,6 +102,11 @@ fn cusps_healed(mut b: Built, cx: &mut Cx<'_>) -> Built {
 /// longer known to be of the sizes the file gave it by.
 fn remap(b: &mut Built, after: &Brep, changes: &Changes, stage: RepairStage) {
     b.source_solid = None;
+    let touched = crate::places::touched(&changes.faces);
+    let healed = b.origins.iter().filter(|o| touched.contains(&o.face));
+    b.healed.extend(healed.map(|o| o.place));
+    b.origins = crate::places::followed(&changes.faces, &b.origins);
+    b.origins.retain(|o| after.face(o.face).is_some());
     b.faces = follow(&changes.faces, &b.faces, |_, _, _| {});
     b.edges = follow(
         &changes.edges,

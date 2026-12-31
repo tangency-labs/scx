@@ -11,7 +11,8 @@ use scx_brep::{Brep, Document, Entity, Face, FaceId};
 use scx_curve::Curve;
 use scx_make::PatchSide;
 use scx_make::loft::{
-    Leave, Loft, MatchedSection, RunSection, Section, loft_sheet, matched_sections, section_runs,
+    Leave, Loft, LoftRules, MatchedSection, RunSection, Section, loft_sheet, matched_sections,
+    section_runs,
 };
 use scx_mass::{RelAccuracy, area};
 use scx_num::Proofs;
@@ -81,7 +82,7 @@ fn pieces(m: MatchedSection) -> RunSection {
 fn thickened(proofs: Proofs) -> Brep {
     with_cx(proofs, |cx| {
         let drawn: Vec<_> = SECTIONS.iter().map(|(y, p)| section(p, *y)).collect();
-        let drawn: Vec<_> = matched_sections(&drawn, &Loft::new(), &[], cx)
+        let drawn: Vec<_> = matched_sections(&drawn, &Loft::new(LoftRules::as_saved()), &[], cx)
             .unwrap()
             .into_iter()
             .map(pieces)

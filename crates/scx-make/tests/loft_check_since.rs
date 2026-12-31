@@ -16,7 +16,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Finding, Findings, Scope};
 use scx_make::block;
-use scx_make::loft::{Loft, LoftEnd, Section, loft};
+use scx_make::loft::{Loft, LoftEnd, LoftRules, Section, loft};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -63,7 +63,7 @@ pub(crate) fn fuselage_of(n: u32) -> Brep {
             )
         })
         .collect();
-    let how = Loft::new().with_ends(LoftEnd::Free, LoftEnd::Free);
+    let how = Loft::new(LoftRules::as_saved()).with_ends(LoftEnd::Free, LoftEnd::Free);
     loft(
         &sections,
         &how,

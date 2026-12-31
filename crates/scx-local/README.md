@@ -41,10 +41,13 @@ edge. With `Stop` the boss adds 500/√3 mm³ to the plate and covers 100/√3 m
 `CutIn` the slope goes through the plate and takes another 122.872 mm³ out of it. A wall
 that disappears is named by `FaceUsedUp`.
 
-`Stop` clips a rectangular boss that stands alone inside a rectangular plate, tilted about a
-line parallel to one of its sides, or one that loses only a corner of its foot. If the whole
-top ends up below the plate's face, a boss of any section goes and its hole in the plate
-closes. Everything else is refused with `MoveUnsupported::StopAtPlate`, never cut in.
+`Stop` clips a rectangular boss inside a rectangular plate. The hinge can run parallel to a
+side: then the boss may stand alone or beside one other rectangular boss or through hole,
+square or round, that doesn't touch it. The hinge can also run askew to the sides. Such a tilt
+can take a corner off the foot, or, of a boss that stands alone, one whole side; a wall reduced
+to a point on the plate is used up. If the whole top ends up below the plate's face, a boss of
+any section goes and its hole in the plate closes. Everything else is refused with
+`MoveUnsupported::StopAtPlate`, never cut in.
 
 ## Main entry points
 
