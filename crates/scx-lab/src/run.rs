@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, ChamfersMeet, CornerChoice, EdgeLaw, EdgeOverflow,
-    MixedChamfers, SetBack, Size, WallFoot, blend_with,
+    MixedChamfers, SetBack, Size, SpatialPolicy, WallFoot, blend_tier3, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean_marked};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, Warning, WarningKind};
@@ -739,7 +739,13 @@ pub fn blend_targets(case: &Case, node: usize, mode: Mode) -> Result<(Brep, Vec<
         crate::case::NURBS.to_string(),
         Value::Text("off".to_string()),
     );
-    let (mut built, _) = build_all(&input, mode, &mut Scratch::new(), &Stop::new());
+    let (mut built, _) = build_all(
+        &input,
+        mode,
+        SpatialPolicy::LegacyOnly,
+        &mut Scratch::new(),
+        &Stop::new(),
+    );
     let mut m = match built.get_mut(*body).and_then(Option::take) {
         Some(Ok(m)) => m,
         Some(Err(e)) => return Err(e),
@@ -778,7 +784,13 @@ pub fn final_inputs(case: &Case, mode: Mode) -> Result<Vec<(usize, Brep, Convert
     let mut out = Vec::new();
     for j in inputs {
         plain.show = Some(j);
-        let (mut built, _) = build_all(&plain, mode, &mut Scratch::new(), &Stop::new());
+        let (mut built, _) = build_all(
+            &plain,
+            mode,
+            SpatialPolicy::LegacyOnly,
+            &mut Scratch::new(),
+            &Stop::new(),
+        );
         let m = match built.get_mut(j).and_then(Option::take) {
             Some(Ok(m)) => m,
             Some(Err(e)) => return Err(e),
@@ -790,7 +802,13 @@ pub fn final_inputs(case: &Case, mode: Mode) -> Result<Vec<(usize, Brep, Convert
     Ok(out)
 }
 
-fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, NotMade> {
+fn build(
+    case: &Case,
+    i: usize,
+    built: &Built,
+    policy: SpatialPolicy,
+    cx: &mut Cx<'_>,
+) -> Result<Made, NotMade> {
     let get = |j: usize| -> Result<&Made, NotMade> {
         match built.get(j) {
             Some(Some(Ok(m))) => Ok(m),
@@ -1061,12 +1079,12 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                         });
                     }
                 }
-                return blended(i, *body, m, &edges, &asks, &options, cx);
+                return blended(i, *body, m, &edges, &asks, &options, policy, cx);
             }
             let (size, section, asked) = match (kind, law) {
                 (BlendKind::Round, Some(law)) if law.along => {
                     let asks = along_asks(i, &m.body, &edges, law, cx.stop)?;
-                    return blended(i, *body, m, &edges, &asks, &options, cx);
+                    return blended(i, *body, m, &edges, &asks, &options, policy, cx);
                 }
                 (BlendKind::Round, Some(law)) if law.each => {
                     let picks = from
@@ -1074,7 +1092,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                         .map(|sel| selected(case, i, m, sel))
                         .collect::<Result<Vec<_>, NotMade>>()?;
                     let asks = each_asks(i, &m.body, &edges, &picks, law)?;
-                    return blended(i, *body, m, &edges, &asks, &options, cx);
+                    return blended(i, *body, m, &edges, &asks, &options, policy, cx);
                 }
                 (BlendKind::Round, Some(law)) => {
                     let (start, run) = law_run(&m.body, &edges, law.start)
@@ -1120,7 +1138,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 size,
                 section,
             };
-            blended(i, *body, m, &edges, &[ask], &options, cx)
+            blended(i, *body, m, &edges, &[ask], &options, policy, cx)
         }
         Some(Node::Shell(s)) => {
             let m = get(s.body)?;
@@ -1157,7 +1175,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
 }
 
 /// Node `i`: the shape `of` (node `on`) with the blend `asks` of its `edges`, in one blend
-/// with `options`.
+/// with `options` under `policy`.
 fn blended(
     i: usize,
     on: usize,
@@ -1165,9 +1183,16 @@ fn blended(
     edges: &[EdgeId],
     asks: &[BlendAsk],
     options: &BlendOptions,
+    policy: SpatialPolicy,
     cx: &mut Cx<'_>,
 ) -> Result<Made, NotMade> {
-    let blended = blend_with(&of.body, asks, options, cx).map_err(|e| {
+    let res = match policy {
+        SpatialPolicy::LegacyOnly => blend_with(&of.body, asks, options, cx),
+        SpatialPolicy::AutoTwoGear | SpatialPolicy::Tier3First => {
+            blend_tier3(&of.body, asks, options, policy, cx)
+        }
+    };
+    let blended = res.map_err(|e| {
         let named = |e: &scx_blend::InsertError| {
             let inputs = e.input_entities().into_iter().map(|x| (on, x));
             on_inputs(inputs, &[(on, &of.body)])
@@ -1788,6 +1813,7 @@ fn to_nurbs(m: &Made, node: usize) -> Result<(Made, Converted), String> {
 fn build_all(
     case: &Case,
     mode: Mode,
+    policy: SpatialPolicy,
     scratch: &mut Scratch,
     stop: &Stop,
 ) -> (Built, Option<Conversion>) {
@@ -1804,7 +1830,7 @@ fn build_all(
         let r = need.contains(&i).then(|| match &last {
             Some((n, inputs)) if *n == i => {
                 let mut cx = Cx::new(&doc, &twin, scratch, stop, &NoTrace);
-                let (r, c) = build_converted(case, i, inputs, &mut built, &mut cx);
+                let (r, c) = build_converted(case, i, inputs, &mut built, policy, &mut cx);
                 conversion = Some(c);
                 r
             }
@@ -1812,6 +1838,7 @@ fn build_all(
                 case,
                 i,
                 &built,
+                policy,
                 &mut Cx::new(&doc, &settings, scratch, stop, &NoTrace),
             ),
         });
@@ -1828,6 +1855,7 @@ fn build_converted(
     i: usize,
     inputs: &[usize],
     built: &mut Built,
+    policy: SpatialPolicy,
     cx: &mut Cx<'_>,
 ) -> (Result<Made, NotMade>, Conversion) {
     let mut c = Conversion {
@@ -1857,7 +1885,7 @@ fn build_converted(
     let r = if c.error.is_some() {
         Err(lab_refusal(i, "lab_nurbs_unconverted"))
     } else {
-        build(case, i, built, cx)
+        build(case, i, built, policy, cx)
     };
     for (j, own) in kept {
         if let Some(slot) = built.get_mut(j) {
@@ -1901,7 +1929,13 @@ pub fn shown_made_until(
     stop: &Stop,
 ) -> Result<(Brep, BTreeMap<FaceId, BTreeSet<usize>>), NotMade> {
     let shown = case.shown().ok_or_else(|| lab_refusal(0, "lab_no_shape"))?;
-    let (mut built, _) = build_all(case, mode, &mut Scratch::new(), stop);
+    let (mut built, _) = build_all(
+        case,
+        mode,
+        SpatialPolicy::LegacyOnly,
+        &mut Scratch::new(),
+        stop,
+    );
     if let Some(Some(Err(e))) = built.iter().find(|b| matches!(b, Some(Err(_)))) {
         return Err(e.clone());
     }
@@ -1979,6 +2013,20 @@ pub fn run_mode_timed(
     Build::new(case, mode, stop, clock).report(case, scope, stop, clock)
 }
 
+/// [`run_mode_timed`] executing blend nodes under an explicit [`SpatialPolicy`]
+/// (`LegacyOnly`, `AutoTwoGear`, or `Tier3First`).
+#[must_use]
+pub fn run_mode_timed_with_policy(
+    case: &Case,
+    mode: Mode,
+    policy: SpatialPolicy,
+    scope: Scope,
+    stop: &Stop,
+    clock: &dyn Fn() -> f64,
+) -> (ModeReport, Option<Brep>, Timing) {
+    Build::new_with_policy(case, mode, policy, stop, clock).report(case, scope, stop, clock)
+}
+
 /// A case's nodes built under one mode, once (lab-one-build-1, Brett 12-20): the viewer shows
 /// the shown body from it at once ([`Build::shown`]), then reports on the same build at any
 /// scope ([`Build::report`]: Feature after each edit, Full on the button), and the pin
@@ -2023,10 +2071,22 @@ impl Build {
     /// `stop`, timed by `clock`.
     #[must_use]
     pub fn new(case: &Case, mode: Mode, stop: &Stop, clock: &dyn Fn() -> f64) -> Self {
+        Self::new_with_policy(case, mode, SpatialPolicy::LegacyOnly, stop, clock)
+    }
+
+    /// [`Build::new`] executing blend nodes under an explicit [`SpatialPolicy`].
+    #[must_use]
+    pub fn new_with_policy(
+        case: &Case,
+        mode: Mode,
+        policy: SpatialPolicy,
+        stop: &Stop,
+        clock: &dyn Fn() -> f64,
+    ) -> Self {
         BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let t0 = clock();
         let mut scratch = Scratch::new();
-        let (built, conversion) = build_all(case, mode, &mut scratch, stop);
+        let (built, conversion) = build_all(case, mode, policy, &mut scratch, stop);
         Self {
             mode,
             built,
