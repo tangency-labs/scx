@@ -183,13 +183,13 @@ impl Build<'_> {
                 let Some(single) = all.single(&line, sheet) else {
                     return Ok(None);
                 };
-                match single.as_slice() {
-                    &[a, b] => {
+                match *single.as_slice() {
+                    [a, b] => {
                         let (a, b) = (sheet(a).ok_or_else(lost)?, sheet(b).ok_or_else(lost)?);
                         union_find::join(&mut all.joined, a, b);
                         moved = true;
                     }
-                    &[a, b, c, d] if choice.is_none() => {
+                    [a, b, c, d] if choice.is_none() => {
                         let mut met = Vec::new();
                         for [x, y, p, q] in [
                             [a, b, c, d],
