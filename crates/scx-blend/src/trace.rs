@@ -7936,8 +7936,10 @@ fn run<R: Reach>(
         .collect();
     if rims.stops() {
         for x in open_past.iter_mut().filter(|x| x.corner) {
-            if let Some(v) = end_vertex(body, e, x.at) {
-                x.tip = at_tip(body, rims, e, v, budget, stop)?;
+            let v = end_vertex(body, e, x.at);
+            if let Some((v, own)) = v.and_then(|v| Some((v, e.at_vertex(body, v)?))) {
+                let other = |x: EdgeId| !e.covers(x) && rims.is_asked(x);
+                x.tip = at_tip(body, (own, v), other, budget, stop)?;
             }
         }
     }
@@ -10892,7 +10894,7 @@ fn end_vertex(body: &Brep, e: &LinkEdge<'_>, p: Point3) -> Option<VertexId> {
         .min_by(|a, b| gap(*a).total_cmp(&gap(*b)))
 }
 
-/// Whether the corner of `e` and another asked edge at `v` is a tip, read from the body's own sides
+/// Whether the corner of `own` and another blended edge (`other`) at `v` is a tip, read from the body's own sides
 /// there: both edges are concave, a foot, and the two walls that stand on the face they share meet
 /// in a convex edge, a blade's sharp edge, by more than the tangency blends run on under
 /// ([`crate::chain::TANGENCY_TOL`]). Elsewhere, a notch among them, `false`; so too where a
@@ -10901,11 +10903,10 @@ fn end_vertex(body: &Brep, e: &LinkEdge<'_>, p: Point3) -> Option<VertexId> {
 /// # Errors
 ///
 /// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from a reading.
-fn at_tip(
+pub(crate) fn at_tip(
     body: &Brep,
-    rims: &closed::Rims<'_>,
-    e: &LinkEdge<'_>,
-    v: VertexId,
+    (own, v): (EdgeId, VertexId),
+    other: impl Fn(EdgeId) -> bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
@@ -10924,20 +10925,14 @@ fn at_tip(
             _ => None,
         }
     };
-    let (Some(own), Some(at)) = (e.at_vertex(body, v), body.vertex(v)) else {
-        return Ok(false);
-    };
-    let Some([a, b]) = faces(own) else {
+    let (Some(at), Some([a, b])) = (body.vertex(v), faces(own)) else {
         return Ok(false);
     };
     if !is(own, Convexity::Concave, crate::corner::FLUSH)? {
         return Ok(false);
     }
-    for other in at.edges().map(scx_brep::Edge::id) {
-        if e.covers(other) || !rims.is_asked(other) {
-            continue;
-        }
-        let Some([c, d]) = faces(other) else {
+    for next in at.edges().map(scx_brep::Edge::id).filter(|&x| other(x)) {
+        let Some([c, d]) = faces(next) else {
             continue;
         };
         // the two walls: each edge's face that the other does not have, or one face that meets itself
@@ -10947,7 +10942,7 @@ fn at_tip(
             (true, true) => [[a, a], [b, b]],
             (false, false) => continue,
         };
-        if !is(other, Convexity::Concave, crate::corner::FLUSH)? {
+        if !is(next, Convexity::Concave, crate::corner::FLUSH)? {
             continue;
         }
         for x in at.edges().map(scx_brep::Edge::id) {

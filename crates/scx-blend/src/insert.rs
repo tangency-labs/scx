@@ -1896,6 +1896,16 @@ pub enum InsertError {
         /// The cause.
         cause: CornerError,
     },
+    /// The corner at a tip, a blade's sharp edge on its foot, does not close under the rule before for
+    /// the blend's ends ([`crate::EndStyle::AsBefore`]), which carries each wall on by its own curve
+    /// there. [`crate::EndStyle::Square`] and [`crate::EndStyle::RunOn`] carry it straight on, and close
+    /// more of them (issue 3695).
+    TipAsBefore {
+        /// The corner's vertex.
+        vertex: VertexId,
+        /// The corner's own refusal.
+        cause: Box<InsertError>,
+    },
     /// The mitre of two chamfers or chords on curved supports is not traced: the general
     /// intersector refuses their two nets, or no branch joins the turn's ends certified to
     /// the resolution's approximation tolerance (row `BL9n`).
@@ -2424,6 +2434,7 @@ impl InsertError {
             | Self::BallCorner { cause, .. } => cause.kind(),
             Self::BandCrossings { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
+            Self::TipAsBefore { cause, .. } => cause.kind(),
             Self::Crease { cause, .. }
             | Self::KeptEdge { cause, .. }
             | Self::EdgeUsedUp { cause, .. }
@@ -2545,6 +2556,7 @@ impl InsertError {
             Self::Fill { .. } => "blend_setback_fill",
             Self::CornerSolve { .. } => "blend_corner_solve",
             Self::Mitre { .. } => "blend_mitre",
+            Self::TipAsBefore { .. } => "blend_tip_as_before",
             Self::Geom { cause, .. } => cause.name(),
             Self::Joint { cause, .. }
             | Self::BandSample { cause, .. }
@@ -2639,7 +2651,7 @@ impl InsertError {
             Self::Crowded { .. } | Self::ViaSetback { .. } => Some("BL14g"),
             Self::EndFaces { .. } => Some("BL14h"),
             Self::AtPole { .. } => Some("PF7287"),
-            Self::BesidePole { cause, .. } => cause.row(),
+            Self::BesidePole { cause, .. } | Self::TipAsBefore { cause, .. } => cause.row(),
             Self::Swallowed { .. } => Some("PF2798"),
             Self::OverOpening { .. } => Some("PF6211"),
             Self::CrossingPasses { .. } => Some("PF7628"),
@@ -2914,6 +2926,11 @@ impl fmt::Display for InsertError {
             Self::CornerSolve { cause, .. } => {
                 write!(f, "the corner at the vertex does not close: {cause}")
             }
+            Self::TipAsBefore { cause, .. } => write!(
+                f,
+                "the corner at the tip does not close under the ends' style AsBefore; Square and \
+                 RunOn carry the walls straight on past it: {cause}"
+            ),
             Self::Mitre { cause, .. } => {
                 write!(
                     f,
@@ -3524,7 +3541,48 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let since = cx.scratch.charged();
     crate::picked_wedge::blended(body, asks, opts, blend_plain, cx)
+        .map_err(|e| told_at_tip(body, asks, opts, e, since, cx))
+}
+
+/// The refusal `e` of a blend begun at `since`, told as [`InsertError::TipAsBefore`] where it is a
+/// corner's that does not close, the corner a tip ([`crate::trace::at_tip`]) and no style of the ends
+/// asked: a style asked by name carries the walls on another way there. As it is where that is not
+/// read, on what the blend left of the budget too.
+fn told_at_tip(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    e: InsertError,
+    since: u64,
+    cx: &mut Cx<'_>,
+) -> InsertError {
+    let (InsertError::Mitre { vertex, .. } | InsertError::CornerSolve { vertex, .. }) = e else {
+        return e;
+    };
+    if opts.ends.stops() || !opts.end_at.is_empty() {
+        return e;
+    }
+    let picked = |x: EdgeId| asks.iter().any(|a| a.edges.contains(&x));
+    let Some(own) = body
+        .vertex(vertex)
+        .and_then(|v| v.edges().map(scx_brep::Edge::id).find(|&x| picked(x)))
+    else {
+        return e;
+    };
+    let other = |x: EdgeId| x != own && picked(x);
+    let read = reading(since, cx, |b, cx| {
+        crate::trace::at_tip(body, (own, vertex), other, b, cx.stop)
+            .map_err(|cause| InsertError::Plan(PlanError::Read { edge: own, cause }))
+    });
+    match read {
+        Ok(true) => InsertError::TipAsBefore {
+            vertex,
+            cause: Box::new(e),
+        },
+        _ => e,
+    }
 }
 
 /// [`blend_with`] of asks whose every edge is one wedge.
@@ -46158,6 +46216,7 @@ impl scx_brep::Located for InsertError {
             }
             Self::MixedSetback { vertex, at } => [vertex.loci(), at.loci()].concat(),
             Self::Mitre { vertex, cause } => [vertex.loci(), cause.at().loci()].concat(),
+            Self::TipAsBefore { cause, .. } => cause.loci(),
             Self::Geom { cause, .. } => cause.loci(),
             Self::Unbounded { edge, face } | Self::PastFace { edge, face } => {
                 [edge.loci(), face.loci()].concat()
@@ -46337,6 +46396,7 @@ impl InsertError {
             | Self::Fill { vertex, .. }
             | Self::CornerSolve { vertex, .. }
             | Self::Mitre { vertex, .. }
+            | Self::TipAsBefore { vertex, .. }
             | Self::Corner { vertex, .. }
             | Self::BallCorner { vertex, .. }
             | Self::ViaSetback { vertex, .. }
