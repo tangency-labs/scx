@@ -8569,9 +8569,6 @@ fn past_end_face(
         0 => hi < t0,
         _ => lo > t1,
     };
-    if !past {
-        return Ok(Retried::clean(None));
-    }
     let Some(vertex) = body.vertex(v) else {
         return Ok(Retried::clean(None));
     };
@@ -8602,6 +8599,16 @@ fn past_end_face(
     };
     if f != g || sa == sb {
         return Ok(Retried::clean(None));
+    }
+    let sides = [(sa, *a), (sb, *b)];
+    // before the vertex along the spine, only a tangent seam that the rail comes to first ends it (scx #3699):
+    // a face no higher there than the blend is wide
+    if !past {
+        let seam = past_tangent_seam(body, run, (l, past), (v, mid_t), sides, tol, budget, stop)?;
+        return Ok(Retried {
+            value: seam.value.then_some(Past::Seam),
+            retried: seam.retried,
+        });
     }
     let plane_first = match end_plane(body, run, f, tol, budget, stop)? {
         Some(plane) => {
@@ -8638,8 +8645,7 @@ fn past_end_face(
             Err(_) => return Err(PlanError::Stopped),
         }
     }
-    let sides = [(sa, *a), (sb, *b)];
-    let seam = past_tangent_seam(body, run, l, (v, mid_t), sides, tol, budget, stop)?;
+    let seam = past_tangent_seam(body, run, (l, past), (v, mid_t), sides, tol, budget, stop)?;
     // row PF9698: a cylinder as written, which the rail is proved to cross once, before the
     // leave's window. A leave that is a contact and no crossing says nothing of the end. The
     // other rail must leave onto the cylinder's face itself: where that rail runs past the face
@@ -8854,7 +8860,7 @@ fn past_split(
 fn past_tangent_seam(
     body: &Brep,
     run: &Run,
-    l: &Leave,
+    (l, past): (&Leave, bool),
     (v, mid): (VertexId, f64),
     sides: [(FaceId, EdgeId); 2],
     tol: f64,
@@ -8911,7 +8917,7 @@ fn past_tangent_seam(
     let surface = support.surface();
     // off the edge itself, past the vertex end; where the leave's foot is on the edge again, the place where
     // the rail crosses the curve is asked (scx #3699)
-    if interval.contains_value(to, 0.0) {
+    if !past || interval.contains_value(to, 0.0) {
         let [lo, hi] = l.t();
         let span = [mid, if l.end() == 0 { hi } else { lo }];
         let Some(p) = crosses_seam(support, curve, span, budget, stop)? else {
