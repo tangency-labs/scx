@@ -3109,6 +3109,13 @@ fn seen(cx: &Cx<'_>, what: &'static str) {
 #[cfg(not(test))]
 const fn seen(_: &Cx<'_>, _: &'static str) {}
 
+/// The `slots` but those at the places `cut`, whose pieces each end on their wall: what stands in them
+/// is in the blend's way.
+fn without(slots: &[Slot], cut: &BTreeSet<usize>) -> Vec<Slot> {
+    let left = slots.iter().enumerate().filter(|(i, _)| !cut.contains(i));
+    left.map(|(_, s)| s.clone()).collect()
+}
+
 /// [`beside_openings`] on a body whose faces about the openings are planes, cylinders and cones;
 /// `None` as there; the inner error, the end that is not built and why.
 #[allow(clippy::type_complexity)]
@@ -3124,17 +3131,25 @@ fn on_quadrics(
     // the slots both of whose pieces are picked, but one at a foot in which something stands: there
     // each piece ends on its wall
     // perf: PF7443: per such slot, a prism, its cuts and two Booleans before the blend
-    let mut standing: Vec<(EdgeId, FaceId, Brep)> = Vec::new();
+    let mut standing: Vec<(usize, Brep)> = Vec::new();
     let mut run_on: Vec<(PastOpening, Column)> = Vec::with_capacity(slots.len());
     let mut left = None;
-    for s in slots {
+    for (i, s) in slots.iter().enumerate() {
         let (mut read, mut made, mut failed) = (Some(s), false, false);
         while let Some(r) = read {
             let got = match r.plan(body) {
                 Some(plan) => match columns(body, core::slice::from_ref(&plan), true, meter, cx)? {
                     Columns::Made(columns) => {
+                        // what stands in the blend's way leaves each piece to its wall
+                        let mut cut = false;
+                        for b in columns.iter().filter_map(|c| c.stands.as_ref()) {
+                            cut |= r.cuts(b, |work| meter.pay(work, cx))?;
+                        }
+                        if cut {
+                            break;
+                        }
                         for mut c in columns {
-                            standing.extend(c.stands.take().map(|b| (s.edge, s.wall, b)));
+                            standing.extend(c.stands.take().map(|b| (i, b)));
                             run_on.push((plan.clone(), c));
                         }
                         made = true;
@@ -3316,16 +3331,19 @@ fn on_quadrics(
     match built(body, asks, opts, made, meter, cx) {
         Ok(Some(mut d)) => {
             let before = meter.used();
-            // what stands in a slot has to be whole in the blended part
+            // what stands in a slot has to be whole in the blended part: what of it the blend takes
+            // between the points read of it is told here
             // perf: #3597: one Boolean per slot in which something stands beside the blend
-            for (edge, wall, stood) in &standing {
+            let mut cut = BTreeSet::new();
+            for (i, stood) in &standing {
                 let lost = meter.op(stood, &d.done.body, scx_boolean::BooleanOp::Subtract, cx)?;
-                let Some(lost) = lost else {
-                    return Ok(Err((*edge, *wall, BesideWhy::NotBuilt)));
-                };
-                if lost.body.faces().len() > 0 {
-                    return Ok(Err((*edge, *wall, BesideWhy::NotClear)));
+                if lost.is_none_or(|x| x.body.faces().len() > 0) {
+                    cut.insert(*i);
                 }
+            }
+            if !cut.is_empty() {
+                drop(cx.scratch.take_owed(mark));
+                return on_quadrics(body, asks, opts, (ends, &without(slots, &cut)), meter, cx);
             }
             d.done.report.work = d.done.report.work.saturating_add(meter.used() - before);
             let before = meter.used();
@@ -3339,11 +3357,7 @@ fn on_quadrics(
                 Err((edge, wall, BesideWhy::NotBuilt))
             })
         }
-        // named for what stands in the slot only where nothing else can have been the cause
-        Ok(None) => Ok(Err(match (slots, ends) {
-            ([s], []) if s.stands => (s.edge, s.wall, BesideWhy::NotClear),
-            _ => (edge, wall, BesideWhy::NotBuilt),
-        })),
+        Ok(None) => Ok(Err((edge, wall, BesideWhy::NotBuilt))),
         Err(InsertError::BesideOpening { edge, wall, why }) => Ok(Err((edge, wall, why))),
         Err(e) => Err(e),
     }

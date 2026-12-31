@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Two picked pieces of one edge parted by a slot in which a post stands (#3597): out of the blend's
-//! reach the post changes nothing of what the blend takes, and within it the blend is refused by name.
+//! reach the post changes nothing of what the blend takes, and within it the post is kept whole.
 //!
 //! The block is 60 by 30 by 20, the slot 2 wide and 1 deep across its front top edge. A chamfer of
 //! 2.5 takes `60 * 2.5^2 / 2 = 187.5` of the whole edge. Of that the slot has taken `2.5 - t` a mm of
@@ -10,11 +10,12 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use scx_blend::{BesideWhy, BlendAsk, BlendOptions, Blended, InsertError};
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, Face, FaceId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
@@ -92,16 +93,28 @@ fn passes(case: &str, b: &Brep) {
     takes(case, b, &[asked(b, &[LEFT, RIGHT], false)], ACROSS);
 }
 
-/// The blend of both pieces is refused, and what stands in the slot is the reason.
-fn is_refused(case: &str, b: &Brep, round: bool) {
+/// What a blend that ends on the slot's walls takes: 58 of the 60 long edge.
+fn on_walls(round: bool) -> f64 {
+    let quarter = core::f64::consts::FRAC_PI_4;
+    58.0 * SIZE * SIZE * if round { 1.0 - quarter } else { 0.5 }
+}
+
+/// What stands in the slot is in the blend's way: each piece ends on its wall, and the post is whole.
+fn stays(case: &str, b: &Brep, round: bool) {
+    takes(case, b, &[asked(b, &[LEFT, RIGHT], round)], on_walls(round));
+}
+
+/// The same, but where the post stands against a wall or across the slot the blend may have no end there
+/// and be refused, which is no defect.
+fn stays_or_is_refused(case: &str, b: &Brep) {
     for proofs in MODES {
-        match blended(b, &[asked(b, &[LEFT, RIGHT], round)], proofs) {
-            Err(InsertError::BesideOpening {
-                why: BesideWhy::NotClear,
-                ..
-            }) => {}
-            Err(e) => panic!("{case} {proofs:?}: {e:?}"),
-            Ok(d) => panic!("{case} {proofs:?}: takes {}", vol(b) - vol(&d.done.body)),
+        match blended(b, &[asked(b, &[LEFT, RIGHT], false)], proofs) {
+            Ok(d) => {
+                sound(case, &d.done.body);
+                let v = vol(b) - vol(&d.done.body);
+                assert!((v - ON_WALLS).abs() < 1e-6, "{case} {proofs:?}: {v}");
+            }
+            Err(e) => assert!(e.kind() != ErrorKind::Defect, "{case} {proofs:?}: {e:?}"),
         }
     }
 }
@@ -181,14 +194,14 @@ fn two_posts_out_of_reach_change_nothing() {
 
 /// One of the two is within reach.
 #[test]
-fn a_post_in_reach_before_one_out_of_reach_is_refused() {
+fn a_post_in_reach_before_one_out_of_reach_is_kept_whole() {
     let one = union(&slotted(), &square(1.0, 1.0));
-    is_refused("two", &union(&one, &square(4.0, 1.0)), false);
+    stays("two", &union(&one, &square(4.0, 1.0)), false);
 }
 
 /// Within reach all the way up, only higher up, and by a hair; as high as the block at most.
 #[test]
-fn a_post_in_reach_is_refused() {
+fn a_post_in_reach_is_kept_whole() {
     for (from, high) in [
         (0.5, 1.0),
         (1.0, 1.0),
@@ -199,37 +212,30 @@ fn a_post_in_reach_is_refused() {
         (1.2, 0.2),
     ] {
         let case = format!("{from} behind, {high} high");
-        is_refused(&case, &union(&slotted(), &square(from, high)), false);
+        stays(&case, &union(&slotted(), &square(from, high)), false);
         let case = format!("round, {case}");
-        is_refused(&case, &union(&slotted(), &round_post(from, high)), false);
+        stays(&case, &union(&slotted(), &round_post(from, high)), false);
         let case = format!("by the wall, {case}");
-        is_refused(&case, &union(&slotted(), &by_the_wall(from, high)), false);
+        stays_or_is_refused(&case, &union(&slotted(), &by_the_wall(from, high)));
     }
 }
 
 /// Level with the edge's front, a low post is within reach: it is no floor, as it ends behind.
 #[test]
-fn a_low_post_at_the_front_is_refused() {
-    for post in [square(0.0, 0.4), by_the_wall(0.0, 0.4)] {
-        is_refused("at the front", &union(&slotted(), &post), false);
-    }
+fn a_low_post_at_the_front_is_kept_whole() {
+    stays("at the front", &union(&slotted(), &square(0.0, 0.4)), false);
+    let by_wall = union(&slotted(), &by_the_wall(0.0, 0.4));
+    stays_or_is_refused("at the front, by the wall", &by_wall);
 }
 
-/// A post that stands out over the block's top within reach is kept whole, as a boss on the top is:
-/// what the chamfer would take under its foot stays, `1.5 - y` high at `y` behind the edge.
+/// So is a post that stands out over the block's top.
 #[test]
 fn a_post_over_the_top_in_reach_is_kept_whole() {
-    let half_disc = core::f64::consts::PI / 8.0;
-    for (case, post, under) in [
-        ("0.5 behind", square(0.5, 3.0), 0.5),
-        ("1 behind", square(1.0, 3.0), 0.125),
-        ("2 behind", square(2.0, 3.0), 0.0),
-        ("round, 0.5 behind", round_post(0.5, 3.0), half_disc),
-        ("round, 2 behind", round_post(2.0, 3.0), 0.0),
-    ] {
-        let b = union(&slotted(), &post);
-        let ask = asked(&b, &[LEFT, RIGHT], false);
-        takes(case, &b, &[ask], ACROSS - under);
+    for from in [0.5, 1.0, 2.0] {
+        for post in [square(from, 3.0), round_post(from, 3.0)] {
+            let case = format!("{from} behind, 3 high");
+            stays(&case, &union(&slotted(), &post), false);
+        }
     }
 }
 
@@ -239,7 +245,7 @@ fn a_post_over_the_top_in_reach_is_kept_whole() {
 fn a_sill_across_the_slot_is_a_post_too() {
     let sill = |from: f64| block([28.5, from, 18.0], [3.0, 1.0, 1.4]);
     passes("a sill 2 behind", &union(&slotted(), &sill(2.0)));
-    is_refused("a sill 1 behind", &union(&slotted(), &sill(1.0)), false);
+    stays_or_is_refused("a sill 1 behind", &union(&slotted(), &sill(1.0)));
 }
 
 /// Posts of other shapes: a cone standing on its wide end and on its narrow one, half a ball, and the
@@ -273,7 +279,7 @@ fn posts_of_every_shape_are_read_by_where_they_stand() {
         ("a cone on its tip", cone(1.6, [0.3, 0.6])),
         ("a ball", ball(1.5)),
     ] {
-        is_refused(case, &union(&slotted(), &post), false);
+        stays(case, &union(&slotted(), &post), false);
     }
     for (from, high) in [(4.0, 1.0), (2.6, 1.0), (2.0, 0.4)] {
         for post in [square(from, high), round_post(from, high)] {
@@ -298,7 +304,7 @@ fn what_is_elsewhere_on_the_part_changes_nothing() {
                 &union(&b, &square(from, high)),
             );
         }
-        is_refused(case, &union(&b, &square(1.0, 1.0)), false);
+        stays(case, &union(&b, &square(1.0, 1.0)), false);
     }
 }
 
@@ -317,7 +323,7 @@ fn a_slot_at_a_slant_is_the_same() {
         let case = format!("slanted, {from} behind, {high} high");
         passes(&case, &union(&slanted, &post(from, high)));
     }
-    is_refused("slanted", &union(&slanted, &post(1.0, 1.0)), false);
+    stays_or_is_refused("slanted", &union(&slanted, &post(1.0, 1.0)));
 }
 
 /// A slot 10 wide at 45 degrees, leaning to either side: the wall across the slot begins 7 farther along
@@ -355,10 +361,15 @@ fn a_wide_slot_at_a_slant_is_crossed_past_a_post() {
             takes(&case, &b, &[asked(&b, &picks, false)], truth);
         }
         let b = union(&slotted, &post(3.0, 1.0));
-        let refused = blended(&b, &[asked(&b, &picks, false)], Proofs::Prove);
+        // within reach the post is whole where the blend has an end on the walls
+        let near = blended(&b, &[asked(&b, &picks, false)], Proofs::Prove);
+        let whole = |d: Blended| {
+            let lost = cut(&post(3.0, 1.0), &d.done.body);
+            lost.faces().len() == 0
+        };
         assert!(
-            matches!(refused, Err(InsertError::BesideOpening { .. })),
-            "slanted {side}, within reach"
+            near.map_or_else(|e| e.kind() != ErrorKind::Defect, whole),
+            "slanted {side}"
         );
     }
 }
@@ -377,7 +388,7 @@ fn a_stepped_floor_is_crossed_past_a_post() {
         takes(&case, &b, &[asked(&b, &[LEFT, RIGHT], false)], truth);
     }
     for from in [0.0, 1.0] {
-        is_refused("stepped", &union(&stepped, &post(from, 0.4)), false);
+        stays("stepped", &union(&stepped, &post(from, 0.4)), false);
     }
 }
 
@@ -509,17 +520,10 @@ fn a_turned_and_moved_part_is_the_same() {
             if out {
                 takes(&case, &b, &[ask], ACROSS);
             } else {
+                // turned like this the blend has no end on the walls, with or without the change
                 let refused = blended(&b, &[ask], Proofs::Prove);
-                assert!(
-                    matches!(
-                        refused,
-                        Err(InsertError::BesideOpening {
-                            why: BesideWhy::NotClear,
-                            ..
-                        })
-                    ),
-                    "{case}"
-                );
+                let named = |e: InsertError| e.kind() != ErrorKind::Defect;
+                assert!(refused.err().is_some_and(named), "{case}");
             }
         }
     }
@@ -553,7 +557,7 @@ fn a_round_crosses_the_slot_too() {
     }
     for (from, high) in [(0.9, 0.5), (1.5, 1.0)] {
         let b = union(&slotted(), &square(from, high));
-        is_refused(&format!("round, {from}, {high}"), &b, true);
+        stays(&format!("round, {from}, {high}"), &b, true);
     }
 }
 

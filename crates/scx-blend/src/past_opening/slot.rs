@@ -21,8 +21,9 @@
 //!
 //! **Where something stands in it** (a post on the floor, #3597), what counts at a convex edge is
 //! whether the blend reaches it, in a slot that the blend passes under. Before what begins past the
-//! blend, by the points read of it, the filling stops, whatever that is. What stands beside or over the blend's section is filled round, and has to be whole in the
-//! blended part; where it is not, or a face there is not read, the blend is refused by name.
+//! blend, by the points read of it, the filling stops, whatever that is. What stands beside or over
+//! the blend's section is filled round where the blend takes nothing of it. Else it is in the blend's
+//! way, and each piece ends on its wall.
 //!
 //! **Beside a foot** an opening in which something stands is not filled, and the ends lie on the walls.
 //! That leaves out what goes on over a ceiling lower than the blend, a window's: where the borders of
@@ -62,7 +63,7 @@ use super::{
 use crate::carry_on::{stopped, stops};
 use crate::insert::InsertError;
 use crate::plan::{Character, character};
-use crate::{Bend, BlendAsk};
+use crate::{Bend, BlendAsk, Size};
 
 /// The points read of an edge ([`Reader::points`]).
 const POINTS: u64 = 5;
@@ -72,7 +73,6 @@ const FLOORS: usize = 16;
 
 /// A slot between two picked pieces of one edge that the blend reaches past ([module docs](self)).
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)] // independent readings of one slot
 pub(crate) struct Slot {
     /// One of the pieces, and the slot's wall it ends on.
     pub(super) edge: EdgeId,
@@ -108,10 +108,10 @@ pub(crate) struct Slot {
     pub(super) over: bool,
     /// Whether the pieces lie on a circle ([`High`]).
     pub(super) round: bool,
-    /// Whether something was seen to stand in it, under a convex edge.
-    pub(super) stands: bool,
     /// Whether the blend passes below the floors it was read along, not only below what lies behind.
     own: bool,
+    /// What the blend takes beside the edge, where that is read.
+    wedge: Option<Wedge>,
     /// The opening read along another edge of its wall, where that gives a section too.
     other: Option<Box<Self>>,
 }
@@ -502,6 +502,7 @@ fn wrapped(t: f64) -> f64 {
 }
 
 /// The faces about an opening as their forms, on one balance.
+#[allow(clippy::struct_excessive_bools)] // independent readings of one opening
 struct Reader<'a> {
     body: &'a Brep,
     forms: &'a mut Forms,
@@ -513,9 +514,11 @@ struct Reader<'a> {
     under: bool,
     /// Whether the blend of a foot goes on over a face that closes the opening above.
     over: bool,
-    /// Why an opening of a convex edge that is not read may not be left to the ordinary blend where the
-    /// blend passes under its floor: something stands in it, or a face there is not read.
-    blocked: Option<BesideWhy>,
+    /// Whether something is seen to stand in the opening of a convex edge.
+    stands: bool,
+    /// Whether that opening has a face that is not read and does not stand in it, as a hole in its floor:
+    /// where the blend passes under the floor it may not be left to the ordinary blend.
+    blocked: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -528,7 +531,8 @@ impl<'a> Reader<'a> {
             guessed: false,
             under: false,
             over: false,
-            blocked: None,
+            stands: false,
+            blocked: false,
         }
     }
 }
@@ -630,18 +634,7 @@ impl Reader<'_> {
 
     /// Points along an edge, its ends first.
     fn points(&self, e: EdgeId) -> Vec<Point3> {
-        let Some(edge) = self.body.edge(e) else {
-            return Vec::new();
-        };
-        let ends = edge.ends().into_iter();
-        let mut out: Vec<Point3> = ends
-            .filter_map(|v| self.body.vertex(v))
-            .map(scx_brep::Vertex::point)
-            .collect();
-        if let EdgeShape::Curve { curve, interval } = edge.shape() {
-            out.extend([0.25, 0.5, 0.75].map(|t| curve.point(interval.evaluate(t))));
-        }
-        out
+        points_of(self.body, e)
     }
 
     /// The direction of an edge seen straight.
@@ -668,6 +661,63 @@ impl Reader<'_> {
             }
         }
         Ok(out)
+    }
+}
+
+/// [`Reader::points`] of the edge `e` of `body`.
+fn points_of(body: &Brep, e: EdgeId) -> Vec<Point3> {
+    let Some(edge) = body.edge(e) else {
+        return Vec::new();
+    };
+    let ends = edge.ends().into_iter();
+    let mut out: Vec<Point3> = ends
+        .filter_map(|v| body.vertex(v))
+        .map(scx_brep::Vertex::point)
+        .collect();
+    if let EdgeShape::Curve { curve, interval } = edge.shape() {
+        out.extend([0.25, 0.5, 0.75].map(|t| curve.point(interval.evaluate(t))));
+    }
+    out
+}
+
+/// What a blend takes beside a straight convex edge between two flat faces, in the section square to it:
+/// from the edge to its two rails, bounded by the chord between them or by the round's circle.
+#[derive(Debug, Clone, Copy)]
+struct Wedge {
+    rails: [Vec3; 2],
+    round: bool,
+}
+
+impl Wedge {
+    /// Of the `ask` with these `rails`; `None` for a section that is neither.
+    fn of(ask: &BlendAsk, rails: [Vec3; 2]) -> Option<Self> {
+        let round = match (&ask.size, ask.section) {
+            (Size::Chamfer(_), _) | (Size::Radius(_), Section::Chord) => false,
+            (Size::Radius(_), Section::Circle) => true,
+            _ => return None,
+        };
+        Some(Self { rails, round })
+    }
+
+    /// The shares of the two rails in `v`, from the edge, added: less than 1 before the chord.
+    fn share([r0, r1]: [Vec3; 2], v: Vec3) -> f64 {
+        let across = r0.cross(r1);
+        (v.cross(r1).dot(across) + r0.cross(v).dot(across)) / across.dot(across)
+    }
+
+    /// Whether the blend takes the place `v` from the edge, that lies under both faces, by more than
+    /// `fine`.
+    fn takes(&self, v: Vec3, fine: f64) -> bool {
+        let [r0, r1] = self.rails;
+        let before = Self::share(self.rails, v) < 1.0 - fine / r0.length().min(r1.length());
+        if !(before && self.round) {
+            return before;
+        }
+        // the circle touches both faces at the rails, which are of one length
+        let across = r0.cross(r1);
+        let v = v - across * (v.dot(across) / across.dot(across));
+        let centre = (r0 + r1) * (r0.dot(r0) / (r0.dot(r0) + r0.dot(r1)));
+        (v - centre).length() > (r0 - centre).length() + fine
     }
 }
 
@@ -872,12 +922,12 @@ fn read_pairs(
                 why: BesideWhy::FreeForm,
             });
         }
-        // so it would where a slot is not read for what stands in it
-        if let Some(why) = reader.blocked.filter(|_| reader.under && slot.is_none()) {
+        // so it would where a slot is not read for a hole in its floor
+        if reader.blocked && !reader.stands && reader.under && slot.is_none() {
             return Err(InsertError::BesideOpening {
                 edge: a.edge,
                 wall: a.wall,
-                why,
+                why: BesideWhy::NotBuilt,
             });
         }
         // the ordinary blend ends on the two walls' planes and leaves out what lies over the
@@ -899,13 +949,7 @@ fn read_pairs(
             }
         }
         let over = reader.over;
-        let stands = matches!(reader.blocked, Some(BesideWhy::NotClear));
-        found.extend(slot.map(|s| Slot {
-            over,
-            round,
-            stands,
-            ..s
-        }));
+        found.extend(slot.map(|s| Slot { over, round, ..s }));
     }
     Ok((found, high))
 }
@@ -1313,7 +1357,10 @@ impl Reader<'_> {
             // what the first reading tells of the opening holds: the others are for one in which
             // something stands
             told.get_or_insert((self.under, self.guessed));
-            readings.push(read);
+            readings.push(Slot {
+                wedge: flat_rails.and_then(|r| Wedge::of(a.ask, r)),
+                ..read
+            });
         }
         if let Some((under, guessed)) = told {
             (self.under, self.guessed) = (under, guessed);
@@ -2034,8 +2081,7 @@ impl Reader<'_> {
 
     /// Whether the filling of a convex edge's opening can do with the face `g`, that bounds it as no
     /// other does: `past` the blend it stops before it, whatever it is; nearer it goes round what rises
-    /// from `f`. Else, and where the opening is not read for another reason after all, the blend may not
-    /// be left to the walls ([`Self::blocked`]).
+    /// from `f`.
     fn amid(
         &mut self,
         at: (EdgeId, Point3),
@@ -2044,11 +2090,8 @@ impl Reader<'_> {
         cx: &Cx<'_>,
     ) -> Result<bool, InsertError> {
         let rises = self.rises(at, [g, f], cx)?;
-        if rises {
-            self.blocked = Some(BesideWhy::NotClear);
-        } else {
-            self.blocked = self.blocked.or(Some(BesideWhy::NotBuilt));
-        }
+        self.stands |= rises;
+        self.blocked |= !rises;
         Ok(past || rises)
     }
 
@@ -2060,22 +2103,21 @@ impl Reader<'_> {
     fn reaches_under(
         &mut self,
         chain: &[Floor],
-        (end, [r0, r1]): (&End<'_>, [Vec3; 2]),
+        (end, rails): (&End<'_>, [Vec3; 2]),
         fine: f64,
         cx: &Cx<'_>,
     ) -> Result<bool, InsertError> {
-        let across = r0.cross(r1);
-        let size = across.dot(across);
-        let short = fine / r0.length().min(r1.length());
+        let short = fine
+            / rails
+                .iter()
+                .map(|r| r.length())
+                .fold(f64::INFINITY, f64::min);
         for (f, _, q) in chain.iter().take(chain.len().saturating_sub(1)) {
             if !matches!(q, Quadric::Plane { .. }) {
                 return Ok(true);
             }
-            let share = |p: &Point3| {
-                let v = *p - end.at;
-                (v.cross(r1).dot(across) + r0.cross(v).dot(across)) / size
-            };
-            if self.border(*f, cx)?.iter().any(|p| share(p) < 1.0 - short) {
+            let before = |p: &Point3| Wedge::share(rails, *p - end.at) < 1.0 - short;
+            if self.border(*f, cx)?.iter().any(before) {
                 return Ok(true);
             }
         }
@@ -2505,7 +2547,7 @@ impl Reader<'_> {
                     return Ok(None);
                 };
                 // each thing that stands there brings its feet to `all`, and its faces are read against it
-                if self.blocked.is_some() {
+                if self.blocked || self.stands {
                     self.pay(all.len() as u64, cx)?;
                 }
                 let [lo, hi] = out_of(&q, (middle, n), &all);
@@ -2786,8 +2828,8 @@ impl Reader<'_> {
             fine,
             over: false,
             round: false,
-            stands: false,
             own: below_own,
+            wedge: None,
             other: None,
         }))
     }
@@ -2802,6 +2844,30 @@ fn meet((p, a, b): (Point2, f64, f64), (q, c, d): (Point2, f64, f64)) -> Option<
 }
 
 impl Slot {
+    /// Whether the blend is seen to take something of `stood`, that stands in the filling: at a corner of
+    /// it or at one of the points read of its edges. Each edge is paid for first.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s.
+    pub(super) fn cuts(
+        &self,
+        stood: &Brep,
+        mut pay: impl FnMut(u64) -> Result<(), InsertError>,
+    ) -> Result<bool, InsertError> {
+        let Some(wedge) = self.wedge else {
+            return Ok(false);
+        };
+        for e in stood.edges() {
+            pay(POINTS)?;
+            let mut points = points_of(stood, e.id()).into_iter();
+            if points.any(|p| wedge.takes(p - self.at, self.fine)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The next reading of the opening.
     pub(super) fn other(&self) -> Option<&Self> {
         self.other.as_deref()
@@ -2871,7 +2937,7 @@ mod tests {
     use super::super::lone_piece::lone_ends;
     use super::super::{edge_middle, tests::in_cx};
     use super::*;
-    use crate::{Chamfer, Size};
+    use crate::Chamfer;
 
     /// Of three pieces of a block's edge, two parted by a slot 1 deep and the third by a bore, the
     /// two beside the slot are picked for a chamfer of 2: one pair across a slot and one lone end.
