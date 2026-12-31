@@ -25,6 +25,7 @@
 //! pole, and the planar cap's edge was refused `InnerPoles` (row `PF3940`, item 2).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use scx_base::error::ErrorKind;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -363,6 +364,39 @@ fn mapped(a: [[f64; 3]; 3], c: [f64; 3]) -> Brep {
     e.finish(&doc).unwrap().0
 }
 
+/// The unit ball mapped by the axes `a` about `c`, and the rod whose wall passes `1e-9` inside its
+/// seam's equator point.
+fn grazed(a: [[f64; 3]; 3], c: [f64; 3]) -> (Brep, Brep) {
+    let dome = mapped(a, c);
+    let [x, y, z] = a.map(|[p, q, r]| Vec3::new(p, q, r));
+    let axis = x * (1.0 / x.length());
+    let rho = 0.25 * y.length().min(z.length());
+    let y0 = (rho - 1e-9) / y.length();
+    let through = Point3::new(c[0], c[1], c[2]) + y * y0;
+    let side = if axis.y.abs() < 0.9 {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    let across = side.cross(axis);
+    let height = 200.0;
+    let doc = Document::default();
+    let rod = made::cylinder(
+        &Frame::new(
+            through - axis * (height / 2.0),
+            axis,
+            across * (1.0 / across.length()),
+        )
+        .unwrap(),
+        Length::from_mm(rho),
+        Length::from_mm(height),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    (dome, rod)
+}
+
 /// A rod along the image of the unit ball's `x` axis whose wall passes `1e-9` inside the
 /// seam's equator point, tangent there to the seam (row `PF3942`): the seam dips under the
 /// wall by that hair for about `5e-5` either way, and stage 2 reads its two crossings as one
@@ -400,33 +434,11 @@ fn a_rod_grazing_a_domes_seam_cuts_it() {
         ),
     ];
     for (name, a, c) in maps {
-        let dome = mapped(a, c);
+        let (dome, rod) = grazed(a, c);
         let [x, y, z] = a.map(|[p, q, r]| Vec3::new(p, q, r));
-        let axis = x * (1.0 / x.length());
         let rho = 0.25 * y.length().min(z.length());
-        let y0 = (rho - 1e-9) / y.length();
-        let through = Point3::new(c[0], c[1], c[2]) + y * y0;
-        let side = if axis.y.abs() < 0.9 {
-            Vec3::new(0.0, 1.0, 0.0)
-        } else {
-            Vec3::new(1.0, 0.0, 0.0)
-        };
-        let across = side.cross(axis);
         let height = 200.0;
         let doc = Document::default();
-        let rod = made::cylinder(
-            &Frame::new(
-                through - axis * (height / 2.0),
-                axis,
-                across * (1.0 / across.length()),
-            )
-            .unwrap(),
-            Length::from_mm(rho),
-            Length::from_mm(height),
-            &doc,
-        )
-        .unwrap()
-        .body;
         let st = Settings::new();
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &st, &mut scratch, &stop, &NoTrace);
@@ -456,4 +468,37 @@ fn a_rod_grazing_a_domes_seam_cuts_it() {
             );
         }
     }
+}
+
+/// The cut of the rod out of the dome on budgets that end while the section's end beside the seam is
+/// looked for: each says that it ran out, none that the section is loose. That search is the last charge of
+/// budgets some 2,540 short of the least that is enough, and of a few only: so each one about there is tried.
+#[test]
+fn a_rod_grazing_a_domes_seam_short_of_budget_says_so() {
+    let axes = [[3.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.5]];
+    let (dome, rod) = grazed(axes, [1.0, 2.0, 3.0]);
+    let (doc, stop) = (Document::default(), Stop::new());
+    let cut = |limit: u64| {
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        boolean(&dome, &rod, BooleanOp::Subtract, &mut cx).map(|_| ())
+    };
+    let (mut short, mut enough) = (0, 1 << 20);
+    assert!(cut(short).is_err() && cut(enough).is_ok());
+    while enough - short > 1 {
+        let mid = u64::midpoint(short, enough);
+        if cut(mid).is_ok() {
+            enough = mid;
+        } else {
+            short = mid;
+        }
+    }
+    let wrong: Vec<_> = (enough - 2600..enough - 2480)
+        .filter_map(|limit| match cut(limit) {
+            Err(e) if e.kind() == ErrorKind::Exhausted => None,
+            other => Some((limit, other)),
+        })
+        .collect();
+    assert!(wrong.is_empty(), "short of {enough}: {wrong:?}");
 }

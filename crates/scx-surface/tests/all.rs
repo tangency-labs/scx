@@ -34,6 +34,7 @@ mod intersect;
 mod intersect_nurbs;
 mod invert;
 mod iso_curve;
+mod itself;
 mod lift_gap_curved;
 mod line_nurbs_truth;
 mod margin_cut;

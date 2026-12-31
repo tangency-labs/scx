@@ -7,6 +7,9 @@
 //! The block is 60 x 20 x 10, the slit 3 wide and 4 deep along `x` with its near rim 2 from the
 //! side face `y = 0`. A chamfer 3 takes a right triangle of area 9/2 off the far rim; off the
 //! near one the same less the triangle of legs 1 that stands past the side face, 4.
+//!
+//! The whole rim of a pocket beside the thin wall (#1085) turns at its corners: there the regions
+//! of two chamfers meet on the plane that halves the turn.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -16,7 +19,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::Scope;
-use scx_make::loft::{Loft, Section as Profile, loft};
+use scx_make::loft::{Loft, LoftRules, Section as Profile, loft};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -574,7 +577,7 @@ fn a_chamfer_whose_net_wall_twists_along_the_rim_is_refused() {
                 Profile::new(level(0.0), outline(18.0)),
                 Profile::new(level(LONG), outline(22.0)),
             ],
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             cx,
         )
     })
@@ -718,5 +721,203 @@ fn a_net_rim_is_chamfered_with_another_edge_rounded_in_either_order() {
             let got = got.unwrap_or_else(|e| panic!("{name}: {e:?}"));
             holds(&got.done.body, 11, want, proofs, &name);
         }
+    }
+}
+
+/// The solid between the outline `low` at the height `z[0]` of `place` and `high`, with as many
+/// corners, at `z[1]`: both counter-clockwise, side by side parallel.
+fn between_outlines(place: &Frame, low: &[[f64; 2]], high: &[[f64; 2]], z: [f64; 2]) -> Brep {
+    let n = low.len();
+    let at = |ring: &[[f64; 2]], z: f64| -> Vec<Point3> {
+        ring.iter()
+            .map(|q| place.to_world(Point3::new(q[0], q[1], z)))
+            .collect()
+    };
+    let corners = [at(low, z[0]), at(high, z[1])].concat();
+    let sides = (0..n).map(|i| vec![i, (i + 1) % n, n + (i + 1) % n, n + i]);
+    let rings: Vec<Vec<usize>> = [(0..n).rev().collect(), (n..2 * n).collect()]
+        .into_iter()
+        .chain(sides)
+        .collect();
+    within(Proofs::Prove, |cx| {
+        scx_make::polyhedron(&corners, &rings, cx)
+    })
+    .unwrap()
+    .body
+}
+
+fn rectangle(lo: [f64; 2], hi: [f64; 2]) -> Vec<[f64; 2]> {
+    vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
+}
+
+/// The pocket's rim in the top of the 60 x 20 x 10 block, 54 by 3 and 2 from the front.
+fn pocket_rim() -> Vec<[f64; 2]> {
+    rectangle([3.0, 2.0], [57.0, 5.0])
+}
+
+/// The block in `place`, its top at the height 0 there, less a pocket 4 deep with the outline
+/// `rim` at the top and `floor` at its floor, all faces nets, and the edges of the pocket's rim
+/// in turn.
+fn pocketed(place: &Frame, rim: &[[f64; 2]], floor: &[[f64; 2]]) -> (Brep, Vec<EdgeId>) {
+    let outside = rectangle([0.0, 0.0], [LONG, 20.0]);
+    let block = between_outlines(place, &outside, &outside, [-HIGH, 0.0]);
+    // the walls carried on 1 past the top
+    let mouth: Vec<[f64; 2]> = rim
+        .iter()
+        .zip(floor)
+        .map(|(r, f)| [0, 1].map(|i| r[i] + (r[i] - f[i]) / 4.0))
+        .collect();
+    let pocket = between_outlines(place, floor, &mouth, [-4.0, 1.0]);
+    let body = all_nets(&combine(&block, &pocket, BooleanOp::Subtract));
+    let corner = |i: usize| {
+        let [x, y] = rim[i % rim.len()];
+        place.to_world(Point3::new(x, y, 0.0))
+    };
+    let edges = (0..rim.len())
+        .map(|i| {
+            let joins = |e: &scx_brep::Edge<'_>| {
+                let ends = [e.start().point(), e.end().point()];
+                let meets = |q: Point3| ends.iter().any(|p| p.distance(q) < 1e-7);
+                meets(corner(i)) && meets(corner(i + 1))
+            };
+            body.edges().find(joins).unwrap().id()
+        })
+        .collect();
+    (body, edges)
+}
+
+/// What is left of the block with the pocket of [`pocket_rim`], its walls leaning in `lean` over
+/// 1 down, once its rim is chamfered from `out` beside it to `deep` below it. By levels: the
+/// outline cut at a level is the rim carried out by one amount all round, less what of it lies
+/// past the front, 2 away.
+fn pocket_left(out: f64, deep: f64, lean: f64) -> f64 {
+    let cut = |o: f64| (54.0 + 2.0 * o) * (3.0 + 2.0 * o - (o - 2.0).max(0.0));
+    let fall = (out + lean * deep) / deep;
+    // the level at which the chamfer meets the front
+    let meets = ((out - 2.0) / fall).max(0.0);
+    let chamfer = |t: f64| cut(out - fall * t);
+    LONG * 20.0 * HIGH
+        - simpson(0.0, meets, chamfer)
+        - simpson(meets, deep, chamfer)
+        - simpson(deep, 4.0, |t| cut(-lean * t))
+}
+
+/// `edges` of `body` blended by `size` in both modes: a face made along each of them, `faces`
+/// faces and the volume `want`.
+fn rim_chamfers_to(body: &Brep, edges: &[EdgeId], size: &Size, faces: usize, want: f64) {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let name = format!("{size:?} {proofs:?}");
+        let ask = BlendAsk {
+            edges: edges.to_vec(),
+            size: size.clone(),
+            section: Section::Chord,
+        };
+        let built = within(proofs, |cx| blend(body, &[ask], cx));
+        let built = built.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(built.made.len(), edges.len(), "{name}");
+        for e in edges {
+            assert!(built.made.iter().any(|m| m.edge() == *e), "{name}: {e:?}");
+        }
+        holds(&built.done.body, faces, want, proofs, &name);
+    }
+}
+
+fn equal(d: f64) -> Size {
+    Size::Chamfer(Chamfer::Equal(mm(d)))
+}
+
+/// A frame on none of the world's axes.
+fn tilted() -> Frame {
+    let (z, x) = (Vec3::new(0.3, -0.5, 0.8), Vec3::new(1.0, 0.4, 0.1));
+    Frame::new(Point3::new(13.0, -7.0, 29.0), z, x).unwrap()
+}
+
+/// The whole rim of a pocket 54 x 3 x 4 whose front wall is 2 thick (#1085): refused at 2, as wide
+/// as the wall, and past it. Along the sides `d^2 / 2` of the section goes over 114 and `d^3 / 3`
+/// more at each corner, 716/3 of the 11352 at 2. At 2.5 it is 377 1/12, less the 7 1/3 that lie
+/// past the front.
+#[test]
+fn the_rim_of_a_pocket_is_chamfered_past_its_thin_wall_on_nets() {
+    let rim = pocket_rim();
+    let (body, edges) = pocketed(&Frame::WORLD, &rim, &rim);
+    for (d, want) in [
+        (1.5, 11_352.0 - 132.75),
+        (2.0, 11_352.0 - 716.0 / 3.0),
+        (2.5, 11_352.0 - 369.75),
+    ] {
+        assert!((pocket_left(d, d, 0.0) - want).abs() < 1e-8);
+        rim_chamfers_to(&body, &edges, &equal(d), 15, want);
+    }
+    // asked the other way round, and by two distances: 2.5 along the top and 1.5 down the walls
+    let turned: Vec<EdgeId> = edges.iter().rev().copied().collect();
+    rim_chamfers_to(&body, &turned, &equal(2.5), 15, pocket_left(2.5, 2.5, 0.0));
+    let sides = edges.iter().map(|e| body.edge_faces(*e));
+    let top = sides
+        .reduce(|a, b| a.into_iter().filter(|f| b.contains(f)).collect())
+        .unwrap()[0];
+    let uneven = Size::Chamfer(Chamfer::Distances {
+        first: mm(2.5),
+        second: mm(1.5),
+        along: top,
+    });
+    rim_chamfers_to(&body, &edges, &uneven, 15, pocket_left(2.5, 1.5, 0.0));
+}
+
+/// The same rim with walls that lean in 1 over 5 down, and the block tilted. The chamfer's foot on
+/// a wall lies `d` along it: `d cos a` below the top, `tan a = 1 / 5`. The rim's two long sides are
+/// 3 apart and 54 long, so their regions' boxes meet once they are tilted.
+#[test]
+fn the_rim_of_a_tilted_pocket_with_leaning_walls_is_chamfered_on_nets() {
+    let floor = rectangle([3.8, 2.8], [56.2, 4.2]);
+    let (body, edges) = pocketed(&tilted(), &pocket_rim(), &floor);
+    for d in [2.0, 2.5] {
+        let deep = d / 1.04_f64.sqrt();
+        rim_chamfers_to(&body, &edges, &equal(d), 15, pocket_left(d, deep, 0.2));
+    }
+}
+
+/// An L-shaped pocket, one corner of which turns the other way: there `d^3 / 3` less goes than
+/// along the sides alone. Its rim is 134 around and holds 262.
+#[test]
+fn the_rim_of_an_l_shaped_pocket_beside_a_thin_wall_is_chamfered_on_nets() {
+    let rim = [
+        [3.0, 2.0],
+        [57.0, 2.0],
+        [57.0, 5.0],
+        [13.0, 5.0],
+        [13.0, 15.0],
+        [3.0, 15.0],
+    ];
+    let (body, edges) = pocketed(&Frame::WORLD, &rim, &rim);
+    let d = 2.0;
+    let want = 12_000.0 - 4.0 * 262.0 - 134.0 * d * d / 2.0 - 4.0 * d * d * d / 3.0;
+    rim_chamfers_to(&body, &edges, &equal(d), 19, want);
+}
+
+/// Where the two walls at a corner lean unlike each other, the two chamfers do not meet on the
+/// plane that halves the turn, and two chamfers of unlike sizes do not either: neither is built
+/// with a step at the corner. Refused.
+#[test]
+fn chamfers_that_do_not_meet_on_one_plane_at_a_corner_are_refused() {
+    let floor = rectangle([4.2, 2.8], [55.8, 4.2]);
+    let (body, edges) = pocketed(&Frame::WORLD, &pocket_rim(), &floor);
+    let (even, sides) = pocketed(&Frame::WORLD, &pocket_rim(), &pocket_rim());
+    let ask = |edges: &[EdgeId], d: f64| BlendAsk {
+        edges: edges.to_vec(),
+        size: equal(d),
+        section: Section::Chord,
+    };
+    let unlike = [
+        ask(&[sides[0], sides[2]], 2.0),
+        ask(&[sides[1], sides[3]], 1.5),
+    ];
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let got = within(proofs, |cx| blend(&body, &[ask(&edges, 2.0)], cx));
+        assert!(
+            matches!(got, Err(InsertError::Unrolled { .. })),
+            "{proofs:?}: {got:?}"
+        );
+        let got = within(proofs, |cx| blend(&even, &unlike, cx));
+        assert!(got.is_err(), "{proofs:?}: {got:?}");
     }
 }

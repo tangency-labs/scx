@@ -21,7 +21,7 @@ use scx_brep::{Brep, Changes, Document, FaceId};
 use scx_fates::{
     Conflict, End, FateError, History, Part, Role, RoleError, Roles, SegmentFaces, Step,
 };
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Path, PathFrame, Piece, Shape, Span, Turn, Wall, extrude, revolve, sweep};
 use scx_num::budget::Stop;
 use scx_num::fmath;
@@ -322,7 +322,12 @@ fn a_lofts_sides_and_caps() {
         Section::new(level(0.0), square(5.0)),
         Section::new(level(20.0), square(3.0)),
     ];
-    let m = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc())).unwrap();
+    let m = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     let f = &m.faces;
     let roles = Roles::skinned(&f.walls, f.start.as_slice(), f.end.as_slice()).unwrap();
     partitions(&m.body, &roles);

@@ -816,6 +816,7 @@ fn fill(
         });
         let (chain, blend) = at.ok_or(Halt::No(CappedFootError::NoRound))?;
         made.push(MadeFace {
+            wedge: None,
             face: *f,
             edge,
             chain,
@@ -1084,8 +1085,7 @@ fn write(
                 }
             }
             let support = some(body.face(r.face()))?.surface();
-            cx.stop.check()?;
-            let homing = crate::unroll::Homing::of(support, budget)?;
+            let homing = crate::unroll::Homing::of(support, budget, cx.stop)?;
             if r.face() == foot.base
                 && let Some((t, _)) = crate::insert::crossing(
                     &seam.curve,

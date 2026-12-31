@@ -195,6 +195,12 @@ pub fn settled(
     Ok(true)
 }
 
+/// Pays for `units` of work before it is done, the stop asked first.
+pub(crate) fn paid(units: usize, budget: &mut Budget, stop: &Stop) -> Result<(), Halted> {
+    stop.check().map_err(|_| Halted::Stopped)?;
+    budget.charge(units as u64).map_err(Halted::Exhausted)
+}
+
 /// One box read: charged, and the stop polled.
 fn read(budget: &mut Budget, stop: &Stop) -> Result<(), Halted> {
     budget.charge(1).map_err(Halted::Exhausted)?;

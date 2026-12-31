@@ -238,7 +238,7 @@ fn a_block_rounded_by_a_ball_offsets_inward_to_nothing_past_its_inradius() {
 /// The pin's `box_with_a_lofted_tunnel`: a block with a tunnel lofted through three circles
 /// cut out of it, from its floor (z = 0) to its side x = 69.
 fn box_with_a_lofted_tunnel() -> Brep {
-    use scx_make::loft::{Loft, Section, loft};
+    use scx_make::loft::{Loft, LoftRules, Section, loft};
     use scx_num::frame::Sense;
     use scx_num::vector2d::{Point2, UnitVec2};
     use scx_planar::Segment;
@@ -285,9 +285,13 @@ fn box_with_a_lofted_tunnel() -> Brep {
         ),
     ];
     let doc = Document::default();
-    let tunnel = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
-        .unwrap()
-        .body;
+    let tunnel = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let block = scx_make::block(
         &up([-21.5, -30.5, 0.0]),
         [90.5, 52.0, 50.0].map(mm),

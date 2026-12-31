@@ -22,9 +22,9 @@ use scx_check::{Class, Finding, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
     DraftMiss, End, Leave, LeaveRule, Leaves, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal,
-    LoftSheet, MAX_SECTION_CURVES, Section, SectionCurve, SectionPoint, loft, loft_capped,
-    loft_capped_loops, loft_open, loft_sheet, loft_sheet_round, loft_sheet_with_corners,
-    loft_sheet_with_ends, loft_strip_without_area, loft_uncapped,
+    LoftRules, LoftSheet, MAX_SECTION_CURVES, Section, SectionCurve, SectionPoint, loft,
+    loft_capped, loft_capped_loops, loft_open, loft_sheet, loft_sheet_round,
+    loft_sheet_with_corners, loft_sheet_with_ends, loft_strip_without_area, loft_uncapped,
 };
 use scx_make::{Made, MakeError, PatchSide, Span};
 use scx_mass::{RelAccuracy, area};
@@ -949,7 +949,7 @@ fn every_loft_of_given_rings_states_what_closing_one_moved() {
         m.faces.certificate.through
     };
     let capped = |s: &[Vec<PatchSide>]| {
-        let m = loft_capped(s, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+        let m = loft_capped(s, 3, LoftRules::as_saved(), &mut PlainCx::new().cx(&doc)).unwrap();
         m.faces.certificate.through
     };
     for long in [0, 1] {
@@ -968,7 +968,13 @@ fn every_loft_of_given_rings_states_what_closing_one_moved() {
     let holed = |over: f64| {
         let at = |r, z, over: f64| vec![arc(r, z, 0.0, TAU + over / r)];
         let sections = [0.0, 10.0].map(|z| [at(20.0, z, 0.0), at(5.0, z, over)]);
-        let m = loft_capped_loops(&sections, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+        let m = loft_capped_loops(
+            &sections,
+            3,
+            LoftRules::as_saved(),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
         let hole = m.faces.holes[0].certificate.through;
         [m.faces.certificate.through, hole]
     };
@@ -1168,7 +1174,8 @@ fn a_line_and_its_tangent_arc_are_two_faces() {
 /// that would cross their own ends at the chord lengths, and swing past their box at the planes'
 /// heights, are refused. The solid of the first three takes the pin's #29644 chord ends instead
 /// (its free first end leaves toward its neighbour), which the pin gives solids only, so there
-/// the sheet is refused and the solid built; all four cross with chord ends too.
+/// the sheet is refused and the solid built; all four cross with chord ends too, and the solid's walls
+/// are made again.
 #[test]
 fn a_closed_sheet_is_the_solid_loft_s_walls() {
     let at = |z: f64| {
@@ -1181,7 +1188,11 @@ fn a_closed_sheet_is_the_solid_loft_s_walls() {
     };
     let solid = |sections: &[Section]| {
         let cx = &mut PlainCx::new();
-        let b = loft(sections, &Loft::new(), &mut cx.cx(&Document::default()));
+        let b = loft(
+            sections,
+            &Loft::new(LoftRules::as_saved()),
+            &mut cx.cx(&Document::default()),
+        );
         area_of(&b.unwrap().body)
     };
     let flat = |x: f64, y: f64, s: f64, z: f64| {
@@ -1211,12 +1222,7 @@ fn a_closed_sheet_is_the_solid_loft_s_walls() {
         let back = MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd));
         let sheet = loft_sheet(&sheet, 3, [Leave::default(); 2], cx);
         assert_eq!(sheet.unwrap_err(), back);
-        let solid = loft(&body, &Loft::new(), cx);
-        if count == 3 {
-            assert!(solid.is_ok());
-        } else {
-            assert_eq!(solid.unwrap_err(), back);
-        }
+        assert!(loft(&body, &Loft::new(LoftRules::as_saved()), cx).is_ok());
     }
     let rings = [(5.0, 0.0), (3.0, 10.0), (6.0, 20.0)];
     let body = rings.map(|(r, z)| {
@@ -1300,7 +1306,12 @@ fn a_sheet_whose_last_section_is_its_first_closes() {
 #[track_caller]
 fn walls_alone(sections: &[Section], want: ([usize; 3], usize), flat: usize, a: f64) {
     let cx = &mut PlainCx::new();
-    let m = loft_uncapped(sections, &Loft::new(), &mut cx.cx(&Document::default())).unwrap();
+    let m = loft_uncapped(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut cx.cx(&Document::default()),
+    )
+    .unwrap();
     clean(&m.body, Scope::Full);
     assert_eq!((m.faces.start, m.faces.end), (None, None));
     assert_eq!(m.faces.walls.len(), want.0[0]);
@@ -1371,7 +1382,12 @@ fn walls_alone_round_a_ring_of_sections_close_on_the_first() {
         Section::new(frame.unwrap(), vec![ring])
     });
     let cx = &mut PlainCx::new();
-    let m = loft_uncapped(&circles, &Loft::new(), &mut cx.cx(&Document::default())).unwrap();
+    let m = loft_uncapped(
+        &circles,
+        &Loft::new(LoftRules::as_saved()),
+        &mut cx.cx(&Document::default()),
+    )
+    .unwrap();
     clean(&m.body, Scope::Full);
     assert_eq!((m.faces.start, m.faces.end), (None, None));
     assert_eq!(counts(&m.body), ([1, 2, 1], 0));
@@ -1418,11 +1434,12 @@ fn walls_alone_of_two_sections_are_open_at_both() {
             .map(|y| page.map(|[a, b]| Point3::new(a + b * y[0], b * y[1], b * y[2])));
         let doc = Document::default();
         let cx = &mut PlainCx::new();
-        let sheet = loft_uncapped(&book, &Loft::new(), &mut cx.cx(&doc)).unwrap();
+        let sheet =
+            loft_uncapped(&book, &Loft::new(LoftRules::as_saved()), &mut cx.cx(&doc)).unwrap();
         assert!(sheet.faces.collapsed.is_empty());
         sources_are_under_their_faces(&sheet, &at, shared);
         // The solid leaves the same wall out, and keeps the edge its caps share.
-        let solid = loft(&book, &Loft::new(), &mut cx.cx(&doc)).unwrap();
+        let solid = loft(&book, &Loft::new(LoftRules::as_saved()), &mut cx.cx(&doc)).unwrap();
         assert_eq!(solid.faces.collapsed.len(), 1);
         sources_are_under_their_faces(&solid, &at, shared);
     }
@@ -1487,7 +1504,7 @@ fn walls_alone_that_cross_are_refused() {
         segment,
         fraction: 0.0,
     };
-    let how = Loft::new().with_connectors(vec![vec![corner(0), corner(2)]]);
+    let how = Loft::new(LoftRules::as_saved()).with_connectors(vec![vec![corner(0), corner(2)]]);
     for second in [3.0, 5.0] {
         let sections = [
             outline([0.0; 3], [0.0, 0.0, 1.0], x, square(5.0)),
@@ -1497,9 +1514,13 @@ fn walls_alone_that_cross_are_refused() {
         let doc = Document::default();
         // Paired by their nearest corners the same squares build.
         clean(
-            &loft_uncapped(&sections, &Loft::new(), &mut cx.cx(&doc))
-                .unwrap()
-                .body,
+            &loft_uncapped(
+                &sections,
+                &Loft::new(LoftRules::as_saved()),
+                &mut cx.cx(&doc),
+            )
+            .unwrap()
+            .body,
             Scope::Full,
         );
         let e = loft_uncapped(&sections, &how, &mut cx.cx(&doc)).map(|m| counts(&m.body));
@@ -1960,7 +1981,7 @@ fn a_loft_sheet_with_square_ends_is_the_loft_s_skin() {
         let sheet = area_of(&with_ends(&flare, [e, e]).body);
         let solid = loft(
             &solids,
-            &Loft::new().with_ends(e, e),
+            &Loft::new(LoftRules::as_saved()).with_ends(e, e),
             &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap();
@@ -2092,7 +2113,7 @@ fn a_loft_sheet_with_drafted_ends_is_the_drafted_loft_s_skin() {
         let sheet = area_of(&with_ends(&flare, ends).body);
         let solid = loft(
             &solids,
-            &Loft::new().with_ends(ends[0], ends[1]),
+            &Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]),
             &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap();
@@ -2122,7 +2143,7 @@ fn a_loft_sheet_with_drafted_ends_is_the_drafted_loft_s_skin() {
             let sheet = area_of(&with_ends(&cone, ends).body);
             let body = loft(
                 &solid,
-                &Loft::new().with_ends(ends[0], ends[1]),
+                &Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]),
                 &mut PlainCx::new().cx(&Document::default()),
             )
             .unwrap();

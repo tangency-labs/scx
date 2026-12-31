@@ -39,6 +39,9 @@
 //! - **Each cycle by itself** (`PF11984`). A hole's wall under its chamfer or countersink, whose
 //!   cone comes to its point before the face the wall ended on: the two never meet. The cone runs
 //!   on to its point and the flat face covers its loop ([`apexes`]).
+//! - **Foot.** A post's foot blend cut off by the edge of the flat it stands on: one cycle is the
+//!   post's rim, the other runs over the flat and the faces past its edge. The flat closes round
+//!   the post, a whole circle there, and out to its own edge by a collapse or a lens ([`foot`]).
 //! - **Split ring** (`CO34b`). A ring round split by seams into `n >= 2` faces: two cycles of
 //!   `n` edges each, on two distinct analytic neighbours, whose vertices the round's cross
 //!   edges pair one to one. The neighbours close to the same closed piece of their section
@@ -161,6 +164,7 @@ use end_panels::EndPanels;
 pub use end_panels::{ChordEnds, chord_ends, name_ends_left};
 pub(crate) mod extended;
 mod flat;
+mod foot;
 mod frustum;
 mod held;
 mod interrupted;
@@ -175,6 +179,7 @@ mod prism;
 mod rail;
 mod rebuild;
 mod rejoin;
+mod ring_over;
 mod sections;
 mod slide;
 pub(crate) mod spread;
@@ -1084,6 +1089,7 @@ fn planning<'a, 'b>(
         fits: BTreeMap::new(),
         definitions: Vec::new(),
         reaches: BTreeMap::new(),
+        walls: BTreeMap::new(),
         proposed: None,
         grown: None,
         riding: BTreeMap::new(),
@@ -5525,7 +5531,13 @@ fn close(
             .map(Reach::whole)
             .ok_or_else(|| LocalDefect::Boundary.into());
     }
-    // The same where a neighbour's seam or a pole meets the gap ([`across_seam`]).
+    // A post's foot blend that runs out over the edge of the flat it stands on ([`foot`]).
+    if reach.is_empty()
+        && let Some(reach) = foot::close(work, faces, cycles, plan)?
+    {
+        return Ok(reach);
+    }
+    // Whole holes where a neighbour's seam or a pole meets the gap ([`across_seam`]).
     if let Some(reach) = across_seam::close(work, faces, cycles, plan)? {
         return Ok(reach);
     }
@@ -5555,13 +5567,15 @@ fn close(
         && b0.face != b1.face
     {
         let measure = ring_reach(work, faces, [c0, c1], reach)?;
-        return ring(
+        let proofs = cx.settings.proofs;
+        let made = ring(
             work,
             faces,
             ([*b0, *b1], [&[], &[]]),
             measure,
-            (plan, cx.settings.proofs),
+            (plan, proofs),
         );
+        return touched(work, faces, cycles, reach, (plan, proofs), made);
     }
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut rails = [None, None];
@@ -5577,13 +5591,9 @@ fn close(
             && b0.face != b1.face
         {
             let measure = ring_reach(work, faces, [c0, c1], reach)?;
-            return ring(
-                work,
-                faces,
-                ([*b0, *b1], [r0, r1]),
-                measure,
-                (plan, cx.settings.proofs),
-            );
+            let proofs = cx.settings.proofs;
+            let made = ring(work, faces, ([*b0, *b1], [r0, r1]), measure, (plan, proofs));
+            return touched(work, faces, cycles, reach, (plan, proofs), made);
         }
     }
     if let Some(r) = mouths::ring(work, faces, cycles, &rails, reach, plan)? {
@@ -5611,7 +5621,18 @@ fn close(
                     ..
                 })),
             ) => {
-                // Rounds that turn a corner in a patch, or run on past one ([`rebuild`], asked last).
+                // A ring a seam or a division of its neighbours runs into ([`ring_over`]).
+                let proofs = cx.settings.proofs;
+                let e = match ring_over::or(work, faces, cycles, reach, (plan, proofs), e) {
+                    Err(
+                        e @ LocalError::Unsupported(LocalCause::Delete(
+                            DeleteUnsupported::MixedLoops { .. },
+                        )),
+                    ) => e,
+                    r => return r,
+                };
+                // Rounds that turn a corner in a patch, or run on past one ([`rebuild`], asked last:
+                // it names a cause of its own where it reads a seam's ends as corners).
                 if let Some(reach) = rebuild::close(work, faces, cycles, (limits, true), plan)? {
                     return Ok(reach);
                 }
@@ -5985,6 +6006,24 @@ fn ring_grown(
         each.push((face, face_curves(body, face)?, pieces));
     }
     grown_reach(work, faces, &each, reach)
+}
+
+/// `made`, or where a ring's rail has more kept edges at a vertex than [`ring`] takes there, the
+/// ring closed beside the seam it touches ([`ring_over`]). [`ring`] plans nothing before it says so.
+fn touched(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    cycles: &[Vec<Bound>],
+    reach: &BTreeMap<FaceId, Length>,
+    to: (&mut Plan, Proofs),
+    made: Result<Reach, LocalError>,
+) -> Result<Reach, LocalError> {
+    match made {
+        Err(
+            e @ LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::Junction { .. })),
+        ) => ring_over::or(work, faces, cycles, reach, to, e),
+        r => r,
+    }
 }
 
 /// A band's closure (LO14) where `band` finds one, else `old`: the cause the gap had before.

@@ -52,7 +52,7 @@ pub(crate) mod section;
 use core::convert::Infallible;
 use std::sync::Arc;
 
-use scx_brep::op::{Memo, Scratch, Weigh, bits_key};
+use scx_brep::op::{Cx, Memo, Scratch, Weigh, bits_key};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape};
 use scx_curve::{Curve, EndSupport, Pass, PropertyError, ShapeCheck, ShapeTest, ShapeVerdict};
 use scx_num::budget::{Budget, Stop};
@@ -161,15 +161,13 @@ pub(crate) fn run_on(
     body: &Brep,
     scratch: &mut Scratch,
     only: Option<&[EdgeId]>,
-    mut sections: Option<&mut section::Sections<'_>>,
+    sections: Option<&mut section::Sections<'_>>,
     proofs: Proofs,
     knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    let res = body.resolution();
-    let mut out = Found::default();
-    let edges: Vec<(Edge<'_>, &Arc<NurbsCurve<3>>, Extent1d)> = body
+    let edges = body
         .edges()
         .filter(|e| only.is_none_or(|o| o.contains(&e.id())))
         .filter_map(|e| match e.shape() {
@@ -180,6 +178,78 @@ pub(crate) fn run_on(
             _ => None,
         })
         .collect();
+    let res = body.resolution();
+    read(edges, res, scratch, sections, proofs, knees, budget, stop)
+}
+
+/// What the check finds of the shape of `edge`'s curve over `over`, its interval or a stretch within
+/// it, with the edge's own faces and its own ends where `over` has them: the first failure not passed
+/// over, as [`run`] reads it for a whole edge. `None` where it passes, is left open, or cannot be paid.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`].
+pub(crate) fn fails_over(
+    edge: Edge<'_>,
+    over: Extent1d,
+    res: Resolution,
+    sections: &mut section::Sections<'_>,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<(ShapeTest, f64)>, CheckError> {
+    let first = |found: Found| {
+        found.list.iter().find_map(|f| match *f {
+            Finding::CurveShape { test, at, .. } => Some((test, at)),
+            _ => None,
+        })
+    };
+    let stop = cx.stop;
+    let found = match edge.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Ellipse(e),
+            ..
+        } => {
+            let mut out = Found::default();
+            let radius = conic::ellipse(e, over, res.zone().mm());
+            let radius = sections.edge_radius(edge, radius, budget, stop)?;
+            record_radius(&mut out, edge.id(), radius);
+            Ok(out)
+        }
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(c),
+            ..
+        } => read(
+            vec![(edge, c, over)],
+            res,
+            cx.scratch,
+            Some(sections),
+            cx.settings.proofs,
+            &mut Vec::new(),
+            budget,
+            stop,
+        ),
+        _ => return Ok(None),
+    };
+    match found {
+        Ok(found) => Ok(first(found)),
+        Err(CheckError::Exhausted { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`run_on`] of the edges given, each over the stretch given.
+#[expect(clippy::too_many_arguments, reason = "the check's inputs, each read")]
+fn read(
+    edges: Vec<(Edge<'_>, &Arc<NurbsCurve<3>>, Extent1d)>,
+    res: Resolution,
+    scratch: &mut Scratch,
+    mut sections: Option<&mut section::Sections<'_>>,
+    proofs: Proofs,
+    knees: &mut Vec<Knee>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
+    let mut out = Found::default();
     let n = edges.len();
     for (i, (edge, curve, interval)) in edges.into_iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
@@ -202,19 +272,26 @@ pub(crate) fn run_on(
             }
         };
         let plane = bounds_plane(edge);
+        // a stretch within the edge has no face support where the edge runs on
+        let own = match edge.shape() {
+            EdgeShape::Curve { interval, .. } => [interval.min(), interval.max()],
+            EdgeShape::Collapsed => [lo, hi],
+        };
         let check = ShapeCheck {
             curve: piece,
-            ends: [(lo, interval.min()), (hi, interval.max())].map(|(end, t)| {
-                if end != t {
-                    EndSupport::Free
-                } else if faces_tangent(edge, t) {
-                    EndSupport::FacesTangent
-                } else if plane {
-                    EndSupport::BoundsPlane
-                } else {
-                    EndSupport::Free
-                }
-            }),
+            ends: [(lo, interval.min(), own[0]), (hi, interval.max(), own[1])].map(
+                |(end, t, own)| {
+                    if end != t || t != own {
+                        EndSupport::Free
+                    } else if faces_tangent(edge, t) {
+                        EndSupport::FacesTangent
+                    } else if plane {
+                        EndSupport::BoundsPlane
+                    } else {
+                        EndSupport::Free
+                    }
+                },
+            ),
             res,
         };
         let Some(sections) = sections.as_deref_mut() else {
@@ -574,6 +651,64 @@ pub fn radius_run_ends(body: &Brep, edge: EdgeId) -> Vec<f64> {
         .into_iter()
         .filter(|&k| k > interval.min() && k < interval.max())
         .collect()
+}
+
+/// Whether an edge on `curve` over `over` is proved to pass every shape test this check reads of it,
+/// whatever its faces: on the piece the check reads, its ends free, a conic's radius read as the check
+/// reads it. For a constructor that may store either of two curves for one edge and would not store one
+/// the check then fails. `false` too where a test is left undecided or the piece is refused.
+///
+/// # Errors
+///
+/// [`CheckError::Exhausted`]: the budget, charged a unit for each 64 knots before they are read and one for
+/// each piece of the curve a test looks at. [`CheckError::Cancelled`]: `stop`.
+pub fn passes_as_an_edge(
+    curve: &Arc<NurbsCurve<3>>,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CheckError> {
+    stop.check().map_err(|_| CheckError::Cancelled)?;
+    budget
+        .charge(curve.knots().len().div_ceil(64) as u64)
+        .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
+    let (lo, hi) = spans_over(curve, over);
+    let piece = match Extent1d::new(lo, hi) {
+        Some(over) if over != curve.domain() => match whole_piece(curve, over) {
+            Ok(p) => Arc::new(p),
+            Err(_) => return Ok(false),
+        },
+        _ => Arc::clone(curve),
+    };
+    let check = ShapeCheck {
+        curve: piece,
+        ends: [EndSupport::Free; 2],
+        res,
+    };
+    let mut pass = |_: ShapeTest, _: f64, _: &mut Budget| Ok(Pass::No);
+    let scanned = match conic::spatial(curve, over, res.zone().mm(), budget, stop)? {
+        Some(conic::Radius::Clear) => {
+            let read = check.run_except_radius_in(Proofs::Prove, &mut pass, budget, stop);
+            read.settle_with(|_| ())
+        }
+        Some(conic::Radius::Open(ShapeOpen::Exhausted)) => {
+            return Err(CheckError::Exhausted {
+                limit: budget.limit(),
+            });
+        }
+        Some(_) => return Ok(false),
+        None => {
+            let read = check.run_passing_in(Proofs::Prove, &mut pass, budget, stop);
+            read.settle_with(|_| ())
+        }
+    };
+    match scanned {
+        Ok((verdict, _)) => Ok(verdict == ShapeVerdict::Passes),
+        Err(PropertyError::Stopped) => Err(CheckError::Cancelled),
+        Err(PropertyError::Exhausted(e)) => Err(CheckError::Exhausted { limit: e.limit }),
+        Err(_) => Ok(false),
+    }
 }
 
 /// The ends of the smallest run of whole spans of `curve` that holds `interval`: the greatest

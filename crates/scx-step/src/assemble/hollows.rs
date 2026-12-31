@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_algo::box_tree::BoxTree;
 use scx_bodyq::{BodyqError, ShellSide};
+use scx_brep::op::Cx;
 use scx_brep::{Brep, Draft, FaceId, FaceSide, RegionId, ShellId};
 use scx_check::{Finding, ShellOutline, Undecided, faces_touch_pairs, shell_side_of};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -78,12 +79,13 @@ pub(super) enum Place {
 ///
 /// # Errors
 ///
-/// [`BuildError::Cancelled`]. The budget ends the asking, never the build.
+/// [`BuildError::Cancelled`]. The budget ends the asking, never the build, and is counted then
+/// ([`scx_brep::op::Scratch::overruns`]).
 pub(super) fn places(
     body: &Brep,
     shells: &[Closed],
     budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<Vec<Place>> {
     if shells.len() < 2 {
         return Ok(vec![Place::Apart; shells.len()]);
@@ -93,9 +95,12 @@ pub(super) fn places(
         body,
         shells,
         budget: &mut half,
-        stop,
+        stop: cx.stop,
     }
     .places();
+    if half.used() > half.limit() {
+        cx.scratch.note_overruns(1);
+    }
     // A charge that fails is counted as used, and its work was not done.
     budget.record(half.used().min(half.limit()));
     asked

@@ -699,6 +699,18 @@ impl Draft {
     /// starts from [`KeptUses::new`]. `None` for a face the draft does not hold.
     #[must_use]
     pub fn kept_uses(&self, face: FaceId, doc: &Document) -> Option<KeptUses> {
+        self.kept_uses_under(face, doc, Proofs::Prove)
+    }
+
+    /// [`Draft::kept_uses`] under the caller's `proofs`, as are the uses resolved into it later:
+    /// a near form's gap is measured as [`KeptUses::under`] says.
+    #[must_use]
+    pub fn kept_uses_under(
+        &self,
+        face: FaceId,
+        doc: &Document,
+        proofs: Proofs,
+    ) -> Option<KeptUses> {
         let res = doc.resolution();
         let view = self.face(face)?;
         let surface = view.surface();
@@ -717,7 +729,7 @@ impl Draft {
                     .then_some((u, edge, curve, *interval))
             })
             .collect();
-        let mut kept = KeptUses::new();
+        let mut kept = KeptUses::under(proofs);
         let mut held = false;
         for (u, _, _, _) in &uses {
             let Ok(item) = self.item(
@@ -725,7 +737,7 @@ impl Draft {
                 (u.edge, u.sense),
                 &[],
                 res,
-                &mut Mode::Exact(&[], Proofs::Prove),
+                &mut Mode::Exact(&[], proofs),
             ) else {
                 held = true;
                 break;
@@ -733,7 +745,7 @@ impl Draft {
             kept.items.insert((u.edge, u.sense == Sense::Forward), item);
         }
         if held {
-            kept = KeptUses::new();
+            kept = KeptUses::under(proofs);
             kept.held = true;
             for (u, edge, curve, interval) in uses {
                 let kind = Kind::Curve {
@@ -1223,7 +1235,12 @@ impl Draft {
         })?;
         let shape = view.shape().ok_or(PcurveWriteError::Pending { edge })?;
         let own = off_surfaces(view.accuracy());
-        let re = reach(own, zone);
+        // An edge the caller proved near the face reaches as far as that (a stitch's join).
+        let stands = match &*mode {
+            Mode::Fit(f) => f.stands.filter(|(e, _)| *e == edge).map(|(_, by)| by.mm()),
+            _ => None,
+        };
+        let re = stands.unwrap_or(0.0).max(reach(own, zone));
         let start = match sense {
             Sense::Forward => view.start(),
             Sense::Reversed => view.end(),
@@ -1459,7 +1476,12 @@ impl Draft {
                             } else {
                                 let rec =
                                     stated(view.accuracy(), curve).map(|r| r.acc.length().mm());
-                                let target = Target { zone, re, rec };
+                                let target = Target {
+                                    zone,
+                                    re,
+                                    rec,
+                                    stands: stands.is_some(),
+                                };
                                 // The exact form to certify, picked from the cause up
                                 // front. A curve off the surface: its projection's exact
                                 // form (PF46). So too a curve the exact writer read on the
@@ -5845,6 +5867,9 @@ struct Fitter<'a> {
     from: Option<PcurveStart>,
     /// The face's own tolerance, where its caller states one ([`Draft::fitted_loops_in_face`]).
     face: Option<Length>,
+    /// An edge its caller proved to stand within a distance of the surface, past its own record
+    /// ([`Draft::write_pcurves_fitting_within`]).
+    stands: Option<(EdgeId, Length)>,
     /// As [`Mode::Exact`]'s, for the uses with an exact form.
     near: &'a [OnSurface],
     /// The first fit made of each edge on this surface, which its other uses take.
@@ -5861,6 +5886,16 @@ struct Fit {
     proof: Option<Length>,
 }
 
+/// What the fitting writer's caller knows of a face's uses: the pcurves given, the places uses
+/// run at, the face's own tolerance, and an edge proved to stand within a distance of the
+/// surface ([`Fitter`]).
+type Known<'a> = (
+    &'a [Given],
+    &'a [Start],
+    Option<Length>,
+    Option<(EdgeId, Length)>,
+);
+
 /// A projection's pcurve writer ([`pcurve_of_projection`], [`flat_projection`]).
 type Project = fn(&Curve, &Surface, Extent1d, Resolution, Length) -> Result<Curve2, PcurveError>;
 
@@ -5871,6 +5906,8 @@ struct Target {
     zone: f64,
     re: f64,
     rec: Option<f64>,
+    /// Whether `re` is what the caller proved ([`Fitter::stands`]), not what the edge records.
+    stands: bool,
 }
 
 impl Fitter<'_> {
@@ -6065,6 +6102,9 @@ impl Fitter<'_> {
     /// asked against `sum` itself. The bracket's upper end where it is within `sum`;
     /// [`FitCause::OffSurface`] with the bracket reached where the curve is off past `sum`,
     /// [`FitCause::AtAim`] where the search leaves that undecided, `sum` in its bracket.
+    /// Where the caller proved the reach ([`Fitter::stands`]) `sum` may be many times the
+    /// distance, and a bracket within it is no measure of it: the distance is then searched to
+    /// a share of the zone, since the fit's aim and the bound recorded follow from it.
     // perf: a second gap search, from the start rather than carried on from the fit's
     // (`curve_surface_gap_then`): it runs only where the fit refused the curve off its
     // surface with a bracket straddling `sum`, a refusal before (PF2028).
@@ -6074,14 +6114,22 @@ impl Fitter<'_> {
         surface: &Surface,
         interval: Extent1d,
         bracket: Bracket,
-        sum: f64,
+        t: Target,
     ) -> Result<f64, FitCause> {
+        let sum = t.re + t.zone;
         match bracket.exceeds(sum) {
-            Some(false) => return Ok(bracket.upper()),
+            Some(false) if !t.stands => return Ok(bracket.upper()),
             Some(true) => return Err(FitCause::OffSurface { bracket }),
-            None => {}
+            _ => {}
         }
-        let aim = Aim::near(sum);
+        let aim = if t.stands {
+            Aim::Bound {
+                allowance: sum,
+                width: t.zone * PROJECTED_GAP_WIDTH,
+            }
+        } else {
+            Aim::near(sum)
+        };
         match curve_surface_gap(curve, &interval, surface, aim, self.budget, self.stop) {
             Ok(b)
             | Err(GapError::Undecided {
@@ -6144,7 +6192,7 @@ impl Fitter<'_> {
                 {
                     first = false;
                     g = self
-                        .off_by(curve, surface, interval, bracket, t.re + t.zone)
+                        .off_by(curve, surface, interval, bracket, t)
                         .map_err(fail)?;
                 }
                 Err(PcurveFitError::CrossesPole { at }) => {
@@ -6529,7 +6577,7 @@ impl Draft {
         let (alone, fitted) = self.fitted_loops_near(
             surface,
             loops,
-            (given, &[], Some(face)),
+            (given, &[], Some(face), None),
             &[],
             *doc,
             proofs,
@@ -6560,7 +6608,7 @@ impl Draft {
         let (alone, fitted) = self.fitted_loops_near(
             surface,
             loops,
-            (given, &[], None),
+            (given, &[], None, None),
             near,
             *doc,
             proofs,
@@ -6662,7 +6710,7 @@ impl Draft {
         self.fitted_loops_near(
             surface,
             loops,
-            (given, &[], None),
+            (given, &[], None, None),
             &[],
             *doc,
             proofs,
@@ -6677,7 +6725,7 @@ impl Draft {
         &self,
         surface: &Surface,
         loops: &[Vec<(EdgeId, Sense)>],
-        (given, starts, face): (&[Given], &[Start], Option<Length>),
+        (given, starts, face, stands): Known<'_>,
         near: &[OnSurface],
         doc: Document,
         proofs: Proofs,
@@ -6700,6 +6748,7 @@ impl Draft {
                 .collect(),
             from: None,
             face,
+            stands,
             near,
             done: BTreeMap::new(),
             out: Vec::new(),
@@ -6750,6 +6799,29 @@ impl Draft {
         self.write_pcurves_fitting_from(face, (given, &[]), doc, proofs, budget, stop)
     }
 
+    /// [`Draft::write_pcurves_fitting`], where the caller proved the curve of `edge` to stand
+    /// within a distance of the face's surface: that edge is fitted, and its gap certified, as
+    /// one whose record reaches that far, so a curve farther off than its own record allows gets
+    /// a pcurve that says by how much. Every other edge is held to its own record. No edge's
+    /// accuracy is changed: whether a gap past the edge's reach is a raise is the caller's to say,
+    /// as for [`Draft::write_pcurves_projecting`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::write_pcurves_fitting`].
+    pub fn write_pcurves_fitting_within(
+        &mut self,
+        face: FaceId,
+        (edge, within): (EdgeId, Length),
+        doc: &Document,
+        proofs: Proofs,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<FittedUse>, PcurveWriteError> {
+        let known = (&[][..], &[][..], None, Some((edge, within)));
+        self.write_pcurves_fitting_known(face, known, *doc, proofs, budget, stop)
+    }
+
     /// [`Draft::write_pcurves_fitting_given`], where some uses are known to run on the face's
     /// surface at `starts`: a net continued past the face may pass an edge twice, and the
     /// surface's nearest point is then either place. Each such use is followed from its own
@@ -6768,6 +6840,20 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<FittedUse>, PcurveWriteError> {
+        let known = (given, starts, None, None);
+        self.write_pcurves_fitting_known(face, known, *doc, proofs, budget, stop)
+    }
+
+    /// The fitting writer over a whole face, with what its caller knows of the uses.
+    fn write_pcurves_fitting_known(
+        &mut self,
+        face: FaceId,
+        known: Known<'_>,
+        doc: Document,
+        proofs: Proofs,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<FittedUse>, PcurveWriteError> {
         let view = self.face(face).ok_or_else(|| Absent {
             entity: face.into(),
         })?;
@@ -6778,16 +6864,8 @@ impl Draft {
             .iter()
             .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
             .collect();
-        let (alone, fitted) = self.fitted_loops_near(
-            &surface,
-            &loops,
-            (given, starts, None),
-            &[],
-            *doc,
-            proofs,
-            budget,
-            stop,
-        )?;
+        let (alone, fitted) =
+            self.fitted_loops_near(&surface, &loops, known, &[], doc, proofs, budget, stop)?;
         let written = placed(&surface, alone)?;
         self.edit_face(face, |rec| {
             for (l, w) in rec.loops.iter_mut().zip(written) {
@@ -7621,6 +7699,7 @@ mod pole_spline_tests {
             starts: BTreeMap::new(),
             from: None,
             face: None,
+            stands: None,
             near: &[],
             done: BTreeMap::new(),
             out: Vec::new(),
@@ -7637,6 +7716,7 @@ mod pole_spline_tests {
             zone: ZONE,
             re: 0.5 * ZONE,
             rec: None,
+            stands: false,
         };
         let c = (&curve, &surface, Extent1d::new(0.0, 1.0).unwrap());
         let res = Resolution::new(Length::from_mm(ZONE)).unwrap();

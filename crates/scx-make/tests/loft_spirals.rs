@@ -14,7 +14,9 @@ use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, LoftError, LoftFaces, LoftRefusal, Section, Spiral, loft_spirals};
+use scx_make::loft::{
+    Loft, LoftError, LoftFaces, LoftRefusal, LoftRules, Section, Spiral, loft_spirals,
+};
 use scx_make::{Made, MakeError, RailFit};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -59,7 +61,7 @@ fn spirals_loft(
 ) -> Result<Made<LoftFaces>, MakeError> {
     loft_spirals(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         spirals,
         RailFit::Scale,
         Accuracy::new(Length::from_mm(tol)).unwrap(),

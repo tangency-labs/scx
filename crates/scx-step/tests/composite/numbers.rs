@@ -505,7 +505,7 @@ fn face_based_models_beside_an_alternative_and_a_layer_come_last() {
         all.map(|(list, p)| (list, p.body, p.number)).collect()
     };
     let (plain, _) = laminate_and_shape();
-    let was = plain.imported();
+    let was = plain.imported_as_0_8();
     let old = numbered(&was);
     let places = old.len();
     // The numbers have no gap, so what comes after them starts at their count.
@@ -521,7 +521,7 @@ fn face_based_models_beside_an_alternative_and_a_layer_come_last() {
         let copies: Vec<u64> = (0..maps).map(|_| f.copy(source)).collect();
         let copies = f.rep(&copies, 4);
         f.same(own, copies);
-        let read = f.imported();
+        let read = f.imported_as_0_8();
         assert_eq!(read.products.old_places, was.products.old_places);
         let now = numbered(&read);
         assert_eq!(now[..places], old, "{maps} maps");

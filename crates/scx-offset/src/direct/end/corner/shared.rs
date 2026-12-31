@@ -35,6 +35,7 @@ pub(in crate::direct) struct Shared<'a> {
 pub(in crate::direct) fn of<'a>(
     b: &'a Brep,
     faces: &[FaceId],
+    searches: Option<&super::Searches>,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Vec<Shared<'a>>, OffsetError> {
@@ -42,7 +43,12 @@ pub(in crate::direct) fn of<'a>(
     if !b.faces().any(round) {
         return Ok(Vec::new());
     }
-    Ok(scan(cx, budget, |tick| find(b, faces, tick))?.unwrap_or_default())
+    let empty = searches.map(|s| &s.no_shared);
+    Ok(super::search(cx, budget, empty, |tick| {
+        let shared = find(b, faces, tick)?;
+        Some((!shared.is_empty()).then_some(shared))
+    })?
+    .unwrap_or_default())
 }
 
 fn find<'a>(

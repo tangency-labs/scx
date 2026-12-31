@@ -29,9 +29,9 @@ use scx_num::budget::Exhausted;
 use scx_num::vector2d::Point2;
 use scx_planar::Curve2;
 
-use super::{Cover, Open, Visibility, Work, conic_part, covered, sub_chords};
+use super::{Cover, Open, Visibility, Work, conic_part, covered, halve, sub_chords};
 use crate::error::HlrError;
-use crate::project::{Map, meet};
+use crate::project::{Map, hull, meet};
 use crate::tolerance::ROUNDING;
 
 /// A part of a span's image: the image and how far the curve may lie from it.
@@ -183,7 +183,10 @@ impl Work<'_, '_> {
         let pad = self.sheet_pad();
         let margin = self.image_rounding();
         let parts: Vec<Option<Vec<Part>>> = spans.iter().map(|s| self.parts(s)).collect();
-        let boxes: Vec<Option<[f64; 4]>> = parts.iter().map(|p| p.as_deref().map(hull)).collect();
+        let boxes: Vec<Option<[f64; 4]>> = parts
+            .iter()
+            .map(|p| p.as_deref().map(|p| hull(controls(p))))
+            .collect();
         let mut covers = vec![Cover::Drawn; spans.len()];
         // Only seen and hidden spans cover; each is found within the coincidence of its box.
         let reach: Vec<Option<[f64; 4]>> = spans
@@ -435,47 +438,22 @@ fn arc_chords(
     if depth >= ARC_DEPTH || w.is_nan() || w <= 0.0 {
         return false;
     }
-    // halving a rational quadratic, as `sub_chords` does
-    let mid = (start.to_vec() + apex.to_vec() * (2.0 * w) + end.to_vec()) / (2.0 + 2.0 * w);
-    let left = (start.to_vec() + apex.to_vec() * w) / (1.0 + w);
-    let right = (apex.to_vec() * w + end.to_vec()) / (1.0 + w);
-    let half = (0.5 * (1.0 + w)).sqrt();
-    let (mid, left, right) = (mid.to_point(), left.to_point(), right.to_point());
+    let (mid, left, right, half) = halve(start, apex, end, w);
     arc_chords(start, left, mid, half, limit, depth + 1, out)
         && arc_chords(mid, right, end, half, limit, depth + 1, out)
 }
 
-/// The box of a span's parts' control points (a conic arc lies in its control triangle).
-fn hull(parts: &[Part]) -> [f64; 4] {
-    let mut b = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    let mut add = |p: Point2| {
-        b[0] = b[0].min(p.x);
-        b[1] = b[1].min(p.y);
-        b[2] = b[2].max(p.x);
-        b[3] = b[3].max(p.y);
+/// The control points of a span's parts, whose box holds the parts (a conic arc lies in its
+/// control triangle).
+fn controls(parts: &[Part]) -> impl Iterator<Item = Point2> + '_ {
+    let of = |(image, _): &Part| match *image {
+        Curve2::Line { start, end } => [Some(start), None, Some(end)],
+        Curve2::Conic {
+            start, apex, end, ..
+        } => [Some(start), Some(apex), Some(end)],
+        _ => [None; 3],
     };
-    for (image, _) in parts {
-        match *image {
-            Curve2::Line { start, end } => {
-                add(start);
-                add(end);
-            }
-            Curve2::Conic {
-                start, apex, end, ..
-            } => {
-                add(start);
-                add(apex);
-                add(end);
-            }
-            _ => {}
-        }
-    }
-    b
+    parts.iter().flat_map(of).flatten()
 }
 
 #[cfg(test)]
@@ -483,6 +461,27 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use scx_num::fmath;
+
+    /// The box of a span's parts holds a conic's arc, which rises over its ends towards its apex.
+    #[test]
+    fn a_span_s_box_holds_its_arcs() {
+        let [start, apex, end] = [[-3.0, 0.0], [0.0, 4.0], [3.0, 0.0]].map(Point2::from_array);
+        let arc = Curve2::Conic {
+            start,
+            apex,
+            end,
+            weight: 0.6,
+        };
+        let down = Point2::new(5.0, -1.0);
+        let line = Curve2::Line {
+            start: end,
+            end: down,
+        };
+        assert_eq!(
+            hull(controls(&[(arc, 0.0), (line, 0.0)])),
+            [-3.0, -1.0, 5.0, 4.0]
+        );
+    }
 
     /// A grid's bands judge a segment as all the bands do: over many segments near and far
     /// from a few hundred short bands (a coverer's chords), close calls at their reach

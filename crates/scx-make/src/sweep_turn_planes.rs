@@ -15,8 +15,8 @@
 //! piece sweeps ([`turned_piece`]: the piece, its turned copy and its edges' surfaces of
 //! revolution; one to one because the turn crosses the piece's plane one way over it and
 //! stops short of a whole turn). The front (wholly front faces whole and cut faces' front
-//! pieces, joined edge to edge into one sheet, [`front_sheet`]) sweeps in patches every orbit
-//! meets at most once ([`meets_once`], split up front by [`once_met`]): a patch's walls stand
+//! pieces, those that share edges joined into one sheet, [`joined`] and [`front_sheet`]) sweeps in
+//! patches every orbit meets at most once ([`meets_once`], split up front by [`once_met`]): a patch's walls stand
 //! only on its rim, so no two pieces stand on one wall inside it (beyond the pin, which
 //! sweeps face by face; there the union met singular contacts between the twin walls, SD50;
 //! where two sub-patches meet it still can, PF1560). The pin
@@ -40,13 +40,14 @@
 
 use core::f64::consts::TAU;
 
+use scx_base::union_find;
 use scx_boolean::{BooleanOp, boolean_all};
 use scx_brep::op::Cx;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, VertexId};
-use scx_curve::Curve;
-use scx_num::budget::Budget;
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Use, VertexId};
+use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -146,7 +147,8 @@ fn turned(
     // patches, each split up front into sub-patches every orbit meets at most once: such a
     // sub-patch sweeps one solid with walls only on its boundary, so no two pieces stand on
     // one wall inside it; a face or piece left alone sweeps by itself.
-    if !fronts.is_empty() {
+    // The front may fall into parts no edge joins: each is a sheet of its own.
+    for fronts in joined(fronts, zone, budget, cx.stop)? {
         let sheet = front_sheet(&fronts, zone, cx)?;
         let faces: Vec<(Face<'_>, f64)> = sheet
             .faces
@@ -359,8 +361,147 @@ fn edge_at(e: Edge<'_>, x: Point3) -> f64 {
     (x - p).dot(d) / d.dot(d)
 }
 
-/// The front as one sheet: each of `fronts` (in order) a face of it, a wholly front face
-/// whole and a cut face's front piece (its front corners and the two points where the
+/// A front, by its place in the list, and the stretch of an edge it keeps ([`stretch`]).
+type Kept = (usize, [f64; 2]);
+
+/// The stretch of its `at`th use's edge that `front` keeps, as parameters on the edge
+/// ([`edge_at`]), or `None` where it keeps nothing of it.
+fn stretch(front: &Front<'_>, at: usize, u: Use<'_>) -> Option<[f64; 2]> {
+    let Some(cut) = &front.cut else {
+        return Some([0.0, 1.0]);
+    };
+    let side = |i: usize| cut.signs.get(i).copied().unwrap_or(false);
+    let (a, b) = (side(at), side((at + 1) % cut.signs.len()));
+    if a && b {
+        return Some([0.0, 1.0]);
+    }
+    if !a && !b {
+        return None;
+    }
+    let (p, q) = (u.start().point(), u.end().point());
+    let x = edge_at(u.edge(), cut.crossing(p, q));
+    let kept = edge_at(u.edge(), if a { p } else { q });
+    Some([x.min(kept), x.max(kept)])
+}
+
+/// The work of a walk of many short steps: a unit for each [`Walk::BLOCK`] of them, taken before the
+/// first of the block, where the stop is asked too.
+struct Walk<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    /// The steps still paid for.
+    left: usize,
+}
+
+impl Walk<'_> {
+    /// The steps to a unit: each reads an edge's ends or a few numbers from a map.
+    const BLOCK: usize = 16;
+
+    /// Pays for one step, before it is taken.
+    fn step(&mut self) -> Result<(), SweepSolidError> {
+        if self.left == 0 {
+            self.stop.check().map_err(MakeError::from)?;
+            self.charge(1)?;
+            self.left = Self::BLOCK;
+        }
+        self.left -= 1;
+        Ok(())
+    }
+
+    /// Pays for sorting `n` things, before it is done.
+    fn sort(&mut self, n: usize) -> Result<(), SweepSolidError> {
+        self.stop.check().map_err(MakeError::from)?;
+        let compared = n * n.checked_ilog2().unwrap_or(0) as usize;
+        self.charge(compared.div_ceil(Self::BLOCK) as u64)
+    }
+
+    fn charge(&mut self, units: u64) -> Result<(), SweepSolidError> {
+        self.budget
+            .charge(units)
+            .map_err(|e| MakeError::from(CurveError::Exhausted(e)).into())
+    }
+}
+
+/// Joins in `parent` the owners of the stretches in `list`, all of one edge `length` long, that share
+/// more than the zone.
+///
+/// In the order they begin, a stretch that shares more than that with any before it shares as much with
+/// the one of them that reaches furthest, and so does that other one: one comparison each finds the same
+/// groups as all the pairs.
+fn join_overlapping(
+    mut list: Vec<Kept>,
+    length: f64,
+    zone: f64,
+    parent: &mut [usize],
+    walk: &mut Walk<'_>,
+) -> Result<(), SweepSolidError> {
+    if list.len() > 2 {
+        walk.sort(list.len())?;
+    }
+    list.sort_by(|(_, [a, _]), (_, [b, _])| a.total_cmp(b));
+    let mut furthest: Option<(usize, f64)> = None;
+    for (i, [a, b]) in list {
+        walk.step()?;
+        if let Some((j, end)) = furthest
+            && (b.min(end) - a) * length > zone
+        {
+            union_find::join(parent, i, j);
+        }
+        if furthest.is_none_or(|(_, end)| b > end) {
+            furthest = Some((i, b));
+        }
+    }
+    Ok(())
+}
+
+/// `fronts` in groups joined along the stretches of edges they share, by more than the zone, each in
+/// the order they came: two parts of the front may meet nowhere, or in a corner alone.
+// perf: each front's edges once, and each edge's stretches in the order they begin, however many fronts
+// lie on it; paid from `budget`, 16 steps a unit.
+fn joined<'a>(
+    fronts: Vec<Front<'a>>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Vec<Front<'a>>>, SweepSolidError> {
+    let mut walk = Walk {
+        budget,
+        stop,
+        left: 0,
+    };
+    let mut on: BTreeMap<EdgeId, (f64, Vec<Kept>)> = BTreeMap::new();
+    for (i, front) in fronts.iter().enumerate() {
+        for (at, u) in front.face.uses().enumerate() {
+            walk.step()?;
+            if let Some(kept) = stretch(front, at, u) {
+                let e = u.edge();
+                let length = || e.start().point().distance(e.end().point());
+                let (_, list) = on.entry(e.id()).or_insert_with(|| (length(), Vec::new()));
+                list.push((i, kept));
+            }
+        }
+    }
+    let mut parent: Vec<usize> = Vec::with_capacity(fronts.len());
+    for i in 0..fronts.len() {
+        walk.step()?;
+        parent.push(i);
+    }
+    for (length, list) in on.into_values() {
+        join_overlapping(list, length, zone, &mut parent, &mut walk)?;
+    }
+    // a group's root is the first of its fronts
+    let mut out: BTreeMap<usize, Vec<Front<'a>>> = BTreeMap::new();
+    for (i, front) in fronts.into_iter().enumerate() {
+        walk.step()?;
+        out.entry(union_find::root(&mut parent, i))
+            .or_default()
+            .push(front);
+    }
+    Ok(out.into_values().collect())
+}
+
+/// A part of the front ([`joined`]) as one sheet: each of `fronts` (in order) a face of it, a
+/// wholly front face whole and a cut face's front piece (its front corners and the two points where the
 /// characteristic crosses its edges), with every stretch of an edge two of them share one
 /// edge of the sheet. An edge a piece leaves part way is split there in each face that uses
 /// it, so the faces meet edge to edge. Every face's normal is outward.
@@ -935,6 +1076,7 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_num::error::ErrorKind;
 
     /// The brep-bench creased bar (a convex polyhedron: a drafted bar's sections at heights
     /// -4, 0 and 4 along `n` rectangles), leaning 20 degrees, 10 out from `z`.
@@ -1003,5 +1145,174 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), faces.len());
+    }
+
+    /// `face` as a front of its own, all of it leading.
+    fn whole(face: Face<'_>) -> Front<'_> {
+        Front {
+            face,
+            s: 1.0,
+            n: Vec3::Z,
+            cut: None,
+        }
+    }
+
+    /// The sides of a prism, its two ends left out.
+    fn walls(body: &Brep) -> Vec<Front<'_>> {
+        body.faces().skip(2).map(whole).collect()
+    }
+
+    /// The work [`joined`] takes from `limit` units for `fronts`, and the sizes of the groups.
+    fn grouped(
+        fronts: Vec<Front<'_>>,
+        limit: u64,
+        stop: &Stop,
+    ) -> (u64, Result<Vec<usize>, SweepSolidError>) {
+        let mut budget = Budget::new(limit);
+        let out = joined(fronts, 1e-5, &mut budget, stop);
+        let sizes = out.map(|groups| groups.iter().map(Vec::len).collect());
+        (budget.used(), sizes)
+    }
+
+    /// The joining of a large front pays for its steps: all sides of a prism of many, and one side many
+    /// times over, so that all lie on the same four edges. Ten times the sides take about ten times the
+    /// work; a unit too few ends it as exhausted, and a stop as stopped.
+    #[test]
+    fn joining_a_large_front_is_paid_and_stops() {
+        let doc = Document::default();
+        let sides = |n: usize| {
+            let at = |i: usize, z: f64| {
+                let t = TAU * i as f64 / n as f64;
+                Point3::new(500.0 * fmath::cos(t), 500.0 * fmath::sin(t), z)
+            };
+            let corners: Vec<_> = [0.0, 1.0]
+                .iter()
+                .flat_map(|&z| (0..n).map(move |i| at(i, z)))
+                .collect();
+            let mut rings = vec![(0..n).rev().collect::<Vec<_>>(), (n..2 * n).collect()];
+            rings.extend((0..n).map(|i| vec![i, (i + 1) % n, (i + 1) % n + n, i + n]));
+            crate::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        };
+        let (small, large) = (sides(200), sides(2000));
+        let one = |n: usize| -> Vec<Front<'_>> {
+            let face = small.faces().nth(2).unwrap();
+            (0..n).map(|_| whole(face)).collect()
+        };
+        let free = Stop::new();
+        let set = Stop::new();
+        set.set();
+        for (same, count) in [(false, 2000), (true, 20_000)] {
+            let few = if same { one(2000) } else { walls(&small) };
+            let many = || if same { one(count) } else { walls(&large) };
+            let (base, _) = grouped(few, u64::MAX, &free);
+            let (work, sizes) = grouped(many(), u64::MAX, &free);
+            assert_eq!(sizes.unwrap(), [count]);
+            assert!(
+                work >= count as u64 / 4 && work <= 14 * base,
+                "{base} {work}"
+            );
+            assert!(grouped(many(), work, &free).1.is_ok());
+            for short in [0, 1, work / 2, work - 1] {
+                let (used, out) = grouped(many(), short, &free);
+                assert_eq!(out.unwrap_err().kind(), ErrorKind::Exhausted, "{short}");
+                assert!(used > short && used <= work, "{short}: {used}");
+            }
+            let (used, out) = grouped(many(), u64::MAX, &set);
+            assert_eq!(out.unwrap_err().kind(), ErrorKind::Cancelled);
+            assert_eq!(used, 0);
+        }
+    }
+
+    /// A box 2.2e-5 by 2.2e-5 by 4.3e-5 on a leaning axis. On its upright at x = y = 0 the sides +X and +Y
+    /// keep stretches that share 1e-5, the zone and no more: [`front_sheet`] takes the two crossings for
+    /// one, so the sides aren't joined there. As parts of the edge the overlap is rounded to more than
+    /// the zone's.
+    #[test]
+    fn fronts_that_share_the_zone_and_no_more_are_two_sheets() {
+        let doc = Document::default();
+        let zone = doc.resolution().zone().mm();
+        let (w, h) = (0.000_022, 0.000_043);
+        let corners: Vec<Point3> = [0.0, h]
+            .into_iter()
+            .flat_map(|z| {
+                [[-w, -w], [0.0, -w], [0.0, 0.0], [-w, 0.0]].map(|[x, y]| Point3::new(x, y, z))
+            })
+            .collect();
+        let mut rings = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+        rings.extend([(1, 2), (2, 3), (0, 1), (3, 0)].map(|(i, j)| vec![i, j, j + 4, i + 4]));
+        let body = crate::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let origin = Point3::new(8.568_75e-5, 4.568_75e-5, 0.0);
+        let k = Vec3::new(4.0, 4.0, -1.0).normalized().unwrap().as_vec();
+        let (fronts, loose) = front_parts(&body, origin, k, zone).unwrap();
+        assert!(loose.is_empty());
+        let groups = joined(fronts, zone, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let ways: Vec<Vec<[f64; 3]>> = groups
+            .iter()
+            .map(|g| g.iter().map(|f| f.n.to_array().map(f64::round)).collect())
+            .collect();
+        let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let back = |v: [f64; 3]| v.map(|c| 0.0 - c);
+        assert_eq!(ways, [vec![z, x, back(y)], vec![y, back(x)]]);
+        for group in &groups {
+            front_sheet(group, zone, &mut PlainCx::new().cx(&doc)).unwrap();
+        }
+    }
+
+    /// Stretches of one edge, some apart, some touching in a point, some inside others, are joined as
+    /// comparing each two of them joins them.
+    #[test]
+    fn stretches_of_one_edge_join_as_all_pairs_do() {
+        let mut state = 7_u64;
+        let mut next = |n: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % n
+        };
+        let mut split = 0;
+        for _ in 0..500 {
+            // on a grid of sixteenths, so that many end where others begin
+            let list: Vec<Kept> = (0..next(9) as usize)
+                .map(|i| {
+                    let a = next(16);
+                    let b = a + 1 + next(16 - a).min(4);
+                    (i, [a as f64 / 16.0, b as f64 / 16.0])
+                })
+                .collect();
+            // the zone nothing, one part of the grid, and one or two of an edge of a few zones
+            for (length, zone) in [
+                (1.0, 0.0),
+                (3.0, 3.0 / 16.0),
+                (1.6e-4, 1.0e-5),
+                (4.3e-5, 5.375e-6),
+            ] {
+                let mut want: Vec<usize> = (0..list.len()).collect();
+                for (i, [a, b]) in &list {
+                    for (j, [c, d]) in &list {
+                        if (b.min(*d) - a.max(*c)) * length > zone {
+                            union_find::join(&mut want, *i, *j);
+                        }
+                    }
+                }
+                let mut got: Vec<usize> = (0..list.len()).collect();
+                let mut walk = Walk {
+                    budget: &mut Budget::unlimited(),
+                    stop: &Stop::new(),
+                    left: 0,
+                };
+                join_overlapping(list.clone(), length, zone, &mut got, &mut walk).unwrap();
+                let roots = |mut p: Vec<usize>| -> Vec<usize> {
+                    (0..p.len()).map(|i| union_find::root(&mut p, i)).collect()
+                };
+                let (want, got) = (roots(want), roots(got));
+                split += usize::from(want.iter().any(|&r| r > 0));
+                assert_eq!(got, want, "{list:?} {length} {zone}");
+            }
+        }
+        assert!(split > 100);
     }
 }

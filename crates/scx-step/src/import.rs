@@ -5,6 +5,8 @@
 use core::fmt;
 use scx_brep::op::Outcome;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use scx_boolean::BooleanError;
 use scx_brep::{
@@ -25,7 +27,10 @@ use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Short, Surface, SurfaceError};
 
-use crate::{CurveSet, GapKind, Imported, Raise, SolidOrSheet};
+use crate::{
+    BodySource, CurveSet, FaceOrigin, GapKind, ImportWarning, Imported, ImportedBody, Numbering,
+    Raise, SolidOrSheet,
+};
 
 /// What the analytic build leaves to a later task, by name (research 74 analytic first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,8 +119,9 @@ pub enum GeomCause {
     Unbounded,
 }
 
-/// Why a body whose edge is farther off its faces' one surface than the body's size allows is not
-/// built all the same ([`BuildError::GapPastBody`], PF9173). Entities are the file's.
+/// Why a body whose edge is farther off its faces than a thousandth of the body's size is not built
+/// all the same, the faces being on one surface (PF9173) or coming together there
+/// ([`BuildError::GapPastBody`], #3236). Entities are the file's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Blocked {
@@ -251,9 +257,10 @@ pub enum BuildError {
     },
     /// An edge whose vertices are the same point of a curve that does not close, or two
     /// vertices at the same parameter of one: an edge of no length. Also a `POLY_LOOP` of
-    /// fewer than three points or with a side of no length.
+    /// fewer than three points or with a side of no length, and a `FACE` whose polygons have no
+    /// area to give it a plane, or next to none.
     Degenerate {
-        /// The `EDGE_CURVE` (or the `POLY_LOOP`).
+        /// The `EDGE_CURVE` (or the `POLY_LOOP`, or the `FACE`).
         edge: u64,
     },
     /// A gap the search did not decide: the body is not built rather than built on a
@@ -288,6 +295,9 @@ pub enum BuildError {
     /// least, are on one surface (PF9173: a patch of a ring and the rest round it): they meet on it
     /// wherever the edge lies. Such an edge is refused only where the gap is no less than its own box's
     /// longest side, or where the import's check of the body is then not clean ([`Blocked`]).
+    /// Nor is an edge of a solid whose gap is at most a fiftieth of the body's size, where its
+    /// faces come together and they and their edges are longer than the gap
+    /// ([`Note::WideGap`]); that check must then be clean too.
     GapPastBody {
         /// The `EDGE_CURVE`.
         entity: u64,
@@ -295,7 +305,8 @@ pub enum BuildError {
         gap: f64,
         /// The body's box diagonal, in millimetres.
         size: f64,
-        /// Where the edge's faces are on one surface (PF9173), what in the body's check refuses it.
+        /// Where the edge's faces are on one surface (PF9173) or the gap is at most a
+        /// fiftieth of the size, what in the body's check refuses it.
         blocked: Option<Blocked>,
     },
     /// An edge of a spline face that runs past the patch's end farther than the patch is
@@ -1382,11 +1393,14 @@ pub enum Note {
     },
     /// The face is narrower than the document's zone (a sliver, the pin's `slivers`): it is
     /// left out, its short edges' vertices made one and each pair of its long edges, certified
-    /// within the zone of each other, made one edge, so the faces either side of it meet.
+    /// within the zone of each other, made one edge, so the faces either side of it meet. Where
+    /// one of its long edges runs along all the others, one after another, that edge is left out
+    /// and they stand for it.
     SliverDropped {
         /// The face.
         face: u64,
-        /// The pairs of long edges made one (none for a face of short edges alone).
+        /// The pairs of long edges made one (none for a face of short edges alone), or the
+        /// edges that stand for the one they run along.
         pairs: usize,
     },
     /// The face is two edges between the same two vertices that run alongside each other
@@ -1526,6 +1540,19 @@ pub enum Note {
         /// The accuracy over the resolution's zone.
         ratio: f64,
     },
+    /// An edge of a solid lies off its faces by more than a thousandth of the body's size, and at
+    /// most a fiftieth: the solid is built, that gap the edge's accuracy
+    /// ([`Built::raised`]). Its volume is known only to about the gap times the area of the faces
+    /// off their edges. One each such edge, beside a [`Self::PastRatio`] where the gap is past that
+    /// ratio too.
+    WideGap {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// The certified gap's upper bound, in millimetres.
+        gap: f64,
+        /// The body's box diagonal, in millimetres.
+        size: f64,
+    },
     /// The import check found faults and the import-time heal ([`ReadOptions::heal`]) left
     /// fewer: the body is the healed one.
     ///
@@ -1572,6 +1599,26 @@ impl Recognition {
             surface,
             built_on,
             deviation,
+        }
+    }
+}
+
+/// What [`build_bodies`](crate::build_bodies) makes of one body of the read.
+#[derive(Debug)]
+pub struct BuiltBodies<'a> {
+    /// Each body, planned, and what was built of it: the body asked for, or one for each closed
+    /// shell that touches the others, in the order of the model's list.
+    pub bodies: Vec<(Cow<'a, ImportedBody>, Result<Built, BuildError>)>,
+    /// Where there are several, [`ImportWarning::ClosedShellsApart`], as they may hold the same
+    /// space twice, and a [`ImportWarning::ShellLeftOut`] for each shell that is in none.
+    pub warnings: Vec<ImportWarning>,
+}
+
+impl<'a> BuiltBodies<'a> {
+    pub(crate) fn one(body: &'a ImportedBody, made: Result<Built, BuildError>) -> Self {
+        Self {
+            bodies: vec![(Cow::Borrowed(body), made)],
+            warnings: Vec::new(),
         }
     }
 }
@@ -1630,6 +1677,80 @@ pub struct Built {
     /// [`build_as_surfaces`](crate::build_as_surfaces)); `None` for a body built as the file
     /// wrote it.
     pub surfaces: Option<AsSurfaces>,
+    /// The face before each one whose number is unused ([`Self::face_numbers`]), `None` for the
+    /// first of the body: in the order of the ids.
+    pub(crate) unused_numbers: Vec<Option<FaceId>>,
+    /// The faces 0.8.0 could not read ([`Self::face_numbers`]).
+    pub(crate) read_since: BTreeSet<FaceId>,
+    /// Where the body stands in the file's lists: its numbers, and the rule they are given by.
+    pub source: Arc<BodySource>,
+    /// The face the file lists that each face came of ([`Self::source_faces`]): one for each it has
+    /// a share of.
+    pub(crate) origins: Vec<FaceOrigin>,
+    /// The places of the listed faces the import-time heal changed.
+    pub(crate) healed: BTreeSet<usize>,
+}
+
+impl Built {
+    /// The number of each face of [`body`](Self::body), in the order of [`Brep::faces`], by the
+    /// rule of [`source`](Self::source): for a caller that keeps a face by its number.
+    /// [`faces`](Self::faces) says which entity of the file each face is.
+    ///
+    /// Under [`Numbering::File`] it is the face's place in the lists of the file's solid or surface
+    /// model, the shells in their order and the faces of each in its order. A face left out, or one
+    /// that does not read, leaves its number unused, and a face listed again is counted again.
+    /// Faces made one have the lowest of their numbers. The pieces of a split face, and walls added
+    /// beside one, are numbered past all of these, so that no other face's number depends on them,
+    /// nor that of a piece on how another face is split; the split face's own number is then
+    /// unused. [`source_faces`](Self::source_faces) says what became of each face the file lists,
+    /// and [`find_face`](Self::find_face) of a number saved. A solid the file gives by its
+    /// construction has no lists: its faces are numbered as they come, and another version may
+    /// number them otherwise.
+    ///
+    /// Under [`Numbering::V0_8`] it is its place in that order, counting also the faces that were
+    /// left out as one edge and a chain of others along it ([`Note::SliverDropped`]) where 0.8.0 had
+    /// them in the body. Such a face leaves its number unused, so the faces after it have the
+    /// numbers they had in 0.8.0. Not counted are the ones 0.8.0 did not have either: in a sewn body
+    /// ([`stitch`](Self::stitch)), one with no area at all, and the faces left out by the other
+    /// rules. Without an unused number these are 0, 1, 2 and so on. Nothing is said of the numbers
+    /// of other versions.
+    ///
+    /// A `FACE` of polygons, which names no surface, was not read by 0.8.0. Beside faces it did
+    /// read, which it could give as a sheet ([`surfaces`](Self::surfaces)), its number there comes
+    /// after all of theirs.
+    ///
+    /// A body that 0.8.0 could only give as a sheet of some of its faces and that is built whole
+    /// since 0.9.0 is numbered as a whole, so its old numbers can name other faces.
+    #[must_use]
+    pub fn face_numbers(&self) -> Vec<usize> {
+        match self.source.numbering() {
+            Numbering::File => self.numbers_by_file(),
+            Numbering::V0_8 => self.numbers_of_0_8(),
+        }
+    }
+
+    /// [`face_numbers`](Self::face_numbers) under [`Numbering::V0_8`].
+    fn numbers_of_0_8(&self) -> Vec<usize> {
+        let mut unused = self.unused_numbers.iter().peekable();
+        let mut next = 0;
+        let mut numbers: Vec<Option<usize>> = Vec::with_capacity(self.body.faces().len());
+        for face in self.body.faces() {
+            while unused
+                .next_if(|before| before.is_none_or(|b| b < face.id()))
+                .is_some()
+            {
+                next += 1;
+            }
+            let counted = !self.read_since.contains(&face.id());
+            numbers.push(counted.then_some(next));
+            next += usize::from(counted);
+        }
+        next += unused.count();
+        let mut last = next..;
+        (numbers.into_iter())
+            .filter_map(|n| n.or_else(|| last.next()))
+            .collect()
+    }
 }
 
 /// The construction a file gives a body by ([`Built::source_solid`]).

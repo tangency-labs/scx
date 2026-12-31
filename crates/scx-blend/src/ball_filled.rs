@@ -953,6 +953,7 @@ pub(crate) fn named(asks: &[BlendAsk], rounds: &[(EdgeId, FaceId, MadeBlend)]) -
         .filter_map(|(chain, (ask, edge))| {
             let &(face, blend) = on.get(&edge)?;
             Some(MadeFace {
+                wedge: None,
                 face,
                 edge,
                 chain,

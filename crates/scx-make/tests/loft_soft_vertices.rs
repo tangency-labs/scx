@@ -10,7 +10,7 @@
 
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
-use scx_make::loft::{Loft, MatchedSection, Section, matched_sections};
+use scx_make::loft::{Loft, LoftRules, MatchedSection, Section, matched_sections};
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -70,7 +70,7 @@ fn matched(given: Vec<(f64, Vec<Segment>, Vec<bool>)>) -> Vec<MatchedSection> {
         .collect();
     let m = matched_sections(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &[],
         &mut PlainCx::new().cx(&Document::default()),
     )

@@ -584,3 +584,24 @@ fn a_conversion_names_what_it_was_asked_wrongly() {
     let asked: Vec<_> = twice.faces.iter().map(|c| c.face).collect();
     assert_eq!(asked, [m.faces.end, m.faces.start]);
 }
+
+/// PF12791: a rod joined with a ball a hair wider about the middle of its end, whose circle on the wall
+/// is 3e-5 below the rim: the joined body is sound, and its wall and its ball go on nets.
+#[test]
+fn a_rod_joined_with_a_ball_a_hair_wider_goes_on_nets() {
+    let d = doc();
+    for (r, h) in [(5.0, 15.000_03), (0.7, 2.100_03), (7.3, 21.000_03)] {
+        let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let rod = scx_make::cylinder(&at(0.0), mm(r), mm(h), &mut PlainCx::new().cx(&d));
+        let ball = scx_make::sphere(&at(h), mm(r + 9e-11), &mut PlainCx::new().cx(&d));
+        let (rod, ball) = (rod.unwrap().body, ball.unwrap().body);
+        let joined = with_cx(|cx| boolean(&rod, &ball, BooleanOp::Union, cx).unwrap()).body;
+        full(&joined);
+        let want = PI * r * r * h + 2.0 / 3.0 * PI * r * r * r;
+        let v = vol(&joined);
+        assert!((v - want).abs() <= 1e-9 * want, "r {r}: {v} for {want}");
+        for f in faces_of(&joined) {
+            converted(&joined, &[f]);
+        }
+    }
+}

@@ -13,6 +13,8 @@ use scx_surface::Surface;
 
 use super::spline::{self, FormFault};
 use super::{DomeRefusal, DomeUnsupported};
+use crate::error::LocalError;
+use crate::runs_on::Meter;
 
 /// How many Gauss-Legendre nodes a span of the outline is integrated with. The integrands are
 /// smooth on a span (rational of degree at most `3p`), so the rule is exact to rounding for
@@ -59,8 +61,13 @@ pub(super) struct Outline {
 }
 
 /// Reads the outline of `face`, which must be a planar face of one loop between a solid and a
-/// void.
-pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, crate::LocalError> {
+/// void. Each edge is paid for by its control points before it is read, and each span of it a
+/// unit before it is integrated.
+pub(super) fn read(
+    body: &Brep,
+    face: FaceId,
+    meter: &mut Meter<'_>,
+) -> Result<Outline, LocalError> {
     let f = body.face(face).ok_or(crate::LocalRefusal::NoFace(face))?;
     let Surface::Plane(plane) = f.surface() else {
         return Err(DomeRefusal::NotPlanar.into());
@@ -95,6 +102,13 @@ pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, crate::LocalErr
     let mut pieces = Vec::with_capacity(lp.len());
     for u in lp.uses() {
         let edge = u.edge();
+        meter.spend(match edge.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(c),
+                ..
+            } => 1 + c.points().len(),
+            _ => 1,
+        })?;
         let EdgeShape::Curve { curve, interval } = edge.geometry().shape.clone() else {
             return Err(DomeRefusal::OpenOutline.into());
         };
@@ -114,8 +128,8 @@ pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, crate::LocalErr
             spline::affine(&form, -1.0, t1)
         }
         .map_err(|_| DomeUnsupported::EdgeCurve { edge: edge.id() })?;
-        let length =
-            arc_length(&run).ok_or_else(|| DomeUnsupported::EdgeCurve { edge: edge.id() })?;
+        let length = arc_length(&run, meter)?
+            .ok_or_else(|| DomeUnsupported::EdgeCurve { edge: edge.id() })?;
         let from = if flipped {
             u.end().id()
         } else {
@@ -135,7 +149,7 @@ pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, crate::LocalErr
     if flipped {
         pieces.reverse();
     }
-    let centre = centre_of(&pieces, plane.frame())?;
+    let centre = centre_of(&pieces, plane.frame(), meter)?;
     let circle_radius = match pieces.as_slice() {
         [only] => circle_about(body, only.edge, centre),
         _ => None,
@@ -150,19 +164,22 @@ pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, crate::LocalErr
 }
 
 /// The arc length of `c`, by Gauss-Legendre on each span.
-fn arc_length(c: &NurbsCurve<3>) -> Option<f64> {
+fn arc_length(c: &NurbsCurve<3>, meter: &mut Meter<'_>) -> Result<Option<f64>, LocalError> {
     let nodes = gauss_legendre(NODES);
     let cuts: Vec<f64> = c.knot_vector().breakpoints().map(|(k, _)| k).collect();
     let mut sum = 0.0;
     for w in cuts.windows(2) {
         let [a, b] = w else { continue };
+        meter.spend(1)?;
         let (half, mid) = (0.5 * (b - a), 0.5 * (a + b));
         for &(x, weight) in &nodes {
-            let [_, d] = c.derivs::<2>(mid + half * x, Approach::Above).ok()?;
+            let Ok([_, d]) = c.derivs::<2>(mid + half * x, Approach::Above) else {
+                return Ok(None);
+            };
             sum += weight * half * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         }
     }
-    (sum > 0.0 && sum.is_finite()).then_some(sum)
+    Ok((sum > 0.0 && sum.is_finite()).then_some(sum))
 }
 
 /// Relative slack on a circle's radius and centre, for rounding only.
@@ -195,7 +212,8 @@ fn circle_about(body: &Brep, edge: EdgeId, centre: [f64; 3]) -> Option<f64> {
 fn centre_of(
     pieces: &[Piece],
     frame: &scx_num::frame::Frame,
-) -> Result<[f64; 3], crate::LocalError> {
+    meter: &mut Meter<'_>,
+) -> Result<[f64; 3], LocalError> {
     let first = pieces
         .first()
         .and_then(|p| p.run.points().first().copied())
@@ -223,6 +241,7 @@ fn centre_of(
         }
         for w in cuts.windows(2) {
             let [a, b] = w else { continue };
+            meter.spend(1)?;
             let (half, mid) = (0.5 * (b - a), 0.5 * (a + b));
             for &(x, weight) in &nodes {
                 let t = mid + half * x;

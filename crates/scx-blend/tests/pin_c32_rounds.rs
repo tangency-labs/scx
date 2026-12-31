@@ -738,6 +738,25 @@ fn a_round_beside_a_hole_that_nicks_the_wall_keeps_the_hole() {
     });
     let made = round(&b, &foot, r, Proofs::Sample);
     wrong.volume_or_refused("turned", &made, 39_945.727_623_7, 2e-3);
+    // the part 4.5 thick under the foot, where a column four radii long comes out below it: built as
+    // it lies and turned alike
+    let thin = cut(
+        &wall_with_hole_beside(off, 0.4),
+        &block([-1.0, -41.0, -13.0], [32.0, 67.0, 8.5]),
+    );
+    for (what, turn) in [("thin", Affine::IDENTITY), ("thin, turned", turn)] {
+        let b = moved(&thin, &turn);
+        let foot = [[3.0, 0.0, 0.0], [25.0, 0.0, 0.0]].map(|p| {
+            let q = turn.apply(p3(p));
+            edge_at(&b, [q.x, q.y, q.z])
+        });
+        let made = round(&b, &foot, r, Proofs::Sample);
+        if made.is_err() {
+            wrong.say(format!("{what}: refused"));
+        }
+        let truth = 39_945.727_623_7 - 30.0 * 65.0 * 7.5;
+        wrong.volume_or_refused(what, &made, truth, 2e-3);
+    }
     wrong.done();
 }
 

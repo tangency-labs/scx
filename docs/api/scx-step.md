@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 902 (902 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 937 (937 with a doc comment)
 
 ### Entry-point functions
 
@@ -17,6 +17,7 @@
 | `scx_step::attributes::read` | `fn read(ex: &Exchange, limits: &Limits) -> Read` | [attributes.rs](../../crates/scx-step/src/attributes.rs) | The user attributes of `ex` within `limits`, and what is left out of them. |
 | `scx_step::build` | `fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built>` | [build.rs](../../crates/scx-step/src/build.rs) | Builds `body` from `ex` in `cx`'s document. |
 | `scx_step::build_as_surfaces` | `fn build_as_surfaces(ex: &Exchange, body: &ImportedBody, refused: BuildError, cx: &mut Cx<'_>) -> Result<Built>` | [build.rs](../../crates/scx-step/src/build.rs) | A body whose build was refused with `refused`, built as a sheet of its faces (`ReadOptions::surfaces_of_refused`, PF1642): the pin's `surface_part` (its step 2, kernel `step_in/parallel.rs`), the outcome its import gives a solid SMLib refuses. |
+| `scx_step::build_bodies` | `fn build_bodies<'a>(ex: &Exchange, body: &'a ImportedBody, opts: &ReadOptions, cx: &mut Cx<'_>) -> BuiltBodies<'a>` | [build.rs](../../crates/scx-step/src/build.rs) | `body` built as `import` builds it, where that may be several bodies: a surface model whose closed shells touch along edges they share has one of each, and any other body is given as `build_body` makes it. |
 | `scx_step::build_body` | `fn build_body(ex: &Exchange, body: &ImportedBody, opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Built>` | [build.rs](../../crates/scx-step/src/build.rs) | One body of `ex` built as `import` builds it, under `opts`: `build_closing_gaps` when `ReadOptions::close_gaps` is set, else `build`; on a refusal, `build_as_surfaces` when `ReadOptions::surfaces_of_refused` is set; and the import-time heal when `ReadOptions::heal` is set. |
 | `scx_step::build_closing_gaps` | `fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built>` | [build.rs](../../crates/scx-step/src/build.rs) | `build`, and where the file's own topology leaves the body open, closes it through `scx-stitch` (SP4, `ReadOptions::closing_gaps`, 74 §68). |
 | `scx_step::callouts::figures::check` | `fn check(stated: &[Stated], drawn: &Read) -> Vec<Mismatch>` | [figures.rs](../../crates/scx-step/src/callouts/figures.rs) | Each of the figures `stated` that is not what `drawn` has, both of one file: a length or an area more than two parts in 100 000 off, a centre more than that part of its distance from the origin and a micrometre, a count that is another. |
@@ -96,9 +97,22 @@
 | `scx_step::Apart` | `enum Apart` | [import.rs](../../crates/scx-step/src/import.rs) | Why two faces' surfaces do not meet along an edge with no curve (`Curveless::Apart`). |
 | `scx_step::AsSurfaces` | `struct AsSurfaces` | [import.rs](../../crates/scx-step/src/import.rs) | Why a body is a sheet of its faces and not the body the file wrote: its build's refusal, and the faces refused alone and left out (PF1642, the pin's "imported as surfaces"). |
 | `scx_step::AssumedUnits` | `struct AssumedUnits` | [report.rs](../../crates/scx-step/src/report.rs) | Units the caller assumed for one representation because its context names none. |
-| `scx_step::Blocked` | `enum Blocked` | [import.rs](../../crates/scx-step/src/import.rs) | Why a body whose edge is farther off its faces' one surface than the body's size allows is not built all the same (`BuildError::GapPastBody`, PF9173). Entities are the file's. |
+| `scx_step::Became` | `enum Became` | [places.rs](../../crates/scx-step/src/places.rs) | What became of a face the file lists (`Built::source_faces`). |
+| `scx_step::Blocked` | `enum Blocked` | [import.rs](../../crates/scx-step/src/import.rs) | Why a body whose edge is farther off its faces than a thousandth of the body's size is not built all the same, the faces being on one surface (PF9173) or coming together there (`BuildError::GapPastBody`, #3236). |
 | `scx_step::BodiesCut` | `struct BodiesCut` | [products.rs](../../crates/scx-step/src/products.rs) | An instance that a limit left bodies out of (`ProductTree::bodies_cut`). |
+| `scx_step::BodyPlacement` | `struct BodyPlacement<'a>` | [places.rs](../../crates/scx-step/src/places.rs) | A body of the file where one placement puts it (`Imported::all_placements`). |
+| `BodyPlacement::number` | `fn number(&self) -> Option<usize>` | [places.rs](../../crates/scx-step/src/places.rs) | The body's number (`ImportedBody::number`), also of one that was not read. `None` only for one not read under `Numbering::V0_8`, which gives it no number. |
+| `BodyPlacement::numbers` | `fn numbers(&self) -> &[usize]` | [places.rs](../../crates/scx-step/src/places.rs) | Every number of the body (`BodySource::numbers`). A surface model that was not read is one body here, with the numbers of all its shells. |
+| `scx_step::BodySource` | `struct BodySource` | [places.rs](../../crates/scx-step/src/places.rs) | Where a body stands in the file's lists: what its numbers and those of its faces are made of. |
+| `BodySource::numbering` | `const fn numbering(&self) -> Numbering` | [places.rs](../../crates/scx-step/src/places.rs) | The rule the numbers are given by. |
+| `BodySource::numbers` | `fn numbers(&self) -> &[usize]` | [places.rs](../../crates/scx-step/src/places.rs) | Every number the body has, ascending: more than one where several shells of a surface model are one body. |
+| `BodySource::listed` | `fn listed(&self) -> usize` | [places.rs](../../crates/scx-step/src/places.rs) | How many faces the body's solid or surface model lists: the numbers from here on are of faces the reader made. None for a solid the file gives by its construction. |
 | `scx_step::Built` | `struct Built` | [import.rs](../../crates/scx-step/src/import.rs) | One body built. |
+| `Built::face_numbers` | `fn face_numbers(&self) -> Vec<usize>` | [import.rs](../../crates/scx-step/src/import.rs) | The number of each face of `body`, in the order of `Brep::faces`, by the rule of `source`: for a caller that keeps a face by its number. |
+| `Built::source_faces` | `fn source_faces(&self) -> Vec<SourceFace>` | [places.rs](../../crates/scx-step/src/places.rs) | Every face the file lists in this body, in the order of the numbers, and what became of it. |
+| `Built::saved_face` | `fn saved_face(&self, face: FaceId) -> Option<SavedFace>` | [places.rs](../../crates/scx-step/src/places.rs) | What to save of the face `face` of the body, to find it by `find_face`; `None` where the body has no such face. |
+| `Built::find_face` | `fn find_face(&self, saved: SavedFace) -> Option<FoundFace>` | [places.rs](../../crates/scx-step/src/places.rs) | What the face `saved` is in this body, under `Numbering::File`. `None` under `Numbering::V0_8`, which cannot tell. |
+| `scx_step::BuiltBodies` | `struct BuiltBodies<'a>` | [import.rs](../../crates/scx-step/src/import.rs) | What `build_bodies` makes of one body of the read. |
 | `scx_step::ClosedModels` | `enum ClosedModels` | [read.rs](../../crates/scx-step/src/read.rs) | What a `SHELL_BASED_SURFACE_MODEL` whose shells are all `CLOSED_SHELL`s is read as, where they close. |
 | `scx_step::ConstructionItem` | `struct ConstructionItem` | [construction.rs](../../crates/scx-step/src/construction.rs) | One item of a part's construction geometry. |
 | `scx_step::ConstructionKind` | `enum ConstructionKind` | [construction.rs](../../crates/scx-step/src/construction.rs) | What an item of construction geometry is. |
@@ -111,7 +125,9 @@
 | `scx_step::DanglingItem` | `struct DanglingItem` | [products.rs](../../crates/scx-step/src/products.rs) | An instance whose main shape lists an item that is not in the file (`ProductTree::dangling`). |
 | `scx_step::EdgeReference` | `enum EdgeReference` | [repair.rs](../../crates/scx-step/src/repair.rs) | What became of one copy of a source edge at a repair. |
 | `scx_step::EdgeRepair` | `struct EdgeRepair` | [repair.rs](../../crates/scx-step/src/repair.rs) | One step in the history of a source edge. |
+| `scx_step::FaceOrigin` | `struct FaceOrigin` | [places.rs](../../crates/scx-step/src/places.rs) | The face a face of a body came of. |
 | `scx_step::FacePlan` | `struct FacePlan` | [skeleton.rs](../../crates/scx-step/src/skeleton.rs) | One face of a shell. |
+| `scx_step::FoundFace` | `enum FoundFace` | [places.rs](../../crates/scx-step/src/places.rs) | What a saved face number is in a body read now (`Built::find_face`). |
 | `scx_step::FreeCurve` | `struct FreeCurve` | [curves.rs](../../crates/scx-step/src/curves.rs) | A curve of a set. |
 | `scx_step::FreePoint` | `struct FreePoint` | [curves.rs](../../crates/scx-step/src/curves.rs) | A point of a set. |
 | `scx_step::GapKind` | `enum GapKind` | [report.rs](../../crates/scx-step/src/report.rs) | The gap an accuracy was raised to enclose (research 74 §6.3). |
@@ -119,9 +135,14 @@
 | `scx_step::HollowDoubt` | `enum HollowDoubt` | [import.rs](../../crates/scx-step/src/import.rs) | Why a closed shell of a surface model was not read as a hollow (`Note::ClosedShellWithin`). |
 | `scx_step::Import` | `struct Import` | [import.rs](../../crates/scx-step/src/import.rs) | A read and the build of each of its bodies. |
 | `Import::all_built` | `fn all_built(&self) -> Vec<&Built>` | [import.rs](../../crates/scx-step/src/import.rs) | Every body built, those of the layers and of the construction geometry in their places among the others: what `Import::built` was when these were bodies too, for a caller that kept places in it. |
+| `Import::unbuilt_numbers` | `fn unbuilt_numbers(&self) -> Vec<usize>` | [places.rs](../../crates/scx-step/src/places.rs) | The number of each body that was read and not built, of a part, a layer or construction geometry, ascending. |
 | `scx_step::ImportReport` | `struct ImportReport` | [report.rs](../../crates/scx-step/src/report.rs) | The report of a read. |
 | `scx_step::ImportWarning` | `enum ImportWarning` | [report.rs](../../crates/scx-step/src/report.rs) | Something the caller should know that is not a failure. |
 | `scx_step::Imported` | `struct Imported` | [read.rs](../../crates/scx-step/src/read.rs) | The result of a read. |
+| `Imported::all_placements` | `fn all_placements(&self) -> impl Iterator<Item = BodyPlacement<'_>>` | [places.rs](../../crates/scx-step/src/places.rs) | Every body of the file, read or not, at every place the parts' main shapes put it (`ProductTree::placed`), and once without a place where they put it nowhere (`BodyPlacement::occurrence`). |
+| `Imported::placements` | `fn placements(&self, number: usize) -> Vec<(Occurrence, &PlacedBody)>` | [places.rs](../../crates/scx-step/src/places.rs) | Every placement of the body that has the number `number`, read or not, among the bodies of the parts (`ProductTree::placed`), in the order of their occurrences. |
+| `Imported::holding` | `fn holding(&self, numbers: &[usize]) -> Vec<&ImportedBody>` | [places.rs](../../crates/scx-step/src/places.rs) | The bodies that have any of `numbers`, those a saved body had (`BodySource::numbers`). |
+| `Imported::entity_numbered` | `fn entity_numbered(&self, number: usize) -> Option<u64>` | [places.rs](../../crates/scx-step/src/places.rs) | The solid or surface model of the file (its entity id) that has the body number `number`, read or not. `None` under `Numbering::V0_8`, where only a body that was read has one. |
 | `Imported::numbered` | `fn numbered(&self, number: usize) -> Option<&ImportedBody>` | [read.rs](../../crates/scx-step/src/read.rs) | The body of number `number` (`ImportedBody::number`), one of a part, of a layer or of the construction geometry. |
 | `scx_step::ImportedBody` | `struct ImportedBody` | [read.rs](../../crates/scx-step/src/read.rs) | One body of the file: what SP2 to SP4 turn into a `Brep`. |
 | `ImportedBody::UNNUMBERED` | `const UNNUMBERED: usize` | [read.rs](../../crates/scx-step/src/read.rs) | The `number` of a body that is not of an `Imported` file: no body of one has it. |
@@ -133,8 +154,13 @@
 | `scx_step::LeftOutUse` | `struct LeftOutUse` | [products.rs](../../crates/scx-step/src/products.rs) | A use of a part that has no instance. |
 | `scx_step::ListedMesh` | `struct ListedMesh` | [item.rs](../../crates/scx-step/src/tessellated/item.rs) | A tessellated item a representation lists, not read yet (`Imported::meshes`). |
 | `scx_step::LocalSplineFault` | `enum LocalSplineFault` | [import.rs](../../crates/scx-step/src/import.rs) | Why a local basis cannot be converted to that of an ordinary spline on the same parameters. |
+| `scx_step::Made` | `enum Made` | [places.rs](../../crates/scx-step/src/places.rs) | How a face of a body came of the face it is made from. |
 | `scx_step::MappedFault` | `enum MappedFault` | [report.rs](../../crates/scx-step/src/report.rs) | Why a mapped item places nothing (`ImportWarning::MappedItemLeftOut`). |
 | `scx_step::Note` | `enum Note` | [import.rs](../../crates/scx-step/src/import.rs) | What the build changed in the file's data, besides the raises. |
+| `scx_step::Numbering` | `enum Numbering` | [places.rs](../../crates/scx-step/src/places.rs) | The rule by which the bodies of a file and the faces of each are numbered (`ImportedBody::number`, `Built::face_numbers`). |
+| `Numbering::code` | `const fn code(self) -> u32` | [places.rs](../../crates/scx-step/src/places.rs) | The number an application saves for the rule. It never changes. |
+| `Numbering::from_code` | `const fn from_code(code: u32) -> Option<Self>` | [places.rs](../../crates/scx-step/src/places.rs) | The rule of the saved number `code`; `None` for one this version doesn't know. |
+| `scx_step::Occurrence` | `struct Occurrence` | [places.rs](../../crates/scx-step/src/places.rs) | Which placement of a body or mesh one is: the way to it through the file's product structure, by the entities written there. |
 | `scx_step::OldPlaces` | `enum OldPlaces` | [products.rs](../../crates/scx-step/src/products.rs) | How long the list was that `PlacedBody::number` gives the places of (`ProductTree::old_places`). |
 | `scx_step::Part` | `struct Part` | [products.rs](../../crates/scx-step/src/products.rs) | A product (`PRODUCT_DEFINITION` with its `PRODUCT`): a part or an assembly, defined once. |
 | `scx_step::PartShape` | `struct PartShape` | [shapes.rs](../../crates/scx-step/src/shapes.rs) | One representation of a part's shape that lists a body or a mesh, itself or through mapped items (`ProductTree::shapes`). |
@@ -142,6 +168,8 @@
 | `scx_step::PlacedCurves` | `struct PlacedCurves` | [curves.rs](../../crates/scx-step/src/curves.rs) | A use of a set of curves in a part. |
 | `scx_step::PlacedMesh` | `struct PlacedMesh` | [placed.rs](../../crates/scx-step/src/tessellated/placed.rs) | A mesh listed by the product structure, and where it is. |
 | `scx_step::ProductTree` | `struct ProductTree` | [products.rs](../../crates/scx-step/src/products.rs) | The product structure of a file: its parts, the assembly expanded into instances, every body placed, and the parts' construction geometry. |
+| `ProductTree::occurrence` | `fn occurrence(&self, placed: &PlacedBody) -> Option<Occurrence>` | [places.rs](../../crates/scx-step/src/places.rs) | Which placement `placed`, one of this tree, is. `None` where its instance is not of this tree. |
+| `ProductTree::mesh_occurrence` | `fn mesh_occurrence(&self, placed: &PlacedMesh) -> Option<Occurrence>` | [places.rs](../../crates/scx-step/src/places.rs) | Which placement of its mesh `placed`, one of this tree, is. |
 | `ProductTree::bodies_of` | `fn bodies_of(&self, instance: usize) -> impl Iterator<Item = &PlacedBody>` | [products.rs](../../crates/scx-step/src/products.rs) | The placed bodies of the instance `instance`, in order. |
 | `ProductTree::placements_of` | `fn placements_of(&self, body: u64) -> impl Iterator<Item = &PlacedBody>` | [products.rs](../../crates/scx-step/src/products.rs) | The placements of the body `body` (entity id), one per use, in order. |
 | `ProductTree::construction_of` | `fn construction_of(&self, instance: usize) -> impl Iterator<Item = (&ConstructionItem, World)>` | [products.rs](../../crates/scx-step/src/products.rs) | The construction geometry of the part of instance `instance`, in order, each with where it is in the world. |
@@ -154,6 +182,7 @@
 | `scx_step::ReadOptions` | `struct ReadOptions` | [read.rs](../../crates/scx-step/src/read.rs) | What the caller decides about a read. |
 | `ReadOptions::limiting_scan_points` | `const fn limiting_scan_points(mut self, max_points: usize) -> Self` | [read.rs](../../crates/scx-step/src/read.rs) | Limit import to `max_points` across all clouds. One that does not fit gives `TooMany`. |
 | `ReadOptions::assuming_units` | `const fn assuming_units(mut self, units: Units) -> Self` | [read.rs](../../crates/scx-step/src/read.rs) | These options, assuming `units` where a context names none. |
+| `ReadOptions::numbering_by` | `const fn numbering_by(mut self, numbering: Numbering) -> Self` | [read.rs](../../crates/scx-step/src/read.rs) | These options, numbering bodies and faces by the rule `numbering`. |
 | `ReadOptions::healing` | `const fn healing(mut self) -> Self` | [read.rs](../../crates/scx-step/src/read.rs) | These options, healing a body the import check faults (PT29). |
 | `ReadOptions::keeping_refused_as_surfaces` | `const fn keeping_refused_as_surfaces(mut self) -> Self` | [read.rs](../../crates/scx-step/src/read.rs) | These options, building a refused body as a sheet of its faces (PF1642). |
 | `ReadOptions::closing_gaps` | `const fn closing_gaps(mut self) -> Self` | [read.rs](../../crates/scx-step/src/read.rs) | These options, closing gaps through stitching (SP4). |
@@ -163,11 +192,13 @@
 | `Recognition::new` | `fn new(face: u64, surface: u64, built_on: Surface, deviation: Length) -> Self` | [import.rs](../../crates/scx-step/src/import.rs) | The record of `face` built on `built_on` where the source wrote `surface`, within `deviation`: for another front end feeding `crate::assemble` its own recognitions. |
 | `scx_step::RepairStage` | `enum RepairStage` | [repair.rs](../../crates/scx-step/src/repair.rs) | The operation whose input and output an `EdgeRepair` compares. |
 | `scx_step::Resolved` | `struct Resolved` | [units.rs](../../crates/scx-step/src/units.rs) | A representation context's units and uncertainty, with what was assumed. |
+| `scx_step::SavedFace` | `struct SavedFace` | [places.rs](../../crates/scx-step/src/places.rs) | A face number to save (`Built::saved_face`), with how many faces the file listed for the body: the numbers of pieces and walls are counted from there, so that among more or fewer faces they name something else. |
 | `scx_step::ShellPlan` | `struct ShellPlan` | [skeleton.rs](../../crates/scx-step/src/skeleton.rs) | One shell of a body. |
 | `scx_step::ShellRole` | `enum ShellRole` | [skeleton.rs](../../crates/scx-step/src/skeleton.rs) | What a shell is to its body. |
 | `scx_step::SkipReason` | `enum SkipReason` | [report.rs](../../crates/scx-step/src/report.rs) | Why a body is not in `Imported::bodies`. |
 | `scx_step::Skipped` | `struct Skipped` | [report.rs](../../crates/scx-step/src/report.rs) | A body the read dropped, and why. |
 | `scx_step::SolidOrSheet` | `enum SolidOrSheet` | [read.rs](../../crates/scx-step/src/read.rs) | Whether a body is a solid or a sheet (01: `scx-step` reads both). |
+| `scx_step::SourceFace` | `struct SourceFace` | [places.rs](../../crates/scx-step/src/places.rs) | A face the file lists, and what became of it (`Built::source_faces`). |
 | `scx_step::SourceSolid` | `struct SourceSolid` | [import.rs](../../crates/scx-step/src/import.rs) | The construction a file gives a body by (`Built::source_solid`). |
 | `scx_step::Through` | `struct Through` | [turned.rs](../../crates/scx-step/src/turned.rs) | The mapped items a body or a mesh is reached through, by what the digits of their placements leave open of where it is (`Written` says it for an occurrence). |
 | `scx_step::Unbuilt` | `struct Unbuilt` | [import.rs](../../crates/scx-step/src/import.rs) | A body read but not built. |
@@ -181,9 +212,12 @@
 | `World::placed` | `const fn placed(&self) -> Option<&Affine>` | [products.rs](../../crates/scx-step/src/products.rs) | The placement, when there is one. |
 | `scx_step::Written` | `struct Written` | [turned.rs](../../crates/scx-step/src/turned.rs) | How far a place an occurrence gives may be off by the directions of its axes: by the digits they are written with, and by the rounding of what is worked out from them. |
 | `scx_step::assemble::Assembled` | `struct Assembled` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | What an assembly says besides its body. |
+| `Assembled::wide_refusal` | `fn wide_refusal(&self, body: &Brep, findings: &Findings, work: &Budget) -> Option<BuildError>` | [build.rs](../../crates/scx-step/src/build.rs) | The refusal of the built `body` for an edge kept with a wide gap (`Self::kept_wide`), where its check at import, run on `work`, is not clean: its `findings` hold a fault or an open question. |
 | `scx_step::assemble::Assembler` | `struct Assembler<'a>` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | One body's assembly: the caller adds its vertices, edges and faces in its own order, then `finish`es it. |
 | `Assembler::new` | `fn new(doc: &'a Document, kind: SolidOrSheet, uncertainty: Uncertainty, proved_to: ProvedTo, shells: Vec<ShellSpec>, join: Option<f64>) -> Self` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | An empty assembly of a `kind` body of `shells` in `doc`, whose source states `uncertainty`, its gaps proved to `proved_to` (`ProvedTo`). |
+| `Assembler::under` | `const fn under(mut self, proofs: Proofs) -> Self` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | This assembly with its forked sites under `proofs` (row SD147): under Defer and Sample an edge's gap from a spline or procedural face (row PF5824) is left to its fitted pcurve (`Owed::StepEdgeGap`), whose bound is deferred too (row PF2830). |
 | `Assembler::within_body` | `fn within_body(mut self, outer: Extent3d) -> Self` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | This assembly as one of faces built apart from the rest of their body (a refused body's faces built alone, `build_as_surfaces`), whose vertices span `outer`: the body's size (`BuildError::GapPastBody`'s rule, and the walls step's) is taken over `outer` as well as these faces' edges, the body's, not one face's (row PF2870). |
+| `Assembler::has_spline_face` | `fn has_spline_face(&self) -> bool` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | Whether a face of the body is a spline's or a procedural surface's (where `Self::under` Defer and Sample leaves an edge's gap to the fit, row PF5824). |
 | `Assembler::allowance` | `fn allowance(&self) -> f64` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | The accuracy a gap, or a surface written as another kind, is allowed without a raise: the source's stated uncertainty, never below the document's zone. |
 | `Assembler::resolution` | `fn resolution(&self) -> Resolution` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | The document's resolution. |
 | `Assembler::vertex_of` | `fn vertex_of(&self, key: u64) -> Option<Corner>` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | The vertex already made for `key`. |
@@ -198,6 +232,7 @@
 | `Assembler::length_at_most` | `fn length_at_most(curve: &Curve, ends: [Point3; 2], limit: f64, curve_entity: u64, budget: &mut Budget, stop: &Stop) -> Option<bool>` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | Whether `curve` from the foot of `ends[0]` to that of `ends[1]` (forward round a period; either way on an open curve) is certified no longer than `limit` (mm): the feet charged to `budget`, the length settled within the pin's `SEAM_PIECE_PIECES` pieces. |
 | `Assembler::add_edge` | `fn add_edge(&mut self, spec: EdgeSpec, budget: &mut Budget, stop: &Stop) -> Result<(EdgeId, Sense)>` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | The edge `spec` gives, made now (step 1), and whether it runs the source's way. The vertices' feet are charged to `budget`. |
 | `Assembler::copy_use` | `fn copy_use(&mut self, key: u64, sense: Sense)` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | Records a use of the edge `key` in the face read next, in `sense` about that face's normal, where `key` is a copy (`add_edge`): the use bounds the copy's wedge of material. |
+| `Assembler::number_unused` | `fn number_unused(&mut self)` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | Counts a face the caller leaves out here, so that the faces given after it keep the numbers they have with it (`Built::face_numbers`). |
 | `Assembler::add_face` | `fn add_face(&mut self, spec: FaceSpec)` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | The face `spec` gives: its outer bound first where the source marks one. Face by face, this closes the face: the next face's vertices and edges are its own. |
 | `Assembler::note` | `fn note(&mut self, note: Note)` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | Records what the source's reading changed, in order with the assembly's own notes. |
 | `Assembler::recognized` | `fn recognized(&mut self, recognition: Recognition)` | [assemble.rs](../../crates/scx-step/src/assemble.rs) | Records a face built on a quadric its source wrote as another kind. |
@@ -461,10 +496,10 @@
 | `scx_step::pmi::PartOnBodies` | `struct PartOnBodies` | [pmi.rs](../../crates/scx-step/src/pmi.rs) | The PMI of one part on the imported bodies. |
 | `scx_step::pmi::PartPmi` | `struct PartPmi` | [pmi.rs](../../crates/scx-step/src/pmi.rs) | The PMI of one part of a file. |
 | `scx_step::pmi::Partial` | `struct Partial` | [losses.rs](../../crates/scx-step/src/pmi/losses.rs) | A loss of a record that was read. |
-| `scx_step::pmi::PerUnit` | `enum PerUnit` | [per_unit.rs](../../crates/scx-step/src/pmi/per_unit.rs) | The unit a tolerance's value holds for, sizes in mm, positive. |
+| `scx_step::pmi::PerUnit` | `enum PerUnit` | [per_unit.rs](../../crates/scx-step/src/pmi/per_unit.rs) | The unit a tolerance's value holds for. Sizes are positive, in mm or radians. |
 | `PerUnit::area` | `const fn area(self) -> Option<&'static str>` | [per_unit.rs](../../crates/scx-step/src/pmi/per_unit.rs) | The word of its `area_unit_type`; none for a length. |
-| `PerUnit::sizes` | `const fn sizes(self) -> (f64, Option<f64>)` | [per_unit.rs](../../crates/scx-step/src/pmi/per_unit.rs) | Its size, and a rectangle's second one. |
-| `PerUnit::of` | `fn of(area: Option<&str>, size: f64, second: Option<f64>) -> Option<Self>` | [per_unit.rs](../../crates/scx-step/src/pmi/per_unit.rs) | The unit of `area` (an `area_unit_type`, none for a length) and its sizes; none where they do not make one. |
+| `PerUnit::sizes` | `const fn sizes(self) -> (f64, Option<f64>)` | [per_unit.rs](../../crates/scx-step/src/pmi/per_unit.rs) | The sizes in attribute order, each in mm or radians as named by the variant. |
+| `PerUnit::of` | `fn of(area: Option<&str>, size: f64, second: Option<f64>) -> Option<Self>` | [per_unit.rs](../../crates/scx-step/src/pmi/per_unit.rs) | The unit of `area` (an `area_unit_type`, none for a length) given only lengths in mm. For an area with angles, use the cylindrical or spherical variant directly. |
 | `scx_step::pmi::Placements` | `struct Placements` | [dimension.rs](../../crates/scx-step/src/pmi/dimension.rs) | Where the two ends of a distance or an angle in an assembly are (RP 4.1 §9.3.4). |
 | `scx_step::pmi::Pmi` | `struct Pmi<I>` | [part.rs](../../crates/scx-step/src/pmi/part.rs) | The semantic PMI of one part. |
 | `Pmi::counts` | `fn counts(&self) -> [(Count, u64); 7]` | [counts.rs](../../crates/scx-step/src/pmi/counts.rs) | Each count of `Count::WRITTEN` of these records. |
@@ -899,7 +934,7 @@
 | `scx_step::MAX_PLACED` | `const MAX_PLACED: usize` | [products.rs](../../crates/scx-step/src/products.rs) | The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which its kernel walk stops at, "more than 10000 bodies: the rest are left out"). |
 | `scx_step::MAX_TREE_DEPTH` | `const MAX_TREE_DEPTH: usize` | [tree.rs](../../crates/scx-step/src/solids/tree.rs) | Most operations and copies of a tree that are each done on what the one before gives, operations of one kind that are done as one counted once. |
 | `scx_step::MAX_TREE_NODES` | `const MAX_TREE_NODES: usize` | [tree.rs](../../crates/scx-step/src/solids/tree.rs) | Most nodes read of one tree, each counted once however many are made of it. |
-| `scx_step::MAX_TREE_WORK` | `const MAX_TREE_WORK: u64` | [tree.rs](../../crates/scx-step/src/solids/tree.rs) | Most work of the operations and copies of one tree together, in the units of `Budget`, where the caller's budget leaves as much. 5,000 holes drilled one after another take half of it. |
+| `scx_step::MAX_TREE_WORK` | `const MAX_TREE_WORK: u64` | [tree.rs](../../crates/scx-step/src/solids/tree.rs) | Most work of the operations and copies of one tree together, in the units of `Budget`, where the caller's budget leaves as much. |
 | `scx_step::MAX_UNUSED` | `const MAX_UNUSED: usize` | [unused.rs](../../crates/scx-step/src/unused.rs) | The most groups an import names; past it, `ImportWarning::UnusedInAll` gives the totals. |
 | `scx_step::callouts::MAX_CALLOUTS` | `const MAX_CALLOUTS: usize` | [callouts.rs](../../crates/scx-step/src/callouts.rs) | Most callouts of one file that are read, by entity id; the rest are listed. |
 | `scx_step::callouts::MAX_DEPTH` | `const MAX_DEPTH: usize` | [callouts.rs](../../crates/scx-step/src/callouts.rs) | Deepest a composite curve, or a set of tessellated sets, is followed into its parts. |
@@ -974,10 +1009,14 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::AreaFault` | `AreaFault` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::AsSurfaces` | `AsSurfaces` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::AssumedUnits` | `AssumedUnits` | [report.rs](../../crates/scx-step/src/report.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::Became` | `Became` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Blocked` | `Blocked` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::BodiesCut` | `BodiesCut` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::BodyPlacement` | `BodyPlacement` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::BodySource` | `BodySource` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::BuildError` | `BuildError` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Built` | `Built` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::BuiltBodies` | `BuiltBodies` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::ClosedModels` | `ClosedModels` | [read.rs](../../crates/scx-step/src/read.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::ConstructionItem` | `ConstructionItem` | [construction.rs](../../crates/scx-step/src/construction.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::ConstructionKind` | `ConstructionKind` | [construction.rs](../../crates/scx-step/src/construction.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
@@ -990,7 +1029,9 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::EdgeReference` | `EdgeReference` | [repair.rs](../../crates/scx-step/src/repair.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::EdgeRepair` | `EdgeRepair` | [repair.rs](../../crates/scx-step/src/repair.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Executor` | [`scx-algo`](scx-algo.md) `Executor` | [executor.rs](../../crates/scx-algo/src/executor.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::FaceOrigin` | `FaceOrigin` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::FacePlan` | `FacePlan` | [skeleton.rs](../../crates/scx-step/src/skeleton.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::FoundFace` | `FoundFace` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::FreeCurve` | `FreeCurve` | [curves.rs](../../crates/scx-step/src/curves.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::FreePoint` | `FreePoint` | [curves.rs](../../crates/scx-step/src/curves.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::GapKind` | `GapKind` | [report.rs](../../crates/scx-step/src/report.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
@@ -1016,9 +1057,12 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::MAX_TREE_NODES` | `MAX_TREE_NODES` | [tree.rs](../../crates/scx-step/src/solids/tree.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::MAX_TREE_WORK` | `MAX_TREE_WORK` | [tree.rs](../../crates/scx-step/src/solids/tree.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::MAX_UNUSED` | `MAX_UNUSED` | [unused.rs](../../crates/scx-step/src/unused.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::Made` | `Made` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::MappedFault` | `MappedFault` | [report.rs](../../crates/scx-step/src/report.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::MissingUnits` | [`scx-p21`](scx-p21.md) `MissingUnits` | [units.rs](../../crates/scx-p21/src/units.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Note` | `Note` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::Numbering` | `Numbering` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::Occurrence` | `Occurrence` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::OldPlaces` | `OldPlaces` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Part` | `Part` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::PartShape` | `PartShape` | [shapes.rs](../../crates/scx-step/src/shapes.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
@@ -1032,11 +1076,13 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::Recognition` | `Recognition` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::RepairStage` | `RepairStage` | [repair.rs](../../crates/scx-step/src/repair.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Resolved` | `Resolved` | [units.rs](../../crates/scx-step/src/units.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::SavedFace` | `SavedFace` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::ShellPlan` | `ShellPlan` | [skeleton.rs](../../crates/scx-step/src/skeleton.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::ShellRole` | `ShellRole` | [skeleton.rs](../../crates/scx-step/src/skeleton.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::SkipReason` | `SkipReason` | [report.rs](../../crates/scx-step/src/report.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Skipped` | `Skipped` | [report.rs](../../crates/scx-step/src/report.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::SolidOrSheet` | `SolidOrSheet` | [read.rs](../../crates/scx-step/src/read.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::SourceFace` | `SourceFace` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::SourceSolid` | `SourceSolid` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::StepError` | `StepError` | [error.rs](../../crates/scx-step/src/error.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Through` | `Through` | [turned.rs](../../crates/scx-step/src/turned.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
@@ -1057,6 +1103,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::attributes::Value` | `Value` | [value.rs](../../crates/scx-step/src/attributes/value.rs) | [attributes.rs](../../crates/scx-step/src/attributes.rs) |
 | `scx_step::build` | `build` | [build.rs](../../crates/scx-step/src/build.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::build_as_surfaces` | `build_as_surfaces` | [build.rs](../../crates/scx-step/src/build.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::build_bodies` | `build_bodies` | [build.rs](../../crates/scx-step/src/build.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::build_body` | `build_body` | [build.rs](../../crates/scx-step/src/build.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::build_closing_gaps` | `build_closing_gaps` | [build.rs](../../crates/scx-step/src/build.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::callouts::Arc` | `Arc` | [strokes.rs](../../crates/scx-step/src/callouts/strokes.rs) | [callouts.rs](../../crates/scx-step/src/callouts.rs) |

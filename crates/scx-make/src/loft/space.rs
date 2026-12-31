@@ -89,6 +89,7 @@ use super::guide::{
     smooth_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::HeldSections;
+use super::rail_turns::{Along, COARSE};
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, centroid_by, direction_at, in_slab,
     loft_side, may_straddle, met_on, one_way, owe_choices, section_normals, slab_between,
@@ -145,7 +146,15 @@ pub fn loft_rails_space(
     ends: SpaceEnds,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SpaceLoft>, MakeError> {
-    loft_rails_space_by(sections, rails, fit, tolerance, ends, LoftRules::new(), cx)
+    loft_rails_space_by(
+        sections,
+        rails,
+        fit,
+        tolerance,
+        ends,
+        LoftRules::as_saved(),
+        cx,
+    )
 }
 
 /// [`loft_rails_space`] by `rules`: [`LoftRules::weighted_spacing`] spaces its wires and
@@ -164,6 +173,7 @@ pub fn loft_rails_space_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SpaceLoft>, MakeError> {
+    rules.check()?;
     let mut budget = cx.budget();
     let doc = *cx.doc;
     let made = held(
@@ -207,7 +217,7 @@ pub struct SpaceLoft {
     pub skin: SpaceSkin,
     /// How it was made and proved.
     pub certificate: LoftCertificate,
-    /// The sections of a tube along one rail that may stand across a corner of it, run through smooth
+    /// The sections along one rail that may stand across a corner of it, run through smooth
     /// ([`SectionMayStraddleCorner`](scx_brep::op::WarningKind::SectionMayStraddleCorner)).
     pub warnings: Vec<Warning>,
 }
@@ -413,7 +423,7 @@ fn held(
     // certificate (`through`).
     // perf: only for sections not already on one knot vector: their lengths, and each knot's
     // removal tried once.
-    let Unified { curves, moved } = unify_column(&curves)?;
+    let Unified { mut curves, moved } = unify_column(&curves)?;
     if ends == SpaceEnds::Capped {
         let last = sections.len() - 1;
         let no_cap = [0, last]
@@ -486,6 +496,8 @@ fn held(
     )?;
     let planes: Vec<Option<Vec3>> = drawn.iter().map(|p| p.map(|(_, n)| n)).collect();
     let normals = section_normals(&planes, |k| direction_at(&plain, &v, k))?;
+    let mut planes = planes;
+    let mut normals = normals;
     let any_space = sections.iter().any(|s| s.plane.is_none());
     let reach = Reach::new(res, tolerance);
     let mut anchors = Vec::with_capacity(rails.len());
@@ -587,25 +599,97 @@ fn held(
             a.u = (a.u - s).rem_euclid(1.0);
         }
     }
-    // A tube turns a corner where a rail does, and so do its plain rows ([`guide`](super::guide)).
+    // Where the one rail turns between two sections, sections are laid in ([`rail_turns`](super::rail_turns)).
+    let mut v = v;
+    let mut rows = None;
+    if let ([rail], [per]) = (rails, anchors.as_mut_slice()) {
+        let met: Vec<f64> = per.iter().map(|a| a.t).collect();
+        let tol = tolerance.length().mm();
+        if any_lean(&normals) {
+            let middles = middles(&curves, budget, stop)?;
+            if let Some(refusal) = wide_step(rail, &met, &normals, &middles, tol, budget, stop)? {
+                return Err(LoftError::Refused(refusal).into());
+            }
+        }
+        if !rules.weighted_spacing {
+            rows = Along {
+                rail,
+                met: &met,
+                planes: &planes,
+                curves: &compatible,
+                tol,
+                res,
+                up: None,
+            }
+            .rows(budget, stop)?;
+        }
+        if let Some(found) = &rows {
+            compatible = found.curves(&compatible)?;
+            for (k, laid) in found.laid() {
+                let c = compatible
+                    .curve(*k)
+                    .ok_or(LoftError::Defect(LoftDefect::Matching))?;
+                let point = point_at(rail, laid.t)?;
+                let foot = nearest(&Curve::Nurbs(Arc::new(c.clone())), point, budget, stop)?;
+                let hit = Hit {
+                    t: laid.t,
+                    point,
+                    foot,
+                };
+                let foot = if closed {
+                    on_seam(&c, &hit, res)?
+                } else {
+                    foot
+                };
+                reach
+                    .meet(0, *k, foot.distance)
+                    .map_err(|e| found.named(e))?;
+                let k = (*k).min(per.len());
+                per.insert(
+                    k,
+                    Anchor {
+                        t: laid.t,
+                        u: foot.at,
+                        on: foot.point,
+                        nudge: foot.point - point,
+                    },
+                );
+                planes.insert(k, Some(laid.normal));
+                normals.insert(k, laid.normal);
+                curves.insert(k, c);
+            }
+            v = chord_lengths(&compatible, false, rules, stop)?;
+            plain = skin_of(&compatible, &v, &[])?.surface;
+        }
+    }
+    let through = |e: LoftError| match &rows {
+        Some(rows) => rows.named(e),
+        None => e,
+    };
+    // A tube turns a corner where a rail does, and so do its plain rows ([`guide`](super::guide)). Those of a
+    // sheet that goes round with its one rail do too, though its one face runs smooth through the stations
+    // beside the corner: smooth themselves, they bow the straight runs up to it.
+    let turns = closed || (rails.len() == 1 && any_lean(&normals) && !rules.weighted_spacing);
     let mut shares = Vec::new();
     let mut warnings = Vec::new();
-    if closed {
+    if turns {
         let met = |rail: usize, k: usize| anchors.get(rail)?.get(k).map(|a: &Anchor| a.t);
         let tol = tolerance.length().mm();
-        shares = turned_sections(rails, v.len(), met, tol, budget, stop)?;
+        shares = turned_sections(rails, rows.as_ref(), v.len(), met, tol, budget, stop)?;
         if let ([rail], [met]) = (rails, anchors.as_slice()) {
             let met: Vec<f64> = met.iter().map(|a| a.t).collect();
             if any_lean(&normals) {
                 let middles = middles(&curves, budget, stop)?;
-                let step = wide_step(rail, &met, &normals, &middles, tol, budget, stop)?;
-                if let Some(refusal) = step {
-                    return Err(LoftError::Refused(refusal).into());
-                }
                 let turned: Vec<usize> = shares.iter().map(|&(k, _)| k).collect();
-                let smooth =
-                    smooth_corners(rail, &met, &normals, &middles, &turned, tol, budget, stop)?;
-                warnings.extend(smooth.into_iter().map(may_straddle));
+                let shown = if rows.is_some() { COARSE * tol } else { tol };
+                let smooth = smooth_corners(
+                    rail, &met, &normals, &middles, &turned, tol, shown, budget, stop,
+                )?;
+                let named = smooth.into_iter().filter_map(|k| match &rows {
+                    Some(rows) => rows.section(k),
+                    None => Some(k),
+                });
+                warnings.extend(named.map(may_straddle));
             }
         }
         if !shares.is_empty() {
@@ -613,18 +697,26 @@ fn held(
         }
     }
     // Equal neighbours keep their shape between them ([`held`](super::held)).
+    let legs = rows.as_ref().map_or(Vec::new(), |r| r.legs().to_vec());
     let keeps = if rules.weighted_spacing {
         None // they are held by the spacing along the rails
     } else {
-        HeldSections::of(&compatible, &v, &shares, budget, stop)?
+        HeldSections::of(&compatible, &v, &shares, &legs, budget, stop)?
     };
     if let Some(keeps) = &keeps {
         plain = keeps.plain(&compatible, &v, budget, stop)?.surface;
     }
     let corners = match (rails, anchors.as_slice()) {
-        ([rail], [met]) if closed => {
+        ([rail], [met]) if turns => {
             let met: Vec<f64> = met.iter().map(|a| a.t).collect();
-            rail_corners(rail, &met, tolerance.length().mm(), budget, stop)?
+            rail_corners(
+                rail,
+                rows.as_ref(),
+                &met,
+                tolerance.length().mm(),
+                budget,
+                stop,
+            )?
         }
         _ => Vec::new(),
     };
@@ -637,6 +729,8 @@ fn held(
         Parts {
             drawn: planes.iter().map(Option::is_some).collect(),
             corners,
+            turned: (rows.is_some() || turns && !closed).then(|| shares.clone()),
+            legs,
             rails,
             crossed,
             plain,
@@ -646,7 +740,7 @@ fn held(
             fit,
             pieces: 1,
             closed,
-            sections: sections.len(),
+            sections: v.len(),
             res,
             within: reach.within,
             held,
@@ -657,7 +751,8 @@ fn held(
         &lay,
         budget,
         stop,
-    )?;
+    )
+    .map_err(through)?;
     let count = v.len();
     let mut start = Vec::with_capacity(count);
     for (k, &vk) in v.iter().enumerate() {
@@ -704,7 +799,17 @@ fn held(
         rules.weighted_spacing.then_some(&spacing),
         budget,
         stop,
-    )?;
+    )
+    .map_err(through)?;
+    if let Some(rows) = &rows {
+        let given = |k: usize| rows.section(k).is_some();
+        done.sections = core::mem::take(&mut done.sections)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(k, v)| given(k).then_some(v))
+            .collect();
+        // (what is held was read before any section was laid in: it names those given)
+    }
     if moved > 0.0 {
         done.skinned.through = (done.skinned.through + moved).next_up();
     }

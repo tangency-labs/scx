@@ -21,7 +21,8 @@ use scx_boolean::{
     BooleanDefect, BooleanError, BooleanOp, NoItems, Tool, boolean, boolean_all, split,
 };
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
@@ -50,7 +51,11 @@ pub const MAX_TREE_NODES: usize = 10_000;
 pub const MAX_TREE_DEPTH: usize = 1_000;
 /// Most work of the operations and copies of one tree together, in the units of [`Budget`], where the caller's
 /// budget leaves as much. 5,000 holes drilled one after another take half of it.
+/// The control points of copied solids are charged to the caller's budget alone, four units each.
 pub const MAX_TREE_WORK: u64 = 200_000_000;
+/// What a control point of a copied solid is charged, in the units of [`Budget`]: one for each of its
+/// numbers and its weight.
+const POINT: u64 = 4;
 /// Most nodes of a file's trees that are read again for a further tree, after the first read of each;
 /// with what the lists that solids are made of have, each time after the first that one is read, in the
 /// same tree too ([`Count::list`]). So a file's trees hold no more than so many entries that it does not
@@ -594,6 +599,14 @@ impl Left<'_> {
         self.all.charge(work)?;
         self.operations.charge(work)
     }
+
+    /// Charges a copy of `body` before it is made: a unit for each face and each edge to both, and
+    /// [`POINT`] for each control point to the build's budget alone. So a larger budget lets every
+    /// copy through that its faces and edges do.
+    fn charge_copy(&mut self, body: &Brep) -> Result<(), Exhausted> {
+        self.charge((body.faces().len() + body.edges().len()) as u64)?;
+        self.all.charge(own_points(body).saturating_mul(POINT))
+    }
 }
 
 /// What a node of a tree is once it is built.
@@ -669,9 +682,7 @@ pub(super) fn build(
             }
             What::Copy(by, of) => match held.get(of).and_then(Option::as_ref) {
                 Some(Space::Body(body)) => {
-                    let work = body.faces().len() + body.edges().len();
-                    let work = u64::try_from(work).unwrap_or(u64::MAX);
-                    left.charge(work)
+                    left.charge_copy(body)
                         .map_err(|e| of_boolean(entity, e.into()))?;
                     let made = copy(body, &by, *cx.doc);
                     Some(Space::Body(
@@ -764,6 +775,29 @@ fn half_space(side: &Side, cx: &Cx<'_>, budget: &mut Budget) -> Result<Space, Bu
     };
     let made = surface(&side.surface, &mut rec).map_err(|why| why.at(side.entity))?;
     Ok(Space::Half(made.0, side.behind))
+}
+
+/// The control points of the surfaces and curves of `body`, those of its curves on faces too: a copy
+/// has all of them for itself.
+fn own_points(body: &Brep) -> u64 {
+    let faces = body.faces().map(|f| {
+        let own = match f.surface() {
+            Surface::Nurbs(n) => n.points().points().len(),
+            // The curve it is made of has fewer than its net.
+            Surface::Procedural(p) => p.net().points().points().len(),
+            _ => 0,
+        };
+        let uses = f.uses().map(|u| u.geom().stored_points());
+        uses.fold(own as u64, u64::saturating_add)
+    });
+    let edges = body.edges().map(|e| match e.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } => n.points().len() as u64,
+        _ => 0,
+    });
+    faces.chain(edges).fold(0, u64::saturating_add)
 }
 
 /// `body` moved by `by`, which may mirror and scale it.
@@ -1027,6 +1061,185 @@ mod tests {
         let short = Err(BooleanError::Exhausted { limit: 6 });
         assert_eq!(done(6, 7), short);
         assert_eq!(done(7, 6), short);
+    }
+
+    /// A block 10 by 10 whose top is a net of `n` by `n` points of `z = 10 + x y / 20`, in a file whose
+    /// solid `#1` is the union of the block and a copy of it beside it.
+    fn roofed_and_copy(n: usize) -> String {
+        let mut text = String::from(
+            "#1=BOOLEAN_RESULT('',.UNION.,#2,#3);\n#3=SOLID_REPLICA('',#2,#4);
+#4=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#5,1.,$);\n#5=CARTESIAN_POINT('',(20.,0.,0.));\n",
+        );
+        let mut next = 10;
+        let mut add = |record: String| {
+            next += 1;
+            writeln!(text, "#{next}={record};").unwrap();
+            next
+        };
+        let refs = |ids: &[usize]| {
+            let ids: Vec<String> = ids.iter().map(|i| format!("#{i}")).collect();
+            ids.join(",")
+        };
+        let z = |x: f64, y: f64| 10.0 + x * y / 20.0;
+        let point = |p: [f64; 3]| format!("CARTESIAN_POINT('',({:?},{:?},{:?}))", p[0], p[1], p[2]);
+        let direction = |d: [f64; 3]| format!("DIRECTION('',({:?},{:?},{:?}))", d[0], d[1], d[2]);
+        let step = |i: usize| 10.0 * i as f64 / (n - 1) as f64;
+        // Degree 1 both ways: the points lie on the surface, which is straight along x and along y.
+        let rows: Vec<String> = (0..n)
+            .map(|i| {
+                let row: Vec<usize> = (0..n)
+                    .map(|j| add(point([step(i), step(j), z(step(i), step(j))])))
+                    .collect();
+                format!("({})", refs(&row))
+            })
+            .collect();
+        let multiplicities: Vec<&str> = (0..n)
+            .map(|i| if i == 0 || i == n - 1 { "2" } else { "1" })
+            .collect();
+        let knots: Vec<String> = (0..n).map(|i| format!("{:?}", step(i))).collect();
+        let (m, k) = (multiplicities.join(","), knots.join(","));
+        let roof = add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,({m}),({m}),({k}),({k}),.UNSPECIFIED.)",
+            rows.join(",")
+        ));
+        let corners: Vec<[f64; 3]> = (0..8)
+            .map(|c| {
+                let (x, y) = (10.0 * f64::from(c & 1), 10.0 * f64::from(c >> 1 & 1));
+                [x, y, if c < 4 { 0.0 } else { z(x, y) }]
+            })
+            .collect();
+        let vertices: Vec<usize> = corners
+            .iter()
+            .map(|p| {
+                let p = add(point(*p));
+                add(format!("VERTEX_POINT('',#{p})"))
+            })
+            .collect();
+        let mut edges: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut faces = Vec::new();
+        // Each face by its corners in order about its outward normal, with that and a direction in it.
+        for (ring, plane) in [
+            ([4, 5, 7, 6], None),
+            ([0, 2, 3, 1], Some(([0.0, 0.0, -1.0], [1.0, 0.0, 0.0]))),
+            ([0, 1, 5, 4], Some(([0.0, -1.0, 0.0], [1.0, 0.0, 0.0]))),
+            ([2, 6, 7, 3], Some(([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]))),
+            ([0, 4, 6, 2], Some(([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))),
+            ([1, 3, 7, 5], Some(([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))),
+        ] {
+            let mut bound = Vec::new();
+            for (i, &from) in ring.iter().enumerate() {
+                let to = ring[(i + 1) % 4];
+                let (a, b) = (from.min(to), from.max(to));
+                let edge = *edges.entry((a, b)).or_insert_with(|| {
+                    let (p, q) = (corners[a], corners[b]);
+                    let along = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+                    let (p, d) = (add(point(p)), add(direction(along)));
+                    let v = add(format!("VECTOR('',#{d},1.)"));
+                    let line = add(format!("LINE('',#{p},#{v})"));
+                    let (a, b) = (vertices[a], vertices[b]);
+                    add(format!("EDGE_CURVE('',#{a},#{b},#{line},.T.)"))
+                });
+                let sense = if from < to { ".T." } else { ".F." };
+                bound.push(add(format!("ORIENTED_EDGE('',*,*,#{edge},{sense})")));
+            }
+            let surface = plane.map_or(roof, |(normal, along)| {
+                let (o, n, x) = (
+                    add(point(corners[ring[0]])),
+                    add(direction(normal)),
+                    add(direction(along)),
+                );
+                let at = add(format!("AXIS2_PLACEMENT_3D('',#{o},#{n},#{x})"));
+                add(format!("PLANE('',#{at})"))
+            });
+            let ring = add(format!("EDGE_LOOP('',({}))", refs(&bound)));
+            let bound = add(format!("FACE_OUTER_BOUND('',#{ring},.T.)"));
+            faces.push(add(format!("ADVANCED_FACE('',(#{bound}),#{surface},.T.)")));
+        }
+        let shell = add(format!("CLOSED_SHELL('',({}))", refs(&faces)));
+        text + &format!("#2=MANIFOLD_SOLID_BREP('',#{shell});\n")
+    }
+
+    /// A copy is charged for the control points it has, not for its faces and edges alone, and is
+    /// refused as out of budget where they do not fit.
+    #[test]
+    fn a_copy_is_charged_for_its_points() {
+        const N: usize = 40;
+        let (text, of) = block();
+        let (head, tail) = text.rsplit_once("ENDSEC;").unwrap();
+        // The numbers of the block's own file are not used again.
+        let renumbered = roofed_and_copy(N).replace('#', "#9000");
+        let ex = scx_p21::parse(&format!("{head}{renumbered}ENDSEC;{tail}"));
+        let ex = ex.unwrap().exchange;
+        let body = ImportedBody {
+            entity: 90_001,
+            ..of
+        };
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let by_faces: ByFaces = |ex, body, cx, _| crate::build(ex, body, cx);
+        let mut made = |limit: u64| {
+            let tree = read_again(&ex, &body, &|| false, &mut Budget::unlimited()).unwrap();
+            let mut work = Budget::new(limit);
+            let made = build(&ex, &body, tree, by_faces, &mut cx, &mut work);
+            (made.map(|(body, _)| body), work.used())
+        };
+        let (both, used) = made(u64::MAX);
+        let both = both.unwrap();
+        assert_eq!(both.faces().len(), 12);
+        let points = POINT * (N * N) as u64;
+        assert!(used >= points);
+        assert_eq!(made(used).0.unwrap().faces().len(), 12);
+        assert_eq!(made(used - 1).0.unwrap_err().kind(), ErrorKind::Exhausted);
+        let why = made(points / 2).0.unwrap_err();
+        assert_eq!(why.kind(), ErrorKind::Exhausted, "{why}");
+        assert!(
+            matches!(why, BuildError::Tree { entity: 90_003, .. }),
+            "{why:?}"
+        );
+    }
+
+    /// The control points of a copy count for the build's budget and not for the limit of a tree's
+    /// own, which no budget lifts. What the faces and edges are charged counts for both.
+    #[test]
+    fn the_points_of_a_copy_are_paid_by_the_budget_alone() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (text, of) = block();
+        let (head, tail) = text.rsplit_once("ENDSEC;").unwrap();
+        let roofed = roofed_and_copy(12).replace('#', "#9000");
+        let ex = scx_p21::parse(&format!("{head}{roofed}ENDSEC;{tail}"));
+        let ex = ex.unwrap().exchange;
+        let entity = 90_001;
+        let body = ImportedBody { entity, ..of };
+        let tree = read_again(&ex, &body, &|| false, &mut Budget::unlimited()).unwrap();
+        let by_faces: ByFaces = |ex, body, cx, _| crate::build(ex, body, cx);
+        let made = build(
+            &ex,
+            &body,
+            tree,
+            by_faces,
+            &mut cx,
+            &mut Budget::unlimited(),
+        );
+        let body = made.unwrap().0;
+        let counted = (body.faces().len() + body.edges().len()) as u64;
+        let points = own_points(&body);
+        assert!(points >= 2 * 12 * 12);
+        let charged = |all: u64, operations: u64| {
+            let mut all = Budget::new(all);
+            let mut left = Left {
+                all: &mut all,
+                operations: Budget::new(operations),
+            };
+            let done = left.charge_copy(&body).is_ok();
+            (done, left.operations.used())
+        };
+        let whole = counted + POINT * points;
+        assert_eq!(charged(whole, counted), (true, counted));
+        assert!(!charged(whole - 1, counted).0);
+        assert!(!charged(whole, counted - 1).0);
     }
 
     /// A file of one block, and the block read of it.

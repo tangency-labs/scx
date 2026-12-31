@@ -559,6 +559,7 @@ fn named(
                 .iter()
                 .min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)))?;
             Some(MadeFace {
+                wedge: None,
                 face: *face,
                 edge,
                 chain,

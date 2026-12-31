@@ -1129,6 +1129,7 @@ impl fmt::Display for BooleanError {
                     write!(f, "{face} cannot be turned to agree with the facing face")
                 }
                 SplitRefusal::DoesNotDivide => f.write_str("the sheet does not divide the body"),
+                SplitRefusal::NotCarried(why) => write!(f, "{why}"),
                 SplitRefusal::NoFaces => f.write_str("no face to split was asked"),
                 SplitRefusal::NoTools => f.write_str("no tool to split faces with was given"),
                 SplitRefusal::NotBodyFace(face) => write!(f, "{face} is not a face of the body"),

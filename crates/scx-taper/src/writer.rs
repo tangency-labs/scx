@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord, RegionId,
-    ShellId, ShellRecord, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, Fin, LoopRecord,
+    RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_make::Defect;
@@ -134,6 +134,41 @@ impl<'d> Writer<'d> {
             .add_face(FaceRecord::new(surface, self.sides, loops))?)
     }
 
+    /// The vertices a use runs from and to.
+    pub(crate) fn ends(&self, u: (EdgeId, Sense)) -> Result<[VertexId; 2], TaperError> {
+        let &[a, b] = self
+            .ends
+            .get(&u.0)
+            .ok_or(TaperError::Defect(TaperDefect::Plan))?;
+        Ok(if u.1 == Sense::Forward {
+            [a, b]
+        } else {
+            [b, a]
+        })
+    }
+
+    /// Puts the fins of `edge` in the radial order `order`, each of them once: an order the
+    /// caller has from the region.
+    pub(crate) fn set_fins(&mut self, edge: EdgeId, order: Vec<Fin>) -> Result<(), TaperError> {
+        let defect = TaperError::Defect(TaperDefect::Plan);
+        let Some(adj) = self.draft.adjacency_mut(edge) else {
+            return Err(defect);
+        };
+        let sorted = |fins: &[Fin]| {
+            let mut keys: Vec<_> = fins
+                .iter()
+                .map(|f| (f.face, f.sense == Sense::Forward))
+                .collect();
+            keys.sort_unstable();
+            keys
+        };
+        if sorted(&adj.fins) != sorted(&order) {
+            return Err(defect);
+        }
+        adj.fins = order;
+        Ok(())
+    }
+
     /// Removes a face written before (its bands joined into another).
     pub(crate) fn remove_face(&mut self, f: FaceId) {
         self.draft.remove_face(f);
@@ -161,20 +196,15 @@ impl<'d> Writer<'d> {
         }
     }
 
-    /// `uses` chained into closed loops, each use starting where the one before ends.
+    /// `uses` chained into closed loops, each use starting where the one before ends. An edge of
+    /// `slits` that the face has on both sides ends in it: the loop goes along it and back.
     pub(crate) fn chain(
         &self,
         uses: &[(EdgeId, Sense)],
+        slits: &BTreeSet<EdgeId>,
     ) -> Result<Vec<Vec<(EdgeId, Sense)>>, TaperError> {
         let defect = || TaperError::Defect(TaperDefect::Plan);
-        let ends = |u: &(EdgeId, Sense)| -> Option<[VertexId; 2]> {
-            let [a, b] = *self.ends.get(&u.0)?;
-            Some(if u.1 == Sense::Forward {
-                [a, b]
-            } else {
-                [b, a]
-            })
-        };
+        let ends = |u: &(EdgeId, Sense)| self.ends(*u).ok();
         let mut from: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
         for (i, u) in uses.iter().enumerate() {
             from.entry(ends(u).ok_or_else(defect)?[0])
@@ -209,10 +239,14 @@ impl<'d> Writer<'d> {
                         .filter(|&j| !used.get(j).copied().unwrap_or(true))
                         .collect()
                 });
-                let next = free
-                    .iter()
-                    .copied()
-                    .find(|&j| uses.get(j).is_some_and(|w| w.0 != u.0))
+                let on = |slit: bool| {
+                    free.iter().copied().find(|&j| {
+                        uses.get(j)
+                            .is_some_and(|w| w.0 != u.0 && (!slit || slits.contains(&w.0)))
+                    })
+                };
+                let next = on(true)
+                    .or_else(|| on(false))
                     .or_else(|| free.first().copied());
                 match next {
                     Some(j) => k = j,

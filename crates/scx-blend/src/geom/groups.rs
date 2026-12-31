@@ -159,7 +159,7 @@ fn owed_at(faces: &[EndSlots], owes: &[EndOwes]) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn shared(
     body: &Brep,
-    chain: usize,
+    (chain, pinched): (usize, &[VertexId]),
     items: &mut [Item<'_>],
     tol: f64,
     fit: NetFit,
@@ -171,7 +171,7 @@ pub(super) fn shared(
     // the groups `Blend::exact` proves lie on one plane first (row PF2540): each member on
     // that plane, no net
     let planes: Vec<Option<Plane>> = items.iter().map(plane_of).collect();
-    for (k, path) in paths(body, items, usize::MAX, |i| {
+    for (k, path) in paths(body, items, (usize::MAX, pinched), |i| {
         planes.get(i).copied().flatten().is_some()
     })
     .into_iter()
@@ -189,7 +189,7 @@ pub(super) fn shared(
     let free =
         |i: usize| !taken.get(i).copied().unwrap_or(true) && items.get(i).is_some_and(eligible);
     // a ring on one net keeps one seam, however many its supports have (row PF7158)
-    for path in paths(body, items, 1, free)
+    for path in paths(body, items, (1, pinched), free)
         .into_iter()
         .filter_map(|p| led_by_radial(body, items, p, tol))
     {
@@ -431,11 +431,13 @@ type Links = Vec<[Option<(usize, usize, bool)>; 2]>;
 /// one end of its path, two members or more. A group joins its members across a Join on a
 /// support's seam too (row `PF2703`, [`on_a_seam`]), except a group that closes on itself: it
 /// is cut at its seam Joins (`cuts` of them at most), where its closed face keeps its seam (a
-/// ring with none is no group, as before).
+/// ring with none is no group, as before). None joins its members at a vertex of `pinched`: a wall
+/// takes the blend's whole width there, so its faces end at it, and a ring open there runs on over
+/// the seams.
 fn paths(
     body: &Brep,
     items: &[Item<'_>],
-    cuts: usize,
+    (cuts, pinched): (usize, &[VertexId]),
     admit: impl Fn(usize) -> bool,
 ) -> Vec<Vec<Member>> {
     // each Join end of an admitted item, by its vertex and the item's supports
@@ -445,7 +447,9 @@ fn paths(
             continue;
         }
         for (end, e) in it.ready.ends.iter().enumerate() {
-            if let EndAt::Join(v, _) = e {
+            if let EndAt::Join(v, _) = e
+                && !pinched.contains(v)
+            {
                 let [a, b] = it.run.faces();
                 at.entry((*v, [a.min(b), a.max(b)]))
                     .or_default()
@@ -577,7 +581,7 @@ pub(super) struct Grouped {
 /// and its Join, and is built as it always was.
 pub(super) fn rounds(
     body: &Brep,
-    chain: usize,
+    (chain, pinched): (usize, &[VertexId]),
     items: &mut [Item<'_>],
     built: &[Option<BlendFace>],
     tol: f64,
@@ -601,7 +605,7 @@ pub(super) fn rounds(
     if forms.iter().flatten().count() < 2 {
         return out;
     }
-    let paths = paths(body, items, 1, |i| {
+    let paths = paths(body, items, (1, pinched), |i| {
         forms.get(i).is_some_and(Option::is_some)
     });
     let allowed = tol.min(JOINT * res.zone().mm());

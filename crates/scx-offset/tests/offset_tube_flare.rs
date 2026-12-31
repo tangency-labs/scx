@@ -123,9 +123,11 @@ fn flare() -> Brep {
         Section::new(at_y(-80.0), rounded(TUBE)),
         Section::new(at_y(-150.0), rounded(FLARE)),
     ];
-    with_cx(|cx| scx_make::loft::loft_piecewise(&sections, cx))
-        .unwrap()
-        .body
+    with_cx(|cx| {
+        scx_make::loft::loft_piecewise(&sections, scx_make::loft::LoftRules::as_saved(), cx)
+    })
+    .unwrap()
+    .body
 }
 
 fn tube() -> Brep {

@@ -313,6 +313,7 @@ pub(super) fn option_f(
         for f in done.body.faces() {
             if let Some((_, blend)) = surfaces.iter().find(|(s, _)| s == f.surface()) {
                 made.push(MadeFace {
+                    wedge: None,
                     face: f.id(),
                     edge,
                     chain: 0,

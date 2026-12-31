@@ -4,6 +4,7 @@
 
 mod at_the_resolution;
 mod boss_pin_tangent;
+mod carried;
 mod check_budget;
 mod check_feature;
 mod check_record;
@@ -14,6 +15,7 @@ mod curve_shape;
 mod edge_twins;
 mod faces_cross;
 mod faces_cross_balls;
+mod faces_cross_bead_tip;
 mod faces_cross_beside;
 mod faces_cross_curved_joint;
 mod faces_cross_far_end;

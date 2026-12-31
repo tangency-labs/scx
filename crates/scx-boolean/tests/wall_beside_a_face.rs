@@ -8,6 +8,7 @@
 //! the block's height, and `9e-6 - 4e-6` of the wall's strip before it, which is under the resolution.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use scx_base::error::ErrorKind;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -196,5 +197,36 @@ fn a_wall_that_touches_a_face_along_a_line_beside_its_seam_is_joined() {
             let found = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
             assert!(found.is_clean(), "{off} {proofs:?}: {found:?}");
         }
+    }
+}
+
+/// The same union on budgets just short of enough: each says that it ran out, none that the build is at
+/// fault. The search that asks which face loses the contact and the one that places the line in the face
+/// are among the last to charge, 74 units each: both lie in the last 150 units or so, 500 leaves room, and
+/// steps of 25 meet both.
+#[test]
+fn a_wall_joined_along_a_line_short_of_budget_says_so() {
+    let doc = Document::default();
+    let (wall, block) = (column(&wall(-1.1e-5), 2, doc), block_off(0.0, doc));
+    let stop = Stop::new();
+    let join = |limit: u64| {
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        boolean(&wall, &block, BooleanOp::Union, &mut cx).map(|_| ())
+    };
+    let (mut short, mut enough) = (0, 1 << 20);
+    assert!(join(short).is_err() && join(enough).is_ok());
+    while enough - short > 1 {
+        let mid = u64::midpoint(short, enough);
+        if join(mid).is_ok() {
+            enough = mid;
+        } else {
+            short = mid;
+        }
+    }
+    for limit in (enough.saturating_sub(500)..enough).step_by(25) {
+        let e = join(limit).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {enough}: {e:?}");
     }
 }

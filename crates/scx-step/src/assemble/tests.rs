@@ -11,7 +11,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
-use super::{Assembler, Reach};
+use super::{Assembler, FaceSpec, Reach};
 
 /// The zone of the default resolution, in mm.
 const ZONE: f64 = 1e-5;
@@ -354,4 +354,133 @@ fn an_edge_as_read_is_the_same_for_every_reader() {
             assert_eq!(ours, read[0], "{what}");
         }
     }
+}
+
+/// The shells taken back leave each face in the shell it was given, whichever go and however many;
+/// the shells and the faces are charged before any is looked at, once each.
+#[test]
+fn the_faces_keep_their_shells_where_others_are_taken_back() {
+    use super::ShellSpec;
+    use crate::import::BuildError;
+    use crate::{ProvedTo, ShellRole, SolidOrSheet, Uncertainty};
+    use std::collections::BTreeSet;
+    // Of `n` shells those of `gone` are empty, and each other has one face, by the shell's number.
+    let after = |n: usize, gone: &BTreeSet<usize>, limit: u64, stopped: bool| {
+        let shells = (0..n)
+            .map(|k| ShellSpec {
+                entity: k as u64,
+                role: ShellRole::Sheet,
+                reversed: false,
+            })
+            .collect();
+        let doc = scx_brep::Document::default();
+        let mut asm = Assembler::new(
+            &doc,
+            SolidOrSheet::Sheet,
+            Uncertainty::Absent,
+            ProvedTo::Document,
+            shells,
+            None,
+        );
+        for k in (0..n).filter(|k| !gone.contains(k)) {
+            asm.add_face(FaceSpec {
+                entity: k as u64,
+                shell: k,
+                surface: flat(),
+                natural: true,
+                bounds: Vec::new(),
+                points: Vec::new(),
+            });
+        }
+        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let made = asm.leave_out_shells(gone, &mut budget, &stop);
+        let right =
+            (asm.faces.iter()).all(|f| asm.shells.get(f.shell).map(|s| s.entity) == Some(f.entity));
+        (made, right, asm.shells.len(), budget.used())
+    };
+    for n in [2_000, 8_000] {
+        let half = n / 2;
+        let before: BTreeSet<usize> = (0..half).collect();
+        let last: BTreeSet<usize> = (half..n).collect();
+        let every_other: BTreeSet<usize> = (0..n).step_by(2).collect();
+        for gone in [&before, &last, &every_other] {
+            let took = (n + half) as u64;
+            let (made, right, left, used) = after(n, gone, took, false);
+            assert!(made.is_ok() && right, "{n}: {made:?}");
+            assert_eq!((left, used), (half, took));
+            let (made, ..) = after(n, gone, took - 1, false);
+            assert!(matches!(made, Err(BuildError::Exhausted(_))), "{made:?}");
+            let (made, _, left, used) = after(n, gone, took, true);
+            assert!(matches!(made, Err(BuildError::Cancelled)), "{made:?}");
+            assert_eq!((left, used), (n, 0));
+        }
+        assert_eq!(after(n, &BTreeSet::new(), 0, false).3, 0);
+    }
+}
+
+/// Whether an edge is kept with a wide gap is paid for before it is read, each edge of its faces and
+/// each face at each point, and hears the stop: neither ends as "not kept", which would refuse the
+/// body for its gap.
+#[test]
+fn a_wide_gap_is_paid_for_and_hears_the_stop() {
+    use scx_num::error::ErrorKind;
+    use scx_num::vector3d::{Point3, Vec3};
+    let doc = scx_brep::Document::default();
+    // Two faces on one edge `length` long, a flat spline 10 wide and a plane across it, each edge used
+    // `uses` times.
+    let on = |length: f64, uses: usize, budget: &mut Budget, stop: &Stop| {
+        let mut asm = one_edge(&doc, 1e-5, crate::ProvedTo::Document, length);
+        let (id, curve, over) = {
+            let e = asm.edges.first().unwrap();
+            (e.id, e.curve.clone(), e.interval)
+        };
+        let across = scx_surface::Plane::new(
+            scx_num::frame::Frame::new(Point3::new(1.0, 2.0, 3.0), Vec3::Y, Vec3::X).unwrap(),
+        );
+        for (entity, surface) in [(20, flat()), (21, Surface::Plane(across))] {
+            asm.add_face(FaceSpec {
+                entity,
+                shell: 0,
+                surface,
+                natural: true,
+                bounds: vec![super::BoundSpec {
+                    uses: vec![(id, scx_num::frame::Sense::Forward); uses],
+                    outer: true,
+                    pcurves: Vec::new(),
+                }],
+                points: Vec::new(),
+            });
+        }
+        let faces = [(0, Some(1.0)), (1, None)];
+        let mut shortest = std::collections::BTreeMap::new();
+        asm.keeps_wide(
+            &faces,
+            (&curve, over),
+            [1.0, 500.0],
+            &mut shortest,
+            (budget, stop),
+        )
+    };
+    let ask = |uses, budget: &mut Budget, stop: &Stop| on(8.0, uses, budget, stop);
+    // An edge that runs on past the spline has no joint there: refused, and that is no error.
+    assert!(!on(100.0, 4, &mut Budget::new(1 << 24), &Stop::new()).unwrap());
+    let used = |uses| {
+        let mut budget = Budget::new(1 << 24);
+        assert!(ask(uses, &mut budget, &Stop::new()).unwrap());
+        budget.used()
+    };
+    let (few, many) = (used(4), used(4096));
+    assert!(many >= few + 2 * 4092, "{few} {many}");
+    let kind = |units| ask(4096, &mut Budget::new(units), &Stop::new()).map_err(|e| e.kind());
+    assert!(kind(many).is_ok());
+    assert_eq!(kind(many - 1), Err(ErrorKind::Exhausted));
+    assert_eq!(kind(100), Err(ErrorKind::Exhausted));
+    let stop = Stop::new();
+    stop.set();
+    let mut budget = Budget::new(1 << 24);
+    let stopped = ask(4096, &mut budget, &stop).map_err(|e| e.kind());
+    assert_eq!((stopped, budget.used()), (Err(ErrorKind::Cancelled), 0));
 }

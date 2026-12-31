@@ -120,6 +120,65 @@ them.
 A file that names no length or angle unit is refused unless the caller says what to assume. A body
 that cannot be built is reported with its cause, and the rest of the file is still built.
 
+## Saving which body or face was picked
+
+`ImportedBody::number` and `Built::face_numbers()` number the bodies of a file and
+the faces of each body by the file's own lists (`Numbering::File`). The same STEP
+text, read with the same options and numbering rule, gives in every later version
+the same body numbers, and each face the number of its place in the file.
+
+- **Bodies:** the solids and surface models in the order in which the
+  representations, by id, first list them. A surface model has one number for each
+  shell it lists, because its shells may be read as one body or as several.
+- **Faces:** the shells of the solid or model in their order, the faces of each in
+  its order. A face listed again is counted again.
+- A body or face left out keeps its number unused. Faces made one have the lowest
+  of their numbers.
+- The pieces of a split face, and walls the reader adds, come after the file's
+  faces. A piece's number depends on its own face alone, but another version may
+  cut that face otherwise.
+
+Not covered: the faces of a solid given by its construction (`BLOCK`, a swept
+solid, a tree), and the bodies of a file whose topology no representation lists.
+
+The numbers hold for the same file text. In a file that was changed even a listed
+place can be another face, and a number another body: compare the shape there.
+
+To save a pick and find it again:
+
+1. Save `Numbering::code()` of the rule, the body's `source.numbers()` (all of them), and
+   `Built::saved_face(face)`: the face's number and how many faces the file listed.
+   Keep them together: under another rule the same number can be another face.
+   Where a part is placed more than once, save the `Occurrence` too
+   (`Imported::placements(number)`): the way to that placement through the assembly.
+2. Ask `Numbering::from_code(code)` for the rule. `None` is a code this version does
+   not know: refuse the saved numbers there, before anything is read, and don't use
+   another rule. With `Some(rule)`, read the same text under
+   `ReadOptions::numbering_by(rule)`.
+3. Ask `Imported::holding(numbers)` for the body, and compare the whole list. It is
+   the saved one if one body comes back and its `source.numbers()` are all the saved
+   ones and no others. Otherwise the model's shells are now put together in another
+   way, or the body is not read. `Imported::numbered(n)` is not enough: it looks at
+   the first number of each body only.
+4. Ask `Built::find_face(saved)` for the face. `Became::Face` is one face, the one
+   saved. `Split`, `Joined` and `LeftOut` say that it is no longer one face of its
+   own: tell the user, and don't take a neighbour. `healed` says that the
+   import-time heal changed it. `NotComparable` says that the file was changed and
+   lists another count of faces.
+
+`Built::source_faces()` gives the same answer for every face the file lists.
+
+Numbers saved from 0.8.0 are read with `Numbering::V0_8`, which counts what was read.
+Steps 1 to 3 are the same, but that rule has no report: `find_face` gives `None` and
+`source_faces` is empty. Look the saved number up in `Built::face_numbers()`: the face
+at the same place in `body.faces()` is the one. If the number is not in that list, the
+face is not found. Never look it up under `Numbering::File` then: there the same number
+can be another face.
+
+One exception: a body that 0.8.0 could only give as a sheet of some of its faces and that is
+built whole since 0.9.0 is numbered as a whole, so its old numbers can name other faces.
+Compare the shape there.
+
 ## Writing instructions for a region of a ply
 
 `write::write_composite` writes the instructions of a laminate for a region of a ply, which need AP242

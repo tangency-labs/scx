@@ -55,7 +55,9 @@
 //! wall is not on the edge and the line to it is square to the wall: the point is within `h` over it,
 //! of a curved wall as of a flat one, where it does not bend tighter than `h`. Two that are
 //! more than a half turn apart, and there is one such pair at most, would leave a notch between their
-//! ends, so they are a bend, whose mitre fills it. So are neighbours that are one part already, as
+//! ends, so they are a bend, whose mitre fills it. Which of the two a pair is is proved over the
+//! whole edge ([`scx_bodyq::opens_under_half_turn`]): a pair that passes the half turn on the way, or is
+//! not proved, is not clear. So are neighbours that are one part already, as
 //! where two of the walls go on higher than the third.
 //!
 //! **Not joined** ([`SheetWhy::Shared`], naming the edge): two pairings alike; it is not clear which
@@ -70,15 +72,17 @@ use core::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find;
-use scx_bodyq::{AtEdge, BodyqError, Partner, partners};
+use scx_bodyq::{AtEdge, BodyqError, Partner, opens_under_half_turn, partners};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Became, Cx, Done, Mm, Raise, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Draft, Edge, EdgeId, EdgeShape, Entity, EntityChanges, EntityKind, Face, FaceId,
     Operand, Origin, RegionId, ShellRecord, UseGeom, Voids,
 };
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_nurbs::Approach;
@@ -351,6 +355,9 @@ struct Ring {
     edge: EdgeId,
     walls: Vec<Wall>,
     gaps: [Vec<f64>; 3],
+    /// Where the number of walls is odd, whether each is less than a half turn from the next, proved all
+    /// along the edge.
+    under: Vec<bool>,
 }
 
 impl Ring {
@@ -367,7 +374,29 @@ impl Ring {
             edge: e.id(),
             walls,
             gaps,
+            under: Vec::new(),
         })
+    }
+
+    /// Proves `under` along the whole edge, on its curve, for its walls' uses `on`.
+    fn read_under(
+        &mut self,
+        (curve, interval): (&Curve, Extent1d),
+        on: &[AtEdge<'_>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), OffsetError> {
+        for (a, b) in on.iter().zip(on.iter().cycle().skip(1)) {
+            match opens_under_half_turn(curve, interval, [a, b], budget, stop) {
+                Ok(Some(under)) => self.under.push(under),
+                Ok(None) | Err(BodyqError::Unsupported(_)) => {
+                    let (edge, why) = (self.edge, SharedWhy::Unclear);
+                    return Err(sheet(SheetWhy::Shared { edge, why }));
+                }
+                Err(e) => return Err(unread(e)),
+            }
+        }
+        Ok(())
     }
 
     /// The bends round the edge ([`paired`]), the same at each of the three places.
@@ -381,7 +410,14 @@ impl Ring {
         let pairs = self.walls.iter().zip(next);
         let gaps = start.iter().zip(middle).zip(end);
         (pairs.zip(gaps).skip(first).step_by(2))
-            .map(|((&a, &b), ((s, m), e))| Ok(Bend::new(self.edge, [a, b], less([*s, *m, *e])?)))
+            .map(|((&a, &b), ((s, m), e))| {
+                // Which side is inside turns where the walls open past a half turn on the way.
+                let less = *m < PI;
+                if (*s < PI) != less || (*e < PI) != less {
+                    return Err(SharedWhy::Unclear);
+                }
+                Ok(Bend::new(self.edge, [a, b], less))
+            })
             .collect()
     }
 
@@ -389,15 +425,12 @@ impl Ring {
     /// neighbours more than a half turn apart, and those `one` says are one part already.
     fn fan(&self, one: impl Fn(usize, usize) -> bool) -> Result<Vec<Bend>, SharedWhy> {
         let n = self.walls.len();
-        let [start, middle, end] = &self.gaps;
         let next = self.walls.iter().cycle().skip(1);
-        let pairs = self.walls.iter().zip(next);
-        let gaps = start.iter().zip(middle).zip(end);
+        let pairs = self.walls.iter().zip(next).zip(&self.under);
         let mut bends = Vec::new();
         let mut taken = BTreeSet::new();
-        for (i, ((&a, &b), ((s, m), e))) in pairs.zip(gaps).enumerate() {
+        for (i, ((&a, &b), &less)) in pairs.enumerate() {
             let j = (i + 1) % n;
-            let less = less([*s, *m, *e])?;
             if less && !one(i, j) {
                 continue;
             }
@@ -408,16 +441,6 @@ impl Ring {
             bends.push(Bend::new(self.edge, [a, b], less));
         }
         Ok(bends)
-    }
-}
-
-/// Whether two walls with these angles between them, at three places along their edge, are less than a
-/// half turn apart: which side of them is inside turns where they open past it on the way.
-fn less(gaps: [f64; 3]) -> Result<bool, SharedWhy> {
-    match gaps.map(|g| g < PI) {
-        [true, true, true] => Ok(true),
-        [false, false, false] => Ok(false),
-        _ => Err(SharedWhy::Unclear),
     }
 }
 
@@ -512,6 +535,30 @@ impl Bend {
     }
 }
 
+/// The uses of `e`, in order round it.
+fn uses_at<'a>(e: &'a Edge<'_>) -> Vec<AtEdge<'a>> {
+    e.uses()
+        .map(|u| AtEdge {
+            face: u.face().id(),
+            surface: u.face().surface(),
+            image: match u.geom() {
+                UseGeom::Pcurve { curve, .. } => Some((curve, u.sense())),
+                UseGeom::Point(_) => None,
+            },
+            sense: u.sense(),
+        })
+        .collect()
+}
+
+/// The refusal for faces at an edge that were not read.
+fn unread(e: BodyqError) -> OffsetError {
+    match e {
+        BodyqError::Cancelled => OffsetError::Stopped,
+        BodyqError::Exhausted { .. } => OffsetError::Exhausted,
+        _ => defect(),
+    }
+}
+
 /// The sheet's parts (module docs), each by its faces, in the order of their lowest face.
 fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, OffsetError> {
     pay(body.face_slots() + body.edge_slots(), budget, stop)?;
@@ -554,24 +601,9 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
             return Err(defect());
         };
         pay(e.fins().len(), budget, stop)?;
-        let on: Vec<AtEdge<'_>> = e
-            .uses()
-            .map(|u| AtEdge {
-                face: u.face().id(),
-                surface: u.face().surface(),
-                image: match u.geom() {
-                    UseGeom::Pcurve { curve, .. } => Some((curve, u.sense())),
-                    UseGeom::Point(_) => None,
-                },
-                sense: u.sense(),
-            })
-            .collect();
+        let on = uses_at(e);
         let read = partners(curve, *interval, &on, each, budget, stop);
-        let read = read.map_err(|e| match e {
-            BodyqError::Cancelled => OffsetError::Stopped,
-            BodyqError::Exhausted { .. } => OffsetError::Exhausted,
-            _ => defect(),
-        })?;
+        let read = read.map_err(unread)?;
         if read.contains(&Partner::Unclear) {
             return Err(refused(SharedWhy::Unclear));
         }
@@ -595,7 +627,11 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
             });
             // no normal there: which are neighbours is not read
             let ring = Ring::new(e, walls.collect());
-            rings.push(ring.ok_or_else(|| refused(SharedWhy::Unclear))?);
+            let mut ring = ring.ok_or_else(|| refused(SharedWhy::Unclear))?;
+            if !on.len().is_multiple_of(2) {
+                ring.read_under((curve, *interval), &on, budget, stop)?;
+            }
+            rings.push(ring);
             continue;
         }
         through_at = through_at.or_else(|| Some(e.id()));
@@ -653,8 +689,14 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
         }
     };
     for (ring, made) in fans {
+        pay(ring.walls.len() * (1 + made.len()), budget, stop)?;
         let mut begins: Vec<FaceId> = ring.walls.iter().map(|w| w.face).collect();
-        begins.retain(|f| made.iter().all(|b| b.faces[1] != *f));
+        // one of a bend's two: a face both of whose sides are here is there twice
+        for b in &made {
+            if let Some(at) = begins.iter().position(|f| *f == b.faces[1]) {
+                begins.remove(at);
+            }
+        }
         through_at = through_at.or(Some(ring.edge));
         there.push((ring.edge, begins));
         bends.extend(made);
@@ -858,6 +900,8 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     /// Two halves of a floor and a rib on their joint, as one sheet.
     fn tee(doc: scx_brep::Document) -> Brep {
@@ -928,5 +972,64 @@ mod tests {
             "{ends:?}"
         );
         assert_eq!(spent, Some(OffsetError::Stopped));
+    }
+
+    /// A wall that closes on itself at the line, with three more on it: both its sides are there, and one
+    /// of them is in the bend. The other still begins a part, the same one, so the wall is on itself.
+    #[test]
+    fn a_wall_whose_two_sides_are_at_the_line_is_told_as_on_itself() {
+        let doc = scx_brep::Document::default();
+        let mut plain = PlainCx::new();
+        let round = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0], [0.0, 0.0]];
+        let net = round.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 20.0]]);
+        let square = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, net.collect()).unwrap(),
+            None,
+        );
+        let square = scx_make::nurbs_sheet(square.unwrap(), None, &mut plain.cx(&doc));
+        let mut walls = vec![square.unwrap().body];
+        for deg in [135.0_f64, 45.0, 110.0] {
+            let (s, c) = fmath::sin_cos(deg.to_radians());
+            let on = Frame::new(Point3::ORIGIN, Vec3::new(s, -c, 0.0), Vec3::new(c, s, 0.0));
+            let at = [(0.0, 0.0), (6.0, 0.0), (6.0, 20.0), (0.0, 20.0)];
+            let at = at.map(|(x, y)| Point2::new(x, y));
+            let sides = at.iter().zip(at.iter().cycle().skip(1));
+            let sides = sides.map(|(a, b)| scx_planar::Segment::line(*a, *b));
+            let region = scx_planar::Region::new(sides.collect(), vec![], doc.resolution());
+            let made = scx_make::sheet(&[region.unwrap()], &on.unwrap(), &mut plain.cx(&doc));
+            walls.push(made.unwrap().body);
+        }
+        let walls: Vec<&Brep> = walls.iter().collect();
+        let whole = scx_stitch::stitch(&walls, scx_stitch::Want::Sheets, &mut plain.cx(&doc));
+        let whole = whole.unwrap().done.body;
+        let (mut free, stop) = (Budget::unlimited(), Stop::new());
+
+        let many: Vec<Edge<'_>> = whole.edges().filter(shared).collect();
+        let [e] = many.as_slice() else {
+            panic!("{} edges", many.len())
+        };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("no curve")
+        };
+        let on = uses_at(e);
+        let ids: Vec<usize> = on.iter().map(|u| u.face.index()).collect();
+        assert_eq!(ids, [0, 2, 0, 3, 1]);
+        let walls = on.iter().map(|u| Wall {
+            face: u.face,
+            sense: u.sense,
+        });
+        let mut ring = Ring::new(e, walls.collect()).unwrap();
+        ring.read_under((curve, *interval), &on, &mut free, &stop)
+            .unwrap();
+        let bends = ring.fan(|_, _| false).unwrap();
+        let bends: Vec<_> = bends.iter().map(|b| b.faces.map(FaceId::index)).collect();
+        assert_eq!(bends, [[1, 0]]);
+
+        // were both of its sides dropped with the bend, the parts would come out as three
+        let why = SharedWhy::OnItself;
+        let refused = sheet(SheetWhy::Shared { edge: e.id(), why });
+        assert_eq!(parts(&whole, &mut free, &stop).unwrap_err(), refused);
     }
 }

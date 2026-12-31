@@ -1,0 +1,155 @@
+# How a loft curves: what was decided, and why
+
+A loft is given by its sections. Between them more than one wall is sound, so somebody has to choose.
+This page lists those choices: the question, the maintainer's answer, the day, and the cases that led to
+it. **Read this page before you change how a loft is spaced**, how it leaves its ends, or how it runs
+along a rail. If you meet one of these cases again, the answer is here. A new case is a reason to ask
+again when it shows something the page doesn't.
+
+Sizes are in millimetres, volumes in cubic millimetres. "Circles 20, 12, 20 at 0, 16, 160" are three
+circles about one axis with those radii at those heights.
+
+## In force
+
+| Date | Question | Answer | What stands in the code |
+|---|---|---|---|
+| 2026-12-31 | How is a free loft through three or more curved sections spaced, and how do its ends leave? | As in solidcore, both, for a new loft. A saved one keeps the way it was made. | [`LoftRules::curve_spacing`, `LoftRules::cubic_ends`](#spacing-and-ends) |
+| 2026-12-28 | One rail beside sections that lean to each other: where does the middle run? | It bends along with the sections, in every loft, with no option. | [One rail in a bend](#one-rail-in-a-bend) |
+| 2026-12-24 | Is a typed angle held all along the edge? | Yes in a new loft. A saved one keeps its shape. | [`LeaveRule`](#a-typed-angle) |
+| 2026-12-22 | Corners that get very narrow swell far out. Which shape is the default? | The one that keeps the typed angle. Limited is an option. | [`Swell`](#corners-that-swell) |
+| 2026-12-22 | A loft to a point far to the side would pass through itself. | Build it by height. Refuse it only if it still crosses itself. | [A point far to the side](#a-point-far-to-the-side) |
+| 2026-12-17 | What does a loft mean that says nothing of its joins? | The same as saying that nothing is joined. Piece by piece is an operation of its own. | [`loft_piecewise`](#no-joins-given) |
+| 2026-12-16 | A loft along rails: scx's own stations or solidcore's? | scx's. | [Stations along rails](#stations-along-rails) |
+
+## Replaced
+
+| Date | Question | Answer then | Replaced |
+|---|---|---|---|
+| 2026-12-23 | How is a free loft through three or more curved sections spaced? | As scx did it: by the control points | on 2026-12-31, [below](#spacing-and-ends) |
+
+## Spacing and ends
+
+**The question.** A loft goes through its sections one after the other. How long it takes from one to the
+next decides how the wall curves in between. scx took the distance between the sections' control points,
+solidcore takes the distance between points on their curves. The two differ for arcs, whose control points
+lie off them. And where a loft through three sections, given curve by curve, would dip behind its end,
+solidcore lets that end leave by a cubic and scx did by a quadratic.
+
+**2026-12-23, replaced.** The answer was to keep scx's spacing. Solidcore's spacing taken alone then broke
+28 lofts that built before or should have: necks pinched shut, or refused. One of the cases was circles
+12, 10, 3 at 0, 0.3, 30, whose volume was 1,006.9 with the circles drawn whole and 855.5 with each in three
+arcs.
+
+**2026-12-31, in force.** Asked again, because walls that run back or through themselves are now made again
+from section to section. With that, and with both of solidcore's rules, all 28 are built and stay open.
+The maintainer's answer: solidcore's spacing **and** its ends, for new lofts, because scx's own rules make
+wrong geometry. A saved loft keeps the way it was made.
+
+The cases:
+
+| Case | By control points | By the curves |
+|---|---|---|
+| circles 20, 12, 20 at 0, 16, 160 | 40,923.765, a neck 0.52 wide where 24 is drawn | 116,156.349, 24 wide |
+| circles 20, 14, 18 at 0, 152, 160 | 37,221.923, a neck 0.14 wide where 28 is drawn | 133,806.714, 28 wide |
+| circles 20, 10, 20 at 0, 5, 40, an ordinary loft | 17,876.631, 13.8 wide | 16,624.367, 12.2 wide |
+| circles 20, 16, 20 at 0, 8, 160 | 45,279.915, 3.3 wide | 42,972.987, 1.9 wide |
+| one stack of circles on one axis, drawn whole and in thirds | up to 2.8 times the volume | the same, in all 13 stacks tried |
+
+In the third case both are sound. That is why this is a choice and not only a repair.
+
+**Known when it was decided**, and no reason to ask again by itself:
+- 15 of 1,302 trial lofts given curve by curve get thinner than a tenth of the drawn width, as in solidcore.
+- Some sound waists get narrower, as in the last two rows of circles.
+- A wide thin flange right under an end is refused, as before.
+
+**In the code.** `LoftRules::for_new_loft()` asks for both, `LoftRules::as_saved()` for neither. There is no
+default, so that nobody gets one of them by leaving something out. Each can be asked for by itself, for a
+loft made by solidcore for example. Two spacings together are refused by every operation that takes rules,
+before it looks at the sections.
+
+**To make a saved loft again**, start from `as_saved()` and ask for the rules that are stored with it, and
+for no others. A rule that isn't stored is off. Never take one from another: that `curve_spacing` is stored
+says nothing of `cubic_ends` or `steady_halves`. So store all of them with every loft.
+
+They are for free ends and closed sections on parallel planes. Sections of straight lines keep their
+spacing. Rails, given stations, motions, end conditions, corners, points and surface lofts are not touched.
+An open surface loft of degree 2 keeps the degree it is asked for.
+
+**How a section is written.** With `curve_spacing`:
+- All the weights of a section times one number are the same curve, and the same loft. Solidcore spaces them
+  alike but fits them as written: with quarter circles of 20, 10, 20 at 0, 5, 40 and factors of 1, 2, 3 it gives
+  23,859.480 in place of 16,624.367, and with 1, 0.62, 1 nothing.
+- Weights of which the least and the greatest are alike to a part in 1e12 are none, wherever the section starts, and the section is spaced by its control points. This is a
+  jump. The poles of those quarter circles with weights of 1 throughout give 18,967.695, and with a middle
+  weight of 1 + 2e-12 they give 17,891.047. Solidcore gives the same two and jumps at any difference, 1e-13
+  included. An edit of a weight too small to see can therefore change the wall.
+
+**Two whole circles.** The rules say nothing about a loft through two sections, but they do change how the wall
+alone between two whole circles (`loft_uncapped`) is written. It is a cone with either of the two new rules and with no rule at all, and
+a spline when only an older rule such as `steady_halves` is stored, because those lofts were written so. The
+shape is the same.
+
+**Circles off one axis** still give another wall when they start elsewhere or are cut into another number of arcs.
+The spacing is a mean over points round the sections, the joint before the start counts twice in it, and the points
+go by the arcs. That is solidcore's rule, kept with the rest of its spacing. On one axis every point gives the same,
+so it makes no difference there. Circles 20, 10, 20 at 0, 5, 40, the middle one moved by (8, 3), each in quarters:
+
+| First quarter from | By control points | By the curves, as in solidcore |
+|---|---|---|
+| 0 degrees | 18,743.553 | 17,818.196 |
+| 90 degrees | 17,923.579 | 17,341.842 |
+| 180 degrees | 18,457.946 | 17,649.414 |
+| 270 degrees | 18,889.560 | 17,905.767 |
+
+All begun at 0 degrees, by the curves: whole 17,341.842, halves 17,905.767, thirds 17,820.830, quarters 17,818.196,
+sixths 17,698.569. Solidcore gives the same volume in every one of these cases.
+
+**Not settled by it.** Where a wall would leave the space between the end planes, scx compares it with the
+wall at the planes' heights, by the control points of both. That comparison still goes by where a circle
+starts. Circles 20, 40, 41 at 0, 1, 2 have one spacing, and yet a volume of 8,805.675 when they start on the
+x axis and 8,743.184 when they start at 45 degrees. Solidcore gives the same two. Issue 1497 is about this.
+
+## One rail in a bend
+
+2026-12-28. Two circles of radius 6 at the ends of a quarter bend of radius 40, with one rail along the
+outside. The middle used to run straight from centre to centre, so the loft swelled to reach its rail and
+had about 7 times the volume of the pipe. With the rail on the inside it had half the volume or was
+refused. The answer is that the middle bends with the sections. It holds for all lofts, saved ones too,
+because the straight middle isn't what anybody drew. Lofts between parallel sections don't change.
+
+## A typed angle
+
+2026-12-24. A loft leaves a square at 15 degrees and reaches a circle at 30. The wall had those angles only
+at some places along each edge and drifted in between. With the square's sides bowed in by 2 the volume is
+5,105.4 with the drift and 5,158.6 with the angle held. A new loft holds it at every point
+(`LeaveRule::AlongEnd`), even where a very narrow corner then makes the loft fail. A saved one asks for
+`LeaveRule::ControlPoints` and keeps its shape.
+
+## Corners that swell
+
+2026-12-22. A 20 by 20 square with its sides bowed in by 4, lofted to a circle at 15 and 30 degrees: its
+corners are only 2.8 degrees wide, and both walls at a corner can keep their angles only by running far
+out. The corner edges reach 30.6 from the axis where the section reaches 10. At 4.142 the corners are
+closed. The answer is to keep that shape, as the angles are what was asked for, and to offer Limited
+(`Swell`), which reaches 14.2.
+
+## A point far to the side
+
+2026-12-22. Two equal rectangles 10 apart, then a point 40 to the side. The usual wall crosses itself. Built
+by height instead, every level slice has a height of its own and the body can't cross itself. With the point
+30 above the last rectangle it looks as drawn. With the point only 2 above, it swings 52 out to the other
+side first. The answer is to build it all the same. One that would still cross itself or pinch to a point on
+the way is refused by name.
+
+## No joins given
+
+2026-12-17. Two skew squares with a connector: 248,252.449 with smooth walls at the connector, 248,663.385
+with a crease of 12 degrees there. The crease came from a loft that said nothing of its joins and was made
+piece by piece. Saying nothing now means that nothing is joined, and gives the smooth walls. The loft made
+piece by piece has a name of its own, `loft_piecewise`.
+
+## Stations along rails
+
+2026-12-16. A loft between rounded rectangles along rails: solidcore lays 15 sections evenly in between, scx
+as many as it needs to prove how close the wall is to the rails, 20 in that case. The walls are at most
+0.0042 apart, a quarter of the tolerance. scx keeps its own.

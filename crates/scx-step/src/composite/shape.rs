@@ -20,6 +20,7 @@ use super::graph::{LONG, aspect as aspect_of, items, plain, representation, text
 use super::orientation::item_name;
 use super::unit::{NoValue, angle, length, sizes};
 use super::{Unread, UnreadKind};
+use crate::places::BodySource;
 use crate::skeleton::{self, wrong};
 use crate::solids;
 use crate::units::{self, Resolved};
@@ -72,7 +73,9 @@ pub struct Shape {
     pub representations: Vec<u64>,
     /// Its solids and sheets, planned as [`read`](crate::read) plans a part's: build them with
     /// [`build_body`](crate::build_body). They are [`ImportedBody::UNNUMBERED`]; the import has
-    /// the same ones, with their numbers, in [`Imported::layers`](crate::Imported::layers).
+    /// the same ones, with their numbers, in [`Imported::layers`](crate::Imported::layers), but
+    /// that it has closed shells of one surface model that touch as a body each: build with
+    /// [`build_bodies`](crate::build_bodies) to get those.
     pub bodies: Vec<Arc<ImportedBody>>,
     /// Its surfaces outside those bodies, each with its entity id.
     pub surfaces: Vec<(u64, Arc<Surface>)>,
@@ -406,7 +409,8 @@ impl<'a> Geometry<'a> {
         let pieces = skeleton::pieces(plan);
         let proved_to = self.opts.proved_to;
         let mut out = Vec::with_capacity(pieces.len());
-        for (kind, shells) in pieces {
+        let sources = BodySource::of_pieces(self.opts.numbering, &pieces);
+        for ((kind, shells), source) in pieces.into_iter().zip(sources) {
             out.push(Arc::new(ImportedBody {
                 entity: id,
                 number: ImportedBody::UNNUMBERED,
@@ -416,6 +420,7 @@ impl<'a> Geometry<'a> {
                 context: resolved,
                 shells,
                 proved_to,
+                source: Arc::new(source.unnumbered()),
             }));
         }
         Ok(out)

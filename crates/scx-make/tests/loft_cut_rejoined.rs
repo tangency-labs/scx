@@ -23,7 +23,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_make::block;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -51,9 +51,13 @@ fn tube() -> Brep {
     };
     let doc = Document::default();
     let sections = [(0.0, 5.0), (5.0, 4.0), (10.0, 5.0)].map(section);
-    loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
-        .unwrap()
-        .body
+    loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
 }
 
 fn run(a: &Brep, b: &Brep, op: BooleanOp, what: &str) -> Brep {

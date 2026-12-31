@@ -87,7 +87,7 @@ impl core::ops::Deref for At<'_> {
 }
 
 /// What is left of the operation's budget.
-fn left(since: u64, cx: &Cx<'_>) -> Budget {
+pub(crate) fn left(since: u64, cx: &Cx<'_>) -> Budget {
     let spent = cx.scratch.charged().saturating_sub(since);
     Budget::new(cx.settings.budget.saturating_sub(spent))
 }
@@ -599,6 +599,7 @@ fn on_planes(
                 }
                 match scx_bodyq::face_uv(&done.body, f, run.out.face_point, budget, cx.stop) {
                     Ok(foot) if foot.gap <= tolerance => made.push(MadeFace {
+                        wedge: None,
                         face: f,
                         edge: run.out.edge,
                         chain: *k,

@@ -26,7 +26,7 @@ use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError, ble
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_make::loft::{Loft, Section as Profile, loft};
+use scx_make::loft::{Loft, LoftRules, Section as Profile, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -63,7 +63,9 @@ fn body() -> Brep {
         Profile::new(level(0.0), vec![circle(25.0)]),
         Profile::new(level(30.0), vec![circle(15.0)]),
     ];
-    let cone = cx_run(|cx| loft(&sections, &Loft::new(), cx)).unwrap().body;
+    let cone = cx_run(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx))
+        .unwrap()
+        .body;
     let doc = Document::default();
     let region = Region::new(vec![circle(15.0)], vec![], doc.resolution()).unwrap();
     let post = made::extrude(

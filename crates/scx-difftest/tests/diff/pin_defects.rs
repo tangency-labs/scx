@@ -5138,8 +5138,10 @@ pub(crate) fn roots_no_worse(
 /// an isolated root from the whole piece for at most 64 halvings, which stop short of
 /// rounding for a root within about `5e-4` of the piece's start (the bracket is then still
 /// `2^-64` of the piece wide). scx refines it by Newton's method, certifies the sign change
-/// four doubles either side and bisects that to rounding. The
-/// check: the same places but for those, the same `isolated`, and every place that moved
+/// four doubles either side and bisects that to rounding. Where Newton's method gives up it
+/// bisects the whole piece, and goes on past the pin's 64 halvings until two neighbouring doubles
+/// are left (64 again for coefficients that are not finite, which have no root to come nearer to).
+/// The check: the same places but for those, the same `isolated`, and every place that moved
 /// at least as near (in doubles) an exact sign change of the input polynomial as the pin's,
 /// or inside the f64 evaluator's error band around it ([`roots_no_worse`]).
 /// `bug:bernstein-roots-inexact-and-repeated`.

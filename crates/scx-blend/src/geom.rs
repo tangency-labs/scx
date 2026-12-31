@@ -124,6 +124,7 @@ use crate::corner::{CornerError, OpenEnd};
 use crate::own_turn::OwnTurn;
 use crate::pieces::EdgePieces;
 use crate::plan::{Fin, Seam};
+use crate::rail_line;
 use crate::rib_march::{Miss, Touch};
 use crate::run_on::{self, Continued};
 use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
@@ -1162,10 +1163,35 @@ impl FaceEnd {
         }
     }
 
-    /// Each face one of this end's cuts ran on past, with the box its surface was continued to
-    /// for it ([`Rib::grown`]) and the cut.
-    pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d, &Rib)> {
-        let cuts: Vec<(FaceId, &Rib)> = match self {
+    /// Every rib an open chain's end stands on, whatever cuts it. None at a join of two faces, a
+    /// corner's patch or a seam: the blend runs on there.
+    pub(crate) fn last_ribs(&self) -> Vec<&Rib> {
+        match self {
+            Self::Cut { rib, .. }
+            | Self::Rounded { rib, .. }
+            | Self::Valley { rib, .. }
+            | Self::Capped { rib, .. }
+            | Self::Open { rib, .. } => vec![rib],
+            Self::Cuts { cuts, .. } => cuts.iter().map(|(_, rib)| rib).collect(),
+            Self::SideCut { ribs, .. } | Self::Crest { ribs, .. } => ribs.iter().collect(),
+            Self::SideCuts { ribs, .. } | Self::Lens { ribs, .. } => ribs.iter().collect(),
+            Self::Mitred { ribs, .. } => ribs.iter().map(|(_, rib)| rib).collect(),
+            Self::Join { .. } | Self::Corner { .. } | Self::Seam { .. } => Vec::new(),
+        }
+    }
+
+    /// How many ribs [`Self::last_ribs`] lists at most.
+    pub(crate) fn rib_count(&self) -> usize {
+        match self {
+            Self::Cuts { cuts, .. } => cuts.len(),
+            Self::Mitred { ribs, .. } => ribs.len(),
+            _ => 3,
+        }
+    }
+
+    /// Each cut of this end by an end face, with that face.
+    pub(crate) fn cuts(&self) -> Vec<(FaceId, &Rib)> {
+        match self {
             Self::Cut { face, rib, .. } => vec![(*face, rib)],
             Self::Cuts { cuts, .. } => cuts.iter().map(|(f, rib)| (*f, rib)).collect(),
             Self::SideCut { face, ribs, .. } => {
@@ -1194,8 +1220,13 @@ impl FaceEnd {
             | Self::Rounded { .. }
             | Self::Mitred { .. }
             | Self::Valley { .. } => Vec::new(),
-        };
-        (cuts.into_iter())
+        }
+    }
+
+    /// Each face one of this end's cuts ran on past, with the box its surface was continued to
+    /// for it ([`Rib::grown`]) and the cut.
+    pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d, &Rib)> {
+        (self.cuts().into_iter())
             .filter_map(|(f, rib)| rib.grown.map(|g| (f, g.over, rib)))
             .collect()
     }
@@ -1626,7 +1657,9 @@ pub enum GeomError {
     EndsCross {
         /// The traced edge.
         edge: EdgeId,
-        /// The rail left, mm; negative where the ends have passed each other.
+        /// The rail left, mm; negative where the ends have passed each other. 0 where they cross
+        /// between the rails or one passes the other beside the blend, and each rail has its length
+        /// (`ends_clear`).
         left: f64,
         /// The blend's size, mm (the larger of two distances).
         size: f64,
@@ -2660,8 +2693,9 @@ pub(crate) fn chain_faces(
     }
     #[cfg(test)]
     other_way::turn_every(&mut items);
-    let mut built = groups::shared(body, chain, &mut items, tol, fit, res, budget, stop)?;
-    let one_round = groups::rounds(body, chain, &mut items, &built, tol, res);
+    let at = (chain, plan.pinched());
+    let mut built = groups::shared(body, at, &mut items, tol, fit, res, budget, stop)?;
+    let one_round = groups::rounds(body, at, &mut items, &built, tol, res);
     for ((item, slot), group) in items.into_iter().zip(&mut built).zip(one_round) {
         let groups::Item {
             run,
@@ -7514,6 +7548,67 @@ impl Ctx<'_> {
         self.run.swapped().get(k).copied().flatten()
     }
 
+    /// The rail of a round along a line of constant parameter of its support's net (issue 3647), as
+    /// that line: exact where the round's row `row` is a fit of it. A round over the end of a
+    /// curvature-smooth round runs along one, a single piece from foot to foot, which leaves the
+    /// plane at the foot by its fourth power; the row is some thousands of pieces whose first are
+    /// rounding there, and tells neither that it leaves nor to which side.
+    ///
+    /// With it the certified distance between the two over `over`, at the same parameter on the
+    /// round's face `net`, where the row is `on_net`. `None` where the row runs along no line of the
+    /// support's net, or along one with no fewer pieces than it has itself ([`rail_line::beside`]),
+    /// where it is not proved to pass the body check's own tests of an edge's curve
+    /// ([`scx_check::passes_as_an_edge`]), and where the two are not proved within the fit's tolerance.
+    ///
+    /// perf: two points of the contact's curve and three of the row and the net a rail; the line's rows of the
+    /// support's net, a shape check and a gap search only where the row passes those.
+    fn support_line(
+        &self,
+        s: &Support,
+        net: &Surface,
+        (row, on_net): (&Curve, &Curve2),
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<Option<(Curve, f64)>, GeomError> {
+        let (support, contact) = (s.surface(), s.rail());
+        let grid = match support {
+            Surface::Nurbs(n) => n,
+            Surface::Procedural(p) => match p.exact_shared_net() {
+                Some(n) => n,
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let Curve::Nurbs(fit) = row else {
+            return Ok(None);
+        };
+        let ends = [over.min(), over.max()].map(|t| contact.point(t));
+        let mut pay = |units: u64| {
+            self.stop.check()?;
+            budget.charge(units).map_err(GeomError::from)
+        };
+        let Some(own) = rail_line::beside(grid, fit, over, ends, self.tol, &mut pay)? else {
+            return Ok(None);
+        };
+        let own = Arc::new(own);
+        // under the round too it may, where the row's fit has it rounder
+        match scx_check::passes_as_an_edge(&own, over, self.res, budget, self.stop) {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(scx_check::CheckError::Exhausted { limit }) => {
+                return Err(GeomError::Exhausted(Exhausted { limit }));
+            }
+            Err(_) => return Err(GeomError::Stopped),
+        }
+        let own = Curve::Nurbs(own);
+        match within(net, on_net, &own, over, &[self.tol], budget, self.stop) {
+            Ok((_, gap)) => Ok(Some((own, gap))),
+            Err(Off::Gap(_)) => Ok(None),
+            Err(Off::Exhausted(e)) => Err(GeomError::Exhausted(e)),
+            Err(Off::Stopped) => Err(GeomError::Stopped),
+        }
+    }
+
     /// Whether [`Self::on_support`] gives a net rail `curve` its closed form on `s`, so that
     /// it needs no bound of the net's.
     fn closes_on(&self, s: &Support, face: FaceId, curve: &Curve, over: Extent1d) -> bool {
@@ -7832,7 +7927,7 @@ impl Ctx<'_> {
             face,
         };
         let own = self.body.face(face).ok_or(at_seam)?.surface();
-        let past = crate::unroll::past_copies(own, s.surface(), &pc, over, budget)?
+        let past = crate::unroll::past_copies(own, s.surface(), &pc, over, budget, self.stop)?
             .filter(|&past| past <= self.tol)
             .ok_or(at_seam)?;
         let reach = self.run.bound() + self.tol;
@@ -10904,14 +10999,8 @@ impl Ctx<'_> {
         {
             self.reaches_past(f, v, p, budget)?;
         }
-        // a rail end off a bounded end surface's domain, the face taken on its continued
-        // surface: the rib is marched on that continuation, the pin's route
-        // (`calc_end_edge_geom` marches the rib), decided here before any cut, and owes the
-        // march's certificate ([`Owed::RibTrace`]). The general intersector's certificate
-        // there is its march's, four coincidences, looser than the part's accuracy the rib
-        // needs (row PF1256; a march certified to the caller's bound is PF1505). A round on
-        // a net keeps its marched rib in the face's box (row `BL7s`), so it is not marched
-        // there; a NURBS wall standing for a plane is blended on its plane
+        // a rail end off a bounded end surface's domain: the rib is cut on the face's continued
+        // surface, and marched there where the cut gives none, as on an unbounded one
         let past = end
             .as_ref()
             .filter(|b| b.off)
@@ -10963,23 +11052,12 @@ impl Ctx<'_> {
                     cause: SsiError::Untraced { at: p[0] },
                 });
         }
-        // a procedural end surface (a twisted sweep's wall) continued past its face: no patch
-        // enclosure reads its net (`scx_ssi::general` refuses it before any work), so a net
-        // round's rib there is marched too, the pin's route (`calc_fillet_int_side_face` on
-        // the corner's extended surface, its two-point march), chosen from the surface's kind
-        // before any cut (row PF5807)
-        let procedural = |s: &Option<Surface>| {
-            matches!(
-                s.as_ref().unwrap_or_else(|| face.surface()),
-                Surface::Procedural(_)
-            )
-        };
-        // So is a net round's rib there with one rail end a tangent end (row PF7162): it leaves
-        // that end round a knee as tight as the angle, which the trace keeps whole or stalls
-        // before, and which the march from that end closes on, as on the exact surfaces
+        // A rib there with one rail end a tangent end is marched before any cut, whatever the
+        // surfaces are written as (row PF7162): it leaves that end round a knee as tight as the
+        // angle, which the trace keeps whole or stalls before, and which the march from the
+        // other end closes on
         let marched = match &past {
             None => false,
-            Some((s, _)) if !net || procedural(s) => true,
             Some((s, _)) => {
                 let fs = s.as_ref().unwrap_or_else(|| face.surface());
                 self.rib_feet(surface, re, fs, p, budget)?
@@ -11026,9 +11104,23 @@ impl Ctx<'_> {
             // before the march replaces it, 66 ms of the op's 0.27 s at r 1.1 (its refit no
             // longer, `intersect_within`); the op is 2.6-3.3x the pin's at r 1.0-1.3. A tangent
             // end that touches is marched before the trace (above, PF4272)
-            Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
-                if past.is_none() && !touch =>
-            {
+            // A closed form's curve that has no pcurve on a net, or none that holds, gives no rib
+            // either
+            Err(
+                refused @ (GeomError::RibNeedsGeneral { .. }
+                | GeomError::RibTrace { .. }
+                | GeomError::Pcurve {
+                    cause: PcurveError::NoClosedForm { .. } | PcurveError::Inexact { .. },
+                    ..
+                }),
+            ) if !touch => {
+                // row PF13022 (#3751): the same march whether the end surface goes on without end
+                // or stops with its net, and whether the round is exact or a net. A procedural
+                // end surface, whose patches the general intersector does not read, comes here
+                // too (row PF5807).
+                // perf: PF13022: an exact round's rib on a continued net is traced before it is
+                // marched (it was marched at once), so that a cut the trace certifies is kept
+                let ran = past.as_ref().map_or(ran, |(s, g)| Some((s.as_ref(), *g)));
                 self.marched_rib(surface, re, f, p, on, march, ran, None, at, wide, budget)?
                     .ok_or(refused)
             }
@@ -13103,13 +13195,23 @@ impl Ctx<'_> {
                         .and(n.foot.as_ref())
                         .and_then(|f| foot_copy(f, &row, over, self.tol))
                 });
-                let (curve, copied) = match copy {
-                    Some((c, gap)) => (c, gap),
-                    None => (Curve::Nurbs(Arc::new(row)), 0.0),
-                };
                 let line =
                     Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?;
-                (curve, copied, Curve2::Line(line))
+                let line = Curve2::Line(line);
+                let (curve, copied) = if let Some(copy) = copy {
+                    copy
+                } else {
+                    let row = Curve::Nurbs(Arc::new(row));
+                    // Along a line of the support's own net the rail is that line, the net's row
+                    // within `copied` of it
+                    let own = if self.swap(face).is_none() {
+                        self.support_line(s, surface, (&row, &line), over, budget)?
+                    } else {
+                        None
+                    };
+                    own.unwrap_or((row, 0.0))
+                };
+                (curve, copied, line)
             };
             read.push((s, face, over, curve, copied, on_blend));
         }

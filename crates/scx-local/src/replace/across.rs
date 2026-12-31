@@ -66,7 +66,7 @@ use super::flip::plane;
 use super::oval::{self, Oval};
 use super::step::Step;
 use super::{GapCause, SIDES, Work, absent, gap};
-use crate::error::{LocalDefect, LocalError};
+use crate::error::LocalError;
 
 /// How the side of a round moves along one of its rulings.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -832,8 +832,7 @@ impl Work<'_, '_> {
                 self.res.zone_accuracy(),
                 self.budget,
                 self.stop,
-            )
-            .map_err(LocalDefect::Surface)?;
+            )?;
             if let Some(found) = found {
                 self.rounds.insert(f, found);
             }

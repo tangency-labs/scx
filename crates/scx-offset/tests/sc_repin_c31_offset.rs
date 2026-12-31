@@ -10,7 +10,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_brep::{Brep, Document, Edge, EdgeShape};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::fmath::{acos, asin, cos, sin, tan};
 use scx_num::frame::Sense;
 use scx_planar::Segment;
@@ -569,7 +569,7 @@ fn wall_volume(s: Leaning) -> f64 {
 fn leaning_shell(s: Leaning) -> Option<String> {
     let ends = [([0.0; 3], s.a), ([s.lean, 0.0, s.height], s.b)];
     let sections = ends.map(|(o, r)| Section::new(at(o), circle([0.0, 0.0], r)));
-    let body = match with_cx(|cx| loft(&sections, &Loft::new(), cx)) {
+    let body = match with_cx(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx)) {
         Ok(d) => d.body,
         Err(e) => return Some(format!("{s:?}: loft {e:?}")),
     };

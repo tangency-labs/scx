@@ -8,7 +8,7 @@
 //! script checks the checkout and writes the pin's `geom/krawczyk.rs` items.
 
 /// The pinned solidcore commit.
-pub const PIN: &str = "ad0b97bd24e87f37d24a6fd281b220764978af03";
+pub const PIN: &str = "1cc827a82349371818ca5244607ddec9c61839ea";
 
 /// Prints the cfg's declaration and writes the pin commit (also run by `scx-pin-record`).
 ///

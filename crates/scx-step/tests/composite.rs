@@ -23,6 +23,7 @@ mod composite {
     mod numbers;
     mod read;
     mod review;
+    mod touching;
     mod validation;
     mod write;
     mod write_instructions;

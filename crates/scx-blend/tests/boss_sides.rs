@@ -18,7 +18,7 @@ use scx_blend::{
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, Origin};
-use scx_make::loft::{Loft, Section as LoftSection, loft};
+use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
 use scx_num::budget::Stop;
 use scx_planar::Segment;
 use scx_surface::Surface;
@@ -370,7 +370,11 @@ fn fan(x: f64, g: f64, moved: bool) -> Brep {
         LoftSection::new(at(14.0), ring(1.0)),
         LoftSection::new(at(18.0), ring(1.0 + 4.0 * g)),
     ];
-    with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body)
+    with_cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    })
 }
 
 const OUTLINE: [[[f64; 2]; 4]; 2] = [
@@ -459,7 +463,11 @@ fn shrinking(x: f64, apex: f64) -> Brep {
         LoftSection::new(at(14.0), ring(3.0)),
         LoftSection::new(at(18.0), ring(3.0 * (1.0 + 4.0 / apex))),
     ];
-    with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body)
+    with_cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    })
 }
 
 /// Its sides close at the apex. 5.7 down, a hair under the 5.625 a blend of 5 carries them, where the
@@ -548,10 +556,10 @@ fn a_boss_the_boolean_does_not_join_is_never_cut_under() {
     }
 }
 
-/// A side with no continuation of its own yet, a turned spline kept as its definition, is refused by
-/// name, not cut under.
+/// A turned spline kept as its definition ends where it was drawn. Its side goes on below the foot
+/// along its end tangent, 0.4 in for each 1.4 down (row `PF12664`; refused by name before).
 #[test]
-fn a_turned_spline_side_is_refused_by_name() {
+fn a_turned_spline_side_goes_on_along_its_end_tangent() {
     let made = |x| {
         turned(
             x,
@@ -568,7 +576,8 @@ fn a_turned_spline_side_is_refused_by_name() {
         .faces()
         .any(|f| matches!(f.surface(), Surface::Procedural(_)));
     assert!(procedural, "no turned spline in this case");
-    refused("vase", made, &[(5.0, false), (5.0, true)]);
+    let disc = |t: f64, y: f64| ellipse_within(6.0, [3.0 - t * 0.4 / 1.4; 2], y);
+    leaves("vase", made, &[(5.0, false), (5.0, true)], 1e-5, disc);
 }
 
 /// A post 40 high between two walls 1 in 100 to each side of its middle, each leaning 2e-7 out for

@@ -212,6 +212,7 @@ pub fn loft_paired_points(
     point: SectionPoint,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<SectionPoint>>, MakeError> {
+    how.rules.check()?;
     let off = || LoftError::Refused(LoftRefusal::PointOffSection { section });
     let own = sections.get(section).ok_or_else(off)?;
     let segment = own.segments.get(point.segment).ok_or_else(off)?;
@@ -235,6 +236,7 @@ pub fn loft_paired_points(
             within: 0.0,
             piecewise: false,
             uncapped: false,
+            again: false,
             rules: how.rules,
         };
         let mut budget = cx.budget();

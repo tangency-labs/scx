@@ -27,8 +27,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::{Exchange, parse};
 use scx_step::{
-    BuildError, Built, GapKind, Note, ReadOptions, SolidOrSheet, Waits, build, import, read,
+    BuildError, Built, GapKind, Note, Numbering, ReadOptions, SolidOrSheet, Waits, build, import,
+    read,
 };
+
+#[path = "tp_step/places.rs"]
+mod places;
 
 type V = [f64; 3];
 
@@ -440,7 +444,20 @@ fn try_built_at(ex: &Exchange, res: f64) -> Result<Built, BuildError> {
 /// The file's one body, built, with no findings and nothing raised.
 #[track_caller]
 fn built(ex: &Exchange) -> Built {
-    let b = try_built(ex).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    clean(try_built(ex))
+}
+
+/// [`built`], numbered as 0.8.0 did.
+#[track_caller]
+fn built_as_0_8(ex: &Exchange) -> Built {
+    let opts = ReadOptions::default().numbering_by(Numbering::V0_8);
+    clean(try_built_with(ex, &opts))
+}
+
+/// `b`, with no findings and nothing raised.
+#[track_caller]
+fn clean(b: Result<Built, BuildError>) -> Built {
+    let b = b.unwrap_or_else(|e| panic!("{e} ({})", e.name()));
     assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
     assert!(
         b.findings.undecided.is_empty(),
@@ -2399,6 +2416,588 @@ fn a_faceted_brep_of_poly_loops_is_a_closed_solid() {
     let b = built(&w.file(&[solid]));
     assert_eq!(counts(&b), [2, 2, 4, 6, 4]);
     near(vol(&b), 1000.0 / 6.0);
+}
+
+/// A solid of `FACE`s, which name no surface: each of `faces` lists its bounds, the points of
+/// each and whether its bound keeps their way round (`FACE_OUTER_BOUND` for the first where
+/// `outer`). `wrapped` lists each face through an `ORIENTED_FACE` that turns it, its bounds
+/// written the other way round.
+fn solid_of_faces(
+    points: &[V],
+    faces: &[Vec<(Vec<usize>, bool)>],
+    outer: bool,
+    wrapped: bool,
+) -> Exchange {
+    solid_and_faces(points, faces, outer, wrapped).0
+}
+
+/// [`solid_of_faces`], its second face red, and each `FACE`.
+fn solid_and_faces(
+    points: &[V],
+    faces: &[Vec<(Vec<usize>, bool)>],
+    outer: bool,
+    wrapped: bool,
+) -> (Exchange, Vec<u64>) {
+    let mut w = W::default();
+    let mut own = Vec::new();
+    let p: Vec<u64> = points.iter().map(|&q| w.pt(q)).collect();
+    let faces: Vec<u64> = faces
+        .iter()
+        .map(|bounds| {
+            let bounds: Vec<u64> = (bounds.iter().enumerate())
+                .map(|(k, (ids, way))| {
+                    let ids: Vec<u64> = ids.iter().map(|&i| p[i]).collect();
+                    let l = w.add(format!("POLY_LOOP('',({}))", list(&ids)));
+                    let kind = if outer && k == 0 {
+                        "FACE_OUTER_BOUND"
+                    } else {
+                        "FACE_BOUND"
+                    };
+                    w.add(format!("{kind}('',#{l},{})", b(*way != wrapped)))
+                })
+                .collect();
+            let f = w.add(format!("FACE('',({}))", list(&bounds)));
+            own.push(f);
+            if wrapped {
+                w.add(format!("ORIENTED_FACE('',*,#{f},.F.)"))
+            } else {
+                f
+            }
+        })
+        .collect();
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("FACETED_BREP('',#{shell})"));
+    let red = w.add("COLOUR_RGB('',1.,0.,0.)");
+    let fill = w.add(format!("FILL_AREA_STYLE_COLOUR('',#{red})"));
+    let area = w.add(format!("FILL_AREA_STYLE('',(#{fill}))"));
+    let paint = w.add(format!("SURFACE_STYLE_FILL_AREA(#{area})"));
+    let side = w.add(format!("SURFACE_SIDE_STYLE('',(#{paint}))"));
+    let usage = w.add(format!("SURFACE_STYLE_USAGE(.BOTH.,#{side})"));
+    let style = w.add(format!("PRESENTATION_STYLE_ASSIGNMENT((#{usage}))"));
+    w.add(format!("STYLED_ITEM('',(#{style}),#{})", own[1]));
+    (w.file(&[solid]), own)
+}
+
+/// `points` turned about two axes and moved far off, so that no face is square to an axis.
+fn askew(points: &[V]) -> Vec<V> {
+    let ((s, c), (t, d)) = (fmath::sin_cos(0.7), fmath::sin_cos(-1.1));
+    points
+        .iter()
+        .map(|&[x, y, z]| {
+            let (x, y) = (c * x - s * y, s * x + c * y);
+            let (y, z) = (d * y - t * z, t * y + d * z);
+            [x + 1234.5, y - 987.25, z + 456.75]
+        })
+        .collect()
+}
+
+/// A `FACETED_BREP` of `FACE`s, which state no plane, only their polygons: each lies on the
+/// plane of its corners, its normal the way they turn. A block of 10 by 20 by 30 with a square
+/// hole of 4 through it, one bottom loop wound the other way under a turned bound: 5520 mm^3,
+/// in place and askew, with the outline marked or not and listed before or after the hole, and
+/// each face listed as it is or through an `ORIENTED_FACE`.
+#[test]
+fn faces_without_a_surface_lie_on_the_plane_of_their_polygons() {
+    let ring = |lo: f64, hi: [f64; 2], z: f64| {
+        [
+            [lo, lo, z],
+            [hi[0], lo, z],
+            [hi[0], hi[1], z],
+            [lo, hi[1], z],
+        ]
+    };
+    let points: Vec<V> = [
+        ring(0.0, [10.0, 20.0], 0.0),
+        ring(0.0, [10.0, 20.0], 30.0),
+        ring(3.0, [7.0, 7.0], 0.0),
+        ring(3.0, [7.0, 7.0], 30.0),
+    ]
+    .concat();
+    let mut faces: Vec<Vec<(Vec<usize>, bool)>> = vec![
+        vec![(vec![0, 1, 2, 3], false), (vec![8, 9, 10, 11], true)],
+        vec![(vec![4, 5, 6, 7], true), (vec![15, 14, 13, 12], true)],
+    ];
+    for k in 0..4 {
+        let next = (k + 1) % 4;
+        faces.push(vec![(vec![k, next, 4 + next, 4 + k], true)]);
+        faces.push(vec![(vec![8 + next, 8 + k, 12 + k, 12 + next], true)]);
+    }
+    for points in [points.clone(), askew(&points)] {
+        for hole_first in [false, true] {
+            for (outer, wrapped) in [(true, false), (false, false), (true, true)] {
+                if hole_first && outer {
+                    continue;
+                }
+                let mut faces = faces.clone();
+                if hole_first {
+                    faces[0].reverse();
+                    faces[1].reverse();
+                }
+                let s = built(&solid_of_faces(&points, &faces, outer, wrapped));
+                assert_eq!(s.findings.class, scx_check::Class::Solid);
+                assert_eq!(
+                    counts(&s)[2..],
+                    [10, 24, 16],
+                    "{hole_first} {outer} {wrapped}"
+                );
+                near(vol(&s), 10.0 * 20.0 * 30.0 - 4.0 * 4.0 * 30.0);
+            }
+        }
+    }
+}
+
+/// A shell of `FACE_SURFACE`s with `FACE`s of polygons among them is the whole block. 0.8.0 read
+/// the first alone, and gave them as a sheet where the caller asked for that: by its rule they keep
+/// the numbers they had in it, and the others come after them. By the file's lists each has its
+/// place.
+#[test]
+fn faces_of_polygons_are_numbered_after_the_faces_read_before() {
+    for (without, want) in [
+        (&[0, 2, 4][..], [3, 0, 4, 1, 5, 2]),
+        (&[5], [0, 1, 2, 3, 4, 5]),
+        (&[0], [5, 0, 1, 2, 3, 4]),
+        (&[], [0, 1, 2, 3, 4, 5]),
+        (&[0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5]),
+    ] {
+        let (ex, _) = box_of_kinds(|k| {
+            if without.contains(&k) {
+                Names::Nothing
+            } else {
+                Names::Plane
+            }
+        });
+        let s = built(&ex);
+        assert_eq!(s.kind, SolidOrSheet::Solid, "{without:?}");
+        near(vol(&s), 6000.0);
+        assert_eq!(s.face_numbers(), [0, 1, 2, 3, 4, 5], "{without:?}");
+        assert_eq!(built_as_0_8(&ex).face_numbers(), want, "{without:?}");
+    }
+}
+
+/// What a face of [`box_of_kinds`] names as its surface.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    /// Its plane, as a `FACE_SURFACE`.
+    Plane,
+    /// Itself, as a `FACE_SURFACE`.
+    Itself,
+    /// Nothing, as a `FACE`.
+    Nothing,
+}
+
+/// The box from the origin to (10, 20, 30), each face one polygon that names what `kind` says, and
+/// its faces.
+fn box_of_kinds(kind: impl Fn(usize) -> Names) -> (Exchange, Vec<u64>) {
+    let corners: Vec<V> = (0..8).map(box_corner).collect();
+    let faces: [([usize; 4], V, V); 6] = [
+        ([0, 2, 3, 1], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+        ([4, 5, 7, 6], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ([0, 1, 5, 4], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([2, 6, 7, 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ([0, 4, 6, 2], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([1, 3, 7, 5], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    ];
+    let mut w = W::default();
+    let points: Vec<u64> = corners.iter().map(|&p| w.pt(p)).collect();
+    let mut fs = Vec::new();
+    for (k, (at, n, x)) in faces.iter().enumerate() {
+        let around = list(&at.map(|c| points[c]));
+        let polygon = w.add(format!("POLY_LOOP('',({around}))"));
+        let bound = w.add(format!("FACE_OUTER_BOUND('',#{polygon},.T.)"));
+        fs.push(match kind(k) {
+            Names::Nothing => w.add(format!("FACE('',(#{bound}))")),
+            Names::Plane => {
+                let plane = w.plane(corners[at[0]], *n, *x);
+                w.add(format!("FACE_SURFACE('',(#{bound}),#{plane},.T.)"))
+            }
+            Names::Itself => {
+                let own = bound + 1;
+                let made = w.add(format!("FACE_SURFACE('',(#{bound}),#{own},.T.)"));
+                assert_eq!(made, own);
+                made
+            }
+        });
+    }
+    let shell = closed_shell(&mut w, &fs);
+    let solid = w.add(format!("FACETED_BREP('',#{shell})"));
+    (w.file(&[solid]), fs)
+}
+
+/// A `FACE_SURFACE` has a surface, and one that names itself as that has a wrong one: the body is
+/// refused at it, wherever it is listed, and also beside a `FACE`, which needs none. Read as
+/// surfaces it is the sheet of the others, as in 0.8.0. A `FACE` in its place is read.
+#[test]
+fn a_face_that_names_itself_as_its_surface_is_refused() {
+    let app = ReadOptions::default()
+        .closing_gaps()
+        .keeping_refused_as_surfaces();
+    for place in [0, 3, 5] {
+        for others in [Names::Plane, Names::Nothing] {
+            let (ex, own) = box_of_kinds(|k| if k == place { Names::Itself } else { others });
+            let e = try_built(&ex).err();
+            let said = format!("{e:?}");
+            assert!(
+                matches!(e, Some(BuildError::Malformed(_)))
+                    && said.contains("Unsupported")
+                    && said.contains("FACE_SURFACE")
+                    && said.contains(&own[place].to_string()),
+                "{place}: {said}"
+            );
+            let sheet = open(&ex, &app);
+            assert_eq!(sheet.kind, SolidOrSheet::Sheet, "{place}");
+            let left: Vec<usize> = (0..6).filter(|k| *k != place).collect();
+            assert_eq!(sheet.face_numbers(), left, "{place}");
+        }
+        let (ex, _) = box_of_kinds(|k| {
+            if k == place {
+                Names::Nothing
+            } else {
+                Names::Plane
+            }
+        });
+        near(vol(&built(&ex)), 6000.0);
+    }
+}
+
+/// The file's one body, as [`import`] builds it under `opts`.
+fn open(ex: &Exchange, opts: &ReadOptions) -> Built {
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut all = import(ex, opts, &mut cx).unwrap();
+    assert_eq!(all.built.len(), 1, "{:?}", all.unbuilt);
+    all.built.remove(0)
+}
+
+/// The file's one body built on a budget of `limit`, with what was charged; `stopped` sets the stop
+/// before.
+fn built_on(ex: &Exchange, limit: u64, stopped: bool) -> (Result<Built, BuildError>, u64) {
+    built_on_by(ex, &ReadOptions::default(), limit, stopped)
+}
+
+/// [`built_on`], read under `opts`.
+fn built_on_by(
+    ex: &Exchange,
+    opts: &ReadOptions,
+    limit: u64,
+    stopped: bool,
+) -> (Result<Built, BuildError>, u64) {
+    let r = read(ex, opts).unwrap();
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new().with_budget(limit), Stop::new());
+    if stopped {
+        stop.set();
+    }
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = build(ex, &r.bodies[0], &mut cx);
+    (made, scratch.charged())
+}
+
+/// The plane of a `FACE` costs a unit for each corner, before it is read: the work grows with the
+/// corners, what a build takes is enough for it, and less ends it as spent, never as a face without
+/// a plane. A set stop ends it as stopped.
+#[test]
+fn the_corners_of_a_face_without_a_surface_are_paid_for() {
+    let sheet = |n: usize| {
+        let mut w = W::default();
+        let p: Vec<u64> = (0..n)
+            .map(|k| {
+                let t = TAU * k as f64 / n as f64;
+                w.pt([50.0 * fmath::cos(t), 50.0 * fmath::sin(t), 3.0])
+            })
+            .collect();
+        let l = w.add(format!("POLY_LOOP('',({}))", list(&p)));
+        let bound = w.add(format!("FACE_OUTER_BOUND('',#{l},.T.)"));
+        let face = w.add(format!("FACE('',(#{bound}))"));
+        let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        w.file(&[model])
+    };
+    let (few, many) = (sheet(500), sheet(2000));
+    let took = |ex: &Exchange| {
+        let (made, took) = built_on(ex, u64::MAX, false);
+        made.unwrap();
+        took
+    };
+    let (a, z) = (took(&few), took(&many));
+    assert!(a >= 500 && z >= 2000 && z <= 5 * a, "{a} {z}");
+    assert!(built_on(&few, a, false).0.is_ok());
+    for short in [0, 1, 250, 499] {
+        let e = built_on(&few, short, false).0.err();
+        let spent = matches!(&e, Some(e) if e.kind() == scx_num::error::ErrorKind::Exhausted);
+        assert!(spent, "{short}: {e:?}");
+    }
+    // The last units are the check's, on which the body does not hang.
+    assert!(built_on(&few, a - 1, false).0.is_ok());
+    let e = built_on(&few, u64::MAX, true).0.err();
+    assert!(matches!(e, Some(BuildError::Cancelled)), "{e:?}");
+}
+
+/// Whatever the budget, a shell of both kinds of faces is refused as spent or is the solid with the
+/// right numbers, and more budget than one that is enough is enough. Which faces 0.8.0 read is paid
+/// for before the check, on which the body does not hang.
+#[test]
+fn numbers_of_faces_do_not_hang_on_the_budget() {
+    let (ex, _) = box_of_kinds(|k| {
+        if k % 2 == 0 {
+            Names::Nothing
+        } else {
+            Names::Plane
+        }
+    });
+    for (rule, want) in [
+        (Numbering::V0_8, [3, 0, 4, 1, 5, 2]),
+        (Numbering::File, [0, 1, 2, 3, 4, 5]),
+    ] {
+        let opts = ReadOptions::default().numbering_by(rule);
+        let (made, took) = built_on_by(&ex, &opts, u64::MAX, false);
+        assert_eq!(made.unwrap().face_numbers(), want);
+        let mut stands = false;
+        for limit in 0..=took {
+            match built_on_by(&ex, &opts, limit, false).0 {
+                Ok(s) => {
+                    assert_eq!(s.face_numbers(), want, "{rule:?} {limit}");
+                    stands = true;
+                }
+                Err(e) => {
+                    assert!(!stands, "{rule:?} {limit}: {e:?}");
+                    assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{limit}");
+                }
+            }
+        }
+        assert!(stands);
+    }
+}
+
+/// A hundred strips, each parted from the next by a face narrower than the resolution, those listed
+/// first: sewn, each strip has its place in the list, and by the rule of 0.8.0 the place it had
+/// without them.
+#[test]
+fn a_sheet_of_many_strips_with_faces_beside_chains_is_sewn() {
+    let strips = 100;
+    let mut points = Vec::new();
+    for j in 0..=strips {
+        let y = f64::from(j);
+        points.extend([[0.0, y, 0.0], [10.0, y, 0.0], [5.0, y + 1e-7, 0.0]]);
+    }
+    let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let count = strips as usize;
+    let narrow = (1..count).map(|j| (vec![3 * j, 3 * j + 1, 3 * j + 2], x, y));
+    let wide = (0..count).map(|j| {
+        let (low, high) = (3 * j, 3 * j + 3);
+        let from = if j == 0 {
+            vec![low, low + 1]
+        } else {
+            vec![low, low + 2, low + 1]
+        };
+        ([from, vec![high + 1, high]].concat(), x, y)
+    });
+    let faces: Vec<(Vec<usize>, V, V)> = narrow.chain(wide).collect();
+    let mut w = W::default();
+    let fs = planar_faces(&mut w, &points, &faces, [0.0, 0.0, 1.0]);
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&fs)));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let ex = w.file_in(&[model], 1e-6, false);
+    let app = ReadOptions::default()
+        .closing_gaps()
+        .keeping_refused_as_surfaces();
+    let s = open(&ex, &app);
+    assert!(s.stitch.is_some());
+    assert_eq!(slivers_dropped(&s).len(), count - 1);
+    assert!(s.face_numbers().into_iter().eq(count - 1..2 * count - 1));
+    let old = open(&ex, &app.numbering_by(Numbering::V0_8));
+    assert!(old.face_numbers().into_iter().eq(0..count));
+    let of: Vec<u64> = s.faces.iter().map(|f| f.0).collect();
+    assert_eq!(of, fs[count - 1..]);
+    assert!((sheet_area(&s) - 1000.0).abs() < 1e-4);
+}
+
+/// A polygon that is no convex one: its corners' turns disagree, its area does not. An L of
+/// 10 by 10 less 6 by 6, started at its inner corner, 5 high: 320 mm^3.
+#[test]
+fn a_face_without_a_surface_may_have_an_inner_corner() {
+    let l: [[f64; 2]; 6] = [
+        [4.0, 4.0],
+        [4.0, 10.0],
+        [0.0, 10.0],
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 4.0],
+    ];
+    let points: Vec<V> = [0.0, 5.0]
+        .iter()
+        .flat_map(|&z| l.map(|[x, y]| [x, y, z]))
+        .collect();
+    let mut faces = vec![
+        vec![((0..6).rev().collect(), true)],
+        vec![((6..12).collect(), true)],
+    ];
+    faces.extend((0..6).map(|k| {
+        let next = (k + 1) % 6;
+        vec![(vec![k, next, 6 + next, 6 + k], true)]
+    }));
+    for points in [points.clone(), askew(&points)] {
+        let s = built(&solid_of_faces(&points, &faces, true, false));
+        assert_eq!(counts(&s)[2..], [8, 18, 12]);
+        near(vol(&s), (100.0 - 36.0) * 5.0);
+    }
+}
+
+/// A face's polygons: the corners of each by number, and whether its bound keeps their way round.
+type Polygons = Vec<(Vec<usize>, bool)>;
+
+/// The box from the origin to (10, 20, 30) with the corner (10, 20, 30) raised by `off`, its six
+/// faces each one polygon.
+fn box_of_polygons(off: f64) -> (Vec<V>, Vec<Polygons>) {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points[7][2] += off;
+    let faces: [[usize; 4]; 6] = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    (
+        points,
+        faces.iter().map(|f| vec![(f.to_vec(), true)]).collect(),
+    )
+}
+
+/// A colour of such a face is found under the number the body lists the face by, also where the
+/// shell lists it turned.
+#[test]
+fn a_face_of_polygons_keeps_its_colour() {
+    let (points, faces) = box_of_polygons(0.0);
+    for wrapped in [false, true] {
+        let (ex, own) = solid_and_faces(&points, &faces, true, wrapped);
+        let s = built(&ex);
+        assert_eq!(s.faces.iter().map(|f| f.0).collect::<Vec<_>>(), own);
+        let shown = scx_step::presentation::presentation(&ex);
+        let coloured: Vec<(u64, [f64; 3])> = (shown.styles.iter())
+            .map(|(id, s)| (*id, s.colour))
+            .collect();
+        assert_eq!(coloured, [(own[1], [1.0, 0.0, 0.0])]);
+    }
+}
+
+/// A polygon that is not flat lies on the plane through the mean of its corners, each a quarter
+/// of `off` from it for one of four corners off by that. Within the allowance (1e-5 mm) nothing
+/// is said; past it the import says of every side of it how far it lies from the face
+/// (`Note::Projected`). The box is 200 mm^2 by the mean of its four heights.
+#[test]
+fn a_polygon_that_is_not_flat_is_said_to_be_off_its_plane() {
+    for (off, said) in [(1e-7, 0), (1e-5, 0), (1e-4, 4), (0.05, 4)] {
+        let (points, faces) = box_of_polygons(off);
+        for points in [points.clone(), askew(&points)] {
+            let s = built(&solid_of_faces(&points, &faces, true, false));
+            let far: Vec<f64> = (s.notes.iter())
+                .filter_map(|n| match n {
+                    Note::Projected { bound, .. } => Some(*bound),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(far.len(), said, "{off}: {:?}", s.notes);
+            for bound in far {
+                assert!((bound - 0.25 * off).abs() <= 1e-3 * off, "{off}: {bound}");
+            }
+            assert_eq!(counts(&s)[2..], [6, 12, 8], "{off}");
+            near(vol(&s), 200.0 * (30.0 + 0.25 * off));
+        }
+    }
+}
+
+/// A triangle that is nearly a line, `high` on a side of 10 mm, between the top and a side of
+/// the box: the plane is through its three corners whichever way rounding turns it, so the
+/// box is the box. Where it is narrower than the allowance the check names its long side. One so
+/// thin that its way is only rounding, its corners off its own plane, is refused as degenerate.
+#[test]
+fn a_needle_of_a_polygon_leaves_the_body_right() {
+    let needle = |high: f64| {
+        let (mut points, mut faces) = box_of_polygons(0.0);
+        points.push([5.0, high, 30.0]);
+        faces[1] = vec![(vec![4, 8, 5, 7, 6], true)];
+        faces.push(vec![(vec![4, 5, 8], true)]);
+        (points, faces)
+    };
+    let (points, faces) = needle(1e-12);
+    let (ex, own) = solid_and_faces(&askew(&points), &faces, true, false);
+    let e = try_built(&ex).err();
+    assert!(
+        matches!(e, Some(BuildError::Degenerate { edge }) if edge == own[6]),
+        "{e:?}"
+    );
+    for (high, found) in [(1e-9, 1), (1e-7, 1), (1e-4, 0), (1e-2, 0)] {
+        let (points, faces) = needle(high);
+        for points in [points.clone(), askew(&points)] {
+            let ex = solid_of_faces(&points, &faces, true, false);
+            let s = try_built(&ex).unwrap();
+            let along = |f: &&scx_check::Finding| matches!(f, scx_check::Finding::EdgeAlongChain { chain, .. } if chain.len() == 2);
+            assert_eq!(
+                s.findings.list.iter().filter(along).count(),
+                found,
+                "{high}"
+            );
+            assert_eq!(s.findings.list.len(), found, "{high}");
+            assert_eq!(counts(&s)[2..], [7, 14, 9], "{high}");
+            near(vol(&s), 6000.0);
+        }
+    }
+}
+
+/// What gives no plane is no face: a `FACE` bounded by edges, whose surface the file leaves
+/// open, is refused as before, also where its first bound is a polygon, and one whose polygons
+/// have no area as degenerate.
+#[test]
+fn a_face_without_a_surface_or_a_plane_is_refused() {
+    let tail = |f: &str| {
+        let mut w = W::default();
+        let q = [
+            [0.0, 0.0, 0.0],
+            [9.0, 0.0, 0.0],
+            [0.0, 7.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ];
+        let v: Vec<(u64, V)> = q.iter().map(|&q| (w.vertex(q), q)).collect();
+        let edges: Vec<u64> = (0..3)
+            .map(|k| w.line_edge(v[k], v[(k + 1) % 3], true))
+            .collect();
+        let oes: Vec<u64> = edges.iter().map(|&e| w.oe(e, true)).collect();
+        let run = w.bound(&oes, true, true);
+        let p: Vec<u64> = q.iter().map(|&q| w.pt(q)).collect();
+        let mut poly = |ids: &[usize]| {
+            let ids: Vec<u64> = ids.iter().map(|&i| p[i]).collect();
+            let l = w.add(format!("POLY_LOOP('',({}))", list(&ids)));
+            w.add(format!("FACE_BOUND('',#{l},.T.)"))
+        };
+        let (flat, line) = (poly(&[0, 1, 2]), poly(&[0, 3, 1]));
+        let bounds = match f {
+            "edges" => vec![run],
+            "both" => vec![flat, run],
+            "line" => vec![line],
+            _ => vec![flat],
+        };
+        let id = w.add(format!("FACE('',({}))", list(&bounds)));
+        let shell = w.add(format!("OPEN_SHELL('',(#{id}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        (w.file(&[model]), id)
+    };
+    let (ex, _) = tail("flat");
+    near(sheet_area(&built(&ex)), 31.5);
+    for f in ["edges", "both"] {
+        let e = try_built_with(&tail(f).0, &ReadOptions::default()).err();
+        let e = format!("{e:?}");
+        assert!(e.contains("a face with a surface"), "{f}: {e}");
+    }
+    let (ex, id) = tail("line");
+    let e = try_built_with(&ex, &ReadOptions::default()).err();
+    assert!(
+        matches!(e, Some(BuildError::Degenerate { edge }) if edge == id),
+        "{e:?}"
+    );
 }
 
 /// A `FACETED_BREP` cube whose square `POLY_LOOP`s are written as files write them: one with
@@ -8451,6 +9050,14 @@ fn planar_solid_along(
     still: V,
 ) -> Exchange {
     let mut w = W::default();
+    let fs = planar_faces(&mut w, points, faces, still);
+    let shell = closed_shell(&mut w, &fs);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
+    w.file_in(&[solid], uncertainty, false)
+}
+
+/// The faces of [`planar_solid_along`].
+fn planar_faces(w: &mut W, points: &[V], faces: &[(Vec<usize>, V, V)], still: V) -> Vec<u64> {
     let vs: Vec<(u64, V)> = points.iter().map(|&p| (w.vertex(p), p)).collect();
     let mut edges: std::collections::BTreeMap<(usize, usize), u64> = Default::default();
     let mut fs = Vec::new();
@@ -8483,9 +9090,7 @@ fn planar_solid_along(
         let plane = w.plane(points[corners[0]], cross3(*x, *y), *x);
         fs.push(w.face(&[bound], plane, true));
     }
-    let shell = closed_shell(&mut w, &fs);
-    let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
-    w.file_in(&[solid], uncertainty, false)
+    fs
 }
 
 /// The pin's `box_with_slivers`: the box with the bottom face and the y = 0 face meeting
@@ -8571,6 +9176,543 @@ fn box_with_an_l_sliver_at(d: f64, unc: f64) -> Exchange {
         (vec![0, 1, 3, 9, 1, 8], y, x),
     ];
     planar_solid(&points, &faces, unc)
+}
+
+/// The box with the bottom face's edge from corner 0 to 1 whole, the same line in the y = 0 face
+/// in as many edges as `between` leaves it, raised by `width` between them, and a face between
+/// the two: one edge out and the others back. `turned` starts that face's loop at its second
+/// edge, and `back` writes the one edge from corner 1 to 0.
+fn box_with_a_chained_sliver(between: &[f64], width: f64, turned: bool, back: bool) -> Exchange {
+    chained_sliver_listed(between, width, (turned, back), 6, 0.0)
+}
+
+/// [`box_with_a_chained_sliver`] with the narrow face the `place`-th of the shell, and the box
+/// raised by `lift`.
+fn chained_sliver_listed(
+    between: &[f64],
+    width: f64,
+    (turned, back): (bool, bool),
+    place: usize,
+    lift: f64,
+) -> Exchange {
+    let (points, faces) = chained_sliver_faces(between, width, (turned, back), place, lift);
+    planar_solid(&points, &faces, 1e-6)
+}
+
+/// The corners and the faces of [`chained_sliver_listed`].
+#[allow(clippy::type_complexity)]
+fn chained_sliver_faces(
+    between: &[f64],
+    width: f64,
+    (turned, back): (bool, bool),
+    place: usize,
+    lift: f64,
+) -> (Vec<V>, Vec<(Vec<usize>, V, V)>) {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points.extend(between.iter().map(|&x| [x, 0.0, width]));
+    if back {
+        // An edge is written from the lower index to the higher.
+        points.swap(0, 1);
+    }
+    let (a, b) = if back { (1, 0) } else { (0, 1) };
+    let mids: Vec<usize> = (8..points.len()).collect();
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let side = [&[a][..], &mids, &[b, 5, 4]].concat();
+    let mut sliver: Vec<usize> = [a, b].into_iter().chain(mids.into_iter().rev()).collect();
+    if turned {
+        sliver.rotate_left(1);
+    }
+    for p in &mut points {
+        p[2] += lift;
+    }
+    let mut faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![a, 2, 3, b], y, x),
+        (vec![4, 5, 7, 6], x, y),
+        (side, x, z),
+        (vec![2, 6, 7, 3], z, x),
+        (vec![a, 4, 6, 2], z, y),
+        (vec![b, 3, 7, 5], y, z),
+    ];
+    faces.insert(place, (sliver, x, z));
+    (points, faces)
+}
+
+/// A face between one edge and a chain of others along it, narrower than the zone (1e-5 mm), is
+/// left out, and the chain stands for the edge in the face beside it: the box is the box, its
+/// line in as many edges as the chain has. At 1e-4 mm the face is one and is kept.
+#[test]
+fn a_face_between_one_edge_and_a_chain_of_others_is_left_out() {
+    let chains: [&[f64]; 3] = [&[4.0], &[1.0, 9.5], &[2.0, 3.0, 5.0, 8.0]];
+    for between in chains {
+        for (turned, back) in [(false, false), (true, false), (false, true), (true, true)] {
+            for width in [0.0, 1e-7] {
+                let s = built(&box_with_a_chained_sliver(between, width, turned, back));
+                let edges = between.len() + 1;
+                let which = format!("{between:?} {turned} {back} {width}");
+                assert_eq!(slivers_dropped(&s), [edges], "{which}");
+                assert_eq!(counts(&s)[2..], [6, 11 + edges, 7 + edges], "{which}");
+                near(vol(&s), 6000.0);
+            }
+            let s = built(&box_with_a_chained_sliver(between, 1e-4, turned, back));
+            assert!(
+                slivers_dropped(&s).is_empty(),
+                "{between:?} {turned} {back}"
+            );
+            assert_eq!(counts(&s)[2], 7, "{between:?} {turned} {back}");
+        }
+    }
+}
+
+/// Such a face exactly as wide as the resolution (1e-5 mm) stays, also where the box stands so far
+/// up that its places round it over or under that; one a hundredth narrower goes.
+#[test]
+fn a_face_beside_a_chain_as_wide_as_the_resolution_stays() {
+    for between in [&[4.0][..], &[2.0, 3.0, 5.0, 8.0]] {
+        for back in [false, true] {
+            for lift in [0.0, 0.1, 1.0, 7.3, 100.0, 1000.0, -30.0, -1000.0] {
+                let made = |width| {
+                    try_built(&chained_sliver_listed(
+                        between,
+                        width,
+                        (false, back),
+                        6,
+                        lift,
+                    ))
+                };
+                let which = format!("{between:?} {back} {lift}");
+                let s = made(1e-5).unwrap();
+                assert!(slivers_dropped(&s).is_empty(), "{which}");
+                assert_eq!(counts(&s)[2], 7, "{which}");
+                let s = made(0.99e-5).unwrap();
+                assert!(s.findings.list.is_empty(), "{which}");
+                assert_eq!(slivers_dropped(&s), [between.len() + 1], "{which}");
+                assert_eq!(counts(&s)[2], 6, "{which}");
+                near(vol(&s), 6000.0);
+            }
+        }
+    }
+}
+
+/// Each face entity of `b` and its number.
+fn numbers(b: &Built) -> Vec<(u64, usize)> {
+    let of: Vec<_> = (b.body.faces().map(|f| f.id()))
+        .zip(b.face_numbers())
+        .collect();
+    assert_eq!(of.len(), b.body.faces().len());
+    (b.faces.iter())
+        .map(|(entity, id)| (*entity, of.iter().find(|n| n.0 == *id).unwrap().1))
+        .collect()
+}
+
+/// Each face entity of `b` and its place in the file's shell.
+fn listed(ex: &Exchange, b: &Built) -> Vec<(u64, usize)> {
+    let r = read(ex, &ReadOptions::default()).unwrap();
+    let plans = r.bodies[0].shells[0].faces.iter().enumerate();
+    plans
+        .map(|(place, plan)| (plan.entity, place))
+        .filter(|(entity, _)| b.faces.iter().any(|f| f.0 == *entity))
+        .collect()
+}
+
+/// Where the face between one edge and a chain is left out of a solid, its number stays unused,
+/// and each other face has the number it has in the same box with that face wide enough to stay:
+/// listed first, last or between the others, whichever way the chain lies off the edge, healed
+/// or not. 0.8.0 kept the face at each of these widths.
+#[test]
+fn the_faces_after_one_left_out_beside_a_chain_keep_their_numbers() {
+    let app = ReadOptions::default()
+        .healing()
+        .closing_gaps()
+        .keeping_refused_as_surfaces();
+    let old = ReadOptions::default().numbering_by(Numbering::V0_8);
+    let app_as_0_8 = app.numbering_by(Numbering::V0_8);
+    for place in 0..=6 {
+        let file = |width| chained_sliver_listed(&[4.0], width, (false, false), place, 0.0);
+        let kept = built(&file(1e-4));
+        assert_eq!(kept.face_numbers(), [0, 1, 2, 3, 4, 5, 6]);
+        let mut want = numbers(&kept);
+        want.remove(place);
+        for width in [1e-7, -1e-7, 5e-6, 1e-12] {
+            for opts in [ReadOptions::default(), app, old, app_as_0_8] {
+                let left = open(&file(width), &opts);
+                assert_eq!(left.kind, SolidOrSheet::Solid);
+                assert_eq!(slivers_dropped(&left), [2], "{place} {width}");
+                assert_eq!(numbers(&left), want, "{place} {width}");
+                assert!(!left.face_numbers().contains(&place), "{place} {width}");
+            }
+        }
+    }
+}
+
+/// A face with no area at all leaves its number unused, but not by the numbers of 0.8.0, which refused the solid with it, and gave
+/// the sheet of its other faces where the caller asked for that, numbered without it.
+#[test]
+fn a_face_of_no_width_beside_a_chain_was_never_counted() {
+    for place in 0..=6 {
+        for lift in [0.0, 7.3, -1000.0] {
+            let ex = chained_sliver_listed(&[4.0], 0.0, (false, false), place, lift);
+            let s = built(&ex);
+            assert_eq!(slivers_dropped(&s), [2], "{place} {lift}");
+            assert_eq!(numbers(&s), listed(&ex, &s), "{place} {lift}");
+            assert!(!s.face_numbers().contains(&place), "{place} {lift}");
+            let s = built_as_0_8(&ex);
+            assert_eq!(s.face_numbers(), [0, 1, 2, 3, 4, 5], "{place} {lift}");
+        }
+    }
+}
+
+/// On an arc and its pieces the face had an area by the rounding of the points on it, and 0.8.0
+/// kept it: its number stays unused.
+#[test]
+fn a_face_between_an_arc_and_its_pieces_leaves_its_number_unused() {
+    for angle in [0.3, 1.9, 4.5] {
+        for start in [0.0, 0.6131, 1.226, 1.9] {
+            let ex = segment_with_a_chained_sliver(angle, &[0.25, 0.5], false, false, start);
+            let s = built(&ex);
+            assert_eq!(slivers_dropped(&s), [3], "{angle} {start}");
+            assert_eq!(numbers(&s), listed(&ex, &s), "{angle} {start}");
+            assert_eq!(s.face_numbers(), [1, 2, 3, 4], "{angle} {start}");
+            let old = built_as_0_8(&ex);
+            assert_eq!(old.face_numbers(), [1, 2, 3, 4], "{angle} {start}");
+        }
+    }
+}
+
+/// The box without its top: a sheet as such, and a solid whose shell does not close, read as
+/// surfaces. Both are sewn, and there the stitch already took the face out in 0.8.0, so the
+/// numbers of 0.8.0 have no hole. Built as it is written, the sheet kept it. By the file's lists
+/// its number is unused in each.
+#[test]
+fn a_sewn_body_never_counted_a_face_left_out_beside_a_chain() {
+    for place in 0..=5 {
+        for width in [0.0, 1e-7, -1e-7, 5e-6] {
+            for closed in [false, true] {
+                let (points, mut faces) =
+                    chained_sliver_faces(&[4.0], width, (false, false), place, 0.0);
+                let top = faces.iter().position(|f| f.0 == [4, 5, 7, 6]).unwrap();
+                faces.remove(top);
+                let mut w = W::default();
+                let fs = planar_faces(&mut w, &points, &faces, [0.0, 0.0, 1.0]);
+                let item = if closed {
+                    let shell = closed_shell(&mut w, &fs);
+                    w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"))
+                } else {
+                    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&fs)));
+                    w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"))
+                };
+                let ex = w.file_in(&[item], 1e-6, false);
+                let which = format!("{place} {width} {closed}");
+                let app = ReadOptions::default()
+                    .closing_gaps()
+                    .keeping_refused_as_surfaces();
+                let sewn = open(&ex, &app);
+                assert!(sewn.stitch.is_some(), "{which}");
+                assert_eq!(sewn.kind, SolidOrSheet::Sheet, "{which}");
+                assert_eq!(numbers(&sewn), listed(&ex, &sewn), "{which}");
+                let old = open(&ex, &app.numbering_by(Numbering::V0_8));
+                assert_eq!(old.face_numbers(), [0, 1, 2, 3, 4], "{which}");
+                assert!((sheet_area(&sewn) - 2000.0).abs() < 1e-4, "{which}");
+                if !closed && width != 0.0 {
+                    let plain = open(&ex, &ReadOptions::default());
+                    assert!(plain.stitch.is_none(), "{which}");
+                    assert_eq!(slivers_dropped(&plain), [2], "{which}");
+                    assert_eq!(numbers(&plain), listed(&ex, &plain), "{which}");
+                }
+            }
+        }
+    }
+}
+
+/// The narrow face the older rule leaves out (two long sides made one) no longer keeps the box
+/// without its top from being sewn: the shell it had to itself is empty, and goes with it. As a
+/// sheet it stayed unsewn, and as a solid that does not close it was refused.
+#[test]
+fn a_sheet_with_a_sliver_is_sewn() {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points.push([0.0, 0.0, 1e-7]);
+    points.push([10.0, 0.0, 1e-7]);
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![0, 2, 3, 1], y, x),
+        (vec![0, 1, 9, 8], x, z),
+        (vec![8, 9, 5, 4], x, z),
+        (vec![2, 6, 7, 3], z, x),
+        (vec![0, 8, 4, 6, 2], z, y),
+        (vec![1, 3, 7, 5, 9], y, z),
+    ];
+    for closed in [false, true] {
+        let mut w = W::default();
+        let fs = planar_faces(&mut w, &points, &faces, z);
+        let item = if closed {
+            let shell = closed_shell(&mut w, &fs);
+            w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"))
+        } else {
+            let shell = w.add(format!("OPEN_SHELL('',({}))", list(&fs)));
+            w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"))
+        };
+        let app = ReadOptions::default()
+            .closing_gaps()
+            .keeping_refused_as_surfaces();
+        let ex = w.file_in(&[item], 1e-6, false);
+        let s = open(&ex, &app);
+        assert!(s.stitch.is_some(), "{closed}");
+        assert_eq!(slivers_dropped(&s), [1], "{closed}");
+        assert_eq!(numbers(&s), listed(&ex, &s), "{closed}");
+        assert_eq!(s.face_numbers(), [0, 2, 3, 4, 5], "{closed}");
+        let old = open(&ex, &app.numbering_by(Numbering::V0_8));
+        assert_eq!(old.face_numbers(), [0, 1, 2, 3, 4], "{closed}");
+        assert!((sheet_area(&s) - 2000.0).abs() < 1e-5, "{closed}");
+    }
+}
+
+/// The faces the older rules leave out were never counted by 0.8.0: there its numbers have no hole.
+/// The file's lists have the face.
+#[test]
+fn a_sliver_left_out_as_a_pair_was_never_counted() {
+    let ex = box_with_an_l_sliver();
+    let s = built(&ex);
+    assert!(!slivers_dropped(&s).is_empty());
+    assert_eq!(numbers(&s), listed(&ex, &s));
+    assert!(!s.face_numbers().contains(&6));
+    assert_eq!(built_as_0_8(&ex).face_numbers(), [0, 1, 2, 3, 4, 5]);
+}
+
+/// An upright prism over the segment of a circle of radius 7.3 that `angle` cuts off, 10 high, its
+/// foot's arc one edge. Its top's arc is one edge where the top has it, and in the round side
+/// the pieces that `cuts` (fractions of it) leave, with a face of the top's plane between them.
+/// `against` writes the top's one arc, and `turned` the pieces, against their circle, which
+/// starts `start` round from the segment's own.
+fn segment_with_a_chained_sliver(
+    angle: f64,
+    cuts: &[f64],
+    against: bool,
+    turned: bool,
+    start: f64,
+) -> Exchange {
+    let (r, h) = (7.3, 10.0);
+    let mut w = W::default();
+    let at = |t: f64, z: f64| [r * fmath::cos(t * angle), r * fmath::sin(t * angle), z];
+    let (x, up) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let vertex = |w: &mut W, t: f64, z: f64| (w.vertex(at(t, z)), at(t, z));
+    let low = [0.0, 1.0].map(|t| vertex(&mut w, t, 0.0));
+    let steps: Vec<f64> = [&[0.0][..], cuts, &[1.0]].concat();
+    let high: Vec<(u64, V)> = steps.iter().map(|&t| vertex(&mut w, t, h)).collect();
+    let (first, last) = (high[0], high[high.len() - 1]);
+    let arc = |w: &mut W, a: u64, z: u64, height: f64, against: bool| {
+        let zero = [fmath::cos(start), fmath::sin(start), 0.0];
+        let c = w.circle([0.0, 0.0, height], up, zero, r);
+        let (from, to, same) = if against {
+            (z, a, ".F.")
+        } else {
+            (a, z, ".T.")
+        };
+        w.add(format!("EDGE_CURVE('',#{from},#{to},#{c},{same})"))
+    };
+    let foot = arc(&mut w, low[0].0, low[1].0, 0.0, false);
+    let whole = arc(&mut w, first.0, last.0, h, against);
+    let pieces: Vec<u64> = high
+        .windows(2)
+        .map(|p| arc(&mut w, p[0].0, p[1].0, h, turned))
+        .collect();
+    let chords = [(low[1], low[0]), (last, first)].map(|(a, z)| w.line_edge(a, z, true));
+    let rises = [(low[0], first), (low[1], last)].map(|(a, z)| w.line_edge(a, z, true));
+    let face = |w: &mut W, uses: &[(u64, bool)], surface: u64| {
+        let uses: Vec<u64> = uses.iter().map(|&(e, f)| w.oe(e, f)).collect();
+        let bound = w.bound(&uses, true, true);
+        w.face(&[bound], surface, true)
+    };
+    let top = w.plane([0.0, 0.0, h], up, x);
+    let bottom = w.plane([0.0; 3], [0.0, 0.0, -1.0], x);
+    let a = w.axis([0.0; 3], up, x);
+    let round = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let across = [at(1.0, 0.0)[0] - at(0.0, 0.0)[0], at(1.0, 0.0)[1], 0.0];
+    let flat = w.plane(at(0.0, 0.0), cross3(up, across), up);
+    let back: Vec<(u64, bool)> = pieces.iter().rev().map(|&e| (e, turned)).collect();
+    let mut faces = [
+        face(&mut w, &[(whole, !against), (chords[1], true)], top),
+        face(&mut w, &[(foot, false), (chords[0], false)], bottom),
+        face(
+            &mut w,
+            &[
+                &[(foot, true), (rises[1], true)][..],
+                &back,
+                &[(rises[0], false)],
+            ]
+            .concat(),
+            round,
+        ),
+        face(
+            &mut w,
+            &[
+                (chords[0], true),
+                (rises[0], true),
+                (chords[1], false),
+                (rises[1], false),
+            ],
+            flat,
+        ),
+        face(
+            &mut w,
+            &[
+                &pieces.iter().map(|&e| (e, !turned)).collect::<Vec<_>>()[..],
+                &[(whole, against)],
+            ]
+            .concat(),
+            top,
+        ),
+    ];
+    // The narrow one first, so that each other face comes after it.
+    faces.rotate_right(1);
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('segment',#{shell})"));
+    w.file_in(&[solid], 1e-6, false)
+}
+
+/// The same with arcs, on a top whose arc the round side has in pieces: `r^2 (a - sin a) / 2`
+/// times the height, 254.113342 for an angle of 1.9.
+#[test]
+fn a_face_between_one_arc_and_its_pieces_is_left_out() {
+    for angle in [1.9, 0.3, 4.5] {
+        let cuts: [&[f64]; 3] = [&[0.4], &[0.1, 0.8], &[0.25, 0.5, 0.75]];
+        for cuts in cuts {
+            // Where the circle's angle starts: with the arc, between two of the chain's
+            // vertices, on one of them, and outside the arc.
+            let inside = 0.5 * cuts[0] * angle;
+            for start in [0.0, inside, cuts[0] * angle, -0.5] {
+                for way in 0..4 {
+                    let (against, turned) = (way & 1 != 0, way & 2 != 0);
+                    let which = format!("{angle} {cuts:?} {against} {turned} {start}");
+                    let s = built(&segment_with_a_chained_sliver(
+                        angle, cuts, against, turned, start,
+                    ));
+                    assert_eq!(slivers_dropped(&s), [cuts.len() + 1], "{which}");
+                    assert_eq!(counts(&s)[2], 4, "{which}");
+                    near(
+                        vol(&s),
+                        0.5 * 7.3 * 7.3 * (angle - fmath::sin(angle)) * 10.0,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The face asks about 64 vertices for each edge of its loop at most. An arc of nearly a whole turn
+/// has its ends closer together than each of its 40 pieces, so it is asked last, and found; past
+/// 64 pieces the question ends before it, and the face stays as it was read before.
+#[test]
+fn a_long_chain_along_an_arc_is_asked_about_so_far_only() {
+    for (parts, gone) in [(40, true), (200, false)] {
+        let cuts: Vec<f64> = (1..parts)
+            .map(|k| f64::from(k) / f64::from(parts))
+            .collect();
+        // The gap between the arc's ends, a tenth of a piece.
+        let angle = TAU * (1.0 - 0.1 / f64::from(parts));
+        let s = built(&segment_with_a_chained_sliver(
+            angle, &cuts, false, false, 0.0,
+        ));
+        assert_eq!(slivers_dropped(&s).len(), usize::from(gone), "{parts}");
+        assert_eq!(counts(&s)[2], if gone { 4 } else { 5 }, "{parts}");
+    }
+}
+
+/// A flat face with `n` edges on one straight side and its other three sides whole costs work in
+/// proportion to its edges: each of the `n` lies on one line with all the others.
+#[test]
+fn many_edges_on_one_line_cost_work_in_proportion() {
+    let work = |n: u32| {
+        let mut w = W::default();
+        let side = (0..=n).map(|k| [100.0 * f64::from(k) / f64::from(n), 0.0, 0.0]);
+        let points: Vec<V> = side.chain([[100.0, 5.0, 0.0], [0.0, 5.0, 0.0]]).collect();
+        let v: Vec<(u64, V)> = points.iter().map(|&q| (w.vertex(q), q)).collect();
+        let next = v.iter().cycle().skip(1);
+        let edges: Vec<u64> = (v.iter().zip(next))
+            .map(|(&a, &z)| w.line_edge(a, z, true))
+            .collect();
+        let uses: Vec<u64> = edges.iter().map(|&e| w.oe(e, true)).collect();
+        let bound = w.bound(&uses, true, true);
+        let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let face = w.face(&[bound], plane, true);
+        let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        let ex = w.file(&[model]);
+        let r = read(&ex, &ReadOptions::default()).unwrap();
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let s = build(&ex, &r.bodies[0], &mut cx).unwrap();
+        near(sheet_area(&s), 500.0);
+        assert_eq!(counts(&s)[3], edges.len());
+        scratch.charged()
+    };
+    let (few, many) = (work(1000), work(4000));
+    assert!(many <= 5 * few, "{few} {many}");
+}
+
+/// A loop whose edges lie on one circle but go round it bounds a disc: the ends of a can, each in
+/// `parts` arcs and its side in as many faces, stay.
+#[test]
+fn a_disc_in_several_arcs_is_no_sliver() {
+    for parts in [3, 4, 7] {
+        let (r, h) = (7.3, 10.0);
+        let mut w = W::default();
+        let (x, up) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let mut rims = Vec::new();
+        for z in [0.0, h] {
+            let ends: Vec<(u64, V)> = (0..parts)
+                .map(|k| {
+                    let t = TAU * f64::from(k) / f64::from(parts);
+                    let p = [r * fmath::cos(t), r * fmath::sin(t), z];
+                    (w.vertex(p), p)
+                })
+                .collect();
+            let c = w.circle([0.0, 0.0, z], up, x, r);
+            let next = ends.iter().cycle().skip(1);
+            let arcs: Vec<u64> = (ends.iter().zip(next))
+                .map(|(a, b)| w.add(format!("EDGE_CURVE('',#{},#{},#{c},.T.)", a.0, b.0)))
+                .collect();
+            rims.push((ends, arcs));
+        }
+        let (low, high) = (&rims[0], &rims[1]);
+        let rises: Vec<u64> = (low.0.iter().zip(&high.0))
+            .map(|(&a, &b)| w.line_edge(a, b, true))
+            .collect();
+        let a = w.axis([0.0; 3], up, x);
+        let round = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+        let ends = [
+            w.plane([0.0; 3], [0.0, 0.0, -1.0], x),
+            w.plane([0.0, 0.0, h], up, x),
+        ];
+        let n = low.1.len();
+        let mut loops: Vec<(Vec<(u64, bool)>, u64)> = vec![
+            (low.1.iter().rev().map(|&e| (e, false)).collect(), ends[0]),
+            (high.1.iter().map(|&e| (e, true)).collect(), ends[1]),
+        ];
+        loops.extend((0..n).map(|k| {
+            let uses = vec![
+                (low.1[k], true),
+                (rises[(k + 1) % n], true),
+                (high.1[k], false),
+                (rises[k], false),
+            ];
+            (uses, round)
+        }));
+        let faces: Vec<u64> = loops
+            .into_iter()
+            .map(|(uses, surface)| {
+                let uses: Vec<u64> = uses.into_iter().map(|(e, f)| w.oe(e, f)).collect();
+                let bound = w.bound(&uses, true, true);
+                w.face(&[bound], surface, true)
+            })
+            .collect();
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('can',#{shell})"));
+        let s = built(&w.file_in(&[solid], 1e-6, false));
+        assert!(slivers_dropped(&s).is_empty(), "{parts}");
+        assert_eq!(counts(&s)[2], n + 2, "{parts}");
+        near(vol(&s), PI * r * r * h);
+    }
 }
 
 fn slivers_dropped(b: &Built) -> Vec<usize> {
@@ -12646,7 +13788,7 @@ fn many_faces_with_one_bound_on_a_cylinder_leave_the_cube() {
 /// told, for every edge, not a tolerance that covers it.
 #[test]
 fn edges_off_their_face_are_told_with_their_gap() {
-    for off in [7.5e-5, 0.0033, 0.00337, 0.02] {
+    for off in [7.5e-5, 0.0033, 0.00337, 0.02, 0.34, 0.35] {
         let mut w = W::default();
         let faces = box_faces(
             &mut w,
@@ -12687,9 +13829,9 @@ fn edges_off_their_face_are_told_with_their_gap() {
         w.s =
             w.s.replace(&format!("#{wall}={old};"), &format!("#{wall}={new};"));
         let got = try_built(&w.file_in(&[solid], 1e-5, false));
-        // Past a thousandth of the body's size (17.3 mm across) no accuracy covers the gap
-        // (PF1659): refused, the gap named. The pin reads the body and notes the gap.
-        if off > 0.0174 {
+        // Past a fiftieth of the body's size, 10 sqrt(3) / 50 = 0.346 mm, no accuracy covers the gap
+        // (PF1659, #3236): refused, the gap named. The pin reads the body and notes the gap.
+        if off > 0.346 {
             assert!(
                 matches!(got, Err(BuildError::GapPastBody { gap, .. })
                     if (off - 1e-12..off + 1e-5).contains(&gap)),
@@ -12701,6 +13843,9 @@ fn edges_off_their_face_are_told_with_their_gap() {
         let s = got.unwrap_or_else(|e| panic!("{off}: {e} ({})", e.name()));
         // The wall's plane and its edges are `off` apart, so its 100 mm² leave that much open.
         assert!((vol(&s) - 1000.0).abs() < 101.0 * off, "{}", vol(&s));
+        // Past a thousandth of the size each of the four edges has its warning too.
+        let wide = s.notes.iter().filter(|n| matches!(n, Note::WideGap { .. }));
+        assert_eq!(wide.count(), if off > 0.0174 { 4 } else { 0 }, "{off}");
         let mut gaps: Vec<f64> = s
             .raised
             .iter()

@@ -63,6 +63,18 @@ pub struct PointPath {
     pub pieces: Vec<PathPiece>,
 }
 
+impl PathPiece {
+    /// How many points or segments it holds, told without going over them.
+    pub(crate) const fn stored(&self) -> usize {
+        match self {
+            Self::Polyline(points) => points.len(),
+            Self::Exact(pieces) => pieces.len(),
+            Self::Segs(segs) => segs.len(),
+            Self::Spline { fit, .. } => fit.len(),
+        }
+    }
+}
+
 /// Why a path was not made.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]

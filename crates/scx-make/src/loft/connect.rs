@@ -87,6 +87,7 @@ pub fn loft_connectors(
     rails: &[NurbsCurve<3>],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Connector>, MakeError> {
+    how.rules.check()?;
     let to = Holds {
         apex: None,
         connectors: &how.connectors,
@@ -97,6 +98,7 @@ pub fn loft_connectors(
         within: 0.0,
         piecewise: false,
         uncapped: false,
+        again: false,
         rules: how.rules,
     };
     let zone = cx.doc.resolution().zone().mm();

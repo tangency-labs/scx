@@ -137,15 +137,12 @@ fn mouth(work: &Work<'_, '_>, c: &[Bound]) -> Result<Option<Mouth>, LocalError> 
     }))
 }
 
-/// Which way `run` goes round the axis of its face's cylinder `wall`, read the way out:
+/// Which way `run` goes round the axis of its face's wall, whose turn is `period`, read the way out:
 /// `Some(1.0)` once with `u`, `Some(-1.0)` once against it, `None` where it does not go once
 /// round. A use's pcurve is continuous on the turn unrolled, over the whole edge, so its ends'
 /// `u` say how far the edge goes whatever its speed; the run is closed, so the sum is a whole
 /// number of turns but for rounding.
-fn round(body: &Brep, run: &[Bound], wall: &Cylinder) -> Result<Option<f64>, LocalError> {
-    let ParamDomain::Periodic { period, .. } = wall.domain().u else {
-        return Ok(None);
-    };
+pub(super) fn round(body: &Brep, run: &[Bound], period: f64) -> Result<Option<f64>, LocalError> {
     let mut along = 0.0;
     for b in run {
         let EdgeUse { geom, sense, .. } = bound_use(body, b)?;
@@ -261,7 +258,14 @@ pub(super) fn close(
         return Ok(None);
     };
     // Each mouth once round, and the two opposite ways about one axis: the ends of one tube.
-    let (Some(w0), Some(w1)) = (round(body, &m0.run, &wall)?, round(body, &m1.run, &other)?) else {
+    let [
+        ParamDomain::Periodic { period: p0, .. },
+        ParamDomain::Periodic { period: p1, .. },
+    ] = [wall.domain().u, other.domain().u]
+    else {
+        return Ok(None);
+    };
+    let (Some(w0), Some(w1)) = (round(body, &m0.run, p0)?, round(body, &m1.run, p1)?) else {
         return Ok(None);
     };
     let flipped = on_axis(wall.frame(), other.frame()) == Some(true);

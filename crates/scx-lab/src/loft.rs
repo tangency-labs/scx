@@ -14,7 +14,10 @@
 //! as those angles carry them (`false`, the default); `hold` where the angles are held, all along
 //! each end (`"all"`, the default) or at the control points only, as before PF8131 (`"points"`,
 //! [`scx_make::loft::LeaveRule::ControlPoints`]). The pin has neither option: it holds the angles at the
-//! control points and swells as far as they carry it. Each kernel refuses an angle past 85 degrees or a strength not above 0
+//! control points and swells as far as they carry it. `through: [[frame, profile], ...]` are sections
+//! between the two, in order, and `rules` which rules scx makes the loft by: a new loft's (`"new"`, the
+//! default, [`scx_make::loft::LoftRules::for_new_loft`]) or those of one saved before
+//! they came (`"saved"`, [`scx_make::loft::LoftRules::as_saved`]). The pin has the first alone. Each kernel refuses an angle past 85 degrees or a strength not above 0
 //! and below 3. The profiles are the tapered extrusion's ([`crate::taper::Profile`]: `disc`, `polygon`, `arcs`,
 //! ...), the same pieces on both kernels.
 //!
@@ -34,7 +37,7 @@
 
 use scx_brep::Brep;
 use scx_brep::op::Cx;
-use scx_make::loft::{Leave, LeaveRule, Loft as How, LoftEnd, Section};
+use scx_make::loft::{Leave, LeaveRule, Loft as How, LoftEnd, LoftRules, Section};
 use scx_num::vector3d::Point3;
 
 use crate::case::Place;
@@ -60,6 +63,10 @@ pub struct Loft {
     pub at: [Place; 2],
     /// The two profiles, first and last.
     pub profiles: [Profile; 2],
+    /// The sections between those two, in order.
+    pub through: Vec<(Place, Profile)>,
+    /// Whether scx makes it by the rules of a loft saved before the new ones came ([module](self)).
+    pub saved: bool,
     /// The angle at each end, degrees (0: no condition).
     pub leave: [f64; 2],
     /// The strength at each end (1: no condition).
@@ -72,6 +79,15 @@ pub struct Loft {
 }
 
 impl Loft {
+    /// The sections in order, the first and the last among them.
+    pub fn sections(&self) -> impl Iterator<Item = (&Place, &Profile)> {
+        let ([a, b], [p, q]) = (&self.at, &self.profiles);
+        let between = self.through.iter().map(|(at, profile)| (at, profile));
+        core::iter::once((a, p))
+            .chain(between)
+            .chain(core::iter::once((b, q)))
+    }
+
     /// Whether neither end asks anything of the loft: angle 0 and strength 1 at both.
     #[must_use]
     pub fn is_free(&self) -> bool {
@@ -145,15 +161,19 @@ pub fn build(l: &Loft, node: usize, cx: &mut Cx<'_>) -> Result<Brep, NotMade> {
         name: name.to_string(),
         entities: Vec::new(),
     };
-    let mut sections = Vec::with_capacity(2);
-    for (at, profile) in l.at.iter().zip(&l.profiles) {
+    let mut sections = Vec::with_capacity(2 + l.through.len());
+    for (at, profile) in l.sections() {
         let f = frame(at).ok_or_else(|| named("refused", "lab_frame_degenerate"))?;
         let segments = profile
             .segments()
             .ok_or_else(|| named("refused", "lab_profile_degenerate"))?;
         sections.push(Section::new(f, segments));
     }
-    let mut how = How::new();
+    let mut how = How::new(if l.saved {
+        LoftRules::as_saved()
+    } else {
+        LoftRules::for_new_loft()
+    });
     if !l.is_free() {
         let [a, b] = [0, 1].map(|k| {
             LoftEnd::Leave(Leave {

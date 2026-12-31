@@ -392,7 +392,14 @@ fn ends_kept(
         vertex: x.vertex,
         style: EndStyle::RunOn,
     });
-    Ok((EndStyle::Square, run_on.collect()))
+    // beside a top that rises the round goes back by the rule before, which such an end is not told to
+    // have left (row PF12983)
+    let rises = still.iter().filter(|x| x.rises).map(|x| EndAt {
+        edge: x.edge,
+        vertex: x.vertex,
+        style: EndStyle::AsBefore,
+    });
+    Ok((EndStyle::Square, run_on.chain(rises).collect()))
 }
 
 /// The later round off, the faces `del` off, the later round back on (module docs; the pin's

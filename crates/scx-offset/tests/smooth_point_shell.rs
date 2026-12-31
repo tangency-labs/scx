@@ -21,7 +21,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::split_edge;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -109,9 +109,11 @@ fn joined(at: &Frame, walls: Walls) -> Brep {
     };
     let sections =
         [(0.0, 30.0), (10.0, 60.0)].map(|(y, h)| Section::new(level(y, h), ring.clone()));
-    let upper = run(Proofs::Prove, |cx| loft(&sections, &Loft::new(), cx))
-        .unwrap()
-        .body;
+    let upper = run(Proofs::Prove, |cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+    })
+    .unwrap()
+    .body;
     let whole = run(Proofs::Prove, |cx| {
         boolean(&lower, &upper, BooleanOp::Union, cx)
     })

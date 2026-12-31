@@ -1,11 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! Rigid motions of space compared and shown on the way: whether two placements differ by a
-//! turn about a line, and the pose part of the way from one to another.
+//! turn about a line, how far apart they put the points of a part, and the pose part of the way
+//! from one to another.
 //!
 //! SolidCraft's `cad_geom::affine` (`turned_about_axis`, `eased_pose`; pin 54472e42f5) on [`Affine`]:
-//! its answers but for the last bits of sines, cosines and unit vectors.
+//! its answers but for the last bits of sines, cosines and unit vectors. [`Affine::most_apart`] is
+//! scx's own.
 
 use crate::fmath;
+use crate::interval::Ivl;
 use crate::math::Affine;
 use crate::vector3d::{Point3, Vec3};
 
@@ -53,6 +56,68 @@ impl Affine {
             (off_from.distance(p) - off_to.distance(p)).abs() <= tol
         };
         still(on) && still(far) && as_far(on) && as_far(far)
+    }
+
+    /// A bound on how far apart this rigid placement and `to` put a point of a part: no point
+    /// within `reach` of `centre`, both in the part's own frame, has images farther apart. It is
+    /// proved, rounding included, for the maps as they are stored and their images taken exactly.
+    ///
+    /// It is the distance of `centre`'s images plus `reach` times the largest stretch of the
+    /// difference of the linear parts. One map takes the part into the other's place by a turn
+    /// about an axis and a slide along it. Without a slide the bound is the largest distance
+    /// itself, and with one it is over by less than the slide. The rounding adds a few times
+    /// `f64::EPSILON` of the coordinates and of `reach`.
+    ///
+    /// Neither map is checked to be rigid. The answer holds for any two, but where one scales or
+    /// shears, the stretch may be taken up to `sqrt(3)` times too large, before the outward rounding.
+    /// It is infinite, which says nothing, where a number is not finite or `reach` is below 0, and
+    /// can be where one is very large.
+    ///
+    /// ```
+    /// use scx_num::math::Affine;
+    /// use scx_num::vector3d::{Point3, Vec3};
+    ///
+    /// let turned = Affine::rotation(Point3::ORIGIN, Vec3::Z, 0.01)?;
+    /// let apart = Affine::IDENTITY.most_apart(&turned, Point3::ORIGIN, 10.0);
+    /// let exact = 20.0 * 0.005_f64.sin();
+    /// assert!(exact <= apart && apart <= exact + 1e-12);
+    /// # Ok::<(), scx_num::error::NumError>(())
+    /// ```
+    #[must_use]
+    pub fn most_apart(&self, to: &Self, centre: Point3, reach: f64) -> f64 {
+        let finite = [centre.x, centre.y, centre.z, reach].map(f64::is_finite) == [true; 4];
+        if !(finite && self.is_finite() && to.is_finite() && reach >= 0.0) {
+            return f64::INFINITY;
+        }
+        let columns = |m: &Self| [m.x_axis(), m.y_axis(), m.z_axis()].map(Vec3::to_array);
+        let apart = |a: [f64; 3], b: [f64; 3]| {
+            let ([ax, ay, az], [bx, by, bz]) = (a, b);
+            [
+                Ivl::difference(ax, bx),
+                Ivl::difference(ay, by),
+                Ivl::difference(az, bz),
+            ]
+        };
+        let ([ax, ay, az], [bx, by, bz]) = (columns(self), columns(to));
+        let [dx, dy, dz] = [apart(ax, bx), apart(ay, by), apart(az, bz)];
+        let shift = apart(
+            self.translation_part().to_array(),
+            to.translation_part().to_array(),
+        );
+        let [cx, cy, cz] = [centre.x, centre.y, centre.z].map(Ivl::from);
+        let mut moved = shift;
+        for (column, c) in [(dx, cx), (dy, cy), (dz, cz)] {
+            for (sum, d) in moved.iter_mut().zip(column) {
+                *sum = *sum + d * c;
+            }
+        }
+        let most = length(moved) + Ivl::from(reach) * Ivl::from(stretch([dx, dy, dz], self, to));
+        // an overflow leaves no bound
+        if most.hi.is_nan() {
+            f64::INFINITY
+        } else {
+            most.hi
+        }
     }
 
     /// The pose an eased move from this rigid map to the rigid map `to` shows at `t`, 0 to 1 of
@@ -160,10 +225,68 @@ fn dot(a: [f64; 4], b: [f64; 4]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
 }
 
+/// The length of `v`.
+fn length([x, y, z]: [Ivl; 3]) -> Ivl {
+    (x.square() + y.square() + z.square()).sqrt()
+}
+
+/// No less than the most that the matrix of `columns`, the linear part of `a` less that of `b`,
+/// stretches a vector.
+///
+/// The root of the sum of its squared entries, `F`, is such a bound for any matrix. Two turns
+/// differ by a matrix that stretches every vector square to one axis alike and takes that axis to
+/// nothing, so `F` is `sqrt(2)` times its stretch. A stored linear part `A` is not quite a turn:
+/// the nearest one is within `e`, the root of the summed squares of `A^T A - I`, of it (of a
+/// singular value `s`, `|s - 1| <= |s^2 - 1|`). So the stretch is at most
+/// `(F + e_a + e_b) / sqrt(2) + e_a + e_b`, where both keep the hand or both change it: two
+/// mirrored maps are turns with every sign changed.
+fn stretch(columns: [[Ivl; 3]; 3], a: &Affine, b: &Affine) -> f64 {
+    let any = length(columns.map(length));
+    let hand = |m: &Affine| {
+        let [x, y, z] = [m.x_axis(), m.y_axis(), m.z_axis()].map(enclosed);
+        let det = dot3(cross3(x, y), z);
+        if det.lo > 0.0 {
+            Some(true)
+        } else if det.hi < 0.0 {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    if hand(a).is_none() || hand(a) != hand(b) {
+        return any.hi;
+    }
+    let off = off_turn(a) + off_turn(b);
+    let turns = (any + off) * Ivl::from(0.5).sqrt() + off;
+    any.hi.min(turns.hi)
+}
+
+/// The root of the summed squares of `A^T A - I`, `A` the linear part of `m`.
+fn off_turn(m: &Affine) -> Ivl {
+    let [x, y, z] = [m.x_axis(), m.y_axis(), m.z_axis()].map(enclosed);
+    let one = Ivl::from(1.0);
+    let on = [dot3(x, x) - one, dot3(y, y) - one, dot3(z, z) - one];
+    let across = [dot3(x, y), dot3(y, z), dot3(z, x)];
+    length([length(on), length(across), length(across)])
+}
+
+fn enclosed(v: Vec3) -> [Ivl; 3] {
+    v.to_array().map(Ivl::from)
+}
+
+fn dot3([ax, ay, az]: [Ivl; 3], [bx, by, bz]: [Ivl; 3]) -> Ivl {
+    ax * bx + ay * by + az * bz
+}
+
+fn cross3([ax, ay, az]: [Ivl; 3], [bx, by, bz]: [Ivl; 3]) -> [Ivl; 3] {
+    [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::f64::consts::{FRAC_PI_2, PI};
+    use scx_base::hash::Rng;
 
     fn near(a: &Affine, b: &Affine) -> bool {
         let close = |u: Vec3, v: Vec3| (u - v).length() < 1e-12;
@@ -263,5 +386,106 @@ mod tests {
         let place = Affine::rotation(at, Vec3::new(0.0, 1.0, 1.0), 0.7).unwrap();
         let turned = place * Affine::rotation(on, dir, 2.5).unwrap();
         assert!(place.turned_about_line(&turned, on, dir, 20.0, 1e-9));
+    }
+
+    /// The largest distance of the five pairs known in closed form (#3479): never under it, and
+    /// over it by rounding alone.
+    #[test]
+    fn the_most_two_placements_part_a_ball_is_the_closed_form() {
+        let still = Affine::IDENTITY;
+        let turn = |a: f64| Affine::rotation(Point3::ORIGIN, Vec3::Z, a).unwrap();
+        let (o, off) = (Point3::ORIGIN, Point3::new(100.0, 0.0, 0.0));
+        let small = 2.0 * fmath::sin(0.005);
+        for (to, centre, most) in [
+            (still, o, 0.0),
+            (Affine::translation(Vec3::new(3.0, 4.0, 0.0)), o, 5.0),
+            (turn(0.01), o, 10.0 * small),
+            (turn(0.01), off, 110.0 * small),
+            (turn(PI), o, 20.0),
+        ] {
+            for (a, b) in [(still, to), (to, still)] {
+                let bound = a.most_apart(&b, centre, 10.0);
+                assert!(bound >= most && bound <= most + 1e-12, "{bound} for {most}");
+            }
+        }
+    }
+
+    /// Turns about any axis, from 1e-8 to half a turn, and a second placement before both: no
+    /// point within the reach goes beyond the bound, and some point all but gets there.
+    #[test]
+    fn no_point_within_the_reach_parts_by_more_than_the_bound() {
+        let mut rng = Rng::new(3479);
+        let mut signed = || rng.next_signed_unit();
+        for k in 0..60 {
+            let mut v = |by: f64| Vec3::new(signed(), signed(), signed()) * by;
+            let angle = PI * fmath::powf(1e-8 / PI, f64::from(k % 20) / 19.0);
+            let (on, axis, centre) = (v(50.0).to_point(), v(1.0), v(50.0).to_point());
+            let first = Affine::rotation(v(50.0).to_point(), v(1.0), 2.0).unwrap();
+            let second = Affine::rotation(on, axis, angle).unwrap() * first;
+            let reach = 10.0;
+            let bound = first.most_apart(&second, centre, reach);
+            // coordinates under 300 on each side, rounded a few times
+            let rounding = 1e-12;
+            let mut most = 0.0_f64;
+            for _ in 0..400 {
+                let Some(way) = v(1.0).normalized() else {
+                    continue;
+                };
+                let p = centre + *way * reach;
+                most = most.max(first.apply(p).distance(second.apply(p)));
+            }
+            assert!(most <= bound + rounding, "{angle}: {most} over {bound}");
+            assert!(
+                most >= 0.98 * bound - rounding,
+                "{angle}: {most} under {bound}"
+            );
+        }
+    }
+
+    /// Maps that are not rigid keep the bound: stretched, sheared, mirrored, and squashed flat.
+    #[test]
+    fn a_map_that_is_not_rigid_keeps_the_bound() {
+        let map = |x: [f64; 3], y: [f64; 3], z: [f64; 3]| {
+            let v = Vec3::from_array;
+            Affine::from_axes(v(x), v(y), v(z), Point3::new(1.0, 2.0, 3.0))
+        };
+        let maps = [
+            Affine::IDENTITY,
+            map([2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            map([1.0, 0.0, 0.0], [0.5, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            map([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
+            map([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            map([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]),
+        ];
+        let mut rng = Rng::new(9743);
+        let mut signed = || rng.next_signed_unit();
+        for a in &maps {
+            for b in &maps {
+                let bound = a.most_apart(b, Point3::ORIGIN, 1.0);
+                let mut most = 0.0_f64;
+                for _ in 0..400 {
+                    if let Some(way) = Vec3::new(signed(), signed(), signed()).normalized() {
+                        let p = way.as_vec().to_point();
+                        most = most.max(a.apply(p).distance(b.apply(p)));
+                    }
+                }
+                assert!(most <= bound + 1e-14, "{a:?} {b:?}: {most} over {bound}");
+            }
+        }
+    }
+
+    #[test]
+    fn placements_that_say_nothing_have_no_bound() {
+        let still = Affine::IDENTITY;
+        let far = Affine::translation(Vec3::new(f64::INFINITY, 0.0, 0.0));
+        let o = Point3::ORIGIN;
+        for bound in [
+            still.most_apart(&far, o, 1.0),
+            still.most_apart(&still, o, -1.0),
+            still.most_apart(&still, o, f64::NAN),
+            still.most_apart(&still, Point3::new(f64::NAN, 0.0, 0.0), 1.0),
+        ] {
+            assert_eq!(bound, f64::INFINITY);
+        }
     }
 }

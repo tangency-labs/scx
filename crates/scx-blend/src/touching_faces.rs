@@ -883,6 +883,7 @@ pub(crate) fn first(
         );
         for face in face_pieces(&done.changes, &done.body, *cylinder) {
             made.push(MadeFace {
+                wedge: None,
                 face,
                 edge: round.edges[0],
                 chain,

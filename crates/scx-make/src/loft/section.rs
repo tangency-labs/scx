@@ -896,7 +896,7 @@ pub(super) enum Way {
 }
 
 /// What a loft's sections are held to besides each other.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Holds<'a> {
     /// A point the loft runs on to after the last section (a collapsed section, task `CO32b`).
     pub(super) apex: Option<Point3>,
@@ -919,8 +919,29 @@ pub(super) struct Holds<'a> {
     pub(super) piecewise: bool,
     /// No caps: the walls alone ([`loft_uncapped`](super::loft_uncapped)).
     pub(super) uncapped: bool,
+    /// Whether a wall seen to run through itself is made again (`super::stack`).
+    pub(super) again: bool,
     /// The rules it is made by.
     pub(super) rules: LoftRules,
+}
+
+impl Holds<'_> {
+    /// Held to nothing else, made by `rules`.
+    pub(super) fn by(rules: LoftRules) -> Self {
+        Self {
+            apex: None,
+            connectors: &[],
+            corners: &[],
+            motions: &[],
+            rails: &[],
+            within: 0.0,
+            way: Way::default(),
+            piecewise: false,
+            uncapped: false,
+            again: false,
+            rules,
+        }
+    }
 }
 
 /// A loft's sections matched.

@@ -1618,7 +1618,7 @@ fn intersect_here(
             // for the answer gives the same one at the same work (row PF6291).
             let most = budget.remaining().min(closed_walk::GENERAL_FIRST);
             let caller = most < closed_walk::GENERAL_FIRST;
-            let mut own = Budget::new(most);
+            let mut own = budget.part(most);
             let found = traced_here(
                 a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, &mut own, stop,
             );

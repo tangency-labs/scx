@@ -30,11 +30,32 @@ pub(super) const RIM: &str = "slide: beside a cap";
 /// The phase in which a carried round is read ([`carried_cut`]).
 pub(super) const CARRIED: &str = "slide: a carried round";
 
-struct Band {
+/// Only the stationary input to a slide. A drag retains at most one band
+/// and never the success of its clearance test.
+pub(super) type PreparedBand = std::sync::OnceLock<Box<Band>>;
+
+#[derive(Debug)]
+pub(super) struct Band {
+    normal: Vec3,
+    boxes: Vec<Extent3d>,
+    low: f64,
+    fixed: Vec<(EdgeId, f64)>,
+    fixed_end: f64,
     moving: BTreeSet<FaceId>,
     walls: BTreeSet<FaceId>,
     vertices: BTreeSet<scx_brep::VertexId>,
-    trims: BTreeMap<EdgeId, Extent1d>,
+    rulings: BTreeMap<EdgeId, Ruling>,
+}
+
+#[derive(Debug)]
+struct Ruling {
+    start: bool,
+    interval: Extent1d,
+    direction: Vec3,
+}
+
+struct Slide {
+    trims: Vec<(EdgeId, Extent1d)>,
     delta: Vec3,
 }
 
@@ -122,20 +143,17 @@ fn edge_below(e: scx_brep::Edge<'_>, n: Vec3, cut: f64, zone: f64) -> bool {
     top.is_finite() && top.hi < cut
 }
 
-fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Band> {
-    let delta = n * distance;
+fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3) -> Option<Band> {
     let zone = b.resolution().zone().mm();
     let mut edges = BTreeSet::new();
     let mut vertices = BTreeSet::new();
     let mut walls = BTreeSet::new();
     let mut low = f64::INFINITY;
-    let mut sweep: Option<Extent3d> = None;
+    let mut boxes = Vec::new();
     for &id in &moving {
         let f = b.face(id)?;
         let bx = f.bounding_box()?;
-        let end = Extent3d::hull(bx.corners().map(|p| p + delta))?;
-        let swept = bx.union(end);
-        sweep = Some(sweep.map_or(swept, |prev| prev.union(swept)));
+        boxes.push(bx);
         let mut height = f64::INFINITY;
         for p in bx.corners() {
             height = height.min(p.to_vec().dot(n));
@@ -153,24 +171,15 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
             walls.extend(e.fins().map(|a| a.face).filter(|id| !moving.contains(id)));
         }
     }
-    let cut = low + distance.min(0.) - zone;
-    let mut trims = BTreeMap::new();
-    // Only the swept cap and the strips ending at its boundary
-    // change. Their complete travel lies in the hull above. Unboxed
-    // faces remain candidates and cannot be silently skipped.
-    let sweep = sweep?.expanded(zone)?;
-    for f in b.faces_meeting(sweep) {
-        if !moving.contains(&f.id())
-            && !walls.contains(&f.id())
-            && f.bounding_box()?
-                .corners()
-                .iter()
-                .any(|p| p.to_vec().dot(n) >= cut)
-            && bottom(f, -n, zone).is_none_or(|h| -h >= cut)
-        {
-            return None;
-        }
-    }
+    let mut fixed_edges = Vec::new();
+    let mut fixed_end = f64::NEG_INFINITY;
+    let mut rulings = BTreeMap::new();
+    let high = |bx: Extent3d| {
+        bx.corners()
+            .iter()
+            .map(|p| p.to_vec().dot(n))
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
     for &id in &walls {
         let f = b.face(id)?;
         if !wall(f.surface(), n) {
@@ -178,19 +187,12 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
         }
         for u in f.uses() {
             let e = u.edge();
-            if edges.contains(&e.id()) || trims.contains_key(&e.id()) {
+            if edges.contains(&e.id()) || rulings.contains_key(&e.id()) {
                 continue;
             }
             let [a, z] = e.ends().map(|v| vertices.contains(&v));
             if !a && !z {
-                if e.bounding_box()?
-                    .corners()
-                    .iter()
-                    .any(|p| p.to_vec().dot(n) >= cut)
-                    && !edge_below(e, n, cut, zone)
-                {
-                    return None;
-                }
+                fixed_edges.push((e.id(), high(e.bounding_box()?)));
                 continue;
             }
             let EdgeShape::Curve {
@@ -207,29 +209,83 @@ fn band(b: &Brep, moving: BTreeSet<FaceId>, n: Vec3, distance: f64) -> Option<Ba
                 || e.accuracy()
                     .is_some_and(|r| r.beyond(b.resolution().zone()))
                 || v.cross(n).length() > ANGLE * v.length()
-                || fixed
-                    .bounding_box()?
-                    .corners()
-                    .iter()
-                    .any(|p| p.to_vec().dot(n) >= cut)
             {
                 return None;
             }
-            let shift = v.dot(delta) / v.length_squared();
-            let range = Extent1d::new(
-                interval.min() + if a { shift } else { 0. },
-                interval.max() + if z { shift } else { 0. },
-            )?;
-            trims.insert(e.id(), range);
+            fixed_end = fixed_end.max(high(fixed.bounding_box()?));
+            rulings.insert(
+                e.id(),
+                Ruling {
+                    start: a,
+                    interval: *interval,
+                    direction: v,
+                },
+            );
         }
     }
-    (!trims.is_empty()).then_some(Band {
+    (!rulings.is_empty()).then_some(Band {
+        normal: n,
+        boxes,
+        low,
+        fixed: fixed_edges,
+        fixed_end,
         moving,
         walls,
         vertices,
-        trims,
-        delta,
+        rulings,
     })
+}
+
+impl Band {
+    /// Recheck the whole swept region and the anchored ends at this
+    /// displacement. Always measure each new interval from its original.
+    fn at(&self, b: &Brep, distance: f64) -> Option<Slide> {
+        let n = self.normal;
+        let delta = n * distance;
+        let zone = b.resolution().zone().mm();
+        let cut = self.low + distance.min(0.) - zone;
+        if self.fixed_end >= cut {
+            return None;
+        }
+        for &(id, high) in &self.fixed {
+            if high >= cut && !edge_below(b.edge(id)?, n, cut, zone) {
+                return None;
+            }
+        }
+        let mut sweep: Option<Extent3d> = None;
+        for &bx in &self.boxes {
+            let end = Extent3d::hull(bx.corners().map(|p| p + delta))?;
+            let swept = bx.union(end);
+            sweep = Some(sweep.map_or(swept, |prev| prev.union(swept)));
+        }
+        // Only the swept cap and the strips ending at its boundary
+        // change. Their complete travel lies in the hull above. Unboxed
+        // faces remain candidates and cannot be silently skipped.
+        let sweep = sweep?.expanded(zone)?;
+        for f in b.faces_meeting(sweep) {
+            if !self.moving.contains(&f.id())
+                && !self.walls.contains(&f.id())
+                && f.bounding_box()?
+                    .corners()
+                    .iter()
+                    .any(|p| p.to_vec().dot(n) >= cut)
+                && bottom(f, -n, zone).is_none_or(|h| -h >= cut)
+            {
+                return None;
+            }
+        }
+        let mut trims = Vec::with_capacity(self.rulings.len());
+        for (&id, r) in &self.rulings {
+            let v = r.direction;
+            let shift = v.dot(delta) / v.length_squared();
+            let range = Extent1d::new(
+                r.interval.min() + if r.start { shift } else { 0. },
+                r.interval.max() + if r.start { 0. } else { shift },
+            )?;
+            trims.push((id, range));
+        }
+        Some(Slide { trims, delta })
+    }
 }
 
 fn outward(f: scx_brep::Face<'_>) -> Option<Vec3> {
@@ -407,6 +463,17 @@ pub(super) fn slide(
     chamfers: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    slide_with(b, ids, request, chamfers, None, cx)
+}
+
+pub(super) fn slide_with(
+    b: &Brep,
+    ids: &[FaceId],
+    request: Request<'_>,
+    chamfers: &[FaceId],
+    saved: Option<&PreparedBand>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     let mut budget = cx.budget();
     // A picked toroidal rim can share a translation with its cap. Let
     // the caps prove which rounds they carry before checking the pick.
@@ -487,10 +554,29 @@ pub(super) fn slide(
             })
             .map(Some);
     }
-    let Some(plan) = band(b, moving, n, distance) else {
+    let mut advance = |plan: &Band| {
+        let Some(next) = plan.at(b, distance) else {
+            return Ok(None);
+        };
+        cx.metered(&mut budget, |cx| plan.apply(b, next, cx))
+            .map(Some)
+    };
+    if let Some(plan) = saved.and_then(PreparedBand::get)
+        && plan.normal == n
+        && plan.moving == moving
+    {
+        return advance(plan);
+    }
+    let Some(plan) = band(b, moving, n) else {
         return Ok(None);
     };
-    cx.metered(&mut budget, |cx| plan.apply(b, cx)).map(Some)
+    let out = advance(&plan)?;
+    if let Some(cell) = saved
+        && cell.get().is_none()
+    {
+        let _already_filled = cell.set(Box::new(plan));
+    }
+    Ok(out)
 }
 
 /// Whether to ask the motions, though the rounds in `e` could not be taken off: a cap whose sharp
@@ -641,8 +727,8 @@ fn carried_cut(
 }
 
 impl Band {
-    fn apply(self, b: &Brep, cx: &mut Cx<'_>) -> Result<Done<Moved>, OffsetError> {
-        let work = (self.trims.len() + self.moving.len() + self.walls.len()) as u64;
+    fn apply(&self, b: &Brep, next: Slide, cx: &mut Cx<'_>) -> Result<Done<Moved>, OffsetError> {
+        let work = (next.trims.len() + self.moving.len() + self.walls.len()) as u64;
         cx.budget()
             .charge(work)
             .map_err(|_| OffsetError::Exhausted)?;
@@ -651,17 +737,17 @@ impl Band {
             return Err(OffsetError::Stopped);
         }
         let mut d = b.edit();
-        d.translate_patch(&self.moving, self.delta, cx.doc)
+        d.translate_patch(&self.moving, next.delta, cx.doc)
             .map_err(|e| OffsetError::Defect(OffsetDefect::Transform(e)))?;
         let absent = || OffsetError::Defect(OffsetDefect::Geometry);
-        for (id, new) in self.trims {
+        for (id, new) in next.trims {
             let EdgeShape::Curve { interval, .. } = &mut d.edge_mut(id).ok_or_else(absent)?.shape
             else {
                 return Err(absent());
             };
             *interval = new;
         }
-        for id in self.walls {
+        for &id in &self.walls {
             if cx.stop.is_set() {
                 return Err(OffsetError::Stopped);
             }

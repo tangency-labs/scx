@@ -114,6 +114,7 @@ use scx_surface::{
 
 use crate::crossing::Crossed;
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+use crate::s_joint::Opening;
 use crate::seams::ball::{Lifted, Unlaid};
 
 mod across;
@@ -554,7 +555,13 @@ fn replaced(
             Moves::default(),
         ),
         (Finish::Oriented, stage),
-        (BTreeSet::new(), false, Pinches::Part, BTreeMap::new()),
+        (
+            BTreeSet::new(),
+            false,
+            Pinches::Part,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        ),
         cx,
     )?;
     // The asked faces are the ones the pin's local operation moves.
@@ -645,7 +652,13 @@ pub fn replace_faces_crossing(
             Moves::default(),
         ),
         (Finish::Crossing, Stage::Final),
-        (BTreeSet::new(), false, Pinches::Part, BTreeMap::new()),
+        (
+            BTreeSet::new(),
+            false,
+            Pinches::Part,
+            BTreeMap::new(),
+            BTreeMap::new(),
+        ),
         cx,
     )
     .map(|(done, _)| done)
@@ -762,14 +775,38 @@ pub fn replace_faces_opened(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
+    let new = (fits, definitions, reaches, alongs);
+    let how = (offsetting, BTreeMap::new());
+    replace_faces_walled(body, with, (given, records), new, images, how, cx)
+}
+
+/// [`replace_faces_opened`], with a wall opened at each edge of `walls`: two faces smooth across it
+/// that part along their common tangent plane, each keeping its tangency to the wall at the point of it
+/// that is given. No section of the two tells where such a wall stands, so the caller says
+/// ([`crate::s_joint`]). It is a face made along the edge ([`Origin::Edge`]), closed at its ends as a
+/// step's is ([`step`]).
+///
+/// # Errors
+///
+/// As [`replace_faces`].
+pub fn replace_faces_walled(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    (given, records): (BTreeMap<EdgeId, Curve>, BTreeMap<EdgeId, Arc<Recorded>>),
+    (fits, definitions, reaches, alongs): NewSurfaces,
+    images: BTreeMap<VertexId, Point3>,
+    (offsetting, walls): (Offsetting<'_>, BTreeMap<EdgeId, Opening>),
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
     let fits = Fit::read(fits, cx.settings.proofs);
     let opening = match offsetting {
-        Offsetting::Faces => (BTreeSet::new(), false, Pinches::Part, reaches),
+        Offsetting::Faces => (BTreeSet::new(), false, Pinches::Part, reaches, walls),
         Offsetting::Body { open, inset } => (
             open.clone(),
             inset && !open.is_empty(),
             Pinches::Kept,
             reaches,
+            walls,
         ),
     };
     let (done, touched) = replace_judged(
@@ -799,8 +836,14 @@ pub fn replace_faces_opened(
 
 /// A replacement's opening ([`replace_judged`]): the shell's open faces, whether an edge whose
 /// new ends come in the other order runs the other way ([`Work::inverts`]), how touches are
-/// parted, and the faces' margins.
-type Opening = (BTreeSet<FaceId>, bool, Pinches, BTreeMap<FaceId, f64>);
+/// parted, the faces' margins, and the walls that open.
+type Opened = (
+    BTreeSet<FaceId>,
+    bool,
+    Pinches,
+    BTreeMap<FaceId, f64>,
+    BTreeMap<EdgeId, Opening>,
+);
 
 /// The public replacements, with the faces whose loops were met again: no loop check here,
 /// as a caller such as offset meets faces through crossing loops and judges the result
@@ -812,7 +855,7 @@ fn replace_judged(
     (given, images): (BTreeMap<EdgeId, Curve>, BTreeMap<VertexId, Point3>),
     (records, fits, definitions, moves): Carried,
     (finish, stage): (Finish, Stage),
-    (open, inverts, pinches, reaches): Opening,
+    (open, inverts, pinches, reaches, walls): Opened,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let carry = if given.is_empty() {
@@ -840,6 +883,7 @@ fn replace_judged(
         passing: true,
         stage,
         reaches,
+        walls,
         pinches,
         definitions,
         keep_pieces: false,
@@ -1009,6 +1053,7 @@ pub fn replace_faces_given(
         passing: true,
         stage: Stage::Final,
         reaches: BTreeMap::new(),
+        walls: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
         keep_pieces: true,
@@ -1048,6 +1093,8 @@ pub(crate) struct Known {
     pub(crate) stage: Stage,
     /// The margins the caller sizes its faces' sections by ([`replace_faces_opened`]).
     pub(crate) reaches: BTreeMap<FaceId, f64>,
+    /// The walls the caller opens at edges whose faces part along them ([`replace_faces_walled`]).
+    pub(crate) walls: BTreeMap<EdgeId, Opening>,
     /// Whether a replaced face's touches are parted up front ([`Offsetting`]).
     pub(crate) pinches: Pinches,
     /// The definitions some new surfaces' nets follow ([`replace_faces_opened`]).
@@ -1133,6 +1180,7 @@ pub(crate) fn replace_carrying(
         passing: true,
         stage: Stage::Final,
         reaches: BTreeMap::new(),
+        walls: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
         keep_pieces: false,
@@ -1721,6 +1769,7 @@ fn replace_once(
         fits: std::mem::take(&mut known.fits),
         definitions: std::mem::take(&mut known.definitions),
         reaches: known.reaches.clone(),
+        walls: known.walls.clone(),
         proposed: None,
         grown: None,
         riding: BTreeMap::new(),
@@ -3108,6 +3157,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) definitions: Vec<Arc<Procedural>>,
     /// The margins the caller sizes its faces' sections by ([`Known::reaches`]).
     pub(crate) reaches: BTreeMap<FaceId, f64>,
+    /// The walls the caller opens at edges whose faces part along them ([`replace_faces_walled`]).
+    pub(crate) walls: BTreeMap<EdgeId, Opening>,
     /// Where a deletion's collapse candidates would move the gap's junctions, each as found
     /// and before its spokes are checked ([`crate::emptied_rounds`], PF4915); `None` records
     /// nothing.
@@ -4679,7 +4730,10 @@ impl Work<'_, '_> {
     /// [`scx_surface::recognize`] proves a plane, cylinder, cone, sphere or torus over its
     /// box continues as itself (row PF1512, the rule of [`scx_surface::continuation_for`], the pin's
     /// `analytic_extended_sides`), round its axis no farther than it leaves open
-    /// ([`scx_surface::extend_short_of_itself`]), decided before anything is extended. A carried net
+    /// ([`scx_surface::extend_short_of_itself`]), decided before anything is extended. So does an arc
+    /// turned about an axis past its centre, a barrel's wall, which is none of those (row `PF12664`,
+    /// [`scx_surface::extend_turned_arc`], the pin's `arc_carried_on`): straight on is never the
+    /// arc, and the moved end's rim was then found off the wall. A carried net
     /// is not read with geometry promotion disabled ([`Carry::promotes`]): it goes on Ruled,
     /// whatever it is near. A kept one is read either way. What the Ruled growth
     /// owes (the closure test, `Owed::SurfaceClosure`) is noted on the operation
@@ -4738,14 +4792,24 @@ impl Work<'_, '_> {
         // perf: the closure test of each kept net beside the change
         let s = &Surface::Nurbs(Arc::clone(net).with_smooth_periods());
         let carried = self.carry.as_ref().filter(|_| rides);
-        let known = if carried.is_some_and(|c| !c.promotes) {
+        let exact = if carried.is_some_and(|c| !c.promotes) {
             None
         } else {
-            scx_surface::recognize(s, &fb, accuracy, self.budget, self.stop)?
+            match scx_surface::recognize(s, &fb, accuracy, self.budget, self.stop)? {
+                Some(known) => Some(scx_surface::extend_short_of_itself(
+                    s,
+                    fb,
+                    margin,
+                    &known.surface,
+                    accuracy,
+                )),
+                // perf: PF12664: a kept net that is none of those is read as an arc turned
+                None => {
+                    scx_surface::extend_turned_arc(s, fb, margin, accuracy, self.budget, self.stop)?
+                }
+            }
         };
-        let grown = if let Some(known) = known {
-            let (x, to) =
-                scx_surface::extend_short_of_itself(s, fb, margin, &known.surface, accuracy);
+        let grown = if let Some((x, to)) = exact {
             grown::Grown::of(s, fb, (x, to, Vec::new()))
         } else {
             grown::ruled(
@@ -9729,6 +9793,7 @@ pub(crate) mod reach_extent_tests {
             fits: BTreeMap::new(),
             definitions: Vec::new(),
             reaches: BTreeMap::new(),
+            walls: BTreeMap::new(),
             proposed: None,
             grown: None,
             riding: BTreeMap::new(),
@@ -9952,6 +10017,18 @@ pub(crate) mod reach_extent_tests {
                 );
             }
         }
+    }
+
+    /// A stop met while an open face's net is read as a round is the caller's, no defect of the
+    /// surface.
+    #[test]
+    fn an_open_round_read_when_stopped_says_so() {
+        let [_, long] = round_bars();
+        let (open, new, changed) = walls_in(&long, true);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        stop.set();
+        let mut work = beside_open(&long, new, open, &mut budget, &stop);
+        assert_eq!(work.read_open_rounds(&changed), Err(LocalError::Stopped));
     }
 
     /// The net bar of [`round_bars`] with the trim of its round's rim at height 0 bowed up the net,
@@ -10485,6 +10562,7 @@ pub(crate) mod reach_extent_tests {
             fits: BTreeMap::new(),
             definitions: Vec::new(),
             reaches: BTreeMap::from([(f, m)]),
+            walls: BTreeMap::new(),
             proposed: None,
             grown: None,
             riding: BTreeMap::new(),

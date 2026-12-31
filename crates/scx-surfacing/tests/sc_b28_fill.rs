@@ -5,7 +5,7 @@
 
 use scx_brep::Document;
 use scx_brep::op::{Outcome, PlainCx, Warning, WarningKind, sampled_warnings};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -122,9 +122,13 @@ fn filled(bulging: Vec<Segment>, flat: Vec<Segment>, middle: f64, retried: bool)
         section(y, segs).with_joins(joins.clone())
     };
     let sections = [side(0.0, bulging), side(10.0, flat)];
-    let solid = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
-        .unwrap()
-        .body;
+    let solid = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let near = |p: Point3| Extent3d::from_corners(p, p).unwrap();
     let top: Vec<_> = solid
         .faces_meeting(near(Point3::new(10.0, 5.0, 0.5 * middle)))

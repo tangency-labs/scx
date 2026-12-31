@@ -151,7 +151,7 @@ fn a_primitive_of_several() {
     );
     let got = read(&part(Unit::Mm, "#40,#41,#42", &records));
     let names: Vec<_> = got.built.iter().map(|b| (&b.name[..], b.number)).collect();
-    assert_eq!(names, [("b", 0), ("a", 1), ("c", 2)]);
+    assert_eq!(names, [("a", 0), ("b", 1), ("c", 2)]);
     assert_eq!(got.read.report.warnings, []);
 }
 

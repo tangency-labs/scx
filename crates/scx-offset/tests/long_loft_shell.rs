@@ -11,7 +11,7 @@ use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Entity};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -92,7 +92,9 @@ struct Shelled {
 fn shelled(at: &[[f64; 4]], wall: f64, k: f64, zone: f64) -> Shelled {
     sampled(zone, |cx| {
         let (sections, ends) = sections(at, k);
-        let pipe = loft(&sections, &Loft::new(), cx).unwrap().body;
+        let pipe = loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body;
         let open = [ends[0], ends[ends.len() - 1]].map(|p| face_at(&pipe, p));
         let made = shell(&pipe, &open, mm(-wall * k), Join::Extend, cx).unwrap();
         let class = scx_check::check(&made.body, cx, Scope::Full).unwrap().class;
@@ -204,9 +206,13 @@ fn a_pipe_past_the_line_still_builds_on_the_coarser_wall() {
 #[test]
 fn the_wall_of_a_pipe_through_sixteen_circles_is_fitted_within_the_aim() {
     sampled(1e-5, |cx| {
-        let pipe = loft(&sections(&rising(16), 1.0).0, &Loft::new(), cx)
-            .unwrap()
-            .body;
+        let pipe = loft(
+            &sections(&rising(16), 1.0).0,
+            &Loft::new(LoftRules::as_saved()),
+            cx,
+        )
+        .unwrap()
+        .body;
         let wall = walls(&pipe).pop().unwrap();
         let over = over(&wall);
         let size = wall.box_over(over).unwrap().size().length();

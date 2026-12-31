@@ -84,7 +84,7 @@ fn paid<T>(
 
 /// The entities of `body` and the uses of its loops, paid for as they are counted: what an edit of
 /// it, the sorting of its shells or its finish may read.
-fn whole(body: &Brep, pay: &mut Pay<'_>) -> Result<usize, LocalError> {
+pub(crate) fn whole(body: &Brep, pay: &mut Pay<'_>) -> Result<usize, LocalError> {
     let mut n = body.edges().len() + body.vertices().len();
     pay(1)?;
     for block in blocks(body.face_slots()) {
@@ -101,7 +101,7 @@ const BLOCK: usize = 256;
 
 /// The slots of a table in blocks of [`BLOCK`], each to be paid for before it is read: a slot left empty
 /// is read as any other, and a body may have many more of them than entities.
-fn blocks(slots: usize) -> impl Iterator<Item = Range<u32>> {
+pub(crate) fn blocks(slots: usize) -> impl Iterator<Item = Range<u32>> {
     let end = u32::try_from(slots).unwrap_or(u32::MAX);
     let block = move |from: u32| from..end.min(from.saturating_add(BLOCK as u32));
     (0..end).step_by(BLOCK).map(block)
@@ -134,8 +134,37 @@ pub fn split_touching_edge(
     side: TouchSide,
     cx: &mut Cx<'_>,
 ) -> Result<Option<TouchSplit>, LocalError> {
+    split_for(body, edge, (side, None), cx)
+}
+
+/// [`split_touching_edge`], where the pair of uses that holds `kept` keeps `edge` and every other
+/// pair gets an edge made from it. Which pair keeps it otherwise hangs on the order the uses are held in.
+///
+/// A face that holds the sides together at an end of the edge (the plate two posts stand on) has its loop
+/// cut in two there, as [`crate::split_vertex_fans`] cuts it, so that each side has a corner of its own.
+/// `None` too where `kept` is no use of the edge.
+///
+/// # Errors
+///
+/// As [`split_touching_edge`].
+pub fn split_touching_edge_keeping(
+    body: &Brep,
+    edge: EdgeId,
+    side: TouchSide,
+    kept: Fin,
+    cx: &mut Cx<'_>,
+) -> Result<Option<TouchSplit>, LocalError> {
+    split_for(body, edge, (side, Some(kept)), cx)
+}
+
+fn split_for(
+    body: &Brep,
+    edge: EdgeId,
+    how: (TouchSide, Option<Fin>),
+    cx: &mut Cx<'_>,
+) -> Result<Option<TouchSplit>, LocalError> {
     let doc = *cx.doc;
-    let (made, work) = paid(cx, |pay| parted(body, edge, side, doc, pay))?;
+    let (made, work) = paid(cx, |pay| parted(body, edge, how, doc, pay))?;
     Ok(made.map(|p| TouchSplit {
         done: Done::new(p.body, p.changes, Report::empty(work)),
         edges: p.edges,
@@ -152,11 +181,11 @@ struct Parted {
     made: Vec<VertexId>,
 }
 
-/// [`split_touching_edge`] on the caller's `pay`.
+/// [`split_touching_edge`] on the caller's `pay`, the pair of the use given keeping `edge`.
 fn parted(
     body: &Brep,
     edge: EdgeId,
-    side: TouchSide,
+    (side, kept): (TouchSide, Option<Fin>),
     doc: Document,
     pay: &mut Pay<'_>,
 ) -> Result<Option<Parted>, LocalError> {
@@ -171,9 +200,15 @@ fn parted(
     // read below: their sectors, the shells beside a pair, and their ways off the edge
     pay(3 * e.fins().len())?;
     let fins: Vec<Fin> = e.fins().collect();
-    let Some(pairs) = body.fins_across(&fins, side == TouchSide::Material) else {
+    let Some(mut pairs) = body.fins_across(&fins, side == TouchSide::Material) else {
         return Ok(None);
     };
+    if let Some(kept) = kept {
+        let Some(first) = pairs.iter().position(|p| p.contains(&kept)) else {
+            return Ok(None);
+        };
+        pairs.rotate_left(first);
+    }
     if !pairs.iter().all(|&[a, b]| closes(body, a, b)) || !opens(body, e, &pairs, pay)? {
         return Ok(None);
     }
@@ -225,7 +260,7 @@ fn parted(
     let mut made = Vec::new();
     let stands = AtVertices::of(&ends, &rings, pay)?;
     for &v in &at {
-        let Some(fans) = halted(fans(body, v, &stands, &mut rings, false, pay))? else {
+        let Some(fans) = halted(fans(body, v, &stands, &mut rings, kept.is_some(), pay))? else {
             return Ok(None);
         };
         made.extend(split_ends(body, &mut draft, v, &fans, &mut ends)?);
@@ -1119,7 +1154,8 @@ mod tests {
         let (dense, line) = two_blocks();
         let body = sparse(&dense, 8192);
         let doc = Document::default();
-        let split = stopped_everywhere(|pay| parted(&body, line, TouchSide::Material, doc, pay));
+        let split =
+            stopped_everywhere(|pay| parted(&body, line, (TouchSide::Material, None), doc, pay));
         let (back, _) = stopped_everywhere(|pay| joined(&split.body, &split.edges, doc, pay));
         assert_eq!(back.edges().len(), dense.edges().len());
         assert_eq!(back.vertices().len(), dense.vertices().len());
@@ -1129,7 +1165,8 @@ mod tests {
     fn a_stop_at_any_payment_ends_the_split_and_the_join() {
         let (body, line) = two_blocks();
         let doc = Document::default();
-        let split = stopped_everywhere(|pay| parted(&body, line, TouchSide::Material, doc, pay));
+        let split =
+            stopped_everywhere(|pay| parted(&body, line, (TouchSide::Material, None), doc, pay));
         let (back, _) = stopped_everywhere(|pay| joined(&split.body, &split.edges, doc, pay));
         assert_eq!(back.edges().len(), body.edges().len());
     }

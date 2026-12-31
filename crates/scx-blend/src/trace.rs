@@ -639,6 +639,13 @@ impl Run {
         self
     }
 
+    /// Per support, the axis along which it is its face's own net unrolled ([`crate::unroll`]) or a
+    /// closed chamfer's net in its place is ([`Run::swapped`]), with the length; `None` for a support
+    /// that is not.
+    pub(crate) const fn unrolled(&self) -> [Option<(ParamAxis, f64)>; 2] {
+        self.unrolled
+    }
+
     /// Per support, whether it is its face's own NURBS surface continued past the face's
     /// domain by the ruled tangent extension (row `PF1955`, the pin's G1R): the face's
     /// parameters are the support's, and the face's old boundary is a knot line of the
@@ -2061,7 +2068,7 @@ pub(crate) fn piece_folds(
     }
     let [[a0, b0], [a1, b1]] = run.rails();
     let over = [a0.max(a1), b0.min(b1)];
-    let folds = ball_regular::piece(run.blend(), run.spans(), over, tol, budget, stop)?;
+    let folds = ball_regular::piece(run.blend(), run.spans(), (over, None), tol, budget, stop)?;
     Ok(match folds {
         Some(ball_regular::Irregular::Folds { radius, fits }) => Some(TraceError::BallFolds {
             edge: run.lead(),
@@ -2070,6 +2077,52 @@ pub(crate) fn piece_folds(
         }),
         _ => None,
     })
+}
+
+/// The crease a round is cut along whose ball of `radius` folds over itself, one of `fits` not (rows
+/// `PF7108`, `PF12538`).
+///
+/// # Errors
+///
+/// [`TraceError::BallFolds`] of `edge` where it is not cut there, and the budget's and the stop's.
+fn crease_of(
+    tracer: &Tracer<'_>,
+    edge: EdgeId,
+    (radius, fits): (f64, Option<f64>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Creased, TraceError> {
+    let cut = ball_crease::creases(tracer.proofs, &tracer.blend, tracer.edge_t, budget, stop)?;
+    let mark = cut.ok_or(TraceError::BallFolds { edge, radius, fits })?;
+    Ok(Creased { radius, fits, mark })
+}
+
+/// The crease of the run marched over `spans`, its rails over `rails`: the scan's before the march, or
+/// one the march shows where that scan did not look closely enough ([`ball_regular::Scanned`], row
+/// `PF12538`), beside the edge itself, as the scan reads it.
+///
+/// # Errors
+///
+/// [`crease_of`]'s.
+fn crease_marched(
+    tracer: &Tracer<'_>,
+    spans: &[RailSpan],
+    [[a0, b0], [a1, b1]]: [[f64; 2]; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Creased>, TraceError> {
+    let (None, Some(scanned)) = (tracer.creased, tracer.scanned) else {
+        return Ok(tracer.creased);
+    };
+    let [ta, tb] = tracer.edge_t;
+    let over = [a0.max(a1).max(ta.min(tb)), b0.min(b1).min(ta.max(tb))];
+    let ask = (over, Some(scanned));
+    match ball_regular::piece(&tracer.blend, spans, ask, tracer.tol, budget, stop)? {
+        Some(ball_regular::Irregular::Folds { radius, fits }) => {
+            crease_of(tracer, tracer.edge.named(), (radius, fits), budget, stop).map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Row `PF101`: the refusal of the first link left waiting ([`Begun::Waits`]) where `e` ends
@@ -6157,6 +6210,8 @@ struct Tracer<'a> {
     cut: &'a crate::earlier_cut::CutEdges,
     /// Where its ball folds over itself inside its round ([`Run::creased`]).
     creased: Option<Creased>,
+    /// What the scan that found its ball regular looked at; `None` where none did ([`crease_of`]).
+    scanned: Option<ball_regular::Scanned>,
     /// The march's questions of where a rail's foot or cell lies against its face
     /// ([`Tracer::point_side`], [`Tracer::cell_side`]), the pcurves' enclosures they work
     /// out kept for the next ([`Sides`]).
@@ -7812,11 +7867,18 @@ fn run<R: Reach>(
     let mut nears = [reading.p; 2];
     let mut supports = Vec::with_capacity(2);
     // a closed NURBS face whose own seam the rails must cross is unrolled across it
-    // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
+    // (crate::unroll, research 80 BL45f); one that does not close, exactly or to rounding, is refused below.
+    // How each closes is read once here for all that is decided on it
+    let mut closes = [unroll::Closes::default(); 2];
+    for (f, slot) in reading.faces.iter().zip(&mut closes) {
+        if let Some(face) = body.face(*f) {
+            *slot = unroll::Closes::paid(face.surface(), tol, budget, stop)?;
+        }
+    }
     let crossed_at = seam_crossed(body, e, reading.faces).map(|f| (f, lapped_along(body, e, f)));
     let seam_cut = crossed_at
         .or_else(|| {
-            seam_at_joint(body, e, reading.faces, joins, asked.scale().mm())
+            seam_at_joint(body, e, (reading.faces, &closes), joins, asked.scale().mm())
                 .map(|(f, axis)| (f, Some(axis)))
         })
         // or the ball at the seam's own joint stands off it (row PF8037), told before the trace
@@ -7830,11 +7892,12 @@ fn run<R: Reach>(
                 .map(|f| (f, None))
         })
         .or_else(|| {
-            seam_at_turn(body, e, reading.faces, joins, rims, asked.scale().mm()).map(|f| (f, None))
+            let on = (reading.faces, &closes);
+            seam_at_turn(body, e, on, joins, rims, asked.scale().mm()).map(|f| (f, None))
         });
     let seam_face = seam_cut.map(|c| c.0);
     let seam_near = match seam_face {
-        None => seam_beside(body, e, reading.faces, [d_hi, tol], stop)?,
+        None => seam_beside(body, e, (reading.faces, &closes), [d_hi, tol], budget, stop)?,
         Some(_) => None,
     };
     // the edge's ends its run goes on past (row PF1602)
@@ -7968,7 +8031,7 @@ fn run<R: Reach>(
         // offset's bound, unrolled (research 88 `PF960`); the face keeps its exact offset
         if let Some((net, gap)) = closed_chamfer_support(body, e, s, section, tol, budget, stop)?
             && let Some((axis, l)) = unroll::closed_axis(&net)
-            && let Some(u) = unroll::unrolled(&net, axis, l)
+            && let Some(u) = unroll::unrolled_paid(&net, axis, l, budget, stop)?
             && let Some(copy) = unroll::copy_gap(&net, axis, l)
         {
             surface = Surface::Nurbs(Arc::new(u));
@@ -7982,8 +8045,8 @@ fn run<R: Reach>(
             && let Some((axis, l)) = seam_cut
                 .filter(|c| c.0 == *face_id)
                 .and_then(|c| c.1)
-                .and_then(|axis| Some((axis, unroll::closed_exactly(n, axis)?)))
-                .or_else(|| unroll::closed_axis(n))
+                .and_then(|axis| Some((axis, closes.get(k)?.along(axis)?)))
+                .or_else(|| closes.get(k)?.one())
             // the face's own seam, or a net with a period there whose rail, run on past an
             // open end, may reach the domain's end, where each piece's polynomial continued is
             // not the surface (row PF1602, pt-72731fcb); unrolled, the end is a knot line the
@@ -7995,7 +8058,7 @@ fn run<R: Reach>(
                     && rims.analytic(*face_id).is_none()
                     && (on.iter().any(Option::is_some)
                         || runs_to_end(n, axis, &open_ends, reach + d_hi))))
-            && let Some(u) = unroll::unrolled(n, axis, l)
+            && let Some(u) = unroll::unrolled_paid(n, axis, l, budget, stop)?
         {
             surface = Surface::Nurbs(Arc::new(u));
             own = false;
@@ -8561,6 +8624,7 @@ fn run<R: Reach>(
         ring_rail: None,
         planned: None,
         creased: None,
+        scanned: None,
     };
 
     // a closed form's spine: none on a joined spine (row `PF2406`)
@@ -8937,7 +9001,9 @@ fn run<R: Reach>(
     // `ball_is_regular`, asked of every blend by `refuse_irregular_balls`); a chamfer held from
     // the edge has no ball (its offset point is the spine's, row PF5145), so none is judged
     if R::JUDGES && !tracer.blend.size().from_edge() {
-        match ball_regular::irregular(&tracer, tm, seeds, budget, stop)? {
+        let (irregular, scanned) = ball_regular::irregular(&tracer, tm, seeds, budget, stop)?;
+        tracer.scanned = scanned;
+        match irregular {
             None => {}
             Some(ball_regular::Irregular::NotEnclosed {
                 face,
@@ -8972,16 +9038,8 @@ fn run<R: Reach>(
             // one line, and is cut there (row `PF7108`, Sample's: the claim is
             // [`Owed::BallsCover`]'s); any other fold is no round. Prove refuses every fold
             Some(ball_regular::Irregular::Folds { radius, fits }) => {
-                let over = [ta, tb];
-                let cut = ball_crease::creases(tracer.proofs, &tracer.blend, over, budget, stop)?;
-                let Some(mark) = cut else {
-                    return Err(TraceError::BallFolds {
-                        edge: e.named(),
-                        radius,
-                        fits,
-                    });
-                };
-                tracer.creased = Some(Creased { radius, fits, mark });
+                let cut = crease_of(&tracer, e.named(), (radius, fits), budget, stop)?;
+                tracer.creased = Some(cut);
             }
         }
     }
@@ -12481,6 +12539,7 @@ fn march_run<R: Reach>(
     );
     let periods = room::periods(&blend);
     let wedge_unkept = tracer.sides.unkept(&spans);
+    let creased = crease_marched(tracer, &spans, rails, budget, stop)?;
     Ok(R::ran(Run {
         pieces: tracer.edge.into(),
         faces: reading.faces,
@@ -12548,7 +12607,7 @@ fn march_run<R: Reach>(
             .map(|v| v.1)
             .collect(),
         seam_station: None,
-        creased: tracer.creased,
+        creased,
     }))
 }
 
@@ -14687,7 +14746,7 @@ fn seam_crossed(body: &Brep, e: &LinkEdge<'_>, faces: [FaceId; 2]) -> Option<Fac
 /// The face of `faces` whose own seam meets `e` at a joined end and is crossed by `e`'s rail
 /// before the joint (row PF2742), with the axis that seam cuts its net across: a NURBS face
 /// whose loop holding `e` holds another edge twice (the face's cut along its closing,
-/// [`cut_by`]), its net closing exactly along that axis ([`unroll::closed_exactly`]) with no period
+/// [`cut_by`]), its net closing along that axis ([`unroll::Closes`]) with no period
 /// recorded there (a torus's net closes along the other too, row PF6337, and may record that one
 /// alone, row PF5973), and that edge ends at one of `e`'s joined vertices
 /// leaning back along `e` there ([`leans_toward`] `e`, at the blend's `size`). Then the rail beside
@@ -14707,11 +14766,11 @@ fn seam_crossed(body: &Brep, e: &LinkEdge<'_>, faces: [FaceId; 2]) -> Option<Fac
 fn seam_at_joint(
     body: &Brep,
     e: &LinkEdge<'_>,
-    faces: [FaceId; 2],
+    (faces, closes): ([FaceId; 2], &[unroll::Closes; 2]),
     joins: [Option<VertexId>; 2],
     size: f64,
 ) -> Option<(FaceId, ParamAxis)> {
-    faces.into_iter().find_map(|f| {
+    faces.into_iter().zip(closes).find_map(|(f, closes)| {
         let face = body.face(f)?;
         let Surface::Nurbs(n) = face.surface() else {
             return None;
@@ -14722,7 +14781,7 @@ fn seam_at_joint(
             .filter(|&x| !e.covers(x))
             .find_map(|x| {
                 let axis = cut_by(face, n, x).filter(|&a| n.period(a).is_none())?;
-                unroll::closed_exactly(n, axis)?;
+                closes.along(axis)?;
                 let xe = body.edge(x)?;
                 let crossed = joins.iter().flatten().any(|v| {
                     (*v == xe.start().id() || *v == xe.end().id())
@@ -14755,8 +14814,9 @@ fn seam_at_joint(
 fn seam_beside(
     body: &Brep,
     e: &LinkEdge<'_>,
-    faces: [FaceId; 2],
+    (faces, closes): ([FaceId; 2], &[unroll::Closes; 2]),
     [far, tol]: [f64; 2],
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FaceId>, TraceError> {
     let own = e.ends(body)?;
@@ -14766,7 +14826,7 @@ fn seam_beside(
     let Some(interval) = Extent1d::new(over[0], over[1]) else {
         return Ok(None);
     };
-    for f in faces {
+    for (f, closes) in faces.into_iter().zip(closes) {
         let Some(face) = body.face(f) else {
             continue;
         };
@@ -14777,7 +14837,7 @@ fn seam_beside(
         if d.u.period().is_some() || d.v.period().is_some() {
             continue;
         }
-        let Some((axis, _)) = unroll::closed_axis(n) else {
+        let Some((axis, _)) = closes.one() else {
             continue;
         };
         for lp in face.loops() {
@@ -14814,7 +14874,7 @@ fn seam_beside(
                         .map_err(|_| TraceError::Stopped)?;
                 }
                 // a crease at the cut is an edge of the body: no rail runs on across it
-                if !apart && unroll::one_plane_at_cut(n, axis) {
+                if !apart && unroll::one_plane_at_cut(n, axis, budget, stop)? {
                     return Ok(Some(f));
                 }
             }
@@ -14986,7 +15046,7 @@ fn uses_apart(face: scx_brep::Face<'_>, x: EdgeId) -> Option<[f64; 2]> {
 fn seam_at_turn(
     body: &Brep,
     e: &LinkEdge<'_>,
-    faces: [FaceId; 2],
+    (faces, closes): ([FaceId; 2], &[unroll::Closes; 2]),
     joins: [Option<VertexId>; 2],
     rims: &closed::Rims<'_>,
     size: f64,
@@ -15003,12 +15063,10 @@ fn seam_at_turn(
     if turns.is_empty() {
         return None;
     }
-    faces.into_iter().find(|&f| {
+    let each = faces.into_iter().zip(closes);
+    let found = each.into_iter().find(|&(f, closes)| {
         body.face(f).is_some_and(|face| {
             let d = face.surface().domain();
-            let Surface::Nurbs(n) = face.surface() else {
-                return false;
-            };
             // the other asked edges on `f` at `v`: the turn's two blends share `f`
             let turning = |v: VertexId| -> Vec<EdgeId> {
                 body.vertex(v).map_or_else(Vec::new, |vx| {
@@ -15037,7 +15095,7 @@ fn seam_at_turn(
             };
             d.u.period().is_none()
                 && d.v.period().is_none()
-                && unroll::closed_axis(n).is_some()
+                && closes.one().is_some()
                 && face.loops().any(|lp| {
                     let twice = |x: EdgeId| lp.uses().filter(|u| u.record().edge == x).count() == 2;
                     lp.uses().any(|u| e.covers(u.record().edge))
@@ -15054,7 +15112,8 @@ fn seam_at_turn(
                         })
                 })
         })
-    })
+    });
+    found.map(|x| x.0)
 }
 
 /// Whether seam `x` leaves the turn's vertex `v` between the run-ons past `v` of its two edges
@@ -21348,6 +21407,7 @@ mod tests {
                 far_edge: [None; 2],
                 after_exit: AfterExit::RollsOn,
                 creased: None,
+                scanned: None,
             }
         };
         // each foot about its distance along its own face, square to the edge
@@ -22730,6 +22790,7 @@ mod tests {
                     &rails[wall],
                     own_run,
                     &mut Budget::unlimited(),
+                    &Stop::new(),
                 )
                 .unwrap();
                 (off, homes.len(), past)
@@ -22837,6 +22898,7 @@ mod tests {
             far_edge: [None; 2],
             after_exit: AfterExit::RollsOn,
             creased: None,
+            scanned: None,
         }
     }
 
@@ -25336,6 +25398,7 @@ mod tests {
             far_edge: [None; 2],
             after_exit: AfterExit::RollsOn,
             creased: None,
+            scanned: None,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under
         // the resolution

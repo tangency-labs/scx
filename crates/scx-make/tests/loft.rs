@@ -22,8 +22,8 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
 use scx_make::MakeError;
 use scx_make::loft::{
-    Guides, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, MAX_WIRES, RailNode, Section, Wire,
-    WireAt, loft, loft_guided, loft_piecewise,
+    Guides, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, MAX_WIRES, RailNode,
+    Section, Wire, WireAt, loft, loft_guided, loft_piecewise,
 };
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -182,7 +182,10 @@ fn stacked_circles_loft_to_the_cylinder() {
         [square_end(1.0), square_end(1.0)],
         [LoftEnd::Free, LoftEnd::Free],
     ] {
-        let m = made(&sections, &Loft::new().with_ends(ends[0], ends[1]));
+        let m = made(
+            &sections,
+            &Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]),
+        );
         assert_valid(&m.body);
         // One wall: the circle's section is one edge, its arcs spans of one curve.
         assert_eq!(m.faces.walls.len(), 1, "{ends:?}");
@@ -234,7 +237,10 @@ fn shifted_squares_have_their_closed_form_centroids() {
         ([LoftEnd::Free, square_end(0.8)], 9.0),
     ];
     for (ends, pin_x) in cases {
-        let m = made(&sections, &Loft::new().with_ends(ends[0], ends[1]));
+        let m = made(
+            &sections,
+            &Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]),
+        );
         assert_valid(&m.body);
         assert_eq!(m.body.faces().len(), 6);
         assert_eq!(m.faces.walls.len(), 4);
@@ -280,7 +286,10 @@ fn centred_squares_follow_their_end_weights() {
     let mut got = Vec::new();
     for (a, b) in pairs {
         let ends = [square_end(a), square_end(b)];
-        let m = made(&sections, &Loft::new().with_ends(ends[0], ends[1]));
+        let m = made(
+            &sections,
+            &Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]),
+        );
         assert_valid(&m.body);
         let want = scaled_volume(ends);
         let v = measure(&m.body).volume;
@@ -310,7 +319,10 @@ fn a_loft_moved_keeps_its_volume() {
         Section::new(f(8.0), square(5.0, 11.0, 5.0)),
     ];
     let ends = [square_end(1.2), square_end(0.6)];
-    let m = made(&sections, &Loft::new().with_ends(ends[0], ends[1]));
+    let m = made(
+        &sections,
+        &Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]),
+    );
     assert_valid(&m.body);
     let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap()).with_about(o);
     let mass = mass(
@@ -334,7 +346,7 @@ fn unlike_sections_loft_to_valid_solids() {
             Section::new(level(0.0), square(5.0, 0.0, 0.0)),
             Section::new(level(10.0), circle(5.0)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert_valid(&m.body);
     assert_eq!(m.faces.walls.len(), 4);
@@ -351,7 +363,7 @@ fn unlike_sections_loft_to_valid_solids() {
             Section::new(level(0.0), tri),
             Section::new(level(9.0), square(5.0, 0.0, 0.0)),
         ],
-        &Loft::new().with_ends(square_end(1.0), LoftEnd::Free),
+        &Loft::new(LoftRules::as_saved()).with_ends(square_end(1.0), LoftEnd::Free),
     );
     assert_valid(&m.body);
     assert_eq!(m.faces.walls.len(), 4);
@@ -379,7 +391,7 @@ fn winding_and_facing_do_not_matter() {
             Section::new(level(0.0), reversed),
             Section::new(back, square(10.0, 0.0, 0.0)),
         ],
-        &Loft::new().with_ends(ends[0], ends[1]),
+        &Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]),
     );
     assert_valid(&m.body);
     assert_near(measure(&m.body).volume, scaled_volume(ends), 1e-8, "volume");
@@ -389,7 +401,7 @@ fn winding_and_facing_do_not_matter() {
 fn bad_input_is_refused_with_its_cause() {
     let one = [Section::new(level(0.0), square(5.0, 0.0, 0.0))];
     assert!(matches!(
-        refused(&one, &Loft::new()),
+        refused(&one, &Loft::new(LoftRules::as_saved())),
         LoftError::Refused(LoftRefusal::TooFewSections { count: 1 })
     ));
     let mut open = square(5.0, 0.0, 0.0);
@@ -399,7 +411,7 @@ fn bad_input_is_refused_with_its_cause() {
             Section::new(level(0.0), open),
             Section::new(level(5.0), square(5.0, 0.0, 0.0)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert!(
         matches!(e, LoftError::Refused(LoftRefusal::Open { section: 0, .. })),
@@ -410,7 +422,7 @@ fn bad_input_is_refused_with_its_cause() {
         Section::new(level(0.0), square(5.0, 20.0, 0.0)),
     ];
     assert!(matches!(
-        refused(&flat, &Loft::new()),
+        refused(&flat, &Loft::new(LoftRules::as_saved())),
         LoftError::Refused(LoftRefusal::StepInPlane)
     ));
     let two = [
@@ -418,7 +430,10 @@ fn bad_input_is_refused_with_its_cause() {
         Section::new(level(5.0), square(5.0, 0.0, 0.0)),
     ];
     for w in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        let e = refused(&two, &Loft::new().with_ends(square_end(w), LoftEnd::Free));
+        let e = refused(
+            &two,
+            &Loft::new(LoftRules::as_saved()).with_ends(square_end(w), LoftEnd::Free),
+        );
         assert!(
             matches!(e, LoftError::Refused(LoftRefusal::Weight { .. })),
             "{e:?}"
@@ -490,7 +505,7 @@ fn a_bend_past_the_most_wires_is_not_blamed_on_a_held_rail() {
         let rails = vec![rail(vec![[-5.0, -5.0, 0.0], to])];
         let got = loft_guided(
             &similar(),
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             &Winding(Corners { rails }),
             Accuracy::new(Length::from_mm(tol)).unwrap(),
             &mut PlainCx::new().cx(&Document::default()),
@@ -530,7 +545,7 @@ fn similar() -> [Section; 2] {
 fn guided(rails: Vec<NurbsCurve<3>>, tol: f64) -> scx_make::Made<LoftFaces> {
     loft_guided(
         &similar(),
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &Corners { rails },
         Accuracy::new(Length::from_mm(tol)).unwrap(),
         &mut PlainCx::new().cx(&Document::default()),
@@ -545,14 +560,19 @@ fn a_loft_short_of_the_work_for_its_skin_says_so() {
     let doc = Document::default();
     let plain = |limit: u64| {
         let mut cx = PlainCx::with_budget(limit);
-        loft(&similar(), &Loft::new(), &mut cx.cx(&doc)).map(|_| ())
+        loft(
+            &similar(),
+            &Loft::new(LoftRules::as_saved()),
+            &mut cx.cx(&doc),
+        )
+        .map(|_| ())
     };
     let line = rail(vec![[-5.0, -5.0, 0.0], [-10.0, -10.0, 10.0]]);
     let zone = doc.resolution().zone().mm();
     let railed = |limit: u64| {
         loft_guided(
             &similar(),
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             &Corners {
                 rails: vec![line.clone()],
             },
@@ -653,7 +673,7 @@ fn the_bound_is_above_the_rails_distance_on_every_span() {
     let tol = 1e-3;
     let e = loft_guided(
         &similar(),
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &Corners {
             rails: vec![bowed.clone()],
         },
@@ -687,7 +707,7 @@ fn a_guided_tolerance_below_the_resolution_is_refused() {
     let res = Document::default().resolution().zone().mm();
     let e = loft_guided(
         &similar(),
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &Corners { rails: vec![line] },
         Accuracy::new(Length::from_mm(res / 2.0)).unwrap(),
         &mut PlainCx::new().cx(&Document::default()),
@@ -713,7 +733,7 @@ fn two_circles_loft_to_the_frustum() {
             Section::new(level(0.0), circle(big)),
             Section::new(level(h), circle(small)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert_valid(&m.body);
     assert_eq!(m.faces.walls.len(), 1);
@@ -748,7 +768,7 @@ fn a_point_only_one_section_has_splits_the_other_straight_across() {
             Section::new(level(0.0), pts(Point2::new(15.0, 0.0), 0)),
             Section::new(level(30.0), pts(Point2::new(25.0, 20.0), 2)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert_valid(&m.body);
     let mass = measure(&m.body);
@@ -797,7 +817,7 @@ fn a_loft_whose_net_turns_back_across_uneven_sections_is_valid() {
         Section::new(frame, segments)
     };
     let sections: Vec<Section> = X.iter().zip(W).map(|(&x, w)| section(x, w)).collect();
-    let m = made(&sections, &Loft::new());
+    let m = made(&sections, &Loft::new(LoftRules::as_saved()));
     assert_valid(&m.body);
     let area = |w: f64| 9.6 * w + 2.0 * w / 3.0;
     let v = measure(&m.body).volume;
@@ -890,7 +910,7 @@ fn prism_and_frustum(top: impl Fn(f64) -> Segment + Copy, what: &str) {
             Section::new(level(0.0), arched_by(1.0, top)),
             Section::new(level(5.0), arched_by(1.0, top)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert_valid(&prism.body);
     assert_near(measure(&prism.body).volume, 5.0 * area, 1e-9, what);
@@ -899,7 +919,7 @@ fn prism_and_frustum(top: impl Fn(f64) -> Segment + Copy, what: &str) {
             Section::new(level(0.0), arched_by(1.0, top)),
             Section::new(level(3.0), arched_by(2.0, top)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert_valid(&frustum.body);
     assert_near(
@@ -945,7 +965,7 @@ fn unlike_free_form_sections_loft_to_valid_solids() {
         };
         let m = made(
             &[Section::new(level(0.0), a), Section::new(level(4.0), b)],
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
         );
         assert_valid(&m.body);
         let v = measure(&m.body).volume;
@@ -983,7 +1003,7 @@ fn sections_with_a_held_conic_loft_to_their_closed_form_volumes() {
             let (x, y) = (bounded_area(&a), bounded_area(&other));
             let m = made(
                 &[Section::new(level(0.0), a), Section::new(level(4.0), other)],
-                &Loft::new(),
+                &Loft::new(LoftRules::as_saved()),
             );
             assert_valid(&m.body);
             let v = measure(&m.body).volume;
@@ -1007,7 +1027,7 @@ fn sections_with_a_cubic_loft_to_their_closed_form_volumes() {
             Section::new(level(0.0), arched(1.0)),
             Section::new(level(5.0), arched(1.0)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert_valid(&prism.body);
     assert_near(measure(&prism.body).volume, 5.0 * ARCHED, 1e-9, "prism");
@@ -1017,7 +1037,7 @@ fn sections_with_a_cubic_loft_to_their_closed_form_volumes() {
             Section::new(level(0.0), arched(1.0)),
             Section::new(level(3.0), arched(2.0)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert_valid(&frustum.body);
     let want = 7.0 * 3.0 * ARCHED / 3.0;
@@ -1048,7 +1068,7 @@ fn sections_with_a_cubic_loft_to_their_closed_form_volumes() {
             Section::new(level(0.0), arched(1.0)),
             Section::new(level(3.0), top),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert_valid(&cut.body);
     assert_near(measure(&cut.body).volume, want, 1e-9, "cut frustum");
@@ -1076,7 +1096,7 @@ fn elliptical_sections_loft_to_their_closed_form_volumes() {
             Section::new(level(0.0), ellipse(1.0)),
             Section::new(level(4.0), ellipse(2.0)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert_valid(&frustum.body);
     assert_near(
@@ -1121,7 +1141,7 @@ fn a_plane_through_a_lofts_nurbs_wall_cuts_its_circle() {
             Section::new(level(0.0), circle(5.0)),
             Section::new(level(10.0), shifted),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert!(matches!(
         m.body.faces().next().unwrap().surface(),
@@ -1222,7 +1242,7 @@ fn assert_circle_ellipses_slot_body(body: &Brep) {
 
 #[test]
 fn a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid() {
-    let m = made(&circle_ellipses_slot(), &Loft::new());
+    let m = made(&circle_ellipses_slot(), &Loft::new(LoftRules::as_saved()));
     assert_circle_ellipses_slot_body(&m.body);
     assert_eq!(
         [
@@ -1244,6 +1264,7 @@ fn a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid() {
 fn a_piecewise_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_creases() {
     let m = loft_piecewise(
         &circle_ellipses_slot(),
+        LoftRules::as_saved(),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -1284,7 +1305,7 @@ fn a_square_end_of_order_two_or_three_keeps_the_straight_loft() {
         [order(1.0, 1), order(1.0, 3)],
         [LoftEnd::Free, order(1.0, 3)],
     ] {
-        let how = Loft::new().with_ends(ends[0], ends[1]);
+        let how = Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]);
         let m = made(&squares, &how);
         assert_valid(&m.body);
         assert_eq!(m.body.faces().len(), 6, "{ends:?}");
@@ -1333,7 +1354,10 @@ fn a_flare_with_square_ends_of_each_order_has_its_own_volume() {
     };
     let volumes: Vec<f64> = (1..=3)
         .map(|o| {
-            let m = made(&sections, &Loft::new().with_ends(order(o), order(o)));
+            let m = made(
+                &sections,
+                &Loft::new(LoftRules::as_saved()).with_ends(order(o), order(o)),
+            );
             assert_valid(&m.body);
             measure(&m.body).volume
         })
@@ -1398,7 +1422,7 @@ fn drafted_ends_have_the_pin_s_volumes() {
     ] {
         let m = made(
             &flare,
-            &Loft::new().with_ends(drafted(5.0, o), drafted(-3.0, o)),
+            &Loft::new(LoftRules::as_saved()).with_ends(drafted(5.0, o), drafted(-3.0, o)),
         );
         assert_valid(&m.body);
         assert_near(
@@ -1439,7 +1463,7 @@ fn drafted_ends_have_the_pin_s_volumes() {
             ];
             let m = made(
                 &cone,
-                &Loft::new().with_ends(drafted(-5.0, o0), drafted(8.0, o1)),
+                &Loft::new(LoftRules::as_saved()).with_ends(drafted(-5.0, o0), drafted(8.0, o1)),
             );
             assert_valid(&m.body);
             assert_near(

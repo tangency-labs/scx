@@ -150,7 +150,15 @@ fn span_segment(span: &[([f64; 2], f64)], pts: &[Point2], rational: bool) -> Opt
             let [(_, w0), (_, w1), (_, w2)] = *span else {
                 return None;
             };
-            Segment::conic(a, apex, b, w1 / (w0 * w2).sqrt())
+            // The end weights' product at a small common factor of the three keeps too few digits,
+            // or none, and at a large one overflows: their roots' does not.
+            let product = w0 * w2;
+            let mean = if product.is_normal() {
+                product.sqrt()
+            } else {
+                w0.sqrt() * w2.sqrt()
+            };
+            Segment::conic(a, apex, b, w1 / mean)
         }
         (&[a, apex, b], false) => Segment::conic(a, apex, b, 1.0),
         (&[a, c1, c2, b], false) => Some(Segment::cubic(a, c1, c2, b)),

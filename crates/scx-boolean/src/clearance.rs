@@ -417,7 +417,7 @@ fn drawn(
 }
 
 /// The record of an accuracy of `need` mm: none within the zone, which every entity has.
-fn record(need: f64, zone: f64) -> Option<Arc<Recorded>> {
+pub(crate) fn record(need: f64, zone: f64) -> Option<Arc<Recorded>> {
     if need <= zone {
         return None;
     }

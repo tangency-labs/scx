@@ -1317,6 +1317,35 @@ pub enum MarginFold {
     StillFolds,
 }
 
+/// What samples of a loft's wall between sections on parallel planes show against it
+/// ([`WarningKind::LoftWallMayCross`], and the loft's refusal where no wall was found).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum LoftFault {
+    /// It runs out past the plane of the first section or of the last.
+    PastEnd,
+    /// It runs up through a section's plane, back down through it and up again.
+    RunsBack,
+    /// It shrinks to a point between two sections and opens again on the far side.
+    ThroughPoint,
+    /// A slice of it level with the sections crosses itself, or another at the same height.
+    Crosses,
+    /// Its slices at one height lie in one another the wrong way round, so what is between them is
+    /// no inside.
+    InsideOut,
+    /// It turns at a section on a radius too small for an edge of a body. Of a refusal only.
+    TooSharp,
+}
+
+/// What a blend that stops below a rising top leaves ([`WarningKind::BlendStoppedUnderRise`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LeftUnderRise {
+    /// The blend fills an inside corner: its end is a ledge below the rising top.
+    Ledge,
+    /// The blend cuts an outside corner: the corner stands on above the cut, a lip over it.
+    Lip,
+}
+
 /// What a [`Warning`] says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -1343,7 +1372,9 @@ pub enum WarningKind {
     /// the edge's end `end`, along the edge (row `PF6593`, rulings D114 and D132, and D193 by the style asked): the wall the
     /// edge ends on is cut back farther in (a recess), and the blend goes on there to the wall
     /// that does stand. Said wherever that is by more than the resolution, once each end; a blend
-    /// that ends on the wall of its edge's end is not named.
+    /// that ends on the wall of its edge's end is not named. Said too of a blend asked to run on that goes on
+    /// up a top that rises beside the end (row `PF12983`): `by` is then how far past the level top it ends on,
+    /// along the edge.
     BlendRanPastEnd {
         /// The end of the edge, a vertex of the body given.
         end: VertexId,
@@ -1366,6 +1397,21 @@ pub enum WarningKind {
         /// face, no deeper there than the blend's setback. `None` where that is not established, nor always that it
         /// goes on at all: it may.
         by: Option<Mm>,
+    },
+    /// The blend of the entity, a picked edge of the body the operation was given, stops at the edge's
+    /// end `end`, on the plane of the level top the edge ends on, though beside the edge the top comes to rise
+    /// within the blend's width (row `PF12983`, Brett D209). What it has not reached stays as it was: `left`.
+    /// Said once each end.
+    BlendStoppedUnderRise {
+        /// The end of the edge, a vertex of the body given.
+        end: VertexId,
+        /// The first face that rises past the plane, of the body given.
+        face: FaceId,
+        /// How far past that plane, along the edge, the top comes within the blend's width. `None` where that
+        /// is not established: it does rise.
+        by: Option<Mm>,
+        /// What stays there.
+        left: LeftUnderRise,
     },
     /// The entity, the vertex a round's rail ends at, is up to `by` from where the face the
     /// rail runs onto would end it: the rail runs past a crease between two end faces, and the
@@ -1581,6 +1627,19 @@ pub enum WarningKind {
         /// The section, in loft order.
         section: usize,
     },
+    /// Samples of a loft's wall between its sections show it running back or through itself, and the
+    /// loft was built with it all the same (row `PF12910`, ruling D130). Its sections lie on parallel
+    /// planes, and a wall made a little otherwise is not seen wrong: curved sections spaced by points
+    /// on them, or ends that leave by a cubic; or the wall was too large to look at twice. One more section between, or a
+    /// wider narrow one, may help. Samples prove nothing: the wall may be right, and a wall with nothing said may be
+    /// wrong. On the outside region, the body as a whole; one a wall that goes round, so one for a
+    /// loft and one more for each of its holes.
+    LoftWallMayCross {
+        /// What the samples show.
+        seen: LoftFault,
+        /// About where: x, y and z.
+        at: [Mm; 3],
+    },
     /// Whether two segments of a loft's closed section cross was not decided: the search did not
     /// finish, and found no place where they may
     /// ([`SectionMayCross`](WarningKind::SectionMayCross) names those). The loft is built as if
@@ -1770,6 +1829,14 @@ pub enum WarningKind {
         /// Where that was, x, y and z.
         at: [Mm; 3],
     },
+    /// The face, one of the body given, was not picked but went along with the picked faces: the
+    /// gap they leave closes only with it (issue #2671). A pattern of a pocket picked by its floor
+    /// takes the pocket's walls so. One warning for each such face, `by` the first by id of the
+    /// faces that were picked.
+    TakenToClose {
+        /// The first by id of the picked faces, an id of the body given.
+        by: FaceId,
+    },
     /// The face, one of the result, stands where it did: a flat face that was moved went past
     /// it and kept to its own footprint (row `PF8520`, rulings D108 and D129). A top lowered
     /// past a shelf beside it leaves the shelf as a ledge over it. Nobody asked for the face
@@ -1869,8 +1936,13 @@ pub enum WarningKind {
     /// face passed so, wherever the face started, as long as it stands further past than it did; one that comes out sideways
     /// under the corner, by the mouth of a notch, is told too. Nothing is
     /// said where the end stopped, or where a lip was only carried along.
+    ///
+    /// A hollow's floor raised past a part of its rim is told too (row PF12012, Brett's D211): it keeps the hollow's outline,
+    /// and a part of it stands outside over a chamfer, a round, a cove, a groove's side or the lower level of a step.
+    /// Each such face is named. A floor come out whole, above all of its rim, names what lies lower than the rim's highest
+    /// place: a slope, a lower level, but not the level it has climbed.
     EndRunsOn {
-        /// The face it ran on past, an id of the body given.
+        /// The face it ran on past, or stands out over, an id of the body given.
         beside: FaceId,
     },
     /// Whether the entity, a face that was moved, ran on past the end of a face beside it

@@ -10,6 +10,7 @@
 //! module lists the steps), and the body is checked under `Scope::Import`: a body with findings
 //! is given with them.
 
+use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,9 +19,9 @@ use scx_brep::{
     Brep, Document, EdgeId, Entity, FaceId, FaceSide, FinishCause, ShellId, StructureCause,
     VertexId,
 };
-use scx_check::{Finding, Scope, Undecided};
+use scx_check::{Finding, Findings, Scope, Undecided};
 use scx_curve::{Curve, Line};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::{Extent3d, Hull3d};
@@ -42,19 +43,24 @@ use crate::assemble::{
 use crate::geom::trims::Trims;
 use crate::geom::{self, NotMade};
 use crate::import::{
-    AsSurfaces, Blocked, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
+    AsSurfaces, Blocked, BuildError, Built, BuiltBodies, GeomCause, Import, Note, Recognition,
+    Unbuilt, Waits,
 };
+use crate::places::Numbering;
 use crate::read::{Whole, read_with};
-use crate::skeleton::{Faults, Loop, boolean, get, reference, refs, wrong};
+use crate::skeleton::{
+    self, Faults, Loop, boolean, each_ref, flat, get, is_own_plane, reference, refs, wrong,
+};
 use crate::solids;
 use crate::tessellated::Reads;
 use crate::{
-    FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet,
-    StepError,
+    FacePlan, GapKind, ImportWarning, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole,
+    SolidOrSheet, StepError,
 };
 
 mod curveless;
 mod ellipsoid;
+mod nested;
 mod no_length;
 mod slivers;
 mod turned;
@@ -150,7 +156,7 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
         let (made, spline) = run_under(ex, body, cx, (None, None), proofs, work);
         let built = made.and_then(|(body_out, mut parts)| {
             parts.notes.splice(0..0, flat.iter().copied());
-            finished(body, body_out, parts, None, cx, work)
+            finished(ex, body, body_out, parts, None, cx, work)
         });
         (built, spline)
     };
@@ -180,7 +186,7 @@ fn constructed(
     work: &mut Budget,
 ) -> Result<Built> {
     let (made, parts) = solids::build(ex, body, by_faces, cx, work)?;
-    let mut built = finished(body, made, parts, None, cx, work)?;
+    let mut built = finished(ex, body, made, parts, None, cx, work)?;
     built.source_solid = solids::source(ex, body).map(Box::new);
     Ok(built)
 }
@@ -245,7 +251,7 @@ fn exterior(
         body: body.entity,
         faces,
     });
-    finished(&sheets, out, parts, None, cx, work)
+    finished(ex, &sheets, out, parts, None, cx, work)
 }
 
 /// `body` without its voids that enclose no volume ([`Voids::flat`]), with a note for each;
@@ -361,7 +367,7 @@ fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, work)?;
     let (sewn, mut parts, report) = sew_on(&exploded, parts, body.kind, join, cx, work)?;
     parts.notes.splice(0..0, flat.iter().copied());
-    finished(body, sewn, parts, Some(report), cx, work)
+    finished(ex, body, sewn, parts, Some(report), cx, work)
 }
 
 /// `body`'s faces that `keep` takes, each in a shell of its own, as a sheet: the faces do not
@@ -379,6 +385,15 @@ fn exploded(body: &ImportedBody, mut keep: impl FnMut(&FacePlan) -> bool) -> Imp
     )
 }
 
+/// Whether `faces`, all that one body lists, have few enough uses to be walked one by one
+/// ([`uses`]): a body with more is refused before any work.
+pub(crate) fn few_enough_uses<'a>(
+    ex: &Exchange,
+    faces: impl IntoIterator<Item = &'a FacePlan>,
+) -> bool {
+    uses::bounded(ex, 0, faces).is_ok()
+}
+
 /// The faces of `body` as its shells list them.
 fn faces_of(body: &ImportedBody) -> impl Iterator<Item = &FacePlan> {
     body.shells.iter().flat_map(|s| &s.faces)
@@ -394,6 +409,7 @@ fn sheet_of(body: &ImportedBody, shells: Vec<ShellPlan>) -> ImportedBody {
         representation: body.representation,
         context: body.context,
         proved_to: body.proved_to,
+        source: std::sync::Arc::clone(&body.source),
         shells,
     }
 }
@@ -417,6 +433,7 @@ fn alone_in(s: &ShellPlan, f: &FacePlan) -> ShellPlan {
         closed: s.closed,
         reversed: s.reversed,
         faces: vec![f.clone()],
+        place: s.place,
     }
 }
 
@@ -551,7 +568,7 @@ fn as_surfaces(
         left_out: left_out.len(),
     });
     let mut built =
-        finished(&sheets, sewn, parts, Some(report), cx, work).map_err(|_| refused.clone())?;
+        finished(ex, &sheets, sewn, parts, Some(report), cx, work).map_err(|_| refused.clone())?;
     // The rounds' PinRetry notes are recorded on the sheet (on its first edge that owes
     // nothing). `Built` has no warning list: `AsSurfaces::retries` reports the rounds on the
     // result, also for a sheet with no edge, where `settle` gives the note only as a warning.
@@ -747,13 +764,13 @@ fn open_closed_shells(body: &ImportedBody, built: &Brep, parts: &mut Assembled) 
 }
 
 /// The refusal of a body whose check, its findings and open questions `found`, is not clean, by one
-/// of `kept`, the edges kept past the body's size ([`Assembled::kept_on_one`]); `None` where it is
-/// clean or none was kept. It is the edge the check is at, else the first, with its own gap, and
-/// what the check says beside it ([`Blocked`]). `named` gives an entity's key in the file and how
+/// of `kept`, the edges kept past the body's size ([`Assembled::kept_on_one`],
+/// [`Assembled::kept_wide`]); `None` where it is clean or none was kept. It is the edge the check is
+/// at, else the first, with its own gap, and what the check says beside it ([`Blocked`]). `named` gives an entity's key in the file and how
 /// far off it lies: it is asked in one pass over the findings with at most one extra finding (the
 /// first is read again where none is a contact beside a kept edge), and not at all for `None`.
 fn blocked(
-    mut kept: Vec<BuildError>,
+    kept: &[BuildError],
     (list, undecided): (&[Finding], &[Undecided]),
     named: impl Fn(Entity) -> Option<(u64, f64)>,
 ) -> Option<BuildError> {
@@ -812,15 +829,74 @@ fn blocked(
         Some((edge.unwrap_or(0), Blocked::Unsettled { at }))
     };
     let (edge, why) = contact.or_else(fault).or_else(open)?;
-    let mut past = kept.swap_remove(edge);
+    let mut past = kept.get(edge)?.clone();
     if let BuildError::GapPastBody { blocked, .. } = &mut past {
         *blocked = Some(why);
     }
     Some(past)
 }
 
+/// [`blocked`] of the built `body` of `parts`, whose check on `work` found `findings`. Where the check
+/// found no fault and every question it left open ran short of budget, that is the refusal: the
+/// edge is not to blame.
+fn blocked_in(
+    kept: &[BuildError],
+    parts: &Assembled,
+    body: &Brep,
+    (findings, work): (&Findings, &Budget),
+) -> Option<BuildError> {
+    if kept.is_empty() || findings.is_clean() {
+        return None;
+    }
+    if findings.list.is_empty() && findings.undecided.iter().all(Undecided::ran_short) {
+        let limit = work.limit();
+        return Some(BuildError::Exhausted(Exhausted { limit }));
+    }
+    // The file's key of each entity, made once, for a refusal alone.
+    let keys = LazyCell::new(|| {
+        let faces = parts.faces.iter().map(|&(k, id)| (Entity::Face(id), k));
+        let edges = parts.edges.iter().map(|&(k, id)| (Entity::Edge(id), k));
+        let vertices = parts
+            .vertices
+            .iter()
+            .map(|&(k, id)| (Entity::Vertex(id), k));
+        let mut keys: BTreeMap<Entity, u64> = BTreeMap::new();
+        for (e, k) in faces.chain(edges).chain(vertices) {
+            keys.entry(e).or_insert(k);
+        }
+        keys
+    });
+    blocked(kept, (&findings.list, &findings.undecided), |e| {
+        let acc = match e {
+            Entity::Edge(id) => body.edge(id)?.accuracy(),
+            Entity::Vertex(id) => body.vertex(id)?.accuracy(),
+            _ => None,
+        };
+        let entity = *keys.get(&e)?;
+        Some((entity, acc.map_or(0.0, |r| r.acc.length().mm())))
+    })
+}
+
+impl Assembled {
+    /// The refusal of the built `body` for an edge kept with a wide gap ([`Self::kept_wide`]), where
+    /// its check at import, run on `work`, is not clean: its `findings` hold a fault or an open
+    /// question. `None` where it is clean or no such edge was kept, and [`BuildError::Exhausted`] where
+    /// the check only ran short of `work`. A caller that checks the body itself asks this
+    /// before it gives the body out; [`import`](crate::import) does.
+    #[must_use]
+    pub fn wide_refusal(
+        &self,
+        body: &Brep,
+        findings: &Findings,
+        work: &Budget,
+    ) -> Option<BuildError> {
+        blocked_in(&self.kept_wide, self, body, (findings, work))
+    }
+}
+
 /// The built body of `parts`, after the import check, run on what is left of `work`.
 fn finished(
+    ex: &Exchange,
     body: &ImportedBody,
     body_out: Brep,
     mut parts: Assembled,
@@ -831,6 +907,8 @@ fn finished(
     let body_out = joined_touching(body_out, &mut parts, cx, work)?;
     linked(&body_out, &parts)?;
     open_closed_shells(body, &body_out, &mut parts);
+    // Before the check: the body stands where that ends short of its answer for want of budget.
+    let read_since = read_since(ex, body, &parts.faces, cx.stop, work)?;
     let findings = cx
         .metered(work, |cx| {
             scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)
@@ -857,34 +935,11 @@ fn finished(
     }
     // An edge kept past the body's size as its faces are on one surface (row PF9173) opens the
     // body only if the check is clean, nothing found and nothing left open: a refusal never becomes
-    // a body with a fault, nor one whose wide edges are not known to be clear of the rest.
-    let kept = core::mem::take(&mut parts.kept_on_one);
-    let refused = {
-        // The file's key of each entity, made once, for a refusal alone.
-        let keys = LazyCell::new(|| {
-            let faces = parts.faces.iter().map(|&(k, id)| (Entity::Face(id), k));
-            let edges = parts.edges.iter().map(|&(k, id)| (Entity::Edge(id), k));
-            let vertices = parts
-                .vertices
-                .iter()
-                .map(|&(k, id)| (Entity::Vertex(id), k));
-            let mut keys: BTreeMap<Entity, u64> = BTreeMap::new();
-            for (e, k) in faces.chain(edges).chain(vertices) {
-                keys.entry(e).or_insert(k);
-            }
-            keys
-        });
-        blocked(kept, (&findings.list, &findings.undecided), |e| {
-            let acc = match e {
-                Entity::Edge(id) => body_out.edge(id)?.accuracy(),
-                Entity::Vertex(id) => body_out.vertex(id)?.accuracy(),
-                _ => None,
-            };
-            let entity = *keys.get(&e)?;
-            Some((entity, acc.map_or(0.0, |r| r.acc.length().mm())))
-        })
-    };
-    if let Some(refused) = refused {
+    // a body with a fault, nor one whose wide edges are not known to be clear of the rest. So does one
+    // kept with a gap up to a fiftieth of the body's size (#3236).
+    let mut kept = core::mem::take(&mut parts.kept_on_one);
+    kept.append(&mut parts.kept_wide);
+    if let Some(refused) = blocked_in(&kept, &parts, &body_out, (&findings, work)) {
         return Err(refused);
     }
     parts.raised.sort_by_key(|r| r.entity);
@@ -905,7 +960,53 @@ fn finished(
         vertices: parts.vertices,
         stitch,
         surfaces: None,
+        unused_numbers: parts.unused_numbers,
+        read_since,
+        source: std::sync::Arc::clone(&body.source),
+        origins: parts.origins,
+        healed: BTreeSet::new(),
     })
+}
+
+/// Those of the built `faces` of `body` that 0.8.0 did not read: its `FACE`s of polygons
+/// ([`Built::face_numbers`]). Only [`Numbering::V0_8`] asks, and only then is there work: each
+/// planned face is charged before it is looked at, and in a body with such a `FACE` also each built
+/// one.
+///
+/// # Errors
+///
+/// [`BuildError::Exhausted`] and [`BuildError::Cancelled`].
+fn read_since(
+    ex: &Exchange,
+    body: &ImportedBody,
+    faces: &[(u64, FaceId)],
+    stop: &Stop,
+    work: &mut Budget,
+) -> Result<BTreeSet<FaceId>> {
+    stop.check().map_err(|_| BuildError::Cancelled)?;
+    let mut own = BTreeSet::new();
+    if body.source.numbering() != Numbering::V0_8 {
+        return Ok(BTreeSet::new());
+    }
+    for (k, plan) in faces_of(body).enumerate() {
+        geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
+        work.charge(1).map_err(BuildError::Exhausted)?;
+        if is_own_plane(ex, plan) {
+            own.insert(plan.entity);
+        }
+    }
+    let mut since = BTreeSet::new();
+    if own.is_empty() {
+        return Ok(since);
+    }
+    for (k, &(entity, id)) in faces.iter().enumerate() {
+        geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
+        work.charge(1).map_err(BuildError::Exhausted)?;
+        if own.contains(&entity) {
+            since.insert(id);
+        }
+    }
+    Ok(since)
 }
 
 /// `body` with its copies of one line where it touches itself joined into one edge of four
@@ -1100,6 +1201,50 @@ fn run(
     run_under(ex, body, cx, (join, outer), Proofs::Prove, work).0
 }
 
+/// The faces of `faces`, left out of `body` by a rule that came after 0.8.0, that were faces of
+/// the body until then: each that builds by itself. One with no area at all does not (its loop
+/// turns neither way), so the body it is in was refused, or read as the sheet of its other faces.
+///
+/// # Errors
+///
+/// [`BuildError::Cancelled`] and [`BuildError::Exhausted`], where a face was not judged.
+// perf: a build of one face for each face so left out, and the body's box once: a body without
+// one pays nothing.
+fn built_before(
+    ex: &Exchange,
+    body: &ImportedBody,
+    faces: &BTreeSet<u64>,
+    cx: &mut Cx<'_>,
+    work: &mut Budget,
+) -> Result<BTreeSet<u64>> {
+    let mark = cx.scratch.owed_mark();
+    let outer = corners(ex, body, allowance_of(*cx.doc, body), work, cx.stop);
+    let mut built = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let listed = (body.shells.iter()).flat_map(|s| s.faces.iter().map(move |f| (s, f)));
+    for (k, (shell, plan)) in listed.enumerate() {
+        geom::poll(k, cx.stop).map_err(|_| BuildError::Cancelled)?;
+        work.charge(1).map_err(BuildError::Exhausted)?;
+        // Once, in the shell that lists it first.
+        if !faces.contains(&plan.entity) || !seen.insert(plan.entity) {
+            continue;
+        }
+        let alone = sheet_of(body, vec![alone_in(shell, plan)]);
+        let made = run(ex, &alone, cx, None, outer, work);
+        cx.stop.check().map_err(|_| BuildError::Cancelled)?;
+        match made {
+            Ok(_) => {
+                built.insert(plan.entity);
+            }
+            Err(BuildError::Exhausted(e)) => return Err(BuildError::Exhausted(e)),
+            Err(_) => {}
+        }
+    }
+    // Nothing of these builds is in the body.
+    drop(cx.scratch.take_owed(mark));
+    Ok(built)
+}
+
 /// [`run`] with the assembly's forked sites under `proofs` ([`Assembler::under`]), and
 /// whether a face of the body is a spline's (where, under Defer and Sample, an edge's gap was
 /// left to its fitted pcurve: `Owed::StepEdgeGap`), refused or not.
@@ -1148,7 +1293,7 @@ fn run_under(
             poly_sides: BTreeMap::new(),
             next_side: past_last_entity(ex),
         };
-        b.joins(body, cx.doc.resolution().zone().mm(), work, cx.stop);
+        b.joins(body, cx.doc.resolution().zone().mm(), work, cx.stop)?;
         // A surface may be stated as a quadric within the body's allowance (SP2b), lowered as the
         // gaps' reach is where an edge is shorter than twice it (PF2387's feature reach): a quadric
         // further off its spline than that would stand an edge off its face by more than the edge
@@ -1160,18 +1305,41 @@ fn run_under(
             waits: Waits::OtherSurface,
         })?;
         let mut hull = b.hull(body, work, cx.stop)?;
+        // A sewn body never had the faces left out: the stitch takes out a face that its own
+        // edges cover.
+        // Only the numbers of 0.8.0 ask.
+        let asked = body.source.numbering() == Numbering::V0_8;
+        let counted = if asked && join.is_none() && !b.joins.numbered.is_empty() {
+            built_before(ex, body, &b.joins.numbered, cx, work)?
+        } else {
+            BTreeSet::new()
+        };
+        // The shells of faces to sew, one each, whose face is left out.
+        let mut empty = BTreeSet::new();
+        // The place in the file of each face given to the assembler, in the order given.
+        let mut places = Vec::new();
         for (k, shell) in body.shells.iter().enumerate() {
-            let kept: Vec<_> = shell
-                .faces
-                .iter()
-                .filter(|p| !b.joins.dropped.contains(&p.entity))
-                .collect();
+            let gone = |p: &FacePlan| b.joins.dropped.contains(&p.entity);
+            if join.is_some() && !shell.faces.is_empty() && !b.joins.dropped.is_empty() {
+                cx.stop.check().map_err(|_| BuildError::Cancelled)?;
+                (work.charge(shell.faces.len() as u64)).map_err(BuildError::Exhausted)?;
+                if shell.faces.iter().all(gone) {
+                    empty.insert(k);
+                    continue;
+                }
+            }
             // A face on either half of a whole revolved conic waits until its shell is
             // read; its half is then decided with the shell's other faces, before it is made
             // or the shell turned (row PF5745). The others are added as read.
             let mut seen = Vec::new();
             let mut waiting = Vec::new();
-            for plan in kept {
+            for plan in &shell.faces {
+                if b.joins.dropped.contains(&plan.entity) {
+                    if counted.contains(&plan.entity) {
+                        b.asm.number_unused();
+                    }
+                    continue;
+                }
                 let mut rec = geom::Recognize {
                     accuracy,
                     hull: hull.as_mut(),
@@ -1182,6 +1350,7 @@ fn run_under(
                     Read::Made(f) => {
                         seen.push(Seen::of(f.entity, &f.bounds, Some(&f.surface), f.natural));
                         b.asm.add_face(f);
+                        places.push(plan.place);
                     }
                     Read::Either(either) => {
                         let (part, _) = &*either;
@@ -1189,12 +1358,12 @@ fn run_under(
                             lies: Lies::Halves(part.surface),
                             ..Seen::of(part.id, &part.loops, None, part.natural)
                         });
-                        waiting.push(either);
+                        waiting.push((either, plan.place));
                     }
                 }
             }
             let mut mids = Vec::with_capacity(waiting.len());
-            for w in &waiting {
+            for (w, _) in &waiting {
                 let mut rec = geom::Recognize {
                     accuracy,
                     hull: hull.as_mut(),
@@ -1203,7 +1372,7 @@ fn run_under(
                 };
                 mids.push(b.half(&seen, &w.0, &w.1, shell, &mut rec)?);
             }
-            for (either, mid) in waiting.into_iter().zip(mids) {
+            for ((either, place), mid) in waiting.into_iter().zip(mids) {
                 let mut rec = geom::Recognize {
                     accuracy,
                     hull: hull.as_mut(),
@@ -1212,8 +1381,10 @@ fn run_under(
                 };
                 let f = b.surfaced(either.0, mid, &mut rec)?;
                 b.asm.add_face(f);
+                places.push(place);
             }
         }
+        b.asm.leave_out_shells(&empty, work, cx.stop)?;
         for owed in b.owed.drain(..) {
             cx.scratch.owe(owed, None);
         }
@@ -1231,7 +1402,14 @@ fn run_under(
         if cx.stop.is_set() {
             return Err(BuildError::Cancelled);
         }
-        finished
+        let (made, mut parts) = finished?;
+        for (k, o) in parts.origins.iter_mut().enumerate() {
+            geom::poll(k, cx.stop).map_err(|_| BuildError::Cancelled)?;
+            work.charge(1).map_err(BuildError::Exhausted)?;
+            // Every one is of a face given.
+            o.place = places.get(o.place).copied().unwrap_or(usize::MAX);
+        }
+        Ok((made, parts))
     })();
     (made, spline)
 }
@@ -1246,7 +1424,9 @@ fn run_under(
 /// [`read`](crate::read)'s [`bodies`](crate::Imported::bodies); the report's
 /// [`raised`](crate::ImportReport::raised) is the caller's to collect from
 /// [`Built::raised`], as `import` does. Stopping is the caller's: a build that sees
-/// `cx.stop` returns [`BuildError::Cancelled`].
+/// `cx.stop` returns [`BuildError::Cancelled`]. A surface model whose closed shells
+/// touch along edges they share is one body here, and refused: [`build_bodies`] makes a body of
+/// each.
 ///
 /// # Errors
 ///
@@ -1263,17 +1443,71 @@ pub fn build_body(
     } else {
         build(ex, body, cx)
     };
-    let made = match made {
-        Err(refused) if opts.surfaces_of_refused => build_as_surfaces(ex, body, refused, cx),
-        made => made,
-    };
-    made.map(|b| {
-        if opts.heal {
-            crate::heal::healed(b, cx)
-        } else {
-            b
-        }
-    })
+    match made {
+        Err(refused) => instead(ex, body, refused, opts, cx),
+        Ok(b) => Ok(healed(b, opts, cx)),
+    }
+}
+
+/// What `opts` asks for in place of `body`, refused for `why`: its faces as surfaces, or nothing.
+fn instead(
+    ex: &Exchange,
+    body: &ImportedBody,
+    why: BuildError,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Built> {
+    if !opts.surfaces_of_refused {
+        return Err(why);
+    }
+    build_as_surfaces(ex, body, why, cx).map(|b| healed(b, opts, cx))
+}
+
+fn healed(b: Built, opts: &ReadOptions, cx: &mut Cx<'_>) -> Built {
+    if opts.heal {
+        crate::heal::healed(b, cx)
+    } else {
+        b
+    }
+}
+
+/// `body` built as [`import`] builds it, where that may be several bodies: a surface model whose
+/// closed shells touch along edges they share has one of each, and any other body is given as
+/// [`build_body`] makes it. For callers that build body by body.
+///
+/// A shell that lies in another and is written the other way round is that one's hollow. The two are
+/// one body, which is refused where they share an edge ([`Waits::NonManifold`]), or comes in as
+/// surfaces where [`ReadOptions::surfaces_of_refused`] asks for them. Where they share none, and only
+/// a third shell ties them together, the inner one is taken out if its faces point inward and those
+/// of the shell round it outward. Written the other way, both inside out, they are a solid each in
+/// one body, and nothing is taken out ([`Note::ClosedShellWithin`]). Whether one shell lies in
+/// another that faces the same way, or crosses it, is not told: the bodies may hold the same space
+/// twice, and [`BuiltBodies::warnings`] says so.
+///
+/// Where the budget ends before each shell is built and the hollows among them are found, no shell is
+/// a body of its own, as it may be another's hollow: the model is one body, refused as [`ErrorKind::Exhausted`], or its faces as
+/// surfaces. So it is, as [`BuildError::Cancelled`], where `cx.stop` is set meanwhile. A shell
+/// refused for what the file says of it is left out, and the others are built.
+///
+/// Each of several bodies has the numbers of its shells ([`crate::BodySource::numbers`]). Under
+/// [`Numbering::V0_8`] the first has `body`'s number and the others are
+/// [`ImportedBody::UNNUMBERED`]; `import` numbers them past all others. The model's placements are
+/// those of each.
+pub fn build_bodies<'a>(
+    ex: &Exchange,
+    body: &'a ImportedBody,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+) -> BuiltBodies<'a> {
+    if skeleton::touching(ex, body, cx.stop) {
+        let number = |k: usize| match k {
+            0 => body.number,
+            _ => ImportedBody::UNNUMBERED,
+        };
+        return nested::split(ex, body, number, opts, cx);
+    }
+    let made = build_body(ex, body, opts, cx);
+    BuiltBodies::one(body, made)
 }
 
 /// Reads `ex`, builds each body it lists, once, those of the layers of composite parts
@@ -1331,33 +1565,41 @@ fn import_on(
         ..
     } = read_with(ex, opts, None, used)?;
     let mut raised = Vec::new();
+    let said = read.report.warnings.iter();
+    let apart: BTreeSet<u64> = said
+        .filter_map(|w| match w {
+            ImportWarning::ClosedShellsApart { model, .. } => Some(*model),
+            _ => None,
+        })
+        .collect();
+    let mut said = Vec::new();
+    let lists = [&read.bodies, &read.layers, &read.construction];
+    let numbers = lists.into_iter().flatten().map(|b| b.number + 1);
+    let mut past = numbers.max().unwrap_or_default();
     let mut all = |bodies: &[ImportedBody]| {
-        let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
-        let mut collect = |body: &ImportedBody, made: Result<Built>| match made {
-            Ok(b) => {
-                raised.extend(b.raised.iter().copied());
-                built.push(b);
-            }
-            Err(why) => unbuilt.push(Unbuilt {
-                entity: body.entity,
-                why,
-            }),
-        };
-        let build_one = |body: &ImportedBody, ctx: &mut Cx<'_>| {
-            if ctx.stop.is_set() {
-                Err(BuildError::Cancelled)
-            } else {
-                build_body(ex, body, opts, ctx)
-            }
-        };
-        if let Some(pool) = executor.filter(|_| bodies.len() > 1 && !cx.stop.is_set()) {
+        // The number of the second shell of each model whose shells touch, past all others, for
+        // `Numbering::V0_8` (under the file's lists each shell has its own): no
+        // other body's number changes, and a shell's does not depend on what is made of it.
+        let work: Vec<(&ImportedBody, Option<usize>)> = bodies
+            .iter()
+            .map(|b| {
+                let second = skeleton::touching(ex, b, cx.stop).then(|| {
+                    let second = past;
+                    past += b.shells.len() - 1;
+                    second
+                });
+                (b, second)
+            })
+            .collect();
+        let mut every: Vec<BuiltBodies<'_>> = Vec::with_capacity(work.len());
+        if let Some(pool) = executor.filter(|_| work.len() > 1 && !cx.stop.is_set()) {
             // perf: no shared mutable assembler or caches. Each slot is
             // consumed exactly once, including with a partial executor.
             let limits = cx.scratch.limits();
-            let make = |body: &ImportedBody| {
+            let make = |&(body, second): &(_, Option<usize>)| {
                 let mut scratch = scx_brep::op::Scratch::with_limits(limits);
                 let mut local = Cx::new(cx.doc, cx.settings, &mut scratch, cx.stop, cx.trace);
-                let made = build_one(body, &mut local);
+                let made = build_one(ex, body, second, opts, &mut local);
                 (
                     made,
                     scratch.charged(),
@@ -1365,30 +1607,55 @@ fn import_on(
                     scratch.overruns(),
                 )
             };
-            let slots: Vec<_> = bodies.iter().map(|_| std::sync::OnceLock::new()).collect();
-            pool.scope(bodies.len(), &|i| {
-                if let Some((slot, body)) = slots.get(i).zip(bodies.get(i)) {
+            let slots: Vec<_> = work.iter().map(|_| std::sync::OnceLock::new()).collect();
+            pool.scope(work.len(), &|i| {
+                if let Some((slot, body)) = slots.get(i).zip(work.get(i)) {
                     slot.get_or_init(|| make(body));
                 }
             });
-            for (slot, body) in slots.into_iter().zip(bodies) {
+            for (slot, body) in slots.into_iter().zip(&work) {
                 let (made, charged, unreported, overruns) =
                     slot.into_inner().unwrap_or_else(|| make(body));
                 cx.scratch.note_charged(charged);
                 cx.scratch.note_unreported(unreported);
                 cx.scratch.note_overruns(overruns);
-                collect(body, made);
+                every.push(made);
             }
         } else {
-            for body in bodies {
-                collect(body, build_one(body, cx));
+            for (body, second) in work {
+                every.push(build_one(ex, body, second, opts, cx));
             }
         }
-        (built, unbuilt)
+        let mut each = Vec::with_capacity(every.len());
+        for of_one in every {
+            said.extend(of_one.warnings);
+            each.extend(of_one.bodies);
+        }
+        each.sort_by_key(|(body, _)| body.number);
+        let (mut built, mut unbuilt, mut pieces) = (Vec::new(), Vec::new(), Vec::new());
+        for (body, made) in each {
+            if apart.contains(&body.entity) {
+                said.extend(nested::left_out(&body, &made));
+            }
+            match made {
+                Ok(b) => {
+                    raised.extend(b.raised.iter().copied());
+                    built.push(b);
+                }
+                Err(why) => unbuilt.push(Unbuilt {
+                    entity: body.entity,
+                    why,
+                }),
+            }
+            if let Cow::Owned(piece) = body {
+                pieces.push(piece);
+            }
+        }
+        (built, unbuilt, pieces)
     };
-    let (built, unbuilt) = all(&read.bodies);
-    let (layers, layers_unbuilt) = all(&read.layers);
-    let (construction, construction_unbuilt) = all(&read.construction);
+    let (built, unbuilt, of_parts) = all(&read.bodies);
+    let (layers, layers_unbuilt, of_layers) = all(&read.layers);
+    let (construction, construction_unbuilt, of_construction) = all(&read.construction);
     raised.sort_by_key(|r: &Raise| r.entity);
     let mut meshes = Vec::new();
     if !read.meshes.is_empty() {
@@ -1399,9 +1666,27 @@ fn import_on(
         }
         meshes = reads.of(&read.meshes);
     }
+    if !of_construction.is_empty() {
+        let mut numbers: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+        for b in &of_construction {
+            numbers.entry(b.entity).or_default().push(b.number);
+        }
+        // One list for every use of an entity, as the read has them.
+        let numbers: BTreeMap<u64, std::sync::Arc<[usize]>> =
+            numbers.into_iter().map(|(e, n)| (e, n.into())).collect();
+        for item in &mut read.products.construction {
+            if let Some(numbers) = numbers.get(&item.entity) {
+                item.numbers = std::sync::Arc::clone(numbers);
+            }
+        }
+    }
+    put_apart(&mut read.bodies, of_parts);
+    put_apart(&mut read.layers, of_layers);
+    put_apart(&mut read.construction, of_construction);
     read.report.raised = raised;
     let (curves, left_out) = crate::curves::make(ex, &read.curves, cx);
     read.report.warnings.extend(left_out);
+    read.report.warnings.extend(said);
     Ok(Import {
         read,
         presentation,
@@ -1414,6 +1699,38 @@ fn import_on(
         construction_unbuilt,
         curves,
     })
+}
+
+/// The body or bodies of `body` for [`import_on`], none started once `cx.stop` is set. Where its
+/// shells touch, `second` is the number of the second.
+fn build_one<'a>(
+    ex: &Exchange,
+    body: &'a ImportedBody,
+    second: Option<usize>,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+) -> BuiltBodies<'a> {
+    if let Some(second) = second {
+        let number = |k: usize| k.checked_sub(1).map_or(body.number, |k| second + k);
+        return nested::split(ex, body, number, opts, cx);
+    }
+    let made = if cx.stop.is_set() {
+        Err(BuildError::Cancelled)
+    } else {
+        build_body(ex, body, opts, cx)
+    };
+    BuiltBodies::one(body, made)
+}
+
+/// Puts the bodies `pieces` in `list` for those of the same models, in the order of the numbers.
+fn put_apart(list: &mut Vec<ImportedBody>, pieces: Vec<ImportedBody>) {
+    if pieces.is_empty() {
+        return;
+    }
+    let models: BTreeSet<u64> = pieces.iter().map(|b| b.entity).collect();
+    list.retain(|b| !models.contains(&b.entity));
+    list.extend(pieces);
+    list.sort_by_key(|b| b.number);
 }
 
 /// The first id past every entity of `ex` (one past the largest; `u64::MAX` where the largest
@@ -1634,9 +1951,16 @@ struct Joins {
     no_length: BTreeSet<u64>,
     /// The faces left out as slivers ([`Reading::slivers`]).
     dropped: BTreeSet<u64>,
+    /// Those of [`Self::dropped`] left out by a rule that came after 0.8.0: the number of one
+    /// that was built until then stays unused ([`built_before`], [`Built::face_numbers`]).
+    numbered: BTreeSet<u64>,
     /// Each `EDGE_CURVE` of a sliver made one with its pair's other: that edge, and whether
     /// it runs against it ([`Reading::slivers`]).
     merged: BTreeMap<u64, (u64, bool)>,
+    /// Each `EDGE_CURVE` left out with the face between it and a chain of others
+    /// ([`Reading::chained_slivers`]): those, from its start to its end, each with whether it
+    /// runs against it. None of them is a key here or in [`Self::merged`].
+    chained: BTreeMap<u64, Vec<(u64, bool)>>,
     /// The closed `EDGE_CURVE`s at the ends of walls left out ([`Reading::hairpins`]): left
     /// out of every loop, except an outer bound of nothing else, which stays whole.
     cut: BTreeSet<u64>,
@@ -1705,7 +2029,17 @@ impl Reading<'_> {
     /// Nothing else is joined: two vertices at one point that no edge closes on stay two (R3).
     /// An edge whose length the budget leaves unsettled, or whose curve or feet cannot be
     /// read here, is left to the build.
-    fn joins(&mut self, body: &ImportedBody, zone: f64, budget: &mut Budget, stop: &Stop) {
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Exhausted`] and [`BuildError::Cancelled`]: which faces go is then not known.
+    fn joins(
+        &mut self,
+        body: &ImportedBody,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<()> {
         for (edge, [a, z], same) in body_edges(self.ex, body) {
             if a == z {
                 if no_length::on_line(self.ex, edge) {
@@ -1745,10 +2079,12 @@ impl Reading<'_> {
         let allowance = self.asm.allowance();
         self.lenses(&faces, allowance, zone, budget, stop);
         self.hairpins(&faces, allowance, budget, stop);
+        self.chained_slivers(&faces, zone, budget, stop)?;
         self.no_length(body);
         for n in self.joins.notes.clone() {
             self.asm.note(n);
         }
+        Ok(())
     }
 
     /// Joins the two `VERTEX_POINT`s where a loop of a face of `body` passes a side of the
@@ -2022,6 +2358,94 @@ impl Reading<'_> {
         self.asm.add_vertex(id, Point3::new(q[0], q[1], q[2]))
     }
 
+    /// The plane of the `FACE` `id`, which names no surface ([`flat`]), from the polygons of its
+    /// `bounds`: through the mean of their corners, its normal the way they turn, each as its
+    /// bound's orientation has it. Their areas are added up: a hole turns the other way and is
+    /// smaller than the outline round it, so which bound is the outline need not be known.
+    /// Each bound and each corner is charged to the body's work before it is read.
+    ///
+    /// # Errors
+    ///
+    /// The face's where a bound is no polygon, as of a face without a surface;
+    /// [`BuildError::Degenerate`] naming it where its polygons have no area, or so little that its
+    /// direction is rounding.
+    fn plane_of(
+        &self,
+        id: u64,
+        bounds: &[u64],
+        rec: &mut geom::Recognize<'_>,
+    ) -> Result<file::Surface> {
+        let mut twice = Vec3::ZERO;
+        let mut corners = Vec::new();
+        let poll = |k: usize, stop: &Stop| geom::poll(k, stop).map_err(|_| BuildError::Cancelled);
+        rec.stop.check().map_err(|_| BuildError::Cancelled)?;
+        for (k, &bid) in bounds.iter().enumerate() {
+            rec.budget.charge(1).map_err(BuildError::Exhausted)?;
+            poll(k, rec.stop)?;
+            let be = get(self.ex, bid)?;
+            let bp = be
+                .record("FACE_OUTER_BOUND")
+                .or_else(|| be.record("FACE_BOUND"))
+                .ok_or_else(|| wrong(be, bid, "a face bound").within(id))?;
+            let lid = reference(bid, bp, 1)?;
+            let Some(Loop::Poly(pp)) = Loop::of(get(self.ex, lid)?) else {
+                let e = get(self.ex, id)?;
+                return Err(wrong(e, id, "a face with a surface").into());
+            };
+            // Its first corner and the last one read. The area is taken from the first, so that a
+            // face far from the origin keeps its digits.
+            let mut last: Option<(Point3, Point3)> = None;
+            let mut area = Vec3::ZERO;
+            each_ref(lid, pp, 1, |q| {
+                rec.budget.charge(1).map_err(BuildError::Exhausted)?;
+                poll(corners.len(), rec.stop)?;
+                let [x, y, z] = self.reader.point(q)?;
+                let p = Point3::new(x, y, z);
+                corners.push(p);
+                let first = last.map_or(p, |(first, before)| {
+                    area += (before - first).cross(p - first);
+                    first
+                });
+                last = Some((first, p));
+                Ok::<_, BuildError>(())
+            })?;
+            twice = if boolean(bid, bp, 2)? {
+                twice + area
+            } else {
+                twice - area
+            };
+        }
+        let none = BuildError::Degenerate { edge: id };
+        let &first = corners.first().ok_or_else(|| none.clone())?;
+        let (size, normal) = twice.length_and_unit().ok_or_else(|| none.clone())?;
+        let share = 1.0 / corners.len() as f64;
+        let (mut mean, mut long) = (Vec3::ZERO, 0.0_f64);
+        for (k, &p) in corners.iter().enumerate() {
+            poll(k, rec.stop)?;
+            mean += (p - first) * share;
+            long = long.max((p - first).length());
+        }
+        // All but a line: narrower than the allowance on its longest reach from a corner. Its
+        // corners are on a plane through that line whichever way it is turned about it; where they
+        // are not, the area is rounding and so is the normal.
+        let allowed = self.asm.allowance();
+        if size <= allowed * long {
+            for (k, &p) in corners.iter().enumerate() {
+                poll(k, rec.stop)?;
+                if (p - first - mean).dot(normal.as_vec()).abs() > allowed {
+                    return Err(none);
+                }
+            }
+        }
+        Ok(file::Surface::Plane {
+            position: file::Placement {
+                origin: (first + mean).to_array(),
+                axis: Some(normal.as_vec().to_array()),
+                ref_direction: None,
+            },
+        })
+    }
+
     /// A `POLY_LOOP` (ISO 10303-42: a closed polygon of points, `params` its record) as edge
     /// uses: a line from each point to the next and from the last back to the first, a point
     /// written twice in a row once, and a last point that is the first left out (the pin's
@@ -2137,6 +2561,7 @@ impl Reading<'_> {
         let p = e
             .record("ADVANCED_FACE")
             .or_else(|| e.record("FACE_SURFACE"))
+            .or_else(|| flat(e, |i| self.ex.get(i)))
             .ok_or_else(|| wrong(e, id, "a face with a surface"))?;
         let bounds = refs(id, p, 1)?;
         // A face listing more bounds than any face needs is refused before any is read: one
@@ -2146,9 +2571,16 @@ impl Reading<'_> {
         if bounds.len() > MAX_BOUNDS {
             return Err(uses::too_many_bounds(id, bounds.len()));
         }
-        let (trimmed, given) = self
-            .locals
-            .on_face(self.ex, &mut self.reader, id, surface, rec)?;
+        let polygons = surface == id && flat(e, |i| self.ex.get(i)).is_some();
+        let (trimmed, given) = if polygons {
+            (
+                std::sync::Arc::new(self.plane_of(id, &bounds, rec)?),
+                geom::refined::Given::default(),
+            )
+        } else {
+            self.locals
+                .on_face(self.ex, &mut self.reader, id, surface, rec)?
+        };
         if let Some(note) = given.note {
             self.asm.note(note);
         }
@@ -2245,11 +2677,28 @@ impl Reading<'_> {
                     continue;
                 }
                 let forward = boolean(oid, op, 4)? != against;
-                // The edge runs from the `EDGE_CURVE`'s second vertex to its first when it
-                // runs against the entity.
-                let (edge, way) = self.edge(ec, rec)?;
-                uses.push((edge, along(forward == (way == Sense::Forward))));
-                keys.push(ec);
+                // An edge left out with the face between it and others is those
+                // ([`Reading::chained_slivers`]), the last first where the loop runs back.
+                let mut stands = None;
+                if let Some(chain) = self.joins.chained.get(&ec) {
+                    rec.stop.check().map_err(|_| BuildError::Cancelled)?;
+                    (rec.budget.charge(chain.len() as u64)).map_err(BuildError::Exhausted)?;
+                    let mut chain = chain.clone();
+                    if !forward {
+                        chain.reverse();
+                    }
+                    stands = Some(chain);
+                }
+                let stands = stands.unwrap_or_else(|| vec![(ec, false)]);
+                for (k, (ec, against)) in stands.into_iter().enumerate() {
+                    geom::poll(k, rec.stop).map_err(|_| BuildError::Cancelled)?;
+                    let forward = forward != against;
+                    // The edge runs from the `EDGE_CURVE`'s second vertex to its first when it
+                    // runs against the entity.
+                    let (edge, way) = self.edge(ec, rec)?;
+                    uses.push((edge, along(forward == (way == Sense::Forward))));
+                    keys.push(ec);
+                }
             }
             if let (true, Some(edge)) = (uses.is_empty(), dropped) {
                 // A loop of nothing but edges shorter than the allowance bounds no face.
@@ -2916,7 +3365,7 @@ struct Part {
     /// Its surface entity.
     surface: u64,
     /// Its surface as the file writes it.
-    trimmed: std::sync::Arc<scx_p21::part42::geom::Surface>,
+    trimmed: std::sync::Arc<file::Surface>,
     /// Error of the conversion from a local basis, before recognition.
     rounding: f64,
     shell: usize,
@@ -2980,6 +3429,7 @@ mod listed_tests {
             same_sense: true,
             bounds: 1,
             reversed,
+            place: 0,
         }
     }
 
@@ -2990,6 +3440,7 @@ mod listed_tests {
             closed: false,
             reversed,
             faces,
+            place: 0,
         }
     }
 
@@ -3125,9 +3576,7 @@ mod left_out_rounds_tests {
         assert_eq!(alone(20, |_, _| Ok(())), (None, vec![1, 2]));
         // a face's own limit is its own refusal
         let own = |f, _: &Stop| match f {
-            4 => Err(BuildError::Exhausted(scx_num::budget::Exhausted {
-                limit: 1,
-            })),
+            4 => Err(BuildError::Exhausted(Exhausted { limit: 1 })),
             _ => Ok(()),
         };
         assert_eq!(alone(100, own), (Some(vec![4]), vec![1, 2, 3, 4, 5]));
@@ -3190,7 +3639,7 @@ mod blocked_tests {
             Entity::Vertex(id) => Some((200 + id.index() as u64, 0.1)),
             _ => None,
         };
-        match blocked(kept.into(), (list, undecided), named)? {
+        match blocked(&kept, (list, undecided), named)? {
             BuildError::GapPastBody {
                 entity,
                 gap,
@@ -3286,15 +3735,15 @@ mod blocked_tests {
         };
         let Some(BuildError::GapPastBody {
             entity, blocked: b, ..
-        }) = blocked(kept(), (&list, &[]), named)
+        }) = blocked(&kept(), (&list, &[]), named)
         else {
             panic!("not refused by its gap");
         };
         assert_eq!((entity, b), (4, Some(runs)));
         assert_eq!(asked.into_inner(), 2 * list.len());
         let never = |e| panic!("{e:?} asked for");
-        assert_eq!(blocked(vec![], (&list, &[]), never), None);
-        assert_eq!(blocked(kept(), (&[], &[]), never), None);
+        assert_eq!(blocked(&[], (&list, &[]), never), None);
+        assert_eq!(blocked(&kept(), (&[], &[]), never), None);
     }
 }
 

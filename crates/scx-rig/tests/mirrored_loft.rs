@@ -10,7 +10,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_make::RailFit;
-use scx_make::loft::{Loft, Section, loft_rails};
+use scx_make::loft::{Loft, LoftRules, Section, loft_rails};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -77,7 +77,15 @@ fn joined(
     let [sampled, proved] = [Proofs::Sample, Proofs::Prove].map(|proofs| {
         let within = Accuracy::new(Length::from_mm(1e-5)).unwrap();
         let half = with_cx(proofs, |cx| {
-            loft_rails(sections, &Loft::new(), rails, fit, within, cx).unwrap()
+            loft_rails(
+                sections,
+                &Loft::new(LoftRules::as_saved()),
+                rails,
+                fit,
+                within,
+                cx,
+            )
+            .unwrap()
         })
         .body;
         assert_eq!(faces_in(&half, n), 1, "{fit:?}: the flat side is one plane");

@@ -480,21 +480,7 @@ pub fn closure(s: &NurbsSurface<3>, axis: ParamAxis, tol: Tol) -> Closure {
 /// far apart for a bound, even where the curves are one (weights scaled by a constant).
 #[must_use]
 pub fn ends_within(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
-    // The first pair of the end rows by itself, for most surfaces asked are open: apart by twice
-    // the tolerance as computed is apart by more than it.
-    let points = s.points();
-    let last = match axis {
-        ParamAxis::U => points.get(points.nrows().saturating_sub(1), 0),
-        ParamAxis::V => points.get(0, points.ncols().saturating_sub(1)),
-    };
-    let (Some(p), Some(q)) = (points.get(0, 0), last) else {
-        return false;
-    };
-    let first = Vec3::from_array(*p) - Vec3::from_array(*q);
-    if first.length_squared() > 4.0 * tol * tol {
-        return false;
-    }
-    s.cut_gap(axis).is_some_and(|gap| gap <= tol)
+    !apart_at_first(s, axis, tol) && s.cut_gap(axis).is_some_and(|gap| gap <= tol)
 }
 
 /// The domain's length along `axis` where `s` closes exactly across it: the end iso curves
@@ -507,6 +493,104 @@ pub fn closed_exactly(s: &NurbsSurface<3>, axis: ParamAxis) -> Option<f64> {
     let d = s.knot_vector(axis).domain();
     let (l, err) = eft::two_sum(d.max(), -d.min());
     (err == 0.0 && l.is_finite() && l > 0.0 && ends_within(s, axis, 0.0)).then_some(l)
+}
+
+/// The most rounding is taken to part a net's two end rows by, as a part of one more than its
+/// largest coordinate, and their weights by, as a part of themselves ([`closed_to_rounding`]): the
+/// ends of a turn are a few roundings apart, and each of some hundred maps may add a few more.
+/// A choice, about a thousandth of a thousandth of the kernel's rounding scale.
+const ROUNDED: f64 = 1024.0 * f64::EPSILON;
+
+/// How a net closes across the ends of its domain along an axis ([`closed_to_rounding`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Closing {
+    /// The domain's length `fl(b - a)` along the axis.
+    pub length: f64,
+    /// Whether it closes exactly ([`closed_exactly`]): no gap at the ends, and `length` is no
+    /// rounded difference.
+    pub exact: bool,
+}
+
+/// How `s` closes along `axis` where its two ends across it are one, exactly or but for
+/// the rounding of its numbers: the end iso curves are no farther apart than `most`, the caller's
+/// tolerance, nor than [`ROUNDED`] of the net's coordinates allows, and no weight of one end row is
+/// farther from its twin than that. `None` where they are not, or `axis` is not clamped.
+///
+/// The image of a full turn under an uneven stretch closes so: its ends are the cosine of two
+/// angles a turn apart, each rounded, and so are its weights. What either row in the other's place
+/// moves the surface by is [`NurbsSurface::row_swap_gap`], for whoever puts it there to carry.
+/// [`NurbsSurface::with_period`]'s scale is some thousand times as wide: 100 m from the origin it
+/// takes an opening of twice the resolution for rounding.
+///
+/// The end rows are read first and by themselves, so a net open by more than `most` costs its first
+/// pair of points or its rows, however large it is, and one closed exactly its rows. Any other whose
+/// ends lie within `most` has every point read once, for the coordinates, though these may then
+/// show it open. `pay` is asked before each block of a read, of 64 points of the rows or 1,024 of
+/// the net, with the points in it (none for a block read again), but for the first pair.
+///
+/// # Errors
+///
+/// The first error of `pay`; nothing more is read then.
+pub fn closed_to_rounding<E>(
+    s: &NurbsSurface<3>,
+    axis: ParamAxis,
+    most: f64,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<Closing>, E> {
+    const BLOCK: usize = 1 << 10;
+    let kv = s.knot_vector(axis);
+    let (a, b) = kv.ends();
+    let (length, lost) = eft::two_sum(b, -a);
+    if !(kv.is_clamped() && length.is_finite() && length > 0.0) || apart_at_first(s, axis, most) {
+        return Ok(None);
+    }
+    let gap = s.cut_gap_paid(axis, |blocks| {
+        pay(usize::try_from(blocks)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(ROW))
+    })?;
+    let Some(gap) = gap.filter(|&gap| gap <= most) else {
+        return Ok(None);
+    };
+    if gap == 0.0 && lost == 0.0 {
+        let exact = true;
+        return Ok(Some(Closing { length, exact }));
+    }
+    if let Some(w) = s.weights() {
+        for over in blocks(row_len(w, axis)) {
+            pay(over.len())?;
+            let moved = end_rows_over(w, axis, over).and_then(|[first, last]| {
+                let there = weight_moved(&last, &first)?;
+                Some(there.max(weight_moved(&first, &last)?))
+            });
+            if !moved.is_some_and(|e| e <= ROUNDED) {
+                return Ok(None);
+            }
+        }
+    }
+    let mut size = 0.0_f64;
+    for block in s.points().points().chunks(BLOCK) {
+        pay(block.len())?;
+        size = (block.iter()).fold(size, |m, p| m.max(max_abs(Vec3::from_array(*p))));
+    }
+    let exact = false;
+    Ok((gap <= ROUNDED * (1.0 + size)).then_some(Closing { length, exact }))
+}
+
+/// Whether the first pair of points of the end rows across `axis` is by itself farther apart than
+/// `tol`: for most surfaces asked are open. Apart by twice the tolerance as computed is apart by more
+/// than it. `true` for a net without such a pair.
+fn apart_at_first(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
+    let points = s.points();
+    let last = match axis {
+        ParamAxis::U => points.get(points.nrows().saturating_sub(1), 0),
+        ParamAxis::V => points.get(0, points.ncols().saturating_sub(1)),
+    };
+    let (Some(p), Some(q)) = (points.get(0, 0), last) else {
+        return true;
+    };
+    let first = Vec3::from_array(*p) - Vec3::from_array(*q);
+    first.length_squared() > 4.0 * tol * tol
 }
 
 /// The one axis along which `s` closes exactly ([`closed_exactly`]), with its length; `None`
@@ -1396,8 +1480,10 @@ impl NurbsSurface<3> {
         self.laid_about(axis, knots, 0..=last, 0)
     }
 
-    /// [`NurbsSurface::laid`], the copy `whole` of `copies` keeping both its end rows.
-    fn laid_about(
+    /// [`NurbsSurface::laid`], the copy `whole` of `copies` keeping both its end rows: a cut past it
+    /// has the row of the copy before the cut, one before it the row of the copy after.
+    #[must_use]
+    pub fn laid_about(
         &self,
         axis: ParamAxis,
         knots: KnotVector,
@@ -1569,6 +1655,30 @@ impl NurbsSurface<3> {
             ParamAxis::U => self.rate(ParamAxis::U, self.points().nrows() - 1),
             ParamAxis::V => self.rate(ParamAxis::V, self.points().ncols() - 1),
         }
+    }
+
+    /// The most the surface moves, at every parameter of its domain, where either end row across
+    /// `axis` stands in for the other, rounded up: [`NurbsSurface::cut_gap`], and more where the
+    /// rows' weights differ. Nothing for end rows equal to the bit; `None` where there is no bound.
+    ///
+    /// With `g_j` what the row's points move by and `d_j` its weights, at most `e` times the weight
+    /// that stands in, the surface moves by `N (sum B_j (v_j g_j + d_j (P_j - S))) / W`, `N` the
+    /// row's own basis function ([`NurbsSurface::repeated`]): at most the gap and `2 e R`, `R` the
+    /// net's reach from one of its points. `e` is read against both rows, so it holds both ways.
+    #[must_use]
+    pub fn row_swap_gap(&self, axis: ParamAxis) -> Option<f64> {
+        let gap = self.cut_gap(axis)?;
+        let Some(w) = self.weights() else {
+            return Some(gap);
+        };
+        let [first, last] = end_rows(w, axis)?;
+        let e = weight_moved(&last, &first)?.max(weight_moved(&first, &last)?);
+        if e == 0.0 {
+            return Some(gap);
+        }
+        let reach = Ivl::from(self.reach()?) + Ivl::from(gap);
+        let gap = (Ivl::from(gap) + Ivl::from(2.0) * Ivl::from(e) * reach).hi;
+        gap.is_finite().then_some(gap)
     }
 
     /// What putting the last row across `axis` in the first one's place moves

@@ -8,9 +8,11 @@
 
 use core::f64::consts::FRAC_PI_2;
 
+use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_check::{Class, Scope, check};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath::{atan2, cos, sin, tan};
 use scx_num::frame::Sense;
@@ -1453,4 +1455,54 @@ fn a_lower_wall_that_bends_on_into_a_short_one() {
     let mut found = wrong("two", &stitched(&walls[1..]), both(0.5), 92.1, 1);
     found.extend(wrong("three", &stitched(&walls), both(0.5), 292.1, 1));
     assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A wall whose direction at the line swings about the half turn from the wall at 0 degrees: past it
+/// between the foot, the middle and the top, where it is not. Square ends would leave a notch there, a
+/// mitre would be wrong at the three. Swung by a further 14 degrees it stays on one side, and each wall
+/// stands on the line with nothing open round it.
+#[test]
+fn a_wall_that_passes_the_half_turn_between_its_ends_is_not_clear() {
+    let zs = [0.0, 2.5, 7.5, 12.5, 17.5, 20.0];
+    let knots = vec![0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0];
+    let waved = |by: f64| {
+        let far = [-1.05, 3.15, -1.05, -1.05, 3.15, -1.05].map(|y| y + by);
+        let rows = (zs.iter().zip(far)).flat_map(|(&z, y)| [[0.0, 0.0, z], [-12.0, y, z]]);
+        let s = NurbsSurface::new(
+            KnotVector::new(2, knots.clone()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(6, 2, rows.collect()).unwrap(),
+            None,
+        );
+        with_cx(|cx| scx_make::nurbs_sheet(s.unwrap(), None, cx).unwrap().body)
+    };
+    let flat = [(0.0, 12.0), (90.0, 12.0)].map(|w| standing(w, 20.0));
+    for (by, clear) in [(0.0, false), (-3.0, true)] {
+        let walls = [&flat[0], &waved(by), &flat[1]].map(Brep::clone);
+        for order in orders(3) {
+            let sheet = stitched(&order.iter().map(|&i| walls[i].clone()).collect::<Vec<_>>());
+            if !clear {
+                for half in [0.1, 0.5] {
+                    assert_eq!(
+                        why(&sheet, both(half)),
+                        Some(SharedWhy::Unclear),
+                        "{order:?}"
+                    );
+                }
+                continue;
+            }
+            let b = made(&sheet, both(0.1), BOTH[1]).unwrap().body;
+            for z in [2.0, 5.0, 10.0, 15.0, 18.0] {
+                for k in 0..90 {
+                    let [x, y] = dir(4.0 * f64::from(k) + 0.37).map(|c| 0.097 * c);
+                    let p = Point3::new(x, y, z);
+                    let at = classify_point(&b, p, &mut Budget::unlimited(), &Stop::new());
+                    let PointClass::In(r) = at.unwrap() else {
+                        panic!("{order:?} {p:?} is on the body")
+                    };
+                    assert!(b.region(r).unwrap().is_solid(), "{order:?} {p:?} is open");
+                }
+            }
+        }
+    }
 }

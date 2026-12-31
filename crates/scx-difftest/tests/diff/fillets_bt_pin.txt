@@ -1,9 +1,9 @@
-# pin ad0b97bd24e87f37d24a6fd281b220764978af03 driver d7323f3f575e5a1f
+# pin 1cc827a82349371818ca5244607ddec9c61839ea driver d7323f3f575e5a1f
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3%233 e01fda5d48f14a67 built ok 40d22dbea77b9b66 ok
 10843-fillet-plate-thinner-than-round-top-loop-r1-3%233 492470e63577b021 built ok 40a3a1bc0e653f71 ok
 10971-fillet-arc-ending-at-0-05-sliver-r1%239 d8ec69552c149e98 refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.0500000000001819
 11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1%233 8db7890c2b05f054 built ok 40dfe16712243011 ok
-11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1%236 3c0331ebd731c6c0 built ok 40dfe165b6564ab4 ok
+11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1%236 3c0331ebd731c6c0 built ok 40dfe165b65bb79e ok
 12254-fillet-two-collinear-edges-meeting-at-a-six-edge-corner-r1%239 b9f64d502acf9353 refused a%20blend%20corner%20of%20this%20kind%20is%20not%20supported%20yet
 12254-fillet-two-collinear-edges-one-after-another-r1%2312 35016d41be9180c6 built ok 40ba60256175aab2 ok
 12254-fillet-two-collinear-edges-one-after-another-r1%239 2a952e23f1e32562 built ok 40ba61381230800b ok
@@ -47,9 +47,9 @@
 14775-shell-box-with-vertical-edges-chamfered-2-inward-4-5%233 e9a875a87a6ff014 built ok 410825fffffffffe ok
 15407-chamfer-notch-upright-edge-and-top-edges-of-an-l-plate-d0-5%233 7108f02ca4bd8208 built ok 40b2bb62aaaaaaaa ok
 15487-fillet-pocket-floor-edges-past-the-corner-round-r3%235 f3e8177c41db5e87 built ok 40c7e1bc095777a4 ok
-15487-fillet-pocket-floor-edges-past-the-corner-round-r3%238 4ad57710cafd7770 built ok 40c8755aa180f0d1 ok
+15487-fillet-pocket-floor-edges-past-the-corner-round-r3%238 4ad57710cafd7770 built ok 40c8754a867355f5 ok
 15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate%235 944fec02e18683a8 built ok 40f77d69a11f6ad8 ok
-15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate%238 49cb185095d09dab built ok 40f8193ef8c2c75d ok
+15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate%238 49cb185095d09dab built ok 40f81919395ae46d ok
 16352-shell-closed-box-with-all-twelve-edges-rounded-r3-wall-2%233 68a3169bb8d91c95 built ok 40b5c49e8e48c821 ok
 16352-shell-open-top-box-with-all-twelve-edges-rounded-r3-wall-2%233 68a3169bb8d91c95 built ok 40b5c49e8e48c821 ok
 16404-fillet-foot-circle-of-a-boss-on-a-round-base-r2%235 49898c150f164ed6 built ok 40ea2c417a558623 ok
@@ -58,7 +58,7 @@
 16657-fillet-inner-corner-of-an-arm-beside-a-boss-foot-round-r10-682%237 588c6498774857f7 built ok 40ded4aa448acd6c ok
 16936-fillet-groove-rounds-after-hip-rounds-on-a-tapered-decagon-r1%2310 a064e59b5c2969f7 refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20SmFilletEdge::CalcFilletIntFillet%28%29:%20failure%20to%20calculate%20intersection%20of%20two%20fillet%20surfaces%20at%20%281.658%2c%20-9.388%2c%2016.000%29
 16936-fillet-groove-rounds-after-hip-rounds-on-a-tapered-decagon-r1%235 7c5655f7f968877e built ok 40c4f8598a941fdf ok
-16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5%2310 ba428eb28fd258ec refused the%20blend%20failed%20%28status%201001%29:%20trim_leaks:%20the%20faces%20the%20rails%20enclose%20reach%20past%20the%20rails%20%28the%20trim%20loop%20does%20not%20separate%29:%20the%20faces%20a%20fillet%27s%20rails%20enclose%20on%20the%20body%20reach%20past%20its%20rails%20%28the%20trim%20leaks%29
+16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5%2310 ba428eb28fd258ec built ok 40c4f3303a0985e9 ok
 16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5%237 851aecbe88164146 built ok 40c4f72d3f408ed7 ok
 17130-shell-slot-wall-chamfer-consumed-by-a-2-mm-inward-shell%233 be26b82d11e1f3e7 built ok 40c2081800000001 ok
 17130-shell-slot-wall-chamfer-consumed-with-the-side-open%233 5056078689b184d8 built ok 40c309c000000000 ok
@@ -77,7 +77,7 @@
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9%235 a25cd0008449b7d8 built ok 411736c300729203 ok
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9%238 e1b4003e3464e557 built ok 411737303129bc13 ok
 20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998%235 a25cd0008449b7d8 built ok 411736c300729203 ok
-20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998%238 f853fd30d5953a17 built ok 4117373b7a2db3e8 ok
+20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998%238 f853fd30d5953a17 built err solidcore%20failed%20%28status%201001%29 ok
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2311 f0eabee75bb1bd23 built ok 40c05c5c0e6afccf ok
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2314 14db66c1cea8b701 built ok 40c05c479e060fe5 ok
 20515-chamfer-bar-top-end-edge-over-a-pocket-d5%2317 9fdefad2ac4b3bc5 built ok 40c05c1eb55ef1ff ok
@@ -141,7 +141,7 @@
 20516-fillet-corner-of-a-plate-with-r-equal-to-its-thickness-r1-5%233 d26ee9c1162d54c5 built ok 407576c757d99657 ok
 20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5%233 8e70577ef07bae1e refused the%20blend%20of%20edge%2010%20cannot%20end%20where%20it%20runs%20on%20into%20edge%2012
 20516-fillet-edge-beside-a-boss-foot-round-r2%235 f98fde33b0bed2f6 built ok 40f359abf487f48f ok
-20516-fillet-edge-beside-a-boss-foot-round-r2%238 6682ae7b33e0ab9e refused too%20large:%20it%20builds%20at%20a%20Radius%20of%200.999
+20516-fillet-edge-beside-a-boss-foot-round-r2%238 6682ae7b33e0ab9e built ok 40f356841a89093d ok
 20516-fillet-inner-corners-of-a-flat-between-two-round-ends-r0-65%233 5b09df34cf622e62 built ok 408adfd0cff84c41 ok
 20516-fillet-lip-of-a-slit-ring-r2-5%237 ed676327be061118 built ok 40ace903fc6bd271 ok
 20516-fillet-rib-end-edges-after-the-rib-sides-r0-5%235 e1f745bed74e4066 built ok 40b0400000000000 ok
@@ -169,10 +169,10 @@
 23551-fillet-plate-twelve-edges-at-half-thickness-r3%233 38c813ad3c630987 built ok 40b9f9023a359344 ok
 24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1%237 d5cf9e4a506ffba6 built ok 40ed815a7cd1489f ok
 24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1%237 79af8d6076e322f3 built ok 40ed815a7cd148a0 ok
-24318-fillet-step-and-round-chain-on-a-leaning-side-r2%236 eb1c1fdc2624c9c2 built ok 40e039ccccccccd7 ok
-24318-fillet-step-and-round-chain-on-a-leaning-side-r2%239 d3fd781464f47c05 refused the%20blend%20failed%20%28status%201001%29:%20failed:%20a%20step%20of%20the%20fillet%20executive%20failed%20%28the%20error%20info%20says%20which%29:%20Fillet%20Corner%20Error:%20Vertex%20Computation%20Failure
+24318-fillet-step-and-round-chain-on-a-leaning-side-r2%236 eb1c1fdc2624c9c2 built ok 40e039ccccccccd0 ok
+24318-fillet-step-and-round-chain-on-a-leaning-side-r2%239 d3fd781464f47c05 built ok 40e036d6974cbf65 ok
 24512-fillet-ear-nose-chain-runs-into-a-ring-rim-past-a-sloped-cone-r2%237 1c29c0e61400a59d refused a%20face%20beside%20the%20blend%27s%20edge%20narrows%20to%20a%20point%20at%20%2847.822%2c%2014.596%2c%2020.000%29%2c%20where%20the%20edge%20touches%20another%20edge%20of%20that%20face%20tangentially%2c%20so%20no%20blend%20of%20any%20size%20fits%20there
-24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2%239 1a74a561871332e3 built ok 40ccfe7c004ff9ac ok
+24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2%239 1a74a561871332e3 built ok 40ccfe7bff4245bb ok
 24642-shell-of-a-stadium-base-with-only-the-rim-round-r2%239 37b58cbb18e0ca27 built ok 40ccf3b3f84c34b8 ok
 3245-fillet-box-edge-at-eight-body-tolerances-r0-00007999992%233 f89ece92df0affc1 built ok 40b76fffffff8a06 ok
 3245-fillet-box-edge-at-the-apps-smallest-round-r0-000056569%233 809ac0eb41239fe6 built ok 40b76fffffffc502 ok

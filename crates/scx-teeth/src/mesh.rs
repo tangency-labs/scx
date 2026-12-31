@@ -30,6 +30,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::jet::Jet2;
+use scx_num::line::nearest_on_segment_2d;
 use scx_num::trig::Trig;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
@@ -396,14 +397,8 @@ impl FlatArc {
 }
 
 fn near_segment(p: P, a: P, b: P) -> f64 {
-    let ab = sub(b, a);
-    let l = dot(ab, ab);
-    let t = if l > 0.0 {
-        (dot(sub(p, a), ab) / l).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    norm(sub(p, [a[0] + t * ab[0], a[1] + t * ab[1]]))
+    let [p, a, b] = [p, a, b].map(Point2::from_array);
+    p.distance(nearest_on_segment_2d(p, a, b).0)
 }
 
 /// Whether the segments `ab` and `cd` cross or touch (two on one line meet only where their

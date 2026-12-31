@@ -35,6 +35,7 @@ use scx_surface::{Cylinder, Plane};
 
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 pub(in crate::direct) mod shared;
 
@@ -1111,7 +1112,46 @@ fn bounds(b: &Brep, round: &Round, on: &BTreeSet<FaceId>) -> bool {
     })
 }
 
-fn plan(b: &Brep, to: &[Target], tick: &mut dyn FnMut() -> Option<()>) -> Option<Plan> {
+/// Two facts about the original body and pick alone. A populated cell says
+/// there are no candidate walls, and records the work that proved it. Neither
+/// the result of a motion nor a partial scan can establish such a fact.
+#[derive(Debug, Default)]
+pub(in crate::direct) struct Searches {
+    no_rounds: OnceLock<u64>,
+    no_shared: OnceLock<u64>,
+}
+
+/// Only a completed search with no candidates returns `Some(None)`.
+#[allow(clippy::option_option)] // Completed with no candidates, or inconclusive.
+fn search<T>(
+    cx: &mut Cx<'_>,
+    budget: &mut scx_num::budget::Budget,
+    empty: Option<&OnceLock<u64>>,
+    look: impl FnOnce(&mut dyn FnMut() -> Option<()>) -> Option<Option<T>>,
+) -> Result<Option<T>, OffsetError> {
+    if let Some(&work) = empty.and_then(OnceLock::get) {
+        // The original scan charges one unit at a time. Even with less
+        // headroom this stops at the same first failing charge.
+        if work != 0 {
+            cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+            let units = work.min(budget.remaining().saturating_add(1));
+            cx.scratch.note_charged(units);
+            budget.charge(units).map_err(|_| OffsetError::Exhausted)?;
+        }
+        return Ok(None);
+    }
+    let before = budget.used();
+    let result = scan(cx, budget, look)?;
+    if let Some(cell) = empty
+        && matches!(result, Some(None))
+    {
+        let _already_filled = cell.set(budget.used() - before);
+    }
+    Ok(result.flatten())
+}
+
+#[allow(clippy::option_option)] // Only Some(None) can be kept for a later motion.
+fn plan(b: &Brep, to: &[Target], tick: &mut dyn FnMut() -> Option<()>) -> Option<Option<Plan>> {
     if !b
         .faces()
         .any(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Nurbs(_)))
@@ -1120,6 +1160,7 @@ fn plan(b: &Brep, to: &[Target], tick: &mut dyn FnMut() -> Option<()>) -> Option
     }
     let zone = b.resolution().zone().mm();
     let flats = Flats::of(b, tick)?;
+    let mut empty = Some(None);
     let target = |id: FaceId| to.iter().find(|t| t.0 == id).map(|t| t.2);
     for edge in b.edges() {
         tick()?;
@@ -1154,6 +1195,9 @@ fn plan(b: &Brep, to: &[Target], tick: &mut dyn FnMut() -> Option<()>) -> Option
             continue;
         }
         for round in rounds(b, pair, &flats, tick)? {
+            // Up to here only membership in the pick mattered. From here on
+            // the planes themselves matter, even if this motion stays inside.
+            empty = None;
             let (o, z) = (round.at.origin(), round.at.z().as_vec());
             // Of two sides, an edge of the bar. An end that passes a flat's
             // chord is read by `flat::event`.
@@ -1224,7 +1268,7 @@ fn plan(b: &Brep, to: &[Target], tick: &mut dyn FnMut() -> Option<()>) -> Option
                     }
                 }
                 lift.sort_by_key(|&id| (target(id).is_none(), id));
-                return Some(Plan {
+                return Some(Some(Plan {
                     lift,
                     pair,
                     at: round.at,
@@ -1232,11 +1276,11 @@ fn plan(b: &Brep, to: &[Target], tick: &mut dyn FnMut() -> Option<()>) -> Option
                     nets: round.nets,
                     flats: nets,
                     onto_net,
-                });
+                }));
             }
         }
     }
-    None
+    empty
 }
 
 /// Whether `id` can be taken off, so that the wall closes over it, and cut
@@ -1283,13 +1327,15 @@ pub(in crate::direct) fn leaves(
     b: &Brep,
     faces: &[FaceId],
     request: Request<'_>,
+    searches: Option<&Searches>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let mut budget = cx.budget();
     let Some(to) = targets(b, faces, request) else {
         return Ok(None);
     };
-    let Some(plan) = scan(cx, &mut budget, |tick| plan(b, &to, tick))? else {
+    let empty = searches.map(|s| &s.no_rounds);
+    let Some(plan) = search(cx, &mut budget, empty, |tick| plan(b, &to, tick))? else {
         return Ok(None);
     };
     let refused = || topology(&plan.pair);
@@ -1326,7 +1372,7 @@ pub(in crate::direct) fn leaves(
         } else {
             Request::Supports(&onto)
         };
-        let made = cx.metered(&mut budget, |cx| leaves(&stock, faces, request, cx))?;
+        let made = cx.metered(&mut budget, |cx| leaves(&stock, faces, request, None, cx))?;
         return Ok(made.map(|made| {
             let mut made = Done::<Moved>::new(stock, changes, Report::empty(0)).then(made);
             made.report = Report {
@@ -1572,6 +1618,107 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
     use scx_num::units::Length;
+
+    #[test]
+    fn prepared_wall_searches_follow_the_pick_not_the_motion() {
+        use scx_num::budget::{Budget, Stop};
+        use scx_testkit::bodies::made::{Hole, plate};
+
+        let doc = Document::default();
+        let made = plate(
+            &Frame::WORLD,
+            [30.; 2],
+            Length::from_mm(6.),
+            &[Hole {
+                centre: [15., 15.],
+                radius: 3.,
+            }],
+            &doc,
+        )
+        .unwrap();
+        let b = &made.body;
+        let pick = [made.faces.end];
+        let prepare = || crate::direct::prepare(b, &pick, &mut PlainCx::new().cx(&doc)).unwrap();
+        let drag = prepare();
+        let rotate = |angle| Motion::Rotate {
+            point: Point3::new(15., 15., 6.),
+            axis: Vec3::X.normalized().unwrap(),
+            angle,
+        };
+        for by in [
+            rotate(0.01),
+            rotate(-0.02),
+            Motion::Offset(Length::from_mm(0.2)),
+        ] {
+            let mut warm = PlainCx::new();
+            let mut cold = PlainCx::new();
+            let kept = drag.apply(by, &mut warm.cx(&doc)).unwrap();
+            let fresh = prepare().apply(by, &mut cold.cx(&doc)).unwrap();
+            assert!(kept.body.same_content(&fresh.body));
+            assert_eq!(kept.report, fresh.report);
+            assert_eq!(warm.charged(), cold.charged());
+        }
+        let searches = &drag.searches;
+        assert!(searches.no_rounds.get().is_some_and(|&n| n > 0));
+        let work = *searches.no_shared.get().unwrap();
+        assert!(work > 1);
+        for saved in [None, Some(searches)] {
+            let mut pc = PlainCx::new();
+            let mut tight = Budget::new(work - 1);
+            assert!(matches!(
+                shared::of(b, &pick, saved, &mut pc.cx(&doc), &mut tight),
+                Err(OffsetError::Exhausted)
+            ));
+            assert_eq!(tight.used(), work);
+            assert_eq!(pc.charged(), work);
+
+            let stop = Stop::new();
+            stop.set();
+            let mut budget = Budget::unlimited();
+            assert!(matches!(
+                shared::of(
+                    b,
+                    &pick,
+                    saved,
+                    &mut pc.cx_stopping(&doc, &stop),
+                    &mut budget
+                ),
+                Err(OffsetError::Stopped)
+            ));
+            assert_eq!(budget.used(), 0);
+        }
+    }
+
+    #[test]
+    fn a_corner_inside_the_wall_can_leave_it_on_the_next_motion() {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let mut b = post(-8.5, 17., cx);
+        for a in [0., 60.] {
+            b = flat(&b, a, 7., -20., cx);
+        }
+        let sides: Vec<_> = b
+            .faces()
+            .filter(|f| outward_plane(*f).is_some_and(|(_, n)| n.z.abs() < 0.5))
+            .map(Face::id)
+            .collect();
+        assert_eq!(sides.len(), 2);
+        let searches = Searches::default();
+        let ask = |d| Request::Motion(Motion::Offset(Length::from_mm(d)));
+        assert!(
+            leaves(&b, &sides, ask(0.1), Some(&searches), cx)
+                .unwrap()
+                .is_none()
+        );
+        assert!(searches.no_rounds.get().is_none());
+        let next = leaves(&b, &sides, ask(3.), Some(&searches), cx)
+            .unwrap()
+            .unwrap();
+        let fresh = leaves(&b, &sides, ask(3.), None, cx).unwrap().unwrap();
+        assert!(next.body.same_content(&fresh.body));
+        assert_eq!(next.report, fresh.report);
+    }
 
     fn post(z: f64, long: f64, cx: &mut Cx<'_>) -> Brep {
         let at = Frame::new(Point3::new(0., 0., z), Vec3::Z, Vec3::X).unwrap();

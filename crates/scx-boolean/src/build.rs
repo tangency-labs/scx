@@ -44,8 +44,8 @@ use scx_brep::{
     FaceSide, Fin, FitCause, KeptUses, LinePiece, LoopRecord, Origin, PcurveWriteError, RegionId,
     ShellId, ShellRecord, UseGeom, UvSide, VertexId, turns_past_check,
 };
-use scx_curve::Curve;
 use scx_curve::circle_gap::{arc_gap, same_circle};
+use scx_curve::{Curve, CurveError};
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
@@ -87,6 +87,7 @@ mod crumb;
 mod cusp;
 mod frame;
 mod handles;
+mod kept_planes;
 mod lens;
 mod partition;
 mod run_on;
@@ -180,7 +181,7 @@ pub(crate) fn loses(
         let uv = view
             .surface()
             .invert(at, None, domain.as_ref(), budget, stop)
-            .map_err(|_| defect())?
+            .map_err(|_| unanswered(budget, stop))?
             .foot()
             .at;
         if !matches!(view.contains_uv(uv), Some(UvSide::Outside)) {
@@ -342,7 +343,7 @@ fn slit(
     } else {
         let uv = surface
             .invert(mid, None, domain.as_ref(), budget, stop)
-            .map_err(|_| defect())?
+            .map_err(|_| unanswered(budget, stop))?
             .foot()
             .at;
         let half = lr.uses.first().and_then(|u| match &u.geom {
@@ -2371,6 +2372,17 @@ fn selected(
     )?;
     drop_lenses(&mut m, &mut kept, doc, &mut warnings, budget, stop)?;
     let slit_ends = edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
+    // Before edges are joined, which reads their lines and their ends.
+    kept_planes::settle(
+        ops,
+        &mut m,
+        &kept,
+        &absorbed,
+        &ff.coincident,
+        doc,
+        budget,
+        stop,
+    )?;
     let mut joinable: BTreeSet<VertexId> = m.points.iter().copied().collect();
     joinable.extend(slit_ends);
     for (e, ends) in between {
@@ -2403,6 +2415,7 @@ fn selected(
     join_edges(ops, &mut m, &joinable, doc, budget, stop)?;
     vertices(&mut m);
     stop.check()?;
+    made_where_b_was(ops, &mut m, &kept, budget, stop)?;
     // Before the shells, whose nesting reads a finished copy of the draft: a face's loops
     // passing one vertex are one loop there already.
     one_loop(&mut m, &mut kept, ops.a.resolution().zone(), budget, stop)?;
@@ -2593,7 +2606,7 @@ fn selected(
     // does not integrate the result's volume (24.5 s of the 150-cut aircraft chain's
     // 129 s). The orientation check is the caller's (`scx_check::contract`), as for every
     // op (ops don't self-check).
-    let (body, changes) = m
+    let finished = m
         .draft
         .finish_sides_carried(&doc, &[ops.a, ops.b])
         .map_err(|e| match e.cause {
@@ -2602,6 +2615,7 @@ fn selected(
             }
             _ => defect(),
         })?;
+    let (body, changes) = crate::pieces::measured_again(finished, doc, budget, stop)?;
     // A result that cannot be enclosed (a face or an edge with no box) is one its own
     // queries (classification, mass, the contract) cannot answer for: not a result.
     if body.bounding_box().is_none() && body.faces().next().is_some() {
@@ -2959,6 +2973,16 @@ fn region_cells(
 
 const fn defect() -> BooleanError {
     BooleanError::Defect(BooleanDefect::Build)
+}
+
+/// Why a search of the build gave no answer: the stop if it is set, else the budget if it is spent,
+/// else a defect of the build.
+fn unanswered(budget: &mut Budget, stop: &Stop) -> BooleanError {
+    match (stop.check(), budget.charge(0)) {
+        (Err(e), _) => e.into(),
+        (_, Err(e)) => e.into(),
+        _ => defect(),
+    }
 }
 
 /// Each face a merge absorbed, to its survivor and the operand face it was a piece of.
@@ -5479,6 +5503,45 @@ const fn loop_sense(k: Kept) -> BooleanError {
     })
 }
 
+/// Gives each kept piece of a face of `b` that was cut and keeps no box of its own the region of that
+/// face, as where it was made (row PF12617). The draft's finish does so for `a`'s
+/// ([`scx_brep::FaceRecord::made_box`]): it starts with them.
+// perf: a search along the traced edges of each such face, paid for, once a face; a piece the
+// selection dropped, a face not cut and one that keeps its box cost nothing.
+fn made_where_b_was(
+    ops: Operands<'_>,
+    m: &mut Imprint,
+    kept: &BTreeMap<FaceId, Kept>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let mut read: BTreeMap<FaceId, Option<Extent2d>> = BTreeMap::new();
+    for (&f, k) in kept {
+        if k.side != Side::B || !m.cut_b.contains(&k.of) {
+            continue;
+        }
+        let (Some(face), Some(was)) = (m.draft.face(f), ops.b.face(k.of)) else {
+            continue;
+        };
+        if face.record().made_box().is_some() || face.surface() != was.surface() {
+            continue;
+        }
+        if let Entry::Vacant(first) = read.entry(k.of) {
+            first.insert(match was.record().made_for_pieces_within(budget, stop) {
+                Ok(made) => made,
+                Err(CurveError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+                Err(CurveError::Stopped) => return Err(BooleanError::Cancelled),
+                Err(_) => None,
+            });
+        }
+        let made = read.get(&k.of).copied().flatten();
+        if made.is_some() {
+            m.draft.edit_face(f, |r| *r = r.clone().made_on(made));
+        }
+    }
+    Ok(())
+}
+
 /// Joins a face's loops that pass one vertex into one loop: the face's boundary there
 /// touches itself, so it is one walk passing the vertex twice (the loop that runs to the
 /// vertex, round the other loop from it, and on). The first loop stays first; a lone
@@ -5552,6 +5615,7 @@ fn one_loop(
                 edges_of(l).intersection(&edges_of(k)).copied().collect()
             };
             let surface = view.surface().clone();
+            let made = view.record().made_box();
             let domain = surface.domain();
             let periods = [domain.u.period(), domain.v.period()];
             let (p, q) = along_shared(&view, l, k, periods).unwrap_or((p, q));
@@ -5639,7 +5703,7 @@ fn one_loop(
                 let k = *kept.get(&f).ok_or_else(defect)?;
                 let new = m
                     .draft
-                    .add_face(FaceRecord::new(surface, sides, loops))
+                    .add_face(FaceRecord::new(surface, sides, loops).made_on(made))
                     .map_err(|_| defect())?;
                 // A piece of `b`'s takes the lineage of the piece it is split from, which is
                 // `b`'s face and, where it stands for a strip, `a`'s face too (PF3958).
@@ -5954,7 +6018,7 @@ fn drop_lenses(
             let projected = m
                 .draft
                 .write_pcurves_projecting(g, &doc, Length::from_mm(zone), budget, stop)
-                .map_err(|_| defect())?;
+                .map_err(|_| unanswered(budget, stop))?;
             // a gap not at or below the zone (NaN included) is off
             let off = |g: f64| {
                 !matches!(
@@ -5962,8 +6026,9 @@ fn drop_lenses(
                     Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
                 )
             };
+            // one the budget left wider than that is not measured to its end
             if projected.iter().any(|p| off(p.gap.upper())) {
-                return Err(defect());
+                return Err(unanswered(budget, stop));
             }
         }
         warnings.push(Warning {
@@ -6856,7 +6921,9 @@ fn apply_join(
     // Seeded from the faces as they stand, before the kept edge takes the joined curve.
     for &f in &faces {
         if let Entry::Vacant(e) = uses.entry(f) {
-            e.insert(m.draft.kept_uses(f, &doc).ok_or_else(defect)?);
+            let kept = m.draft.kept_uses_under(f, &doc, m.proofs);
+            let kept = kept.ok_or_else(defect)?;
+            e.insert(kept);
         }
     }
     let (shape, ends, accuracy) = {
@@ -7206,6 +7273,30 @@ pub(crate) fn unused(m: &mut Imprint, claimed: &BTreeSet<ShellId>) {
         .collect();
     for r in gone {
         m.draft.remove_region(r);
+    }
+}
+
+#[cfg(test)]
+mod unanswered_tests {
+    use super::{Budget, Stop, defect, unanswered};
+    use crate::error::BooleanError;
+
+    /// The stop comes first, then the spent budget, and only a search neither ended is a defect.
+    #[test]
+    fn a_search_without_an_answer_is_a_defect_only_past_the_stop_and_the_budget() {
+        let (clear, set) = (Stop::new(), Stop::new());
+        set.set();
+        let mut spent = Budget::new(3);
+        assert!(spent.charge(4).is_err());
+        let mut whole = Budget::new(3);
+        assert!(whole.charge(3).is_ok());
+        assert_eq!(unanswered(&mut whole, &clear), defect());
+        assert_eq!(
+            unanswered(&mut spent, &clear),
+            BooleanError::Exhausted { limit: 3 }
+        );
+        assert_eq!(unanswered(&mut spent, &set), BooleanError::Cancelled);
+        assert_eq!(unanswered(&mut whole, &set), BooleanError::Cancelled);
     }
 }
 

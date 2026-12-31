@@ -104,6 +104,47 @@ pub fn map<T: Send + Sync>(
     slots.into_iter().map(OnceLock::into_inner).collect()
 }
 
+/// Run two independent jobs with different inputs and outputs, for example
+/// a full check and a display mesh of the same immutable body. Each job can
+/// borrow its own mutable workspace. Results are returned in argument order.
+///
+/// Both jobs must tolerate running alone or concurrently. As with [`map`],
+/// the caller supplies the scheduler. A nested site needs either a separate
+/// executor or one that supports re-entry. No work is retried. Returns
+/// `None` if the executor failed to dispatch exactly the two jobs.
+pub fn join<A: Send, B: Send>(
+    executor: &dyn Executor,
+    left: impl FnOnce() -> A + Send,
+    right: impl FnOnce() -> B + Send,
+) -> Option<(A, B)> {
+    use std::sync::Mutex;
+    // Take the closure out before calling it. In particular a job holding a
+    // mutable scratch need not be Sync and runs without a dispatcher lock.
+    fn run<T, F: FnOnce() -> T>(slot: &Mutex<(Option<F>, Option<T>)>) -> Option<()> {
+        let f = slot.lock().ok()?.0.take()?;
+        let answer = f();
+        slot.lock().ok()?.1 = Some(answer);
+        Some(())
+    }
+    let a = Mutex::new((Some(left), None));
+    let b = Mutex::new((Some(right), None));
+    let invalid = std::sync::atomic::AtomicBool::new(false);
+    executor.scope(2, &|i| {
+        let ran = match i {
+            0 => run(&a),
+            1 => run(&b),
+            _ => None,
+        };
+        if ran.is_none() {
+            invalid.store(true, Ordering::Relaxed);
+        }
+    });
+    if invalid.into_inner() {
+        return None;
+    }
+    Some((a.into_inner().ok()?.1?, b.into_inner().ok()?.1?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +194,49 @@ mod tests {
         let all: [&dyn Executor; 2] = [&Serial, &Scoped::new(NonZeroUsize::MIN)];
         for ex in all {
             assert_eq!(map(ex, 3, |i| i * 2), Some(vec![0, 2, 4]));
+        }
+    }
+    #[test]
+    fn different_jobs_borrow_mutably_and_keep_their_order() {
+        struct Order(&'static [usize]);
+        impl Executor for Order {
+            fn scope(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+                assert_eq!(n, 2);
+                for &i in self.0 {
+                    f(i);
+                }
+            }
+        }
+        let scoped = Scoped::new(NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN));
+        let executors: [&dyn Executor; 3] = [&Serial, &scoped, &Order(&[1, 0])];
+        for executor in executors {
+            let mut first = 0;
+            let mut second = String::new();
+            let text = String::from("joined");
+            let result = join(
+                executor,
+                || {
+                    first += 1;
+                    first
+                },
+                || {
+                    second = text;
+                    second.len()
+                },
+            );
+            assert_eq!(result, Some((1, 6)));
+            assert_eq!(first, 1);
+            assert_eq!(second, "joined");
+        }
+        for order in [
+            Order(&[0]),
+            Order(&[1]),
+            Order(&[1, 0, 0]),
+            Order(&[0, 1, 2]),
+        ] {
+            let mut count = 0;
+            assert_eq!(join(&order, || count += 1, || 1), None);
+            assert!(count <= 1);
         }
     }
 }

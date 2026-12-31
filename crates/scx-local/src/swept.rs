@@ -88,8 +88,11 @@
 //!
 //! **When.** A face not beside a moved one must reach into the slab between the plane and where
 //! it goes, past the zone or as a parallel face landed on, and into the space's box; without
-//! one the replacement is all that is made. With one, the Boolean decides: where it changes none of those faces, nothing was passed,
-//! and the replacement makes the move as ever. SolidCraft compares the two bodies' volumes
+//! one the replacement is all that is made. With one, the Boolean decides: where it changes none of those faces
+//! and takes no other away, nothing was passed, and the replacement makes the move as ever. A wall taken away of
+//! which less than the resolution is left counts, the faces passed changed or not: a top tilted until the far
+//! wall of its boss has no height left ends on that wall's foot, and the plate keeps its outline (row PF13027).
+//! One that keeps the resolution stays, and is the replacement's. SolidCraft compares the two bodies' volumes
 //! instead, and refuses the moves whose space is no straight prism; the truth of those is
 //! the same Boolean, so they build here.
 //!
@@ -137,6 +140,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
@@ -166,6 +170,13 @@ const SMOOTH: f64 = 1e-3;
 
 /// How finely an edge's heights over a plane are read, as a part of the zone they are held to.
 const READ: f64 = 1e-3;
+
+/// How finely the heights of a wall's outline are read, as a part of the zone, to tell whether less than
+/// that is left of it.
+const FINE: f64 = 1e-6;
+
+/// More than the rounding of a sine read from two unit normals.
+const ROUNDED: f64 = 1e-14;
 
 /// The space a face sweeps.
 struct Space {
@@ -303,6 +314,25 @@ fn beside(body: &Brep, f: FaceId) -> BTreeSet<FaceId> {
         .flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>())
         .filter(|&n| n != f)
         .collect()
+}
+
+/// [`beside`], a unit for the face, for each of its loops and for each face at each edge, paid as it is come to.
+fn beside_paid(
+    body: &Brep,
+    f: FaceId,
+    meter: &mut Meter<'_>,
+) -> Result<BTreeSet<FaceId>, LocalError> {
+    meter.spend(1)?;
+    let mut near = BTreeSet::new();
+    for l in body.face(f).into_iter().flat_map(Face::loops) {
+        meter.spend(1)?;
+        for u in l.uses() {
+            let fins = u.edge().fins();
+            meter.spend(fins.len())?;
+            near.extend(fins.map(|x| x.face).filter(|&n| n != f));
+        }
+    }
+    Ok(near)
 }
 
 /// How far the plane face `f` on `from` rises along its own normal to the plane `to`, over its
@@ -1792,6 +1822,540 @@ fn touches(changes: &EntityChanges<FaceId>, faces: &BTreeSet<FaceId>) -> bool {
         })
 }
 
+/// Whether a sweep that made `changes` took a wall away of which the move leaves surely less than the
+/// resolution ([`leaves_less`]), `with` and `spaces` in one order. The faces the sweep passed may stand as
+/// they were, the foot of that wall now an edge of the moved face, and the replacement has no wall to put
+/// there. One that keeps the resolution or more, or may by its rounding, is no such wall though the Boolean
+/// made it one with its foot: the replacement keeps it (D190).
+///
+/// Read against the moved faces beside the wall: each has to shorten it ([`shortens`]), and one that is pushed
+/// may not go past its foot ([`pushed_past_a_foot`], read once for each moved face, however many walls beside it
+/// are gone). A unit for each moved face and for each face gone, and what finding and reading the faces beside a
+/// wall gone costs.
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+fn takes_away(
+    body: &Brep,
+    changes: &EntityChanges<FaceId>,
+    with: &[(FaceId, Surface)],
+    spaces: &[Space],
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    meter.spend(with.len())?;
+    let moves: BTreeMap<FaceId, (&Surface, bool)> = with
+        .iter()
+        .zip(spaces)
+        .map(|((f, to), space)| (*f, (to, space.add)))
+        .collect();
+    any_used_up(body, &changes.removed, &moves, meter)
+}
+
+/// [`takes_away`] of the faces `gone`, for the moved faces `moves`, each with where it goes and whether it adds.
+fn any_used_up(
+    body: &Brep,
+    gone: &[FaceId],
+    moves: &BTreeMap<FaceId, (&Surface, bool)>,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let (mut flat, mut pushed) = (BTreeMap::new(), BTreeMap::new());
+    for &gone in gone {
+        meter.spend(1)?;
+        let Some(wall) = body.face(gone).filter(|_| !moves.contains_key(&gone)) else {
+            continue;
+        };
+        // A plane runs on past its face: one of a face elsewhere says nothing of this wall.
+        let mut used_up = false;
+        for f in beside_paid(body, gone, meter)? {
+            meter.spend(1)?;
+            let Some(&(to, add)) = moves.get(&f) else {
+                continue;
+            };
+            // Where one of them may lengthen the wall, it is not known to be gone.
+            let Surface::Plane(plane) = to else {
+                used_up = false;
+                break;
+            };
+            let from = match (flat.get(&f), body.face(f)) {
+                (Some(&read), _) => read,
+                (None, Some(face)) => *flat.entry(f).or_insert(meter.flat(face)?),
+                (None, None) => None,
+            };
+            let past = |meter: &mut Meter<'_>, pushed: &mut BTreeMap<FaceId, bool>| {
+                if let Some(&read) = pushed.get(&f) {
+                    return Ok(read);
+                }
+                let read = pushed_past_a_foot(body, (f, to), meter)?;
+                pushed.insert(f, read);
+                Ok::<_, LocalError>(read)
+            };
+            if !shortens(body, wall, from, add, meter)? || past(meter, &mut pushed)? {
+                used_up = false;
+                break;
+            }
+            used_up = used_up || leaves_less(body, wall, (f, plane), add, meter)?;
+        }
+        if used_up {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the whole of `wall` surely lies on the side of a face beside it that this face moves over: behind a
+/// face that cuts, before one that adds (`add`). `from` is that face's outward plane, as [`Meter::flat`] reads it. What a move away from the wall does to it is to lengthen it,
+/// as with the walls of a pocket moved together. What lies on the other side is less than the resolution, measured
+/// in the wall. Where a height is not read the answer is no.
+///
+/// A unit for each edge of the wall, and what a spline's heights cost.
+fn shortens(
+    body: &Brep,
+    wall: Face<'_>,
+    from: Option<(Point3, Vec3, f64)>,
+    add: bool,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let Some((from, out, _)) = from else {
+        return Ok(false);
+    };
+    let Some((z, [steep, _])) = out
+        .normalized()
+        .and_then(|z| Some((z, steepness(wall, z)?)))
+    else {
+        return Ok(false);
+    };
+    let zone = body.resolution().zone().mm();
+    for u in wall.uses() {
+        meter.spend(1)?;
+        match over(u.edge(), (from, z), add, FINE * zone, meter)? {
+            Some([[least, _], _]) if least > -zone * steep => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the face moved as `moved` says is pushed along its own normal and may go past a foot of the walls
+/// beside it ([`feet`]). Only a turn may cut on into what they stand on ([`crate::AtPlate`]).
+fn pushed_past_a_foot(
+    body: &Brep,
+    moved: (FaceId, &Surface),
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let with = [(moved.0, moved.1.clone())];
+    if crate::motion::tilts(body, &with, meter)? {
+        return Ok(false);
+    }
+    let own = with_beside(body, &with, meter)?;
+    Ok(!feet(body, moved, &own, false, meter)?.kept)
+}
+
+/// Whether the use `old` runs straight and the uses `first` and then `rest` go from its start to its end
+/// beside it, every point of each surely within `tol` of the straight piece between its ends: one edge at the
+/// resolution, whatever curves say so and however often it is divided. That none turns back on the way is not
+/// read. Takes from `rest` what it reads. Heights that are not read are a no.
+///
+/// A unit for each edge read, and what a spline's heights cost.
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+fn runs_as<'a>(
+    old: Use<'_>,
+    first: Use<'a>,
+    rest: &mut impl Iterator<Item = Use<'a>>,
+    tol: f64,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let (from, to) = (old.start().point(), old.end().point());
+    let long = from.distance(to);
+    let side = (to - from)
+        .normalized()
+        .and_then(|way| Frame::toward_first(from, way.as_vec(), &[Vec3::X, Vec3::Y]));
+    let Some(side) = side else {
+        return Ok(false);
+    };
+    let mut beside = |u: Use<'_>| {
+        meter.spend(1)?;
+        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            return Ok(false);
+        };
+        // The most it is off that piece, across it and, past an end, along it.
+        let mut off = 0.0;
+        for (axis, end) in [(side.x(), 0.0), (side.y(), 0.0), (side.z(), long)] {
+            let read = meter
+                .walk(|b, stop| curve.heights_over(*interval, from, axis, READ * tol, b, stop))?;
+            let Some(h) = read else {
+                return Ok(false);
+            };
+            off = fmath::hypot(off, (-h.least.lo).max(h.most.hi - end).max(0.0));
+        }
+        Ok::<_, LocalError>(off <= tol)
+    };
+    if !beside(old)? || first.start().point().distance(from) > tol {
+        return Ok(false);
+    }
+    let mut now = first;
+    loop {
+        if !beside(now)? {
+            return Ok(false);
+        }
+        if now.end().point().distance(to) <= tol {
+            return Ok(true);
+        }
+        let Some(next) = rest.next() else {
+            return Ok(false);
+        };
+        now = next;
+    }
+}
+
+/// The moved face that keeps `made` from being a move that stops at the plate; None where the move took of the
+/// moved faces' own walls alone and what they stand on is whole: no moved face goes past a foot ([`feet`]), and
+/// every face of `body` but those of `with` and the ones beside them has in `made` the edges it had, or straight
+/// ones in their places ([`runs_as`]). A record written again is no change here.
+///
+/// Named is one that surely went past a foot that was opened or cut short there ([`opened`]), else one whose plane passes a
+/// foot, else one of which that is not read, else one whose walls stand on a face that changed, else any; of
+/// several the least id, so that the order asked does not tell. The plane alone may pass a foot the face does not
+/// come to, as where a wall of the block runs on as the plate's own side.
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+pub(crate) fn past_the_plate(
+    body: &Brep,
+    made: &Brep,
+    with: &[(FaceId, Surface)],
+    meter: &mut Meter<'_>,
+) -> Result<Option<FaceId>, LocalError> {
+    let own = with_beside(body, with, meter)?;
+    let mut moved = BTreeMap::new();
+    let mut cut: Option<FaceId> = None;
+    for (f, to) in with {
+        let feet = feet(body, (*f, to), &own, true, meter)?;
+        for (&plate, on) in &feet.on {
+            for &(foot, past) in on {
+                if past && opened(body, made, (plate, foot), meter)? != Some(false) {
+                    cut = Some(cut.map_or(*f, |g| g.min(*f)));
+                }
+            }
+        }
+        moved.insert(*f, feet);
+    }
+    let named = |is: &dyn Fn(&Feet) -> bool| moved.iter().find(|(_, at)| is(at)).map(|(f, _)| *f);
+    let named_first = cut
+        .or_else(|| named(&|at| at.on.values().flatten().any(|foot| foot.1)))
+        .or_else(|| named(&|at| !at.kept));
+    if named_first.is_some() {
+        return Ok(named_first);
+    }
+    for f in body.faces_by(|n| meter.spend(n))? {
+        meter.spend(1)?;
+        if !own.contains(&f.id()) && !stands(f, made, meter)? {
+            return Ok(named(&|at| at.on.contains_key(&f.id())).or_else(|| named(&|_| true)));
+        }
+    }
+    Ok(None)
+}
+
+/// The faces of `with` and the ones beside them, their edges paid for.
+fn with_beside(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    meter: &mut Meter<'_>,
+) -> Result<BTreeSet<FaceId>, LocalError> {
+    let mut own = BTreeSet::new();
+    for (f, _) in with {
+        own.insert(*f);
+        own.extend(beside_paid(body, *f, meter)?);
+    }
+    Ok(own)
+}
+
+/// Each moved face that surely went past a foot of its walls ([`feet`]) with the face that foot is on, where the
+/// cut is inside the outline of the foot and no edge of that face tells of it: all its feet on the face are edges
+/// of it in `made` from end to end as they were, and one it went past has the side of the cut across it now
+/// ([`opened`]). Where a height is not read no cut is told. What the other moved faces do has no say.
+///
+/// A unit for each foot on such a face, and for each face at it.
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+pub(crate) fn cuts_inside_feet(
+    body: &Brep,
+    made: &Brep,
+    with: &[(FaceId, Surface)],
+    meter: &mut Meter<'_>,
+) -> Result<BTreeSet<(FaceId, FaceId)>, LocalError> {
+    let own = with_beside(body, with, meter)?;
+    let mut cuts = BTreeSet::new();
+    for (f, to) in with {
+        let feet = feet(body, (*f, to), &own, true, meter)?;
+        'plates: for (plate, on) in feet.on {
+            if on.iter().all(|foot| !foot.1) {
+                continue;
+            }
+            let mut cut = false;
+            for (foot, past) in on {
+                let Some(open) = opened(body, made, (plate, foot), meter)? else {
+                    continue 'plates;
+                };
+                cut |= past && open;
+            }
+            if cut {
+                cuts.insert((*f, plate));
+            }
+        }
+    }
+    Ok(cuts)
+}
+
+/// Whether the material beside the face `plate` at its edge `foot` is on the other side in `made`: what stood on
+/// the edge is gone, and the side of a cut goes down from it. Read from the normals out of the faces across the
+/// edge, at its middle, before and after: those of a wall and of the cut under it are opposite, whatever ids the
+/// faces have. None where `made` has not that edge of `plate` between the ends it had, and no where a normal is
+/// not read. A unit, one for each face at the edge before and after, and what the normals cost.
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+fn opened(
+    body: &Brep,
+    made: &Brep,
+    (plate, foot): (FaceId, EdgeId),
+    meter: &mut Meter<'_>,
+) -> Result<Option<bool>, LocalError> {
+    meter.spend(1)?;
+    let (Some(was), Some(is)) = (body.edge(foot), made.edge(foot)) else {
+        return Ok(None);
+    };
+    if was.start().id() != is.start().id() || was.end().id() != is.end().id() {
+        return Ok(None);
+    }
+    meter.spend(was.fins().len() + is.fins().len())?;
+    if is.fins().all(|x| x.face != plate) {
+        return Ok(None);
+    }
+    let Some(at) = was.middle() else {
+        return Ok(Some(false));
+    };
+    let mut across = |b: &Brep, e: Edge<'_>| {
+        let mut other = e.fins().map(|x| x.face).filter(|&g| g != plate);
+        let (Some(g), None) = (other.next(), other.next()) else {
+            return Ok(None);
+        };
+        meter.normal(b, g, at)
+    };
+    let (Some(out), Some(now)) = (across(body, was)?, across(made, is)?) else {
+        return Ok(Some(false));
+    };
+    Ok(Some(out.dot(now) < 0.0))
+}
+
+/// Whether the face `f` has in `made` the edges it had, or straight ones in their places ([`runs_as`]). A unit
+/// for each loop and each edge of it that is read.
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+fn stands(f: Face<'_>, made: &Brep, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+    let Some(now) = made.face(f.id()) else {
+        return Ok(false);
+    };
+    if f.loops().len() != now.loops().len() {
+        return Ok(false);
+    }
+    let tol = made.resolution().zone().mm();
+    for (was, is) in f.loops().zip(now.loops()) {
+        meter.spend(1)?;
+        let mut after = is.uses();
+        for u in was.uses() {
+            meter.spend(1)?;
+            let stands = match after.next() {
+                Some(v) if v.edge().id() == u.edge().id() => true,
+                Some(v) => runs_as(u, v, &mut after, tol, meter)?,
+                None => false,
+            };
+            if !stands {
+                return Ok(false);
+            }
+        }
+        if after.next().is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The least and the greatest sine of the angle between `to`, the normal of a plane, and one of `wall`'s, over all
+/// of the wall: how much of a length on the wall away from that plane is height over it. None where the wall may
+/// lie level with the plane, or its normals are not read.
+fn steepness(wall: Face<'_>, to: UnitVec3) -> Option<[f64; 2]> {
+    let (normal, half) = wall.surface().normal_cone_over(wall.uv_box()?)?;
+    let z = to.as_vec();
+    let (across, level) = (normal.cross(z).length(), normal.dot(z).abs());
+    let (cos, sin) = (fmath::cos(half), fmath::sin(half));
+    let least = (across * cos - level * sin) / normal.length() - ROUNDED;
+    // A bound only where the angle does not turn through a right one within the cone: 1 is one always.
+    let most = if level * cos > across * sin {
+        ((across * cos + level * sin) / normal.length() + ROUNDED).min(1.0)
+    } else {
+        1.0
+    };
+    (least > ROUNDED).then_some([least, most])
+}
+
+/// The least and the greatest height of `edge` over the plane at `o` across `z`, counted along that or, not `up`,
+/// against it, each as the two ends of a range it is surely in. None where they are not read, as for an edge collapsed to a point.
+fn over(
+    edge: Edge<'_>,
+    (o, z): (Point3, UnitVec3),
+    up: bool,
+    tol: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<[[f64; 2]; 2]>, LocalError> {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(None);
+    };
+    let read = meter.walk(|b, stop| curve.heights_over(*interval, o, z, tol, b, stop))?;
+    Ok(read.map(|h| {
+        let (least, most) = (h.least, h.most);
+        if up {
+            [[least.lo, least.hi], [most.lo, most.hi]]
+        } else {
+            [[-most.hi, -most.lo], [-least.hi, -least.lo]]
+        }
+    }))
+}
+
+/// Whether the moved face `f` on the plane `to` surely leaves less than the resolution of `wall`, measured in
+/// the wall away from that plane: what of its outline stands on the side the face leaves (under a face that
+/// cuts, over one that adds, `add`), at its highest over the plane, on the least slope the wall may have to it.
+/// Both are enclosed, for every kind of surface and curve, and where one is not read the answer is no.
+///
+/// A unit for each edge of the wall, and what a spline's heights cost.
+fn leaves_less(
+    body: &Brep,
+    wall: Face<'_>,
+    (f, to): (FaceId, &Plane),
+    add: bool,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let Some(out) = outward(body, f)? else {
+        return Ok(false);
+    };
+    let along = to.frame().z().as_vec().dot(out);
+    let on = (to.frame().origin(), to.frame().z());
+    let Some([steep, _]) = steepness(wall, on.1).filter(|_| along.abs() > SQUARE) else {
+        return Ok(false);
+    };
+    let zone = body.resolution().zone().mm();
+    let up = (along > 0.0) == add;
+    for u in wall.uses() {
+        meter.spend(1)?;
+        // A height that is not a number is under nothing.
+        match over(u.edge(), on, up, FINE * zone, meter)? {
+            Some([_, [_, most]]) if most < zone * steep => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+/// What is read of the feet of the walls beside a moved face, where it goes ([`feet`]).
+#[derive(Default)]
+struct Feet {
+    /// Whether it surely goes past none of them by more than the resolution. False where one is not read.
+    kept: bool,
+    /// The faces they are on, each with its feet, and of each foot whether the plane it goes to surely passes some
+    /// of it by more than the resolution. An edge that two of the walls share is there once for each.
+    on: BTreeMap<FaceId, Vec<(EdgeId, bool)>>,
+}
+
+/// How the moved face `f` on the surface `to` ends at the feet of the walls beside it: a foot is an edge a wall
+/// shares with a face not of `own`. What it goes past one by is measured in the wall. Where the face goes past
+/// one it cuts a pit into what the wall stands on, inside the outline of its foot, and every edge round that
+/// stays. The face, the surface and the walls may be flat nets; where one is not read the face is not said to
+/// keep over its feet, nor to go past one. All feet are read where `all`, else those up to the first it is not
+/// known to keep over.
+///
+/// A unit for each loop of the walls and each face at each of their edges, and what a spline's heights cost.
+fn feet(
+    body: &Brep,
+    (f, to): (FaceId, &Surface),
+    own: &BTreeSet<FaceId>,
+    all: bool,
+    meter: &mut Meter<'_>,
+) -> Result<Feet, LocalError> {
+    let zone = body.resolution().zone().mm();
+    // How far a net may lie off the plane it is read as.
+    let off = READ * zone;
+    let mut feet = Feet::default();
+    let Some(face) = body.face(f) else {
+        return Ok(feet);
+    };
+    let Some((from, out, _)) = meter.flat(face)? else {
+        return Ok(feet);
+    };
+    let mut pay = |n: u64| meter.pay(n);
+    let Some((o, n)) = crate::motion::plane_by(to, off, &mut pay)? else {
+        return Ok(feet);
+    };
+    let Some(z) = n
+        .normalized()
+        .filter(|z| z.as_vec().dot(out).abs() > SQUARE)
+    else {
+        return Ok(feet);
+    };
+    let along = z.as_vec().dot(out);
+    feet.kept = true;
+    for wall in beside_paid(body, f, meter)?
+        .into_iter()
+        .filter_map(|g| body.face(g))
+    {
+        let steep = steepness(wall, z);
+        for l in wall.loops() {
+            meter.spend(1)?;
+            for u in l.uses() {
+                meter.spend(u.edge().fins().len())?;
+                let on: BTreeSet<FaceId> = u
+                    .edge()
+                    .fins()
+                    .map(|x| x.face)
+                    .filter(|g| !own.contains(g))
+                    .collect();
+                if on.is_empty() {
+                    continue;
+                }
+                // The side of the face the foot is on, which it has to keep.
+                let up = (along > 0.0) == ((u.start().point() - from).dot(out) > 0.0);
+                let least = over(u.edge(), (o, z), up, FINE * zone, meter)?.map(|h| h[0]);
+                let keeps = match (least, steep) {
+                    (Some([least, _]), Some([steep, _])) => least - off >= -zone * steep,
+                    _ => false,
+                };
+                let mut past = false;
+                if !keeps {
+                    feet.kept = false;
+                    if !all {
+                        return Ok(feet);
+                    }
+                    // No length in a wall is shorter than its height.
+                    let steep = steep.map_or(1.0, |s| s[1]);
+                    past = least.is_some_and(|[_, most]| most + off < -zone * steep);
+                }
+                for g in on {
+                    feet.on.entry(g).or_default().push((u.edge().id(), past));
+                }
+            }
+        }
+    }
+    Ok(feet)
+}
+
 /// `body` with its plane faces moved onto the planes `with`, where one of them passes through
 /// or lands on a face it is not beside; `None` where none does, or the space it sweeps is not
 /// made (module docs).
@@ -1986,7 +2550,17 @@ fn in_turn<K>(
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
     passed.extend(&loose);
-    if !touches(&made.changes.faces, &passed) && (!mouth || stands.none()) {
+    if !touches(&made.changes.faces, &passed)
+        && (!mouth || stands.none())
+        && !takes_away(
+            body,
+            &made.changes.faces,
+            with,
+            &spaces,
+            &mut Meter::new(&mut search.budget, cx.stop),
+        )
+        .inspect_err(|_| cx.scratch.note_unreported(made.report.work))?
+    {
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Unread);
     }
@@ -2414,7 +2988,17 @@ fn through<K>(
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
     passed.extend(&loose);
-    if !touches(&made.changes.faces, &passed) && (!mouth || stands.none()) {
+    if !touches(&made.changes.faces, &passed)
+        && (!mouth || stands.none())
+        && !takes_away(
+            body,
+            &made.changes.faces,
+            with,
+            &spaces,
+            &mut Meter::new(&mut search.budget, cx.stop),
+        )
+        .inspect_err(|_| cx.scratch.note_unreported(made.report.work))?
+    {
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Clear);
     }

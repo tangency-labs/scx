@@ -14,10 +14,10 @@ use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_curve::{Curve, Line};
 use scx_make::loft::{
-    End, Leave, Loft, LoftEnd, LoftError, LoftRefusal, OpenSection, Section, SectionPoint, loft,
-    loft_capped, loft_connectors, loft_hull, loft_hull_to_point, loft_open, loft_open_space,
-    loft_sheet, loft_sheet_end_frames, loft_sheet_planar_g1, loft_to_point, loft_uncapped,
-    open_connectors,
+    End, Leave, Loft, LoftEnd, LoftError, LoftRefusal, LoftRules, OpenSection, Section,
+    SectionPoint, loft, loft_capped, loft_connectors, loft_hull, loft_hull_to_point, loft_open,
+    loft_open_space, loft_sheet, loft_sheet_end_frames, loft_sheet_planar_g1, loft_to_point,
+    loft_uncapped, open_connectors,
 };
 use scx_make::{MakeError, PatchSide};
 use scx_mass::{RelAccuracy, area, volume};
@@ -137,7 +137,7 @@ fn is_right(made: Result<Brep, MakeError>, solid: bool, faces: usize, want: f64,
 /// it.
 #[test]
 fn closed_lofts_leave_out_a_segment_shorter_than_the_resolution() {
-    let how = Loft::new();
+    let how = Loft::new(LoftRules::as_saved());
     let apex = Point3::new(5.0, 5.0, 10.0);
     for kind in KINDS {
         for l in [1e-10, 1e-7, 5e-6, 9e-6] {
@@ -211,7 +211,8 @@ fn a_segment_longer_than_the_resolution_keeps_its_wall() {
     for kind in [Kind::Line, Kind::Flat, Kind::Cubic] {
         for l in [1.1e-5, 1e-3] {
             let s = [at(0.0, square(kind, l, 1)), at(10.0, plain())];
-            let made = with_cx(|cx| loft(&s, &Loft::new(), cx)).map(|m| m.body);
+            let made =
+                with_cx(|cx| loft(&s, &Loft::new(LoftRules::as_saved()), cx)).map(|m| m.body);
             is_right(made, true, 7, 1000.0, &format!("{kind:?} of {l:e}"));
         }
     }
@@ -222,9 +223,10 @@ fn a_segment_longer_than_the_resolution_keeps_its_wall() {
 #[test]
 fn what_is_left_must_still_meet() {
     let of = |l: f64| [at(0.0, square(Kind::Line, l, 2)), at(10.0, plain())];
-    let made = with_cx(|cx| loft(&of(4e-6), &Loft::new(), cx)).map(|m| m.body);
+    let made = with_cx(|cx| loft(&of(4e-6), &Loft::new(LoftRules::as_saved()), cx)).map(|m| m.body);
     is_right(made, true, 6, 1000.0, "two that meet");
-    let e = with_cx(|cx| loft(&of(9e-6), &Loft::new(), cx).map(|m| m.body)).unwrap_err();
+    let e = with_cx(|cx| loft(&of(9e-6), &Loft::new(LoftRules::as_saved()), cx).map(|m| m.body))
+        .unwrap_err();
     let open = LoftRefusal::Open {
         section: 0,
         segment: 0,
@@ -338,7 +340,9 @@ fn a_tiny_side_turned_round_to_its_corner_is_refused() {
         if swapped {
             s = [at(0.0, egg(0.0, 0.0, 0.0)), at(15.0, egg(2.0, 1.0, 9.9e-6))];
         }
-        let made = with_cx(|cx| loft(&s, &Loft::new(), cx).map(|m| m.body.faces().count()));
+        let made = with_cx(|cx| {
+            loft(&s, &Loft::new(LoftRules::as_saved()), cx).map(|m| m.body.faces().count())
+        });
         assert!(
             matches!(
                 made,
@@ -361,7 +365,8 @@ fn a_section_of_tiny_segments_only_is_refused() {
         Segment::line(p(0.0, 4e-6), p(0.0, 0.0)),
     ];
     let s = [at(0.0, plain()), at(10.0, dot)];
-    let e = with_cx(|cx| loft(&s, &Loft::new(), cx).map(|m| m.body)).unwrap_err();
+    let e =
+        with_cx(|cx| loft(&s, &Loft::new(LoftRules::as_saved()), cx).map(|m| m.body)).unwrap_err();
     let none = LoftRefusal::Degenerate {
         section: 1,
         segment: 0,
@@ -377,7 +382,8 @@ fn an_arc_from_a_point_to_itself_is_refused() {
     let whole = Segment::arc(Point2::new(13.0, 0.0), corner, corner, Sense::Forward);
     s.insert(1, whole);
     let s = [at(0.0, s), at(10.0, plain())];
-    let e = with_cx(|cx| loft(&s, &Loft::new(), cx).map(|m| m.body)).unwrap_err();
+    let e =
+        with_cx(|cx| loft(&s, &Loft::new(LoftRules::as_saved()), cx).map(|m| m.body)).unwrap_err();
     let none = LoftRefusal::Degenerate {
         section: 0,
         segment: 1,
@@ -409,7 +415,7 @@ fn a_connector_past_a_tiny_segment_keeps_its_place() {
                 at(0.0, square(Kind::Line, l, 1)),
                 at(10.0, square(Kind::Line, l, 0)),
             ];
-            let how = Loft::new().with_connectors(vec![vec![given, to]]);
+            let how = Loft::new(LoftRules::as_saved()).with_connectors(vec![vec![given, to]]);
             let body = with_cx(|cx| loft(&s, &how, cx)).unwrap().body;
             let shown = with_cx(|cx| loft_connectors(&s, &how, &[], cx)).unwrap();
             let shown = shown.iter().find(|c| c.given == Some(0)).unwrap();
@@ -487,7 +493,14 @@ fn a_column_of_points_is_left_out_where_the_caller_matched_the_sections() {
             .collect();
         assert_eq!(named, [0, 2]);
         is_right(Ok(made.body), false, 2, 200.0, "sheet");
-        let made = with_cx(|cx| loft_capped(&[row(0.0, l, true), row(10.0, l, true)], 1, cx));
+        let made = with_cx(|cx| {
+            loft_capped(
+                &[row(0.0, l, true), row(10.0, l, true)],
+                1,
+                LoftRules::as_saved(),
+                cx,
+            )
+        });
         is_right(made.map(|m| m.body), true, 6, 1000.0, "capped");
         let e = with_cx(|cx| {
             loft_sheet(
@@ -535,7 +548,9 @@ fn closed_sections_must_still_close_without_a_column_of_points() {
     let sheet = |l: f64| {
         with_cx(|cx| loft_sheet(&sections(l), 1, [Leave::default(); 2], cx)).map(|m| m.body)
     };
-    let capped = |l: f64| with_cx(|cx| loft_capped(&sections(l), 1, cx)).map(|m| m.body);
+    let capped = |l: f64| {
+        with_cx(|cx| loft_capped(&sections(l), 1, LoftRules::as_saved(), cx)).map(|m| m.body)
+    };
     is_right(sheet(2e-6), false, 4, 400.0, "a sheet that closes");
     is_right(capped(2e-6), true, 6, 1000.0, "a solid that closes");
     for l in [3e-6, 9e-6] {

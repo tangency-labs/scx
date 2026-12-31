@@ -76,7 +76,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_brep::{EdgeShape, FaceId, VertexId};
+use scx_brep::{EdgeId, EdgeShape, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
@@ -128,6 +128,8 @@ pub(crate) struct Moves {
     /// The surfaces read for a thread's flank, by where each is kept, with what they were read as
     /// ([`super::turned_arc`]).
     pub(super) flanks: BTreeMap<usize, (Surface, Option<Arc<Flank>>)>,
+    /// The rails where a wall runs smoothly into a shell's flat opening ([`super::step`]).
+    pub(super) slid: BTreeMap<EdgeId, super::step::RevArc>,
     /// Where the moves point each corner, read once.
     pointed: BTreeMap<(VertexId, [FaceId; 3]), Option<Point3>>,
 }
@@ -138,6 +140,7 @@ impl Moves {
         Self {
             along,
             flanks: BTreeMap::new(),
+            slid: BTreeMap::new(),
             places: BTreeMap::new(),
             pointed: BTreeMap::new(),
         }
