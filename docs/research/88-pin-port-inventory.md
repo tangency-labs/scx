@@ -181314,7 +181314,6 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 
 A later round that rolls round an upright round's end is a piece of a ring there, no free-form patch, so `delete_faces_past_later_round` (PF4855) didn't see it and refused (#1264, a part of its fourth task).
 
-- **Seen as a later round's:** a piece of a ring beside a pick whose tube is that round, as a free-form patch is.
-- **Several later rounds of one radius** (both sides of a wall) come off together and go back together. Those of two radii are refused, as before.
-- **Not fitting:** where the round can't go back on the sharp corner the delete is refused, and the round is never left short.
+- **Seen as a later round's:** a piece of a ring whose tube is that round, beside a pick that is a round itself (smooth into two other faces). A free-form patch among them decides first, as before. Where the way over a ring fails, the delete's first refusal stands.
+- **Several later rounds of one radius** (both sides of a wall) come off together and go back together. Rings of two radii are refused by name (`LaterRoundCorner`); that was a refusal before too, since no ring was looked at.
 - Tests: scx-blend `delete_later_round`, by volumes by hand. sampled: none. retries: none new. slow-downs: none.

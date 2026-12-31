@@ -473,11 +473,12 @@ fn uprights_on_both_sides_of_a_wall_come_off_in_one_step() {
     }
 }
 
-/// A boss whose sharp corner stands 1 from the plate's cut-off corner, its foot rounded by 2: with the upright
-/// rounded by 6 the foot's round keeps to the plate, on the sharp corner it does not. It is the round the sharp
-/// boss takes, or the delete is refused; the later round is never left short.
+/// A boss whose sharp corner stands 1 from the plate's cut-off corner, its foot rounded by 2: with the upright rounded by
+/// 6 the foot's round keeps to the plate, on the sharp corner it runs up to the cut. The volume is the integral over
+/// the round's height of `70 d + d^2 - (sqrt(2) d - 1)^2` on the plate and the boss, `d` from [`added`], the last term where
+/// the round reaches the cut.
 #[test]
-fn a_later_round_that_does_not_fit_on_the_sharp_corner_is_not_cut_short() {
+fn a_later_round_goes_back_up_to_a_cut_beside_the_sharp_corner() {
     let boss = block([10.0; 3], [50.0, 40.0, 30.0]);
     // the plate's corner at (5, 5) is chamfered, the cut 1 from the boss's corner
     let plate = block([5.0, 5.0, 0.0], [60.0, 50.0, 12.0]);
@@ -495,17 +496,10 @@ fn a_later_round_that_does_not_fit_on_the_sharp_corner_is_not_cut_short() {
     let h = 6.0 * (1.0 - 0.5_f64.sqrt());
     let upright = face_near(&input, p(10.0 + h, 10.0 + h, 20.0));
     let made = with_cx(|cx| delete_faces_past_later_round(&input, &[upright], cx));
-    match (made, sharp(&part)) {
-        (Ok(made), Ok(never)) => {
-            let (got, want) = (vol(&made.body), vol(&never));
-            assert!((got - want).abs() < 1e-8 * want, "{got} for {want}");
-        }
-        (Ok(made), Err(e)) => panic!("built {} where no round fits: {e:?}", vol(&made.body)),
-        (Err(e), _) => assert!(
-            matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
-            "{e:?}"
-        ),
-    }
+    let got = vol(&made.unwrap().body);
+    assert!((got - 50_918.317_215_36).abs() < 1e-6, "{got}");
+    let never = vol(&sharp(&part).unwrap());
+    assert!((got - never).abs() < 1e-6, "{got} for {never}");
 }
 
 /// A pocket 60 x 40 x 20 with three uprights rounded by 6 and one by 4, then its floor by 2 all round. The three come
@@ -551,5 +545,89 @@ fn uprights_come_off_beside_one_of_another_radius_in_any_order() {
             &picks,
             (faces(&part) + 4, sharp),
         );
+    }
+}
+
+fn is_later_corner(e: &LocalError) -> bool {
+    matches!(
+        e,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::LaterRoundCorner { .. }))
+    )
+}
+
+/// The T of two walls with a floor round of 3 on one side and of 2 on the other: both uprights in one step are refused
+/// by name, one after the other they come off. So is a pocket's upright with a floor round of 2 at its foot and a round
+/// of 1 along the pocket's rim at its top.
+#[test]
+fn uprights_under_later_rounds_of_two_radii_are_refused_in_one_step() {
+    let plate = block([-50.0, -40.0, -3.0], [50.0, 40.0, 0.0]);
+    let long = block([-50.0, -2.0, 0.0], [50.0, 0.0, 20.0]);
+    let part = union(
+        &union(&plate, &long),
+        &block([-1.0, 0.0, 0.0], [1.0, 40.0, 20.0]),
+    );
+    let one = fillet(&part, &[p(1.0, 0.0, 10.0), p(-1.0, 0.0, 10.0)], 6.0);
+    let input = with_chains(&one, &[p(1.0, 20.0, 0.0)], 3.0);
+    let input = with_chains(&input, &[p(-1.0, 20.0, 0.0)], 2.0);
+    let picks = uprights(&input, 6.0);
+    assert_eq!(picks.len(), 2);
+    let e = with_cx(|cx| delete_faces_past_later_round(&input, &picks, cx)).unwrap_err();
+    assert!(is_later_corner(&e), "{e:?}");
+    let first = with_cx(|cx| delete_faces_past_later_round(&input, &picks[..1], cx)).unwrap();
+    let want = 24_000.0 + 4_000.0 + 1_600.0 + added(3.0, 89.0, 1.0) + added(2.0, 89.0, 1.0);
+    let all = (faces(&part) + 4, want);
+    uprights_off("the second of the T", &first.body, (6.0, 1), all);
+
+    let outer = block([0.0; 3], [80.0, 60.0, 30.0]);
+    let pocket = cut(&outer, &block([10.0; 3], [70.0, 50.0, 30.0]));
+    let one = fillet(&pocket, &[p(10.0, 10.0, 20.0)], 6.0);
+    let input = with_chains(&one, &[p(40.0, 10.0, 10.0), p(40.0, 50.0, 10.0)], 2.0);
+    let input = with_chains(&input, &[p(40.0, 10.0, 30.0)], 1.0);
+    let picks = uprights(&input, 6.0);
+    assert_eq!(picks.len(), 1);
+    let e = with_cx(|cx| delete_faces_past_later_round(&input, &picks, cx)).unwrap_err();
+    assert!(is_later_corner(&e), "{e:?}");
+}
+
+/// The block's upright of [`later_round_case`], in the free-form patch of a round of 1 at its foot, with a round of 0.5
+/// along the block's top rolled round its other end: the patch decides, and it is refused as without the ring being seen.
+#[test]
+fn a_free_form_patch_decides_before_a_ring() {
+    let (input, _, _) = later_round_case(false);
+    let input = with_chains(&input, &[p(0.0, 12.0, 30.0)], 0.5);
+    let round = face_near(&input, p(0.879, 0.879, 15.0));
+    let e = with_cx(|cx| delete_faces_past_later_round(&input, &[round], cx)).unwrap_err();
+    assert!(is_later_corner(&e), "{e:?}");
+}
+
+/// A round end of a long boss, and a flat side of a boss with rounded uprights, each over a rounded foot, are walls and no
+/// rounds under a later one: what [`delete_faces`] says of them stays.
+#[test]
+fn a_wall_over_a_rounded_foot_is_answered_as_before() {
+    let plate = block([0.0; 3], [80.0, 60.0, 10.0]);
+    let uprights_of = |r: f64, y: f64| {
+        let boss = block([10.0, 30.0 - y, 10.0], [70.0, 30.0 + y, 30.0]);
+        let part = union(&plate, &boss);
+        let at = [
+            (10.0, 30.0 - y),
+            (70.0, 30.0 - y),
+            (10.0, 30.0 + y),
+            (70.0, 30.0 + y),
+        ];
+        fillet(&part, &at.map(|(x, y)| p(x, y, 20.0)), r)
+    };
+    let side = with_chains(&uprights_of(6.0, 20.0), &[p(40.0, 10.0, 10.0)], 2.0);
+    let flat = face_near(&side, p(40.0, 10.0, 20.0));
+    // two quarters of 8 make a half turn
+    let long = with_chains(&uprights_of(8.0 - 1e-3, 8.0), &[p(40.0, 22.0, 10.0)], 2.0);
+    let end = face_near(&long, p(10.0, 30.0, 20.0));
+    for (what, b, pick) in [("side", &side, flat), ("end", &long, end)] {
+        let own = with_cx(|cx| delete_faces(b, &[pick], cx));
+        let past = with_cx(|cx| delete_faces_past_later_round(b, &[pick], cx));
+        match (own, past) {
+            (Ok(a), Ok(b)) => assert!((vol(&a.body) - vol(&b.body)).abs() < 1e-6, "{what}"),
+            (Err(_), Err(e)) => assert!(!is_later_corner(&e), "{what}: {e:?}"),
+            (a, b) => panic!("{what}: {:?}, {:?}", a.map(|_| ()), b.map(|_| ())),
+        }
     }
 }
