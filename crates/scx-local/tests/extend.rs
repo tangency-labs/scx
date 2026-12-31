@@ -2027,11 +2027,8 @@ fn a_one_face_revolution_grows_by_its_exact_form() {
     assert_eq!(class(&out), Class::Sheet);
 }
 
-/// PF1883 (the pin's `offset_extended`): the plane `z = 0` over `[0, 10] x [0, 8]` as a
-/// bilinear NURBS, offset 2 up: the plane `z = 2`. Its side `y = 8` grown 3 by its base:
-/// area `10 x 11`, the new side at `y = 11`, `z = 2`. Truth: closed form.
-#[test]
-fn a_one_face_offset_grows_by_its_base() {
+/// A flat 10 x 8 patch as a NURBS, offset by 2: a sheet of one procedural face.
+fn one_face_offset() -> Brep {
     let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let pts = vec![
         [0.0, 0.0, 0.0],
@@ -2051,7 +2048,15 @@ fn a_one_face_offset_grows_by_its_base() {
     let mut budget = Budget::new(50_000_000);
     let o = scx_surface::Offset::new(base, mm(2.0), bx, 1e-9, &mut budget, &Stop::new()).unwrap();
     let s: Surface = scx_surface::Procedural::new(o).unwrap().into();
-    let b = procedural_sheet(&s, bx);
+    procedural_sheet(&s, bx)
+}
+
+/// PF1883 (the pin's `offset_extended`): the plane `z = 0` over `[0, 10] x [0, 8]` as a
+/// bilinear NURBS, offset 2 up: the plane `z = 2`. Its side `y = 8` grown 3 by its base:
+/// area `10 x 11`, the new side at `y = 11`, `z = 2`. Truth: closed form.
+#[test]
+fn a_one_face_offset_grows_by_its_base() {
+    let b = one_face_offset();
     assert!(rel(total_area(&b), 80.0) < 1e-12, "{}", total_area(&b));
     let side = edge_through(&b, [5.0, 8.0, 2.0]);
     let grown = run(&b, &[side], 3.0, Continuation::Natural).unwrap();
@@ -2060,6 +2065,34 @@ fn a_one_face_offset_grows_by_its_base() {
     assert!(rel(total_area(&out), 110.0) < 1e-9, "{}", total_area(&out));
     edge_through(&out, [5.0, 11.0, 2.0]);
     assert_eq!(class(&out), Class::Sheet);
+}
+
+/// The same sheet on every budget up to the first that grows it: each below it says that it ran out, also in
+/// the fit of the grown offset, and none tells a defect.
+#[test]
+fn a_one_face_offset_grown_short_of_budget_says_so() {
+    let (b, doc) = (one_face_offset(), doc());
+    let side = [edge_through(&b, [5.0, 8.0, 2.0])];
+    let run = |limit| {
+        let mut short = PlainCx::with_budget(limit);
+        let cx = &mut short.cx(&doc);
+        extend_sheet(
+            &b,
+            &side,
+            mm(3.0),
+            Continuation::Natural,
+            Measure::AllAlong,
+            cx,
+        )
+    };
+    let enough = (0..1000).find(|&limit| match run(limit) {
+        Ok(_) => true,
+        Err(e) => {
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+            false
+        }
+    });
+    assert!(enough.unwrap() > 20, "{enough:?}");
 }
 
 /// The quarter cylinder of radius 10 and height 8 as a rational NURBS, offset 2: a quarter

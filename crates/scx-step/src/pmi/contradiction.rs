@@ -30,8 +30,10 @@ pub enum Contradiction {
     LimitWithoutMaterial,
     /// An upper limit that is not above the value (WR2).
     LimitNotAboveValue,
-    /// A unit whose size is not a positive length.
+    /// A unit whose length or angle is not positive and finite.
     PerUnitSize,
+    /// A spherical unit area without an oriented zone on this tolerance (WR5).
+    SphericalZone,
     /// The shift of an unequally disposed zone is not finite.
     Disposition,
     /// A projected zone whose length is not positive.
@@ -70,6 +72,7 @@ impl Contradiction {
             Self::LimitWithoutMaterial => "pmi_limit_without_material",
             Self::LimitNotAboveValue => "pmi_limit_not_above_value",
             Self::PerUnitSize => "pmi_per_unit_size",
+            Self::SphericalZone => "pmi_spherical_zone",
             Self::Disposition => "pmi_disposition",
             Self::ProjectionLength => "pmi_projection_length",
             Self::ProjectionOffset => "pmi_projection_offset",
@@ -93,7 +96,8 @@ impl fmt::Display for Contradiction {
             Self::DatumModifierValue => "a datum modifier's value is not a positive length",
             Self::LimitWithoutMaterial => "an upper limit needs maximum or least material",
             Self::LimitNotAboveValue => "the upper limit is not above the value",
-            Self::PerUnitSize => "a unit's size is not a positive length",
+            Self::PerUnitSize => "a unit's size is not a positive finite length or angle",
+            Self::SphericalZone => "a spherical unit area needs an oriented zone on this tolerance",
             Self::Disposition => "the shift of an unequally disposed zone is not finite",
             Self::ProjectionLength => "a projected zone's length is not positive",
             Self::ProjectionOffset => "a projected zone's offset is not finite",
@@ -213,6 +217,10 @@ impl<I> Tolerance<I> {
             (
                 sizes.is_some_and(|(a, b)| !(is_size(a) && b.is_none_or(is_size))),
                 Contradiction::PerUnitSize,
+            ),
+            (
+                self.per_unit.is_some_and(|u| !u.fits_zone(with_datum)),
+                Contradiction::SphericalZone,
             ),
             (
                 self.unequal_mm.is_some_and(|v| !v.is_finite()),

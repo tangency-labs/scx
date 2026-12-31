@@ -433,7 +433,7 @@ fn first_held(
 /// # Errors
 ///
 /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
-fn flat_face(
+pub(crate) fn flat_face(
     f: Face<'_>,
     zone: f64,
     budget: &mut Budget,
@@ -455,7 +455,7 @@ fn flat_face(
 /// # Errors
 ///
 /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`]: neither says anything of the face.
-fn outward_flat(
+pub(crate) fn outward_flat(
     f: Face<'_>,
     budget: &mut Budget,
     stop: &Stop,

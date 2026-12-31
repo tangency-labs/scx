@@ -955,7 +955,12 @@ fn a_support_pays_for_the_box_it_is_judged_on() {
     let uses: usize = b.faces().map(|f| f.uses().count()).sum();
     let least = uses + b.edges().len() + b.vertices().len();
     let (replace, direct) = (work(Way::Replace), work(Way::Direct));
-    assert!(replace >= direct + least as u64, "{replace} {direct}");
+    // the move alone looks for rounds in an S beside the end: the pick, and each use of it twice (#3771)
+    let look = 1 + 2 * b.face(end(&b)).unwrap().uses().count();
+    assert!(
+        replace + look as u64 >= direct + least as u64,
+        "{replace} {direct} {least} {look}"
+    );
 }
 
 /// All that lies under the plane `z = p[0] x + p[1] y + p[2]`, as a big block.

@@ -22,7 +22,7 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -65,7 +65,7 @@ fn a_loft_cut_by_a_cylinder_keeps_its_wall_as_a_cone() {
     };
     let lofted = loft(
         &[section(-1.0, 45.0), section(11.0, 33.0)],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&doc),
     )
     .unwrap()

@@ -3,11 +3,10 @@
 //! outline), about a neutral plane the pull crosses: a port of the pin's `drafted_extrusion`
 //! and `wall_of` (row `PF866`, research 88 "offset port slice 6 as built").
 //!
-//! The face's surface must be such a sweep: degree 1 with two columns in one direction (the
-//! straight one), every row's two points one vector `e` apart, `e` along the pull and the
-//! same for every row, and every row's first point at one height along the pull, all to the
-//! zone. Its section on the neutral plane, `G(u)` (the rows' first points moved along the
-//! pull onto the plane: a parallel projection, so the same knots and weights), is the
+//! The face's surface must be such a sweep: the pull lies in it everywhere, to the zone, whatever its
+//! degrees and wherever its control points stand (`swept_net`, row `PF12574`; the pin asks for degree
+//! 1 along the pull). Its section on the neutral plane, `G(u)` (a parallel projection of a curve of
+//! the net along the pull onto the plane: the same knots and weights), is the
 //! generator of a [`DraftWall`]: each point of the section moves along the face's outward
 //! normal by `-h tan(theta)` at height `h` along the pull, so every ruling turns by the
 //! angle about the section's tangent, `S(u, h) = G(u) + h (p - tan(theta) n(u))`. That is
@@ -44,12 +43,13 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::extend_by::{Continuation, Reach};
 use scx_nurbs::proportion::CurveEnd;
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::NurbsSurface;
 use scx_surface::{
     DraftWall, Fold, MARGIN_ANGLE, NetProof, Procedural, ProceduralError, Surface, SurfaceError,
 };
 
+use super::swept_net::{Swept, swept};
 use super::{DraftRefusal, DraftUnsupported, PULL_ACROSS_PLANE, Pull, ROUND_OFF};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 
@@ -222,27 +222,34 @@ pub(super) fn past_creases(
     Ok(past)
 }
 
-/// `section` continued past each end that lies at a crease of `past` (within `zone` across the
-/// pull `p`) by the crease's length, straight along its end tangent, its own range and points
-/// kept. An end whose continuation is refused (a section with no end tangent) stays: the
+/// `section` continued past the end nearer each crease of `past`, across the pull `p`, by the
+/// crease's length less what the section already goes on past the crease (a net may be larger than
+/// its face), straight along its end tangent, its own range and points kept. An end whose continuation is refused (a section with no end tangent) stays: the
 /// replacement refuses the gap it leaves.
 fn continued(section: &NurbsCurve<3>, past: &[(Point3, f64)], p: Vec3, zone: f64) -> NurbsCurve<3> {
     let mut made = section.clone();
     let (lo, hi) = section.knot_vector().ends();
-    for (u, side, end) in [
-        (lo, Approach::Above, CurveEnd::Start),
-        (hi, Approach::Below, CurveEnd::End),
-    ] {
-        let Ok(at) = section.point(u, side).map(Point3::from) else {
-            continue;
-        };
+    let ends = [(lo, Approach::Above), (hi, Approach::Below)]
+        .map(|(u, side)| section.point(u, side).map(Point3::from));
+    let [Ok(first), Ok(last)] = ends else {
+        return made;
+    };
+    // How far apart two points are across the pull.
+    let apart = |x: Point3, at: Point3| {
+        let r = x - at;
+        (r - p * r.dot(p)).length()
+    };
+    for (at, other, end) in [(first, last, CurveEnd::Start), (last, first, CurveEnd::End)] {
         let by = past
             .iter()
-            .filter(|(x, _)| {
-                let r = *x - at;
-                (r - p * r.dot(p)).length() <= zone
+            .filter_map(|&(x, by)| {
+                let near = apart(x, at);
+                if near <= zone {
+                    Some(by)
+                } else {
+                    (near < apart(x, other)).then_some(by - near)
+                }
             })
-            .map(|&(_, by)| by)
             .fold(0.0_f64, f64::max);
         if by > 0.0
             && let Ok(longer) =
@@ -296,91 +303,46 @@ pub(super) fn wall_checked(
     d: &Pull,
     face: FaceId,
     past: &[(Point3, f64)],
-    res: Resolution,
+    (res, budget, stop): (Resolution, &mut Budget, &Stop),
 ) -> Result<(DraftWall, Lean), LocalError> {
     let not_swept = || LocalError::from(DraftRefusal::NotSweptAlongPull { face });
-    let straight = |axis| net.degree(axis) == 1 && net.knots(axis).len() == 4;
-    let swapped = if straight(ParamAxis::V) {
-        false
-    } else if straight(ParamAxis::U) {
-        true
-    } else {
-        return Err(not_swept());
-    };
-    let across = if swapped { ParamAxis::V } else { ParamAxis::U };
-    let pts = net.points();
-    let weights = net.weights();
-    // The rows' pairs (first point, second point) along the section, with their weights.
-    let count = if swapped { pts.ncols() } else { pts.nrows() };
-    let at = |i: usize, j: usize| {
-        let (r, c) = if swapped { (j, i) } else { (i, j) };
-        let p = pts.get(r, c).copied();
-        let w = weights.map_or(Some(1.0), |w| w.get(r, c).copied());
-        p.zip(w)
-    };
-    let mut rows = Vec::with_capacity(count);
-    for i in 0..count {
-        let (Some((a, wa)), Some((b, wb))) = (at(i, 0), at(i, 1)) else {
-            return Err(not_swept());
-        };
-        if !(wa > 0.0 && wa == wb) {
-            return Err(not_swept());
-        }
-        rows.push((Point3::from(a), Point3::from(b), wa));
-    }
     let zone = res.zone().mm();
     let p = d.dir;
-    let &(a0, b0, _) = rows.first().ok_or_else(not_swept)?;
-    let e0 = b0 - a0;
-    for &(a, b, _) in &rows {
-        let e = b - a;
-        let lateral = e - p * e.dot(p);
-        if !((e - e0).length() <= zone && lateral.length() <= zone && (a - a0).dot(p).abs() <= zone)
-        {
-            return Err(not_swept());
-        }
-    }
-    let lambda = e0.dot(p);
-    if lambda.abs() <= zone {
-        return Err(not_swept());
-    }
+    let Swept {
+        section: standing,
+        turn,
+    } = swept(net, p, zone, budget, stop)?.ok_or_else(not_swept)?;
     let normal_across = p.dot(d.normal);
     if normal_across.abs() < PULL_ACROSS_PLANE {
         return Err(DraftRefusal::PullInNeutralPlane { face }.into());
     }
-    // Heights along the pull above the neutral plane; the section is the rows' first points
-    // moved down to it.
+    // Heights along the pull above the neutral plane; the section's points moved down to it.
     let height = |x: Point3| d.above(x) / normal_across;
-    let generator_points: Vec<[f64; 3]> = rows
-        .iter()
-        .map(|&(a, _, _)| (a - p * height(a)).to_array())
-        .collect();
-    let generator_weights = weights.map(|_| rows.iter().map(|&(_, _, w)| w).collect());
-    let knots =
-        KnotVector::new(net.degree(across), net.knots(across).to_vec()).map_err(|_| not_swept())?;
-    let section =
-        NurbsCurve::new(knots, generator_points, generator_weights).map_err(|_| not_swept())?;
-    let ks = net.knots(across);
-    let (Some(&u0), Some(&u1)) = (ks.first(), ks.last()) else {
-        return Err(not_swept());
+    let foot = |x: &[f64; 3]| {
+        let x = Point3::from(*x);
+        (x - p * height(x)).to_array()
     };
+    let section = NurbsCurve::new(
+        standing.knot_vector().clone(),
+        standing.points().iter().map(foot).collect(),
+        standing.weights().map(<[f64]>::to_vec),
+    )
+    .map_err(|_| not_swept())?;
+    let (u0, u1) = section.knot_vector().ends();
     let range = Extent1d::new(u0, u1).ok_or_else(not_swept)?;
     // The face's heights lie within its control points' (positive weights: the hull).
-    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for &(a, b, _) in &rows {
-        for x in [a, b] {
-            lo = lo.min(height(x));
-            hi = hi.max(height(x));
-        }
-    }
+    let (lo, hi) = (net.points().points().iter())
+        .map(|x| height(Point3::from(*x)))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| {
+            (lo.min(h), hi.max(h))
+        });
     let span = hi - lo;
     let heights = Extent1d::new(lo - WALL_MARGIN * span, hi + WALL_MARGIN * span)
         .filter(|h| h.max() > h.min())
         .ok_or_else(not_swept)?;
-    // The net's normal against the generator's left normal `n = p x G'`: `G' x e` is
-    // `-lambda n` with the straight direction as v, `+lambda n` as u. The outward normal is
-    // `sigma n`, and `t n = -tan(theta) sigma n`.
-    let sigma = -out * lambda.signum() * if swapped { -1.0 } else { 1.0 };
+    // The outward normal is `sigma n`, `n = p x G'` the generator's left normal, and
+    // `t n = -tan(theta) sigma n`.
+    let sigma = out * turn;
     let slope = -scx_num::fmath::tan(d.angle.radians()) * sigma;
     let folds = |e: ProceduralError| wall_error(e, face);
     let longer = continued(&section, past, p, zone);

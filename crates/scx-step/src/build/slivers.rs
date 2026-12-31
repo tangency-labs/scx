@@ -31,6 +31,7 @@ use scx_surface::{Aim, curve_curve_gap};
 
 use super::Reading;
 
+mod chained;
 mod hairpins;
 use crate::import::Note;
 use crate::{FacePlan, ImportedBody};

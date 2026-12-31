@@ -146,6 +146,21 @@ pub(crate) fn within(d: ParamDomain, e: Extent1d) -> bool {
 /// map. [`SurfaceError::Procedural`] where an extended definition's net cannot be built, or
 /// past a path sweep's ends where its law does not carry on.
 pub fn extend(surface: &Surface, to: Extent2d) -> Result<Extended> {
+    extend_paid(surface, to, &mut Budget::unlimited(), &Stop::new())
+}
+
+/// [`extend`] on the caller's budget and stop: a blend run on along its spine is a net marched
+/// and certified over what it adds, a unit a span asked. The other kinds charge nothing.
+///
+/// # Errors
+///
+/// Those of [`extend`]; [`SurfaceError::Exhausted`] and [`SurfaceError::Stopped`].
+pub fn extend_paid(
+    surface: &Surface,
+    to: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Extended> {
     let sides = [
         (ParamAxis::U, to.x_interval()),
         (ParamAxis::V, to.y_interval()),
@@ -203,7 +218,7 @@ pub fn extend(surface: &Surface, to: Extent2d) -> Result<Extended> {
                 joints: joints(at),
             })
         }
-        Surface::Procedural(p) => match p.extended(to)? {
+        Surface::Procedural(p) => match p.extended_paid(to, budget, stop)? {
             None => Ok(same(surface.clone())),
             Some((s, at)) => Ok(Extended {
                 surface: Surface::Procedural(Arc::new(s)),
@@ -1149,6 +1164,19 @@ pub fn extend_by_distance(
     extend_by_distance_at(surface, dom, dom, side, distance, how)
 }
 
+/// [`extend_by_distance`] on the caller's budget and stop ([`extend_by_distance_at_paid`]).
+pub(crate) fn extend_by_distance_paid(
+    surface: &Surface,
+    dom: Extent2d,
+    side: Boundary,
+    distance: f64,
+    how: ContinueAs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ByDistance> {
+    extend_by_distance_at_paid(surface, dom, dom, side, distance, how, budget, stop)
+}
+
 /// [`extend_by_distance`] with the length across measured at the middle of `at`'s side
 /// rather than `dom`'s (the pin's `Surface::extended_by_distance_at`): `at` is one face's box
 /// on a surface that several faces are the pieces of, its side on `dom`'s side, so the
@@ -1166,6 +1194,28 @@ pub fn extend_by_distance_at(
     side: Boundary,
     distance: f64,
     how: ContinueAs,
+) -> Result<ByDistance> {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    extend_by_distance_at_paid(surface, dom, at, side, distance, how, &mut budget, &stop)
+}
+
+/// [`extend_by_distance_at`] on the caller's budget and stop: each length asked of a blend's spine
+/// marches and certifies its net over what it adds ([`extend_paid`]), and the search for the
+/// distance makes several asks. The other kinds charge nothing.
+///
+/// # Errors
+///
+/// Those of [`extend_by_distance_at`]; [`SurfaceError::Exhausted`] and [`SurfaceError::Stopped`].
+#[allow(clippy::too_many_arguments)]
+pub fn extend_by_distance_at_paid(
+    surface: &Surface,
+    dom: Extent2d,
+    at: Extent2d,
+    side: Boundary,
+    distance: f64,
+    how: ContinueAs,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<ByDistance> {
     let across = match side {
         Boundary::UMin | Boundary::UMax => ParamAxis::U,
@@ -1200,7 +1250,7 @@ pub fn extend_by_distance_at(
     let n = match surface {
         Surface::Nurbs(n) => n,
         Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
-            return mirror::blend_by_distance(surface, dom, at, side, distance);
+            return mirror::blend_by_distance(surface, dom, at, side, distance, budget, stop);
         }
         // A revolution or extrusion by its exact B-spline form, as the pin's
         // `as_b_spline` arm (PF1883): the form over the definition's own range in a bounded
@@ -1279,7 +1329,7 @@ pub fn extend_by_distance_at(
         ParamAxis::V => Extent2d::from_intervals(dom.x_interval(), grown),
     };
     Ok(ByDistance {
-        extended: extend(surface, to)?,
+        extended: extend_paid(surface, to, budget, stop)?,
         to,
         bound,
         extension: None,
@@ -1399,7 +1449,7 @@ pub fn extend_offset_by_distance(
     let flip = o.flip();
     let base_dom = flipped(dom, flip);
     let base_side = offset_side(side, flip);
-    let base = extend_by_distance(o.base(), base_dom, base_side, distance, how)?;
+    let base = extend_by_distance_paid(o.base(), base_dom, base_side, distance, how, budget, stop)?;
     offset_of_grown(o, base, budget, stop)
 }
 

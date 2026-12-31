@@ -4242,6 +4242,12 @@ impl Profile {
 type Joints = Vec<(ParamAxis, f64)>;
 
 impl Procedural {
+    /// [`Procedural::extended_paid`] on no budget.
+    #[cfg(test)]
+    pub(crate) fn extended(&self, to: Extent2d) -> Result<Option<(Self, Joints)>, SurfaceError> {
+        self.extended_paid(to, &mut Budget::unlimited(), &Stop::new())
+    }
+
     /// The same surface over a domain that covers `to`, with the joints a continued NURBS
     /// generator left (direction, old end): a revolution's generator, an extrusion's
     /// generator and `v`, a sweep's generator, each by its definition ([`Profile`]'s
@@ -4258,8 +4264,13 @@ impl Procedural {
     /// NURBS generator whose continuation is refused; [`SurfaceError::Procedural`] past a
     /// path sweep's ends where its law does not carry on ([`PathMotion::spanned_to`]) and
     /// where the extended definition's net cannot be built (overflow,
-    /// [`ProceduralError::TooFine`]).
-    pub(crate) fn extended(&self, to: Extent2d) -> Result<Option<(Self, Joints)>, SurfaceError> {
+    /// [`ProceduralError::TooFine`]); a blend's march on the caller's budget and stop.
+    pub(crate) fn extended_paid(
+        &self,
+        to: Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Self, Joints)>, SurfaceError> {
         let (tu, tv) = (to.x_interval(), to.y_interval());
         let d = self.domain();
         let outside = |axis: ParamAxis, e: Extent1d| SurfaceError::OutsideDomain {
@@ -4360,7 +4371,7 @@ impl Procedural {
                 }
                 None
             }
-            Definition::Blend(b) => b.extended(to)?.map(Definition::Blend),
+            Definition::Blend(b) => b.extended(to, budget, stop)?.map(Definition::Blend),
             Definition::DraftWall(w) => w.extended(to)?.map(|(w, at)| {
                 note(ParamAxis::U, at);
                 Definition::DraftWall(w)

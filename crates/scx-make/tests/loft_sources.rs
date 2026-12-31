@@ -14,7 +14,7 @@
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_make::Made;
-use scx_make::loft::{Loft, LoftFaces, Section, loft};
+use scx_make::loft::{Loft, LoftFaces, LoftRules, Section, loft};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -81,7 +81,7 @@ fn level(z: f64) -> Frame {
 fn made(sections: &[Section]) -> Made<LoftFaces> {
     loft(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()

@@ -137,7 +137,7 @@ fn put_f64s<S: Sink>(w: &mut S, xs: &[f64]) -> Result<(), WriteError> {
 
 fn take_f64s<R: Source>(r: &mut R) -> Result<Vec<f64>, ReadError> {
     let n = r.count()?;
-    let mut out = Vec::with_capacity(n);
+    let mut out = Vec::with_capacity(n.min(crate::wire::ROOM));
     for _ in 0..n {
         out.push(r.f64()?);
     }

@@ -19,7 +19,7 @@ use scx_brep::Brep;
 use scx_brep::op::{Cx, Proofs, Scratch};
 use scx_check::{Class, Scope, check};
 use scx_make::Span;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Basis;
@@ -98,7 +98,9 @@ fn walls_of(k: f64, x: f64, cx: &mut Cx<'_>) -> Brep {
         Section::new(at(x, 0.0), vec![circle(k, 0.0)]),
         Section::new(at(x, 300.0 * k), slot),
     ];
-    loft(&sections, &Loft::new(), cx).unwrap().body
+    loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+        .unwrap()
+        .body
 }
 
 /// The loft's round end as an extrusion from it takes it: arcs between the loft's four

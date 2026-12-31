@@ -592,3 +592,16 @@ fn partials_of_a_bernstein_patch_are_the_closed_form_partials() {
         assert!((fv.eval(u, v) - (2.0 * u * v + 3.0 * v * v)).abs() < 1e-14);
     }
 }
+
+/// A simple root keeps its own last digits however near 0 it is: `t^2 - r^2` on `[0, 1]`, whose
+/// control polygon crosses 0 half way.
+#[test]
+fn a_bernstein_root_near_the_start_is_found_to_its_own_digits() {
+    for r in [1e-3_f64, 1e-10, 1e-16, 1e-20, 1e-30, 1e-60, 1e-120] {
+        let c = [-r * r, -r * r, 1.0 - r * r];
+        let found = bernstein_roots(&c, 0.0, 1.0, RootLimits::DEFAULT);
+        assert!(found.isolated && found.places.len() == 1, "{found:?}");
+        let off = (found.places[0] - r).abs() / r;
+        assert!(off < 1e-14, "{r:e}: {:e}, off by {off:e}", found.places[0]);
+    }
+}

@@ -10,6 +10,7 @@ use scx_p21::product::{body_kind, representation_params};
 
 use super::aspect::aspect;
 use super::{Reason, filled, property, reference, text};
+use crate::skeleton::is_face;
 
 /// The most entities followed from a PMI record to its part: a tolerance on a dimension of an
 /// aspect of a part's shape needs five.
@@ -495,6 +496,7 @@ fn kind(ex: &Exchange, id: u64) -> Result<Item, Reason> {
         }
         let item = e.records().iter().find_map(|r| match r.name.as_str() {
             "ADVANCED_FACE" | "FACE_SURFACE" => Some(Item::Face(at)),
+            "FACE" if is_face(ex, e) => Some(Item::Face(at)),
             "EDGE_CURVE" => Some(Item::Edge(at)),
             "VERTEX_POINT" => Some(Item::Vertex(at)),
             "CLOSED_SHELL" | "OPEN_SHELL" => Some(Item::Body(at)),

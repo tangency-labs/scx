@@ -1673,7 +1673,7 @@ impl Finer {
         prove: impl FnOnce(&mut Budget) -> Option<T>,
     ) -> Option<T> {
         let room = self.left.min(budget.remaining());
-        let mut sub = Budget::new(room);
+        let mut sub = budget.part(room);
         let got = prove(&mut sub);
         // The room is at most what is left, so this charge fits.
         let spent = sub.used().min(room);

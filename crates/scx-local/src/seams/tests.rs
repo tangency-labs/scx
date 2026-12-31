@@ -925,3 +925,32 @@ fn a_dip_in_front_on_a_span_of_a_few_floats_does_not_stay_behind() {
         }
     }
 }
+
+/// A cylinder's wall uses its seam twice and wraps. Half of it, cut along the axis so that no seam
+/// is left, uses each of its edges once and doesn't.
+#[test]
+fn a_wall_wraps_where_it_uses_an_edge_twice() {
+    let doc = scx_brep::Document::default();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let mm = Length::from_mm;
+    let whole = scx_make::cylinder(&Frame::WORLD, mm(5.0), mm(10.0), cx).unwrap();
+    let at = Point3::new(0.0, -10.0, -10.0);
+    let at = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+    let side = scx_make::block(&at, [mm(20.0), mm(20.0), mm(30.0)], cx).unwrap();
+    let cut = scx_boolean::BooleanOp::Subtract;
+    let half = scx_boolean::boolean(&whole.body, &side.body, cut, cx).unwrap();
+    for (body, twice) in [(&whole.body, true), (&half.body, false)] {
+        let mut walls = body
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let wall = walls.next().unwrap();
+        assert!(walls.next().is_none());
+        let edges: BTreeSet<EdgeId> = wall.uses().map(|u| u.edge().id()).collect();
+        assert_eq!(
+            (wall.uses().count(), edges.len()),
+            (4, if twice { 3 } else { 4 })
+        );
+        assert_eq!(wraps(wall), twice);
+    }
+}

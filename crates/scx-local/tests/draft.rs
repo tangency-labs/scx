@@ -614,28 +614,35 @@ fn knotted(body: &Brep, f: FaceId, elevate: bool) -> Brep {
     d.finish(&d0).map_err(|u| u.cause).unwrap().0
 }
 
-/// Row `PF3130`, review: a cube side stored as a NURBS plane with a knot inserted, or its
-/// degree raised, is not read as a sweep along the pull, so its wall is not built yet
-/// (`NotSweptAlongPull`). That is a limit of the draft, not a face with no draft: asked with
-/// the other three sides it is refused as alone, never left undrafted and named.
+/// Row `PF12574`: a cube side stored as a NURBS plane with a knot inserted, or its degree raised, is
+/// drafted as the plane is, alone and with the other three sides (`draft_net_wall.rs` has the other
+/// ways to write it). By hand: a side takes the wedge `10 * 10^2 tan 5 / 2`, all four leave the frustum
+/// between the squares of side 10 and `10 - 20 tan 5`.
 #[test]
-fn a_knotted_or_raised_nurbs_side_among_others_is_refused_as_alone() {
+fn a_knotted_or_raised_nurbs_side_drafts_alone_and_among_others() {
     let b = cube();
     let t = 5.0 * DEG;
     let sides = b.faces.sides.to_vec();
     let s0 = sides[0];
+    let one = 1000.0 - 500.0 * fmath::tan(t);
+    let top = 10.0 - 20.0 * fmath::tan(t);
+    let all = 10.0 / 3.0 * (100.0 + 10.0 * top + top * top);
     for elevate in [false, true] {
         let kb = knotted(&b.body, s0, elevate);
         assert_eq!(class(&kb), Class::Solid);
-        assert_eq!(
-            refusal(draft(&kb, &[s0], &floor(), up(), t)),
-            DraftRefusal::NotSweptAlongPull { face: s0 }
-        );
-        assert_eq!(
-            refusal(draft(&kb, &sides, &floor(), up(), t)),
-            DraftRefusal::NotSweptAlongPull { face: s0 },
-            "elevate {elevate}"
-        );
+        for (picks, want) in [(&sides[..1], one), (&sides[..], all)] {
+            let done = draft(&kb, picks, &floor(), up(), t).unwrap();
+            let got = vol(&done.body);
+            assert!(
+                (got - want).abs() <= 1e-7 * want,
+                "{elevate}: {got} != {want}"
+            );
+            assert!(
+                done.report.warnings.is_empty(),
+                "{:?}",
+                done.report.warnings
+            );
+        }
     }
 }
 

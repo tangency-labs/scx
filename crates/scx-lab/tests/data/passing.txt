@@ -602,6 +602,7 @@ scx torus_groove_rim rims_chamfer
 scx torus_groove_rim rims_chamfer_nurbs
 scx torus_groove_rim with_rim_round_0_669
 scx torus_groove_rim with_rim_round_1
+scx tube_on_leg nearly_half
 scx tube_on_leg strip_left
 scx tube_on_leg strip_left_nurbs
 scx tube_window_seam chamfer_all

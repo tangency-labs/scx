@@ -44,7 +44,7 @@ pub(in crate::cross) fn prove(
     if !allowed.is_finite() || allowed <= 0. {
         return None;
     }
-    let mut share = Budget::new(budget.remaining().min(WORK));
+    let mut share = budget.part(budget.remaining().min(WORK));
     let ok = separate(a, b, ids, allowed, &mut share, stop);
     budget.record(share.used().min(WORK));
     ok.filter(|()| share.used() <= share.limit())

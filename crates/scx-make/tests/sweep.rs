@@ -8435,6 +8435,7 @@ fn a_bar_round_a_sector_whose_arc_leads_cross_in_the_gap_is_mitred() {
 #[test]
 fn a_bar_wider_than_the_arch_it_goes_round_fills_it() {
     let disc = 81.0 * PI / 8.0;
+    let below = |m: f64| disc + 9.0 * (6.0 + 2.5 * (1.0 + m * m).sqrt()) + 2.25 * m;
     for (via, want) in [
         (None, disc + 76.5),
         (
@@ -8442,6 +8443,13 @@ fn a_bar_wider_than_the_arch_it_goes_round_fills_it() {
             disc + 9.0 * (6.0 + 2.5 * 7.25_f64.sqrt()) + 5.625,
         ),
         (Some(-8.0), disc + 9.0 * (6.0 + 2.5 * 2.0_f64.sqrt()) - 2.25),
+        // a side of the V rises by `m` for each unit across
+        (Some(-2.0), below(2.0)),
+        (Some(-3.0), below(1.5)),
+        (Some(-4.0), below(1.0)),
+        (Some(-5.0), below(0.5)),
+        (Some(-5.5), below(0.25)),
+        (Some(-7.0), below(-0.5)),
     ] {
         let (foot, far) = (p3(0.0, 0.0, -6.0), p3(4.0, 0.0, -6.0));
         let mut pieces = vec![

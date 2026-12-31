@@ -579,7 +579,7 @@ pub(crate) struct Edge<'a> {
     pub(crate) hi: f64,
     pub(crate) faces: Faces<'a>,
     /// Whether [`Edge::pieces_with`] pays for the lists it walks: an edge read by
-    /// [`Edge::metered`] beside a face read through its use.
+    /// [`Edge::metered`] beside a face read through its use, or by [`Edge::across_metered`].
     walks: bool,
 }
 
@@ -670,6 +670,15 @@ impl<'a> Edge<'a> {
             hi,
             faces,
             walks: false,
+        }
+    }
+
+    /// [`Edge::across`], for sides read beside it: every list [`Edge::pieces_with`] walks for them, and
+    /// every line of a net it looks for a crossing of, is paid for before it is walked.
+    pub(crate) fn across_metered(curve: &'a Curve, lo: f64, hi: f64, faces: Faces<'a>) -> Self {
+        Self {
+            walks: true,
+            ..Self::across(curve, lo, hi, faces)
         }
     }
 
@@ -786,7 +795,7 @@ impl<'a> Edge<'a> {
     /// # Errors
     ///
     /// `budget`'s and `stop`'s, which the crossings of a screw's stations are charged to, and for an
-    /// edge read by [`Edge::metered`] every list walked.
+    /// edge read by [`Edge::metered`] or [`Edge::across_metered`] every list walked.
     pub(crate) fn pieces_with<'s, 'b: 's>(
         &self,
         sides: impl IntoIterator<Item = &'s Side<'b>> + Clone,
@@ -797,7 +806,7 @@ impl<'a> Edge<'a> {
     }
 
     /// [`Edge::pieces_with`], `pay` asked before each step.
-    fn pieces_paid<'s, 'b: 's>(
+    pub(crate) fn pieces_paid<'s, 'b: 's>(
         &self,
         sides: impl IntoIterator<Item = &'s Side<'b>> + Clone,
         pay: Pay<'_>,

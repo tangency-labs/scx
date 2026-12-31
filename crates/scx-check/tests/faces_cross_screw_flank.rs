@@ -18,10 +18,10 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeShape, Face, FaceRecord, Given, RegionId, ShellRecord,
-    VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeShape, Face, FaceId, FaceRecord, Given, RegionId,
+    ShellRecord, VertexRecord,
 };
-use scx_check::{Findings, faces_cross, faces_cross_of_capped};
+use scx_check::{CheckError, Findings, faces_cross, faces_cross_each, faces_cross_of_capped};
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
@@ -261,4 +261,59 @@ fn a_flank_and_a_floor_short_of_work_are_open_never_clear() {
             "{cap} of {work}: {f:?}"
         );
     }
+}
+
+/// A pair given its own units is told the same on every budget that pays for it, and on one that does
+/// not the ask ends as the budget's: what the pair may take, and what the caller has, are two limits.
+#[test]
+fn a_pair_with_units_of_its_own_says_the_same_on_every_budget_or_nothing() {
+    let b = sheet(
+        &straight([0.8, 0.0], [0.0, 1.0], 2.0, 1.25),
+        &Affine::IDENTITY,
+    );
+    let faces: Vec<_> = b.faces().map(Face::id).collect();
+    let pairs = [(faces[0].min(faces[1]), faces[0].max(faces[1]))].into();
+    let ask = |each: u64, limit: u64| {
+        let mut budget = Budget::new(limit);
+        let told = faces_cross_each(&b, &pairs, each, &mut budget, &Stop::new());
+        (told, budget.used())
+    };
+    let (told, whole) = ask(1 << 20, u64::MAX);
+    let clean = (vec![], vec![], vec![]);
+    assert_eq!(told, Ok(clean));
+    // a limit of the pair's own that is too low leaves it open, however much the caller has
+    for each in [0, 10, 300, whole / 2] {
+        let (told, work) = ask(each, u64::MAX);
+        let (list, open, _) = told.clone().unwrap();
+        assert!(list.is_empty() && open.len() == 1, "{each}: {open:?}");
+        assert!(format!("{open:?}").contains("why: Ceiling"), "{open:?}");
+        assert_eq!(ask(each, work), (told, work), "{each}");
+        let (short, _) = ask(each, work - 1);
+        assert!(matches!(short, Err(CheckError::Exhausted { .. })));
+    }
+    // and one of the caller's says nothing of the pair, whichever step it ends in
+    assert_eq!(ask(1 << 20, whole).0, ask(1 << 20, u64::MAX).0);
+    for k in 0..200 {
+        let limit = (whole - 1) * k / 199;
+        let (told, used) = ask(1 << 20, limit);
+        let ended = matches!(told, Err(CheckError::Exhausted { .. }));
+        assert!(ended, "{limit} of {whole}: {told:?}");
+        // it ended on the way: past the limit stands the charge refused, which counts as used
+        assert!(used <= limit + (1 << 14), "{limit}: {used} of {whole}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let mut budget = Budget::unlimited();
+    let told = faces_cross_each(&b, &pairs, 1 << 20, &mut budget, &stop);
+    assert_eq!((told, budget.used()), (Err(CheckError::Cancelled), 0));
+    // pairs of faces that aren't there cost two units each, and a short budget ends in the copy
+    let gone = |k: u32| (FaceId::from_raw(1000 + k), FaceId::from_raw(9000));
+    let gone = (0..500).map(gone).collect();
+    let mut budget = Budget::unlimited();
+    let told = faces_cross_each(&b, &gone, 1 << 20, &mut budget, &Stop::new());
+    assert_eq!((told, budget.used()), (Ok((vec![], vec![], vec![])), 1000));
+    let mut budget = Budget::new(10);
+    let told = faces_cross_each(&b, &gone, 1 << 20, &mut budget, &Stop::new());
+    let ended = Err(CheckError::Exhausted { limit: 10 });
+    assert_eq!((told, budget.used()), (ended, 11));
 }

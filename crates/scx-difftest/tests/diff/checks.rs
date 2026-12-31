@@ -51,6 +51,20 @@ struct Known {
 
 /// The bodies known to fail the check.
 const KNOWN: &[Known] = &[
+    // The sliver a ball and a coil share, 1.85e-5 deep: two walls at 0.3 degrees that end in
+    // points. Its volume meets the integral (t_booleans `SLIVERS`); the pin refuses it.
+    Known {
+        case: "booleans:booleans/38456-ball-in-a-coil-that-touches-it-shared#0",
+        kinds: "CurveShape:Radius,TrimShape:Sharp",
+        row: "PF13050",
+        under: None,
+    },
+    Known {
+        case: "booleans:booleans/38456-ball-in-a-coil-that-touches-it-shared#1",
+        kinds: "CurveShape:Radius,TrimShape:Sharp",
+        row: "PF13050",
+        under: None,
+    },
     // Inherited from the operand (the pin test's input): b0 holds the same findings (two
     // cubes written with two vertices at the corner they touch); the union leaves it as the
     // pin does, 12/24/16 (ruled 12-09, PF2249 closed this way; look_from for Booleans is PF2505).

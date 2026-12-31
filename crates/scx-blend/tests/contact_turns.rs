@@ -12,7 +12,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, Located, Locus, Origin};
 use scx_check::Scope;
-use scx_make::loft::{self, Loft, loft};
+use scx_make::loft::{self, Loft, LoftRules, loft};
 use scx_make::{Span, extrude_joined};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -123,7 +123,9 @@ fn bar(top: Top, angle: f64) -> Brep {
     };
     let whole = with_cx(Proofs::Sample, |cx| {
         let s = |x| loft::Section::new(at(x), segs.clone()).with_joins(joins.clone());
-        loft(&[s(-20.0), s(20.0)], &Loft::new(), cx).unwrap().body
+        loft(&[s(-20.0), s(20.0)], &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
     });
     let slope = fmath::tan(angle.to_radians());
     let q = |x: f64, y: f64| Point2::new(x, y);

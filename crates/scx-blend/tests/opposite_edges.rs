@@ -25,7 +25,7 @@ use scx_blend::{
 use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section as LoftSection, loft};
+use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::fmath::{cos, sin};
@@ -48,7 +48,11 @@ fn part(turn: f64) -> (Brep, [f64; 3]) {
         LoftSection::new(frame([0.0; 3], UP, X), polygon(&base)),
         LoftSection::new(frame([0.0, 0.0, 12.0], UP, X), polygon(&top)),
     ];
-    let above = with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body);
+    let above = with_cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    });
     let body = union(&block([-10.0, -10.0, -10.0], [20.0, 20.0, 10.0]), &above);
     let middle = [0.5 * (10.0 + top[2][0]), 0.5 * (10.0 + top[2][1]), 6.0];
     (body, middle)

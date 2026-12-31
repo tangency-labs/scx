@@ -60,6 +60,7 @@ pub fn matched_sections(
     rails: &[NurbsCurve<3>],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<MatchedSection>, MakeError> {
+    how.rules.check()?;
     let to = Holds {
         apex: None,
         connectors: &how.connectors,

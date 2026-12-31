@@ -2965,6 +2965,18 @@ impl Blend {
         side: Approach,
         over: Result<Over, station::Miss>,
     ) -> Result<RailKnot, RailError> {
+        self.knot_with_fourth(s, side, over, None)
+    }
+
+    /// The same point solve with an optional fourth-order bound for an
+    /// entire family. Always enclose the tangent at the new point itself.
+    pub(super) fn knot_with_fourth(
+        &self,
+        s: &Station,
+        side: Approach,
+        over: Result<Over, station::Miss>,
+        shared: Option<[f64; 4]>,
+    ) -> Result<RailKnot, RailError> {
         let t = s.t();
         let x = station_x(s);
         let ts = Ivl::from(t);
@@ -2972,12 +2984,12 @@ impl Blend {
             station::Miss::KnotLine => RailError::KnotLine { t: [t, t] },
             station::Miss::NoBox => RailError::NoBox { t: [t, t] },
         })?;
-        let c = feet_coefficients(self, ts, x, &ov, side, FOURTH + 1).map_err(|_| {
-            RailError::NoSeries {
+        let order = if shared.is_some() { 2 } else { FOURTH + 1 };
+        let c =
+            feet_coefficients(self, ts, x, &ov, side, order).map_err(|_| RailError::NoSeries {
                 t: [t, t],
                 past: false,
-            }
-        })?;
+            })?;
         let coef = |i: usize, k: usize| -> Ivl {
             c.get(i)
                 .and_then(|r| r.get(k))
@@ -2986,7 +2998,7 @@ impl Blend {
         };
         let xe: [Ivl; 4] = core::array::from_fn(|i| coef(i, 0));
         let dxe: [Ivl; 4] = core::array::from_fn(|i| coef(i, 1));
-        let fourth: [f64; 4] = core::array::from_fn(|i| coef(i, FOURTH).mag());
+        let fourth = shared.unwrap_or_else(|| core::array::from_fn(|i| coef(i, FOURTH).mag()));
         let finite =
             xe.iter().chain(&dxe).all(|v| v.is_finite()) && fourth.iter().all(|v| v.is_finite());
         if !finite {
@@ -3681,7 +3693,7 @@ impl Blend {
     /// is sampled ([`Blend::rail_knot_sampled`]) and for a chamfer held along its sections
     /// ([`Blend::held_along`], row `PF6732`), which [`Blend::rail_span_sampled`] spans.
     pub fn rail_span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, RailError> {
-        self.span_by(a, b, None)
+        self.span_by(a, b, None, None)
     }
 
     /// [`Blend::rail_span`] for a span with one end at `joint`'s parameter: the span's
@@ -3702,14 +3714,17 @@ impl Blend {
         if !(a.t() == joint.t || b.t() == joint.t) {
             return Err(RailError::KnotLine { t: [a.t(), b.t()] });
         }
-        self.span_by(a, b, Some(joint))
+        self.span_by(a, b, Some(joint), None)
     }
 
-    fn span_by(
+    /// A prepared proof may only be supplied by [`super::RadiusKnots::span`] for
+    /// its own two certified endpoints on this very constant-radius blend.
+    pub(super) fn span_by(
         &self,
         a: &RailKnot,
         b: &RailKnot,
         joint: Option<&JointEnd>,
+        prepared: Option<&super::RadiusKnots<'_>>,
     ) -> Result<RailSpan, RailError> {
         let t = [a.t(), b.t()];
         if !(a.t() < b.t() && b.t().is_finite() && a.t().is_finite()) {
@@ -3787,17 +3802,32 @@ impl Blend {
             )
         });
         let held = RailKnot::held_between(a, b);
-        let ov = match station::over_box_met(self, ts, mid, radius, held) {
-            Ok(ov) => ov,
-            Err(miss) => {
-                return Err(
-                    if miss == station::Miss::KnotLine || self.crosses(xa, xb, mid) {
-                        RailError::KnotLine { t }
-                    } else {
-                        RailError::NoBox { t }
-                    },
-                );
+        let local;
+        let ov = if let Some(family) = prepared {
+            let (over, _, run) = family.proof();
+            // Use the same support pieces throughout. Both endpoint
+            // stations must still pass the ordinary branch test below.
+            if joint.is_some()
+                || !(run.lo <= ts.lo && ts.hi <= run.hi)
+                || !breaks::within(mid.map(Ivl::from), over.region)
+            {
+                return Err(RailError::NoBox { t });
             }
+            over
+        } else {
+            local = match station::over_box_met(self, ts, mid, radius, held) {
+                Ok(ov) => ov,
+                Err(miss) => {
+                    return Err(
+                        if miss == station::Miss::KnotLine || self.crosses(xa, xb, mid) {
+                            RailError::KnotLine { t }
+                        } else {
+                            RailError::NoBox { t }
+                        },
+                    );
+                }
+            };
+            &local
         };
         // the ends' stations on the run's branch: each proved inside the box the run's
         // test ran on, where the run's system has one root (its tight enclosure `root` can
@@ -3805,33 +3835,40 @@ impl Blend {
         if !(breaks::within(aproved, ov.region) && breaks::within(bproved, ov.region)) {
             return Err(RailError::Branch { t });
         }
-        let c =
-            feet_coefficients(self, ts, mid, &ov, Approach::Above, FOURTH + 1).map_err(|why| {
-                let past = match why {
-                    Unenclosed::Normal(i) => self.supports().get(i).is_some_and(|sup| {
-                        let r = |k: usize| at4i(ov.region, 2 * i + k);
-                        breaks::past_domain(sup.surface(), r(0), r(1))
-                    }),
-                    Unenclosed::Other => false,
-                };
-                RailError::NoSeries { t, past }
-            })?;
-        if let Some(j) = joint {
-            let rate = c
-                .get(j.index)
-                .and_then(|r| r.get(1))
-                .copied()
-                .unwrap_or_else(Ivl::whole);
-            if !(j.sign * rate.lo > 0.0 && j.sign * rate.hi > 0.0) {
-                return Err(RailError::KnotLine { t });
+        let fourth = if let Some(family) = prepared {
+            family.proof().1
+        } else {
+            let c = feet_coefficients(self, ts, mid, ov, Approach::Above, FOURTH + 1).map_err(
+                |why| {
+                    let past = match why {
+                        Unenclosed::Normal(i) => self.supports().get(i).is_some_and(|sup| {
+                            let r = |k: usize| at4i(ov.region, 2 * i + k);
+                            breaks::past_domain(sup.surface(), r(0), r(1))
+                        }),
+                        Unenclosed::Other => false,
+                    };
+                    RailError::NoSeries { t, past }
+                },
+            )?;
+            if let Some(j) = joint {
+                let rate = c
+                    .get(j.index)
+                    .and_then(|r| r.get(1))
+                    .copied()
+                    .unwrap_or_else(Ivl::whole);
+                if !(j.sign * rate.lo > 0.0 && j.sign * rate.hi > 0.0) {
+                    return Err(RailError::KnotLine { t });
+                }
             }
-        }
+            core::array::from_fn(|i| {
+                c.get(i)
+                    .and_then(|r| r.get(FOURTH))
+                    .map_or(f64::INFINITY, |v| v.mag())
+            })
+        };
         let h4 = (hi.sqr().sqr() / Ivl::from(16.0)).hi;
         let deviation: [f64; 4] = core::array::from_fn(|i| {
-            let x4 = c
-                .get(i)
-                .and_then(|r| r.get(FOURTH))
-                .map_or(f64::INFINITY, |v| v.mag());
+            let x4 = at4(fourth, i);
             let series = Ivl::from(at4(gap, i)) + Ivl::from(h4) * Ivl::from(x4);
             // the exact foot stays in the box proved over the span, and the stored cubic among
             // its coefficients, so neither leaves the box that holds both (row PF10326). Between
@@ -3866,7 +3903,7 @@ impl Blend {
             return Err(RailError::NoSeries { t, past: false });
         }
 
-        let (cells, bound) = self.cells_and_bound(&ov, mid, homes, deviation, t)?;
+        let (cells, bound) = self.cells_and_bound(ov, mid, homes, deviation, t)?;
         let ctrl = |j: usize| -> [Point2; 4] {
             stored.map(|s| Point2::new(at4(s, 2 * j), at4(s, 2 * j + 1)))
         };

@@ -608,8 +608,8 @@ impl Search<'_, '_> {
                 + big(p1.to_vec())
                     .max(big(t1))
                     .max(big(p2.to_vec()).max(big(t2)))
-                    .max(m.t[0])
-                    .max(m.t[1]));
+                    .max(m.t[0].abs())
+                    .max(m.t[1].abs()));
         if m.gap < scaled {
             return true;
         }
@@ -1251,5 +1251,183 @@ mod tests {
         for q in [p(1.5, 0.0), p(1.75, 0.5), p(2.0, 0.6), p(2.0, 1.0)] {
             assert!(b.contains_point(q, 1e-12), "{q:?}");
         }
+    }
+
+    #[test]
+    fn kept_by_filter_scales_tolerance_symmetrically_for_negative_parameters() {
+        let make = |k0: f64, k1: f64| {
+            let a = Curve::Nurbs(Arc::new(
+                NurbsCurve::new(
+                    KnotVector::new(1, vec![k0, k0, k1, k1]).unwrap(),
+                    vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                    None,
+                )
+                .unwrap(),
+            ));
+            let b = Curve::Nurbs(Arc::new(
+                NurbsCurve::new(
+                    KnotVector::new(1, vec![k0, k0, k1, k1]).unwrap(),
+                    vec![[1.0 + 5e-8, 0.0, 0.0], [2.0 + 5e-8, 0.0, 0.0]],
+                    None,
+                )
+                .unwrap(),
+            ));
+            (a, b)
+        };
+        let check = |k0: f64, k1: f64| {
+            let (a, b) = make(k0, k1);
+            let dom = e(k0, k1);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let search = Search {
+                c: [Ranged::new(&a, dom, 1e-5), Ranged::new(&b, dom, 1e-5)],
+                reach: 1e-5,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let s1 = super::Span {
+                ivl: dom,
+                start: a.point(k0),
+                end: a.point(k1),
+                joins: [Join::Smooth, Join::Smooth],
+            };
+            let s2 = super::Span {
+                ivl: dom,
+                start: b.point(k0),
+                end: b.point(k1),
+                joins: [Join::Smooth, Join::Smooth],
+            };
+            // gap = 5e-8 along +x (not orthogonal to tangents, smooth ends): kept iff m.gap < scaled
+            search.kept_by_filter(
+                Pair {
+                    t: [k1, k0],
+                    gap: 5e-8,
+                },
+                &s1,
+                &s2,
+            )
+        };
+        assert!(check(1e5, 1e5 + 1.0));
+        assert!(check(-1e5 - 1.0, -1e5));
+    }
+
+    #[test]
+    fn kept_by_filter_handles_smooth_ends_orthogonal_misses_and_corners() {
+        let seg = |p0: [f64; 3], p1: [f64; 3]| {
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(
+                    KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                    vec![p0, p1],
+                    None,
+                )
+                .unwrap(),
+            ))
+        };
+        let dom = e(0.0, 1.0);
+        let span = |c: &Curve, joins: [Join; 2]| super::Span {
+            ivl: dom,
+            start: c.point(0.0),
+            end: c.point(1.0),
+            joins,
+        };
+        let eval = |a: &Curve, b: &Curve, t: [f64; 2], j1: [Join; 2], j2: [Join; 2]| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let search = Search {
+                c: [Ranged::new(a, dom, 1e-3), Ranged::new(b, dom, 1e-3)],
+                reach: 1e-3,
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let gap = a.point(t[0]).distance(b.point(t[1]));
+            search.kept_by_filter(Pair { t, gap }, &span(a, j1), &span(b, j2))
+        };
+
+        // 1. Orthogonal skew nearest approach in interior of both spans -> kept
+        let x_line = seg([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let y_line = seg([0.5, -0.5, 1e-4], [0.5, 0.5, 1e-4]);
+        assert!(eval(
+            &x_line,
+            &y_line,
+            [0.5, 0.5],
+            [Join::Smooth; 2],
+            [Join::Smooth; 2]
+        ));
+
+        // 2. Non-orthogonal miss in interior of both spans -> dropped
+        assert!(!eval(
+            &x_line,
+            &y_line,
+            [0.2, 0.5],
+            [Join::Smooth; 2],
+            [Join::Smooth; 2]
+        ));
+
+        // 3. Smooth end of span 1 where next span approaches closer (u1.dot(gap) > limit) -> dropped
+        let ahead = seg([1.0 + 1e-4, 0.0, 0.0], [1.0 + 1e-4, 1.0, 0.0]);
+        assert!(!eval(
+            &x_line,
+            &ahead,
+            [1.0, 0.0],
+            [Join::Gap, Join::Smooth],
+            [Join::Gap; 2]
+        ));
+        // Same geometry at a real curve end (Join::Gap) -> kept
+        assert!(eval(
+            &x_line,
+            &ahead,
+            [1.0, 0.0],
+            [Join::Gap, Join::Gap],
+            [Join::Gap; 2]
+        ));
+
+        // 4. Smooth start of span 2 where previous span approaches closer (u2.dot(gap) < -limit) -> dropped
+        let before = seg([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let past = seg([1e-4, 0.5, 0.0], [1.0 + 1e-4, 0.5, 0.0]);
+        assert!(!eval(
+            &before,
+            &past,
+            [0.5, 0.0],
+            [Join::Gap; 2],
+            [Join::Smooth, Join::Gap]
+        ));
+        // Same at a Corner join -> kept
+        assert!(eval(
+            &before,
+            &past,
+            [0.5, 0.0],
+            [Join::Gap; 2],
+            [Join::Corner, Join::Gap]
+        ));
+
+        // 5. Diagonal combined-direction drops when gap is nearly orthogonal to u1 (u1.dot(gap) = 0)
+        // but (-u2 - u1).dot(gap) < -limit: span 1 at smooth end (u1 = +x), span 2 at end (u2 = +y),
+        // gap = (0, +1e-4, 0) -> u1.dot(gap) = 0, (-u2 - u1).dot(gap) = -1e-4 < -1e-6 -> dropped
+        let vert = seg([1.0, -1.0, 0.0], [1.0, 1e-4, 0.0]);
+        assert!(!eval(
+            &x_line,
+            &vert,
+            [1.0, 1.0],
+            [Join::Gap, Join::Smooth],
+            [Join::Gap, Join::Gap]
+        ));
+        // Smooth start of span 2 (u2 = -y) with gap = (0, +1e-4, 0) -> (u2 - u1).dot(gap) = -1e-4 -> dropped
+        let vert_up = seg([1.0, 1e-4, 0.0], [1.0, 1.0, 0.0]);
+        assert!(!eval(
+            &x_line,
+            &vert_up,
+            [1.0, 0.0],
+            [Join::Gap, Join::Smooth],
+            [Join::Smooth, Join::Gap]
+        ));
+        // Symmetric on span 2 smooth end (u2 = +x), span 1 at end (u1 = +y), gap = (0, -1e-4, 0)
+        // -> u2.dot(gap) = 0, (u2 + u1).dot(gap) = -1e-4 < -1e-6 -> dropped
+        let up_end = seg([1.0, -1.0, 0.0], [1.0, 1e-4, 0.0]);
+        let right_end = seg([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(!eval(
+            &up_end,
+            &right_end,
+            [1.0, 1.0],
+            [Join::Gap; 2],
+            [Join::Gap, Join::Smooth]
+        ));
     }
 }

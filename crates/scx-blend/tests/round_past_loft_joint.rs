@@ -12,7 +12,7 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_planar::Segment;
 
 use crate::sc::{edges_at, frame, p2, round, vol, with_cx};
@@ -30,7 +30,7 @@ fn lofted(ends: [(f64, [[f64; 2]; 4]); 2]) -> Brep {
             sides,
         )
     });
-    with_cx(|cx| loft(&sections, &Loft::new(), cx))
+    with_cx(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx))
         .unwrap()
         .body
 }

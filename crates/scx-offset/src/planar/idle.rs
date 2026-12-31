@@ -542,6 +542,7 @@ mod tests {
             joined: BTreeMap::new(),
             welded: None,
             fronts: BTreeSet::new(),
+            unread: BTreeMap::new(),
             stood: None,
             swept: Vec::new(),
             ways: Vec::new(),

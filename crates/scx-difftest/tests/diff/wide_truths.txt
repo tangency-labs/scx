@@ -433,6 +433,8 @@
 3850-hole-through-wall-after-cross-cut
 3862-coil-square-wire-outside-the-diameter
 3868-chamfer-concave-edge-adds-material
+38858-offset-face-side-past-the-rounded-foot-of-a-boss-on-top bounded
+38858-offset-face-top-past-a-rounded-edge-of-a-boss-on-the-side bounded
 3897-sweep-ring-along-a-short-arc-joined-to-a-collar
 391-deboss-text-on-flange-of-filleted-shelled-body
 3914-sketch-on-top-face-of-threaded-rounded-block

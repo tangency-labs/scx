@@ -203,6 +203,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", pinched: []"),
     ("opts", ", max_scan_points: None"),
     ("opts", ", tessellated_edges: WiresAndSets"),
+    ("opts", ", numbering: File"),
     ("opts", ", net_goal: Approx"),
     ("opts", ", wedges: []"),
 ];
@@ -1435,6 +1436,9 @@ mod tests {
         opts.max_scan_points = Some(8);
         assert!(old.same_debug("opts", &opts).is_err());
         opts.max_scan_points = None;
+        opts.numbering = scx_step::Numbering::V0_8;
+        assert!(old.same_debug("opts", &opts).is_err());
+        opts.numbering = scx_step::Numbering::File;
         opts.closed_models = scx_step::ClosedModels::Surfaces;
         assert!(old.same_debug("opts", &opts).is_err());
     }

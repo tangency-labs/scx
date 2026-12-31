@@ -51,7 +51,7 @@ use crate::clip::Omissions;
 use crate::error::HlrError;
 use crate::outline::{Faces, net_owed};
 use crate::project::{
-    Drawn, Lens, NoImage, Piece, chorded, finer, flush, meet, point_segment, segment_gap,
+    Drawn, Lens, NoImage, Piece, chorded, finer, flush, hull, meet, point_segment, segment_gap,
 };
 use crate::scene::Scene;
 use crate::silhouette::{OnFace, SilhouetteCurve, Undecided, Unsupported, of_body_omitting, rims};
@@ -855,13 +855,7 @@ fn sub_chords(
     depth: u32,
     out: &mut Vec<(Point2, Point2, f64)>,
 ) {
-    let hull = [
-        start.x.min(apex.x).min(end.x),
-        start.y.min(apex.y).min(end.y),
-        start.x.max(apex.x).max(end.x),
-        start.y.max(apex.y).max(end.y),
-    ];
-    if !meet(&hull, near, 0.0) {
+    if !meet(&hull([start, apex, end]), near, 0.0) {
         return;
     }
     let height = point_line(apex, start, end);
@@ -872,14 +866,20 @@ fn sub_chords(
         }
         return;
     }
-    // halving a rational quadratic: the middle, the new apexes, their weight
-    let mid = (start.to_vec() + apex.to_vec() * (2.0 * w) + end.to_vec()) / (2.0 + 2.0 * w);
-    let left = (start.to_vec() + apex.to_vec() * w) / (1.0 + w);
-    let right = (apex.to_vec() * w + end.to_vec()) / (1.0 + w);
-    let half = (0.5 * (1.0 + w)).sqrt();
-    let (mid, left, right) = (mid.to_point(), left.to_point(), right.to_point());
+    let (mid, left, right, half) = halve(start, apex, end, w);
     sub_chords(start, left, mid, half, r, near, depth + 1, out);
     sub_chords(mid, right, end, half, r, near, depth + 1, out);
+}
+
+/// The conic arc `start, apex, end` of apex weight `w` cut at its middle: that point, the
+/// apexes of the first and the second half, and the weight both have.
+fn halve(start: Point2, apex: Point2, end: Point2, w: f64) -> (Point2, Point2, Point2, f64) {
+    let [start, apex, end] = [start, apex, end].map(Point2::to_vec);
+    let mid = (start + apex * (2.0 * w) + end) / (2.0 + 2.0 * w);
+    let left = (start + apex * w) / (1.0 + w);
+    let right = (apex * w + end) / (1.0 + w);
+    let half = (0.5 * (1.0 + w)).sqrt();
+    (mid.to_point(), left.to_point(), right.to_point(), half)
 }
 
 /// The part `[s0, s1]` of the conic arc `p` (start, apex, end) of apex weight `w`, as one
@@ -2638,24 +2638,11 @@ fn joined(item: &mut Item, at: [f64; 2], ends: [Point3; 2], lens: &Lens) {
 
 /// The image box of a box under `lens`, and its nearest depth.
 fn box_image(lens: &Lens, b: &scx_num::extent3d::Extent3d) -> ([f64; 4], f64, f64) {
-    let mut bounds = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    let mut near = f64::INFINITY;
-    let mut far = f64::NEG_INFINITY;
-    for c in b.corners() {
-        let (p, d) = lens.image(c);
-        bounds[0] = bounds[0].min(p.x);
-        bounds[1] = bounds[1].min(p.y);
-        bounds[2] = bounds[2].max(p.x);
-        bounds[3] = bounds[3].max(p.y);
-        near = near.min(d);
-        far = far.max(d);
-    }
-    (bounds, near, far)
+    let seen = b.corners().map(|c| lens.image(c));
+    let (near, far) = (seen.iter()).fold((f64::INFINITY, f64::NEG_INFINITY), |(near, far), s| {
+        (near.min(s.1), far.max(s.1))
+    });
+    (hull(seen.map(|(p, _)| p)), near, far)
 }
 
 /// How far a NURBS surface lies from an extrusion along `dir`, when its net is one: in one
@@ -3409,6 +3396,28 @@ mod tests {
         let mid = (p0.to_vec() + p1.to_vec() * (2.0 * w) + p2.to_vec()) / (2.0 + 2.0 * w);
         assert!((mid.dot(mid).sqrt() - 5.0).abs() < 1e-12);
         assert!((p0.to_vec().dot(p0.to_vec()).sqrt() - 5.0).abs() < 1e-12);
+    }
+
+    /// The halves of a conic's arc are its parts up to the middle parameter and from it on.
+    #[test]
+    fn a_conic_is_halved_at_its_middle_parameter() {
+        let [start, apex, end] = [[1.0, 2.0], [7.0, 5.0], [4.0, -3.0]].map(Point2::from_array);
+        for w in [0.2, 1.0, 3.0] {
+            let (mid, left, right, half) = halve(start, apex, end, w);
+            let part = |s0, s1| conic_part([start, apex, end], w, s0, s1).unwrap();
+            for (got, want) in [
+                ((start, left, mid, half), part(0.0, 0.5)),
+                ((mid, right, end, half), part(0.5, 1.0)),
+            ] {
+                for (p, q) in [(got.0, want.0), (got.1, want.1), (got.2, want.2)] {
+                    assert!(p.distance(q) < 1e-14 * 32.0, "{w}: {got:?} {want:?}");
+                }
+                assert!(
+                    (got.3 - want.3).abs() < 1e-15 * 32.0,
+                    "{w}: {got:?} {want:?}"
+                );
+            }
+        }
     }
 
     /// PF1870: a chord of a curve lying on an exact circle's arc, within the zone, is not

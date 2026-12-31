@@ -105,23 +105,22 @@ pub(crate) fn join(knots: &[f64], degree: usize, lines: &[Line]) -> Option<Joine
     if found.is_empty() {
         return None;
     }
-    let (mut knots, mut lines) = (knots.to_vec(), lines.to_vec());
+    // One pass from the first break: `from` is the first line, and the first knot, not yet taken.
+    let mut from = 0;
+    let (mut new_knots, mut new_lines) = (Vec::new(), Vec::<Line>::new());
     let (mut gap, mut weights) = (0.0_f64, 0.0_f64);
-    // From the last, so the earlier indices still hold.
-    for &(s, run) in found.iter().rev() {
-        let unsupported = run - (degree + 1);
-        if unsupported > 0 {
-            lines.get(s..s + unsupported)?;
-            lines.drain(s..s + unsupported);
-            knots.drain(s..s + unsupported);
-        }
-        let left = s.checked_sub(1)?;
-        let right = lines.get(s)?.clone();
-        let line = lines.get_mut(left)?;
+    for &(s, run) in &found {
+        new_lines.extend_from_slice(lines.get(from..s)?);
+        new_knots.extend_from_slice(knots.get(from..s)?);
+        // The lines without support, and as many knot copies, are left out.
+        let right_at = s + (run - (degree + 1));
+        let right = lines.get(right_at)?;
+        // Two breaks have `degree + 1` lines between them, so it is this break's own.
+        let line = new_lines.last_mut()?;
         if line.len() != right.len() {
             return None;
         }
-        for (a, b) in line.iter_mut().zip(&right) {
+        for (a, b) in line.iter_mut().zip(right) {
             let (pa, pb) = (point(a), point(b));
             gap = gap.max(distance(pa, pb));
             weights = weights.max((a[3] - b[3]).abs());
@@ -132,12 +131,13 @@ pub(crate) fn join(knots: &[f64], degree: usize, lines: &[Line]) -> Option<Joine
                 0.5 * (a[3] + b[3]),
             ];
         }
-        lines.remove(s);
-        knots.remove(s);
+        from = right_at + 1;
     }
+    new_lines.extend_from_slice(lines.get(from..)?);
+    new_knots.extend_from_slice(knots.get(from..)?);
     Some(Joined {
-        knots,
-        lines,
+        knots: new_knots,
+        lines: new_lines,
         count: found.len(),
         gap,
         weights,
@@ -248,6 +248,39 @@ mod tests {
         assert_eq!(j.gap, 2e-6);
         assert_eq!(j.lines.len(), 5);
         assert_eq!(j.lines.get(2), Some(&line([1., 1e-6, 0.])));
+    }
+
+    #[test]
+    fn many_breaks_join_each_with_its_own_lines() {
+        // Linear pieces [i, i + 1], each written with its own two ends; every third joint has a
+        // line without support besides, and every fifth is 2e-6 wide.
+        const PIECES: u32 = 200_000;
+        let (mut knots, mut lines) = (vec![0.0], Vec::new());
+        let (mut joined_knots, mut joined_lines) = (vec![0.0], Vec::new());
+        for i in 0..=PIECES {
+            let x = f64::from(i);
+            let inside = 0 < i && i < PIECES;
+            let wide = if inside && i % 5 == 0 { 2e-6 } else { 0.0 };
+            knots.push(x);
+            lines.push(line([x, 0., 0.]));
+            if inside {
+                knots.push(x);
+                if i % 3 == 0 {
+                    knots.push(x);
+                    lines.push(line([x, 7., 7.]));
+                }
+                lines.push(line([x, wide, 0.]));
+            }
+            joined_knots.push(x);
+            joined_lines.push(line([x, 0.5 * wide, 0.]));
+        }
+        knots.push(f64::from(PIECES));
+        joined_knots.push(f64::from(PIECES));
+        let j = join(&knots, 1, &lines).unwrap();
+        assert_eq!(j.count, PIECES as usize - 1);
+        assert_eq!((j.gap, j.weights), (2e-6, 0.0));
+        assert_eq!(j.knots, joined_knots);
+        assert_eq!(j.lines, joined_lines);
     }
 
     #[test]

@@ -11,7 +11,7 @@
 use core::f64::consts::PI;
 use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings, WarningKind};
-use scx_make::loft::{Loft, LoftFaces, Section, loft, loft_to_point_tangent};
+use scx_make::loft::{Loft, LoftFaces, LoftRules, Section, loft, loft_to_point_tangent};
 use scx_make::{Made, Record};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -100,7 +100,7 @@ fn a_circle_loft_carries_its_walls_read_smooth_on_the_returned_body() {
             Section::new(level(z), vec![c])
         })
         .collect();
-    for m in both(|cx| loft(&sections, &Loft::new(), cx).unwrap()) {
+    for m in both(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx).unwrap()) {
         sound(&m);
         assert_eq!(m.faces.walls.len(), 1);
         let v = volume(&m);
@@ -133,7 +133,7 @@ fn a_square_loft_owes_only_its_fold_check() {
         (vec![0.0, 5.0, 10.0], vec![]),
     ] {
         let sections = at(&zs);
-        for m in both(|cx| loft(&sections, &Loft::new(), cx).unwrap()) {
+        for m in both(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx).unwrap()) {
             sound(&m);
             let v = volume(&m);
             assert!((v - 1000.0).abs() <= 1e-9 * v, "{v}");

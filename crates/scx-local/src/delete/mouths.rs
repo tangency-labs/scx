@@ -489,8 +489,7 @@ fn cylinder_walls(
             continue;
         }
         let Some(over) = face.uv_box() else { continue };
-        let found = recognize(face.surface(), &over, zone, work.budget, work.stop)
-            .map_err(LocalDefect::Surface)?
+        let found = recognize(face.surface(), &over, zone, work.budget, work.stop)?
             .filter(|r| r.side_holds(over, || face.uv_enclosure()));
         if let Some(found) = found
             && let s @ Surface::Cylinder(_) = found.surface

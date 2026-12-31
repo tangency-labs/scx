@@ -37,8 +37,8 @@
 //! With `2 h` the angle between the `u_i`, `cos^2 h = cos^2 a + c^2 sin^2 a` is rational in the
 //! seam's parameter where `cos h` is not, so the arc is written with the weights
 //! `[1, cos^2 h, cos^2 h]`: a rational net of degree `(2, 6)`, exact. The pin's patch on the same
-//! boundary, a rational biquadratic, is no ball's: at `r = 0.4 R` up to 0.4 per cent of `R` inside it at a right
-//! angle and 1.6 per cent at a turn of 120 degrees (bug:pin-tight-corner-not-a-ball).
+//! boundary, a rational biquadratic until its #42251, was no ball's: at `r = 0.4 R` up to 0.4 per cent of `R`
+//! inside it at a right angle and 1.6 per cent at a turn of 120 degrees.
 //!
 //! **Where it applies** ([`bridge_at`]): the pin's `derive_from_supports` and
 //! `detect_bridge_for_solver` checks, read off the body: the arc is a circle edge between a

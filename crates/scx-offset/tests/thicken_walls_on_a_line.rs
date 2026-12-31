@@ -8,18 +8,24 @@
 
 use core::f64::consts::FRAC_PI_2;
 
+use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_check::{Class, Scope, check};
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{atan2, cos, sin, tan};
 use scx_num::vector3d::Point3;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_offset::{OffsetError, OffsetUnsupported, SharedWhy, SheetWhy, Thicken};
 use scx_planar::Region;
+use scx_surface::Surface;
 
 use crate::blunt_end::with;
 use crate::sc_b11::{frame, mm, polygon, solid_shells, vol, with_cx};
 use crate::thicken_mixed::flat;
 use crate::thicken_shared_edge::{BOTH, arc, both, made, rect, stitched};
+use crate::touching_hollows::splined;
 
 type P = [f64; 2];
 
@@ -90,35 +96,37 @@ fn joined(rest: &[[Vec<P>; 2]], on: Option<&[P]>) -> f64 {
     sum
 }
 
+/// The two walls of the bend `pair` between `lo` and `hi` from the sheet, inside positive.
+fn mitred(walls: &[Wall], [i, j]: [usize; 2], [lo, hi]: [f64; 2]) -> [Vec<P>; 2] {
+    [(i, j), (j, i)].map(|(a, b)| {
+        let ((from, long), (to, _)) = (walls[a], walls[b]);
+        // from this wall to the other, the short way
+        let mut open = (to - from).rem_euclid(360.0);
+        if open > 180.0 {
+            open -= 360.0;
+        }
+        let d = dir(from);
+        let n = dir(from + 90.0_f64.copysign(open));
+        let back = 1.0 / tan(open.abs().to_radians() / 2.0);
+        let at = |along: f64, up: f64| [d[0] * along + n[0] * up, d[1] * along + n[1] * up];
+        let mut p = vec![
+            at(lo * back, lo),
+            at(long, lo),
+            at(long, hi),
+            at(hi * back, hi),
+        ];
+        if area(&p) < 0.0 {
+            p.reverse();
+        }
+        p
+    })
+}
+
 /// The area of the bends' walls between `lo` and `hi` from the sheet, inside positive: `pairs` names
 /// the walls of each.
 fn section(walls: &[Wall], pairs: &[[usize; 2]], [lo, hi]: [f64; 2]) -> f64 {
-    let figures: Vec<[Vec<P>; 2]> = pairs
-        .iter()
-        .map(|&[i, j]| {
-            [(i, j), (j, i)].map(|(a, b)| {
-                let ((from, long), (to, _)) = (walls[a], walls[b]);
-                // from this wall to the other, the short way
-                let mut open = (to - from).rem_euclid(360.0);
-                if open > 180.0 {
-                    open -= 360.0;
-                }
-                let d = dir(from);
-                let n = dir(from + 90.0_f64.copysign(open));
-                let back = 1.0 / tan(open.abs().to_radians() / 2.0);
-                let at = |along: f64, up: f64| [d[0] * along + n[0] * up, d[1] * along + n[1] * up];
-                let mut p = vec![
-                    at(lo * back, lo),
-                    at(long, lo),
-                    at(long, hi),
-                    at(hi * back, hi),
-                ];
-                if area(&p) < 0.0 {
-                    p.reverse();
-                }
-                p
-            })
-        })
+    let figures: Vec<[Vec<P>; 2]> = (pairs.iter())
+        .map(|&pair| mitred(walls, pair, [lo, hi]))
         .collect();
     joined(&figures, None)
 }
@@ -536,14 +544,14 @@ fn walls_that_do_not_pair_are_refused_by_name() {
         (
             &[0.0, 100.0, 220.0][..],
             level,
-            None,
-            Some(SharedWhy::NoneRunsOn),
+            Some(Thicken::Out(mm(0.5))),
+            Some(SharedWhy::SideNotSaid),
         ),
         (
             &[0.0, 70.0, 140.0, 215.0, 290.0],
             level,
-            None,
-            Some(SharedWhy::NoneRunsOn),
+            Some(Thicken::Out(mm(0.5))),
+            Some(SharedWhy::SideNotSaid),
         ),
         // 60 + 120 and 90 + 90, and as far from that as the angle tolerance and past it
         (
@@ -582,8 +590,8 @@ fn walls_that_do_not_pair_are_refused_by_name() {
         (
             &[0.0, 80.0, 170.0, 230.0],
             &[8.0, 5.0, 8.0, 8.0],
-            None,
-            Some(SharedWhy::NoneRunsOn),
+            Some(Thicken::Out(mm(0.5))),
+            Some(SharedWhy::SideNotSaid),
         ),
     ] {
         let sheet = fan(at, high);
@@ -615,6 +623,249 @@ fn a_twisted_wall_that_pairs_two_ways_is_not_clear() {
         let sheet = stitched(&all.cloned().collect::<Vec<_>>());
         for (how, _) in ways(0.5) {
             assert_eq!(why(&sheet, how), Some(SharedWhy::Unclear), "{order:?}");
+        }
+    }
+}
+
+/// A wall `half` to each side of its sheet with a square end at the line, in two halves.
+fn stands((deg, long): Wall, half: f64) -> [Vec<P>; 2] {
+    let (d, n) = (dir(deg), dir(deg + 90.0));
+    let at = |along: f64, up: f64| [d[0] * along + n[0] * up, d[1] * along + n[1] * up];
+    [[-half, 0.0], [0.0, half]]
+        .map(|[lo, hi]| vec![at(0.0, lo), at(long, lo), at(long, hi), at(0.0, hi)])
+}
+
+/// Three and five walls on one line, none running on: each with a square end on the line, but the two
+/// more than a half turn apart, which are a bend. The section is by hand, in every order.
+#[test]
+fn an_odd_number_of_walls_stand_on_their_line() {
+    let high = 8.0;
+    for (at, bend) in [
+        (&[0.0, 120.0, 240.0][..], None),
+        (&[0.0, 100.0, 220.0], None),
+        (&[0.0, 70.0, 140.0, 215.0, 290.0], None),
+        (&[0.0, 80.0, 170.0], Some([2, 0])),
+        (&[0.0, 30.0, 75.0], Some([2, 0])),
+        (&[0.0, 40.0, 85.0, 120.0, 165.0], Some([4, 0])),
+    ] {
+        let walls: Vec<Wall> = (at.iter().zip([12.0, 15.0, 13.0, 14.0, 11.0]))
+            .map(|(&a, long)| (a, long))
+            .collect();
+        let n = walls.len();
+        for half in [0.25, 1.0] {
+            let mut figures: Vec<[Vec<P>; 2]> = Vec::new();
+            for (k, &w) in walls.iter().enumerate() {
+                if bend.is_none_or(|b| !b.contains(&k)) {
+                    figures.push(stands(w, half));
+                }
+            }
+            figures.extend(bend.map(|b| mitred(&walls, b, [-half, half])));
+            let right = high * joined(&figures, None);
+            if at == [0.0, 120.0, 240.0] {
+                let by_hand = high * (2.0 * half * 40.0 - half * half * 3f64.sqrt());
+                assert!((right - by_hand).abs() < 1e-9, "{right} {by_hand}");
+            }
+            let all = orders(n);
+            // every order of three, a few of five
+            for order in all.iter().step_by(all.len().div_ceil(6)) {
+                let sheet = sheet(&walls, order, high);
+                for proofs in BOTH {
+                    let name = format!("{at:?} {half} {order:?} {proofs:?}");
+                    let done = made(&sheet, both(half), proofs)
+                        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                    let b = &done.body;
+                    let report = with(proofs, |cx| check(b, cx, Scope::Full).unwrap());
+                    assert!(report.is_clean(), "{name}: {report:?}");
+                    assert_eq!((report.class, solid_shells(b)), (Class::Solid, 1), "{name}");
+                    let got = vol(b);
+                    assert!((got - right).abs() < 1e-7, "{name}: {got} for {right}");
+                }
+            }
+        }
+    }
+}
+
+/// The three walls of the issue (scx#1410), 40 x 20, as spline copies of their planes: the volume of
+/// the flat ones, 2400 - 5 √3 for 1 thick, in every order.
+#[test]
+fn three_walls_as_spline_copies_have_the_flat_ones_volume() {
+    let walls: [Wall; 3] = [(0.0, 40.0), (120.0, 40.0), (240.0, 40.0)];
+    let right = 20.0 * joined(&walls.map(|w| stands(w, 0.5)), None);
+    let by_hand = 2400.0 - 5.0 * 3f64.sqrt();
+    assert!((right - by_hand).abs() < 1e-9, "{right} {by_hand}");
+    for order in orders(3) {
+        let flat = sheet(&walls, &order, 20.0);
+        let copies: Vec<Brep> = order
+            .iter()
+            .map(|&i| splined(&standing(walls[i], 20.0)))
+            .collect();
+        let copies = stitched(&copies);
+        assert!(
+            copies
+                .faces()
+                .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        );
+        for (name, sheet) in [("flat", &flat), ("copies", &copies)] {
+            let found = wrong(&format!("{name} {order:?}"), sheet, both(0.5), right, 1);
+            assert!(found.is_empty(), "{found:#?}");
+        }
+    }
+}
+
+/// Two neighbours just under a half turn apart stand on the line, just over they are a bend: down to
+/// 0.6 degrees either way.
+#[test]
+fn neighbours_just_under_and_just_over_a_half_turn() {
+    for off in [5.0, 1.0, 0.6] {
+        for (far, bend) in [(180.0 - off, false), (180.0 + off, true)] {
+            // the first and the last are `far` apart, the second is on the other side
+            let walls: [Wall; 3] = [(0.0, 12.0), (180.0 - far / 2.0, 15.0), (360.0 - far, 13.0)];
+            let figures: Vec<[Vec<P>; 2]> = if bend {
+                vec![mitred(&walls, [2, 0], [-0.5, 0.5]), stands(walls[1], 0.5)]
+            } else {
+                walls.map(|w| stands(w, 0.5)).to_vec()
+            };
+            let right = 8.0 * joined(&figures, None);
+            for order in orders(3) {
+                let sheet = sheet(&walls, &order, 8.0);
+                let found = wrong(&format!("{far} {order:?}"), &sheet, both(0.5), right, 1);
+                assert!(found.is_empty(), "{found:#?}");
+            }
+        }
+    }
+}
+
+/// One bend joins the walls of another edge: below, the walls at 0 and 100 degrees are more than a
+/// half turn apart, and above, beside a third wall on their other side, they are not. Whichever edge
+/// is read first they are a bend at both.
+#[test]
+fn a_bend_at_one_edge_is_one_at_the_next() {
+    let walls: [Wall; 4] = [(0.0, 12.0), (100.0, 15.0), (50.0, 13.0), (230.0, 14.0)];
+    let half = 0.5;
+    let beside = |k: usize| {
+        let bend = mitred(&walls, [0, 1], [-half, half]);
+        joined(&[bend, stands(walls[k], half)], None)
+    };
+    let right = 5.0 * beside(2) + 5.0 * beside(3);
+    let between = |k: usize, [lo, hi]: [f64; 2]| {
+        let [x, y] = dir(walls[k].0);
+        let long = walls[k].1;
+        rect(
+            [0.0, 0.0, lo],
+            [x * long, y * long, 0.0],
+            [0.0, 0.0, hi - lo],
+        )
+    };
+    let all = [
+        between(0, [0.0, 10.0]),
+        between(1, [0.0, 10.0]),
+        between(2, [0.0, 5.0]),
+        between(3, [5.0, 10.0]),
+    ];
+    for order in orders(4) {
+        let sheet = stitched(&order.iter().map(|&i| all[i].clone()).collect::<Vec<_>>());
+        assert_eq!(sheet.edges().filter(|e| e.fins().len() == 3).count(), 2);
+        let done = made(&sheet, both(half), BOTH[1]).unwrap_or_else(|e| panic!("{order:?}: {e:?}"));
+        let b = &done.body;
+        let report = with(BOTH[1], |cx| check(b, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "{order:?}: {report:?}");
+        let got = vol(b);
+        assert!((got - right).abs() < 1e-7, "{order:?}: {got} for {right}");
+    }
+}
+
+/// Four walls below and three above, two of them one part by the bends below: the bend with one
+/// wall that ends lower is refused at that corner, not taken apart again.
+#[test]
+fn four_walls_below_three_end_in_the_corner_of_the_lower_one() {
+    let high = [8.0, 5.0, 8.0, 8.0];
+    let walls: [Wall; 4] = [(0.0, 12.0), (80.0, 12.0), (170.0, 12.0), (230.0, 12.0)];
+    for order in orders(4) {
+        let all: Vec<Brep> = order.iter().map(|&i| standing(walls[i], high[i])).collect();
+        for proofs in BOTH {
+            match made(&stitched(&all), both(0.5), proofs) {
+                Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Corner {
+                    ..
+                }))) => {}
+                other => panic!("{order:?}: {:?}", other.map(|d| d.body.faces().count())),
+            }
+        }
+    }
+}
+
+/// Two of three walls go on higher than the third: they are one part above it, so a bend beside it too.
+#[test]
+fn two_of_three_walls_go_on_higher() {
+    let walls: [Wall; 3] = [(0.0, 12.0), (120.0, 15.0), (240.0, 13.0)];
+    let half = 0.5;
+    let mitre = |pair| mitred(&walls, pair, [-half, half]);
+    let low = joined(&[mitre([0, 1]), stands(walls[2], half)], None);
+    let right = 6.0 * low + 4.0 * joined(&[mitre([0, 1])], None);
+    // the bend is 27 long and 1 wide, and takes sqrt(3) / 4 of the third wall's 13
+    let by_hand = 10.0 * 27.0 + 6.0 * (13.0 - 3f64.sqrt() / 4.0);
+    assert!((right - by_hand).abs() < 1e-9, "{right} {by_hand}");
+    for order in orders(3) {
+        let high = [10.0, 10.0, 6.0];
+        let all: Vec<Brep> = order.iter().map(|&i| standing(walls[i], high[i])).collect();
+        let sheet = stitched(&all);
+        for proofs in BOTH {
+            let done =
+                made(&sheet, both(half), proofs).unwrap_or_else(|e| panic!("{order:?}: {e:?}"));
+            let b = &done.body;
+            let report = with(proofs, |cx| check(b, cx, Scope::Full).unwrap());
+            assert!(report.is_clean(), "{order:?}: {report:?}");
+            let got = vol(b);
+            assert!((got - right).abs() < 1e-7, "{order:?}: {got} for {right}");
+        }
+    }
+}
+
+/// A wall whose direction at the line swings about the half turn from the wall at 0 degrees: past it
+/// between the foot, the middle and the top, where it is not. Square ends would leave a notch there, a
+/// mitre would be wrong at the three. Swung by a further 14 degrees it stays on one side, and each wall
+/// stands on the line with nothing open round it.
+#[test]
+fn a_wall_that_passes_the_half_turn_between_its_ends_is_not_clear() {
+    let zs = [0.0, 2.5, 7.5, 12.5, 17.5, 20.0];
+    let knots = vec![0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0];
+    let waved = |by: f64| {
+        let far = [-1.05, 3.15, -1.05, -1.05, 3.15, -1.05].map(|y| y + by);
+        let rows = (zs.iter().zip(far)).flat_map(|(&z, y)| [[0.0, 0.0, z], [-12.0, y, z]]);
+        let s = NurbsSurface::new(
+            KnotVector::new(2, knots.clone()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(6, 2, rows.collect()).unwrap(),
+            None,
+        );
+        with_cx(|cx| scx_make::nurbs_sheet(s.unwrap(), None, cx).unwrap().body)
+    };
+    let flat = [(0.0, 12.0), (90.0, 12.0)].map(|w| standing(w, 20.0));
+    for (by, clear) in [(0.0, false), (-3.0, true)] {
+        let walls = [&flat[0], &waved(by), &flat[1]].map(Brep::clone);
+        for order in orders(3) {
+            let sheet = stitched(&order.iter().map(|&i| walls[i].clone()).collect::<Vec<_>>());
+            if !clear {
+                for half in [0.1, 0.5] {
+                    assert_eq!(
+                        why(&sheet, both(half)),
+                        Some(SharedWhy::Unclear),
+                        "{order:?}"
+                    );
+                }
+                continue;
+            }
+            let b = made(&sheet, both(0.1), BOTH[1]).unwrap().body;
+            for z in [2.0, 5.0, 10.0, 15.0, 18.0] {
+                for k in 0..90 {
+                    let [x, y] = dir(4.0 * f64::from(k) + 0.37).map(|c| 0.097 * c);
+                    let p = Point3::new(x, y, z);
+                    let at = classify_point(&b, p, &mut Budget::unlimited(), &Stop::new());
+                    let PointClass::In(r) = at.unwrap() else {
+                        panic!("{order:?} {p:?} is on the body")
+                    };
+                    assert!(b.region(r).unwrap().is_solid(), "{order:?} {p:?} is open");
+                }
+            }
         }
     }
 }

@@ -25,13 +25,11 @@ point strip_left_nurbs
   equivalence required the NURBS twin is the same solid as the analytic input, its volume the closed form; equal merged patch counts (38), different raw face counts (PF6548, cause not looked at)
 
 point nearly_half
-  note A strip of 0.2 is left between the rounds, so they do not meet. A failure: refused from r 1.5 on.
-  row PF9586
+  note A strip of 0.2 is left between the rounds, so they do not meet. The closed form.
   mode sample
   param nurbs off
   param r 1.9
   param top 2.0
   param wall 4.0
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"blend_bands_cross","node":8,"outcome":"blend_bands_cross","rank":0,"volume":null}
+  expect ahead
