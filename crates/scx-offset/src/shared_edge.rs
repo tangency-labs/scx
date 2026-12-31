@@ -86,7 +86,7 @@ use scx_surface::sweep_along::SMOOTH_ANGLE;
 
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, SharedWhy, SheetWhy};
 use crate::join::Join;
-use crate::thicken::{Thicken, Thickened, thicken};
+use crate::thicken::{Thicken, Thickened, UnevenBends, thicken_part};
 
 /// The union's second operand.
 const NEXT: Operand = Operand::from_raw(1);
@@ -139,8 +139,7 @@ pub(crate) fn shared(e: &Edge<'_>) -> bool {
 /// on it, which noted their own.
 pub(crate) fn thickened(
     body: &Brep,
-    how: Thicken,
-    join: Join,
+    (how, join, uneven): (Thicken, Join, UnevenBends),
     budget: &mut Budget,
     nested: &mut u64,
     cx: &mut Cx<'_>,
@@ -164,7 +163,9 @@ pub(crate) fn thickened(
         made = Some(match made {
             None => {
                 let (alone, taken) = without_others(body, part, budget, cx)?;
-                let mut first = nested_in(budget, nested, cx, |cx| thicken(&alone, how, join, cx))?;
+                let mut first = nested_in(budget, nested, cx, |cx| {
+                    thicken_part(&alone, how, join, uneven, cx)
+                })?;
                 pay(entries(&taken) + entries(&first.changes), budget, cx.stop)?;
                 first.changes = taken.then(first.changes, &first.body, |o| o);
                 first
@@ -172,7 +173,9 @@ pub(crate) fn thickened(
             Some(so_far) => {
                 // its history starts from the sheet: every id in it is the sheet's
                 let alone = copied(body, part, budget, cx)?;
-                let next = nested_in(budget, nested, cx, |cx| thicken(&alone, how, join, cx))?;
+                let next = nested_in(budget, nested, cx, |cx| {
+                    thicken_part(&alone, how, join, uneven, cx)
+                })?;
                 joined(so_far, next, budget, nested, cx)?
             }
         });

@@ -29,6 +29,10 @@
 //!
 //! A part of one face that ends at the bend and has no neighbour is all in the bend, and is left out.
 //!
+//! **Once.** All the uneven bends are taken apart at once, and a part is thickened by a route that does
+//! not come back here ([`UnevenBends::Refused`]). A cut that leaves such a bend, its rim within a rounding
+//! of [`SMOOTH_ANGLE`] from the edge's line, ends in the refusal.
+//!
 //! **Not built**, with the ordinary refusal ([`SheetWhy::Corner`]): two sides of a bend that hang
 //! together another way (a ring of walls with one such bend), a wall that ends nearer
 //! the edge than the other's square end reaches along it, more than the two rims at the bend's end, and whatever a part
@@ -53,7 +57,7 @@ use scx_surface::{Plane, Surface};
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::Join;
 use crate::shared_edge::{Part, copied, entries, joined, nested_in, pay, say_inside};
-use crate::thicken::{Thicken, Thickened, side_of, thicken};
+use crate::thicken::{Thicken, Thickened, UnevenBends, side_of, thicken_part};
 
 fn defect() -> OffsetError {
     OffsetError::Defect(OffsetDefect::Geometry)
@@ -304,7 +308,9 @@ impl Cut {
         nested: &mut u64,
         cx: &mut Cx<'_>,
     ) -> Result<Done<Thickened>, OffsetError> {
-        let mut made = nested_in(budget, nested, cx, |cx| thicken(&self.sheet, how, join, cx))?;
+        let mut made = nested_in(budget, nested, cx, |cx| {
+            thicken_part(&self.sheet, how, join, UnevenBends::Refused, cx)
+        })?;
         if let Some(taken) = self.so_far {
             pay(entries(&taken) + entries(&made.changes), budget, cx.stop)?;
             made.changes = taken.then(made.changes, &made.body, |o| o);

@@ -14,6 +14,8 @@ use scx_check::{Class, Scope, check};
 use scx_num::error::ErrorKind;
 use scx_num::fmath::{atan2, cos, sin, tan};
 use scx_num::vector3d::Point3;
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_offset::{OffsetError, OffsetUnsupported, SharedWhy, SheetWhy, Thicken};
 use scx_planar::Region;
 use scx_surface::Surface;
@@ -1055,4 +1057,91 @@ fn an_uneven_bend_tells_its_work_and_ends_with_its_grant() {
         assert!(part < 20 || spent > told / 10, "{grant} of {told}: {spent}");
     }
     assert!(ended > 20, "{ended}");
+}
+
+/// A rim that leaves the bend's end just under, at and just over the half degree up to which it runs on
+/// along the line, on the wall that ends or on the one that goes on. The cut gives the other wall a rim at
+/// the same angle, which may read on the other side of that limit: the thicken ends all the same.
+#[test]
+fn a_rim_at_the_limit_of_running_on_ends() {
+    let half = 0.5_f64.to_radians();
+    let wall = |outline: &[P], y: [f64; 3], normal: [f64; 3]| {
+        with_cx(|cx| {
+            let r = Region::new(polygon(outline), vec![], cx.doc.resolution()).unwrap();
+            scx_make::sheet(&[r], &frame([0.0; 3], normal, y), cx)
+                .unwrap()
+                .body
+        })
+    };
+    let mut seen = Vec::new();
+    for off in [
+        -1e-3, -1e-9, -1e-13, -1e-15, -2e-16, 0.0, 2e-16, 1e-15, 1e-13, 1e-9, 1e-3,
+    ] {
+        let lean = 3.0 * tan(half + off);
+        // up from 6 to 9, `lean` off the line there
+        let leaning = |long: f64| {
+            [
+                [0.0, 0.0],
+                [long, 0.0],
+                [long, 9.0],
+                [lean, 9.0],
+                [0.0, 6.0],
+            ]
+        };
+        let plain = |long: f64, high: f64| [[0.0, 0.0], [long, 0.0], [long, high], [0.0, high]];
+        let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        for (name, a, b) in [
+            ("ends", plain(20.0, 10.0).to_vec(), leaning(15.0).to_vec()),
+            ("goes on", leaning(20.0).to_vec(), plain(15.0, 6.0).to_vec()),
+        ] {
+            let sheet = stitched(&[wall(&a, x, [0.0, -1.0, 0.0]), wall(&b, y, [1.0, 0.0, 0.0])]);
+            let flat = area(&a) + area(&b);
+            for proofs in BOTH {
+                let got = match made(&sheet, both(0.01), proofs) {
+                    Ok(done) => {
+                        let b = &done.body;
+                        let report = with(proofs, |cx| check(b, cx, Scope::Full).unwrap());
+                        assert!(report.is_clean(), "{name} {off}: {report:?}");
+                        let v = vol(&done.body);
+                        // the mitre and the square ends take or add less than the wall squared
+                        assert!((v - 0.02 * flat).abs() < 0.01, "{name} {off}: {v} {flat}");
+                        "built"
+                    }
+                    Err(OffsetError::Unsupported(_)) => "refused",
+                    Err(e) => panic!("{name} {off}: {e:?}"),
+                };
+                seen.push((name, off, got));
+            }
+        }
+    }
+    println!("{seen:?}");
+}
+
+/// One bent face that comes back to its own edge like a drop, and a wall standing on that edge: the face is
+/// there twice. It is one part with itself, and alone its crease isn't built, so neither is this.
+#[test]
+fn a_drop_with_a_wall_on_its_edge_is_refused_by_name() {
+    let ring = [[0.0, 0.0], [20.0, 30.0], [-20.0, 30.0], [0.0, 0.0]];
+    let points = ring.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 10.0]]);
+    let drop = NurbsSurface::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(4, 2, points.collect()).unwrap(),
+        None,
+    )
+    .unwrap();
+    let drop = with_cx(|cx| scx_make::nurbs_sheet(drop.clone(), None, cx).unwrap().body);
+    let sheet = stitched(&[drop, standing((270.0, 15.0), 10.0)]);
+    let three = sheet.edges().filter(|e| e.fins().len() == 3).count();
+    assert_eq!((three, sheet.faces().len()), (1, 2));
+    for how in [Thicken::Out(mm(0.5)), Thicken::In(mm(0.5)), both(0.5)] {
+        for proofs in BOTH {
+            match made(&sheet, how, proofs) {
+                Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(
+                    SheetWhy::Crease { .. } | SheetWhy::Shared { .. },
+                ))) => {}
+                other => panic!("{how:?} {proofs:?}: {:?}", other.map(|m| vol(&m.body))),
+            }
+        }
+    }
 }

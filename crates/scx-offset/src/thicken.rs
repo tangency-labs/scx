@@ -274,6 +274,27 @@ pub fn thicken(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Thickened>, OffsetError> {
+    thicken_part(sheet_body, how, join, UnevenBends::Apart, cx)
+}
+
+/// What a thicken does with a bend one wall of which goes on past the other's end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnevenBends {
+    /// The sheet is taken apart at every such bend (`crate::uneven_bend`).
+    Apart,
+    /// It is refused: the sheet is a part of one taken apart already, so the two do not call each
+    /// other without end where a cut leaves such a bend.
+    Refused,
+}
+
+/// [`thicken`] of a sheet or of a part of one, `uneven` handed on to the parts it is taken into.
+pub(crate) fn thicken_part(
+    sheet_body: &Brep,
+    how: Thicken,
+    join: Join,
+    uneven: UnevenBends,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Thickened>, OffsetError> {
     // The arguments are checked on the sheet as given, before it is read again.
     arguments(sheet_body, how, join, *cx.doc)?;
     // One budget for the whole operation: the reading, the thicken and its gate draw on it.
@@ -288,12 +309,14 @@ pub fn thicken(
     if let Err(e) = &made
         && many_faced(sheet_body, e)
     {
-        made = crate::shared_edge::thickened(sheet_body, how, join, &mut budget, &mut nested, cx);
+        let as_said = (how, join, uneven);
+        made = crate::shared_edge::thickened(sheet_body, as_said, &mut budget, &mut nested, cx);
     }
     // One wall of a bend ends where the other goes on: the bend and its two sides are thickened
     // each on its own and joined. What that does not build keeps the refusal.
     if let Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Corner { vertex }))) =
         made
+        && uneven == UnevenBends::Apart
     {
         let at = (vertex, how, join);
         match crate::uneven_bend::thickened(sheet_body, at, &mut budget, &mut nested, cx) {
