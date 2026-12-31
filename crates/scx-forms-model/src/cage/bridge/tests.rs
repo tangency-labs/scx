@@ -249,8 +249,11 @@ fn half_a_turn_between_unequal_openings_is_refused_up_to_a_tenth() {
         for (&found, corner) in made(2.0, 2).unwrap()[0].iter().zip(squares(&[0.0])) {
             assert_close(found, p(-corner.x / 2.0, -corner.y / 2.0, 2.0));
         }
-        // Between equal openings `rows` rows, an odd number, come to 1/rows of the width.
-        assert!(made(1.0, 9).is_ok() && made(1.0, 11).is_err());
+        // Between equal openings an odd number of rows n leaves the middle rings, at
+        // t = (n - 1)/2n, |1 - 2h| wide: h is t at a blend of 0, so 1/n, and t^2 (3 - 2t) at 1,
+        // so 0.1152 for 13 rows and 0.0999 for 15.
+        let last = if blend == 0.0 { 9 } else { 13 };
+        assert!(made(1.0, last).is_ok() && made(1.0, last + 2).is_err());
     }
 }
 

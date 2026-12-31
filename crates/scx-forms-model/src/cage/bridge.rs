@@ -40,13 +40,18 @@
 //! pairing but one close to half a turn is lost. The width without a twist is the distance of the
 //! two strands on the one opening going over evenly into that on the other.
 //!
-//! Half a turn with an odd number of rows up to nine keeps its rings at a third to a ninth of the
-//! width, so that bridge is built, but its strands still cross between two rings. Less twist helps,
-//! another number of rows only hides it.
+//! Half a turn between equal openings has no ring halfway where the number of rows is odd. With
+//! straight strands the middle rings of `n` rows are `1/n` as wide as the openings, so up to nine
+//! rows are built; at a `blend` of 1, where the rings keep further from the middle, up to thirteen.
+//! The strands still cross between two rings. Less twist helps, another number of rows only hides
+//! it.
 //!
 //! In a handle, which leaves a wall and comes back to it, the straight strands cross halfway as
 //! well, but the outer ones rise higher than the inner ones. So where the straight strands are that
-//! close, only the distance of the strands themselves counts, not the way they point.
+//! close, only the distance of the strands themselves counts, not the way they point. That is right
+//! for openings that look the same way to within 12 degrees. Where they lean further toward each
+//! other or apart, the straight strands say little about which strand belongs outside, and a good
+//! handle can still be refused as turned inside out. A smaller `blend` may help there.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -183,7 +188,8 @@ impl Strand {
             }
         } else if way.length() <= together {
             return Err(bad(
-                "two strands of the bridge meet on a ring, pair the points with less twist",
+                "two strands of the bridge meet on a ring, pair the points with less twist, \
+                 or for a handle take a larger blend",
             ));
         }
         Ok(())
