@@ -184,6 +184,59 @@ pub(crate) fn along_collapsed(surface: &Surface, end: Point2, start: Point2, bud
     })
 }
 
+/// The vertex at a loop's joint: its point, its reach and the body's zone.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Corner {
+    pub point: Point3,
+    pub reach: f64,
+    pub zone: f64,
+}
+
+/// Whether a loop's joint from `end` to `start` beside a pole of `surface` stays on its side of
+/// it: the vertex the two uses share (`held`) does not reach a pole, both ends are farther than the
+/// zone from one, the joint turns by less than half the period, and the way from one end to the
+/// other is within `budget` and shorter than the two ends' distances from the nearest pole
+/// together. The way's length is bounded over the whole of the joint's image
+/// ([`Surface::displacement`]), and one that reached the pole would be at least as long as the two
+/// distances: so the joint goes by the pole on one side, less than half round, and needs no
+/// collapsed edge. The turn is asked on its own: on a narrow cone a whole turn is shorter than the
+/// two distances. A vertex that reaches the pole is at it, and the turn there is the collapsed
+/// edge's; so is any joint whose vertex is not known.
+///
+/// Two corners that stand apart by less than the tolerance are one vertex, and beside a pole the
+/// uses that meet there end at angles far apart: a cylinder's cut 1.5e-5 from a ball's pole
+/// meets the ball's seam 4.6e-6 beside the cylinder's own, a twentieth of a turn round the pole.
+/// The larger speed takes that turn for 0.4 mm.
+///
+/// perf: the poles' distances and one enclosure, only for a joint the other rules refused.
+pub(crate) fn joint_beside_pole(
+    surface: &Surface,
+    end: Point2,
+    start: Point2,
+    budget: f64,
+    held: Option<Corner>,
+) -> bool {
+    let (Some(corner), Some(period)) = (held, surface.domain().u.period()) else {
+        return false;
+    };
+    let nearest = |p: Point3| {
+        (poles(surface).into_iter().flatten())
+            .map(|q| dist(q.point, p))
+            .min_by(f64::total_cmp)
+    };
+    let [from, to] = [end, start].map(|uv| nearest(surface.point(uv)));
+    let (Some(from), Some(to), Some(off)) = (from, to, nearest(corner.point)) else {
+        return false;
+    };
+    off > corner.reach
+        && from > corner.zone
+        && to > corner.zone
+        && (start.x - end.x).abs() < 0.5 * period
+        && surface
+            .displacement(end, start)
+            .is_some_and(|d| d <= budget && d < from + to)
+}
+
 /// Whether `p` stands within `budget` of one of the surface's [`poles`].
 fn at_pole(surface: &Surface, p: Point3, budget: f64) -> bool {
     poles(surface)
@@ -530,6 +583,8 @@ struct Joint {
     end: Point2,
     start_budget: f64,
     end_budget: f64,
+    /// The vertex it starts at.
+    start_vertex: Option<Corner>,
 }
 
 fn face_check(
@@ -1936,7 +1991,8 @@ fn self_reverse(l: &LoopRecord) -> bool {
 /// Each use ends where the next starts in uv, within the budgets of the two ends that meet
 /// (`a`'s end and `b`'s start, both at the vertex they share) taken to uv by the surface's
 /// larger speed there: the tighter of the two, so a pole's line is crossed only by a
-/// pcurve along it. Away from a pole, [`joint_off_pole`]'s per-direction reading holds too.
+/// pcurve along it. Away from a pole, [`joint_off_pole`]'s per-direction reading holds too,
+/// and beside one [`joint_beside_pole`]'s.
 fn closure(
     surface: &Surface,
     id: FaceId,
@@ -1967,7 +2023,10 @@ fn closure(
             (a.end.x - s.x).abs().max((a.end.y - s.y).abs()) <= allowed
         };
         if gap.is_nan()
-            || (gap > allowed && !joint_off_pole(surface, a.end, b.start, budget) && !rounded())
+            || (gap > allowed
+                && !joint_off_pole(surface, a.end, b.start, budget)
+                && !rounded()
+                && !joint_beside_pole(surface, a.end, b.start, budget, b.start_vertex))
         {
             return Err(GeometryCause::LoopOpenInUv {
                 face: id,
@@ -2033,6 +2092,11 @@ fn use_check(
         }
         Ok(())
     };
+    let start_vertex = vertex(first).map(|(point, reach)| Corner {
+        point,
+        reach,
+        zone: res.zone().mm(),
+    });
     let end_off = |lift: Point3, v, at: f64| -> Result<f64, GeometryCause> {
         let Some((p, rv)) = vertex(v) else {
             return Ok(rb + re);
@@ -2064,6 +2128,7 @@ fn use_check(
                 end: *p,
                 start_budget,
                 end_budget,
+                start_vertex,
             });
         }
         UseGeom::Pcurve { curve, interval } => (curve, *interval),
@@ -2132,7 +2197,12 @@ fn use_check(
     }
     if matches!(edge.shape, EdgeShape::Curve { .. }) {
         let within = (rb + re, res.zone().mm());
-        pole_checks(surface, around, within, curve, &ts, &uvs, cause)?;
+        let (lo, hi) = match u.sense {
+            Sense::Forward => (first, last),
+            Sense::Reversed => (last, first),
+        };
+        let held = [vertex(lo), vertex(hi)];
+        pole_checks(surface, around, within, held, curve, &ts, &uvs, cause)?;
     }
     match u.sense {
         Sense::Forward => ring.extend(uvs.iter().take(SEGMENTS)),
@@ -2143,6 +2213,7 @@ fn use_check(
         end: uv_last,
         start_budget,
         end_budget,
+        start_vertex,
     })
 }
 
@@ -2150,8 +2221,10 @@ fn use_check(
 /// it ends at ([`pole_check`]'s `DogLeg`), with `tol` the use's bound plus its edge's reach:
 /// the same samples and the same rule, for a writer to take another pcurve where the one in
 /// hand would be refused (PF3997: a weld's circle cut beside a pole, whose chart form turns
-/// its `u` there). `zone` is the resolution. A pass through a pole is not asked about: only a pole an end of the use
-/// lifts within `tol` of is checked.
+/// its `u` there). The vertices are not given, so a curve that goes by the pole between vertices
+/// off it, which the check passes, is still read as one here: it is fitted, as it was. `zone` is
+/// the resolution. A pass through a pole is not asked about: only a pole an end of the use lifts
+/// within `tol` of is checked.
 // perf: two lifts per pole; at a pole an end is at, the check's samples and probes.
 pub(crate) fn dog_legs(
     surface: &Surface,
@@ -2174,6 +2247,7 @@ pub(crate) fn dog_legs(
             p,
             tol,
             zone,
+            [None; 2],
             curve,
             &ts,
             &uvs,
@@ -2191,6 +2265,7 @@ fn pole_checks(
     surface: &Surface,
     around: Option<Extent3d>,
     (tol, zone): (f64, f64),
+    held: [Option<(Point3, f64)>; 2],
     curve: &Curve2,
     ts: &[f64; SEGMENTS + 1],
     uvs: &[Point2; SEGMENTS + 1],
@@ -2202,7 +2277,7 @@ fn pole_checks(
         if around.is_some_and(|b| clear_of(&b, p.point, tol.max(zone))) {
             continue;
         }
-        pole_check(surface, p, tol, zone, curve, ts, uvs, &whole, &cause)?;
+        pole_check(surface, p, tol, zone, held, curve, ts, uvs, &whole, &cause)?;
     }
     Ok(())
 }
@@ -2221,8 +2296,11 @@ fn pole_checks(
 /// turns). And so does a use that goes a whole turn round the pole, its two ends one place, and is
 /// proved to stay more than `zone` from it: its `u` turns by the period, and its ends are where a
 /// seam meets it, not at the pole (PF9224: an ellipse round a cone's apex, 1.0e-5 off at its seam).
-/// A piece of such a curve is not told from one that ends at a vertex on the pole, and is held to
-/// the rule.
+/// A piece of such a curve is told from one that ends at a vertex on the pole by the vertices
+/// (`held`, the point and reach of each end's, where the caller has them): one whose vertices do not
+/// reach the pole, and which is proved to stay more than `zone` from it, turns its `u` as it goes by
+/// (a corner 1.4e-5 from a ball's pole, the section leaving it across the pole). Without the
+/// vertices it is held to the rule.
 // perf: a whole turn with its ends between `zone` and `tol` of a pole is asked as a pass is.
 #[allow(clippy::too_many_arguments)]
 fn pole_check(
@@ -2230,6 +2308,7 @@ fn pole_check(
     p: Pole,
     tol: f64,
     zone: f64,
+    held: [Option<(Point3, f64)>; 2],
     curve: &Curve2,
     ts: &[f64; SEGMENTS + 1],
     uvs: &[Point2; SEGMENTS + 1],
@@ -2274,6 +2353,13 @@ fn pole_check(
     {
         return Ok(());
     }
+    let goes_by = || {
+        apart
+            && held
+                .iter()
+                .all(|v| v.is_some_and(|(v, reach)| dist(v, p.point) > reach.max(zone)))
+            && pole_pass(surface, p.point, zone, curve, ts[0], ts[SEGMENTS], whole).is_none()
+    };
     let span = ts[SEGMENTS] - ts[0];
     for (side, &(k_end, t_end, uv_end)) in ends.iter().enumerate() {
         if !on.get(side).copied().unwrap_or(false) {
@@ -2298,6 +2384,9 @@ fn pole_check(
         for (s, uv) in half.chain(probes) {
             let du = (uv.x - uv_end.x).abs();
             if at_pole(uv) && (du.is_nan() || du > tol_u) {
+                if !du.is_nan() && goes_by() {
+                    return Ok(());
+                }
                 let (face, edge, sense, at) = cause(s);
                 return Err(GeometryCause::DogLeg {
                     face,
@@ -2540,7 +2629,7 @@ mod tests {
                 let ts = params(*interval);
                 let uvs = ts.map(|t| curve.point(t));
                 let cause = |at| (FaceId::from_raw(0), u.edge, u.sense, at);
-                pole_checks(&s, around, (2e-5, 1e-5), curve, &ts, &uvs, cause).unwrap();
+                pole_checks(&s, around, (2e-5, 1e-5), [None; 2], curve, &ts, &uvs, cause).unwrap();
             }
             searched() - before
         };
@@ -2563,9 +2652,140 @@ mod tests {
         let uvs = ts.map(|t| curve.point(t));
         let cause = |at| (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at);
         for p in poles(&s).into_iter().flatten() {
-            pole_check(&s, p, 2e-5, 1e-5, curve, &ts, &uvs, &OnceCell::new(), cause)?;
+            pole_check(
+                &s,
+                p,
+                2e-5,
+                1e-5,
+                [None; 2],
+                curve,
+                &ts,
+                &uvs,
+                &OnceCell::new(),
+                cause,
+            )?;
         }
         Ok(())
+    }
+
+    /// A joint beside a ball's pole holds where its way is within the budget and goes less than half
+    /// round the pole, both ends past the zone and the vertex off the pole: a twentieth of a turn
+    /// 1.4e-5 from the pole is 4.4e-6 long. Half a turn may go round either side, an end within the
+    /// zone is at the pole, a way past the budget is no joint, a vertex that reaches the pole is at it,
+    /// and one that is not known may be.
+    #[test]
+    fn a_joint_beside_a_pole_holds_where_it_does_not_go_round_it() {
+        let s = sphere();
+        let v = |off: f64| 1.0 - off / core::f64::consts::PI;
+        let holds = |off: f64, turn: f64, budget: f64, reach: Option<f64>| {
+            let (end, start) = (Point2::new(0.0, v(off)), Point2::new(turn, v(off)));
+            assert!(!joint_off_pole(&s, end, start, budget));
+            joint_beside_pole(&s, end, start, budget, corner(&s, end, reach))
+        };
+        let zone = Some(1e-5);
+        assert!(holds(1.4e-5, 0.05, 6e-5, zone));
+        assert!(holds(1.4e-5, -0.1, 6e-5, zone));
+        assert!(!holds(1.4e-5, 0.5, 6e-5, zone));
+        assert!(!holds(1.4e-5, 0.95, 6e-5, zone));
+        assert!(!holds(0.9e-5, 0.05, 6e-5, zone));
+        assert!(!holds(5e-5, 0.2, 5.5e-5, zone));
+        assert!(!holds(1.4e-5, 0.05, 6e-5, Some(1.5e-5)));
+        assert!(!holds(1.4e-5, 0.05, 6e-5, None));
+        // a plane has no pole to stand beside
+        let plane = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let (a, b) = (Point2::new(0.0, 0.0), Point2::new(1e-6, 0.0));
+        assert!(!joint_beside_pole(
+            &plane,
+            a,
+            b,
+            1e-5,
+            corner(&plane, a, zone)
+        ));
+    }
+
+    /// On a cone of 10 degrees a whole turn 2e-5 from the apex is 2.2e-5 long, less than the two
+    /// ends' distances from it together, and beside a horn torus's pole a turn is shorter still: the
+    /// length alone does not tell that a loop goes round, the turn does.
+    #[test]
+    fn a_short_joint_round_a_narrow_pole_is_no_joint_beside_it() {
+        let half = 10_f64.to_radians();
+        let (sin, cos) = scx_num::fmath::sin_cos(half);
+        let cone = Surface::Cone(
+            scx_surface::Cone::new(Frame::WORLD, Length::from_mm(1.0), half, Sense::Forward)
+                .unwrap(),
+        );
+        let torus = Surface::Torus(
+            scx_surface::Torus::horn(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap(),
+        );
+        for (s, v) in [
+            (&cone, 2e-5 * cos - cos / sin),
+            (&torus, 0.5 + 2e-5 / core::f64::consts::TAU),
+        ] {
+            let holds = |turn: f64| {
+                let (end, start) = (Point2::new(0.0, v), Point2::new(turn, v));
+                joint_beside_pole(s, end, start, 6e-5, corner(s, end, Some(1e-5)))
+            };
+            // the length alone would take half a turn
+            let half = s.displacement(Point2::new(0.0, v), Point2::new(0.5, v));
+            assert!(half.unwrap() < 3.9e-5);
+            for turn in [0.05, -0.05, 0.45, -0.45] {
+                assert!(holds(turn), "{turn}");
+            }
+            for turn in [0.5, -0.5, 0.95, 1.0] {
+                assert!(!holds(turn), "{turn}");
+            }
+        }
+    }
+
+    /// The vertex at `uv` of `s`, of the given reach, in a body with a zone of 1e-5.
+    fn corner(s: &Surface, uv: Point2, reach: Option<f64>) -> Option<Corner> {
+        reach.map(|reach| Corner {
+            point: s.point(uv),
+            reach,
+            zone: 1e-5,
+        })
+    }
+
+    /// An edge that goes by a pole between 1.2e-5 and 1.6e-5 off turns its `u` there. It is no
+    /// dog-leg where its vertices are known not to reach the pole; where one does, or they are not
+    /// known, or the edge comes within the zone, it is one.
+    #[test]
+    fn an_edge_between_vertices_off_a_pole_may_turn_as_it_goes_by() {
+        let s = sphere();
+        let pole = s_pole(&s);
+        let v = |off: f64| 1.0 - off / core::f64::consts::PI;
+        let goes = |from: f64, to: f64, reach: Option<f64>| {
+            let line = uv_line((0.0, v(from)), (0.3, v(to) - v(from)));
+            let ts = params(Extent1d::new(0.0, 1.0).unwrap());
+            let uvs = ts.map(|t| line.point(t));
+            let held = [0, SEGMENTS].map(|k| reach.map(|r| (s.point(uvs[k]), r)));
+            let cause = |at| (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at);
+            pole_check(
+                &s,
+                pole,
+                2e-5,
+                1e-5,
+                held,
+                &line,
+                &ts,
+                &uvs,
+                &OnceCell::new(),
+                cause,
+            )
+        };
+        assert!(goes(1.6e-5, 1.2e-5, Some(1e-5)).is_ok());
+        for bad in [
+            goes(1.6e-5, 1.2e-5, None),
+            goes(1.6e-5, 1.2e-5, Some(1.3e-5)),
+            goes(1.6e-5, 0.9e-5, Some(1e-6)),
+        ] {
+            assert!(matches!(bad, Err(GeometryCause::DogLeg { .. })), "{bad:?}");
+        }
+    }
+
+    /// The pole of the unit sphere `s` at `v = 1`.
+    fn s_pole(s: &Surface) -> Pole {
+        poles(s).into_iter().flatten().find(|p| p.v == 1.0).unwrap()
     }
 
     /// The oracle's verdicts on 1001 samples of `curve` at the north pole: (dog-leg, pass).
@@ -2697,7 +2917,9 @@ mod tests {
         let cause = |at| (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at);
         for p in poles(&cone).into_iter().flatten() {
             let whole = OnceCell::new();
-            pole_check(&cone, p, 2e-5, 1e-5, &curve, &ts, &uvs, &whole, cause)?;
+            pole_check(
+                &cone, p, 2e-5, 1e-5, [None; 2], &curve, &ts, &uvs, &whole, cause,
+            )?;
         }
         Ok(())
     }
@@ -2825,12 +3047,14 @@ mod tests {
                 end: at(0.0),
                 start_budget: 0.0,
                 end_budget: a_end,
+                start_vertex: None,
             },
             Joint {
                 start: at(gap),
                 end: at(-1.0),
                 start_budget: b_start,
                 end_budget: b_end,
+                start_vertex: None,
             },
         ];
         closure(&plane, FaceId::from_raw(0), 0, &joints)
@@ -2867,12 +3091,14 @@ mod tests {
                 end: a,
                 start_budget: 1e-5,
                 end_budget: 1e-5,
+                start_vertex: None,
             },
             Joint {
                 start: b,
                 end: Point2::new(0.9, 1.0),
                 start_budget: 1e-5,
                 end_budget: 1e-5,
+                start_vertex: None,
             },
         ];
         assert!(matches!(
@@ -2887,12 +3113,14 @@ mod tests {
                 end: a,
                 start_budget: 1e-5,
                 end_budget: 1e-5,
+                start_vertex: None,
             },
             Joint {
                 start: near,
                 end: Point2::new(0.9, 1.0),
                 start_budget: 1e-5,
                 end_budget: 1e-5,
+                start_vertex: None,
             },
         ];
         assert_eq!(closure(&s, FaceId::from_raw(0), 0, &joints), Ok(()));

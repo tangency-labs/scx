@@ -84,7 +84,7 @@ use scx_surface::{
     spline_pcurve, standing_of, standing_rounding,
 };
 
-use crate::check::{dog_legs, jumps};
+use crate::check::{Corner, dog_legs, jumps};
 use crate::document::Document;
 use crate::draft::Draft;
 use crate::error::Absent;
@@ -1750,8 +1750,15 @@ fn place_items(
                             .ok_or(PcurveWriteError::NeedsFit { edge: item.edge })?;
                     }
                     let [start, _] = use_ends(&pc, *interval, item.sense);
-                    joint(surface, end, start, budget + item.start_budget, lp, k)
-                        .map_err(|e| off_pole(e, after_point))?;
+                    joint(
+                        surface,
+                        end,
+                        start,
+                        budget + item.start_budget,
+                        item.start_vertex,
+                        (lp, k),
+                    )
+                    .map_err(|e| off_pole(e, after_point))?;
                 }
                 let ends = use_ends(&pc, *interval, item.sense);
                 after_point = false;
@@ -1875,7 +1882,9 @@ fn place_items(
                 .ok_or(PcurveWriteError::Winds { lp })??;
         }
         let b = items.get(first).map_or(zone, |i| i.start_budget);
-        joint(surface, end, start, budget + b, lp, first).map_err(|e| off_pole(e, after_point))?;
+        let held = items.get(first).and_then(|i| i.start_vertex);
+        joint(surface, end, start, budget + b, held, (lp, first))
+            .map_err(|e| off_pole(e, after_point))?;
     }
     // A NURBS loop, or one across an inferred seam of a procedural face's exact net, is put
     // back onto the base box of the domain ([`Seams::off`] holds it there).
@@ -2088,7 +2097,7 @@ impl Seams {
                 .enumerate()
             {
                 let to = Point2::new(onto(end.x, self.ends[0]), onto(end.y, self.ends[1]));
-                if to == *end || joint(surface, to, *end, budget, 0, 0).is_err() {
+                if to == *end || joint(surface, to, *end, budget, None, (0, 0)).is_err() {
                     continue;
                 }
                 if let Some(on) = end_moved(curve, *interval, item.sense, last == 1, to) {
@@ -2702,6 +2711,8 @@ struct Item {
     /// fitted bound past it), its edge's and its vertex's.
     start_budget: f64,
     end_budget: f64,
+    /// The vertex the use starts at.
+    start_vertex: Option<Corner>,
 }
 
 impl Item {
@@ -2729,6 +2740,11 @@ impl Item {
             kind,
             start_budget: budget(start),
             end_budget: budget(end),
+            start_vertex: start.map(|v| Corner {
+                point: v.point(),
+                reach: reach(v.accuracy(), zone),
+                zone,
+            }),
         }
     }
 }
@@ -4740,7 +4756,9 @@ fn one_line_fits([a, m, b]: [f64; 3], [x, y, z]: [f64; 3], rooms: [f64; 2]) -> b
 
 /// The joint from `end` to `start` holds within `budget` (3-D) taken to uv by the
 /// surface's larger speed at `end`, or away from a pole by each direction's own speed
-/// ([`crate::check::joint_off_pole`]), as `finish` checks it; otherwise the use `at` of loop
+/// ([`crate::check::joint_off_pole`]), or beside one, where the vertex at the joint (`held`)
+/// does not reach it, by a way that does not either
+/// ([`crate::check::joint_beside_pole`]), as `finish` checks it; otherwise the use `at` of loop
 /// `lp` is refused, across a pole's line when `end` lifts to a pole or the joint runs along
 /// a net's collapsed line ([`crate::check::along_collapsed`]).
 fn joint(
@@ -4748,8 +4766,8 @@ fn joint(
     end: Point2,
     start: Point2,
     budget: f64,
-    lp: usize,
-    at: usize,
+    held: Option<Corner>,
+    (lp, at): (usize, usize),
 ) -> Result<(), PcurveWriteError> {
     let gap = (end.x - start.x).abs().max((end.y - start.y).abs());
     if gap == 0.0 {
@@ -4766,6 +4784,9 @@ fn joint(
     // what is left once that is taken out is the joint's gap.
     let rounded = turn_rounded(surface, end, start);
     if rounded != start && (end.x - rounded.x).abs().max((end.y - rounded.y).abs()) <= allowed {
+        return Ok(());
+    }
+    if crate::check::joint_beside_pole(surface, end, start, budget, held) {
         return Ok(());
     }
     let p = surface.point(end);
@@ -7051,6 +7072,7 @@ mod pole_turns {
             kind,
             start_budget: 1e-5,
             end_budget: 1e-5,
+            start_vertex: None,
         };
         let line = |edge: u32, a: Point2, b: Point2| {
             let kind = Kind::Curve {
@@ -7250,6 +7272,7 @@ mod side_runs {
                     kind: kind(),
                     start_budget: 1e-5,
                     end_budget: 1e-5,
+                    start_vertex: None,
                 };
                 ((edge, forward), item)
             };

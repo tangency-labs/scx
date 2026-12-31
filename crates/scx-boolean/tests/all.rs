@@ -44,6 +44,7 @@ mod cone_line_contact;
 mod cone_run_on;
 mod cone_tip_in_face;
 mod corner_ball;
+mod corner_beside_a_pole;
 mod corner_on_net;
 mod corner_on_side;
 mod corner_sliver;
