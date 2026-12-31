@@ -72,9 +72,9 @@
 //! over that uv box, so a surface boxed farther off has none, and passing it over changes
 //! nothing but the work (a rim's far edges). Where an edge's face across has no uv box,
 //! every edge of the face is cut, as the cut of that one gives the run up; on a face of
-//! [`FEW_EDGES`] or fewer every edge is cut, unboxed. For a run with a pole, a
-//! non-analytic neighbour is considered only via its boundary edge: the other rail
-//! must be proved clear of it ([`clears_boundary`]), or the run gives way.
+//! [`FEW_EDGES`] or fewer every edge is cut, unboxed. A non-analytic neighbour is considered
+//! only via its boundary edge: the rail must be proved clear of it ([`clears_boundary`]), or the
+//! run gives way to the march (row `PF12055`).
 //! Such an edge is always sent to that test, outside the surface box tree.
 
 // `!(x < bound)` is the test that refutes a NaN too.
@@ -271,11 +271,10 @@ impl<'a> Deref for RimOf<'_, 'a> {
     }
 }
 
-/// One face's boundary edges (`None` where listing them failed), those whose face across
-/// is NURBS, and the box tree over the surfaces across, made when a rail is first cut.
+/// One face's boundary edges (`None` where listing them failed) and the box tree over the
+/// surfaces across, made when a rail is first cut.
 struct Rim<'a> {
     cands: Option<Vec<Candidate<'a>>>,
-    nurbs: Vec<EdgeId>,
     boxes: OnceLock<Option<Boxes>>,
     /// The cylinder or torus a NURBS face is, with the proved distance ([`still`]).
     round: OnceLock<Option<(Surface, f64)>>,
@@ -331,6 +330,15 @@ impl<'a> Rims<'a> {
     /// plan has not given its chains.
     pub(crate) fn asked_chain(&self, e: EdgeId) -> Option<(&AskedChain, usize)> {
         self.chains.get(&e).map(|(c, k)| (&**c, *k))
+    }
+
+    /// Whether the plan holds asked edges `a` and `b` in two chains (row `PF12455`): where they
+    /// meet it turns from one round to the other. `false` where it has not given their chains.
+    pub(crate) fn turned(&self, a: EdgeId, b: EdgeId) -> bool {
+        match (self.chains.get(&a), self.chains.get(&b)) {
+            (Some((a, _)), Some((b, _))) => !Arc::ptr_eq(a, b),
+            _ => false,
+        }
     }
 
     /// These rims for a plan run under the caller's `proofs` (row PF3742): its traces take
@@ -562,54 +570,15 @@ impl<'a> Rim<'a> {
         let Ok(cands) = leave::candidates_of(body, None, face) else {
             return Self {
                 cands: None,
-                nurbs: Vec::new(),
                 boxes: OnceLock::new(),
                 round: OnceLock::new(),
             };
         };
-        let nurbs = cands
-            .iter()
-            .filter(|c| !c.across.is_analytic())
-            .map(|c| c.edge)
-            .collect();
         Self {
             cands: Some(cands),
-            nurbs,
             boxes: OnceLock::new(),
             round: OnceLock::new(),
         }
-    }
-
-    /// Whether an edge of `face` other than `own` has a NURBS or a procedural face across;
-    /// `None` where the face's edges other than `own` fail to list (a missing face across).
-    /// A face whose every edge failed to list is listed without `own`, as it may be the
-    /// one that failed. The edges `beside` are passed over ([`Ask::passed_over`]).
-    fn nurbs_of(
-        &self,
-        body: &Brep,
-        own: &LinkEdge<'_>,
-        beside: [Option<EdgeId>; 2],
-        face: FaceId,
-    ) -> Option<bool> {
-        let other = |e: EdgeId| !own.covers(e) && !beside.contains(&Some(e));
-        match &self.cands {
-            Some(_) => Some(self.nurbs.iter().any(|e| other(*e))),
-            None => leave::candidates_beside(body, own, face)
-                .ok()
-                .map(|cs| (cs.iter()).any(|c| other(c.edge) && !c.across.is_analytic())),
-        }
-    }
-
-    /// Whether the closed-form run gives way on `face` for a NURBS or procedural face across
-    /// another edge (row `BL7n`): `true` too where the edges fail to list, as the run then does.
-    fn nurbs(
-        &self,
-        body: &Brep,
-        own: &LinkEdge<'_>,
-        beside: [Option<EdgeId>; 2],
-        face: FaceId,
-    ) -> bool {
-        self.nurbs_of(body, own, beside, face) != Some(false)
     }
 
     /// The face's edges other than `own` a rail boxed `rail` may cut (module docs), in the
@@ -699,19 +668,6 @@ pub(crate) struct Ask<'a, 'r> {
     pub(crate) seeds: [Point2; 2],
     pub(crate) blend: &'a Blend,
     pub(crate) tol: f64,
-}
-
-impl Ask<'_, '_> {
-    /// The links' edges across the joins, where a support is a spindle's band (row `PF11237`):
-    /// each arc of a rim in several has the band across its neighbour's edge too. That alone does
-    /// not turn the closed run away; [`crossings`] still proves the rail clear of those edges.
-    fn passed_over(&self) -> [Option<EdgeId>; 2] {
-        if self.blend.supports().iter().any(|s| s.spindle().is_some()) {
-            self.beside
-        } else {
-            [None; 2]
-        }
-    }
 }
 
 /// A closed-form run, ready for [`crate::Run`].
@@ -1033,12 +989,8 @@ pub(crate) fn run(
                 edge: ask.edge.named(),
             })?;
         let rim = ask.rims.rim(face);
-        // A hit with a NURBS or procedural face needs the general trace's
-        // certified system (row `BL7n`). With a pole there may be no march.
-        // Let `crossings` prove the remaining rail clear of such edges.
-        if pole.is_none() && rim.nurbs(ask.body, &ask.edge, ask.passed_over(), face) {
-            return Ok(None);
-        }
+        // a hit with a NURBS or procedural face needs the general trace's certified system (row `BL7n`);
+        // `crossings` proves the rail clear of the edge it is across, or gives the run up (row `PF12055`)
         let own;
         let cands: Vec<&Candidate<'_>> = if rim.cands.is_some() {
             let near = FAR_ZONES * ask.body.resolution().zone().mm();
@@ -1979,15 +1931,6 @@ fn chord(
         }
         _ => return Ok(None),
     };
-    // a NURBS face across a support turns the run back to the general trace (below), so
-    // that is known before any work is spent on the shape
-    let nurbs = |face: FaceId| {
-        let rim = ask.rims.rim(face);
-        rim.nurbs_of(ask.body, &ask.edge, ask.passed_over(), face) == Some(true)
-    };
-    if ask.faces.iter().any(|&face| nurbs(face)) {
-        return Ok(None);
-    }
     // the swept point at the middle with its offsets off each support and its feet: in
     // closed form where both supports' meridians are lines ([`crate::meridian`], a claim at
     // the rounding level that the residuals below check), else the certified station, whose

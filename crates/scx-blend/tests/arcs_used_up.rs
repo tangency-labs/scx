@@ -30,11 +30,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-fn mm(x: f64) -> Length {
+pub(crate) fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
-fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+pub(crate) fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (
         Settings::new().with_proofs(proofs),
@@ -44,7 +44,7 @@ fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
-fn vol(b: &Brep) -> f64 {
+pub(crate) fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-12).unwrap(),

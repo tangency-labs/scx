@@ -59,7 +59,7 @@ s7-all-union-chain-5-boxes 1996
 # 109 before PF12262: 9 more to look for an earlier round beside the edge, one for the chain and one for each of the
 # eight edge uses of the edge's two faces, a face read once for all the picks on it
 # 118 before join 1316: 8 more to look for an edge that crosses the end face at either end of the pick (PF12383), and
-# 5 over its other branches, a unit or two each
+# 5 over its other branches, not traced one by one
 s7-blend-box-edge 131
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
 # 82 before issue 2585: 4 more to see that the pick is no rim of a ball (its ask, the edge, two faces);

@@ -29,10 +29,11 @@ use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeShape, FaceId, Origin, RegionId};
 use scx_curve::{Curve, CurveError};
 use scx_make::{RevolveFaces, Turn, Wall};
-use scx_num::budget::Exhausted;
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::tol::coincidence_reach_3d;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -261,18 +262,60 @@ fn turned(
     let Ok(region) = Region::new(sides, Vec::new(), cx.doc.resolution()) else {
         return Ok(None);
     };
-    let r = scx_make::revolve(&region, &plane, Turn::Full, cx);
-    made(r, cx)
+    made(cx, |cx| scx_make::revolve(&region, &plane, Turn::Full, cx))
 }
 
-/// What a maker made, `None` where it does not take the shape: its stop and its budget are the
+/// Whether an edge of the tool `body` is no longer than the Boolean's reach, the resolution and the rounding of
+/// copies of its places: its two ends would be one place there.
+///
+/// # Errors
+///
+/// The stop, or the budget spent: asked for all that the tool's box reads, and for each edge before it is read.
+// perf: the Boolean reads the same box next; here it costs its walk, and the chord of each edge.
+fn ends_as_one(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<bool, LocalError> {
+    body.read_boxes_by(|n| crate::room::pay(n, budget, stop))?;
+    let size = body.bounding_box().map_or(0.0, |b| {
+        let (p, q) = (b.min(), b.max());
+        [p.x, p.y, p.z, q.x, q.y, q.z]
+            .into_iter()
+            .fold(0.0, |m: f64, c| m.max(c.abs()))
+    });
+    let least = coincidence_reach_3d(body.resolution(), Accuracy::ZERO, Accuracy::ZERO, size);
+    for e in body.edges() {
+        crate::room::pay(1, budget, stop)?;
+        if let EdgeShape::Curve { curve, interval } = e.shape()
+            && scx_brep::edge_within(curve, *interval, least)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What the maker `make` made, `None` where it does not take the shape: its stop and its budget are the
 /// operation's, not an answer about the shape.
-pub(crate) fn made<T>(
-    r: Result<T, scx_make::MakeError>,
-    cx: &Cx<'_>,
-) -> Result<Option<T>, LocalError> {
-    match r {
-        Ok(made) => Ok(Some(made)),
+///
+/// A tool with an edge no longer than the Boolean's reach is none either (row PF10945). It may be a body, one of
+/// exactly the resolution is, but the Boolean still reads places so near as one, so its two ends would be one
+/// vertex there ([`BooleanRefusal::VerticesWithinCoincidence`](scx_boolean::BooleanRefusal)): the caller goes on
+/// as where no maker takes the shape. What that look costs is noted as unreported, whatever it answers: the
+/// caller adds it to the report of what it makes.
+pub(crate) fn made<R>(
+    cx: &mut Cx<'_>,
+    make: impl FnOnce(&mut Cx<'_>) -> Result<scx_make::Made<R>, scx_make::MakeError>,
+) -> Result<Option<scx_make::Made<R>>, LocalError> {
+    let mut budget = cx.budget();
+    match cx.metered(&mut budget, make) {
+        Ok(made) => {
+            // On what the maker left of the one budget.
+            let before = budget.used();
+            let short = ends_as_one(&made.body, &mut budget, cx.stop);
+            // Charged as the makers charge theirs, and told apart, as no report has it.
+            let looked = budget.used() - before;
+            cx.scratch.note_charged(looked);
+            cx.scratch.note_unreported(looked);
+            Ok((!short?).then_some(made))
+        }
         Err(e) => match e.kind() {
             ErrorKind::Cancelled => Err(LocalError::Stopped),
             ErrorKind::Exhausted => Err(LocalDefect::Curve(CurveError::Exhausted(Exhausted {
@@ -298,8 +341,10 @@ fn tip(body: &Brep, h: &Hole, cx: &mut Cx<'_>) -> Result<Option<Brep>, LocalErro
         return Ok(None);
     };
     let radii = [Length::from_mm(0.0), Length::from_mm(h.floor * h.slope())];
-    let cone = scx_make::cone(&frame, radii, Length::from_mm(h.floor), cx);
-    let Some(cone) = made(cone, cx)? else {
+    let cone = made(cx, |cx| {
+        scx_make::cone(&frame, radii, Length::from_mm(h.floor), cx)
+    });
+    let Some(cone) = cone? else {
         return Ok(None);
     };
     let shared = match scx_boolean::boolean(body, &cone.body, BooleanOp::Intersect, cx) {
@@ -463,4 +508,75 @@ fn healed(
         changes,
         cut.report.kind(),
     ))))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_brep::Document;
+    use scx_num::vector3d::Vec3;
+
+    use super::*;
+
+    /// The prism 1 tall on the outline of ten corners whose last side is `last` long.
+    fn tool(last: f64) -> Brep {
+        let doc = Document::default();
+        let mut at: Vec<Point2> = (0..5).map(|i| Point2::new(f64::from(i), 0.0)).collect();
+        at.extend((0..4).map(|i| Point2::new(4.0 - f64::from(i), 3.0)));
+        at.push(Point2::new(0.0, last));
+        let side = |i: usize| Segment::line(at[i], at[(i + 1) % at.len()]);
+        let region =
+            Region::new((0..at.len()).map(side).collect(), vec![], doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::ZERO, Length::from_mm(1.0));
+        let settings = scx_brep::op::Settings::new();
+        let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        scx_make::extrude(&region, &frame, span, &mut cx)
+            .unwrap()
+            .body
+    }
+
+    /// The whole walk of a tool with no short edge is paid before it is read, whether or not its box was read
+    /// before; one unit less, or the stop, ends it; and a short edge is found wherever it stands.
+    #[test]
+    fn the_look_for_an_edge_the_boolean_reads_as_a_point_is_paid() {
+        let stop = Stop::new();
+        for (last, short) in [
+            (1.0, false),
+            (1.1e-5, false),
+            (1.000_1e-5, false),
+            // over the resolution, so a maker takes it, by less than the numbers here round by
+            (1e-5 + 5e-15, true),
+        ] {
+            assert_eq!(
+                ends_as_one(&tool(last), &mut Budget::unlimited(), &stop).unwrap(),
+                short,
+                "{last:e}"
+            );
+        }
+        let used = |b: &Brep| {
+            let mut budget = Budget::unlimited();
+            assert!(!ends_as_one(b, &mut budget, &stop).unwrap());
+            budget.used()
+        };
+        let need = used(&tool(1.0));
+        let read = tool(1.0);
+        read.bounding_box().unwrap();
+        assert_eq!(used(&read), need);
+        // each face, edge and vertex and each edge's own look, at least
+        assert!(need as usize >= 12 + 2 * 30 + 20, "{need}");
+        assert!(!ends_as_one(&tool(1.0), &mut Budget::new(need), &stop).unwrap());
+        for grant in [0, 1, need / 2, need - 30, need - 1] {
+            let e = ends_as_one(&tool(1.0), &mut Budget::new(grant), &stop).unwrap_err();
+            let LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(e))) = e else {
+                unreachable!("{e:?}");
+            };
+            assert_eq!(e.limit, grant);
+        }
+        let stop = Stop::new();
+        stop.set();
+        let e = ends_as_one(&tool(1.0), &mut Budget::unlimited(), &stop).unwrap_err();
+        assert!(matches!(e, LocalError::Stopped), "{e:?}");
+    }
 }

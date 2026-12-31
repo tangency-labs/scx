@@ -56,7 +56,7 @@ fn sound(b: &Brep) {
 }
 
 /// A flat bilinear B-spline patch on its four corners (`u` from the first pair to the second).
-fn flat(corners: [P3; 4]) -> Brep {
+pub fn flat(corners: [P3; 4]) -> Brep {
     let s = NurbsSurface::new(
         KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
         KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),

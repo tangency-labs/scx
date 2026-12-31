@@ -591,6 +591,13 @@ impl Fold<'_> {
                 e
             }
         })?;
+        crate::corner_strip::guard(meet.ff.folded, &built.body, budget, cx.stop).map_err(|e| {
+            if self.count > 2 {
+                e.at_step(self.last)
+            } else {
+                e
+            }
+        })?;
         let proof = prove
             .filter(|_| self.count == 2 && self.changes.is_none())
             .map(|[a, b]| {

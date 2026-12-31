@@ -194,7 +194,7 @@ impl First {
     }
 
     /// [`First::own`], paid for before it is copied.
-    fn own_by<E>(&self, e: Entity, pay: &mut Pay<'_, E>) -> Result<Vec<Origin>, E> {
+    pub(super) fn own_by<E>(&self, e: Entity, pay: &mut Pay<'_, E>) -> Result<Vec<Origin>, E> {
         let len = match self.made.get(&e) {
             Some(o) => o.len(),
             None => 1 + self.taken.get(&e).map_or(0, Vec::len),
@@ -243,7 +243,7 @@ pub(super) fn fate<I: Tracked>(c: &EntityChanges<I>) -> BTreeMap<I, Option<I>> {
 }
 
 /// [`fate`], each entity paid for before it is read.
-fn fate_by<I: Tracked, E>(
+pub(super) fn fate_by<I: Tracked, E>(
     c: &EntityChanges<I>,
     pay: &mut Pay<'_, E>,
 ) -> Result<BTreeMap<I, Option<I>>, E> {

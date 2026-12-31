@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 900 (900 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 902 (902 with a doc comment)
 
 ### Entry-point functions
 
@@ -678,6 +678,8 @@
 | `Body::new` | `const fn new(name: &'a str, body: &'a Brep) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | `body` named `name`, with no colour, on no layer, with no material and no attributes. |
 | `scx_step::write::Child` | `struct Child<'a>` | [write.rs](../../crates/scx-step/src/write.rs) | A child of a part: another part, placed. |
 | `Child::new` | `const fn new(part: usize, placement: Frame) -> Self` | [write.rs](../../crates/scx-step/src/write.rs) | The part `part` placed at `placement`, with the default name, no reference designator, no attributes and no material of its own. |
+| `scx_step::write::Cloud` | `struct Cloud` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | One of several clouds of a `Scan`, in the scan's frame. The lists are as the scan's own. |
+| `Cloud::new` | `fn new(name: impl Into<String>, points: Vec<Point3>) -> Self` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A cloud with no channels. |
 | `scx_step::write::Colour` | `struct Colour` | [style.rs](../../crates/scx-step/src/write/style.rs) | A surface colour to write: sRGB, its opacity and its name (`COLOUR_RGB`'s name). |
 | `Colour::new` | `fn new(rgb: [f64; 3], opacity: f64, name: impl Into<String>) -> Result<Self, BadColour>` | [style.rs](../../crates/scx-step/src/write/style.rs) | The colour `rgb` (each component in `[0, 1]`) at `opacity` (0 invisible, 1 opaque), named `name` in the file (empty for none). |
 | `Colour::opaque` | `fn opaque(rgb: [f64; 3]) -> Result<Self, BadColour>` | [style.rs](../../crates/scx-step/src/write/style.rs) | The opaque, unnamed colour `rgb`. |
@@ -754,10 +756,10 @@
 | `Provenance::lines` | `fn lines(&self) -> Vec<String>` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | The file's lines, none when certified, each at most `STEP_LINE` characters: see `Self::lines_within`. |
 | `Provenance::lines_within` | `fn lines_within(&self, width: usize) -> Vec<String>` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | The file's lines, none when certified: one per group (sampled, deferred, decided, export, unbounded, in that order), each `not certified: `, the group and its proofs' record words (`Owed::record_word`) with their counts, e.g. |
 | `Provenance::read` | `fn read<S: AsRef<str>>(lines: &[S]) -> Result<Option<Self>, Unreadable>` | [provenance.rs](../../crates/scx-step/src/write/provenance.rs) | The provenance a file's description lines state (a STEP file's `FILE_DESCRIPTION`, a model's description, an IGES start section): read from the trailing run of lines that start `not certified: `, which the writer always puts last (`Self::lines_within`), merged. |
-| `scx_step::write::Scan` | `struct Scan` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A point cloud in a part's frame. |
+| `scx_step::write::Scan` | `struct Scan` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A scan in a part's frame: a point cloud, and with `Self::more_clouds` several. |
 | `Scan::new` | `fn new(name: impl Into<String>, part: usize, points: Vec<Point3>) -> Self` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | One dataset of `part`, with no channels or scanner record. |
 | `scx_step::write::ScanChannel` | `enum ScanChannel` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A list supplied alongside the points of a scan. |
-| `scx_step::write::Scanner` | `struct Scanner` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | The `SCANNER_BASIC_PROPERTIES` of one acquisition. |
+| `scx_step::write::Scanner` | `struct Scanner` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | The `SCANNER_BASIC_PROPERTIES` of a device at acquisition. |
 | `Scanner::new` | `fn new(name: impl Into<String>, identification: impl Into<String>, location: Frame) -> Self` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | A scanner with no stated uncertainty. |
 | `scx_step::write::StyleFault` | `enum StyleFault` | [style.rs](../../crates/scx-step/src/write/style.rs) | Why an `OccurrenceStyle` cannot be written. |
 | `scx_step::write::Sweep` | `struct Sweep` | [sweep.rs](../../crates/scx-step/src/write/sweep.rs) | A sweep and the file that supplies its profile. Keep one shared exchange for all the bodies read from the same file. |
@@ -1208,6 +1210,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::write::AttributePlace` | `AttributePlace` | [attributes.rs](../../crates/scx-step/src/write/attributes.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::BadColour` | `BadColour` | [style.rs](../../crates/scx-step/src/write/style.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::BodyCause` | `BodyCause` | [error.rs](../../crates/scx-step/src/write/error.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
+| `scx_step::write::Cloud` | `Cloud` | [scan.rs](../../crates/scx-step/src/write/scan.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Colour` | `Colour` | [style.rs](../../crates/scx-step/src/write/style.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::Composite` | `Composite` | [composite.rs](../../crates/scx-step/src/write/composite.rs) | [write.rs](../../crates/scx-step/src/write.rs) |
 | `scx_step::write::CompositeCause` | `CompositeCause` | [error.rs](../../crates/scx-step/src/write/error.rs) | [write.rs](../../crates/scx-step/src/write.rs) |

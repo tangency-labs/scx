@@ -197,7 +197,7 @@ impl<'a> Tree<'a> {
             let run = std::mem::take(&mut run);
             if !run.is_empty()
                 && let Some(n) = open.last().and_then(|o| nodes.get_mut(o.0))
-                && (keep_spaces(n.name) || !run.trim_matches(n.blank(blank)).is_empty())
+                && (keep_spaces(n) || !run.trim_matches(n.blank(blank)).is_empty())
             {
                 if n.text.is_empty() {
                     n.text = run;
@@ -211,7 +211,7 @@ impl<'a> Tree<'a> {
                 };
                 let mut weight = 0;
                 if let Some(n) = nodes.get_mut(done) {
-                    if n.holds || !keep_spaces(n.name) {
+                    if n.holds || !keep_spaces(n) {
                         n.text = trimmed(std::mem::take(&mut n.text), n.blank(blank));
                     }
                     if n.holds && !n.text.is_empty() {
@@ -359,9 +359,12 @@ impl<'a> Tree<'a> {
 /// four a plan can hold (QIF 3.0 `PlanType` and every type it leads to). The fixed plan token
 /// applies to an empty element, whereas a run of spaces alone is no token. Where one holds
 /// elements, as the outer of two `TextInstruction`, the space between them is none of these.
-fn keep_spaces(name: &str) -> bool {
+/// The results reader marks device and master fields exact so that the strings among them survive
+/// as written, without changing how a measured part's serial number is read. A device's `Name`
+/// is an xs:token and none of these.
+fn keep_spaces(node: &Node<'_>) -> bool {
     matches!(
-        name,
+        node.name,
         "ReportNumber"
             | "OtherStatsEvalStatus"
             | "ReferencedQIFPlan"
@@ -369,7 +372,7 @@ fn keep_spaces(name: &str) -> bool {
             | "OtherMeasureActionGroupFunction"
             | "OtherFileSpec"
             | "Description"
-    )
+    ) || (node.exact && matches!(node.name, "Manufacturer" | "ModelNumber" | "SerialNumber"))
 }
 
 /// The attributes that are an xs:string: the names of a user's own attributes and the value of

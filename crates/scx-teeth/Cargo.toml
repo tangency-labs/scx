@@ -14,10 +14,10 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 # join needs Krawczyk's operator (scx-algo). The outline (TE3) adds scx-planar, which
 # layers.txt already orders below this crate.
 [dependencies]
-scx-algo = { path = "../scx-algo", version = "=0.7.1" }
-scx-num = { path = "../scx-num", version = "=0.7.1" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.7.1" }
-scx-planar = { path = "../scx-planar", version = "=0.7.1" }
+scx-algo = { path = "../scx-algo", version = "=0.8.0" }
+scx-num = { path = "../scx-num", version = "=0.8.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.8.0" }
+scx-planar = { path = "../scx-planar", version = "=0.8.0" }
 
 [lints]
 workspace = true

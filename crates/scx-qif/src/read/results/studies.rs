@@ -36,7 +36,7 @@ pub enum StudyPlanReference {
     Ambiguous(u32),
     /// A reference into another document, left unresolved.
     External {
-        /// Local number of the external document reference.
+        /// Local number of the document in [`Results::external_documents`].
         document: u32,
         /// Number of the plan in that document (`xId`).
         id: u32,
@@ -104,7 +104,7 @@ pub enum StudyInput {
     Ambiguous(u32),
     /// A reference into another document, left unresolved.
     External {
-        /// Number of the external document reference in this file.
+        /// Local number of the document in [`Results::external_documents`].
         document: u32,
         /// Number of the object in that document (`xId`).
         id: u32,

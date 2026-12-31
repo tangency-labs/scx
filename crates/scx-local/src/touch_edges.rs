@@ -42,7 +42,7 @@ use scx_nurbs::Approach;
 
 use crate::error::{LocalDefect, LocalError};
 use crate::fans::FanRefusal;
-use crate::part::{Ring, fans, split_ends, write_ends};
+use crate::part::{AtVertices, Pay, Ring, fans, halted, split_ends, write_ends};
 use crate::remove::NoItems;
 use crate::runs_on::Meter;
 
@@ -68,9 +68,6 @@ pub struct TouchSplit {
     /// The vertices made at the edge's ends.
     pub made: Vec<VertexId>,
 }
-
-/// Pays for so many items before they are read, and polls the stop.
-type Pay<'a> = dyn FnMut(usize) -> Result<(), LocalError> + 'a;
 
 /// Runs `f` on a budget of its own, whose work is noted however `f` ends: what it made, and the work.
 fn paid<T>(
@@ -208,12 +205,11 @@ fn parted(
     }
     let at: BTreeSet<VertexId> = geom.ends.into_iter().collect();
     let mut rings: BTreeMap<FaceId, Ring> = BTreeMap::new();
-    // the uses of the faces read, and the fins at the vertices
-    let (mut turned, mut corners) = (0, 0);
+    // the uses of the faces read
+    let mut turned = 0;
     for &v in &at {
         for e in body.vertex(v).ok_or_else(|| absent(v))?.edges() {
             pay(1 + e.fins().len())?;
-            corners += e.fins().len();
             ends.entry(e.id()).or_insert_with(|| e.geometry().ends);
             for fin in e.fins() {
                 if let std::collections::btree_map::Entry::Vacant(slot) = rings.entry(fin.face) {
@@ -227,11 +223,9 @@ fn parted(
         }
     }
     let mut made = Vec::new();
+    let stands = AtVertices::of(&ends, &rings, pay)?;
     for &v in &at {
-        // the ends there, which fans join two at a time, and every ring read for its corners
-        let there = ends.values().flatten().filter(|&&w| w == v).count();
-        pay(ends.len() + turned + corners + there.saturating_mul(there))?;
-        let Some(fans) = fans(body, v, &ends, &mut rings, false) else {
+        let Some(fans) = halted(fans(body, v, &stands, &mut rings, false, pay))? else {
             return Ok(None);
         };
         made.extend(split_ends(body, &mut draft, v, &fans, &mut ends)?);

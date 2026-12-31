@@ -15,6 +15,10 @@
 //! roots of `h(c) + r (A cos t + B sin t) = 0` within its angle (SolidCraft samples each
 //! piece at 64 points and bisects). The carried plane holds the start; the profile is then
 //! moved in it so the plane's origin is the start ([`re_origin`]), every point where it was.
+//! Of crossings equally near, to within the resolution, a chain is carried from the start where the
+//! plane holds it, else from the first along the path: a profile midway between two legs says of
+//! neither that it was drawn there, and that choice can be refused (`MitresMeet`) where the other
+//! would build. A region is carried from the nearest, however little nearer it is ([`Pick`]).
 //!
 //! A region whose plane misses the path altogether (PF3443) is carried back the same way from
 //! the path's point nearest its middle ([`nearest_on_path`], exact for lines and arcs; the
@@ -27,6 +31,7 @@
 //! (`sweep::a_profile_whose_plane_misses_a_cornered_path_is_refused`). A chain is not carried
 //! from beside the path: the pin's sheet sweep sweeps it where it lies.
 
+use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -35,7 +40,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Polycurve, Region, Segment, SegmentRef};
 
 use crate::error::{Defect, MakeError, Unsupported};
-use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Stop, frames};
+use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, frames};
 use crate::sweep::walls::Profile;
 
 /// `region` and `plane` moved so the plane's origin is `start`, where `start` lies on the
@@ -110,7 +115,10 @@ pub(super) fn carried_to_start(
     zone: f64,
     beside: Beside,
 ) -> Result<Option<(Region, Frame)>, MakeError> {
-    match carried_back(Profile::Region(region), plane, path, zone, beside)? {
+    // a region's search is not paid for: one read of each piece and one walk along the path
+    let free = &mut |_| Ok(());
+    let how = (beside, false);
+    match carried_back(Profile::Region(region), plane, path, zone, how, free)? {
         Some(Moved { by, plane }) => Ok(Some((moved_region(region, by)?, plane))),
         None => Ok(None),
     }
@@ -243,6 +251,38 @@ pub(super) fn start_of(path: &Path) -> Option<(Point3, Vec3)> {
     Some((at, d.normalized()?.as_vec()))
 }
 
+/// The unit direction in which `path` carries the middle of the area of the closed chain
+/// `profile`, drawn in `plane` at the path's start, as it sets out, and an allowance for how
+/// far off that is by rounding ([`Polycurve::centroid_within`]). An arc turns each point about its axis, so one beside the start, or beyond the axis,
+/// does not go the way the path does; and the space a section sweeps out in a turn is its area
+/// times how far that middle goes across it (Pappus), whichever way its other points go. No
+/// direction, zero, for a middle on the axis; `None` for a path that starts on a helix piece.
+pub(super) fn carried_along(
+    profile: &Polycurve,
+    plane: &Frame,
+    path: &Path,
+) -> Option<(Vec3, f64)> {
+    let nowhere = Some((Vec3::ZERO, 0.0));
+    match *path.joints().next()?.0 {
+        Piece::Line { from, to } => (to - from)
+            .normalized()
+            .map_or(nowhere, |d| Some((d.as_vec(), 0.0))),
+        Piece::Arc { centre, axis, .. } => {
+            let Some((c, c_off)) = profile.centroid_within() else {
+                return nowhere;
+            };
+            let middle = plane.origin() + plane.x().as_vec() * c.x + plane.y().as_vec() * c.y;
+            let goes = axis.as_vec().cross(middle - centre);
+            let size = (middle - Point3::ORIGIN).length() + (centre - Point3::ORIGIN).length();
+            let miss = c_off + gamma(8) * (size + c.x.abs() + c.y.abs());
+            let off = 2.0 * miss / goes.length();
+            goes.normalized()
+                .map_or(nowhere, |d| Some((d.as_vec(), off)))
+        }
+        Piece::Helix { .. } => None,
+    }
+}
+
 /// How a profile drawn in a plane is moved to sweep from the path's start
 /// ([`carried_back`], [`re_origin`]): translated in its own plane by `by` (`None`: not
 /// translated), then drawn in `plane`, every point where it was (or where the carry back put
@@ -370,15 +410,24 @@ pub enum Beside {
 /// the path's point nearest the profile's middle where `missed` is [`Beside::Carried`]
 /// (PF3443), else left. `None` where nothing moves.
 ///
+/// With `round` (a chain round a closed path) a plane through the start that crosses the path
+/// again nearer the profile, by more than `zone`, is carried back from there: a ring's profile drawn half a turn on is
+/// across the axis from the start, where the walls cannot take it, and sweeps the ring it sweeps
+/// drawn a hair before or after (PF11954).
+///
+/// `pay` is asked before each part of the work: a unit for each segment, and two for each piece of
+/// the path (its crossings, and the one walk that lays their stations).
+///
 /// # Errors
 ///
-/// A [`Defect`] when a station does not place or a frame is not made, or [`re_origin`]'s.
+/// `pay`'s; a [`Defect`] when a station does not place or a frame is not made, or [`re_origin`]'s.
 pub(super) fn carried_back(
     profile: Profile<'_>,
     plane: &Frame,
     path: &Path,
     zone: f64,
-    missed: Beside,
+    (missed, round): (Beside, bool),
+    pay: Pay<'_>,
 ) -> Result<Option<Moved>, MakeError> {
     let station = |f: f64| {
         frames(path, &[Stop::At(f)])
@@ -387,49 +436,47 @@ pub(super) fn carried_back(
             .copied()
             .ok_or(MakeError::Defect(Defect::Interval))
     };
-    let start = station(0.0)?.at;
-    if (start - plane.origin()).dot(plane.z().as_vec()).abs() <= zone {
+    let first = station(0.0)?;
+    let start = first.at;
+    let normal = plane.z().as_vec();
+    let on_start = (start - plane.origin()).dot(normal).abs() <= zone;
+    if on_start && !(round && normal.dot(first.tangent.as_vec()).abs() > G1_TANGENTS) {
         // drawn in a plane through the start: only moved in it
         return shift(plane, start, zone);
     }
     // the profile's middle: the mean of its segments' middles, as SolidCraft takes it
-    let segs: Vec<&Segment> = profile
-        .loops()
-        .into_iter()
-        .flat_map(|(segments, ..)| segments)
-        .collect();
+    let loops = profile.loops();
+    let segments = loops.iter().map(|(segments, ..)| segments.len()).sum();
+    pay(segments)?;
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
     let mut sum = Vec3::ZERO;
-    for s in &segs {
+    for s in loops.iter().flat_map(|(segments, ..)| *segments) {
         let q = s.point_at(0.5);
         sum += x * q.x + y * q.y;
     }
-    let count = f64::from(u32::try_from(segs.len().max(1)).unwrap_or(u32::MAX));
+    let count = f64::from(u32::try_from(segments.max(1)).unwrap_or(u32::MAX));
     let centre = plane.origin() + sum * (1.0 / count);
-    let total: f64 = path.joints().map(|(p, _, _)| p.length()).sum();
-    let mut best: Option<(f64, f64)> = None;
-    let mut before = 0.0;
-    for (p, _, _) in path.joints() {
-        let len = p.length();
-        for t in crossings(p, plane) {
-            let f = ((before + t * len) / total).clamp(0.0, 1.0);
-            let d = station(f)?.at.distance(centre);
-            if best.is_none_or(|(_, b)| d < b) {
-                best = Some((f, d));
-            }
-        }
-        before += len;
+    let pick = match profile {
+        Profile::Region(_) => Pick::Nearest,
+        Profile::Chain(_) => Pick::FirstWithin(zone),
+    };
+    let near = nearest_crossing(path, plane, centre, pick, pay)?;
+    if on_start && near.is_none_or(|(_, least)| start.distance(centre) <= least + zone) {
+        // the start itself, or no nearer than it
+        return shift(plane, start, zone);
     }
     // perf: a plane missing the path reads each piece's nearest point once (closed form)
-    let near = match (best, missed) {
-        (Some((f, _)), _) => Some(f),
-        (None, Beside::Carried) => nearest_on_path(path, centre, total),
-        (None, Beside::Stays) => None,
+    let st = match (near, missed) {
+        (Some((st, _)), _) => st,
+        (None, Beside::Carried) => {
+            pay(path.joints().count())?;
+            let Some(f) = nearest_on_path(path, centre, path.length()) else {
+                return Ok(None);
+            };
+            station(f)?
+        }
+        (None, Beside::Stays) => return Ok(None),
     };
-    let Some(f) = near else {
-        return Ok(None);
-    };
-    let st = station(f)?;
     let back: Rotation = st.turn.inverse();
     let origin = start + back.apply(plane.origin() - st.at);
     let carried = Frame::new(origin, back.apply(plane.z().as_vec()), back.apply(x))
@@ -440,6 +487,89 @@ pub(super) fn carried_back(
             plane: carried,
         }))
     })
+}
+
+/// How the search along a path asks for its work, before it is done.
+pub(super) type Pay<'a> = &'a mut dyn FnMut(usize) -> Result<(), MakeError>;
+
+/// How many pieces of a path are read between two calls of [`Pay`].
+const PIECES_AT_ONCE: usize = 64;
+
+/// Which of the places where a plane crosses a path a profile is carried from.
+#[derive(Clone, Copy)]
+enum Pick {
+    /// A region's: the nearest, however little nearer; of equals the first as the pieces give their
+    /// crossings, an arc's two in the order of its roots.
+    Nearest,
+    /// A chain's: of those within this of the nearest the first along the path.
+    FirstWithin(f64),
+}
+
+/// The station where `plane` crosses `path` nearest `q`, as `pick` says, and how far the nearest
+/// crossing is. Each piece is read once, and every crossing's station is laid on one walk.
+fn nearest_crossing(
+    path: &Path,
+    plane: &Frame,
+    q: Point3,
+    pick: Pick,
+    pay: Pay<'_>,
+) -> Result<Option<(Station, f64)>, MakeError> {
+    let mut found: Vec<(f64, usize)> = Vec::new();
+    let mut before = 0.0;
+    let count = path.joints().count();
+    for (i, (p, _, _)) in path.joints().enumerate() {
+        if i % PIECES_AT_ONCE == 0 {
+            pay(PIECES_AT_ONCE.min(count - i))?;
+        }
+        let len = p.length();
+        let p = match pick {
+            Pick::Nearest => *p,
+            Pick::FirstWithin(_) => level(p),
+        };
+        for t in crossings(&p, plane) {
+            let f = ((before + t * len) / path.length()).clamp(0.0, 1.0);
+            found.push((f, found.len()));
+        }
+        before += len;
+    }
+    if found.is_empty() {
+        return Ok(None);
+    }
+    pay(count)?;
+    // perf: ascending, so that one walk lays them all
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let stops: Vec<Stop> = found.iter().map(|&(f, _)| Stop::At(f)).collect();
+    let stations = frames(path, &stops).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
+    let far: Vec<(f64, usize, Station)> = (stations.into_iter().zip(&found))
+        .map(|(s, &(_, given))| (s.at.distance(q), given, s))
+        .collect();
+    let least = far.iter().fold(f64::INFINITY, |m, c| m.min(c.0));
+    let taken = match pick {
+        Pick::Nearest => (far.iter()).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))),
+        Pick::FirstWithin(zone) => far.iter().find(|c| c.0 <= least + zone),
+    };
+    Ok(taken.map(|c| (c.2, least)))
+}
+
+/// `piece`, an arc's centre level with its start on the axis, where the arc turns about it.
+fn level(piece: &Piece) -> Piece {
+    match *piece {
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => {
+            let k = axis.as_vec();
+            Piece::Arc {
+                centre: centre + k * (start - centre).dot(k),
+                axis,
+                start,
+                angle,
+            }
+        }
+        other => other,
+    }
 }
 
 /// The fraction of `path` (`total` long) at its point nearest `q`: each piece's nearest point
@@ -647,3 +777,6 @@ pub fn facing_on_chain(
         turned_over(plane)?,
     )))
 }
+
+#[cfg(test)]
+mod tests;

@@ -1623,6 +1623,29 @@ impl Search<'_> {
             } else {
                 r.t
             };
+            // The roots of a touch are places within `tol` of it, where a solve stopped: the touch is where the
+            // curve turns between its sides (PF12536: 1.7e-3 beside a bar's crest, where the bar's own line on
+            // a plane ran along the crest itself). The run is one touch already, and these two places are off
+            // it on either side: only which place of it is given changes, to one proved within the tolerance
+            // of the surface and nearer it. Where none is, the root stands.
+            // perf: per touch, up to `BISECTIONS` feet and a distance.
+            if contact == Contact::Tangent
+                && let (Some(lo), Some(hi)) = (
+                    self.beside(first, Approach::Below, before),
+                    self.beside(last, Approach::Above, after),
+                )
+                && let Some((at, uv)) = self.turn_in((lo, hi), r.uv.to_array(), budget)?
+                && self.foot_within(uv.map(Ivl::from), at, self.tol).is_some()
+                && self.gap(Point2::new(uv[0], uv[1]), at) < r.gap
+            {
+                let at = if self.closed && at < lo_end {
+                    at + TAU
+                } else {
+                    at
+                };
+                hits.extend(self.point_hit(at, Point2::new(uv[0], uv[1]), contact));
+                continue;
+            }
             hits.extend(self.point_hit(t, r.uv, contact));
         }
         // Two runs a place known off the surface between them keeps apart, the curve on one side after the first and

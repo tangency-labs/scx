@@ -2879,6 +2879,7 @@ fn join_in(
     let turned;
     let m = if border.first().is_some_and(|b| !b.with) {
         let mut d = s.brep.edit();
+        // (it has nothing to say here: the sheet is open along the hole)
         d.reverse_sheet(&doc).map_err(|_| defect())?;
         turned = d.finish(&doc).map_err(|_| defect())?.0;
         border = match &s.pieces {

@@ -7,7 +7,9 @@
 //! - `draft(body, faces, frame, deg)` drafts the faces at the points `faces` about their trace
 //!   on the frame's `x, y` plane, pulled along its z: a positive angle leans a wall in as it
 //!   rises, as SolidCraft's draft signs it, and adds to the lean it has;
-//! - `edges_at([[x, y, z], ...])` is the selection of the edges at the points, for a blend.
+//! - `edges_at([[x, y, z], ...])` is the selection of the edges at the points, for a blend;
+//! - `outline_at([[x, y, z], ...])` is that of every edge of the outer boundary of the faces at the
+//!   points: a rim is named by its face, however short one of its edges is (PF11176).
 //!
 //! A point picks the face (or edge) nearest it, as a click in SolidCraft does, and must say
 //! which it means: it lies within [`REACH`] of it and at least [`settles`]' gap nearer than
@@ -115,6 +117,26 @@ pub fn edges_at(body: &Brep, points: &[[f64; 3]]) -> Result<Vec<EdgeId>, &'stati
             return Err("lab_pick_unread");
         };
         out.push(e);
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// The edges of the outer boundary of each face of `body` at `points`, in id order, once each.
+///
+/// # Errors
+///
+/// As [`faces_at`], and `lab_pick_unread` where a face's outer boundary is not told.
+pub fn outline_at(body: &Brep, points: &[[f64; 3]]) -> Result<Vec<EdgeId>, &'static str> {
+    let mut out = Vec::new();
+    for f in faces_at(body, points)? {
+        let face = body.face(f).ok_or("lab_pick_unread")?;
+        for l in &face.record().loops {
+            if l.is_outer(face.surface()).ok_or("lab_pick_unread")? {
+                out.extend(l.uses.iter().map(|u| u.edge));
+            }
+        }
     }
     out.sort_unstable();
     out.dedup();

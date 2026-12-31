@@ -689,7 +689,8 @@ pub(crate) fn shell_without_pins(
     pins.sort_unstable();
     pins.dedup();
     let kept = |e: OffsetError| match e {
-        OffsetError::Stopped | OffsetError::Exhausted => Err(e),
+        OffsetError::Stopped => Err(e),
+        e if e.out_of_work() => Err(OffsetError::of_spent(e.kind()).unwrap_or(e)),
         _ => Ok(None),
     };
     let base = match scx_local::delete_picks_alone(body, &pins, cx) {

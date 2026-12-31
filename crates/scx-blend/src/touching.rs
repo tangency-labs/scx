@@ -148,12 +148,12 @@ pub(crate) fn as_balls<'a>(
 
 /// What a caller's own trace of `chain` gives ([`crate::trace()`] and the two beside it): `trace`
 /// asked with the ball where `size` is a circle touched, its refusal back in the circle's measure,
-/// and no run of a lead-in given out beside a face that bends across it.
+/// and no run given out that [`bent`] refuses.
 ///
 /// # Errors
 ///
-/// `trace`'s, [`SizeError::TouchesNeedsLeadIn`], [`SizeError::NotPositive`] and
-/// [`SizeError::LeadInBesideBend`].
+/// `trace`'s, [`SizeError::TouchesNeedsLeadIn`], [`SizeError::NotPositive`],
+/// [`SizeError::LeadInBesideBend`] and [`SizeError::SectionLeavesFace`].
 pub(crate) fn traced(
     body: &Brep,
     chain: &Chain,
@@ -180,10 +180,13 @@ pub(crate) fn traced(
     }
 }
 
-/// The refusal of the first lead-in of `runs` beside a face whose section square to the edge is not
-/// proved straight, at one angle with the other's (module docs); `None` where there is none.
+/// The refusal of the first of `runs` whose section is not the one asked or leaves the part beside a
+/// face that bends across it: a lead-in beside one that is not proved straight at one angle with the
+/// other (module docs), and another smooth section where it passes a face
+/// ([`crate::section_out::refused`]). `None` where there is none.
 ///
-/// perf: for a lead-in only, two normals a run and one recognition for each NURBS face beside one.
+/// perf: for a smooth section only, two normals a run and one recognition for each NURBS face beside
+/// one, and what [`crate::section_out::refused`] reads.
 ///
 /// # Errors
 ///
@@ -194,14 +197,37 @@ pub(crate) fn bent<'a>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<TraceError>, TraceError> {
-    let runs = (runs.into_iter())
-        .filter(|r| lead_in(r.blend().section()))
-        .map(|r| (r.lead(), r.faces(), size_of(r.blend().size())));
-    match crate::by_radius::first_bent(body, runs, budget, stop) {
-        Ok(edge) => Ok(edge.map(|edge| TraceError::Size {
-            edge,
-            cause: SizeError::LeadInBesideBend { edge },
-        })),
+    for run in runs {
+        let refused = if !lead_in(run.blend().section()) {
+            crate::section_out::refused(body, run, budget, stop)?
+        } else if bends(body, run, budget, stop)? {
+            let edge = run.lead();
+            let cause = SizeError::LeadInBesideBend { edge };
+            Some(TraceError::Size { edge, cause })
+        } else {
+            None
+        };
+        if refused.is_some() {
+            return Ok(refused);
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the faces beside `run` are not proved straight across it, at one angle all along.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn bends(
+    body: &Brep,
+    run: &Run,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let one = (run.lead(), run.faces(), size_of(run.blend().size()));
+    match crate::by_radius::first_bent(body, [one], budget, stop) {
+        Ok(edge) => Ok(edge.is_some()),
         Err(InsertError::Exhausted(e)) => Err(TraceError::Exhausted(e)),
         Err(_) => Err(TraceError::Stopped),
     }
@@ -218,12 +244,12 @@ const fn lead_in(section: Section) -> bool {
     )
 }
 
-/// Refuses a lead-in of `plan` that runs, on an edge or rolled on past one, beside a face that bends
-/// across it ([`bent`]). A piece past a seam that is traced only with the faces is asked there.
+/// Refuses a smooth round of `plan` that is not what was asked, on an edge or rolled on past one,
+/// beside a face that bends across it ([`bent`]). A piece past a seam that is traced only with the faces is asked there.
 ///
 /// # Errors
 ///
-/// [`SizeError::LeadInBesideBend`] at the first such edge, and the budget's and the stop's.
+/// [`SizeError::LeadInBesideBend`] or [`SizeError::SectionLeavesFace`] at the first such edge, and the budget's and the stop's.
 pub(crate) fn beside_straight(
     body: &Brep,
     plan: &Plan,

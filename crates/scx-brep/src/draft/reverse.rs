@@ -18,22 +18,25 @@
 //!   front, and the front is now the other side, so each loop's uses are taken in reverse
 //!   order with each sense flipped. Each use's pcurve and interval are kept, since a use in
 //!   [`Sense::Reversed`] runs its pcurve from the end of the interval.
-//! - **The edges, vertices and shells are the same.** Both sides of a sheet's face are in
-//!   one shell of the outside region, so neither the sides nor the regions change, and the
-//!   edges keep their ids and curves.
+//! - **The edges, vertices and shells are the same**, and the edges keep their ids and curves.
+//!   Both sides of an open sheet's face are in one shell of the outside region, so its sides do
+//!   not change. A closed sheet may part the space inside it from the outside (a solid's faces
+//!   with the material taken out): its faces' sides are in two shells, neither of a solid. The
+//!   space stays as it is, so the two sides change places with the front (`PF12274`): the inside
+//!   recorded is still the inside, behind a face or before it.
 //!
 //! Reversing twice gives the sheet back: the negation of `v` is exact, and the loops return
 //! in their order with their senses.
 //!
-//! A face of a solid (its sides in different shells, or in a solid region) is refused: with
-//! its sides kept its solid would be inside out. The one exception is a solid region laid out
+//! A face of a solid (a side of it in a solid region) is refused: a solid's faces look out of it.
+//! The one exception is a solid region laid out
 //! inside out already ([`Draft::turn_inside_out`]): every face on its shells turns, its sides
 //! kept, and the region comes the right way out.
 //!
 //! **An edge of more than two fins** keeps its radial order: a face leaves the edge along
 //! `sense * N x T`, and turning it over flips both the sense and the normal, so each fin stays
-//! where it was among the others with its sense flipped. That is so for sheet faces only
-//! ([`Draft::turn_over`]); [`Draft::turn_inside_out`] refuses such an edge, whose sectors lie
+//! where it was among the others with its sense flipped, and so does each shell between two of
+//! them. That is so for sheet faces only ([`Draft::turn_over`]); [`Draft::turn_inside_out`] refuses such an edge, whose sectors lie
 //! in different regions.
 
 use core::fmt;
@@ -48,15 +51,15 @@ use scx_nurbs_surface::ParamAxis;
 use super::Draft;
 use super::transform::{Carried, EdgeImage, TransformError, use_image};
 use crate::document::Document;
-use crate::id::{EdgeId, FaceId};
+use crate::id::{EdgeId, Entity, FaceId, RegionId, ShellId};
+use crate::op::{Warning, WarningKind};
 use crate::record::{EdgeUse, LoopRecord};
 
 /// Why [`Draft::reverse_sheet`] refused. The draft is unchanged.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ReverseError {
-    /// The face is a side of a solid: its two sides are in different shells, or in a solid
-    /// region.
+    /// The face is a side of a solid: one of its two sides is in a solid region.
     NotSheet {
         /// The face.
         face: FaceId,
@@ -116,6 +119,15 @@ impl core::error::Error for ReverseError {
     }
 }
 
+/// The two shells of a face turned over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sides {
+    /// Each stays where it is in space: the front's becomes the back's.
+    StayPut,
+    /// The front's stays the front's, for faces laid out inside out.
+    GoWithTheFace,
+}
+
 impl Draft {
     /// Turns every face over (module docs): the surfaces reversed, the loops run the other
     /// way, the same edges. The draft's faces must all be sheet faces.
@@ -123,11 +135,13 @@ impl Draft {
     /// A [`Draft::finish`] after it reports each face as replaced and no edge, vertex or
     /// shell as changed beyond the fins' senses.
     ///
+    /// Returns what [`Draft::turn_over`] does.
+    ///
     /// # Errors
     ///
     /// [`ReverseError`], leaving the draft unchanged: a face that is a side of a solid, an
     /// edge with no curve yet, or a pcurve that cannot follow the reversed surface.
-    pub fn reverse_sheet(&mut self, doc: &Document) -> Result<(), ReverseError> {
+    pub fn reverse_sheet(&mut self, doc: &Document) -> Result<Option<Warning>, ReverseError> {
         let all: Vec<FaceId> = self.t.faces.iter().map(|(id, _)| id).collect();
         self.turn_over(doc, &all)
     }
@@ -135,23 +149,32 @@ impl Draft {
     /// Turns each of `faces` over, as [`Draft::reverse_sheet`] turns every face (module docs),
     /// leaving the draft's other faces as they are: the pin's `Body::turn_over_listed`, which
     /// the record's reader uses for a face an open shell uses backward. Each listed face must be
-    /// a sheet face. An edge of more than two fins keeps their radial order (module docs). A
-    /// face listed twice is turned once.
+    /// a sheet face, with no solid on either side; one between two shells, as a closed sheet that
+    /// records its inside has them, keeps each shell where it is (module docs). An edge of more
+    /// than two fins keeps their radial order (module docs). A face listed twice is turned once.
+    ///
+    /// Returns [`WarningKind::InsideKept`] where a face was turned of a closed sheet that records its
+    /// inside, for the caller to show: `scx_offset`'s `Out` still adds outside such a sheet. That is a
+    /// draft whose every face lies between the same shell of the outside and the same shell of an empty
+    /// region, which is the only other region and has no other shell. `None` says only that no face of
+    /// such a sheet was turned: none was listed, or the draft is another, and what `Out` does with it, if
+    /// anything, is not told here.
     ///
     /// # Errors
     ///
     /// As [`Draft::reverse_sheet`], for the listed faces and their edges; a face the draft does
     /// not have is [`ReverseError::NotSheet`].
-    pub fn turn_over(&mut self, doc: &Document, faces: &[FaceId]) -> Result<(), ReverseError> {
+    pub fn turn_over(
+        &mut self,
+        doc: &Document,
+        faces: &[FaceId],
+    ) -> Result<Option<Warning>, ReverseError> {
         if let Some(&edge) = self.pending.first() {
             return Err(ReverseError::Pcurve(TransformError::Pending { edge }));
         }
-        let mut picked: Vec<FaceId> = Vec::with_capacity(faces.len());
-        for &id in faces {
-            if !picked.contains(&id) {
-                picked.push(id);
-            }
-        }
+        let mut seen = std::collections::BTreeSet::new();
+        let picked: Vec<FaceId> = faces.iter().copied().filter(|&f| seen.insert(f)).collect();
+        let mut parted = false;
         for &id in &picked {
             let f = self
                 .t
@@ -159,6 +182,7 @@ impl Draft {
                 .get(id)
                 .ok_or(ReverseError::NotSheet { face: id })?;
             let [a, b] = f.sides;
+            parted |= a != b;
             let solid = |s| {
                 self.t
                     .shells
@@ -166,11 +190,37 @@ impl Draft {
                     .and_then(|s| self.t.regions.get(s.region))
                     .is_none_or(|r| r.solid)
             };
-            if a != b || solid(a) {
+            if solid(a) || solid(b) {
                 return Err(ReverseError::NotSheet { face: id });
             }
         }
-        self.turn_faces(*doc, &picked)
+        self.turn_faces(*doc, &picked, Sides::StayPut)?;
+        let inside = if parted { self.recorded_inside() } else { None };
+        Ok(inside.map(|r| Warning {
+            entity: Entity::Region(r),
+            kind: WarningKind::InsideKept,
+        }))
+    }
+
+    /// The region a closed sheet in one piece records as its inside: every face between one shell of
+    /// the outside and one shell of an empty region, the only region besides the outside and with no
+    /// other shell. More shells of the outside, a point beside the sheet say, change nothing.
+    /// `scx_offset`'s `thicken` asks the same of a sheet before it takes `Out` from the regions.
+    fn recorded_inside(&self) -> Option<RegionId> {
+        let region = |s: ShellId| self.t.shells.get(s).map(|s| s.region);
+        let [a, b] = self.t.faces.iter().next()?.1.sides;
+        let within = match (region(a)?, region(b)?) {
+            (RegionId::OUTSIDE, r) | (r, RegionId::OUTSIDE) if r != RegionId::OUTSIDE => r,
+            _ => return None,
+        };
+        let empty = self.t.regions.get(within).is_some_and(|r| !r.solid);
+        let between = |s: [ShellId; 2]| s == [a, b] || s == [b, a];
+        let inner = self.t.shells.iter().filter(|(_, s)| s.region == within);
+        (empty
+            && self.t.regions.iter().count() == 2
+            && inner.count() == 1
+            && self.t.faces.iter().all(|(_, f)| between(f.sides)))
+        .then_some(within)
     }
 
     /// Turns each bounded solid region laid out inside out the right way out, and returns the
@@ -189,12 +239,9 @@ impl Draft {
     ///
     /// As [`Draft::turn_over`] for the faces turned, and [`ReverseError::NonManifold`] for an
     /// edge of theirs with more than two fins, leaving the draft unchanged.
-    pub fn turn_inside_out(
-        &mut self,
-        doc: &Document,
-    ) -> Result<Vec<crate::id::RegionId>, ReverseError> {
+    pub fn turn_inside_out(&mut self, doc: &Document) -> Result<Vec<RegionId>, ReverseError> {
         use std::collections::{BTreeMap, BTreeSet};
-        let mut by_region: BTreeMap<crate::id::RegionId, Vec<crate::id::ShellId>> = BTreeMap::new();
+        let mut by_region: BTreeMap<RegionId, Vec<ShellId>> = BTreeMap::new();
         for (id, shell) in self.t.shells.iter() {
             by_region.entry(shell.region).or_default().push(id);
         }
@@ -202,7 +249,7 @@ impl Draft {
         let mut shells = BTreeSet::new();
         for (region, ids) in by_region {
             let solid = self.t.regions.get(region).is_some_and(|r| r.solid);
-            if region == crate::id::RegionId::OUTSIDE || !solid {
+            if region == RegionId::OUTSIDE || !solid {
                 continue;
             }
             if self.shells_enclose(&ids).iter().all(|e| *e == Some(false)) {
@@ -227,7 +274,7 @@ impl Draft {
                 }
             }
         }
-        self.turn_faces(*doc, &faces)?;
+        self.turn_faces(*doc, &faces, Sides::GoWithTheFace)?;
         Ok(turned)
     }
 
@@ -236,9 +283,14 @@ impl Draft {
         self.t.adjacency.get(edge).map_or(0, |a| a.fins.len())
     }
 
-    /// Turns each of `faces` (each once, each in the draft) over, its sides kept (module
-    /// docs).
-    fn turn_faces(&mut self, doc: Document, picked: &[FaceId]) -> Result<(), ReverseError> {
+    /// Turns each of `faces` (each once, each in the draft) over, its shells as `sides` says
+    /// (module docs).
+    fn turn_faces(
+        &mut self,
+        doc: Document,
+        picked: &[FaceId],
+        sides: Sides,
+    ) -> Result<(), ReverseError> {
         if let Some(&edge) = self.pending.first() {
             return Err(ReverseError::Pcurve(TransformError::Pending { edge }));
         }
@@ -296,6 +348,9 @@ impl Draft {
             self.edit_face(id, |f: &mut crate::record::FaceRecord| {
                 f.surface = surface;
                 f.loops = loops;
+                if sides == Sides::StayPut {
+                    f.sides.reverse();
+                }
             });
         }
         for (edge, fins) in orders {

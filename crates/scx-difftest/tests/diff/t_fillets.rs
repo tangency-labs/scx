@@ -1480,6 +1480,13 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
     ("pt-9f5de007e06e2541", 0, 200.802_625),
     ("pt-3af10bc29d5fecdf", 0, 206.351_087),
     ("pt-4637a29d1934c95a", 0, 200.964_015),
+    // Exact, not Prove's: the pin test a_crease_round_too_large_for_a_narrow_strip_is_refused_with_few_polls,
+    // a plate 20 x 40 x 2.4 with corners of 2 whose top crease is rounded 0.5 past a strip 0.4 high
+    // (scx-blend's crease_strip_fit.rs has it on exact faces). The ball rolls on the top and the sides, so
+    // at z over 1.9 the outline is the plate's, 0.5 - sqrt(0.25 - (z - 1.9)^2) further in: its area
+    // integrated over z, and less fifteen holes of radius 1. The pin refuses both as too large
+    ("pt-31897917449c8f18", 0, 1_905.543_098),
+    ("pt-7250ec28dbb27d98", 0, 1_792.445_763),
 ];
 
 /// Named open sheets whose area is compared with the one recorded under Prove, in the place of the

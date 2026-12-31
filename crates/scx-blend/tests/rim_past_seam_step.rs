@@ -336,8 +336,10 @@ fn other_walls_give_what_the_part_made_in_one_gives() {
     }
 }
 
-/// The pulled plate as nets gives what the plate made in one gives as nets: the blend is a fit
-/// there, up to 1.7e-4 off the closed form on both.
+/// The pulled plate as nets and the plate made in one as nets, each against the volume by hand. A round is a
+/// fit on both, the same one, up to 1.2e-4 off. The chamfer round the whole wall of the plate made in one is
+/// exact, as its nets are proved to be a plane and a cylinder (row `PF12055`). The pulled plate's wall is two
+/// nets, and its chamfer is a fit, up to 1.7e-4 off, but for a size that stays on the upper one.
 #[test]
 fn a_rim_of_nets_takes_every_size_after_a_pull() {
     let nets = |b: Brep| {
@@ -354,9 +356,14 @@ fn a_rim_of_nets_takes_every_size_after_a_pull() {
                 let made = blended(&b, &ask, proofs);
                 let (volume, faces, _) = made.unwrap_or_else(|e| panic!("{round} {s}: {e}"));
                 let (want, ..) = blended(&one, &ask, proofs).unwrap();
-                assert!((volume - want).abs() < 1e-6, "{round} {s}: {volume} {want}");
                 assert_eq!(faces, 8, "{round} {s}");
-                let off = (volume - hole_left(12.0, round, s)).abs();
+                let hand = hole_left(12.0, round, s);
+                if round {
+                    assert!((volume - want).abs() < 1e-6, "{s}: {volume} {want}");
+                } else {
+                    assert!((want - hand).abs() < 1e-6, "{s}: {want} {hand}");
+                }
+                let off = (volume - hand).abs();
                 assert!(off < 2e-4, "{round} {s}: {volume}, off {off}");
             }
         }

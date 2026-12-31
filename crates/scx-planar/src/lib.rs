@@ -159,7 +159,7 @@ pub use general::{
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
-pub use loop_crossing::{LoopCrossing, loop_crossing};
+pub use loop_crossing::{LoopCrossing, loop_crossing, loop_crossing_wider};
 pub use loop_offset::{LoopOffsetError, offset_loop};
 pub use loose::LooseFault;
 pub use nurbs_segments::{NurbsSegmentsError, nurbs_segments};
@@ -181,8 +181,7 @@ pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
 };
 pub use region::{
-    InnerLine, Loop, Place, Polycurve, Region, bounds_region, loops_hold, separation_error,
-    touching_pairs,
+    InnerLine, Loop, Place, Polycurve, Region, loops_hold, separation_error, touching_pairs,
 };
 pub use scx_num::frame::Sense;
 pub use scx_profile::{

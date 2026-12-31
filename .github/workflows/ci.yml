@@ -801,7 +801,7 @@ jobs:
         if: success() && github.ref == 'refs/heads/main' && vars.CI_RUNNER == ''
         run: cargo xtask warm-target seal --target target
 
-  # The 47 crates of crates.io as packages (docs/16-releases.md): packed, their manifests read, and a program built that
+  # The 48 crates of crates.io as packages (docs/16-releases.md): packed, their manifests read, and a program built that
   # uses every one of them. On main and the gate branches, so that a packing fault stops a join and not a release, and
   # on branches with `pack-check` in the name. It has no secret and uploads nothing to crates.io: the packages and their
   # checksums are left as an artifact for the tests against SolidCraft and for the publisher, who compares them.

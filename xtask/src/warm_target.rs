@@ -16,6 +16,10 @@
 //! read, a different toolchain or profile (`DIR/.warm-env`), a disk over 85% full for the writer. The
 //! directory is then emptied (all but the first case) and nothing is touched.
 //!
+//! Cargo keeps a crate's artefacts apart by the crate's version, so the disk still holds those of older
+//! versions, built from older files, while the index speaks for the last version only. `DIR/.warm-version`
+//! keeps that version: a tree of another one has every file marked and builds every crate again.
+//!
 //! Only main writes the disk. A writer (`--writer`) cannot know before the build whether it finishes:
 //! it writes the new index at once and lists the files it marked in `DIR/.warm-pending`; `seal`, run
 //! only when the build passed, clears the list. Files still pending are marked again by the next run,
@@ -34,6 +38,7 @@ use std::time::{Duration, SystemTime};
 const INDEX: &str = ".warm-index";
 const PENDING: &str = ".warm-pending";
 const ENV: &str = ".warm-env";
+const VERSION: &str = ".warm-version";
 /// 2001-09-09: older than any artefact a runner can have built.
 const OLD: u64 = 1_000_000_000;
 /// The share of the disk a writer may fill before it starts again from nothing.
@@ -121,6 +126,22 @@ fn env_stamp(root: &Path) -> String {
     vars.sort();
     s.push_str(&vars.join("\n"));
     s
+}
+
+/// The version every crate of the workspace has (or the one package's), empty when there is none.
+fn version_of(manifest: &str) -> String {
+    let mut inside = false;
+    for l in manifest.lines().map(str::trim) {
+        if l.starts_with('[') {
+            inside = l == "[workspace.package]" || l == "[package]";
+        } else if let Some(v) = l.strip_prefix("version").filter(|_| inside) {
+            let v = v.trim_start().strip_prefix('=').unwrap_or("").trim();
+            if let Some(v) = v.strip_prefix('"').and_then(|v| v.split('"').next()) {
+                return v.to_string();
+            }
+        }
+    }
+    String::new()
 }
 
 /// The files to mark changed and the paths gone, given the tree now and the tree the disk was built
@@ -223,6 +244,7 @@ fn prepare(root: &Path, target: &Path, writer: bool) -> Result<String, String> {
         empty_dir(target);
         println!("warm-target: {w}: the disk is emptied for a clean build");
     }
+    let version = version_of(&fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default());
     let raw = git_out(root, &["ls-files", "-s", "-z"])?;
     let now = entries(&raw);
     let old = fs::read_to_string(target.join(INDEX))
@@ -242,6 +264,7 @@ fn prepare(root: &Path, target: &Path, writer: bool) -> Result<String, String> {
             fs::write(target.join(INDEX), write_index(&now))
                 .map_err(|e| format!("warm-target: {e}"))?;
             fs::write(target.join(ENV), &stamp).map_err(|e| format!("warm-target: {e}"))?;
+            fs::write(target.join(VERSION), &version).map_err(|e| format!("warm-target: {e}"))?;
             fs::write(
                 target.join(PENDING),
                 now.keys().fold(String::new(), |s, p| s + p + "\n"),
@@ -250,7 +273,11 @@ fn prepare(root: &Path, target: &Path, writer: bool) -> Result<String, String> {
         }
         return Ok("warm-target: no usable index: clean build".to_string());
     };
-    let (changed, gone) = plan(&now, &old, &pending);
+    let (mut changed, gone) = plan(&now, &old, &pending);
+    if !fs::read_to_string(target.join(VERSION)).is_ok_and(|v| v == version) {
+        println!("warm-target: the disk is of another version: every crate builds again");
+        changed.extend(now.keys().cloned());
+    }
     let mut dirs = BTreeSet::new();
     for p in now.keys() {
         set_time(&root.join(p), long_ago());
@@ -293,6 +320,7 @@ fn prepare(root: &Path, target: &Path, writer: bool) -> Result<String, String> {
         fs::write(target.join(INDEX), write_index(&now))
             .map_err(|e| format!("warm-target: {e}"))?;
         fs::write(target.join(ENV), &stamp).map_err(|e| format!("warm-target: {e}"))?;
+        fs::write(target.join(VERSION), &version).map_err(|e| format!("warm-target: {e}"))?;
     }
     for p in changed.iter().take(30) {
         println!("  changed: {p}");
@@ -337,6 +365,17 @@ mod tests {
         assert_eq!(read_index(""), None);
         assert_eq!(read_index("garbage"), None);
         assert_eq!(read_index("100644\tx"), None);
+    }
+
+    #[test]
+    fn the_version_is_the_workspaces_or_the_packages() {
+        let ws = "[workspace]\nmembers = []\n[workspace.package]\nedition = \"2024\"\nversion = \"0.6.0\"\n";
+        assert_eq!(version_of(ws), "0.6.0");
+        assert_eq!(
+            version_of("[package]\nname = \"a\"\nversion=\"1.2.3\" # x\n"),
+            "1.2.3"
+        );
+        assert_eq!(version_of("[dependencies]\nversion = \"9\"\n"), "");
     }
 
     /// The whole cycle on a small crate with real git and cargo: what the disk holds is reused, and
@@ -450,6 +489,29 @@ mod tests {
         let tests = fs::metadata(dir.join("tests")).unwrap().modified().unwrap();
         assert!(tests > SystemTime::UNIX_EPOCH + Duration::from_secs(OLD + 1000));
         assert!(!cargo(&["test"]).contains("goes"));
+        // a branch of an older version whose file equals main's: the disk still holds that version built
+        // from the file before, and it must not be taken for fresh
+        let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        w("data.txt", "three\n");
+        w("Cargo.toml", &manifest.replace("0.1.0", "0.2.0"));
+        git(&["commit", "-qam", "release"]);
+        checkout();
+        prep(true);
+        assert!(cargo(&["test"]).contains("test result: ok"));
+        run(
+            &dir,
+            &[
+                "seal".into(),
+                "--target".into(),
+                target.to_string_lossy().into(),
+            ],
+        )
+        .unwrap();
+        w("Cargo.toml", &manifest);
+        git(&["commit", "-qam", "older version, same data"]);
+        checkout();
+        prep(false);
+        assert!(cargo(&["test"]).contains("test result: ok"));
         // a different toolchain or profile, or an index that does not read: a clean build, no failure
         fs::write(target.join(ENV), "another toolchain").unwrap();
         checkout();

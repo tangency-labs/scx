@@ -23,6 +23,7 @@ mod lumps;
 mod open;
 mod radial;
 mod reverse;
+mod rounding;
 mod split;
 mod transform;
 
@@ -714,13 +715,32 @@ impl Draft {
     /// The length of `edge` where [`Draft::finish`] refuses it as too short under `doc`
     /// ([`GeometryCause::EdgeTooShort`](crate::GeometryCause::EdgeTooShort), the same rule): for a caller that
     /// takes such an edge out first. `None` where it is long enough, has no curve or a pending one, or the
-    /// draft does not hold it.
+    /// draft does not hold it. `at` is [`Self::farthest_vertex`]'s.
     #[must_use]
-    pub fn edge_short(&self, edge: EdgeId, doc: &Document) -> Option<scx_num::units::Length> {
+    pub fn edge_short(
+        &self,
+        edge: EdgeId,
+        doc: &Document,
+        at: [f64; 3],
+    ) -> Option<scx_num::units::Length> {
         if self.pending.contains(&edge) {
             return None;
         }
-        check::edge_short(self.t.edges.get(edge)?, doc.resolution())
+        check::edge_short(&self.t, self.t.edges.get(edge)?, doc.resolution(), at)
+    }
+
+    /// The largest coordinate of the draft's vertices on each axis, for [`Self::edge_short`]. `pay` is told
+    /// of every slot of a vertex, a freed one too, before they are read.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives.
+    pub fn farthest_vertex<E>(
+        &self,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<[f64; 3], E> {
+        crate::content::in_blocks(self.t.vertices.slots(), &mut pay)?;
+        Ok(check::farthest_vertex(&self.t))
     }
 
     // Removing.

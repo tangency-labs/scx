@@ -1057,7 +1057,7 @@ impl Work<'_, '_> {
     /// `Some(false)` on `f`'s own side or where `e` is proved not tangent, `None` where that
     /// is not proved (the tangency, `f`'s side between its edges `e` and `other` at the old
     /// vertex, or `x`'s side, within the tolerance of the new curve).
-    fn past_tangent(
+    pub(super) fn past_tangent(
         &mut self,
         v: VertexId,
         f: FaceId,

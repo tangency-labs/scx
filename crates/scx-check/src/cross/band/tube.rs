@@ -175,12 +175,12 @@ pub(super) struct Tube<'a> {
     pub(super) narrow: bool,
 }
 
-fn uv_box(p: Point2<Ivl>) -> Option<Extent2d> {
+pub(super) fn uv_box(p: Point2<Ivl>) -> Option<Extent2d> {
     Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
 }
 
 /// `σ (x × d)` over the box `b`.
-fn g_of(b: Extent2d, d: Vec2, sense: f64) -> Ivl {
+pub(super) fn g_of(b: Extent2d, d: Vec2, sense: f64) -> Ivl {
     let (x, y) = (
         Ivl::new(b.x_min(), b.x_max()),
         Ivl::new(b.y_min(), b.y_max()),
@@ -227,7 +227,7 @@ fn inside(x: Extent2d, y: Extent2d) -> bool {
 }
 
 /// A use's two ends in the loop's order, enclosed.
-fn use_ends(u: Use<'_>) -> [Point2<Ivl>; 2] {
+pub(super) fn use_ends(u: Use<'_>) -> [Point2<Ivl>; 2] {
     match u.geom() {
         UseGeom::Point(p) => {
             let p = Point2::new(Ivl::from(p.x), Ivl::from(p.y));
@@ -335,7 +335,11 @@ struct Ring {
 /// periods `[k_u, k_v]`; `None` where `h` spans a period or more on a closed axis (a lift of
 /// every piece in it would meet it). Each copy is widened by the rounding of its move, so it
 /// holds the exact lift.
-fn lifts(x: Extent2d, h: Extent2d, periods: [Option<f64>; 2]) -> Option<Vec<(Extent2d, [i64; 2])>> {
+pub(super) fn lifts(
+    x: Extent2d,
+    h: Extent2d,
+    periods: [Option<f64>; 2],
+) -> Option<Vec<(Extent2d, [i64; 2])>> {
     // The whole periods `k` on one axis whose move of `[a0, a1]` can meet `[h0, h1]`, one more
     // each side for the rounding (the meet is tested exactly below).
     let ks = |(a0, a1): (f64, f64), (h0, h1): (f64, f64), p: Option<f64>| match p {

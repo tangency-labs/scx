@@ -11,6 +11,7 @@ use scx_brep::{EdgeId, Entity, FaceId, Operand, RegionId, VertexId};
 use scx_mass::{MassError, MassUnsupported};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
+use scx_num::units::Length;
 use scx_num::vector3d::Point3;
 use scx_ssi::SsiError;
 use scx_surface::{SurfaceError, SurfaceKind};
@@ -458,6 +459,16 @@ pub enum BooleanUnsupported {
         /// The faces.
         faces: [FaceId; 2],
     },
+    /// A difference whose result has an edge known too loosely (PF12521): to a thousand times the resolution or more,
+    /// which the full check finds faulty, or so that it may run along another edge of its faces, read at a few
+    /// places. Asked only where a crossing within the resolution of a corner was left out. It is no fault of the
+    /// operands.
+    EdgeTooLoose {
+        /// The middle of the edge.
+        at: Point3,
+        /// What the edge is recorded to.
+        accuracy: Length,
+    },
     /// An edge from a pole vertex that lies within coincidence of the other operand's face
     /// (a merged point at the pole) and meets that face again beyond the pole zone, lying
     /// within coincidence of it between the two (BO32d): the edge runs along the face from
@@ -770,6 +781,7 @@ impl BooleanError {
                 | BooleanUnsupported::LoopNotClosed { faces }
                 | BooleanUnsupported::OpenSection { faces } => pair(*faces),
                 BooleanUnsupported::NonManifold { .. }
+                | BooleanUnsupported::EdgeTooLoose { .. }
                 | BooleanUnsupported::PlanarUndecided
                 | BooleanUnsupported::Unbounded
                 | BooleanUnsupported::Cut(_)
@@ -876,6 +888,7 @@ impl BooleanError {
             }
             Self::Unsupported(BooleanUnsupported::LoopNotClosed { .. }) => "loop_not_closed",
             Self::Unsupported(BooleanUnsupported::OpenSection { .. }) => "open_section",
+            Self::Unsupported(BooleanUnsupported::EdgeTooLoose { .. }) => "edge_too_loose",
             Self::Unsupported(BooleanUnsupported::Mass(_)) => "mass_unsupported",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
@@ -1295,6 +1308,14 @@ impl fmt::Display for BooleanError {
                 f,
                 "operand 0 {a} and operand 1 {b}: a section between them ends where nothing goes on from it"
             ),
+            Self::Unsupported(BooleanUnsupported::EdgeTooLoose { at, accuracy }) => write!(
+                f,
+                "an edge of the result at ({}, {}, {}) is only known to {} mm",
+                at.x,
+                at.y,
+                at.z,
+                accuracy.mm()
+            ),
             Self::Unsupported(BooleanUnsupported::Mass(cause)) => write!(
                 f,
                 "the result's mass query is not answered yet: {}",
@@ -1475,6 +1496,7 @@ impl scx_brep::Located for BooleanUnsupported {
             | Self::SectionBesidePole { faces }
             | Self::LoopNotClosed { faces }
             | Self::OpenSection { faces } => faces.loci(),
+            Self::EdgeTooLoose { at, .. } => at.loci(),
             Self::Mass(c0) => c0.loci(),
             Self::Dropped(c0) => c0.loci(),
             Self::PlanarUndecided | Self::Unbounded | Self::Section(..) | Self::Nesting => {

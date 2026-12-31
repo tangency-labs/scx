@@ -44,7 +44,8 @@
 //! - **Scans.** [Point clouds](WriteOptions::with_scans) follow their part's
 //!   placements. Coordinates and normal directions stay local. Normals, colours and
 //!   intensities can travel together or separately in AP242 edition 2 or later.
-//!   An optional [scanner](Scanner) records the acquisition frame separately.
+//!   An optional [scanner](Scanner) records the acquisition frame separately. A scan may have
+//!   several of them, and several [clouds](Cloud).
 //! - **Composite parts.** [`write_composite`] takes the layers of the parts beside them: laminate
 //!   tables, plies, cores, materials and fibre directions ([`composite`]).
 //!
@@ -131,7 +132,7 @@ pub use mesh::{
 pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
 pub use primitive::PrimitiveCause;
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
-pub use scan::{Scan, ScanCause, ScanChannel, Scanner};
+pub use scan::{Cloud, Scan, ScanCause, ScanChannel, Scanner};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
 pub use sweep::{Sweep, SweepCause};
 pub use topology::{Layout, Piece, Uncut, layout, sheet};
@@ -412,8 +413,8 @@ impl WriteOptions {
     }
 
     /// Add `scans` and set the budget for all scans together to `max_points`.
-    /// Count one for each point and one for each normal, RGB triple and intensity.
-    /// For example, three points with normals and colours cost nine. A shared scan
+    /// Count one for each point and one for each normal, RGB triple and intensity, in every
+    /// cloud of a scan. For example, three points with normals and colours cost nine. A shared scan
     /// counts once, however many times its part is placed, also across split files.
     /// Edition 1 leaves each out with a report. It refuses the write in strict mode
     /// or if no other geometry would remain.

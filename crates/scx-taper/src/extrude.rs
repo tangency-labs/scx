@@ -295,6 +295,9 @@ fn drafted(
     // taper does (`prism::read`, #23378, #23598).
     let read = region.lines_within(floor.mm());
     let region = &read;
+    // PF10945: its walls in the planes of both ends, as the straight extrusion asks
+    scx_make::stands_at(core::slice::from_ref(region), frame, [start, end], cx)
+        .map_err(TaperError::Straight)?;
     let place = Place::of(frame, start, if end > start { 1.0 } else { -1.0 });
     let tol = floor.mm();
     if core::iter::once(region.outer())

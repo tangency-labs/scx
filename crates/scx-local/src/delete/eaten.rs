@@ -18,6 +18,7 @@ use scx_surface::Surface;
 
 use super::{Bound, Plan, exact, pay};
 use crate::error::{LocalDefect, LocalError};
+use crate::loops::{flat_net, paid_region_loops, plane_frame};
 use crate::replace::{Work, absent};
 
 /// What a flat face's loops are shown to be ([`bounds_region`]).
@@ -53,8 +54,10 @@ pub(super) fn bounds_region(
     let Some(face) = made.face(f) else {
         return Ok(Bounds::Unread);
     };
-    let read = crate::loops::paid_region_loops(face, tol, &mut |units| pay(work, units))?;
-    let Some(mut loops) = read.filter(|l| !l.is_empty()) else {
+    let read = paid_region_loops(face, tol, &mut |units| pay(work, units))?;
+    let frame = plane_frame(face).copied();
+    let frame = frame.or_else(|| flat_net(face.surface(), tol));
+    let (Some(mut loops), Some(frame)) = (read.filter(|l| !l.is_empty()), frame) else {
         return Ok(Bounds::Unread);
     };
     // perf: the region finds its contacts in one call that has no stop of its own
@@ -62,7 +65,13 @@ pub(super) fn bounds_region(
         pay(work, lp.len())?;
     }
     let outer = loops.remove(0);
-    judged(work, || Region::drawn(outer, loops, made.resolution()))
+    judged(work, || {
+        let drawn = Region::drawn(outer, loops, made.resolution())?;
+        drawn
+            .region()
+            .stands_in(core::slice::from_ref(&frame), 0.0)?;
+        Ok(drawn)
+    })
 }
 
 /// What `region` says of the loops it was made of, the stop asked before it is taken: one set while
@@ -105,7 +114,7 @@ pub(super) fn eats_flat(
         // A flat net's normal says nothing of its loops' sense here.
         s @ Surface::Nurbs(net) => {
             pay(work, net.points().points().len())?;
-            if crate::loops::flat_net(s, work.tol).is_some() {
+            if flat_net(s, work.tol).is_some() {
                 plan.rings.insert(b.face);
             }
             return Ok(());
