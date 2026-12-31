@@ -192,7 +192,8 @@ pub fn untrim(
                 .ok_or(LocalError::Unsupported(LocalCause::NoUvBox(face)))?,
         };
         let natural = if all_of_it {
-            closed_out(view.surface(), natural).unwrap_or(natural)
+            closed_out(view.surface(), natural)
+                .ok_or(LocalError::Unsupported(LocalCause::NoUvBox(face)))?
         } else {
             natural
         };

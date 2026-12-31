@@ -219,6 +219,19 @@ fn a_piece_of_a_turned_surface_becomes_the_whole_of_it() {
     }
 }
 
+/// A torus whose tube meets the axis at a point goes back to all of it too. (One whose tube reaches past the axis isn't
+/// made: `Torus::new` refuses it.)
+#[test]
+fn a_piece_of_a_horn_torus_becomes_the_whole_of_it() {
+    let horn = Surface::Torus(Torus::horn(plain(), mm(10.0), Sense::Forward).unwrap());
+    let bound = Bound::Box(Extent2d::from_bounds(0.1, 0.1, 0.35, 0.3).unwrap());
+    let m = face(&horn, &bound, &mut PlainCx::new().cx(&doc())).unwrap();
+    let back = run(&m.body, m.faces, Untrim::Whole { holes: Holes::All }).unwrap();
+    let got = total_area(&back.done.body);
+    assert!(rel(got, 400.0 * PI * PI) < 1e-9, "{got}");
+    assert_eq!(class(&back.done.body), Class::Sheet);
+}
+
 /// The shapes of issue 1540, a quarter of a ball and a piece of a cone's side: to their own span, and whole.
 #[test]
 fn a_quarter_of_a_ball_and_of_a_cones_side_go_to_their_span_or_whole() {
