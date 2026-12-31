@@ -686,9 +686,11 @@ fn apart(
             return None;
         }
         *loss.get_mut(k)? = iv((iv(spare.lo) / iv(2.)).lo.next_down());
-        if !(loss.get(k)?.lo >= 0.
-            && (required + (*loss.get(k)?) + (*loss.get(k)?)).hi < (*min.get(k)?))
-        {
+        // Compare both shifts with the lower bound on the spare itself.
+        // Adding them back to a much larger required distance can round
+        // all the way up to the separation even for a strict inequality.
+        let shift = *loss.get(k)?;
+        if !(shift.lo >= 0. && (shift + shift).hi < spare.lo) {
             return None;
         }
     }
@@ -723,3 +725,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod panels;
