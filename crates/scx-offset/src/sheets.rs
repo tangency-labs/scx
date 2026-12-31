@@ -55,7 +55,7 @@ use scx_surface::{
     Aim, Flaw, GapError, Short, Surface, UvMap, pcurve_edge_gap, procedural_health, revolution_axis,
 };
 
-use crate::error::OffsetFacesError;
+use crate::error::{OffsetError, OffsetFacesError};
 use crate::faces::{FaceOffset, surfaces_with};
 use crate::surface::{Apex, Route};
 
@@ -1170,6 +1170,11 @@ fn translated(surface: &Surface, l: &Line, interval: Extent1d, d: f64) -> bool {
 /// on the offset `surface` reached through `map`, with its certified gap: a thickened
 /// sheet's layer takes an edge on a procedural face's offset as `offset_sheets` does (row
 /// `PF5015`). `None` where the rail refuses.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], the fit's on a procedural surface; on a NURBS net
+/// the rail names no cause ([`Rail::OnNet`]), and it is `None`.
 pub(crate) fn rail_image(
     surface: &Surface,
     map: &UvMap,
@@ -1178,12 +1183,15 @@ pub(crate) fn rail_image(
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<crate::spline_rim::Fitted> {
-    let fit = rail::image(surface, map, pcurve, over, aim, budget, stop).ok()?;
-    Some(crate::spline_rim::Fitted {
-        curve: fit.curve,
-        bound: fit.recorded,
-    })
+) -> Result<Option<crate::spline_rim::Fitted>, OffsetError> {
+    match rail::image(surface, map, pcurve, over, aim, budget, stop) {
+        Ok(fit) => Ok(Some(crate::spline_rim::Fitted {
+            curve: fit.curve,
+            bound: fit.recorded,
+        })),
+        Err(Rail::Fit(e)) => OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The offset surface's point for the source's `uv`.

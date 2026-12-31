@@ -2814,7 +2814,7 @@ impl Read {
                 {
                     let image = match (faces.get(&f), routes.get(&f)) {
                         (Some(Surface::Nurbs(net)), _) => place
-                            .image(net, *interval, aim, budget, stop)
+                            .image(net, *interval, aim, budget, stop)?
                             .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?,
                         // The fitted image of the edge's pcurve on the procedural offset, the
                         // one `offset_sheets` makes (`rail::image`, row `PF5015`). Its uses keep
@@ -2828,7 +2828,7 @@ impl Read {
                                     UseGeom::Point(_) => None,
                                 })
                                 .ok_or_else(defect)?;
-                            rail_image(s, map, &pcurve, *interval, aim, budget, stop)
+                            rail_image(s, map, &pcurve, *interval, aim, budget, stop)?
                                 .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?
                         }
                         (Some(_), Some(_)) => return Err(sheet(SheetWhy::Edge { edge: id })),
@@ -2852,7 +2852,7 @@ impl Read {
                                         aim,
                                         budget,
                                         stop,
-                                    )
+                                    )?
                                     .map(Some)
                                     .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?;
                                 }

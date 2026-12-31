@@ -175,6 +175,10 @@ impl Place {
     /// The edge's image on `net` over `interval`: the net's iso curve, exact, or `N(p(t))`
     /// ([`image`]), within `aim` of the net and its gap recorded where it is fitted; `None`
     /// where it has none.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], the fit's.
     pub(crate) fn image(
         &self,
         net: &Arc<NurbsSurface<3>>,
@@ -182,12 +186,18 @@ impl Place {
         aim: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Option<Fitted> {
-        match self {
-            Self::Iso(iso) => iso
-                .image(net, interval)
-                .map(|curve| Fitted { curve, bound: None }),
-            Self::Pcurve(p) => image(net, p, interval, aim, budget, stop).ok(),
+    ) -> Result<Option<Fitted>, OffsetError> {
+        let pcurve = match self {
+            Self::Iso(iso) => {
+                let exact = iso.image(net, interval);
+                return Ok(exact.map(|curve| Fitted { curve, bound: None }));
+            }
+            Self::Pcurve(p) => p,
+        };
+        match image(net, pcurve, interval, aim, budget, stop) {
+            Ok(fit) => Ok(Some(fit)),
+            Err(image::Why::Spent(e)) => Err(e),
+            Err(_) => Ok(None),
         }
     }
 
@@ -620,4 +630,67 @@ fn collapsed(rail: &Side, apex: Point3) -> Option<Side> {
         map: rail.map,
         bound: None,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// The image of a bent pcurve on a twisted net, and the proof that it holds for another use's pcurve: a stop and a
+    /// spent budget are told by both, and only a pcurve that runs elsewhere has no record.
+    #[test]
+    fn a_stopped_or_spent_fit_is_not_a_missing_image() {
+        let unit = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 5.0],
+        ];
+        let net = Net::new(2, 2, points).unwrap();
+        let net = Arc::new(NurbsSurface::new(unit(), unit(), net, None).unwrap());
+        let bent = |y: f64| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[0.0, 0.0], [0.5, y], [1.0, 1.0]];
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+        };
+        let (own, over, aim) = (bent(0.8), Extent1d::new(0.0, 1.0).unwrap(), 1e-6);
+        let straight = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 1.0)).unwrap();
+        let straight = Curve2::Line(straight);
+        let image = |p: &Curve2, budget: u64, stop: &Stop| {
+            let place = Place::Pcurve(p.clone());
+            place.image(&net, over, aim, &mut Budget::new(budget), stop)
+        };
+        let made = |budget: u64, stop: &Stop| image(&own, budget, stop);
+        let clear = Stop::new();
+        let fitted = made(u64::MAX, &clear).unwrap().unwrap();
+        let surface = Surface::Nurbs(Arc::clone(&net));
+        let holds = |other: &Curve2, budget: u64, stop: &Stop| {
+            let held = fitted.bound.as_ref();
+            let of = (&surface, other, &fitted.curve);
+            also_holds(held, of, over, 2.0 * aim, &mut Budget::new(budget), stop)
+        };
+        assert!(holds(&own, u64::MAX, &clear).unwrap().is_some());
+        assert!(holds(&bent(0.2), u64::MAX, &clear).unwrap().is_none());
+
+        // the net restricted to a line, exactly
+        let exact = image(&straight, u64::MAX, &clear).unwrap().unwrap();
+        assert!(exact.bound.is_none());
+        let short = image(&straight, 0, &clear);
+        assert!(matches!(short, Err(OffsetError::Exhausted)));
+
+        assert!(matches!(made(0, &clear), Err(OffsetError::Exhausted)));
+        assert!(matches!(
+            holds(&own, 0, &clear),
+            Err(OffsetError::Exhausted)
+        ));
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(made(u64::MAX, &stop), Err(OffsetError::Stopped)));
+        assert!(matches!(
+            holds(&own, u64::MAX, &stop),
+            Err(OffsetError::Stopped)
+        ));
+    }
 }

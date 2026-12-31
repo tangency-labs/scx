@@ -446,6 +446,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::error::OffsetError;
     use scx_curve::{Line, Line2};
     use scx_num::frame::Frame;
     use scx_num::vector2d::Vec2;
@@ -754,6 +755,27 @@ mod tests {
 
     fn unit() -> Extent1d {
         Extent1d::new(0.0, 1.0).unwrap()
+    }
+
+    /// The image a thickened sheet's layer takes of the rail: a stop and a spent budget are told, and only a
+    /// surface with no rail has none.
+    #[test]
+    fn a_stopped_or_spent_rail_is_not_a_missing_image() {
+        let made = |s: &Surface, budget: u64, stop: &Stop| {
+            let (map, budget) = (&UvMap::IDENTITY, &mut Budget::new(budget));
+            crate::sheets::rail_image(s, map, &across(0.5), unit(), 1e-6, budget, stop)
+        };
+        let (clear, stop) = (Stop::new(), Stop::new());
+        stop.set();
+        let s = revolved();
+        assert!(made(&s, u64::MAX, &clear).unwrap().is_some());
+        assert!(matches!(made(&s, 0, &clear), Err(OffsetError::Exhausted)));
+        assert!(matches!(
+            made(&s, u64::MAX, &stop),
+            Err(OffsetError::Stopped)
+        ));
+        let flat = Surface::Plane(Plane::new(Frame::WORLD));
+        assert!(made(&flat, u64::MAX, &clear).unwrap().is_none());
     }
 
     fn run(s: &Surface, map: &UvMap, p: &Curve2) -> Result<Image, Rail> {
