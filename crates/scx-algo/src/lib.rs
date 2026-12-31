@@ -26,4 +26,5 @@ pub mod polynomial;
 pub mod pseudo_box;
 pub mod solution;
 pub mod sort;
+pub mod spatial;
 pub mod split_tree;
