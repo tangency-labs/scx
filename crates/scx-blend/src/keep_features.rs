@@ -1499,6 +1499,7 @@ pub(crate) fn on_low_walls(
                 body,
                 wall.face,
                 (at, &rim, outer == Some(false)),
+                None,
                 &asked,
                 foot,
                 (wall.size, false, true),
