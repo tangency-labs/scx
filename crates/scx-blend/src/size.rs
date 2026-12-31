@@ -570,16 +570,28 @@ impl EdgeLaw {
     /// the old one's place, and each placed edge's place moved onto `edge`'s image, the
     /// edge found again on the same curve, so its place keeps its parameters. `None` where a
     /// placed edge has no image.
-    pub(crate) fn moved(
+    ///
+    /// # Errors
+    ///
+    /// The first `edge` gives.
+    pub(crate) fn moved<E>(
         mut self,
         from: VertexId,
-        edge: impl Fn(EdgeId) -> Option<EdgeId>,
-    ) -> Option<Self> {
+        mut edge: impl FnMut(EdgeId) -> Result<Option<EdgeId>, E>,
+    ) -> Result<Option<Self>, E> {
         self.from = from;
         for slot in &mut self.place {
-            slot.edge = edge(slot.edge)?;
+            let Some(now) = edge(slot.edge)? else {
+                return Ok(None);
+            };
+            slot.edge = now;
         }
-        Some(self)
+        Ok(Some(self))
+    }
+
+    /// How many edges the law is placed on.
+    pub(crate) fn places(&self) -> usize {
+        self.place.len()
     }
 
     /// The vertex the first value is at.
@@ -943,6 +955,16 @@ impl Held {
 }
 
 impl Chamfer {
+    /// The first face the chamfer names, if it does.
+    pub(crate) const fn along(self) -> Option<FaceId> {
+        match self {
+            Self::Equal(_) => None,
+            Self::Distances { along, .. }
+            | Self::Offsets { along, .. }
+            | Self::DistanceAngle { along, .. } => Some(along),
+        }
+    }
+
     /// The chamfer with its first face, if it names one, `to` of it.
     pub(crate) fn with_along(self, to: impl FnOnce(FaceId) -> FaceId) -> Self {
         match self {

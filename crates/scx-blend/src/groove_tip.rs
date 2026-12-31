@@ -759,6 +759,7 @@ fn on_one_surface(
         let blend = definition(body, r, (*w, plane), g.ball, &sphere, cx)
             .ok_or_else(|| refused(GrooveTipError::Definition, tip, cx))?;
         made.extend(faces.into_iter().map(|face| MadeFace {
+            wedge: None,
             face,
             edge,
             chain: 0,

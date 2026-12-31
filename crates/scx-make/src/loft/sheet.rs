@@ -70,7 +70,8 @@ use super::runs::{RunSection, end, moved, strip_runs, whole};
 use super::section::{
     Kept, Piece, Placed, Section, carried, connectors_on, faces_back, nearest, pieces_in, stations,
 };
-use super::slab::{ChordEnds, SectionPlane, skinned};
+use super::slab::{FreeEnds, SectionPlane, skinned};
+use super::stack::Doubt;
 use super::two_rails::unit;
 use super::warp::points_of;
 use crate::assembly::Assembly;
@@ -108,7 +109,9 @@ pub struct LoftSheet {
     /// Each vertex at which the whole sheet comes down to one point between two sections turned half
     /// round to each other ([`WarningKind::Pinched`](scx_brep::op::WarningKind::Pinched)), and each
     /// end not held to its angle all along
-    /// ([`WarningKind::LeaveAngleOff`](scx_brep::op::WarningKind::LeaveAngleOff)).
+    /// ([`WarningKind::LeaveAngleOff`](scx_brep::op::WarningKind::LeaveAngleOff)). Of a capped loft's
+    /// hole also what samples show against its wall
+    /// ([`WarningKind::LoftWallMayCross`](scx_brep::op::WarningKind::LoftWallMayCross)).
     pub warnings: Vec<Warning>,
 }
 
@@ -1526,13 +1529,8 @@ fn written(
     // every loop's skin first: a refused one costs no assembly
     let mut skins = Vec::with_capacity(loops.len());
     for &(rows, round) in loops {
-        let FreeSheet {
-            wires,
-            v,
-            mut made,
-            across,
-            owed,
-        } = free_sheet(
+        let before = budget.used();
+        let free = free_sheet(
             rows,
             round,
             degree,
@@ -1542,11 +1540,20 @@ fn written(
             matches!(how, Some(Condition::Round)),
             // A solid's free ends leave toward their neighbours where its chord-length net
             // goes behind an end plane (the pin's #29644; its sheets through closed plane sections take it too, PF6510).
-            how.is_none() && caps.is_some(),
+            (how.is_none() && caps.is_some()).then_some(&mut *budget),
             rules,
             zone,
             cx.stop,
-        )?;
+        );
+        cx.scratch.note_charged(budget.used() - before);
+        let FreeSheet {
+            wires,
+            v,
+            mut made,
+            across,
+            owed,
+            doubt,
+        } = free?;
         if let Some(owed) = owed {
             cx.scratch.owe(owed, None);
         }
@@ -1654,6 +1661,7 @@ fn written(
             vs,
             necks: necks.at,
             off,
+            doubt,
         });
     }
     let doc = *cx.doc;
@@ -1672,6 +1680,7 @@ fn written(
             vs,
             necks,
             off,
+            doubt,
         } = cut;
         let Skinned {
             surface, through, ..
@@ -1752,6 +1761,7 @@ fn written(
                 .iter()
                 .map(pinched)
                 .chain(off.iter().map(|d| d.warning(None)))
+                .chain(doubt.as_ref().map(Doubt::warning))
                 .collect(),
         });
         edges.push(ends);
@@ -1797,6 +1807,8 @@ struct Cut {
     necks: Vec<f64>,
     /// The ends it leaves off their angle.
     off: Vec<Drift>,
+    /// What was seen against it.
+    doubt: Option<Doubt>,
 }
 
 /// Where `surface` begins, is to be cut and ends along `axis`.
@@ -2139,6 +2151,8 @@ pub(super) struct FreeSheet {
     across: bool,
     /// What the choice of `v` owes.
     owed: Option<Owed>,
+    /// What was seen against the skin.
+    doubt: Option<Doubt>,
 }
 
 /// The free sheet [`loft_sheet`] through `sections` at `degree` conditions with leaves, and the
@@ -2186,7 +2200,7 @@ pub(super) fn free_sheet_of(
             None,
             &[],
             false,
-            false,
+            None,
             rules,
             zone,
             cx.stop,
@@ -2207,7 +2221,9 @@ fn squared_of(how: Option<Condition<'_>>) -> Option<([LoftEnd; 2], [Option<Vec3>
 /// with `square`, the skin leaves and reaches its end rows by those ends instead
 /// ([`skin_between`], of its own degree), on the same parameters; with `corners` (free ends,
 /// cubic), the skin of each piece between those rows on its own, the corner's parameter a knot
-/// of full multiplicity ([`loft_sheet_with_corners`]).
+/// of full multiplicity ([`loft_sheet_with_corners`]). With `chord_ends`, the balance to look at the
+/// wall from, its free ends may leave toward their neighbours and the wall be made again
+/// ([`FreeEnds`]).
 #[allow(clippy::too_many_arguments)] // (each way a free sheet is conditioned, its own)
 fn free_sheet(
     rows: &[Row],
@@ -2217,7 +2233,7 @@ fn free_sheet(
     square: Option<([LoftEnd; 2], [Option<Vec3>; 2])>,
     corners: &[usize],
     closing: bool,
-    chord_ends: bool,
+    chord_ends: Option<&mut Budget>,
     rules: LoftRules,
     zone: f64,
     stop: &Stop,
@@ -2262,6 +2278,8 @@ fn free_sheet(
         }
     };
     stop.check()?;
+    // (the walls made again are cubic: only for a caller that lets them be)
+    let cubic = degree >= MAX_DEGREE;
     let degree = degree.min(rows.len() - 1);
     let planes = planes(rows, round);
     let drafts = match square {
@@ -2270,8 +2288,8 @@ fn free_sheet(
         }
         _ => [None, None],
     };
-    let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(&wires, v, ends, degree);
-    let (v, made, owed) = skinned(
+    let mut leave = |v: &[f64], ends: [bool; 2], degree| skin_chord_ends(&wires, v, ends, degree);
+    let ((v, made, owed), doubt) = skinned(
         &wires,
         planes.as_deref(),
         round,
@@ -2300,8 +2318,13 @@ fn free_sheet(
             ),
             None => Ok(skin(&wires, v, degree, &free)?),
         },
-        (chord_ends && !across && square.is_none() && corners.is_empty())
-            .then_some(&mut leave as &mut ChordEnds<'_>),
+        chord_ends
+            .filter(|_| !across && square.is_none() && corners.is_empty())
+            .map(|budget| FreeEnds {
+                leave: &mut leave,
+                degree,
+                again: cubic.then_some(budget),
+            }),
         stop,
     )?;
     Ok(FreeSheet {
@@ -2310,6 +2333,7 @@ fn free_sheet(
         made,
         across,
         owed,
+        doubt,
     })
 }
 

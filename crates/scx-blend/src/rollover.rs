@@ -510,6 +510,7 @@ pub(crate) fn concave(
         .map(|(face, _)| face)
         .filter(|face| rounds.contains(face))
         .map(|face| MadeFace {
+            wedge: None,
             face: *face,
             edge: c.edge,
             chain: c.chain,

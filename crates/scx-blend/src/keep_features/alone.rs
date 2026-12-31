@@ -393,6 +393,21 @@ pub(super) mod tests {
         let frame = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), up, Vec3::new(1.0, 0.0, 0.0));
         let slab = [10.0, 10.0, 4.0].map(Length::from_mm);
         let slab = block(&frame(-4.0).unwrap(), slab, &mut plain.cx(&doc)).unwrap();
+        let body = boolean(
+            &slab.body,
+            &pillar(n, -1.0, 4.0),
+            BooleanOp::Union,
+            &mut plain.cx(&doc),
+        );
+        let body = body.unwrap().body;
+        let top = body.faces().find(|f| f.loops().count() == 2).unwrap().id();
+        (body, top)
+    }
+
+    /// A post of `n` sides, 1.5 round (5, 5), `height` high from `z` up.
+    pub(in super::super) fn pillar(n: u32, z: f64, height: f64) -> Brep {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
         let at = |i: u32| {
             let t = core::f64::consts::TAU * f64::from(i % n) / f64::from(n);
             let (s, c) = scx_num::fmath::sin_cos(t);
@@ -400,17 +415,11 @@ pub(super) mod tests {
         };
         let sides = (0..n).map(|i| Segment::line(at(i), at(i + 1))).collect();
         let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
-        let span = Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
-        let post = extrude(&region, &frame(-1.0).unwrap(), span, &mut plain.cx(&doc)).unwrap();
-        let body = boolean(
-            &slab.body,
-            &post.body,
-            BooleanOp::Union,
-            &mut plain.cx(&doc),
-        );
-        let body = body.unwrap().body;
-        let top = body.faces().find(|f| f.loops().count() == 2).unwrap().id();
-        (body, top)
+        let foot = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(height));
+        extrude(&region, &foot, span, &mut plain.cx(&doc))
+            .unwrap()
+            .body
     }
 
     /// A post of many sides, so that its foot and its lid are long loops: found, copied with its cap and

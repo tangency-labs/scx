@@ -16,7 +16,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, RegionId, VertexId};
 use scx_num::units::Length;
 
-use super::{Meter, Step, TURN_OVER_ANGLE, constant, edge_middle};
+use super::{BESIDE_MIDDLE, Meter, Step, TURN_OVER_ANGLE, constant};
 use crate::insert::{InsertError, OverOpeningWhy};
 use crate::round_into_wall::vertex_near;
 use crate::{BlendAsk, BlendOptions, EdgeTurn, SetBack, TurnChoice};
@@ -221,7 +221,13 @@ pub(super) fn at_own_ends(
     out
 }
 
-/// Whether the middle of edge `e` lies in one of the `columns`.
+/// Whether the edge `e` lies in one of the `columns`, told at its middle. Where that lies on a column's
+/// side, as where a pocket's straight side touches a round foot, places to both sides of it tell: it is
+/// in the column where both are.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
 fn in_columns(
     body: &Brep,
     e: EdgeId,
@@ -229,12 +235,29 @@ fn in_columns(
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let Some(mid) = edge_middle(body, e) else {
+    let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+        body.edge(e).map(scx_brep::Edge::shape)
+    else {
         return Ok(false);
     };
+    let at = |part: f64| curve.point(interval.evaluate(part));
     for col in columns {
-        if matches!(m.class(col, mid, cx)?, Some(PointClass::In(r)) if r != RegionId::OUTSIDE) {
-            return Ok(true);
+        for [one, two] in std::iter::once([0.5; 2]).chain(BESIDE_MIDDLE) {
+            let class = m.class(col, at(one), cx)?;
+            let other = if one < two {
+                m.class(col, at(two), cx)?
+            } else {
+                class
+            };
+            let inside = |c: Option<PointClass>| matches!(c, Some(PointClass::In(r)) if r != RegionId::OUTSIDE);
+            if inside(class) && inside(other) {
+                return Ok(true);
+            }
+            let outside =
+                |c: Option<PointClass>| matches!(c, None | Some(PointClass::In(RegionId::OUTSIDE)));
+            if outside(class) || outside(other) {
+                break;
+            }
         }
     }
     Ok(false)
@@ -251,8 +274,8 @@ mod tests {
 
     use super::*;
     use crate::Size;
-    use crate::past_opening::prism;
     use crate::past_opening::tests::in_cx;
+    use crate::past_opening::{edge_middle, prism};
     use crate::round_into_wall::{Pick, carried};
 
     /// The block 40 x 30 x 10 with the corner at (40, 0) rounded by 10, and columns that hold the

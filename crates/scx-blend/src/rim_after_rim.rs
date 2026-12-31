@@ -1069,6 +1069,7 @@ pub(crate) fn first(
                 {
                     any = true;
                     made.push(MadeFace {
+                        wedge: None,
                         face,
                         edge,
                         chain,

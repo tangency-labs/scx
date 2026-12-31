@@ -13,21 +13,21 @@ autotests = false
 
 [dependencies]
 # The pin's line-plane crossing (`line_plane_intersect`), for the wall scan's back faces.
-scx-algo = { path = "../scx-algo", version = "=0.8.0" }
-scx-base = { path = "../scx-base", version = "=0.8.0" }
-scx-brep = { path = "../scx-brep", version = "=0.8.0" }
-scx-curve = { path = "../scx-curve", version = "=0.8.0" }
+scx-algo = { path = "../scx-algo", version = "=0.9.0" }
+scx-base = { path = "../scx-base", version = "=0.9.0" }
+scx-brep = { path = "../scx-brep", version = "=0.9.0" }
+scx-curve = { path = "../scx-curve", version = "=0.9.0" }
 # The exact region proofs on a native face (`native_face`, the pin's #26471): this crate reads
 # the body, scx-forms (below scx-brep in layers.txt) holds the geometry.
-scx-forms = { path = "../scx-forms", version = "=0.8.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.8.0" }
-scx-num = { path = "../scx-num", version = "=0.8.0" }
+scx-forms = { path = "../scx-forms", version = "=0.9.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.9.0" }
+scx-num = { path = "../scx-num", version = "=0.9.0" }
 # `Collapse`, the answer of `Surface::collapse` (the pole test, research 88 PT64b).
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.8.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.9.0" }
 # The region Boolean that overlays two flush faces (research 74 §6, 01 layers).
-scx-planar = { path = "../scx-planar", version = "=0.8.0" }
-scx-ssi = { path = "../scx-ssi", version = "=0.8.0" }
-scx-surface = { path = "../scx-surface", version = "=0.8.0" }
+scx-planar = { path = "../scx-planar", version = "=0.9.0" }
+scx-ssi = { path = "../scx-ssi", version = "=0.9.0" }
+scx-surface = { path = "../scx-surface", version = "=0.9.0" }
 
 [dev-dependencies]
 scx-record = { path = "../scx-record" }

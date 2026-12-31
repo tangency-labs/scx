@@ -31,7 +31,7 @@ const MOST: usize = 14;
 /// solid is what lies under it, behind the plane `a = a_B` and under the plane face:
 /// `b <= 0`, `a >= a_B`, and `b <= c(a)` (the section's height) where `a < 0`. It runs on for
 /// ever along `toward` and down, and along the rulings (made finite by [`Band::made`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Band {
     /// The band's face: its surface is the solid's top over the band.
     face: FaceId,

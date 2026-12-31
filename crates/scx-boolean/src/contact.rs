@@ -62,6 +62,7 @@ use crate::past_rim::Places;
 use crate::reading::Readings;
 use crate::sampled;
 use crate::together::together;
+use crate::touch_place;
 
 /// `b` within `s`'s domain where an end of it is bounded; a periodic or unbounded direction
 /// as it is (`grown_by` grows a repeating one to one period at most). `None` where nothing
@@ -6239,21 +6240,41 @@ fn on_face(
                         }
                     }
                     Near::Edges(near) => {
-                        contacts.extend(near.into_iter().map(|(edge, t2, foot, r, owed)| {
-                            Contact::of(
-                                side,
-                                mine,
-                                Member {
-                                    on: On::Edge { edge, t: t2 },
-                                    point: foot,
-                                },
-                                r,
-                                tangent,
-                            )
-                            .owing(owed, fside, edge)
-                            .owing(touch, side, e)
-                            .off_end_where(off_end, side)
-                        }));
+                        for (edge, t2, foot, r, owed) in near {
+                            let (mut mine, mut theirs) = (mine, (t2, foot));
+                            // PF12649: the edge's own meeting with the rim places the touch.
+                            if tangent
+                                && end.is_none()
+                                && let Some(rim) = ops.of(fside).edge(edge)
+                                && let Some(m) =
+                                    touch_place::meeting((ed, t), fc, (rim, t2), r, budget, stop)?
+                            {
+                                mine = Member {
+                                    on: On::Edge {
+                                        edge: e,
+                                        t: m.mine.0,
+                                    },
+                                    point: m.mine.1,
+                                };
+                                theirs = m.theirs;
+                            }
+                            let (t2, foot) = theirs;
+                            contacts.push(
+                                Contact::of(
+                                    side,
+                                    mine,
+                                    Member {
+                                        on: On::Edge { edge, t: t2 },
+                                        point: foot,
+                                    },
+                                    r,
+                                    tangent,
+                                )
+                                .owing(owed, fside, edge)
+                                .owing(touch, side, e)
+                                .off_end_where(off_end, side),
+                            );
+                        }
                     }
                     Near::Clear if s == UvSide::Inside => {
                         // PF6294: a crossing inside the edge with a definition read through its

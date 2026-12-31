@@ -737,39 +737,33 @@ fn a_ball_of_another_solid_in_the_bite_is_not_cut() {
 
 /// Asked to roll past the wall by a hair (row PF8630, r 20.007812 on 20) the region goes 0.0200
 /// past the wall. A ball of its own solid in the bite, of radius 0.015, that reaches into that
-/// strip alone is not cut, the round refused: from 50.015 off the axis, and by the bound the
-/// region is held clear by (its box's own ball) from 50.004, off the wall: at 50.04 the ball itself
-/// is clear of the strip and only that bound is not. Moved out by 0.03 from 50.03 it is
-/// clear of the strip, and the round is the rolled one, the ball whole.
+/// strip alone (at 50.03; at 50.04 only its box does) is not cut: the region is not turned there, and the
+/// rim's own blend (`past_opening::rim_past_edge`) takes the rolled round off the disc alone. Clear of
+/// the strip (50.06) the region is turned. The volume is the rolled one's, with the ball whole.
 #[test]
 fn a_ball_in_the_strip_past_the_wall_alone_is_not_cut() {
     let (r, rb) = (20.007_812, 0.015);
-    for (x, clear) in [(50.03, false), (50.04, false), (50.06, true)] {
+    for x in [50.03, 50.04, 50.06] {
         let body = disc_and_ball([x, 0.0, 10.0], rb, 1.0);
-        let out = blended(&body, top_arc(&body, PI), r, EdgeOverflow::RollPast);
-        if clear {
-            let out = out.unwrap();
-            let want = rolled_truth(r, 10.0, 50.0) + 4.0 / 3.0 * PI * rb * rb * rb;
-            let v = vol(&out);
-            assert!((v - want).abs() < 1e-5, "{v} != {want}");
-            let balls = out.faces().filter(|f| {
-                matches!(f.surface(), Surface::Sphere(s) if (s.radius().mm() - rb).abs() < 1e-12)
-            });
-            assert_eq!(balls.count(), 1);
-        } else {
-            assert!(
-                matches!(out, Err(InsertError::Unrolled { .. })),
-                "{:?}",
-                out.map(|b| vol(&b))
-            );
-        }
+        let out = blended(&body, top_arc(&body, PI), r, EdgeOverflow::RollPast).unwrap();
+        let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+        assert_eq!(report.class, Class::Solid, "{x}: {report:?}");
+        let want = rolled_truth(r, 10.0, 50.0) + 4.0 / 3.0 * PI * rb * rb * rb;
+        let v = vol(&out);
+        // a tenth of the ball's 1.41e-5
+        assert!((v - want).abs() < 1.4e-6, "{x}: {v} != {want}");
+        let balls = out.faces().filter(
+            |f| matches!(f.surface(), Surface::Sphere(s) if (s.radius().mm() - rb).abs() < 1e-12),
+        );
+        assert_eq!(balls.count(), 1, "{x}");
     }
 }
 
 /// So small a round (0.03 on a disc 0.0295 high, 4.2e-6 past the rim) has a strip of 3e-5, too
-/// narrow to build: that route is left, and the round refused.
+/// narrow to build: that route is left, and the rim's own blend (`past_opening::rim_past_edge`)
+/// takes the round. The volume is [`rolled_truth`]'s integral at this height, worked outside the kernel.
 #[test]
-fn a_strip_too_narrow_to_build_is_not_tried() {
+fn a_round_whose_strip_is_too_narrow_to_build_is_the_rims_own() {
     let disc = |x: f64, y: f64, r: f64| {
         with_cx(|cx| scx_make::cylinder(&upright(x, y), mm(r), mm(0.0295), cx))
             .unwrap()
@@ -788,12 +782,11 @@ fn a_strip_too_narrow_to_build_is_not_tried() {
         })
         .unwrap()
         .id();
-    let out = blended(&body, e, 0.03, EdgeOverflow::RollPast);
-    assert!(
-        matches!(out, Err(InsertError::Unrolled { .. })),
-        "{:?}",
-        out.map(|b| vol(&b))
-    );
+    let out = blended(&body, e, 0.03, EdgeOverflow::RollPast).unwrap();
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    let (v, want) = (vol(&out), 227.198_673_143);
+    assert!((v - want).abs() < 1e-8, "{v} != {want}");
 }
 
 /// The disc less a concentric blind pocket 5 deep (z 15 to 25 cut from the 20 thick disc), a

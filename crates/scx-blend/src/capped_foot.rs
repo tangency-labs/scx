@@ -816,6 +816,7 @@ fn fill(
         });
         let (chain, blend) = at.ok_or(Halt::No(CappedFootError::NoRound))?;
         made.push(MadeFace {
+            wedge: None,
             face: *f,
             edge,
             chain,

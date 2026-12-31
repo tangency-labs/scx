@@ -152,7 +152,12 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 61] = [
+const DIFFERS: [(&str, &str); 62] = [
+    // the chamfer 0.739 on both faces all round the rim (row PF12090): its truth is in [`TRUTHS`]
+    (
+        "38749-chamfer-round-a-slanted-hole-rim#6",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
     // both rounds keep their far edges (Brett D123): its truth is in [`TRUTHS`]
     (
         "12342-round-wall-and-ledge-edges-r5-refused#0",
@@ -641,9 +646,24 @@ const DIFFERS: [(&str, &str); 61] = [
 /// slope each of the four rounds takes `2 - sqrt(4 - (2 - s)^2)` of the thickness; over the line at that
 /// distance from the middle (or from the strip, for `s` under 0.0062) to the side, that leaves 37105.114462.
 ///
+/// `38749-chamfer-round-a-slanted-hole-rim` #6 (row `PF12090`): the hole of 2.011 about `(4.314, 20.029)`, its rim
+/// on the plane `z = x + 9.07` chamfered 0.739 under the top `z = 15`. The part before it is 19552.585683053.
+/// The chamfer stands 0.739 along the plane square to the rim, and 0.739 of arc along the wall's section
+/// in the plane square to the rim (D59), at every station; what lies over its chords and under both faces is
+/// 3.429976525 by midpoint sums of 3200 x 800 and 6400 x 1600 steps, 2e-7 apart. The case's own
+/// figure pairs the feet by one ball that touches both faces, 0.739 only in the ball's own tangent planes: the
+/// same sum over its feet gives the case's 3.685437, 7.4% more. scx is 2.3e-6 over the truth.
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 141] = [
+const TRUTHS: [(&str, usize, f64, f64); 142] = [
+    // the hole's rim chamfered past the slanted face's edge, D59 at every station (row PF12090)
+    (
+        "38749-chamfer-round-a-slanted-hole-rim",
+        6,
+        19_549.155_706_6,
+        1e-9,
+    ),
     // the cases' own closed forms, exact: they name no tolerance and the pin refuses both calls,
     // so 1e-3 was all that judged them
     (

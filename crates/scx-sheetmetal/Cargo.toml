@@ -12,31 +12,31 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 [dependencies]
 # scx-planar (layers.txt): a panel's material is a validated region in its surface's parameters.
-scx-planar = { path = "../scx-planar", version = "=0.8.0" }
+scx-planar = { path = "../scx-planar", version = "=0.9.0" }
 # scx-algo (layers.txt): the box tree that finds the pairs of segments to test, and Krawczyk's test.
-scx-algo = { path = "../scx-algo", version = "=0.8.0" }
+scx-algo = { path = "../scx-algo", version = "=0.9.0" }
 # scx-curve and scx-nurbs (layers.txt): a curve carried into the flat is followed by proved cubic
 # pieces cut at its NURBS knots (hermite::smooth_pieces).
-scx-curve = { path = "../scx-curve", version = "=0.8.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.8.0" }
+scx-curve = { path = "../scx-curve", version = "=0.9.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.9.0" }
 # scx-nurbs-surface (layers.txt): a B-spline surface certified to lie flat (spline_flat), its
 # basis enclosed in intervals.
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.8.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.9.0" }
 # scx-surface (layers.txt): a B-rep face's plane, cylinder or cone laid flat at a depth
 # (face_chart) and the surfaces laid tangent to it (laid).
-scx-surface = { path = "../scx-surface", version = "=0.8.0" }
+scx-surface = { path = "../scx-surface", version = "=0.9.0" }
 # scx-brep (layers.txt): a body's faces laid flat (body_flat), read from their uses' pcurves.
-scx-brep = { path = "../scx-brep", version = "=0.8.0" }
+scx-brep = { path = "../scx-brep", version = "=0.9.0" }
 # scx-make and scx-stitch (layers.txt): a flat region folded into a one-face sheet
 # (body_fold, through scx_make::face) and folded pieces sewn (scx_stitch::sew_within); the
 # boxes, cylinders and spheres body_flat's tests lay flat.
-scx-make = { path = "../scx-make", version = "=0.8.0" }
-scx-stitch = { path = "../scx-stitch", version = "=0.8.0" }
+scx-make = { path = "../scx-make", version = "=0.9.0" }
+scx-stitch = { path = "../scx-stitch", version = "=0.9.0" }
 # scx-deform (layers.txt): a cylinder's flat region folded as the bend of its flat sheet
 # (body_fold), every edge the bend's exact image or certified fit.
-scx-deform = { path = "../scx-deform", version = "=0.8.0" }
+scx-deform = { path = "../scx-deform", version = "=0.9.0" }
 # Lengths and 2-D vectors (scx-planar and scx-algo's own base).
-scx-num = { path = "../scx-num", version = "=0.8.0" }
+scx-num = { path = "../scx-num", version = "=0.9.0" }
 
 [dev-dependencies]
 # A folded sheet's face area and its full check (tests/body_fold.rs).

@@ -50,6 +50,16 @@
 //!   whose definition's frames this does not reach, is kept as `Unproven`. Under any other
 //!   map, and for a pcurve made again, the certificate read other geometry, so it is kept
 //!   as `Unproven`, scaled.
+//! - **A gap as wide as its record (row PF12855).** A record that is no certificate of the image,
+//!   one that was none or whose pcurve the map rounded or made again, is the source's scaled, and
+//!   the images are rounded besides. Where a hole just touches a side face the gap is the whole
+//!   record, and the image's gap passed the scaled one by its last digits. So under a similarity a
+//!   use whose record, or whose edge's, is such a length is read again on the images, at the
+//!   points `finish` reads ([`seen_gap`]), and where the gap comes within the rounding of the
+//!   use's or the edge's own length, scaled, that record takes the rounding ([`Bounds::seen`]).
+//!   Those points only choose; they prove nothing between them, and the basis stays. A vertex needs none:
+//!   its reach is only ever read with its edge's added, a resolution or more. No record on both
+//!   the use and the edge is not read again: a gap there is one no operation recorded.
 //! - **What a kept certificate reads (row PF4190).** Every claim is a distance between two
 //!   images the map rounds on its own: a use's curve and surface, a vertex's point and its
 //!   edges' curve ends, and an edge's curve and each of its faces' surfaces. So the rounding
@@ -107,6 +117,7 @@
 //! all are, through the draft's writes, so each face's and edge's cells are reset and
 //! [`Draft::finish`] reports every moved record as `replaced` with `Touch::Geometry`.
 
+use core::cell::OnceCell;
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -135,6 +146,7 @@ use scx_surface::{
 };
 
 use super::Draft;
+use crate::check::geometry::{SEGMENTS, params};
 use crate::document::Document;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
 use crate::line_piece::LinePiece;
@@ -489,6 +501,43 @@ fn curve_reach(curve: &Curve, over: Extent1d) -> f64 {
     (far + origin) * (1.0 + gamma(4.0))
 }
 
+/// How far a use's pcurve is seen to reach from its uv's origin, at the points `finish` reads: a
+/// plane's and a cylinder's uv are lengths, so a number of theirs the map rounds moves the lift by
+/// at most its own rounding. 0 for a pcurve through a chart, which stores no uv to round. Points and
+/// no enclosure: a box round a curve that meets a cone's apex has no finite uv.
+fn trim_reach(geom: &UseGeom) -> f64 {
+    match geom {
+        UseGeom::Pcurve { curve, interval } if !matches!(curve, Curve2::OnChart(_)) => {
+            let mut uvs = [Point2::ORIGIN; SEGMENTS + 1];
+            curve.eval_many(&params(*interval), &mut uvs);
+            uvs.iter().map(|p| p.to_vec().length()).fold(0.0, f64::max)
+        }
+        UseGeom::Pcurve { .. } | UseGeom::Point(_) => 0.0,
+    }
+}
+
+/// How far a use's lift is seen from its edge's curve (mm), at the points `finish` reads both;
+/// 0 for a pole's use, whose point `finish` holds to the sum of three reaches.
+fn seen_gap(surface: &Surface, geom: &UseGeom, edge: &EdgeShape) -> f64 {
+    let (
+        UseGeom::Pcurve {
+            curve: on,
+            interval,
+        },
+        EdgeShape::Curve { curve, .. },
+    ) = (geom, edge)
+    else {
+        return 0.0;
+    };
+    let ts = params(*interval);
+    let mut uvs = [Point2::ORIGIN; SEGMENTS + 1];
+    on.eval_many(&ts, &mut uvs);
+    let mut lifts = [Point3::ORIGIN; SEGMENTS + 1];
+    surface.eval_many(&uvs, &mut lifts);
+    let far = |(&t, p): (&f64, &Point3)| (*p - curve.point(t)).length();
+    ts.iter().zip(&lifts).map(far).fold(0.0, f64::max)
+}
+
 /// How far the geometry a surface's image is built from reaches about points `near` from the
 /// origin: `near` plus the origin of an analytic kind's frame, or a NURBS surface's farthest
 /// control point; `near` for a path sweep, whose own error is apart ([`surface_own`]). `None`
@@ -814,6 +863,49 @@ impl Bounds {
         };
         let length = Length::from_mm(self.rounding.kept(r.length().mm(), reach));
         CrossingRun::new(a.apply(r.at()), [p, q], length)
+    }
+
+    /// The length a source's record `rec` states, scaled, and that with the images' rounding: its
+    /// own length however small, not floored at the resolution as [`Bounds::reach`] is. Of a record
+    /// that states none, or none, the resolution's.
+    fn rounded(&self, rec: Option<&Arc<Recorded>>, r: Reach) -> [f64; 2] {
+        let stated = rec.and_then(|r| r.stated());
+        let from = stated.map_or(self.zone, Accuracy::length).mm();
+        [from * self.grow, self.rounding.kept(from, r)]
+    }
+
+    /// `image`, the image of the record `source`, where the gap it stands for was `seen` on the
+    /// images (row PF12855): the length scaled covers the exact image of the gap, and the images
+    /// are rounded. Where what is seen comes within that rounding of the scaled length, as where a
+    /// hole just touches a side face and the gap is the whole record, the record takes the rounding
+    /// too ([`Bounds::rounded`]) and keeps its basis. Any other stays as it is, so a body scaled up
+    /// and back holds the resolution again and not a last digit more. So does a record the gap
+    /// passes by more than the rounding: the map did not do that, and `finish` judges it as before.
+    /// A certificate has the rounding already, and a zero stays one: the rounding alone is nowhere
+    /// near the resolution `finish` allows, and an operation may read whether there is a length.
+    ///
+    /// The points `seen` was read at only choose whether the rounding is added. They prove nothing
+    /// of the gap between them.
+    fn seen(
+        &self,
+        image: Option<Arc<Recorded>>,
+        source: Option<&Arc<Recorded>>,
+        (seen, r): (f64, Reach),
+        entity: Entity,
+    ) -> Result<Option<Arc<Recorded>>> {
+        let proved = |i: &Arc<Recorded>| matches!(i.basis, Basis::Certified(_));
+        let [scaled, full] = self.rounded(source, r);
+        // no record is read as the resolution, however far down the map scales
+        let least = if source.is_some_and(|s| s.stated().is_some()) {
+            scaled
+        } else {
+            scaled.max(self.zone.mm())
+        };
+        let settled = scaled == 0.0 || image.as_ref().is_some_and(proved);
+        if settled || seen <= least - (full - scaled) || seen > full {
+            return Ok(image);
+        }
+        raised(image, full, entity).map(Some)
     }
 
     /// How far an image that was not measured can be off, from its source's record `rec`: the
@@ -1328,6 +1420,8 @@ impl Draft {
         };
         // The least gap of a use's lift from an open edge's image, on each face.
         let mut lifts = BTreeMap::<(EdgeId, FaceId), f64>::new();
+        // What the uses show of an edge's gap, each with the reach it was read at.
+        let mut seen = BTreeMap::<EdgeId, Vec<(f64, Reach)>>::new();
         let faces = records(&self.t.faces, patch.map(|p| &p.faces))
             .map(|(id, f)| {
                 // A surface of revolution under a map that is not a similarity: its exact
@@ -1341,6 +1435,15 @@ impl Draft {
                 };
                 let [[p, q], [r, s]] = uv.matrix();
                 let swap = mirror != (p * s - q * r < 0.0);
+                // perf: a NURBS face's points are walked once, not once a use.
+                let hull = OnceCell::new();
+                let reach_of = |near: f64| match &f.surface {
+                    Surface::Nurbs(_) => {
+                        let far = *hull.get_or_init(|| surface_reach(&f.surface, 0.0));
+                        far.map(|far| far.max(near * (1.0 + gamma(4.0))))
+                    }
+                    other => surface_reach(other, near),
+                };
                 let loops = f
                     .loops
                     .iter()
@@ -1364,7 +1467,63 @@ impl Draft {
                                     image.mended(),
                                     || None,
                                 )?;
-                                let written = written_reach(&remade, image);
+                                // The use's claim reads the edge's curve and the face's
+                                // surface near it: both images' reach. A pole's use reads
+                                // the surface at its point.
+                                let near = || {
+                                    let near = match &u.geom {
+                                        UseGeom::Point(p) => f.surface.point(*p).to_vec().length(),
+                                        UseGeom::Pcurve { .. } => {
+                                            edge_reach(self.t.edges.get(u.edge)?)?
+                                        }
+                                    };
+                                    // The surface's points at the use lie within the use's
+                                    // bound of the curve.
+                                    let off =
+                                        u.bound.as_deref().map_or(0.0, |r| r.acc.length().mm());
+                                    Some((near + off) * (1.0 + gamma(1.0)))
+                                };
+                                // A length that is no certificate on the image is held to what
+                                // the images show ([`Bounds::seen`]); a mended curve's is
+                                // measured below.
+                                let states = |r: Option<&Arc<Recorded>>| {
+                                    r.is_some_and(|r| r.stated().is_some())
+                                };
+                                let of_edge =
+                                    self.t.edges.get(u.edge).and_then(|g| g.accuracy.as_ref());
+                                // perf: nine points of the pcurve, the face and the edge a use,
+                                // only where a record was made: a part of 9 faces that was
+                                // scaled before takes about 8 us more for the next map, of
+                                // some 45 us with `finish`.
+                                let looked = if bounds.similar
+                                    && image.mended().is_none()
+                                    && (states(u.bound.as_ref()) || states(of_edge))
+                                {
+                                    near().map(|near| {
+                                        // a rigid motion keeps the uv
+                                        let near = if near_identity(&uv) {
+                                            near
+                                        } else {
+                                            near.max(trim_reach(&u.geom))
+                                        };
+                                        // A procedural surface whose frames are not read is
+                                        // taken at the points alone.
+                                        Reach {
+                                            at: reach_of(near).unwrap_or(near),
+                                            own: surface_own(&f.surface, a, near).unwrap_or(0.0),
+                                        }
+                                    })
+                                } else {
+                                    None
+                                };
+                                let mut written = written_reach(&remade, image);
+                                if let Some(r) = looked {
+                                    // each source's own length and its images' rounding
+                                    let [_, of_use] = bounds.rounded(u.bound.as_ref(), r);
+                                    let [_, of_edge] = bounds.rounded(of_edge, r);
+                                    let most = of_use.max(of_edge);
+                                    written = written.max(Length::from_mm(most));
+                                }
                                 // `pcurve_of` reads the approximation tolerance, half the zone.
                                 // A reach is at least the zone, so the fallback to the document's
                                 // resolution never fires.
@@ -1378,27 +1537,10 @@ impl Draft {
                                 let entity = u.edge.into();
                                 let kept = match carried {
                                     Carried::Exact => {
-                                        // The use's claim reads the edge's curve and the
-                                        // face's surface near it: both images' reach.
-                                        // A pole's use reads the surface at its point.
                                         let reach = || {
-                                            let near = match &u.geom {
-                                                UseGeom::Point(p) => {
-                                                    f.surface.point(*p).to_vec().length()
-                                                }
-                                                UseGeom::Pcurve { .. } => {
-                                                    edge_reach(self.t.edges.get(u.edge)?)?
-                                                }
-                                            };
-                                            // The surface's points at the use lie within
-                                            // the use's bound of the curve.
-                                            let off = u
-                                                .bound
-                                                .as_deref()
-                                                .map_or(0.0, |r| r.acc.length().mm());
-                                            let points = (near + off) * (1.0 + gamma(1.0));
+                                            let points = near()?;
                                             Some(Reach {
-                                                at: surface_reach(&f.surface, points)?,
+                                                at: reach_of(points)?,
                                                 own: surface_own(&f.surface, a, points)?,
                                             })
                                         };
@@ -1421,6 +1563,19 @@ impl Draft {
                                     if !kept.covers {
                                         bound = Some(raised(bound, gap, entity)?);
                                     }
+                                }
+                                let open = |r: Option<&Arc<Recorded>>| {
+                                    states(r)
+                                        && r.is_some_and(|r| {
+                                            !matches!(r.basis, Basis::Certified(_))
+                                        })
+                                };
+                                if let Some(r) = looked
+                                    && (open(bound.as_ref()) || open(image.accuracy.as_ref()))
+                                {
+                                    let gap = (seen_gap(&surface, &geom, &image.shape), r);
+                                    bound = bounds.seen(bound, u.bound.as_ref(), gap, entity)?;
+                                    seen.entry(u.edge).or_default().push(gap);
                                 }
                                 let mut out = EdgeUse::new(u.edge, u.sense, geom);
                                 out.bound = bound;
@@ -1508,6 +1663,16 @@ impl Draft {
                 .fold(0.0, f64::max);
             if e.accuracy.is_some() || gap > zone.mm() {
                 e.accuracy = Some(raised(e.accuracy.take(), gap, e.id.into())?);
+            }
+        }
+
+        // An edge's record is its curve's distance from its faces, which a lift is no nearer than. It
+        // takes the rounding of its own length alone, whatever its uses record, and gets no first
+        // record from a use.
+        for e in edges.iter_mut().filter(|e| e.accuracy.is_some()) {
+            for &gap in seen.get(&e.id).into_iter().flatten() {
+                let was = self.t.edges.get(e.id).and_then(|g| g.accuracy.as_ref());
+                e.accuracy = bounds.seen(e.accuracy.take(), was, gap, e.id.into())?;
             }
         }
 
@@ -1812,7 +1977,7 @@ pub(super) fn use_image(
 /// `pcurve_of`) where the map shifts the 3-D curve's parameter, the image surface has no
 /// chart, `uv` has a shear or an offset (a plane under a map that is not a similarity), or a
 /// plane's pcurve is held in another frame than the face's, as a placement before this one that
-/// kept the pcurve leaves it (row PF7850).
+/// kept the pcurve leaves it, and the map is not a similarity (rows PF7850, PF12856).
 fn on_chart_image(
     on: &OnChart,
     surface: &Surface,
@@ -1834,10 +1999,15 @@ fn on_chart_image(
     let Some((frame, handedness)) = on.chart().frame().transformed(a) else {
         return Ok(None);
     };
-    if matches!(surface, Surface::Plane(_)) && frame != *chart.frame() {
+    let even = || square_and_even(&[a.x_axis(), a.y_axis(), a.z_axis()]);
+    if matches!(surface, Surface::Plane(_)) && frame != *chart.frame() && !even() {
         // Even equal scales in the image plane say nothing about
         // a shear along its normal acting on the earlier frame.
         // Rebuild on the placed plane from the actual moved edge.
+        // A similarity scales every plane alike, so the curve and its
+        // frame go together. Rebuilt it could be refused: an arc that
+        // stands off the plane within the edge's bound, as where a hole
+        // touches a side, has no closed form there.
         return Ok(None);
     }
     let sense = match handedness {

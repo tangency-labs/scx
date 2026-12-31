@@ -160,7 +160,7 @@ pub(crate) fn thin_at_contacts(
     let paired: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
     let near = near_faces(ff);
     let zone = ops.a.resolution().zone().mm();
-    let lying = ff.lying.iter().enumerate().flat_map(|(li, l)| {
+    let pieces = ff.lying.iter().enumerate().flat_map(|(li, l)| {
         let edge = ops.of(l.side).edge(l.edge);
         let line = edge.and_then(|e| match e.shape() {
             EdgeShape::Curve { curve, .. } => {
@@ -173,7 +173,6 @@ pub(crate) fn thin_at_contacts(
             }
             EdgeShape::Collapsed => None,
         });
-        let face_of = |side: Side, f: FaceId| ops.of(side).face(f).map(scx_brep::Face::surface);
         // Each face beside the edge with its use's sense; a face using it twice (a seam) lies
         // on both sides of it and has none.
         let mut beside: BTreeMap<FaceId, Option<Sense>> = BTreeMap::new();
@@ -213,75 +212,77 @@ pub(crate) fn thin_at_contacts(
             .filter(|&own| l.along.is_none() && open(own))
             .collect();
         let paired = &paired;
-        beside
-            .into_iter()
-            .filter_map(move |(own, own_sense)| {
-                let (at, tangent, curve) = line?;
-                let faces = match l.side {
-                    Side::A => [own, l.face],
-                    Side::B => [l.face, own],
-                };
-                let beside = along.zip(own_sense).map(|((edge, sense), own)| Beside {
-                    side: l.side,
-                    own,
-                    edge,
-                    other: sense,
-                });
-                let inside_pair = paired.contains(&faces);
-                // A pair opened at a pinch (PF2887): an edge lying within the zone of the
-                // plane bounds the mouth, read as one place with it, no contact.
-                if ff.opened.contains(&faces) {
-                    return None;
-                }
-                let asked = match along {
-                    None => !(inside_pair && opens.contains(&own)),
-                    Some(_) => !inside_pair,
-                };
-                // perf: the piece's two ends and two leans, per lying piece asked (PF3319).
-                // A ball's circle lying along a ring torus's meridian (PF4414: the ball's seam
-                // or meridian along the tube's wall it is inscribed in) by the two surfaces'
-                // moves off the circle's axis, as its tangent section is ([`circle_spread`]).
-                let more = match (face_of(l.side, own), face_of(l.side.other(), l.face)) {
-                    (
-                        Some(o @ (Surface::Sphere(_) | Surface::Torus(_))),
-                        Some(f @ (Surface::Sphere(_) | Surface::Torus(_))),
-                    ) if core::mem::discriminant(o) != core::mem::discriminant(f) => match curve {
-                        scx_curve::Curve::Circle(c) => circle_spread(c, &[o, f]),
-                        _ => line_spread(curve, l.t, at, &[o, f]),
-                    },
-                    // PF6507: a ring torus's seam round its equator, on a wall about its axis (a
-                    // ring in a bore of its own radius); a bound past the zone proves nothing.
-                    (Some(o), Some(f)) if crate::removed::ringed(o, f) => match curve {
-                        scx_curve::Curve::Circle(c) => {
-                            let spread = circle_spread(c, &[o, f]);
-                            if spread < zone { spread } else { f64::INFINITY }
-                        }
-                        _ => line_spread(curve, l.t, at, &[o, f]),
-                    },
-                    (Some(o), Some(f)) => line_spread(curve, l.t, at, &[o, f]),
-                    _ => f64::INFINITY,
-                };
-                if !asked {
-                    return None;
-                }
-                // The piece's ends too where its wall is bounded along it (a straight piece).
-                let mut parts = vec![(1, at)];
-                if more.is_finite() {
-                    parts.push((0, curve.point(l.t.min())));
-                    parts.push((2, curve.point(l.t.max())));
-                }
-                Some(parts.into_iter().map(move |(part, p)| {
-                    (
-                        faces,
-                        p,
-                        Asked::Lying(tangent, beside),
-                        more,
-                        Some(((1, li, own), part)),
-                    )
-                }))
-            })
-            .flatten()
+        beside.into_iter().filter_map(move |(own, own_sense)| {
+            let (at, tangent, curve) = line?;
+            let faces = match l.side {
+                Side::A => [own, l.face],
+                Side::B => [l.face, own],
+            };
+            let beside = along.zip(own_sense).map(|((edge, sense), own)| Beside {
+                side: l.side,
+                own,
+                edge,
+                other: sense,
+            });
+            let inside_pair = paired.contains(&faces);
+            // A pair opened at a pinch (PF2887): an edge lying within the zone of the
+            // plane bounds the mouth, read as one place with it, no contact.
+            if ff.opened.contains(&faces) {
+                return None;
+            }
+            let asked = match along {
+                None => !(inside_pair && opens.contains(&own)),
+                Some(_) => !inside_pair,
+            };
+            asked.then_some((faces, at, tangent, beside, curve, l, li, own))
+        })
     });
+    let mut nets_read = Extrusions::default();
+    let mut lying = Vec::new();
+    for (faces, at, tangent, beside, curve, l, li, own) in pieces {
+        stop.check()?;
+        let on = [(l.side, own), (l.side.other(), l.face)];
+        let of = on.map(|(side, f)| ops.of(side).face(f).map(scx_brep::Face::surface));
+        let mut leans = || line_spread_on(ops, curve, l.t, at, on, &mut nets_read, budget, stop);
+        // perf: the piece's two ends and two leans, per lying piece asked (PF3319).
+        // A ball's circle lying along a ring torus's meridian (PF4414: the ball's seam
+        // or meridian along the tube's wall it is inscribed in) by the two surfaces'
+        // moves off the circle's axis, as its tangent section is ([`circle_spread`]).
+        let more = match of {
+            [
+                Some(o @ (Surface::Sphere(_) | Surface::Torus(_))),
+                Some(f @ (Surface::Sphere(_) | Surface::Torus(_))),
+            ] if core::mem::discriminant(o) != core::mem::discriminant(f) => match curve {
+                scx_curve::Curve::Circle(c) => circle_spread(c, &[o, f]),
+                _ => leans()?,
+            },
+            // PF6507: a ring torus's seam round its equator, on a wall about its axis (a
+            // ring in a bore of its own radius); a bound past the zone proves nothing.
+            [Some(o), Some(f)] if crate::removed::ringed(o, f) => match curve {
+                scx_curve::Curve::Circle(c) => {
+                    let spread = circle_spread(c, &[o, f]);
+                    if spread < zone { spread } else { f64::INFINITY }
+                }
+                _ => leans()?,
+            },
+            _ => leans()?,
+        };
+        // The piece's ends too where its wall is bounded along it (a straight piece).
+        let mut parts = vec![(1, at)];
+        if more.is_finite() {
+            parts.push((0, curve.point(l.t.min())));
+            parts.push((2, curve.point(l.t.max())));
+        }
+        lying.extend(parts.into_iter().map(|(part, p)| {
+            (
+                faces,
+                p,
+                Asked::Lying(tangent, beside),
+                more,
+                Some(((1, li, own), part)),
+            )
+        }));
+    }
     // A coincident pair is asked at its first polygon's centroid and halfway from it to each
     // of the corners: two planes within coincidence that cross under the piece
     // (a wedge a millionth steep, research 88 `BB1`) stand apart nowhere near a centroid on
@@ -312,6 +313,7 @@ pub(crate) fn thin_at_contacts(
     // parallel holes); unbounded for any other pair or curve, which stays refused.
     let mut spread: BTreeMap<[FaceId; 2], f64> = BTreeMap::new();
     for sec in ff.sections.iter().filter(|s| s.contact == Contact::Tangent) {
+        stop.check()?;
         let axes = ops.a.face(sec.faces[0]).zip(ops.b.face(sec.faces[1]));
         let more = match (&sec.curve, axes.map(|(a, b)| (a.surface(), b.surface()))) {
             (scx_curve::Curve::Line(_), Some((Surface::Cylinder(ca), Surface::Cylinder(cb)))) => {
@@ -337,8 +339,10 @@ pub(crate) fn thin_at_contacts(
             (_, Some((Surface::Cylinder(c), Surface::Procedural(w)))) => helix_spread(sec, 1, w, c),
             // PF3347: any other straight section (a cylinder beside a cone along its
             // generator) by its surfaces' leans along it.
-            (_, Some((sa, sb))) => {
-                line_spread(&sec.curve, sec.t, sec.curve.point(sec.t.mid()), &[sa, sb])
+            (_, Some(_)) => {
+                let on = [(Side::A, sec.faces[0]), (Side::B, sec.faces[1])];
+                let at = sec.curve.point(sec.t.mid());
+                line_spread_on(ops, &sec.curve, sec.t, at, on, &mut nets_read, budget, stop)?
             }
             _ => f64::INFINITY,
         };
@@ -499,8 +503,8 @@ pub(crate) fn thin_at_contacts(
     // four fins; one whose middle reads the wall and not so proved is refused. A wall read
     // only at an end and not so proved is left as before the ends were asked: the middle
     // reads nothing lost there (the corpus's filleted boxes 1e-4 apart build so).
-    // PF3546: a curved lying piece (no lean bounds its wall along it) whose middle reads the
-    // wall is bounded all along by its certified distance from the face where it lies at the
+    // PF3546: a lying piece whose middle reads the wall, and whose lean does not prove it thin (a
+    // curved piece has none), is bounded all along by its certified distance from the face where it lies at the
     // face's rim, which the pinch builds ([`lying_cap`]); read only there, where it would
     // otherwise be refused.
     for (&key, a) in along.iter().filter(|(_, a)| a.wall) {
@@ -525,12 +529,13 @@ pub(crate) fn thin_at_contacts(
             thin.at_reach(a.faces, bound);
         } else if a.mid_wall {
             let piece = match key {
-                (1, i, own) if !a.section && more.is_infinite() => ff.lying.get(i).zip(Some(own)),
+                (1, i, own) if !a.section => ff.lying.get(i).zip(Some(own)),
                 _ => None,
             };
-            let cap = piece.map_or(f64::INFINITY, |(l, own)| {
-                lying_cap(ops, l, own, zone, rule, labels, budget, stop)
-            });
+            let cap = match piece {
+                Some((l, own)) => lying_cap(ops, l, own, zone, rule, labels, budget, stop)?,
+                None => f64::INFINITY,
+            };
             if cap < zone {
                 thin.pinch(a.faces, seat);
             } else {
@@ -924,13 +929,14 @@ fn pinched_corner(
     // cap is kept where the net's bend proves less (a seam between the feet).
     let depth = if let (Some(_), Surface::Nurbs(_)) = (curve.as_line(), face.surface()) {
         (net_line_depth(face, l.side.other(), curve, l.t, budget, stop)? + rounding)
-            .min(lying_cap(ops, l, f0, zone, rule, labels, budget, stop))
+            .min(lying_cap(ops, l, f0, zone, rule, labels, budget, stop)?)
     } else {
-        let spread = line_spread(curve, l.t, at, &[face.surface()]);
+        // (a straight piece on a net is read above)
+        let spread = line_spread(curve, l.t, at, &[(face.surface(), None)]);
         if spread.is_finite() {
             s.abs() + rounding + spread
         } else {
-            lying_cap(ops, l, f0, zone, rule, labels, budget, stop)
+            lying_cap(ops, l, f0, zone, rule, labels, budget, stop)?
         }
     };
     Ok(Some((pair(nearest), Reading::Pinched { depth })))
@@ -1073,6 +1079,9 @@ pub(crate) fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<
 /// with `e` the radial direction: `d . e` is the cosine of the radial position's angle to the
 /// radial part of `d`, which moving along `d` only closes, so the rate is monotone along the
 /// piece and largest in size at an end (read there), where the line keeps off the axis.
+/// An extruded net's (PF12662) is the same all along its rulings, so as a cylinder's, and by
+/// twice what its surface stands off the exact extrusion: both read before ([`extruded_along`]), and
+/// given with the net; one given without bounds nothing.
 /// Infinite for a curve that is not a line (a straight NURBS curve is one,
 /// [`scx_curve::Curve::as_line`]), a cone point on its axis or any other surface: the wall
 /// along it is not bounded.
@@ -1080,7 +1089,7 @@ fn line_spread(
     curve: &scx_curve::Curve,
     t: scx_num::extent1d::Extent1d,
     at: Point3,
-    of: &[&Surface],
+    of: &[(&Surface, Extruded)],
 ) -> f64 {
     let Some(line) = curve.as_line() else {
         return f64::INFINITY;
@@ -1092,8 +1101,8 @@ fn line_spread(
         return reach * (of.iter().map(|_| 1.0).sum::<f64>() + NORMAL_ROUNDING);
     }
     let d = (q - p) / length;
-    let mut lean = NORMAL_ROUNDING;
-    for s in of {
+    let (mut lean, mut stray) = (NORMAL_ROUNDING, 0.0);
+    for &(s, along) in of {
         lean += match s {
             Surface::Plane(k) => d.dot(k.frame().z().as_vec()).abs(),
             Surface::Cylinder(k) => d.cross(k.frame().z().as_vec()).length(),
@@ -1119,10 +1128,138 @@ fn line_spread(
                 let rate = |r: Vec3| cos * (d.dot(r / r.length()) - slope * d.dot(z)).abs();
                 rate(rp).max(rate(rq))
             }
+            Surface::Nurbs(_) => {
+                let Some((axis, off)) = along else {
+                    return f64::INFINITY;
+                };
+                stray += 2.0 * off;
+                d.cross(axis).length()
+            }
             _ => return f64::INFINITY,
         };
     }
-    reach * lean
+    reach * lean + stray
+}
+
+/// The unit direction a net is extruded along, and how far its surface may stand off the exact
+/// extrusion of its first row; `None` for a net that is no extrusion ([`extruded_along`]).
+type Extruded = Option<(Vec3, f64)>;
+
+/// What [`extruded_along`] told of each net asked, "none" too, by its operand and face: a wall with many
+/// straight pieces beside it is read once.
+#[derive(Default)]
+struct Extrusions(BTreeMap<(Side, FaceId), Extruded>);
+
+impl Extrusions {
+    /// The net `n` of the face `on`, read where it was not before.
+    ///
+    /// # Errors
+    ///
+    /// As [`extruded_along`]; nothing is kept then.
+    fn of(
+        &mut self,
+        on: (Side, FaceId),
+        n: &scx_nurbs_surface::NurbsSurface<3>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Extruded, BooleanError> {
+        if let Some(&told) = self.0.get(&on) {
+            return Ok(told);
+        }
+        let told = extruded_along(n, budget, stop)?;
+        self.0.insert(on, told);
+        Ok(told)
+    }
+}
+
+/// [`line_spread`] of the piece on the surfaces of the two faces `on`. A net's rulings are read only for a
+/// straight piece whose two surfaces each may bound it by their kind; infinite where a face is missing.
+///
+/// # Errors
+///
+/// The limit reached or the stop set while a net is read.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn line_spread_on(
+    ops: Operands<'_>,
+    curve: &scx_curve::Curve,
+    t: scx_num::extent1d::Extent1d,
+    at: Point3,
+    on: [(Side, FaceId); 2],
+    nets: &mut Extrusions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, BooleanError> {
+    let [Some(a), Some(b)] = on.map(|(side, f)| ops.of(side).face(f).map(scx_brep::Face::surface))
+    else {
+        return Ok(f64::INFINITY);
+    };
+    let may = |s: &Surface| match s {
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => true,
+        Surface::Nurbs(n) => n.rulings().is_some(),
+        _ => false,
+    };
+    let mut of = [(a, None), (b, None)];
+    let net = |s: &Surface| matches!(s, Surface::Nurbs(_));
+    if (net(a) || net(b)) && may(a) && may(b) && curve.as_line().is_some() {
+        for ((s, along), on) in of.iter_mut().zip(on) {
+            if let Surface::Nurbs(n) = s {
+                *along = nets.of(on, n, budget, stop)?;
+                if along.is_none() {
+                    return Ok(f64::INFINITY);
+                }
+            }
+        }
+    }
+    Ok(line_spread(curve, t, at, &of))
+}
+
+/// How many rulings of a net are read between two looks at the stop, for one unit of work.
+const RULINGS: usize = 64;
+
+/// The unit direction the net `n` is extruded along, and how far its surface may stand off the
+/// exact extrusion of its first row: each ruling's two control points of one weight, and every
+/// ruling's vector the first's to the rounding of the coordinates (a turned net's). `None` for any
+/// other net, a ruled one whose rulings differ by more among them: nothing is bounded there.
+///
+/// Each block of rulings is paid for before it is read, and a net that is not ruled costs nothing.
+///
+/// # Errors
+///
+/// The limit reached or the stop set.
+// perf: one pass over the control points of a net of two rows, once for a face ([`Extrusions`]).
+fn extruded_along(
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Extruded, BooleanError> {
+    let Some(rulings) = n.rulings() else {
+        return Ok(None);
+    };
+    let at = |(i, j): (usize, usize)| {
+        let w = n.weights().map_or(Some(1.0), |w| w.get(i, j).copied())?;
+        Some((Vec3::from(*n.points().get(i, j)?), w))
+    };
+    let mut first: Option<Vec3> = None;
+    let (mut off, mut size) = (0.0_f64, 0.0_f64);
+    for (k, [p, q]) in rulings.enumerate() {
+        if k.is_multiple_of(RULINGS) {
+            stop.check()?;
+            budget.charge(1)?;
+        }
+        let (Some((a, wa)), Some((b, wb))) = (at(p), at(q)) else {
+            return Ok(None);
+        };
+        if wa != wb || wa <= 0.0 {
+            return Ok(None);
+        }
+        off = off.max((b - a - *first.get_or_insert(b - a)).length());
+        size = size.max(a.length()).max(b.length());
+    }
+    let Some(first) = first else {
+        return Ok(None);
+    };
+    let (length, rounding) = (first.length(), COORD_ROUNDINGS * f64::EPSILON * size);
+    Ok((length > 0.0 && off <= 4.0 * rounding).then(|| (first / length, off + rounding)))
 }
 
 /// How much more than at its middle the wall between a screw wall `w`, of the operand `on`, and a
@@ -1300,7 +1437,17 @@ fn meridian_move(k: &scx_surface::Torus, c: Point3, n: Vec3, rho: f64) -> f64 {
 /// the edge's box farthest from the origin in each coordinate, which bounds it at every
 /// point of the piece. Exact closed forms and certified enclosures only: no sampled step.
 ///
-/// perf: per curved lying piece whose middle reads a wall that would otherwise be refused,
+/// The distance is certified; that the wall ends there is read at the piece's middle alone
+/// ([`wall_ends`]) and says nothing of how a free rim bends elsewhere along it.
+///
+/// Each use of the face's boundary is paid for as it is passed, one whose box is apart too.
+///
+/// # Errors
+///
+/// The limit reached or the stop set, in any reading or search here: never told as a wall not
+/// bounded.
+///
+/// perf: per lying piece whose middle reads a wall that would otherwise be refused,
 /// [`wall_ends`]'s readings at each rim edge asked (the one it runs along, then each rim
 /// edge whose box comes within the allowance of the piece's ends and middle), and where the
 /// wall ends there one certified gap: curve-to-surface for the edge it runs along, else
@@ -1315,17 +1462,17 @@ fn lying_cap(
     labels: Labels<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> f64 {
+) -> Result<f64, BooleanError> {
     let other = ops.of(l.side.other());
     let (Some(edge), Some(own_face), Some(face)) = (
         ops.of(l.side).edge(l.edge),
         ops.of(l.side).face(own),
         other.face(l.face),
     ) else {
-        return f64::INFINITY;
+        return Ok(f64::INFINITY);
     };
     let (EdgeShape::Curve { curve, .. }, Some(bx)) = (edge.shape(), edge.bounding_box()) else {
-        return f64::INFINITY;
+        return Ok(f64::INFINITY);
     };
     let far = |lo: f64, hi: f64| lo.abs().max(hi.abs());
     let (lo, hi) = (bx.min(), bx.max());
@@ -1338,7 +1485,7 @@ fn lying_cap(
     let rounding = feet_rounding(faces, corner);
     let allowance = zone - own_gap - rounding;
     if allowance <= 0.0 {
-        return f64::INFINITY;
+        return Ok(f64::INFINITY);
     }
     let aim = scx_surface::Aim::Against(allowance);
     // A seam of the face (an edge it uses twice) is no rim: the face goes on across it.
@@ -1351,13 +1498,27 @@ fn lying_cap(
     // asked of a rim edge before its gap (its feet cost less than the certified gap, and a
     // wall that does not end there is refused whatever the gap).
     let ends = |e: EdgeId, budget: &mut Budget| {
-        wall_ends(ops, l, own, e, rule, labels, budget, stop).unwrap_or(false)
+        wall_ends(ops, l, own, e, rule, labels, budget, stop).map(|told| told == Some(true))
+    };
+    // A gap search's bound: infinite where it ended without one, but for the caller's limit and stop.
+    let told = |g: Result<scx_surface::Bracket, scx_surface::GapError>| match g {
+        Ok(g) => Ok(g.upper()),
+        Err(e) => crate::returning::unproved(&e).map(|()| f64::INFINITY),
     };
     let along = l.along.and_then(rim_of).map(scx_brep::Edge::id);
-    let along_ends = along.is_some_and(|e| ends(e, budget));
+    let along_ends = match along {
+        Some(e) => ends(e, budget)?,
+        None => false,
+    };
     let onto = if along_ends {
-        scx_surface::curve_surface_gap(curve, &l.t, face.surface(), aim, budget, stop)
-            .map_or(f64::INFINITY, |g| g.upper())
+        told(scx_surface::curve_surface_gap(
+            curve,
+            &l.t,
+            face.surface(),
+            aim,
+            budget,
+            stop,
+        ))?
     } else {
         f64::INFINITY
     };
@@ -1369,12 +1530,16 @@ fn lying_cap(
     if onto > allowance {
         let probes = [l.t.min(), l.t.mid(), l.t.max()].map(|t| curve.point(t));
         let mut seen = BTreeSet::new();
-        let edges = along.and_then(|e| other.edge(e)).into_iter().chain(
-            face.loops()
-                .flat_map(scx_brep::Loop::uses)
-                .filter_map(|u| rim_of(u.edge().id())),
-        );
+        let edges = along.into_iter().chain(face.uses().map(|u| u.edge().id()));
+        let mut scanned = crate::contact::Scanned::default();
         for e in edges {
+            stop.check()?;
+            // the use, its edge's fins and the box against the three places
+            let fins = other.edge(e).map_or(0, |e| e.fins().len());
+            scanned.pass(4 + fins, budget)?;
+            let Some(e) = rim_of(e) else {
+                continue;
+            };
             // A rim edge whose box stands farther than the allowance from the piece's middle
             // or either end is farther than that from the piece somewhere (the one-sided
             // distance is the largest over the piece): not asked (a bore's floor rim across
@@ -1385,7 +1550,7 @@ fn lying_cap(
                         .is_some_and(|q| b.min_distance(&q) > allowance)
                 })
             });
-            if rim <= allowance || apart || !seen.insert(e.id()) {
+            if apart || !seen.insert(e.id()) {
                 continue;
             }
             let EdgeShape::Curve { curve: c, interval } = e.shape() else {
@@ -1394,19 +1559,20 @@ fn lying_cap(
             let at_end = if Some(e.id()) == along {
                 along_ends
             } else {
-                ends(e.id(), budget)
+                ends(e.id(), budget)?
             };
             if !at_end {
                 continue;
             }
             let record = crate::geom::recorded(e.accuracy()).map_or(0.0, |a| a.length().mm());
-            if let Ok(g) = scx_surface::curve_curve_gap(curve, &l.t, c, interval, aim, budget, stop)
-            {
-                rim = rim.min(g.upper() + record);
+            let gap = scx_surface::curve_curve_gap(curve, &l.t, c, interval, aim, budget, stop);
+            rim = rim.min(told(gap)? + record);
+            if rim <= allowance {
+                break;
             }
         }
     }
-    onto.min(rim) + own_gap + rounding
+    Ok(onto.min(rim) + own_gap + rounding)
 }
 
 /// Whether the wall between the lying piece `l`'s face `own` and the face it lies on ends at
@@ -1427,6 +1593,10 @@ fn lying_cap(
 /// Read at the piece's middle and the rim edge's foot of it, as [`pinched_corner`] reads its
 /// edge's convexity. `None` where a reading is not had (not proved: the wall stays refused).
 ///
+/// # Errors
+///
+/// The limit reached or the stop set in a foot's search.
+///
 /// perf: per piece the pinch would take, six feet on surfaces and one on the rim edge.
 #[allow(clippy::too_many_arguments)]
 fn wall_ends(
@@ -1438,44 +1608,52 @@ fn wall_ends(
     labels: Labels<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<bool> {
+) -> Result<Option<bool>, BooleanError> {
     let other = l.side.other();
-    let edge = ops.of(l.side).edge(l.edge)?;
-    let EdgeShape::Curve { curve, .. } = edge.shape() else {
-        return None;
+    let Some(EdgeShape::Curve { curve, .. }) =
+        ops.of(l.side).edge(l.edge).map(scx_brep::Edge::shape)
+    else {
+        return Ok(None);
     };
     let t = l.t.mid();
     let at = curve.point(t);
     // A face's surface normal at the foot of `p` (its front: the face's own normal).
     let normal = |side: Side, f: FaceId, p: Point3, budget: &mut Budget| {
-        let face = ops.of(side).face(f)?;
-        let (uv, _, _) = surface_foot(face, side, p, budget, stop).ok()?;
-        face.surface()
-            .normal(uv, [Approach::Above; 2])
-            .map(scx_num::math::UnitVec3::as_vec)
+        let Some(face) = ops.of(side).face(f) else {
+            return Ok(None);
+        };
+        let foot = read(surface_foot(face, side, p, budget, stop))?;
+        Ok::<_, BooleanError>(foot.and_then(|(uv, _, _)| {
+            face.surface()
+                .normal(uv, [Approach::Above; 2])
+                .map(scx_num::math::UnitVec3::as_vec)
+        }))
     };
-    let (n_own, n_face) = (
-        normal(l.side, own, at, budget)?,
-        normal(other, l.face, at, budget)?,
-    );
+    let Some(n_own) = normal(l.side, own, at, budget)? else {
+        return Ok(None);
+    };
+    let Some(n_face) = normal(other, l.face, at, budget)? else {
+        return Ok(None);
+    };
     if n_own.cross(n_face).length() + NORMAL_ROUNDING >= scx_num::fmath::sin(PARALLEL_ANGLE_RAD) {
-        return None;
+        return Ok(None);
     }
     // The rim edge's nearest point to the piece's middle, its ends included (a piece at the
     // rim's end vertex, a rod's rim at a thread wall's seam).
-    let EdgeShape::Curve {
+    let Some(EdgeShape::Curve {
         curve: rim_curve,
         interval,
-    } = ops.of(other).edge(rim)?.shape()
+    }) = ops.of(other).edge(rim).map(scx_brep::Edge::shape)
     else {
-        return None;
+        return Ok(None);
     };
-    budget.charge(1).ok()?;
-    let rim_t = rim_curve
-        .invert_within(at, Some(interval), budget, stop)
-        .ok()?
-        .foot()
-        .at;
+    budget.charge(1)?;
+    let rim_t = match rim_curve.invert_within(at, Some(interval), budget, stop) {
+        Ok(found) => found.foot().at,
+        Err(CurveError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+        Err(CurveError::Stopped) => return Err(BooleanError::Cancelled),
+        Err(_) => return Ok(None),
+    };
     // Whether `side`'s operand holds the place past its face `f`'s rim edge `e` at its
     // parameter `t`, run on from the face: `-w`, where `w` (the face's normal across the
     // edge's run in the face's use, as `scx_bodyq`'s convexity reads it) points from the edge
@@ -1486,43 +1664,50 @@ fn wall_ends(
     // smooth angle, is far past their rounding.
     let holds = |side: Side, e: EdgeId, f: FaceId, t: f64, budget: &mut Budget| {
         let body = ops.of(side);
-        let edge = body.edge(e)?;
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
-            return None;
+            return Ok(None);
         };
         let t = t.clamp(interval.min(), interval.max());
         let q = curve.point(t);
-        let tangent = curve.tangent_dir(t, Approach::Above)?.as_vec();
+        let Some(tangent) = curve.tangent_dir(t, Approach::Above) else {
+            return Ok(None);
+        };
+        let tangent = tangent.as_vec();
         let mut fins = edge.fins();
         let (Some(x), Some(y), None) = (fins.next(), fins.next(), fins.next()) else {
-            return None;
+            return Ok(None);
         };
         let (this, next) = match (x.face == f, y.face == f) {
             (true, false) => (x, y),
             (false, true) => (y, x),
-            _ => return None,
+            _ => return Ok(None),
         };
         let run = if this.sense == Sense::Forward {
             tangent
         } else {
             -tangent
         };
-        let w = normal(side, f, q, budget)?.cross(run);
-        let n = normal(side, next.face, q, budget)?;
-        let m = if material_back(body, next.face).ok()? {
-            -n
-        } else {
-            n
+        let Some(w) = normal(side, f, q, budget)?.map(|n| n.cross(run)) else {
+            return Ok(None);
         };
-        let c = w.dot(m);
+        let Some(n) = normal(side, next.face, q, budget)? else {
+            return Ok(None);
+        };
+        let Ok(behind) = material_back(body, next.face) else {
+            return Ok(None);
+        };
+        let c = w.dot(if behind { -n } else { n });
         let smooth = scx_num::fmath::sin(PARALLEL_ANGLE_RAD);
-        if c < -smooth {
+        Ok::<_, BooleanError>(if c < -smooth {
             Some(true)
         } else if c > smooth {
             Some(false)
         } else {
             None
-        }
+        })
     };
     // The cell an operand's face has behind or in front of it on its material's side
     // (`inside`) or the other.
@@ -1542,10 +1727,30 @@ fn wall_ends(
             })
         }
     };
-    let own_holds = holds(l.side, l.edge, own, t, budget)?;
-    let other_holds = holds(other, rim, l.face, rim_t, budget)?;
-    let past = cell(l.side, own, own_holds)?.union(cell(other, l.face, other_holds)?);
-    Some(!(rule.solid)(past))
+    let Some(own_holds) = holds(l.side, l.edge, own, t, budget)? else {
+        return Ok(None);
+    };
+    let Some(other_holds) = holds(other, rim, l.face, rim_t, budget)? else {
+        return Ok(None);
+    };
+    let past = cell(l.side, own, own_holds)
+        .zip(cell(other, l.face, other_holds))
+        .map(|(a, b)| a.union(b));
+    Ok(past.map(|past| !(rule.solid)(past)))
+}
+
+/// What a reading gave: none where the geometry was not told, the limit reached and the stop set as the
+/// errors they are.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`].
+fn read<T>(got: Result<T, BooleanError>) -> Result<Option<T>, BooleanError> {
+    match got {
+        Ok(got) => Ok(Some(got)),
+        Err(e @ (BooleanError::Exhausted { .. } | BooleanError::Cancelled)) => Err(e),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The straight contact `key` names in [`thin_at_contacts`] (a tangent section `(0, i, _)`, or
@@ -4077,6 +4282,67 @@ mod tests {
         assert!(a.bound(a.more) > ZONE);
     }
 
+    /// PF12662: along a ruling of an extruded net a wall is as high all along, on a turned net too;
+    /// across it, it may rise by the way moved; a ruled net that is no extrusion, by however little
+    /// past rounding, and one of three rows bound nothing.
+    #[test]
+    fn a_wall_along_an_extruded_net_is_as_high_all_along() {
+        use scx_curve::{Curve, Line};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::Surface;
+        let turned = Frame::new(
+            Point3::new(3.7, -1.3, 5.1),
+            Vec3::new(1.0, 2.0, 2.0) * (1.0 / 3.0),
+            Vec3::new(2.0, 1.0, -2.0) * (1.0 / 3.0),
+        )
+        .unwrap();
+        let flat = |ends: usize| {
+            let mut knots = vec![0.0; ends + 1];
+            knots.extend(vec![1.0; ends + 1]);
+            KnotVector::new(ends, knots).unwrap()
+        };
+        let t = Extent1d::new(0.0, 10.0).unwrap();
+        for f in [Frame::WORLD, turned] {
+            let wall = |heights: &[f64], twist: f64| {
+                let points = [[0.0, 0.0], [1.0, 0.0], [2.0, 1.0]]
+                    .iter()
+                    .flat_map(|&[x, y]| {
+                        heights
+                            .iter()
+                            .map(move |&z| f.to_world(Point3::new(x, y + twist * x * z, z)))
+                            .map(|p| p.to_vec().to_array())
+                    })
+                    .collect();
+                let net = Net::new(3, heights.len(), points).unwrap();
+                Surface::from(
+                    NurbsSurface::new(flat(2), flat(heights.len() - 1), net, None).unwrap(),
+                )
+            };
+            let spread = |way: Vec3, s: &Surface| {
+                let line = Curve::Line(Line::new(f.origin(), way).unwrap());
+                let Surface::Nurbs(n) = s else {
+                    return f64::NAN;
+                };
+                let told = super::extruded_along(
+                    n,
+                    &mut scx_num::budget::Budget::unlimited(),
+                    &scx_num::budget::Stop::new(),
+                );
+                super::line_spread(&line, t, line.point(t.mid()), &[(s, told.unwrap())])
+            };
+            let straight = wall(&[0.0, 10.0], 0.0);
+            assert!(spread(f.z().as_vec(), &straight) <= 1e-8);
+            let across = spread(f.x().as_vec(), &straight);
+            assert!((across - 5.0).abs() <= 1e-7, "{across}");
+            assert!(spread(f.z().as_vec(), &wall(&[0.0, 10.0], 1e-7)).is_infinite());
+            assert!(spread(f.z().as_vec(), &wall(&[0.0, 5.0, 10.0], 0.0)).is_infinite());
+        }
+    }
+
     /// PF3439: a line tangent to a fillet's cylinder (radius 2) square to its axis, as the
     /// corpus's filleted boxes 1e-4 apart lie, its height off the cylinder `sqrt(4 + x^2) - 2`
     /// along it. Between the readings at its ends and middle the height (signed either way)
@@ -4290,5 +4556,177 @@ mod near_touch_tests {
             most = most.max(size);
         }
         assert!(most > 100, "{most}");
+    }
+}
+
+/// PF12662: what the guard reads of a net and of a rim is paid for, and the limit and the stop are told as
+/// what they are.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::cast_precision_loss)]
+mod paid_tests {
+    use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_testkit::bodies::made::block;
+
+    use super::{Extrusions, extruded_along, lying_cap};
+    use crate::cells::{Faces, Labels, Membership, Rule};
+    use crate::error::BooleanError;
+    use crate::faceface::Lying;
+    use crate::geom::{Operands, Side};
+
+    /// `count` rulings from `(x, x^2, 0)` to `(x, x^2, 10)`, the weights 1, 2, 3 in turn and one of each
+    /// ruling's pair, but for the last one's second, `late` more.
+    fn wall(count: usize, late: f64) -> NurbsSurface<3> {
+        let last = count - 1;
+        let mut around = vec![0.0; 2];
+        around.extend((1..last).map(|k| k as f64));
+        around.extend([last as f64; 2]);
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for k in 0..count {
+            let (x, w) = (k as f64 / last as f64, (k % 3 + 1) as f64);
+            points.extend([[x, x * x, 0.0], [x, x * x, 10.0]]);
+            weights.extend([w, if k == last { w + late } else { w }]);
+        }
+        NurbsSurface::new(
+            KnotVector::new(1, around).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(count, 2, points).unwrap(),
+            Some(Net::new(count, 2, weights).unwrap()),
+        )
+        .unwrap()
+    }
+
+    /// Every ruling is read, the last one too, for a unit each 64 begun; a grant one short ends it, and so
+    /// does a stop. What was told is kept, "none" too, and what was not finished is not.
+    #[test]
+    fn a_long_row_of_rulings_is_paid_for_as_it_is_read() {
+        let stop = Stop::new();
+        for count in [8_usize, 256, 32_769] {
+            let cost = count.div_ceil(64) as u64;
+            for late in [0.0, 0.01] {
+                let n = wall(count, late);
+                let mut all = Budget::unlimited();
+                let told = extruded_along(&n, &mut all, &stop).unwrap();
+                assert_eq!(all.used(), cost, "{count} {late}");
+                assert_eq!(told.is_some(), late == 0.0, "{count} {late}: {told:?}");
+                if let Some((axis, off)) = told {
+                    assert!(
+                        (axis - Vec3::Z).length() <= 1e-15 && off <= 1e-13,
+                        "{off:e}"
+                    );
+                }
+
+                let on = (Side::B, FaceId::from_raw(3));
+                let mut kept = Extrusions::default();
+                let short = kept.of(on, &n, &mut Budget::new(cost - 1), &stop);
+                assert!(
+                    matches!(short, Err(BooleanError::Exhausted { .. })),
+                    "{short:?}"
+                );
+                let set = Stop::new();
+                set.set();
+                let ended = kept.of(on, &n, &mut Budget::unlimited(), &set);
+                assert!(matches!(ended, Err(BooleanError::Cancelled)), "{ended:?}");
+                let mut once = Budget::new(cost);
+                for _ in 0..3 {
+                    assert_eq!(kept.of(on, &n, &mut once, &stop).unwrap(), told);
+                }
+                assert_eq!(once.used(), cost);
+            }
+        }
+    }
+
+    /// A net of three rows is no extrusion and is not read.
+    #[test]
+    fn a_net_that_is_not_ruled_costs_nothing() {
+        let flat = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = (0..3).flat_map(|i| (0..3).map(move |j| [f64::from(i), 0.0, f64::from(j)]));
+        let net = Net::new(3, 3, points.collect()).unwrap();
+        let n = NurbsSurface::new(flat(), flat(), net, None).unwrap();
+        let mut none = Budget::new(0);
+        assert_eq!(extruded_along(&n, &mut none, &Stop::new()).unwrap(), None);
+    }
+
+    /// The face of `body` at `x`, and its edge at `z`.
+    fn side(body: &Brep, x: f64, z: f64) -> (FaceId, EdgeId) {
+        let on = |p: Point3| (p.x - x).abs() < 1e-7;
+        let ends = |e: scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.max()].map(|t| curve.point(t))
+            }
+            EdgeShape::Collapsed => panic!("a block's edge"),
+        };
+        let face = body
+            .faces()
+            .find(|f| f.uses().all(|u| ends(u.edge()).into_iter().all(on)))
+            .unwrap();
+        let at = |p: Point3| (p.z - z).abs() < 1e-7;
+        let edge = face
+            .uses()
+            .map(scx_brep::Use::edge)
+            .find(|e| ends(*e).into_iter().all(at))
+            .unwrap();
+        (face.id(), edge.id())
+    }
+
+    /// Two blocks end to end, the upper one's side 3e-6 out: the lower one's top edge lies 3e-6 off that
+    /// side at its rim. The cap is that distance, the rim given or found by the scan of the side's
+    /// boundary. With any grant less than its work, or the stop set, the limit or the stop is told, never a
+    /// wall with no bound.
+    #[test]
+    fn a_rim_s_cap_is_told_or_the_limit_is() {
+        let doc = Document::default();
+        let made = |x: f64, z: f64| {
+            let at = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            block(&at, [4.0, 5.0, 3.0].map(Length::from_mm), &doc)
+                .unwrap()
+                .body
+        };
+        let (a, b) = (made(0.0, 0.0), made(3e-6, 3.0));
+        let ((own, edge), (face, rim)) = (side(&a, 4.0, 3.0), side(&b, 4.0 + 3e-6, 3.0));
+        let Some(EdgeShape::Curve { interval, .. }) = a.edge(edge).map(scx_brep::Edge::shape)
+        else {
+            panic!("a line")
+        };
+        let solid = |m: Membership| m != Membership::NONE;
+        let rule = Rule {
+            solid: &solid,
+            faces: Faces::Boundary,
+        };
+        let ops = Operands { a: &a, b: &b };
+        let zone = a.resolution().zone().mm();
+        for along in [Some(rim), None] {
+            let l = Lying {
+                side: Side::A,
+                edge,
+                face,
+                t: *interval,
+                along,
+                ends: [0, 1],
+            };
+            let cap = |budget: &mut Budget, stop: &Stop| {
+                lying_cap(ops, &l, own, zone, &rule, Labels::PLAIN, budget, stop)
+            };
+            let mut all = Budget::unlimited();
+            let told = cap(&mut all, &Stop::new()).unwrap();
+            assert!((2.9e-6..4e-6).contains(&told), "{along:?}: {told:e}");
+            assert!(all.used() > 0, "{along:?}");
+            for grant in 0..all.used() {
+                let short = cap(&mut Budget::new(grant), &Stop::new());
+                assert!(
+                    matches!(short, Err(BooleanError::Exhausted { .. })),
+                    "{along:?} {grant}: {short:?}"
+                );
+            }
+            let set = Stop::new();
+            set.set();
+            let ended = cap(&mut Budget::unlimited(), &set);
+            assert!(matches!(ended, Err(BooleanError::Cancelled)), "{ended:?}");
+        }
     }
 }

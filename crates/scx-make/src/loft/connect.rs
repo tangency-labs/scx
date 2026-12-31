@@ -97,6 +97,7 @@ pub fn loft_connectors(
         within: 0.0,
         piecewise: false,
         uncapped: false,
+        again: false,
         rules: how.rules,
     };
     let zone = cx.doc.resolution().zone().mm();

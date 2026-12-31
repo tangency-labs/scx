@@ -47,6 +47,7 @@ use scx_nurbs_surface::{Boundary, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use crate::procedural::{Definition, Offset, Procedural};
 use crate::{Result, Surface, SurfaceError};
 
+mod across;
 mod hold;
 mod mirror;
 mod offset_across;
@@ -54,10 +55,13 @@ mod sides;
 mod turn;
 mod uniform;
 
+pub use across::{Carried, CarryError, NotCarried, carry_across};
 pub use hold::{Held, HoldError, Ray, extend_as_itself, extend_to_hold};
 pub use offset_across::{AcrossOffset, extend_offset_across};
 pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over, extend_sides_over_by};
-pub use turn::{extend_short_of_itself, ruled_short_of_crossing};
+pub use turn::{
+    extend_short_of_itself, extend_turned_arc, ruled_short_of_crossing, turned_arc_along_meridian,
+};
 pub use uniform::distance_is_uniform;
 
 /// A surface over a wider domain ([`extend`]): the surface and where continued pieces meet

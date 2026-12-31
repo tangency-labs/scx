@@ -342,6 +342,7 @@ fn no_halt_clears_a_plans_round() {
         arcs: Vec::new(),
         across: Vec::new(),
         beside: Vec::new(),
+        landed: <[_; 2]>::default(),
     };
     let asks = [BlendAsk {
         edges: vec![rounded],

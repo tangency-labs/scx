@@ -56,6 +56,12 @@
 //! pinch to a point. Circles widening sharply over the first step (SolidCraft#27243) are kept
 //! between their end planes so.
 //!
+//! **Made again.** A closed wall between free ends that is then seen to run past a section or through
+//! itself is made another way, or the loft refused ([`super::stack`]). Where the sections have weights
+//! the pin spaces them otherwise, by points on the curves ([`on_the_curves`]), and it leaves a free end
+//! by a cubic always; so its wall may be sound where this one is not. The wall is then left as it was,
+//! and the caller warned of what was seen ([`Doubt`]).
+//!
 //! **Chord lengths.** The parameters are the mean over the columns of control points. A closed
 //! section's first point is also its last, so one point counts twice: the last piece's start, the
 //! corner before the first one given, as in the pin.
@@ -63,7 +69,7 @@
 use core::convert::Infallible;
 use std::sync::Arc;
 
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -77,11 +83,13 @@ use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::Surface;
 
+use super::build::MAX_DEGREE;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::leave::sound;
 use super::rules::LoftRules;
 use super::scale::{Scale, scale};
 use super::slices::{Fault, apart, faulty, sinks};
+use super::stack::{A_POINT, Doubt, Meter, Reading, Stack, fault, remade};
 
 /// The angle (radians) below which two sections' planes are parallel: the pin's `EFF_ZERO_DEG`,
 /// `1e-4` degrees.
@@ -109,44 +117,139 @@ pub(super) fn skinned(
     rules: LoftRules,
     zone: f64,
     mut skin: impl FnMut(&[f64]) -> Result<Skinned<3>, LoftError>,
-    chord_ends: Option<&mut ChordEnds<'_>>,
+    free: Option<FreeEnds<'_>>,
     stop: &Stop,
-) -> Result<At, LoftError> {
+) -> Result<(At, Option<Doubt>), LoftError> {
+    // (a point is no section to lean at)
+    let sections = planes.is_some_and(|p| p.iter().all(|(_, normal)| normal.is_some()));
+    let slab = planes.and_then(Slab::of);
     let v = chord_lengths(wires, closed, rules, stop)?;
+    let (mut leave, again) = match free {
+        Some(f) => (Some((f.leave, f.degree)), f.again),
+        None => (None, None),
+    };
+    // The pin's wall is another one where sections have weights, by its spacing, and where free ends
+    // leave by less than a cubic, as a capped loft's through three sections do.
+    let spaced = wires.weights().is_some() && !rules.weighted_spacing;
+    let lower = (leave.as_ref()).is_some_and(|(_, degree)| *degree < MAX_DEGREE);
+    let mut choose = |v, degree: Option<usize>| {
+        let leave = (leave.as_mut()).map(|(leave, own)| (&mut **leave, degree.unwrap_or(*own)));
+        chosen(
+            wires,
+            planes,
+            slab.as_ref(),
+            v,
+            zone,
+            &mut skin,
+            leave,
+            stop,
+        )
+    };
+    let chosen = choose(v, None)?;
+    let mut doubt = None;
+    if let (Some(slab), Some(budget)) = (&slab, again.filter(|_| closed && sections)) {
+        let meter = &mut Meter::new(budget, stop);
+        let (stations, made, _) = &chosen.at;
+        let stack = slab.stack();
+        doubt = match fault(&made.surface, stations, &stack, zone, meter)? {
+            Reading::Clear | Reading::Unread => None,
+            // (one grid's word is not enough to change the wall)
+            Reading::Unconfirmed(seen) => Some(seen),
+            Reading::Wrong(seen) => {
+                // The pin looks at its own wall, and where that one is not seen wrong keeps it. This
+                // one is left as it is there: that another wall is clear, or was not read, says
+                // nothing for this one.
+                let kept = (spaced || lower) && {
+                    meter.step(A_POINT * wires.points().len())?;
+                    let v = if spaced {
+                        on_the_curves(wires, closed, meter, stop)?
+                    } else {
+                        chord_lengths(wires, closed, rules, stop)?
+                    };
+                    match choose(v, Some(MAX_DEGREE)) {
+                        Ok(other) => {
+                            let (stations, made, _) = &other.at;
+                            let other = fault(&made.surface, stations, &stack, zone, meter)?;
+                            !matches!(other, Reading::Wrong(_))
+                        }
+                        Err(e @ (LoftError::Stopped(_) | LoftError::Exhausted(_))) => {
+                            return Err(e);
+                        }
+                        Err(_) => false,
+                    }
+                };
+                if !kept && let Some((again, owed)) = remade(wires, seen, &stack, meter)? {
+                    return Ok(((slab.heights.clone(), again, owed), None));
+                }
+                Some(seen)
+            }
+        };
+        meter.settle()?;
+    }
+    if chosen.back {
+        return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
+    }
+    Ok((chosen.at, doubt))
+}
+
+/// The skin [`skinned`] takes before it asks whether the wall runs through itself.
+struct Chosen {
+    at: At,
+    /// Whether it is proved to come back through an end section.
+    back: bool,
+}
+
+impl From<At> for Chosen {
+    fn from(at: At) -> Self {
+        Self { at, back: false }
+    }
+}
+
+/// The skin at the chord lengths, at the heights, or with chord ends ([module](self)).
+#[allow(clippy::too_many_arguments)] // (what `skinned` is given, and its slab)
+fn chosen(
+    wires: &CompatibleCurves<3>,
+    planes: Option<&[SectionPlane]>,
+    slab: Option<&Slab>,
+    v: Vec<f64>,
+    zone: f64,
+    skin: &mut impl FnMut(&[f64]) -> Result<Skinned<3>, LoftError>,
+    leave: Option<(&mut ChordEnds<'_>, usize)>,
+    stop: &Stop,
+) -> Result<Chosen, LoftError> {
     let chords = skin(&v)?;
     // Whether the first section and the last are points.
     let tips = planes.map_or([false; 2], |p| {
         [p.first(), p.last()].map(|e| matches!(e, Some((_, None))))
     });
     let to_point = tips != [false; 2];
-    let Some(slab) = planes.and_then(Slab::of) else {
-        return Ok((v, chords, None));
+    let Some(slab) = slab else {
+        return Ok((v, chords, None).into());
     };
     if !slab.left_by(&chords.surface, zone) {
-        return Ok((v, chords, None));
+        return Ok((v, chords, None).into());
     }
     // Heights that make no skin (a rise too small to solve with) leave the first one.
     let Ok(level) = skin(&slab.heights) else {
-        return Ok((v, chords, None));
+        return Ok((v, chords, None).into());
     };
     let sections = corners(wires.points());
     let reach = |s: &Skinned<3>| slab.reach(&s.surface, sections);
     if reach(&level) < reach(&chords)
         || slab.certified_closer(&chords.surface, &level.surface, sections, zone, stop)?
     {
-        return Ok((slab.heights, level, None));
+        return Ok((slab.heights.clone(), level, None).into());
     }
     // Free ends whose chord-length net goes behind an end plane leave toward their neighbours
     // instead (the pin's #29644): the ends behind whose planes some interior control row lies.
     // A point is no section to leave by a chord.
-    if let Some(leave) = chord_ends.filter(|_| !to_point) {
+    if let Some((leave, degree)) = leave.filter(|_| !to_point) {
         let behind = slab.behind(&chords.surface);
         if behind != [false, false] {
-            let left = leave(&v, behind)?;
-            if slab.crosses(wires, &left.surface, &v, zone) {
-                return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
-            }
-            return Ok((v, left, None));
+            let left = leave(&v, behind, degree)?;
+            let back = slab.crosses(wires, &left.surface, &v, zone);
+            let at = (v, left, None);
+            return Ok(Chosen { at, back });
         }
     }
     // Back down through itself on the way to a point: at the heights, however far out they reach.
@@ -176,12 +279,11 @@ pub(super) fn skinned(
         } else {
             Some(Owed::HeightSlices)
         };
-        return Ok((slab.heights, level, owed));
+        return Ok((slab.heights.clone(), level, owed).into());
     }
-    if slab.crosses(wires, &chords.surface, &v, zone) {
-        return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
-    }
-    Ok((v, chords, None))
+    let back = slab.crosses(wires, &chords.surface, &v, zone);
+    let at = (v, chords, None);
+    Ok(Chosen { at, back })
 }
 
 /// The chord lengths of the [module](self) through `wires`: between their control points, or by
@@ -215,6 +317,52 @@ pub(super) fn chord_lengths(
     Ok(grid_parameters(&net, Param::ChordLength)
         .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
         .0)
+}
+
+/// The chord lengths of the [module](self) between points on `wires`: at the mean of the knots each
+/// control point is governed by, and halfway from each of those places to the next.
+///
+/// After solidcore at commit ad0b97bd24, `solidcore-kernel/src/nurbs/srf_adv/p4.rs`
+/// (`skin_sample_grid`).
+// perf: a point of every section at up to twice its control points' number, once a loft.
+fn on_the_curves(
+    wires: &CompatibleCurves<3>,
+    closed: bool,
+    meter: &mut Meter<'_>,
+    stop: &Stop,
+) -> Result<Vec<f64>, LoftError> {
+    let bad = |_| LoftError::Defect(LoftDefect::Matching);
+    let knots = wires.knot_vector();
+    let (start, end) = knots.ends();
+    let degree = knots.degree();
+    let governed = knots.knots().get(1..).unwrap_or_default();
+    let mut at: Vec<f64> = Vec::with_capacity(2 * knots.point_count());
+    for near in governed.windows(degree).take(knots.point_count()) {
+        let u = (near.iter().sum::<f64>() / degree as f64).clamp(start, end);
+        if let Some(&before) = at.last()
+            && u > before
+        {
+            at.push(f64::midpoint(before, u));
+        }
+        at.push(u);
+    }
+    if closed && let Some(last) = at.last_mut() {
+        // (the pieces are a knot of 1 long: [`last_start`])
+        *last = (end - 1.0).max(start);
+    }
+    let mut points = Vec::with_capacity(wires.count() * at.len());
+    for curve in (0..wires.count()).filter_map(|k| wires.curve(k)) {
+        for &u in &at {
+            meter.step(degree * degree + 1)?;
+            let side = if u <= start {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            points.push(curve.point(u, side).map_err(bad)?);
+        }
+    }
+    mean_spacing(&points, at.len(), stop)
 }
 
 /// `points`, one for each of `wires`' control points, a closed row's last one replaced by its last
@@ -272,10 +420,23 @@ fn mean_spacing<const D: usize>(
     Ok(sum.iter().map(|s| s / used as f64).collect())
 }
 
-/// The skin at the given parameters whose first and last ends, as asked, leave toward their
+/// The skin at the given parameters, of the given degree across, whose first and last ends, as asked,
+/// leave toward their
 /// neighbouring sections ([`skin_chord_ends`](super::build::skin_chord_ends)), for a loft whose
 /// ends are free.
-pub(super) type ChordEnds<'a> = dyn FnMut(&[f64], [bool; 2]) -> Result<Skinned<3>, LoftError> + 'a;
+pub(super) type ChordEnds<'a> =
+    dyn FnMut(&[f64], [bool; 2], usize) -> Result<Skinned<3>, LoftError> + 'a;
+
+/// What a loft with free ends may do besides the plain skin.
+pub(super) struct FreeEnds<'a> {
+    /// Leave its end sections by a chord.
+    pub(super) leave: &'a mut ChordEnds<'a>,
+    /// The degree of that skin.
+    pub(super) degree: usize,
+    /// The balance to look from whether the wall runs through itself, and to have it made again then
+    /// ([`remade`]). `None`: it isn't looked at.
+    pub(super) again: Option<&'a mut Budget>,
+}
 
 /// The slab between the first and the last of three or more parallel planes, the others between
 /// them in order.
@@ -293,6 +454,15 @@ struct Slab {
 }
 
 impl Slab {
+    fn stack(&self) -> Stack<'_> {
+        Stack {
+            origin: self.origin,
+            unit: self.n,
+            last: self.last,
+            heights: &self.heights,
+        }
+    }
+
     /// `None` for fewer planes, planes not parallel, and planes not strictly in order.
     fn of(planes: &[SectionPlane]) -> Option<Self> {
         if planes.len() < FEWEST {
@@ -686,6 +856,12 @@ fn corners(points: &[[f64; 3]]) -> (Point3, Point3) {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::float_cmp)]
 
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use scx_nurbs_surface::fit::Edge;
+    use scx_nurbs_surface::skin::{Skin, skin};
+
+    use super::super::build::skin_chord_ends;
     use super::*;
 
     type P = [f64; 3];
@@ -721,7 +897,7 @@ mod tests {
             .flat_map(|&[x, y, z]| [[x, y, z], [x + 1.0, y, z]]);
         let wires = CompatibleCurves::new(knots(), 3, points.collect(), None).unwrap();
         let mut count = 0;
-        let (v, made, _) = skinned(
+        let ((v, made, _), _) = skinned(
             &wires,
             planes,
             false,
@@ -894,6 +1070,78 @@ mod tests {
             // No section is inside one that is a point.
             let dot = NurbsCurve::new(c.knot_vector().clone(), vec![[1.0, 1.0, 0.0]; 5], None);
             assert!(!inside(&dot.unwrap(), Point3::new(0.0, 0.0, 0.0), z, ZONE));
+        }
+    }
+
+    /// Circles of radius 20, 18 and 10 at the heights 0, 9.5 and 10: the wall is read, then the one at
+    /// the other spacing made and read. A stop set while any skin is made is a stop, and no answer
+    /// about the wall, though a wall at the other spacing that fails is let pass.
+    #[test]
+    fn a_stop_in_the_search_is_a_stop() {
+        let half = 0.5_f64.sqrt();
+        let circle = |[r, z]: [f64; 2]| {
+            let at = [
+                [1, 0],
+                [1, 1],
+                [0, 1],
+                [-1, 1],
+                [-1, 0],
+                [-1, -1],
+                [0, -1],
+                [1, -1],
+                [1, 0],
+            ];
+            at.map(|[x, y]: [i32; 2]| [f64::from(x) * r, f64::from(y) * r, z])
+        };
+        let all = [[20.0, 0.0], [18.0, 9.5], [10.0, 10.0]];
+        let weights = [1.0, half, 1.0, half, 1.0, half, 1.0, half, 1.0].repeat(3);
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let knots = KnotVector::new(2, knots).unwrap();
+        let points = all.map(circle).concat();
+        let wires = CompatibleCurves::new(knots, 3, points, Some(weights)).unwrap();
+        let planes = all.map(|[_, z]| (Point3::new(0.0, 0.0, z), Some(Vec3::Z)));
+        let open = Skin::Open {
+            start: Edge::Point,
+            end: Edge::Point,
+        };
+        // Sets the stop at the skin of that number, and counts them.
+        let run = |stopped: usize| {
+            let (stop, count) = (Stop::new(), AtomicUsize::new(0));
+            let next = || {
+                if count.fetch_add(1, Ordering::Relaxed) + 1 == stopped {
+                    stop.set();
+                }
+            };
+            let mut budget = Budget::unlimited();
+            let mut leave = |v: &[f64], ends: [bool; 2], degree| {
+                next();
+                skin_chord_ends(&wires, v, ends, degree)
+            };
+            let made = skinned(
+                &wires,
+                Some(&planes),
+                true,
+                LoftRules::new(),
+                ZONE,
+                |v| {
+                    next();
+                    Ok(skin(&wires, v, 2, &open)?)
+                },
+                Some(FreeEnds {
+                    leave: &mut leave,
+                    degree: MAX_DEGREE,
+                    again: Some(&mut budget),
+                }),
+                &stop,
+            );
+            (made.map(|(_, doubt)| doubt.is_some()), count.into_inner())
+        };
+        let (whole, skins) = run(0);
+        assert_eq!(whole, Ok(true));
+        assert!(skins >= 2, "{skins}");
+        for k in 1..=skins {
+            let (got, _) = run(k);
+            assert!(matches!(got, Err(LoftError::Stopped(_))), "{k}: {got:?}");
         }
     }
 }

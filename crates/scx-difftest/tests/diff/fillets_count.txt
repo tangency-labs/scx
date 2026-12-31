@@ -204,7 +204,7 @@
 38397-floor-round-a-hair-under-the-upright-ones#6 built sampled pin=built owed=TraceContraction
 3868-chamfer-concave-edge-adds-material#3 built truth pin=built -
 38749-chamfer-round-a-slanted-hole-rim#2 built - pin=built -
-38749-chamfer-round-a-slanted-hole-rim#6 refused - pin=built geom_past_side_edge fits 0.3949000
+38749-chamfer-round-a-slanted-hole-rim#6 built sampled pin=built owed=NurbsEdgeFoot differs=1e-4
 4055-chamfer-bar-edge-over-joined-pin#3 built truth pin=built - differs=1e-4
 4101-chamfer-tapered-plug-corners#3 built truth pin=built -
 4141-fillet-corner-after-wedge-cut-beside-bspline#3 built - pin=built -

@@ -503,6 +503,89 @@ fn an_l_turn_of_a_wall_foot_still_turns() {
 const MAIN_HALF: f64 = 1.082_421_231_620_174;
 const MAIN_ONE: f64 = 4.367_333_120_910_644;
 
+/// A disc of radius `disc` whose top passes through z 12 and leans `lean` about x, with a boss of
+/// radius 20 on it, its seam `deg` round from x: the boss's foot is an ellipse.
+fn boss_on_leaning_disc(disc: f64, lean: f64, deg: f64) -> Brep {
+    use scx_num::fmath::{cos, sin};
+    let above = frame(
+        [-70.0, -70.0 * cos(lean), 12.0 - 70.0 * sin(lean)],
+        [0.0, -sin(lean), cos(lean)],
+        [1.0, 0.0, 0.0],
+    );
+    let above = with_cx(|cx| {
+        scx_make::block(&above, [mm(140.0), mm(140.0), mm(60.0)], cx)
+            .unwrap()
+            .body
+    });
+    let seam = deg.to_radians();
+    let boss = frame(
+        [0.0, 0.0, 3.0],
+        [0.0, 0.0, 1.0],
+        [cos(seam), sin(seam), 0.0],
+    );
+    let boss = with_cx(|cx| {
+        scx_make::cylinder(&boss, mm(20.0), mm(39.0), cx)
+            .unwrap()
+            .body
+    });
+    let disc = cylinder([0.0; 3], [0.0, 0.0, 1.0], disc, 20.0);
+    union(&cut(&disc, &above), &boss)
+}
+
+/// The edges of `b` all along the foot of [`boss_on_leaning_disc`]'s boss.
+fn leaning_foot(b: &Brep) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| {
+            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            [0.0, 0.3, 0.7, 1.0].iter().all(|t| {
+                let p = curve.point(interval.evaluate(*t));
+                (hypot(p.x, p.y) - 20.0).abs() < 1e-6 && (p.z - 12.0).abs() < 3.0
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// The round of 6 at the slanted foot of a boss with `win` cut in one side of it: the whole foot's with
+/// the window cut after it. A window ends at its back wall, and so does the cut: behind it, on the
+/// boss's other side, the round is whole.
+fn whole_on_the_other_side(case: &str, [disc, lean, deg]: [f64; 3], win: &Brep) {
+    let whole = boss_on_leaning_disc(disc, lean, deg);
+    let body = cut(&whole, win);
+    let first = round(&whole, &leaning_foot(&whole), 6.0).unwrap();
+    let truth = vol(&cut(&first, win));
+    let done = round(&body, &leaning_foot(&body), 6.0).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+    sound(case, &done);
+    let off = vol(&done) - truth;
+    assert!(off.abs() < 1e-5, "{case}: off by {off}");
+}
+
+/// A window down through the disc, by a disc that leans a hair and by one that leans 3 degrees and ends
+/// close behind the boss, where the column would fill air as well as cut it; the boss's seam behind the
+/// back wall and in the window.
+#[test]
+fn a_round_over_a_window_in_one_side_of_a_boss_is_whole_on_the_other_side() {
+    let window = block([0.0, -3.0, -1.0], [50.0, 6.0, 16.0]);
+    whole_on_the_other_side("a hair", [40.0, 1e-5, 180.0], &window);
+    whole_on_the_other_side("near rim", [28.0, 3f64.to_radians(), 0.0], &window);
+}
+
+/// The back wall 1 from the boss's other side, nearer than the round is high; and a tooth that hangs in
+/// the window from its ceiling to under the foot, which is parted at both its sides.
+#[test]
+fn a_round_over_a_window_with_a_thin_back_or_a_tooth_is_whole_on_the_other_side() {
+    let slant = 3f64.to_radians();
+    let thin = block([-19.0, -3.0, -1.0], [60.0, 6.0, 16.0]);
+    whole_on_the_other_side("thin", [40.0, slant, -120.0], &thin);
+    let toothed = cut(
+        &block([0.0, -3.0, 7.0], [50.0, 6.0, 8.0]),
+        &block([-1.0, -1.0, 11.0], [60.0, 2.0, 30.0]),
+    );
+    whole_on_the_other_side("tooth", [40.0, slant, 180.0], &toothed);
+}
+
 /// A solid far off does not change the round: how near two places about the pocket are one is
 /// read off the pocket, not off the whole body.
 #[test]

@@ -1700,7 +1700,9 @@ pub(crate) fn in_gap(
 }
 
 /// Whether the end face `end` and the support across the side edge `side` close a gap to nothing at
-/// the end `v` of `e`: they touch there, one facing the other, and air lies between them.
+/// the end `v` of `e`: they touch there, one facing the other, and air lies between them. Where `e` is
+/// concave, the wedge between them is the body's own instead, and each faces away from the other: the
+/// same reads with their signs turned over (row `PF12089`).
 ///
 /// They touch where at most [`NEAR`] of the resolution lies between them at the vertex, and as little
 /// where they come nearest: a nose set that far off its wall, or into it, leaves no slot and no wall
@@ -1714,8 +1716,8 @@ pub(crate) fn in_gap(
 /// lean to each other do not. These reads are samples and choose the end alone: the cap is still
 /// proved. A nose set farther in crosses its wall, and one farther off leaves a slot, and both end as
 /// before. Air lies between the two where `side` is a concave edge, read to second order
-/// ([`crate::chain::sides`]); it is convex where the material closes to nothing instead
-/// (a knife edge). `false` where any of this does not read.
+/// ([`crate::chain::sides`]); it is convex where the material closes to nothing instead (a knife edge),
+/// as it does beside a concave `e`. `false` where any of this does not read.
 ///
 /// # Errors
 ///
@@ -1737,6 +1739,13 @@ fn gap_at(
     else {
         return Ok(false);
     };
+    // beside a convex edge the gap is outside the body, both faces' normals into it; beside a concave
+    // one it is a wedge of the body's own, and both point away from it
+    let (side_of_gap, tip) = match corner::bend_of(plan, e) {
+        Some(Bend::Convex) => (1.0, Bend::Concave),
+        Some(Bend::Concave) => (-1.0, Bend::Convex),
+        None => return Ok(false),
+    };
     let zone = body.resolution().zone().mm();
     // the gap's slope along `e` and its width, a resolution to either side of the vertex
     let (mut slopes, mut gaps) = ([0.0; 2], [0.0; 2]);
@@ -1751,8 +1760,8 @@ fn gap_at(
         if n.dot(m) >= 0.0 || n.cross(m).length() > TOUCH {
             return Ok(false);
         }
-        *slope = (n + m).dot(out);
-        *gap = (b - a).dot(n);
+        *slope = side_of_gap * (n + m).dot(out);
+        *gap = side_of_gap * (b - a).dot(n);
     }
     let bend = (slopes[1] - slopes[0]) / (2.0 * zone);
     if !(bend > 0.0) {
@@ -1771,7 +1780,7 @@ fn gap_at(
     }
     let size = (edge.end().point() - edge.start().point()).length();
     match crate::plan::character(body, side, size, meter.budget, meter.stop) {
-        Ok(c) => Ok(c == crate::plan::Character::Sharp(Bend::Concave)),
+        Ok(c) => Ok(c == crate::plan::Character::Sharp(tip)),
         Err(PlanError::Exhausted(x)) => Err(Halt::Exhausted(x)),
         Err(PlanError::Stopped) => Err(Halt::Stopped),
         Err(_) => Ok(false),
@@ -1807,11 +1816,13 @@ fn outward_near(
     }))
 }
 
-/// The cap of the convex blend of `e` at its plain end `v` in the tip of a gap that closes to
+/// The cap of the blend of `e` at its plain end `v` in the tip of a gap that closes to
 /// nothing: the curved end face `end` touches a support there ([`gap_at`]; a round nose that
 /// touches the wall the edge runs along, scx issue 2833). The end face leaves the vertex along the
 /// edge, so its surface doesn't cross the blend beside the vertex and can't cut it. The material
-/// runs on past the vertex, and the cap square to the edge is its boundary. `None` where the end is
+/// runs on past the vertex, and the cap square to the edge is its boundary. In a pocket of the same
+/// outline the gap is a wedge of the body's own, and the fill of the edge between the pocket's floor
+/// and its wall ends on the same section (row `PF12089`). `None` where the end is
 /// no such tip or the cap is not proved ([`proved_by`], the module's docs): the cut by the end face,
 /// as before.
 ///
@@ -1828,7 +1839,7 @@ fn gap_cap(
     let curved = body
         .face(end)
         .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)));
-    if !curved || corner::bend_of(plan, e) != Some(Bend::Convex) {
+    if !curved {
         return Ok(None);
     }
     let sides: Vec<EdgeId> = body.vertex(v).map_or_else(Vec::new, |x| {

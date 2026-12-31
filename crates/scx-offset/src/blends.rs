@@ -664,14 +664,22 @@ fn found_each(
                 continue;
             }
             let mut mitred = false;
-            if picks == Picks::Read && round(c) && !c.supports.contains(&n.face) {
+            let mitres = picks == Picks::Read && round(c);
+            // (or a round in pieces over a division of its wall, whoever asks: issue 2829)
+            if (mitres || divided::stored(body, c)) && !c.supports.contains(&n.face) {
                 step()?;
                 let at = match &mut place {
                     Some(at) => at,
                     none => none.insert(placed(&out, &mut step)?),
                 };
                 let mate = at.get(&n.face).and_then(|i| out.get(*i));
-                mitred = mate.is_some_and(|o| round(o) && !o.supports.contains(&c.face));
+                if let Some(o) = mate {
+                    if divided::run_on(body, c, o, &mut step)? {
+                        continue;
+                    }
+                    mitred = !o.supports.contains(&c.face)
+                        && (mitres && round(o) || divided::pieces(body, c, o, &mut step)?);
+                }
             }
             if !mitred {
                 return Err(unsupported(c.face, BlendWhy::Chain));
@@ -1890,7 +1898,9 @@ enum On {
     /// They are one surface.
     Same,
     /// The records differ, as three makers write them ([`on_support`]; rows `PF4434`,
-    /// `PF8990`): run on past the wall's end, or read on its net. The round is moved in place
+    /// `PF8990`): run on past the wall's end, or read on its net. Or a fourth: the round runs over
+    /// the seam of a closed net and has the wall gone round more than once
+    /// ([`gone_round`], issue 2829). The round is moved in place
     /// ([`in_place`]), as the pin offsets a round on a B-spline wall as itself
     /// (`surface::procedural_blend::offset::procedural_offset` gives none there). Rolled again
     /// instead, the ball runs on past the wall's end over the offset of the wall alone, not of
@@ -2026,8 +2036,11 @@ fn beside(
                     .as_ref()
                     .and_then(|v| v.get(k))
                     .map_or_else(|| s.surface(), |(placed, _)| placed);
-                let mut kin = false;
-                if let Some(rail) = rails.get(k).copied().flatten()
+                // a round over the seam of a closed net has the wall gone round more than once
+                let mut kin = matches!((wall, surface), (Surface::Nurbs(net), Surface::Nurbs(on))
+                    if gone_round(net, on, res));
+                if !kin
+                    && let Some(rail) = rails.get(k).copied().flatten()
                     && can_be_on(g.surface(), surface)
                 {
                     let uv = match ran {
@@ -2044,9 +2057,11 @@ fn beside(
                 } else if core::mem::discriminant(wall) != core::mem::discriminant(surface) {
                     // two kinds are never one record
                     continue;
-                } else if matches!(wall, Surface::Nurbs(_)) {
-                    // nor are two nets ever one but as records, whatever they are read over
-                    wall == surface
+                } else if let (Surface::Nurbs(net), Surface::Nurbs(on)) = (wall, surface) {
+                    // nor are two nets ever one but as records, whatever they are read over: to the
+                    // resolution, since a body moved twice has its wall rounded twice and the
+                    // support placed once
+                    wall == surface || apart(net, on).is_some_and(|d| d <= res.zone().mm())
                 } else {
                     // The two faces' reach: where a support's surface must agree with the face's.
                     // Without a box only the same record is the same surface.
@@ -2140,6 +2155,15 @@ fn on_support(
             .is_some_and(|(net, _)| one(wall, net)),
         _ => false,
     }
+}
+
+/// Whether `support` is the closed net `wall` gone round more than once
+/// ([`scx_blend::unrolled_like`]), the two nowhere farther apart than the zone: a body moved twice
+/// has its wall rounded twice and the support placed once.
+fn gone_round(wall: &NurbsSurface<3>, support: &NurbsSurface<3>, res: Resolution) -> bool {
+    scx_blend::unrolled_like(wall, support)
+        .and_then(|u| apart(&u, support))
+        .is_some_and(|d| d <= res.zone().mm())
 }
 
 /// Whether [`on_support`] compares two records of these kinds at all: it says no to any other pair.
@@ -3836,6 +3860,7 @@ mod aside;
 mod behind;
 mod corner_turns;
 mod cuts;
+mod divided;
 mod feet;
 mod flat_end;
 mod hanging;
@@ -3918,6 +3943,47 @@ fn tallied<T>(
     made
 }
 
+/// `moved` with the walls of the blends `carried` that stayed where they were put back on their own
+/// surfaces, `own`, for the blends made again: a revolution or an extrusion is only read on its net
+/// for the edit, and the net has knot lines a rail would have to cross. `None` where there is none.
+fn on_their_own<K>(
+    body: &Brep,
+    own: &OwnSurfaces,
+    carried: &[Carried],
+    moved: &Brep,
+    cx: &Cx<'_>,
+) -> Result<Option<Done<K>>, OffsetError> {
+    if own.is_empty() {
+        return Ok(None);
+    }
+    let mut back: BTreeMap<FaceId, &Surface> = BTreeMap::new();
+    for f in carried.iter().flat_map(|c| c.supports) {
+        let (Some(was), Some(now), Some(s)) = (body.face(f), moved.face(f), own.get(&f)) else {
+            continue;
+        };
+        let exact = matches!(s, Surface::Procedural(p)
+            if matches!(p.definition(), Definition::Revolution(_) | Definition::Extrusion(_)));
+        if exact && was.surface() == now.surface() {
+            back.insert(f, s);
+        }
+    }
+    if back.is_empty() {
+        return Ok(None);
+    }
+    let mut draft = moved.edit();
+    for (f, s) in back {
+        draft.edit_face(f, |r| r.surface = s.clone());
+    }
+    let (body, changes) = draft
+        .finish(cx.doc)
+        .map_err(|un| OffsetError::Defect(crate::error::OffsetDefect::Finish(un.cause)))?;
+    Ok(Some(Done::new(
+        body,
+        changes,
+        scx_brep::op::Report::empty(0),
+    )))
+}
+
 fn rebuild<K>(
     body: &Brep,
     own: &OwnSurfaces,
@@ -3966,6 +4032,10 @@ fn rebuild<K>(
         None => removed,
         Some(done) => removed.then(done),
     };
+    if let Some(done) = on_their_own(body, own, carried, &moved, cx)? {
+        let done = Done::new(moved, changes, report).then(done);
+        (moved, changes, report) = (done.body, done.changes, done.report);
+    }
     let mut blend_asks: Vec<BlendAsk> = Vec::with_capacity(carried.len());
     let mut rounds = Vec::new();
     // the blends each asked edge is the edge of: several only where alike blends of one edge
