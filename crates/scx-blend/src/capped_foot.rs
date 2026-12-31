@@ -741,6 +741,10 @@ fn fill(
     let up = some(outward(body, foot.top)).map_err(|h| h.laid(FootPart::Top))? == Sense::Forward;
     let halves =
         split(&w, &Tool::Surface(&by), cx).map_err(|e| Halt::No(CappedFootError::Split(e)))?;
+    if let Err(e) = halves.all_on_a_side() {
+        cx.scratch.note_unreported(halves.done.report.work);
+        return Err(Halt::No(CappedFootError::Split(e)));
+    }
     if halves.front.is_empty() || halves.back.is_empty() {
         return Err(Halt::No(CappedFootError::NotCut));
     }

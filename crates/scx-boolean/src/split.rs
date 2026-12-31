@@ -18,8 +18,9 @@
 //! - **A sheet** has no material, so its cells do not tell its sides apart. Its faces are
 //!   turned to agree with the face `facing` across the edges two of them share, and each wall
 //!   piece's region on its front side is in front of the sheet where its sheet face agrees
-//!   with `facing`, behind it where it is turned. A sheet that leaves a region of the body
-//!   with no wall piece on it, or one region on both sides, does not divide the body
+//!   with `facing`, behind it where it is turned. A region with no wall piece on it is a part of
+//!   the body the sheet does not reach: it has no side, and is given apart ([`Sides::clear`]). A
+//!   sheet that reaches no part, or has one region on both sides, does not divide the body
 //!   ([`SplitRefusal::DoesNotDivide`]).
 //!
 //! The body is operand 0 of the result's lineage, the tool operand 1.
@@ -57,7 +58,8 @@ pub enum Tool<'a> {
     },
 }
 
-/// A body split in two: one body holding both sides, each side's regions listed.
+/// A body split in two: one body holding both sides, each side's regions listed, and the
+/// regions a sheet left as they were. Every solid region of the body is in one of the three lists.
 #[derive(Debug, Clone)]
 pub struct Sides {
     /// The body, its solid regions the two sides with the tool's pieces between them as
@@ -67,6 +69,27 @@ pub struct Sides {
     pub front: Vec<RegionId>,
     /// The regions behind it, ascending.
     pub back: Vec<RegionId>,
+    /// The parts of the body that a sheet does not reach, or only touches from outside, ascending:
+    /// a sheet ends, so they are on neither side of it. Each is here once and nowhere else, so a
+    /// caller that reads only `front` and `back` loses them ([`Sides::all_on_a_side`]). A NURBS or
+    /// procedural surface is split by as a sheet is. Empty after a split by a plane or a quadric,
+    /// which have every part on a side.
+    pub clear: Vec<RegionId>,
+}
+
+impl Sides {
+    /// For a caller that needs every part of the body in front of the tool or behind it.
+    ///
+    /// # Errors
+    ///
+    /// [`SplitRefusal::DoesNotDivide`] where a part is on neither side ([`Sides::clear`]).
+    pub const fn all_on_a_side(&self) -> Result<(), BooleanError> {
+        if self.clear.is_empty() {
+            Ok(())
+        } else {
+            Err(refused(SplitRefusal::DoesNotDivide))
+        }
+    }
 }
 
 impl Outcome for Sides {
@@ -102,9 +125,10 @@ pub enum SplitRefusal {
     /// turned both ways, or not reached across edges two faces share) where it cuts the
     /// body: the face named.
     Unoriented(FaceId),
-    /// The sheet does not divide the body: a region of the result has no piece of the
-    /// sheet on its boundary (the sheet misses it, or ends inside it), or has the sheet's
-    /// front on one piece and its back on another.
+    /// The sheet does not divide the body: no region of the result has a piece of the sheet on
+    /// its boundary (the sheet misses the body), or one has the sheet's front on one piece and its
+    /// back on another (the sheet ends inside it). [`Sides::all_on_a_side`] gives it too, where a
+    /// part is on neither side.
     DoesNotDivide,
     /// [`split_faces`](crate::split_faces) was asked no face.
     NoFaces,
@@ -167,13 +191,14 @@ const fn defect() -> BooleanError {
 
 /// `body` split by `tool`, built in `body.edit()` (75 §2.6): the regions in front of the
 /// tool and behind it, in one body, the tool's pieces inside the body walls between them.
-/// A plane that misses the body leaves it whole on one side and nothing on the other.
+/// A plane that misses the body leaves it whole on one side and nothing on the other. The parts
+/// of the body a sheet does not reach are on neither side, but in [`Sides::clear`].
 ///
 /// # Errors
 ///
 /// - [`SplitRefusal`] (as [`BooleanRefusal::Split`]): a body that is not solids, a tool
 ///   sheet that is not a sheet or lacks `facing`, a sheet that cannot be turned to agree
-///   with `facing` where it cuts, or that does not divide the body.
+///   with `facing` where it cuts, or that divides no part of the body, or ends inside one.
 /// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a NURBS or procedural surface
 ///   whose sheet is not written ([`SplitUnsupported::Surface`]).
 /// - [`BooleanRefusal::OtherDocument`] for an operand of another resolution than
@@ -238,6 +263,7 @@ fn whole(body: &Brep, front: bool, doc: Document) -> Result<Sides, BooleanError>
         done: Done::new(out, changes, Report::empty(0)),
         front,
         back,
+        clear: Vec::new(),
     })
 }
 
@@ -343,6 +369,7 @@ fn by_block_on(
         ),
         front,
         back,
+        clear: Vec::new(),
     })
 }
 
@@ -453,13 +480,16 @@ fn by_sheet_on(
             name(f.shell(FaceSide::Back).region().id(), t)?;
         }
     }
-    let (mut front, mut back) = (Vec::new(), Vec::new());
+    let (mut front, mut back, mut clear) = (Vec::new(), Vec::new(), Vec::new());
     for r in built.body.regions().filter(|r| r.is_solid()) {
         match side.get(&r.id()) {
             Some(true) => front.push(r.id()),
             Some(false) => back.push(r.id()),
-            None => return Err(refused(SplitRefusal::DoesNotDivide)),
+            None => clear.push(r.id()),
         }
+    }
+    if front.is_empty() && back.is_empty() {
+        return Err(refused(SplitRefusal::DoesNotDivide));
     }
     Ok(Sides {
         done: Done::new(
@@ -469,6 +499,7 @@ fn by_sheet_on(
         ),
         front,
         back,
+        clear,
     })
 }
 

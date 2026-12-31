@@ -131,8 +131,8 @@ fn on_side(b: &Brep, regions: &[RegionId], o: [f64; 3], n: [f64; 3], sign: f64) 
     }
 }
 
-/// The checks every split answers: front and back disjoint and covering the solid
-/// regions, the two adding to the body's volume.
+/// The checks every split answers: front, back and clear disjoint and covering the solid
+/// regions, the three adding to the body's volume.
 fn sound(body: &Brep, s: &Sides) {
     let b = &s.done.body;
     let solid: Vec<RegionId> = b
@@ -140,11 +140,15 @@ fn sound(body: &Brep, s: &Sides) {
         .filter(|r| r.is_solid())
         .map(scx_brep::Region::id)
         .collect();
-    let mut both: Vec<RegionId> = s.front.iter().chain(&s.back).copied().collect();
-    both.sort_unstable();
-    assert_eq!(both, solid, "the sides are the solid regions, each once");
+    let mut all: Vec<RegionId> = [&s.front, &s.back, &s.clear]
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+    all.sort_unstable();
+    assert_eq!(all, solid, "the lists are the solid regions, each once");
     close(
-        side_volume(b, &s.front) + side_volume(b, &s.back),
+        side_volume(b, &s.front) + side_volume(b, &s.back) + side_volume(b, &s.clear),
         volume(body),
     );
     close(volume(b), volume(body));
@@ -154,7 +158,7 @@ fn sound(body: &Brep, s: &Sides) {
 /// #20838 failure was a sheet edge in a body face leaving neither part closed.
 fn closed_parts(s: &Sides) {
     let doc = Document::default();
-    for &r in s.front.iter().chain(&s.back) {
+    for &r in [&s.front, &s.back, &s.clear].into_iter().flatten() {
         let (part, _) = s.done.body.part(&[r], &doc).unwrap();
         let found = run(|cx| scx_check::check(&part, cx, scx_check::Scope::Import)).unwrap();
         assert!(found.is_clean(), "region {r:?}: {:?}", found.list);
@@ -586,6 +590,163 @@ fn a_sheet_that_ends_inside_or_misses_does_not_divide() {
         [0.0, 0.0, 1.0],
         1.0,
     );
+}
+
+/// `parts` in one body.
+fn joined(parts: &[Brep]) -> Brep {
+    let (first, rest) = parts.split_first().unwrap();
+    rest.iter().fold(first.clone(), |all, part| {
+        run(|cx| boolean(&all, part, BooleanOp::Union, cx))
+            .unwrap()
+            .body
+    })
+}
+
+#[test]
+fn the_parts_a_sheet_does_not_reach_are_given_apart() {
+    // Issue 3140: a box of 10 at the origin and more of them along x, cut by the plane x = 5 as a
+    // sheet round the first alone.
+    let doc = Document::default();
+    let at = |x: f64| cuboid([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0], doc);
+    let across = rectangle(
+        [5.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [-5.0, 15.0],
+        [-5.0, 15.0],
+        doc,
+    );
+    for far in [vec![30.0], vec![30.0, 60.0]] {
+        let parts: Vec<Brep> = [0.0].iter().chain(&far).map(|&x| at(x)).collect();
+        let body = joined(&parts);
+        let s = by_rectangle(&body, &across).unwrap();
+        sound(&body, &s);
+        closed_parts(&s);
+        assert_eq!(
+            [s.front.len(), s.back.len(), s.clear.len()],
+            [1, 1, far.len()]
+        );
+        close(side_volume(&s.done.body, &s.front), 500.0);
+        close(side_volume(&s.done.body, &s.back), 500.0);
+        for &part in &s.clear {
+            close(region_volume(&s.done.body, part), 1000.0);
+        }
+        assert_eq!(
+            s.all_on_a_side().unwrap_err(),
+            BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::DoesNotDivide))
+        );
+    }
+    // The first box alone has nothing apart, and a plane has every part on a side.
+    let alone = by_rectangle(&at(0.0), &across).unwrap();
+    assert!(alone.clear.is_empty() && alone.all_on_a_side().is_ok());
+    let both = by_plane(&joined(&[at(0.0), at(30.0)]), [5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(
+        [both.front.len(), both.back.len(), both.clear.len()],
+        [2, 1, 0]
+    );
+    close(side_volume(&both.done.body, &both.front), 1500.0);
+}
+
+#[test]
+fn a_line_and_a_ring_leave_the_other_box_whole() {
+    // Issue 3140, SolidCraft's rows: a 20 x 10 x 10 box and one of 5 x 10 x 10 apart from it. The
+    // sheet is the line x = 12, or the circle of radius 2 about (13, 5), swept along z. A ball of
+    // radius 2 is cut out of either box as well: a hollow part comes whole too.
+    let doc = Document::default();
+    let body = joined(&[
+        cuboid([0.0; 3], [20.0, 10.0, 10.0], doc),
+        cuboid([0.0, 30.0, 0.0], [5.0, 40.0, 10.0], doc),
+    ]);
+    let line = rectangle(
+        [12.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [-5.0, 15.0],
+        [-5.0, 15.0],
+        doc,
+    );
+    let round = cylinder_along([13.0, 5.0, 0.0], [0.0, 0.0, 1.0], 2.0, Sense::Forward);
+    let Surface::Cylinder(c) = &round else {
+        unreachable!()
+    };
+    let over = scx_num::extent2d::Extent2d::from_bounds(0.0, -5.0, 4.0 * PI, 15.0).unwrap();
+    let net = c.to_nurbs(&over).unwrap();
+    let ring = Surface::Nurbs(std::sync::Arc::new(net));
+    let core = 40.0 * PI;
+    let ball = 32.0 * PI / 3.0;
+    let hollow = |at: [f64; 3]| {
+        let tool = sphere(&frame(at, [0.0, 0.0, 1.0]), Length::from_mm(2.0), &doc)
+            .unwrap()
+            .body;
+        run(|cx| boolean(&body, &tool, BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    for (body, near, far) in [
+        (body.clone(), 0.0, 0.0),
+        (hollow([5.0, 5.0, 5.0]), ball, 0.0),
+        (hollow([2.5, 35.0, 5.0]), 0.0, ball),
+    ] {
+        // The line's normal points to +x, the ring's out of it.
+        for (s, front, back) in [
+            (by_rectangle(&body, &line).unwrap(), 800.0, 1200.0 - near),
+            (
+                cut(&body, &Tool::Surface(&ring)).unwrap(),
+                2000.0 - core - near,
+                core,
+            ),
+        ] {
+            sound(&body, &s);
+            closed_parts(&s);
+            assert_eq!([s.front.len(), s.back.len(), s.clear.len()], [1, 1, 1]);
+            close(side_volume(&s.done.body, &s.front), front);
+            close(side_volume(&s.done.body, &s.back), back);
+            close(side_volume(&s.done.body, &s.clear), 500.0 - far);
+        }
+    }
+}
+
+#[test]
+fn a_sheet_that_reaches_no_part_or_ends_in_one_is_still_refused() {
+    // Two boxes of 10, 20 apart along x, and the plane y = 5 between `us` along x.
+    let doc = Document::default();
+    let body = joined(&[
+        cuboid([0.0; 3], [10.0; 3], doc),
+        cuboid([30.0, 0.0, 0.0], [40.0, 10.0, 10.0], doc),
+    ]);
+    let along = |us: [f64; 2]| {
+        let tool = rectangle(
+            [0.0, 5.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            us,
+            [-5.0, 15.0],
+            doc,
+        );
+        by_rectangle(&body, &tool)
+    };
+    let refused = BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::DoesNotDivide));
+    // Between the boxes; touching both from outside; ending inside one; through one and ending
+    // inside the other.
+    for us in [[15.0, 25.0], [10.0, 30.0], [-5.0, 5.0], [-5.0, 35.0]] {
+        assert_eq!(along(us).unwrap_err(), refused, "{us:?}");
+    }
+    // Through one, and up to the other's face or short of it: that one is whole.
+    for us in [[-5.0, 30.0], [-5.0, 29.0]] {
+        let s = along(us).unwrap();
+        sound(&body, &s);
+        closed_parts(&s);
+        assert_eq!(
+            [s.front.len(), s.back.len(), s.clear.len()],
+            [1, 1, 1],
+            "{us:?}"
+        );
+        close(side_volume(&s.done.body, &s.clear), 1000.0);
+    }
+    // Through both, no part is apart.
+    let s = along([-5.0, 45.0]).unwrap();
+    sound(&body, &s);
+    assert_eq!([s.front.len(), s.back.len(), s.clear.len()], [2, 2, 0]);
 }
 
 // ---------------------------------------------------------------------------------------

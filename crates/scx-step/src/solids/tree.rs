@@ -880,8 +880,12 @@ fn side_of(
 ) -> Result<Done, BooleanError> {
     let doc = *cx.doc;
     let sides = split(body, &Tool::Surface(surface), cx)?;
-    let kept = if behind { sides.back } else { sides.front };
     let work = sides.done.report.work;
+    if let Err(e) = sides.all_on_a_side() {
+        cx.scratch.note_unreported(work);
+        return Err(e);
+    }
+    let kept = if behind { sides.back } else { sides.front };
     if kept.is_empty() {
         return Ok((None, work));
     }
