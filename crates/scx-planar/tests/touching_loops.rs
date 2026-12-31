@@ -550,3 +550,226 @@ fn a_touch_that_leaves_no_one_region_is_refused() {
         assert!(matches!(got, Err(PlanarError::Touching { .. })), "{got:?}");
     }
 }
+
+/// The circle about `(x, y)` as arcs, its joints at the angles `at`, which go round.
+fn arcs((x, y): (f64, f64), r: f64, at: &[f64]) -> Vec<Segment> {
+    let on = |k: usize| {
+        let a = at[k % at.len()];
+        p(x + r * fmath::cos(a), y + r * fmath::sin(a))
+    };
+    (0..at.len())
+        .map(|k| Segment::arc(p(x, y), on(k), on(k + 1), Sense::Forward))
+        .collect()
+}
+
+/// The loop run the other way.
+fn back(l: &[Segment]) -> Vec<Segment> {
+    l.iter().rev().map(Segment::reversed).collect()
+}
+
+/// That the region is pinched at `at` alone, to `off_by`, and has the area `area`.
+fn holds_near(got: Result<Drawn, PlanarError>, at: &[Point2], area: f64, off_by: f64, what: &str) {
+    let region = got
+        .unwrap_or_else(|e| panic!("{what}: {e}"))
+        .into_region()
+        .unwrap();
+    let pinches = region.pinches();
+    assert_eq!(pinches.len(), at.len(), "{what}: {pinches:?}");
+    for q in at {
+        assert!(
+            pinches.iter().any(|p| p.distance(*q) < off_by),
+            "{what}: {pinches:?}"
+        );
+    }
+    let off = region.area() - area;
+    assert!(off.abs() < 1e-10, "{what}: {off}");
+}
+
+/// [`holds_near`], the pinches where they are by hand.
+fn holds(got: Result<Drawn, PlanarError>, at: &[Point2], area: f64, what: &str) {
+    holds_near(got, at, area, 1e-13, what);
+}
+
+/// Three holes in a row and three round a corner, each as a whole circle from any seam, and as arcs
+/// with joints at its touches, beside them and away from them.
+#[test]
+fn three_holes_that_touch_in_turn() {
+    let area = 4000.0 - 48.0 * PI;
+    let row = [(12.0, 15.0), (20.0, 15.0), (28.0, 15.0)];
+    let corner = [(20.0, 23.0), (20.0, 15.0), (28.0, 15.0)];
+    let touches = [
+        [p(16.0, 15.0), p(24.0, 15.0)],
+        [p(20.0, 19.0), p(24.0, 15.0)],
+    ];
+    let seams = [0.0, 0.4, 0.6131, PI / 2.0, PI, -PI / 2.0, 2.9];
+    for (centres, at) in [row, corner].into_iter().zip(touches) {
+        for a in seams {
+            let ways: [(&str, Vec<f64>); 5] = [
+                ("whole", vec![a]),
+                ("halves", vec![a, a + PI]),
+                ("thirds", vec![a, a + 2.0, a + 4.0]),
+                ("beside", vec![a, a + 1e-3, a + PI]),
+                ("quarters", vec![0.0, PI / 2.0, PI, 1.5 * PI]),
+            ];
+            for (name, joints) in &ways {
+                let one = |c: (f64, f64)| match joints.as_slice() {
+                    &[a] => circle(c.0, c.1, 4.0, a),
+                    _ => arcs(c, 4.0, joints),
+                };
+                let holes: Vec<_> = centres.map(one).into();
+                let mut turned: Vec<_> = holes.iter().map(|h| back(h)).collect();
+                turned.rotate_left(1);
+                let what = format!("{name} from {a}, {centres:?}");
+                holds(drawn(holes), &at, area, &what);
+                holds(drawn(turned), &at, area, &what);
+            }
+        }
+    }
+}
+
+/// A joint a hair off the touch in its last bits, on both loops, as a sketch stores it: one place.
+#[test]
+fn the_ends_at_a_joint_are_bits_apart() {
+    let below = 15.0_f64.next_down();
+    let above = 15.0_f64.next_up();
+    let half = |x: f64, y0: f64, y1: f64, on: f64| {
+        let (c, a, b) = (p(x, 15.0), p(on, y0), p(2.0 * x - on, 15.0));
+        vec![
+            Segment::arc(c, a, b, Sense::Forward),
+            Segment::arc(c, b, p(on, y1), Sense::Forward),
+        ]
+    };
+    let area = 4000.0 - 50.0 * PI;
+    for (y0, y1, y2, y3) in [
+        (15.0, below, 15.0, above),
+        (below, 15.0, above, 15.0),
+        (above, above, below, below),
+    ] {
+        let holes = vec![half(20.0, y0, y1, 25.0), half(30.0, y2, y3, 25.0)];
+        let what = format!("{y0} {y1} {y2} {y3}");
+        holds(drawn(holes.clone()), &[p(25.0, 15.0)], area, &what);
+        let swapped = holes.into_iter().rev().collect();
+        holds(drawn(swapped), &[p(25.0, 15.0)], area, &what);
+    }
+}
+
+/// A joint as near the touch as is asked says nothing about it: on one of two holes of unlike size,
+/// on both, on a hole that touches the plate's side from inside, and on that side.
+#[test]
+fn a_joint_beside_a_touch_is_none_of_its_business() {
+    let near: [f64; 10] = [1e-11, 1e-8, 1e-6, 3e-6, 1.1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1.0];
+    for d in near.into_iter().flat_map(|d| [d, -d]) {
+        // a joint nearer than the gap it leaves can show is the touch as it is drawn
+        let off = if d.abs() < 4e-7 {
+            1.5 * d.abs() + 1e-13
+        } else {
+            1e-13
+        };
+        for (r, q) in [(5.0, 5.0), (4.0, 9.0), (9.0, 4.0)] {
+            // an arc of length `d` between the joint and the touch
+            let a = arcs((30.0 - r, 20.0), r, &[d / r, PI]);
+            let area = 4000.0 - (r * r + q * q) * PI;
+            let at = [p(30.0, 20.0)];
+            for other in [
+                circle(30.0 + q, 20.0, q, 0.6131),
+                arcs((30.0 + q, 20.0), q, &[PI + 1.3 * d / q, 0.2]),
+            ] {
+                let what = format!("{d} on {r} beside {q}");
+                holds_near(drawn(vec![a.clone(), other.clone()]), &at, area, off, &what);
+                holds_near(drawn(vec![back(&other), a.clone()]), &at, area, off, &what);
+            }
+        }
+        let area = 4000.0 - 25.0 * PI;
+        let at = [p(0.0, 20.0)];
+        let side = |joint: Option<f64>| {
+            let mut l = plate();
+            if let Some(y) = joint {
+                l[3] = Segment::line(p(0.0, 50.0), p(0.0, y));
+                l.push(Segment::line(p(0.0, y), p(0.0, 0.0)));
+            }
+            l
+        };
+        for (joint, hole) in [
+            (None, arcs((5.0, 20.0), 5.0, &[PI + d / 5.0, 0.3])),
+            (Some(20.0 + d), circle(5.0, 20.0, 5.0, 0.3)),
+            (Some(20.0 + d), arcs((5.0, 20.0), 5.0, &[PI + d / 7.0, 0.3])),
+        ] {
+            let got = Region::drawn(side(joint), vec![hole], Resolution::default());
+            holds_near(got, &at, area, off, &format!("{d} at the side, {joint:?}"));
+        }
+    }
+}
+
+/// A half round bite that starts on the plate's upper side and comes back to it, whichever way the
+/// outline runs and wherever the bite's arc is split.
+#[test]
+fn a_bite_that_comes_back_to_its_side() {
+    let (r, x) = (3.0, 40.0);
+    let (c, top, low) = ((x, 50.0 - r), p(x, 50.0), p(x, 50.0 - 2.0 * r));
+    let on = |a: f64| p(c.0 + r * fmath::cos(a), c.1 + r * fmath::sin(a));
+    for d in [2e-5, 1e-4, 1e-3, 3e-3, 1e-2, 0.1, 1.0, 2.0] {
+        let j = on(PI / 2.0 + d / r);
+        let outline = vec![
+            Segment::line(p(0.0, 0.0), p(80.0, 0.0)),
+            Segment::line(p(80.0, 0.0), p(80.0, 50.0)),
+            Segment::line(p(80.0, 50.0), top),
+            Segment::line(top, low),
+            Segment::arc(p(c.0, c.1), low, j, Sense::Reversed),
+            Segment::arc(p(c.0, c.1), j, top, Sense::Reversed),
+            Segment::line(top, p(0.0, 50.0)),
+            Segment::line(p(0.0, 50.0), p(0.0, 0.0)),
+        ];
+        let area = 4000.0 - 0.5 * PI * r * r;
+        for l in [back(&outline), outline] {
+            let got = Region::drawn(l, Vec::new(), Resolution::default());
+            holds(got, &[top], area, &format!("{d}"));
+        }
+    }
+}
+
+/// Joints at the touch or beside it close no gap and hide no crossing.
+#[test]
+fn joints_close_no_gap_and_hide_no_crossing() {
+    for d in [0.0, 1e-6, 1e-4, 1e-3, 1e-2] {
+        let with = |gap: f64| {
+            let a = arcs((25.0, 20.0), 5.0, &[d, PI]);
+            drawn(vec![a, arcs((35.0 + gap, 20.0), 5.0, &[PI + d, 0.0])])
+        };
+        for gap in [1e-9, 1e-7, 1e-6, 9e-6] {
+            let got = with(gap);
+            assert!(
+                matches!(got, Err(PlanarError::Touching { .. })),
+                "{d} {gap}: {got:?}"
+            );
+            let got = with(-gap);
+            let crosses = matches!(got, Err(PlanarError::Crossing { .. }));
+            let touches = matches!(got, Err(PlanarError::Touching { .. }));
+            assert!(crosses || touches, "{d} overlap {gap}: {got:?}");
+        }
+        for gap in [2e-5, 1e-3] {
+            assert!(
+                with(gap).unwrap().region().pinches().is_empty(),
+                "{d} {gap}"
+            );
+            let got = with(-gap);
+            assert!(
+                matches!(got, Err(PlanarError::Crossing { .. })),
+                "{d} {gap}: {got:?}"
+            );
+        }
+    }
+}
+
+/// Where a side goes on in another curve a short way past the touch, only the touch exactly at that
+/// joint or well away from it is taken.
+#[test]
+fn a_touch_beside_the_end_of_a_slots_side() {
+    let area = 4000.0 - SLOT - 25.0 * PI;
+    for d in [0.0, 0.1, 1.0] {
+        let hole = circle(46.0 - d, 29.0, 5.0, 0.3);
+        let what = format!("{d} from the end");
+        holds(drawn(vec![slot(), hole]), &[p(46.0 - d, 24.0)], area, &what);
+    }
+    let got = drawn(vec![slot(), circle(46.0 - 1e-3, 29.0, 5.0, 0.3)]);
+    assert!(matches!(got, Err(PlanarError::Touching { .. })), "{got:?}");
+}

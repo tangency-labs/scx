@@ -411,3 +411,52 @@ fn a_shifted_drawing_closes_no_gap() {
         }
     }
 }
+
+/// Three round holes in a row or round a corner, each touching the next, of whole circles and of
+/// halves with their joints at the touch, a hair and a degree beside it: two edges with four walls
+/// about them, the volume by hand, and nothing the full check has to say.
+#[test]
+fn three_holes_in_a_row_extrude() {
+    let area = 1200.0 - 48.0 * PI;
+    let row = [[12.0, 15.0], [20.0, 15.0], [28.0, 15.0]];
+    let corner = [[20.0, 23.0], [20.0, 15.0], [28.0, 15.0]];
+    let halves = |c: [f64; 2], a: f64| {
+        let on = |a: f64| HOME.at(c[0] + 4.0 * fmath::cos(a), c[1] + 4.0 * fmath::sin(a));
+        let (o, a, b) = (HOME.at(c[0], c[1]), on(a), on(a + PI));
+        vec![
+            Segment::arc(o, a, b, Sense::Forward),
+            Segment::arc(o, b, a, Sense::Forward),
+        ]
+    };
+    for centres in [row, corner] {
+        for (a, whole) in [
+            (0.0, true),
+            (0.6131, true),
+            (0.0, false),
+            (2e-3, false),
+            (1.0, false),
+        ] {
+            let hole = |c| {
+                if whole {
+                    HOME.circle(c, 4.0, a)
+                } else {
+                    halves(c, a)
+                }
+            };
+            let outline = HOME.poly(&[[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]]);
+            let what = format!("{centres:?} from {a}, whole {whole}");
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                with_cx(proofs, |cx| {
+                    let holes = centres.map(hole).into();
+                    let drawn = Region::drawn(outline.clone(), holes, cx.doc.resolution()).unwrap();
+                    let span = Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+                    let body = made(&drawn, span, true, &what, cx);
+                    let off = volume(&body) - 5.0 * area;
+                    assert!(off.abs() < 1e-8, "{what}: {off}");
+                    let four = body.edges().filter(|e| e.fins().len() == 4).count();
+                    assert_eq!(four, 2, "{what}");
+                });
+            }
+        }
+    }
+}

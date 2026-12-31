@@ -1959,6 +1959,13 @@ fn contacts_noting<E>(
         }
     }
     let sharp = Zone::sharp(res);
+    // The sides that end at a pinch, past the joints on them.
+    let runs = if pinches.is_empty() {
+        Vec::new()
+    } else {
+        let plain: Vec<&[Segment]> = loops.iter().map(|l| l.segments.as_slice()).collect();
+        crate::run::runs(&plain, pinches, pay)?
+    };
     let mut found = Vec::new();
     for (i, j) in candidate_pairs_until(&boxes, || pay(1))? {
         pay(1)?;
@@ -1981,6 +1988,21 @@ fn contacts_noting<E>(
             }
         };
         let mut c = decide(&sharp);
+        // perf: only for a pair found touching
+        if c == Contact::Touching && ra.in_loop != rb.in_loop {
+            let of = |k: usize| runs.get(k).into_iter().flatten().flatten();
+            for a in of(i) {
+                for b in of(j).filter(|b| b.at == a.at) {
+                    pay(1)?;
+                    // Each piece is no farther from its run than the run's `off`.
+                    let zone = Zone::sharp((res + a.off + b.off).next_up());
+                    let [sa, sb] = [a, b].map(|r| Shape::new(&r.whole));
+                    if contact(&sa, &sb, &[a.at], &zone) == Contact::Apart {
+                        c = Contact::Apart;
+                    }
+                }
+            }
+        }
         if c == Contact::Touching {
             // The rounding tells a wall from a touch, never a touch from a crossing.
             for zone in zones([ga, gb], pay)?.iter().flatten() {

@@ -26,7 +26,8 @@
 //! - **Loops that touch part way along their segments** (PF10442: a hole against the side of a
 //!   slot, two holes side by side, a hole's corner on the outline, an outline that comes back to
 //!   its own side). Each gets a vertex at the touch ([`crate::drawn_touches`]), and the region a
-//!   pinch there, as where the loops were drawn with that vertex. Only a touch to rounding is one:
+//!   pinch there, as where the loops were drawn with that vertex. Joints at the touch, or beside it
+//!   on the same line or circle, change nothing (PF13361). Only a touch to rounding is one:
 //!   loops nearer each other than the resolution that do not meet are refused as before
 //!   ([`PlanarError::Touching`]), as closing the gap would move a side. The pin's profile takes
 //!   such loops as they are and puts no edge at the touch in the solid, which its own full check
