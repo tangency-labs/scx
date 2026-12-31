@@ -1860,3 +1860,179 @@ fn wave1_overhanging_boss_cylindrical_pocket_and_analytic_certification() {
     assert_contract_valid(&r2.done.body, "wave1_isolated_clean_2");
     assert!((body_volume(&r1.done.body) - body_volume(&r2.done.body)).abs() < 1.0e-9);
 }
+
+#[test]
+fn wave2_analytic_rib_conic_g2_cliffs_and_partial_arc_revolve() {
+    // 1. Constant-radius colliding rib on a 20x3x10 rib (R=2.0 on both top edges -> R_a + R_b = 4 > 3):
+    //    must merge along an exact SSI ridge AND certify clean without Owed::Tier3SpatialPlan!
+    let rib = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(3.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let e_front = edge_near(&rib, Point3::new(10.0, 0.0, 10.0), 0.1);
+    let e_back = edge_near(&rib, Point3::new(10.0, 3.0, 10.0), 0.1);
+    let rib_asks = vec![BlendAsk {
+        edges: vec![e_front, e_back],
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    }];
+    let rib_res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &rib,
+            &rib_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&rib_res.done.body, "wave2_analytic_colliding_rib");
+    assert!(
+        rib_res
+            .done
+            .report
+            .warnings
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::CollidingBlendsMergedAtRidge { .. })),
+        "expected CollidingBlendsMergedAtRidge warning, got {:?}",
+        rib_res.done.report.warnings
+    );
+    assert!(
+        !rib_res.done.report.warnings.iter().any(|w| matches!(
+            w.kind,
+            WarningKind::Sampled {
+                owed: Owed::Tier3SpatialPlan
+            }
+        )),
+        "constant-R analytic colliding rib should certify without Owed::Tier3SpatialPlan"
+    );
+
+    // 2. Section::Conic(0.6) and Section::Smooth(G2) on a straight cliff plate (20x10x1.5, R=3.0):
+    let plate = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(10.0),
+                Length::from_mm(1.5),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let cliff_edge = edge_near(&plate, Point3::new(10.0, 0.0, 1.5), 0.1);
+    let conic_asks = vec![BlendAsk {
+        edges: vec![cliff_edge],
+        size: Size::Radius(Length::from_mm(3.0)),
+        section: Section::Conic(scx_surface::blend::Rho::new(0.6).unwrap()),
+    }];
+    let conic_res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &plate,
+            &conic_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&conic_res.done.body, "wave2_conic_cliff");
+    assert!(body_volume(&conic_res.done.body) < 20.0 * 10.0 * 1.5);
+
+    let g2_asks = vec![BlendAsk {
+        edges: vec![cliff_edge],
+        size: Size::Radius(Length::from_mm(3.0)),
+        section: Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::EqualArea,
+        },
+    }];
+    let g2_res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &plate,
+            &g2_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&g2_res.done.body, "wave2_g2_cliff");
+    assert!(body_volume(&g2_res.done.body) < 20.0 * 10.0 * 1.5);
+
+    // 3. Open circular-arc cliff (semicircular tab of radius 10, thickness 1.5, R=3.0) via
+    //    Turn::Partial analytic revolve -> valid solid with analytic Surface::Torus!
+    let tab = under(Proofs::Prove, |cx| {
+        let segs = vec![
+            Segment::Line {
+                start: Point2::new(0.0, -10.0),
+                end: Point2::new(10.0, -10.0),
+            },
+            Segment::Arc {
+                centre: Point2::new(10.0, 0.0),
+                start: Point2::new(10.0, -10.0),
+                end: Point2::new(10.0, 10.0),
+                sense: Sense::Forward,
+            },
+            Segment::Line {
+                start: Point2::new(10.0, 10.0),
+                end: Point2::new(0.0, 10.0),
+            },
+            Segment::Line {
+                start: Point2::new(0.0, 10.0),
+                end: Point2::new(0.0, -10.0),
+            },
+        ];
+        let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(1.5)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let arc_top = tab
+        .edges()
+        .find(|e| {
+            e.middle()
+                .is_some_and(|m| (m.z - 1.5).abs() < 1.0e-3 && m.x > 18.0)
+        })
+        .unwrap()
+        .id();
+    let arc_asks = vec![BlendAsk {
+        edges: vec![arc_top],
+        size: Size::Radius(Length::from_mm(3.0)),
+        section: Section::Circle,
+    }];
+    let arc_res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &tab,
+            &arc_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&arc_res.done.body, "wave2_partial_arc_cliff");
+    assert!(
+        arc_res
+            .done
+            .body
+            .faces()
+            .any(|f| matches!(f.surface(), scx_surface::Surface::Torus(_))),
+        "open circular-arc cliff should revolve an exact analytic Surface::Torus via Turn::Partial"
+    );
+}

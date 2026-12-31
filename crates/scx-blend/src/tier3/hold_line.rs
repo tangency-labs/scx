@@ -146,12 +146,36 @@ pub fn build_cliff_hold_line_blends_with_options(
 
         for tool in &tools {
             let mut hint_faces = Vec::new();
-            if let Some(ch) = &composed_changes {
-                hint_faces.extend(ch.faces.kept(event.kept_face));
-                hint_faces.extend(ch.faces.kept(event.cliff_face));
-            } else {
-                hint_faces.push(event.kept_face);
-                hint_faces.push(event.cliff_face);
+            let add_mapped = |orig_f: FaceId, out: &mut Vec<FaceId>| {
+                if let Some(ch) = &composed_changes {
+                    for kept in ch.faces.kept(orig_f) {
+                        if !out.contains(&kept) {
+                            out.push(kept);
+                        }
+                    }
+                } else if !out.contains(&orig_f) {
+                    out.push(orig_f);
+                }
+            };
+            add_mapped(event.kept_face, &mut hint_faces);
+            add_mapped(event.cliff_face, &mut hint_faces);
+            // Also include immediate active-band planar neighbors sharing an edge with kept/cliff
+            // faces (such as cap/end faces clipped by the tool) so `boolean_given` gets full
+            // local coplanar hints without scanning distant faces.
+            for &seed_f in &[event.kept_face, event.cliff_face] {
+                if let Some(fv) = body.face(seed_f) {
+                    for u in fv.uses() {
+                        if let Some(pair) = body.edge_face_pair(u.edge().id()) {
+                            let nb = if pair[0] == seed_f { pair[1] } else { pair[0] };
+                            if body
+                                .face(nb)
+                                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+                            {
+                                add_mapped(nb, &mut hint_faces);
+                            }
+                        }
+                    }
+                }
             }
             let Some(done_bool) = super::boolean_fast::boolean_with_facts(
                 &current_body,
@@ -289,7 +313,10 @@ fn build_event_tools(
     }
 
     if matches!(opts.edge_overflow, EdgeOverflow::RollPast) {
-        if !matches!(ask.section, Section::Circle) {
+        if !matches!(
+            ask.section,
+            Section::Circle | Section::Conic(_) | Section::Smooth { .. }
+        ) {
             return Ok(None);
         }
         let Some(pair) = body.edge_face_pair(event.blend_edge) else {
@@ -314,6 +341,20 @@ fn build_event_tools(
         if full_stations.len() < 2 {
             return Ok(None);
         }
+        if !matches!(ask.section, Section::Circle) {
+            let ext = extend_end_stations(&full_stations);
+            if let Some(extruded) = try_extrude_straight_tool_with_section(
+                body.resolution(),
+                &ext,
+                ask.section,
+                is_convex,
+                false,
+                cx,
+            )? {
+                return Ok(Some((vec![extruded], false)));
+            }
+            return Ok(None);
+        }
         let Some((tool, analytic)) =
             loft_station_arc(body.resolution(), &full_stations, is_convex, true, cx)?
         else {
@@ -323,8 +364,10 @@ fn build_event_tools(
     }
 
     if is_closed_station_loop(&event.stations) {
-        if let Some(revolved) = try_revolve_circular_cliff_tool(body, event, cx)? {
-            return Ok(Some((vec![revolved], true)));
+        if let Some((revolved, analytic)) =
+            try_revolve_circular_cliff_tool(body, ask.section, event, true, cx)?
+        {
+            return Ok(Some((vec![revolved], analytic)));
         }
         let n = event.stations.len();
         // Station `n - 1` coincides with station `0`; keep the unique ring `0..n-1`.
@@ -357,6 +400,25 @@ fn build_event_tools(
         };
         Ok(Some((vec![t0, t1], a0 && a1)))
     } else {
+        if let Some((revolved, analytic)) =
+            try_revolve_circular_cliff_tool(body, ask.section, event, false, cx)?
+        {
+            return Ok(Some((vec![revolved], analytic)));
+        }
+        if !matches!(ask.section, Section::Circle) {
+            let ext = extend_end_stations(&event.stations);
+            if let Some(extruded) = try_extrude_straight_tool_with_section(
+                body.resolution(),
+                &ext,
+                ask.section,
+                event.is_convex,
+                false,
+                cx,
+            )? {
+                return Ok(Some((vec![extruded], false)));
+            }
+            return Ok(None);
+        }
         let Some((t, analytic)) = loft_station_arc(
             body.resolution(),
             &event.stations,
@@ -586,20 +648,32 @@ pub(crate) fn try_extrude_straight_chamfer_tool(
     }
 }
 
-/// When a closed cliff ring lies on an exact `Curve::Circle` with uniform station cross-sections
-/// (e.g., cylinder/disc/cone/tube rim), revolve the exact 2D rolling-ball spandrel profile
-/// `360°` via `scx_make::revolve` into a single exact analytic torus-faced ring solid.
+/// When a closed or open circular cliff arc lies on an exact `Curve::Circle` with axisymmetric
+/// station cross-sections (e.g., cylinder/disc/cone/tube rim or curved pad arc), revolve the
+/// exact 2D profile via `scx_make::revolve` (`Turn::Full` or `Turn::Partial`) into an exact
+/// analytic `Surface::Torus` (or Conic/G2 revolved surface) tool solid.
+///
+/// Also supports spindle-torus / horn-torus apple-band clipping when a small disc's blend
+/// overflows past its revolution axis (`r_min <= axis_eps`).
 fn try_revolve_circular_cliff_tool(
     body: &Brep,
+    section: Section,
     event: &CliffHoldLineEvent,
+    closed_loop: bool,
     cx: &mut Cx<'_>,
-) -> Result<Option<Brep>, InsertError> {
+) -> Result<Option<(Brep, bool)>, InsertError> {
+    if !matches!(
+        section,
+        Section::Circle | Section::Conic(_) | Section::Smooth { .. }
+    ) {
+        return Ok(None);
+    }
     let Some(cliff_edge) = body.edge(event.cliff_edge) else {
         return Ok(None);
     };
     let EdgeShape::Curve {
         curve: Curve::Circle(circ),
-        ..
+        interval,
     } = cliff_edge.shape()
     else {
         return Ok(None);
@@ -617,7 +691,7 @@ fn try_revolve_circular_cliff_tool(
         let radial = v - axis * h;
         (radial.length(), h)
     };
-    let (rk0, hk0) = project_rz(st0.kept_point);
+    let (mut rk0, mut hk0) = project_rz(st0.kept_point);
     let (rc0, hc0) = project_rz(st0.cliff_point);
     let (ro0, ho0) = project_rz(st0.center);
     let (re0, he0) = project_rz(st0.edge_point);
@@ -636,6 +710,27 @@ fn try_revolve_circular_cliff_tool(
         }
     }
 
+    // Spindle/horn-torus axis guard: if the inner kept contact reaches or crosses the revolution
+    // axis (`rk0 <= axis_eps`, e.g. small disc rim overflow), clip cleanly onto the axis ring
+    // `r = axis_eps` at the exact ball-circle height `ho0 ± sqrt(r^2 - (axis_eps - ro0)^2)`.
+    let axis_eps = (body.resolution().zone().mm() * 10.0).max(1.0e-3);
+    if rk0 <= axis_eps && rc0 > axis_eps * 2.0 {
+        let dr_ax = axis_eps - ro0;
+        let disc = st0.effective_r * st0.effective_r - dr_ax * dr_ax;
+        if disc <= 1.0e-12 {
+            return Ok(None);
+        }
+        let dh = disc.sqrt();
+        let h_cand_hi = ho0 + dh;
+        let h_cand_lo = ho0 - dh;
+        hk0 = if (h_cand_hi - hk0).abs() <= (h_cand_lo - hk0).abs() {
+            h_cand_hi
+        } else {
+            h_cand_lo
+        };
+        rk0 = axis_eps;
+    }
+
     let push = (st0.effective_r * 0.35).max(0.05);
     let (dr, dh) = if event.is_convex {
         (re0 - ro0, he0 - ho0)
@@ -643,7 +738,7 @@ fn try_revolve_circular_cliff_tool(
         (ro0 - re0, ho0 - he0)
     };
     let dlen = fmath::hypot(dr, dh).max(1.0e-9);
-    let r_out = re0 + (dr / dlen) * push;
+    let r_out = (re0 + (dr / dlen) * push).max(axis_eps);
     let h_out = he0 + (dh / dlen) * push;
     if rk0 <= 1.0e-4 || rc0 <= 1.0e-4 || r_out <= 1.0e-4 {
         return Ok(None);
@@ -653,30 +748,27 @@ fn try_revolve_circular_cliff_tool(
     let p_cliff = Point2::new(rc0, hc0);
     let p_center = Point2::new(ro0, ho0);
     let p_out = Point2::new(r_out, h_out);
+    let p_edge = Point2::new(re0, he0);
 
     // Orient the 3-segment 2D loop CCW (`area2 > 0`) for `Region::new`.
     let area2 = (p_cliff.x - p_kept.x) * (p_out.y - p_kept.y)
         - (p_cliff.y - p_kept.y) * (p_out.x - p_kept.x);
+    if !area2.is_finite() || area2.abs() <= 1.0e-9 {
+        return Ok(None);
+    }
     let (arc_start, arc_end) = if area2 >= 0.0 {
         (p_kept, p_cliff)
     } else {
         (p_cliff, p_kept)
     };
-    let v1 = arc_start - p_center;
-    let v2 = arc_end - p_center;
-    let arc_sense = if v1.x * v2.y - v1.y * v2.x >= 0.0 {
-        Sense::Forward
-    } else {
-        Sense::Reversed
+    let Some((profile_seg, is_analytic)) =
+        build_section_profile_segment(section, arc_start, arc_end, p_center, p_edge)
+    else {
+        return Ok(None);
     };
 
     let segs = vec![
-        scx_planar::Segment::Arc {
-            centre: p_center,
-            start: arc_start,
-            end: arc_end,
-            sense: arc_sense,
-        },
+        profile_seg,
         scx_planar::Segment::Line {
             start: arc_end,
             end: p_out,
@@ -690,14 +782,53 @@ fn try_revolve_circular_cliff_tool(
         return Ok(None);
     };
 
+    // Determine revolve turn (`Turn::Full` for closed rings, `Turn::Partial` for open circular arcs).
+    let (rx, turn) = if closed_loop {
+        (circ.frame().x().as_vec(), scx_make::Turn::Full)
+    } else {
+        let span = (interval.max() - interval.min()).abs();
+        if span <= 1.0e-4 || span >= core::f64::consts::TAU - 1.0e-3 {
+            (circ.frame().x().as_vec(), scx_make::Turn::Full)
+        } else {
+            let p_start = circ.point(interval.min());
+            let r_start_v = (p_start - orig) - axis * (p_start - orig).dot(axis);
+            let r_len = r_start_v.length();
+            if r_len <= 1.0e-6 {
+                return Ok(None);
+            }
+            let rx_start = Vec3::new(
+                r_start_v.x / r_len,
+                r_start_v.y / r_len,
+                r_start_v.z / r_len,
+            );
+            let p_mid = circ.point(interval.mid());
+            let r_mid_v = (p_mid - orig) - axis * (p_mid - orig).dot(axis);
+            let ry_ref = axis.cross(rx_start);
+            let sign = if r_mid_v.dot(ry_ref) >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let pad = (span * 0.05).min(0.05);
+            let (from, to) = if sign >= 0.0 {
+                (-pad, span + pad)
+            } else {
+                (-span - pad, pad)
+            };
+            if to - from >= core::f64::consts::TAU - 1.0e-3 {
+                return Ok(None);
+            }
+            (rx_start, scx_make::Turn::Partial { from, to })
+        }
+    };
+
     // `scx_make::revolve` revolves `(x, y)` in the frame's XY plane about the frame's Y axis.
-    let rx = circ.frame().x().as_vec();
     let rz = rx.cross(axis);
     let Ok(rev_frame) = Frame::from_axes(orig, rx, rz) else {
         return Ok(None);
     };
-    match scx_make::revolve(&region, &rev_frame, scx_make::Turn::Full, cx) {
-        Ok(made) => Ok(Some(made.body)),
+    match scx_make::revolve(&region, &rev_frame, turn, cx) {
+        Ok(made) => Ok(Some((made.body, is_analytic))),
         Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
             Err(InsertError::Exhausted(Exhausted {
                 limit: cx.settings.budget().limit(),
@@ -708,6 +839,97 @@ fn try_revolve_circular_cliff_tool(
     }
 }
 
+/// Build the 2D profile curve segment from `arc_start` to `arc_end` for `Section::Circle`,
+/// `Section::Conic(rho)`, or `Section::Smooth { order, fullness }` (G2 degree-5 Bézier with
+/// zero endpoint curvature for `LeadIn` / `EqualArea` / `Unimodal`), returning `(segment,
+/// is_analytic)`.
+fn build_section_profile_segment(
+    section: Section,
+    arc_start: Point2,
+    arc_end: Point2,
+    p_center: Point2,
+    p_apex: Point2,
+) -> Option<(scx_planar::Segment, bool)> {
+    match section {
+        Section::Circle => {
+            let v1 = arc_start - p_center;
+            let v2 = arc_end - p_center;
+            let cross = v1.x * v2.y - v1.y * v2.x;
+            if !cross.is_finite() || cross.abs() <= 1.0e-9 {
+                return None;
+            }
+            let sense = if cross >= 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            Some((
+                scx_planar::Segment::Arc {
+                    centre: p_center,
+                    start: arc_start,
+                    end: arc_end,
+                    sense,
+                },
+                true,
+            ))
+        }
+        Section::Conic(rho) => {
+            let r = rho.get();
+            if !r.is_finite() || r <= 1.0e-4 || r >= 1.0 - 1.0e-4 {
+                return None;
+            }
+            let w = r / (1.0 - r);
+            if (w - 1.0).abs() <= 1.0e-6 {
+                // Exact parabola (`rho == 0.5`) degree-raised to a cubic Bézier.
+                let c1 = Point2::new(
+                    arc_start.x + (2.0 / 3.0) * (p_apex.x - arc_start.x),
+                    arc_start.y + (2.0 / 3.0) * (p_apex.y - arc_start.y),
+                );
+                let c2 = Point2::new(
+                    arc_end.x + (2.0 / 3.0) * (p_apex.x - arc_end.x),
+                    arc_end.y + (2.0 / 3.0) * (p_apex.y - arc_end.y),
+                );
+                Some((
+                    scx_planar::Segment::Cubic {
+                        start: arc_start,
+                        c1,
+                        c2,
+                        end: arc_end,
+                    },
+                    false,
+                ))
+            } else {
+                scx_planar::Segment::conic(arc_start, p_apex, arc_end, w).map(|s| (s, false))
+            }
+        }
+        Section::Smooth { fullness, .. } => {
+            // Symmetric degree-5 G2 Bézier `[P0, P1, P2, P3, P4, P5]` with `P0, P1, P2` collinear
+            // along `arc_start -> p_apex` and `P5, P4, P3` collinear along `arc_end -> p_apex`,
+            // guaranteeing exact G1 tangency AND zero end curvature (`kappa(0) = kappa(1) = 0`)
+            // against flat supports.
+            let (alpha, beta) = match fullness {
+                scx_surface::blend::Fullness::Unimodal => (0.28, 0.58),
+                scx_surface::blend::Fullness::LeadIn(li) => {
+                    let f = (li.reach() * 0.15).clamp(0.18, 0.42);
+                    (f, (f * 2.1).clamp(0.45, 0.85))
+                }
+                _ => (0.34, 0.68),
+            };
+            let lerp = |a: Point2, b: Point2, t: f64| {
+                Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y))
+            };
+            let p0 = arc_start;
+            let p1 = lerp(arc_start, p_apex, alpha);
+            let p2 = lerp(arc_start, p_apex, beta);
+            let p3 = lerp(arc_end, p_apex, beta);
+            let p4 = lerp(arc_end, p_apex, alpha);
+            let p5 = arc_end;
+            scx_planar::Segment::bezier(&[p0, p1, p2, p3, p4, p5]).map(|s| (s, false))
+        }
+        Section::Chord | _ => None,
+    }
+}
+
 /// When all stations translate rigidly along a straight spine with constant radius and
 /// cross-section, extrude the exact 2D `Segment::Arc + 2 Segment::Line` spandrel profile via
 /// `scx_make::extrude` so the tool solid carries an exact analytic `Surface::Cylinder` wall
@@ -715,6 +937,26 @@ fn try_revolve_circular_cliff_tool(
 pub(crate) fn try_extrude_straight_tool(
     resolution: scx_num::units::Resolution,
     stations: &[HoldLineStation],
+    is_convex: bool,
+    flush_corner: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    try_extrude_straight_tool_with_section(
+        resolution,
+        stations,
+        Section::Circle,
+        is_convex,
+        flush_corner,
+        cx,
+    )
+}
+
+/// Extrude a straight constant-section spandrel solid with arbitrary [`Section`] profile
+/// (`Circle`, `Conic`, or `Smooth` G2 Bézier).
+pub(crate) fn try_extrude_straight_tool_with_section(
+    resolution: scx_num::units::Resolution,
+    stations: &[HoldLineStation],
+    section: Section,
     is_convex: bool,
     flush_corner: bool,
     cx: &mut Cx<'_>,
@@ -815,25 +1057,14 @@ pub(crate) fn try_extrude_straight_tool(
     } else {
         (p_cliff, p_kept)
     };
-    let v1 = arc_start - p_center;
-    let v2 = arc_end - p_center;
-    let cross = v1.x * v2.y - v1.y * v2.x;
-    if !cross.is_finite() || cross.abs() <= 1.0e-9 {
+    let Some((profile_seg, _)) =
+        build_section_profile_segment(section, arc_start, arc_end, p_center, p_edge)
+    else {
         return Ok(None);
-    }
-    let arc_sense = if cross >= 0.0 {
-        Sense::Forward
-    } else {
-        Sense::Reversed
     };
 
     let segs = vec![
-        scx_planar::Segment::Arc {
-            centre: p_center,
-            start: arc_start,
-            end: arc_end,
-            sense: arc_sense,
-        },
+        profile_seg,
         scx_planar::Segment::Line {
             start: arc_end,
             end: p_out,
@@ -873,6 +1104,31 @@ fn is_closed_station_loop(stations: &[HoldLineStation]) -> bool {
         && first.kept_point.distance(last.kept_point) <= 1.0e-4
 }
 
+/// Whether all stations lie on a straight collinear spine with linearly varying radius (so a
+/// degree-1 ruled/conical loft represents the exact cone/ruled surface without cubic overshoot).
+fn stations_are_linear_cone_run(stations: &[HoldLineStation]) -> bool {
+    if stations.len() < 2 || !stations_are_straight(stations) {
+        return false;
+    }
+    let (Some(first), Some(last)) = (stations.first(), stations.last()) else {
+        return false;
+    };
+    let chord = last.edge_point - first.edge_point;
+    let len = chord.length();
+    if len <= 1.0e-6 {
+        return false;
+    }
+    let dir = Vec3::new(chord.x / len, chord.y / len, chord.z / len);
+    for st in stations {
+        let s = ((st.edge_point - first.edge_point).dot(dir) / len).clamp(0.0, 1.0);
+        let expected_r = first.effective_r + s * (last.effective_r - first.effective_r);
+        if (st.effective_r - expected_r).abs() > 1.0e-3 * expected_r.max(1.0) {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn loft_station_arc(
     resolution: scx_num::units::Resolution,
     stations: &[HoldLineStation],
@@ -895,7 +1151,7 @@ pub(crate) fn loft_station_arc(
         };
         sections.push(section_loop);
     }
-    let degree = if stations_are_straight(&used) {
+    let degree = if stations_are_straight(&used) || stations_are_linear_cone_run(&used) {
         1
     } else {
         3.min(sections.len().saturating_sub(1)).max(1)

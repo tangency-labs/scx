@@ -339,9 +339,10 @@ fn try_execute_tier3_handlers(
         return Ok(Some(made));
     }
 
-    // 2. Head-on colliding selected blends across narrow ribs (Milestone 3, D6).
-    if let Some(rib) = refined.colliding_ribs.first()
-        && let Some(mut made) = rib_ridge::build_colliding_rib_ridge(body, asks, opts, rib, cx)?
+    // 2. Head-on colliding selected blends across narrow ribs and multi-rib networks (Milestone 3 / Wave 2, D6).
+    if !refined.colliding_ribs.is_empty()
+        && let Some(mut made) =
+            rib_ridge::build_colliding_rib_network(body, asks, opts, &refined.colliding_ribs, cx)?
     {
         sliver::annotate_collapsed_faces(&mut made, &refined.collapsed_faces, res);
         return Ok(Some(made));

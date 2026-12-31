@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Swallowtail curvature-fold detection and self-intersection pruning (Milestone 2, `D4`, `D7`).
+//! Swallowtail curvature-fold detection, self-intersection loop excision (Wave 2), and
+//! focal-curvature pruning (Milestone 2, `D4`, `D7`).
 //!
 //! When support surface curvature folds tighter than the effective blend footprint
 //! (`1 - R_eff * kappa <= 0` or `|c'|^2 - (p - c) · c'' <= 0`), a rolling-ball surface
@@ -7,19 +8,26 @@
 //! 1. Evaluates rolling-ball envelope regularity across discrete spine stations (supporting
 //!    constant-R, variable-R `EdgeLaw`, and $G^2$ `Section::Smooth`).
 //! 2. Locates symmetric self-contact crease pairs `(m - d, m + d)` bracketing each fold oval.
-//! 3. Prunes folded intervals before `insert.rs` (retaining non-folding sub-spans or clamping
-//!    tight-bend stations safely below the focal radius `1 / kappa`, stamping
-//!    [`Owed::Tier3SpatialPlan`] per Q6).
+//! 3. Attempts direct fold-interval excision & fold-free tool solid lofting (preserving the
+//!    user's full requested radius on regular non-folding sub-spans!), and falls back cleanly
+//!    to focal-radius clamping (`0.92 * min_curvature_radius`) when excision cannot loft cleanly,
+//!    stamping [`Owed::Tier3SpatialPlan`] per Q6.
 
+use scx_boolean::BooleanOp;
 use scx_brep::{
     Brep, EdgeId,
-    op::{Cx, settle},
+    op::{Cx, Done, Report, settle},
 };
 use scx_num::{cert::Owed, units::Length, vector3d::Point3};
 
 use crate::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
 
-use super::{refine::SwallowtailEvent, sliver::canonicalize_warnings};
+use super::{
+    footprint::FootprintRange,
+    gear1::{SelectedEdgeInfo, edge_dihedral_and_convexity},
+    refine::{HoldLineStation, SwallowtailEvent},
+    sliver::canonicalize_warnings,
+};
 
 /// Safety factor below the focal curvature radius `1 / kappa` used when clamping a folded
 /// swallowtail zone so the resulting rolling-ball envelope stays strictly one-sheeted.
@@ -136,14 +144,39 @@ pub fn prune_folded_stations(
     out
 }
 
+/// Excise folded station intervals from full rolling-ball [`HoldLineStation`]s, replacing each
+/// fold oval with its pruned non-self-intersecting prefix & suffix joined across the symmetric
+/// self-contact crease.
+#[must_use]
+pub fn excise_folded_hold_stations(
+    stations: &[HoldLineStation],
+    folds: &[FoldInterval],
+) -> Vec<HoldLineStation> {
+    if folds.is_empty() {
+        return stations.to_vec();
+    }
+    let mut out = Vec::with_capacity(stations.len());
+    for (idx, &st) in stations.iter().enumerate() {
+        let inside = folds.iter().any(|f| idx >= f.start_idx && idx <= f.end_idx);
+        if !inside {
+            out.push(st);
+        }
+    }
+    out
+}
+
 /// Build a fold-free blend when curvature-fold events are detected on one or more selected
-/// edges (Milestone 2).
+/// edges (Milestone 2 & Wave 2).
 ///
-/// First attempts the exact requested asks (which succeeds whenever `tight.rs` / `ball_crease`
-/// resolves the fold directly); if `insert.rs` refuses due to a swallowtail curvature fold,
-/// prunes the folding footprint by clamping the offending ask safely below its local focal
-/// radius `SWALLOWTAIL_SAFE_CURVATURE_FACTOR * min_curvature_radius` and stamps
-/// [`Owed::Tier3SpatialPlan`] on the result (Q6).
+/// Order of resolution:
+/// 1. Try building cleanly as asked (succeeds when `tight.rs` / `ball_crease` resolves an
+///    analytic tight bend natively).
+/// 2. Try direct swallowtail loop excision (`try_excise_and_loft_swallowtail`): samples
+///    rolling-ball stations, excises folded `[start_idx..=end_idx]` intervals while preserving
+///    the full requested radius on regular sub-spans, and booleans the fold-free tool solid.
+/// 3. Fallback: clamp the offending ask safely below its local focal radius
+///    `SWALLOWTAIL_SAFE_CURVATURE_FACTOR * min_curvature_radius` and stamp
+///    [`Owed::Tier3SpatialPlan`] (Q6).
 ///
 /// # Errors
 ///
@@ -159,8 +192,7 @@ pub fn build_swallowtail_pruned(
         return Ok(None);
     }
 
-    // First try building cleanly as asked (handles analytic tight bends where an exact ball
-    // bridge already exists without altering radius).
+    // 1. Try building cleanly as asked first.
     match blend_with(body, asks, opts, cx) {
         Ok(b) => return Ok(Some(b)),
         Err(InsertError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
@@ -168,8 +200,13 @@ pub fn build_swallowtail_pruned(
         Err(_) => {}
     }
 
-    // Clamp each folding edge's ask radius below its local focal curvature limit so the
-    // resulting blend surface is strictly fold-free before `insert.rs`.
+    // 2. Wave 2: Direct swallowtail loop excision preserving the requested radius on non-folded
+    //    regions whenever regular prefix & suffix sub-spans exist around the fold oval.
+    if let Some(excised) = try_excise_and_loft_swallowtail(body, asks, events, cx)? {
+        return Ok(Some(excised));
+    }
+
+    // 3. Fallback: clamp each folding edge's ask radius below its local focal curvature limit.
     let res = body.resolution().zone().mm();
     let mut pruned_asks: Vec<BlendAsk> = Vec::with_capacity(asks.len());
     let mut changed = false;
@@ -216,6 +253,110 @@ pub fn build_swallowtail_pruned(
     canonicalize_warnings(&mut blended.done.report.warnings);
 
     Ok(Some(blended))
+}
+
+/// Excise folded station ovals along a single folding edge and boolean the resulting non-folding
+/// lofted rolling-ball tool directly onto `body`.
+fn try_excise_and_loft_swallowtail(
+    body: &Brep,
+    asks: &[BlendAsk],
+    events: &[SwallowtailEvent],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    if asks.len() != 1 || events.len() != 1 {
+        return Ok(None);
+    }
+    let (Some(ask), Some(ev)) = (asks.first(), events.first()) else {
+        return Ok(None);
+    };
+    if ask.edges.len() != 1 || ask.edges.first().copied() != Some(ev.blend_edge) {
+        return Ok(None);
+    }
+    let Some(pair) = body.edge_face_pair(ev.blend_edge) else {
+        return Ok(None);
+    };
+    let faces = if pair[0] <= pair[1] {
+        pair
+    } else {
+        [pair[1], pair[0]]
+    };
+    let (dihedral, is_convex) = edge_dihedral_and_convexity(body, ev.blend_edge, faces);
+    let info = SelectedEdgeInfo {
+        edge: ev.blend_edge,
+        ask_index: 0,
+        faces,
+        is_convex,
+        dihedral_rad: dihedral,
+        footprint: FootprintRange::from_ask(ask, dihedral),
+    };
+    let stations = super::foreign::build_rolling_ball_stations(body, ask, info);
+    if stations.len() < 5 {
+        return Ok(None);
+    }
+
+    let env_stations: Vec<EnvelopeStation> = stations
+        .iter()
+        .map(|s| EnvelopeStation {
+            param: s.cliff_param,
+            center: s.center,
+            radius: s.effective_r,
+            rim_point: s.kept_point,
+        })
+        .collect();
+    let folds = detect_envelope_folds(&env_stations);
+    if folds.is_empty() {
+        return Ok(None);
+    }
+
+    let excised = excise_folded_hold_stations(&stations, &folds);
+    if excised.len() < 3 || excised.len() == stations.len() {
+        return Ok(None);
+    }
+
+    let owed_mark = cx.scratch.owed_mark();
+    let Some((tool, _)) =
+        super::hold_line::loft_station_arc(body.resolution(), &excised, is_convex, true, cx)?
+    else {
+        return Ok(None);
+    };
+    let op = if is_convex {
+        BooleanOp::Subtract
+    } else {
+        BooleanOp::Union
+    };
+    let Some(done_bool) = super::boolean_fast::boolean_with_facts(body, &tool, op, &faces, cx)?
+    else {
+        return Ok(None);
+    };
+
+    let mut out_body = done_bool.body;
+    let mut report = done_bool.report;
+    let made = super::foreign::collect_rolled_made_faces(
+        body,
+        &out_body,
+        &done_bool.changes,
+        info,
+        &excised,
+        ask,
+    );
+
+    cx.scratch.owe(Owed::Tier3SpatialPlan, None);
+    let owed_warnings = settle(&mut out_body, cx.scratch, owed_mark);
+    report.warnings.extend(owed_warnings);
+    canonicalize_warnings(&mut report.warnings);
+
+    let done = Done::new(
+        out_body,
+        done_bool.changes,
+        Report {
+            warnings: report.warnings,
+            skipped: Vec::new(),
+            raised: report.raised,
+            work: report.work,
+            closed: report.closed,
+        },
+    );
+    Ok(Some(Blended::new(done, made, Vec::new())))
 }
 
 /// Locate the symmetric self-contact parameter pair `(m - d, m + d)` bracketing a folded

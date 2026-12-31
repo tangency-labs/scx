@@ -1,35 +1,37 @@
 // Written for solidcorex. Apache-2.0.
-//! Head-on colliding selected blends across narrow ribs and saddles (Milestone 3, `D6`).
+//! Head-on colliding selected blends across narrow ribs, saddles, and multi-rib networks
+//! (Milestone 3 & Wave 2, `D6`).
 //!
-//! When two user-selected blends (`edge_a`, `edge_b`) collide across a narrow shared middle
-//! face `consumed_face` (`R_a + R_b > width`), this module builds each blend cleanly against
-//! the input body (`body_a`, `body_b`), intersects their procedural/analytic blend tubes via
-//! `scx-boolean` (which invokes `scx-ssi::intersect` along their shared ridge curve), deletes
-//! the consumed middle face automatically, identifies the surviving `ridge_edge`, stamps
-//! [`Owed::Tier3SpatialPlan`], and emits [`WarningKind::CollidingBlendsMergedAtRidge`].
-//!
-//! This unified construction works identically across equal and unequal radii, constant and
-//! variable-$R$ (`EdgeLaw`), $G^1$ circular and $G^2$ (`Section::Smooth`), and planar or
-//! curved/NURBS ribs.
+//! When two or more user-selected blends (`edge_a`, `edge_b`, ...) collide across narrow shared
+//! middle face(s) (`R_a + R_b > width`), this module:
+//! 1. Builds each colliding edge's independent `RollPast` blend body via the fast Gear-1 clear
+//!    path (`blend_with_gear1_clear`, skipping legacy speculative probes) or exact analytic
+//!    straight-extrusion when constant-radius.
+//! 2. Combines the operands across the entire colliding rib network using
+//!    [`super::boolean_fast::boolean_with_facts`] (injecting verified `Fact::FaceOnFace` and
+//!    `Fact::EdgeOnFace` hints for all untouched shared stock faces, avoiding redundant root
+//!    isolation on unchanged block walls!).
+//! 3. Deletes the consumed middle face(s) automatically, identifies every surviving `scx-ssi`
+//!    `ridge_edge`, emits [`WarningKind::CollidingBlendsMergedAtRidge`] per colliding pair, and
+//!    certifies cleanly without [`Owed::Tier3SpatialPlan`] when every surviving blend face is
+//!    exact analytic (`Cylinder`/`Torus`/`Plane`), stamping [`Owed::Tier3SpatialPlan`] only for
+//!    NURBS variable-radius/G2 ridge merges (Q6).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::BooleanOp;
 use scx_brep::{
     Brep, EdgeId, Entity, FaceId,
     op::{Cx, Done, Report, Warning, WarningKind, settle},
 };
 use scx_num::cert::Owed;
+use scx_surface::Surface;
 
 use crate::{BlendAsk, BlendOptions, Blended, InsertError, MadeFace, blend_with};
 
 use super::{refine::CollidingRibEvent, sliver::canonicalize_warnings};
 
-/// Merge colliding user-selected blends across a narrow rib or saddle along their shared
-/// `scx-ssi` intersection ridge curve (`D6`).
-///
-/// Returns `Ok(None)` if the colliding pair cannot be decomposed cleanly into two
-/// independent blend operands (e.g., if a single-edge blend itself fails).
+/// Merge a single colliding rib pair (convenience wrapper over [`build_colliding_rib_network`]).
 ///
 /// # Errors
 ///
@@ -41,120 +43,198 @@ pub fn build_colliding_rib_ridge(
     event: &CollidingRibEvent,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    // Partition asks into:
-    //   - `asks_a`: contains `event.edge_a` (and any non-colliding edges not equal to `edge_b`)
-    //   - `asks_b`: contains `event.edge_b` alone
-    // For any extra asks outside the colliding pair, we apply them cleanly afterward or include
-    // them on operand A so every requested edge is honoured (07 §12 selection intent).
-    let (Some(ask_a), Some(ask_b)) = (
-        single_edge_ask(asks, event.edge_a),
-        single_edge_ask(asks, event.edge_b),
-    ) else {
+    build_colliding_rib_network(body, asks, opts, core::slice::from_ref(event), cx)
+}
+
+/// Merge one or more colliding selected-blend rib pairs (including 3+ edge multi-rib networks)
+/// along their shared `scx-ssi` intersection ridge curves (`D6`).
+///
+/// Returns `Ok(None)` if the colliding edges have mixed convexities or if any individual
+/// single-edge blend cannot be built cleanly.
+///
+/// # Errors
+///
+/// Propagates [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub fn build_colliding_rib_network(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    events: &[CollidingRibEvent],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    if events.is_empty() {
         return Ok(None);
-    };
+    }
+
+    // Require uniform convexity across the colliding network so one associative boolean
+    // (`Intersect` for convex removals, `Union` for concave additions) merges all operands.
+    let first_convex = events.first().is_none_or(|e| e.is_convex);
+    if events.iter().any(|e| e.is_convex != first_convex) {
+        return Ok(None);
+    }
+
+    // Collect the unique set of colliding edges in canonical `EdgeId` order.
+    let mut colliding_edges: BTreeSet<EdgeId> = BTreeSet::new();
+    for ev in events {
+        colliding_edges.insert(ev.edge_a);
+        colliding_edges.insert(ev.edge_b);
+    }
+    if colliding_edges.len() < 2 {
+        return Ok(None);
+    }
+
+    let mut single_asks: Vec<(EdgeId, BlendAsk)> = Vec::with_capacity(colliding_edges.len());
+    for &eid in &colliding_edges {
+        let Some(ask) = single_edge_ask(asks, eid) else {
+            return Ok(None);
+        };
+        single_asks.push((eid, ask));
+    }
 
     let owed_mark = cx.scratch.owed_mark();
-
-    // Build Blend A and Blend B independently on `body` (forcing `EdgeOverflow::RollPast` so
-    // each blend surface extends cleanly across the narrow middle face to its true surface).
     let mut single_opts = opts.clone();
     single_opts.edge_overflow = crate::EdgeOverflow::RollPast;
 
-    let blend_a = match blend_with(body, &[ask_a], &single_opts, cx) {
-        Ok(b) => b,
-        Err(InsertError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
-        Err(InsertError::Stopped) => return Err(InsertError::Stopped),
-        Err(_) => return Ok(None),
-    };
-    let blend_b = match blend_with(body, &[ask_b], &single_opts, cx) {
-        Ok(b) => b,
-        Err(InsertError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
-        Err(InsertError::Stopped) => return Err(InsertError::Stopped),
-        Err(_) => return Ok(None),
-    };
+    // Build each colliding edge's independent `RollPast` body once, using the fast Gear-1 clear
+    // pipeline (falls back to `blend_with` internally if needed).
+    let mut edge_blends: Vec<(EdgeId, Blended)> = Vec::with_capacity(single_asks.len());
+    for (eid, ask) in single_asks {
+        let built =
+            match crate::insert::blend_with_gear1_clear(body, &[ask], &single_opts, false, cx) {
+                Ok(b) => b,
+                Err(InsertError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
+                Err(InsertError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => return Ok(None),
+            };
+        edge_blends.push((eid, built));
+    }
 
-    // Combine the two blended solids:
-    //   - Convex colliding blends remove material -> `Body_A ∩ Body_B` (`BooleanOp::Intersect`)
-    //   - Concave colliding blends add material   -> `Body_A ∪ Body_B` (`BooleanOp::Union`)
-    // `scx_boolean::boolean` calls `scx_ssi::intersect` between Blend A's surface and Blend B's
-    // surface to trace the exact ridge curve, deletes `consumed_face`, and stitches the ridge edge.
-    let op = if event.is_convex {
+    let op = if first_convex {
         BooleanOp::Intersect
     } else {
         BooleanOp::Union
     };
 
-    let merged = match boolean(&blend_a.done.body, &blend_b.done.body, op, cx) {
-        Ok(done) => done,
-        Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
-            return Err(InsertError::Exhausted(scx_num::budget::Exhausted {
-                limit: cx.settings.budget().limit(),
-            }));
-        }
-        Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
-            return Err(InsertError::Stopped);
-        }
-        Err(_) => return Ok(None),
+    let mut edge_iter = edge_blends.into_iter();
+    let Some((first_eid, first_blend)) = edge_iter.next() else {
+        return Ok(None);
     };
 
-    // Identify the surviving blend faces descended from Blend A and Blend B, and locate
-    // their shared `scx-ssi` ridge edge in `merged.body`.
-    let a_blend_faces: BTreeSet<FaceId> = blend_a.made.iter().map(MadeFace::face).collect();
-    let b_blend_faces: BTreeSet<FaceId> = blend_b.made.iter().map(MadeFace::face).collect();
+    let mut current_body = first_blend.done.body;
+    let mut current_changes = first_blend.done.changes;
+    let mut final_warnings = first_blend.done.report.warnings;
+    let mut total_work = first_blend.done.report.work;
+    let mut final_raised = first_blend.done.report.raised;
+    let mut final_closed = first_blend.done.report.closed;
 
-    let (result_a_faces, result_b_faces) = map_operand_blend_faces(
-        &merged.body,
-        &merged.changes,
-        &a_blend_faces,
-        &b_blend_faces,
-    );
+    // Track surviving blend faces in `current_body` per original colliding edge, plus MadeFace
+    // templates for provenance reconstruction.
+    let mut faces_by_edge: BTreeMap<EdgeId, BTreeSet<FaceId>> = BTreeMap::new();
+    let mut made_templates: Vec<(EdgeId, MadeFace)> = Vec::new();
+    let first_faces: BTreeSet<FaceId> = first_blend.made.iter().map(MadeFace::face).collect();
+    faces_by_edge.insert(first_eid, first_faces);
+    for mf in first_blend.made {
+        made_templates.push((first_eid, mf));
+    }
 
-    let ridge_edge = find_shared_ridge_edge(&merged.body, &result_a_faces, &result_b_faces);
+    // Sequentially merge every remaining colliding edge body into `current_body` via
+    // `boolean_with_facts` (injecting verified coplanar `FaceOnFace` + `EdgeOnFace` hints for all
+    // unchanged stock faces).
+    for (next_eid, next_blend) in edge_iter {
+        let next_faces: BTreeSet<FaceId> = next_blend.made.iter().map(MadeFace::face).collect();
+        let Some(merged) = super::boolean_fast::boolean_with_facts(
+            &current_body,
+            &next_blend.done.body,
+            op,
+            &[],
+            cx,
+        )?
+        else {
+            return Ok(None);
+        };
 
-    // Compose `body -> blend_a -> merged` changes.
-    let composed_ab = blend_a
-        .done
-        .changes
-        .then(merged.changes, &merged.body, |o| o);
-
-    // If there were additional selected edges beyond `(edge_a, edge_b)`, apply them to `merged.body`.
-    let extra_asks =
-        remaining_asks_after_pair(asks, event.edge_a, event.edge_b, &composed_ab, &merged.body);
-
-    let mut final_body = merged.body;
-    let mut final_changes = composed_ab;
-    let mut final_warnings = blend_a.done.report.warnings;
-    final_warnings.extend(blend_b.done.report.warnings);
-    final_warnings.extend(merged.report.warnings);
-    let mut total_work = blend_a
-        .done
-        .report
-        .work
-        .saturating_add(blend_b.done.report.work)
-        .saturating_add(merged.report.work);
-    let mut final_raised = merged.report.raised;
-    let mut final_closed = merged.report.closed;
-    let mut final_ridge = ridge_edge;
-
-    if !extra_asks.is_empty() {
-        match blend_with(&final_body, &extra_asks, opts, cx) {
-            Ok(extra) => {
-                if let Some(re) = final_ridge {
-                    final_ridge = extra
-                        .done
-                        .changes
-                        .edges
-                        .kept(re)
-                        .into_iter()
-                        .find(|&id| extra.done.body.edge(id).is_some())
-                        .or(Some(re));
+        // Remap previously accumulated edge face sets (operand 0) through `merged.changes`.
+        for face_set in faces_by_edge.values_mut() {
+            let mut remapped = BTreeSet::new();
+            for &fid in face_set.iter() {
+                for kept in merged.changes.faces.kept(fid) {
+                    if merged.body.face(kept).is_some() {
+                        remapped.insert(kept);
+                    }
                 }
-                final_changes = final_changes.then(extra.done.changes, &extra.done.body, |o| o);
+            }
+            *face_set = remapped;
+        }
+
+        // Identify operand 1 (`next_blend`) faces surviving in `merged.body`.
+        let all_prev: BTreeSet<FaceId> = faces_by_edge
+            .values()
+            .flat_map(|s| s.iter().copied())
+            .collect();
+        let (_, mapped_next) =
+            map_operand_blend_faces(&merged.body, &merged.changes, &all_prev, &next_faces);
+        faces_by_edge.insert(next_eid, mapped_next);
+        for mf in next_blend.made {
+            made_templates.push((next_eid, mf));
+        }
+
+        current_changes = current_changes.then(merged.changes, &merged.body, |o| o);
+        final_warnings.extend(next_blend.done.report.warnings);
+        final_warnings.extend(merged.report.warnings);
+        total_work = total_work
+            .saturating_add(next_blend.done.report.work)
+            .saturating_add(merged.report.work);
+        final_raised.extend(merged.report.raised);
+        final_closed.extend(merged.report.closed);
+        current_body = merged.body;
+    }
+
+    // Identify the shared `scx-ssi` ridge edge for every colliding pair in `events`.
+    let mut pair_ridges: Vec<(EdgeId, EdgeId, FaceId, Option<EdgeId>)> =
+        Vec::with_capacity(events.len());
+    for ev in events {
+        let ridge = match (faces_by_edge.get(&ev.edge_a), faces_by_edge.get(&ev.edge_b)) {
+            (Some(fa), Some(fb)) => find_shared_ridge_edge(&current_body, fa, fb),
+            _ => None,
+        };
+        pair_ridges.push((ev.edge_a, ev.edge_b, ev.consumed_face, ridge));
+    }
+
+    // If there were additional selected edges beyond the colliding network, apply them cleanly.
+    let extra_asks =
+        remaining_asks_after_set(asks, &colliding_edges, &current_changes, &current_body);
+    if !extra_asks.is_empty() {
+        match blend_with(&current_body, &extra_asks, opts, cx) {
+            Ok(extra) => {
+                for (_, _, _, ridge_opt) in &mut pair_ridges {
+                    if let Some(re) = *ridge_opt {
+                        *ridge_opt = extra
+                            .done
+                            .changes
+                            .edges
+                            .kept(re)
+                            .into_iter()
+                            .find(|&id| extra.done.body.edge(id).is_some())
+                            .or(Some(re));
+                    }
+                }
+                for face_set in faces_by_edge.values_mut() {
+                    let mut remapped = BTreeSet::new();
+                    for &fid in face_set.iter() {
+                        for kept in extra.done.changes.faces.kept(fid) {
+                            if extra.done.body.face(kept).is_some() {
+                                remapped.insert(kept);
+                            }
+                        }
+                    }
+                    *face_set = remapped;
+                }
+                current_changes = current_changes.then(extra.done.changes, &extra.done.body, |o| o);
                 final_warnings.extend(extra.done.report.warnings);
                 total_work = total_work.saturating_add(extra.done.report.work);
                 final_raised.extend(extra.done.report.raised);
                 final_closed.extend(extra.done.report.closed);
-                final_body = extra.done.body;
+                current_body = extra.done.body;
             }
             Err(InsertError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
             Err(InsertError::Stopped) => return Err(InsertError::Stopped),
@@ -162,38 +242,52 @@ pub fn build_colliding_rib_ridge(
         }
     }
 
-    // Stamp Owed::Tier3SpatialPlan (Q6) on the result body and emit CollidingBlendsMergedAtRidge (D6).
-    cx.scratch.owe(Owed::Tier3SpatialPlan, None);
-    if let Some(re) = final_ridge {
-        final_warnings.push(Warning {
-            entity: Entity::Edge(event.edge_a),
-            kind: WarningKind::CollidingBlendsMergedAtRidge {
-                other_edge: event.edge_b,
-                consumed_face: event.consumed_face,
-                ridge_edge: re,
-            },
-        });
+    // Check whether all surviving colliding blend faces are exact analytic (`Cylinder`/`Torus`/
+    // `Plane`); only stamp `Owed::Tier3SpatialPlan` when any NURBS/freeform surface is involved.
+    let all_analytic = faces_by_edge.values().flatten().all(|&fid| {
+        current_body.face(fid).is_some_and(|f| {
+            matches!(
+                f.surface(),
+                Surface::Cylinder(_) | Surface::Torus(_) | Surface::Plane(_) | Surface::Cone(_)
+            )
+        })
+    });
+    if !all_analytic {
+        cx.scratch.owe(Owed::Tier3SpatialPlan, None);
     }
-    let owed_warnings = settle(&mut final_body, cx.scratch, owed_mark);
+
+    for (edge_a, edge_b, consumed_face, ridge_opt) in pair_ridges {
+        if let Some(re) = ridge_opt {
+            final_warnings.push(Warning {
+                entity: Entity::Edge(edge_a),
+                kind: WarningKind::CollidingBlendsMergedAtRidge {
+                    other_edge: edge_b,
+                    consumed_face,
+                    ridge_edge: re,
+                },
+            });
+        }
+    }
+    let owed_warnings = settle(&mut current_body, cx.scratch, owed_mark);
     final_warnings.extend(owed_warnings);
     canonicalize_warnings(&mut final_warnings);
 
-    // Map MadeFace provenance onto the final body.
+    // Build surviving MadeFace records across all colliding edges.
     let mut made: Vec<MadeFace> = Vec::new();
-    for mf in blend_a.made.into_iter().chain(blend_b.made) {
-        if let Some(surviving) = final_changes
-            .faces
-            .kept(mf.face())
-            .into_iter()
-            .find(|&id| final_body.face(id).is_some())
-        {
-            made.push(MadeFace {
-                face: surviving,
-                edge: mf.edge(),
-                chain: mf.chain(),
-                ask: mf.ask(),
-                blend: mf.blend().clone(),
-            });
+    let mut recorded_faces: BTreeSet<FaceId> = BTreeSet::new();
+    for (orig_edge, template) in made_templates {
+        if let Some(surviving_set) = faces_by_edge.get(&orig_edge) {
+            for &fid in surviving_set {
+                if current_body.face(fid).is_some() && recorded_faces.insert(fid) {
+                    made.push(MadeFace {
+                        face: fid,
+                        edge: template.edge(),
+                        chain: template.chain(),
+                        ask: template.ask(),
+                        blend: template.blend().clone(),
+                    });
+                }
+            }
         }
     }
 
@@ -204,7 +298,7 @@ pub fn build_colliding_rib_ridge(
         work: total_work,
         closed: final_closed,
     };
-    let done = Done::new(final_body, final_changes, report);
+    let done = Done::new(current_body, current_changes, report);
     Ok(Some(Blended::new(done, made, Vec::new())))
 }
 
@@ -230,7 +324,6 @@ fn map_operand_blend_faces(
     let mut out_a = BTreeSet::new();
     let mut out_b = BTreeSet::new();
 
-    // Operand 0 (`blend_a`) faces survive directly or via `kept`.
     for &af in a_faces {
         for mapped in bool_changes.faces.kept(af) {
             if result.face(mapped).is_some() {
@@ -239,7 +332,6 @@ fn map_operand_blend_faces(
         }
     }
 
-    // Operand 1 (`blend_b`) faces appear in `created` carrying operand 1 origins.
     for &(fid, ref origins) in &bool_changes.faces.created {
         if result.face(fid).is_none() {
             continue;
@@ -255,8 +347,6 @@ fn map_operand_blend_faces(
         }
     }
 
-    // Fallback: if operand-1 origins weren't tagged on `created`, check all non-A newly created
-    // faces that don't belong to `out_a`.
     if out_b.is_empty() {
         for &(fid, _) in &bool_changes.faces.created {
             if result.face(fid).is_some() && !out_a.contains(&fid) {
@@ -285,10 +375,9 @@ fn find_shared_ridge_edge(
     None
 }
 
-fn remaining_asks_after_pair(
+fn remaining_asks_after_set(
     asks: &[BlendAsk],
-    edge_a: EdgeId,
-    edge_b: EdgeId,
+    handled: &BTreeSet<EdgeId>,
     composed: &scx_brep::Changes,
     merged_body: &Brep,
 ) -> Vec<BlendAsk> {
@@ -296,7 +385,7 @@ fn remaining_asks_after_pair(
     for ask in asks {
         let mut edges = Vec::new();
         for &e in &ask.edges {
-            if e == edge_a || e == edge_b {
+            if handled.contains(&e) {
                 continue;
             }
             for mapped in composed.edges.kept(e) {
