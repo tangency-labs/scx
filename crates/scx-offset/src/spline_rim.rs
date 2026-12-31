@@ -26,6 +26,7 @@ use scx_curve::nurbs_form::FormMap;
 use scx_curve::{AngleAxis, AngleLine2, Curve, Curve2, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
+use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -206,14 +207,23 @@ pub(crate) enum Image {
 }
 
 /// The image of `e`, an edge with a use on a spline face, read off its recorded uses;
-/// `Ok(None)` for an edge with none, and `Err(())` where it has no image here: an edge or
-/// pcurve recorded with a gap past the resolution's `zone`, or an edge with no pcurve. An
+/// `Ok(None)` for an edge with none, and `Err(())` where it has no image here: an edge with no
+/// pcurve, or one of two faces recorded, or with a pcurve recorded, with a gap past the
+/// resolution's `zone`. A rim, on one face, may have a gap short of [`MAX_ACCURACY_RATIO`] zones,
+/// where the full check calls an edge too wide: its image is made on the offset's net from its
+/// pcurve, and the sheet's own edge keeps its curve and its gap. An
 /// edge shared with any analytic face, plane or curved, takes the spline's net image.
 pub(crate) fn image_of(e: Edge<'_>, zone: Length) -> Result<Option<Image>, ()> {
     let mut spline = None;
     let mut iso = None;
     let mut other = None;
-    let past = |r: Option<&Recorded>| r.is_some_and(|r| r.acc.length() > zone);
+    let rim = e.fins().len() == 1;
+    let past = |r: Option<&Recorded>| {
+        r.is_some_and(|r| {
+            let gap = r.acc.length();
+            gap > zone && !(rim && gap.mm() < zone.mm() * MAX_ACCURACY_RATIO)
+        })
+    };
     let mut gap = past(e.accuracy());
     for u in e.uses() {
         let face = u.face();
