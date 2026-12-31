@@ -226,7 +226,9 @@ fn ring(
         let ts: Vec<f64> = (0..=START)
             .map(|i| interval.evaluate(i as f64 / START as f64))
             .collect();
-        let pieces = match crate::trace::pieces(body, run, &ts, tol, budget, cx.stop) {
+        let pieces = match crate::trace::station_reach(body, run)
+            .and_then(|over| crate::trace::pieces(body, run, over, &ts, tol, budget, cx.stop))
+        {
             Ok(Some(p)) => p,
             Err(TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
             Err(TraceError::Stopped) => return Err(InsertError::Stopped),

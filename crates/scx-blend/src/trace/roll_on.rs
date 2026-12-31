@@ -1179,7 +1179,11 @@ fn march_piece(
         entry: None,
         past: [false, false],
         grown: None,
-        stretch: super::Stretch::Edge,
+        stretch: if leave == KeptLeave::Returns {
+            super::Stretch::OffAndBack
+        } else {
+            super::Stretch::Edge
+        },
         flat_past: [[None; 2]; 2],
         ring_rail: (ring || leave == KeptLeave::Returns).then_some(swap),
         planned: None,

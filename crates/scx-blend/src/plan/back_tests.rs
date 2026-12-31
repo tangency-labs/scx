@@ -136,3 +136,84 @@ fn a_ball_that_cannot_come_back_is_not_waved_through_at_the_end() {
         }
     }
 }
+
+/// A block of 20, its far end cut off at `end`, over a slope that rises along its front at 30 degrees,
+/// the edge between the two rounded 1.5: the front runs out at `x = 0`, where that round comes to the
+/// top.
+fn over_a_slope(end: f64) -> Brep {
+    let doc = Document::default();
+    let mut own = PlainCx::new();
+    let mut cx = own.cx(&doc);
+    let (sin, cos) = fmath::sin_cos(30f64.to_radians());
+    let at = Frame::new(Point3::new(-20.0, -10.0, -30.0), Vec3::Z, Vec3::X).unwrap();
+    let sizes = [20.0 + end, 20.0, 30.0].map(mm);
+    let block = scx_make::block(&at, sizes, &mut cx).unwrap().body;
+    // the round's axis is 1.5 behind the front, over the slope by as much
+    let from = Point3::new(-60.0, 30.0, (-60.0 * sin - 1.5) / cos);
+    let at = Frame::new(from, Vec3::new(sin, 0.0, -cos), Vec3::new(cos, 0.0, sin)).unwrap();
+    let below = scx_make::block(&at, [120.0, 60.0, 60.0].map(mm), &mut cx)
+        .unwrap()
+        .body;
+    let b = boolean(&block, &below, BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let low = along(&b, |p| {
+        (p.y + 10.0).abs() < 1e-6 && (p.z * cos - p.x * sin + 1.5).abs() < 1e-6
+    });
+    blend(&b, &[ask(low, 1.5)], &mut cx).unwrap().done.body
+}
+
+/// Under the top edge of the front the ball of 1.25 rolls onto the round along the slope and turns away
+/// from the edge there: at `x = -1.665` its path runs square to the edge, and it is not given back. That
+/// is told in a few hundred sections, not in the 65,536 (262,144 units) a march may creep on in. The end
+/// of the block at -0.8 or -0.3 is not on that round, but shares an edge with it.
+#[test]
+fn a_ball_that_turns_away_along_a_round_is_not_followed_to_the_last_section() {
+    for end in [-0.8, -0.3] {
+        let b = over_a_slope(end);
+        let top = along(&b, |p| (p.y + 10.0).abs() < 1e-6 && p.z.abs() < 1e-6);
+        let tol = b.resolution().approx();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let chain = crate::Chain::new(&b, &top).unwrap();
+        let size = Size::Radius(mm(1.25));
+        let t = crate::trace(&b, &chain, &size, Section::Circle, tol, &mut budget, &stop).unwrap();
+        let past = past_the_crossing(&b, &t, 1.25);
+        assert!(
+            matches!(past, Err(TraceError::Stalled { .. })),
+            "{end}: {past:?}"
+        );
+        let before = budget.used();
+        let at = (tol.mm(), 1.25);
+        let back = back_on(&b, &t, 0, [false; 2], false, at, &mut budget, &stop).unwrap();
+        assert!(matches!(back, Backed::Refused), "{end}");
+        let work = budget.used() - before;
+        assert!(work < 10_000, "{end}: {work}");
+    }
+}
+
+/// A block's top edge runs on into the edge of its rounded upright: the ball goes on round the upright,
+/// and nothing is marched to see whether it comes back.
+#[test]
+fn a_ball_is_not_rolled_onto_the_face_its_edge_runs_on_into() {
+    let doc = Document::default();
+    let mut own = PlainCx::new();
+    let mut cx = own.cx(&doc);
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let b = scx_make::block(&at, [20.0; 3].map(mm), &mut cx)
+        .unwrap()
+        .body;
+    let upright = along(&b, |p| p.x.abs() < 1e-6 && p.y.abs() < 1e-6);
+    let b = blend(&b, &[ask(upright, 3.0)], &mut cx).unwrap().done.body;
+    let top = along(&b, |p| p.y.abs() < 1e-6 && (p.z - 20.0).abs() < 1e-6);
+    let tol = b.resolution().approx();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let chain = crate::Chain::new(&b, &top).unwrap();
+    let size = Size::Radius(mm(1.25));
+    let t = crate::trace(&b, &chain, &size, Section::Circle, tol, &mut budget, &stop).unwrap();
+    let before = budget.used();
+    let at = (tol.mm(), 1.25);
+    let back = back_on(&b, &t, 0, [false; 2], false, at, &mut budget, &stop).unwrap();
+    assert!(matches!(back, Backed::Not));
+    let work = budget.used() - before;
+    assert!(work < 1_000, "{work}");
+}

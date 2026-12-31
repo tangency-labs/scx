@@ -87,7 +87,8 @@ pub(crate) use roll_on::{
 pub(crate) use seam_ball::SeamCross;
 pub(crate) use sections::SETTLED;
 pub(crate) use sections::{
-    Chord, Piece, chords_and_seams, chords_at, pieces, reach as station_reach, span as station_span,
+    Chord, Piece, SeamSection, chords_and_seams, chords_at, pieces, reach as station_reach,
+    span as station_span,
 };
 use shared_section::{CutAt, Owned, Shared, Shares, piece_past};
 
@@ -6078,6 +6079,9 @@ enum Stretch {
     /// The run on past a net's open end ([`past_end`]), which keeps the spans it traced where it
     /// stalls (row PF9238).
     PastEnd,
+    /// The piece of a roll-on over a face that has to give the ball back before the chain's end (row
+    /// `PF12016`).
+    OffAndBack,
 }
 
 /// What carries the other rail on past the exit of a rail measured over the face it rolled off
@@ -17381,8 +17385,12 @@ impl<'a> Tracer<'a> {
             {
                 creeps = true;
             }
-            if !here.inside_edge(knot.t())
-                && here.past.contains(&true)
+            //
+            // A piece that has to come back before the chain's end is read so too, inside the edge as
+            // well (#3416): round a face that curves away the ball's path turns along the edge's
+            // planes, and it does not come back past there.
+            let returns = matches!(here.stretch, Stretch::OffAndBack);
+            if (returns || !here.inside_edge(knot.t()) && here.past.contains(&true))
                 && knot.rate_knot_line().is_none()
                 && here.step(&knot) * (MAX_SPANS.saturating_sub(leg.spans.len() + 1) as f64)
                     < (limit - knot.t()).abs()
