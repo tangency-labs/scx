@@ -14,7 +14,7 @@ use scx_curve::{Curve, Line};
 use scx_make::MakeError;
 use scx_make::PatchSide;
 use scx_make::loft::{
-    Leave, Loft, LoftError, LoftRefusal, Section, loft, loft_sheet, loft_uncapped,
+    Leave, Loft, LoftError, LoftRefusal, LoftRules, Section, loft, loft_sheet, loft_uncapped,
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -81,7 +81,12 @@ fn slot(x: f64, width: f64, h: f64) -> Section {
 
 fn made(sections: &[Section]) -> Result<Brep, MakeError> {
     let (mut plain, doc) = (PlainCx::new(), Document::default());
-    loft(sections, &Loft::new(), &mut plain.cx(&doc)).map(|m| m.body)
+    loft(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut plain.cx(&doc),
+    )
+    .map(|m| m.body)
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -188,7 +193,12 @@ fn walls_alone_that_cross_have_the_same_name() {
         )
     };
     for h in [[5.0, 3.0, 5.0], [5.0; 3]] {
-        let e = loft_uncapped(&at(h), &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap_err();
+        let e = loft_uncapped(
+            &at(h),
+            &Loft::new(LoftRules::as_saved()),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap_err();
         assert!(crossed(&e), "{e:?}");
     }
     let sheet = |from: usize, count: usize| {

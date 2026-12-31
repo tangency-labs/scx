@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, UseGeom};
 use scx_curve::Curve;
-use scx_make::loft::{Loft, LoftEnd, Section, loft};
+use scx_make::loft::{Loft, LoftEnd, LoftRules, Section, loft};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
 use scx_num::frame::{Frame, Sense};
@@ -79,7 +79,7 @@ fn shifted_squares() -> Brep {
             Section::new(level(0.0), square(5.0, 5.0, 5.0)),
             Section::new(level(8.0), square(5.0, 11.0, 5.0)),
         ],
-        &Loft::new().with_ends(
+        &Loft::new(LoftRules::as_saved()).with_ends(
             LoftEnd::Square {
                 weight: 1.2,
                 order: 1,
@@ -102,7 +102,7 @@ fn square_to_circle() -> Brep {
                 vec![Segment::circle(Point2::new(0.0, 0.0), 5.0, Sense::Forward)],
             ),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     )
 }
 

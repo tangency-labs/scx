@@ -1165,8 +1165,9 @@ fn a_face_based_surface_model_is_read_as_sheets() {
     }
 }
 
-/// A surface model that was not read before does not move the numbers of the bodies that were,
-/// though its representation lists it first.
+/// By the rule of 0.8.0 a surface model that was not read once does not move the numbers of the
+/// bodies that were, though its representation lists it first; by the file's lists it has its place
+/// there. Its placement is numbered last by either.
 #[test]
 fn a_face_based_surface_model_is_numbered_last() {
     let plain = block();
@@ -1194,19 +1195,27 @@ fn a_face_based_surface_model_is_numbered_last() {
 ENDSEC;{end}",
         ex.get(solid).unwrap().params()[1].as_ref_id().unwrap()
     );
-    let got = imported(&parse(&text).unwrap().exchange);
+    let ex = parse(&text).unwrap().exchange;
     let numbers = |b: &[scx_step::ImportedBody]| -> Vec<(u64, usize)> {
         b.iter().map(|b| (b.entity, b.number)).collect()
     };
+    let placed = |got: &Import| -> Vec<(u64, usize)> {
+        let all = got.read.products.placed.iter();
+        all.map(|p| (p.body, p.number)).collect()
+    };
+    let got = imported(&ex);
+    assert_eq!(
+        numbers(&got.read.bodies),
+        [(solid, 0), (9001, 1), (9002, 2)]
+    );
+    assert_eq!(placed(&got), [(solid, 0), (9002, 1), (9001, 2)]);
+    let old = ReadOptions::default().numbering_by(scx_step::Numbering::V0_8);
+    let got = run(|cx| import(&ex, &old, cx)).unwrap();
     assert_eq!(
         numbers(&got.read.bodies),
         [(solid, 0), (9002, 1), (9001, 2)]
     );
-    let placed = got.read.products.placed.iter().map(|p| (p.body, p.number));
-    assert_eq!(
-        placed.collect::<Vec<_>>(),
-        [(solid, 0), (9002, 1), (9001, 2)]
-    );
+    assert_eq!(placed(&got), [(solid, 0), (9002, 1), (9001, 2)]);
     let built: Vec<(u64, SolidOrSheet)> = got.built.iter().map(|b| (b.entity, b.kind)).collect();
     assert_eq!(built[2], (9001, SolidOrSheet::Sheet));
     assert_eq!(got.read.numbered(2).unwrap().entity, 9001);
@@ -1531,10 +1540,13 @@ fn a_closed_face_based_model_is_a_sheet_after_a_round_trip() {
 #9001=FACE_BASED_SURFACE_MODEL('',(#9000));"
         ),
     );
+    // The solids first: the file lists the model before the solid, and its order is not asked here.
     let kinds = |got: &Import| -> Vec<(SolidOrSheet, usize)> {
         assert!(got.unbuilt.is_empty(), "{:?}", got.unbuilt);
         let kinds = got.built.iter().map(|b| (b.kind, b.body.faces().len()));
-        kinds.collect()
+        let mut kinds: Vec<_> = kinds.collect();
+        kinds.sort_by_key(|k| k.0 != SolidOrSheet::Solid);
+        kinds
     };
     let read_as = |ex: &Exchange, closed_models: ClosedModels| {
         let mut opts = ReadOptions::default();

@@ -16,7 +16,7 @@ use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section as LoftSection, loft};
+use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -189,7 +189,7 @@ fn leaning_slot() -> (Brep, EdgeId, f64) {
     let lean = 98.67;
     let b = loft(
         &[slot_section(0.0, 0.0), slot_section(lean, 40.0)],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()

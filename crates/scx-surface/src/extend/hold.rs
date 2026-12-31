@@ -275,7 +275,7 @@ pub fn extend_as_itself(
         let base = extend_as_itself(o.base(), base_to, budget, stop)?;
         return Ok(super::offset_over(o, base, base_to, budget, stop)?.0);
     }
-    Ok(super::extend(surface, to)?.surface)
+    Ok(super::extend_paid(surface, to, budget, stop)?.surface)
 }
 
 /// [`geodesic_way`] or [`settled_way`].

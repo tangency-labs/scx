@@ -11,7 +11,9 @@ use scx_blend::{TurnChoice, delete_faces_past_later_round};
 use scx_brep::op::{PlainCx, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_check::Scope;
-use scx_local::{DeleteRefusal, LocalError, LocalRefusal, delete_faces};
+use scx_local::{
+    DeleteRefusal, DeleteUnsupported, LocalCause, LocalError, LocalRefusal, delete_faces,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -205,6 +207,57 @@ fn a_first_deletion_that_runs_out_is_not_a_later_rounds_refusal() {
         ));
     }
     assert!(asked > 0);
+}
+
+/// The upright round and one more face, asked for together: with four of them a side of the later
+/// round's corner patch, a round's net, is continued along its spine to end the gap, and it cannot
+/// run on, for its ball stops there. The search for how far it could go, and each net it marches, is
+/// on the caller's grant: it ends within a hundred units, and at once where the grant or the stop
+/// says so.
+#[test]
+fn a_round_that_cannot_run_on_is_refused_for_little() {
+    let (input, round, _) = later_round_case(false);
+    let doc = Document::default();
+    let stop = Stop::new();
+    stop.set();
+    let mut found = 0;
+    for g in input
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|&g| g != round)
+    {
+        let ends = |limit: u64| {
+            let cx = &mut PlainCx::with_budget(limit);
+            delete_faces(&input, &[round, g], &mut cx.cx(&doc)).unwrap_err()
+        };
+        let unextended = |e: &LocalError| {
+            matches!(
+                e,
+                LocalError::Unsupported(LocalCause::Delete(
+                    DeleteUnsupported::BlendSideUnextended { .. }
+                ))
+            )
+        };
+        let cx = &mut PlainCx::new();
+        match delete_faces(&input, &[round, g], &mut cx.cx(&doc)) {
+            Err(e) if unextended(&e) => found += 1,
+            _ => continue,
+        }
+        let e = ends(100);
+        assert!(unextended(&e), "{g:?}: {e:?}");
+        // the least grant that comes to this answer: a grant that ends before it, wherever, ends the
+        // deletion
+        let need = (0..=100).find(|&k| unextended(&ends(k))).unwrap();
+        assert!(need > 3, "{g:?}: {need}");
+        for limit in 0..need {
+            let e = ends(limit);
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{g:?} {limit}: {e:?}");
+        }
+        let cx = &mut PlainCx::new();
+        let e = delete_faces(&input, &[round, g], &mut cx.cx_stopping(&doc, &stop)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{g:?}: {e:?}");
+    }
+    assert_eq!(found, 4);
 }
 
 /// Step 1 alone (row PF4899): the later round's chain (its cylinder and torus of radius 1 and

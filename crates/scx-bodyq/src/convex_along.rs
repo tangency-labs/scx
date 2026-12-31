@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! [`convex_along`]: whether an edge is convex, concave or tangent at every point of it,
-//! proved over the whole edge (research 74 §87); and [`descent_along`]: whether one of its faces goes
-//! down from it, proved the same way over the part of it in a box.
+//! proved over the whole edge (research 74 §87); [`descent_along`]: whether one of its faces goes
+//! down from it, proved the same way over the part of it in a box; and [`opens_under_half_turn`]: the
+//! same side of two faces among more at one edge, with no body asked for its material.
 //!
 //! [`convex_at`](crate::convex_at) proves the side at one end, [`convex_mid`](crate::convex_mid)
 //! at the middle; on a line or circle between analytic faces the side does not change along
@@ -41,6 +42,7 @@
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -50,7 +52,10 @@ use scx_surface::Surface;
 
 use crate::along::{self, Edge, Field, Num, Tm, thresholds};
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
+use crate::form::Form;
 use crate::joint::{Convexity, convex_mid};
+use crate::net_use::NetUse;
+use crate::runs_on::{AtEdge, pair_cost};
 
 /// How deep a piece is split before the edge is left undecided: `2^-40` of a first piece.
 /// A tangent end needs the piece holding it short enough that the normals turn less than
@@ -103,7 +108,7 @@ enum Normal<'a> {
 /// One face across the edge: how its normal is read and the signs that turn the read normal
 /// `n` (a field's `n0`, a use's natural normal) into the face's normal into the material
 /// and into its natural normal times the edge's run along its use.
-struct Side<'a> {
+pub(crate) struct Side<'a> {
     normal: Normal<'a>,
     /// `m = into * n`.
     into: f64,
@@ -233,6 +238,107 @@ pub fn convex_along(
         (Some(_), _) => ConvexAlong::Convex,
         (None, Some(_)) => ConvexAlong::Concave,
         (None, None) => ConvexAlong::Tangent,
+    })
+}
+
+/// Whether two uses of the edge on `curve` over `interval` open by less than a half turn all along it,
+/// counted from `a` round to `b` the way the edge's uses run round it (`Some(true)`), or by more all
+/// along it (`Some(false)`); `None` where neither is proved: they pass the half turn, where the faces
+/// run straight on, or are folded on each other, or the proof does not reach.
+///
+/// A proof over the whole edge, by the pieces and the side of [`convex_along`] with the space from `a`
+/// to `b` for the material, and with no smooth angle: a hair past the half turn is past it. A unit and
+/// what is stored of the edge and of each image is charged to `budget` before it is read, then what is
+/// walked to cut the edge into its first pieces, each line of a net an image may cross among it, as it
+/// is walked, and a unit for each piece; the stop is asked before each charge.
+///
+/// # Errors
+///
+/// Exhausted or cancelled by `budget` and `stop`; unsupported for a face with neither a closed-form
+/// field nor a NURBS form and an image.
+pub fn opens_under_half_turn(
+    curve: &Curve,
+    interval: Extent1d,
+    [a, b]: [&AtEdge<'_>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, BodyqError> {
+    let (run, sides, first) =
+        round_pieces(curve, interval, [a, b], &mut along::metered(budget, stop))?;
+    let mut stack: Vec<(f64, f64, u8)> = first.into_iter().map(|(lo, hi)| (lo, hi, 0)).collect();
+    let mut under = None;
+    while let Some((lo, hi, depth)) = stack.pop() {
+        stop.check()?;
+        budget.charge(1)?;
+        let m = 0.5 * (lo + hi);
+        let here = match on_piece(&run, &sides, 0.0, lo, hi) {
+            Piece::Convex => true,
+            Piece::Concave => false,
+            Piece::Open if depth < DEPTH && lo < m && m < hi => {
+                stack.push((m, hi, depth + 1));
+                stack.push((lo, m, depth + 1));
+                continue;
+            }
+            Piece::Open | Piece::Tangent => return Ok(None),
+        };
+        if *under.get_or_insert(here) != here {
+            return Ok(None);
+        }
+    }
+    Ok(under)
+}
+
+/// An edge, two of its uses as the sides of the space from the first round to the second, and its first
+/// pieces between them.
+type Round<'a> = (Edge<'a>, [Side<'a>; 2], Vec<(f64, f64)>);
+
+/// What [`opens_under_half_turn`] reads before it proves anything, `pay` asked before each step of it.
+pub(crate) fn round_pieces<'a>(
+    curve: &'a Curve,
+    interval: Extent1d,
+    [a, b]: [&AtEdge<'a>; 2],
+    pay: along::Pay<'_>,
+) -> Result<Round<'a>, BodyqError> {
+    pay(pair_cost(curve, a, b))?;
+    let sides = [
+        round_edge(a, 1.0, interval, pay)?,
+        round_edge(b, -1.0, interval, pay)?,
+    ];
+    let run = Edge::across_metered(curve, interval.min(), interval.max(), along::Faces::Same);
+    let uses: Vec<&along::Side<'_>> = sides
+        .iter()
+        .filter_map(|s| match &s.normal {
+            Normal::Use(u) => Some(u),
+            Normal::Field(_) => None,
+        })
+        .collect();
+    let first = run.pieces_paid(uses, pay)?;
+    Ok((run, sides, first))
+}
+
+/// A use of an edge as a side of the space from it round to the next use (`round` 1) or from the last
+/// one round to it (`-1`): round the edge from a face is the side of its use's sense times its natural
+/// normal. `pay` is asked for the pieces of its image as they are walked.
+fn round_edge<'a>(
+    at: &AtEdge<'a>,
+    round: f64,
+    interval: Extent1d,
+    pay: along::Pay<'_>,
+) -> Result<Side<'a>, BodyqError> {
+    let run = at.sense.sign();
+    let (normal, sense) = if let Some((field, sense)) = Field::of(at.surface) {
+        (Normal::Field(field), sense)
+    } else if let (Some(net), Some((image, on))) = (Form::of(at.surface), at.image) {
+        let on = NetUse::paid(net, image, interval, on, 1.0, &mut |n| pay(n))?;
+        (Normal::Use(along::Side::Net(on)), 1.0)
+    } else {
+        let at = Entity::Face(at.face);
+        return Err(BodyqError::Unsupported(BodyqUnsupported::Nurbs { at }));
+    };
+    Ok(Side {
+        normal,
+        into: sense * run * round,
+        cross: sense * run,
     })
 }
 

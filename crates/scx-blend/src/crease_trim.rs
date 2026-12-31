@@ -61,7 +61,7 @@ use std::sync::Arc;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, FaceId, VertexId};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::polyhedron;
 use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::cert::{Basis, Owed, Recorded};
@@ -1182,7 +1182,7 @@ fn lofted(
     // the round's walk of its sections, then the loft, which charges the scratch itself
     cx.stop.check()?;
     budget.charge(chords.len() as u64)?;
-    let rule = Loft::new().with_corners(corners.to_vec());
+    let rule = Loft::new(LoftRules::as_saved()).with_corners(corners.to_vec());
     let lofted = match share.run(budget, cx, |cx| loft(&sections, &rule, cx), |_| 0)? {
         Ok(lofted) => lofted,
         Err(e) if crate::carry_on::stops(e.kind()) => {

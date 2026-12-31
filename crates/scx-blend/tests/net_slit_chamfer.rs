@@ -19,7 +19,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::Scope;
-use scx_make::loft::{Loft, Section as Profile, loft};
+use scx_make::loft::{Loft, LoftRules, Section as Profile, loft};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -577,7 +577,7 @@ fn a_chamfer_whose_net_wall_twists_along_the_rim_is_refused() {
                 Profile::new(level(0.0), outline(18.0)),
                 Profile::new(level(LONG), outline(22.0)),
             ],
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             cx,
         )
     })

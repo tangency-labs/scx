@@ -51,6 +51,8 @@ mod attributes;
 mod ball_rims;
 #[path = "write/construction.rs"]
 mod construction;
+#[path = "write/counterbore.rs"]
+mod counterbore;
 #[path = "write/curves.rs"]
 mod curves;
 #[path = "write/damaged_faces.rs"]

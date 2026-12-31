@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use scx_boolean::BooleanOp;
 use scx_brep::Brep;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Span, Turn};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
@@ -490,7 +490,10 @@ fn tube() -> Brep {
             13.2,
         ),
     ];
-    body(with_cx(|cx| loft(&sections, &Loft::new(), cx)), "tube")
+    body(
+        with_cx(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx)),
+        "tube",
+    )
 }
 
 /// Each face's mesh area, and how far its triangles' centroids lie off its surface at most.

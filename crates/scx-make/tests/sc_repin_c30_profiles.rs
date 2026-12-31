@@ -11,7 +11,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
-use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, loft};
+use scx_make::loft::{Loft, LoftError, LoftRefusal, LoftRules, Section, loft};
 use scx_make::{
     MakeError, Motion, Screw, ScrewAxis, Selection, Span, block, cylinder, extrude, extrude_sheet,
     screw, sweep_selected,
@@ -191,7 +191,11 @@ fn a_loft_of_a_groove_whose_flat_floor_turns_round_is_refused() {
             grooved(30.0, b.0, b.1, up),
             grooved(60.0, c.0, c.1, up),
         ];
-        loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
+        loft(
+            &sections,
+            &Loft::new(LoftRules::as_saved()),
+            &mut PlainCx::new().cx(&doc),
+        )
     };
     // A floor at one height is a plane; one at 12, 18 and 15 is a curved wall.
     for floors in [[15.0; 3], [12.0, 18.0, 15.0]] {

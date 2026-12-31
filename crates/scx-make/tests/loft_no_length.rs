@@ -10,7 +10,7 @@
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -63,7 +63,12 @@ fn a_segment_of_no_length_is_left_out() {
         (0, [at(0.0, twice.clone()), at(10.0, plain.clone())]),
         (1, [at(0.0, plain.clone()), at(10.0, twice.clone())]),
     ] {
-        let m = loft(&secs, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+        let m = loft(
+            &secs,
+            &Loft::new(LoftRules::as_saved()),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
         assert!(violations(&m.body.edit(), Tolerance::default()).is_empty());
         assert_eq!(m.faces.walls.len(), 4, "{k}");
         assert!(
@@ -85,7 +90,7 @@ fn a_section_of_points_only_is_refused() {
     let square = poly(&[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]);
     let made = loft(
         &[at(0.0, dots), at(5.0, square)],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&doc),
     );
     assert!(made.is_err());

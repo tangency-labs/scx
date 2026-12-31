@@ -532,10 +532,12 @@ fn hole(
             crossing: None,
             slants: false,
             square: 1.0,
+            along: None,
             base,
             opened: None,
         }),
         bores: Vec::new(),
+        mouths: Vec::new(),
         open: leaves,
         beside: None,
     }))

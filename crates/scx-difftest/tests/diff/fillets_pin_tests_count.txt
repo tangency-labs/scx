@@ -1,7 +1,7 @@
 pt-002fe2a6810988e2#0 built - pin=built -
 pt-0056cfff6f7efc83#0 built - pin=built - differs=1e-3
 pt-00898e766f7c904d#0 built - pin=built -
-pt-00927897da02a1ad#0 built truth pin=built - differs=1e-4
+pt-00927897da02a1ad#0 built truth pin=built -
 pt-009540615f8725b1#0 built sampled pin=built owed=RibTangentEnd
 pt-00d896bac967b809#0 built - pin=built -
 pt-00f22040f090ad83#0 built - pin=built -
@@ -34,13 +34,13 @@ pt-053cbd96a6325a8a#0 built - pin=built -
 pt-053f3c996fecb966#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 3 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.6543571595102549 fits)
 pt-05f3106eeee19e7f#0 built - pin=built -
 pt-0608568c3da11c37#0 built sampled pin=built owed=ChamferAlong differs=1e-6
-pt-062092aada2c187e#0 built sampled pin=built owed=ChamferAlong differs=1e-3
+pt-062092aada2c187e#0 built sampled pin=built owed=ChamferAlong differs=1e-6
 pt-0661bb9e75931853#0 built - pin=built -
 pt-06ae552d22355040#0 built - pin=built -
 pt-06bd6d73b8746f03#0 built - pin=built -
 pt-06c6fd40e41cc632#0 built - pin=built -
 pt-06e3ed7e3a1a9822#0 built - pin=built -
-pt-06f84329d5ac5d72#0 built MISSED pin=refused owed=PinRetry
+pt-06f84329d5ac5d72#0 built MISSED pin=built owed=PinRetry differs=1e-3
 pt-070317a705827738#0 built - pin=built -
 pt-070443ea7a4dc97c#0 built - pin=built -
 pt-071ccc2375fb681a#0 built - pin=built -
@@ -87,7 +87,7 @@ pt-0e03cd694865b1aa#0 built - pin=built -
 pt-0e482cf0ed648cad#0 built - pin=built -
 pt-0ee5e1dbae048f75#0 built - pin=built -
 pt-0f62e6b09128aa7a#0 built - pin=built -
-pt-0f9096fb11969558#0 built truth pin=built - differs=1e-6
+pt-0f9096fb11969558#0 built truth pin=built -
 pt-0fab798d33a4a131#0 built - pin=built -
 pt-10898b492b94b063#0 built sampled pin=built owed=RibTangentEnd
 pt-10ab0efe0539999f#0 built - pin=built -
@@ -212,7 +212,7 @@ pt-250896232e390993#0 built sampled pin=built owed=RibTrace
 pt-25205966e87eb5c8#0 built - pin=built -
 pt-2536d6fc01bf04c7#0 built - pin=built -
 pt-257f4a4f88faa674#0 built - pin=built -
-pt-258ae7be7cdb13bd#0 built truth pin=built - differs=1e-4
+pt-258ae7be7cdb13bd#0 built truth pin=built -
 pt-258d210377461fd4#0 built - pin=built -
 pt-25f139608e07b2a6#0 built - pin=built -
 pt-25fd54d23b1ce12b#0 built - pin=built -
@@ -425,7 +425,7 @@ pt-442b79669ab71109#0 built sampled pin=built owed=RibTrace
 pt-444d74fbdab22231#0 built - pin=built -
 pt-4459b1ddc7769fa3#0 built - pin=built -
 pt-447006a48c821d60#0 built - pin=built -
-pt-44a9ac321149d726#0 built truth pin=built - differs=1e-5
+pt-44a9ac321149d726#0 built truth pin=built -
 pt-44efacdd27bfd195#0 built - pin=built -
 pt-45445d632c949c75#0 built - pin=built -
 pt-454d5501bec4b46c#0 built - pin=built -
@@ -527,7 +527,7 @@ pt-535c0ebe3b8b3b72#0 built sampled pin=built owed=ChamferAlong differs=1e-6
 pt-539e0b48be4fdfa8#0 built - pin=built -
 pt-53a29d5f8e6bbec4#0 built - pin=built -
 pt-542b44bb31ef216b#0 built - pin=built -
-pt-546daa1ef1720eaf#0 built truth pin=built - differs=1e-4
+pt-546daa1ef1720eaf#0 built truth pin=built -
 pt-54a25f722cc0b33f#0 refused - pin=refused trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-54b3a37d5d68b18f#0 built - pin=built -
 pt-54dbe2031b6db238#0 built - pin=built -
@@ -592,7 +592,7 @@ pt-5b7e3d6f2676e41d#0 built - pin=built -
 pt-5b8cc60bb7220394#0 built - pin=built -
 pt-5b9b183d8d7394cc#0 built sampled pin=built owed=VanishingNet
 pt-5ba26bb27add99ca#0 built - pin=built -
-pt-5ba3e9d103f3c406#0 built - pin=refused -
+pt-5ba3e9d103f3c406#0 built - pin=built -
 pt-5bbcc790c6add5fb#0 built - pin=built -
 pt-5bbe7bd622e6d005#0 built - pin=built -
 pt-5bdfce33b0ed979e#0 built sampled pin=built owed=PinRetry
@@ -610,14 +610,14 @@ pt-5ca24ff7c4c05a5f#0 built - pin=built -
 pt-5cba2cbe32c758ab#0 built sampled pin=built owed=TraceContraction
 pt-5cc4002800e6d56e#0 built - pin=built -
 pt-5cf91e8f136cce51#0 built - pin=built -
-pt-5d15dafa28871b8e#0 built truth pin=built - differs=1e-5
+pt-5d15dafa28871b8e#0 built truth pin=built -
 pt-5d578ac950ea2747#0 built - pin=refused -
 pt-5d635b76f3c4aa15#0 built sampled pin=built owed=RibTrace
 pt-5d83d6a35986c1fb#0 built - pin=built -
-pt-5dc59f2019e81603#0 built truth pin=built - differs=1e-5
+pt-5dc59f2019e81603#0 built truth pin=built -
 pt-5dd9286d12aa2c90#0 built sampled pin=built owed=VanishingNet
 pt-5df98a5412a299e9#0 built - pin=refused -
-pt-5dfe25dc6faa0d9b#0 built truth pin=built - differs=1e-4
+pt-5dfe25dc6faa0d9b#0 built truth pin=built -
 pt-5e071a97f085fdbe#0 built - pin=built -
 pt-5e11902568b56bd2#0 built sampled pin=built owed=RailEnd
 pt-5e8d429cd5b58b56#0 built - pin=built -
@@ -660,11 +660,11 @@ pt-6386c742fdf3d780#0 built - pin=built -
 pt-63936ff742666b68#0 built - pin=built -
 pt-63b3a26ffac56e55#0 built sampled pin=built owed=TraceContraction
 pt-63c65455e70ebc7e#0 built - pin=built -
-pt-63c9730d5caefe57#0 built truth pin=built - differs=1e-6
+pt-63c9730d5caefe57#0 built truth pin=built -
 pt-63e1ba784c0bce65#0 built sampled pin=built owed=RibTangentEnd
 pt-6400d41748114592#0 built - pin=built -
 pt-641ebe9be4ffa493#0 built sampled pin=built owed=TraceContraction
-pt-6431e16cd9777ac8#0 built truth pin=built - differs=1e-6
+pt-6431e16cd9777ac8#0 built truth pin=built -
 pt-64d300740cfa1179#0 refused - pin=built blend_too_large
 pt-64fce2926517c4a2#0 built - pin=built -
 pt-650647f8ed16b745#0 built - pin=built -
@@ -713,7 +713,7 @@ pt-6bddaf1d25c55e96#0 built - pin=built -
 pt-6c0590a1e7b226b8#0 refused - pin=input blend_too_large
 pt-6c1f95225a6ddd57#0 built - pin=built -
 pt-6c2f43ca0478b1af#0 built - pin=built -
-pt-6c2faaae7cefacf8#0 built - pin=refused -
+pt-6c2faaae7cefacf8#0 built - pin=built -
 pt-6c4d2a25c66ee95b#0 built MISSED pin=refused owed=PinRetry
 pt-6c560c83b33050e3#0 built sampled pin=built owed=RibTrace
 pt-6c59e27128ef5c82#0 built - pin=built -
@@ -942,7 +942,7 @@ pt-8d93a82a4c1a99ea#0 built - pin=built -
 pt-8da7d52ba470a619#0 built MISSED pin=refused owed=PinRetry
 pt-8dd1bd0e2ffe74cf#0 built - pin=built -
 pt-8dea50fa422995ed#0 built - pin=built -
-pt-8e59ee54fac3b9e7#0 built - pin=refused -
+pt-8e59ee54fac3b9e7#0 built - pin=built -
 pt-8ea88a463935eb56#0 built - pin=built -
 pt-8f24dc090a761bd9#0 built sampled pin=built owed=RibTrace
 pt-8f256fb219f83d7b#0 built - pin=built -
@@ -971,7 +971,7 @@ pt-9332d5e1cef00153#0 built - pin=built -
 pt-93414cfccd70516c#0 built - pin=built -
 pt-934c89221ac0d3a9#0 built - pin=built -
 pt-935cc54abb8b0857#0 built - pin=built -
-pt-93bc1bbe5cfcc755#0 built - pin=refused -
+pt-93bc1bbe5cfcc755#0 built - pin=built -
 pt-93c8cb20ea20bcd1#0 built sampled pin=built owed=ChamferAlong differs=1e-3
 pt-93fc87e4bfd7c7e7#0 built sampled pin=built owed=RailBand
 pt-940c46a7b9dee13d#0 built sampled pin=built owed=RibTangentEnd
@@ -1096,7 +1096,7 @@ pt-a341683de2f5d2c6#0 built - pin=built -
 pt-a34eb621bfabe719#0 built - pin=built -
 pt-a37019661c648cfa#0 built - pin=built -
 pt-a372699bc0ab6b8a#0 refused - pin=refused blend_too_large
-pt-a3c4a19f5471b367#0 built truth pin=built - differs=1e-4
+pt-a3c4a19f5471b367#0 built truth pin=built -
 pt-a3ca5c9db72efdf6#0 built - pin=built -
 pt-a4019bc1b50160b4#0 built - pin=built -
 pt-a41d5b055c5e23b7#0 built sampled pin=built owed=TraceContraction
@@ -1104,7 +1104,7 @@ pt-a4225732fc124464#0 built sampled pin=built owed=RibTrace
 pt-a424ae5842aa9378#0 built sampled pin=built owed=RollSections
 pt-a438e355a1ba8db8#0 built - pin=built -
 pt-a459539d72a53224#0 built - pin=built -
-pt-a49c343304c7d40f#0 built truth pin=built - differs=1e-6
+pt-a49c343304c7d40f#0 built truth pin=built -
 pt-a4bdac4f5baaaffd#0 built - pin=built -
 pt-a500ac5957bc41c8#0 built - pin=built -
 pt-a51cae6371a54391#0 built - pin=built -
@@ -1144,7 +1144,7 @@ pt-aa3ff17e72aba38a#0 refused - pin=refused blend_too_large
 pt-aa8042faa906f732#0 built - pin=built -
 pt-aa90e47d52ca1a2a#0 built sampled pin=built owed=RailBand
 pt-aa93a83b26358649#0 built - pin=built -
-pt-aac9a175300f2db0#0 built truth pin=built - differs=1e-5
+pt-aac9a175300f2db0#0 built truth pin=built -
 pt-ab10f2c187e98a2c#0 built sampled pin=built owed=RibTrace
 pt-ab51d64378bb9f2a#0 refused - pin=refused geom_past_side_edge fits 1.7800397
 pt-ab71f1360a99a6cb#0 built - pin=built -
@@ -1235,7 +1235,7 @@ pt-b6f3c8c384eb5a87#0 built sampled pin=built owed=EndBallGrown
 pt-b709bf2f421e8bf0#0 built - pin=built -
 pt-b7591e77c1de2f90#0 built sampled pin=built owed=RailBand
 pt-b761e6b2a1b50843#0 built - pin=built -
-pt-b77293b139cc8232#0 built truth pin=built - differs=1e-4
+pt-b77293b139cc8232#0 built truth pin=built -
 pt-b7840156657301bd#0 built - pin=built -
 pt-b7da6e164bf8172e#0 built - pin=built - differs=1e-6
 pt-b7f17cf524f4aa49#0 built - pin=built -
@@ -1261,7 +1261,7 @@ pt-ba89b862164af82f#0 built - pin=refused -
 pt-bab5ba7e466b1415#0 built sampled pin=built owed=RibTrace
 pt-baba5fd72096d235#0 refused - pin=refused blend_breaks_through
 pt-bac5d6e398b3ce20#0 built sampled pin=built owed=RibTrace
-pt-bac8e6ead49a6121#0 built sampled pin=built owed=ChamferAlong differs=1e-3
+pt-bac8e6ead49a6121#0 built sampled pin=built owed=ChamferAlong differs=1e-6
 pt-badcaf29a00188c4#0 built sampled pin=built owed=RibTangentEnd
 pt-bb22e7451faf2132#0 built - pin=built -
 pt-bb259223c077cc13#0 built - pin=built -
@@ -1291,7 +1291,7 @@ pt-bf1ccae7f3105dc5#0 built sampled pin=built owed=TraceContraction
 pt-bf221de080bcbdd0#0 built sampled pin=built owed=RibTrace
 pt-bf28a349139807e7#0 refused - pin=refused blend_too_large
 pt-bf895c10384a6910#0 built - pin=built -
-pt-bff6e1ecb2035e58#0 built truth pin=built - differs=1e-4
+pt-bff6e1ecb2035e58#0 built truth pin=built -
 pt-c002da4272df07ed#0 built - pin=built -
 pt-c059b475c0e49685#0 built - pin=built -
 pt-c08db418cedf272e#0 built - pin=built -
@@ -1306,7 +1306,7 @@ pt-c21ff2129db87dd2#0 built - pin=built -
 pt-c244bcd72e2105d1#0 built - pin=refused -
 pt-c24b6e4e6c03f2d6#0 built - pin=built -
 pt-c279d2446506f02f#0 built - pin=built -
-pt-c2bd95e317396dbc#0 refused - pin=refused blend_too_large
+pt-c2bd95e317396dbc#0 refused - pin=built blend_too_large
 pt-c2cf0262be20a82e#0 built - pin=built -
 pt-c2e712175365dd8c#0 built - pin=built -
 pt-c30576cb08a6517b#0 built - pin=built -
@@ -1332,7 +1332,7 @@ pt-c64c95fde26d3666#0 built - pin=built -
 pt-c6f42624d71a60fb#0 built - pin=built -
 pt-c6f8883763eb7373#0 built - pin=built -
 pt-c7043c1f0e5b5b39#0 refused - pin=refused blend_too_large
-pt-c716dcd61cbb66cb#0 built - pin=refused -
+pt-c716dcd61cbb66cb#0 built - pin=built -
 pt-c733b4cbbd481001#0 built - pin=built -
 pt-c74a6bf134757d2c#0 built - pin=built -
 pt-c785bce9b2e1b811#0 built - pin=built -
@@ -1696,7 +1696,7 @@ pt-fb315feef96198d4#0 built truth pin=built - differs=1e-5
 pt-fb69463afbda2034#0 built sampled pin=built owed=NetSpanFloor
 pt-fb729a08c124caea#0 built - pin=built -
 pt-fb7b23a2da336575#0 built - pin=built -
-pt-fb8155277699ed74#0 built truth pin=built - differs=1e-5
+pt-fb8155277699ed74#0 built truth pin=built -
 pt-fb9bde4dbf17b5ca#0 refused - pin=refused trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-fbb3186662528427#0 built sampled pin=built owed=RailMeetings
 pt-fbe69ad345642ae9#0 built - pin=built -

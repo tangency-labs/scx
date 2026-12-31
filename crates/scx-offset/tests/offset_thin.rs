@@ -322,7 +322,7 @@ fn a_pin_on_an_open_face_keeps_the_walls_refusal() {
 
 /// A neck lofted through circles `(z, r)`, a section of them each, on a cylinder `r 6`, `h 10`.
 fn neck_on_cylinder(secs: &[(f64, f64)]) -> Brep {
-    use scx_make::loft::{Loft, Section, loft};
+    use scx_make::loft::{Loft, LoftRules, Section, loft};
     use scx_num::frame::Sense;
     use scx_num::vector2d::Point2;
     use scx_planar::Segment;
@@ -335,7 +335,9 @@ fn neck_on_cylinder(secs: &[(f64, f64)]) -> Brep {
             )
         })
         .collect();
-    let neck = with_cx(|cx| loft(&secs, &Loft::new(), cx)).unwrap().body;
+    let neck = with_cx(|cx| loft(&secs, &Loft::new(LoftRules::as_saved()), cx))
+        .unwrap()
+        .body;
     op(&cyl([0.0; 3], 6.0, 10.0), &neck, BooleanOp::Union)
 }
 

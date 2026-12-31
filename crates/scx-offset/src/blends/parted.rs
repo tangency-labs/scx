@@ -16,13 +16,17 @@
 //! cross. Any other is refused, [`BlendWhy::Supports`]. So are a support in pieces on nets, which are
 //! no one record, and faces at one height that no edge joins: the faces beside a slot are two
 //! supports, not one.
+//!
+//! **Two rounds in an S.** A round that runs smoothly into the next one, with no wall between them, has no
+//! edge to go back to either, and stays the same way: where it comes to rest is read in the section of
+//! both ([`in_an_s`], [`scx_local::s_joint`]), and a wall may open between them.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, Entity, Face, FaceId};
-use scx_local::Offsetting;
+use scx_brep::{Brep, EdgeId, Entity, Face, FaceId};
+use scx_local::{LocalError, Meter, NoRoll, Offsetting, Opening, Rolled, SJoint};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
@@ -504,6 +508,174 @@ fn rolled(
         .ok_or_else(|| bad(BlendWhy::Size))
 }
 
+/// The S that the round `f` on the supports `on` makes with one of them, with the other, its flat;
+/// `None` where neither is a round it runs into ([`scx_local::s_joint`]).
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+pub(super) fn s_of(
+    body: &Brep,
+    f: FaceId,
+    on: [FaceId; 2],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(SJoint, FaceId)>, OffsetError> {
+    let before = budget.used();
+    let mut found = Ok(None);
+    for (far, flat) in [(on[0], on[1]), (on[1], on[0])] {
+        found = scx_local::s_joint(body, f, far, &mut Meter::new(budget, cx.stop))
+            .map(|s| s.map(|s| (s, flat)));
+        if !matches!(found, Ok(None)) {
+            break;
+        }
+    }
+    // (a look that ended early is noted too)
+    cx.scratch.note_charged(budget.used() - before);
+    found.map_err(OffsetError::of_read)
+}
+
+/// `body` with its nets read as the planes and rounds they are ([`scx_boolean::with_rounds`]), where a net
+/// beside one of the faces `asked`, or one of them itself, makes an S with the round it runs into: what is
+/// made there is the same as on those. `None` where there is none, or geometry promotion is off.
+///
+/// perf: a step for each use of an asked face and of a net beside it; then the reading of the body.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]; those of the reading.
+pub(crate) fn read_in_s(
+    body: &Brep,
+    asked: impl Iterator<Item = FaceId>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    if !cx.promotes() {
+        return Ok(None);
+    }
+    // all of it noted, what the reading of the body charges too
+    cx.counted(|cx| {
+        let before = budget.used();
+        let made = nets_in_s(body, asked, budget, cx);
+        (made, budget.used() - before)
+    })
+}
+
+/// [`read_in_s`], with geometry promotion on.
+fn nets_in_s(
+    body: &Brep,
+    asked: impl Iterator<Item = FaceId>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    let surface = |f: FaceId| body.face(f).map(Face::surface);
+    let curved = |f: FaceId| {
+        matches!(
+            surface(f),
+            Some(Surface::Cylinder(_) | Surface::Torus(_) | Surface::Nurbs(_))
+        )
+    };
+    let net = |f| matches!(surface(f), Some(Surface::Nurbs(_)));
+    // each round beside an asked face with a round beside it, one of the two a net; an asked round stands
+    // in the asked face's place too
+    let mut pairs: BTreeSet<[FaceId; 3]> = BTreeSet::new();
+    let pay = |edge, budget: &mut Budget, cx: &mut Cx<'_>| {
+        (0..scx_local::edge_look(edge)).try_for_each(|_| step(budget, cx))
+    };
+    for flat in asked {
+        // one walk round each round, however many edges it shares with the flat
+        let mut walked: BTreeSet<FaceId> = BTreeSet::new();
+        if curved(flat) {
+            for v in body.face(flat).into_iter().flat_map(Face::uses) {
+                pay(v.edge(), budget, cx)?;
+                for far in v.edge().fins().map(|n| n.face) {
+                    if far != flat && curved(far) && (net(flat) || net(far)) {
+                        pairs.insert([flat, flat, far]);
+                    }
+                }
+            }
+        }
+        for u in body.face(flat).into_iter().flat_map(Face::uses) {
+            pay(u.edge(), budget, cx)?;
+            for r in u.edge().fins().map(|n| n.face) {
+                if r == flat || !curved(r) || !walked.insert(r) {
+                    continue;
+                }
+                for v in body.face(r).into_iter().flat_map(Face::uses) {
+                    pay(v.edge(), budget, cx)?;
+                    for far in v.edge().fins().map(|n| n.face) {
+                        if far != r && far != flat && curved(far) && (net(r) || net(far)) {
+                            pairs.insert([flat, r, far]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return Ok(None);
+    }
+    let rounds: BTreeSet<FaceId> = pairs.iter().flat_map(|p| [p[1], p[2]]).collect();
+    let proofs = cx.settings.proofs;
+    let read =
+        scx_boolean::with_rounds(body, &rounds, cx.doc, proofs, budget, cx.stop).map_err(|e| {
+            match e {
+                scx_boolean::BooleanError::Cancelled => OffsetError::Stopped,
+                e => OffsetError::of_read(LocalError::Boolean(e)),
+            }
+        })?;
+    let Some(read) = read else {
+        return Ok(None);
+    };
+    for [flat, r, far] in pairs {
+        if let Some((s, _)) = s_of(&read, r, [far, far], budget, cx)?
+            && (flat == r || read.face(flat).is_some_and(|f| s.rests_on(f).is_some()))
+        {
+            return Ok(Some(read));
+        }
+    }
+    Ok(None)
+}
+
+/// The round `s` where it comes to rest beside the round it runs into in an S, and the wall that opens
+/// between them; `None` where it runs into none.
+///
+/// # Errors
+///
+/// [`BlendWhy::WhichHolds`]; [`BlendWhy::Size`] where the flats close up on the rounds; [`BlendWhy::PastEnd`]
+/// where the joint would run off the far one; [`BlendWhy::InDoubt`] where rounding hides whether a wall opens; [`BlendWhy::Supports`] where the section is not read, or one of
+/// the two rounds rests on something else beside the other along their joint; stopped or exhausted.
+fn in_an_s(
+    body: &Brep,
+    s: &Stays,
+    (stays, asked): (&BTreeMap<FaceId, [FaceId; 2]>, &BTreeMap<FaceId, Length>),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Rolled>, OffsetError> {
+    let Some((joint, flat)) = s_of(body, s.face, s.on, budget, cx)? else {
+        return Ok(None);
+    };
+    let bad = |why| Err(unsupported(s.face, why));
+    if by(asked, joint.far()) != 0.0 {
+        return bad(BlendWhy::WhichHolds);
+    }
+    if !joint.free(body, flat, |g| by(asked, g) == by(asked, flat)) {
+        return bad(BlendWhy::Supports);
+    }
+    // the far round's own flat, where that round stays too
+    let on = stays.get(&joint.far()).copied();
+    let beyond = on.and_then(|on| on.into_iter().find(|&g| g != s.face));
+    let beyond = beyond.map(|g| (g, by(asked, g)));
+    match joint.rolled(body, (flat, by(asked, flat)), s.to, beyond) {
+        Ok(made) => Ok(Some(made)),
+        Err(NoRoll::WhichHolds) => bad(BlendWhy::WhichHolds),
+        Err(NoRoll::UsedUp) => bad(BlendWhy::Size),
+        Err(NoRoll::PastEnd) => bad(BlendWhy::PastEnd),
+        Err(NoRoll::InDoubt) => bad(BlendWhy::InDoubt),
+        Err(NoRoll::Unread | NoRoll::Shared) => bad(BlendWhy::Supports),
+    }
+}
+
 /// Where two lines cross, each by its unit normal and its height along it; `None` for lines less than
 /// the pin's 2 degree tangency from parallel, as two supports are that no round lies between.
 fn crossing([([a1, b1], h1), ([a2, b2], h2)]: [([f64; 2], f64); 2]) -> Option<[f64; 2]> {
@@ -647,11 +819,23 @@ pub(super) fn put_on(
 ) -> Result<Put, OffsetError> {
     let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
     let mut with: Vec<(FaceId, Surface)> = Vec::new();
+    let mut walls: BTreeMap<EdgeId, Opening> = BTreeMap::new();
     let mut moved: BTreeMap<FaceId, Length> = BTreeMap::new();
     // each round, a piece it is made on, and all the pieces of that support
     let mut on_pieces: Vec<(FaceId, FaceId, Vec<FaceId>)> = Vec::new();
+    let mut supports: BTreeMap<FaceId, [FaceId; 2]> = BTreeMap::new();
     for s in stays {
-        with.push((s.face, rolled(body, s, &asked, budget, cx)?));
+        step(budget, cx)?;
+        supports.insert(s.face, s.on);
+    }
+    for s in stays {
+        let new = if let Some(made) = in_an_s(body, s, (&supports, &asked), budget, cx)? {
+            walls.extend(made.walls);
+            made.surface
+        } else {
+            rolled(body, s, &asked, budget, cx)?
+        };
+        with.push((s.face, new));
         for on in s.on {
             let d = Length::from_mm(by(&asked, on));
             let all = pieces(body, on, &asked, budget, cx)?
@@ -685,8 +869,8 @@ pub(super) fn put_on(
         budget,
         cx,
         |cx| {
-            let faces = Offsetting::Faces;
-            scx_local::replace_faces_opened(body, &with, (given, records), known, images, faces, cx)
+            let how = (Offsetting::Faces, walls);
+            scx_local::replace_faces_walled(body, &with, (given, records), known, images, how, cx)
         },
         |d| Some(&d.report),
     )?

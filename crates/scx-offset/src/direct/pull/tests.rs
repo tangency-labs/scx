@@ -378,3 +378,53 @@ fn an_offset_that_misses_tells_its_look_for_nets_once() {
     assert!(told > look.used(), "{told}");
     assert_eq!(told, charged);
 }
+
+/// A tapered top between walls that are nets, moved past where they meet: the report says all that was
+/// charged, the reading of the nets, the search of what closes and the putting back with it.
+#[test]
+fn a_top_closed_between_nets_tells_the_work_of_the_nets() {
+    let ring = |a: f64, z: f64| {
+        [(a, a), (10. - a, a), (10. - a, 10. - a), (a, 10. - a)].map(|(x, y)| Point3::new(x, y, z))
+    };
+    let points = [ring(0., 0.), ring(3., 6.)].concat();
+    let faces = [
+        vec![3, 2, 1, 0],
+        vec![4, 5, 6, 7],
+        vec![0, 1, 5, 4],
+        vec![1, 2, 6, 5],
+        vec![2, 3, 7, 6],
+        vec![3, 0, 4, 7],
+    ];
+    let doc = Document::default();
+    let mut own = PlainCx::new();
+    let flat = scx_make::polyhedron(&points, &faces, &mut own.cx(&doc))
+        .unwrap()
+        .body;
+    let nets = scx_bodyq::nurbs_twin(&flat, &[]).unwrap().body;
+    let top = |f: &Face<'_>| f.uses().all(|u| u.start().point().z > 5.);
+    let top = nets.faces().find(top).unwrap().id();
+    let request = Request::Motion(Motion::Offset(Length::from_mm(5.)));
+    let mut edit = PlainCx::new();
+    let made = closed(&nets, &[top], request, &mut edit.cx(&doc))
+        .unwrap()
+        .unwrap();
+    let said = &made.report;
+    assert_eq!(said.work, edit.charged());
+    let mut edit = PlainCx::new();
+    let made = super::super::bare(&nets, &[top], request, &mut edit.cx(&doc)).unwrap();
+    let said = &made.report;
+    assert_eq!(said.work, edit.charged());
+    // A grant that runs out in the reading, or in the edit after it, is exhausted as such.
+    for grant in [1, said.work / 2] {
+        let mut edit = PlainCx::with_budget(grant);
+        let short = super::super::bare(&nets, &[top], request, &mut edit.cx(&doc)).unwrap_err();
+        let kind = ErrorKind::Exhausted;
+        assert_eq!(short.kind(), kind, "{grant}: {short:?}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    let (settings, mut scratch) = (Settings::new(), scx_brep::op::Scratch::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let stopped = super::super::bare(&nets, &[top], request, &mut cx);
+    assert!(matches!(stopped, Err(OffsetError::Stopped)));
+}

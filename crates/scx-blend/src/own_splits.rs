@@ -75,18 +75,20 @@ use scx_brep::op::{Cx, NotHonoured, Proofs, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
 use scx_curve::circle_gap::one_circle;
 use scx_curve::{Circle, Curve};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_surface::Surface;
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
+use scx_surface::{Surface, SurfaceError};
 
 use crate::corner::{BlendOptions, EdgeExtension, EdgeTurn, SetBack};
+use crate::flat::Halt;
 use crate::plan::BlendAsk;
 use crate::{Chamfer, InsertError, Size};
 
@@ -645,6 +647,38 @@ pub(crate) fn side_alike(
 /// its points from the net's ([`scx_surface::Procedural::net_pad`], 0 for a blend's placed
 /// net) added to the bound. Any other kind, and a net that states an estimate: `None`.
 pub(crate) fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> {
+    lies_on_by(f, to, &mut Budget::new(BUDGET), cx).ok()?
+}
+
+/// [`lies_on`] on the caller's `budget`: a reading that ends for want of it, or at a stop, is no answer.
+///
+/// # Errors
+///
+/// [`Halt`].
+pub(crate) fn lies_on_by(
+    f: Face<'_>,
+    to: &Surface,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Length>, Halt> {
+    let mut halt = None;
+    let bound = lies_on_or(f, to, budget, &mut halt, cx);
+    halt.map_or(Ok(bound), Err)
+}
+
+/// [`lies_on_by`], what ended it in `halt`.
+fn lies_on_or(
+    f: Face<'_>,
+    to: &Surface,
+    budget: &mut Budget,
+    halt: &mut Option<Halt>,
+    cx: &Cx<'_>,
+) -> Option<Length> {
+    let mut read = |e: &SurfaceError| match e {
+        SurfaceError::Exhausted(e) => *halt = Some(Halt::Exhausted(*e)),
+        SurfaceError::Stopped => *halt = Some(Halt::Stopped),
+        _ => {}
+    };
     let kind = Analytic::of(to)?;
     let region = f.uv_box()?;
     let (whole, pad) = match f.surface() {
@@ -663,8 +697,9 @@ pub(crate) fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> 
         return None;
     };
     let tol = Accuracy::new(cx.doc.resolution().approx())?;
-    let mut budget = Budget::new(BUDGET);
-    let Proof::Proved { bound } = on_analytic(&piece, &kind, tol, &mut budget, cx.stop).ok()?
+    let Proof::Proved { bound } = on_analytic(&piece, &kind, tol, budget, cx.stop)
+        .inspect_err(&mut read)
+        .ok()?
     else {
         return None;
     };
@@ -675,7 +710,8 @@ pub(crate) fn lies_on(f: Face<'_>, to: &Surface, cx: &Cx<'_>) -> Option<Length> 
     };
     let (mid, side) = (region.evaluate(0.5, 0.5), [Approach::Above; 2]);
     let foot = to
-        .invert(f.surface().point(mid), None, None, &mut budget, cx.stop)
+        .invert(f.surface().point(mid), None, None, budget, cx.stop)
+        .inspect_err(&mut read)
         .ok()?;
     let (n, m) = (
         f.surface().normal(mid, side)?,
@@ -695,6 +731,41 @@ pub(crate) fn put(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Option<()> {
+    put_by(draft, face, (surface, *bound), budget, cx).ok()?
+}
+
+/// [`put`], what ended it for want of `budget` or at a stop told.
+///
+/// # Errors
+///
+/// [`Halt`].
+pub(crate) fn put_by(
+    draft: &mut Draft,
+    face: FaceId,
+    cover: (&Surface, Length),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<()>, Halt> {
+    let mut halt = None;
+    let done = put_or(draft, face, cover, budget, &mut halt, cx);
+    halt.map_or(Ok(done), Err)
+}
+
+/// [`put_by`], what ended it in `halt`.
+fn put_or(
+    draft: &mut Draft,
+    face: FaceId,
+    (surface, bound): (&Surface, Length),
+    budget: &mut Budget,
+    halt: &mut Option<Halt>,
+    cx: &Cx<'_>,
+) -> Option<()> {
+    let limit = budget.limit();
+    let mut read = |e: &scx_brep::PcurveWriteError| match e.kind() {
+        ErrorKind::Exhausted => *halt = Some(Halt::Exhausted(Exhausted { limit })),
+        ErrorKind::Cancelled => *halt = Some(Halt::Stopped),
+        _ => {}
+    };
     let edges: BTreeSet<EdgeId> = draft
         .face(face)?
         .uses()
@@ -703,7 +774,7 @@ pub(crate) fn put(
     for e in edges {
         let geom = draft.edge_mut(e)?;
         if let Some(rec) = &geom.accuracy {
-            geom.accuracy = Some(Arc::new(farther(rec, *bound)?));
+            geom.accuracy = Some(Arc::new(farther(rec, bound)?));
         }
     }
     draft.edit_face(face, |rec| rec.surface = surface.clone())?;
@@ -715,6 +786,7 @@ pub(crate) fn put(
     let gaps: Vec<(EdgeId, f64)> = if matches!(surface, Surface::Nurbs(_)) {
         let fitted = draft
             .write_pcurves_fitting(face, cx.doc, Proofs::Prove, budget, cx.stop)
+            .inspect_err(&mut read)
             .ok()?;
         // no pcurve whose gap is an estimate, and no edge's accuracy lowered
         if fitted
@@ -727,6 +799,7 @@ pub(crate) fn put(
     } else {
         draft
             .write_pcurves_projecting(face, cx.doc, res.approx(), budget, cx.stop)
+            .inspect_err(&mut read)
             .ok()?
             .iter()
             .map(|p| (p.edge, p.gap.upper()))

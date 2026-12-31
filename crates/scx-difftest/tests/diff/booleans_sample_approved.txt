@@ -88,6 +88,8 @@ booleans/3671-intersect-tool-in-top-face-beside-rib#6 built truth+pin pin=built
 booleans/3702-board-in-cavity-of-filleted-rim-case#7 built pin pin=built
 booleans/3703-two-face-extrudes-join-keep-the-step#6 built truth+pin pin=built
 booleans/3729-extrude-to-point-on-step-edge#6 built truth+pin pin=built
+booleans/38456-ball-in-a-coil-that-touches-it-shared#0 built sampled owed=TracedSpan pin=refused
+booleans/38456-ball-in-a-coil-that-touches-it-shared#1 built sampled owed=TracedSpan pin=refused
 booleans/3850-cross-cut-touching-round-side#6 built truth+pin pin=built
 booleans/3850-hole-through-wall-after-cross-cut#6 built truth+pin pin=built
 booleans/3968-hole-as-wide-as-a-cones-top#6 built sampled owed=NurbsEdgeFoot pin=built

@@ -13,7 +13,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Made, Span, Turn, block, cylinder, extrude, polyhedron, revolve, sphere, torus};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -383,7 +383,7 @@ fn a_box_a_hair_inside_a_twisted_legs_foot_takes_the_wedge() {
         Section::new(at(10.0), outline(&foot)),
         Section::new(at(30.0), outline(&top)),
     ];
-    let leg = made(|cx| loft(&sections, &Loft::default(), cx));
+    let leg = made(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx));
     let base = prism(&base, 0.0, 10.0);
     let body = under(Proofs::Prove, |cx| boolean(&base, &leg, Union, cx))
         .unwrap()

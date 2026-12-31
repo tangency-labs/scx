@@ -9,7 +9,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Findings, Scope, Undecided, Why};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{sin_cos, tan};
@@ -113,7 +113,9 @@ fn a_cut_a_hair_off_a_body_edge_below_a_twisted_wall() {
             Section::new(at([0.0, 0.0, 50.0]), polygon(&low)),
             Section::new(at([0.0, 0.0, 80.0]), polygon(&high)),
         ];
-        let leg = loft(&sections, &Loft::new(), cx).unwrap().body;
+        let leg = loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body;
         boolean(&block, &leg, BooleanOp::Union, cx).unwrap().body
     });
     let before = 1947.25 * 50.0 + 47.0 * 21.0 * 30.0 * (2.0 + ca) / 3.0;

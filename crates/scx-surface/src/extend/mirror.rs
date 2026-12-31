@@ -48,9 +48,12 @@
 use core::cmp::Ordering;
 use std::sync::Arc;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 use scx_nurbs_surface::{
     Across, AcrossError, Boundary, ExactContinuity, Growth, NurbsSurface, ParamAxis, SideExtension,
     SideRows,
@@ -81,6 +84,9 @@ const BISECTIONS: usize = 60;
 /// An extension made: its surface (none where its net overflowed) and the construction's
 /// rounding bound (infinite: none).
 type Made<S = SideExtension> = (Option<S>, f64);
+
+/// Makes the extension an ask gives, on the budget given.
+type Makes<'a, S> = &'a dyn Fn(f64, &mut Budget) -> Result<Option<Made<S>>>;
 
 /// An ask made: the ask, its extension and its length (none: not measured).
 type Asked<S = SideExtension> = (f64, Made<S>, Option<Across>);
@@ -154,18 +160,46 @@ fn reaches(b: Option<&Across>, extension: f64, d: f64) -> bool {
 /// The side's least step made and measured is proved past `d` (the pin's `below_least_step`
 /// with `below_resolution`).
 fn below_least_step<S>(
-    made: &dyn Fn(f64) -> Result<Option<Made<S>>>,
+    made: Makes<'_, S>,
     across: &dyn Fn(&Made<S>) -> Result<Option<Across>>,
     least: f64,
     d: f64,
+    budget: &mut Budget,
 ) -> Result<bool> {
-    Ok(match made(least)? {
+    Ok(match made(least, budget)? {
         Some(s) => matches!(says(across(&s)?.as_ref(), s.1, d), Says::Past(_)),
         None => false,
     })
 }
 
+/// How many times as far as at its last speed an extension is taken to run in the rest of a
+/// bracket ([`out_of_reach`]). Towards a place a round's ball stops at, a foot's speed may grow
+/// without end. Where it is `x^(p - 1)` itself, `x` the parameter left, the length left is `1 / p` times
+/// the speed by `x`: a fold has `p = 1/2`, and this holds down to `p = 1/8`. Of any other speed it is an
+/// estimate: how fast it grows at the end says nothing of the way there. So it only refuses.
+const RUSH: f64 = 8.0;
+
+/// How fast the length runs, where a longer ask runs on from a shorter one, the same surface (a
+/// blend's spine; a mirror's rows change with the ask).
+struct RunsOn<'a> {
+    /// At the side.
+    side: f64,
+    /// At the end of an ask, read without making it (`None`: nothing there).
+    at: &'a dyn Fn(f64, &mut Budget) -> Result<Option<f64>>,
+}
+
+/// Whether no ask less than `left` past one that ran `ran` is taken to reach `d`, the end of that one
+/// running at `speed` ([`RUSH`]; an estimate, of a refusal only).
+fn out_of_reach(ran: f64, speed: f64, left: f64, d: f64) -> bool {
+    ran + RUSH * speed * left < d
+}
+
 /// The extension parameter solved for the distance `d` (module docs; the pin's `solve`).
+///
+/// `runs` is given where a longer ask runs on from a shorter one. The first ask is then the one that
+/// goes `d` at the side's speed, as the pin's (`ask_at_speed`), the least step is not made first where
+/// it is [`out_of_reach`] (an ask that comes down to it and is past `d` is refused all the same), and a search for the longest ask that works ends once the rest of its
+/// bracket is: read from the speed at an ask's end before the ask is made, and from its length after.
 ///
 /// # Errors
 ///
@@ -174,13 +208,16 @@ fn below_least_step<S>(
 /// construction and the measure.
 #[allow(clippy::too_many_lines)]
 fn solve<S>(
-    made: &dyn Fn(f64) -> Result<Option<Made<S>>>,
+    made: Makes<'_, S>,
     across: &dyn Fn(&Made<S>) -> Result<Option<Across>>,
+    runs: Option<&RunsOn<'_>>,
     least: f64,
     range: f64,
     d: f64,
+    budget: &mut Budget,
 ) -> Result<(Made<S>, Across)> {
-    if below_least_step(made, across, least, d)? {
+    let far = runs.is_some_and(|r| out_of_reach(0.0, r.side, least, d));
+    if !far && below_least_step(made, across, least, d, budget)? {
         return Err(SurfaceError::BelowLeastStep { distance: d });
     }
     let finish = |s: Made<S>, b: Option<Across>| -> Result<(Made<S>, Across)> {
@@ -189,21 +226,26 @@ fn solve<S>(
         })?;
         Ok((s, b))
     };
-    // the first ask: the parameter range times d over the source's length across it
-    let mut ask = match made(range)? {
-        Some(s) => {
-            let l = across(&s)?.map_or(0.0, |b| b.mid());
-            if l > 0.0 && l.is_finite() {
-                (range * d / l).max(least)
-            } else {
-                range
-            }
+    // the first ask: the parameter range times d over the source's length across it, or at the
+    // side's speed
+    let at_speed = runs
+        .map(|r| d / r.side)
+        .filter(|e| e.is_finite() && *e > 0.0);
+    let mut ask = if let Some(e) = at_speed {
+        e.max(least)
+    } else if let Some(s) = made(range, budget)? {
+        let l = across(&s)?.map_or(0.0, |b| b.mid());
+        if l > 0.0 && l.is_finite() {
+            (range * d / l).max(least)
+        } else {
+            range
         }
-        None => range,
+    } else {
+        range
     };
     // the longest ask below `e` measured to the stop at its own length, by halving, stopping
     // at one that reaches d: its ask, its length's lower end and its middle
-    let longest_workable = |e: f64| -> Result<Option<(f64, f64, f64)>> {
+    let longest_workable = |e: f64, budget: &mut Budget| -> Result<Option<(f64, f64, f64)>> {
         let (mut lo, mut hi) = (0.0_f64, e);
         let mut found = None;
         for _ in 0..BISECTIONS {
@@ -211,9 +253,12 @@ fn solve<S>(
             if !(m > lo && m < hi) {
                 break;
             }
-            let at = match made(m)? {
+            let at = match made(m, budget)? {
                 Some(s) => {
                     let b = across(&s)?;
+                    if m <= least && matches!(says(b.as_ref(), s.1, d), Says::Past(_)) {
+                        return Err(SurfaceError::BelowLeastStep { distance: d });
+                    }
                     workable(b.as_ref(), s.1).map(|l| (l, b.map_or(0.0, |b| b.mid())))
                 }
                 None => None,
@@ -233,9 +278,9 @@ fn solve<S>(
     // the longest ask known to give positive weights, and the shortest known not to
     let (mut good, mut bad) = (0.0_f64, f64::INFINITY);
     // an ask, or the longest positive one below it where its weights are not
-    let mut try_ask = |e: f64| -> Result<Asked<S>> {
+    let mut try_ask = |e: f64, budget: &mut Budget| -> Result<Asked<S>> {
         let e = if e >= bad { 0.5 * (good + bad) } else { e }.max(least);
-        if let Some(s) = made(e)? {
+        if let Some(s) = made(e, budget)? {
             good = good.max(e);
             let b = across(&s)?;
             return Ok((e, s, b));
@@ -247,15 +292,29 @@ fn solve<S>(
             if !(m > lo && m < hi) {
                 break;
             }
-            if made(m)?.is_some() {
+            let speed = match runs {
+                Some(r) => (r.at)(m, budget)?.map(|v| v.max(r.side)),
+                None => None,
+            };
+            if speed.is_some_and(|v| out_of_reach(0.0, v, hi, d)) {
+                return Err(SurfaceError::WeightVanishes { workable: None });
+            }
+            if let Some(s) = made(m, budget)? {
                 lo = m;
+                if let Some(speed) = speed
+                    && let Some(b) = across(&s)?
+                    && out_of_reach(b.upper, speed, hi - m, d)
+                {
+                    let workable = workable(Some(&b), s.1);
+                    return Err(SurfaceError::WeightVanishes { workable });
+                }
             } else {
                 hi = m;
             }
         }
         good = lo;
         bad = hi;
-        let longest = if lo > 0.0 { made(lo)? } else { None };
+        let longest = if lo > 0.0 { made(lo, budget)? } else { None };
         let Some(s) = longest else {
             return Err(SurfaceError::WeightVanishes { workable: None });
         };
@@ -269,9 +328,11 @@ fn solve<S>(
         let mut longest = workable(b.as_ref(), s.1);
         let mut reaching: Option<Asked<S>> = None;
         let mut back = 0.5;
-        for _ in 0..BACK_OFFS {
+        // where the asks run on from one another, those below one short of `d` are shorter still
+        let below = runs.is_some() && longest.is_some() && b.as_ref().is_some_and(|b| b.upper < d);
+        for _ in 0..if below { 0 } else { BACK_OFFS } {
             let ask = (lo * (1.0 - back)).max(least);
-            if let Some(s) = made(ask)? {
+            if let Some(s) = made(ask, budget)? {
                 let b = across(&s)?;
                 if let Some(l) = workable(b.as_ref(), s.1) {
                     longest = Some(longest.map_or(l, |x: f64| x.max(l)));
@@ -291,10 +352,10 @@ fn solve<S>(
             return Ok(r);
         }
         if longest.is_none()
-            && let Some((m, l, _)) = longest_workable(lo)?
+            && let Some((m, l, _)) = longest_workable(lo, budget)?
         {
             if l >= d
-                && let Some(s) = made(m)?
+                && let Some(s) = made(m, budget)?
             {
                 let b = across(&s)?;
                 return Ok((m, s, b));
@@ -305,8 +366,8 @@ fn solve<S>(
     };
     // an ask not measured to the stop: the longest ask below it that is. Reaching d it bounds
     // the bracket from above; short of d the extension is refused naming its distance.
-    let unproved = |e: f64| -> Result<(f64, f64)> {
-        match longest_workable(e)? {
+    let unproved = |e: f64, budget: &mut Budget| -> Result<(f64, f64)> {
+        match longest_workable(e, budget)? {
             Some((m, l, mid)) if l >= d => Ok((m, mid - d)),
             other => Err(SurfaceError::NotExact {
                 workable: other.map(|(_, l, _)| l),
@@ -318,11 +379,15 @@ fn solve<S>(
     let mut reach: Option<f64> = None;
     let mut overshoot = 1e-6;
     for _ in 0..super::BRACKET_TRIES {
-        let (made_ask, s, b) = try_ask(ask)?;
+        let (made_ask, s, b) = try_ask(ask, budget)?;
         ask = made_ask;
         let f = match says(b.as_ref(), s.1, d) {
             Says::Met => return finish(s, b),
-            Says::Past(_) | Says::Unproved if ask <= least && reaches(b.as_ref(), s.1, d) => {
+            // the least step, where it was not made first
+            Says::Past(_) if ask <= least => {
+                return Err(SurfaceError::BelowLeastStep { distance: d });
+            }
+            Says::Unproved if ask <= least && reaches(b.as_ref(), s.1, d) => {
                 return finish(s, b);
             }
             Says::Short(f) => {
@@ -337,7 +402,7 @@ fn solve<S>(
                 f
             }
             Says::Unproved => {
-                let (x, f) = unproved(ask)?;
+                let (x, f) = unproved(ask, budget)?;
                 past = Some((x, f));
                 ask = x;
                 f
@@ -381,7 +446,7 @@ fn solve<S>(
             // meeting d: the net's lengths jump over it
             return Err(SurfaceError::NotExact { workable: reach });
         }
-        let (x, s, b) = try_ask(x)?;
+        let (x, s, b) = try_ask(x, budget)?;
         let (x, f) = match says(b.as_ref(), s.1, d) {
             Says::Met => return finish(s, b),
             Says::Short(f) => {
@@ -390,8 +455,11 @@ fn solve<S>(
                 }
                 (x, f)
             }
+            Says::Past(_) if x <= least => {
+                return Err(SurfaceError::BelowLeastStep { distance: d });
+            }
             Says::Past(f) => (x, f),
-            Says::Unproved => unproved(x)?,
+            Says::Unproved => unproved(x, budget)?,
         };
         if f < 0.0 {
             (lo, flo) = (x, f);
@@ -492,13 +560,30 @@ pub(super) fn by_distance(
     };
     let least = rows.least_step()?;
     let range = rows.range()?;
-    let solved = match solve(&|e| made(false, e), &across, least, range, distance) {
+    let unpaid = &mut Budget::unlimited();
+    let solved = match solve(
+        &|e, _| made(false, e),
+        &across,
+        None,
+        least,
+        range,
+        distance,
+        unpaid,
+    ) {
         // past the rows' reach: the ruled surface itself, or the refusal naming the longer of
         // the two forms' distances
         Err(SurfaceError::NotExact { workable: named })
             if how == ContinueAs::Ruled && rows.has_product_form() =>
         {
-            match solve(&|e| made(true, e), &across, least, range, distance) {
+            match solve(
+                &|e, _| made(true, e),
+                &across,
+                None,
+                least,
+                range,
+                distance,
+                unpaid,
+            ) {
                 Err(SurfaceError::NotExact { workable: reached }) => Err(SurfaceError::NotExact {
                     workable: match (named, reached) {
                         (Some(x), Some(y)) => Some(x.max(y)),
@@ -680,7 +765,8 @@ pub(super) fn natural_turn_refused(
             Err(e) => Err(SurfaceError::AcrossSide(e)),
         }
     };
-    if below_least_step(&made, &across, rows.least_step()?, distance)? {
+    let (least, unpaid) = (rows.least_step()?, &mut Budget::unlimited());
+    if below_least_step(&|e, _| made(e), &across, least, distance, unpaid)? {
         return Err(SurfaceError::BelowLeastStep { distance });
     }
     Err(SurfaceError::OverATurn { workable })
@@ -697,6 +783,10 @@ pub(super) fn natural_turn_refused(
 /// as one whose weights are not positive: the refusal names the longest that does. The
 /// construction's rounding is the pin's `gamma(16)` of the net's size.
 ///
+/// Each ask is a net marched and certified over all it adds, paid for by the caller. Against the
+/// pin: the pin keeps the spans it has marched between asks; here the search for the longest ask
+/// that works ends as soon as the rest of its bracket cannot reach the distance ([`solve`]).
+///
 /// Against the pin: the pin runs this on its blend's whole section only, as here. Across the
 /// section (past a foot) is [`across_by_distance`].
 ///
@@ -711,6 +801,8 @@ pub(super) fn blend_by_distance(
     measured: Extent2d,
     side: Boundary,
     distance: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<ByDistance> {
     let axis = across_axis(side);
     let blend_of = |s: &Surface| match s {
@@ -751,11 +843,11 @@ pub(super) fn blend_by_distance(
     };
     // whether an ask was refused and `solve` backed off (the pin's retry, RD4)
     let backed_off = std::sync::OnceLock::new();
-    let made = |e: f64| -> Result<Option<Made<(Extended, NurbsSurface<3>)>>> {
+    let made = |e: f64, budget: &mut Budget| -> Result<Option<Made<(Extended, NurbsSurface<3>)>>> {
         let to = box_at(e)?;
         // perf: every probe re-solves and re-certifies each added span from the side; the pin
         // caches marched spans across probes (`MarchCache`); SD6, PF1209. Not measured: no corpus case.
-        let grown = match super::extend(surface, to) {
+        let grown = match super::extend_paid(surface, to, budget, stop) {
             Ok(x) => x,
             // The pin's retry (RD4, PF1208): an ask whose net is refused (a station or section
             // not solved at the new end) is taken as one that does not work, and `solve` backs
@@ -797,10 +889,31 @@ pub(super) fn blend_by_distance(
             Err(e) => Err(SurfaceError::AcrossSide(e)),
         }
     };
+    let (u, on) = if high {
+        (span.max(), Approach::Below)
+    } else {
+        (span.min(), Approach::Above)
+    };
+    let jet = net.jet::<1>([u, measured.y_interval().mid()], [on, Approach::Above]);
+    let leaves = jet.ok().and_then(|j| {
+        let [x, y, z] = j.get(1, 0)?;
+        Some(Vec3::new(x, y, z).length())
+    });
+    let at =
+        |e: f64, budget: &mut Budget| face.speed_at(if high { u + e } else { u - e }, budget, stop);
+    let runs = leaves.map(|side| RunsOn { side, at: &at });
     let rows = SideRows::of(&net, side)?;
     let least = rows.least_step()?;
     let range = span.length();
-    let ((grown, extension), length) = solve(&made, &across, least, range, distance)?;
+    let ((grown, extension), length) = solve(
+        &made,
+        &across,
+        runs.as_ref(),
+        least,
+        range,
+        distance,
+        budget,
+    )?;
     let (grown, cut) = grown.ok_or(SurfaceError::Defect {
         reason: "a length met is a surface made",
     })?;
@@ -881,7 +994,15 @@ fn across_by_distance(
     };
     let least = rows.least_step()?;
     let range = rows.range()?;
-    let ((grown, extension), length) = solve(&made, &across, least, range, distance)?;
+    let ((grown, extension), length) = solve(
+        &|e, _| made(e),
+        &across,
+        None,
+        least,
+        range,
+        distance,
+        &mut Budget::unlimited(),
+    )?;
     let grown = grown.ok_or(SurfaceError::Defect {
         reason: "a length met is a surface made",
     })?;
@@ -918,7 +1039,9 @@ fn across_by_distance(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
+    use scx_num::fmath;
 
     /// A length with its enclosure, its truncation and rounding parts, and whether every
     /// leaf converged.
@@ -980,5 +1103,142 @@ mod tests {
         assert_eq!(workable(Some(&m(1.0, 1.1, 0.0, 0.0, false)), 0.0), None);
         assert!(reaches(Some(&m(2.0, 2.5, 0.5, 0.0, true)), 0.0, d));
         assert!(!reaches(Some(&m(1.0, 2.5, 0.0, 0.0, true)), 0.0, d));
+    }
+
+    /// The asks [`solve`] makes of an extension whose length at an ask `e` is `length(e)` at the
+    /// speed `rate(e)`, and that cannot be made past `end`: how many, and its answer.
+    fn asked(
+        length: &dyn Fn(f64) -> f64,
+        rate: &dyn Fn(f64) -> f64,
+        (runs_on, end, d): (bool, f64, f64),
+    ) -> (u64, Result<f64>) {
+        let made = |e: f64, asks: &mut Budget| -> Result<Option<Made<f64>>> {
+            asks.record(1);
+            Ok((e <= end).then_some((Some(e), 0.0)))
+        };
+        let across = |m: &Made<f64>| Ok(m.0.map(|e| at(length(e))));
+        let ahead = |e: f64, _: &mut Budget| Ok((e <= end).then(|| rate(e)));
+        let runs = runs_on.then_some(RunsOn {
+            side: rate(0.0),
+            at: &ahead,
+        });
+        let asks = &mut Budget::unlimited();
+        let got = solve(&made, &across, runs.as_ref(), 1e-12, 1.0, d, asks);
+        (asks.used(), got.map(|(_, b)| b.mid()))
+    }
+
+    /// A round that can run on by 5e-8 more is not asked for the last bit of that where the
+    /// distance is far past it, and the answer is the same.
+    #[test]
+    fn an_extension_far_short_of_its_distance_ends_its_search_early() {
+        let by = |runs_on| asked(&|e| 40.0 * e, &|_| 40.0, (runs_on, 5e-8, 54.0));
+        let ((many, long), (few, short)) = (by(false), by(true));
+        let weight = |r: &Result<f64>| match r {
+            Err(SurfaceError::WeightVanishes { workable }) => workable.is_some(),
+            other => panic!("{other:?}"),
+        };
+        // the asks past the end cost a station each; none that works is made
+        assert!(weight(&long) && !weight(&short));
+        assert!(many > 80, "{many}");
+        assert!(few <= 32, "{few}");
+    }
+
+    /// A grant that ends in the search, at whichever ask, and a stop set at any of them come out as
+    /// themselves, never as a length that cannot be made.
+    #[test]
+    fn a_grant_or_a_stop_that_ends_the_search_is_its_answer() {
+        let across = |m: &Made<f64>| Ok(m.0.map(at));
+        // met, short of the distance, and past the last ask that works at once
+        for (end, d) in [(2.0, 1.0), (0.3, 1.0), (5e-8, 54.0)] {
+            for runs_on in [false, true] {
+                let by = |budget: &mut Budget, stop_after: u64| {
+                    let stop = Stop::new();
+                    let pay = |b: &mut Budget| -> Result<()> {
+                        if stop.is_set() {
+                            return Err(SurfaceError::Stopped);
+                        }
+                        b.charge(1).map_err(SurfaceError::Exhausted)?;
+                        if b.used() == stop_after {
+                            stop.set();
+                        }
+                        Ok(())
+                    };
+                    let made = |e: f64, b: &mut Budget| -> Result<Option<Made<f64>>> {
+                        pay(b)?;
+                        Ok((e <= end).then_some((Some(e), 0.0)))
+                    };
+                    let ahead = |e: f64, b: &mut Budget| {
+                        pay(b)?;
+                        Ok((e <= end).then_some(1.0))
+                    };
+                    let runs = runs_on.then_some(RunsOn {
+                        side: 1.0,
+                        at: &ahead,
+                    });
+                    solve(&made, &across, runs.as_ref(), 1e-12, 1.0, d, budget)
+                        .map(|(_, b)| b.mid())
+                };
+                let plenty = &mut Budget::unlimited();
+                let want = by(plenty, u64::MAX);
+                assert_eq!(want.is_ok(), end > d, "{end} {runs_on}: {want:?}");
+                let need = plenty.used();
+                assert_eq!(
+                    by(&mut Budget::new(need), u64::MAX),
+                    want,
+                    "{end} {runs_on}"
+                );
+                for k in 0..need {
+                    let short = by(&mut Budget::new(k), u64::MAX);
+                    assert!(
+                        matches!(short, Err(SurfaceError::Exhausted(x)) if x.limit == k),
+                        "{end} {runs_on} at {k} of {need}: {short:?}"
+                    );
+                    if k > 0 {
+                        let cut = by(&mut Budget::unlimited(), k);
+                        assert_eq!(cut, Err(SurfaceError::Stopped), "{end} {runs_on} at {k}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The speed at the side bounds nothing past it: a length that shoots up within the least step is
+    /// below that step, whether the step was made first or not.
+    #[test]
+    fn a_least_step_past_the_distance_is_refused_whatever_the_side_says() {
+        let length = |e: f64| e + 2e24 * e * e;
+        for runs_on in [false, true] {
+            let (_, got) = asked(&length, &|e| 1.0 + 4e24 * e, (runs_on, 2.0, 1.0));
+            assert_eq!(got, Err(SurfaceError::BelowLeastStep { distance: 1.0 }));
+        }
+        // the least step is where the search comes down to, not the first ask past it
+        let step = |e: f64| if e > 1e-12 { f64::NAN } else { 2.0 };
+        let (_, got) = asked(&step, &|_| 1.0, (true, 2.0, 1.0));
+        assert_eq!(got, Err(SurfaceError::BelowLeastStep { distance: 1.0 }));
+    }
+
+    /// A length whose speed grows without end towards the last ask that works, as at a fold,
+    /// reaches any distance it reached without the early end.
+    #[test]
+    fn a_distance_just_short_of_the_last_ask_is_still_met() {
+        let (end, all) = (0.3_f64, 7.0_f64);
+        for p in [1.0, 0.5, 1.0 / 3.0, 0.125] {
+            let left = |e: f64| ((end - e) / end).max(0.0);
+            let length = |e: f64| all * (1.0 - fmath::powf(left(e), p));
+            let rate = |e: f64| all * p / end * fmath::powf(left(e), p - 1.0);
+            for part in [0.5, 0.9, 0.99, 0.999, 0.999_999] {
+                let d = part * all;
+                let (few, met) = asked(&length, &rate, (true, end, d));
+                let (many, before) = asked(&length, &rate, (false, end, d));
+                // one step of the parameter there is more length than the stop
+                let Ok(before) = before else {
+                    assert!(p < 0.4 && part > 0.98, "{p} {part}");
+                    continue;
+                };
+                assert!((before - d).abs() <= 2e-9 * d, "{p} {part}: {before}");
+                assert!((met.unwrap() - before).abs() <= 2e-9 * d, "{p} {part}");
+                assert!(few <= many, "{p} {part}: {few} for {many}");
+            }
+        }
     }
 }

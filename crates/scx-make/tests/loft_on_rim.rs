@@ -15,7 +15,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_make::cylinder;
-use scx_make::loft::{Loft, LoftEnd, Section, loft};
+use scx_make::loft::{Loft, LoftEnd, LoftRules, Section, loft};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -68,7 +68,7 @@ fn joined(start: LoftEnd) -> (Brep, f64, usize) {
     ];
     let neck = loft(
         &sections,
-        &Loft::new().with_ends(start, LoftEnd::Free),
+        &Loft::new(LoftRules::as_saved()).with_ends(start, LoftEnd::Free),
         &mut PlainCx::new().cx(&doc),
     )
     .unwrap()

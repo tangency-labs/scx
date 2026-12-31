@@ -40,6 +40,8 @@ use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::line::nearest_on_segment_2d;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -821,14 +823,8 @@ fn sub2(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
 
 /// The least distance from `p` to the segment `a..b`.
 pub(super) fn segment_distance_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
-    let ab = sub2(b, a);
-    let len2 = dot2(ab, ab);
-    let t = if len2 > 0.0 {
-        (dot2(sub2(p, a), ab) / len2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    fmath::hypot(a[0] + t * ab[0] - p[0], a[1] + t * ab[1] - p[1])
+    let [p, a, b] = [p, a, b].map(Point2::from_array);
+    p.distance(nearest_on_segment_2d(p, a, b).0)
 }
 
 /// The closing segments of each loop.

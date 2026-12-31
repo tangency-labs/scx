@@ -181,7 +181,7 @@ pub(crate) fn loses(
         let uv = view
             .surface()
             .invert(at, None, domain.as_ref(), budget, stop)
-            .map_err(|_| defect())?
+            .map_err(|_| unanswered(budget, stop))?
             .foot()
             .at;
         if !matches!(view.contains_uv(uv), Some(UvSide::Outside)) {
@@ -343,7 +343,7 @@ fn slit(
     } else {
         let uv = surface
             .invert(mid, None, domain.as_ref(), budget, stop)
-            .map_err(|_| defect())?
+            .map_err(|_| unanswered(budget, stop))?
             .foot()
             .at;
         let half = lr.uses.first().and_then(|u| match &u.geom {
@@ -2973,6 +2973,16 @@ fn region_cells(
 
 const fn defect() -> BooleanError {
     BooleanError::Defect(BooleanDefect::Build)
+}
+
+/// Why a search of the build gave no answer: the stop if it is set, else the budget if it is spent,
+/// else a defect of the build.
+fn unanswered(budget: &mut Budget, stop: &Stop) -> BooleanError {
+    match (stop.check(), budget.charge(0)) {
+        (Err(e), _) => e.into(),
+        (_, Err(e)) => e.into(),
+        _ => defect(),
+    }
 }
 
 /// Each face a merge absorbed, to its survivor and the operand face it was a piece of.
@@ -6008,7 +6018,7 @@ fn drop_lenses(
             let projected = m
                 .draft
                 .write_pcurves_projecting(g, &doc, Length::from_mm(zone), budget, stop)
-                .map_err(|_| defect())?;
+                .map_err(|_| unanswered(budget, stop))?;
             // a gap not at or below the zone (NaN included) is off
             let off = |g: f64| {
                 !matches!(
@@ -6016,8 +6026,9 @@ fn drop_lenses(
                     Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
                 )
             };
+            // one the budget left wider than that is not measured to its end
             if projected.iter().any(|p| off(p.gap.upper())) {
-                return Err(defect());
+                return Err(unanswered(budget, stop));
             }
         }
         warnings.push(Warning {
@@ -6910,7 +6921,9 @@ fn apply_join(
     // Seeded from the faces as they stand, before the kept edge takes the joined curve.
     for &f in &faces {
         if let Entry::Vacant(e) = uses.entry(f) {
-            e.insert(m.draft.kept_uses(f, &doc).ok_or_else(defect)?);
+            let kept = m.draft.kept_uses_under(f, &doc, m.proofs);
+            let kept = kept.ok_or_else(defect)?;
+            e.insert(kept);
         }
     }
     let (shape, ends, accuracy) = {
@@ -7260,6 +7273,30 @@ pub(crate) fn unused(m: &mut Imprint, claimed: &BTreeSet<ShellId>) {
         .collect();
     for r in gone {
         m.draft.remove_region(r);
+    }
+}
+
+#[cfg(test)]
+mod unanswered_tests {
+    use super::{Budget, Stop, defect, unanswered};
+    use crate::error::BooleanError;
+
+    /// The stop comes first, then the spent budget, and only a search neither ended is a defect.
+    #[test]
+    fn a_search_without_an_answer_is_a_defect_only_past_the_stop_and_the_budget() {
+        let (clear, set) = (Stop::new(), Stop::new());
+        set.set();
+        let mut spent = Budget::new(3);
+        assert!(spent.charge(4).is_err());
+        let mut whole = Budget::new(3);
+        assert!(whole.charge(3).is_ok());
+        assert_eq!(unanswered(&mut whole, &clear), defect());
+        assert_eq!(
+            unanswered(&mut spent, &clear),
+            BooleanError::Exhausted { limit: 3 }
+        );
+        assert_eq!(unanswered(&mut spent, &set), BooleanError::Cancelled);
+        assert_eq!(unanswered(&mut whole, &set), BooleanError::Cancelled);
     }
 }
 

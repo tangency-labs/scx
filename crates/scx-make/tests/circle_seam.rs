@@ -22,7 +22,7 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{
     Path, PathFrame, Piece, Screw, ScrewAxis, Shape, Span, Turn, extrude, revolve, screw, sweep,
 };
@@ -265,7 +265,7 @@ fn a_loft_of_seamed_circles_is_the_same_solid() {
                 Section::new(level(0.0), ring(5.0)),
                 Section::new(level(10.0), ring(3.0)),
             ],
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap()

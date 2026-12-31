@@ -2404,7 +2404,7 @@ fn a_blend_on_a_straight_foot_held_as_a_cubic_goes_on_over_a_window() {
 /// A body nobody wrote a spline into: a disc with a post lofted between two circles, whose wall has its
 /// seam at `deg`.
 fn lofted_post_on_disc(deg: f64) -> Brep {
-    use scx_make::loft::{Loft, Section, loft};
+    use scx_make::loft::{Loft, LoftRules, Section, loft};
     let a = deg.to_radians();
     let x = [fmath::cos(a), fmath::sin(a), 0.0];
     let at = |z: f64| frame([0.0, 0.0, z], [0.0, 0.0, 1.0], x);
@@ -2413,7 +2413,11 @@ fn lofted_post_on_disc(deg: f64) -> Brep {
         Section::new(at(12.0), round(20.0)),
         Section::new(at(42.0), round(20.0)),
     ];
-    let post = with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body);
+    let post = with_cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    });
     union(&cylinder([0.0; 3], [0.0, 0.0, 1.0], 40.0, 12.0), &post)
 }
 

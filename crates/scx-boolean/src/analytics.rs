@@ -57,7 +57,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::parameter_line::homogeneous_net;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, Cylinder, Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize_kinds,
+    Cone, Cylinder, Plane, RecognizeKinds, Recognized, Surface, SurfaceError, Torus,
+    recognize_kinds,
 };
 
 use crate::error::BooleanError;
@@ -301,6 +302,16 @@ pub fn with_analytics_repaired(
     Ok(made.map(|b| (b, repairs)))
 }
 
+/// Refuses a `body` of another resolution than `doc`'s, whatever faces it has.
+fn of_document(body: &Brep, doc: Document) -> Result<(), BooleanError> {
+    if body.resolution() == doc.resolution() {
+        return Ok(());
+    }
+    let operand = scx_brep::Operand::from_raw(0);
+    let refusal = crate::BooleanRefusal::OtherDocument { operand };
+    Err(BooleanError::Refused(refusal))
+}
+
 /// [`with_analytics`], with `repairs` as [`write`] takes them.
 fn written(
     body: &Brep,
@@ -310,13 +321,7 @@ fn written(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Brep>, BooleanError> {
-    if body.resolution() != doc.resolution() {
-        return Err(BooleanError::Refused(
-            crate::BooleanRefusal::OtherDocument {
-                operand: scx_brep::Operand::from_raw(0),
-            },
-        ));
-    }
+    of_document(body, doc)?;
     // Only a body with a NURBS face of a kind's structure is read again (`structure`): any
     // other is the body itself, at the cost of one pass over its faces.
     if !body
@@ -395,6 +400,7 @@ pub fn with_flat_nets(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Brep>, BooleanError> {
+    of_document(body, *doc)?;
     let Some(acc) = Accuracy::new(doc.resolution().approx()) else {
         return Ok(None);
     };
@@ -429,6 +435,70 @@ pub fn with_flat_nets(
     lined(draft, body, *doc)
 }
 
+/// [`with_analytics`] first, by its own rules. Then each of `faces` still on a net, of any degree and any
+/// number of points, is written as a cylinder or torus where the net is certified to lie within the
+/// approximation tolerance of one over its whole domain, and on the side the face needs: for an operation that reads two rounds together, and makes on nets of them what it makes on
+/// the surfaces themselves. A net without a kind's structure, or of a torus, is left by [`with_analytics`]
+/// as it is.
+///
+/// # Errors
+///
+/// As [`with_analytics`].
+// perf: beside the reading, one certificate for each face left, and its loops written again.
+pub fn with_rounds(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    doc: &Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Brep>, BooleanError> {
+    let first = with_analytics(body, doc, proofs, budget, stop)?;
+    let at = first.as_ref().unwrap_or(body);
+    let Some(acc) = Accuracy::new(doc.resolution().approx()) else {
+        return Ok(first);
+    };
+    // the copy to write in, made for the first face there is to write
+    let mut draft: Option<Draft> = None;
+    let mut written = false;
+    for &f in faces {
+        stop.check()?;
+        budget.charge(1).map_err(BooleanError::of_budget)?;
+        let Some(face) = at.face(f) else {
+            continue;
+        };
+        let surface @ Surface::Nurbs(net) = face.surface() else {
+            continue;
+        };
+        let (domain, kinds) = (net.domain(), RecognizeKinds::AllButCone);
+        let mut read = match recognize_kinds(surface, &domain, acc, kinds, budget, stop) {
+            Ok(Some(r)) if r.owed.is_empty() && r.deviation <= acc.length() => r,
+            Err(SurfaceError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+            Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
+            Ok(_) | Err(_) => continue,
+        };
+        if !matches!(read.surface, Surface::Cylinder(_) | Surface::Torus(_)) {
+            continue;
+        }
+        read.surface = at_net_seam(read.surface, net);
+        if read.side_holds(domain, || face.uv_enclosure()) {
+            let with = (*doc, proofs);
+            if draft.is_none() {
+                stop.check()?;
+                budget
+                    .charge(at.edges().len() as u64)
+                    .map_err(BooleanError::of_budget)?;
+            }
+            let draft = draft.get_or_insert_with(|| at.edit());
+            written |= put(draft, f, read.surface, Gaps::Told, with, budget, stop)?.is_some();
+        }
+    }
+    match draft {
+        Some(draft) if written => lined(draft, at, *doc),
+        _ => Ok(first),
+    }
+}
+
 /// `body` with each face of `nets`, on an analytic surface, put on the net given for it, every id kept:
 /// the way back from [`with_analytics`] and [`with_flat_nets`]. A net that ends short of its face is
 /// continued by its own end pieces as far as the face goes. `None` where one does not go back: its loops
@@ -446,6 +516,7 @@ pub fn with_nets(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Brep>, BooleanError> {
+    of_document(body, *doc)?;
     let mut draft = body.edit();
     for (f, net) in nets {
         stop.check()?;
@@ -880,7 +951,7 @@ fn square_corners(net: &NurbsSurface<3>) -> bool {
     square(p10 - p00, p01 - p00) && square(p11 - p01, p11 - p10)
 }
 
-/// `found`, a cone or cylinder turned about its axis so its seam (its frame's x axis) runs
+/// `found`, a cone, cylinder or torus turned about its axis so its seam (its frame's x axis) runs
 /// through the net's first corner: where the net's own seam is, as the pin's analytic keeps the
 /// net's parameterisation. The point set is the same, so the bound is. Any other surface, or a
 /// corner on the axis, as it is.
@@ -897,6 +968,9 @@ fn at_net_seam(found: Surface, net: &NurbsSurface<3>) -> Surface {
         Surface::Cone(c) => turned(c.frame())
             .and_then(|f| Cone::new(f, c.radius(), c.half_angle(), c.sense()).ok())
             .map_or(found, Surface::Cone),
+        Surface::Torus(t) => turned(t.frame())
+            .and_then(|f| Torus::new(f, t.major(), t.minor(), t.sense()).ok())
+            .map_or(found, Surface::Torus),
         _ => found,
     }
 }

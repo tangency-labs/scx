@@ -24,7 +24,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_brep::Brep;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -130,7 +130,7 @@ fn torus() -> f64 {
 #[test]
 fn matched_circles_make_one_wall_with_no_ring_at_a_station() {
     for (what, seam) in [("fixed seams", 0.0), ("seams rotated 7 deg", 7.0)] {
-        let b = made(seam, &Loft::new());
+        let b = made(seam, &Loft::new(LoftRules::as_saved()));
         let got = edges(&b);
         let want = Edges {
             end_rings: 2,
@@ -158,7 +158,10 @@ fn matched_circles_make_one_wall_with_no_ring_at_a_station() {
 #[test]
 fn a_requested_corner_makes_one_ring_at_its_station() {
     for (what, seam) in [("fixed seams", 0.0), ("seams rotated 7 deg", 7.0)] {
-        let b = made(seam, &Loft::new().with_corners(vec![13]));
+        let b = made(
+            seam,
+            &Loft::new(LoftRules::as_saved()).with_corners(vec![13]),
+        );
         let got = edges(&b);
         assert_eq!(b.faces().len(), 4, "{what}: faces; edges {got:?}");
         assert_eq!(got.end_rings, 2, "{what}: {got:?}");

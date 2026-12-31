@@ -345,7 +345,7 @@ fn beside_pocket(hollow: Block) -> (Block, [Block; 2]) {
 }
 
 /// `b` with each face the spline image of its plane, one degree up; its ids stay.
-fn splined(b: &Brep) -> Brep {
+pub fn splined(b: &Brep) -> Brep {
     let mut d = b.clone().into_draft();
     for f in b.faces() {
         let on = f.uv_box().unwrap();

@@ -18,7 +18,7 @@ use core::f64::consts::TAU;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, UseGeom};
 use scx_curve::{Circle, Curve, CurveError, Line, Part as CurvePart};
-use scx_make::loft::loft_capped;
+use scx_make::loft::{LoftRules, loft_capped};
 use scx_make::{MakeError, PatchSide, Span, extrude_arcs_joined};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -338,7 +338,7 @@ impl Section {
             return Ok(extrude_arcs_joined(&region, &[], &self.frame, span, cx)?.body);
         }
         let ends = [self.sides(lo)?, self.sides(hi)?];
-        Ok(loft_capped(&ends, 1, cx)?.body)
+        Ok(loft_capped(&ends, 1, LoftRules::as_saved(), cx)?.body)
     }
 
     /// Its segments, where it has no net.

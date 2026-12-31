@@ -23,7 +23,7 @@
 use scx_bodyq::{Interiors, contact};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Span, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -75,7 +75,12 @@ fn peg(r: f64) -> Brep {
             Section::new(frame, vec![Segment::circle(p(0.0, 0.0), r, Sense::Forward)])
         })
         .collect();
-    let made = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&d)).unwrap();
+    let made = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap();
     // one wall, a B-spline: the premise of the test
     assert_eq!(made.faces.walls.len(), 1);
     assert!(matches!(

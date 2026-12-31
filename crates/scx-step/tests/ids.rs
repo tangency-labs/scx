@@ -244,13 +244,15 @@ fn a_simple_subtype_of_a_curve_or_a_surface_is_geometry() {
 
 /// The faces and edges the geometry reader builds: a `FACE_SURFACE` is a face, and an oriented
 /// face or edge stands for the one it wraps, under whose id the build lists it. A `FACE` has no
-/// surface to build on, and an oriented face of an oriented one is no face.
+/// surface to build on, but where polygons bound it, and an oriented face of an oriented one is no
+/// face.
 #[test]
 fn every_face_and_edge_the_build_reads_is_one() {
     let names = "#60=FACE_SURFACE('',(),#90,.T.);#61=ORIENTED_FACE('',*,#60,.F.);\
         #62=FACE('',());#63=ORIENTED_FACE('',*,#61,.T.);#64=ORIENTED_FACE('',*,#64,.T.);\
         #65=ORIENTED_EDGE('',*,*,#22,.F.);#66=SEAM_EDGE('',*,*,#22,.F.,#99);#99=X();\
-        #67=(ADVANCED_FACE()FACE('',())FACE_SURFACE(#90,.T.));";
+        #67=(ADVANCED_FACE()FACE('',())FACE_SURFACE(#90,.T.));\
+        #68=FACE('',(#69));#69=FACE_OUTER_BOUND('',#70,.T.);#70=POLY_LOOP('',());";
     for (on, is) in [
         ("#60", vec![FileTarget::Face(60)]),
         ("#61", vec![FileTarget::Face(60)]),
@@ -260,6 +262,7 @@ fn every_face_and_edge_the_build_reads_is_one() {
         ("#65", vec![FileTarget::Edge(22)]),
         ("#66", vec![FileTarget::Edge(22)]),
         ("#67", vec![FileTarget::Face(67)]),
+        ("#68", vec![FileTarget::Face(68)]),
         // Two ways to one face are one item of a set.
         (
             "#61,#60,#20",

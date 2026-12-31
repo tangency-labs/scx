@@ -13,6 +13,7 @@ use crate::ImportedBody;
 use crate::curves;
 use crate::pmi;
 use crate::read::Whole;
+use crate::skeleton::is_face;
 
 /// The kinds that only list others and that the import reads itself: the styled items, a layer,
 /// what is hidden, and the representation of a drawing's models. A net has none of them, or all
@@ -26,8 +27,8 @@ const LISTS: [&str; 5] = [
 ];
 
 /// The face, edge or vertex that the record `#id` of a body is.
-pub(super) fn item(e: &Instance, id: u64) -> Option<Anchor> {
-    Some(if e.has("ADVANCED_FACE") || e.has("FACE_SURFACE") {
+pub(super) fn item(ex: &Exchange, e: &Instance, id: u64) -> Option<Anchor> {
+    Some(if is_face(ex, e) {
         Anchor::Face(id)
     } else if e.has("EDGE_CURVE") {
         Anchor::Edge(id)

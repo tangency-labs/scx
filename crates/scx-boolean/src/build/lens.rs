@@ -25,6 +25,14 @@
 //! a lens's edge or a strip's run is turned off it first (PF2763), so the collapse does not
 //! hang on where the surface's parameterisation starts.
 //!
+//! A lens on a ball is read by the same test and not collapsed: left at the end, it refuses the op
+//! (PF12791: the strip of a ball between the circle it crosses a rod's wall in and its own rim, the
+//! resolution and a few roundings above it, both edges ending in the rim's corners; the full check
+//! reads the two as one edge). It stays where the op has no part in it as far as can be told from whose
+//! faces they are ([`thin_on_balls`]): it, and the faces along its two edges, are pieces of one operand's, and
+//! no face of the other operand was collapsed onto it. That is no comparison of its edges with the ones it
+//! came with.
+//!
 //! A lens wider than that somewhere is a face of the exact geometry (a rail crossing the edge
 //! it runs beside at a small angle) and stays, though the pin merges it
 //! (`bug:pin-merges-resolvable-lens`).
@@ -56,6 +64,7 @@ use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::Side;
 use crate::imprint::Imprint;
 use crate::own_crossing::OwnCrossings;
+use crate::seam_strip::pay;
 use crate::standing::farther;
 
 /// The most edges a face read by [`chain_lens`] has: one, and a chain of a lens's closing curve cut by
@@ -127,7 +136,24 @@ struct Kept {
 /// read against its top rim raised to 1.9e-5 by the lens over it, ls-review-1).
 ///
 /// Also each face collapsed, with the face across that took its place ([`Lenses::across`]).
+///
+/// A search that the budget or the stop ends reads as one that proves nothing, and keeps the face or
+/// refuses it. Neither is known then, so the spent budget or the stop is the answer.
 pub(crate) fn lenses(
+    m: &mut Imprint,
+    crossings: &OwnCrossings,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Lenses, BooleanError> {
+    let done = lenses_found(m, crossings, doc, budget, stop);
+    stop.check()?;
+    budget.charge(0)?;
+    done
+}
+
+/// [`lenses`], whose answer holds only where neither the budget nor the stop ended a search.
+fn lenses_found(
     m: &mut Imprint,
     crossings: &OwnCrossings,
     doc: Document,
@@ -146,12 +172,16 @@ pub(crate) fn lenses(
     // Faces whose seam split was turned off them (PF2763), each with the face turned: they
     // collapse when read again, or the op refuses.
     let mut unseamed: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    // Lenses on a ball ([`lens`]), each with its `across`: not collapsed, and refused at the end where they
+    // still are, unless they are an operand's own.
+    let mut on_balls: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     // How far each edge's geometry has been carried so far by the collapses that made it
     // the edge kept (clause (f), PF2789): a chain may not carry it past [`Moves::cap`].
     let mut moved = Moves::default();
     while let Some(f) = todo.pop_first() {
         stop.check()?;
         open.remove(&f);
+        on_balls.remove(&f);
         if m.draft.face(f).is_none() {
             continue;
         }
@@ -202,6 +232,13 @@ pub(crate) fn lenses(
             },
         };
         let (across, strip) = (c.across, c.strip);
+        if m.draft
+            .face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Sphere(_)))
+        {
+            on_balls.insert(f, across);
+            continue;
+        }
         let carried: Vec<(EdgeId, f64)> = c
             .kept
             .iter()
@@ -263,6 +300,11 @@ pub(crate) fn lenses(
         {
             return Err(refused(m, f, across));
         }
+    }
+    if let Some(faces) = thin_on_balls(m, &on_balls, &collapsed, budget, stop)? {
+        return Err(BooleanError::Refused(
+            BooleanRefusal::ThinnerThanResolution { faces },
+        ));
     }
     Ok(Lenses {
         warnings: out,
@@ -327,8 +369,91 @@ fn refused_as(
     across: FaceId,
     why: impl FnOnce([FaceId; 2]) -> BooleanRefusal,
 ) -> BooleanError {
-    // Both from one operand (a lens under a screw's head split by its shank's seam): the
-    // other operand's face is one `f` meets along an edge.
+    met(m, f, across, &|f| piece_of(m, f))
+        .map_or_else(super::defect, |faces| BooleanError::Refused(why(faces)))
+}
+
+/// The two operand faces of the first of the lenses `on_balls`, each with the face across it, that both
+/// operands have a part in: the lens, the face across or one along its edges is a piece of the other
+/// operand's face ([`met`]), or a face of the other operand was collapsed onto it (`collapsed`: each face
+/// collapsed with the one that took its edge), which gave the lens an edge it did not come with. `None`
+/// where there is no such lens.
+///
+/// It tells whose the faces are, and does not hold a lens against the operand's own face: a lens whose own
+/// operand's thin face alone was collapsed onto it stays.
+///
+/// # Errors
+///
+/// Out of budget, or stopped.
+// perf: nothing without such a lens. Else one unit per lens, per face collapsed and per piece of either
+// operand, for one index of the few faces asked for.
+fn thin_on_balls(
+    m: &Imprint,
+    on_balls: &BTreeMap<FaceId, FaceId>,
+    collapsed: &BTreeMap<FaceId, FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[FaceId; 2]>, BooleanError> {
+    if on_balls.is_empty() {
+        return Ok(None);
+    }
+    // The faces collapsed onto each face.
+    let mut onto: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    for (i, (&gone, &across)) in collapsed.iter().enumerate() {
+        pay(i, budget, stop)?;
+        onto.entry(across).or_default().push(gone);
+    }
+    // Each lens with those collapsed onto it, straight or one through another: a face is collapsed once, so
+    // it is of one lens at most.
+    let mut lenses: Vec<(FaceId, FaceId, Vec<FaceId>)> = Vec::with_capacity(on_balls.len());
+    let mut asked: BTreeSet<FaceId> = BTreeSet::new();
+    for (i, (&f, &across)) in on_balls.iter().enumerate() {
+        pay(i, budget, stop)?;
+        let mut taken: Vec<FaceId> = Vec::new();
+        let mut next = onto.remove(&f).unwrap_or_default();
+        while let Some(g) = next.pop() {
+            pay(taken.len(), budget, stop)?;
+            next.extend(onto.remove(&g).unwrap_or_default());
+            taken.push(g);
+        }
+        asked.extend([f, across]);
+        asked.extend(&taken);
+        // a lens has a few edges alone ([`LONGEST_CHAIN`])
+        let uses = m.draft.face(f).into_iter().flat_map(scx_brep::Face::uses);
+        asked.extend(uses.filter_map(|u| other(m, u.edge()?.id(), f)));
+        lenses.push((f, across, taken));
+    }
+    let mut owner: BTreeMap<FaceId, (Side, FaceId)> = BTreeMap::new();
+    let pieces = m
+        .pieces
+        .iter()
+        .flat_map(|(&key, pieces)| pieces.iter().map(move |&p| (p, key)));
+    for (i, (p, key)) in pieces.enumerate() {
+        pay(i, budget, stop)?;
+        if asked.contains(&p) {
+            owner.entry(p).or_insert(key);
+        }
+    }
+    let of = |f: FaceId| owner.get(&f).copied();
+    for (i, (f, across, taken)) in lenses.iter().enumerate() {
+        pay(i, budget, stop)?;
+        let by_collapse = || taken.iter().find_map(|&g| one_of_each(of(*f), of(g)));
+        if let Some(faces) = met(m, *f, *across, &of).or_else(by_collapse) {
+            return Ok(Some(faces));
+        }
+    }
+    Ok(None)
+}
+
+/// The two operand faces draft faces `f` and `across` come from, or, both from one operand (a lens under
+/// a screw's head split by its shank's seam), `across`'s and the other operand's face `f` meets along an
+/// edge. `None` where `f` meets none. `of` gives the operand face a draft face is a piece of.
+fn met(
+    m: &Imprint,
+    f: FaceId,
+    across: FaceId,
+    of: &impl Fn(FaceId) -> Option<(Side, FaceId)>,
+) -> Option<[FaceId; 2]> {
     let near = || {
         let face = m.draft.face(f)?;
         face.record()
@@ -336,11 +461,9 @@ fn refused_as(
             .iter()
             .flat_map(|l| &l.uses)
             .filter_map(|u| other(m, u.edge, f))
-            .find_map(|h| operand_faces(m, h, across))
+            .find_map(|h| one_of_each(of(h), of(across)))
     };
-    operand_faces(m, f, across)
-        .or_else(near)
-        .map_or_else(super::defect, |faces| BooleanError::Refused(why(faces)))
+    one_of_each(of(f), of(across)).or_else(near)
 }
 
 /// Whether face `h` lies on cylinder `c`: a cylinder of the same radius about the same
@@ -367,7 +490,12 @@ fn piece_of(m: &Imprint, f: FaceId) -> Option<(Side, FaceId)> {
 /// The operand faces draft faces `f` and `g` come from, `a`'s first, where one comes from
 /// each operand.
 fn operand_faces(m: &Imprint, f: FaceId, g: FaceId) -> Option<[FaceId; 2]> {
-    match (piece_of(m, f), piece_of(m, g)) {
+    one_of_each(piece_of(m, f), piece_of(m, g))
+}
+
+/// The two operand faces `f` and `g`, `a`'s first, where one is of each operand.
+fn one_of_each(f: Option<(Side, FaceId)>, g: Option<(Side, FaceId)>) -> Option<[FaceId; 2]> {
+    match (f, g) {
         (Some((Side::A, x)), Some((Side::B, y))) | (Some((Side::B, y)), Some((Side::A, x))) => {
             Some([x, y])
         }
@@ -1302,7 +1430,8 @@ fn covers(
 }
 
 /// How face `f` collapses, where it is a lens: on a plane, a cylinder or a cone (where its
-/// loop bounds only what lies between its edges), one loop of two uses of two edges between
+/// loop bounds only what lies between its edges), or on a ball ([`lenses`] refuses such a one, whichever
+/// side of its loop it is), one loop of two uses of two edges between
 /// the same two vertices, running opposite ways round it, each used by one other face (not
 /// the same one); the two run alongside each other within the wider of their reaches
 /// ([`alongside`]), and the one kept lies strictly within it of the face across the other
@@ -1322,7 +1451,7 @@ fn lens(
     let face = m.draft.face(f)?;
     if !matches!(
         face.surface(),
-        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
     ) {
         return None;
     }
@@ -2121,6 +2250,9 @@ mod tests {
     //! the turn's change (ls-review-3 F1).
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+    use crate::geom::Operands;
+    use crate::tests::hinged::{met, prism};
+    use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::vector3d::Point3;
     use scx_surface::Cylinder;
@@ -2257,6 +2389,81 @@ mod tests {
             let (b, a) = (r.before.length().mm(), r.after.length().mm());
             assert_eq!(Some(&b), was.get(&e));
             assert!(a > b && a - b < 1e-14, "{b:e} -> {a:e}");
+        }
+    }
+
+    /// Whose the faces are is read once for all the lenses kept on balls, a unit per piece, and not once per
+    /// lens. A lens of one operand's own faces stays; one across from the other operand's face, or onto which
+    /// such a face was collapsed, straight or through another, names the two.
+    #[test]
+    fn the_owners_of_thin_faces_are_read_once_for_all() {
+        let post = |n: u32, x: f64| {
+            let at = |k: u32| {
+                let (s, c) = fmath::sin_cos(f64::from(k) * core::f64::consts::TAU / f64::from(n));
+                [x + 20.0 * c, 20.0 * s]
+            };
+            prism(&(0..n).map(at).collect::<Vec<_>>(), [0.0, 5.0])
+        };
+        for n in [40_u32, 160] {
+            let (a, b) = (post(n, 0.0), post(n, 100.0));
+            for swapped in [false, true] {
+                let ops = if swapped {
+                    Operands { a: &b, b: &a }
+                } else {
+                    Operands { a: &a, b: &b }
+                };
+                let (_, m) = met(ops);
+                let of = |side: Side| -> Vec<(FaceId, FaceId)> {
+                    (m.pieces.iter().filter(|(k, _)| k.0 == side))
+                        .map(|(k, p)| (k.1, p[0]))
+                        .collect()
+                };
+                let (own, theirs) = (of(Side::B), of(Side::A));
+                // each face of the one operand, the next one across it
+                let lenses: BTreeMap<FaceId, FaceId> =
+                    own.windows(2).map(|w| (w[0].1, w[1].1)).collect();
+                let ask = |lenses: &BTreeMap<FaceId, FaceId>,
+                           collapsed: &BTreeMap<FaceId, FaceId>,
+                           limit: u64,
+                           stop: &Stop| {
+                    let mut budget = Budget::new(limit);
+                    let found = thin_on_balls(&m, lenses, collapsed, &mut budget, stop);
+                    (found, budget.used())
+                };
+                let (free, none) = (Stop::new(), BTreeMap::new());
+                let work = (own.len() + theirs.len() + 2 * lenses.len()) as u64;
+                let whole = ask(&lenses, &none, work, &free);
+                assert!(matches!(whole, (Ok(None), w) if w == work), "{whole:?}");
+                let short = ask(&lenses, &none, work - 1, &free);
+                assert!(
+                    matches!(short, (Err(BooleanError::Exhausted { .. }), _)),
+                    "{short:?}"
+                );
+                let stop = Stop::new();
+                stop.set();
+                let stopped = ask(&lenses, &none, work, &stop);
+                assert!(
+                    matches!(stopped, (Err(BooleanError::Cancelled), 0)),
+                    "{stopped:?}"
+                );
+                assert!(matches!(ask(&none, &none, 0, &free), (Ok(None), 0)));
+                // a face of the other operand across it
+                let (f, g, h) = (own[3], own[7], theirs[5]);
+                let names = Some([h.0, f.0]);
+                let one = BTreeMap::from([(f.1, h.1)]);
+                assert_eq!(ask(&one, &none, u64::MAX, &free).0.unwrap(), names);
+                // and one collapsed onto it, straight and through another
+                let one = BTreeMap::from([(f.1, own[4].1)]);
+                for (collapsed, want) in [
+                    (BTreeMap::from([(h.1, f.1)]), names),
+                    (BTreeMap::from([(h.1, g.1), (g.1, f.1)]), names),
+                    (BTreeMap::from([(g.1, f.1)]), None),
+                    (BTreeMap::from([(h.1, g.1)]), None),
+                ] {
+                    let found = ask(&one, &collapsed, u64::MAX, &free).0.unwrap();
+                    assert_eq!(found, want, "{collapsed:?}");
+                }
+            }
         }
     }
 }

@@ -23,9 +23,9 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::Scope;
 use scx_curve::Curve;
 use scx_make::loft::{
-    Loft, LoftEnd, LoftFaces, OpenSection, RunSection, Section, SectionPoint, SpaceEnds, SpaceSkin,
-    loft, loft_open, loft_rails, loft_rails_space, loft_sheet, loft_to_point, open_space_curves,
-    section_runs,
+    Loft, LoftEnd, LoftFaces, LoftRules, OpenSection, RunSection, Section, SectionPoint, SpaceEnds,
+    SpaceSkin, loft, loft_open, loft_rails, loft_rails_space, loft_sheet, loft_to_point,
+    open_space_curves, section_runs,
 };
 use scx_make::{Made, PatchSide, RailFit};
 use scx_mass::{RelAccuracy, volume};
@@ -128,7 +128,7 @@ fn near(got: f64, want: f64, tol: f64) {
 fn made(sections: &[Section]) -> Made<LoftFaces> {
     let m = loft(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -524,7 +524,7 @@ fn rails_meet_sections_on_their_runs() {
     for rails in [vec![ruling(1, 0.3)], vec![ruling(0, 0.6), ruling(3, 0.4)]] {
         let m = loft_rails(
             &sections,
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             &rails,
             RailFit::Scale,
             Accuracy::new(Length::from_mm(1e-3)).unwrap(),
@@ -1059,7 +1059,7 @@ fn a_rail_pairs_skew_squares_alike_with_or_without_joins() {
         ];
         let m = loft_rails(
             &given,
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             core::slice::from_ref(&rail),
             RailFit::Scale,
             Accuracy::new(Length::from_mm(1e-3)).unwrap(),
@@ -1095,7 +1095,7 @@ fn skew_squares_with_a_connector(joins: [Option<&[bool]>; 2]) -> Made<LoftFaces>
         section(1, 40.0, turned(30.0, 0.5)),
     ];
     let on = |segment, fraction| SectionPoint { segment, fraction };
-    let how = Loft::new().with_connectors(vec![vec![on(0, 0.3), on(0, 0.6)]]);
+    let how = Loft::new(LoftRules::as_saved()).with_connectors(vec![vec![on(0, 0.3), on(0, 0.6)]]);
     let m = loft(&given, &how, &mut PlainCx::new().cx(&Document::default())).unwrap();
     clean(&m.body);
     assert_eq!(m.faces.walls.len(), 5);

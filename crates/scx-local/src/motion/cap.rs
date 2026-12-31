@@ -17,8 +17,8 @@ use scx_num::{budget::Budget, fmath};
 mod boss;
 
 struct Plan {
-    /// Only these edges belong to the prism when it stands on a plate.
-    boss: Option<BTreeSet<EdgeId>>,
+    /// The one foot and its prism's edges when the prism stands on a plate.
+    boss: Option<boss::Boss>,
     fixed: FaceId,
     axis: Vec3,
     normal: Vec3,
@@ -43,8 +43,13 @@ pub(super) enum Near {
     /// ([`Level::corner`]). The rulings run along the axis: an end that slants already is no
     /// square section, so its way is the other end's, away from it.
     Taken(Vec3),
-    /// The fixed end is the inner loop of the plate face.
-    Boss,
+    /// The fixed end is the inner loop reached down the picked top's walls. An oblique cut may
+    /// take one wall where the caller asks to stop at the plate.
+    Boss {
+        deck: FaceId,
+        foot: usize,
+        allow_askew: bool,
+    },
 }
 
 /// The plane asked for, over the fixed end of a prism.
@@ -521,7 +526,16 @@ fn plan(
     let axis = match near {
         Near::Left => p.frame().z().as_vec() * sign,
         Near::Taken(axis) => axis,
-        Near::Boss => return boss::plan(body, top, q, sign, zone, &mut tick),
+        Near::Boss {
+            deck,
+            foot,
+            allow_askew,
+        } => {
+            let Some(foot) = body.face(deck).and_then(|f| f.loops().nth(foot)) else {
+                return Ok(None);
+            };
+            return boss::plan(body, top, foot, q, sign, zone, allow_askew, &mut tick);
+        }
     };
     let normal = q.frame().z().as_vec() * sign;
     let point = q.frame().origin();
@@ -852,7 +866,9 @@ fn direct(
     let mut unchanged = true;
     let mut outer = BTreeSet::new();
     let mut partners = BTreeMap::new();
-    let foot = base.loops().skip(usize::from(pl.boss.is_some()));
+    let foot = base
+        .loops()
+        .filter(|lp| pl.boss.as_ref().is_none_or(|b| lp.index() == b.foot));
     let outside: BTreeSet<_> = foot.clone().next()?.uses().map(|u| u.edge().id()).collect();
     let mut low = Path::new();
     let mut ends = BTreeMap::<VertexId, i32>::new();
@@ -871,11 +887,7 @@ fn direct(
     }
     for e in body.edges().filter(|e| !lids.contains(&e.id())) {
         tick()?;
-        if pl
-            .boss
-            .as_ref()
-            .is_some_and(|edges| !edges.contains(&e.id()))
-        {
+        if pl.boss.as_ref().is_some_and(|b| !b.edges.contains(&e.id())) {
             // Neither endpoint belongs to the boss. Keep the plate intact.
             used.insert(e.id());
             held.extend(e.ends());
@@ -1238,9 +1250,19 @@ fn direct(
                 .iter()
                 .map(|&i| all.get_mut(i)?.take())
                 .collect::<Option<Vec<_>>>()?;
-            if id == pl.fixed && pl.boss.is_some() {
-                // Only the hole changes. Preserve the outer loop, including its trims.
-                loops.insert(0, base.loops().next()?.record().clone());
+            if id == pl.fixed
+                && let Some(boss) = &pl.boss
+            {
+                // The rectangular foot stays one loop. Keep every other trim in its own slot.
+                if groups.len() != 1 || loops.len() != 1 {
+                    return None;
+                }
+                let foot = loops.pop()?;
+                d.edit_face(id, |r| {
+                    *r.loops.get_mut(boss.foot)? = foot;
+                    Some(())
+                })??;
+                continue;
             }
             if j == 0 {
                 d.edit_face(id, |r| {
@@ -1426,7 +1448,8 @@ fn sliver(
     tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<Removed> {
     let mut round = 0.;
-    for u in base.loops().nth(usize::from(pl.boss.is_some()))?.uses() {
+    let index = pl.boss.as_ref().map_or(0, |b| b.foot);
+    for u in base.loops().nth(index)?.uses() {
         tick()?;
         let e = u.edge();
         let EdgeShape::Curve { curve, interval } = e.shape() else {

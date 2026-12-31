@@ -265,8 +265,15 @@ fn march_past(
     } else {
         spans.last().map(|s| s.t()[1])
     };
-    if !super::joined_run::on_copies(body, &blend, run, (end, reached.unwrap_or(t0)), tol, budget)?
-    {
+    if !super::joined_run::on_copies(
+        body,
+        &blend,
+        run,
+        (end, reached.unwrap_or(t0)),
+        tol,
+        budget,
+        stop,
+    )? {
         return Ok(None);
     }
     let wedge_unkept = run.wedge_unkept || tracer.sides.unkept(&spans);

@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 
+use scx_base::error::ErrorKind;
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{
@@ -489,6 +490,42 @@ fn each_edge_of_a_chain_states_its_own_distance_from_the_wall_it_is_given() {
             }
         }
     }
+}
+
+/// A block with a ridge of two lines, notched on every budget up to well past the first that is enough: a
+/// short one says that it ran out, and none gives a body that keeps the thin face.
+#[test]
+fn a_thin_face_measured_short_of_budget_is_not_kept() {
+    let b = block(&[[2.0, 0.5 * Z]], &[None; 4], Some(Owed::PinRetry), false);
+    let (doc, stop) = (Document::default(), Stop::new());
+    let run = |settings: Settings| {
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        boolean(&b.body, &notch(), BooleanOp::Subtract, &mut cx)
+    };
+    let full = run(Settings::new()).unwrap().body;
+    assert!(full.face(b.thin).is_none(), "the thin face is out");
+    let mut wrong = Vec::new();
+    let mut built = 0;
+    for limit in 0..1000 {
+        match run(Settings::new().with_budget(limit)) {
+            Ok(done)
+                if done.body.face(b.thin).is_none()
+                    && done.body.faces().len() == full.faces().len() =>
+            {
+                built += 1;
+            }
+            Ok(done) => wrong.push(format!("{limit}: {} faces", done.body.faces().len())),
+            Err(e) if e.kind() == ErrorKind::Exhausted => {}
+            Err(e) => wrong.push(format!("{limit}: {e:?}")),
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{built} built, {} wrong: {wrong:?}",
+        wrong.len()
+    );
+    assert!((1..1000).contains(&built), "{built}");
 }
 
 /// The front edge is cut where the ridge has its corners, and the piece at its own start is still that

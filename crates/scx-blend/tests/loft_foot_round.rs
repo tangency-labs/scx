@@ -17,7 +17,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -226,7 +226,7 @@ fn a_cylinder_foot_round_on_a_six_section_loft_builds() {
             Section::new(frame, segs).with_joins(vec![true; n])
         })
         .collect();
-    let lofted = loft(&sections, &Loft::new(), &mut cx)
+    let lofted = loft(&sections, &Loft::new(LoftRules::as_saved()), &mut cx)
         .unwrap_or_else(|e| panic!("loft: {e}"))
         .body;
     assert_eq!(lofted.faces().count(), 3);

@@ -17,8 +17,9 @@ use scx_brep::{Brep, Document, Entity, FaceId, Located, Locus};
 use scx_check::{Finding, Scope, Undecided, check};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
-    Crossed, Leave, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, SectionPoint, loft,
-    loft_capped, loft_capped_loops, loft_sheet, loft_sheet_with_ends, loft_to_point, loft_uncapped,
+    Crossed, Leave, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, Section,
+    SectionPoint, loft, loft_capped, loft_capped_loops, loft_sheet, loft_sheet_with_ends,
+    loft_to_point, loft_uncapped,
 };
 use scx_make::{Made, MakeError, PatchSide, Record, nurbs_sheet};
 use scx_mass::{RelAccuracy, volume};
@@ -58,7 +59,7 @@ fn made(sections: &[Section]) -> Result<Brep, LoftRefusal> {
 }
 
 fn whole(sections: &[Section]) -> Result<Made<LoftFaces>, LoftRefusal> {
-    whole_as(sections, &Loft::new())
+    whole_as(sections, &Loft::new(LoftRules::as_saved()))
 }
 
 fn whole_as(sections: &[Section], how: &Loft) -> Result<Made<LoftFaces>, LoftRefusal> {
@@ -224,7 +225,13 @@ fn a_waist_above_a_point_says_how_wide_it_is_turned_over() {
     };
     let depth = |sections: &[Vec<PatchSide>]| {
         let doc = Document::default();
-        let e = loft_capped(sections, 3, &mut PlainCx::new().cx(&doc)).map(|m| m.body);
+        let e = loft_capped(
+            sections,
+            3,
+            LoftRules::as_saved(),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .map(|m| m.body);
         let e = e.unwrap_err();
         let MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross {
             how: Crossed::Centre,
@@ -312,7 +319,12 @@ fn a_round_waist_that_would_run_through_its_axis_is_made_again() {
     for r in [2.0, 4.0, 12.0] {
         let of = [circle(0.0, 20.0), circle(2.0, r), circle(40.0, 18.0)];
         let doc = Document::default();
-        let open = loft_uncapped(&of, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+        let open = loft_uncapped(
+            &of,
+            &Loft::new(LoftRules::as_saved()),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
         for body in [&made(&of).unwrap(), &open.body] {
             let found = check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
             assert!(found.is_clean(), "{r} {found:?}");
@@ -346,7 +358,11 @@ fn a_circle_turned_half_round_is_two_lobes() {
             };
             3
         ];
-        let m = whole_as(&sections, &Loft::new().with_connectors(vec![starts])).unwrap();
+        let m = whole_as(
+            &sections,
+            &Loft::new(LoftRules::as_saved()).with_connectors(vec![starts]),
+        )
+        .unwrap();
         // The middle section is at the mean, over the net's five points on a circle and its four
         // corners off it, of the first step's share.
         let share = |out: f64| {
@@ -444,7 +460,13 @@ fn a_loft_through_a_neck_to_a_point_is_two_lobes() {
             let sides = vec![first, second, last];
             let back = from_the_other_end(&sides);
             for sides in [sides, back] {
-                let m = loft_capped(&sides, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+                let m = loft_capped(
+                    &sides,
+                    3,
+                    LoftRules::as_saved(),
+                    &mut PlainCx::new().cx(&doc),
+                )
+                .unwrap();
                 let also = pinched_but_for(&m, place, truth, faces);
                 beside_the_point(&m.body, &also, faces);
             }
@@ -508,7 +530,13 @@ fn a_dome_to_a_point_is_one_loft_from_either_end() {
         let sides = vec![side(0.0, wide[0]), side(15.0, wide[1]), dot(tip, 4)];
         let back = from_the_other_end(&sides);
         for sides in [sides, back] {
-            let m = loft_capped(&sides, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+            let m = loft_capped(
+                &sides,
+                3,
+                LoftRules::as_saved(),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap();
             bodies.push(m.body);
         }
     }
@@ -706,7 +734,13 @@ fn a_waist_through_its_axis_curve_by_curve_is_the_loft_s_too() {
                 ]
             };
             let through = waist(0.5);
-            let capped = loft_capped(&through, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+            let capped = loft_capped(
+                &through,
+                3,
+                LoftRules::as_saved(),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap();
             let waist_holds = volume_of(&capped.body);
             let free = [Leave::default(); 2];
             let sheet = loft_sheet(&through, 3, free, &mut PlainCx::new().cx(&doc));
@@ -716,7 +750,12 @@ fn a_waist_through_its_axis_curve_by_curve_is_the_loft_s_too() {
                 .zip([0.0, 8.0, 40.0])
                 .map(|(hole, z)| vec![ring(z, 50.0, nurbs), hole])
                 .collect();
-            let holed = loft_capped_loops(&holed, 3, &mut PlainCx::new().cx(&doc));
+            let holed = loft_capped_loops(
+                &holed,
+                3,
+                LoftRules::as_saved(),
+                &mut PlainCx::new().cx(&doc),
+            );
             let left = volume_of(&holed.unwrap().body);
             let whole = 2500.0 * 40.0 * PI;
             assert!(
@@ -724,7 +763,13 @@ fn a_waist_through_its_axis_curve_by_curve_is_the_loft_s_too() {
                 "{round} {nurbs}: {left} {waist_holds}"
             );
 
-            let open = loft_capped(&waist(12.0), 3, &mut PlainCx::new().cx(&doc)).unwrap();
+            let open = loft_capped(
+                &waist(12.0),
+                3,
+                LoftRules::as_saved(),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap();
             if round {
                 let same = [circle(0.0, 20.0), circle(8.0, 12.0), circle(40.0, 18.0)];
                 let (got, want) = (volume_of(&open.body), volume_of(&made(&same).unwrap()));
@@ -794,7 +839,13 @@ fn a_neck_out_of_proportion_curve_by_curve_is_owed() {
             dot(Point3::new(0.0, 0.0, 12.0), 4),
         ];
         let doc = Document::default();
-        let m = loft_capped(&sides, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+        let m = loft_capped(
+            &sides,
+            3,
+            LoftRules::as_saved(),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
         assert_eq!(m.faces.warnings.len(), 1);
         (m.faces.certificate.through, owes_its_neck(&m.body))
     };
@@ -825,7 +876,7 @@ fn a_wall_through_its_axis_is_found_by_the_check() {
         for (r, places, scope) in [(4.0, 2, crossed), (12.5, 0, Scope::Full)] {
             let sections = [of(0.0, 20.0), of(2.0, r), of(40.0, 18.0)];
             let doc = Document::default();
-            let how = Loft::new().with_folds(vec![1..3, 2..3, 3..3]);
+            let how = Loft::new(LoftRules::as_saved()).with_folds(vec![1..3, 2..3, 3..3]);
             let m = loft(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
             let found = check(&m.body, &mut PlainCx::new().cx(&doc), scope).unwrap();
             let pinched: Vec<(FaceId, Point3)> = found

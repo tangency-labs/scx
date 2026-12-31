@@ -1236,6 +1236,7 @@ fn an_unreadable_plan_never_becomes_a_different_reference() {
     let check = |trace: &str, names: &[&str]| {
         let t = with_trace(&format!("<ReportNumber>R-01</ReportNumber>{trace}"));
         let r = results(t.as_bytes()).unwrap();
+        assert_eq!(r.sets[0].id, 900);
         assert_eq!(r.sets[0].plan, None, "{trace}");
         assert_eq!(r.sets[0].report_number.as_deref(), Some("R-01"));
         let expected: Vec<_> = names.iter().map(|name| skipped(name)).collect();
@@ -1251,10 +1252,19 @@ fn an_unreadable_plan_never_becomes_a_different_reference() {
     for bad in [
         String::new(),
         "<ItemQPId>101</ItemQPId>".into(),
+        format!("<ItemQPId>101</ItemQPId>{item}"),
         item.repeat(2),
+        format!("{item}<DocumentQPId>bad</DocumentQPId>"),
+        format!("{item}<DocumentQPId>bad</DocumentQPId><DocumentQPId>{OWN}</DocumentQPId>"),
         format!("{item}<DocumentQPId>{OWN}</DocumentQPId><DocumentQPId>bad</DocumentQPId>"),
     ] {
         check(&instance(&bad), &["ReferencedQIFPlanInstance"]);
+        let names = [
+            "ReferencedQIFPlanInstance",
+            "ReferencedQIFPlanInstance/Extra",
+        ];
+        check(&instance(&format!("{bad}<Extra/>")), &names);
+        check(&instance(&format!("<Extra/>{bad}")), &names);
     }
     let both = ["ReferencedQIFPlan", "ReferencedQIFPlanInstance"];
     check(&format!("{local}{}", instance(&item)), &both);

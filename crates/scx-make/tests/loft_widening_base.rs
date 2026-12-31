@@ -15,7 +15,7 @@ use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_check::{Scope, check};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -63,7 +63,12 @@ fn check_circular_slab(sections: &[(f64, f64)], expected: f64) {
             )
         })
         .collect();
-    let m = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+    let m = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
     let body = m.body;
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
