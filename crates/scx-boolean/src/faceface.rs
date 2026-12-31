@@ -14287,11 +14287,11 @@ fn crossings_depth(
                     stop,
                 ) {
                     Ok(gap) if gap.exceeds(within) == Some(false) => gap,
-                    Err(GapError::Undecided {
-                        why: Short::Stopped,
-                        ..
-                    }) => return Err(BooleanError::Cancelled),
-                    Ok(_) | Err(_) => return Ok(None),
+                    Ok(_) => return Ok(None),
+                    Err(x) => {
+                        crate::returning::unproved(&x)?;
+                        return Ok(None);
+                    }
                 };
                 let d = dip_depth(
                     ops,
@@ -14345,11 +14345,7 @@ fn dip_depth(
         |aim: f64, budget: &mut Budget| -> Result<Option<scx_surface::Bracket>, BooleanError> {
             match curve_surface_gap(e, over, face.surface(), Aim::Against(aim), budget, stop) {
                 Ok(gap) => Ok(Some(gap)),
-                Err(GapError::Undecided {
-                    why: Short::Stopped,
-                    ..
-                }) => Err(BooleanError::Cancelled),
-                Err(_) => Ok(None),
+                Err(x) => crate::returning::unproved(&x).map(|()| None),
             }
         };
     if proved.upper() <= own {
@@ -14501,11 +14497,11 @@ fn spread_end(
                             budget,
                             stop,
                         )?),
-                        Err(GapError::Undecided {
-                            why: Short::Stopped,
-                            ..
-                        }) => return Err(BooleanError::Cancelled),
-                        Ok(_) | Err(_) => None,
+                        Ok(_) => None,
+                        Err(x) => {
+                            crate::returning::unproved(&x)?;
+                            None
+                        }
                     },
                     None => None,
                 };
@@ -15634,11 +15630,8 @@ fn in_dip(
                     stop,
                 ) {
                     Ok(gap) if gap.exceeds(within) == Some(false) => return Ok(true),
-                    Err(GapError::Undecided {
-                        why: Short::Stopped,
-                        ..
-                    }) => return Err(BooleanError::Cancelled),
-                    _ => {}
+                    Ok(_) => {}
+                    Err(x) => crate::returning::unproved(&x)?,
                 }
             }
         }

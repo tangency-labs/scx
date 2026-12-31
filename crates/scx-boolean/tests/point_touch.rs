@@ -26,6 +26,7 @@
 
 use std::f64::consts::PI;
 
+use scx_base::error::ErrorKind;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{
     Cx, Done, Mm, NoTrace, PlainCx, Proofs, Scratch, Settings, Warning, WarningKind,
@@ -766,6 +767,37 @@ fn a_rim_dipping_at_a_low_lean_unites_full_clean() {
             10.0,
             &format!("a {a:e} lift {lift:e}"),
         );
+    }
+}
+
+/// The first of those cases on small budgets: each says that it ran out, or gives as many faces and
+/// names as many lenses as the full budget. A dip that the budget leaves unmeasured is no touch that
+/// spreads too far.
+#[test]
+fn a_rim_dipping_at_a_low_lean_short_of_budget_says_so() {
+    let (bx, c) = (top_block(), leaning(2e-6, -1e-10));
+    let doc = Document::default();
+    for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
+        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
+            let read = |plain: &mut PlainCx| {
+                boolean(x, y, op, &mut plain.cx(&doc))
+                    .map(|done| [done.body.faces().len(), done.body.removed().len()])
+            };
+            let full = read(&mut PlainCx::new()).unwrap();
+            let mut wrong = Vec::new();
+            let mut built = 0;
+            for limit in 0..200 {
+                match read(&mut PlainCx::with_budget(limit)) {
+                    Ok(n) if n == full => built += 1,
+                    Err(e) if e.kind() == ErrorKind::Exhausted => {}
+                    other => wrong.push(format!("{limit}: {other:?}")),
+                }
+            }
+            assert!(
+                wrong.is_empty() && (1..200).contains(&built),
+                "{op:?} {order}, {built} built: {wrong:?}"
+            );
+        }
     }
 }
 
