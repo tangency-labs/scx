@@ -371,3 +371,40 @@ fn a_mouth_in_a_side_a_dome_or_a_funnel_is_never_filled() {
         }
     }
 }
+
+/// A head on a neck, higher than the fill reaches, whose skirt hangs back to 0.05 off the wall; a bore
+/// through the skirt lies under the fill. No edge of it is on the neck or the head's flat side.
+#[test]
+fn a_bore_in_a_skirt_that_hangs_back_under_the_fill_is_never_filled() {
+    let (x, z, along) = (15.0, 0.9, [0.0, 1.0, 0.0]);
+    let rod = |from: f64, b: f64, to: f64| {
+        let at = frame([x, from, z], along, [1.0, 0.0, 0.0]);
+        with_cx(|cx| {
+            scx_make::cylinder(&at, mm(b), mm(to - from), cx)
+                .unwrap()
+                .body
+        })
+    };
+    let head = WALL - 2.8;
+    let skirt = cut(
+        &rod(head - 0.1, 0.6, WALL - 0.05),
+        &rod(head - 0.2, 0.48, WALL),
+    );
+    let neck = rod(head - 0.5, 0.2, WALL + 3.0);
+    let boss = union(&union(&neck, &rod(head - 0.7, 0.6, head)), &skirt);
+    let bore = {
+        let at = frame([x + 0.3, WALL - 0.17, z], [1.0, 0.0, 0.0], along);
+        with_cx(|cx| scx_make::cylinder(&at, mm(0.06), mm(1.0), cx).unwrap().body)
+    };
+    let part = cut(&union(&step(3.0), &boss), &bore);
+    let bare = rounded(&step(3.0), &[(TOP, 2.0), (FOOT, 2.0)], Proofs::Prove).unwrap();
+    let want = vol(&cut(&union(&bare, &boss), &bore));
+    for proofs in MODES {
+        for asks in [[TOP, FOOT], [FOOT, TOP]] {
+            if let Ok(made) = rounded(&part, &asks.map(|p| (p, 2.0)), proofs) {
+                let (got, what) = (vol(&made), format!("{proofs:?} {asks:?}"));
+                assert!((got - want).abs() < 1e-6, "{what}: {got} for {want}");
+            }
+        }
+    }
+}
