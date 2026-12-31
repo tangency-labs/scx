@@ -418,11 +418,11 @@ fn close_one(
         let (ta, tb) = (
             *curve
                 .invert_within(pa, Some(&dom), budget, stop)
-                .map_err(|_| defect())?
+                .map_err(|_| super::unanswered(budget, stop))?
                 .foot(),
             *curve
                 .invert_within(pb, Some(&dom), budget, stop)
-                .map_err(|_| defect())?
+                .map_err(|_| super::unanswered(budget, stop))?
                 .foot(),
         );
         if ta.distance > reaches[0] + bound || tb.distance > reaches[1] + bound {

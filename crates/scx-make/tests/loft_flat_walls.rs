@@ -11,7 +11,7 @@
 use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -57,7 +57,7 @@ fn lofted(sections: Vec<Vec<Segment>>, zs: &[f64], to: &Place) -> (usize, usize,
         .collect();
     let m = loft(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();

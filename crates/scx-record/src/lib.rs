@@ -12,6 +12,9 @@
 //! name the reason. Dropping support for an old format is not such an exception.
 //!
 //! - 0.1.0 wrote format 37. Restoring a body keeps what it was, its faults too.
+//! - Ids are part of the recorded meaning: a body reads back with the ids its regions, shells, faces,
+//!   edges and vertices had, deleted slots included, whichever of these formats it was saved in. An id
+//!   is only valid within that one body's record; it is not a name across edits.
 //! - A smooth round of equal area or unimodal saved before format 40 keeps the section it had, which
 //!   can stand a little outside a face that bends towards it (#3382), also when it is moved, mirrored,
 //!   scaled or saved again ([`Fullness::Saved`](scx_surface::blend::Fullness::Saved)). New
@@ -21,7 +24,7 @@
 //!   [`ReadCause::TooDeep`]; from 0.2.0 on the writers stop at 32 too.
 //! - A change of [`FORMAT_VERSION`] comes with a record of the new format, written by the
 //!   version that is published, in both encodings under `tests/data`, and a test of what it
-//!   holds (`tests/body.rs`, format 40's in `scx-blend`'s `tests/saved_smooth.rs`).
+//!   holds and of its ids (`tests/body.rs`, format 40's sections in `scx-blend`'s `tests/saved_smooth.rs`).
 //!
 //! # The primitives (63 RE1, RE4)
 //!
@@ -112,7 +115,8 @@ mod wire;
 
 pub use binary::{Reader, Writer};
 pub use body::{
-    BODY, Limits, decode, decode_written_by, encode, read_text, read_text_written_by, write_text,
+    BODY, Limits, decode, decode_within, decode_written_by, encode, read_text, read_text_within,
+    read_text_written_by, write_text,
 };
 pub use error::{ReadCause, ReadError, WriteCause, WriteError};
 pub use geom::Record;

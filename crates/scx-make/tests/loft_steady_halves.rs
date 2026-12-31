@@ -82,7 +82,7 @@ fn area_of(body: &Brep) -> f64 {
         .value
 }
 
-const STEADY: LoftRules = LoftRules::new().with_steady_halves(true);
+const STEADY: LoftRules = LoftRules::as_saved().with_steady_halves(true);
 
 /// Without the rule both surfaces come out as the section moves; with it the last half is cut
 /// again, in a plane or in space.
@@ -113,7 +113,7 @@ fn a_section_moved_a_billionth_keeps_its_surface() {
 #[test]
 fn the_points_joined_are_the_steady_joints() {
     let doc = Document::default();
-    let how = Loft::new().with_rules(STEADY);
+    let how = Loft::new(LoftRules::as_saved()).with_rules(STEADY);
     for k in 0..24 {
         for (segment, joint) in [(1, 0.5), (2, 0.75)] {
             let point = SectionPoint {

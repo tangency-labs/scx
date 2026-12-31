@@ -1438,10 +1438,10 @@ fn net_strip(
 }
 
 /// How many items of a walk are looked at between two looks at the stop.
-const BLOCK: usize = 64;
+pub(crate) const BLOCK: usize = 64;
 
 /// The price of looking at the item `i` of a walk: a unit of work, and a look at the stop once a block.
-fn pay(i: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+pub(crate) fn pay(i: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
     if i.is_multiple_of(BLOCK) {
         stop.check()?;
     }
@@ -1451,7 +1451,7 @@ fn pay(i: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
 
 /// Whether `found` holds for one of `items`, looked at in order up to the first: a unit of work each, paid
 /// before the look, and the stop looked at in blocks.
-fn looked<T>(
+pub(crate) fn looked<T>(
     items: impl IntoIterator<Item = T>,
     budget: &mut Budget,
     stop: &Stop,

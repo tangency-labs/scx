@@ -155,7 +155,7 @@ fn is_ball(s: &Surface) -> bool {
 }
 
 fn loft3495() -> Brep {
-    use scx_make::loft::{Loft, Section as At, loft};
+    use scx_make::loft::{Loft, LoftRules, Section as At, loft};
     let th = atan(0.25);
     let ang = [th, PI / 2.0, PI - th, PI + th, 1.5 * PI, 2.0 * PI - th];
     let on_circle = |a: f64| Point2::new(50.0 * cos(a), 50.0 * sin(a));
@@ -189,7 +189,7 @@ fn loft3495() -> Brep {
                 At::new(at([0.0; 3]), circle),
                 At::new(at([0.0, 0.0, 100.0]), rect),
             ],
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             cx,
         )
     })

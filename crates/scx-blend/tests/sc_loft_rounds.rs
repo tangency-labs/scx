@@ -17,7 +17,7 @@ use core::f64::consts::PI;
 
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_make::Span;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -52,7 +52,11 @@ fn bent_tube() -> Brep {
             Section::new(f, vec![Segment::circle(p2(0.0, 0.0), TUBE, Sense::Forward)])
         })
         .collect();
-    with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body)
+    with_cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    })
 }
 
 /// A point of the start circle 45 degrees round from the arc's plane (away from the seams'
@@ -194,7 +198,11 @@ fn model_faces_report_rounds_corner_patches_and_spline_faces() {
         frame([0.0, 0.0, 15.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         vec![Segment::circle(p2(100.0, 0.0), 6.0, Sense::Forward)],
     );
-    let t = with_cx(|cx| loft(&[square, circle], &Loft::new(), cx).unwrap().body);
+    let t = with_cx(|cx| {
+        loft(&[square, circle], &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    });
     sound("loft", &t);
     assert_eq!(kinds(&t), [2, 0, 0, 4]);
 }

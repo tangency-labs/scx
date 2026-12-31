@@ -10,7 +10,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -102,7 +102,9 @@ fn a_loft_joins_its_mirror_image_with_either_proofs() {
                     arch([*x, w - narrows * x, h - sinks * x], lean, scale)
                 })
                 .collect();
-            let half = loft(&sections, &Loft::new(), cx).unwrap().body;
+            let half = loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+                .unwrap()
+                .body;
             let mut other = half.edit();
             let over = Affine::reflection(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap();
             other.transform(&over, &doc).unwrap();

@@ -1036,8 +1036,10 @@ impl Thread {
         is_member(series, (size, tpi)).then_some(Thread { series, size, tpi })
     }
 
-    /// The thread a designation names, in either spelling and with any spacing: `1/4-20 UNC`, `1 1/8-7 UNC`,
-    /// `1-1/8-7 UNC`, `2-4 1/2 UNC`, `#10-24 UNC`, `1-1/8-12 UN`, `0.390-27 UNS`. Case is ignored.
+    /// The thread a designation names, in either spelling: `1/4-20 UNC`, `1 1/8-7 UNC`, `1-1/8-7 UNC`,
+    /// `2-4 1/2 UNC`, `#10-24 UNC`, `1-1/8-12 UN`, `0.390-27 UNS`. Case is ignored,
+    /// several spaces count as one, and spaces may stand round the hyphen before the threads per inch
+    /// (`1/4 - 20 UNC`), not round one inside the size: `4 - 1/2-16 UN` names no thread.
     pub fn from_designation(text: &str) -> Result<Thread> {
         let missing = ThreadError::NotFound {
             what: Sought::UnifiedDesignation,
@@ -1045,14 +1047,17 @@ impl Thread {
         let wanted = single_spaced(text);
         let (body, symbol) = wanted.rsplit_once(' ').ok_or(missing)?;
         // The size and the threads per inch are split at each hyphen that can end the size (`1-1/8-7`
-        // splits at the second); the thread they name is the one whose designation is `wanted`.
+        // splits at the second); the thread they name is the one whose designation is the text's, closed up
+        // round that hyphen.
         for (i, _) in body.match_indices('-') {
-            let (Some(size), Some(tpi)) = (
-                body.get(..i).and_then(Size::parse),
-                body.get(i + 1..).and_then(parse_tpi),
-            ) else {
+            let (Some(size_text), Some(tpi_text)) = (body.get(..i), body.get(i + 1..)) else {
                 continue;
             };
+            let (size_text, tpi_text) = (size_text.trim_end(), tpi_text.trim_start());
+            let (Some(size), Some(tpi)) = (Size::parse(size_text), parse_tpi(tpi_text)) else {
+                continue;
+            };
+            let written = format!("{size_text}-{tpi_text} {symbol}");
             let found = Series::ALL
                 .into_iter()
                 .filter(|s| s.symbol().eq_ignore_ascii_case(symbol))
@@ -1060,7 +1065,7 @@ impl Thread {
                 .find(|t| {
                     [Spelling::Spaced, Spelling::Hyphenated]
                         .into_iter()
-                        .any(|sp| t.designation_spelled(sp).eq_ignore_ascii_case(&wanted))
+                        .any(|sp| t.designation_spelled(sp).eq_ignore_ascii_case(&written))
                 });
             if let Some(t) = found {
                 return Ok(t);

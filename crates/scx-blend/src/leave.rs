@@ -68,6 +68,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 use scx_surface::blend::{Blend, RailError, RailKnot, RailSpan, RailSweep, Station};
@@ -1165,7 +1166,7 @@ fn leave_read(
             if form.is_none()
                 && seams
                 && joins
-                && iso::iso_or_still(body, face_id, support.surface(), c, lv.continued()).is_none()
+                && iso::iso_or_still(body, face_id, lv.on(), c).is_none()
             {
                 match iso::iso_band(body, face_id, support.surface(), c, lv.continued()) {
                     Some(b) => band = Some(b),
@@ -1174,22 +1175,19 @@ fn leave_read(
             }
             let gauge = match (&form, seams && joins) {
                 (Some(form), _) => Gauge::Form(form),
-                (None, true) => {
-                    match iso::iso_or_still(body, face_id, support.surface(), c, lv.continued()) {
-                        Some((axis, at)) => {
-                            still = iso::iso(body, face_id, support.surface(), c, lv.continued())
-                                .is_none();
-                            Gauge::Iso {
-                                axis,
-                                at: Ivl::from(at),
-                            }
+                (None, true) => match iso::iso_or_still(body, face_id, lv.on(), c) {
+                    Some((axis, at)) => {
+                        still = iso::iso(body, face_id, lv.on(), c).is_none();
+                        Gauge::Iso {
+                            axis,
+                            at: Ivl::from(at),
                         }
-                        None => match &band {
-                            Some(b) => Gauge::Graph(b),
-                            None => continue,
-                        },
                     }
-                }
+                    None => match &band {
+                        Some(b) => Gauge::Graph(b),
+                        None => continue,
+                    },
+                },
                 (None, false) => continue,
             };
             stop.check()?;
@@ -1700,7 +1698,7 @@ impl<'l> Leaver<'_, 'l> {
         let form = fence::fence(self.surface, c, seams, ruling);
         let iso = match form {
             Some(_) => None,
-            None => iso::iso_or_still(self.body, self.face, self.surface, c, self.continued()),
+            None => iso::iso_or_still(self.body, self.face, self.on(), c),
         };
         // a plane support's spline edge: its fence swept along the plane's normal,
         // crossed by the NURBS system (row PF2631)
@@ -1809,6 +1807,30 @@ impl<'l> Leaver<'_, 'l> {
                 .supports()
                 .get(self.j)
                 .is_some_and(|s| core::ptr::eq(s.surface(), self.surface))
+    }
+
+    /// The support, as the iso reader takes it.
+    fn on(&self) -> iso::On<'_> {
+        iso::On {
+            surface: self.surface,
+            continued: self.continued(),
+            round: self.round(),
+        }
+    }
+
+    /// The axis (0 for u, 1 for v) along which the support is the face's own closed net unrolled, as
+    /// the trace that unrolled it recorded ([`Run::unrolled`]): no point of either net is read. `None`
+    /// for a piece on another net past a knot line, and where the net unrolled is not the face's
+    /// surface but one in an offset's place ([`Run::swapped`]).
+    fn round(&self) -> Option<usize> {
+        let (axis, _) = self.run.unrolled().get(self.j).copied().flatten()?;
+        let whole = self.run.blend().supports().get(self.j)?.surface();
+        let (Surface::Nurbs(net), Surface::Nurbs(whole)) = (self.surface, whole) else {
+            return None;
+        };
+        let own = self.body.face(self.face)?.surface();
+        (std::sync::Arc::ptr_eq(net, whole) && matches!(own, Surface::Nurbs(_)))
+            .then_some(usize::from(axis == ParamAxis::V))
     }
 
     /// Row `PF5771`: whether the crossing `found` of the graph `b` ([`iso::Band`]) is one of candidate `c`'s edge: the rail's foot there takes an other parameter inside
@@ -3117,6 +3139,153 @@ mod tests {
             let on = lv.offer(&mut best, 0, &c, root, 0, &mut budget, &stop);
             assert_eq!(on.unwrap(), taken, "{radius}");
             assert_eq!(best.is_some(), taken, "{radius}");
+        }
+    }
+
+    /// Row `PF12844`: the exits of a rail on a large wall that closes to rounding, unrolled, are read
+    /// off the axis its trace recorded: however many edges are asked, no walk of the net is made
+    /// for one, and a grant far below one walk an edge is enough. The trace, which unrolls it, needs more.
+    #[test]
+    fn exits_on_a_large_unrolled_wall_read_no_net() {
+        use super::{Across, Approach, Candidate, Leaver, ParamAxis, Surface, iso};
+        use scx_num::frame::Frame;
+        use scx_num::math::Affine;
+        use scx_num::units::Length;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        const HIGH: usize = 4096;
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let mut draft = scx_testkit::bodies::made::cylinder(&Frame::WORLD, mm(5.0), mm(20.0), &doc)
+            .unwrap()
+            .body
+            .into_draft();
+        let v = Vec3::new;
+        let axes = [v(0.8, 0.0, 0.0), v(0.0, 1.2, 0.0), v(0.0, 0.0, 1.0)];
+        let stretch = Affine::from_axes(axes[0], axes[1], axes[2], Point3::ORIGIN);
+        draft.transform(&stretch, &doc).unwrap();
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let wall = (body.faces())
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap();
+        let Surface::Nurbs(n) = wall.surface() else {
+            unreachable!()
+        };
+        // the same wall on 4,096 heights: its rows are straight from its foot to its rim
+        assert_eq!(n.points().ncols(), 2);
+        let d = n.knot_vector(ParamAxis::V).domain();
+        #[allow(clippy::cast_precision_loss)]
+        let part = |j: usize| j as f64 / (HIGH - 1) as f64;
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for i in 0..n.points().nrows() {
+            let (row, w) = (n.points().row(i).unwrap(), n.weights().unwrap());
+            for j in 0..HIGH {
+                let of = |k: usize| {
+                    if j + 1 == HIGH {
+                        row[1][k]
+                    } else {
+                        row[0][k] + (row[1][k] - row[0][k]) * part(j)
+                    }
+                };
+                points.push([of(0), of(1), of(2)]);
+                weights.push(w.row(i).unwrap()[0]);
+            }
+        }
+        let heights = (1..HIGH - 1).map(|j| d.min() + d.length() * part(j));
+        let ends = [[d.min(); 2], [d.max(); 2]];
+        let v = (ends[0].into_iter())
+            .chain(heights)
+            .chain(ends[1])
+            .collect();
+        let rows = n.points().nrows();
+        let large = NurbsSurface::new(
+            n.knot_vector(ParamAxis::U).clone(),
+            KnotVector::new(1, v).unwrap(),
+            Net::new(rows, HIGH, points).unwrap(),
+            Some(Net::new(rows, HIGH, weights).unwrap()),
+        )
+        .unwrap();
+        let wall = wall.id();
+        let mut draft = body.clone().into_draft();
+        draft.face_mut(wall).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(large));
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let rim = (body.edges())
+            .find(|e| e.fins().count() == 2 && e.fins().any(|f| f.face != wall))
+            .unwrap()
+            .id();
+        // one walk of the net's points
+        let walk = (rows * HIGH / 16) as u64;
+        let stop = scx_num::budget::Stop::new();
+        let trace = |grant: u64| {
+            crate::trace(
+                &body,
+                &crate::Chain::new(&body, &[rim]).unwrap(),
+                &crate::Size::Radius(mm(0.5)),
+                scx_surface::blend::Section::Circle,
+                mm(1e-4),
+                &mut Budget::new(grant),
+                &stop,
+            )
+        };
+        assert!(matches!(trace(walk), Err(crate::TraceError::Exhausted(_))));
+        let traced = trace(u64::MAX).unwrap();
+        let run = &traced.runs()[0];
+        let j = run.faces().iter().position(|&f| f == wall).unwrap();
+        let lv = Leaver {
+            body: &body,
+            end_vertex: None,
+            run,
+            blend: run.blend(),
+            j,
+            face: wall,
+            surface: run.blend().supports()[j].surface(),
+            inward: Approach::Above,
+            licence: None,
+        };
+        assert_eq!(lv.round(), Some(0));
+        // on the other support, or on another net, there is no such axis
+        let (other, own) = (1 - j, body.face(wall).unwrap().surface());
+        let off = Leaver {
+            j: other,
+            face: run.faces()[other],
+            ..lv
+        };
+        assert_eq!(off.round(), None);
+        assert_eq!(Leaver { surface: own, ..lv }.round(), None);
+        let across = body.face(run.faces()[other]).unwrap().surface();
+        let (curve, interval) = crate::chain::curve_of(&body, rim).unwrap();
+        let v = body.edge(rim).unwrap().ends()[0];
+        let c = Candidate {
+            edge: rim,
+            onto: run.faces()[other],
+            across: Across::Analytic(across),
+            curve,
+            interval,
+            accuracy: 1e-5,
+            ends: [(v, curve.point(interval[0])); 2],
+        };
+        let line = iso::iso_or_still(&body, wall, lv.on(), &c);
+        assert_eq!(line.map(|l| l.0), Some(1));
+        let [lo, hi] = run.rails()[j];
+        // 64 edges for less than two walks, what the rail's own stations cost
+        let mut budget = Budget::new(2 * walk);
+        for k in 0..64 {
+            let (mut best, mut fenced, mut kinked) = (None, Vec::new(), Vec::new());
+            let got = lv.across_fence(
+                &[],
+                (k, &c),
+                (false, [0.5 * (lo + hi), hi], 1),
+                &mut best,
+                (&mut fenced, &mut kinked),
+                &mut budget,
+                &stop,
+            );
+            assert!(
+                !matches!(got, Err(crate::TraceError::Exhausted(_))),
+                "{k}: {}",
+                budget.used()
+            );
         }
     }
 

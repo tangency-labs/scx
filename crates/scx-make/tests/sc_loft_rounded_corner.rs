@@ -12,7 +12,7 @@ use core::f64::consts::PI;
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeShape};
-use scx_make::loft::{Loft, Section, loft, matched_sections};
+use scx_make::loft::{Loft, LoftRules, Section, loft, matched_sections};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -93,7 +93,7 @@ fn loft_joins_a_corner_to_the_middle_of_a_rounded_corner() {
                 Section::new(level(20.0), square()),
             ]
         };
-        let how = Loft::default();
+        let how = Loft::new(LoftRules::as_saved());
         let matched = matched_sections(&secs, &how, &[], &mut PlainCx::new().cx(&doc)).unwrap();
         assert!(
             matched.iter().all(|m| m.segments.len() == 12),

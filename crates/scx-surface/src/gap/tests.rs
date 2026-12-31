@@ -6756,3 +6756,68 @@ fn a_stop_during_a_finer_reading_is_never_an_answer() {
         }
     }
 }
+
+/// A search by `far` alone, as [`curve_surface_gap`] makes it for a torus at the world's origin,
+/// where the curve is searched as it is ([`relative_trim`]): its answer and its work.
+fn by_one_bound(
+    c: &Curve,
+    o: &Extent1d,
+    s: &Surface,
+    aim: Aim,
+) -> (Result<Bracket, GapError>, u64) {
+    let (kind, axes) = kind_of(s).unwrap();
+    let about = About::new(kind, &axes);
+    let (lo, hi) = range(o).unwrap();
+    let cuts = cuts_of(lo, hi, &knots3(c));
+    let src = Source::new(c, kind, about);
+    let alt = src
+        .cancels(kind, lo + (hi - lo) / 2.0, aim.asks())
+        .then_some(Source::Jet { curve: c, about });
+    let field = ToSurface { src, alt, kind };
+    let mut budget = Budget::new(100_000);
+    let got = staged(
+        field,
+        &cuts,
+        (aim, aim, |_| false),
+        0.0,
+        &mut budget,
+        &Stop::new(),
+    );
+    (got.map(|(b, _)| b), budget.used())
+}
+
+/// A slanted circle about the origin as a spline with `knots` more knots, and a ring of 3 there.
+fn spline_round_a_ring(r: f64, lean: f64, tube: f64, knots: u32) -> (Curve, Extent1d, Surface) {
+    let f = frame_at(Point3::ORIGIN, Vec3::Z, Vec3::X);
+    let c = circle_about(&f, (0.0, 0.0, 0.0), Vec3::new(lean, 0.0, 1.0), Vec3::Y, r);
+    let n = c.nurbs_over(over(0.0, 6.0)).unwrap();
+    let o = n.domain();
+    let n = (1..=knots).fold(n, |n, i| {
+        let u = o.min() + (o.max() - o.min()) * f64::from(i) / f64::from(knots + 1);
+        n.insert_knot(u, 1).unwrap()
+    });
+    (Curve::from(n), o, torus(f, 3.0, tube))
+}
+
+/// A thin torus's search that `far` alone ends early, past its first points, is `far`'s in every
+/// bit of its bracket and in its work: a Boolean records these brackets, and with other ones it
+/// refused rounds that it builds. A spline of many spans has many first points. A thick torus's
+/// search is `far`'s for any work.
+#[test]
+fn a_torus_search_that_far_ends_early_is_fars_alone() {
+    let aim = Aim::Width(1e-6);
+    // The last runs along the inner line of a thick tube, for more work than a thin one may take.
+    for (r, lean, tube, knots, long) in [
+        (300.0, 0.05, 0.02, 0, false),
+        (4.0, 1.5, 0.02, 400, false),
+        (2.8, 0.0, 0.2, 0, true),
+    ] {
+        let (c, o, s) = spline_round_a_ring(r, lean, tube, knots);
+        let case = format!("circle {r}, lean {lean}, tube {tube}, {knots} knots");
+        let far = by_one_bound(&c, &o, &s, aim);
+        assert_eq!(far.1 > 2 * FAR_FIRST, long, "{case}: {}", far.1);
+        let mut budget = Budget::new(100_000);
+        let got = curve_surface_gap(&c, &o, &s, aim, &mut budget, &Stop::new());
+        assert_eq!((got, budget.used()), far, "{case}");
+    }
+}

@@ -15,7 +15,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
-use scx_make::loft::{Loft, Section as Profile, loft};
+use scx_make::loft::{Loft, LoftRules, Section as Profile, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -69,7 +69,7 @@ fn square_to_circle() -> Brep {
             Profile::new(level(0.0), square),
             Profile::new(level(30.0), circle),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut cx,
     )
     .unwrap()

@@ -35,7 +35,7 @@ use scx_brep::{
 };
 use scx_num::error::ErrorKind;
 use scx_record::{
-    Limits, ReadCause, ReadError, Reader, Record, TextReader, decode, encode, write_text,
+    Limits, ReadCause, ReadError, Reader, Record, Source, TextReader, decode, encode, write_text,
 };
 use scx_surface::Surface;
 use scx_testkit::bodies::Kind;
@@ -1503,4 +1503,20 @@ fn seeded_fuzz_wide() {
         let st = fuzz(2500, 0x005C_1000 + seed, &Kind::ALL);
         assert!(st.decoded > 0);
     }
+}
+
+/// A list's count makes no room for its items before they are read: they are larger in memory than
+/// on the wire, here by so much that room for all of them is more than a process can address.
+#[test]
+fn a_count_alone_makes_no_room_for_its_items() {
+    type Large = [u64; 1 << 16];
+    let n = 1u32 << 28;
+    let mut bytes = vec![0; 4 + n as usize];
+    bytes[..4].copy_from_slice(&n.to_le_bytes());
+    let mut r = Reader::new(&bytes);
+    // Through a pointer the compiler can't see through, or it leaves out the room nothing is put in.
+    let item: fn(&mut Reader<'_>) -> Result<Large, ReadError> =
+        |r| Err(ReadError::new(r.at(), ReadCause::Truncated));
+    let read = r.list(std::hint::black_box(item));
+    assert_eq!(read.unwrap_err().cause, ReadCause::Truncated);
 }

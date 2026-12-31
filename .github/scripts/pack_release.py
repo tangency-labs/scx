@@ -2,15 +2,16 @@
 # Written for solidcorex. Apache-2.0.
 """Packs the crates that go to crates.io and checks the packages (docs/16-releases.md). It uploads nothing.
 
-  pack_release.py SUMS [--main]   run in a clean checkout. Packs every published crate, checks the packages (size,
+  pack_release.py SUMS   run in a clean checkout. Packs every published crate, checks the packages (size,
          licence files, the manifest inside) and builds a program that uses every crate from its package. Only when all
          of that is right it writes SUMS: a line "<commit>  commit", then "<sha256>  <file>" for each package, which
          cargo leaves in <target>/package. PUBLISHED, beside it, has crates.io's own sums of the crates left out.
 
 A crate whose version is on crates.io with the same contents is not packed again: the program takes it from there. When
 that is so for every crate, there is nothing to release and no SUMS. One that is there with other contents is a fault:
-its version has to be raised. With --main it is none: a push to main that came through no gate (a README, say) is no
-release, and the script stops there without SUMS. Standard library only.
+its version has to be raised, if the commit is a release commit, one whose subject begins with "Release ". Any other
+commit still has the version of the release before it: that is no release, and the script stops there. Such a commit
+never gets SUMS, also when its version is not on crates.io yet and its packages are right. Standard library only.
 """
 import hashlib
 import http.client
@@ -117,6 +118,11 @@ def commit():
     return run("git", "rev-parse", "HEAD").strip()
 
 
+def is_release():
+    """Whether the commit of this checkout is a release commit: `cargo xtask release` and then "Release X.Y.Z"."""
+    return run("git", "log", "-1", "--format=%s").startswith("Release ")
+
+
 def wrong_manifest(name, version, manifest, all_versions):
     """What is wrong with the manifest inside a package."""
     package = manifest["package"]
@@ -198,7 +204,7 @@ def pack(todo, target):
 
 
 def main():
-    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["--main"]):
+    if len(sys.argv) != 2:
         sys.exit(__doc__)
     sums_file = Path(sys.argv[1])
     there_file = sums_file.with_name("PUBLISHED")
@@ -209,7 +215,7 @@ def main():
     try:
         todo, there = missing(every, target)
     except Changed as e:
-        if "--main" not in sys.argv:
+        if is_release():
             raise
         print(f"no release: {e}")
         return
@@ -218,6 +224,9 @@ def main():
         return
     sums = pack(todo, target)
     check(todo, every, target)
+    if not is_release():
+        print("no release: the packages are right, but this is no release commit")
+        return
     there_file.write_text(lines(there))
     sums_file.write_text(f"{sha}  commit\n" + lines(sums))
 

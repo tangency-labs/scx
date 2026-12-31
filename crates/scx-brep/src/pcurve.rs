@@ -699,6 +699,18 @@ impl Draft {
     /// starts from [`KeptUses::new`]. `None` for a face the draft does not hold.
     #[must_use]
     pub fn kept_uses(&self, face: FaceId, doc: &Document) -> Option<KeptUses> {
+        self.kept_uses_under(face, doc, Proofs::Prove)
+    }
+
+    /// [`Draft::kept_uses`] under the caller's `proofs`, as are the uses resolved into it later:
+    /// a near form's gap is measured as [`KeptUses::under`] says.
+    #[must_use]
+    pub fn kept_uses_under(
+        &self,
+        face: FaceId,
+        doc: &Document,
+        proofs: Proofs,
+    ) -> Option<KeptUses> {
         let res = doc.resolution();
         let view = self.face(face)?;
         let surface = view.surface();
@@ -717,7 +729,7 @@ impl Draft {
                     .then_some((u, edge, curve, *interval))
             })
             .collect();
-        let mut kept = KeptUses::new();
+        let mut kept = KeptUses::under(proofs);
         let mut held = false;
         for (u, _, _, _) in &uses {
             let Ok(item) = self.item(
@@ -725,7 +737,7 @@ impl Draft {
                 (u.edge, u.sense),
                 &[],
                 res,
-                &mut Mode::Exact(&[], Proofs::Prove),
+                &mut Mode::Exact(&[], proofs),
             ) else {
                 held = true;
                 break;
@@ -733,7 +745,7 @@ impl Draft {
             kept.items.insert((u.edge, u.sense == Sense::Forward), item);
         }
         if held {
-            kept = KeptUses::new();
+            kept = KeptUses::under(proofs);
             kept.held = true;
             for (u, edge, curve, interval) in uses {
                 let kind = Kind::Curve {

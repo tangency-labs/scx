@@ -24,7 +24,7 @@ use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_curve::{Curve, Line};
 use scx_make::loft::{
-    EndFrame, Loft, LoftError, LoftRefusal, Section, SectionPoint, loft_end_frames,
+    EndFrame, Loft, LoftError, LoftRefusal, LoftRules, Section, SectionPoint, loft_end_frames,
     loft_paired_points, loft_section_point, loft_sheet_end_frames, profile_fraction, profile_point,
 };
 use scx_make::{MakeError, PatchSide};
@@ -82,7 +82,7 @@ fn cx_doc() -> Document {
 fn frames(sections: &[Section], at: [SectionPoint; 2]) -> Result<[EndFrame; 2], MakeError> {
     loft_end_frames(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         at,
         &mut PlainCx::new().cx(&cx_doc()),
     )
@@ -95,7 +95,7 @@ fn paired(
 ) -> Result<Option<Vec<SectionPoint>>, MakeError> {
     loft_paired_points(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &[],
         section,
         point,
@@ -564,7 +564,7 @@ fn an_end_no_number_holds_is_refused() {
 #[test]
 fn a_connector_that_folds_the_walls_is_refused_and_plain_squares_pair_alike() {
     let sections = [square(0.0), square(10.0)];
-    let how = Loft::new().with_connectors(vec![vec![at(0, 0.0), at(2, 0.0)]]);
+    let how = Loft::new(LoftRules::as_saved()).with_connectors(vec![vec![at(0, 0.0), at(2, 0.0)]]);
     let doc = cx_doc();
     let pairs = |how: &Loft, section: usize, point: SectionPoint| {
         loft_paired_points(
@@ -577,7 +577,9 @@ fn a_connector_that_folds_the_walls_is_refused_and_plain_squares_pair_alike() {
         )
     };
     // No connector: a side's middle pairs with the middle of the same side.
-    let plain = pairs(&Loft::new(), 0, at(0, 0.5)).unwrap().unwrap();
+    let plain = pairs(&Loft::new(LoftRules::as_saved()), 0, at(0, 0.5))
+        .unwrap()
+        .unwrap();
     assert_eq!(plain[1].segment, 0, "{plain:?}");
     assert!((plain[1].fraction - 0.5).abs() < 1e-9, "{plain:?}");
     // With it, every point's pairing is refused, from either section.
@@ -611,7 +613,7 @@ fn a_rail_pairs_the_points_it_runs_between() {
     let pairs = |rails: &[NurbsCurve<3>], section: usize, point: SectionPoint| {
         loft_paired_points(
             &sections,
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             rails,
             section,
             point,

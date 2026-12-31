@@ -390,7 +390,7 @@ fn lofted_squares() -> R<Brep> {
     ];
     scx_make::loft::loft(
         &sections,
-        &scx_make::loft::Loft::new(),
+        &scx_make::loft::Loft::new(scx_make::loft::LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .map(|m| m.body)

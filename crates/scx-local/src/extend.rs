@@ -1029,6 +1029,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 fits: BTreeMap::new(),
                 definitions: Vec::new(),
                 reaches: BTreeMap::new(),
+                walls: BTreeMap::new(),
                 proposed: None,
                 grown: None,
                 riding: BTreeMap::new(),

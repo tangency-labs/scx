@@ -12,7 +12,7 @@ use scx_brep::Brep;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_curve::{Circle, Curve};
 use scx_make::loft::{
-    Loft, LoftEnd, Section, loft, loft_capped_loops, loft_centerline, loft_to_point,
+    Loft, LoftEnd, LoftRules, Section, loft, loft_capped_loops, loft_centerline, loft_to_point,
 };
 use scx_make::{PatchSide, Path, Piece, Span};
 use scx_num::budget::Stop;
@@ -29,7 +29,10 @@ use super::{
 };
 
 fn lofted(sections: &[Section]) -> Brep {
-    super::body(with_cx(|cx| loft(sections, &Loft::new(), cx)), "loft")
+    super::body(
+        with_cx(|cx| loft(sections, &Loft::new(LoftRules::as_saved()), cx)),
+        "loft",
+    )
 }
 
 /// A circle of radius `r` about the z axis at height `z`, as a loft section.
@@ -55,7 +58,7 @@ fn ring(outer: f64, inner: f64, z: f64) -> Vec<Vec<PatchSide>> {
 
 fn ring_loft(sections: &[Vec<Vec<PatchSide>>]) -> Brep {
     super::body(
-        with_cx(|cx| loft_capped_loops(sections, 1, cx)),
+        with_cx(|cx| loft_capped_loops(sections, 1, LoftRules::as_saved(), cx)),
         "ring loft",
     )
 }
@@ -162,7 +165,7 @@ fn circles_on_one_plane_lofted_along_a_half_circle_make_half_a_torus() {
         )
     };
     let sections = [section(20.0), section(-20.0)];
-    assert!(with_cx(|cx| loft(&sections, &Loft::new(), cx)).is_err());
+    assert!(with_cx(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx)).is_err());
     let z = UnitVec3::checked(Vec3::new(0.0, 0.0, 1.0)).unwrap();
     let arc = |from: [f64; 3]| Piece::Arc {
         centre: p3(0.0, 0.0, 0.0),
@@ -201,7 +204,7 @@ fn a_loft_between_sections_sharing_an_edge_on_their_planes_common_line_is_a_wedg
         [1.0, 0.0, 0.0],
     ));
     // PF3059: built, the shared side's wall collapsed onto the edge the caps share.
-    let m = with_cx(|cx| loft(&[a, b], &Loft::new(), cx)).unwrap();
+    let m = with_cx(|cx| loft(&[a, b], &Loft::new(LoftRules::as_saved()), cx)).unwrap();
     clean(&m.body, "wedge");
     let want = 20.0 * 0.5 * 10.0 * 10.0 * FRAC_1_SQRT_2;
     assert!(rel(volume(&m.body), want) < 1e-9, "{}", volume(&m.body));
@@ -240,7 +243,7 @@ fn a_loft_between_half_discs_sharing_their_diameter_is_a_wedge_of_the_skin() {
     let m = with_cx(|cx| {
         loft(
             &[half(super::xy()), half(tilted(PI / 4.0))],
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             cx,
         )
     });
@@ -319,7 +322,7 @@ fn a_loft_between_circles_touching_the_hinge_is_cut_at_the_touch() {
                 let settings = Settings::new().with_proofs(proofs);
                 let (mut scratch, stop) = (Scratch::new(), Stop::new());
                 let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-                let m = loft(&sections, &Loft::new(), &mut cx).unwrap();
+                let m = loft(&sections, &Loft::new(LoftRules::as_saved()), &mut cx).unwrap();
                 assert_eq!(m.faces.walls.len(), 2, "{what}");
                 assert!(
                     m.faces.sources.iter().all(|s| s == &[vec![0], vec![0]]),
@@ -359,7 +362,7 @@ fn a_loft_whose_wall_lies_back_on_its_cap_is_refused() {
             Section::new(super::xy(), side()),
             Section::new(turned, side()),
         ];
-        with_cx(|cx| loft(&sections, &Loft::new(), cx))
+        with_cx(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx))
     };
     let r = 50.0_f64.sqrt();
     for g in [0.0, -1.0, -5.0] {
@@ -419,7 +422,7 @@ fn a_loft_section_whose_frame_is_far_off_in_its_plane_is_judged_where_it_is() {
             ),
             Section::new(second, super::rect([-long, -5.0], [long, 5.0])),
         ];
-        with_cx(|cx| loft(&sections, &Loft::new(), cx)).map(|m| m.body)
+        with_cx(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx)).map(|m| m.body)
     };
     let corners = |b: &Brep| {
         let mut at: Vec<_> = b.vertices().map(|v| v.point().to_array()).collect();
@@ -473,7 +476,7 @@ fn a_loft_of_three_sections_of_which_two_share_a_side_is_refused() {
                 Section::new(tilted(PI / 4.0), side()),
                 Section::new(off, side()),
             ];
-            let e = with_cx(|cx| loft(&sections, &Loft::new(), cx)).err();
+            let e = with_cx(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx)).err();
             assert!(
                 matches!(
                     e,
@@ -553,7 +556,14 @@ fn half_discs_sharing_their_diameter_to_within_the_zone_are_the_wedge() {
     for d in [1e-9, 1e-6, 5e-6] {
         for off in [[0.0, d, 0.0], [0.0, 0.0, d]] {
             let top = half(frame(off, [0.0, -s, c], [1.0, 0.0, 0.0]));
-            let m = with_cx(|cx| loft(&[half(super::xy()), top], &Loft::new(), cx)).unwrap();
+            let m = with_cx(|cx| {
+                loft(
+                    &[half(super::xy()), top],
+                    &Loft::new(LoftRules::as_saved()),
+                    cx,
+                )
+            })
+            .unwrap();
             let what = format!("half discs {d} along {off:?}");
             clean(&m.body, &what);
             assert_eq!(m.faces.walls.len(), 1, "{what}");
@@ -603,7 +613,7 @@ fn twisted_squares_sharing_a_corner_to_within_the_zone_are_the_ruled_solid() {
         let m = with_cx(|cx| {
             loft(
                 &[Section::new(super::xy(), square.clone()), top],
-                &Loft::new(),
+                &Loft::new(LoftRules::as_saved()),
                 cx,
             )
         })
@@ -633,7 +643,9 @@ fn twisted_squares_sharing_a_corner_to_within_the_zone_are_the_ruled_solid() {
 fn a_loft_between_rectangles_sharing_part_of_a_side_leaves_out_the_wall_of_no_area() {
     let a = Section::new(super::xy(), super::rect([0.0, 0.0], [20.0, 10.0]));
     let b = Section::new(tilted(PI / 4.0), super::rect([0.0, 0.0], [15.0, 10.0]));
-    let body = with_cx(|cx| loft(&[a, b], &Loft::new(), cx)).unwrap().body;
+    let body = with_cx(|cx| loft(&[a, b], &Loft::new(LoftRules::as_saved()), cx))
+        .unwrap()
+        .body;
     assert_eq!(body.faces().count(), 5);
     let v = volume(&body);
     assert!((v - 618.718_433_538_23).abs() < 1e-9, "{v}");
@@ -1064,7 +1076,9 @@ fn a_loft_whose_walls_cross_between_its_sections_is_refused() {
             grid_section(round, [0.0, -20.0, z], t2, 1.0),
         ]
     };
-    let made = |s: &[Section]| with_cx(|cx| loft(s, &Loft::new(), cx)).map(|m| m.body);
+    let made = |s: &[Section]| {
+        with_cx(|cx| loft(s, &Loft::new(LoftRules::as_saved()), cx)).map(|m| m.body)
+    };
     let refused = |s: &[Section]| match made(s) {
         Err(scx_make::MakeError::Loft(LoftError::Refused(r))) => r,
         other => panic!("{other:?}"),

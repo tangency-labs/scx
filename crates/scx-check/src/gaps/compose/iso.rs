@@ -84,7 +84,7 @@ fn trial(
     {
         return None;
     }
-    let mut trial = Budget::new(grant);
+    let mut trial = budget.part(grant);
     let answer = verify(w, c, pc, over, limit, &mut trial, stop);
     budget.charge(trial.used()).ok()?;
     stop.check().ok()?;

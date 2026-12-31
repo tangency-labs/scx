@@ -22,7 +22,7 @@ use scx_brep::op::PlainCx;
 
 use scx_brep::Document;
 use scx_brep::op::Scratch;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Turn, revolve};
 use scx_mass::{MassSpec, RelAccuracy, mass, outward};
 use scx_num::budget::{Budget, Stop};
@@ -49,7 +49,7 @@ fn polygon(pts: &[Point2]) -> Vec<Segment> {
 fn volume_of(sections: &[Section]) -> f64 {
     let made = loft(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();

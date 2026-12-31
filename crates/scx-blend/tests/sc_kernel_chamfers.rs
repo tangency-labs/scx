@@ -19,7 +19,7 @@ use core::f64::consts::{FRAC_PI_2, PI, SQRT_2};
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -44,7 +44,11 @@ fn lofted(sections: Vec<(f64, Vec<Segment>)>) -> Brep {
         .into_iter()
         .map(|(z, outline)| Section::new(at(z), outline))
         .collect();
-    with_cx(|cx| loft(&s, &Loft::new(), cx).unwrap().body)
+    with_cx(|cx| {
+        loft(&s, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    })
 }
 
 /// `tests.rs::chamfer_top_loop_mitres`: the top loop of a 40 x 30 x 20 box chamfered 2: each

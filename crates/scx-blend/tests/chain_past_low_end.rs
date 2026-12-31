@@ -33,6 +33,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -463,6 +464,38 @@ fn a_chain_is_rounded_onto_a_low_end_up_to_the_corners_radius() {
             let want = plate_volume(corner, r);
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 rounds(&body, &chain(corner), r, want, 1e-6, proofs);
+            }
+        }
+    }
+}
+
+/// The same far out, and turned there (PF12295): the front's round and the corner's wall
+/// touch at one place, off which the stored numbers stand by a rounding, and the trim's cut was refused there.
+#[test]
+fn a_chain_is_rounded_onto_a_low_end_far_out() {
+    let body = plate(8.0, true);
+    let upright = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let turned = [
+        Vec3::new(0.8, 0.6 * 12.0 / 13.0, 0.6 * 5.0 / 13.0),
+        Vec3::new(-0.6, 0.8 * 12.0 / 13.0, 0.8 * 5.0 / 13.0),
+        Vec3::new(0.0, -5.0 / 13.0, 12.0 / 13.0),
+    ];
+    let far = Point3::new(1e5, -7e4, 3e4);
+    for [x, y, z] in [upright, turned] {
+        let to = Affine::from_axes(x, y, z, far);
+        let doc = Document::default();
+        let mut e = body.edit();
+        e.transform(&to, &doc).unwrap();
+        let (moved, _) = e.finish(&doc).unwrap();
+        let picks = chain(8.0).map(|p| far + x * p.x + y * p.y + z * p.z);
+        for r in [4.0, 5.0, 7.0] {
+            let want = plate_volume(8.0, r);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                rounds(&moved, &picks, r, want, 1e-5, proofs);
             }
         }
     }

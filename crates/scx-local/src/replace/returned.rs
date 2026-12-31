@@ -248,8 +248,7 @@ impl Work<'_, '_> {
         let Some(zone) = Accuracy::new(self.res.zone()) else {
             return Ok(None);
         };
-        let found = recognize(s, &net.domain(), zone, self.budget, self.stop)
-            .map_err(LocalDefect::Surface)?;
+        let found = recognize(s, &net.domain(), zone, self.budget, self.stop)?;
         Ok(found.and_then(|r| plane(&r.surface)))
     }
 }

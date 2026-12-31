@@ -16,7 +16,8 @@ use scx_brep::op::Scratch;
 use scx_check::Class;
 use scx_curve::{Circle, Curve};
 use scx_make::loft::{
-    Loft, LoftEnd, Section, loft, loft_centerline, loft_rails, loft_sheet_with_ends, loft_to_point,
+    Loft, LoftEnd, LoftRules, Section, loft, loft_centerline, loft_rails, loft_sheet_with_ends,
+    loft_to_point,
 };
 use scx_make::{PatchSide, Path, Piece, RailFit, Turn, revolve_sheet};
 use scx_mass::RelAccuracy;
@@ -122,7 +123,7 @@ fn a_loft_of_two_squares_with_an_edge_in_common_is_the_wedge() {
             Section::new(frame([0.0; 3], X, Y), b),
         ];
         let r = k.cx(|cx| {
-            loft(&sections, &Loft::new(), cx)
+            loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
                 .map(|m| m.body)
                 .map_err(|e| short(&e))
         });
@@ -245,7 +246,11 @@ fn a_slot_lofted_to_a_circle_along_a_straight_centerline_is_the_plain_loft() {
     ];
     let mut wrong = Wrong::default();
     for k in BOTH.map(Kit) {
-        let plain = k.cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body);
+        let plain = k.cx(|cx| {
+            loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+                .unwrap()
+                .body
+        });
         let along = k.cx(|cx| {
             let line = Piece::Line {
                 from: Point3::ORIGIN,
@@ -421,7 +426,11 @@ fn a_loft_through_a_slot_with_a_rail_stays_near_its_sections() {
     let (a, b) = (rail(1.0), rail(-1.0));
     let near = Accuracy::new(mm(0.01)).unwrap();
     for k in BOTH.map(Kit) {
-        let free = k.cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body);
+        let free = k.cx(|cx| {
+            loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+                .unwrap()
+                .body
+        });
         reaches(&mut wrong, ("no rail", k), &free, 14_464.169, 21.1243);
         for (what, rails) in [
             ("one rail", vec![a.clone()]),
@@ -432,7 +441,15 @@ fn a_loft_through_a_slot_with_a_rail_stays_near_its_sections() {
                 (RailFit::Scale, 24_447.417, 33.5333),
             ] {
                 let made = k.cx(|cx| {
-                    loft_rails(&sections, &Loft::new(), &rails, fit, near, cx).map(|m| m.body)
+                    loft_rails(
+                        &sections,
+                        &Loft::new(LoftRules::as_saved()),
+                        &rails,
+                        fit,
+                        near,
+                        cx,
+                    )
+                    .map(|m| m.body)
                 });
                 match made {
                     Ok(b) => reaches(&mut wrong, (&format!("{what}, {fit:?}"), k), &b, volume, y),

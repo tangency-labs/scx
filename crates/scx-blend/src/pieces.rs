@@ -11,6 +11,8 @@
 //!
 //! [`crate::Chain::over_the_edge`] says which chains hold a pair.
 
+use core::convert::Infallible;
+
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 
 /// The edges a link runs over, first to last: never none, and none twice.
@@ -35,6 +37,16 @@ impl EdgePieces {
         Self {
             lead,
             rest: vec![next],
+        }
+    }
+
+    /// `edges`, one or more, in their order.
+    #[cfg(test)]
+    #[allow(clippy::indexing_slicing)]
+    pub(crate) fn over(edges: &[EdgeId]) -> Self {
+        Self {
+            lead: edges[0],
+            rest: edges[1..].to_vec(),
         }
     }
 
@@ -84,19 +96,41 @@ impl EdgePieces {
     /// does not. A vertex between two of them is no end. `None` where `body` lacks one of the edges
     /// or two that follow each other do not share exactly one vertex (a ring of two shares both).
     pub(crate) fn ends(&self, body: &Brep) -> Option<[VertexId; 2]> {
-        let mut at = body.edge(self.lead)?.ends();
+        match self.ends_looked(body, || Ok::<(), Infallible>(())) {
+            Ok(ends) => ends,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`Self::ends`], `look` asked before each edge is read: it pays, or ends the walk.
+    ///
+    /// # Errors
+    ///
+    /// `look`'s.
+    pub(crate) fn ends_looked<E>(
+        &self,
+        body: &Brep,
+        mut look: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<[VertexId; 2]>, E> {
+        look()?;
+        let Some(mut at) = body.edge(self.lead).map(scx_brep::Edge::ends) else {
+            return Ok(None);
+        };
         let mut before = at;
         for (k, &e) in self.rest.iter().enumerate() {
-            let [a, b] = body.edge(e)?.ends();
+            look()?;
+            let Some([a, b]) = body.edge(e).map(scx_brep::Edge::ends) else {
+                return Ok(None);
+            };
             let far = match (before.contains(&a), before.contains(&b)) {
                 (true, false) => b,
                 (false, true) => a,
-                _ => return None,
+                _ => return Ok(None),
             };
             let joint = if far == b { a } else { b };
             let [s, t] = before;
             if s == t {
-                return None;
+                return Ok(None);
             }
             if k == 0 {
                 at = [if s == joint { t } else { s }, far];
@@ -104,11 +138,11 @@ impl EdgePieces {
                 at[1] = far;
             } else {
                 // it leaves from the vertex the edge before it came in by
-                return None;
+                return Ok(None);
             }
             before = [a, b];
         }
-        Some(at)
+        Ok(Some(at))
     }
 
     /// The first edge, or the last: of one edge, that one.

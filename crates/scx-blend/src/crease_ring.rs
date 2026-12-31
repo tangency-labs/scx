@@ -2858,17 +2858,23 @@ impl CutFace {
         );
         let over = scx_surface::grown_by(f.surface(), fbox, far.length()).union(fbox);
         // a net that does not go on past its end is cut over the face alone
-        Ok(match scx_surface::extend(f.surface(), over) {
-            Ok(wide) => Self {
-                sides: Sides::of_net(&wide.surface, &over, plane),
-                over,
-                grown: Some(wide.surface),
+        Ok(
+            match scx_surface::extend_paid(f.surface(), over, budget, stop) {
+                Err(scx_surface::SurfaceError::Exhausted(x)) => {
+                    return Err(InsertError::Exhausted(x));
+                }
+                Err(scx_surface::SurfaceError::Stopped) => return Err(InsertError::Stopped),
+                Ok(wide) => Self {
+                    sides: Sides::of_net(&wide.surface, &over, plane),
+                    over,
+                    grown: Some(wide.surface),
+                },
+                Err(_) => Self {
+                    sides: Sides::of_net(f.surface(), &fbox, plane),
+                    ..own
+                },
             },
-            Err(_) => Self {
-                sides: Sides::of_net(f.surface(), &fbox, plane),
-                ..own
-            },
-        })
+        )
     }
 }
 

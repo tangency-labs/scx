@@ -203,6 +203,23 @@ mod tests {
         assert!(one_rail_through(&one, Q) && one_rail_through(&other, Q));
         assert!(one_rail_through(&[[1, Q]], Q));
         assert!(!one_rail_through(&[[1, 2], [3, 4]], Q));
+        // two whole ways through, each in one stretch cut there: four ends; a way through beside one
+        // that only ends there: three
+        assert!(!one_rail_through(&[[1, Q], [Q, 2], [3, Q], [Q, 4]], Q));
+        assert!(!one_rail_through(&[[1, Q], [Q, 2], [Q, 4]], Q));
+        // one rail whose start and end are both at `Q`, as two seam ends on it are: two, whichever way
+        // round its uses are told, and three where another only ends there too
+        for ring in [
+            &[[Q, 1], [1, 2], [2, Q]][..],
+            &[[2, Q], [1, 2], [Q, 1]],
+            &[[Q, Q]],
+        ] {
+            assert!(one_rail_through(ring, Q), "{ring:?}");
+            assert!(
+                !one_rail_through(&[ring, &[[Q, 4]]].concat(), Q),
+                "{ring:?}"
+            );
+        }
         let mut both = [one, other].concat();
         for _ in 0..both.len() {
             both.rotate_left(1);

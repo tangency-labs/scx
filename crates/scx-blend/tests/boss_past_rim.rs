@@ -303,8 +303,9 @@ fn walls_owed(body: &Brep) -> usize {
         .count()
 }
 
+/// The foot's ring, whose radius is `|x| + over`, ends on the plate's side at `x`.
 fn cut_ends(body: &Brep, x: f64, over: f64, case: &str) {
-    let y = (over * (12.0 - over)).sqrt();
+    let y = (over * (2.0 * x.abs() + over)).sqrt();
     for end in [-y, y] {
         let p = Point3::new(x, end, 0.0);
         assert!(
@@ -518,6 +519,53 @@ fn a_foot_whose_strip_is_partly_lower_than_the_resolution_is_cut_in_both_modes()
             });
             assert_eq!(walls, proofs == Proofs::Sample, "{case}: {:?}", made.report);
             assert!((vol(&got) - want).abs() < 1e-7, "{case}");
+            cut_ends(&got, -d, over, &case);
+        }
+    }
+}
+
+/// The same strip at the foot of wider posts, whose round is a thinner tube. Sampling built these
+/// seams before a thin tube's gap was read more narrowly and has to still, as the proofs do.
+#[test]
+fn the_foot_of_a_wide_post_over_such_a_strip_is_cut_in_both_modes() {
+    use crate::sc::{block, edge_at, sound, union};
+    use scx_brep::op::{NoTrace, Settings};
+    use scx_num::cert::Proofs;
+
+    let zone = Document::default().resolution().zone().mm();
+    let over = 1.01 * (zone * (2.0 - zone)).sqrt();
+    for (r, off) in [(32.0, 0.4), (125.0, 0.4)] {
+        let ring = r + 1.0;
+        let (d, side) = (ring - over, 2.0 * ring + 10.0);
+        let plate = block([-d, -side, -10.0], [d + side, 2.0 * side, 10.0]);
+        let a = f64::to_radians(180.0 - off * (6.0 / ring).sqrt());
+        let x = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        let post = with_cx(|cx| scx_make::cylinder(&frame, mm(r), mm(8.0), cx))
+            .unwrap()
+            .body;
+        let b = union(&plate, &post);
+        let ask = BlendAsk {
+            edges: vec![edge_at(&b, [r, 0.0, 0.0])],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        // The part past the side weighs less than 1e-7 here.
+        let round = 2.0 * PI * (r * (1.0 - PI / 4.0) + 5.0 / 6.0 - PI / 4.0);
+        let want = (d + side) * 2.0 * side * 10.0 + PI * r * r * 8.0 + round;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("post {r}, {proofs:?}");
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = blend(&b, std::slice::from_ref(&ask), &mut cx)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                .done
+                .body;
+            sound(&case, &got);
+            assert_eq!(got.faces().count(), 9, "{case}");
+            assert!((vol(&got) - want).abs() < 1e-6, "{case}: {}", vol(&got));
             cut_ends(&got, -d, over, &case);
         }
     }

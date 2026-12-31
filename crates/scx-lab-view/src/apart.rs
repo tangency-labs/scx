@@ -57,19 +57,22 @@ impl Marks {
     fn of(diff: Option<&Json>, list: &str, sides: [&str; 2]) -> Self {
         let mut m = Self::default();
         let reach = reach(diff);
-        for d in items(diff, list) {
-            let Some(e) = id(d.get("edge")) else { continue };
-            m.why.insert(e.clone(), lines(d, &e, sides, reach, true));
-            if matches!(off(d, "which").and_then(Json::text), Some("edge" | "both")) {
-                m.off.push(e.clone());
-            }
-            m.apart.push(e);
-        }
-        if list == "moved" {
-            for d in items(diff, "unresolved") {
+        let unresolved = if list == "moved" {
+            items(diff, "unresolved")
+        } else {
+            &[]
+        };
+        for (entries, marked, proved) in [
+            (items(diff, list), &mut m.apart, true),
+            (unresolved, &mut m.unresolved, false),
+        ] {
+            for d in entries {
                 let Some(e) = id(d.get("edge")) else { continue };
-                m.why.insert(e.clone(), lines(d, &e, sides, reach, false));
-                m.unresolved.push(e);
+                m.why.insert(e.clone(), lines(d, &e, sides, reach, proved));
+                if off_own_face(d) {
+                    m.off.push(e.clone());
+                }
+                marked.push(e);
             }
         }
         m
@@ -100,6 +103,18 @@ fn off<'a>(d: &'a Json, key: &str) -> Option<&'a Json> {
     d.get("off")?.get(key)
 }
 
+/// The edge's own proof can stand even when its nearest is undecided, so
+/// `which` alone need not say it. Match [`scx_lab::own::Own::off`].
+fn off_own_face(d: &Json) -> bool {
+    if let Some(edge) = off(d, "edge")
+        && let Some(least) = edge.get("at_least").and_then(Json::num)
+        && let Some(resolution) = edge.get("resolution").and_then(Json::num)
+    {
+        return least > resolution;
+    }
+    matches!(off(d, "which").and_then(Json::text), Some("edge" | "both"))
+}
+
 /// What is said of the edge `e` of `[its kernel, the other]`: its nearest edge there and how
 /// far, then how far each of the two stands off its own faces' surfaces.
 fn lines(
@@ -124,7 +139,7 @@ fn lines(
         (None, None) => "not of its kind".to_string(),
     };
     let allowed = reach.map_or_else(String::new, |r| format!("; {} is allowed", mm(r)));
-    let mut out = vec![match (&nearest, proved) {
+    let mut summary = match (&nearest, proved) {
         (Some(n), true) => {
             format!(
                 "no partner on {other}'s body: its nearest edge there (by samples), {n}, is {far}{allowed}"
@@ -134,16 +149,24 @@ fn lines(
             format!("neither paired with {other}'s {n} nor proved apart: {n} is {far}{allowed}")
         }
         (None, _) => format!("no partner on {other}'s body, which has no edge"),
-    }];
-    let Some(n) = nearest else { return out };
-    // a comparison from before the measure was made says no more
-    let Some(which) = off(d, "which").and_then(Json::text) else {
+    };
+    let own_line = off(d, "edge").and_then(|o| stands(o, &format!("{own}'s {e}")));
+    let nearest_line = nearest
+        .as_ref()
+        .and_then(|n| off(d, "nearest").and_then(|o| stands(o, &format!("{other}'s {n}"))));
+    if own_line.is_some()
+        || nearest_line.is_some()
+        || (nearest.is_some() && (at_least.is_some() || sampled.is_some() || reach.is_some()))
+    {
+        summary.push_str(" (distances rounded)");
+    }
+    let mut out = vec![summary];
+    out.extend(own_line);
+    out.extend(nearest_line);
+    // A missing partner doesn't invalidate the edge's own measurement.
+    let (Some(_), Some(which)) = (nearest, off(d, "which").and_then(Json::text)) else {
         return out;
     };
-    let names = [format!("{own}'s {e}"), format!("{other}'s {n}")];
-    for (side, name) in ["edge", "nearest"].iter().zip(&names) {
-        out.extend(off(d, side).and_then(|o| stands(o, name)));
-    }
     out.push(
         match which {
             "neither" => {
@@ -251,6 +274,7 @@ mod tests {
             "by samples",
             "at least 2.267e-5 mm",
             "2.000e-5 mm is allowed",
+            "distances rounded",
         ] {
             assert!(scx.why["e47"][0].contains(part), "{part}");
         }
@@ -292,6 +316,29 @@ mod tests {
         assert!(said([2e-5, 3e-5], "2.5e-5").ends_with("; it states 2.500e-5 mm for this edge"));
         assert!(said([2e-5, 3e-5], "null").ends_with("past the 1.000e-5 mm its body is built to"));
         assert!(said([0.9e-5, 1.1e-5], "4e-5").contains("not decided against the 1.000e-5 mm"));
+    }
+
+    #[test]
+    fn an_unresolved_edge_can_still_be_off_its_own_face() {
+        let d = Json::parse(
+            r#"{"moved":[{"edge":3,"nearest":null,"off":{"which":"undecided","edge":{"at_least":3e-5,"resolution":1e-5}}}],
+            "unresolved":[
+                {"edge":4,"nearest":6,"off":{"which":"edge","edge":{"at_least":2.2667e-5,"resolution":1e-5}}},
+                {"edge":5,"nearest":7,"off":{"which":"nearest"}},
+                {"edge":8,"nearest":9,"off":{"which":"both"}},
+                {"edge":10,"nearest":11,"off":{"which":"undecided","edge":{"at_least":2e-5,"resolution":1e-5}}},
+                {"edge":12,"nearest":13,"off":{"which":"undecided","edge":{"at_least":1e-5,"resolution":1e-5}}}
+            ]}"#,
+        )
+        .expect("json");
+        let m = Marks::of_scx(Some(&d));
+        assert_eq!(m.apart, ["e3"]);
+        assert_eq!(m.unresolved, ["e4", "e5", "e8", "e10", "e12"]);
+        assert_eq!(m.off, ["e3", "e4", "e8", "e10"]);
+        assert!(m.why["e3"][1].contains("stands at least 3.000e-5 mm"));
+        assert!(m.why["e4"][0].contains("distances rounded"));
+        assert!(m.why["e4"][1].contains("stands at least 2.267e-5 mm"));
+        assert_eq!(Marks::of_pin(Some(&d)), Marks::default());
     }
 
     #[test]

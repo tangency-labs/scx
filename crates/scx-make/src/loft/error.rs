@@ -868,6 +868,10 @@ pub enum LoftRefusal {
         /// The wires skinned.
         wires: usize,
     },
+    /// Both [`LoftRules::weighted_spacing`](super::LoftRules::weighted_spacing) and
+    /// [`LoftRules::curve_spacing`](super::LoftRules::curve_spacing) are asked for: each spaces the
+    /// sections in its own way, and no loft was made by both.
+    TwoSpacings,
     /// The last skin measured asked for more stations, and spaced with them by
     /// [`LoftRules::weighted_spacing`](super::LoftRules::weighted_spacing) two neighbouring wires come
     /// to one parameter, which no skin goes through. No skin of the larger set was made: all but `wire`
@@ -1078,6 +1082,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::BendPastStationCap { .. }) => "loft_bend_past_station_cap",
             Self::Refused(LoftRefusal::WidthLost { .. }) => "loft_width_lost",
             Self::Refused(LoftRefusal::StationsTogether { .. }) => "loft_stations_together",
+            Self::Refused(LoftRefusal::TwoSpacings) => "loft_two_spacings",
             Self::Refused(LoftRefusal::StepAtCorner { .. }) => "loft_step_at_corner",
             Self::Refused(LoftRefusal::TurnsWithin { .. }) => "loft_turns_within",
             Self::Refused(LoftRefusal::EndAtTurn { .. }) => "loft_end_at_turn",
@@ -1665,6 +1670,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::WidthLost { span, wires }) => write!(
                 f,
                 "the rails thin the loft to almost nothing after section {span}: on {wires} wires two of its corners are not proved to stay farther apart than the resolution"
+            ),
+            Self::Refused(LoftRefusal::TwoSpacings) => write!(
+                f,
+                "the loft is asked for with two ways to space its sections, by weighted control points and by points on the curves: ask for one"
             ),
             Self::Refused(LoftRefusal::StationsTogether {
                 wire,

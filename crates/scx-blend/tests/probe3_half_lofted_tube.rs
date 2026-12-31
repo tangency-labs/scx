@@ -24,7 +24,7 @@ use scx_blend::TurnChoice;
 use scx_bodyq::{Tangency, tangent_all_along};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId};
-use scx_make::loft::{Loft, Section};
+use scx_make::loft::{Loft, LoftRules, Section};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -49,7 +49,7 @@ fn tube(seam: f64, less: f64) -> Brep {
         .collect();
     scx_make::loft::loft(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()

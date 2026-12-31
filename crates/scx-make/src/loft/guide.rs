@@ -1906,6 +1906,7 @@ pub fn loft_guided(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    how.rules.check()?;
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_guided_within(sections, how, guides, tolerance, cx, &mut budget);

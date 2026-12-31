@@ -62,7 +62,7 @@ use crate::error::{Defect, MakeError, Unsupported};
 use crate::extrude::{
     free_form_degree, given, joins_in_loop, loops_of, one_curve_kinds, piece_nurbs, runs_of,
 };
-use crate::loft::{Leave, Loft, Section, loft, loft_sheet};
+use crate::loft::{Leave, Loft, LoftRules, Section, loft, loft_sheet};
 use crate::revolve::Wall;
 
 /// Why a loop was not carried onto a section ([`mapped`]).
@@ -569,7 +569,7 @@ fn tubes(
                 None => section,
             });
         }
-        let tube = loft(&sections, &Loft::new(), cx)?;
+        let tube = loft(&sections, &Loft::new(LoftRules::as_saved()), cx)?;
         // each wall's segments on the first section, by the stored segment they cut from
         let first = tube
             .faces

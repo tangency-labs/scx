@@ -2416,7 +2416,7 @@ mod tests {
     /// so the join stays Natural (on the base the join went Ruled).
     #[test]
     fn a_revolution_offset_face_whose_continuation_has_no_normal_keeps_the_join_natural() {
-        use scx_make::loft::{Loft, Section, loft};
+        use scx_make::loft::{Loft, LoftRules, Section, loft};
         use scx_num::frame::{Frame, Sense};
         use scx_num::vector3d::Vec3;
         use scx_planar::Segment;
@@ -2435,9 +2435,13 @@ mod tests {
                 )
             })
             .collect();
-        let cut = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
-            .unwrap()
-            .body;
+        let cut = loft(
+            &sections,
+            &Loft::new(LoftRules::as_saved()),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
         let d = 1.0;
         let asks: Vec<(FaceId, Length)> =
             cut.faces().map(|f| (f.id(), Length::from_mm(d))).collect();

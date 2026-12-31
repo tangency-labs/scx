@@ -19,7 +19,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{PatchError, PatchRefusal, PatchUnsupported, Span};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -310,7 +310,10 @@ fn a_rim_in_a_short_and_a_long_arc_is_refused_by_name() {
         Section::new(Frame::WORLD, circle(14.0, &from)).with_joins(vec![false; 2]),
         Section::new(up, circle(10.0, &from)).with_joins(vec![false; 2]),
     ];
-    let solid = under(Proofs::Prove, |cx| loft(&sections, &Loft::new(), cx)).unwrap();
+    let solid = under(Proofs::Prove, |cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+    })
+    .unwrap();
     let e = capped(&open_at(&solid.body, 10.0), Continuity::G2, Proofs::Sample).unwrap_err();
     assert!(
         matches!(

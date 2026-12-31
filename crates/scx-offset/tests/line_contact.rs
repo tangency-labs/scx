@@ -16,7 +16,10 @@ use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::Scope;
 use scx_curve::Curve;
-use scx_make::{PatchSide, loft::loft_capped};
+use scx_make::{
+    PatchSide,
+    loft::{LoftRules, loft_capped},
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
@@ -219,7 +222,9 @@ fn a_contact_stored_as_a_net_s_ruling_is_opened_with_promotion_on_and_off() {
                 .with_geometry_promotion_disabled(off);
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let tool = loft_capped(&[oval(-1.), oval(6.)], 1, cx).unwrap().body;
+            let tool = loft_capped(&[oval(-1.), oval(6.)], 1, LoftRules::as_saved(), cx)
+                .unwrap()
+                .body;
             let seam = tool.edges().find_map(|e| match e.shape() {
                 EdgeShape::Curve {
                     curve: Curve::Nurbs(c),

@@ -97,7 +97,7 @@ use scx_boolean::{
     BooleanError, BooleanOp, BooleanRefusal, Fact, Incidences, NoItems, ReadRepaired, Repair,
     analytic_reading, boolean, boolean_given, uncontacted, with_analytics_repaired,
 };
-use scx_brep::op::{Cx, Done, Mm, NotHonoured, Proofs, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, Event, Mm, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, EntityChanges, FaceId,
     FaceRecord, FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, PcurveWriteError, RegionId,
@@ -270,8 +270,8 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// refused, a last try shells the input with each sphere whose rims run round another axis
 /// placed about it (a ball standing on a block's side, its poles on or beside the rim: the
 /// pin's `Clearance::SpherePoles`, solidcraft#31454); it owes [`Owed::PinRetry`] too (RD102,
-/// PF4928), and keeps the placed sphere. A shell built by a
-/// route taken after the faces' offset refused owes [`Owed::ScxRetry`] (RD54, PF1221).
+/// PF4928), and keeps the placed sphere; where that one runs out of budget, it is told and not the first
+/// refusal. A shell built by a route taken after the faces' offset refused owes [`Owed::ScxRetry`] (RD54, PF1221).
 ///
 /// Where two rounds turn a corner of the face they both roll on (the ends of a slot whose edges are
 /// rounded) and an inward wall is thinner than they are, the patch between them is made again as they are:
@@ -424,6 +424,7 @@ fn shelled(
     }
     .map(|done| read.told(done, cx))
     .and_then(|done| crate::skins::with_lost_pieces(body, open, thickness, join, done, cx))
+    .and_then(|done| over_ledges(body, open, nets, (thickness, join), done, cx))
     .and_then(|done| {
         on_balance(done, cx, |done, budget, cx| {
             declared_openings(body, open, t, done, budget, cx)
@@ -553,6 +554,68 @@ fn shelled(
         }
         made => made,
     }
+}
+
+/// `done`, the shell of `body` open at `open`, with the whole wall over the ledges beside its openings that
+/// the wall is too wide for (`crate::ledge`).
+///
+/// # Errors
+///
+/// [`crate::ledge::walled`]'s.
+fn over_ledges(
+    body: &Brep,
+    open: &[FaceId],
+    nets: Option<&BTreeSet<FaceId>>,
+    (thickness, join): (Length, Join),
+    done: Done<Shelled>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    if open.is_empty() {
+        return Ok(done);
+    }
+    let opened: BTreeSet<FaceId> = open.iter().copied().collect();
+    let short = |made: &Brep, ledges, on: bool, budget: &mut Budget, cx: &Cx<'_>| {
+        let (read, proofs) = ((thickness.mm() > 0.0, on), cx.settings.proofs);
+        crate::ledge::short(body, made, ledges, read, proofs, budget, cx.stop)
+    };
+    let (mut done, ledges) = on_balance(done, cx, |done, budget, cx| {
+        let found = crate::ledge::narrow(body, &opened, thickness.mm(), budget, cx.stop)?;
+        short(&done.body, found, true, budget, cx)
+    })?;
+    let Some(refused) = crate::ledge::refusal(&ledges) else {
+        return Ok(done);
+    };
+    let Report { work: before, .. } = done.report;
+    let mut budget = cx.budget();
+    budget.record(before);
+    let shut = |done: &Done<Shelled>, budget: &mut Budget, cx: &Cx<'_>| {
+        unopened(body, open, done, budget, cx)
+            .map(|x| x.into_iter().map(|(f, _)| f).collect::<BTreeSet<_>>())
+    };
+    let opened_before = shut(&done, &mut budget, cx);
+    let walled = opened_before.and_then(|before| {
+        let walled = crate::ledge::walled(done, &opened, &ledges, &mut budget, cx, |stay, cx| {
+            match crate::by_shell::shell_by_shell(body, stay, thickness, join, cx)? {
+                Some(done) => Ok(done),
+                None => hollowed_once_or_twice(body, stay, nets, (thickness, join), cx),
+            }
+        })?;
+        // the whole wall may not close an opening the shell has, nor be thin over a ledge for all that
+        if !shut(&walled, &mut budget, cx)?.is_subset(&before) {
+            return Err(refused);
+        }
+        if !short(&walled.body, ledges.clone(), false, &mut budget, cx)?.is_empty() {
+            return Err(refused);
+        }
+        Ok(walled)
+    });
+    done = walled.inspect_err(|_| cx.scratch.note_unreported(budget.used()))?;
+    // every step of it is on this one balance
+    done.report = Report {
+        work: budget.used(),
+        ..done.report
+    };
+    Ok(done)
 }
 
 /// Declares every asked face that `done`, the shell of `body` by `t` open at `open`, did not open, and gives
@@ -1680,7 +1743,7 @@ impl<'a> Outer<'a> {
 
 /// [`shell`] past its up-front refusals: the cavity made with the open face's pieces joined, and
 /// cut from the body as it is.
-fn hollowed_once_or_twice(
+pub(crate) fn hollowed_once_or_twice(
     body: &Brep,
     open: &[FaceId],
     nets: Option<&BTreeSet<FaceId>>,
@@ -1784,7 +1847,10 @@ fn seams_tried(
     // builds owes `Owed::PinRetry`.
     if let Some(cleared) = cleared {
         match tried.next(0, cx, |cx| on(Some(cleared), cx)) {
-            Err(e) if e.kind() == ErrorKind::Cancelled => return Err(e),
+            // as below: stopped or out of budget it says nothing of the shell
+            Err(e) if e.out_of_work() => {
+                return Err(OffsetError::of_spent(e.kind()).unwrap_or(e));
+            }
             Err(_) => {}
             Ok(done) => {
                 cx.scratch.owe(Owed::PinRetry, None);
@@ -1810,7 +1876,8 @@ fn seams_tried(
         return Err(refusal);
     };
     match tried.next(0, cx, |cx| on(Some(placed), cx)) {
-        Err(e) if e.kind() == ErrorKind::Cancelled => Err(e),
+        // stopped or out of budget it says nothing of the shell, and that is told
+        Err(e) if e.out_of_work() => Err(OffsetError::of_spent(e.kind()).unwrap_or(e)),
         Err(_) => Err(refusal),
         Ok(done) => {
             cx.scratch.owe(Owed::PinRetry, None);
@@ -3551,6 +3618,10 @@ fn left_whole(
         .collect())
 }
 
+/// The phase in which the body and its offset are taken from each other: with leaning walls and exact
+/// proofs by far the longest.
+const CUT: &str = "shell: the cut";
+
 /// [`by_boolean`], with the openings the join left `whole` where there was one.
 fn cut_by(
     outer: Outer<'_>,
@@ -3587,6 +3658,7 @@ fn cut_by(
     } else {
         (other, body)
     };
+    cx.trace.event(Event::Phase(CUT));
     let done =
         boolean_given(a, b, BooleanOp::Subtract, &facts, cx).map_err(OffsetError::Boolean)?;
     if lost_cavity(body, &done.body, opened, t) {

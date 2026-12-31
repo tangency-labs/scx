@@ -19,7 +19,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_curve::{Curve, Line};
-use scx_make::loft::{Loft, OpenSection, Section, SpaceSection, loft, loft_open_space};
+use scx_make::loft::{Loft, LoftRules, OpenSection, Section, SpaceSection, loft, loft_open_space};
 use scx_make::{PatchSide, Path, PathFrame, Piece, Shape, Span, Turn};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -115,7 +115,7 @@ fn a_cut_that_leaves_solids_touching_round_a_pocket_gives_two_solids() {
             Section::new(level(11.0), pad),
             Section::new(level(20.0), top),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap()

@@ -10,7 +10,7 @@
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::{Frame, Sense};
@@ -50,7 +50,9 @@ fn part([wide, long, r]: [f64; 3], loft_first: bool, proofs: Proofs) -> Brep {
     let round = vec![Segment::circle(middle, r, Sense::Forward)];
     let sections = [Section::new(at(0.0), rect), Section::new(at(long), round)];
     run(proofs, |cx| {
-        let made = loft(&sections, &Loft::new(), cx).unwrap().body;
+        let made = loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body;
         let base = Frame::new(Point3::new(-10.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
         let block = scx_make::block(&base, [10.0, wide, HIGH].map(Length::from_mm), cx).unwrap();
         let (one, other) = if loft_first {

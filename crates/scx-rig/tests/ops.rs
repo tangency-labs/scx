@@ -376,6 +376,39 @@ fn a_sweep_round_four_arcs_of_one_circle_makes_whole_walls() {
     close(volume(&b), TAU * 54.0 * 12.0 * 24.0);
 }
 
+/// The two quarters meet tangentially at (0, 60). Turning both about the first
+/// axis would put the end at (-60, 0) instead of (-60 + gap, gap).
+#[test]
+fn a_sweep_keeps_two_arcs_with_axes_half_a_zone_apart() {
+    let gap = 5e-6;
+    let z = [0.0, 0.0, 1.0];
+    let x = [1.0, 0.0, 0.0];
+    let path = list(&[
+        arc_json([0.0; 3], z, x, 60.0, 0.0, FRAC_PI_2),
+        arc_json([0.0, gap, 0.0], z, x, 60.0 - gap, FRAC_PI_2, PI),
+    ]);
+    let a = [60.0, 0.0, 0.0];
+    let b = [60.0, 0.0, 3.0];
+    let c = [64.0, 0.0, 3.0];
+    let d = [64.0, 0.0, 0.0];
+    for cap in [false, true] {
+        let mut sides = vec![line(a, b)];
+        if cap {
+            sides.extend([line(b, c), line(c, d), line(d, a)]);
+        }
+        let profile = list(&sides);
+        let p = format!(r#"{{"cap":{cap},"frame":"follow","path":{path},"profile":{profile}}}"#);
+        let body = go("sweep", &p, &[]).unwrap();
+        assert!(
+            body.vertices().any(|v| {
+                let p = v.point();
+                (p.x + 60.0 - gap).abs() < 1e-9 && (p.y - gap).abs() < 1e-9
+            }),
+            "cap={cap}"
+        );
+    }
+}
+
 /// ladder 003: a disc swept along a planar cubic Bezier (Sampled, `Owed::PathSkin`), within
 /// the skin's accuracy of Pappus.
 #[test]
@@ -2048,7 +2081,7 @@ fn natural(p: &[scx_num::vector3d::Point3]) -> scx_nurbs::NurbsCurve<3> {
 #[test]
 fn a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0() {
     use scx_make::RailFit;
-    use scx_make::loft::{Loft, Section, loft_rails};
+    use scx_make::loft::{Loft, LoftRules, Section, loft_rails};
     use scx_num::frame::Frame;
     use scx_num::units::{Accuracy, Length};
     use scx_num::vector2d::Point2;
@@ -2091,7 +2124,7 @@ fn a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0() {
     let doc = Document::default();
     let half = loft_rails(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &[natural(&top), natural(&side)],
         RailFit::Scale,
         Accuracy::new(Length::from_mm(1e-3)).unwrap(),

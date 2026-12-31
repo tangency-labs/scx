@@ -90,6 +90,29 @@ fn cost(b: &Brep, z: f64, slope: f64) -> u64 {
 /// A plane clear of the plate, one through the foot, and one with the whole block under it.
 const PLANES: [(f64, f64); 3] = [(10., 0.1), (10., 2.), (-30., 0.5)];
 
+/// Here only the origin is below the plane. Leave the two missing walls
+/// to the caller, without committing the ordinary move to a particular result.
+#[test]
+fn the_oblique_clip_does_not_take_a_second_wall() {
+    let doc = Document::default();
+    let mut plain = PlainCx::default();
+    let cx = &mut plain.cx(&doc);
+    let b = on_plate(&rectangle([0., 10.], [0., 10.]), &WIDE, 0, cx);
+    let cap = lid(&b).id();
+    let normal = Vec3::new(2.2, 1.1, 1.);
+    let frame = Frame::new(Point3::new(0., 0., 10.), normal, Vec3::Z).unwrap();
+    let target = Surface::Plane(Plane::new(frame));
+    let result = tilted(
+        &b,
+        &[(cap, target)],
+        (Tilt::Turn, AtPlate::Stop),
+        cx,
+        &mut Budget::unlimited(),
+    )
+    .unwrap();
+    assert!(matches!(result, Tilted::Stopping(face) if face == cap));
+}
+
 /// Twice the sides cost twice as much: no wall reads the whole outline.
 #[test]
 fn a_read_goes_with_the_number_of_sides() {

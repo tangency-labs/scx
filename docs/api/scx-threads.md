@@ -758,7 +758,7 @@
 | `scx_threads::unified::Spelling` | `enum Spelling` | [unified.rs](../../crates/scx-threads/src/unified.rs) | How a designation spells a size or a number of threads per inch with a whole and a fraction: `1 1/8` or `1-1/8`. |
 | `scx_threads::unified::Thread` | `struct Thread` | [unified.rs](../../crates/scx-threads/src/unified.rs) | A thread of one of the series. |
 | `Thread::new` | `fn new(series: Series, size: Size, tpi: Tpi) -> Option<Thread>` | [unified.rs](../../crates/scx-threads/src/unified.rs) | The thread of a series with this size and threads per inch, if the series has it. |
-| `Thread::from_designation` | `fn from_designation(text: &str) -> Result<Thread>` | [unified.rs](../../crates/scx-threads/src/unified.rs) | The thread a designation names, in either spelling and with any spacing: `1/4-20 UNC`, `1 1/8-7 UNC`, `1-1/8-7 UNC`, `2-4 1/2 UNC`, `#10-24 UNC`, `1-1/8-12 UN`, `0.390-27 UNS`. Case is ignored. |
+| `Thread::from_designation` | `fn from_designation(text: &str) -> Result<Thread>` | [unified.rs](../../crates/scx-threads/src/unified.rs) | The thread a designation names, in either spelling: `1/4-20 UNC`, `1 1/8-7 UNC`, `1-1/8-7 UNC`, `2-4 1/2 UNC`, `#10-24 UNC`, `1-1/8-12 UN`, `0.390-27 UNS`. |
 | `Thread::series` | `const fn series(self) -> Series` | [unified.rs](../../crates/scx-threads/src/unified.rs) | The series. |
 | `Thread::size` | `const fn size(self) -> Size` | [unified.rs](../../crates/scx-threads/src/unified.rs) | The nominal size. |
 | `Thread::tpi_exact` | `const fn tpi_exact(self) -> Tpi` | [unified.rs](../../crates/scx-threads/src/unified.rs) | The threads per inch, exactly. |

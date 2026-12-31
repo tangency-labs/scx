@@ -985,7 +985,7 @@ fn plate_turned_a_whole_turn_in_its_own_plane() {
 /// section): the certified box is the same along x and y and holds the bulge within 1e-4.
 #[test]
 fn loft_box_holds_the_bulge_along_the_seam() {
-    use scx_make::loft::{Loft, Section as LSection, loft};
+    use scx_make::loft::{Loft, LoftRules, Section as LSection, loft};
     let secs: Vec<LSection> = [(0.0, 3.0), (5.0, 5.0), (10.0, 3.0)]
         .iter()
         .map(|&(z, r)| {
@@ -995,9 +995,13 @@ fn loft_box_holds_the_bulge_along_the_seam() {
             )
         })
         .collect();
-    let b = loft(&secs, &Loft::new(), &mut PlainCx::new().cx(&doc()))
-        .unwrap()
-        .body;
+    let b = loft(
+        &secs,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
     assert!(valid(&b));
     let bx = with_cx(|cx| scx_bodyq::tight_body_box(&b, cx)).unwrap();
     for (lo, hi) in [(bx.min().x, bx.max().x), (bx.min().y, bx.max().y)] {

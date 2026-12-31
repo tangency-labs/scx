@@ -9,7 +9,8 @@
 use scx_brep::op::{Outcome, PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
-    Leave, Loft, LoftEnd, LoftError, LoftRefusal, Section, loft, loft_piecewise, loft_to_point,
+    Leave, Loft, LoftEnd, LoftError, LoftRefusal, LoftRules, Section, loft, loft_piecewise,
+    loft_to_point,
 };
 use scx_make::{Made, MakeError};
 use scx_mass::{RelAccuracy, volume};
@@ -94,7 +95,7 @@ fn leaving() -> Loft {
             strength: 1.0,
         })
     };
-    Loft::new().with_ends(leave(15.0), leave(30.0))
+    Loft::new(LoftRules::as_saved()).with_ends(leave(15.0), leave(30.0))
 }
 
 fn made(sections: &[Section], how: &Loft) -> Result<Brep, MakeError> {
@@ -131,16 +132,24 @@ fn assert_clean(b: &Brep, what: &str) {
 #[test]
 fn a_square_whose_sides_cross_at_its_corners_is_refused_in_every_form() {
     for form in FORMS {
-        let short = made(&[concave(0.0, 4.1, form), circle(20.0)], &Loft::new()).unwrap();
+        let short = made(
+            &[concave(0.0, 4.1, form), circle(20.0)],
+            &Loft::new(LoftRules::as_saved()),
+        )
+        .unwrap();
         assert_clean(&short, &format!("{form:?}, sag 4.1"));
         // The corner is 0.008 degrees wide: Full finds nothing, and cannot decide the pairs of
         // faces that meet along it.
-        let near = made(&[concave(0.0, 4.142, form), circle(20.0)], &Loft::new()).unwrap();
+        let near = made(
+            &[concave(0.0, 4.142, form), circle(20.0)],
+            &Loft::new(LoftRules::as_saved()),
+        )
+        .unwrap();
         let found = full(&near);
         assert!(found.list.is_empty(), "{form:?}: {:?}", found.list);
         for sag in [4.1422, 4.143, 4.2, 5.0] {
             let what = format!("{form:?}, sag {sag}");
-            for how in [Loft::new(), leaving()] {
+            for how in [Loft::new(LoftRules::as_saved()), leaving()] {
                 let first = made(&[concave(0.0, sag, form), circle(20.0)], &how);
                 assert_crosses(first, 0, [0, 1], &what);
                 let last = made(&[circle(0.0), concave(20.0, sag, form)], &how);
@@ -157,16 +166,34 @@ fn a_bow_of_lines_is_refused_by_every_loft_through_it() {
     let square = [(-10.0, -10.0), (10.0, -10.0), (10.0, 10.0), (-10.0, 10.0)];
     let doc = Document::default();
     let through = [lines(0.0, square), lines(20.0, bow)];
-    assert_crosses(made(&through, &Loft::new()), 1, [1, 3], "square to bow");
+    assert_crosses(
+        made(&through, &Loft::new(LoftRules::as_saved())),
+        1,
+        [1, 3],
+        "square to bow",
+    );
     let twice = [lines(0.0, bow), lines(20.0, bow)];
-    assert_crosses(made(&twice, &Loft::new()), 0, [1, 3], "bow to bow");
-    let pieces: Result<Made<_>, _> = loft_piecewise(&through, &mut PlainCx::new().cx(&doc));
+    assert_crosses(
+        made(&twice, &Loft::new(LoftRules::as_saved())),
+        0,
+        [1, 3],
+        "bow to bow",
+    );
+    let pieces: Result<Made<_>, _> = loft_piecewise(
+        &through,
+        LoftRules::as_saved(),
+        &mut PlainCx::new().cx(&doc),
+    );
     assert_crosses(pieces, 1, [1, 3], "piecewise");
     let apex = Point3::new(0.0, 0.0, 20.0);
     let mut plain = PlainCx::new();
     let point = loft_to_point(&[lines(0.0, bow)], apex, LoftEnd::Free, &mut plain.cx(&doc));
     assert_crosses(point, 0, [1, 3], "to a point");
-    let plain = made(&[lines(0.0, square), lines(20.0, square)], &Loft::new()).unwrap();
+    let plain = made(
+        &[lines(0.0, square), lines(20.0, square)],
+        &Loft::new(LoftRules::as_saved()),
+    )
+    .unwrap();
     assert_clean(&plain, "square to square");
 }
 
@@ -203,7 +230,8 @@ fn a_section_with_cusps_builds_however_it_is_rounded() {
         for digits in [14, 11, 9, 7, 6] {
             let what = format!("{form:?} to {digits} digits");
             let sections = [gap(0.0, form, digits), gap(20.0, form, digits)];
-            let body = made(&sections, &Loft::new()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let body = made(&sections, &Loft::new(LoftRules::as_saved()))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
             let accuracy = RelAccuracy::new(1e-10).unwrap();
             let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
             let got = volume(&body, accuracy, &mut scratch, &mut budget, &Stop::new());
@@ -228,10 +256,13 @@ fn a_refusal_counts_the_segments_left_out() {
     let mut drawn = bow.segments;
     drawn.insert(0, point(-10.0, -10.0));
     let up = at(20.0, drawn.clone());
-    let got = made(&[circle(0.0), up], &Loft::new());
+    let got = made(&[circle(0.0), up], &Loft::new(LoftRules::as_saved()));
     assert_crosses(got, 1, [2, 4], "a point first");
     drawn.insert(3, point(-5.0, 10.0));
-    let got = made(&[at(0.0, drawn), circle(20.0)], &Loft::new());
+    let got = made(
+        &[at(0.0, drawn), circle(20.0)],
+        &Loft::new(LoftRules::as_saved()),
+    );
     assert_crosses(got, 0, [2, 5], "a point between too");
 }
 
@@ -260,7 +291,11 @@ fn a_short_arc_closed_past_its_start_is_left_out() {
             .map(|(a, b)| a.x * b.y - a.y * b.x)
             .sum();
         for drawn in [drawn, back] {
-            let body = made(&[at(0.0, drawn.clone()), at(20.0, drawn)], &Loft::new()).unwrap();
+            let body = made(
+                &[at(0.0, drawn.clone()), at(20.0, drawn)],
+                &Loft::new(LoftRules::as_saved()),
+            )
+            .unwrap();
             assert_eq!(body.faces().count(), 7, "{next}");
             let accuracy = RelAccuracy::new(1e-9).unwrap();
             let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
@@ -274,7 +309,12 @@ fn a_short_arc_closed_past_its_start_is_left_out() {
 
 fn may_cross(sections: &[Section]) -> Vec<(usize, [usize; 2])> {
     let doc = Document::default();
-    let made = loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+    let made = loft(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
     let named = |w: &scx_brep::op::Warning| match w.kind {
         WarningKind::SectionMayCross { section, segments } => Some((section, segments)),
         _ => None,
@@ -325,8 +365,12 @@ fn not_checked(warnings: &[scx_brep::op::Warning]) -> Vec<(usize, [usize; 2])> {
 fn assert_not_checked(sides: &[Segment], want: Option<[usize; 2]>, what: &str) {
     let doc = Document::default();
     let sections = [circle(0.0), at(20.0, sides.to_vec())];
-    let made = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
-        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let made = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
     let named: Vec<_> = want.iter().map(|&pair| (1, pair)).collect();
     assert_eq!(not_checked(&made.warnings()), named, "{what}");
     assert_eq!(may_cross(&sections), [], "{what}");

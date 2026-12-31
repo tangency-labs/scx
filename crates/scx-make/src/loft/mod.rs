@@ -8,6 +8,10 @@
 //! [`loft_connectors`]). [`matched_sections`] hands the match to a caller that builds the walls
 //! itself (task PF1635). [`loft_sheet_planar_g1`] is the sheet through two closed sections that
 //! leaves one tangent to the step between them (task PF1636).
+//!
+//! A new loft and one made before are not made by the same [`LoftRules`]. What was decided about how a
+//! loft curves, and on which cases, is in `docs/17-loft-decisions.md`. Read that page before you change
+//! how a loft is spaced.
 
 mod apart;
 mod build;
@@ -104,9 +108,9 @@ pub use runs::{
 pub use section::Section;
 pub use sheet::{
     LoftCapped, LoftSheet, MAX_SECTION_CURVES, SectionCurve, SheetFace, loft_capped,
-    loft_capped_loops, loft_capped_loops_by, loft_open, loft_open_by, loft_sheet, loft_sheet_by,
-    loft_sheet_round, loft_sheet_with_corners, loft_sheet_with_ends, loft_sheet_with_ends_by,
-    open_connectors, open_connectors_by,
+    loft_capped_loops, loft_open, loft_open_by, loft_sheet, loft_sheet_by, loft_sheet_round,
+    loft_sheet_with_corners, loft_sheet_with_ends, loft_sheet_with_ends_by, open_connectors,
+    open_connectors_by,
 };
 pub use space::{
     CurveSection, SegmentsNearest, SpaceEnds, SpaceLoft, SpaceSkin, loft_rails_space,
