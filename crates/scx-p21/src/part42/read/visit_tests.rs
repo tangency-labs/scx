@@ -1,12 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! What reading walks, counted in points read: a curve or surface that does not read is walked
 //! once, however many entities lie on it, what is kept of it does not grow with them, and one
-//! that was nested too deep is still read from where it is not (row PF12146).
+//! that is nested too deep is still read from where it is not, and what reads does not depend on
+//! what was read before (row PF12146).
 
 use std::fmt::Write as _;
-use std::sync::atomic::Ordering;
 
-use super::super::geom::{Associated, Curve};
+use super::super::geom::{Associated, Curve, Surface};
 use super::{MAX_GEOM_DEPTH, Reader};
 use crate::error::{Limit, P21Error};
 use crate::exchange::Exchange;
@@ -158,15 +158,15 @@ fn chain(n: usize, on: u64) -> String {
 }
 
 #[test]
-fn what_was_nested_too_deep_reads_from_less_deep() {
+fn what_is_nested_too_deep_reads_from_less_deep_alone() {
     let ex = file(&chain(MAX_GEOM_DEPTH + 1, 6));
     let mut reader = Reader::new(&ex, MM);
     for _ in 0..2 {
         assert!(reader.curve(1000).is_err());
     }
     assert!(reader.curve(1001).is_ok());
-    // What it lies on has been read now.
-    assert!(reader.curve(1000).is_ok());
+    // What it lies on has been read now, and it is nested as deep as before.
+    assert!(reader.curve(1000).is_err());
 
     // The curve on two surfaces reads at the end of the chain, and what is under one of the
     // surfaces is past the limit there.
@@ -188,7 +188,8 @@ fn what_was_nested_too_deep_reads_from_less_deep() {
             .all(|a| matches!(a, Associated::Surface(_))),
         "{associated:?}"
     );
-    assert!(reader.unread_associated().is_empty());
+    // It is lost at the end of the chain still.
+    assert_eq!(reader.unread_associated(), [21].into());
 }
 
 /// The frames of an error, and the bytes of the file's text in it.
@@ -204,15 +205,14 @@ fn size(mut e: &P21Error) -> (usize, usize) {
 
 /// How many failures `reader` keeps, their frames, and the bytes of the file's text in them.
 fn kept(reader: &Reader<'_>) -> (usize, usize, usize) {
-    assert!(reader.curves.partial.is_empty() && reader.surfaces.partial.is_empty());
     let curves = reader
         .curves
         .whole
         .values()
-        .filter_map(|c| c.as_ref().err());
+        .filter_map(|(c, _)| c.as_ref().err());
     let surfaces = reader.surfaces.whole.values();
     curves
-        .chain(surfaces.filter_map(|s| s.as_ref().err()))
+        .chain(surfaces.filter_map(|(s, _)| s.as_ref().err()))
         .map(size)
         .fold((0, 0, 0), |(n, f, t), (frames, text)| {
             (n + 1, f + frames, t + text)
@@ -312,10 +312,10 @@ fn no_name_out_of_the_file_is_kept() {
     assert_eq!(kept(&reader), (202, 402, 0));
 }
 
-/// What a chain lost at the nesting limit it has again once what was lost has been read, and the
-/// reader's list says what a request made now would lose.
+/// What a chain loses at the nesting limit it loses also once what was lost has been read from less
+/// deep: the same answer in every order.
 #[test]
-fn a_poorer_answer_is_not_given_again() {
+fn what_was_read_before_does_not_change_an_answer() {
     fn at_the_end(reader: &mut Reader<'_>) -> Associated {
         let mut c = reader.curve(1000).unwrap();
         while let Curve::Trimmed { basis, .. } = &*c {
@@ -326,130 +326,117 @@ fn a_poorer_answer_is_not_given_again() {
         };
         associated[0].clone()
     }
-    let ex = file(&format!(
-        "{}#20=SURFACE_CURVE('',#6,(#21),.CURVE_3D.);\
-         #21=OFFSET_SURFACE('',#22,1.,.F.);#22=OFFSET_SURFACE('',#5,1.,.F.);",
-        chain(MAX_GEOM_DEPTH - 1, 20)
-    ));
-    // Read in between: the curve itself, the surface, or what the surface lies on.
-    for between in [20, 21, 22] {
-        let mut reader = Reader::new(&ex, MM);
-        for _ in 0..2 {
-            assert_eq!(at_the_end(&mut reader), Associated::Unread(21));
-            assert_eq!(reader.unread_associated(), [21].into());
-        }
-        if between == 20 {
-            assert!(reader.curve(between).is_ok());
-        } else {
-            assert!(reader.surface(between).is_ok());
-        }
-        assert!(reader.unread_associated().is_empty(), "{between}");
-        assert!(matches!(at_the_end(&mut reader), Associated::Surface(_)));
-        assert!(reader.unread_associated().is_empty());
-    }
-}
-
-/// The reader's list, asked for twice: the same, and the second time nothing is read.
-fn listed(reader: &mut Reader<'_>) -> Vec<u64> {
-    let first = reader.unread_associated();
-    let read = reader.points_read.load(Ordering::Relaxed);
-    assert_eq!(reader.unread_associated(), first);
-    assert_eq!(reader.points_read.load(Ordering::Relaxed), read);
-    first.into_iter().collect()
-}
-
-/// A surface that reads once its profile's curve is known comes to an item no request came to
-/// before. The first list after that names it, as a new request of the outermost curve does.
-#[test]
-fn a_loss_first_met_on_the_way_again_is_in_the_same_list() {
-    for (missing, trims) in [(true, 10), (true, 9), (false, 10), (false, 9)] {
-        let item = if missing { "" } else { "#24=PLANE('',#4);" };
+    // The surfaces are nested three deep under the last trim: with three trims less than the limit
+    // all of it is within.
+    for (trims, lost) in [(MAX_GEOM_DEPTH - 2, true), (MAX_GEOM_DEPTH - 3, false)] {
         let ex = file(&format!(
             "{}#20=SURFACE_CURVE('',#6,(#21),.CURVE_3D.);\
-             #21=SURFACE_OF_LINEAR_EXTRUSION('',#22,#26);\
-             #22=SURFACE_CURVE('',#23,(#24),.CURVE_3D.);#23=CIRCLE('',#4,3.);\
-             #26=VECTOR('',#2,1.);{item}",
+             #21=OFFSET_SURFACE('',#22,1.,.F.);#22=OFFSET_SURFACE('',#5,1.,.F.);",
             chain(trims, 20)
         ));
-        // With nine, all of it is within the limit.
-        let deep = trims == 10;
-        let lost: &[u64] = if missing || deep { &[24] } else { &[] };
-        let mut reader = Reader::new(&ex, MM);
-        assert!(reader.curve(1000).is_ok());
-        assert_eq!(listed(&mut reader), if deep { &[21] } else { lost });
-        assert!(reader.curve(23).is_ok());
-        assert_eq!(listed(&mut reader), lost, "{missing}, {trims}");
-        assert!(reader.curve(1000).is_ok());
-        assert_eq!(listed(&mut reader), lost, "{missing}, {trims}");
-        // The item itself: one in the file is good from now on.
-        assert_eq!(reader.surface(24).is_ok(), !missing);
-        let lost: &[u64] = if missing { &[24] } else { &[] };
-        assert_eq!(listed(&mut reader), lost, "{missing}, {trims}");
-        assert!(reader.curve(1000).is_ok());
-        assert_eq!(listed(&mut reader), lost, "{missing}, {trims}");
+        // Read before: nothing, the curve itself, the surface, or what the surface lies on.
+        for before in [None, Some(20), Some(21), Some(22)] {
+            let mut reader = Reader::new(&ex, MM);
+            match before {
+                Some(20) => assert!(reader.curve(20).is_ok()),
+                Some(id) => assert!(reader.surface(id).is_ok()),
+                None => {}
+            }
+            for _ in 0..2 {
+                let end = at_the_end(&mut reader);
+                assert_eq!(end == Associated::Unread(21), lost, "{before:?}");
+                assert_eq!(reader.unread_associated().contains(&21), lost);
+            }
+        }
     }
 }
 
-/// Surfaces that are each lost for a curve only the next one's reading comes to: once the last
-/// curve is read all are good, in one list, whichever way they are numbered and at a cost that
-/// grows as their number does.
+/// How many steps `curve` is nested, along its bases and the first surface each lies on.
+fn nested(curve: &Curve) -> usize {
+    match curve {
+        Curve::Trimmed { basis, .. } => 1 + nested(basis),
+        Curve::SurfaceCurve { associated, .. } => match associated.first() {
+            Some(Associated::Surface(s)) => match &**s {
+                Surface::Extrusion { profile, .. } => 2 + nested(profile),
+                _ => 1,
+            },
+            _ => 1,
+        },
+        _ => 0,
+    }
+}
+
+/// Curves each made from the one before, read in that order on a thread with little stack: trims,
+/// and curves on a surface swept from the one before. None comes out nested deeper than the limit,
+/// and each is what a reader of its own gives.
 #[test]
-fn one_that_reads_frees_the_next() {
-    let points = |n: u64, up: bool| {
-        // The numbers of surface `k` and of what it lies on start at `at(k)`.
-        let at = |k: u64| 10_000 + 100 * if up { k } else { n - k };
+fn a_long_chain_read_from_its_inner_end_stays_within_the_limit() {
+    /// The entities of a link by its number and the curve it is made from.
+    type Link<'a> = &'a dyn Fn(u64, u64) -> String;
+    const LENGTH: u64 = 5_000;
+    let trims =
+        |k: u64, on: u64| format!("#{k}=TRIMMED_CURVE('',#{on},(0.),(1.),.T.,.PARAMETER.);");
+    let swept = |k: u64, on: u64| {
+        format!(
+            "#{k}=SURFACE_CURVE('',#6,(#{s}),.CURVE_3D.);\
+             #{s}=SURFACE_OF_LINEAR_EXTRUSION('',#{on},#26);",
+            s = k + LENGTH
+        )
+    };
+    let cases: [(bool, Link<'_>); 2] = [(false, &trims), (true, &swept)];
+    for (all_read, link) in cases {
         let mut more = "#26=VECTOR('',#2,1.);".to_owned();
-        for k in 0..=n {
-            let a = at(k);
-            // The curve all wait for: `a + 5`, one deeper than is read under the trims.
-            write!(more, "#{}=CIRCLE('',#4,3.);", a + 5).unwrap();
-            if k == 0 {
-                continue;
+        for k in 0..LENGTH {
+            more += &link(1000 + k, if k == 0 { 6 } else { 999 + k });
+        }
+        let ex = file(&more);
+        let read = move || {
+            let mut reader = Reader::new(&ex, MM);
+            for k in 0..LENGTH {
+                let curve = reader.curve(1000 + k);
+                assert_eq!(curve.is_ok(), all_read || k < MAX_GEOM_DEPTH as u64, "{k}");
+                if let Ok(curve) = &curve {
+                    assert!(nested(curve) <= MAX_GEOM_DEPTH + 1, "{k}");
+                }
+                if k < 40 || k + 1 == LENGTH {
+                    assert_eq!(curve, Reader::new(&ex, MM).curve(1000 + k), "{k}");
+                }
             }
-            write!(
-                more,
-                "#{a}=SURFACE_OF_LINEAR_EXTRUSION('',#{},#26);\
-                 #{}=SURFACE_CURVE('',#{},(#{}),.CURVE_3D.);\
-                 #{}=TRIMMED_CURVE('',#{},(0.),(1.),.T.,.PARAMETER.);\
-                 #{}=TRIMMED_CURVE('',#{},(0.),(1.),.T.,.PARAMETER.);\
-                 #{}=SURFACE_OF_LINEAR_EXTRUSION('',#{},#26);\
-                 #{}=SURFACE_CURVE('',#6,(#{a}),.CURVE_3D.);",
-                a + 1,
-                a + 1,
-                a + 2,
-                a + 4,
-                a + 2,
-                a + 3,
-                a + 3,
-                a + 5,
-                a + 4,
-                at(k - 1) + 5,
-                a + 6
-            )
-            .unwrap();
-            let trims = MAX_GEOM_DEPTH as u64 - 4;
-            for t in 0..trims {
-                let basis = if t + 1 == trims { a + 6 } else { a + 11 + t };
+        };
+        let small = std::thread::Builder::new().stack_size(256 << 10);
+        small.spawn(read).unwrap().join().unwrap();
+    }
+}
+
+/// Curves on many surfaces, each swept from the curve before: every one is nested past the limit,
+/// and reading them all costs what their number does.
+#[test]
+fn curves_nested_past_the_limit_are_read_once_for_each_depth() {
+    let points = |n: u64| {
+        let mut more = "#26=VECTOR('',#2,1.);".to_owned();
+        for k in 0..n {
+            let (c, on) = (1000 + 10 * k, if k == 0 { 6 } else { 990 + 10 * k });
+            write!(more, "#{c}=SURFACE_CURVE('',#{},(", c + 1).unwrap();
+            for s in 2..8 {
+                write!(more, "{}#{}", if s == 2 { "" } else { "," }, c + s).unwrap();
+            }
+            write!(more, "),.CURVE_3D.);#{}=CIRCLE('',#4,3.);", c + 1).unwrap();
+            for s in 2..8 {
                 write!(
                     more,
-                    "#{}=TRIMMED_CURVE('',#{basis},(0.),(1.),.T.,.PARAMETER.);",
-                    a + 10 + t
+                    "#{}=SURFACE_OF_LINEAR_EXTRUSION('',#{on},#26);",
+                    c + s
                 )
                 .unwrap();
             }
         }
         let ex = file(&more);
         let mut reader = Reader::new(&ex, MM);
-        for k in 1..=n {
-            assert!(reader.curve(at(k) + 10).is_ok());
+        for k in (0..n).rev() {
+            assert!(reader.curve(1000 + 10 * k).is_ok());
         }
-        assert_eq!(listed(&mut reader).len() as u64, n);
-        assert!(reader.curve(at(n) + 5).is_ok());
-        assert!(listed(&mut reader).is_empty());
         reader.points_read.into_inner()
     };
-    for up in [true, false] {
-        let [ten, twenty, forty] = [10, 20, 40].map(|n| points(n, up));
-        assert_eq!(forty - twenty, 2 * (twenty - ten));
-    }
+    let [twenty, forty, eighty] = [20, 40, 80].map(points);
+    assert_eq!(eighty - forty, 2 * (forty - twenty));
 }

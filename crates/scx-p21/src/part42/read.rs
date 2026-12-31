@@ -96,7 +96,8 @@ mod visit_tests;
 type Result<T> = core::result::Result<T, P21Error>;
 
 /// Geometry nesting followed (a trimmed curve of a surface curve of …). Every curve and
-/// surface read checks it, so a reference cycle ends here.
+/// surface read checks it, so a reference cycle ends here. One read before counts with all that
+/// is nested in it, so what a request gives is never nested deeper, whatever was read first.
 pub const MAX_GEOM_DEPTH: usize = 12;
 /// Most control points in one B-spline (the whole net for a surface).
 pub const MAX_CTRL: usize = 1_000_000;
@@ -182,21 +183,6 @@ fn curve_key(id: u64, sp: Space) -> CurveKey {
     (id, scales)
 }
 
-/// A curve or a surface asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Asked {
-    Curve(CurveKey),
-    Surface(u64),
-}
-
-impl Asked {
-    const fn id(self) -> u64 {
-        match self {
-            Self::Curve((id, _)) | Self::Surface(id) => id,
-        }
-    }
-}
-
 /// Reads geometry from one exchange structure, in one context's units.
 pub struct Reader<'a> {
     ex: &'a Exchange,
@@ -205,16 +191,10 @@ pub struct Reader<'a> {
     curves: Kept<CurveKey, Curve>,
     surfaces: Kept<u64, Surface>,
     unused_points: BTreeMap<u64, usize>,
-    /// The items of associated geometry that do not read, from wherever they are met.
+    /// The items of associated geometry that do not read where they were met.
     unread: BTreeSet<u64>,
-    /// Those that met the nesting limit, each with the depth it was read at, under what was asked
-    /// for past the limit. That one reads anywhere once it is kept whole; until then each of them
-    /// fails there again.
-    lost: BTreeMap<Asked, BTreeSet<(u64, usize)>>,
-    /// Those of them whose hindrance has been read since: to be read again.
-    ready: BTreeSet<(u64, usize)>,
-    /// What was last asked for past the nesting limit.
-    deepest: Option<Asked>,
+    /// The deepest level the read under way has come to.
+    deepest: usize,
     /// Whether the read under way lost an item to the nesting limit, so that its result is of its
     /// depth.
     cut: bool,
@@ -228,19 +208,27 @@ pub struct Reader<'a> {
 
 /// The curves or the surfaces read.
 struct Kept<K, T> {
-    /// What is the same wherever it is read from: a result, or a failure of the entity itself,
-    /// so that a large list with a fault at its end is walked once. A failure of what is nested
-    /// in it is not here. What is nested is read before the rest of an entity, so reading it
-    /// again goes down to the one at fault in no more steps than the nesting limit allows, and
-    /// tells of the depth and the way there as they are from where it is read. A failure here
-    /// holds no text out of the file ([`bare`]).
-    whole: BTreeMap<K, Result<Arc<T>>>,
-    /// The results that lost an item to the nesting limit, with the depth each was read at. They
-    /// are of the request under way alone: a later one may give more.
-    partial: BTreeMap<K, (usize, Arc<T>)>,
+    /// What is the same wherever it is read from, with the levels nested in it: a result, or a
+    /// failure of the entity itself (no levels), so that a large list with a fault at its end is
+    /// walked once. A failure of what is nested in it is not here. What is nested is read before
+    /// the rest of an entity, so reading it again goes down to the one at fault in no more steps
+    /// than the nesting limit allows, and tells of the depth and the way there as they are from
+    /// where it is read. A failure here holds no text out of the file ([`bare`]).
+    whole: BTreeMap<K, (Result<Arc<T>>, usize)>,
+    /// The results that lost an item to the nesting limit, each for the depth it was read at.
+    partial: BTreeMap<(K, usize), Arc<T>>,
 }
 
-impl<K: Ord, T> Kept<K, T> {
+/// What is known of a curve or surface.
+struct Known<T> {
+    got: Result<Arc<T>>,
+    /// The levels nested in it.
+    levels: usize,
+    /// Whether it lost an item to the nesting limit.
+    cut: bool,
+}
+
+impl<K: Ord + Copy, T> Kept<K, T> {
     const fn new() -> Self {
         Kept {
             whole: BTreeMap::new(),
@@ -248,15 +236,25 @@ impl<K: Ord, T> Kept<K, T> {
         }
     }
 
-    /// What is known of `key`, read at `depth`, and whether it lost an item to the limit.
-    fn get(&self, key: &K, depth: usize) -> Option<(Result<Arc<T>>, bool)> {
-        if let Some(got) = self.whole.get(key) {
-            // Past the limit it is not read: that is its failure there.
-            let told = got.is_ok() || depth <= MAX_GEOM_DEPTH;
-            return told.then(|| (got.clone(), false));
+    /// What is known of `key` for `depth`, the same as reading it there gives. One that would be
+    /// nested past the limit there with what is in it is not known: it is read as far as the limit
+    /// goes.
+    fn get(&self, key: &K, depth: usize) -> Option<Known<T>> {
+        if let Some((got, levels)) = self.whole.get(key)
+            && depth + levels <= MAX_GEOM_DEPTH
+        {
+            return Some(Known {
+                got: got.clone(),
+                levels: *levels,
+                cut: false,
+            });
         }
-        let (at, got) = self.partial.get(key)?;
-        (*at <= depth).then(|| (Ok(got.clone()), true))
+        let got = self.partial.get(&(*key, depth))?;
+        Some(Known {
+            got: Ok(got.clone()),
+            levels: MAX_GEOM_DEPTH.saturating_sub(depth),
+            cut: true,
+        })
     }
 }
 
@@ -760,9 +758,7 @@ impl<'a> Reader<'a> {
             surfaces: Kept::new(),
             unused_points: BTreeMap::new(),
             unread: BTreeSet::new(),
-            lost: BTreeMap::new(),
-            ready: BTreeSet::new(),
-            deepest: None,
+            deepest: 0,
             cut: false,
             below: false,
             #[cfg(test)]
@@ -780,30 +776,12 @@ impl<'a> Reader<'a> {
 
     /// The items of associated geometry (entity ids) of the curves read so far that do not read,
     /// each a pcurve or a surface: the curves in space stand without them. A surface curve is
-    /// here by its own number where its list of them does not read. One that was nested
-    /// too deep is read again from there once what was past the limit has been read, and is here
-    /// if it is lost there still. What only that reading comes to and loses is here too. One on a
-    /// surface that is a locally refined spline, or is made from one, is not here: this module has no
-    /// form for it, and nothing is known to be wrong with it.
-    ///
-    /// The list is of the depths the items were met at. It does not replay a curve's whole
-    /// request, in which a result kept for that request alone can let an item through or come to
-    /// another: a new request of the curve says what it loses now.
-    pub fn unread_associated(&mut self) -> BTreeSet<u64> {
-        // Each reading gets past what stopped the one before it, and may free others or lose more.
-        while let Some((id, depth)) = self.ready.pop_first() {
-            self.request(|r| r.associated(id, depth));
-        }
-        let lost = self.lost.values().flatten().map(|&(id, _)| id);
-        lost.chain(self.unread.iter().copied()).collect()
-    }
-
-    /// What `read` gives, as one request: what it kept for itself alone is let go.
-    fn request<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
-        let got = read(self);
-        self.curves.partial.clear();
-        self.surfaces.partial.clear();
-        got
+    /// here by its own number where its list of them does not read. One nested too deep under one
+    /// of those curves is here too, also where it reads from less deep. One on a surface that is a
+    /// locally refined spline, or is made from one, is not here: this module has no form for it, and
+    /// nothing is known to be wrong with it.
+    pub fn unread_associated(&self) -> BTreeSet<u64> {
+        self.unread.clone()
     }
 
     /// `got`, with the name of the entity at fault, which is not held inside the reader.
@@ -892,7 +870,7 @@ impl<'a> Reader<'a> {
     /// The curve's fault.
     pub fn plane_curve(&mut self, id: u64) -> Result<Arc<Curve>> {
         let sp = Space::model(self.units.len, Dim::Two);
-        let got = self.request(|r| r.curve_at(id, sp, 0));
+        let got = self.curve_at(id, sp, 0);
         self.named(got)
     }
 
@@ -1056,29 +1034,21 @@ impl<'a> Reader<'a> {
 
     /// A 3D curve entity.
     pub fn curve(&mut self, id: u64) -> Result<Arc<Curve>> {
-        let got = self.request(|r| r.curve_in(id, 0));
+        let got = self.curve_in(id, 0);
         self.named(got)
     }
 
-    /// Takes `read` for the curve in space `#id`, an entity that this module has no form for. What is made
-    /// from it, a trim or an offset, then reads as from any other curve.
+    /// Takes `read` for the curve in space `#id`, an entity that this module has no form for: one
+    /// with no curve nested in it. What is made from it, a trim or an offset, then reads as from any
+    /// other curve.
     pub fn give_curve(&mut self, id: u64, read: Curve) {
         let key = curve_key(id, self.space());
-        self.curves.whole.insert(key, Ok(Arc::new(read)));
-        self.freed(Asked::Curve(key));
+        self.curves.whole.insert(key, (Ok(Arc::new(read)), 0));
     }
 
     /// Takes `read` for the surface `#id`, as [`Self::give_curve`].
     pub fn give_surface(&mut self, id: u64, read: Surface) {
-        self.surfaces.whole.insert(id, Ok(Arc::new(read)));
-        self.freed(Asked::Surface(id));
-    }
-
-    /// What was lost for want of `asked` can be read again.
-    fn freed(&mut self, asked: Asked) {
-        if let Some(freed) = self.lost.remove(&asked) {
-            self.ready.extend(freed);
-        }
+        self.surfaces.whole.insert(id, (Ok(Arc::new(read)), 0));
     }
 
     fn curve_in(&mut self, id: u64, depth: usize) -> Result<Arc<Curve>> {
@@ -1089,63 +1059,62 @@ impl<'a> Reader<'a> {
     fn curve_at(&mut self, id: u64, sp: Space, depth: usize) -> Result<Arc<Curve>> {
         let key = curve_key(id, sp);
         if let Some(known) = self.curves.get(&key, depth) {
-            return self.again(known);
+            return self.again(known, depth);
         }
         self.kept(
             |r| &mut r.curves,
-            (key, Asked::Curve(key), depth),
+            (key, id, depth),
             |r| r.read_curve(id, sp, depth),
         )
     }
 
     /// What was read before, as the read under way meets it.
-    fn again<T>(&mut self, (got, cut): (Result<Arc<T>>, bool)) -> Result<Arc<T>> {
-        self.cut |= cut;
-        self.below = got.is_err();
-        got
+    fn again<T>(&mut self, known: Known<T>, depth: usize) -> Result<Arc<T>> {
+        self.cut |= known.cut;
+        self.deepest = self.deepest.max(depth + known.levels);
+        self.below = known.got.is_err();
+        known.got
     }
 
-    /// What `read` gives for `asked` at `depth`, kept under `key` as far as it holds elsewhere.
+    /// What `read` gives for `#id` at `depth`, kept under `key` as far as it holds elsewhere.
     fn kept<K: Ord, T>(
         &mut self,
         of: impl FnOnce(&mut Self) -> &mut Kept<K, T>,
-        (key, asked, depth): (K, Asked, usize),
+        (key, id, depth): (K, u64, usize),
         read: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<Arc<T>> {
         let before = std::mem::replace(&mut self.cut, false);
+        let deepest = std::mem::replace(&mut self.deepest, depth);
         self.below = false;
         let got = read(self).map(Arc::new);
-        let got = got.map_err(|e| bare(self.ex, e.within(asked.id())));
+        let got = got.map_err(|e| bare(self.ex, e.within(id)));
         let (cut, below) = (self.cut, self.below);
+        let levels = self.deepest - depth;
         self.cut |= before;
+        self.deepest = self.deepest.max(deepest);
         self.below = got.is_err();
         let kept = of(self);
         match &got {
-            Ok(whole) if cut => {
-                kept.partial.insert(key, (depth, whole.clone()));
+            Ok(read) if cut => {
+                kept.partial.insert((key, depth), read.clone());
             }
             Err(_) if below => {}
-            _ => {
-                kept.whole.insert(key, got.clone());
-                if got.is_ok() {
-                    self.freed(asked);
-                }
+            Err(_) => {
+                kept.whole.insert(key, (got.clone(), 0));
+            }
+            Ok(_) => {
+                kept.whole.insert(key, (got.clone(), levels));
             }
         }
         got
     }
 
-    /// The refusal of `asked`, nested deeper than is read.
-    fn too_deep(&mut self, asked: Asked) -> P21Error {
-        self.deepest = Some(asked);
+    /// The refusal of `#id`, nested deeper than is read.
+    fn too_deep(&mut self, id: u64) -> P21Error {
         self.cut = true;
         self.below = true;
         let limit = MAX_GEOM_DEPTH;
-        Limit::TooDeep {
-            id: asked.id(),
-            limit,
-        }
-        .into()
+        Limit::TooDeep { id, limit }.into()
     }
 
     /// A 2D curve in a surface's parameter space, scaled by the surface's parameter units.
@@ -1180,7 +1149,7 @@ impl<'a> Reader<'a> {
 
     fn read_curve(&mut self, id: u64, sp: Space, depth: usize) -> Result<Curve> {
         if depth > MAX_GEOM_DEPTH {
-            return Err(self.too_deep(Asked::Curve(curve_key(id, sp))));
+            return Err(self.too_deep(id));
         }
         let e = entity(self.ex, id)?;
         if e.is_complex() {
@@ -1364,7 +1333,7 @@ impl<'a> Reader<'a> {
     /// A `PCURVE`: its surface, and the one 2D curve of its `DEFINITIONAL_REPRESENTATION` in
     /// the surface's parameter units.
     pub fn pcurve(&mut self, id: u64) -> Result<Pcurve> {
-        let got = self.request(|r| r.pcurve_in(id, 0));
+        let got = self.pcurve_in(id, 0);
         self.named(got)
     }
 
@@ -1413,14 +1382,8 @@ impl<'a> Reader<'a> {
         };
         // Its fault ends here.
         self.below = false;
-        read.unwrap_or_else(|e| {
-            let too_deep = matches!(e.innermost(), P21Error::Exhausted(Limit::TooDeep { .. }));
-            // Nothing is read between that refusal and here, so it is the last one.
-            if let Some(past) = self.deepest.filter(|_| too_deep) {
-                self.lost.entry(past).or_default().insert((id, depth));
-            } else {
-                self.unread.insert(id);
-            }
+        read.unwrap_or_else(|_| {
+            self.unread.insert(id);
             Associated::Unread(id)
         })
     }
@@ -1519,20 +1482,20 @@ impl<'a> Reader<'a> {
 
     /// A surface entity.
     pub fn surface(&mut self, id: u64) -> Result<Arc<Surface>> {
-        let got = self.request(|r| r.surface_in(id, 0));
+        let got = self.surface_in(id, 0);
         self.named(got)
     }
 
     fn surface_in(&mut self, id: u64, depth: usize) -> Result<Arc<Surface>> {
         if let Some(known) = self.surfaces.get(&id, depth) {
-            return self.again(known);
+            return self.again(known, depth);
         }
         if depth > MAX_GEOM_DEPTH {
-            return Err(self.too_deep(Asked::Surface(id)));
+            return Err(self.too_deep(id));
         }
         self.kept(
             |r| &mut r.surfaces,
-            (id, Asked::Surface(id), depth),
+            (id, id, depth),
             |r| r.read_surface(id, depth),
         )
     }
