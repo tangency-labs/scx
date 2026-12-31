@@ -982,3 +982,32 @@ fn arcs_of_one_circle_go_on_from_a_touch() {
         holds(got, &[at], 1567.5, &format!("{c:?}"));
     }
 }
+
+/// A round hole at a plate's side far out, in two arcs with a joint 2e-5 along it from the touch: the
+/// joint is rounded onto the side, and the circle about the centre through it would reach over the
+/// side by less than the numbers tell. It is a touch.
+#[test]
+fn a_joint_rounded_onto_a_side_far_out_is_a_touch() {
+    let (x, y) = (1e8, 1e8);
+    let outline = poly(&[(x, y), (x + 80.0, y), (x + 80.0, y + 50.0), (x, y + 50.0)]);
+    for d in [2e-5, -2e-5, 1e-6, -1e-6] {
+        let a = PI + d / 5.0;
+        let c = p(x + 5.0, y + 20.0);
+        let on = p(
+            x + (5.0 + 5.0 * fmath::cos(a)),
+            y + (20.0 + 5.0 * fmath::sin(a)),
+        );
+        let far = p(x + 10.0, y + 20.0);
+        let round = vec![
+            Segment::arc(c, on, far, Sense::Forward),
+            Segment::arc(c, far, on, Sense::Forward),
+        ];
+        for hole in [round.clone(), back(&round)] {
+            let got = Region::drawn(outline.clone(), vec![hole], Resolution::default());
+            let region = got.unwrap_or_else(|e| panic!("{d}: {e}"));
+            assert_eq!(region.region().pinches().len(), 1, "{d}");
+            let off = region.region().area() / (4000.0 - 25.0 * PI) - 1.0;
+            assert!(off.abs() < 1e-9, "{d}: {off}");
+        }
+    }
+}

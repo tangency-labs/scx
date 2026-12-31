@@ -206,6 +206,21 @@ pub(crate) fn clear(a: &Shape, b: &Shape) -> bool {
     known(a) && known(b) && contact(a, b, &[], &Zone::sharp(0.0)) == Contact::Apart
 }
 
+/// How deep a meeting beside its end `p` the arc `s` leaves open: its two ends, each rounded, can be
+/// at two distances from its centre, and at the other one it may only touch there. No more than
+/// rounding puts the numbers off across it, so an arc drawn wide of its circle gets no more.
+fn slack(s: &Segment, p: Point2) -> f64 {
+    let Segment::Arc {
+        centre, start, end, ..
+    } = *s
+    else {
+        return 0.0;
+    };
+    let n = p - centre;
+    let open = (centre.distance(start) - centre.distance(end)).abs();
+    (2.0 * open).min(rounding_across(n, p) + rounding_across(n, centre))
+}
+
 /// Whether [`meet_once`] can tell of `s`: a line, an arc or a circle.
 pub(crate) const fn known(s: &Segment) -> bool {
     matches!(
@@ -215,10 +230,10 @@ pub(crate) const fn known(s: &Segment) -> bool {
 }
 
 /// Whether two pieces that end at `p` meet there alone, or at another end they share, a pinch of its
-/// own: the other point that the two lines or circles
-/// through `p` have in common is proved off one of the pieces, or so near `p` that what they shut in
-/// between is no deeper than the rounding of the smaller circle, as a touch may be. Two lines meet
-/// once, and of two arcs of one circle the wedges tell. `false` for the other curves.
+/// own: the other point that the two lines or circles through `p` have in common is proved off one of
+/// the pieces, or so near `p` that what they shut in between is no deeper than the rounding of the
+/// smaller circle, or than an arc leaves its radius open ([`slack`]), as a touch may be. Two lines
+/// meet once, and of two arcs of one circle the wedges tell. `false` for the other curves.
 pub(crate) fn meet_once(a: &Segment, b: &Segment, p: Point2) -> bool {
     // Two lines or circles have no third point in common.
     let other = |s: &Segment| if s.start() == p { s.end() } else { s.start() };
@@ -261,7 +276,7 @@ pub(crate) fn meet_once(a: &Segment, b: &Segment, p: Point2) -> bool {
     }
     // a chord `l` stands `l^2 / 8 r` off its circle
     let deep = by.norm2() * bend * Iv::exact(0.125);
-    if deep.hi() <= gamma(16) * 2.0 * least {
+    if deep.hi() <= gamma(16) * 2.0 * least + slack(a, p) + slack(b, p) {
         return true;
     }
     let at = ip.add(by);
@@ -359,6 +374,20 @@ mod tests {
             costs.push(cost);
         }
         assert!(costs[1] <= 4 * costs[0] + 8, "{costs:?}");
+    }
+
+    /// A side and an arc over it that share both ends meet nowhere else; one that ends short of the
+    /// second point they have in common does not reach it, one that goes past it does.
+    #[test]
+    fn a_second_meeting_is_told_from_a_shared_end() {
+        let p = Point2::new;
+        let (at, far) = (p(-3.0, 0.0), p(3.0, 0.0));
+        let arc = Segment::arc(p(0.0, -4.0), at, p(4.0, -1.0), Sense::Reversed);
+        let over = Segment::arc(p(0.0, -4.0), at, far, Sense::Reversed);
+        let side = |x: f64| Segment::line(at, p(x, 0.0));
+        assert!(meet_once(&side(3.0), &over, at));
+        assert!(meet_once(&side(2.0), &arc, at));
+        assert!(!meet_once(&side(4.0), &arc, at));
     }
 
     /// A line goes on past a joint on it, and not past a bend or back over itself.
