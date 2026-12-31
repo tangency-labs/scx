@@ -1,0 +1,303 @@
+// Written for solidcorex. Apache-2.0.
+//! Zero-dependency WGSL compute shader contract and `std430` storage-buffer packer for
+//! Tier-3 spatial broadphase (`D1`, `D10`).
+//!
+//! Because `scx-algo` stays pure Rust with zero GPU runtime dependencies and `unsafe_code =
+//! "forbid"`, this module publishes:
+//! - [`BROADPHASE_WGSL`]: the complete `@compute @workgroup_size(64)` WGSL shader source
+//!   implementing level-order narrow-band wavefront evaluation over flat-BVH + analytic sites.
+//! - [`GPU_BUFFER_SPECS`]: binding numbers, byte strides, and alignments for every storage/uniform
+//!   buffer in the shader's `@group(0)` bind group.
+//! - Compile-time `const` size, alignment, and `offset_of!` assertions guaranteeing that every
+//!   `#[repr(C, align(16))]` struct in [`super::types`] matches WGSL `std430` layout byte-for-byte.
+//! - [`GpuStorageBuffers::pack`]: safe little-endian byte packing of a [`SpatialBandSnapshot`] and
+//!   active wavefront cell slice ready for direct upload into `wgpu` / Vulkan / Metal storage
+//!   buffers by an external GPU host crate (`scx-blend-gpu`).
+
+use core::mem::{align_of, offset_of, size_of};
+
+use super::oracle::OracleQuery;
+use super::types::{
+    CandidateSitePair, FlatAnalyticSite, FlatBvhNode, FlatProxyTri, OctreeCellKey, SiteMeta,
+    SpatialBandSnapshot, f64_to_f32_down, f64_to_f32_up,
+};
+
+/// Complete WGSL `@compute @workgroup_size(64)` shader implementing the Tier-3 level-order
+/// wavefront broadphase over `@group(0) @binding(0..7)`.
+pub const BROADPHASE_WGSL: &str = include_str!("wgsl/broadphase.wgsl");
+
+/// Compute workgroup X dimension declared in [`BROADPHASE_WGSL`].
+pub const BROADPHASE_WORKGROUP_SIZE_X: u32 = 64;
+
+/// Description of one `@group(0)` binding expected by [`BROADPHASE_WGSL`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuBufferLayoutSpec {
+    /// `@binding(N)` slot index in `@group(0)`.
+    pub binding: u32,
+    /// WGSL struct name in [`BROADPHASE_WGSL`].
+    pub wgsl_struct: &'static str,
+    /// Byte stride of one element (must match Rust `size_of::<T>()`).
+    pub stride_bytes: usize,
+    /// Required alignment in bytes (must be 16 for `std430` / `uniform` compatibility).
+    pub align_bytes: usize,
+    /// Whether the shader writes to this buffer (`read_write` vs `read` / `uniform`).
+    pub writable: bool,
+}
+
+/// Uniform parameter block (`@group(0) @binding(0)`, 48 bytes, 16-byte aligned) matching
+/// `struct GpuQueryUniforms` in [`BROADPHASE_WGSL`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[repr(C, align(16))]
+pub struct GpuQueryUniforms {
+    /// Root octree cube minimum X (rounded down to `f32`).
+    pub root_min_x: f32,
+    /// Root octree cube minimum Y (rounded down to `f32`).
+    pub root_min_y: f32,
+    /// Root octree cube minimum Z (rounded down to `f32`).
+    pub root_min_z: f32,
+    /// Root octree cube edge length (rounded up to `f32`).
+    pub root_size: f32,
+    /// Global maximum effective radius across active blend chains.
+    pub max_r_eff: f32,
+    /// Extra world-space margin around active bands.
+    pub band_margin: f32,
+    /// Number of site metadata records (`sites.len()`).
+    pub site_count: u32,
+    /// Number of active cells dispatched in this wavefront level.
+    pub cell_count: u32,
+    /// Number of flat BVH nodes (`nodes.len()`).
+    pub node_count: u32,
+    /// Number of analytic site records (`analytic.len()`).
+    pub analytic_count: u32,
+    /// Output capacity of the `out_candidates` storage buffer.
+    pub max_candidates: u32,
+    /// Explicit padding to 16-byte alignment.
+    pub pad0: u32,
+}
+
+impl GpuQueryUniforms {
+    /// Pack into 48 little-endian bytes matching WGSL `GpuQueryUniforms`.
+    #[must_use]
+    pub fn to_le_bytes(&self) -> [u8; 48] {
+        let mut out = [0u8; 48];
+        let write_f32 = |buf: &mut [u8], off: usize, v: f32| {
+            let b = v.to_le_bytes();
+            if let Some(dst) = buf.get_mut(off..off + 4) {
+                dst.copy_from_slice(&b);
+            }
+        };
+        let write_u32 = |buf: &mut [u8], off: usize, v: u32| {
+            let b = v.to_le_bytes();
+            if let Some(dst) = buf.get_mut(off..off + 4) {
+                dst.copy_from_slice(&b);
+            }
+        };
+        write_f32(&mut out, 0, self.root_min_x);
+        write_f32(&mut out, 4, self.root_min_y);
+        write_f32(&mut out, 8, self.root_min_z);
+        write_f32(&mut out, 12, self.root_size);
+        write_f32(&mut out, 16, self.max_r_eff);
+        write_f32(&mut out, 20, self.band_margin);
+        write_u32(&mut out, 24, self.site_count);
+        write_u32(&mut out, 28, self.cell_count);
+        write_u32(&mut out, 32, self.node_count);
+        write_u32(&mut out, 36, self.analytic_count);
+        write_u32(&mut out, 40, self.max_candidates);
+        write_u32(&mut out, 44, self.pad0);
+        out
+    }
+}
+
+/// Complete `@group(0)` binding layout contract for [`BROADPHASE_WGSL`].
+pub const GPU_BUFFER_SPECS: [GpuBufferLayoutSpec; 8] = [
+    GpuBufferLayoutSpec {
+        binding: 0,
+        wgsl_struct: "GpuQueryUniforms",
+        stride_bytes: size_of::<GpuQueryUniforms>(),
+        align_bytes: align_of::<GpuQueryUniforms>(),
+        writable: false,
+    },
+    GpuBufferLayoutSpec {
+        binding: 1,
+        wgsl_struct: "FlatBvhNode",
+        stride_bytes: size_of::<FlatBvhNode>(),
+        align_bytes: align_of::<FlatBvhNode>(),
+        writable: false,
+    },
+    GpuBufferLayoutSpec {
+        binding: 2,
+        wgsl_struct: "FlatAnalyticSite",
+        stride_bytes: size_of::<FlatAnalyticSite>(),
+        align_bytes: align_of::<FlatAnalyticSite>(),
+        writable: false,
+    },
+    GpuBufferLayoutSpec {
+        binding: 3,
+        wgsl_struct: "FlatProxyTri",
+        stride_bytes: size_of::<FlatProxyTri>(),
+        align_bytes: align_of::<FlatProxyTri>(),
+        writable: false,
+    },
+    GpuBufferLayoutSpec {
+        binding: 4,
+        wgsl_struct: "SiteMeta",
+        stride_bytes: size_of::<SiteMeta>(),
+        align_bytes: align_of::<SiteMeta>(),
+        writable: false,
+    },
+    GpuBufferLayoutSpec {
+        binding: 5,
+        wgsl_struct: "OctreeCellKey",
+        stride_bytes: size_of::<OctreeCellKey>(),
+        align_bytes: align_of::<OctreeCellKey>(),
+        writable: false,
+    },
+    GpuBufferLayoutSpec {
+        binding: 6,
+        wgsl_struct: "CandidateCounter",
+        stride_bytes: 4,
+        align_bytes: 4,
+        writable: true,
+    },
+    GpuBufferLayoutSpec {
+        binding: 7,
+        wgsl_struct: "CandidateSitePair",
+        stride_bytes: size_of::<CandidateSitePair>(),
+        align_bytes: align_of::<CandidateSitePair>(),
+        writable: true,
+    },
+];
+
+// Compile-time WGSL std430 layout verification for every `#[repr(C, align(16))]` record.
+const _: () = {
+    assert!(size_of::<GpuQueryUniforms>() == 48);
+    assert!(align_of::<GpuQueryUniforms>() == 16);
+    assert!(offset_of!(GpuQueryUniforms, root_size) == 12);
+    assert!(offset_of!(GpuQueryUniforms, max_r_eff) == 16);
+    assert!(offset_of!(GpuQueryUniforms, site_count) == 24);
+    assert!(offset_of!(GpuQueryUniforms, max_candidates) == 40);
+
+    assert!(size_of::<FlatBvhNode>() == 32);
+    assert!(align_of::<FlatBvhNode>() == 16);
+    assert!(offset_of!(FlatBvhNode, left_or_first) == 12);
+    assert!(offset_of!(FlatBvhNode, max) == 16);
+    assert!(offset_of!(FlatBvhNode, count_or_right) == 28);
+
+    assert!(size_of::<FlatAnalyticSite>() == 64);
+    assert!(align_of::<FlatAnalyticSite>() == 16);
+    assert!(offset_of!(FlatAnalyticSite, b) == 16);
+    assert!(offset_of!(FlatAnalyticSite, c) == 32);
+    assert!(offset_of!(FlatAnalyticSite, site_id) == 48);
+    assert!(offset_of!(FlatAnalyticSite, role_and_flags) == 60);
+
+    assert!(size_of::<FlatProxyTri>() == 48);
+    assert!(align_of::<FlatProxyTri>() == 16);
+    assert!(offset_of!(FlatProxyTri, site_id) == 12);
+    assert!(offset_of!(FlatProxyTri, v1) == 16);
+    assert!(offset_of!(FlatProxyTri, entity_raw) == 28);
+    assert!(offset_of!(FlatProxyTri, v2) == 32);
+    assert!(offset_of!(FlatProxyTri, chord_margin) == 44);
+
+    assert!(size_of::<SiteMeta>() == 32);
+    assert!(align_of::<SiteMeta>() == 16);
+    assert!(offset_of!(SiteMeta, r_eff_min) == 16);
+    assert!(offset_of!(SiteMeta, group_id) == 28);
+
+    assert!(size_of::<OctreeCellKey>() == 16);
+    assert!(align_of::<OctreeCellKey>() == 16);
+    assert!(offset_of!(OctreeCellKey, level) == 8);
+    assert!(offset_of!(OctreeCellKey, flags) == 12);
+
+    assert!(size_of::<CandidateSitePair>() == 32);
+    assert!(align_of::<CandidateSitePair>() == 16);
+    assert!(offset_of!(CandidateSitePair, morton_lo) == 8);
+    assert!(offset_of!(CandidateSitePair, box_center) == 16);
+    assert!(offset_of!(CandidateSitePair, half_extent) == 28);
+};
+
+/// Packed, little-endian `std430` storage buffers ready to upload to a GPU compute pipeline
+/// executing [`BROADPHASE_WGSL`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuStorageBuffers {
+    /// `@binding(0)` uniform buffer (`48` bytes).
+    pub uniforms: [u8; 48],
+    /// `@binding(1)` flat BVH node buffer (`32 * nodes.len()` bytes).
+    pub bvh_nodes: Vec<u8>,
+    /// `@binding(2)` analytic site buffer (`64 * analytic.len()` bytes).
+    pub analytic_sites: Vec<u8>,
+    /// `@binding(3)` proxy triangle buffer (`48 * tris.len()` bytes).
+    pub proxy_tris: Vec<u8>,
+    /// `@binding(4)` site metadata buffer (`32 * sites.len()` bytes).
+    pub site_meta: Vec<u8>,
+    /// `@binding(5)` active wavefront octree cell buffer (`16 * cells.len()` bytes).
+    pub active_cells: Vec<u8>,
+    /// Number of compute workgroups (`ceil(cells.len() / 64)`) to dispatch along X.
+    pub dispatch_workgroups_x: u32,
+}
+
+impl GpuStorageBuffers {
+    /// Pack a [`SpatialBandSnapshot`] and wavefront cell frontier into exact `std430` byte
+    /// buffers with zero `unsafe`.
+    #[must_use]
+    pub fn pack(
+        snapshot: &SpatialBandSnapshot,
+        active_cells: &[OctreeCellKey],
+        query: &OracleQuery,
+        max_candidates: u32,
+    ) -> Self {
+        let uniforms = GpuQueryUniforms {
+            root_min_x: f64_to_f32_down(snapshot.root_min[0]),
+            root_min_y: f64_to_f32_down(snapshot.root_min[1]),
+            root_min_z: f64_to_f32_down(snapshot.root_min[2]),
+            root_size: f64_to_f32_up(snapshot.root_size),
+            max_r_eff: f64_to_f32_up(snapshot.max_r_eff),
+            band_margin: f64_to_f32_up(query.active_band_margin.max(0.0)),
+            site_count: snapshot.sites.len() as u32,
+            cell_count: active_cells.len() as u32,
+            node_count: snapshot.nodes.len() as u32,
+            analytic_count: snapshot.primitives.len() as u32,
+            max_candidates,
+            pad0: 0,
+        };
+
+        let mut bvh_nodes = Vec::with_capacity(snapshot.nodes.len() * size_of::<FlatBvhNode>());
+        for n in &snapshot.nodes {
+            bvh_nodes.extend_from_slice(&n.to_le_bytes());
+        }
+
+        let mut analytic_sites =
+            Vec::with_capacity(snapshot.primitives.len() * size_of::<FlatAnalyticSite>());
+        for a in &snapshot.primitives {
+            analytic_sites.extend_from_slice(&a.to_le_bytes());
+        }
+
+        let mut proxy_tris = Vec::with_capacity(snapshot.tris.len() * size_of::<FlatProxyTri>());
+        for t in &snapshot.tris {
+            proxy_tris.extend_from_slice(&t.to_le_bytes());
+        }
+
+        let mut site_meta = Vec::with_capacity(snapshot.sites.len() * size_of::<SiteMeta>());
+        for s in &snapshot.sites {
+            site_meta.extend_from_slice(&s.to_le_bytes());
+        }
+
+        let mut cells_bytes = Vec::with_capacity(size_of_val(active_cells));
+        for c in active_cells {
+            cells_bytes.extend_from_slice(&c.to_le_bytes());
+        }
+
+        let dispatch_workgroups_x = (active_cells.len() as u32)
+            .saturating_add(BROADPHASE_WORKGROUP_SIZE_X - 1)
+            / BROADPHASE_WORKGROUP_SIZE_X;
+
+        Self {
+            uniforms: uniforms.to_le_bytes(),
+            bvh_nodes,
+            analytic_sites,
+            proxy_tris,
+            site_meta,
+            active_cells: cells_bytes,
+            dispatch_workgroups_x,
+        }
+    }
+}

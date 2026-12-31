@@ -274,6 +274,56 @@ impl SpatialSiteOracle for CpuSpatialOracle {
     }
 }
 
+/// Multi-threaded level-order wavefront [`SpatialSiteOracle`] backed by [`crate::executor::Scoped`].
+///
+/// Dispatches each octree level's active cell frontier across `threads` OS worker threads and
+/// passes the combined candidates through [`canonicalize_candidates`], guaranteeing 100%
+/// bit-identical results with [`CpuSpatialOracle`] regardless of thread count or OS scheduling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParallelWavefrontOracle {
+    threads: core::num::NonZeroUsize,
+}
+
+impl ParallelWavefrontOracle {
+    /// Construct a parallel wavefront oracle using `threads` worker threads.
+    #[must_use]
+    pub const fn new(threads: core::num::NonZeroUsize) -> Self {
+        Self { threads }
+    }
+
+    /// Construct a parallel wavefront oracle sized to `std::thread::available_parallelism`.
+    #[must_use]
+    pub fn auto() -> Self {
+        let threads = std::thread::available_parallelism().unwrap_or(core::num::NonZeroUsize::MIN);
+        Self { threads }
+    }
+
+    /// Number of worker threads configured on this oracle.
+    #[must_use]
+    pub const fn threads(&self) -> core::num::NonZeroUsize {
+        self.threads
+    }
+}
+
+impl Default for ParallelWavefrontOracle {
+    fn default() -> Self {
+        Self::auto()
+    }
+}
+
+impl SpatialSiteOracle for ParallelWavefrontOracle {
+    fn query_candidates(
+        &self,
+        snapshot: &SpatialBandSnapshot,
+        query: &OracleQuery,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<CandidateSitePair>, SpatialError> {
+        let exec = crate::executor::Scoped::new(self.threads);
+        CpuSpatialOracle.query_with_executor(snapshot, query, &exec, budget, stop)
+    }
+}
+
 enum CellOutcome {
     Pruned,
     Split,
