@@ -54,12 +54,13 @@ fn hill() -> NurbsSurface<3> {
 /// that line (a cubic B-spline along it at the same speed where `spline`) and its curve the
 /// net along it, exactly. Every pcurve is stated.
 fn quad(s: &NurbsSurface<3>, spline: bool) -> Brep {
-    quad_off(s, spline, Vec3::ZERO)
+    quad_off(s, spline, Vec3::ZERO, false)
 }
 
 /// [`quad`] with the diagonal's curve bowed off the hill: its ends stay and the control points
 /// between them move by `off`, so it is nowhere farther than that from its pcurve, which it records.
-fn quad_off(s: &NurbsSurface<3>, spline: bool, off: Vec3) -> Brep {
+/// With `whole` its ends move too and its vertices stay on the hill: they record it as well.
+fn quad_off(s: &NurbsSurface<3>, spline: bool, off: Vec3, whole: bool) -> Brep {
     let corners =
         [(0.0, 0.0), (1.0, 0.0), (1.0, 0.25), (0.0, 0.75)].map(|(u, v)| Point2::new(u, v));
     let surface = Surface::Nurbs(Arc::new(s.clone()));
@@ -77,13 +78,16 @@ fn quad_off(s: &NurbsSurface<3>, spline: bool, off: Vec3) -> Brep {
         )
         .unwrap();
         let bowed = i == 2 && off != Vec3::ZERO;
-        let curve = if bowed { bow(&curve, off) } else { curve };
+        let curve = if bowed {
+            bow(&curve, off, whole)
+        } else {
+            curve
+        };
         edges.push(SplineEdge {
             curve: Curve::Nurbs(Arc::new(curve)),
             interval: unit,
             ends: [i, (i + 1) % 4],
-            accuracy: bowed
-                .then(|| Arc::new(Recorded::measured(Length::from_mm(off.length())).unwrap())),
+            accuracy: bowed.then(|| gap(off)),
         });
         let pcurve = if spline && i == 2 {
             let at = |k: f64| [a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k];
@@ -116,16 +120,33 @@ fn quad_off(s: &NurbsSurface<3>, spline: bool, off: Vec3) -> Brep {
         }],
         kind: BodyKind::Sheet,
     };
-    scx_make::spline_body(&body, &PlainCx::new().cx(&Document::default()))
+    let doc = Document::default();
+    let body = scx_make::spline_body(&body, &PlainCx::new().cx(&doc))
         .unwrap()
-        .body
+        .body;
+    if !whole {
+        return body;
+    }
+    let loose = body.edges().find(|e| e.accuracy().is_some()).unwrap();
+    let ends = loose.ends();
+    let mut draft = body.edit();
+    for v in ends {
+        draft.vertex_mut(v).unwrap().accuracy = Some(gap(off));
+    }
+    draft.finish(&doc).unwrap().0
 }
 
-/// `c` with the control points between its ends moved by `off`.
-fn bow(c: &NurbsCurve<3>, off: Vec3) -> NurbsCurve<3> {
+/// The length of `off`, recorded.
+fn gap(off: Vec3) -> Arc<Recorded> {
+    Arc::new(Recorded::measured(Length::from_mm(off.length())).unwrap())
+}
+
+/// `c` with its control points moved by `off`, those at its ends only where `whole`.
+fn bow(c: &NurbsCurve<3>, off: Vec3, whole: bool) -> NurbsCurve<3> {
     let last = c.points().len() - 1;
     let points = c.points().iter().enumerate().map(|(i, p)| {
-        let d = if i == 0 || i == last { Vec3::ZERO } else { off };
+        let stays = !whole && (i == 0 || i == last);
+        let d = if stays { Vec3::ZERO } else { off };
         [p[0] + d.x, p[1] + d.y, p[2] + d.z]
     });
     NurbsCurve::new(
@@ -384,7 +405,7 @@ fn a_rim_that_records_a_gap_thickens() {
         Vec3::new(0.002, 0.002, 0.0),
         Vec3::new(0.0, 0.0, 0.0099),
     ] {
-        let sheet = quad_off(&s, false, off);
+        let sheet = quad_off(&s, false, off, false);
         let gap = off.length();
         let loose = |b: &Brep| {
             b.edges()
@@ -417,20 +438,36 @@ fn a_rim_that_records_a_gap_thickens() {
     }
 }
 
-/// Past the gap at which the full check calls an edge too wide, 0.01, the rim is refused.
+/// Past the gap at which the full check calls an edge too wide, 0.01, the rim is refused; so is one
+/// whose curve ends off its vertices, where the walls beside it would part.
 #[test]
-fn a_rim_too_wide_for_the_full_check_is_refused() {
-    let sheet = quad_off(&hill(), false, Vec3::new(0.0, 0.0, 0.0101));
-    let wide = sheet
-        .edges()
-        .find(|e| e.accuracy().is_some_and(|r| r.acc.length().mm() > 0.01))
-        .unwrap()
-        .id();
-    let doc = Document::default();
-    let how = Thicken::Out(Length::from_mm(0.5));
-    let e = thicken(&sheet, how, Join::Extend, &mut PlainCx::new().cx(&doc)).unwrap_err();
-    let OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Edge { edge })) = e else {
-        panic!("{e:?}");
-    };
-    assert_eq!(edge, wide);
+fn a_rim_too_wide_or_off_its_vertices_is_refused() {
+    let m = Length::from_mm;
+    for (off, whole) in [
+        (Vec3::new(0.0, 0.0, 0.0101), false),
+        (Vec3::new(0.0, 0.0, 0.003), true),
+        (Vec3::new(0.002, 0.002, 0.0), true),
+        (Vec3::new(0.0, 0.0, 0.000_02), true),
+    ] {
+        let sheet = quad_off(&hill(), false, off, whole);
+        let loose = sheet.edges().find(|e| e.accuracy().is_some());
+        let loose = loose.unwrap().id();
+        let doc = Document::default();
+        for how in [
+            Thicken::Out(m(0.5)),
+            Thicken::In(m(0.5)),
+            Thicken::Both {
+                out: m(0.5),
+                inside: m(0.5),
+            },
+        ] {
+            let made = thicken(&sheet, how, Join::Extend, &mut PlainCx::new().cx(&doc));
+            let e = made.unwrap_err();
+            let OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Edge { edge })) = e
+            else {
+                panic!("{off:?}: {e:?}");
+            };
+            assert_eq!(edge, loose, "{off:?}");
+        }
+    }
 }
