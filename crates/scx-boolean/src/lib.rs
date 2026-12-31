@@ -47,6 +47,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 mod analytics;
+mod at_zone;
 mod ball_ring;
 mod band;
 mod boolean;

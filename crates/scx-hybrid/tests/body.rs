@@ -142,19 +142,24 @@ fn cylinder_oracle_through_stock_and_back() -> Result<(), BodyError> {
 
 #[test]
 fn a_failed_boolean_retains_the_work_spent() -> Result<(), BodyError> {
-    let a = block([1.; 3])?;
+    // A ring and a block overlap by half the resolution, deepest on the block's edge. What
+    // joins them is thinner than the resolution and runs on past that edge, so their union
+    // is refused.
+    let (doc, stop) = (Document::default(), Stop::new());
+    let mut formula = GraphBuilder::new();
+    let xyz = formula.coordinates()?;
+    let key = formula.torus(xyz, 4., 1.5)?;
+    let ring = Solid::from_graph(formula.finish(key)?)?;
+    let mut reg = Registry::new();
+    let ring = ring.native_body(&reg, &doc, &mut Budget::new(100_000), &stop)?;
+    let a = reg.insert_brep(1, 1, BrepSolid::metered_only(ring.checked.into_body())?)?;
     let b = leaf(Node::Box {
-        center: [2. - Document::default().resolution().zone().mm(), 0., 0.],
+        center: [6.5 - 0.5 * doc.resolution().zone().mm(), 1., 0.],
         half: [1.; 3],
     })?;
-    let design = a.intersection(b)?;
+    let design = a.union(b)?;
     let mut budget = Budget::new(100_000);
-    let stopped = design.native_body(
-        &Registry::new(),
-        &Document::default(),
-        &mut budget,
-        &Stop::new(),
-    );
+    let stopped = design.native_body(&reg, &doc, &mut budget, &stop);
     assert!(matches!(stopped, Err(BodyError::Boolean(..))));
     // Merely visiting the three nodes and their instructions costs six.
     assert!(

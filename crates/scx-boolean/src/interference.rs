@@ -45,8 +45,9 @@
 //! both and no separating plane, as a frustum seated in a countersink), the regularised
 //! intersection decides: stages 1 to 6 build it as [`boolean`](crate::boolean) does, and
 //! the interiors overlap when it has material. Material proved thinner than the coincidence is
-//! none there, as in every Boolean, so the answer agrees with the search's allowance; where
-//! the build refuses, so does this (PF6864).
+//! none there, as in every Boolean, so the answer agrees with the search's allowance; an overlap of
+//! exactly the resolution between two flats is one ([`crate::at_zone`]). Where the build refuses, so
+//! does this (PF6864).
 //!
 //! **Work.** The search's units (one per pair split, cell or piece, projection and range
 //! read); `flush_contact`'s on the touching path; the Boolean's stages where the search
@@ -293,6 +294,14 @@ fn shared(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
+    // An overlap of the resolution is one ([`crate::at_zone`]).
+    if let Some(finer) = crate::at_zone::Finer::of(ops) {
+        match intersection_has_material(finer.ops(), finer.doc, promotes, budget, stop) {
+            Ok(true) => return Ok(true),
+            Err(e @ (BooleanError::Exhausted { .. } | BooleanError::Cancelled)) => return Err(e),
+            Ok(false) | Err(_) => {}
+        }
+    }
     intersection_has_material(ops, doc, promotes, budget, stop)
 }
 

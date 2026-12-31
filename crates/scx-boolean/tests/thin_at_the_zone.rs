@@ -28,13 +28,20 @@
 //!   the rest is built, Full-check clean, at its closed form, and the result names the
 //!   removal and records a bound covering the film's or gap's closed-form volume. Cylinders
 //!   and planes, both orders, faces split or not.
+//! - **Bodies overlapping by the resolution** (issue 1052): one limit for all of them. An overlap of
+//!   exactly the resolution is a real one and stays, read at its deepest; a thinner one is gone and
+//!   said so. A rounding either side of the resolution is the resolution. Blocks, two cylinders side
+//!   by side and a pin in a plate, wherever they stand and their seams lie.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, Tool, boolean, split_faces};
+use scx_boolean::{
+    BooleanError, BooleanOp, BooleanRefusal, Interference, NoItems, Rule, Tool, boolean,
+    boolean_given, boolean_proved, combine, interference, split_faces,
+};
 use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -1465,6 +1472,289 @@ fn two_blind_holes_whose_floors_end_the_zone_apart_need_no_search() {
                     };
                     assert_eq!(r.how, Removal::Opened, "{tag}");
                     assert!(r.bound >= kept * 0.999, "{tag}: {}", r.bound);
+                }
+            }
+        }
+    }
+}
+
+/// Shares of the resolution two bodies overlap by, and whether what they share stays.
+const OVERLAPS: [(f64, bool); 5] = [
+    (0.5, false),
+    (0.99, false),
+    (1.0, true),
+    (1.01, true),
+    (2.0, true),
+];
+
+/// Where the bodies stand along x.
+const PLACES: [f64; 2] = [0.0, 810.0];
+
+/// `a op b` under `proofs`, the full check finding nothing, and with `decided` nothing left open.
+fn overlapped(
+    [a, b]: [&Brep; 2],
+    op: BooleanOp,
+    proofs: Proofs,
+    decided: bool,
+    tag: &str,
+) -> Done<NoItems> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+    if done.body.faces().next().is_some() {
+        let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{tag}: {:?}", found.list);
+        assert!(
+            !decided || found.undecided.is_empty(),
+            "{tag}: {:?}",
+            found.undecided
+        );
+    }
+    done
+}
+
+/// A block 10 wide that ends at `x`, and a plate from `t` before it; and how far they overlap as
+/// drawn, `t` rounded where they stand.
+fn block_and_plate(x: f64, t: f64) -> (Brep, Brep, f64) {
+    let from = x - t;
+    let a = boxed([x - 10.0, 0.0, 0.0], [10.0; 3]);
+    let b = boxed([from, -5.0, -5.0], [x + 5.0 - from, 20.0, 20.0]);
+    (a, b, x - from)
+}
+
+/// What the block and the plate share: a slab of the block's end, or nothing under the resolution.
+fn block_and_plate_share(k: f64, stays: bool) {
+    for x in PLACES {
+        let (a, b, t) = block_and_plate(x, k * ZONE);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (pair, order) in [([&a, &b], "ab"), ([&b, &a], "ba")] {
+                let tag = format!("{k} of the resolution at {x}, {order} {proofs:?}");
+                let both = overlapped(pair, BooleanOp::Intersect, proofs, true, &tag);
+                if stays {
+                    let v = volume(&both.body);
+                    assert!((v - 100.0 * t).abs() < 1e-11, "{tag}: {v}");
+                    assert_eq!(both.body.faces().count(), 6, "{tag}");
+                    assert!(both.body.removed().is_empty(), "{tag}");
+                } else {
+                    crate::x::gone(&both, 100.0 * t, &tag);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_block_and_a_plate_share_a_slab_from_the_resolution_on() {
+    for (k, stays) in OVERLAPS {
+        if k != 1.0 {
+            block_and_plate_share(k, stays);
+        }
+    }
+}
+
+/// 10 by 10 by the resolution, 0.001 mm³. `scx-boolean` builds it; its edges are as long as the
+/// resolution, and `scx-brep` refuses an edge of that length (`EdgeTooShort`), as `scx-check` calls it
+/// degenerate.
+#[test]
+#[ignore = "issue 1052: scx-brep and scx-check refuse an edge of exactly the resolution"]
+fn a_block_and_a_plate_overlapping_by_the_resolution_share_a_slab() {
+    block_and_plate_share(1.0, true);
+}
+
+/// Until then the slab is refused by name, not said to be gone.
+#[test]
+fn a_slab_of_the_resolution_is_never_said_to_be_gone() {
+    for x in PLACES {
+        let (a, b, _) = block_and_plate(x, ZONE);
+        for (p, q) in [(&a, &b), (&b, &a)] {
+            match done_or_empty(p, q, BooleanOp::Intersect) {
+                Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })) => {}
+                Err(e) => panic!("at {x}: {e:?}"),
+                Ok(done) => assert!(done.body.removed().is_empty(), "at {x}"),
+            }
+        }
+    }
+}
+
+/// A pin that stands in a plate, both turned to planes that lean to all three axes, 40 and 900 from the
+/// origin: as drawn the overlap is the resolution to a rounding only, over it for some and under it for
+/// others. They overlap all the same, and the disc they share is said to be gone by no way it is asked:
+/// it is built, or at the resolution refused where the edge across it measures no more than that
+/// (`scx-brep`, `EdgeTooShort`).
+#[test]
+fn a_leaning_overlap_of_the_resolution_is_read_as_one_either_side_of_it() {
+    let doc = Document::default();
+    let v = |c: [f64; 3]| Vec3::new(c[0], c[1], c[2]);
+    let mm = Length::from_mm;
+    let mut read = [false; 2];
+    let mut built = [0; 4];
+    for (n, d) in [
+        ([1.0, 2.0, 3.0], [2.0, -1.0, 0.0]),
+        ([-3.0, 1.0, 0.7], [0.3, 0.2, 1.0]),
+        ([0.1, -0.9, 0.4], [1.0, 0.0, 0.0]),
+        ([0.577, 0.578, -0.576], [0.0, 1.0, 1.0]),
+    ] {
+        for far in [40.0, 900.0] {
+            for (k, stays) in OVERLAPS {
+                let place = |o: Point3| Frame::new(o, v(n), v(d)).unwrap();
+                let o = Point3::new(0.0, 0.0, 0.0) + v([0.6, -0.48, 0.64]) * far;
+                let f = place(o);
+                let up = f.z().as_vec();
+                let foot = o + up * (5.0 - k * ZONE) + (f.x().as_vec() + f.y().as_vec()) * 15.0;
+                let plate = block(&f, [40.0, 40.0, 5.0].map(mm), &doc).unwrap().body;
+                let pin = cylinder(&place(foot), mm(5.0), mm(20.0), &doc)
+                    .unwrap()
+                    .body;
+                let deep = 5.0 - (foot - o).dot(up);
+                if k == 1.0 {
+                    read[usize::from(deep > ZONE)] = true;
+                }
+                let tag = format!("{k} of the resolution, {n:?} at {far}");
+                let want = 25.0 * PI * deep;
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let op = BooleanOp::Intersect;
+                let none = scx_boolean::Incidences::NONE;
+                let asked = [
+                    boolean(&plate, &pin, op, &mut cx),
+                    boolean_proved(&plate, &pin, op, &mut cx).map(|(done, _)| done),
+                    boolean_given(&plate, &pin, op, &none, &mut cx),
+                    combine(&plate, &pin, &Rule::of(op), &mut cx),
+                ];
+                for (how, both) in asked.into_iter().enumerate() {
+                    let both = match both {
+                        Ok(both) => both,
+                        Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
+                            ..
+                        })) if k == 1.0 => continue,
+                        Err(e) => panic!("{tag}, {how}: {e:?}"),
+                    };
+                    if stays {
+                        built[how] += usize::from(k == 1.0);
+                        let got = volume(&both.body);
+                        // the volume of a disc so thin is known to the rounding of its place
+                        assert!((got - want).abs() < 1e-9, "{tag}, {how}: {got}, {want}");
+                        assert_eq!(both.body.resolution(), doc.resolution(), "{tag}, {how}");
+                    } else {
+                        crate::x::gone(&both, want * (1.0 - 1e-6), &tag);
+                    }
+                }
+                let met = interference(&plate, &pin, &mut cx);
+                let overlap = matches!(met, Ok(Interference::Overlap { .. }));
+                assert_eq!(overlap, stays, "{tag}: {met:?}");
+            }
+        }
+    }
+    assert_eq!(read, [true; 2], "read under and over the resolution");
+    assert!(built[0] > 0 && built == [built[0]; 4], "{built:?}");
+}
+
+/// The area two circles share whose rims overlap by `t` on the line of their centres: a segment of
+/// each beyond their common chord.
+fn lens(r: f64, q: f64, t: f64) -> f64 {
+    let d = r + q - t;
+    // the half chord, `t` a factor of its own so that nothing cancels
+    let half = (t * (r + q + d) * (d + r - q) * (d - r + q)).sqrt() / (2.0 * d);
+    let segment = |r: f64| {
+        let turn = (half / r).asin();
+        r * r * (turn - 0.5 * (2.0 * turn).sin())
+    };
+    segment(r) + segment(q)
+}
+
+/// The seams of two cylinders, turned about their axes.
+const SEAMS: [(f64, f64); 3] = [(0.0, 0.0), (0.0, 180.0), (37.0, 113.0)];
+
+/// A cylinder of radius 12.5 and one of radius 5 beside it, 6 high; and how far they overlap as
+/// drawn.
+fn side_by_side(x: f64, t: f64, (p, q): (f64, f64)) -> (Brep, Brep, f64) {
+    let at = x + 17.5 - t;
+    let a = cyl_turned([x, 0.0, 0.0], 12.5, 10.0, p);
+    let b = cyl_turned([at, 0.0, 2.0], 5.0, 6.0, q);
+    (a, b, 17.5 - (at - x))
+}
+
+/// Two cylinders side by side share a lens where they overlap by the resolution at its deepest. At
+/// 17.49999 the overlap reads 0.00000999999999962, the resolution to a rounding.
+#[test]
+fn cylinders_side_by_side_share_a_lens_from_the_resolution_on() {
+    for (k, stays) in OVERLAPS {
+        for x in PLACES {
+            for seams in SEAMS {
+                let (a, b, t) = side_by_side(x, k * ZONE, seams);
+                let want = 6.0 * lens(12.5, 5.0, t);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    for (pair, order) in [([&a, &b], "ab"), ([&b, &a], "ba")] {
+                        let tag = format!("{k} at {x}, seams {seams:?}, {order} {proofs:?}");
+                        // the full check leaves the edges of a lens of the resolution undecided
+                        let both = overlapped(pair, BooleanOp::Intersect, proofs, k != 1.0, &tag);
+                        if stays {
+                            let v = volume(&both.body);
+                            assert!((v - want).abs() < 1e-6 * want, "{tag}: {v}, {want}");
+                            assert_eq!(both.body.faces().count(), 4, "{tag}");
+                            assert!(both.body.removed().is_empty(), "{tag}");
+                        } else {
+                            crate::x::gone(&both, want, &tag);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The wide cylinder less the other has that lens as a groove, from the resolution on.
+#[test]
+fn a_cylinder_less_one_beside_it_has_a_groove_from_the_resolution_on() {
+    for (k, stays) in OVERLAPS {
+        for x in PLACES {
+            for seams in SEAMS {
+                let (a, b, t) = side_by_side(x, k * ZONE, seams);
+                let whole = 1562.5 * PI;
+                let groove = 6.0 * lens(12.5, 5.0, t);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let tag = format!("{k} at {x}, seams {seams:?} {proofs:?}");
+                    let less = overlapped([&a, &b], BooleanOp::Subtract, proofs, k != 1.0, &tag);
+                    let want = if stays { whole - groove } else { whole };
+                    let v = volume(&less.body);
+                    assert!((v - want).abs() < 1e-9 * want, "{tag}: {v}, {want}");
+                    // the wall in two beside the groove, or whole; the groove's wall and two ends
+                    let faces = if stays { 6 } else { 3 };
+                    assert_eq!(less.body.faces().count(), faces, "{tag}");
+                }
+            }
+        }
+    }
+}
+
+/// A pin that stands the resolution into a plate's top overlaps it, by that much; less deep, it
+/// touches it.
+#[test]
+fn a_pin_the_resolution_into_a_plate_overlaps_it() {
+    let doc = Document::default();
+    for (k, overlaps) in OVERLAPS {
+        let t = k * ZONE;
+        for x in PLACES {
+            let plate = boxed([x - 20.0, -20.0, -5.0], [40.0, 40.0, 5.0]);
+            for psi in [0.0, 37.0, 180.0] {
+                let pin = cyl_turned([x, 0.0, -t], 5.0, 20.0, psi);
+                for (p, q, order) in [(&plate, &pin, "ab"), (&pin, &plate, "ba")] {
+                    let tag = format!("{k} of the resolution at {x}, seam {psi}, {order}");
+                    let (settings, mut scratch, stop) =
+                        (Settings::new(), Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    match interference(p, q, &mut cx) {
+                        Ok(Interference::Touch { at }) if !overlaps => {
+                            assert_eq!(at.len(), 1, "{tag}: {at:?}");
+                        }
+                        Ok(Interference::Overlap { depth }) if overlaps => {
+                            assert!(depth.lower() <= t && t <= depth.upper(), "{tag}: {depth:?}");
+                            assert!(depth.upper() < t * (1.0 + 1e-6), "{tag}: {depth:?}");
+                        }
+                        other => panic!("{tag}: {other:?}"),
+                    }
                 }
             }
         }

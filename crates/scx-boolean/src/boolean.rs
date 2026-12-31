@@ -246,14 +246,30 @@ pub(crate) fn marked_given(
         // by the step: not the caller's (t2 1218zzHC)
         done.map_err(|e| failed(e, Named::Steps))?
     } else {
-        let rule = Rule::of(op);
-        let pinch = crate::mouth::Pinch::of(&rule);
-        crate::merge::merge_for(&[a, b], pinch, facts, cx)
-            .and_then(|m| m.into_select(&rule, across, cx))
-            .map_err(operands)?
+        selected(a, b, &Rule::of(op), across, facts, cx).map_err(operands)?
     };
     check_empty(a, b, op, &mut done, cx).map_err(operands)?;
     Ok(done)
+}
+
+/// The selection `rule` over the cells of `a` and `b`; one refused for what two of their flats that
+/// overlap by the resolution share is asked again ([`crate::at_zone`]), where no fact is stated.
+fn selected(
+    a: &Brep,
+    b: &Brep,
+    rule: &Rule<'_>,
+    across: MergeFaces,
+    facts: &Incidences,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
+    let pinch = crate::mouth::Pinch::of(rule);
+    let once = |a: &Brep, b: &Brep, cx: &mut Cx<'_>| {
+        crate::merge::merge_for(&[a, b], pinch, facts, cx)?.into_select(rule, across, cx)
+    };
+    match once(a, b, cx) {
+        Err(e) if *facts == Incidences::NONE => crate::at_zone::again(a, b, e, cx, once),
+        made => made,
+    }
 }
 
 // The witness check is a separate step. On failure the scratch carries
@@ -328,13 +344,22 @@ pub(crate) fn proved_with(
         return Ok((done, proof));
     }
     let rule = Rule::of(op);
-    let (mut done, proof) = crate::merge::merge_for(
-        &[a, b],
-        crate::mouth::Pinch::of(&rule),
-        &Incidences::NONE,
-        cx,
-    )?
-    .into_select_proved(&rule, MergeFaces::KeepOperandEdges, inherit, cx)?;
+    let across = MergeFaces::KeepOperandEdges;
+    let pinch = crate::mouth::Pinch::of(&rule);
+    let made = crate::merge::merge_for(&[a, b], pinch, &Incidences::NONE, cx)
+        .and_then(|m| m.into_select_proved(&rule, across, inherit, cx));
+    let (mut done, proof) = match made {
+        Ok(made) => made,
+        Err(e) => {
+            // the stages answer for other operands than the caller's: no pair of these is held
+            let done = crate::at_zone::again(a, b, e, cx, |a, b, cx| {
+                crate::merge::merge_for(&[a, b], pinch, &Incidences::NONE, cx)?
+                    .into_select(&rule, across, cx)
+            })?;
+            let proof = CrossProof::new(&done.body, []);
+            (done, proof)
+        }
+    };
     check_empty(a, b, op, &mut done, cx)?;
     Ok((done, proof))
 }
@@ -457,13 +482,7 @@ pub fn combine_with(
     across: MergeFaces,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    crate::merge::merge_for(
-        &[a, b],
-        crate::mouth::Pinch::of(rule),
-        &Incidences::NONE,
-        cx,
-    )?
-    .into_select(rule, across, cx)
+    selected(a, b, rule, across, &Incidences::NONE, cx)
 }
 
 /// [`combine`] with `facts` stated ([`crate::boolean_given`]): no facts is [`combine`].
@@ -474,7 +493,14 @@ pub(crate) fn run(
     facts: &Incidences,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    staged(a, b, rule, facts, cx).map(|(done, _)| done.say_pinched(&[a, b]))
+    let once = |a: &Brep, b: &Brep, cx: &mut Cx<'_>| {
+        staged(a, b, rule, facts, cx).map(|(done, _)| done.say_pinched(&[a, b]))
+    };
+    // what is stated of two faces says which are one place
+    match once(a, b, cx) {
+        Err(e) if *facts == Incidences::NONE => crate::at_zone::again(a, b, e, cx, once),
+        made => made,
+    }
 }
 
 /// [`run`] with what stages 1 to 4 found, for a caller that reads the meet as well as the
