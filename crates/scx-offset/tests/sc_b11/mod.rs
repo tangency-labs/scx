@@ -217,7 +217,7 @@ pub fn chain(b: &Brep, picks: &[EdgeId]) -> Vec<EdgeId> {
     .edges
 }
 
-fn blended(b: &Brep, edges: Vec<EdgeId>, size: Size, section: Section) -> Brep {
+pub fn blended(b: &Brep, edges: Vec<EdgeId>, size: Size, section: Section) -> Brep {
     let ask = BlendAsk {
         edges,
         size,

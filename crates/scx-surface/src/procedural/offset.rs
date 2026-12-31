@@ -561,7 +561,7 @@ impl Offset {
             (ParamAxis::V, over.y_interval()),
         ]
         .into_iter()
-        .any(|(axis, along)| joints(base, axis, along).is_none_or(|j| !j.1.is_empty()))
+        .any(|(axis, along)| joints(base, axis, along).is_none_or(|(_, kinks)| !kinks.is_empty()))
     }
 
     /// The pin's implicit offset surface (`BSplineSurface::create_offset_surface`): `base`
@@ -667,10 +667,12 @@ impl Offset {
             flip: [false, false],
             poles: &poles.factors,
         };
-        let source = Source {
+        let mut source = Source {
             seams,
             ..Source::new(def, over).map_err(ProceduralError::Fit)?
         };
+        source.level =
+            level_kinks(&base, &source.kinks, seams, budget, stop).map_err(ProceduralError::Fit)?;
         let aimed = SurfaceAim {
             within: aim,
             degrees: (3, 3),
@@ -1671,7 +1673,8 @@ fn closed(base: Surface, over: &Extent2d) -> Surface {
 }
 
 /// The directions in which `base`, opened over `over` ([`opened`]), closes on itself smoothly
-/// across the whole of `over` ([`closed`], [`NurbsSurface::with_smooth_periods`]) with its
+/// ([`NurbsSurface::with_smooth_periods`]) where `over` holds its whole turn, however much of
+/// the other direction it holds (row PF12341: a post's wall trimmed at a cap), with its
 /// normals either side of the seam close enough that its offset by `d` meets itself there
 /// within half the aim ([`NurbsSurface::seam_normals_within`], row `PF3567`): the offset
 /// closes so there too, and its net is fitted closed across that seam
@@ -1690,13 +1693,22 @@ fn smooth_seams(
     let Surface::Nurbs(n) = base else {
         return Ok([false; 2]);
     };
-    if n.domain() != *over {
+    let d_n = n.domain();
+    let (u, v) = (
+        [d_n.x_interval(), over.x_interval()],
+        [d_n.y_interval(), over.y_interval()],
+    );
+    let whole = |[all, part]: [Extent1d; 2]| all == part;
+    let inside = |[all, part]: [Extent1d; 2]| all.min() <= part.min() && part.max() <= all.max();
+    let full = [whole(u) && inside(v), whole(v) && inside(u)];
+    if full == [false; 2] {
         return Ok([false; 2]);
     }
     let periodic = Arc::clone(n).with_smooth_periods();
     let mut seams = [false; 2];
-    for (seam, axis) in seams.iter_mut().zip([ParamAxis::U, ParamAxis::V]) {
-        *seam = periodic.period(axis).is_some()
+    for ((seam, axis), full) in (seams.iter_mut().zip([ParamAxis::U, ParamAxis::V])).zip(full) {
+        *seam = full
+            && periodic.period(axis).is_some()
             && n.seam_normals_within(axis, d, aim)
                 .map_err(ProceduralError::Net)?;
     }
@@ -2955,7 +2967,9 @@ fn descend(
 /// The knots of a NURBS base inside `over` across which its offset is not twice
 /// differentiable (its joints, first), and of those the ones across which it is not
 /// differentiable at all (its kinks, second): the normal takes one derivative more, so those
-/// where a partial of the base of order up to 3, and up to 2, steps ([`NurbsSurface::steps`]).
+/// where a partial of the base of order up to 3 steps ([`NurbsSurface::steps`]), and of those
+/// up to 2.
+///
 /// The pin's `offset_knots` (`offset/construction/sheets.rs`) takes a break `3 - min(c, 2)`
 /// times, `c` the normal's continuity there: twice where the base is twice differentiable
 /// (`c = 1`), three times, the net then only continuous, where it is once (`c = 0`: a knot of
@@ -2993,6 +3007,38 @@ fn joints(base: &Surface, axis: ParamAxis, over: Extent1d) -> Option<(Vec<f64>, 
         }
     }
     Some((joints, kinks))
+}
+
+/// Of the kinks `[u, v]` of the offset of `base`, those its net is fitted level across
+/// ([`SurfaceFn::level_kinks`]; row PF12341), in the directions `seams` the net is closed in: the
+/// base's curvature is not seen to step there ([`NurbsSurface::level_lines`]). At an ellipse's axes
+/// the second partial steps along the wall alone, and the offset keeps its first partial; the
+/// net, only continuous there, turned by its fit's error. Asked where the net is closed, over the
+/// base's whole turn, so a kink's place is its knot's own.
+///
+/// It chooses the fit and proves nothing: a step the reading misses leaves a net farther from
+/// the offset, which the fit's own measure then sees as it sees any other.
+fn level_kinks(
+    base: &Surface,
+    kinks: &[Vec<f64>; 2],
+    seams: [bool; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Vec<f64>; 2], ApproximateError> {
+    let mut level = [Vec::new(), Vec::new()];
+    let Surface::Nurbs(n) = base else {
+        return Ok(level);
+    };
+    let axes = [ParamAxis::U, ParamAxis::V].into_iter().zip(seams);
+    for (slot, ((axis, closes), kinks)) in level.iter_mut().zip(axes.zip(kinks)) {
+        if closes {
+            *slot = n.level_lines(axis, kinks, &mut |work| {
+                stop.check()?;
+                budget.charge(work).map_err(ApproximateError::from)
+            })?;
+        }
+    }
+    Ok(level)
 }
 
 /// How closely, against the offset distance, a runaway fit is fitted at the coarsest
@@ -3134,6 +3180,9 @@ struct Source<'a> {
     breaks: [Vec<f64>; 2],
     joints: [Vec<f64>; 2],
     kinks: [Vec<f64>; 2],
+    /// The kinks the net is fitted level across ([`level_kinks`]): none but where a face's net
+    /// is fitted.
+    level: [Vec<f64>; 2],
     /// Where the fit closes its net across a seam ([`SurfaceFn::seams`]).
     seams: [bool; 2],
     /// The base's patches, for [`SurfaceFn::eval_f64`], made on its first call.
@@ -3201,6 +3250,7 @@ impl<'a> Source<'a> {
             breaks: [bu, bv],
             joints: [ju, jv],
             kinks: [ku, kv],
+            level: [Vec::new(), Vec::new()],
             seams: [false; 2],
             patches: std::sync::OnceLock::new(),
         })
@@ -3223,6 +3273,7 @@ impl<'a> Source<'a> {
             breaks,
             joints: [Vec::new(), Vec::new()],
             kinks: [Vec::new(), Vec::new()],
+            level: [Vec::new(), Vec::new()],
             seams: [false; 2],
             patches: std::sync::OnceLock::new(),
         })
@@ -3342,6 +3393,14 @@ impl SurfaceFn<3> for Source<'_> {
 
     fn kinks(&self, axis: ParamAxis) -> &[f64] {
         let [u, v] = &self.kinks;
+        match axis {
+            ParamAxis::U => u,
+            ParamAxis::V => v,
+        }
+    }
+
+    fn level_kinks(&self, axis: ParamAxis) -> &[f64] {
+        let [u, v] = &self.level;
         match axis {
             ParamAxis::U => u,
             ParamAxis::V => v,

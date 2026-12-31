@@ -20,7 +20,7 @@
 //! break of the last fit anyway, and placing them first saves the rounds and the knots the
 //! halving spends finding them. Each round evaluates the source at the
 //! Greville points of both knot vectors (each end exactly the domain's), interpolates the grid
-//! (`scx_nurbs_surface::fit::interpolate_on`), and bounds every cell. It stops when every cell
+//! (`scx_nurbs_surface::fit::interpolate_level`), and bounds every cell. It stops when every cell
 //! is within the aim ([`Ended::Within`]), when even the next knots of the largest rank alone
 //! would pass the cap ([`Ended::Cap`]: [`MAX_CONTROL_POINTS`], or for a source with joints
 //! [`MAX_SPANS`] spans each way, whichever allows more), when no certificate can come
@@ -194,7 +194,7 @@ use scx_num::jet::{SurfaceJet, norm};
 use scx_num::trig::{Ranged, Trig};
 use scx_nurbs::fit::{CLOSE, FLOOR_UNITS};
 use scx_nurbs::{Approach, KnotVector, MAX_DEGREE, NurbsError};
-use scx_nurbs_surface::fit::{SurfaceFitError, interpolate_on};
+use scx_nurbs_surface::fit::{SurfaceFitError, interpolate_level};
 use scx_nurbs_surface::{About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 pub(crate) use box_jet::{BoxJet, factorial};
@@ -253,6 +253,14 @@ pub trait SurfaceFn<const D: usize> {
     /// only once differentiable), and the net takes the knot `p` times, continuous but not
     /// differentiable across it (module docs). None by default.
     fn kinks(&self, _axis: ParamAxis) -> &[f64] {
+        &[]
+    }
+
+    /// The kinks of `axis` (a subset of [`Self::kinks`]) across which the first partial is one
+    /// value all the same, and its derivative steps (an offset at an ellipse's axes, row
+    /// PF12341). The net is only continuous at a kink, and turns there by its fit's error; at
+    /// these its two sides are fitted to one ([`interpolate_level`]). None by default.
+    fn level_kinks(&self, _axis: ParamAxis) -> &[f64] {
         &[]
     }
 
@@ -1248,6 +1256,12 @@ trait Measure<const D: usize> {
     /// The source's kinks ([`SurfaceFn::kinks`]).
     fn kinks(&self, axis: ParamAxis) -> &[f64];
 
+    /// The source's kinks with one first partial ([`SurfaceFn::level_kinks`]): none for a
+    /// sampled source.
+    fn level_kinks(&self, _: ParamAxis) -> &[f64] {
+        &[]
+    }
+
     /// The source's seams ([`SurfaceFn::seams`]): none for a sampled source.
     fn seams(&self) -> [bool; 2] {
         [false; 2]
@@ -1508,6 +1522,7 @@ fn search_budgeted<const D: usize>(
         source.kinks(ParamAxis::V).to_vec(),
     );
     let seams = source.seams();
+    let level = [ParamAxis::U, ParamAxis::V].map(|a| source.level_kinks(a).to_vec());
     // One cell between each two neighbouring joints (module docs).
     let mut bu = seeded(ulo, uhi, &ju);
     let mut bv = seeded(vlo, vhi, &jv);
@@ -1555,7 +1570,10 @@ fn search_budgeted<const D: usize>(
             }
         }
         let grid = Net::new(gu.len(), gv.len(), grid)?;
-        let fit = close_seams(interpolate_on(&grid, &ku, &kv, &gu, &gv)?, seams)?;
+        let fit = close_seams(
+            interpolate_level(&grid, [&ku, &kv], [&gu, &gv], &level)?,
+            seams,
+        )?;
         fits += 1;
 
         source.refitted();
@@ -2367,6 +2385,10 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
         self.source.kinks(axis)
     }
 
+    fn level_kinks(&self, axis: ParamAxis) -> &[f64] {
+        self.source.level_kinks(axis)
+    }
+
     fn seams(&self) -> [bool; 2] {
         self.source.seams()
     }
@@ -2777,6 +2799,10 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Stated<'_, S> {
 
     fn kinks(&self, axis: ParamAxis) -> &[f64] {
         self.0.kinks(axis)
+    }
+
+    fn level_kinks(&self, axis: ParamAxis) -> &[f64] {
+        self.0.level_kinks(axis)
     }
 
     fn seams(&self) -> [bool; 2] {

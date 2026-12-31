@@ -687,9 +687,10 @@ impl Boundary {
         &self,
         rec: &FaceRecord,
         p: Point2,
+        kept: Option<&mut Enclosed>,
         pay: &mut impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Option<UvSide>, E> {
-        paid_whole(pay, |pay| self.side_paid(rec, p, None, pay))
+        paid_whole(pay, |pay| self.side_paid(rec, p, kept, pay))
     }
 
     /// [`Boundary::side_kept`], each step paid for first; `None` too where `pay` ends it.
@@ -760,9 +761,10 @@ impl Boundary {
         &self,
         rec: &FaceRecord,
         cell: Extent2d,
+        kept: Option<&mut Enclosed>,
         pay: &mut impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Option<UvSide>, E> {
-        paid_whole(pay, |pay| self.side_cell_paid(rec, cell, None, pay))
+        paid_whole(pay, |pay| self.side_cell_paid(rec, cell, kept, pay))
     }
 
     /// [`Boundary::side_cell_kept`], each step paid for first; `None` too where `pay` ends it.
@@ -3322,14 +3324,14 @@ mod tests {
             for k in 0..60 {
                 let p = Point2::new(-2.5 + 0.17 * f64::from(k), 0.013 + 0.031 * f64::from(k));
                 let mut calls = 0;
-                let Ok(side) = b.side_by(&f, p, &mut |_| {
+                let Ok(side) = b.side_by(&f, p, None, &mut |_| {
                     calls += 1;
                     Ok::<_, core::convert::Infallible>(())
                 });
                 assert_eq!(side, b.side(&f, p), "{p:?}");
                 for last in (0..calls).step_by(5) {
                     let mut asked = 0;
-                    let got = b.side_by(&f, p, &mut |_| {
+                    let got = b.side_by(&f, p, None, &mut |_| {
                         asked += 1;
                         if asked > last { Err(()) } else { Ok(()) }
                     });
@@ -3634,6 +3636,18 @@ mod tests {
             while let Some((c, depth)) = cells.pop() {
                 let fresh = b.side_cell(&f, c);
                 assert_eq!(b.side_cell_kept(&f, c, Some(&mut kept)), fresh, "{c:?}");
+                // Paid for, the kept ones are charged like new ones.
+                let [mut anew, mut again] = [0; 2];
+                let paid = b.side_cell_by(&f, c, None, &mut |n| {
+                    anew += n;
+                    Ok::<(), ()>(())
+                });
+                assert_eq!(paid, Ok(fresh));
+                let paid = b.side_cell_by(&f, c, Some(&mut kept), &mut |n| {
+                    again += n;
+                    Ok::<(), ()>(())
+                });
+                assert_eq!((paid, again), (Ok(fresh), anew));
                 asked += 1;
                 if fresh == Some(UvSide::Near) && depth < 6 {
                     let (lo, hi) = (c.min(), c.max());

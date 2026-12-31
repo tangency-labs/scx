@@ -1026,7 +1026,7 @@ pub enum Unplanned {
         /// The edge.
         edge: EdgeId,
     },
-    /// No face, or two that neither plan, is shared by every edge.
+    /// No face is shared by every edge, or two are, and both give a plan or neither does.
     NoFloor,
     /// A face beside the floor's boundary, or a wall, is not a plane or a cylinder
     /// (exact, or proved), or does not hold the walls' direction.
@@ -1060,7 +1060,7 @@ impl Unplanned {
     const fn reason(self) -> &'static str {
         match self {
             Self::NotConcave { .. } => "an edge is not a concave sharp edge between two faces",
-            Self::NoFloor => "no one face is shared by every edge",
+            Self::NoFloor => "no one face beside the edges serves as the floor",
             Self::NotRuled { .. } => {
                 "a face beside the floor or a wall is not a plane or a cylinder along the walls"
             }
@@ -1470,8 +1470,9 @@ pub fn fill_past_rim(
                     Err(e)
                 }
                 (Ok(p), Err(_)) | (Err(_), Ok(p)) => Ok(p),
-                (Ok(_), Ok(_)) => Err(Unplanned::NoFloor.into()),
-                (Err(e), Err(_)) => Err(e),
+                // neither face is more the floor than the other, so neither one's reason is given:
+                // which comes first is only the order of the edge's fins
+                (Ok(_), Ok(_)) | (Err(_), Err(_)) => Err(Unplanned::NoFloor.into()),
             }
         }
         _ => Err(Unplanned::NoFloor.into()),
@@ -1667,19 +1668,22 @@ mod tests {
         );
     }
 
-    fn pocketed(tool: &Brep) -> Brep {
+    fn less(part: &Brep, tool: &Brep) -> Brep {
+        with_cx(|cx| {
+            scx_boolean::boolean(part, tool, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        })
+    }
+    fn with_cx<T>(f: impl FnOnce(&mut scx_brep::op::Cx<'_>) -> T) -> T {
         use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
         let doc = scx_brep::Document::default();
-        let lo = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-        let mm = Length::from_mm;
-        let part = scx_testkit::bodies::made::block(&lo, [mm(100.0), mm(60.0), mm(20.0)], &doc)
-            .unwrap()
-            .body;
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        scx_boolean::boolean(&part, tool, scx_boolean::BooleanOp::Subtract, &mut cx)
-            .unwrap()
-            .body
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+    /// The block 100 by 60 by 20 less `tool`.
+    fn pocketed(tool: &Brep) -> Brep {
+        less(&block_tool(O, [100.0, 60.0, 20.0]), tool)
     }
 
     /// The plane face of `body` at height `z` facing up or down.
@@ -1947,5 +1951,316 @@ mod tests {
         assert_eq!(query(&body, &[], 5.0), Err(FillPastRimError::NoEdges));
         let edge = floor_edges(&body, floor)[0];
         assert_eq!(query(&body, &[edge], 0.0), Err(FillPastRimError::Reach));
+    }
+
+    /// The outline `points` (x, z) across y from `y[0]` to `y[1]`.
+    fn along_y(points: &[[f64; 2]], y: [f64; 2]) -> Brep {
+        let at = |k: usize| {
+            let [x, z] = points[k % points.len()];
+            Point2::new(x, z)
+        };
+        let ring = (0..points.len())
+            .map(|k| Segment::line(at(k), at(k + 1)))
+            .collect();
+        let frame = Frame::new(Point3::new(0.0, y[1], 0.0), -Vec3::Y, Vec3::X).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(y[1] - y[0]));
+        with_cx(|cx| {
+            let region = Region::new(ring, Vec::new(), cx.doc.resolution()).unwrap();
+            scx_make::extrude(&region, &frame, span, cx).unwrap().body
+        })
+    }
+    /// A cone about the vertical at (50, 30) from z 10 up to 30, its radii there.
+    fn cone_tool(radii: [f64; 2]) -> Brep {
+        let mm = Length::from_mm;
+        let at = Frame::new(Point3::new(50.0, 30.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+        with_cx(|cx| {
+            scx_make::cone(&at, radii.map(mm), mm(20.0), cx)
+                .unwrap()
+                .body
+        })
+    }
+    /// The one face of `body` whose surface `is`.
+    fn face_with(body: &Brep, is: impl Fn(&Surface) -> bool) -> FaceId {
+        let found: Vec<FaceId> = (body.faces())
+            .filter(|f| is(f.surface()))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(found.len(), 1);
+        found[0]
+    }
+    /// The edges of `of` whose box `is` (its least and greatest corner), `n` of them.
+    fn edges_where(
+        body: &Brep,
+        of: FaceId,
+        n: usize,
+        is: impl Fn(Point3, Point3) -> bool,
+    ) -> Vec<EdgeId> {
+        let found: Vec<EdgeId> = edges_of(body, of)
+            .into_iter()
+            .filter(|&e| {
+                let b = body.edge(e).and_then(scx_brep::Edge::bounding_box).unwrap();
+                is(b.min(), b.max())
+            })
+            .collect();
+        assert_eq!(found.len(), n);
+        found
+    }
+    fn unplanned(why: Unplanned) -> Result<FillPastRim, FillPastRimError> {
+        Err(FillPastRimError::Unplanned(why))
+    }
+
+    /// The floor circle of a round pocket under a conical wall: the floor names the cone, the cone taken as
+    /// the floor has no rim, and neither is the answer. No floor, whichever way the cone opens, and also
+    /// where a tunnel parts the circle in two arcs that share both faces.
+    #[test]
+    fn edges_with_no_plan_on_either_of_two_faces_have_no_floor() {
+        for radii in [[15.0, 17.0], [17.0, 15.0]] {
+            let body = pocketed(&cone_tool(radii));
+            let floor = floor_at(&body, 10.0);
+            let edges = floor_edges(&body, floor);
+            assert_eq!(edges.len(), 1);
+            let cone = (body.edge(edges[0]).unwrap().fins())
+                .map(|f| f.face)
+                .find(|&f| f != floor)
+                .unwrap();
+            let on = |f: FaceId| {
+                let (sizes, stop) = ([1e-7, 118.0], Stop::new());
+                plan_with_floor(
+                    &body,
+                    &edges,
+                    f,
+                    5.0,
+                    sizes,
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+            };
+            assert_eq!(on(floor), unplanned(Unplanned::NotRuled { face: cone }));
+            assert_eq!(on(cone), unplanned(Unplanned::NoRim));
+            assert_eq!(query(&body, &edges, 5.0), unplanned(Unplanned::NoFloor));
+
+            let tunnel = block_tool(Point3::new(-1.0, 25.0, 10.0), [102.0, 10.0, 5.0]);
+            let body = less(&body, &tunnel);
+            let arcs: Vec<EdgeId> = floor_edges(&body, floor_at(&body, 10.0))
+                .into_iter()
+                .filter(|&e| {
+                    let mut faces = body.edge(e).unwrap().fins().map(|f| f.face);
+                    faces.any(|f| matches!(body.face(f).unwrap().surface(), Surface::Cone(_)))
+                })
+                .collect();
+            assert_eq!(arcs.len(), 2);
+            assert_eq!(query(&body, &arcs, 5.0), unplanned(Unplanned::NoFloor));
+        }
+    }
+
+    /// A budget that runs out or a stop is the answer, not a missing floor: both faces of the edge give no
+    /// plan here.
+    #[test]
+    fn a_spent_budget_or_a_stop_is_no_missing_floor() {
+        let body = pocketed(&cone_tool([15.0, 17.0]));
+        let edges = floor_edges(&body, floor_at(&body, 10.0));
+        let ask = |budget: &mut Budget, stop: &Stop| {
+            fill_past_rim(&body, &edges, Length::from_mm(5.0), budget, stop)
+        };
+        let mut all = Budget::unlimited();
+        let whole = ask(&mut all, &Stop::new());
+        assert_eq!(whole, unplanned(Unplanned::NoFloor));
+        let used = all.used();
+        assert!(used > 0);
+        assert_eq!(ask(&mut Budget::new(used), &Stop::new()), whole);
+        for limit in [0, used / 2, used - 1] {
+            let got = ask(&mut Budget::new(limit), &Stop::new());
+            assert!(
+                matches!(got, Err(FillPastRimError::Exhausted(_))),
+                "{limit} of {used}: {got:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = ask(&mut Budget::unlimited(), &stop);
+        assert_eq!(got, Err(FillPastRimError::Stopped));
+    }
+
+    /// A step along the whole part: its floor and its wall each hold the edge between them, and each gives
+    /// a plan with the other as its wall.
+    #[test]
+    fn an_edge_that_plans_on_both_faces_has_no_floor() {
+        let body = pocketed(&block_tool(
+            Point3::new(50.0, -1.0, 10.0),
+            [51.0, 62.0, 11.0],
+        ));
+        let edges = edges_where(&body, floor_at(&body, 10.0), 1, |_, hi| hi.x < 51.0);
+        let (sizes, stop) = ([1e-7, 118.0], Stop::new());
+        for f in body.edge(edges[0]).unwrap().fins().map(|f| f.face) {
+            let plan = plan_with_floor(
+                &body,
+                &edges,
+                f,
+                5.0,
+                sizes,
+                &mut Budget::unlimited(),
+                &stop,
+            );
+            assert_eq!(plan.unwrap().floor, f);
+        }
+        assert_eq!(query(&body, &edges, 5.0), unplanned(Unplanned::NoFloor));
+    }
+
+    /// Edges with no face in common: the floor's edge at one wall, and the upright one between two
+    /// others.
+    #[test]
+    fn edges_that_share_no_face_have_no_floor() {
+        let body = pocketed(&block_tool(
+            Point3::new(20.0, 10.0, 10.0),
+            [60.0, 40.0, 20.0],
+        ));
+        let floor = floor_at(&body, 10.0);
+        let mut edges = edges_where(&body, floor, 1, |_, hi| hi.x < 21.0);
+        let far = edges_where(&body, floor, 1, |lo, _| lo.x > 79.0)[0];
+        let wall = (body.edge(far).unwrap().fins())
+            .map(|f| f.face)
+            .find(|&f| f != floor)
+            .unwrap();
+        edges.extend(edges_where(&body, wall, 1, |lo, hi| {
+            lo.y > 49.0 && hi.z - lo.z > 5.0
+        }));
+        assert_eq!(query(&body, &edges, 5.0), unplanned(Unplanned::NoFloor));
+    }
+
+    /// The walls' rims lie on a stepped top: no one outside surface, a face of it named.
+    #[test]
+    fn a_pocket_under_a_stepped_top_names_a_face_across_the_rim() {
+        let step = pocketed(&block_tool(
+            Point3::new(-1.0, -1.0, 15.0),
+            [51.0, 62.0, 10.0],
+        ));
+        let body = less(
+            &step,
+            &block_tool(Point3::new(20.0, 10.0, 8.0), [60.0, 40.0, 20.0]),
+        );
+        let edges = floor_edges(&body, floor_at(&body, 8.0));
+        assert_eq!(edges.len(), 4);
+        let got = query(&body, &edges, 15.0);
+        let tops = [15.0, 20.0].map(|z| {
+            unplanned(Unplanned::Rim {
+                face: floor_at(&body, z),
+            })
+        });
+        assert!(tops.contains(&got), "{got:?}");
+    }
+
+    /// A pocket partly of a cone and partly of a block: the conical wall is named.
+    #[test]
+    fn a_conical_wall_beside_the_floor_is_named() {
+        let body = less(
+            &pocketed(&cone_tool([15.0, 17.0])),
+            &block_tool(Point3::new(50.0, 25.0, 10.0), [30.0, 10.0, 20.0]),
+        );
+        let edges = floor_edges(&body, floor_at(&body, 10.0));
+        assert_eq!(edges.len(), 4);
+        let face = face_with(&body, |s| matches!(s, Surface::Cone(_)));
+        assert_eq!(
+            query(&body, &edges, 5.0),
+            unplanned(Unplanned::NotRuled { face })
+        );
+    }
+
+    /// Two walls lean apart and two stand upright: no one direction lies in all four.
+    #[test]
+    fn walls_that_lean_apart_have_no_direction() {
+        let body = pocketed(&along_y(
+            &[[30.0, 10.0], [70.0, 10.0], [74.0, 30.0], [26.0, 30.0]],
+            [10.0, 50.0],
+        ));
+        let edges = floor_edges(&body, floor_at(&body, 10.0));
+        assert_eq!(edges.len(), 4);
+        assert_eq!(query(&body, &edges, 5.0), unplanned(Unplanned::NoDirection));
+    }
+
+    /// A hollow inside the part under a steep gable: the way up leaves its end walls through no edge
+    /// within 60 degrees.
+    #[test]
+    fn walls_that_run_up_to_a_point_have_no_rim() {
+        let body = pocketed(&along_y(
+            &[[46.0, 4.0], [54.0, 4.0], [50.0, 16.0]],
+            [10.0, 50.0],
+        ));
+        let ends = edges_where(&body, floor_at(&body, 4.0), 2, |lo, hi| hi.y - lo.y < 1.0);
+        assert_eq!(query(&body, &ends, 2.0), unplanned(Unplanned::NoRim));
+    }
+
+    /// A trough's floor is a cylinder with the material outside it.
+    #[test]
+    fn a_hollow_cylinder_is_no_floor() {
+        let mm = Length::from_mm;
+        let at = Frame::new(Point3::new(20.0, 30.0, 20.0), Vec3::X, Vec3::Z).unwrap();
+        let body = pocketed(&with_cx(|cx| {
+            scx_make::cylinder(&at, mm(8.0), mm(60.0), cx).unwrap().body
+        }));
+        let trough = face_with(&body, |s| matches!(s, Surface::Cylinder(_)));
+        let ends = edges_where(&body, trough, 2, |lo, hi| hi.x - lo.x < 1.0);
+        assert_eq!(query(&body, &ends, 5.0), unplanned(Unplanned::Floor));
+    }
+
+    /// A ramp from a pocket's bottom up to the top: its long edges end on the outside surface.
+    #[test]
+    fn an_edge_that_comes_up_to_the_top_is_not_below_it() {
+        let body = pocketed(&along_y(
+            &[[20.0, 10.0], [90.0, 22.0], [90.0, 30.0], [20.0, 30.0]],
+            [20.0, 40.0],
+        ));
+        let ramp = face_with(&body, |s| match s {
+            Surface::Plane(p) => (0.5..0.999).contains(&Vec3::from(p.frame().z()).z.abs()),
+            _ => false,
+        });
+        let edges = edges_where(&body, ramp, 3, |lo, _| lo.z < 19.0);
+        assert_eq!(query(&body, &edges, 5.0), unplanned(Unplanned::NotBelow));
+    }
+
+    /// Three upright walls asked, and the fourth, not asked, leans: the floor has no outline along the
+    /// three.
+    #[test]
+    fn a_leaning_wall_beside_the_floor_leaves_it_no_outline() {
+        let body = pocketed(&along_y(
+            &[[30.0, 10.0], [70.0, 10.0], [74.0, 30.0], [30.0, 30.0]],
+            [10.0, 50.0],
+        ));
+        let edges = edges_where(&body, floor_at(&body, 10.0), 3, |lo, _| lo.x < 69.0);
+        assert_eq!(query(&body, &edges, 5.0), unplanned(Unplanned::Profile));
+    }
+
+    /// One outside surface: a plane or a cylinder of the same kind in the same place, the material on the
+    /// same side.
+    #[test]
+    fn an_outside_surface_is_the_same_only_in_place_and_side() {
+        let plane = |z: f64, normal: Vec3| Outside::Plane {
+            origin: Point3::new(3.0, z, z),
+            normal,
+        };
+        let tube = |x: f64, axis: Vec3, radius: f64| Outside::Cylinder {
+            origin: Point3::new(x, 0.0, 7.0 * x),
+            axis,
+            radius,
+        };
+        let (tol, top) = (1e-6, plane(20.0, Vec3::Z));
+        assert!(top.same(&top, tol) && top.same(&plane(20.0 + 0.5e-6, Vec3::Z), tol));
+        assert!(!top.same(&plane(25.0, Vec3::Z), tol));
+        assert!(!top.same(&plane(20.0 + 2e-6, Vec3::Z), tol));
+        assert!(!top.same(&plane(20.0, -Vec3::Z), tol));
+        let round = tube(0.0, Vec3::Z, 10.0);
+        assert!(round.same(&tube(0.0, -Vec3::Z, 10.0), tol));
+        assert!(round.same(&tube(0.0, Vec3::Z, 10.0 + 0.5e-6), tol));
+        assert!(!round.same(&tube(0.0, Vec3::Z, 10.0 + 2e-6), tol));
+        assert!(round.same(&tube(0.5e-6, Vec3::Z, 10.0), tol));
+        assert!(!round.same(&tube(2e-6, Vec3::Z, 10.0), tol));
+        assert!(!round.same(&tube(0.0, Vec3::X, 10.0), tol));
+        assert!(!top.same(&round, tol) && !round.same(&top, tol));
+        // along its axis a cylinder is the same anywhere
+        let along = Outside::Cylinder {
+            origin: Point3::new(0.0, 0.0, 40.0),
+            axis: Vec3::Z,
+            radius: 10.0,
+        };
+        assert!(round.same(&along, tol));
     }
 }

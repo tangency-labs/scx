@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The 8 mm diameter from issue 2426. The device actually used is a fact of one reading.
 
+mod history;
+
 use super::{MM, OWN, STANDARD, all, item, measured, one, read, results};
 use scx_qif::read::{
     DeviceId, Measurement, ProcessId, Quantity, ReadOptions, ResourceError, ResourceRole, Results,

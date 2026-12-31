@@ -15,6 +15,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
+use scx_surface::Surface;
 
 use super::{FaceEdge, FaceRead, Layout, about_axis};
 use crate::document::Document;
@@ -83,7 +84,8 @@ pub(super) fn split_seam(
     let (&(first, lo), &(last, hi)) = (pieces.first()?, pieces.last()?);
     let interval = Extent1d::new(lo.min(), hi.max())?;
     let ends = [first.ends[0], last.ends[1]];
-    if ends[0] == ends[1] {
+    // A ring's meridian goes round and ends where it starts, on the ring's other seam.
+    if ends[0] == ends[1] && !matches!(read.surface, Surface::Torus(_)) {
         return None;
     }
     let inner: Vec<VertexId> = {
@@ -102,11 +104,12 @@ pub(super) fn split_seam(
         let w = curve.point(t) - frame.origin();
         (w - z * w.dot(z)).length() > reach
     };
-    let moved: Vec<VertexId> = [(ends[0], interval.min()), (ends[1], interval.max())]
+    let mut moved: Vec<VertexId> = [(ends[0], interval.min()), (ends[1], interval.max())]
         .into_iter()
         .filter(|&(_, t)| off(t))
         .map(|(v, _)| v)
         .collect();
+    moved.dedup();
     let piece_ids: Vec<EdgeId> = pieces.iter().map(|(e, _)| e.id).collect();
     let (mut rims, mut rest) = (Vec::new(), Vec::new());
     for (i, e) in read.edges.iter().enumerate() {

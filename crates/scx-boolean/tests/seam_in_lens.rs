@@ -337,8 +337,8 @@ fn closing_untraced(body: &Brep, u: &Undecided) -> bool {
 /// a lens's end are one edge: a lens exactly the resolution deep, whose arcs stand that far apart, which
 /// neither rounding nor a search tells from less, so the gap found holds the resolution itself (D103
 /// keeps the lens; it is not a clean one). Where a parting of one wall ends on its arc, the other arc
-/// is asked against the two pieces, a chain ([`one_arc_in_two`]), and whether it crosses the piece may
-/// be left open too ([`arcs_that_do_not_cross`]).
+/// is asked against the two pieces, a chain ([`one_arc_in_two`]). Whether they cross is
+/// decided: two arcs the resolution apart are two (D190).
 fn at_the_zone_alone(body: &Brep, found: &Findings) -> bool {
     found.list.is_empty()
         && !found.undecided.is_empty()
@@ -358,7 +358,7 @@ fn at_the_zone_alone(body: &Brep, found: &Findings) -> bool {
                         && (allowed.mm() - 1e-5).abs() < 1e-12
                         && (gap.lower()..=gap.upper()).contains(&allowed.mm())
                         && gap.upper() - gap.lower() < 1e-8
-            ) || arcs_that_do_not_cross(body, u).is_some()
+            )
         })
 }
 
@@ -444,73 +444,6 @@ fn two_arcs_are_one_only_where_they_run_opposite_ways() {
         &on(own, -60.0, 60.0),
         [&pieces[0], &pieces[1]]
     ));
-}
-
-/// Whether two arcs of a lens's end leave open at one place only whether they cross, and cross nowhere:
-/// the arcs are of the two rods' circles in one flat end, those circles' two crossings are each at an
-/// end of an arc or off it, never inside one, and the place is by an end of one arc that is neither
-/// crossing. That end is a corner a seam or a parting makes on one side of a lens exactly the
-/// resolution deep, as far from the other arc as the check tells two edges apart by. The rods stand
-/// along z: the end is a plane square to it, both arcs lie in that plane, and the circles cross in two
-/// points, not one. Gives how each
-/// crossing stands to the two arcs, `E` an end and `O` off it. Anything else undecided about two edges
-/// (a tangent departure, a turn, a crossing elsewhere) is `None`.
-fn arcs_that_do_not_cross(body: &Brep, u: &Undecided) -> Option<[String; 2]> {
-    let Undecided::LoopsCross {
-        face,
-        a,
-        b,
-        near,
-        why: Why::Precision,
-        ..
-    } = u
-    else {
-        return None;
-    };
-    let arc = |e| arc(body, e);
-    let (x, y) = (arc(*a)?, arc(*b)?);
-    let (o, q) = (x.0.frame().origin(), y.0.frame().origin());
-    let (r, s, d) = (x.0.radius().mm(), y.0.radius().mm(), o.distance(q));
-    let Surface::Plane(end) = body.face(*face)?.surface() else {
-        return None;
-    };
-    // a rounding of lean, as a boxed cap's plane has
-    let up = |f: &Frame| f.z().as_vec().cross(Vec3::new(0.0, 0.0, 1.0)).length() < 1e-14;
-    let frames = [end.frame(), x.0.frame(), y.0.frame()];
-    let one_plane = frames.iter().all(|f| (f.origin().z - o.z).abs() < 1e-12);
-    let two = d > (r - s).abs() + 1e-9 && d < r + s - 1e-9;
-    if !frames.into_iter().all(up) || !one_plane || !two || d < r.max(s) {
-        return None;
-    }
-    // the two circles' crossings, from the line of their centres
-    let axis = (q - o) * (1.0 / d);
-    let along = (d * d + r * r - s * s) / (2.0 * d);
-    let half = (r * r - along * along).sqrt();
-    if half.is_nan() || half < 1e-9 {
-        return None;
-    }
-    let square = Vec3::new(-axis.y, axis.x, 0.0) * half;
-    let crossings = [1.0, -1.0].map(|k| o + axis * along + square * k);
-    let mut told = [String::new(), String::new()];
-    for (c, interval, [lo, mid, hi]) in [&x, &y] {
-        for (at, told) in crossings.iter().zip(&mut told) {
-            if at.distance(*lo).min(at.distance(*hi)) < 1e-9 {
-                told.push('E');
-                continue;
-            }
-            // the angle from the arc's middle, by its chord
-            let turn = 2.0 * fmath::asin((at.distance(*mid) / (2.0 * c.radius().mm())).min(1.0));
-            if turn * 2.0 <= interval.length() {
-                return None;
-            }
-            told.push('O');
-        }
-    }
-    let ends = [x.2[0], x.2[2], y.2[0], y.2[2]];
-    ends.iter()
-        .filter(|p| crossings.iter().all(|c| c.distance(**p) > 1e-9))
-        .any(|p| p.distance(*near) < 1.01e-5)
-        .then_some(told)
 }
 
 /// The rod with its wall parted into strips by planes through its axis.
@@ -1185,58 +1118,39 @@ fn a_chamfered_rod_shares_the_same_lens() {
 }
 
 /// One rod less the other, sunk by exactly the resolution, a seam or a parting of either in the lens.
-/// The body is built, of the closed form's volume, and all the check leaves open is the lens's own end:
-/// its two arcs' distance, and whether one crosses the piece of the other that ends there, where the
-/// circles themselves cross at the two corners alone ([`arcs_that_do_not_cross`]). The arc is whole
-/// against one piece, against the piece in the middle, or two pieces from opposite corners. A
-/// twentieth deeper, nothing is open.
+/// The body is built, of the closed form's volume, and all the check leaves open is the distance of the
+/// lens's own two arcs ([`at_the_zone_alone`]), never whether they cross. A twentieth deeper, nothing is open.
 #[test]
 fn what_is_open_in_a_notch_exactly_the_resolution_deep_is_its_own_two_arcs() {
     let doc = Document::default();
-    let mut seen = std::collections::BTreeSet::new();
     let (low, short) = ((-50.0, 80.0), (-10.0, 20.0));
     for depth in [1e-5, 1.05e-5] {
-        for (cut, turns, (z, h), swapped) in [
-            (false, [1.0, 2.828_427_360_332_161e-4], low, true),
-            (false, [4.242_641e-4, -8.485_282e-4], short, false),
-            (false, [4.242_641e-4, -8.485_282e-4], low, true),
-            (true, [1e-3, -5e-4], low, true),
-            (true, [1e-3, -5e-4], short, false),
+        for (cut, turns, (z, h)) in [
+            (false, [1.0, 2.828_427_360_332_161e-4], low),
+            (false, [4.242_641e-4, -8.485_282e-4], short),
+            (false, [4.242_641e-4, -8.485_282e-4], low),
+            (true, [1e-3, -5e-4], low),
+            (true, [1e-3, -5e-4], short),
         ] {
             let (p, q) = rods(depth, [5.0; 2], turns, [-30.0, z], [60.0, h]);
             let [a, b] = [p, q].map(|r| if cut { parted(r) } else { r.body(doc) });
             let common = (p.z + p.h).min(z + h) - p.z.max(z);
             let lens = shared_area(p, q) * common;
-            for (x, y, v, tied) in [
-                (&a, &b, p.volume(), !swapped),
-                (&b, &a, q.volume(), swapped),
-            ] {
+            for (x, y, v) in [(&a, &b, p.volume()), (&b, &a, q.volume())] {
                 let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
                 let got = boolean(x, y, BooleanOp::Subtract, &mut cx).unwrap().body;
                 scx_check::contract(&got, &mut cx, Contacts::Refused).unwrap();
-                let tag = format!("{depth:e} {cut} {turns:?} {z} {tied}");
+                let tag = format!("{depth:e} {cut} {turns:?} {z}");
                 assert!((volume(&got).value - (v - lens)).abs() <= 1e-8, "{tag}");
                 let found = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
-                let at_zone = depth == 1e-5;
                 assert!(
-                    found.is_clean() || at_zone && at_the_zone_alone(&got, &found),
+                    found.is_clean() || depth == 1e-5 && at_the_zone_alone(&got, &found),
                     "{tag}: {found:?}"
                 );
-                let open = found.undecided.iter();
-                let mut told: Vec<_> = open
-                    .filter_map(|u| arcs_that_do_not_cross(&got, u))
-                    .collect();
-                assert_eq!(!told.is_empty(), at_zone && tied, "{tag}: {found:?}");
-                for pair in &mut told {
-                    pair.sort();
-                }
-                seen.extend(told);
             }
         }
     }
-    let seen: Vec<_> = seen.iter().map(|[x, y]| format!("{x} {y}")).collect();
-    assert_eq!(seen, ["EE EO", "EE OO", "EO OE"], "{seen:?}");
 }
 
 /// Two rods sunk a hair, one's end chamfered between the other's ends: the lens closes past the rim, on
@@ -1511,12 +1425,13 @@ fn a_cap_split_at_a_corner_of_the_lens_changes_nothing() {
 }
 
 /// What two rods sunk exactly the resolution share is kept (D103), one solid of its closed form's
-/// volume with nothing found against it. The full check cannot call it clean: the two arcs at each
-/// end are the resolution apart at their middles, to rounding. A hair deeper it is clean.
+/// volume, and the full check calls it clean as it does a hair deeper: the two arcs at each end are the
+/// resolution apart at their middles, to the rounding of what they are drawn with, and so are two (PF10945;
+/// before, that pair was left undecided).
 #[test]
-fn a_lens_exactly_the_resolution_deep_is_kept_with_its_ends_undecided() {
+fn a_lens_exactly_the_resolution_deep_is_kept_and_clean() {
     let doc = Document::default();
-    for (depth, at_zone) in [(1e-5, true), (1.05e-5, false)] {
+    for depth in [1e-5, 1.05e-5] {
         let (p, q) = rods(depth, [5.0; 2], [1.0; 2], [-30.0; 2], [60.0; 2]);
         let lens = shared_area(p, q) * p.h;
         for (x, y) in [(p, q), (q, p)] {
@@ -1530,11 +1445,7 @@ fn a_lens_exactly_the_resolution_deep_is_kept_with_its_ends_undecided() {
                 "{depth:e}"
             );
             let found = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
-            assert_eq!(
-                (found.is_clean(), at_the_zone_alone(&got, &found)),
-                (!at_zone, at_zone),
-                "{depth:e}: {found:?}"
-            );
+            assert!(found.is_clean(), "{depth:e}: {found:?}");
         }
     }
 }

@@ -207,6 +207,115 @@ fn a_leaning_bar_turned_most_of_a_turn_is_the_slice_truth() {
     close(volume(&s.body), slice_truth(&frame, size, o, k, angle));
 }
 
+/// The box along the axes with its lowest corner at `corner`, turned about the line through the origin
+/// along `axis` by each of `turns` (degrees): a solid of the slice truth, made of `pieces`.
+#[track_caller]
+fn box_turned(corner: [f64; 3], size: [f64; 3], axis: [f64; 3], turns: &[f64], pieces: usize) {
+    let ([x, y, z], [kx, ky, kz]) = (corner, axis);
+    let frame = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let body = tilted_block(&frame, size);
+    let o = Point3::new(0.0, 0.0, 0.0);
+    let k = Vec3::new(kx, ky, kz).normalized().unwrap().as_vec();
+    for turn in turns {
+        let angle = turn.to_radians();
+        let s = turn_about(&body, o, k, angle).unwrap_or_else(|e| panic!("{turn}: {e}"));
+        assert_eq!(s.route, Route::TurnFaces);
+        assert_eq!(s.pieces, pieces, "{turn}");
+        is_solid(&s.body);
+        close(volume(&s.body), slice_truth(&frame, size, o, k, angle));
+    }
+}
+
+/// Boxes whose front falls into parts that share no edge: of one cut face only a small triangle at a
+/// corner leads, and none of the faces at that corner lead beside it. Each part is a sheet of its own.
+/// At 330 degrees what the parts sweep comes round to the start of the box.
+#[test]
+fn a_box_whose_front_is_in_two_parts_is_the_slice_truth() {
+    let cube = [3.0; 3];
+    box_turned(
+        [11.0, 0.0, -1.0],
+        cube,
+        [-0.05, 0.15, 1.0],
+        &[30.0, 90.0, 330.0],
+        2,
+    );
+    box_turned(
+        [14.0, -2.0, -3.0],
+        [7.0, 5.0, 3.0],
+        [0.2, 1.0, -0.15],
+        &[180.0, 330.0],
+        2,
+    );
+    box_turned(
+        [9.0, -1.0, -4.0],
+        [3.0, 5.0, 4.0],
+        [-0.05, 1.0, 0.15],
+        &[30.0],
+        2,
+    );
+    box_turned(
+        [13.0, -6.0, -12.0],
+        [7.0, 5.0, 7.0],
+        [0.0, -0.1, -1.0],
+        &[180.0],
+        2,
+    );
+}
+
+/// Two parts of the front that meet in one point: the line where the face x = 14 stops leading runs
+/// through its corner (14, 1, 2), where the leading face y = 1 begins. A face cut in its own corner is
+/// swept by itself.
+#[test]
+fn a_box_whose_front_parts_meet_in_a_point_is_the_slice_truth() {
+    let axis = [-0.1, 0.5, 1.0];
+    box_turned([11.0, 0.0, -1.0], [3.0, 1.0, 3.0], axis, &[30.0, 180.0], 3);
+}
+
+/// As the axis tilts, the triangle of the face x = 14 that leads shrinks to nothing (at 0.05), and the
+/// front goes from two sheets to one.
+#[test]
+fn a_box_whose_small_front_part_shrinks_away_is_the_slice_truth() {
+    for (tilt, pieces) in [(0.1, 2), (0.06, 2), (0.05, 1), (0.04, 1)] {
+        box_turned(
+            [11.0, 0.1, -1.0],
+            [3.0; 3],
+            [-0.05, tilt, 1.0],
+            &[30.0],
+            pieces,
+        );
+    }
+}
+
+/// An L, 3 long, its arms 1 thick and 3 long, turned 60 degrees: a body that is not convex, its front
+/// in parts that share no edge. The slice truth, over the two boxes the L is made of, takes minutes:
+/// its value stands here.
+#[test]
+fn an_ell_whose_front_is_in_parts_is_the_slice_truth() {
+    let outline = [
+        [0.0, 0.0],
+        [3.0, 0.0],
+        [3.0, 1.0],
+        [1.0, 1.0],
+        [1.0, 3.0],
+        [0.0, 3.0],
+    ];
+    let corners: Vec<Point3> = [11.0, 14.0]
+        .iter()
+        .flat_map(|&x| outline.map(|[y, z]| Point3::new(x, y, z - 1.0)))
+        .collect();
+    let mut rings = vec![(0..6).rev().collect::<Vec<_>>(), (6..12).collect()];
+    rings.extend((0..6).map(|i| vec![i, (i + 1) % 6, (i + 1) % 6 + 6, i + 6]));
+    let body = scx_make::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    is_solid(&body);
+    let k = Vec3::new(-0.05, 0.15, 1.0).normalized().unwrap().as_vec();
+    let s = turn_about(&body, Point3::new(0.0, 0.0, 0.0), k, 60f64.to_radians()).unwrap();
+    assert_eq!(s.route, Route::TurnFaces);
+    is_solid(&s.body);
+    close(volume(&s.body), 144.572577);
+}
+
 /// A vertex on the axis is refused, as the pin refuses it (`Refusal::OnAxis`).
 #[test]
 fn a_vertex_on_the_axis_is_refused() {

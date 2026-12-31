@@ -523,7 +523,13 @@ fn classify_pieces(
                 Side::A => pair_accuracy(ops, [(fm, pm), (ft, pt)], budget, stop)?,
                 Side::B => pair_accuracy(ops, [(ft, pt), (fm, pm)], budget, stop)?,
             };
-            let coincidence = ops.coincidence(acc_a, acc_b);
+            // PF12536: a line of a wall that runs along a plane is where the two cross, though the wall comes
+            // back through the plane before it is their coincidence off it: read as near as the line is known.
+            let coincidence =
+                match crate::flat_dip::is_ruling(ops, (side, fm, ft), s, budget, stop)? {
+                    Some(near) => near,
+                    None => ops.coincidence(acc_a, acc_b),
+                };
             let along = Along {
                 curve: &s.curve,
                 span: s.t,

@@ -72,3 +72,25 @@ point slot_mouth_chamfer_nurbs_seam_beside_corner
   param seam 10.0
   pin {"area":1931.329161094088,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5806.814640482543}
   expect truth 5819.897066 tol 0.00001 bug pin-chamfer-volume-changes-over-nurbs
+
+point slot_mouth_chamfer_7
+  note The slot's whole mouth chamfered 7, wider than the slot is deep (PF12247, Brett's report): the walls, 6 high, are used up, and the chamfers over them roll past their feet, which is said. Derived 4752.738017 from the solid's sections, each foot 7 along its face (scx-blend tests/slot_mouth_chamfer.rs). The pin refuses it (docs/12 mouth-chamfer-past-the-slot-s-depth-refused).
+  mode sample
+  param blend chamfer
+  param nurbs off
+  param r 7.0
+  param seam 45.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point slot_mouth_chamfer_7_nurbs
+  note NURBS twin of slot_mouth_chamfer_7: derived 4752.738017, as on planes. Both kernels refuse it on nets (PF12459).
+  mode sample
+  param blend chamfer
+  param nurbs on
+  param r 7.0
+  param seam 45.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect match
+  twin scx PF12459 verdict right=analytic
+  equivalence required the slot's walls and the post are one point set in both forms, so the chamfered mouth is one solid, 4752.738017

@@ -49,7 +49,7 @@ use scx_boolean::{BooleanError, BooleanOp};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::seam::{Gap, SeamRoom, or_left, seam_frame, turn_seam};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin};
 use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -274,7 +274,8 @@ pub(super) fn choose(body: &Brep, with: &[(FaceId, Surface)]) -> Result<Option<R
 /// # Errors
 ///
 /// Those of [`build_alone`] and the join's Boolean.
-// perf: beside other lumps, two parts and one Boolean more than the bar alone.
+// perf: beside other lumps, two parts and one Boolean more than the bar alone; where the body left
+// features out, one reading of each part's contacts and at most one edit of each part.
 pub(super) fn build(body: &Brep, rim: &Rim, cx: &mut Cx<'_>) -> Result<Done<Drafted>, LocalError> {
     let not_rebuilt = || -> LocalError { DraftUnsupported::RimRebuilt { face: rim.face }.into() };
     let own = solid_behind(body, rim.face).ok_or_else(not_rebuilt)?;
@@ -284,12 +285,38 @@ pub(super) fn build(body: &Brep, rim: &Rim, cx: &mut Cx<'_>) -> Result<Done<Draf
     }
     let (bar, apart) = body.part(&[own], cx.doc).map_err(|_| not_rebuilt())?;
     let (rest, _) = body.part(&others, cx.doc).map_err(|_| not_rebuilt())?;
-    // What the body left out before is on the bar's list: the join adds its operands' lists.
-    let mut rest = rest.edit();
-    rest.retain_removed(|_| false);
-    let (rest, _) = rest.finish(cx.doc).map_err(|_| not_rebuilt())?;
+    // The lists are read on the step's budget, and what follows runs on what that left.
+    let mut budget = cx.budget();
+    let mut pay = |n| crate::room::pay(n, &mut budget, cx.stop);
+    let parts = body.removed_once([bar, rest], cx.doc, &mut pay, |_| not_rebuilt());
+    let spent = budget.used();
+    cx.scratch.note_charged(spent);
+    let done = parts.and_then(|[bar, rest]| {
+        cx.metered(&mut budget, |cx| build_beside(bar, apart, &rest, rim, cx))
+    });
+    if done.is_err() {
+        cx.scratch.note_unreported(spent);
+    }
+    let mut done = done?;
+    done.report.work = done.report.work.saturating_add(spent);
+    Ok(done)
+}
+
+/// [`build`] of the part `bar`, which `apart` leads to from the body, with the part `rest`
+/// joined to it.
+///
+/// # Errors
+///
+/// Those of [`build_alone`] and the join's Boolean.
+fn build_beside(
+    bar: Brep,
+    apart: Changes,
+    rest: &Brep,
+    rim: &Rim,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, LocalError> {
     let made = build_alone(&bar, rim, cx)?;
-    let joined = match scx_boolean::boolean(&made.body, &rest, BooleanOp::Union, cx) {
+    let joined = match scx_boolean::boolean(&made.body, rest, BooleanOp::Union, cx) {
         Ok(done) => done,
         Err(BooleanError::Cancelled) => return Err(LocalError::Stopped),
         Err(e) => return Err(LocalError::Boolean(e)),

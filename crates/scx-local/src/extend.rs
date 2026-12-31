@@ -171,14 +171,14 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
-use scx_planar::{PlanarError, Region};
+use scx_planar::PlanarError;
 use scx_surface::{
     CurveSurfaceHit, Cylinder, Definition, Extrusion, Plane, Procedural, Surface, SurfaceError,
     intersect_curve,
 };
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
-use crate::loops::{UvLoops, plane_region_loops, uv_loops};
+use crate::loops::{UvLoops, face_region, plane_frame, plane_region_loops, uv_loops};
 use crate::motion::TANGENT_ANGLE;
 use crate::remove::remove_faces;
 use crate::replace::{NewCurve, Work, absent};
@@ -1036,6 +1036,7 @@ impl<'a, 'b> Grow<'a, 'b> {
                 noded: Vec::new(),
                 unplaced: None,
                 doubted: BTreeSet::new(),
+                barred: crate::replace::same_sense::Barred::default(),
                 turns: BTreeMap::new(),
                 node_runs: Vec::new(),
                 cone_pairs: crate::replace::cone_pair::ConePairs::default(),
@@ -4696,17 +4697,17 @@ fn build(
 fn check_loops(body: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
     for &f in faces {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-        if !matches!(face.surface(), Surface::Plane(_)) {
+        let Some(frame) = plane_frame(face) else {
             check_uv(body, face)?;
             continue;
-        }
+        };
         let tol = body.resolution().xsect().mm();
         let mut loops = plane_region_loops(face, tol).ok_or(ExtendUnsupported::Unchecked(f))?;
         if loops.is_empty() {
             continue;
         }
         let outer = loops.remove(0);
-        match Region::new(outer, loops, body.resolution()) {
+        match face_region(frame, outer, loops, body.resolution()) {
             Ok(_) => {}
             Err(PlanarError::Undecided { .. }) => {
                 return Err(ExtendUnsupported::Unchecked(f).into());
@@ -4728,18 +4729,18 @@ fn check_uv(body: &Brep, face: scx_brep::Face<'_>) -> Result<(), LocalError> {
 /// [`check_uv`] of face `f`, whose loops read as `read`.
 pub(crate) fn uv_holds(f: FaceId, read: UvLoops, res: Resolution) -> Result<(), LocalError> {
     let UvLoops {
-        mut loops,
+        loops,
         lines,
         kept,
+        far,
     } = read;
     if kept {
         return Err(ExtendRefusal::Crosses(f).into());
     }
-    if loops.is_empty() {
+    let Some(region) = UvLoops::region(loops, far, res) else {
         return Ok(());
-    }
-    let outer = loops.remove(0);
-    match Region::new(outer, loops, res) {
+    };
+    match region {
         Ok(region) if !region.holds_lines(&lines) => Err(ExtendRefusal::Crosses(f).into()),
         Err(
             PlanarError::Crossing { .. }

@@ -12,8 +12,8 @@ use scx_nurbs_surface::ParamAxis;
 use super::super::traced::{Away, CurveBound, Definitions, Reading};
 use super::super::{rims, sampled};
 use super::{
-    Approach, Arc, Budget, Certificate, Corr, Curve2, CutAt, Fix, Hermite, Ivl, Length, March,
-    OnSurface, Point2, Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, iv,
+    Approach, Arc, Budget, Certificate, Corr, Curve2, CutAt, Eval, Fix, Hermite, Ivl, Length,
+    March, OnSurface, Point2, Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, iv,
     node_reach, set_coord, solve4, span_length, up,
 };
 use scx_algo::bernstein::{Bernstein2, Bounded};
@@ -1235,16 +1235,59 @@ impl March<'_, '_> {
                     }),
                     Verdict::Knot { k, axis, at } => {
                         cut = true;
+                        let (mut a, mut b) = (a, b);
                         // An end on the line to within the rounding of its point is that
                         // cut, found without the corrector, which cannot solve at a node
                         // where the surfaces are tangent (row PF1102).
-                        let (m, solved) = if self.on_line(&a, k, axis, at) {
+                        let (mut m, solved) = if self.on_line(&a, k, axis, at) {
                             (Some(a), false)
                         } else if self.on_line(&b_in, k, axis, at) {
                             (Some(b_in), false)
                         } else {
                             (self.knot_vert(&a, &b_in, k, axis, at)?, true)
                         };
+                        // Where lines crowd ([`March::crowded`]) the spans from line to line are
+                        // far shorter than the resolution, and the corrector's bar for a point is
+                        // wide enough to bend them: both ends of such a span are solved on to the
+                        // rounding of their points ([`March::finest`]). `crowds`: whether the
+                        // span's either end is such a vertex, within the resolution of the cut.
+                        let mut crowds = [false; 2];
+                        if solved && let Some(on) = &mut m {
+                            let lined = |j: usize, v: &Vert| {
+                                j > 0
+                                    && j + 1 < vs.len()
+                                    && v.node.is_none()
+                                    && (on.p - v.p).length() <= self.res
+                                    && self.on_a_line(v)
+                            };
+                            let lined = [lined(i, &a), lined(i + 1, &b)];
+                            if lined.contains(&true) {
+                                self.budget.charge(3)?;
+                            }
+                            crowds = [lined[0] && self.crowded(&a)?, lined[1] && self.crowded(&b)?];
+                            if crowds != [false; 2] {
+                                *on = self.finest(on).unwrap_or(*on);
+                            }
+                            let [first, last] = crowds;
+                            if first && let Some(w) = self.finest(&a) {
+                                a = w;
+                                if let Some(v) = out_v.last_mut() {
+                                    *v = w;
+                                }
+                                if let Some(l) = out_s.last_mut() {
+                                    l.proved = None;
+                                }
+                            }
+                            if last && let Some(w) = self.finest(&b) {
+                                b = w;
+                                if let Some(v) = vs.get_mut(i + 1) {
+                                    *v = w;
+                                }
+                                if let Some(l) = spans.get_mut(i + 1) {
+                                    l.proved = None;
+                                }
+                            }
+                        }
                         // An inner vertex (no node) within the resolution of the cut the
                         // corrector solved is replaced by that cut, its point and tangent
                         // solved on the line with it: moving only its parameter there, up
@@ -1316,14 +1359,43 @@ impl March<'_, '_> {
                                 && v.arrive.is_none()
                                 && self.on_a_line(v)
                         };
+                        // Not where the lines crowd ([`March::crowded`]): two lines of one family
+                        // have no point in common, so the points there are not one point, and a
+                        // vertex moved between two lines bent the short spans on to the others.
+                        // There a cut is a vertex of its own, unless it is on the end to rounding
+                        // or the span to it would be one point to the check of a curve
+                        // ([`sampled::LEAST`]): then the end keeps its point and is put on the
+                        // line as below.
+                        let one = |v: &Vert, m: &Vert, crowds: bool| {
+                            let d = (m.p - v.p).length();
+                            d <= self.res && (!crowds || d <= sampled::LEAST)
+                        };
+                        let joins = |j: usize, v: &Vert, m: &Vert, crowds: bool| {
+                            let d = (m.p - v.p).length();
+                            let rounding = 64.0 * 16.0 * f64::EPSILON * v.p.max_dimension();
+                            lined(j, v) && d <= self.res && (!crowds || d <= rounding)
+                        };
+                        // The end `v` put on the line of the cut `m`, its point kept. In a crowd its
+                        // image on surface `k` goes to the cut's own, along the curve: moved across
+                        // the line alone it bends the short span on to the next line. Not off another
+                        // line of that surface.
+                        let put = |v: &mut Vert, m: &Vert, crowds: bool| {
+                            if crowds
+                                && self.lines_on(v).all(|(on, _)| on != k)
+                                && let (Some(w), Some(&c)) = (v.uv.get_mut(k), m.uv.get(k))
+                            {
+                                *w = c;
+                            }
+                            set_coord(&mut v.uv, k, axis, at);
+                        };
                         // Only a decided `Join::Apart` falls through to the arms below; a
                         // solve that decided nothing refuses (ruling 12-09, PF2521).
                         let joined = match m {
-                            Some(m) if lined(i, &a) && (m.p - a.p).length() <= self.res => self
+                            Some(m) if joins(i, &a, &m, crowds[0]) => self
                                 .on_both_lines(&a, k, axis, at)?
                                 .both()
                                 .map(|w| (true, w)),
-                            Some(m) if lined(i + 1, &b) && (b.p - m.p).length() <= self.res => self
+                            Some(m) if joins(i + 1, &b, &m, crowds[1]) => self
                                 .on_both_lines(&b, k, axis, at)?
                                 .both()
                                 .map(|w| (false, w)),
@@ -1417,7 +1489,7 @@ impl March<'_, '_> {
                             // rounding (two surfaces' knot lines a rounding apart), so its
                             // parameter is put there and the spans it ends are proved again,
                             // never a span of no length (research 80 `OF3n`).
-                            Some(m) if (m.p - a.p).length() <= self.res => {
+                            Some(m) if one(&a, &m, crowds[0]) => {
                                 if holds(i, &a) {
                                     out_s.push(Span { knots: false, ..*s });
                                     continue;
@@ -1432,7 +1504,7 @@ impl March<'_, '_> {
                                     if inner(i, &a) {
                                         *l = m;
                                     }
-                                    set_coord(&mut l.uv, k, axis, at);
+                                    put(l, &m, crowds[0]);
                                     l.sided = false;
                                 }
                                 if let Some(l) = out_s.last_mut() {
@@ -1448,7 +1520,7 @@ impl March<'_, '_> {
                                 }
                                 out_s.push(next);
                             }
-                            Some(m) if (b.p - m.p).length() <= self.res => {
+                            Some(m) if one(&b, &m, crowds[1]) => {
                                 if holds(i + 1, &b) {
                                     out_s.push(Span { knots: false, ..*s });
                                     continue;
@@ -1464,7 +1536,7 @@ impl March<'_, '_> {
                                     if swap {
                                         *n = m;
                                     }
-                                    set_coord(&mut n.uv, k, axis, at);
+                                    put(n, &m, crowds[1]);
                                     n.sided = false;
                                 }
                                 if let Some(n) = spans.get_mut(i + 1) {
@@ -1779,19 +1851,23 @@ impl March<'_, '_> {
     /// `axis` by more than [`JUMP`] of their size: a line of multiplicity the degree where
     /// the surface is in fact smooth (a rational arc's joint) is no turn.
     pub(super) fn jumps(&self, k: usize, axis: usize, uv: [Point2; 2]) -> bool {
+        self.across(k, axis, uv).is_some_and(|[a, b]| {
+            [(a.su, b.su), (a.sv, b.sv)]
+                .iter()
+                .any(|&(x, y)| (x - y).length() > JUMP * x.length().max(y.length()))
+        })
+    }
+
+    /// Surface `k` at `uv`, read from below and from above on `axis`.
+    fn across(&self, k: usize, axis: usize, uv: [Point2; 2]) -> Option<[Eval; 2]> {
         let sd = self.side(k);
-        let Some(&at) = uv.get(k) else { return false };
+        let &at = uv.get(k)?;
         let (mut lo, mut hi) = (sd.sides_at(at), sd.sides_at(at));
         if let (Some(l), Some(h)) = (lo.get_mut(axis), hi.get_mut(axis)) {
             *l = Approach::Below;
             *h = Approach::Above;
         }
-        match (sd.eval_from(at, lo), sd.eval_from(at, hi)) {
-            (Some(a), Some(b)) => [(a.su, b.su), (a.sv, b.sv)]
-                .iter()
-                .any(|&(x, y)| (x - y).length() > JUMP * x.length().max(y.length())),
-            _ => false,
-        }
+        Some([sd.eval_from(at, lo)?, sd.eval_from(at, hi)?])
     }
 
     /// Fritsch-Carlson's limit on the pcurves' tangents (73 §24): on each surface and axis,
@@ -2557,6 +2633,90 @@ impl March<'_, '_> {
     /// cuts at (strictly inside the domain, [`Self::cuts_at`]).
     fn on_a_line(&self, v: &Vert) -> bool {
         self.lines_on(v).next().is_some()
+    }
+
+    /// Whether two knot lines of one family that [`Self::straddle`] cuts at pass `v` within the
+    /// resolution, and the net's speed across one of them doubles there or more.
+    ///
+    /// The change of speed is what the short spans cannot take up when a vertex is put between two
+    /// lines: seen from 2.5-fold up; without one (a knot of a smooth label, a small kink) they can. A
+    /// change of less than [`sampled::LEAST`] over the wider cell is rounding: beside a pole every line
+    /// of the one family passes `v`, and the speed across them is next to none.
+    ///
+    /// The knots walked on the way to those lines are paid for ([`sampled::Reads`]).
+    // perf: read only for a vertex on a line that a solved cut lands beside.
+    fn crowded(&mut self, v: &Vert) -> Result<bool, SsiError> {
+        let mut reads = sampled::Reads::default();
+        for k in 0..2 {
+            let Some(n) = self.side(k).n.clone() else {
+                continue;
+            };
+            for (axis, pa) in [(0, ParamAxis::U), (1, ParamAxis::V)] {
+                let (d, kv) = (n.domain(), n.knot_vector(pa));
+                let (lo, hi) = if axis == 0 {
+                    (d.x_min(), d.x_max())
+                } else {
+                    (d.y_min(), d.y_max())
+                };
+                // the nearest two before the vertex, and from it on
+                let x = coord(&v.uv, k, axis);
+                let mut before = kv.breakpoints_down_from(x).filter(|b| b.0 < x);
+                let mut on = kv.breakpoints_from(x);
+                let ways: [&mut dyn Iterator<Item = (f64, usize)>; 2] = [&mut before, &mut on];
+                let mut near: Vec<f64> = Vec::new();
+                for way in ways {
+                    let mut lines = 0;
+                    for (at, mult) in way {
+                        reads.pay(mult as u64, self.budget, self.stop)?;
+                        if !(lo < at && at < hi && self.cuts_at(kv.degree(), mult)) {
+                            continue;
+                        }
+                        if self.moved(v, k, axis, at).is_some_and(|d| d <= self.res) {
+                            near.push(at);
+                        }
+                        lines += 1;
+                        if lines == 2 {
+                            break;
+                        }
+                    }
+                }
+                let leaps = |x: f64| {
+                    let mut uv = v.uv;
+                    set_coord(&mut uv, k, axis, x);
+                    self.across(k, axis, uv).is_some_and(|[a, b]| {
+                        let speed = |e: &Eval| if axis == 0 { e.su } else { e.sv }.length();
+                        let (a, b) = (speed(&a), speed(&b));
+                        a.max(b) >= 2.0 * a.min(b)
+                            && (a - b).abs() * sampled::wider_cell(kv, x) > sampled::LEAST
+                    })
+                };
+                if near.len() > 1 && near.iter().any(|&x| leaps(x)) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// `v`, on one knot line, solved on along it until its two surfaces' points meet to rounding;
+    /// `None` where it lies there already, where it is on no line or two, and where the corrector
+    /// finds no such point.
+    fn finest(&self, v: &Vert) -> Option<Vert> {
+        let mut lines = self.lines_on(v);
+        let (k, axis) = lines.next()?;
+        if lines.next().is_some() {
+            return None;
+        }
+        let at = coord(&v.uv, k, axis);
+        let Corr::Done(st) = self.correct_to(v.uv, Fix::Edge { k, axis, at }, self.tol, 0.0) else {
+            return None;
+        };
+        if st.uv == v.uv {
+            return None;
+        }
+        let fr = frame(&st)?;
+        let sign = if fr.t.dot(v.t) >= 0.0 { 1.0 } else { -1.0 };
+        Some(Self::vert(&st, &fr, sign))
     }
 
     /// The knot lines `(surface, axis)` that `v` lies exactly on, as [`Self::on_a_line`].

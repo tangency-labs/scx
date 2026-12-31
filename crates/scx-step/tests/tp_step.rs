@@ -12646,7 +12646,7 @@ fn many_faces_with_one_bound_on_a_cylinder_leave_the_cube() {
 /// told, for every edge, not a tolerance that covers it.
 #[test]
 fn edges_off_their_face_are_told_with_their_gap() {
-    for off in [7.5e-5, 0.0033, 0.00337, 0.02] {
+    for off in [7.5e-5, 0.0033, 0.00337, 0.02, 0.34, 0.35] {
         let mut w = W::default();
         let faces = box_faces(
             &mut w,
@@ -12687,9 +12687,9 @@ fn edges_off_their_face_are_told_with_their_gap() {
         w.s =
             w.s.replace(&format!("#{wall}={old};"), &format!("#{wall}={new};"));
         let got = try_built(&w.file_in(&[solid], 1e-5, false));
-        // Past a thousandth of the body's size (17.3 mm across) no accuracy covers the gap
-        // (PF1659): refused, the gap named. The pin reads the body and notes the gap.
-        if off > 0.0174 {
+        // Past a fiftieth of the body's size, 10 sqrt(3) / 50 = 0.346 mm, no accuracy covers the gap
+        // (PF1659, #3236): refused, the gap named. The pin reads the body and notes the gap.
+        if off > 0.346 {
             assert!(
                 matches!(got, Err(BuildError::GapPastBody { gap, .. })
                     if (off - 1e-12..off + 1e-5).contains(&gap)),
@@ -12701,6 +12701,9 @@ fn edges_off_their_face_are_told_with_their_gap() {
         let s = got.unwrap_or_else(|e| panic!("{off}: {e} ({})", e.name()));
         // The wall's plane and its edges are `off` apart, so its 100 mm² leave that much open.
         assert!((vol(&s) - 1000.0).abs() < 101.0 * off, "{}", vol(&s));
+        // Past a thousandth of the size each of the four edges has its warning too.
+        let wide = s.notes.iter().filter(|n| matches!(n, Note::WideGap { .. }));
+        assert_eq!(wide.count(), if off > 0.0174 { 4 } else { 0 }, "{off}");
         let mut gaps: Vec<f64> = s
             .raised
             .iter()

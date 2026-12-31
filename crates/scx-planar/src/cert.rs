@@ -11,8 +11,11 @@ use core::ops::{Add, Mul, Neg, Sub};
 
 use scx_num::certified::Verdict;
 use scx_num::eft::{two_prod, two_sum};
+use scx_num::expansion::Expansion;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
+use scx_num::tol::rounding_along;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::Vec3;
 
 /// An interval with the one-ulp outward operations.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -210,6 +213,69 @@ impl IP {
     pub(crate) fn norm2(self) -> Iv {
         self.x.sq() + self.y.sq()
     }
+}
+
+/// The least distance at which two places parted along `n` are two: `r` less the rounding of
+/// both their coordinates along `n` ([`rounding_along`]), `at` one of them and the other no
+/// more than about `r` farther out: one at the origin has the other's rounding. A side drawn as
+/// exactly `r` far from the origin is stored a rounding over or under it, and stays either
+/// way. As [`scx_num::tol::least_apart_along`], but where the rounding grows to a sixteenth of `r`
+/// this gives `r` itself, and that one gives `None`.
+fn least(r: f64, n: Vec2, at: Point2) -> f64 {
+    let n = Vec3::new(n.x, n.y, 0.0);
+    let off = 2.0 * rounding_along(n, [at.x.abs() + r, at.y.abs() + r, 0.0]).mm();
+    if off < r / 16.0 { r - off } else { r }
+}
+
+/// Whether the straight side from `a` to `b` is shorter than `r` by more than the rounding of
+/// its ends ([`least`]).
+/// The coordinate test dismisses distant vertices before any interval arithmetic.
+pub(crate) fn shorter(a: Point2, b: Point2, r: f64) -> bool {
+    if (a.x - b.x).abs() > r || (a.y - b.y).abs() > r {
+        return false;
+    }
+    if a == b {
+        return r > 0.0;
+    }
+    let len2 = IP::exact(b).sub(IP::exact(a)).norm2();
+    if greater(len2, Iv::exact(r).sq()) == Verdict::Yes {
+        return false;
+    }
+    // The loose profile reader can ask before checking its inputs.
+    if !len2.0.is_finite() || !r.is_finite() {
+        return a.distance(b) < r;
+    }
+    !at_least(a, b, least(r, b - a, b))
+}
+
+/// Whether the distance from `a` to `b` is at least `r`.
+/// Compare the squares on the input coordinates, before even rounding the differences.
+pub(crate) fn at_least(a: Point2, b: Point2, r: f64) -> bool {
+    let x = Expansion::difference(b.x, a.x);
+    let y = Expansion::difference(b.y, a.y);
+    let r = Expansion::of(r);
+    x.mul(&x).add(&y.mul(&y)).sub(&r.mul(&r)).sign() >= 0
+}
+
+/// Whether `p` is at least `r` from the straight segment `ab`, less the rounding of the
+/// coordinates along the gap ([`least`]). At an interior foot compare the squared cross
+/// product with `r² |b - a|²`, without division.
+pub(crate) fn clear_of_line(p: Point2, a: Point2, b: Point2, r: f64) -> bool {
+    if dot_sign(a, b, p) <= 0 {
+        return at_least(p, a, least(r, p - a, p));
+    }
+    if dot_sign(b, a, p) <= 0 {
+        return at_least(p, b, least(r, p - b, p));
+    }
+    let dx = Expansion::difference(b.x, a.x);
+    let dy = Expansion::difference(b.y, a.y);
+    let x = Expansion::difference(p.x, a.x);
+    let y = Expansion::difference(p.y, a.y);
+    let cross = dx.mul(&y).sub(&dy.mul(&x));
+    let len2 = dx.mul(&dx).add(&dy.mul(&dy));
+    // How far out the line runs along itself adds nothing: the foot is as far out as `p`.
+    let r = Expansion::of(least(r, (b - a).perp(), p));
+    cross.mul(&cross).sub(&len2.mul(&r.mul(&r))).sign() >= 0
 }
 
 /// The sign of `(b - a) x (c - a)`, exactly: positive when `c` is left of the line from `a`

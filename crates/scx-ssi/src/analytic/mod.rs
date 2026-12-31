@@ -278,6 +278,16 @@ pub fn near_rulings(wall: &Surface, se: &Extent2d, plane: &Plane, tol: f64) -> V
     extruded::near::near_rulings(wall, se, plane, tol)
 }
 
+/// The direction of the rulings of `wall` over `se` where it is a net within `tol` mm of an extrusion along
+/// `plane`: the two meet in rulings, or over stretches of them, if at all.
+#[must_use]
+pub fn ruling_along(wall: &Surface, se: &Extent2d, plane: &Plane, tol: f64) -> Option<Vec3> {
+    match wall {
+        Surface::Nurbs(n) => extruded::ruling_along(n, se, plane, tol),
+        _ => None,
+    }
+}
+
 /// How the surfaces meet along a piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Contact {
@@ -1045,12 +1055,39 @@ pub fn intersect_lens(
         ae,
         b,
         be,
-        acc,
+        coincident(res, acc[0], acc[1]),
         res,
         rims,
         lens,
         places,
         beyond,
+        &mut overlap::certified,
+    )
+}
+
+/// [`intersect_lens`] of two exact surfaces over the places their faces state ([`Places::Stated`]), one place
+/// where they come as near as `one`: a check reads that under the resolution, since what stands exactly the
+/// resolution apart is two places (row PF10945), and [`coincident`] never is.
+#[must_use]
+pub fn intersect_within(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    one: Length,
+    res: Resolution,
+) -> Closed<Intersection> {
+    lens_by(
+        a,
+        ae,
+        b,
+        be,
+        one,
+        res,
+        Rims::default(),
+        ThinLens::Touch,
+        Places::Stated,
+        Beyond::untold(),
         &mut overlap::certified,
     )
 }
@@ -1076,7 +1113,7 @@ pub fn intersect_unless_one(
         ae,
         b,
         be,
-        acc,
+        coincident(res, acc[0], acc[1]),
         res,
         Rims::default(),
         ThinLens::Touch,
@@ -1129,7 +1166,7 @@ pub fn intersect_lens_under(
         ae,
         b,
         be,
-        acc,
+        coincident(res, acc[0], acc[1]),
         res,
         rims,
         lens,
@@ -1515,7 +1552,7 @@ fn lens_by(
     ae: &Extent2d,
     b: &Surface,
     be: &Extent2d,
-    acc: [Accuracy; 2],
+    tol: Length,
     res: Resolution,
     rims: Rims,
     lens: ThinLens,
@@ -1523,8 +1560,6 @@ fn lens_by(
     beyond: Beyond<'_>,
     certify: &mut Certify<'_>,
 ) -> Closed<Intersection> {
-    let [acc_a, acc_b] = acc;
-    let tol = coincident(res, acc_a, acc_b);
     // The apple and the lemon of one spindle torus, each a procedural revolution. perf: two
     // definition matches per pair, a spindle view each only for a circle revolution.
     if let Some(x) = spindle::parts(a, ae, b, be, tol.mm()) {
@@ -1632,12 +1667,14 @@ fn lens_by(
         .map(Intersection::swapped),
         // An extrusion along the cylinder's axis, else a revolution about it (row PF2241):
         // each route proves its own reading of the net before it solves, and a net read as
-        // both (a NURBS cylinder on the axis) is an extrusion.
+        // both (a NURBS cylinder on the axis) is an extrusion. Else a screw's sweep about it, a
+        // thread's flank moved off (row PF11534).
         (Surface::Nurbs(n), Surface::Cylinder(c)) => {
             swept::cylinder(n, ae, (b, c), (be, beyond), tol.mm(), res.zone().mm(), true)
                 .or_else(|| {
                     swept::revolution((a, n), ae, (b, c), be, tol.mm(), res.zone().mm(), true)
                 })
+                .or_else(|| screw::net_cylinder(n, ae, (b, c), be, (tol.mm(), true)))
                 .map_or_else(
                     || coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),
                     Closed::Solved,
@@ -1653,6 +1690,7 @@ fn lens_by(
             false,
         )
         .or_else(|| swept::revolution((b, n), be, (a, c), ae, tol.mm(), res.zone().mm(), false))
+        .or_else(|| screw::net_cylinder(n, be, (a, c), ae, (tol.mm(), false)))
         .map_or_else(
             || coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),
             Closed::Solved,

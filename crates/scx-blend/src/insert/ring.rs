@@ -37,6 +37,10 @@ pub(super) fn pay(steps: usize, budget: &mut Budget, stop: &Stop) -> Result<(), 
     look(stop)
 }
 
+/// The steps of a walk of no known end paid for at once, before they are made: the stop is asked between
+/// two such.
+pub(super) const BLOCK: usize = 128;
+
 /// Looks whether to stop, at a place of a walk already paid for.
 pub(super) fn look(stop: &Stop) -> Result<(), InsertError> {
     #[cfg(test)]

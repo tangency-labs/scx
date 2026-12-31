@@ -79,6 +79,7 @@ pub fn prism(
     } else {
         (end, start)
     };
+    crate::stands_at(&united.pieces, frame, [lo, hi], cx)?;
     let place = Placement::of(frame);
     let mut asm = Assembly::new(doc)?;
     let mut solids = Vec::with_capacity(regions.len());
@@ -276,6 +277,10 @@ fn meet(a: &Region, b: &Region) -> Result<bool, MakeError> {
         .map(segments)
         .collect();
     match Region::new(segments(a.outer()), holes, a.resolution()) {
+        // held apart by the rounding of their numbers alone, which no body of the two is asked about
+        Ok(both) if both.told_by_rounding() > a.told_by_rounding() + b.told_by_rounding() => {
+            return Ok(true);
+        }
         Err(PlanarError::Crossing { .. } | PlanarError::Touching { .. }) => return Ok(true),
         Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) | Ok(_) => {}
         Err(e) => return Err(MakeError::Unsupported(Unsupported::Profile(e))),

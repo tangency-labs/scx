@@ -28,10 +28,10 @@
 //! extents cut it, never the point on the generator ([`Heights::stands`]). Where that is not
 //! proved the answer keeps the contact, or the pair is the general method's. Past a range's end the
 //! stretch may run on while the generator stays within `room`: no farther than a departure
-//! at the tangent angle (2 degrees) would, `room / sin 2deg`, or any length where the range is
-//! in the plane as stored and the generator is proved off it past the end ([`leaves`], PF7486:
-//! the range ends at its knot, however slowly the generator leaves), else the pair is the
-//! general method's. Each range is the coincident
+//! at the tangent angle (2 degrees) would, `room / sin 2deg`, or any length where the
+//! generator is proved on one side of the plane past it ([`Heights::ends`],
+//! PF7486, PF12662: the range ends at its knot, however slowly the generator leaves), else the pair
+//! is the general method's. Each range is the coincident
 //! pieces of the range swept over the extent and cut to the plane's (the in-plane answer's
 //! [`region`]); each point is the directrix cut to the plane's extent and the sweep's, a
 //! point where that is no longer than the tolerance and the point is within it of all the line
@@ -40,7 +40,7 @@
 //!
 //! | pin | here |
 //! |---|---|
-//! | the solver's ranges, `extended_ranges` and `past_end` (a span certified in the plane at the working precision, the departure past it certified by a Bernstein bound, else declined) | the search's `Along` stretches, cut to the whole spans whose control points are within `room` (the in-plane answer's bar, the tolerance, where the pin's is the working precision); the stretch past a range end no longer than `room / sin 2deg` (a departure steeper than the tangent angle), or certified on the stored heights ([`leaves`]), else declined: the departure certificate, and the departure zone's point solutions are inside the stretch |
+//! | the solver's ranges, `extended_ranges` and `past_end` (a span certified in the plane at the working precision, the departure past it certified by a Bernstein bound, else declined) | the search's `Along` stretches, cut to the whole spans whose control points are within `room` (the in-plane answer's bar, the tolerance, where the pin's is the working precision); the stretch past a range end no longer than `room / sin 2deg` (a departure steeper than the tangent angle), or proved on one side of the plane ([`Heights::ends`]), else declined: the departure certificate, and the departure zone's point solutions are inside the stretch |
 //! | `range_piece`, `monotone_region`, `slab_region`, `close_ring`, `merged_corner`, `directrix`, `segment` (the region's boundary curves, from the monotone sweep's copies and sides or the slab's cut polygon, vertices merged within their bounds) | [`region`]'s pieces: each a convex polygon in both uv, the boolean taking a coincident region's boundary from its lying edges, but for a range's end at a crease inside the sweep's extent, where no edge lies: its directrix is a curve of the answer, as the pin's `RegionBoundary` (PF1075); the polygons' sides at the range ends are the end directrices cut to the extents exactly, the sides along `u` the copies at `v0` and `v1`, so the boundary is the pin's without a merge. A folded range (no monotone `mu`) is its pieces, overlapping where it folds, where the pin needs the slab's certificate |
 //! | a point solution whose directrix `mu` lies within a region's `[alpha, beta]` declines | the same: a directrix met by a range (the search for `mu (G - G(t)) = 0` over it, to the tolerance) declines (Open: the region would hold a crossing curve) |
 //! | `create_directrix_from_point` trimmed by `trim_plane_line_to_plane_domain`, `length < tol` made a degenerate (touching) line | the line `G(t) + v E` cut to the plane's extent and to `[v0, v1]` (both exact); no longer than the tolerance: an [`IntersectionPoint`] |
@@ -67,7 +67,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::bezier::{Hb, spans};
 use scx_surface::Plane;
-use scx_surface::parting::{self, height, parts, point, rounding};
+use scx_surface::parting::{self, height, point, rounding};
 
 use super::super::section::Order;
 use super::super::{Contact, Intersection, IntersectionCurve, IntersectionPoint};
@@ -162,28 +162,23 @@ pub(super) fn parallel(
     // the search to answer, and are in it all the same: no one ruling, the nearest, stands for them
     // (PF9176: a tool's flat side 8e-10 beside the block's, whose nearest ruling was past the block's
     // face, read as nothing met).
-    let (mut flat, mut other) = (Vec::new(), false);
+    let (mut flat, mut beside) = (Vec::new(), Vec::new());
     for &[a, b] in &close {
         if zeros.iter().any(|z| z.start() <= b && a <= z.end()) {
             continue;
         }
         if lying(sweep, n, p0, room, [a, b])?.is_empty() {
-            other = true;
+            beside.push([a, b]);
         } else {
             flat.push(Zero::Along(Extent1d::new(a, b)?));
         }
     }
     if !flat.is_empty() {
-        // Beside a range the places nearest the plane are not looked for below: the general method's.
-        if other {
-            return None;
-        }
         zeros.extend(flat);
         zeros.sort_by(|x, y| x.start().total_cmp(&y.start()));
     }
 
     // The ranges in the plane, and the points where the generator meets it.
-    let spill = at.spill();
     let mut ranges: Vec<[f64; 2]> = Vec::new();
     let mut touches: Vec<Met> = Vec::new();
     let mut roots: Vec<Found> = Vec::new();
@@ -196,40 +191,49 @@ pub(super) fn parallel(
             Zero::At(t) => roots.push(Found::at(t)),
             Zero::Near(t) => touches.push(Met::at(t)),
             Zero::Along(e) => {
-                let runs = lying(sweep, n, p0, room, [e.min(), e.max()])?;
+                let mut runs = lying(sweep, n, p0, room, [e.min(), e.max()])?;
+                // Whole spans proved no longer than the tolerance are one place of the generator, no
+                // strip of the plane: the generator meets the plane there, or comes by it, on one
+                // ruling. As a strip each of its two ends gave one, within the tolerance of each
+                // other (two knots 3e-6 apart on a smooth wall the plane passes between).
+                runs.retain(|&[a, b]| !at.short(a, b));
                 if runs.is_empty() {
                     slopes.push(e);
                     continue;
                 }
-                // Past a range's end the generator stays within the tolerance of the plane
-                // only for as long as a departure steeper than the tangent angle would, or
-                // the range is in the plane as stored and the generator is proved off it past
-                // the end, however slowly it leaves ([`leaves`], PF7486). Any other departure
-                // (or a stretch between ranges not certified) is the general method's, as
-                // the pin's departure certificate.
-                let mut ends = vec![e.min()];
-                for r in &runs {
-                    ends.extend(r);
-                }
-                ends.push(e.max());
-                let count = runs.len();
-                for (i, gap) in ends.chunks(2).enumerate() {
-                    let [x, y] = *gap else { return None };
-                    if (curve.point(y) - curve.point(x)).length() <= spill {
-                        continue;
-                    }
-                    let range = match i {
-                        0 if x > u0 => runs.first()?,
-                        i if i == count && y < u1 => runs.last()?,
-                        _ => return None,
-                    };
-                    if !leaves(sweep, n, p0, room, *range, [x, y]) {
-                        return None;
-                    }
+                // Past a range's end the generator may stay within the tolerance of the plane; any other
+                // way on than [`Heights::ends`] tells (or a stretch between two ranges) is the general
+                // method's, as the pin's departure certificate.
+                let (&[a, _], &[_, b]) = (runs.first()?, runs.last()?);
+                let apart = runs.windows(2).any(|w| match w {
+                    [x, y] => (curve.point(y[0]) - curve.point(x[1])).length() > at.spill(),
+                    _ => false,
+                });
+                if apart
+                    || !at.ends(a, [e.min(), a], &mut budget)
+                    || !at.ends(b, [b, e.max()], &mut budget)
+                {
+                    return None;
                 }
                 ranges.extend(runs);
                 held.push([e.min(), e.max()]);
             }
+        }
+    }
+    // The ranges and their ends stand as told above. One question is left at the seam of a closed wall,
+    // where no line is given for a range's end, the seam being the edge there: a range that ends at it
+    // off the plane, on a wall not read as level there, is the general method's. It may end there by the
+    // cut alone. How the wall goes on past the seam is not told by this ([`LEVEL_SINE`]).
+    let at_start = ranges.iter().any(|r| r[0] <= u0);
+    let at_end = ranges.iter().any(|r| r[1] >= u1);
+    if at.closed() && at_start != at_end {
+        let (seam, into) = if at_start {
+            (u0, Approach::Above)
+        } else {
+            (u1, Approach::Below)
+        };
+        if at.place([seam, seam]).side().is_some() && !level_at(&curve, seam, into, n) {
+            return None;
         }
     }
     let told = at.told((roots, touches), slopes, &ranges, |e| {
@@ -241,14 +245,11 @@ pub(super) fn parallel(
         Some(_) => Err(Left::Unread),
     });
     // The search answers where the generator may be on the plane, not every place it passes within the
-    // tolerance of: those are where its height is least.
+    // tolerance of: those are where its height is least. The stretches about the ranges are told.
     // perf: the generator's turns once more, over the stretches not proved past the tolerance.
     let told = told.and_then(|sols| {
-        if !ranges.is_empty() {
-            return Ok(sols);
-        }
         let mut near = Vec::new();
-        for [a, b] in close {
+        for [a, b] in if ranges.is_empty() { close } else { beside } {
             let over = Extent1d::new(a, b).ok_or(Left::Unread)?;
             near.extend(at.least(&at.turns(over, &mut budget)?)?);
         }
@@ -283,7 +284,15 @@ pub(super) fn parallel(
                     &stop,
                 )
                 .ok()?;
-            if !met.is_empty() {
+            // The end of a closed wall is the place a strip starts at through its seam, and the line
+            // there bounds the strip as one at a knot does.
+            let seam = at.closed()
+                && ((m.t <= u0 && b >= u1) || (m.t >= u1 && a <= u0))
+                && met.iter().all(|z| {
+                    let end = if m.t <= u0 { u1 } else { u0 };
+                    at.short(z.start().min(end), z.end().max(end))
+                });
+            if !met.is_empty() && !seam {
                 return None;
             }
         }
@@ -545,6 +554,20 @@ impl Found {
     }
 }
 
+/// The sine of the angle to the plane up to which a wall is read as level at its seam: far over the
+/// rounding of its control points' differences, and the working precision the pin reads a span in the
+/// plane to. It chooses who answers a range that ends there, no more: it bounds neither the range nor the
+/// wall past the seam.
+const LEVEL_SINE: f64 = 1e-12;
+
+/// Whether `curve` runs level with the plane of unit normal `n` at `t`, by its first derivative on the side
+/// `into`. One that stands still there has no direction and is not told level.
+fn level_at(curve: &Curve, t: f64, into: Approach, n: Vec3) -> bool {
+    let [way] = curve.jet::<1>(t, into).d;
+    let speed = way.length();
+    speed > 0.0 && way.dot(n).abs() <= LEVEL_SINE * speed
+}
+
 /// A place where the generator's height may turn, or an end of the stretch looked at: a
 /// parameter, or a stretch over which it is flat.
 struct Place {
@@ -655,6 +678,30 @@ impl Heights<'_> {
     /// the tangent angle.
     fn spill(&self) -> f64 {
         self.room / TANGENT_SINE
+    }
+
+    /// Whether a range in the plane ends at its knot `end`, where `past` is the stretch within the
+    /// search's tolerance that goes on from it: no longer than a departure at the tangent angle would
+    /// be ([`Self::spill`]), or proved on one side of the plane, however slowly it leaves, past what is
+    /// at the plane to rounding beside the knot (PF7486; a plane a part of the tolerance off a flat
+    /// side, PF12662). The first is the distance of the stretch's two ends: it does not bound the travel
+    /// of a curve that comes back.
+    fn ends(&self, end: f64, past: [f64; 2], budget: &mut Budget) -> bool {
+        let [x, y] = past;
+        if (self.curve.point(y) - self.curve.point(x)).length() <= self.spill() {
+            return true;
+        }
+        let Some(Ok(mut places)) = Extent1d::new(x, y).map(|e| self.turns(e, budget)) else {
+            return false;
+        };
+        if y == end {
+            places.reverse();
+        }
+        let mut sides = places.iter().map(Place::side).skip_while(Option::is_none);
+        let Some(Some(side)) = sides.next() else {
+            return false;
+        };
+        sides.all(|s| s == Some(side))
     }
 
     /// The wall's own end, for a stretch `over` from there on longer than the tolerance whose every
@@ -1724,44 +1771,6 @@ fn level(
     };
     let (inside, beyond) = (read(flat)?, read(next)?);
     (inside.within(1.0, off) && !beyond.within(1.0, off)).then(|| beyond.reach(off))
-}
-
-/// Whether the generator of `sweep`, in the plane `(n, p0)` as stored over the whole spans of
-/// `range`, is off it all over `past`, the stretch from that range's end to where it stands
-/// farther than the tolerance: the pin's departure certificate (`past_end`), read off the
-/// Bézier heights of the spans that meet `past`. The spans of `range` have every height within
-/// the rounding of the coordinates ([`rounding`], no more than `room`; the pin's
-/// `certify_in_plane` takes 1e-12 of the size). Past the knot the generator is within that over
-/// one stretch from the knot, and of one strict sign over all the rest of those spans
-/// ([`parts`]): it meets the plane nowhere past that stretch. How slowly it leaves does not
-/// matter: a cubic that leaves with equal curvature is within 1e-5 of the plane for hundredths
-/// of its length, and on it nowhere there.
-fn leaves(
-    sweep: &Sweep<'_>,
-    n: Vec3,
-    p0: Point3,
-    room: f64,
-    range: [f64; 2],
-    past: [f64; 2],
-) -> bool {
-    let c = sweep.generator;
-    let Some((all, off)) = heights(c, n, p0, room) else {
-        return false;
-    };
-    let back = past[1] <= range[0];
-    let over = |[a, b]: [f64; 2]| -> Option<Vec<parting::Heights>> {
-        all.iter()
-            .filter(|(s, t, _)| *s < b && *t > a)
-            .map(|(_, _, net)| parting::Heights::new(net, back))
-            .collect()
-    };
-    let (Some(inside), Some(mut beyond)) = (over(range), over(past)) else {
-        return false;
-    };
-    if back {
-        beyond.reverse();
-    }
-    !inside.is_empty() && inside.iter().all(|h| h.within(1.0, off)) && parts(&beyond, off).is_some()
 }
 
 /// The least and the greatest height over the plane `(n, p0)` of the control points of the spans

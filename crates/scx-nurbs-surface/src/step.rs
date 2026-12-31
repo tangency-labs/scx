@@ -1,6 +1,9 @@
 // Written for solidcorex (88 "PF655 as built", the joints of a continued base). Apache-2.0.
 //! Whether a partial steps across a knot line ([`scx_nurbs::step`]).
 
+use scx_num::jet::SurfaceJet;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 use scx_nurbs::step::Held;
 
 use crate::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
@@ -98,6 +101,184 @@ impl<const D: usize> NurbsSurface<D> {
             || self
                 .weights()
                 .is_some_and(|w| any(1, &|i, j| w.get(i, j).copied(), largest(w.points())))
+    }
+}
+
+/// What [`NurbsSurface::level_lines`] reads once of the whole net.
+struct Sizes {
+    held: Option<Held>,
+    points: f64,
+    /// The weights' least and largest.
+    weights: Option<(f64, f64)>,
+}
+
+impl NurbsSurface<3> {
+    /// Of `lines`, knots of `axis` across which the second partial steps ([`Self::steps`]),
+    /// those where no step of the first partial of the surface moved along its normal is seen.
+    /// That partial is `S_u + d N_u`, and `N_u` steps only where the second partial steps along
+    /// the normal, so such a line is no crease of it where `S_u` holds and the step of `S_uu`
+    /// lies in the tangent plane. The arcs of one ellipse meet so at its axes: their speeds turn
+    /// there, their curvature does not.
+    ///
+    /// **Seen, not proved.** Each line is read at `2 q + 1` places of each span of it, `q` the
+    /// other degree, against the rounding there ([`scx_nurbs::step`]). The normal of a rational
+    /// net is no polynomial of a known degree, and a step that is small at all of these places
+    /// may be larger between them. So this chooses how a fit is made, and is never a premise of a
+    /// bound: the fit is held by its own certificate.
+    ///
+    /// A surface run on ruled ([`Self::extended_over`]) is read on the one it runs on from; a
+    /// line at its old ends or beyond them is not given. Nor is one that cannot be read.
+    ///
+    /// `spend` is asked before each look: one for each of `lines`, the net's size once, at the
+    /// first of them inside it, then two a place.
+    ///
+    /// # Errors
+    ///
+    /// Those of `spend`.
+    pub fn level_lines<E>(
+        &self,
+        axis: ParamAxis,
+        lines: &[f64],
+        spend: &mut impl FnMut(u64) -> core::result::Result<(), E>,
+    ) -> core::result::Result<Vec<f64>, E> {
+        let net = self.ruled_from().map_or(self, |from| &*from.own);
+        let (lo, hi) = net.knot_vector(axis).ends();
+        let mut sizes = None;
+        let mut level = Vec::new();
+        for &t in lines {
+            spend(1)?;
+            if !(lo < t && t < hi) {
+                continue;
+            }
+            let sizes = if let Some(read) = &sizes {
+                read
+            } else {
+                spend(net.points().points().len() as u64)?;
+                sizes.insert(net.sizes(other(axis)))
+            };
+            if !net.normal_part_steps(axis, t, sizes, spend)? {
+                level.push(t);
+            }
+        }
+        Ok(level)
+    }
+
+    /// What [`Self::level_lines`] reads of the whole net, `along` the direction of its lines.
+    fn sizes(&self, along: ParamAxis) -> Sizes {
+        let knots = self.knot_vector(along);
+        Sizes {
+            held: (0..knots.point_count())
+                .map(|j| knots.held(j))
+                .reduce(Held::wider),
+            points: largest(
+                self.weighted_points()
+                    .unwrap_or_else(|| self.points())
+                    .points()
+                    .iter()
+                    .flatten(),
+            ),
+            weights: self.weights().map(|w| {
+                let least = w.points().iter().fold(f64::INFINITY, |m, &x| m.min(x));
+                (least, largest(w.points()))
+            }),
+        }
+    }
+
+    /// Whether a step is seen on the line `axis = t` of the net's own
+    /// ([`Self::level_lines`]), or the line cannot be read.
+    fn normal_part_steps<E>(
+        &self,
+        axis: ParamAxis,
+        t: f64,
+        sizes: &Sizes,
+        spend: &mut impl FnMut(u64) -> core::result::Result<(), E>,
+    ) -> core::result::Result<bool, E> {
+        let Ok(Some(across)) = self.knot_vector(axis).across::<2>(t) else {
+            return Ok(true);
+        };
+        let across_axis = other(axis);
+        // the rounding of the homogeneous points' partials of order 1 and 2, and the weights'
+        let rounds = [1, 2].map(|r| across.rounding(r, sizes.points, sizes.held));
+        let (least, most) = sizes.weights.unwrap_or((1.0, 0.0));
+        let [w1, w2] = [1, 2].map(|r| across.rounding(r, most, sizes.held));
+        // the most the weights' first partial is on either side: `2 p / h` of the largest
+        let ks = self.knots(axis);
+        let (from, to) = (
+            ks.partition_point(|&k| k < t),
+            ks.partition_point(|&k| k <= t),
+        );
+        let beside = [from.checked_sub(1).and_then(|i| ks.get(i)), ks.get(to)];
+        let h = (beside.into_iter().flatten()).fold(f64::INFINITY, |m, k| m.min((k - t).abs()));
+        #[allow(clippy::cast_precision_loss)] // a degree
+        let steepest = 2.0 * self.degree(axis) as f64 / h * most;
+        let places = 2 * self.degree(across_axis) + 1;
+        for span in self.knots(across_axis).windows(2) {
+            let &[a, b] = span else { continue };
+            if a >= b {
+                continue;
+            }
+            for k in 0..places {
+                spend(2)?;
+                #[allow(clippy::cast_precision_loss)] // at most twice a degree
+                let s = a + (b - a) * ((k as f64 + 0.5) / places as f64);
+                let at = match axis {
+                    ParamAxis::U => [t, s],
+                    ParamAxis::V => [s, t],
+                };
+                let read = |side| {
+                    let sides = match axis {
+                        ParamAxis::U => [side, Approach::Above],
+                        ParamAxis::V => [Approach::Above, side],
+                    };
+                    self.jet::<2>(at, sides)
+                };
+                let (Ok(below), Ok(above)) = (read(Approach::Below), read(Approach::Above)) else {
+                    return Ok(true);
+                };
+                let partial = |j: &SurfaceJet<[f64; 3], 2>, r: usize| {
+                    let p = match axis {
+                        ParamAxis::U => j.get(r, 0),
+                        ParamAxis::V => j.get(0, r),
+                    };
+                    p.map_or(Vec3::new(f64::NAN, 0.0, 0.0), |[x, y, z]| {
+                        Vec3::new(x, y, z)
+                    })
+                };
+                let reach = partial(&below, 0).length();
+                let speed = partial(&below, 1).length().max(partial(&above, 1).length());
+                // `S_u = (A_u - w_u S) / w` and `S_uu = (A_uu - 2 w_u S_u - w_uu S) / w`
+                let first = (rounds[0] + reach * w1) / least;
+                let second =
+                    (rounds[1] + reach * w2 + 2.0 * (w1 * speed + steepest * first)) / least;
+                // a step that is no number is one
+                let holds = |step: f64, rounding: f64| step <= rounding;
+                let turn = (partial(&above, 1) - partial(&below, 1)).length();
+                if !holds(turn, first) {
+                    return Ok(true);
+                }
+                let way = match across_axis {
+                    ParamAxis::U => below.get(1, 0),
+                    ParamAxis::V => below.get(0, 1),
+                };
+                let way = way.map_or(Vec3::ZERO, |[x, y, z]| Vec3::new(x, y, z));
+                let Some(n) = partial(&below, 1).cross(way).normalized() else {
+                    return Ok(true);
+                };
+                let bend = (partial(&above, 2) - partial(&below, 2)).dot(*n).abs();
+                if !holds(bend, second) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// The direction across `axis`.
+const fn other(axis: ParamAxis) -> ParamAxis {
+    match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
     }
 }
 
@@ -390,6 +571,90 @@ mod tests {
             for t in [0.0, 1.0] {
                 assert!(!on.steps::<3>(axis, t).unwrap(), "{axis:?} {t}");
             }
+        }
+    }
+
+    /// The arcs of an ellipse's wall meet at its axes with their speeds turning (the second
+    /// partial steps along the wall) and one curvature: the wall moved along its normal has no
+    /// crease there. A straight run into an arc has one: the curvature steps.
+    #[test]
+    fn a_wall_moved_along_its_normal_creases_only_where_its_curvature_steps() {
+        let wall = |axis: ParamAxis, knots: Vec<f64>, section: &[[f64; 3]]| {
+            let along = KnotVector::new(2, knots).unwrap();
+            let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let n = section.len();
+            let (mut points, mut weights) = (Vec::new(), Vec::new());
+            for k in 0..2 * n {
+                let (i, j) = match axis {
+                    ParamAxis::U => (k / 2, k % 2),
+                    ParamAxis::V => (k % n, k / n),
+                };
+                let [x, y, w] = section[i];
+                points.push([x, y, 36.0 * [0.0, 1.0][j]]);
+                weights.push(w);
+            }
+            let (u, v, rows, cols) = match axis {
+                ParamAxis::U => (along, across, n, 2),
+                ParamAxis::V => (across, along, 2, n),
+            };
+            let net = Net::new(rows, cols, points).unwrap();
+            let weights = Net::new(rows, cols, weights).unwrap();
+            NurbsSurface::new(u, v, net, Some(weights)).unwrap()
+        };
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let (a, b) = (17.0, 14.0);
+        let ellipse = [
+            [a, 0.0, 1.0],
+            [a, b, h],
+            [0.0, b, 1.0],
+            [-a, b, h],
+            [-a, 0.0, 1.0],
+            [-a, -b, h],
+            [0.0, -b, 1.0],
+            [a, -b, h],
+            [a, 0.0, 1.0],
+        ];
+        let quarters = vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0, 2.0];
+        // a line of `10 h` into a quarter circle of 5, the first partials at the joint equal
+        let run = [
+            [-10.0 * h, 0.0, 1.0],
+            [-5.0 * h, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [5.0, 0.0, h],
+            [5.0, 5.0, 1.0],
+        ];
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let post = wall(axis, quarters.clone(), &ellipse);
+            let axes = [0.5, 1.0, 1.5];
+            for t in axes {
+                assert!(post.steps::<2>(axis, t).unwrap(), "{axis:?} {t}");
+            }
+            // each line, the net's 18 points once, and 3 places of the one span of each line from
+            // both sides
+            let mut spent = 0;
+            let mut spend = |n| {
+                spent += n;
+                Ok::<_, ()>(())
+            };
+            assert_eq!(post.level_lines(axis, &axes, &mut spend).unwrap(), axes);
+            assert_eq!(spent, 3 + 18 + 3 * 3 * 2);
+            assert!(post.level_lines(axis, &axes, &mut |_| Err(())).is_err());
+            // a line outside the net, or on none of its knots, is asked for before it is looked at
+            for (stray, net) in [(9.0, 0), (0.3, 18)] {
+                let mut left = 100 + net;
+                let mut short = |n| {
+                    left = u64::checked_sub(left, n).ok_or(())?;
+                    Ok::<_, ()>(())
+                };
+                let many = post.level_lines(axis, &[stray; 101], &mut short);
+                assert!(many.is_err(), "{stray}");
+                assert_eq!(left, 0, "{stray}");
+            }
+            let knots = vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+            let bend = wall(axis, knots, &run);
+            assert!(bend.steps::<2>(axis, 0.5).unwrap(), "{axis:?}");
+            let seen = bend.level_lines(axis, &[0.5], &mut |_| Ok::<_, ()>(()));
+            assert!(seen.unwrap().is_empty(), "{axis:?}");
         }
     }
 }

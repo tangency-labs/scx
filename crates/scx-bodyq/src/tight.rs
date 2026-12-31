@@ -235,7 +235,7 @@ fn proved_at(face: Face<'_>, dir: Vec3, at: Point2) -> f64 {
 /// control points, which those are only near ([`NurbsCurve::numerators_off`]). About a rounding of
 /// the points, but for weights so small that their numerators have lost their last places. 0 for
 /// any other curve.
-fn stored_off(curve: &Curve, iv: Extent1d) -> f64 {
+pub(crate) fn stored_off(curve: &Curve, iv: Extent1d) -> f64 {
     match curve {
         Curve::Nurbs(n) if n.is_rational() => n.numerators_off(iv.min(), iv.max()),
         _ => 0.0,
@@ -254,7 +254,7 @@ fn face_off(face: Face<'_>) -> Option<f64> {
 /// normal too (a drafted wall, an offset, an image under a volume map, a meridian section): how
 /// much further those lie apart is not bounded here. 0 for any other surface; a blend is its net,
 /// read as any NURBS surface is.
-fn carried_off(surface: &Surface) -> Option<f64> {
+pub(crate) fn carried_off(surface: &Surface) -> Option<f64> {
     let Surface::Procedural(p) = surface else {
         return Some(0.0);
     };

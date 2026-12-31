@@ -549,7 +549,9 @@ and what depends on them: a source, an `include_str!` data file and a build scri
 (cargo's own file lists tie each file to its crate). A deleted or renamed file marks its directory.
 The writer (main) records the tree at once and lists the files it marked in `.warm-pending`;
 `cargo xtask warm-target seal` clears the list once the build and tests passed, so a failed main run
-leaves its files marked for the next. A missing or unreadable index, another toolchain (`rustc -vV`,
+leaves its files marked for the next. Cargo keeps the artefacts of each crate version apart, so after a
+release the disk still holds the older version's, built from older files: `.warm-version` names the
+version the index speaks for, and a tree of another version has every file marked. A missing or unreadable index, another toolchain (`rustc -vV`,
 `cargo --version`) or profile variable, or a disk over 85% full empties it for a clean build: never a
 failure. The unit test of `warm_target.rs` runs the cycle on a small crate (unchanged tree,
 `include_str!` file, build script input, deleted test file, other toolchain, damaged index).

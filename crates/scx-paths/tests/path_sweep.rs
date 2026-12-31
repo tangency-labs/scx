@@ -14,7 +14,7 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI};
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, ShellRecord};
 use scx_make::{
     MakeError, Orientation, PathFrame, Rail, RailFit, Rails, Refusal, Shape, Unsupported,
 };
@@ -1030,6 +1030,41 @@ fn a_closed_planar_spline_closes_on_itself() {
     let (b, _, _) = sweep(&square, &start, &path, Shape::PLAIN).unwrap();
     near(volume(&b), length, 1e-3, "square tube");
     assert_eq!(b.faces().count(), 4, "four walls, no caps");
+}
+
+/// The tube's walls alone, a closed sheet, look out of it (`PF11954`), whichever way its profile
+/// is drawn: with the region behind its faces filled they enclose it.
+#[test]
+fn a_closed_tube_s_walls_look_outward() {
+    let fit = vec![
+        p3(0.0, 0.0, 0.0),
+        p3(10.0, 0.0, 0.0),
+        p3(10.0, 10.0, 0.0),
+        p3(0.0, 10.0, 0.0),
+        p3(0.0, 0.0, 0.0),
+    ];
+    let (path, start) = ring(fit);
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let circle = vec![Segment::circle(Point2::ORIGIN, 0.5, sense)];
+        let chain = Polycurve::new(circle, doc().resolution()).unwrap();
+        let sheet = run(|cx| {
+            let plain = PathFrame::Shaped(Shape::PLAIN);
+            let budget = &mut Budget::unlimited();
+            sweep_point_path_open(&chain, &start, &path, &plain, cx, budget)
+                .unwrap()
+                .body
+        });
+        let outside = sheet.shells().next().unwrap().id();
+        let faces: Vec<_> = sheet.faces().map(scx_brep::Face::id).collect();
+        let mut draft = sheet.edit();
+        let region = draft.add_region(true).unwrap();
+        let within = draft.add_shell(ShellRecord::new(region)).unwrap();
+        for f in faces {
+            draft.edit_face(f, |f| f.sides = [outside, within]);
+        }
+        assert_eq!(draft.shells_enclose(&[within]).as_slice(), [Some(true)]);
+        draft.finish(&doc()).unwrap();
+    }
 }
 
 /// Round a loop that does not lie in a plane, and has no mirror, the frame comes back turned

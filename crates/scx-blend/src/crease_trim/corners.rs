@@ -230,6 +230,7 @@ pub(crate) fn corners_trim(
         };
         offs.extend(r.off.map(|off| (*f, off)));
         made.push(MadeFace {
+            wedge: None,
             face: *f,
             edge: r.edge,
             chain: r.chain,

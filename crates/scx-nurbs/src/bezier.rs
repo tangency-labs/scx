@@ -253,10 +253,25 @@ pub type HomogeneousSpan<const D: usize> = Vec<([f64; D], f64)>;
 /// clamped, or a knot insertion refused.
 #[must_use]
 pub fn bezier_spans<const D: usize>(c: &NurbsCurve<D>) -> Option<Vec<HomogeneousSpan<D>>> {
+    let Ok(spans) = bezier_spans_paid(c, &mut |_| Ok::<_, core::convert::Infallible>(()));
+    spans
+}
+
+/// [`bezier_spans`], asking `pay` first for the stored knots and control points, and then before each
+/// knot it raises for the `degree + 1` points about it.
+///
+/// # Errors
+///
+/// What `pay` answers, at once.
+pub fn bezier_spans_paid<const D: usize, E>(
+    c: &NurbsCurve<D>,
+    pay: &mut dyn FnMut(usize) -> core::result::Result<(), E>,
+) -> core::result::Result<Option<Vec<HomogeneousSpan<D>>>, E> {
     let degree = c.degree();
     if degree == 0 || !c.knot_vector().is_clamped() {
-        return None;
+        return Ok(None);
     }
+    pay(c.knots().len() + c.points().len())?;
     let (lo, hi) = (c.domain().min(), c.domain().max());
     let raised: Vec<(f64, usize)> = c
         .knot_vector()
@@ -264,7 +279,7 @@ pub fn bezier_spans<const D: usize>(c: &NurbsCurve<D>) -> Option<Vec<Homogeneous
         .filter(|&(k, mult)| k > lo && k < hi && mult < degree)
         .map(|(k, _)| (k, degree))
         .collect();
-    c.runs_raised(&raised)
+    c.runs_raised(&raised, pay)
 }
 
 #[cfg(test)]

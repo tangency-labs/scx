@@ -115,7 +115,7 @@ pub struct Clearance {
     /// (a curved face's boundary point, its foot being off it) the value is an upper bound of
     /// the place's value on the side asked for: the bound itself on that side, and 0 on the
     /// other, where the place is known to be but not how deep. So a place is never shown lower
-    /// than it is, and a Broken from it is sound (t2 zzFW).
+    /// than it is, and a Broken from it is sound.
     pub least: Option<(f64, Point3)>,
     /// How many cells of the surface were compared with the body.
     pub cells: usize,
@@ -589,7 +589,7 @@ impl<'a> Work<'a> {
     /// least of the faces while such a face may be nearer: [`closest_to_points`]'s `exact`) is
     /// taken on the side asked for, where it can only make the place look farther; on the other
     /// side it is no bound of the depth, and the place counts 0, the most it can be there: the
-    /// side alone breaks a request that allows no depth (t2 zzFW).
+    /// side alone breaks a request that allows no depth.
     fn measured(&mut self, points: &[Vec3]) -> Result<Vec<Option<f64>>, ClearanceError> {
         let faces: Vec<FaceId> = self.body.faces().map(scx_brep::Face::id).collect();
         let at: Vec<Point3> = points.iter().map(|&p| self.target.origin + p).collect();

@@ -337,6 +337,8 @@ pub fn blended_revolve(
     cx: &mut Cx<'_>,
 ) -> Result<Made<BlendedRevolveFaces>, MakeError> {
     cx.stop.check()?;
+    from.stands_unrounded()?;
+    to.stands_unrounded()?;
     if !(angle > 0.0 && angle < TAU) {
         return Err(MakeError::Refused(Refusal::Turn {
             from: 0.0,

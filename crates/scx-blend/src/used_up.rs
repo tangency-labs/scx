@@ -54,7 +54,7 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Done, carried, marked};
+use scx_brep::op::{Cx, Done, Report, carried, marked};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, RegionId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -1023,7 +1023,7 @@ pub(crate) fn build(
         .ok_or_else(|| failed(CreaseError::NoRound))?;
     let cut = boolean(body, &piece, BooleanOp::Subtract, cx)
         .map_err(|e| failed(CreaseError::Boolean(e)))?;
-    let mut work = found.work + budget.used() + within.report.work + cut.report.work;
+    let work = found.work + budget.used() + within.report.work + cut.report.work;
     let faces: BTreeSet<FaceId> = bands.iter().flat_map(|b| made_from(&cut, *b)).collect();
     let definition = found
         .blend
@@ -1032,9 +1032,10 @@ pub(crate) fn build(
     if faces.is_empty() {
         return Err(failed(CreaseError::NoRound));
     }
-    let mut made: Vec<MadeFace> = faces
+    let made: Vec<MadeFace> = faces
         .into_iter()
         .map(|face| MadeFace {
+            wedge: None,
             face,
             edge,
             chain: 0,
@@ -1042,19 +1043,53 @@ pub(crate) fn build(
             blend: MadeBlend::Rolled(definition.clone()),
         })
         .collect();
-    let mut changes = operand_origins(cut.changes, |e| match e {
+    let changes = operand_origins(cut.changes, |e| match e {
         Entity::Face(f) if bands.contains(&f) => vec![Origin::Edge(edge)],
         _ => vec![Origin::Free],
     });
+    let done = Done::new(
+        cut.body,
+        changes,
+        Report::new(cut.report.warnings, Vec::new(), Vec::new(), work),
+    );
+    with_the_rest(
+        Blended::new(done, made, Vec::new()),
+        asks,
+        &BTreeSet::from([edge]),
+        cx,
+        rest,
+    )
+}
+
+/// `first`, the blend of the edges `taken` of `asks`, with the other picks blended on its body by `rest`,
+/// each still under its own ask.
+///
+/// # Errors
+///
+/// Those of `rest`.
+pub(crate) fn with_the_rest(
+    first: Blended,
+    asks: &[BlendAsk],
+    taken: &BTreeSet<EdgeId>,
+    cx: &mut Cx<'_>,
+    rest: impl FnOnce(&Brep, &[BlendAsk], &mut Cx<'_>) -> Result<Blended, InsertError>,
+) -> Result<Blended, InsertError> {
+    let Blended { done, mut made, .. } = first;
+    let (mut changes, mut work) = (done.changes, done.report.work);
     // what the cut says of its result, then what the other picks' blend says of its own: that
     // edits the cut's body, so what it names keeps its identity
-    let mut said = cut.report.warnings;
-    let mut out = cut.body;
+    let mut said = done.report.warnings;
+    let mut out = done.body;
     // the other picks, each still under its own ask
     let mut places = Vec::new();
     let mut left = Vec::new();
     for (i, a) in asks.iter().enumerate() {
-        let edges: Vec<EdgeId> = a.edges.iter().copied().filter(|e| *e != edge).collect();
+        let edges: Vec<EdgeId> = a
+            .edges
+            .iter()
+            .copied()
+            .filter(|e| !taken.contains(e))
+            .collect();
         if !edges.is_empty() {
             places.push(i);
             left.push(BlendAsk { edges, ..a.clone() });

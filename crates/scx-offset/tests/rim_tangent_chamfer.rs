@@ -11,7 +11,7 @@ use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Scope, Undecided};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -116,12 +116,13 @@ fn refused_by_name(e: &OffsetError) -> bool {
     e.kind() != ErrorKind::Defect
 }
 
-/// The chamfer split at both of its rim's joints (hx 13, d 8.1) is Full clean; offset either
-/// way, and shelled inward 0.5 with no face open, it is refused by name: never a body across the
-/// new edges that is not one, and never a defect (row `PF1992`: the offset net's fit ran in on a
-/// place of the held net it can't follow until its breaks were a few roundings apart). At hx 12,
-/// d 1, whose pieces turn 0.03 degrees, the offsets are refused so too and the shell is built at
-/// its truth ([`shelled_at_its_truth`]).
+/// The chamfer split at both of its rim's joints (hx 13, d 8.1) is Full clean; offset out 0.1, and
+/// shelled inward 0.5 with no face open, it is refused by name: never a body across the new edges
+/// that is not one, and never a defect (row `PF1992`: the offset net's fit ran in on a place of
+/// the held net it can't follow until its breaks were a few roundings apart). Offset in 0.1 it is
+/// built at its truth since row `PF12044` ([`offset_in_at_its_truth`]). At hx 12, d 1, whose
+/// pieces turn 0.03 degrees, the offsets are refused so too and the shell is built at its truth
+/// ([`shelled_at_its_truth`]).
 #[test]
 fn a_rim_chamfer_split_at_its_joints_is_refused_by_offset_by_name_or_shelled_at_its_truth() {
     for (hx, d) in [(13.0, 8.1), (12.0, 1.0)] {
@@ -132,6 +133,10 @@ fn a_rim_chamfer_split_at_its_joints_is_refused_by_offset_by_name_or_shelled_at_
             "hx {hx} d {d}: {report:?}"
         );
         for t in [0.1, -0.1] {
+            if (hx, t) == (13.0, -0.1) {
+                offset_in_at_its_truth(&body);
+                continue;
+            }
             let e = grown(&body, t).map(|_| ()).unwrap_err();
             assert!(refused_by_name(&e), "hx {hx} d {d} offset {t}: {e:?}");
         }
@@ -144,6 +149,40 @@ fn a_rim_chamfer_split_at_its_joints_is_refused_by_offset_by_name_or_shelled_at_
             .unwrap_err();
         assert!(refused_by_name(&e), "hx {hx} d {d} shell: {e:?}");
     }
+}
+
+/// The body at hx 13, d 8.1 with every face moved in 0.1, at its truth.
+///
+/// The truth is an integral without a kernel. The unchamfered body moved in, in closed form and a
+/// quadrature over the hole's disc, is 22456.797566. Off it comes the height, over the plan,
+/// between its top and the chamfer's rulings moved in along their normals, 1564.370692. The rib at
+/// each joint, where the pieces turn 2.55 degrees and overlap moved in, is taken once: 0.209462
+/// back on. (The same integral with nothing moved gives the body's D59 truth, 21565.863141.)
+///
+/// The check finds nothing. It may leave open only whether the chamfer's pieces meet anywhere but
+/// at the rib or the joint they share.
+fn offset_in_at_its_truth(body: &Brep) {
+    const TRUTH: f64 = 20_892.636_336;
+    let made = grown(body, -0.1).unwrap();
+    let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+    let chamfer = |f: FaceId| {
+        let s = made.face(f).unwrap().surface();
+        !matches!(s, Surface::Plane(_) | Surface::Cylinder(_))
+    };
+    assert!(
+        report.list.is_empty()
+            && report.class == Class::Solid
+            && (report.undecided.iter()).all(|u| {
+                matches!(*u, Undecided::SsiRefused { a, b, .. } if chamfer(a) && chamfer(b))
+            }),
+        "{report:?}"
+    );
+    let rel = RelAccuracy::new(1e-12).unwrap();
+    let mut budget = Budget::unlimited();
+    let v = volume(&made, rel, &mut Scratch::new(), &mut budget, &Stop::new())
+        .unwrap()
+        .value;
+    assert!((v - TRUTH).abs() < 1e-3, "{v} against {TRUTH}");
 }
 
 /// The body at hx 12, d 1 shelled inward 0.5 with no face open, at its truth.

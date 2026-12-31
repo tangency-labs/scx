@@ -97,7 +97,7 @@ pub fn block_with_cavity(
     // a pinch (`Region::with_pinches`) is not held here yet: refused by name
     region.unpinched()?;
     let doc = cx.doc;
-    cx.stop.check()?;
+    crate::stands::stands_turned(region, cavity_frame, crate::Turn::Full, cx)?;
     if !region.holes().is_empty() {
         return Err(MakeError::Refused(Refusal::Cavity(CavityFault::Holes)));
     }

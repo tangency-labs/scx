@@ -309,7 +309,7 @@ pub(crate) fn revolve_joined_noted(
     // a pinch (`Region::with_pinches`) is not held here yet: refused by name
     region.unpinched()?;
     let doc = cx.doc;
-    cx.stop.check()?;
+    crate::stands::stands_turned(region, frame, turn, cx)?;
     let plan = Plan::new(
         &Loops::of_region(region),
         &crate::pieces::joins_of_region(region, joins),
@@ -383,7 +383,7 @@ fn region_sheet(
     // a pinch (`Region::with_pinches`) is not held here yet: refused by name
     region.unpinched()?;
     let doc = cx.doc;
-    cx.stop.check()?;
+    crate::stands::stands_turned(region, frame, turn, cx)?;
     let plan = Plan::new(
         &Loops::of_region(region),
         &crate::pieces::joins_of_region(region, joins),
@@ -411,6 +411,10 @@ fn region_sheet(
 /// always starts a run. An open chain's ends each sweep a parallel (or are a pole on the
 /// axis), the sheet's free boundary with, for a partial turn, the profile at each end
 /// angle; a closed one sweeps a band with no ends, open only at a partial turn's ends.
+///
+/// The walls' fronts are on the right of the chain as it runs. Walls that close (a whole turn of
+/// a closed chain, or of one from the axis back to it) face out of what they enclose, whichever
+/// way the chain runs, as the pin's do.
 ///
 /// # Errors
 ///
@@ -454,7 +458,8 @@ struct Loops<'a> {
     sources: Vec<&'a scx_planar::SourceMap>,
     turned: Vec<bool>,
     ids: Vec<LoopId>,
-    /// Whether the one loop is an open chain.
+    /// Whether the one loop is a chain, its walls a sheet; and whether that chain is open.
+    chain: bool,
     open: bool,
     resolution: Resolution,
 }
@@ -476,6 +481,7 @@ impl<'a> Loops<'a> {
             ids: core::iter::once(LoopId::Outer)
                 .chain((0..region.holes().len()).map(LoopId::Hole))
                 .collect(),
+            chain: false,
             open: false,
             resolution: region.resolution(),
         }
@@ -487,6 +493,7 @@ impl<'a> Loops<'a> {
             sources: vec![chain.sources()],
             turned: vec![false],
             ids: vec![LoopId::Outer],
+            chain: true,
             open: !chain.closed(),
             resolution: chain.resolution(),
         }
@@ -709,7 +716,8 @@ struct Plan {
     /// Which way the walls face, `+1` when the region is on the frame's `+x` side and `-1` on
     /// its `-x` side (then the half-plane is the mirror image and every loop runs the other
     /// way in it) for a solid, whose fronts are away from the region's inside; the other sign
-    /// for a cavity, whose fronts are into it.
+    /// for a cavity, whose fronts are into it, and for a chain drawn clockwise whose walls
+    /// close.
     facing: f64,
     /// Whether the region is a cavity: its walls line a hollow of a solid made apart.
     cavity: bool,
@@ -796,6 +804,28 @@ impl Plan {
                 (true, from, sweep)
             }
         };
+        // Walls that close turn their fronts out of what they enclose, whichever way round the
+        // profile was drawn (PF11954, the pin's). A region's outer loop is stored that way
+        // round; a chain is read here, one from the axis back to it closed along the axis, which
+        // adds nothing to its area about its own start. The walls are made with the points within
+        // the zone of the axis put on it, which moves the area by what that moves them
+        // ([`put_on_axis`]): by nothing for points on it as drawn.
+        let mut inward = false;
+        if let (true, false, true, Some(lp)) =
+            (profile.chain, partial, rho_max > zone, loops.first())
+        {
+            let on_axis = |p: Option<Point2>| p.is_some_and(|p| p.x.abs() <= zone);
+            if !profile.open
+                || (on_axis(lp.first().map(Segment::start)) && on_axis(lp.last().map(Segment::end)))
+            {
+                let (area, rounding) = scx_planar::loop_signed_area(lp);
+                let bound = rounding + put_on_axis(lp, zone);
+                if area.is_nan() || area.abs() <= bound {
+                    return Err(MakeError::Refused(Refusal::ClosedSide { area, bound }));
+                }
+                inward = area < 0.0;
+            }
+        }
         let axis = *frame.y();
         let d0 = *frame.x() * side;
         let w0 = axis.cross(d0);
@@ -907,7 +937,7 @@ impl Plan {
             radial: [start, end],
             partial,
             sweep,
-            facing: if cavity { -side } else { side },
+            facing: if cavity || inward { -side } else { side },
             cavity,
             open: profile.open,
             loops: pieces,
@@ -1235,6 +1265,45 @@ fn ccw_sweep(u: (f64, f64), w: (f64, f64)) -> f64 {
 fn within(phi: f64, a0: f64, sweep: f64) -> bool {
     let off = (phi - a0).rem_euclid(TAU);
     off > 0.0 && off < sweep
+}
+
+/// By how much the area `chain` encloses, closed along the axis where it is open, may differ once
+/// [`Reading::rh`] and [`arc_kind`] have put on the axis what is within `zone` of it. For a line
+/// that is exact: half of what both ends move, over its height. For a curve it is an allowance, its
+/// length times twice what its ends, its centre and its circle are moved towards the axis. It
+/// doesn't cover every refit: a sphere's centre put on the axis is also slid along it to go through
+/// the arc's ends ([`Rh::through`]), by more than this where those ends are at nearly one height.
+fn put_on_axis(chain: &[Segment], zone: f64) -> f64 {
+    let off = |p: Point2| {
+        let x = p.x.abs();
+        if x <= zone { x } else { 0.0 }
+    };
+    let line = |a: Point2, b: Point2| 0.5 * (off(a) + off(b)) * (b.y - a.y).abs();
+    // a circle that nearly touches the axis is made to touch it, by half of what it misses by
+    let circle = |c: Point2, r: f64| {
+        let miss = (c.x.abs() - r).abs();
+        off(c) + if miss <= zone { 0.5 * miss } else { 0.0 }
+    };
+    let one = |s: &Segment| {
+        let (a, b) = (s.start(), s.end());
+        let by = off(a)
+            + off(b)
+            + match *s {
+                Segment::Line { .. } => return line(a, b),
+                Segment::Arc { centre, .. } => {
+                    circle(centre, a.distance(centre)).max(circle(centre, b.distance(centre)))
+                }
+                Segment::Circle { centre, radius, .. } => circle(centre, radius),
+                Segment::Ellipse { centre, .. } => off(centre),
+                _ => 0.0,
+            };
+        2.0 * by * (s.length_bound() + 4.0 * by)
+    };
+    let back = match (chain.first(), chain.last()) {
+        (Some(first), Some(last)) => line(last.end(), first.start()),
+        _ => 0.0,
+    };
+    chain.iter().map(one).sum::<f64>() + back
 }
 
 /// How a profile's segments are read into the half-plane of `side`.

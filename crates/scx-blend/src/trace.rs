@@ -81,8 +81,8 @@ pub(crate) use past_end::{EXTENSION, past_end};
 pub(crate) use roll_on::{
     Crossing, Toward, chained as roll_on_chained, joins_at_crossing as roll_on_joins_at_crossing,
     joins_at_crossing_on as roll_on_joins_at_crossing_on, meets_across as roll_on_meets_across,
-    next_of as roll_on_next, next_on as roll_on_next_on, piece as roll_on_piece,
-    pieces_meet as roll_on_pieces_meet, to_end as roll_on_to_end,
+    meets_at as roll_on_meets_at, next_of as roll_on_next, next_on as roll_on_next_on,
+    piece as roll_on_piece, pieces_meet as roll_on_pieces_meet, to_end as roll_on_to_end,
 };
 pub(crate) use seam_ball::SeamCross;
 pub(crate) use sections::SETTLED;
@@ -2061,7 +2061,7 @@ pub(crate) fn piece_folds(
     }
     let [[a0, b0], [a1, b1]] = run.rails();
     let over = [a0.max(a1), b0.min(b1)];
-    let folds = ball_regular::piece(run.blend(), run.spans(), over, tol, budget, stop)?;
+    let folds = ball_regular::piece(run.blend(), run.spans(), (over, None), tol, budget, stop)?;
     Ok(match folds {
         Some(ball_regular::Irregular::Folds { radius, fits }) => Some(TraceError::BallFolds {
             edge: run.lead(),
@@ -2070,6 +2070,52 @@ pub(crate) fn piece_folds(
         }),
         _ => None,
     })
+}
+
+/// The crease a round is cut along whose ball of `radius` folds over itself, one of `fits` not (rows
+/// `PF7108`, `PF12538`).
+///
+/// # Errors
+///
+/// [`TraceError::BallFolds`] of `edge` where it is not cut there, and the budget's and the stop's.
+fn crease_of(
+    tracer: &Tracer<'_>,
+    edge: EdgeId,
+    (radius, fits): (f64, Option<f64>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Creased, TraceError> {
+    let cut = ball_crease::creases(tracer.proofs, &tracer.blend, tracer.edge_t, budget, stop)?;
+    let mark = cut.ok_or(TraceError::BallFolds { edge, radius, fits })?;
+    Ok(Creased { radius, fits, mark })
+}
+
+/// The crease of the run marched over `spans`, its rails over `rails`: the scan's before the march, or
+/// one the march shows where that scan did not look closely enough ([`ball_regular::Scanned`], row
+/// `PF12538`), beside the edge itself, as the scan reads it.
+///
+/// # Errors
+///
+/// [`crease_of`]'s.
+fn crease_marched(
+    tracer: &Tracer<'_>,
+    spans: &[RailSpan],
+    [[a0, b0], [a1, b1]]: [[f64; 2]; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Creased>, TraceError> {
+    let (None, Some(scanned)) = (tracer.creased, tracer.scanned) else {
+        return Ok(tracer.creased);
+    };
+    let [ta, tb] = tracer.edge_t;
+    let over = [a0.max(a1).max(ta.min(tb)), b0.min(b1).min(ta.max(tb))];
+    let ask = (over, Some(scanned));
+    match ball_regular::piece(&tracer.blend, spans, ask, tracer.tol, budget, stop)? {
+        Some(ball_regular::Irregular::Folds { radius, fits }) => {
+            crease_of(tracer, tracer.edge.named(), (radius, fits), budget, stop).map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Row `PF101`: the refusal of the first link left waiting ([`Begun::Waits`]) where `e` ends
@@ -2150,6 +2196,7 @@ fn ran_on_out(
             on,
             |e| ask.rims.is_asked(e),
             |v| (ask.e.at_vertex(ask.body, v)).is_some_and(|e| ask.rims.meets(e, v)),
+            |own, other| ask.rims.turned(own, other),
             budget,
             ask.stop,
         )
@@ -6156,6 +6203,8 @@ struct Tracer<'a> {
     cut: &'a crate::earlier_cut::CutEdges,
     /// Where its ball folds over itself inside its round ([`Run::creased`]).
     creased: Option<Creased>,
+    /// What the scan that found its ball regular looked at; `None` where none did ([`crease_of`]).
+    scanned: Option<ball_regular::Scanned>,
     /// The march's questions of where a rail's foot or cell lies against its face
     /// ([`Tracer::point_side`], [`Tracer::cell_side`]), the pcurves' enclosures they work
     /// out kept for the next ([`Sides`]).
@@ -6170,8 +6219,9 @@ struct Tracer<'a> {
     /// on over to the crossing the trace is sized for there (row PF1992,
     /// [`room::flat_past`]), in place of the pin's half domain; `None` keeps the pin's.
     flat_past: [[Option<[[f64; 2]; 2]>; 2]; 2],
-    /// Row `PF8638`: the rail rolled on of a piece round a closed edge, where the piece is one.
-    /// Its limit is the edge's own start, a whole turn on, so where that rail leaves its face
+    /// Row `PF8638`: the rail rolled on of a piece round a closed edge, or of one mid-link round a closed
+    /// chain, where the piece is one.
+    /// Its limit is the edge's own start, a whole turn on, or the link's end, so where that rail leaves its face
     /// the piece ends ([`Self::ends_off`]): a rolled-on rail carried on round the turn stands on
     /// the bare surface, and turns back on it (a cylinder at the height of its axis).
     ring_rail: Option<usize>,
@@ -8559,6 +8609,7 @@ fn run<R: Reach>(
         ring_rail: None,
         planned: None,
         creased: None,
+        scanned: None,
     };
 
     // a closed form's spine: none on a joined spine (row `PF2406`)
@@ -8935,7 +8986,9 @@ fn run<R: Reach>(
     // `ball_is_regular`, asked of every blend by `refuse_irregular_balls`); a chamfer held from
     // the edge has no ball (its offset point is the spine's, row PF5145), so none is judged
     if R::JUDGES && !tracer.blend.size().from_edge() {
-        match ball_regular::irregular(&tracer, tm, seeds, budget, stop)? {
+        let (irregular, scanned) = ball_regular::irregular(&tracer, tm, seeds, budget, stop)?;
+        tracer.scanned = scanned;
+        match irregular {
             None => {}
             Some(ball_regular::Irregular::NotEnclosed {
                 face,
@@ -8970,16 +9023,8 @@ fn run<R: Reach>(
             // one line, and is cut there (row `PF7108`, Sample's: the claim is
             // [`Owed::BallsCover`]'s); any other fold is no round. Prove refuses every fold
             Some(ball_regular::Irregular::Folds { radius, fits }) => {
-                let over = [ta, tb];
-                let cut = ball_crease::creases(tracer.proofs, &tracer.blend, over, budget, stop)?;
-                let Some(mark) = cut else {
-                    return Err(TraceError::BallFolds {
-                        edge: e.named(),
-                        radius,
-                        fits,
-                    });
-                };
-                tracer.creased = Some(Creased { radius, fits, mark });
+                let cut = crease_of(&tracer, e.named(), (radius, fits), budget, stop)?;
+                tracer.creased = Some(cut);
             }
         }
     }
@@ -9404,7 +9449,13 @@ fn run<R: Reach>(
     let marched = |tracer: &Tracer<'_>, first: Station, lims: [f64; 2], budget: &mut Budget| {
         marched_from(tracer, tm, first, lims, budget)
     };
+    let onto_next = rolled.contains(&true);
     let first_at = |tracer: &Tracer<'_>, budget: &mut Budget| {
+        let first_station = if onto_next {
+            first_station_rolled
+        } else {
+            first_station
+        };
         let got = first_station(tracer, &reading, tm, seeds, own_nears, &size, budget, stop);
         tight.name(got, budget, stop)
     };
@@ -9711,6 +9762,11 @@ fn run<R: Reach>(
     // the section read without its proof ([`SectionAt`]): [`AtFirst`]'s route, whose first
     // station goes on to `march_run`'s reads before it is told against the faces
     let unproved = R::UNPROVED.then(|| {
+        let first_near = if onto_next {
+            first_near_rolled
+        } else {
+            first_near
+        };
         let near = first_near(&tracer, &reading, tm, seeds, own_nears, &size, budget, stop);
         let near = tight.name(near, budget, stop)?;
         let read = first_reads(&tracer, &reading, tm, &near, budget, stop);
@@ -11449,17 +11505,95 @@ fn first_near(
         size,
         budget,
         stop,
-        |b, t, s| {
-            let near = b.feet_from(t, s)?;
-            if near.residual <= settled {
-                Ok(near)
-            } else {
-                Err(StationError::Undecided {
-                    t,
-                    residual: Some(near.residual),
-                })
-            }
-        },
+        |b, t, s| settled_to(b.feet_from(t, s)?, settled),
+    )
+}
+
+/// `near` where what is left of its system is at most `settled`, else
+/// [`StationError::Undecided`] with it.
+fn settled_to(near: FeetNear, settled: f64) -> Result<FeetNear, StationError> {
+    if near.residual <= settled {
+        Ok(near)
+    } else {
+        Err(StationError::Undecided {
+            t: near.t,
+            residual: Some(near.residual),
+        })
+    }
+}
+
+/// Where the first section of a rolled side is solved from: `seeds` where Newton comes to the root
+/// from there, within `settled`; else where Newton gets to when it runs on while the system falls
+/// ([`Blend::feet_settled_from`]). A root moved in its last digits only can lose a section further
+/// along, so one that was found is not solved on.
+fn rolled_seed(
+    b: &Blend,
+    t: f64,
+    seeds: [Point2; 2],
+    settled: f64,
+) -> Result<[Point2; 2], StationError> {
+    if b.feet_from(t, seeds)?.residual <= settled {
+        return Ok(seeds);
+    }
+    Ok(b.feet_settled_from(t, seeds)?.uv)
+}
+
+/// [`first_station`] of a link with a side rolled onto the face beyond the edge's own. Its foot
+/// starts from a point beside the edge, off that face, and the centre curve is no other start: its
+/// end balls are told by growing the edge, which is not on that support. So Newton runs on where it
+/// stopped short ([`rolled_seed`]), its second step longer than its first where the ball rolls far
+/// round the face, and the station is proved from there.
+#[allow(clippy::too_many_arguments)]
+fn first_station_rolled(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    tm: f64,
+    start: [Point2; 2],
+    own: Option<[Point3; 2]>,
+    size: &DefSize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Station, TraceError> {
+    // the feet are solved up to twice before the station ([`rolled_seed`])
+    budget.charge(2)?;
+    first_solved(
+        tracer,
+        reading,
+        tm,
+        start,
+        own,
+        size,
+        budget,
+        stop,
+        |b, t, s| b.station_from(t, rolled_seed(b, t, s, SETTLED * tracer.tol)?),
+    )
+}
+
+/// [`first_station_rolled`] read without its proof, as [`first_near`] reads [`first_station`].
+#[allow(clippy::too_many_arguments)]
+fn first_near_rolled(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    tm: f64,
+    start: [Point2; 2],
+    own: Option<[Point3; 2]>,
+    size: &DefSize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FeetNear, TraceError> {
+    let settled = SETTLED * tracer.tol;
+    // the feet are solved up to twice before the reading, as in [`first_station_rolled`]
+    budget.charge(2)?;
+    first_solved(
+        tracer,
+        reading,
+        tm,
+        start,
+        own,
+        size,
+        budget,
+        stop,
+        |b, t, s| settled_to(b.feet_from(t, rolled_seed(b, t, s, settled)?)?, settled),
     )
 }
 
@@ -12390,6 +12524,7 @@ fn march_run<R: Reach>(
     );
     let periods = room::periods(&blend);
     let wedge_unkept = tracer.sides.unkept(&spans);
+    let creased = crease_marched(tracer, &spans, rails, budget, stop)?;
     Ok(R::ran(Run {
         pieces: tracer.edge.into(),
         faces: reading.faces,
@@ -12457,7 +12592,7 @@ fn march_run<R: Reach>(
             .map(|v| v.1)
             .collect(),
         seam_station: None,
-        creased: tracer.creased,
+        creased,
     }))
 }
 
@@ -21257,6 +21392,7 @@ mod tests {
                 far_edge: [None; 2],
                 after_exit: AfterExit::RollsOn,
                 creased: None,
+                scanned: None,
             }
         };
         // each foot about its distance along its own face, square to the edge
@@ -22746,6 +22882,7 @@ mod tests {
             far_edge: [None; 2],
             after_exit: AfterExit::RollsOn,
             creased: None,
+            scanned: None,
         }
     }
 
@@ -25245,6 +25382,7 @@ mod tests {
             far_edge: [None; 2],
             after_exit: AfterExit::RollsOn,
             creased: None,
+            scanned: None,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under
         // the resolution

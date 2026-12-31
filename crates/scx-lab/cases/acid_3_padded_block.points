@@ -2,7 +2,7 @@ points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
 point final
-  note The full acid test, all 7 stages, with the M6x1 thread in the bore. Derived volume 22421, allowance 1. solidcore refuses stage 6, the closed shell of 1.2; scx builds it. Measured failure at stage 7: a pick of the outline's edges beside the notch is undecided (lab_pick_undecided), so the rounds are not tried. By themselves the rounds beside the notch fail too (PF11098).
+  note The full acid test, all 7 stages, with the M6x1 thread in the bore. Derived volume 22421, allowance 1. solidcore refuses stage 6, the closed shell of 1.2; scx builds it. The rounds of the block's side and of the notch 1e-5 beside it cross over what is left between them; solidcore refuses those too, on the plain block.
   row PF11098
   mode sample
   param drilled yes
@@ -12,8 +12,7 @@ point final
   param threaded yes
   param wall 1.2
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":35,"outcome":"OffsetRefused","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"refused","name":"lab_pick_undecided","node":36,"outcome":"lab_pick_undecided","rank":0,"volume":null}
+  expect ahead
 
 point drilled
   note The acid test's stage 4 without its thread: pads, a bore and eight more, two of them through a pad's edge. Derived volume 143330.577.

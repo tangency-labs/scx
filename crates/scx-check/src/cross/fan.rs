@@ -1008,6 +1008,7 @@ mod tests {
             trims: super::super::band::Trims::default(),
             claim: 0.0,
             locals: core::cell::OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         })
     }

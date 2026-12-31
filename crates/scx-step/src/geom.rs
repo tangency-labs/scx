@@ -24,6 +24,7 @@ use scx_curve::{Curve, Ellipse, Hyperbola, Line, Parabola};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::Clamp;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
 use scx_num::units::Length;
@@ -816,6 +817,39 @@ pub(crate) fn cone_datum(s: &geom::Surface) -> Option<Point3> {
     }
 }
 
+/// The frame of a written cone, turned where its face is on the nappe past its apex. A
+/// `CONICAL_SURFACE` is both nappes (ISO 10303-42: `v` is unbounded, and the radius
+/// `radius + v tan a` is negative past the apex); [`scx_surface::Cone`] is the one its radius is
+/// positive on, so a face on the other one has none of its edges on it (#2692). A cone is its
+/// own reflection through its apex, so there the frame is that reflection's: the origin
+/// `2 radius / tan a` back along the axis, the axis and the x direction reversed, the radius
+/// and the angle as written. The written normal, `(radius + v tan a)(D(u) - tan a Z)`, is the
+/// reflection's too, so the face's sense stands.
+///
+/// The nappe is the one the corner farthest from the axis is on. The frame stays as written
+/// where the axis at that corner's height is not `clear` (mm) past the cone, measured square to
+/// it (`cos a` times the radius there: at 89 degrees a corner 1 off the cone is 57 off in that
+/// radius), and with no corners (the basis of an offset, whose corners are the offset's).
+fn on_corners_nappe(
+    frame: Frame,
+    radius: f64,
+    semi_angle: f64,
+    corners: &[Point3],
+    clear: f64,
+) -> Frame {
+    let slope = fmath::tan(semi_angle);
+    let widest = corners
+        .iter()
+        .map(|&p| frame.to_local(p))
+        .max_by(|p, q| fmath::hypot(p.x, p.y).total_cmp(&fmath::hypot(q.x, q.y)));
+    match widest {
+        Some(p) if (radius + slope * p.z) * fmath::cos(semi_angle) < -clear => frame
+            .offset(-2.0 * radius / slope)
+            .map_or(frame, |f| f.half_turn_about_y()),
+        _ => frame,
+    }
+}
+
 /// [`surface`] for a face whose vertices are `corners`: a spline side within the accuracy of
 /// one of them is made a pole there ([`poles_within`]). `reach` is a box certified to hold the
 /// face, where the caller has one ([`reaches`]): a swept surface unbounded along a direction
@@ -845,8 +879,9 @@ pub(crate) fn cornered(
             radius,
             semi_angle,
         } => {
+            let clear = rec.accuracy.length().mm();
             let w = Written::Cone {
-                frame: placed(position)?,
+                frame: on_corners_nappe(placed(position)?, *radius, *semi_angle, corners, clear),
                 radius: mm(*radius),
                 half_angle: *semi_angle,
                 sense: Sense::Forward,
@@ -1025,7 +1060,10 @@ fn replica_curve(parent: &Curve, o: &scx_p21::product::Operator) -> Result<Curve
 /// with the kernel's cause. `corners` are the face's vertices, and `reach` its box, taken back
 /// into the parent's space for its own reading (the box as the hull of its corners' images,
 /// which holds the image of the box under the affine map); a recognized parent's deviation is
-/// scaled by the map's largest stretch.
+/// scaled by the map's largest stretch. The accuracy goes back the same way, by that stretch
+/// (of nested replicas, by each one's in turn): the parent is read in its own units, so a
+/// length there is `stretch` times as long in the file, and one 0.00086 long on a replica 4096
+/// times as large is 3.5, not nothing (#2692).
 fn replica_surface(
     parent: &geom::Surface,
     o: &scx_p21::product::Operator,
@@ -1047,9 +1085,13 @@ fn replica_surface(
             ))
         }))
     });
-    let (s, deviation) = cornered(parent, rec, &local, local_reach.as_ref())?;
-    let (image, _) = s.transformed(&a).map_err(surface_err)?;
     let stretch = a.axis_lengths().into_iter().fold(0.0, f64::max);
+    let stated = rec.accuracy;
+    rec.accuracy = Accuracy::new(Length::from_mm(stated.length().mm() / stretch)).unwrap_or(stated);
+    let made = cornered(parent, rec, &local, local_reach.as_ref());
+    rec.accuracy = stated;
+    let (s, deviation) = made?;
+    let (image, _) = s.transformed(&a).map_err(surface_err)?;
     Ok((image, deviation.map(|d| Length::from_mm(d.mm() * stretch))))
 }
 
@@ -1502,6 +1544,7 @@ mod tests {
 
     // ---- SP2b: quadrics written as other kinds (74 §38)
 
+    use scx_num::extent1d::Extent1d;
     use scx_num::extent2d::Extent2d;
     use scx_num::fmath::hypot;
     use scx_num::vector2d::Point2;
@@ -1549,6 +1592,59 @@ mod tests {
             self_intersect: Logical::Unknown,
             knot_spec: KnotSpec::Unspecified,
         }
+    }
+
+    /// A cone is turned onto its other nappe ([`on_corners_nappe`]) only where its face is
+    /// surely there: a corner on the axis past the apex, off the cone by less than the accuracy,
+    /// turns nothing, on a steep cone or a very flat one. A nearly straight cone that is turned
+    /// is not read as its cylinder: its radius at the written origin is the written one negated.
+    #[test]
+    fn a_cone_turns_to_its_other_nappe_only_past_the_accuracy() {
+        let (radius, clear) = (4.0, 1e-3);
+        let up = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        for degrees in [1.0f64, 45.0, 89.0] {
+            let a = degrees.to_radians();
+            let apex = -radius / fmath::tan(a);
+            let on = |below: f64| {
+                let corner = Point3::new(0.0, 0.0, apex - below / fmath::sin(a));
+                on_corners_nappe(up, radius, a, &[corner], clear)
+            };
+            assert_eq!(on(0.9 * clear), up, "{degrees}");
+            let turned = on(1.1 * clear);
+            assert_eq!(turned.z().as_vec(), Vec3::new(0.0, 0.0, -1.0), "{degrees}");
+            assert!((turned.origin().z - 2.0 * apex).abs() < 1e-12 * apex.abs());
+        }
+        // A band 1 high on the far nappe of a cone within 1e-6 of its cylinder over it.
+        let a = 1e-7;
+        let apex = -radius / fmath::tan(a);
+        let rim = |r: f64, z: f64| {
+            Curve::Circle(
+                Circle::new(up.offset(z).unwrap(), Length::from_mm(r), Sense::Forward).unwrap(),
+            )
+        };
+        let (low, high) = (rim(radius, 2.0 * apex), rim(radius, 2.0 * apex + 1.0));
+        let corner = Point3::new(radius, 0.0, 2.0 * apex);
+        let frame = on_corners_nappe(up, radius, a, &[corner], clear);
+        assert_ne!(frame, up);
+        let cone = scx_surface::Cone::new(frame, Length::from_mm(radius), a, Sense::Forward);
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let band = |c, turns| round_cone::LoopBound {
+            curves: Some(vec![(c, whole)]),
+            turns: Some(turns),
+        };
+        let bound = round_cone::FaceBound {
+            loops: vec![band(&low, 1), band(&high, -1)],
+            points: Some(Vec::new()),
+        };
+        let read = |datum| round_cone::cylinder(&cone.unwrap(), datum, &bound, 0.0, 1e-3);
+        assert!(read(up.origin()).is_none());
+        // Written from the face's side it is that cylinder.
+        assert!(read(frame.origin()).is_some());
     }
 
     fn through(
@@ -2049,7 +2145,7 @@ mod tests {
         let ring = |k: usize| {
             let a = core::f64::consts::TAU * (k % n) as f64 / n as f64;
             let r = if k.is_multiple_of(2) { 5.0 } else { 6.0 };
-            [r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a)]
+            [r * fmath::cos(a), r * fmath::sin(a)]
         };
         let file = geom::BSplineSurface {
             u_degree: 3,
