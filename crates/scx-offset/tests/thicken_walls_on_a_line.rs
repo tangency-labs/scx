@@ -719,21 +719,24 @@ fn a_bend_at_one_edge_is_one_at_the_next() {
 }
 
 /// Four walls below and three above, two of them one part by the bends below: the bend with one
-/// wall that ends lower is refused at that corner, not taken apart again.
+/// wall that ends lower has its mitre as far as that goes, and is not taken apart again.
 #[test]
-fn four_walls_below_three_end_in_the_corner_of_the_lower_one() {
+fn four_walls_below_three_have_a_mitre_up_to_the_lower_one() {
     let high = [8.0, 5.0, 8.0, 8.0];
     let walls: [Wall; 4] = [(0.0, 12.0), (80.0, 12.0), (170.0, 12.0), (230.0, 12.0)];
+    let half = 0.5;
+    let above = joined(
+        &[
+            mitred(&walls, [2, 3], [-half, half]),
+            stands(walls[0], half),
+        ],
+        None,
+    );
+    let right = 5.0 * section(&walls, &[[0, 1], [2, 3]], [-half, half]) + 3.0 * above;
     for order in orders(4) {
         let all: Vec<Brep> = order.iter().map(|&i| standing(walls[i], high[i])).collect();
-        for proofs in BOTH {
-            match made(&stitched(&all), both(0.5), proofs) {
-                Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Corner {
-                    ..
-                }))) => {}
-                other => panic!("{order:?}: {:?}", other.map(|d| d.body.faces().count())),
-            }
-        }
+        let found = wrong(&format!("{order:?}"), &stitched(&all), both(half), right, 1);
+        assert!(found.is_empty(), "{found:#?}");
     }
 }
 
@@ -761,5 +764,41 @@ fn two_of_three_walls_go_on_higher() {
             let got = vol(b);
             assert!((got - right).abs() < 1e-7, "{order:?}: {got} for {right}");
         }
+    }
+}
+
+/// Two walls of different heights on one line (scx#3623): a mitre as far as both go, and the square end
+/// of the higher one above.
+#[test]
+fn two_walls_of_different_heights_have_a_mitre_and_a_square_end() {
+    for (deg, order) in [
+        (90.0, [0, 1]),
+        (90.0, [1, 0]),
+        (60.0, [0, 1]),
+        (130.0, [1, 0]),
+    ] {
+        let walls: [Wall; 2] = [(0.0, 20.0), (deg, 15.0)];
+        let high = [10.0, 6.0];
+        let all: Vec<Brep> = order.iter().map(|&i| standing(walls[i], high[i])).collect();
+        let sheet = stitched(&all);
+        // the walls' solids to the side inside the bend and to the other
+        let want = |[lo, hi]: [f64; 2]| {
+            6.0 * section(&walls, &[[0, 1]], [lo, hi]) + 4.0 * 20.0 * (hi - lo)
+        };
+        let [inside, outside] = [want([0.0, 1.0]), want([-1.0, 0.0])];
+        if deg == 90.0 {
+            assert!((inside - 284.0).abs() < 1e-9 && (outside - 296.0).abs() < 1e-9);
+        }
+        let name = format!("{deg} {order:?}");
+        let both = wrong(&name, &sheet, both(0.5), want([-0.5, 0.5]), 1);
+        assert!(both.is_empty(), "{both:#?}");
+        // which side is out is the stitched sheet's to say
+        let read = |out: f64, inner: f64| {
+            let mut found = wrong(&name, &sheet, Thicken::Out(mm(1.0)), out, 1);
+            found.extend(wrong(&name, &sheet, Thicken::In(mm(1.0)), inner, 1));
+            found
+        };
+        let (one, other) = (read(inside, outside), read(outside, inside));
+        assert!(one.is_empty() || other.is_empty(), "{one:#?} {other:#?}");
     }
 }

@@ -290,6 +290,17 @@ pub fn thicken(
     {
         made = crate::shared_edge::thickened(sheet_body, how, join, &mut budget, &mut nested, cx);
     }
+    // One wall of a bend ends where the other goes on: the bend and its two sides are thickened
+    // each on its own and joined. What that does not build keeps the refusal.
+    if let Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Corner { vertex }))) =
+        made
+    {
+        let at = (vertex, how, join);
+        let parted = crate::uneven_bend::thickened(sheet_body, at, &mut budget, &mut nested, cx)?;
+        if let Some(done) = parted {
+            made = Ok(done);
+        }
+    }
     cx.scratch
         .note_charged(budget.used().saturating_sub(nested));
     made
@@ -476,7 +487,7 @@ fn enclosed(
 
 /// `how` with a [`Thicken::Toward`] read as [`Thicken::Out`] or [`Thicken::In`]: the side of
 /// the nearest of `faces` that the point is on, along that face's natural normal.
-fn side_of(
+pub(crate) fn side_of(
     body: &Brep,
     faces: &[FaceId],
     how: Thicken,

@@ -100,7 +100,7 @@ fn sheet(why: SheetWhy) -> OffsetError {
 }
 
 /// Polls the stop, then charges `n` units for what is walked or copied next.
-fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+pub(crate) fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
     stop.check().map_err(|_| OffsetError::Stopped)?;
     let n = u64::try_from(n).unwrap_or(u64::MAX);
     budget.charge(n).map_err(|_| OffsetError::Exhausted)
@@ -117,7 +117,7 @@ fn pay_face(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetE
 
 /// `f` on what is left of `budget`; `nested` gains what it noted on the scratch itself, however it
 /// ends.
-fn nested_in<R>(
+pub(crate) fn nested_in<R>(
     budget: &mut Budget,
     nested: &mut u64,
     cx: &mut Cx<'_>,
@@ -178,9 +178,24 @@ pub(crate) fn thickened(
         });
     }
     let mut made = made.ok_or_else(defect)?;
-    let left = Left::of(&made.changes, budget, cx.stop)?;
-    pay(body.face_slots(), budget, cx.stop)?;
-    for part in &split {
+    say_inside(body, &split, reach, &mut made, budget, cx.stop)?;
+    made.report = made.report.plus_work(budget.used().saturating_sub(*nested));
+    made.settle(cx.scratch, mark);
+    Ok(made)
+}
+
+/// Warns of each of `parts` that has no face left on the body `made`: it lies inside the others' wall.
+pub(crate) fn say_inside(
+    body: &Brep,
+    parts: &[Part],
+    reach: f64,
+    made: &mut Done<Thickened>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    let left = Left::of(&made.changes, budget, stop)?;
+    pay(body.face_slots(), budget, stop)?;
+    for part in parts {
         if part.faces.iter().all(|&f| !left.has(f))
             && let Some(&face) = part.faces.first()
         {
@@ -192,9 +207,7 @@ pub(crate) fn thickened(
             });
         }
     }
-    made.report = made.report.plus_work(budget.used().saturating_sub(*nested));
-    made.settle(cx.scratch, mark);
-    Ok(made)
+    Ok(())
 }
 
 /// The ids ever given of the kinds a part is taken out by.
@@ -248,7 +261,12 @@ fn without_others(
 /// the sheet's id, so that a refusal names what the caller gave. The ids the sheet gave to others
 /// stay unused, those past the part's last too. What the sheet's record says of the whole, the
 /// features left out of it and its notes, is with the first part.
-fn copied(body: &Brep, part: &Part, budget: &mut Budget, cx: &Cx<'_>) -> Result<Brep, OffsetError> {
+pub(crate) fn copied(
+    body: &Brep,
+    part: &Part,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Brep, OffsetError> {
     /// Leaves the ids of `kind` from `next` up to `to` unused.
     fn up_to(d: &mut Draft, kind: EntityKind, next: usize, to: usize) -> Result<(), OffsetError> {
         let count = u32::try_from(to.saturating_sub(next)).map_err(|_| defect())?;
@@ -307,8 +325,8 @@ fn copied(body: &Brep, part: &Part, budget: &mut Budget, cx: &Cx<'_>) -> Result<
 
 /// A part of the sheet (module docs).
 #[derive(Debug, Default)]
-struct Part {
-    faces: BTreeSet<FaceId>,
+pub(crate) struct Part {
+    pub(crate) faces: BTreeSet<FaceId>,
     /// Those that look the other way than the part does: into its bends, where it has any.
     turned: Vec<FaceId>,
     /// The first bend's two faces, the lower id first.
@@ -730,7 +748,7 @@ fn one_way(
 /// The union of `a` and `b`, two parts' solids, as one edit of the sheet both came from. Their
 /// reports and the union's are composed, every warning and raise of either on what its entity became
 /// (one whose entity is not on the body goes with it), and both bodies' notes stay.
-fn joined(
+pub(crate) fn joined(
     a: Done<Thickened>,
     b: Done<Thickened>,
     budget: &mut Budget,
@@ -780,7 +798,7 @@ fn joined(
 }
 
 /// How many entries `changes` lists: what composing it with another reads.
-fn entries(changes: &Changes) -> usize {
+pub(crate) fn entries(changes: &Changes) -> usize {
     fn of<I>(k: &EntityChanges<I>) -> usize {
         let listed = k.replaced.len() + k.created.len() + k.merged.len();
         listed + k.coincident.len() + k.removed.len() + k.split.len()
