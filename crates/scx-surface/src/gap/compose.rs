@@ -73,8 +73,8 @@ use super::{Aim, Bracket, Field, Short, norm};
 /// net of degrees 3 and 7, a mitre of two rounds that match curvature, takes 55.
 pub(super) const MOST: usize = 56;
 
-/// The largest degree at which an edge on a torus's own chart and two sheets' difference are
-/// composed: what they cost past it against the search was not measured.
+/// The largest degree at which an edge on a torus's own chart, two sheets' difference and two trims'
+/// images are composed: what they cost past it against the search was not measured.
 pub(super) const MOST_ELSEWHERE: usize = 40;
 
 /// The most cells of the surface one piece is composed over.
@@ -1437,13 +1437,22 @@ fn composed(net: &[Vec<[Ivl; 4]>], bu: &[Scaled], bv: &[Scaled]) -> Option<Vec<[
 /// On each possible pair of knot cells the images are homogeneous Bernstein
 /// polynomials. Subtract them *before* taking the norm, as for an edge against
 /// one image. With positive denominator coefficients the difference is a convex
-/// combination of the coefficient ratios. Even a cell met only partway through
-/// the piece is bounded on the entire piece.
+/// combination of the coefficient ratios. A cell met only partway through the
+/// piece is bounded on the entire piece, one the trim is proved to miss on none.
+///
+/// The bound is the same to the bit whichever side is given first.
+///
+/// A trim meets at most [`CELLS`] cells of its net, so composing the two is a
+/// bounded piece of work, which the caller pays for with the piece. Each pair of
+/// cells past the first is a unit of `budget`, taken before the pair is read.
+/// `None` too where that runs out or `stop` is set.
 #[must_use]
 pub fn pcurve_pair_bound(
     nets: [&NurbsSurface<3>; 2],
     trims: [&Curve2; 2],
     span: (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<f64> {
     let (a, b) = span;
     if !(a.is_finite() && b.is_finite() && a < b) {
@@ -1457,7 +1466,7 @@ pub fn pcurve_pair_bound(
             _ => return None,
         };
         degree += d * (n.degree(ParamAxis::U) + n.degree(ParamAxis::V));
-        if degree > MOST
+        if degree > MOST_ELSEWHERE
             || [ParamAxis::U, ParamAxis::V]
                 .into_iter()
                 .any(|axis| n.period(axis).is_some())
@@ -1472,14 +1481,18 @@ pub fn pcurve_pair_bound(
             kept: [None; 2],
             net: None,
         };
-        let parts = image.pieces(span, &mut Nets::new(), |_| Some(true))?;
+        let parts = image.pieces(span, &mut Nets::new(), |node| Some(node.place().is_some()))?;
         (!parts.is_empty()).then_some(parts)
     };
     let [na, nb] = nets;
     let [pa, pb] = trims;
-    let left = pieces(na, pa)?;
-    let right = pieces(nb, pb)?;
+    let (mut left, mut right) = (pieces(na, pa)?, pieces(nb, pb)?);
+    // The sums below round by the order of their terms.
+    if order(&right, &left).is_lt() {
+        core::mem::swap(&mut left, &mut right);
+    }
     let mut upper = 0.0_f64;
+    let mut first = true;
     for r in right {
         let c = CurvePiece {
             points: r.surface.iter().map(|&[x, y, z, _]| [x, y, z]).collect(),
@@ -1487,6 +1500,10 @@ pub fn pcurve_pair_bound(
             off: 0.0,
         };
         for l in &left {
+            if !core::mem::take(&mut first) {
+                stop.check().ok()?;
+                budget.charge(1).ok()?;
+            }
             for (v, w) in difference(&l.surface, &c)? {
                 if !(w.lo > 0.0) || !w.is_finite() || !v.iter().all(|x| x.is_finite()) {
                     return None;
@@ -1500,6 +1517,22 @@ pub fn pcurve_pair_bound(
         }
     }
     Some(upper)
+}
+
+/// An order of two images by their composed coefficients alone.
+fn order(a: &[Node], b: &[Node]) -> Ordering {
+    let ends = |nodes: &[Node]| {
+        let coefficients = nodes.iter().flat_map(|n| n.surface.iter().flatten());
+        coefficients.flat_map(|x| [x.lo, x.hi]).collect::<Vec<_>>()
+    };
+    let (a, b) = (ends(a), ends(b));
+    let differ = a.iter().zip(&b).map(|(x, y)| x.total_cmp(y));
+    a.len().cmp(&b.len()).then_with(|| {
+        differ
+            .into_iter()
+            .find(|o| o.is_ne())
+            .unwrap_or(Ordering::Equal)
+    })
 }
 
 #[cfg(test)]

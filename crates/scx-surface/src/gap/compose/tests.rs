@@ -1137,6 +1137,11 @@ fn only_a_point_argument_at_a_knot_selects_one_control() {
     assert!(inside.lo <= 2.5 && inside.hi >= 2.5);
 }
 
+/// [`pcurve_pair_bound`] on work without a limit.
+fn bounded(nets: [&NurbsSurface<3>; 2], trims: [&Curve2; 2], span: (f64, f64)) -> Option<f64> {
+    pcurve_pair_bound(nets, trims, span, &mut Budget::unlimited(), &Stop::new())
+}
+
 /// The bound must hold even when both trims are weighted and either can
 /// cross a knot line. Compare independent nets, in both orders.
 #[test]
@@ -1156,9 +1161,9 @@ fn the_two_images_are_bounded_on_every_cell_pair() {
         for p in [&weighted, &cubic] {
             for q in [&weighted, &cubic] {
                 for (lo, hi) in [(0., 1.), (0.25, 0.35), (0.55, 0.9)] {
-                    let bound = pcurve_pair_bound([&a, &b], [p, q], (lo, hi))
+                    let bound = bounded([&a, &b], [p, q], (lo, hi))
                         .unwrap()
-                        .min(pcurve_pair_bound([&b, &a], [q, p], (lo, hi)).unwrap());
+                        .min(bounded([&b, &a], [q, p], (lo, hi)).unwrap());
                     let at = |n, c: &Curve2, t| {
                         let uv = c.point(t);
                         on(n, [uv.x, uv.y])
@@ -1187,10 +1192,45 @@ fn a_pair_without_a_single_piece_gets_no_bound() {
         .unwrap(),
     ));
     let high = uv_curve(vec![[0.1, 0.1]; 8]);
-    let pair = |c| pcurve_pair_bound([&n, &n], [&p, c], (0., 0.4));
+    let pair = |c| bounded([&n, &n], [&p, c], (0., 0.4));
     assert!(pair(&p).unwrap() < 1e-10);
     assert!(pair(&high).is_none());
     for ab in [(0., 1.), (0., 0.), (1., 0.), (0., f64::INFINITY)] {
-        assert!(pcurve_pair_bound([&n, &n], [&p, &p], ab).is_none());
+        assert!(bounded([&n, &n], [&p, &p], ab).is_none());
+    }
+}
+
+/// Swapping the sides changes no bit, a trim that leaves a cell is measured by the
+/// cells it meets alone, and each further pair of cells is paid for before it is read.
+#[test]
+fn a_pair_is_bounded_alike_from_either_side_and_paid_by_the_cells() {
+    let (a, b) = (
+        net_over((2, 2), (1, 1), true),
+        net_over((3, 1), (2, 2), false),
+    );
+    let p = uv_curve(vec![[1.8, 1.1], [1.95, 1.01], [2.05, 0.97], [2.15, 0.92]]);
+    let q = uv_curve(vec![[1.9, 0.9], [2.05, 0.95], [2.1, 1.05]]);
+    for span in [(0., 1.), (0.25, 0.35), (0.55, 0.9)] {
+        let run = |nets, trims, work, stop: &Stop| {
+            let mut budget = Budget::new(work);
+            (
+                pcurve_pair_bound(nets, trims, span, &mut budget, stop),
+                budget.used(),
+            )
+        };
+        let (one, units) = run([&a, &b], [&p, &q], 100, &Stop::new());
+        let (other, same) = run([&b, &a], [&q, &p], 100, &Stop::new());
+        assert_eq!(one.unwrap().to_bits(), other.unwrap().to_bits());
+        assert_eq!(units, same);
+        assert_eq!(run([&a, &b], [&p, &q], units, &Stop::new()), (one, units));
+        if units > 0 {
+            assert_eq!(
+                run([&a, &b], [&p, &q], units - 1, &Stop::new()),
+                (None, units)
+            );
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(run([&a, &b], [&p, &q], 100, &stop), (None, 0));
+        }
     }
 }
