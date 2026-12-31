@@ -1,0 +1,23 @@
+# Written for solidcorex.
+[package]
+name = "scx-fmath"
+description = "Correctly rounded elementary functions and error-free transformations, with the same bits on every platform"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
+
+# No dependencies: the shipped code depends on nothing in the workspace and nothing outside it.
+[dependencies]
+
+# The tests' seeded random numbers, and the test kit's references (layers.txt [testkit]: a
+# dev-dependency only, never published).
+[dev-dependencies]
+scx-base = { path = "../scx-base" }
+scx-testkit = { path = "../scx-testkit" }
+
+[lints]
+workspace = true

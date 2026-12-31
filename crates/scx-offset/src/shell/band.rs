@@ -82,7 +82,9 @@ fn write(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let mut draft = body.edit();
-    inward(&mut draft, body, cavity, rims, pair)?;
+    // the cavity is written on the body's ids: it made nothing of its own to name
+    let said = super::Changes::default();
+    inward(&mut draft, body, (cavity, &said), rims, pair)?;
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;

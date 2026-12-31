@@ -505,8 +505,8 @@ Duplicated tolerance constants (determinism audit, 11-26):
 8. **Scratch may memoise, but must never change a result.** A value that changes results (like
    `blend_net_tolerance`) is an explicit argument, not scratch.
 9. **Transcendental functions.** `sin`, `cos`, `atan2`, `exp` and `ln` are not correctly rounded by
-   the platform libm. Decided 11-26 (04): `scx-num` ships its own, `fmath`, the same on every target
-   including wasm, covering the list in 01 §8.3; the platform's are banned outside it.
+   the platform libm. Decided 11-26 (04): solidcorex ships its own, `fmath` (in `scx-fmath`), the same
+   on every target including wasm, covering the list in 01 §8.3; the platform's are banned outside it.
 
 - **Why:** principle 6 is stated in 01 but is not yet true, and each item above is a known way it
   fails.

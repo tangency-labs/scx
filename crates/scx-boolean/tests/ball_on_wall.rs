@@ -11,8 +11,9 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::Scope;
+use scx_curve::Curve;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -27,22 +28,28 @@ const WALL: f64 = 50.0;
 const HIGH: f64 = 40.0;
 
 /// The volume common to a ball of radius `r` and the cylinder it is centred `off` outside the
-/// wall of: each level `z = r sin t` is the lens of circles of radii `q = r cos t` and [`WALL`]
-/// whose centres are `WALL + off` apart, of closed area; the levels are summed by the trapezoid
+/// wall of ([`WALL`]).
+fn common(r: f64, off: f64) -> f64 {
+    common_to(WALL, r, off)
+}
+
+/// The volume common to a ball of radius `r` and a cylinder of radius `wall` it is centred `off`
+/// outside the wall of: each level `z = r sin t` is the lens of circles of radii `q = r cos t` and
+/// `wall` whose centres are `wall + off` apart, of closed area; the levels are summed by the trapezoid
 /// rule, whose integrand is smooth and periodic in `t` with `off` 0. Beside the poles, where `q` is
 /// under `off`, the lens is empty.
-fn common(r: f64, off: f64) -> f64 {
+fn common_to(wall: f64, r: f64, off: f64) -> f64 {
     let steps = 4000;
-    let far = WALL + off;
+    let far = wall + off;
     let sum: f64 = (1..steps)
         .map(|i| {
             let q = r * fmath::sin(PI * f64::from(i) / f64::from(steps));
-            // `far^2 - WALL^2`, without the squares' rounding.
-            let apart = off * (far + WALL);
+            // `far^2 - wall^2`, without the squares' rounding.
+            let apart = off * (far + wall);
             let a = fmath::acos(((q * q + apart) / (2.0 * far * q)).clamp(-1.0, 1.0));
-            let b = fmath::acos((1.0 - (q * q - off * off) / (2.0 * far * WALL)).min(1.0));
+            let b = fmath::acos((1.0 - (q * q - off * off) / (2.0 * far * wall)).min(1.0));
             let part = |rad: f64, half: f64| rad * rad * (half - fmath::sin(2.0 * half) / 2.0);
-            q * (part(q, a) + part(WALL, b))
+            q * (part(q, a) + part(wall, b))
         })
         .sum();
     sum * PI / f64::from(steps)
@@ -258,4 +265,118 @@ fn a_net_ball_on_a_net_post_of_its_radius_is_clean_along_their_touch() {
     .value;
     let want = PI * r * r * (high + 2.0 * r / 3.0);
     assert!((volume - want).abs() < 1e-7, "{volume} for {want}");
+}
+
+/// The tube of radius `r`, three times as high, with its seam at `seam`, joined to the ball of radius
+/// `b` centred 20 up and `off` outside its wall `at` round it: what is wrong with the result, if anything.
+fn joined_wrong(
+    [r, b]: [f64; 2],
+    [seam, at]: [f64; 2],
+    off: f64,
+    proofs: Proofs,
+) -> Option<String> {
+    let doc = Document::default();
+    let round = |a: f64| Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+    let mm = Length::from_mm;
+    let place = Frame::new(Point3::ORIGIN, Vec3::Z, round(seam)).unwrap();
+    let tube = cylinder(&place, mm(r), mm(3.0 * r), &doc).unwrap().body;
+    // The ball's own seam looks along the wall.
+    let place = Frame::new(
+        Point3::ORIGIN + round(at) * (r + off) + Vec3::Z * 20.0,
+        Vec3::Z,
+        round(at + FRAC_PI_2),
+    )
+    .unwrap();
+    let ball = sphere(&place, mm(b), &doc).unwrap().body;
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = match boolean(&tube, &ball, BooleanOp::Union, &mut cx) {
+        Ok(done) => done.body,
+        Err(e) => return Some(e.to_string()),
+    };
+    if body.faces().len() != 4 {
+        return Some(format!("{} faces", body.faces().len()));
+    }
+    let tube = PI * r * r * 3.0 * r;
+    let want = tube + 4.0 / 3.0 * PI * b * b * b - common_to(r, b, off);
+    let volume = scx_mass::volume(
+        &body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    if (volume - want).abs() > 1e-13 * tube + off.abs() * b {
+        return Some(format!("volume {volume}, want {want}"));
+    }
+    // Within two tolerances of the wall the curve is the closed form's: traced, it had up to
+    // thirty thousand points.
+    let most = if off.abs() < 2e-5 { 1500 } else { usize::MAX };
+    for e in body.edges() {
+        if let EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } = e.shape()
+            && n.points().len() > most
+        {
+            return Some(format!("an edge of {} points", n.points().len()));
+        }
+    }
+    let settings = Settings::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+    (!report.is_clean() || !report.undecided.is_empty())
+        .then(|| format!("{report:?}").chars().take(600).collect())
+}
+
+/// Each `([r, b], [seam, at])` ([`joined_wrong`]) is right with the centre each of `offs` outside
+/// the wall, with sampled proofs and with all of them.
+fn all_joined(rows: &[([f64; 2], [f64; 2])], offs: &[f64]) {
+    let mut failed = Vec::new();
+    for &(sizes, turns) in rows {
+        for &off in offs {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                if let Some(wrong) = joined_wrong(sizes, turns, off, proofs) {
+                    failed.push(format!(
+                        "{sizes:?} {turns:?} off {off:e} {proofs:?}: {wrong}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Issue #3734: whether a ball centred on a tube's wall could be joined to it hung on where the
+/// tube's seam lay. The first seven were refused.
+#[test]
+fn a_ball_centred_on_a_wall_joins_it_at_every_seam() {
+    let rows = [
+        ([40.0, 5.0], [0.6131, 0.0]),
+        ([40.0, 5.0], [0.6131, 0.3]),
+        ([40.0, 5.5], [0.6131, 0.0]),
+        ([80.0, 10.0], [0.6131, 0.3]),
+        ([8.0, 1.0], [0.6131, 0.3]),
+        ([40.0, 3.0], [0.0, 0.3]),
+        ([80.0, 10.0], [0.0, 0.3]),
+        ([40.0, 5.0], [0.0, 0.0]),
+        ([10.0, 3.0], [0.6131, 0.0]),
+        ([20.0, 2.5], [0.0, 0.3]),
+        ([40.0, 10.0], [0.6131, 0.3]),
+    ];
+    all_joined(&rows, &[0.0]);
+}
+
+/// The same a hair to either side of the wall, across the distance (two tolerances) at which the
+/// section is no longer taken from its closed form.
+#[test]
+fn a_ball_centred_beside_a_wall_joins_it_as_on_it() {
+    let rows = [([40.0, 5.0], [0.6131, 0.0]), ([8.0, 1.0], [0.6131, 0.3])];
+    let offs = [
+        1e-7, 1e-5, 1.99e-5, 2.01e-5, 5e-5, 1e-3, -1e-7, -1e-5, -1.99e-5, -2.01e-5, -5e-5, -1e-3,
+    ];
+    all_joined(&rows, &offs);
 }

@@ -64,6 +64,7 @@ mod touches;
 mod two_rails;
 mod wall_fold;
 mod warp;
+mod winding;
 
 pub use build::{
     DRAFT_MOST_ANGLE, Loft, LoftCertificate, LoftEnd, LoftFaces, Motion, RailHeld, RailSpan,

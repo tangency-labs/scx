@@ -973,7 +973,8 @@ fn crossing_owing(
     // as the circle it is ([`seam_continued`]), not as its spline's clamped end (row TB16)
     let arc = match curve {
         Curve::Nurbs(_) => {
-            match seam_continued(curve, *interval, body.resolution().approx().mm()) {
+            let near = body.resolution().approx().mm();
+            match seam_continued(curve, *interval, near, budget, stop)? {
                 Some(arc) if tangent_seam(body, ek.id(), v, budget, stop)?.owing(retried) => {
                     Some(arc)
                 }
@@ -1580,25 +1581,35 @@ pub(crate) fn on_side_chain(
 
 /// A tangent seam's curve as it continues past its edge (row PF1602, pin #17723): a line, a
 /// circle or an ellipse is itself, over the edge's `interval`; a rational quadratic NURBS curve
-/// proved within `tol` of a circle's arc both ways ([`Curve::as_arc`]) is that circle, over the
+/// proved within `tol` of a circle's arc both ways ([`Curve::as_arc_by`], paid from `budget`) is that circle, over the
 /// arc's angles, its start at the interval's start. A seam a boolean wrote as a NURBS arc (the
 /// pin's revolved end cap whose flat side runs tangent into a torus band) then runs on as the
 /// band's parameter circle it is, as the pin's `run_tangent_seam_on_in_its_surface` runs its
 /// trim on along the surface's parameter line. `None` for any other curve.
-pub(crate) fn seam_continued(
-    curve: &Curve,
+///
+/// # Errors
+///
+/// [`Missed::Exhausted`] and [`Missed::Stopped`] from the arc's proof.
+pub(crate) fn seam_continued<'c>(
+    curve: &'c Curve,
     interval: Extent1d,
     tol: f64,
-) -> Option<(Cow<'_, Curve>, Extent1d)> {
-    match curve {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Cow<'c, Curve>, Extent1d)>, Missed> {
+    Ok(match curve {
         Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) => {
             Some((Cow::Borrowed(curve), interval))
         }
-        Curve::Nurbs(_) => curve
-            .as_arc(interval, tol)
-            .map(|(circle, over)| (Cow::Owned(Curve::Circle(circle)), over)),
+        Curve::Nurbs(_) => {
+            let arc = curve.as_arc_by(interval, tol, &mut |work| {
+                stop.check().map_err(|_| Missed::Stopped)?;
+                budget.charge(work).map_err(Missed::Exhausted)
+            })?;
+            arc.map(|(circle, over, _)| (Cow::Owned(Curve::Circle(circle)), over))
+        }
         _ => None,
-    }
+    })
 }
 
 /// The distance of `p` from the NURBS side edge `curve` run on past its vertex end `near` as
@@ -4346,8 +4357,16 @@ mod tests {
                 .unwrap(),
         ));
         let over = Extent1d::new(0.0, 1.0).unwrap();
-        let (circle, angles) = seam_continued(&arc, over, 1e-9).unwrap();
-        assert!(matches!(circle.as_ref(), Curve::Circle(_)));
+        let read = |c, limit, stopped: bool| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let got = seam_continued(c, over, 1e-9, &mut budget, &stop);
+            got.map(|x| x.map(|(c, a)| (c.into_owned(), a)))
+        };
+        let (circle, angles) = read(&arc, u64::MAX, false).unwrap().unwrap();
+        assert!(matches!(circle, Curve::Circle(_)));
         assert!((angles.length() - core::f64::consts::FRAC_PI_2).abs() < 1e-12);
         let start = circle.point(angles.min());
         assert!(
@@ -4360,7 +4379,10 @@ mod tests {
         let spline = Curve::Nurbs(Arc::new(
             scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
         ));
-        assert!(seam_continued(&spline, over, 1e-9).is_none());
+        assert!(read(&spline, u64::MAX, false).unwrap().is_none());
+        // the arc's proof is paid, and a stop is asked before it is made
+        assert!(matches!(read(&arc, 0, false), Err(Missed::Exhausted(_))));
+        assert!(matches!(read(&arc, u64::MAX, true), Err(Missed::Stopped)));
     }
 
     fn read(body: &Brep, f: FaceId) -> Surface {

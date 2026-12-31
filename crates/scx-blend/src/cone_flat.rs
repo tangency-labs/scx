@@ -623,7 +623,9 @@ pub(crate) fn first(
         regions.push((region, &f.0.edges, f.0.ask));
     }
     let asked: Vec<EdgeId> = regions.iter().flat_map(|r| r.1).copied().collect();
-    let mut at = body.clone();
+    // a region stands out past the body, into space a lone vertex may be in
+    let points = crate::set_aside::points(body, &mut budget, cx)?;
+    let mut at = points.as_ref().map_or(body, |p| &p.part).clone();
     let mut changes: Option<Changes> = None;
     let mut work = budget.used();
     for (chain, (region, edges, _)) in regions.iter_mut().enumerate() {
@@ -664,7 +666,13 @@ pub(crate) fn first(
         changes = Some(next);
         at = cut.body;
     }
-    let changes = changes.unwrap_or_default();
+    let mut changes = changes.unwrap_or_default();
+    if let (Some(points), Some(edge)) = (points, asked.first()) {
+        let before = budget.used();
+        at = (points.put_back(&at, &mut changes, 0, &mut budget, cx)?)
+            .ok_or(InsertError::InTheWay { edge: *edge })?;
+        work += budget.used() - before;
+    }
     let mut made = Vec::new();
     for (chain, (region, edges, ask)) in regions.iter().enumerate() {
         for &edge in *edges {

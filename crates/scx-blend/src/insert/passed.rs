@@ -21,6 +21,8 @@ pub(super) struct Passed {
     /// The closed edge of each one-link chain whose run rolls on round it, and the edges it crosses
     /// ([`super::Insert::creased_ring`]).
     pub(super) creased: Vec<(EdgeId, Vec<EdgeId>)>,
+    /// The closed edges of [`Self::creased`].
+    rims: BTreeSet<EdgeId>,
     /// The roll-ons that come back before their link ends ([`crate::plan::Planned::backs`]).
     pub(super) backs: Vec<Back>,
     /// By an edge of either: its chain and the edges its round crosses and comes back over.
@@ -100,6 +102,7 @@ impl Passed {
                 let over = out.over.entry(edge).or_default();
                 over.0 = chain;
                 over.1.extend(&creases);
+                out.rims.insert(edge);
                 out.creased.push((edge, creases.into_iter().collect()));
             }
             if !crossed && ring.is_none() {
@@ -134,7 +137,7 @@ impl Passed {
 
     /// Whether `f` is of a closed round ([`Self::creased`]).
     pub(super) fn is_creased(&self, f: &BlendFace) -> bool {
-        self.creased.iter().any(|(e, _)| f.covers(*e))
+        !self.rims.is_empty() && f.edges().iter().any(|e| self.rims.contains(&e))
     }
 
     /// The one of [`Self::backs`] that the round of `f` is of, where its pieces on `face` are written

@@ -650,6 +650,293 @@ fn middle_radius_is_the_reference_and_is_met() {
     }
 }
 
+/// #3573: the ball of radius 10 runs outside two upright cylinders of radius 15.
+/// Put t = 0 halfway up the 30 mm edge. Both rails rise with the spine.
+fn between_cylinders(
+    order: SmoothOrder,
+    half: f64,
+    want: f64,
+    wall: impl Fn(Cylinder) -> Surface,
+) -> Result<SectionCurve, SectionError> {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let centre = Point3::new(0.0, (625.0 - half * half).sqrt(), 15.0);
+    let axes = [-half, half].map(|x| Point3::new(x, 0.0, 15.0));
+    let foot = |axis: Point3| axis + (centre - axis) * (15.0 / 25.0);
+    let walls = axes.map(|axis| {
+        let frame = Frame::new(axis, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let cylinder = Cylinder::new(frame, mm(15.0), Sense::Forward).unwrap();
+        // The rail takes the cylinder's arc parameter, not the polar angle.
+        let uv = cylinder.invert(foot(axis), None).into_foot().at;
+        let seed = rail(uv, Vec2::new(0.0, 1.0));
+        let surface = wall(cylinder);
+        let point = surface.point(uv);
+        let normal = surface.normal(uv, [Approach::Above; 2]).unwrap();
+        assert!(point.distance(foot(axis)) < 1e-12);
+        assert!((point + normal.as_vec() * 10.0).distance(centre) < 1e-12);
+        Support::new(Arc::new(surface), Side::Front, seed)
+    });
+    let blend = Blend::new(
+        walls,
+        Curve::Line(Line::new(centre, up).unwrap()),
+        Size::Constant(mm(10.0)),
+        Section::Smooth {
+            order,
+            fullness: Fullness::MiddleRadius(mm(want)),
+        },
+    )
+    .unwrap();
+    let station = blend
+        .station_in(0.0, &mut crate::blend::StationCache::new())
+        .unwrap();
+    assert!(station.centre().distance(centre) < 1e-12);
+    for (got, axis) in station.feet().into_iter().zip(axes) {
+        assert!(got.distance(foot(axis)) < 1e-12);
+    }
+    blend.section_at(&station, &mut SectionMemo::new())
+}
+
+const LEAST: f64 = 15.328_520_185_333_032;
+
+/// Two upright cylinders of radius 20 about (x - 15, 0) and (x + 15, 0), the ball of radius 5 beside
+/// them at (x, 20): both feet, (x - 3, 16) and (x + 3, 16), and the centre are floats at every x here.
+fn beside_the_origin(x: f64, want: f64) -> Result<SectionCurve, SectionError> {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let centre = Point3::new(x, 20.0, 15.0);
+    let walls = [(-15.0, -3.0), (15.0, 3.0)].map(|(axis, foot)| {
+        let axis = Point3::new(x + axis, 0.0, 15.0);
+        let frame = Frame::new(axis, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let cylinder = Cylinder::new(frame, mm(20.0), Sense::Forward).unwrap();
+        let uv = cylinder
+            .invert(Point3::new(x + foot, 16.0, 15.0), None)
+            .into_foot()
+            .at;
+        let seed = rail(uv, Vec2::new(0.0, 1.0));
+        Support::new(Arc::new(Surface::Cylinder(cylinder)), Side::Front, seed)
+    });
+    let blend = Blend::new(
+        walls,
+        Curve::Line(Line::new(centre, up).unwrap()),
+        Size::Constant(mm(5.0)),
+        Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::MiddleRadius(mm(want)),
+        },
+    )
+    .unwrap();
+    let station = blend
+        .station_in(0.0, &mut crate::blend::StationCache::new())
+        .unwrap();
+    blend.section_at(&station, &mut SectionMemo::new())
+}
+
+/// The left foot is (-15 + 300 / d, 20 sqrt(1 - 225 / d²)), d = 25 + 5 e: its coefficients are
+/// (-2.4, 1.8) and, along the normal, (-0.135, -0.18). With u = 1 / (2 - w) the middle stands at
+/// 16 - 1.8 u - 0.18 u². The smaller weight, in decimal arithmetic, gives the ordinates below; the
+/// least radius is 3.504385921127889. The radius alone does not show a weight chosen by the rounding
+/// far out: near its least value it hardly moves with it.
+#[test]
+fn middle_radius_is_the_same_section_far_from_the_origin() {
+    for x in [0.0, 1e4, -1e6, 1e8] {
+        for (want, middle) in [
+            (3.504_385_922_127_889_2, 14.312_633_033_561_858),
+            (3.505, 14.319_234_584_177_267),
+            (3.6, 14.403_565_272_375_925),
+        ] {
+            let section = beside_the_origin(x, want).unwrap();
+            let radius = middle_radius(section.curve()).unwrap();
+            // drawn in place, so to the floats there
+            let round = 1e-9 + 4.0 * f64::EPSILON * x.abs();
+            assert!((radius - want).abs() < round, "{x} {want}: {radius}");
+            let [_, got, _] = section.curve().point(0.5, Approach::Above).unwrap();
+            assert!((got - middle).abs() < 1e-9, "{x} {want}: {got}");
+        }
+        let error = beside_the_origin(x, 3.504_385_911_127_889).unwrap_err();
+        assert_eq!(error.name(), "section_middle_radius_unreachable", "{x}");
+    }
+}
+
+/// For the left foot take F = (-14, 0) + 15 (14, y) / d, d = 25 + 10 e,
+/// y = sqrt(d² - 14²). Keep only the normal part of the quadratic coefficient.
+/// At e = -t/(1-w+wt), mix that quadratic with its reflection at 1-t in the ratio
+/// (1-t)³ to t³. At t = 1/2 the radius is x'²/|y''|. Solving this in decimal
+/// arithmetic gives the minimum and the smaller weights below.
+#[test]
+fn middle_radius_uses_the_falling_side_between_round_walls() {
+    for (want, weight) in [
+        (16.0, 0.575_618_186_485_931_7),
+        (20.0, 0.220_198_116_276_662_4),
+        (25.0, -0.142_490_419_265_559_35),
+        (40.0, -1.150_552_668_132_757),
+        (15.34, 0.699_735_277_398_050_4),
+        (LEAST + 1e-9, 0.715_134_847_658_281_2),
+        (LEAST, 0.715_139_278_276_062_5),
+    ] {
+        let section = between_cylinders(SmoothOrder::G2, 14.0, want, Surface::Cylinder).unwrap();
+        let got = middle_radius(section.curve()).unwrap();
+        assert!((got - want).abs() < 1e-9, "{want}: radius {got}");
+        let w = section.weight().unwrap();
+        // At the minimum a rounding of the radius moves the root by its square root.
+        let tol = if want == LEAST { 1e-7 } else { 1e-10 };
+        assert!((w - weight).abs() < tol, "{want}: weight {w}");
+        assert_eq!(section.proved_weight(), None);
+    }
+}
+
+/// The full turn and height in the cylinder's own uv, with the same seam
+/// and outward normal. Both supports go through the rational surface evaluator.
+fn spline_cylinder(cylinder: Cylinder) -> Surface {
+    let over = scx_num::extent2d::Extent2d::from_bounds(0.0, -15.0, 30.0 * PI, 15.0).unwrap();
+    let net = cylinder.to_nurbs(&over).unwrap();
+    assert!(net.is_rational());
+    Surface::Nurbs(Arc::new(net))
+}
+
+/// The same construction with the last coefficient projected onto the normal.
+/// For G3 at 24.9 and 0.1 mm, x'² = 0.1 |y''| has four regular roots, near
+/// -4.571, -2.954, -1.542 and -1.097. Both the first and the third are falling.
+/// At 1e-9 mm the first pair is less than 0.00016 apart.
+#[test]
+fn middle_radius_takes_the_first_weight_on_cylinders_and_their_spline_copies() {
+    for (order, half, want, first) in [
+        (SmoothOrder::G2, 14.0, 16.0, 0.575_618_186_485_931_7),
+        (SmoothOrder::G3, 24.9, 0.1, -4.570_987_060_124_066),
+        (SmoothOrder::G3, 24.9, 1e-9, -3.779_621_538_164_327),
+        (SmoothOrder::G4, 24.7, 0.001, -2.794_107_247_852_302),
+    ] {
+        let analytic = between_cylinders(order, half, want, Surface::Cylinder).unwrap();
+        let spline = between_cylinders(order, half, want, spline_cylinder).unwrap();
+        for section in [&analytic, &spline] {
+            let w = section.weight().unwrap();
+            assert!((w - first).abs() < 1e-10, "{order:?} {want}: weight {w}");
+            let got = middle_radius(section.curve()).unwrap();
+            assert!(
+                (got - want).abs() < (1e-8 * want).min(1e-12),
+                "{order:?} {want}: radius {got}"
+            );
+            assert!(jet2(section.curve(), 0.5)[1].x > 0.0);
+        }
+        let dr = (middle_radius(spline.curve()).unwrap()
+            - middle_radius(analytic.curve()).unwrap())
+        .abs();
+        assert!(dr < 1e-12, "{order:?} {want}: radius difference {dr}");
+        let dw = (spline.weight().unwrap() - analytic.weight().unwrap()).abs();
+        assert!(dw < 1e-10, "{order:?} {want}: weight difference {dw}");
+        for i in 0..=16 {
+            let t = f64::from(i) / 16.0;
+            let gap = at(analytic.curve(), t).distance(at(spline.curve(), t));
+            assert!(gap < 1e-10, "{order:?} {want} at {t}: gap {gap}");
+        }
+    }
+}
+
+/// Two regular minima. Here x' = 1 and
+/// y'' = u(1-u)(3 + 2u - 17u(2 + 3u)/8), u = 1/(2-w).
+/// The first minimum is 2048/783 at u = 1/4. The next is deeper
+/// (already 625/288 at u = 4/5). The first crossing is at u = 1/5.
+#[test]
+fn middle_radius_uses_the_first_of_two_regular_minima() {
+    let foot = |x| {
+        [
+            Vec3::new(x, 0.0, 0.0),
+            Vec3::new(0.0, 1.0 / 16.0, 0.0),
+            Vec3::new(0.0, 17.0 / 256.0, 0.0),
+            Vec3::splat(0.0),
+            Vec3::splat(0.0),
+        ]
+    };
+    let jets = [foot(-0.125), foot(0.125)];
+    let first_min = 2048.0 / 783.0;
+    for (want, first, tol) in [
+        (1250.0 / 459.0, -3.0, 1e-10),
+        (first_min + 1e-9, -2.000_079_284_354_174, 1e-9),
+        (first_min, -2.0, 1e-7),
+        (first_min - 1e-9, 0.603_616_745_541_134_3, 1e-10),
+    ] {
+        let w = middle_weight(3, mm(want), &jets).unwrap();
+        assert!((w - first).abs() < tol, "{want}: weight {w}");
+        let c = smooth_curve(3, form::Crossing::Plain, w, &jets).unwrap();
+        assert!((middle_radius(&c).unwrap() - want).abs() < 1e-12);
+    }
+}
+
+/// A positive first minimum followed by a deeper dip. With u=1/(2-w),
+/// x' = 9/4 - 4u - 4u² + 23u³ - 18u⁴ and y'' = u(1-u)(3+2u).
+/// x'² - y'' has a double root at u=1/2, then two simple roots.
+#[test]
+fn middle_radius_skips_the_first_minimum_only_if_too_high() {
+    let foot = |s: f64| {
+        [
+            Vec3::new(s * 9.0 / 32.0, 0.0, 0.0),
+            Vec3::new(s, 1.0 / 16.0, 0.0),
+            Vec3::new(s * 17.0 / 8.0, 0.0, 0.0),
+            Vec3::new(s * 1.5, 0.0, 0.0),
+            Vec3::splat(0.0),
+        ]
+    };
+    let jets = [foot(-1.0), foot(1.0)];
+    for (want, first) in [
+        (1.0 + 1e-9, -0.000_038_030_884_232_628_36),
+        (1.0, 0.0),
+        (1.0 - 1e-9, 0.777_875_633_973_36),
+    ] {
+        let w = middle_weight(3, mm(want), &jets).unwrap();
+        let tol = if want == 1.0 { 1e-7 } else { 1e-9 };
+        assert!((w - first).abs() < tol, "{want}: weight {w}");
+        let c = smooth_curve(3, form::Crossing::Plain, w, &jets).unwrap();
+        assert!((middle_radius(&c).unwrap() - want).abs() < 1e-12);
+    }
+}
+
+/// Radii less than 3e-14 under the first minimum of the jets above. Nearest to it the weight of
+/// the minimum still answers; from some ten roundings on the search ends beside it untold and
+/// does not go past it. The deeper dip, at 0.7779, has them all, so no refusal may say that no
+/// weight does.
+#[test]
+fn middle_radius_just_under_a_minimum_is_not_called_unreachable() {
+    let foot = |s: f64| {
+        [
+            Vec3::new(s * 9.0 / 32.0, 0.0, 0.0),
+            Vec3::new(s, 1.0 / 16.0, 0.0),
+            Vec3::new(s * 17.0 / 8.0, 0.0, 0.0),
+            Vec3::new(s * 1.5, 0.0, 0.0),
+            Vec3::splat(0.0),
+        ]
+    };
+    let jets = [foot(-1.0), foot(1.0)];
+    let c = smooth_curve(3, form::Crossing::Plain, 0.777_875_633_973_36, &jets).unwrap();
+    assert!((middle_radius(&c).unwrap() - 1.0).abs() < 1e-8);
+    let mut untold = 0;
+    for ulps in [4_u32, 40, 200] {
+        let want = 1.0 - f64::from(ulps) * 0.5 * f64::EPSILON;
+        match middle_weight(3, mm(want), &jets) {
+            Ok(w) => {
+                let c = smooth_curve(3, form::Crossing::Plain, w, &jets).unwrap();
+                assert!((middle_radius(&c).unwrap() - want).abs() < 1e-12, "{w}");
+            }
+            Err(e) => {
+                assert_eq!(e.name(), "section_middle_radius_undecided", "{ulps}");
+                untold += 1;
+            }
+        }
+    }
+    assert!(untold > 0, "the search told every one: ask at other radii");
+}
+
+#[test]
+fn middle_radius_outside_the_range_of_round_walls_is_refused() {
+    for (half, want) in [
+        (14.0, 14.0),
+        (14.0, 15.0),
+        (14.0, LEAST - 1e-9),
+        // The separate bosses of blend_between (#610) have axes 40 apart.
+        (20.0, 1e-6),
+        (20.0, 1e9),
+    ] {
+        let error = between_cylinders(SmoothOrder::G2, half, want, Surface::Cylinder).unwrap_err();
+        assert_eq!(error.name(), "section_middle_radius_unreachable", "{want}");
+    }
+}
+
 /// A memo hit is the fresh solve's weight bit for bit, and the memo keeps one weight per
 /// order and half angle.
 #[test]

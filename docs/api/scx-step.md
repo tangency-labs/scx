@@ -132,7 +132,7 @@
 | `scx_step::FreePoint` | `struct FreePoint` | [curves.rs](../../crates/scx-step/src/curves.rs) | A point of a set. |
 | `scx_step::GapKind` | `enum GapKind` | [report.rs](../../crates/scx-step/src/report.rs) | The gap an accuracy was raised to enclose (research 74 §6.3). |
 | `GapKind::name` | `const fn name(self) -> &'static str` | [report.rs](../../crates/scx-step/src/report.rs) | A word for the gap. |
-| `scx_step::HollowDoubt` | `enum HollowDoubt` | [import.rs](../../crates/scx-step/src/import.rs) | Why a closed shell of a surface model was not read as a hollow (`Note::ClosedShellWithin`). |
+| `scx_step::HollowDoubt` | `enum HollowDoubt` | [import.rs](../../crates/scx-step/src/import.rs) | Why a closed shell of a surface model was not read as a hollow (`Note::ClosedShellWithin`), or a solid's void not found to be one (`Note::VoidNotInside`). |
 | `scx_step::Import` | `struct Import` | [import.rs](../../crates/scx-step/src/import.rs) | A read and the build of each of its bodies. |
 | `Import::all_built` | `fn all_built(&self) -> Vec<&Built>` | [import.rs](../../crates/scx-step/src/import.rs) | Every body built, those of the layers and of the construction geometry in their places among the others: what `Import::built` was when these were bodies too, for a caller that kept places in it. |
 | `Import::unbuilt_numbers` | `fn unbuilt_numbers(&self) -> Vec<usize>` | [places.rs](../../crates/scx-step/src/places.rs) | The number of each body that was read and not built, of a part, a layer or construction geometry, ascending. |

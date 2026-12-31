@@ -9,8 +9,10 @@
 //! its side beside it.
 //!
 //! Decided up front, from the body alone: a torus or a cone from a plane that stays to the wall of a
-//! cylinder standing on it, which one of the carried rounds ends on, and nothing cuts but that
-//! corner: beside the foot are only its two faces, the carried rounds and theirs.
+//! cylinder standing on it, which one of the carried rounds ends on or comes to lie under, or a side that
+//! moves beside it does (row `PF13159`), and nothing cuts but that corner: beside the foot are only its
+//! two faces, the carried rounds and theirs. Where the corner comes to rest is read off its moved sides
+//! ([`Corner`]), so a foot it stays clear of is left alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,21 +30,23 @@ use super::{AskSize, Carried, Links, Moves, Route, analytic, feet};
 use crate::error::OffsetError;
 use crate::thin::outward_plane;
 
-/// The feet over the rounds `carried` as the faces `asked` move, none of them in `open`.
+/// The feet over the rounds `carried` as the faces `asked` move, none of them in `open`, and the first that no
+/// round of these ends on yet: left on, it would hang.
 ///
 /// # Errors
 ///
 /// A read that ran out of budget or was stopped ([`OffsetError::spent`]): it says nothing of the foot.
 ///
-/// **Cost.** A walk of the edges of each carried round and of each face beside one, and one reading
-/// of the chain for each torus among these that has the shape of a foot: all on one balance.
+/// **Cost.** A walk of the edges of each carried round, of each face beside one and of each cone beside the
+/// flats it ends on, and one reading of the chain for each torus among these that has the shape of a foot: all
+/// on one balance.
 pub(super) fn feet(
     body: &Brep,
     carried: &[Carried],
     asked: &BTreeMap<FaceId, Length>,
     open: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
-) -> Result<Vec<Carried>, OffsetError> {
+) -> Result<(Vec<Carried>, Option<FaceId>), OffsetError> {
     cx.counted(|cx| {
         let mut balance = cx.budget();
         let found = feet_on(body, carried, (asked, open), &mut balance, cx);
@@ -57,8 +61,8 @@ fn feet_on(
     (asked, open): (&BTreeMap<FaceId, Length>, &BTreeSet<FaceId>),
     balance: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Vec<Carried>, OffsetError> {
-    let mut near: BTreeSet<FaceId> = BTreeSet::new();
+) -> Result<(Vec<Carried>, Option<FaceId>), OffsetError> {
+    let (mut touched, mut near) = (BTreeSet::new(), BTreeSet::new());
     // the carried rounds, and with them the faces they lie between: one corner's
     let (mut rounds, mut corner) = (BTreeSet::new(), BTreeSet::new());
     for c in carried {
@@ -70,7 +74,22 @@ fn feet_on(
             continue;
         }
         let beside = feet::beside(body, c.face, (&mut *balance, cx.stop))?;
-        near.extend(beside.into_iter().filter(|g| !c.supports.contains(g)));
+        for g in beside.into_iter().filter(|g| !c.supports.contains(g)) {
+            touched.insert(g);
+            near.insert(g);
+            // (the flats the round ends on: a foot on one of them may come to lie over it)
+            if !asked.contains_key(&g)
+                && let Some((_, up)) = body.face(g).and_then(outward_plane)
+                && let Some(to) = Corner::moved(body, c, asked, up)
+            {
+                for f in feet::beside(body, g, (&mut *balance, cx.stop))? {
+                    feet::pay((&mut *balance, cx.stop))?;
+                    if to.reaches(body, f, (&mut *balance, cx.stop))? {
+                        near.insert(f);
+                    }
+                }
+            }
+        }
     }
     let mut out = Vec::new();
     for g in near {
@@ -128,7 +147,128 @@ fn feet_on(
             });
         }
     }
-    Ok(out)
+    let reached = out.iter().map(|c| c.face).find(|f| !touched.contains(f));
+    Ok((out, reached))
+}
+
+/// Where the round of a plate's corner comes to rest between its two sides, seen along its axis.
+struct Corner {
+    /// A point of its axis.
+    centre: Point3,
+    /// The ways out of its two sides.
+    sides: [Vec3; 2],
+    /// A point of each of these that moves, where it comes to rest.
+    moved: [Option<Point3>; 2],
+    radius: f64,
+}
+
+impl Corner {
+    /// The round `c` between two flat sides, square to `up`, once these have moved as `asked`; `None` for any
+    /// other and where neither moves.
+    fn moved(body: &Brep, c: &Carried, asked: &BTreeMap<FaceId, Length>, up: Vec3) -> Option<Self> {
+        let (Route::Reblend, Section::Circle, &AskSize::Radius(radius)) =
+            (c.route, c.section, &c.size)
+        else {
+            return None;
+        };
+        let Some(Surface::Cylinder(round)) = body.face(c.face).map(scx_brep::Face::surface) else {
+            return None;
+        };
+        let by = c.supports.map(|s| asked.get(&s).map_or(0.0, |d| d.mm()));
+        if by == [0.0; 2] {
+            return None;
+        }
+        let [n, m] = c.supports.map(|s| body.face(s).and_then(outward_plane));
+        let ((p, n), (q, m)) = (n?, m?);
+        // (a corner of the plate, its round full: not one between a side and a wall that stands on it)
+        let axis = round.frame().z().as_vec();
+        if axis.cross(up).length() > scx_local::TANGENT_ANGLE
+            || body.face(c.face).map(crate::margin::outward_sign)? * round.sense().sign() < 0.0
+        {
+            return None;
+        }
+        let g = n.dot(m);
+        let det = 1.0 - g * g;
+        if det <= scx_local::TANGENT_ANGLE {
+            return None;
+        }
+        let [d, e] = by;
+        Some(Self {
+            centre: round.frame().origin() + n * ((d - g * e) / det) + m * ((e - g * d) / det),
+            sides: [n, m],
+            moved: [(p, n, d), (q, m, e)].map(|(p, n, d)| (d != 0.0).then(|| p + n * d)),
+            radius: radius.mm(),
+        })
+    }
+
+    /// Whether the round, at rest, lies under the foot `f` of a round post by more than the resolution: the
+    /// circle the foot ends in runs out past it. It is farthest out on the line from the round's axis through
+    /// the post's, and there it is past the round where that line leaves between the two sides. Or whether a
+    /// side that moved lies under it so, the post itself still on the plate.
+    fn reaches(
+        &self,
+        body: &Brep,
+        f: FaceId,
+        (balance, stop): (&mut Budget, &Stop),
+    ) -> Result<bool, OffsetError> {
+        let (axis, narrow, wide) = match body.face(f).map(scx_brep::Face::surface) {
+            Some(Surface::Torus(t)) => (t.frame(), t.major().mm() - t.minor().mm(), t.major().mm()),
+            Some(Surface::Cone(c)) => {
+                let Some((narrow, wide)) =
+                    circles(body, f, c.frame().z().as_vec(), (balance, stop))?
+                else {
+                    return Ok(false);
+                };
+                (c.frame(), narrow, wide)
+            }
+            _ => return Ok(false),
+        };
+        let z = axis.z().as_vec();
+        let to = axis.origin() - self.centre;
+        let to = to - z * to.dot(z);
+        let far = to.length();
+        let [n, m] = self.sides;
+        let g = n.dot(m);
+        let (p, q) = (to.dot(n), to.dot(m));
+        let zone = body.resolution().zone().mm();
+        if p - g * q > 0.0 && q - g * p > 0.0 && far + wide > self.radius + zone {
+            return Ok(true);
+        }
+        let mut under = self.sides.into_iter().zip(self.moved);
+        Ok(under.any(|(n, at)| {
+            at.is_some_and(|at| {
+                let room = (at - axis.origin()).dot(n);
+                wide > room + zone && narrow < room - zone
+            })
+        }))
+    }
+}
+
+/// The radii of the narrowest and the widest circle about `axis` among the edges of the cone `f`: a unit an edge.
+///
+/// # Errors
+///
+/// [`feet::pay`]'s.
+fn circles(
+    body: &Brep,
+    f: FaceId,
+    axis: Vec3,
+    (balance, stop): (&mut Budget, &Stop),
+) -> Result<Option<(f64, f64)>, OffsetError> {
+    let mut found: Option<(f64, f64)> = None;
+    for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+        feet::pay((&mut *balance, stop))?;
+        if let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = u.edge().shape()
+            && c.frame().z().as_vec().cross(axis).length() <= scx_local::TANGENT_ANGLE
+        {
+            let r = c.radius().mm();
+            found = Some(found.map_or((r, r), |(a, b)| (a.min(r), b.max(r))));
+        }
+    }
+    Ok(found)
 }
 
 /// Whether the two faces `on` are a plane and the wall of a cylinder square to it.
@@ -329,7 +469,7 @@ mod tests {
                         cx.stop.set();
                     }
                     let found = feet(&body, carried, &asked, &BTreeSet::new(), cx);
-                    found.map(|f| f.len())
+                    found.map(|f| f.0.len())
                 })
             };
             let one = [round(Route::Reblend)];

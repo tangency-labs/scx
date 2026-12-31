@@ -10,7 +10,7 @@
 //!
 //! The references use nothing of `fmath` but its results as starting points that
 //! Newton's method then corrects (`atan`, `cbrt`), and the error-free transformations of
-//! [`scx_num::eft`]. They are slow and plain: series to 1e-34, Machin's formula for pi,
+//! [`scx_fmath::eft`]. They are slow and plain: series to 1e-34, Machin's formula for pi,
 //! `ln` through `atanh`, `e^x` by squaring.
 
 #![allow(missing_docs, clippy::pedantic, clippy::indexing_slicing)]
@@ -18,8 +18,8 @@
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
 use scx_base::hash::Rng;
-use scx_num::eft::{two_prod, two_sum};
-use scx_num::fmath;
+use scx_fmath::eft::{two_prod, two_sum};
+use scx_fmath::fmath;
 use scx_testkit::dd::{self, Consts as K, Dd, consts, exponent, pow2, scale, ulp_err};
 use scx_testkit::mp;
 

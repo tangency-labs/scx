@@ -19,8 +19,8 @@
 //!
 //! **Pace.** Points of two rings are joined where they are at the same share of the ring's
 //! length from its seam (the pin reads every curve by length). Rings whose own parameters
-//! already do that within the zone (circles about one axis, read from one angle) keep their
-//! exact forms: circles and lines on a cylinder are that cylinder. The others are refitted
+//! already do that within the zone (circles about one axis, read from one angle), crossed by
+//! lines or by none, keep their exact forms: circles and lines on a cylinder are that cylinder. The others are refitted
 //! through a map from the common parameter to their own, one node at each of a table's lengths.
 //! The table only chooses which points are joined, and bounds nothing: every ring and every
 //! curve across is proved on the finished surface. A pairing no refit follows within the zone is
@@ -34,8 +34,9 @@ use super::{
     Accuracy, BREAK_GAP, Budget, Cx, Extent1d, GordonFaces, KnotVector, Length, MAX_CURVES, Made,
     Monotone, Network, Node, NurbsCurve, NurbsSurface, PatchError, PatchRefusal, PatchSide, Point2,
     Point3, SpanBound, SpanCertificate, Stop, Strand, collapsed, common, crossings, defect, end_at,
-    homogeneous, strand, surface_face, target, unit, unit_of, worse,
+    homogeneous, strand, surface_face, unit, unit_of, worse,
 };
+use crate::patch::pace::{self, Across, Pace, speed, steps};
 use crate::patch::{ArcForm, at, ends, form_of, raw_form};
 use scx_brep::Document;
 use scx_curve::{Circle, Curve};
@@ -43,14 +44,6 @@ use scx_num::frame::Frame;
 use scx_nurbs::Approach;
 use std::sync::Arc;
 
-/// Steps of the length table over each span between a ring's knots.
-const PACE_STEPS: usize = 32;
-/// The Gauss-Legendre points and weights on `[-1, 1]` a step's length is integrated at.
-const GAUSS: [(f64, f64); 3] = [
-    (-0.774_596_669_241_483_4, 5.0 / 9.0),
-    (0.0, 8.0 / 9.0),
-    (0.774_596_669_241_483_4, 5.0 / 9.0),
-];
 /// Points at which two rings are compared for the way round they run (the pin's `SAMPLES` of
 /// `ring_directions`), and for how far apart they are.
 const RING_SAMPLES: usize = 32;
@@ -288,115 +281,6 @@ fn meet(
     Ok((unit_of(c, s), unit_of(d, t)))
 }
 
-/// A ring's length from its start at rising unit parameters, as shares of the whole.
-struct Pace {
-    own: Vec<f64>,
-    share: Vec<f64>,
-    length: f64,
-}
-
-/// The unit parameters a ring is measured at: [`PACE_STEPS`] a span between its knots.
-fn steps(c: &NurbsCurve<3>) -> Vec<f64> {
-    let knots: Vec<f64> = c
-        .knot_vector()
-        .breakpoints()
-        .map(|(t, _)| unit_of(c, t))
-        .collect();
-    let mut out = super::samples(&knots, PACE_STEPS);
-    out.dedup();
-    out
-}
-
-/// `xs` sorted, without the ones within [`BREAK_GAP`] of a kept one; those of `keep` stay.
-fn told_apart(mut xs: Vec<f64>, keep: &[f64]) -> Vec<f64> {
-    xs.retain(|x| keep.iter().all(|k| (k - x).abs() > BREAK_GAP));
-    xs.extend_from_slice(keep);
-    xs.sort_by(f64::total_cmp);
-    let mut out: Vec<f64> = Vec::with_capacity(xs.len());
-    for x in xs {
-        if out.last().is_none_or(|l| x - l > BREAK_GAP) || keep.contains(&x) {
-            out.push(x);
-        }
-    }
-    out.dedup();
-    out
-}
-
-impl Pace {
-    /// `c` measured at its [`steps`], `also` and its ends: the speed integrated over each step.
-    fn new(c: &NurbsCurve<3>, also: &[f64]) -> Result<Self, PatchError> {
-        let mut keep = vec![0.0, 1.0];
-        keep.extend(also.iter().copied().filter(|s| *s > 0.0 && *s < 1.0));
-        keep.sort_by(f64::total_cmp);
-        keep.dedup();
-        let own = told_apart(steps(c), &keep);
-        let mut share = Vec::with_capacity(own.len());
-        let mut sum = 0.0;
-        share.push(sum);
-        for w in own.windows(2) {
-            let [a, b] = w else {
-                return Err(defect("a step of a ring"));
-            };
-            let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
-            for (x, weight) in GAUSS {
-                sum += weight * half * speed(c, mid + half * x, Approach::Above)?;
-            }
-            share.push(sum);
-        }
-        if sum.is_nan() || sum <= 0.0 {
-            return Err(defect("a ring of no length"));
-        }
-        for x in &mut share {
-            *x /= sum;
-        }
-        if let Some(l) = share.last_mut() {
-            *l = 1.0;
-        }
-        Ok(Self {
-            own,
-            share,
-            length: sum,
-        })
-    }
-
-    /// The value of `to` where `from` is `x`, both rising, straight between their entries.
-    fn read(from: &[f64], to: &[f64], x: f64) -> f64 {
-        let k = from
-            .partition_point(|&y| y <= x)
-            .clamp(1, from.len().max(2) - 1);
-        let g = |v: &[f64], i: usize| v.get(i).copied().unwrap_or(0.0);
-        let (x0, x1, y0, y1) = (g(from, k - 1), g(from, k), g(to, k - 1), g(to, k));
-        if x1 > x0 {
-            y0 + (y1 - y0) * ((x - x0) / (x1 - x0)).clamp(0.0, 1.0)
-        } else {
-            y0
-        }
-    }
-
-    fn share_at(&self, own: f64) -> f64 {
-        Self::read(&self.own, &self.share, own)
-    }
-
-    fn own_at(&self, share: f64) -> f64 {
-        Self::read(&self.share, &self.own, share)
-    }
-}
-
-/// The length of `c`'s derivative by its unit parameter at `s`, read from `side`.
-fn speed(c: &NurbsCurve<3>, s: f64, side: Approach) -> Result<f64, PatchError> {
-    let d = c.domain();
-    let width = d.max() - d.min();
-    let t = if s >= 1.0 {
-        d.max()
-    } else {
-        d.min() + width * s
-    };
-    let [_, [x, y, z]] = c
-        .derivs::<2>(t, side)
-        .map_err(|_| defect("a ring's derivative"))?;
-    Ok((x * x + y * y + z * z).sqrt() * width)
-}
-
 /// The point of `c` at the unit parameter `s`.
 fn point(c: &NurbsCurve<3>, s: f64) -> Result<Point3, PatchError> {
     let d = c.domain();
@@ -405,10 +289,16 @@ fn point(c: &NurbsCurve<3>, s: f64) -> Result<Point3, PatchError> {
 
 /// The unit parameter of the point of the ring `c` nearest `p`: its nearest measured point, then
 /// golden-section search over the steps either side (the pin's `nearest_on_ring`).
-fn nearest(c: &NurbsCurve<3>, p: Point3) -> Result<f64, PatchError> {
-    let s = steps(c);
+fn nearest(
+    c: &NurbsCurve<3>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, PatchError> {
+    let s = steps(c, budget, stop)?;
     let mut best = (f64::INFINITY, 0);
     for (i, &x) in s.iter().enumerate() {
+        pace::poll(stop)?;
         let d = point(c, x)?.distance(p);
         if d < best.0 {
             best = (d, i);
@@ -534,8 +424,14 @@ fn cut_at(
 
 /// Whether the ring `b` runs against `a`: its points at the same share of its length from its
 /// seam are nearer `a`'s the other way round (the pin's `ring_directions`).
-fn runs_against(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Result<bool, PatchError> {
-    let (pa, pb) = (Pace::new(a, &[])?, Pace::new(b, &[])?);
+fn runs_against(
+    a: &NurbsCurve<3>,
+    b: &NurbsCurve<3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PatchError> {
+    let pa = Pace::new(a, &[], budget, stop)?;
+    let pb = Pace::new(b, &[], budget, stop)?;
     let (mut same, mut other) = (0.0, 0.0);
     for i in 0..RING_SAMPLES {
         let x = i as f64 / RING_SAMPLES as f64;
@@ -622,7 +518,7 @@ fn seamed_within(
         }
         let s = match (get(k, 0), &before) {
             (Some((s, _)), _) => s,
-            (None, Some(b)) => nearest(c, point(b, 0.0)?)?,
+            (None, Some(b)) => nearest(c, point(b, 0.0)?, budget, stop)?,
             (None, None) => 0.0,
         };
         let (mut cut, mut own) = cut_at(side, c, s, false, zone)?;
@@ -636,7 +532,7 @@ fn seamed_within(
                 return Err(PatchError::Refused(PatchRefusal::Order(k)));
             }
         } else if let Some(b) = &before {
-            runs_against(b, &raw_form(k, &cut, ArcForm::Exact)?)?
+            runs_against(b, &raw_form(k, &cut, ArcForm::Exact)?, budget, stop)?
         } else {
             false
         };
@@ -722,23 +618,6 @@ fn round_map(xs: &[f64], ys: &[f64]) -> Result<Monotone, PatchError> {
     Monotone::new(&xs, &ys)
 }
 
-/// Whether the rings keep pace on their own parameters: at each measured parameter of either,
-/// every ring is at the same share of its length as the first, within the `zone` along it.
-fn keep_pace(rings: &[&NurbsCurve<3>], zone: f64) -> Result<bool, PatchError> {
-    let Some((first, rest)) = rings.split_first() else {
-        return Ok(true);
-    };
-    for c in rest {
-        let (a, b) = (Pace::new(first, &steps(c))?, Pace::new(c, &steps(first))?);
-        let long = a.length.max(b.length);
-        let even = |s: &f64| (a.share_at(*s) - b.share_at(*s)).abs() * long <= zone;
-        if !a.own.iter().chain(&b.own).all(even) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 /// The inner knots of the `rings` on `[0, 1]`, one for each run of them within `near` of its
 /// first: rings cut and crossed alike have the same knots but for rounding, and two knots of
 /// one surface that near are not told apart by it.
@@ -758,12 +637,12 @@ fn shared_knots(rings: &[&NurbsCurve<3>], near: f64) -> Vec<f64> {
     out
 }
 
-/// The one of `knots` within `near` of `t`, else `t`.
+/// The first of the rising `knots` within `near` of `t`, else `t`.
 fn at_knot(knots: &[f64], t: f64, near: f64) -> f64 {
     knots
-        .iter()
+        .get(knots.partition_point(|k| t - k > near))
         .copied()
-        .find(|k| (k - t).abs() <= near)
+        .filter(|k| (k - t).abs() <= near)
         .unwrap_or(t)
 }
 
@@ -809,8 +688,8 @@ fn tube_within(
 ) -> Result<Made<GordonFaces>, PatchError> {
     let doc = *cx.doc;
     let stop = cx.stop;
-    let accuracy = target(doc)?;
     let net = network(s, doc, budget, stop)?;
+    let accuracy = super::accuracy_of(net.us.iter().chain(&net.vs), doc)?;
     let (made, fit) = surface_face(&net, accuracy, None, cx, budget, stop)?;
     let (face, us, mut vs) = made.faces;
     // the seam curve's second bound
@@ -864,7 +743,16 @@ fn network(
         .filter(|(_, p)| !**p)
         .map(|(c, _)| c)
         .collect();
-    let paced = keep_pace(&live, zone)?;
+    // Kept as written only where the curves across are lines: with one that bulges, how the rings
+    // run is part of the surface, and their weights would scale the bulge between the crossings.
+    // More than two need the same weights too.
+    let works = live
+        .iter()
+        .map(|c| unit(&homogeneous(c)?))
+        .collect::<Result<Vec<_>, PatchError>>()?;
+    let members: Vec<_> = live.iter().copied().zip(&works).collect();
+    let lines = pace::all_lines(&dv, zone, budget, stop)?;
+    let paced = lines && pace::keep_together(&members, m, zone, budget, stop)?;
     // Each ring's crossings on its own parameter from its seam (0) round to it again (1), and
     // their shares of its length.
     let mut rows: Vec<(Vec<f64>, Pace)> = Vec::with_capacity(m);
@@ -881,7 +769,7 @@ fn network(
         if !own.windows(2).all(|w| matches!(w, [a, b] if a < b)) {
             return Err(PatchError::Refused(PatchRefusal::Order(rows.len())));
         }
-        let pace = Pace::new(c, &own)?;
+        let pace = Pace::new(c, &own, budget, stop)?;
         rows.push((own, pace));
     }
     let shares: Vec<Vec<f64>> = rows
@@ -908,6 +796,7 @@ fn network(
         }
     }
     let mut base = round_at.clone();
+    base.sort_by(f64::total_cmp);
     let mut maps = Vec::with_capacity(m);
     let mut live_rows = rows.iter();
     for (c, p) in cu.iter().zip(&apex) {
@@ -919,10 +808,12 @@ fn network(
         let at_cross: Vec<f64> = own.iter().map(|x| pace.share_at(*x)).collect();
         let outer = round_map(&round_at, &at_cross)?;
         let (mut xs, mut ys, mut slopes) = (Vec::new(), Vec::new(), Vec::new());
+        pace::pay(budget, stop, pace.own.len())?;
         for (&s, &a) in pace.own.iter().zip(&pace.share) {
-            let x = match own.iter().position(|o| *o == s) {
-                Some(j) => round_at.get(j).copied().unwrap_or(a),
-                None => outer.inverse(a),
+            pace::poll(stop)?;
+            let x = match own.binary_search_by(|o| o.total_cmp(&s)) {
+                Ok(j) => round_at.get(j).copied().unwrap_or(a),
+                Err(_) => outer.inverse(a),
             };
             if xs.last().is_none_or(|l| x > *l) {
                 // the ring's own parameter runs at the length over the speed there, on either
@@ -949,29 +840,44 @@ fn network(
         // `joint_breaks`).
         let near = (zone / pace.length).max(BREAK_GAP);
         let kv = c.knot_vector();
+        pace::pay(budget, stop, base.len() + kv.knots().len())?;
+        // the ring's joints rise, as the breaks taken do: each is asked beside its neighbours only
+        let mut joints: Vec<f64> = Vec::new();
         for (t, _) in kv.breakpoints().filter(|&(_, k)| k >= kv.degree()) {
+            pace::poll(stop)?;
             let x = map.inverse(unit_of(c, t));
-            if base.iter().all(|b| (b - x).abs() > near) {
-                base.push(x);
+            let j = base.partition_point(|b| *b < x);
+            let clear = |b: Option<&f64>| b.is_none_or(|b| (b - x).abs() > near);
+            if clear(base.get(j))
+                && clear(j.checked_sub(1).and_then(|j| base.get(j)))
+                && clear(joints.last())
+            {
+                joints.push(x);
             }
         }
+        base.extend(joints);
+        base.sort_by(f64::total_cmp);
         maps.push(map);
     }
-    base.sort_by(f64::total_cmp);
     let mut us = Vec::with_capacity(m);
     let mut owns = rows.into_iter();
     for (c, p) in cu.into_iter().zip(&apex) {
         us.push(if *p {
             let mut s = Strand::collapsed(c)?;
             s.own.clone_from(&round_at);
+            // among more than two rings kept as written, the point takes the weights they share
+            if let Some(like) = works.first().filter(|_| paced && m > 2) {
+                s.work = pace::point_on(&s.rail, Some(&on_knots(&level(like)?, &knots, near)))?;
+            }
             s
         } else {
             let (own, _) = owns.next().ok_or(defect("a ring's crossings"))?;
             Strand {
-                work: on_knots(&unit(&homogeneous(&c)?)?, &knots, near),
+                work: on_knots(&level(&unit(&homogeneous(&c)?)?)?, &knots, near),
                 rail: c,
                 own,
                 point: false,
+                given: None,
             }
         });
     }
@@ -984,6 +890,8 @@ fn network(
             .ok_or(defect("a curve across's crossings"))?;
         vs.push(strand(d, own, m + l, zone)?);
     }
+    // the rings are no lines: how a curve across runs is part of the surface
+    super::run_by_length(&mut vs, Across::Curves, zone, budget, stop)?;
     let v_at = if n == 0 {
         apart(&us, &maps, zone)?
     } else {
@@ -1026,6 +934,12 @@ fn network(
             given: s.given.clone(),
         }),
     })
+}
+
+/// `work` scaled to a first weight of 1.
+fn level(work: &NurbsCurve<4>) -> Result<NurbsCurve<4>, PatchError> {
+    let first = work.points().first().ok_or(defect("a curve's points"))?;
+    super::scaled(work, 1.0 / first[3])
 }
 
 /// The parameters across a loft of rings: the running mean distance between neighbours at the

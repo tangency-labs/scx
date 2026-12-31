@@ -367,6 +367,12 @@
 //! surface through the rim they share stands between the walls (row PF11512). Either way a common point
 //! within the allowance of a rim is not told, only that there is none farther from both.
 //!
+//! **A net over a wall's rim** (row `PF13292`). A patch that runs down to a point on a wall's upper rim,
+//! tangent there to the plane of that rim, as at a corner of a shell open at a rounded foot: the net's
+//! poles are not under the plane by more than a part of the allowance, the wall is not over it, and any
+//! point of both is near the wall's rim (the `stands_over` module doc). Asked of a pair with a shared vertex and no shared edge,
+//! before the search, which ran to its limit where the two surfaces cross again beside the point.
+//!
 //! Two pieces of nets are last tried against a plane between them, any way it stands: the strips
 //! beside a curved shared edge have boxes many times their own size, which meet those of most
 //! pieces of the other face ([`hulls`], row PF7284).
@@ -847,7 +853,9 @@
 //! of an edge that ends there, on one face or the other: no crossing.
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
-//! scored costs one unit and the foot and edge searches inside it charge their own.
+//! scored costs one unit and the foot and edge searches inside it charge their own. A gate, which
+//! refuses the body for one open pair, gives each pair the same room whatever is left and ends where
+//! the budget does ([`run_pairs_gated`], row `PF13293`).
 //! No pair is granted over [`PAIR_WORK`] of its share, however large the check's budget (row
 //! `PF6737`): a pair that would go on past it is [`Why::Ceiling`], its two faces named, and the
 //! rest are checked. Two nets that a plane through their shared edges may part have a part of the
@@ -937,6 +945,7 @@ mod rims;
 mod ruling;
 mod shallow;
 mod side;
+mod stands_over;
 mod wedge;
 
 pub(crate) use self::band::speeds;
@@ -1141,20 +1150,9 @@ pub(crate) enum Touching {
     Any,
 }
 
-/// Every crossing of two faces of `body`, and every pair that touches of those `touch`
-/// names
-/// (see the module doc). Never a false finding, and never an error but the stop.
-pub(crate) fn run(
-    body: &Brep,
-    touch: Touching,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Found, CheckError> {
-    run_pairs(body, &pairs(body), touch, budget, stop)
-}
-
-/// The crossings of the given pairs of faces of `body`, each asked as [`run`] asks it (the
-/// lower id first), in the order given; a pair naming a face the body lacks is skipped.
+/// The crossings of the given pairs of faces of `body`, and those that touch of the pairs `touch` names
+/// (module doc), each asked the lower id first, in the order given; a pair naming a face the body lacks is
+/// skipped. Never a false finding, and never an error but the stop.
 pub(crate) fn run_pairs(
     body: &Brep,
     pairs: &[(FaceId, FaceId)],
@@ -1177,24 +1175,31 @@ pub(crate) fn run_pairs_marched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    run_pairs_lifted(body, pairs, touch, march, Lifts::SEARCHED, budget, stop)
+    let (lifts, room) = (Lifts::SEARCHED, Room::Shared { cap: PAIR_WORK });
+    run_pairs_capped(body, pairs, touch, march, lifts, room, budget, stop)
 }
 
-/// [`run_pairs_marched`] with each band's trims read as `lifts` says
-/// ([`gaps::trim_bound_by`](crate::gaps::trim_bound_by)): the same answer under
-/// [`Lifts::SEARCHED`]; under [`Lifts::sampled`] a costly use's lift is what the pin's trim
-/// samples read, so the bands, and the findings, are what those samples allow (row `PF4905`,
-/// for a caller's sampled arm).
-pub(crate) fn run_pairs_lifted(
+/// The crossings of `pairs` for a gate, which refuses the body where one pair is left open: each pair
+/// may spend [`PAIR_WORK`] whatever is left of `budget` ([`Room::Each`]), so nothing a pair does is
+/// chosen by the budget, and the work it takes is the work it needs (row `PF13293`: under even shares
+/// a costly pair early in the list had to fit into a small part of the limit).
+///
+/// Each band's trims are read as `lifts` says ([`gaps::trim_bound_by`](crate::gaps::trim_bound_by)):
+/// under [`Lifts::sampled`] a costly use's lift is what the pin's trim samples read, so the bands, and
+/// the findings, are what those samples allow (row `PF4905`, for a caller's sampled arm).
+///
+/// # Errors
+///
+/// [`CheckError::Exhausted`] where `budget` ran out, whatever was found before;
+/// [`CheckError::Cancelled`].
+pub(crate) fn run_pairs_gated(
     body: &Brep,
     pairs: &[(FaceId, FaceId)],
-    touch: Touching,
-    march: March,
     lifts: Lifts,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
-    let room = Room::Shared { cap: PAIR_WORK };
+    let (touch, march, room) = (Touching::Unasked, March::PROVED, Room::Each(PAIR_WORK));
     run_pairs_capped(body, pairs, touch, march, lifts, room, budget, stop)
 }
 
@@ -1234,7 +1239,8 @@ fn visit(faces: [Face<'_>; 2], budget: &mut Budget, stop: &Stop) -> Result<(), C
         .map_err(out)
 }
 
-/// [`run_pairs_lifted`] with each pair granted what `room` says.
+/// [`run_pairs_marched`] with each band's trims read as `lifts` says ([`run_pairs_gated`]) and each
+/// pair granted what `room` says.
 ///
 /// # Errors
 ///
@@ -3723,6 +3729,15 @@ fn pair<'n, 'b: 'n>(
     // "Two balls side by side", row PF8798): their boxes may well meet.
     if shared.is_empty() && !check_contact && corners_of().is_empty() {
         match balls::apart([a, b], (allowed, zone, size), budget, stop) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(h) => return halt(h, open, out),
+        }
+    }
+    // A net and a wall that share a vertex and no edge, the net over the wall's rim there (module
+    // doc, "A net over a wall's rim", row PF13292): the search does not end where they touch.
+    if shared.is_empty() && !check_contact && proved_one.is_none() {
+        match stands_over::meets_at_a_rim([a, b], corners_of(), (allowed, zone), budget, stop) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(h) => return halt(h, open, out),

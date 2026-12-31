@@ -10,12 +10,10 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_curve::{Circle, Curve};
-use scx_make::{
-    AcrossFace, Bound, EndOrder, PatchError, PatchRefusal, PatchSide, PatchUnsupported,
-    loft_curves_across,
-};
+use scx_make::{AcrossFace, Bound, EndOrder, PatchSide, loft_curves_across};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -27,7 +25,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment};
 use scx_surface::certificate::SpanBound;
 use scx_surface::{Cylinder, Sphere, Surface};
-use scx_surfacing::bridge::{BoundaryCurve, BridgeError, CurveSource, boundary_surface};
+use scx_surfacing::bridge::{BoundaryCurve, CurveSource, boundary_surface};
 
 /// The pipe's radius, the upper arc's, and its height over the rim.
 const R: f64 = 10.0;
@@ -116,6 +114,10 @@ fn top(half: f64) -> BoundaryCurve {
     top_from(half, 0.0)
 }
 
+/// How far the refit of a curve that is run by its length may be off it: an eighth of the
+/// resolution, and a rounding.
+const REFIT: f64 = 1.25e-6 + 1e-8;
+
 /// The surface runs on from the pipe: along the rim its normal is the pipe's, within the
 /// 1e-4 its tangent across is fitted to.
 fn runs_on_from_the_pipe(u: &[BoundaryCurve], v: &[BoundaryCurve], what: &str) {
@@ -135,7 +137,7 @@ fn runs_on_from_the_pipe(u: &[BoundaryCurve], v: &[BoundaryCurve], what: &str) {
         let p = face.surface().point(at);
         let out = Vec3::new(p.x / R, p.y / R, 0.0);
         assert!(
-            p.z.abs() < 1e-9 && (out.length() - 1.0).abs() < 1e-9,
+            p.z.abs() < REFIT && (p.x.hypot(p.y) - R).abs() < REFIT,
             "{what}: {p:?}"
         );
         assert!(
@@ -309,54 +311,41 @@ fn a_neck_through_arcs_cut_in_other_places() {
     }
 }
 
-/// Fourteen arcs cut in as many ways are the most: the degree of the surface along them is 31
-/// then. With one more it is refused by name, also where the arcs are so short that a surface
-/// with a crease could be built.
+/// More arcs cut in as many ways than a surface's degree could take the weights of (14 at the
+/// most): run by their lengths they have no weights, and the surface has no crease.
 #[test]
-fn more_weights_than_can_be_one_are_refused() {
+fn many_arcs_cut_in_other_places_are_one_smooth_surface() {
     for half in [0.35, 0.5 * PI] {
         let mut u = vec![rim(half, EndOrder::G1)];
-        for i in 1..15 {
+        for i in 1..20 {
             let i = f64::from(i);
-            let from = 0.065 * half * i;
+            let from = 0.05 * half * i;
             let (s, c) = from.sin_cos();
             let at = Point3::new(0.0, 0.0, 5.0 * i);
             let frame = Frame::new(at, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
-            let arc = Circle::new(frame, Length::from_mm(R - 0.5 * i), Sense::Forward).unwrap();
+            let arc = Circle::new(frame, Length::from_mm(R - 0.25 * i), Sense::Forward).unwrap();
             let over = extent(-half - from, half - from);
             u.push(free(Curve::Circle(arc), over));
+            if [3, 10, 14, 15, 16, 20].contains(&u.len()) {
+                let what = format!("{} arcs, half {half}", u.len());
+                clean_area(&u, &[], &what);
+                runs_on_from_the_pipe(&u, &[], &what);
+            }
         }
-        let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&Document::default()));
-        let Err(BridgeError::Patch(e)) = made else {
-            panic!("{half}: built");
-        };
-        assert_eq!(
-            e,
-            PatchError::Unsupported(PatchUnsupported::HeldWeights { curve: 14 })
-        );
-        u.pop();
-        // the roundings of a degree of 31 are larger: a crease of up to 0.01 degrees was seen
-        let doc = Document::default();
-        let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&doc)).unwrap();
-        let check = scx_check::check(&made.body, &mut PlainCx::new().cx(&doc), Scope::Full);
-        let check = check.unwrap();
-        assert!(
-            check.list.is_empty() && check.undecided.is_empty(),
-            "{half}: {check:?}"
-        );
-        let turn = turn(made.body.face(made.faces.face).unwrap().surface());
-        assert!(turn < 0.02, "{half}: a crease of {turn} degrees");
-        u.truncate(10);
-        clean_area(&u, &[], &format!("10 arcs, half {half}"));
     }
 }
 
 /// The upper arc as a spline of two pieces, a fifth and four fifths of it, that meet at the
 /// parameter `knot`.
 fn two_pieces(half: f64, knot: f64) -> BoundaryCurve {
+    two_pieces_of(TOP, half, knot)
+}
+
+/// [`two_pieces`] of an arc of radius `r`.
+fn two_pieces_of(r: f64, half: f64, knot: f64) -> BoundaryCurve {
     let (mut points, mut weights) = (Vec::new(), Vec::new());
     let mut put = |a: f64, w: f64| {
-        points.push([TOP * a.cos() / w, TOP * a.sin() / w, UP]);
+        points.push([r * a.cos() / w, r * a.sin() / w, UP]);
         weights.push(w);
     };
     let cut = -0.6 * half;
@@ -371,28 +360,54 @@ fn two_pieces(half: f64, knot: f64) -> BoundaryCurve {
     free(Curve::Nurbs(Arc::new(c)), extent(0.0, 1.0))
 }
 
-/// An arc whose two pieces meet at the parameter that is their share of it runs on nearly at one
-/// speed: a clean neck. Where they meet at 1/2 instead its speed is four times what it was, the
-/// rim's isn't, and the surface would have a crease of 2.5 and 12.7 degrees: refused by name.
+/// An arc of two pieces, a fifth and four fifths of it, is the same arc wherever in the parameter
+/// they meet, also where one runs four times as fast as the other: the same neck, without a crease.
 #[test]
 fn a_curve_that_changes_its_speed() {
     for half in [0.35, 0.5 * PI] {
-        let u = [rim(half, EndOrder::G1), two_pieces(half, 0.2)];
-        let doc = Document::default();
-        let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&doc)).unwrap();
-        let turn = turn(made.body.face(made.faces.face).unwrap().surface());
-        assert!(turn < 0.03, "{half}: a crease of {turn} degrees");
-        runs_on_from_the_pipe(&u, &[], "a fifth and four fifths");
+        let want = turned(2.0 * half, |t| neck(EndOrder::G1, t));
+        for knot in [0.2, 0.5, 0.9] {
+            let u = [rim(half, EndOrder::G1), two_pieces(half, knot)];
+            let what = format!("half {half}, meeting at {knot}");
+            let got = clean_area(&u, &[], &what);
+            assert!(
+                (got - want).abs() < 1e-5 * want,
+                "{what}: {got}, not {want}"
+            );
+            runs_on_from_the_pipe(&u, &[], &what);
+        }
+    }
+}
 
-        let u = [rim(half, EndOrder::G1), two_pieces(half, 0.5)];
-        let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&doc)).map(|_| ());
-        let Err(BridgeError::Patch(PatchError::Unsupported(e))) = made else {
-            panic!("{half}: {made:?}");
-        };
-        assert!(
-            matches!(e, PatchUnsupported::HeldSpeed { at } if (at - 0.5).abs() < 1e-6),
-            "{half}: {e:?}"
-        );
+/// A pipe carried on by lines up from its rim to an arc of its own radius, in two pieces that keep
+/// no pace: the sheet is the pipe, `10 (2 half) 15`. The line in the middle stands where the
+/// pieces meet, a little beside that, and elsewhere.
+#[test]
+fn a_pipe_carried_on_through_lines_is_the_pipe() {
+    let line = |a: f64| {
+        let (y, x) = a.sin_cos();
+        let points = [0.0, UP].map(|z| [R * x, R * y, z]).to_vec();
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let c = NurbsCurve::new(knots, points, None).unwrap();
+        free(Curve::Nurbs(Arc::new(c)), extent(0.0, 1.0))
+    };
+    for half in [0.35, 0.25 * PI, 0.5 * PI] {
+        for order in [EndOrder::G1, EndOrder::G2] {
+            for beside in [0.0, 1e-14, 1e-9, 1e-7, 0.6 * half, 0.6131 * half] {
+                let what = format!("half {half}, {order:?}, {beside} beside");
+                let u = [rim(half, order), two_pieces_of(R, half, 0.5)];
+                let v = [-half, -0.6 * half + beside, half].map(line);
+                for v in [&v[..], &[v[2].clone(), v[1].clone(), v[0].clone()]] {
+                    let got = clean_area(&u, v, &what);
+                    let want = R * 2.0 * half * UP;
+                    assert!(
+                        (got - want).abs() < 1e-5 * want,
+                        "{what}: {got}, not {want}"
+                    );
+                }
+                runs_on_from_the_pipe(&u, &v, &what);
+            }
+        }
     }
 }
 
@@ -476,7 +491,7 @@ fn a_short_budget_and_a_stop_are_said() {
         let grant = short * i / 64;
         let said = made(grant);
         assert!(
-            matches!(said, Err(BridgeError::Patch(PatchError::Exhausted(_)))),
+            matches!(&said, Err(e) if e.kind() == ErrorKind::Exhausted),
             "{grant} of {enough}: {said:?}"
         );
     }
@@ -484,7 +499,7 @@ fn a_short_budget_and_a_stop_are_said() {
     stop.set();
     let said = boundary_surface(&u, &[], &mut PlainCx::new().cx_stopping(&doc, &stop)).map(|_| ());
     assert!(
-        matches!(said, Err(BridgeError::Patch(PatchError::Stopped))),
+        matches!(&said, Err(e) if e.kind() == ErrorKind::Cancelled),
         "{said:?}"
     );
 }
@@ -514,12 +529,10 @@ fn straight_edge(order: EndOrder) -> BoundaryCurve {
     }
 }
 
-/// A sheet's straight edge, a spline of the degree `n` and an arc of two pieces. Brought to the
-/// arc's weight the spline's degree rises by 2, and the derivatives across are cubics times that:
-/// 26 is the most for a spline without weights. One of a higher degree is built as it is, with the
-/// crease (found by Brennen Herbruck, whose cure this is). With uneven weights the spline's own
-/// weight has its degree, and the line takes both: 25 is the most, and from 26 on it is refused.
-/// Over the rim of half a pipe, without the line, 26 is the most.
+/// A sheet's straight edge, a spline of the degree `n` and an arc of two pieces, and such a spline
+/// over the rim of half a pipe: up to the most a curve's degree may be, with uneven weights and
+/// without, the surface has no crease. Brought to one weight with the arc, a spline past degree 26
+/// left a crease or was refused (Brennen Herbruck found that); run by its length it has none.
 #[test]
 fn a_spline_of_a_high_degree() {
     let curves = |n: usize, order, uneven: f64| {
@@ -536,49 +549,15 @@ fn a_spline_of_a_high_degree() {
         [straight_edge(order), spline, top(0.35)]
     };
     for order in [EndOrder::G1, EndOrder::G2] {
-        let [_, spline, _] = curves(26, order, 0.1);
-        clean_area(&[rim(0.5 * PI, order), spline], &[], "degree 26 over a rim");
-        let [_, spline, _] = curves(27, order, 0.1);
-        let u = [rim(0.5 * PI, order), spline];
-        let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&Document::default()));
-        assert!(
-            matches!(
-                made,
-                Err(BridgeError::Patch(PatchError::Unsupported(
-                    PatchUnsupported::HeldWeights { .. }
-                )))
-            ),
-            "degree 27 over a rim, {order:?}"
-        );
-        let what = format!("degree 26, {order:?}");
-        clean_area(&curves(26, order, 0.0), &[], &what);
-        for n in 24..=31 {
-            let what = format!("degree {n} with weights, {order:?}");
-            let u = curves(n, order, 0.1);
-            if n < 26 {
+        for n in [3, 24, 26, 27, 31] {
+            for uneven in [0.0, 0.1] {
+                let what = format!("degree {n}, weights {uneven}, {order:?}");
+                let u = curves(n, order, uneven);
                 clean_area(&u, &[], &what);
-                continue;
+                let [_, spline, _] = u;
+                let u = [rim(0.5 * PI, order), spline];
+                clean_area(&u, &[], &format!("{what}, over a rim"));
             }
-            let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&Document::default()));
-            let Err(BridgeError::Patch(PatchError::Unsupported(e))) = made else {
-                panic!("{what}: built");
-            };
-            assert!(
-                matches!(e, PatchUnsupported::HeldWeights { .. }),
-                "{what}: {e:?}"
-            );
-        }
-        for n in [27, 30, 31] {
-            let doc = Document::default();
-            let made = boundary_surface(&curves(n, order, 0.0), &[], &mut PlainCx::new().cx(&doc));
-            let made = made.unwrap_or_else(|e| panic!("degree {n}, {order:?}: {e:?}"));
-            let surface = made.body.face(made.faces.face).unwrap().surface();
-            let Surface::Nurbs(net) = surface else {
-                panic!("degree {n}: not a spline");
-            };
-            assert_eq!(net.degree(ParamAxis::U), n);
-            let turn = turn(surface);
-            assert!(turn > 0.1 && turn < 10.0, "degree {n}: {turn} degrees");
         }
     }
 }
@@ -740,9 +719,10 @@ fn a_smooth_curve_beside_a_joint_keeps_its_place() {
             free(Curve::Nurbs(c.clone()), over[1]),
         ];
         let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&doc)).unwrap();
-        let peak = |s: &Surface| largest(|x| s.point(Point2::new(x, 1.0)).x, lo, hi);
+        // the surface runs by length: the peak is near its middle, not within h of it
+        let peak = |s: &Surface| largest(|x| s.point(Point2::new(x, 1.0)).x, 0.48, 0.52);
         let got = peak(made.body.face(made.faces.face).unwrap().surface());
-        assert!((got - want).abs() < 1e-9, "{what}: {got}, not {want}");
+        assert!((got - want).abs() < REFIT, "{what}: {got}, not {want}");
         if h > 1e-3 {
             let check = scx_check::check(&made.body, &mut PlainCx::new().cx(&doc), Scope::Full);
             let check = check.unwrap();
@@ -777,20 +757,22 @@ fn a_smooth_curve_beside_a_joint_keeps_its_place() {
         let made = made.unwrap();
         for bound in &made.faces.curves {
             assert!(
-                matches!(bound, SpanBound::Bounded(x) if x.mm() < 1e-6),
+                matches!(bound, SpanBound::Bounded(x) if x.mm() <= 5e-6),
                 "{what}: {bound:?}"
             );
         }
         let got = peak(made.body.face(made.faces.face).unwrap().surface());
-        assert!((got - want).abs() < 1e-9, "{what}: {got}, not {want}");
+        assert!((got - want).abs() < REFIT, "{what}: {got}, not {want}");
     }
 }
 
 /// Two splines that are smooth over full knots 3e-7 of them apart, close beside simple ones: they
-/// can't have one joint without one of them changing its shape by more than the resolution. That
-/// is refused, with the distance proved, and not built.
+/// can't have one joint without one of them changing its shape by more than the resolution. Run by
+/// their lengths they need none, and each stays where it was given, without a crease. (The full check
+/// is not asked: these curves bend so sharply that it names the edge, as it does for a sheet that
+/// holds them exactly as they are written.)
 #[test]
-fn a_curve_that_would_be_moved_is_refused() {
+fn curves_with_joints_beside_each_other_keep_their_places() {
     // the middle three control points are in one line, the joint on the middle one
     let curve = |d: f64| {
         let points = vec![
@@ -821,15 +803,15 @@ fn a_curve_that_would_be_moved_is_refused() {
         let c = NurbsCurve::new(c.knot_vector().clone(), lower.collect(), None).unwrap();
         u.push(free(Curve::Nurbs(Arc::new(c)), extent(0.0, 1.0)));
     }
-    let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&Document::default()));
-    let made = made.map(|_| ());
-    let Err(BridgeError::Patch(PatchError::Refused(e))) = made else {
-        panic!("{made:?}");
-    };
+    runs_on_from_the_pipe(&u, &[], "joints 3e-7 apart");
+    let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&Document::default())).unwrap();
     assert!(
-        matches!(e, PatchRefusal::PastTolerance { bound: SpanBound::Bounded(x) } if x.mm() > 1e-5),
-        "{e:?}"
+        matches!(made.faces.off, Some(SpanBound::Bounded(x)) if x.mm() <= 5e-6),
+        "{:?}",
+        made.faces.off
     );
+    let turn = turn(made.body.face(made.faces.face).unwrap().surface());
+    assert!(turn < 1e-3, "a crease of {turn} degrees");
 }
 
 /// An arc as a spline of three pieces, the last 1e-8 rad long and yet three tenths of the

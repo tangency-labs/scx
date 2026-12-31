@@ -4644,7 +4644,11 @@ impl Work<'_, '_> {
             // A step's second face's edge at an end ends at the new vertex there.
             let lowered: Vec<(VertexId, Point3)> =
                 steps.iter().flat_map(|s| s.lowered(e)).collect();
-            let new = if moved_end.is_empty() && lowered.is_empty() && now == old {
+            let new = if let Some(kept) = self.stays_whole(e, &steps)
+                && now == old
+            {
+                kept
+            } else if moved_end.is_empty() && lowered.is_empty() && now == old {
                 self.edge(e, curves.get(&e), &vertices)?
             } else {
                 // An edge rewired to another vertex is met at that vertex's place.

@@ -467,6 +467,13 @@ impl Reading<'_> {
             // either end of its domain, the one the run needs. An edge that still runs back
             // crosses the joint, two intervals, and is not read here; nor is it the other
             // arc between its feet, which one interval [t, s] would be.
+            // Nor is one over the gap of a curve that closes only within the allowance. Nor one
+            // from the end of the domain to its start that the build takes for the whole curve, a
+            // vertex being too far beside its end: the two edges would look like a wall, and the
+            // face between them would go without a finding.
+            if s == hi && t == lo || self.asm.over_the_gap(&curve, [s, t], [from, to]) {
+                return None;
+            }
             if s == hi {
                 s = lo;
             }

@@ -6,7 +6,7 @@
 use core::iter::Sum;
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
-use crate::fmath::dd::{exponent, scale};
+use scx_fmath::internal::{exponent, scale};
 
 /// A number of a reduction: a double, or a [`Wide`].
 pub(crate) trait Number:

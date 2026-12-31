@@ -26,6 +26,12 @@
 //! Of two shells neither of which has a point in the other, and neither of which may be a hollow,
 //! nothing more is asked: whether they cross or not, neither is taken to lie in the other.
 //!
+//! **A solid's voids** are said to be hollows by the file, and one that lies outside the solid is
+//! none: [`voids`] holds each against the outer shells by the same two questions. One that is beside
+//! all of them, and clear of them, is left out. One that is in none and not left out is told, and so
+//! is one whose place is not settled: by itself where the geometry leaves it open, and in one count
+//! for the solid where the budget does.
+//!
 //! **Cost.** A body of one closed shell asks nothing. Shells whose boxes are apart, or where a
 //! point of one is outside the other's box, are apart without a ray. All of it is charged before
 //! it is done, a unit for each face, use, pair of boxes and step of a search, to at most half of
@@ -96,12 +102,58 @@ pub(super) fn places(
         shells,
         budget: &mut half,
         stop: cx.stop,
+        short: false,
     }
     .places();
     if half.used() > half.limit() {
         cx.scratch.note_overruns(1);
     }
     // A charge that fails is counted as used, and its work was not done.
+    budget.record(half.used().min(half.limit()));
+    asked
+}
+
+/// Where a solid's void lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Void {
+    /// In an outer shell and clear of it.
+    Kept,
+    /// Beside every outer shell and clear of it.
+    Outside,
+    /// Kept, though it is no hollow of this outer shell or is not told to be.
+    Doubt(usize, HollowDoubt),
+    /// Kept, the budget spent before its place was told.
+    Unasked,
+}
+
+/// Where each of `voids`, the voids of a solid in `body`, lies to its outer shells `outer`.
+///
+/// # Errors
+///
+/// As [`places`].
+pub(super) fn voids(
+    body: &Brep,
+    outer: &[Closed],
+    voids: &[Closed],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Void>> {
+    if outer.is_empty() || voids.is_empty() {
+        return Ok(vec![Void::Kept; voids.len()]);
+    }
+    let mut half = Budget::new(budget.remaining() / 2);
+    let asked = Asking {
+        body,
+        shells: outer,
+        budget: &mut half,
+        stop: cx.stop,
+        short: false,
+    }
+    .voids(voids);
+    if half.used() > half.limit() {
+        cx.scratch.note_overruns(1);
+    }
+    // As in [`places`].
     budget.record(half.used().min(half.limit()));
     asked
 }
@@ -171,6 +223,8 @@ struct Skin {
 enum Meets {
     Clear,
     Touch,
+    /// They do not cross; whether they touch is not settled.
+    MayTouch,
     Cross,
     /// Whether they cross is not settled.
     Open,
@@ -329,6 +383,8 @@ struct Asking<'a> {
     shells: &'a [Closed],
     budget: &'a mut Budget,
     stop: &'a Stop,
+    /// Whether a pair of faces was left open for want of its share of the budget.
+    short: bool,
 }
 
 impl Asking<'_> {
@@ -385,6 +441,71 @@ impl Asking<'_> {
         }
         let inward: Vec<bool> = self.shells.iter().map(|s| s.inward).collect();
         Known::of(inward.len(), lies).places(&inward, self.budget, self.stop)
+    }
+
+    /// [`voids`], the shells asked of the outer ones.
+    fn voids(&mut self, voids: &[Closed]) -> Result<Vec<Void>> {
+        let mut outer = Vec::with_capacity(self.shells.len());
+        for &s in self.shells {
+            outer.push((s, self.skin_of(s)?));
+        }
+        let mut out = Vec::with_capacity(voids.len());
+        for &v in voids {
+            self.short = false;
+            let lies = match self.skin_of(v)? {
+                Some(skin) => self.void((v, &skin), &outer)?,
+                None => Void::Doubt(0, HollowDoubt::Open),
+            };
+            // A question the budget ended says nothing of the void.
+            let open = matches!(lies, Void::Doubt(_, HollowDoubt::Open));
+            let spent = self.budget.remaining() == 0;
+            out.push(if open && (spent || self.short) {
+                Void::Unasked
+            } else {
+                lies
+            });
+            if spent {
+                break;
+            }
+        }
+        out.resize(voids.len(), Void::Unasked);
+        Ok(out)
+    }
+
+    /// Where the void `v` lies to the `outer` shells: in one of them, which settles it, or else what
+    /// is known of the first it is not beside, what is proved before what is open.
+    fn void(&mut self, v: (Closed, &Skin), outer: &[(Closed, Option<Skin>)]) -> Result<Void> {
+        let mut told = Void::Outside;
+        for (k, (of, skin)) in outer.iter().enumerate() {
+            let here = match skin {
+                Some(skin) => {
+                    let into = [self.inside(v.1, (*of, skin))?, self.inside(skin, v)?];
+                    match (self.meets(v.1, skin)?, into) {
+                        (Meets::Cross | Meets::Touch, _) => Void::Doubt(k, HollowDoubt::Meets),
+                        (Meets::Clear, [Some(true), _]) => return Ok(Void::Kept),
+                        (Meets::Clear, [Some(false), Some(false)]) => Void::Outside,
+                        (Meets::Clear, [Some(false), Some(true)]) => {
+                            Void::Doubt(k, HollowDoubt::Around)
+                        }
+                        _ => Void::Doubt(k, HollowDoubt::Open),
+                    }
+                }
+                None => Void::Doubt(k, HollowDoubt::Open),
+            };
+            let open = |lies| matches!(lies, Void::Doubt(_, HollowDoubt::Open));
+            if told == Void::Outside || open(told) && here != Void::Outside && !open(here) {
+                told = here;
+            }
+        }
+        Ok(told)
+    }
+
+    /// The skin of `of`, its boxes with it.
+    fn skin_of(&mut self, of: Closed) -> Result<Option<Skin>> {
+        match self.boxes(of.pair.inside)? {
+            Some((faces, hull)) => self.skin(of.pair.inside, faces, hull),
+            None => Ok(None),
+        }
     }
 
     /// The faces of `shell` with their boxes, and the box of all; `None` where one cannot be
@@ -447,7 +568,7 @@ impl Asking<'_> {
             Meets::Cross if hollow => return Ok(Lie::Cross([false; 2])),
             Meets::Cross => return Ok(Lie::Cross(in_other)),
             Meets::Open => return Ok(Lie::Open),
-            meets => meets == Meets::Touch,
+            meets => matches!(meets, Meets::Touch | Meets::MayTouch),
         };
         // Of two that do not cross, one alone lies in the other.
         Ok(match in_other {
@@ -505,16 +626,19 @@ impl Asking<'_> {
             Err(e) if e.kind() == ErrorKind::Cancelled => return Err(BuildError::Cancelled),
             Err(_) => return Ok(Meets::Open),
         };
+        self.short |= open.iter().any(Undecided::ran_short);
         let touch = |f: &Finding| matches!(f, Finding::ShellsTouch { .. });
         let may_touch = |u: &Undecided| matches!(u, Undecided::ShellsTouch { .. });
         Ok(if !list.iter().all(touch) {
             Meets::Cross
         } else if !open.iter().all(may_touch) {
             Meets::Open
-        } else if list.is_empty() && open.is_empty() {
+        } else if !list.is_empty() {
+            Meets::Touch
+        } else if open.is_empty() {
             Meets::Clear
         } else {
-            Meets::Touch
+            Meets::MayTouch
         })
     }
 }

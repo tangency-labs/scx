@@ -159,7 +159,7 @@
 //! | two cylinders or cones about one inscribed sphere | `a`'s sections by the two planes `L_a = +- L_b` (conics), cut at the branch points where the circles of contact cross, each a `Tangent` point | the axes' distance plus the spheres' radii apart past the tolerance; a section holding a tangent piece or a touch; the circles of contact touching |
 //! | two cylinders, axes not parallel, radii and axes at most two tolerances apart together, branches more than the tolerance apart | the section as cubics stating their distance, or empty | a neck, or the walls' overlap, within the tolerance |
 //!
-//! | a sphere and a cylinder or ring torus | the touch point where the centre stands the radii's sum from the spine (or, the sphere inside, their difference), or empty past it | every crossing (a quartic) |
+//! | a sphere and a cylinder or ring torus | the touch point where the centre stands the radii's sum from the spine (or, the sphere inside, their difference), or empty past it; with a cylinder also the section as cubics stating their distance, where the walls stand within two tolerances of touching inside the sphere or cross openly with a pole of the sphere that near the cylinder (`ball_post.rs`) | every other crossing (a quartic) |
 //! | a ring torus and a cylinder, axes parallel, extents on opposite sides of the plane through the axes | the rulings' crossings and touches of the meridians on that plane, or empty | a tilt moving a point past the tolerance, a miss between the tolerance and its slack, extents on one side (a quartic) |
 //! | two ring tori of one tube radius, axes parallel, centres level, extents outside the centre circles | the hyperbola's branch lifted onto the tubes, as cubics stating their distance from both | tubes unlike or not level by more than a rounding, an overlap within two tolerances, an extent inside a centre circle |
 //! | two ring tori linked, each centre on the other's centre circle, axes square, tube radii adding up to the major radius | the two contact circles, tangent, cut at their crossing (a branch point) | a departure from any of those past the tolerance |
@@ -199,6 +199,7 @@ mod sampled;
 mod screw;
 mod screw_corner;
 mod screw_cross;
+mod screw_ends;
 mod screw_meridian;
 mod screw_plane;
 mod screw_touch;

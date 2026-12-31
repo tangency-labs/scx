@@ -166,6 +166,22 @@ pub trait Guides {
     /// The guide's own: a rail that does not reach the wire.
     fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError>;
 
+    /// [`Guides::nodes`], paid for from `budget`, `stop` polled: what the loop asks. By default they
+    /// cost it nothing; a guide that looks for a rail's place on the wire charges its search.
+    ///
+    /// # Errors
+    ///
+    /// [`Guides::nodes`]'s, the budget's and the stop's.
+    fn nodes_paid(
+        &self,
+        wire: &Wire<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<RailNode>, LoftError> {
+        let _ = (budget, stop);
+        self.nodes(wire)
+    }
+
     /// The station between sections `span` and `span + 1` at the share `f` of the step, from
     /// `skin`, the skin's row there: a curve of `skin`'s form (its degree and knots), with
     /// segment `j` on `[j, j + 1]` as every wire's.
@@ -179,6 +195,12 @@ pub trait Guides {
         f: f64,
         skin: &NurbsCurve<3>,
     ) -> Result<NurbsCurve<3>, LoftError>;
+
+    /// Whether every station is the plain loft's own row. The loop then keeps the plain loft as the skin,
+    /// at its own parameters: its wires are only where the rails are held to it.
+    fn plainly(&self) -> bool {
+        false
+    }
 
     /// The sections the skin turns a corner at, each with how much of one it turns, where the guide has
     /// settled them; by default they are read off the rails.
@@ -2093,7 +2115,16 @@ pub(super) fn rounds(
     let rails = guides.rails();
     let mut wires: Vec<Held> = Vec::with_capacity(start.len());
     for (k, s) in start.into_iter().enumerate() {
-        let nodes = checked(guides, rails, &s.curve, WireAt::Section(k), k, n)?;
+        let nodes = checked(
+            guides,
+            rails,
+            &s.curve,
+            WireAt::Section(k),
+            k,
+            n,
+            budget,
+            stop,
+        )?;
         wires.push(Held {
             curve: s.curve,
             place: s.place,
@@ -2132,6 +2163,10 @@ pub(super) fn rounds(
     let smoothed = guides.turned().filter(|_| turned.is_empty());
     let smoothed = smoothed.unwrap_or_default();
     let mut ways: Option<Ways> = None;
+    // The plain loft, where every station is its row: made through them again it is the same but for
+    // rounding, which shows as bends where wires lie close together.
+    let plainly = guides.plainly();
+    let mut plain = None;
     // The wires of the round to come in one form, where their spacing has needed it already.
     let mut ready = None;
     loop {
@@ -2148,7 +2183,10 @@ pub(super) fn rounds(
             })
             .collect();
         let places: Vec<(usize, f64)> = wires.iter().map(|w| w.place).collect();
-        let skinned = skin(&compatible, &v, &corners, &places, budget, stop)?;
+        let skinned = match plain.take() {
+            Some(plain) => plain,
+            None => skin(&compatible, &v, &corners, &places, budget, stop)?,
+        };
         let spans = certify(
             &skinned.surface,
             rails,
@@ -2228,7 +2266,7 @@ pub(super) fn rounds(
         }
         failing.truncate(MAX_WIRES - wires.len());
         let first = wires.iter().all(|w| w.place.1 == 0.0 || w.place.1 == 1.0);
-        if first && spacing.is_none() {
+        if first && spacing.is_none() && !plainly {
             ways = Ways::new(rails, &wires)?;
         }
         let mut added = Vec::with_capacity(failing.len());
@@ -2247,7 +2285,7 @@ pub(super) fn rounds(
                 return Err(LoftError::Refused(LoftRefusal::Guide { wire }));
             }
             let at = WireAt::Station { span, f };
-            let nodes = checked(guides, rails, &curve, at, wire, n)?;
+            let nodes = checked(guides, rails, &curve, at, wire, n, budget, stop)?;
             // On the first round the sections still are at the plain loft's parameters, which a
             // station's row is read at; they move to the rails' below.
             let v = match &ways {
@@ -2269,7 +2307,9 @@ pub(super) fn rounds(
         wires.extend(added);
         let place = |w: &Held| w.place;
         wires.sort_by(|x, y| (place(x).0.cmp(&place(y).0)).then(place(x).1.total_cmp(&place(y).1)));
-        if let Some(spacing) = spacing {
+        if plainly {
+            plain = Some(skinned);
+        } else if let Some(spacing) = spacing {
             // The stations are of the skin's form, which the sections had already.
             let columns = compatible.knot_vector().point_count();
             pay(wires.len().saturating_mul(columns), budget, stop)?;
@@ -2367,6 +2407,7 @@ fn within(bound: SpanBound, tol: f64) -> bool {
 
 /// The guide's nodes on a wire, one per rail, each inside its rail's domain and `u` in
 /// `[0, n]`.
+#[allow(clippy::too_many_arguments)] // the wire's, the skin's form and the run's
 fn checked(
     guides: &dyn Guides,
     rails: &[NurbsCurve<3>],
@@ -2374,8 +2415,10 @@ fn checked(
     at: WireAt,
     wire: usize,
     n: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<RailNode>, LoftError> {
-    let nodes = guides.nodes(&Wire { curve, at })?;
+    let nodes = guides.nodes_paid(&Wire { curve, at }, budget, stop)?;
     if nodes.len() != rails.len() {
         return Err(LoftError::Refused(LoftRefusal::Guide { wire }));
     }

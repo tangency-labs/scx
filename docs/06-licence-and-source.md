@@ -46,28 +46,28 @@ Rules that follow, until Brett says otherwise:
   OR MIT, taken as MIT, Copyright (c) 2015 Andrew Gallant). Neither is copied into this repository. A product
   that ships `scx-qif` carries both notices (sources read 2026-12-25). `quick-xml` has its default features
   off; `memchr` comes with its own on (`default`, `std`, `alloc`).
-- The fast path of `exp` in `crates/scx-num/src/fmath/exp.rs`, from `fast_exp` to `exp_edge`, comes from
+- The fast path of `exp` in `crates/scx-fmath/src/fmath/exp.rs`, from `fast_exp` to `exp_edge`, comes from
   Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `src/dyadic/exp.rs` and
   `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote the Fushimi code that this repository uses,
   with Claude, and offers it to SCX under the Apache License, Version 2.0 (statement of 2026-12-26). The
   statement also covers their other code in Fushimi. It does not cover code of inari, from which Fushimi
   is a fork (Copyright (c) 2020 Masashi Mizuno), and none of that is here.
 - The fast path of `ln`, `log2` and `log10` has parts of Rattle (<https://github.com/anthropics/rattle>, commit
-  `3237c149`), Apache-2.0, Copyright 2026 Anthropic PBC (read 2026-12-26). In `crates/scx-num/src/fmath/`,
+  `3237c149`), Apache-2.0, Copyright 2026 Anthropic PBC (read 2026-12-26). In `crates/scx-fmath/src/fmath/`,
   the numbers `c` of `ln_table.rs` are those of Rattle's `tables/log.rt`, and `fast_ln` in `log.rs` follows
   its `log.rt`, both in `rattle/library/core/src/num/elementary/`. Those two files follow Arm's optimized
   routines and CORE-MATH (both MIT). `NOTICE` has all these notices. The logarithms `-ln(c)` of the table were
   calculated here, and nothing in these functions is from Fushimi.
-- The fast path of `exp2` in `crates/scx-num/src/fmath/exp.rs`, from `by_ln2` to `exp2_edge`, comes from
+- The fast path of `exp2` in `crates/scx-fmath/src/fmath/exp.rs`, from `by_ln2` to `exp2_edge`, comes from
   Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `src/dyadic/exp.rs`), which
   is MIT. Mattias Grönlund is the only author of that file. Their statement of 2026-12-26 covers all
   their code in Fushimi: they wrote it with Claude, and offer it to SCX under the Apache License,
   Version 2.0. None of it is code of inari, from which Fushimi is a fork.
-- The fast paths of `sin`, `cos` and `sin_cos` (`crates/scx-num/src/fmath/wave.rs` and `wave_table.rs`) were
+- The fast paths of `sin`, `cos` and `sin_cos` (`crates/scx-fmath/src/fmath/wave.rs` and `wave_table.rs`) were
   written for this repository. No code, constant or table is copied from Fushimi, Rattle or CORE-MATH. The
   method, a table of sines and short series of the rest, is well known, and these three also use it. The
   table and the parts of `pi/128` were computed with exact rational numbers.
-- The fast path of `hypot` in `crates/scx-num/src/fmath/root.rs`, `diagonal` and the first part of `hypot`, has
+- The fast path of `hypot` in `crates/scx-fmath/src/fmath/root.rs`, `diagonal` and the first part of `hypot`, has
   two sources. The squares, their sum and the remainder of the root come from Fushimi
   (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `hypot_dd` in `src/dyadic/root.rs` and
   `dd_sqrt` in `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote that code, with Claude, and offers
@@ -77,16 +77,16 @@ Rules that follow, until Brett says otherwise:
   `rattle/library/third_party/llvm-libc/core/src/num/elementary/nearest/estimate.rt`), Apache-2.0, Copyright
   2026 Anthropic PBC (read 2026-12-26). Rattle's `NOTICE` says that this step follows CORE-MATH, which is MIT,
   and Fushimi says that its sum of the squares does too. `NOTICE` carries the notices of Rattle and CORE-MATH.
-- `crates/scx-num/src/fmath/exact_root.rs`, the exact search of `hypot` and `cbrt`, comes from Rattle
+- `crates/scx-fmath/src/fmath/exact_root.rs`, the exact search of `hypot` and `cbrt`, comes from Rattle
   (<https://github.com/anthropics/rattle>, commit `3237c149`, `roots` and `marks` in
   `rattle/library/core/src/num/elementary/nearest/`), Apache-2.0, Copyright 2026 Anthropic PBC (read
   2026-12-26). The file's header lists the changes. `NOTICE` carries the notice of Rattle.
-- The functions `power` and `inverse` in `crates/scx-num/src/fmath/whole_power.rs`, the fast path of `powi`,
+- The functions `power` and `inverse` in `crates/scx-fmath/src/fmath/whole_power.rs`, the fast path of `powi`,
   come from Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `pown_small` in
   `src/dyadic/pow.rs` and `dd_div` in `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote this code,
   with Claude, and offers it to SCX under the Apache License, Version 2.0 (statement of 2026-12-26). None of
   it is from inari, from which Fushimi is a fork.
-- The fast path of `cbrt` in `crates/scx-num/src/fmath/root.rs`, `cube_start`, `cube_root` and `cbrt`, has three
+- The fast path of `cbrt` in `crates/scx-fmath/src/fmath/root.rs`, `cube_start`, `cube_root` and `cbrt`, has three
   sources. The fit for the start is that of the function before, and the series is like its series. The split
   of the exponent, the reciprocal, the cube of the start with its error, and the test of the start come from
   Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `fast_cbrt` and `cbrt_step` in
@@ -95,7 +95,7 @@ Rules that follow, until Brett says otherwise:
   CORE-MATH's `src/binary64/cbrt/cbrt.c`, which is MIT, Copyright (c) 2021-2022 Alexei Sibidanov (read
   2026-12-26 in its Rust port in `compiler-builtins`). The rounding test has the form of `is_clear` in
   Rattle's `estimate.rt`, as in `hypot`. `NOTICE` carries the notices of CORE-MATH and Rattle.
-- The fast paths of `asinh`, `acosh` and `atanh` in `crates/scx-num/src/fmath/hyper_inverse.rs`, from `of_root` to
+- The fast paths of `asinh`, `acosh` and `atanh` in `crates/scx-fmath/src/fmath/hyper_inverse.rs`, from `of_root` to
   `atanh`, have two sources. The formulas, the squares in two parts, the correction of the root and the
   logarithm of a pair are those of Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`,
   `fast_ln_dd`, `fast_asinh_pos`, `fast_acosh` and `fast_atanh_pos` in `src/dyadic/log.rs`, and `dd_sqrt` and
@@ -105,7 +105,7 @@ Rules that follow, until Brett says otherwise:
   `rattle/library/core/src/num/elementary/log.rt`), Apache-2.0, Copyright 2026 Anthropic PBC (read 2026-12-26).
   That file follows Arm's optimized routines and CORE-MATH (both MIT). `NOTICE` has all these notices. The
   logarithm itself is `fast_ln`, from the entry of `ln`.
-- The function `fast_power` in `crates/scx-num/src/fmath/pow.rs`, the fast path of `powf`, has the form of
+- The function `fast_power` in `crates/scx-fmath/src/fmath/pow.rs`, the fast path of `powf`, has the form of
   `pow_t` and `fast_pow_near` in Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`,
   `src/dyadic/pow.rs`), which is MIT. Mattias Grönlund wrote this code, with Claude, and offers it to SCX under
   the Apache License, Version 2.0 (statement of 2026-12-26). None of it is from inari, from which Fushimi is a

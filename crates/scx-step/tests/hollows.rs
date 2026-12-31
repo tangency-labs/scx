@@ -20,6 +20,7 @@ use scx_check::{Scope, check};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::Proofs;
 use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -28,8 +29,8 @@ use scx_offset::{Join, shell};
 use scx_planar::{Region, Segment};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{
-    BuildError, Built, ClosedModels, HollowDoubt, Import, ImportWarning, Note, ReadOptions,
-    SolidOrSheet, import,
+    Became, BuildError, Built, ClosedModels, HollowDoubt, Import, ImportWarning, Note, Numbering,
+    ReadOptions, SolidOrSheet, import,
 };
 use scx_surface::Surface;
 
@@ -920,6 +921,291 @@ fn hollows_are_void_without_proofs_too() {
             assert_eq!(told(&imp.built[0]), []);
             close(measured(&imp.built[0].body).0, want);
             sound(&imp.built[0].body);
+        }
+    }
+}
+
+/// A file of a solid, the skin of `outer`, that lists the skins of `voids` as its voids, each facing
+/// the solid's material where its flag says, `outer` its own space.
+fn voids_file(outer: (&Brep, bool), voids: &[(&Brep, bool)]) -> String {
+    let mut shells = vec![outer];
+    shells.extend(voids);
+    let text = file(&shells, &[]);
+    let at = text.find("SHELL_BASED_SURFACE_MODEL('P',(").unwrap();
+    let list = &text[at + "SHELL_BASED_SURFACE_MODEL('P',(".len()..];
+    let list = &list[..list.find(')').unwrap()];
+    let (first, rest) = list.split_once(',').unwrap();
+    text.replace(
+        &format!("SHELL_BASED_SURFACE_MODEL('P',({list}))"),
+        &format!("BREP_WITH_VOIDS('P',{first},({rest}))"),
+    )
+    .replace(
+        "MANIFOLD_SURFACE_SHAPE_REPRESENTATION",
+        "ADVANCED_BREP_SHAPE_REPRESENTATION",
+    )
+}
+
+/// The one body of [`voids_file`], `outer` with its faces out.
+fn with_voids(outer: &Brep, voids: &[(&Brep, bool)]) -> Built {
+    let text = voids_file((outer, false), voids);
+    let mut imp = imported(&text, &ReadOptions::default());
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    assert_eq!(imp.built.len(), 1);
+    imp.built.remove(0)
+}
+
+/// The number in the file of the closed shell that is the skin of `body`, the `k`th written.
+fn skin(k: u64, body: &Brep) -> u64 {
+    let of = entities(&write(body));
+    let skin = of.iter().find(|(_, e)| e.starts_with("CLOSED_SHELL("));
+    STEP * (k + 1) + skin.unwrap().0
+}
+
+/// A cube of 10 with a void of 2 x 2 x 2 beside it, to either side, was 992 without a word. The void
+/// is no hollow of it: 1000, the void named, and nothing of it left.
+#[test]
+fn a_void_outside_its_solid_is_left_out() {
+    let cube = cube(0.0, 10.0);
+    for x in [24.0, -26.0] {
+        let away = block([x, 4.0, 4.0], [x + 2.0, 6.0, 6.0]);
+        for faces_material in [true, false] {
+            let b = with_voids(&cube, &[(&away, faces_material)]);
+            let [Note::OutsideVoidLeftOut { .. }] = b.notes[..] else {
+                panic!("{:?}", b.notes);
+            };
+            sound(&b.body);
+            close(measured(&b.body).0, 1000.0);
+            let of = &b.body;
+            assert_eq!((of.regions().len(), of.shells().len()), (2, 2));
+            assert_eq!(
+                (of.faces().len(), of.edges().len(), of.vertices().len()),
+                (6, 12, 8)
+            );
+            assert_eq!((b.faces.len(), b.edges.len(), b.vertices.len()), (6, 12, 8));
+        }
+    }
+}
+
+/// Of a void inside and one outside, in either order, the one inside is a hollow: 992.
+#[test]
+fn a_void_inside_stays_where_another_is_left_out() {
+    let (inside, away) = (cube(4.0, 6.0), ball([30.0, 5.0, 5.0], 1.0));
+    for first in [true, false] {
+        let mut voids = [(&inside, true), (&away, true)];
+        if !first {
+            voids.reverse();
+        }
+        let b = with_voids(&cube(0.0, 10.0), &voids);
+        let shell = skin(if first { 2 } else { 1 }, &away);
+        assert_eq!(b.notes, [Note::OutsideVoidLeftOut { shell }]);
+        sound(&b.body);
+        close(measured(&b.body).0, 992.0);
+    }
+}
+
+/// A void in the open middle of a frame is outside it, though its box is inside the frame's.
+#[test]
+fn a_void_in_the_open_of_its_solid_is_left_out() {
+    let doc = Document::default();
+    let square = |r: f64| {
+        let c = [(-r, -r), (r, -r), (r, r), (-r, r)].map(|(x, y)| Point2::new(x, y));
+        (0..4)
+            .map(|k| Segment::line(c[k], c[(k + 1) % 4]))
+            .collect()
+    };
+    let frame = Region::new(square(10.0), vec![square(5.0)], doc.resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(10.0));
+    let frame = scx_make::extrude(&frame, &at([0.0; 3]), span, &mut PlainCx::new().cx(&doc));
+    let frame = frame.unwrap().body;
+    let void = block([-1.0, -1.0, 4.0], [1.0, 1.0, 6.0]);
+    let b = with_voids(&frame, &[(&void, true)]);
+    let shell = skin(1, &void);
+    assert_eq!(b.notes, [Note::OutsideVoidLeftOut { shell }]);
+    sound(&b.body);
+    close(measured(&b.body).0, 3000.0);
+}
+
+/// A void that crosses the wall, that touches it from either side, or that holds the solid is kept
+/// as the file has it, and named.
+#[test]
+fn a_void_that_is_no_hollow_nor_outside_is_named() {
+    let cube = cube(0.0, 10.0);
+    let voids = [
+        (block([8.0, 4.0, 4.0], [12.0, 6.0, 6.0]), HollowDoubt::Meets),
+        (
+            block([10.0, 4.0, 4.0], [12.0, 6.0, 6.0]),
+            HollowDoubt::Meets,
+        ),
+        (block([8.0, 4.0, 4.0], [10.0, 6.0, 6.0]), HollowDoubt::Meets),
+        (block([-1.0; 3], [11.0; 3]), HollowDoubt::Around),
+    ];
+    for (v, why) in &voids {
+        let b = with_voids(&cube, &[(v, true)]);
+        let note = Note::VoidNotInside {
+            shell: skin(1, v),
+            outer: skin(0, &cube),
+            why: *why,
+        };
+        assert_eq!(b.notes, [note]);
+        assert_eq!(b.body.faces().len(), 12);
+    }
+}
+/// A void left out keeps the numbers 0.8.0 gave its faces, unused, so that those of the void listed
+/// after it name the faces they named: one inside after one or two outside, and between them. By
+/// the file's own lists they are the same, and each face of a void left out is said to be.
+#[test]
+fn a_void_left_out_leaves_its_numbers_unused() {
+    let (outer, inside) = (cube(0.0, 10.0), cube(4.0, 6.0));
+    let away = [30.0, 40.0].map(|x| block([x, 4.0, 4.0], [x + 2.0, 6.0, 6.0]));
+    let lists = [
+        (vec![&away[0], &inside], 12),
+        (vec![&away[0], &away[1], &inside], 18),
+        (vec![&away[0], &inside, &away[1]], 12),
+        (vec![&inside, &away[0]], 6),
+    ];
+    for (voids, first) in lists {
+        let list: Vec<_> = voids.iter().map(|v| (*v, true)).collect();
+        let text = voids_file((&outer, false), &list);
+        let want: Vec<usize> = (0..6).chain(first..first + 6).collect();
+        for rule in [Numbering::V0_8, Numbering::File] {
+            let opts = ReadOptions::default().numbering_by(rule);
+            let b = imported(&text, &opts).built.remove(0);
+            close(measured(&b.body).0, 992.0);
+            assert_eq!(b.face_numbers(), want, "{rule:?}");
+            let left = b.source_faces();
+            let left = left.iter().filter(|f| f.became == Became::LeftOut).count();
+            let gone = if rule == Numbering::File {
+                voids.len() - 1
+            } else {
+                0
+            };
+            assert_eq!(left, 6 * gone, "{rule:?}");
+        }
+    }
+}
+
+/// The solid of `text` built on `limit` units with proofs as `proofs` says.
+fn on_budget(text: &str, proofs: Proofs, limit: u64, stop: &Stop) -> Result<Built, BuildError> {
+    let ex = scx_p21::parse(text).unwrap().exchange;
+    let mut read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
+    let body = read.bodies.remove(0);
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(limit).with_proofs(proofs);
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+    scx_step::build(&ex, &body, &mut cx)
+}
+
+/// On any budget a solid with voids is refused as out of budget, or each void not placed is counted
+/// in one note: a ball outside, a cube inside and a ball inside, 1000 - 8 - 4 pi / 3. A void not
+/// placed takes its volume off whether it is inside or not.
+#[test]
+fn a_short_budget_counts_the_voids_it_did_not_place() {
+    let outer = cube(0.0, 10.0);
+    let (away, inside) = (ball([30.0, 5.0, 5.0], 1.0), cube(4.0, 6.0));
+    let round = ball([2.0, 2.0, 2.0], 1.0);
+    let text = voids_file(
+        (&outer, false),
+        &[(&inside, true), (&away, true), (&round, true)],
+    );
+    let of_ball = 4.0 / 3.0 * PI;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let mut seen = BTreeSet::new();
+        let mut limit = 200;
+        while limit < 400_000 {
+            match on_budget(&text, proofs, limit, &Stop::new()) {
+                Ok(b) => {
+                    let left_out = |n: &Note| matches!(n, Note::OutsideVoidLeftOut { .. });
+                    let gone = b.notes.iter().any(left_out);
+                    let unplaced: Vec<usize> = (b.notes.iter())
+                        .filter_map(|n| match n {
+                            Note::VoidsNotPlaced { outer: o, voids } => {
+                                assert_eq!(*o, skin(0, &outer));
+                                Some(*voids)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert!(unplaced.len() <= 1, "{limit}: {:?}", b.notes);
+                    assert_eq!(b.notes.len(), usize::from(gone) + unplaced.len());
+                    let unplaced = unplaced.first().copied().unwrap_or(0);
+                    // The second void is the one outside.
+                    assert!(gone || unplaced >= 2, "{limit}: {:?}", b.notes);
+                    let balls = if gone { 1.0 } else { 2.0 };
+                    close(measured(&b.body).0, 992.0 - balls * of_ball);
+                    seen.insert(unplaced);
+                }
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e}"),
+            }
+            limit += limit / 60;
+        }
+        assert!(seen.contains(&0) && seen.len() > 1, "{proofs:?}: {seen:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = on_budget(&text, proofs, 400_000, &stop);
+        assert!(matches!(stopped, Err(BuildError::Cancelled)));
+    }
+}
+
+/// A void whose place the geometry leaves open is kept and named, not passed over: a ball that
+/// exceeds the solid, a ball about the same centre, by less than two faces can be told apart.
+#[test]
+fn a_void_whose_place_is_open_is_named() {
+    let (outer, void) = (ball([0.0; 3], 10.0), ball([0.0; 3], 10.000_005));
+    let b = with_voids(&outer, &[(&void, true)]);
+    let note = Note::VoidNotInside {
+        shell: skin(1, &void),
+        outer: skin(0, &outer),
+        why: HollowDoubt::Open,
+    };
+    assert_eq!(b.notes, [note]);
+    assert_eq!(b.body.faces().len(), 2);
+}
+
+/// What is told of a void hangs neither on the others nor on the order of the list, nor on which
+/// way the outer shell is written, nor on proofs: one beside the cube, one in it, one that crosses it.
+#[test]
+fn each_void_is_told_by_itself() {
+    let outer = cube(0.0, 10.0);
+    let voids = [
+        block([20.0; 3], [22.0; 3]),
+        cube(4.0, 6.0),
+        block([9.0, 1.0, 1.0], [11.0, 3.0, 3.0]),
+    ];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        for (inward, proofs) in [
+            (false, Proofs::Prove),
+            (true, Proofs::Prove),
+            (false, Proofs::Sample),
+        ] {
+            let list = order.map(|k| (&voids[k], true));
+            let text = voids_file((&outer, inward), &list);
+            let b = on_budget(&text, proofs, 50_000_000, &Stop::new()).unwrap();
+            let shell = |void: usize| {
+                let at = order.iter().position(|&k| k == void).unwrap();
+                skin(at as u64 + 1, &voids[void])
+            };
+            let mut want = vec![Note::OutsideVoidLeftOut { shell: shell(0) }];
+            let crosses = Note::VoidNotInside {
+                shell: shell(2),
+                outer: skin(0, &outer),
+                why: HollowDoubt::Meets,
+            };
+            let first = order.iter().find(|&&k| k != 1) == Some(&0);
+            want.insert(usize::from(first), crosses);
+            if inward {
+                let shell = skin(0, &outer);
+                want.push(Note::TurnedShell { shell });
+            }
+            assert_eq!(b.notes, want, "{order:?} {inward} {proofs:?}");
+            close(measured(&b.body).0, 984.0);
         }
     }
 }

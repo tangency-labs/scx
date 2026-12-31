@@ -45,7 +45,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Measure;
 use scx_surface::{CurveSurfaceHit, Cylinder, Plane, Surface, intersect_curve};
 
-use crate::carry_on::{stopped, stops, wedge};
+use crate::carry_on::{Wedge, stopped, stops, wedge};
 use crate::insert::InsertError;
 use crate::round_into_wall::Pick;
 use crate::{BlendAsk, Size};
@@ -289,26 +289,32 @@ struct InPlane {
 /// chord width's own on each ([`Size::setbacks`]), a round's radius over the tangent of half the
 /// faces' angle, a law's value at the point; no other edge fills a column.
 ///
+/// Read beside the picked edge as it is on `drawn`, the part with its walls. Without them the edge can run
+/// on past its end, and there the contact of an edge that is not square to the part's side leaves the
+/// part beside that side. That is no floor too thin for the blend, and a column filled for it stands over
+/// the edge's other face past the end, where the blend then stops short (issue 4060). (A law's edge is
+/// not run on.)
+///
 /// `None` where a failed reading leaves a column undecided. Every reading draws on one budget.
 ///
 /// # Errors
 ///
 /// That budget spent, or a stop.
 pub(crate) fn runs_past_part(
-    without: &Brep,
+    (drawn, without): (&Brep, &Brep),
     aboves: &[Brep],
     each: &[Pick],
     asks: &[BlendAsk],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<bool>>, InsertError> {
     let mut budget = cx.budget();
-    let past = read_all(without, aboves, each, asks, &mut budget, cx);
+    let past = read_all((drawn, without), aboves, each, asks, &mut budget, cx);
     cx.scratch.note_charged(budget.used());
     past
 }
 
 fn read_all(
-    without: &Brep,
+    (drawn, without): (&Brep, &Brep),
     aboves: &[Brep],
     each: &[Pick],
     asks: &[BlendAsk],
@@ -378,12 +384,17 @@ fn read_all(
             let Some([_, depth]) = over([0.0, 1.0]) else {
                 return Ok(None);
             };
+            let [from, to] = if law.is_none() {
+                own_stretch(drawn, &w)
+            } else {
+                [0.0, (w.end - w.start).length()]
+            };
             let strip = Strip {
-                start: w.start,
+                start: w.start + w.along * from,
                 along: w.along,
                 into,
                 normal,
-                length: (w.end - w.start).length(),
+                length: to - from,
                 depth,
                 level: law.is_none(),
                 tol,
@@ -439,6 +450,24 @@ fn read_all(
         }
     }
     Ok(Some(past))
+}
+
+/// Where along the edge of `w`, from its start, that edge runs as it is on `drawn`; all of it where it is
+/// no edge there.
+fn own_stretch(drawn: &Brep, w: &Wedge) -> [f64; 2] {
+    let whole = (w.end - w.start).length();
+    let at = |v| {
+        Some(
+            (drawn.vertex(v)?.point() - w.start)
+                .dot(w.along)
+                .clamp(0.0, whole),
+        )
+    };
+    let ends = drawn.edge(w.edge).map(scx_brep::Edge::ends);
+    match ends.map(|[a, b]| (at(a), at(b))) {
+        Some((Some(a), Some(b))) => [a.min(b), a.max(b)],
+        _ => [0.0, whole],
+    }
 }
 
 impl Reading {
@@ -1075,7 +1104,7 @@ mod tests {
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mark = scratch.owed_mark();
         let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
-        let past = runs_past_part(&part, &aboves, &each, &asks, &mut cx);
+        let past = runs_past_part((&part, &part), &aboves, &each, &asks, &mut cx);
         let charged = scratch.charged();
         let _ = settle(&mut part, &mut scratch, mark);
         let owes = decided(&part).iter().any(|&(_, o)| o == Owed::PartEnd);
