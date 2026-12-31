@@ -11,6 +11,7 @@ use core::f64::consts::FRAC_PI_2;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Brep;
 use scx_check::{Class, Scope, check};
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{atan2, cos, sin, tan};
 use scx_num::vector3d::Point3;
 use scx_offset::{OffsetError, OffsetUnsupported, SharedWhy, SheetWhy, Thicken};
@@ -20,7 +21,7 @@ use scx_surface::Surface;
 use crate::blunt_end::with;
 use crate::sc_b11::{frame, mm, polygon, solid_shells, vol, with_cx};
 use crate::thicken_mixed::flat;
-use crate::thicken_shared_edge::{BOTH, arc, both, made, rect, stitched};
+use crate::thicken_shared_edge::{BOTH, arc, both, granted, made, rect, stitched};
 use crate::touching_hollows::splined;
 
 type P = [f64; 2];
@@ -1008,4 +1009,50 @@ fn a_ring_with_one_uneven_bend_is_refused_at_its_corner() {
             assert!(at.distance(Point3::new(20.0, 0.0, 6.0)) < 1e-9, "{at:?}");
         }
     }
+}
+
+/// The lower wall is shorter than the higher one is thick: its end would be inside the higher one's, or
+/// that one's square end stand out past it. Refused at the bend's end; twice as long it is built.
+#[test]
+fn a_wall_shorter_than_the_other_is_thick_is_refused_at_the_corner() {
+    for deg in [60.0, 90.0, 130.0] {
+        let sheet =
+            |long: f64| stitched(&[standing((0.0, 20.0), 10.0), standing((deg, long), 6.0)]);
+        for how in [Thicken::Out(mm(1.0)), Thicken::In(mm(1.0)), both(1.0)] {
+            for proofs in BOTH {
+                let short = made(&sheet(0.9), how, proofs);
+                let corner = matches!(
+                    short,
+                    Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(
+                        SheetWhy::Corner { .. }
+                    )))
+                );
+                assert!(corner, "{deg} {how:?}: {:?}", short.map(|m| vol(&m.body)));
+                made(&sheet(2.0), how, proofs).unwrap_or_else(|e| panic!("{deg} {how:?}: {e:?}"));
+            }
+        }
+    }
+}
+
+/// A caller's meter reads what the parts took, however the thicken ends, and a grant that is too small
+/// ends it by name: never as the refusal of the corner.
+#[test]
+fn an_uneven_bend_tells_its_work_and_ends_with_its_grant() {
+    let sheet = stitched(&[standing((0.0, 20.0), 10.0), standing((60.0, 15.0), 6.0)]);
+    let how = Thicken::Out(mm(1.0));
+    let (whole, told) = granted(&sheet, how, u64::MAX);
+    let whole = vol(&whole.unwrap().body);
+    let mut ended = 0;
+    for part in 0..=40 {
+        let grant = told * part / 40;
+        let (made, spent) = granted(&sheet, how, grant);
+        match made {
+            Ok(done) => assert!((vol(&done.body) - whole).abs() < 1e-9, "{grant}"),
+            Err(e) if e.kind() == ErrorKind::Exhausted => ended += 1,
+            Err(e) => panic!("{grant} of {told}: {e:?}"),
+        }
+        assert!(spent <= grant + told / 10, "{grant} of {told}: {spent}");
+        assert!(part < 20 || spent > told / 10, "{grant} of {told}: {spent}");
+    }
+    assert!(ended > 20, "{ended}");
 }

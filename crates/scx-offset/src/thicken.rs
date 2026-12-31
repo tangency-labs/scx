@@ -296,9 +296,10 @@ pub fn thicken(
         made
     {
         let at = (vertex, how, join);
-        let parted = crate::uneven_bend::thickened(sheet_body, at, &mut budget, &mut nested, cx)?;
-        if let Some(done) = parted {
-            made = Ok(done);
+        match crate::uneven_bend::thickened(sheet_body, at, &mut budget, &mut nested, cx) {
+            Ok(None) => {}
+            Ok(Some(done)) => made = Ok(done),
+            Err(e) => made = Err(e),
         }
     }
     cx.scratch

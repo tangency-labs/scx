@@ -30,7 +30,8 @@
 //! A part of one face that ends at the bend and has no neighbour is all in the bend, and is left out.
 //!
 //! **Not built**, with the ordinary refusal ([`SheetWhy::Corner`]): two sides of a bend that hang
-//! together another way (a ring of walls with one such bend), more than the two rims at the bend's end, and whatever a part
+//! together another way (a ring of walls with one such bend), a wall that ends nearer
+//! the edge than the other's square end reaches along it, more than the two rims at the bend's end, and whatever a part
 //! or the union refuses.
 
 use std::collections::btree_map::Entry;
@@ -64,8 +65,10 @@ struct Uneven {
     faces: [FaceId; 2],
     /// The planes the faces that go on are cut by.
     cuts: Vec<(FaceId, Plane)>,
-    /// A sharp bend's cotangent, and in each of `faces` the way into it from the edge, with a point of the edge;
-    /// `None` for one of a right angle or more.
+    /// An end of the edge, and the edge's direction there.
+    line: (Point3, Vec3),
+    /// A sharp bend's cotangent, and in each of `faces` the way into it from the edge, with a point of
+    /// the edge; `None` for one of a right angle or more.
     sharp: Option<(f64, Point3, [Vec3; 2])>,
 }
 
@@ -108,6 +111,13 @@ fn built(
     let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
     // a place is on one side of the whole sheet
     let how = side_of(body, &faces, how, budget, cx.stop)?;
+    let [out, inside] = how.parts();
+    let reach = out.max(inside);
+    for bend in &bends {
+        if short(body, bend, reach, budget, cx.stop)? {
+            return Ok(None);
+        }
+    }
     let mark = cx.scratch.owed_mark();
     let mut made: Option<Done<Thickened>> = None;
     for bend in &bends {
@@ -135,8 +145,7 @@ fn built(
         let next = notched(body, side, &bends, (how, join), budget, nested, cx)?;
         made = joined(made, next, budget, nested, cx)?;
     }
-    let [out, inside] = how.parts();
-    say_inside(body, &sides, out.max(inside), &mut made, budget, cx.stop)?;
+    say_inside(body, &sides, reach, &mut made, budget, cx.stop)?;
     made.report = made.report.plus_work(budget.used().saturating_sub(*nested));
     made.settle(cx.scratch, mark);
     Ok(Some(made))
@@ -304,6 +313,26 @@ impl Cut {
     }
 }
 
+/// Whether a wall of `bend` ends nearer its edge than the square end of the other reaches along it,
+/// `reach` the thicker side: that end would stand out past the wall. Read at the walls' corners.
+fn short(
+    body: &Brep,
+    bend: &Uneven,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    pay(body.edge_slots(), budget, stop)?;
+    let (at, on) = bend.line;
+    let least = reach * bend.sharp.map_or(1.0, |(cot, ..)| (2.0 * cot).max(1.0));
+    let zone = body.resolution().zone().mm();
+    let mine = (body.edges()).filter(|e| e.fins().any(|f| bend.faces.contains(&f.face)));
+    Ok(mine.flat_map(|e| [e.start(), e.end()]).any(|v| {
+        let off = (v.point() - at).cross(on).length();
+        off > zone && off < least
+    }))
+}
+
 /// The faces at the edge `e` of `sheet`.
 fn at_edge(sheet: &Brep, e: EdgeId) -> Vec<FaceId> {
     let fins = sheet.edge(e).map(|e| e.fins().map(|f| f.face).collect());
@@ -427,6 +456,7 @@ fn ended_at(
         edge: e.id(),
         faces,
         cuts,
+        line: (v.point(), on),
         sharp,
     })
 }
