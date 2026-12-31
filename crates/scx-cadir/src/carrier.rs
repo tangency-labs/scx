@@ -9,7 +9,8 @@
 //! `is_rigid`): a mirror would turn a curve's sense and a scale its sizes, and neither is a
 //! placement here. Each carrier is resolved once, the first time it is asked for, and a chain of
 //! placements is followed without recursion, so a hostile chain costs its length and a cycle is a
-//! typed [`Cause::Cycle`].
+//! typed [`Cause::Cycle`]. A carrier on a chain is kept as the one at its end, shared, with the one
+//! placement that all of the chain makes; it has data of its own once it is asked for itself.
 
 use std::sync::Arc;
 
@@ -41,6 +42,18 @@ pub(crate) struct Rigid {
 }
 
 impl Rigid {
+    /// The placement that `first` and then this one make.
+    fn after(&self, first: &Self) -> Self {
+        let [a, b, c] = first.r;
+        let x = self.dir([a[0], b[0], c[0]]);
+        let y = self.dir([a[1], b[1], c[1]]);
+        let z = self.dir([a[2], b[2], c[2]]);
+        Self {
+            r: [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]],
+            t: self.point(first.t),
+        }
+    }
+
     fn point(&self, p: [f64; 3]) -> [f64; 3] {
         let d = self.dir(p);
         [d[0] + self.t[0], d[1] + self.t[1], d[2] + self.t[2]]
@@ -249,12 +262,42 @@ enum Slot<T> {
     Done(Result<T, Cause>),
 }
 
+/// A carrier resolved.
+#[derive(Clone, Debug)]
+struct Placed<T> {
+    /// The carrier at the end of its chain of placements, shared by all on the chain.
+    base: T,
+    /// Where the chain puts it; `None` for one that is not placed.
+    place: Option<Rigid>,
+    /// The carrier where it is, made the first time it is asked for itself.
+    own: Option<T>,
+}
+
+impl<T> Placed<T> {
+    const fn given(base: T) -> Self {
+        Self {
+            base,
+            place: None,
+            own: None,
+        }
+    }
+
+    /// The same carrier placed once more, by `by`.
+    fn moved(self, by: Rigid) -> Self {
+        Self {
+            base: self.base,
+            place: Some(self.place.map_or(by, |first| by.after(&first))),
+            own: None,
+        }
+    }
+}
+
 /// The model's carriers, resolved on demand, once each.
 pub(crate) struct Carriers<'m> {
     model: &'m Model,
     mm: f64,
-    curves: Vec<Slot<Made>>,
-    surfaces: Vec<Slot<Arc<geom::Surface>>>,
+    curves: Vec<Slot<Placed<Made>>>,
+    surfaces: Vec<Slot<Placed<Arc<geom::Surface>>>>,
 }
 
 fn scaled(p: [f64; 3], mm: f64) -> [f64; 3] {
@@ -305,6 +348,24 @@ impl<'m> Carriers<'m> {
 
     /// The curve at `i`, resolved.
     pub(crate) fn curve(&mut self, ids: &Index<'_>, i: usize) -> Result<Made, Cause> {
+        let at = self.placed_curve(ids, i)?;
+        let (Some(place), None) = (at.place, &at.own) else {
+            return Ok(at.own.unwrap_or(at.base));
+        };
+        let own = match &at.base {
+            Made::Point(p) => Made::Point(place.point(*p)),
+            Made::Curve(c) => Made::Curve(Arc::new(place.curve(c))),
+        };
+        let kept = Placed {
+            own: Some(own.clone()),
+            ..at
+        };
+        set(&mut self.curves, i, Slot::Done(Ok(kept)));
+        Ok(own)
+    }
+
+    /// The curve at `i` as the one at the end of its chain of placements and where that is put.
+    fn placed_curve(&mut self, ids: &Index<'_>, i: usize) -> Result<Placed<Made>, Cause> {
         if let Slot::Done(r) = slot(&self.curves, i) {
             return r.clone();
         }
@@ -341,7 +402,7 @@ impl<'m> Carriers<'m> {
                     Err(e) => break Err(e),
                 }
             } else {
-                let r = self.base_curve(at);
+                let r = self.base_curve(at).map(Placed::given);
                 set(&mut self.curves, at, Slot::Done(r.clone()));
                 break r;
             }
@@ -350,8 +411,7 @@ impl<'m> Carriers<'m> {
         for (k, place) in chain.into_iter().rev() {
             made = match (made, place) {
                 (Err(e), _) | (Ok(_), Err(e)) => Err(e),
-                (Ok(Made::Point(p)), Ok(r)) => Ok(Made::Point(r.point(p))),
-                (Ok(Made::Curve(c)), Ok(r)) => Ok(Made::Curve(Arc::new(r.curve(&c)))),
+                (Ok(c), Ok(r)) => Ok(c.moved(r)),
             };
             set(&mut self.curves, k, Slot::Done(made.clone()));
         }
@@ -496,6 +556,25 @@ impl<'m> Carriers<'m> {
         ids: &Index<'_>,
         i: usize,
     ) -> Result<Arc<geom::Surface>, Cause> {
+        let at = self.placed_surface(ids, i)?;
+        let (Some(place), None) = (at.place, &at.own) else {
+            return Ok(at.own.unwrap_or(at.base));
+        };
+        let own = Arc::new(place.surface(&at.base));
+        let kept = Placed {
+            own: Some(own.clone()),
+            ..at
+        };
+        set(&mut self.surfaces, i, Slot::Done(Ok(kept)));
+        Ok(own)
+    }
+
+    /// The surface at `i`, as [`Self::placed_curve`].
+    fn placed_surface(
+        &mut self,
+        ids: &Index<'_>,
+        i: usize,
+    ) -> Result<Placed<Arc<geom::Surface>>, Cause> {
         if let Slot::Done(r) = slot(&self.surfaces, i) {
             return r.clone();
         }
@@ -531,7 +610,7 @@ impl<'m> Carriers<'m> {
                     Err(e) => break Err(e),
                 }
             } else {
-                let r = self.base_surface(ids, at);
+                let r = self.base_surface(ids, at).map(Placed::given);
                 set(&mut self.surfaces, at, Slot::Done(r.clone()));
                 break r;
             }
@@ -540,7 +619,7 @@ impl<'m> Carriers<'m> {
         for (k, place) in chain.into_iter().rev() {
             made = match (made, place) {
                 (Err(e), _) | (Ok(_), Err(e)) => Err(e),
-                (Ok(s), Ok(r)) => Ok(Arc::new(r.surface(&s))),
+                (Ok(s), Ok(r)) => Ok(s.moved(r)),
             };
             set(&mut self.surfaces, k, Slot::Done(made.clone()));
         }
@@ -687,5 +766,144 @@ impl<'m> Carriers<'m> {
             }
         };
         Ok(Arc::new(made))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+    use super::*;
+    use crate::{Curve, LengthUnit, NurbsCurve, NurbsSurface, Surface};
+
+    const LINKS: usize = 2_000;
+
+    /// A turn about z by the angle whose sine is 0.6, and a shift.
+    fn step() -> Placement {
+        Placement {
+            rows: [
+                [0.8, -0.6, 0.0, 0.25],
+                [0.6, 0.8, 0.0, -0.5],
+                [0.0, 0.0, 1.0, 0.001],
+            ],
+        }
+    }
+
+    /// The carrier `0` a spline, and each of `1..=LINKS` the one before placed by [`step`].
+    fn chained() -> Model {
+        let points = vec![[0.0, 0.0, 0.0], [3.0, 1.0, 0.0], [5.0, -2.0, 7.0]];
+        let knots = vec![0.0, 0.0, 1.0, 2.0, 2.0];
+        let curve = CurveCarrier::Nurbs(NurbsCurve {
+            degree: 1,
+            knots: knots.clone(),
+            points: points.clone(),
+            weights: None,
+            periodic: false,
+        });
+        let raised = points.iter().map(|p| [p[0], p[1], p[2] + 1.0]).collect();
+        let surface = SurfaceCarrier::Nurbs(NurbsSurface {
+            u_degree: 1,
+            v_degree: 1,
+            u_knots: vec![0.0, 0.0, 1.0, 1.0],
+            v_knots: knots,
+            points: vec![points, raised],
+            weights: None,
+            u_periodic: false,
+            v_periodic: false,
+        });
+        let (mut curves, mut surfaces) = (vec![curve], vec![surface]);
+        for i in 0..LINKS {
+            let (basis, placement) = (i.to_string(), step());
+            curves.push(CurveCarrier::Placed {
+                basis: basis.clone(),
+                placement,
+            });
+            surfaces.push(SurfaceCarrier::Placed { basis, placement });
+        }
+        let named = |(i, carrier)| Curve {
+            id: format!("{i}"),
+            carrier,
+        };
+        let curves = curves.into_iter().enumerate().map(named).collect();
+        let named = |(i, carrier)| Surface {
+            id: format!("{i}"),
+            carrier,
+        };
+        let surfaces = surfaces.into_iter().enumerate().map(named).collect();
+        Model {
+            units: LengthUnit::Millimetre,
+            tolerance: None,
+            description: Vec::new(),
+            bodies: vec![],
+            regions: vec![],
+            shells: vec![],
+            faces: vec![],
+            loops: vec![],
+            coedges: vec![],
+            edges: vec![],
+            vertices: vec![],
+            curves,
+            surfaces,
+            sources: vec![],
+        }
+    }
+
+    fn curve_points(made: &Made) -> Vec<[f64; 3]> {
+        match made {
+            Made::Curve(c) => match &**c {
+                G::BSpline(b) => b.points.clone(),
+                other => panic!("{other:?}"),
+            },
+            Made::Point(p) => panic!("{p:?}"),
+        }
+    }
+
+    fn surface_points(made: &geom::Surface) -> Vec<[f64; 3]> {
+        match made {
+            GS::BSpline(b) => b.points.concat(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The carriers on a chain of placements share the points of the one at its end; one that is
+    /// asked for has points of its own, where the placements one after another put them.
+    #[test]
+    fn the_carriers_of_a_chain_share_their_points() {
+        let model = chained();
+        let ids = Index::new(&model);
+        let mut carriers = Carriers::new(&model, 1.0);
+        let last = curve_points(&carriers.curve(&ids, LINKS).unwrap());
+        let last_net = surface_points(&carriers.surface(&ids, LINKS).unwrap());
+
+        let Ok(Made::Curve(base)) = carriers.curve(&ids, 0) else {
+            panic!("no curve");
+        };
+        let net = carriers.surface(&ids, 0).unwrap();
+        for i in 1..=LINKS {
+            let Slot::Done(Ok(c)) = slot(&carriers.curves, i) else {
+                panic!("{i}");
+            };
+            assert!(matches!(&c.base, Made::Curve(c) if Arc::ptr_eq(c, &base)));
+            assert_eq!(c.own.is_some(), i == LINKS);
+            let Slot::Done(Ok(s)) = slot(&carriers.surfaces, i) else {
+                panic!("{i}");
+            };
+            assert!(Arc::ptr_eq(&s.base, &net));
+            assert_eq!(s.own.is_some(), i == LINKS);
+        }
+
+        let one = rigid(&step(), 1.0).unwrap();
+        let mut points = one.points(&curve_points(&Made::Curve(base)));
+        let mut net = one.points(&surface_points(&net));
+        // Placed once it is to the bit where its placement puts it.
+        assert_eq!(curve_points(&carriers.curve(&ids, 1).unwrap()), points);
+        assert_eq!(surface_points(&carriers.surface(&ids, 1).unwrap()), net);
+        for _ in 1..LINKS {
+            points = one.points(&points);
+            net = one.points(&net);
+        }
+        for (a, b) in last.iter().chain(&last_net).zip(points.iter().chain(&net)) {
+            assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-10), "{a:?} {b:?}");
+        }
     }
 }
