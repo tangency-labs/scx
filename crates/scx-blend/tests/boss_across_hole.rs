@@ -677,7 +677,8 @@ fn a_round_does_not_fill_a_pocket_in_the_side_of_a_boss_across_a_hole() {
         for (how, whole) in [("plain", &plain), ("bored", &bored)] {
             let part = cut(whole, &pocket);
             let takes = vol(whole) - vol(&part);
-            for r in [0.3, 1.5, 2.5, 4.0, 5.4, 5.5, 5.6] {
+            // just under and just over 3.7 and 4.581, where the fill comes up to 0.2 and to 0.5
+            for r in [0.3, 1.5, 2.5, 3.67, 3.73, 4.0, 4.55, 4.61, 5.4, 5.5, 5.6] {
                 let what = format!("{how}, pocket {what}, round {r}");
                 let made = fillet(&part, &edge, r);
                 if floor.is_some_and(|z| high(r) > z) {
