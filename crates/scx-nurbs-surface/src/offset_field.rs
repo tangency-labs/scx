@@ -35,7 +35,8 @@
 //! | `offset_field::{Lock, Locks}` | [`Lock`], [`Locks`] |
 //! | `OffsetField { degrees, u_knots, v_knots, vectors }` | [`OffsetField`], its parts checked once ([`OffsetField::new`]) |
 //! | ops `surface_cvs::offset_field` (the field from plain parts) | [`OffsetField::new`] |
-//! | `OffsetField::from_moves`, `plus`, `is_zero`, `on_net`, `apply` | the same names |
+//! | `OffsetField::from_moves`, `is_zero`, `on_net`, `apply` | the same names |
+//! | `OffsetField::plus` | [`OffsetField::plus`], which takes the locks again, and refuses a held point and one named twice |
 //! | `moved_sides(&Surface, &Surface)` | [`moved_sides`] |
 //! | `SolidError::InvalidInput` with a reason string | [`FieldError`], a typed cause each |
 
