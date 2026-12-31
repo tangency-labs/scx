@@ -91,7 +91,7 @@
 //! [`crate::WallFoot::Stop`], a boss one of whose walls does not run along the support's normal
 //! has every wall carried on below its foot on that wall's own surface, clipped to the part:
 //! `R ∪ (B ∩ D)`, with `D` the boss alone (the body less `B0`) and the face it was cut off by
-//! moved down past the round ([`scx_local::move_faces`]), of `B ∩ D` the piece the boss stands
+//! moved down past the round ([`scx_local::move_faces_straight`]), of `B ∩ D` the piece the boss stands
 //! on. A bore down to the face the boss stands on ends there: what lies below its floor stays. So
 //! no crease is left at the foot, and free walls follow the rule of those that run off
 //! the part (row `PF6516`). Where the walls meet each other before the round closes them
@@ -6005,7 +6005,13 @@ fn opened_void(
         let on: Vec<FaceId> = on.iter().flat_map(|&m| to.faces.kept(m)).collect();
         let far = scx_local::Motion::Offset(Length::from_mm(out));
         let next = step(since, cx, |cx| {
-            scx_local::move_faces(moved.as_ref().unwrap_or(&void.body), &on, far, cx)
+            scx_local::move_faces_straight(
+                moved.as_ref().unwrap_or(&void.body),
+                &on,
+                far,
+                scx_local::Passes::Asked,
+                cx,
+            )
         })
         .map_err(|e| refuse(KeepError::Mouth(e)))?;
         spent += next.report.work;
@@ -6217,8 +6223,10 @@ fn open_beside(
     let (rise, end) = (low, fill.max(0.0) + past);
     let run = |from: &Brep, ends: &[FaceId], by: f64, cx: &mut Cx<'_>| {
         let far = scx_local::Motion::Offset(Length::from_mm(by));
-        step(since, cx, |cx| scx_local::move_faces(from, ends, far, cx))
-            .map_err(|e| refuse(KeepError::Mouth(e)))
+        step(since, cx, |cx| {
+            scx_local::move_faces_straight(from, ends, far, scx_local::Passes::Asked, cx)
+        })
+        .map_err(|e| refuse(KeepError::Mouth(e)))
     };
     let first = run(&cut, &on, rise, cx)?;
     let low = op(since, &first.body, body, BooleanOp::Subtract, cx)
@@ -8700,7 +8708,7 @@ fn carried_boss(
     let up: Vec3 = frame.z().into();
     let down = scx_local::Motion::Translate(up * -depth);
     let moved = step(since, cx, |cx| {
-        scx_local::move_faces_unread(&boss, &[cap], down, cx)
+        scx_local::move_faces_straight(&boss, &[cap], down, scx_local::Passes::Unread, cx)
     })
     .map_err(|e| refuse(Some(e)))?;
     let cap = moved

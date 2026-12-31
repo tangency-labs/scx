@@ -1393,7 +1393,7 @@ fn backing(
     let top = whole_band(behind, (p.origin, of.n), of.band, zone).ok_or_else(bare)?;
     let up = scx_local::Motion::Translate(of.n * (2.0 * p.reach));
     let moved = counted(end.since, cx, |cx| {
-        scx_local::move_faces_unread(behind, &[top], up, cx)
+        scx_local::move_faces_straight(behind, &[top], up, scx_local::Passes::Unread, cx)
     });
     Ok(step(moved, end, RunOnWhy::NotCut, cx)?.body)
 }

@@ -351,7 +351,7 @@ fn longer(
         return Ok(None);
     };
     let by = Motion::Offset(Length::from_mm(OUT * found.radius));
-    let made = scx_local::move_faces_alone(body, &found.sharp, by, cx)
+    let made = scx_local::move_faces_straight(body, &found.sharp, by, scx_local::Passes::Alone, cx)
         .map_err(|e| failed(edge, e.into(), cx))?;
     if !found.fills {
         return Ok(Some(Longer { made, all: None }));
@@ -473,8 +473,9 @@ pub(crate) fn blend(
         return Ok(None);
     };
     let by = Motion::Offset(Length::from_mm(OUT * found.radius));
-    let wide = scx_local::move_faces_alone(body, &found.rolled, by, cx)
-        .map_err(|e| failed(edge, e.into(), cx))?;
+    let wide =
+        scx_local::move_faces_straight(body, &found.rolled, by, scx_local::Passes::Alone, cx)
+            .map_err(|e| failed(edge, e.into(), cx))?;
     let rounds = if let Some(all) = all {
         let Some(made) = ball_filled::blend(&long.body, &all, cx)? else {
             return Ok(None);

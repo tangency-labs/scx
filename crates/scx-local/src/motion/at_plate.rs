@@ -28,7 +28,8 @@ use super::cap::{Near, clipped, past, used_up};
 use super::unread::step;
 use super::{
     Affine, BTreeSet, Brep, Cx, Done, FaceId, LocalDefect, LocalError, LocalRefusal, Motion,
-    MoveUnsupported, Moved, Point3, Report, Surface, Sweep, Swept, Vec3, met_around, swept, told,
+    MoveUnsupported, Moved, Point3, Report, Surface, Sweep, Swept, Vec3, Walls, met_around, swept,
+    told,
 };
 use crate::loops::{flat_face_by, flat_net};
 use crate::swept::Search;
@@ -615,7 +616,7 @@ fn cut_in(
         }
         let given = (&[cap][..], with, BTreeSet::from([cap]));
         let still = BTreeSet::new();
-        let how = (Sweep::Alone, &still, AtPlate::CutIn);
+        let how = (Sweep::Alone, &still, AtPlate::CutIn, Walls::OwnCurve);
         step(
             budget,
             cx,
