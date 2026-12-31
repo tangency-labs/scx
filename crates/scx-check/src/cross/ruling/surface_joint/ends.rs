@@ -27,14 +27,16 @@ fn the_unsewn_ends_of_a_partly_shared_rail_are_not_the_edge() {
     ));
     // A cut parameter alone does not interrupt the contact. Omitting
     // either end or the middle from the common edges does.
-    for (times, sewn) in [
-        (vec![0., 1.], vec![true]),
-        (vec![0., 0.125, 0.875, 1.], vec![false, true, false]),
-        (vec![0., 0.125, 0.875, 1.], vec![true, false, true]),
-        (vec![0., 0.125, 0.875, 1.], vec![true, true, true]),
-        (vec![0., 0.25, 1.], vec![true, true]),
+    for (times, sewn, changed) in [
+        (vec![0., 1.], vec![true], None),
+        (vec![0., 0.125, 0.875, 1.], vec![false, true, false], None),
+        (vec![0., 0.125, 0.875, 1.], vec![true, false, true], None),
+        (vec![0., 0.125, 0.875, 1.], vec![true, true, true], None),
+        (vec![0., 0.25, 1.], vec![true, true], None),
+        (vec![0., 0.25, 1.], vec![true, true], Some(true)),
+        (vec![0., 0.25, 1.], vec![true, true], Some(false)),
     ] {
-        let covers = sewn.iter().all(|&part| part);
+        let covers = changed.is_none() && sewn.iter().all(|&part| part);
         let mut d = Draft::new();
         let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
         let pts = times
@@ -74,9 +76,18 @@ fn the_unsewn_ends_of_a_partly_shared_rail_are_not_the_edge() {
                 } else {
                     add()
                 };
-                let pc = Curve2::Line(
-                    Line2::new(Point2::ORIGIN, if wall { Vec2::Y } else { Vec2::X }).unwrap(),
-                );
+                let dir = if wall { Vec2::Y } else { Vec2::X };
+                // The same points at the same parameters, but a different
+                // pcurve on just one side of the second piece. Neither loop
+                // can lend the other its proof of a single curve.
+                let pc = if i == 1 && changed == Some(wall) {
+                    Curve2::Nurbs(Arc::new(
+                        NurbsCurve::new(linear.clone(), vec![[0., 0.], [dir.x, dir.y]], None)
+                            .unwrap(),
+                    ))
+                } else {
+                    Curve2::Line(Line2::new(Point2::ORIGIN, dir).unwrap())
+                };
                 contour.push(EdgeUse::new(
                     edge,
                     if wall { Reversed } else { Forward },
@@ -163,6 +174,11 @@ fn the_unsewn_ends_of_a_partly_shared_rail_are_not_the_edge() {
         let strip = body.face(faces[0]).unwrap();
         let wall = body.face(faces[1]).unwrap();
         let stop = Stop::new();
+        if shared.len() == 2 {
+            let span =
+                super::super::run::span(wall, strip, &shared, &mut Budget::unlimited(), &stop);
+            assert_eq!(span.is_some(), covers);
+        }
         if shared.len() == 3 {
             shared.reverse();
             let limits = |ids: &[_]| {
