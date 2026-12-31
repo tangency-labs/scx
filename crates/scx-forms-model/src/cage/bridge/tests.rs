@@ -196,6 +196,43 @@ fn a_bridge_that_would_turn_inside_out_is_refused() {
     assert!(!builds(plate_and_tube(9.55), 3, 1.0));
 }
 
+/// Two plates `h` apart, the pairing shifted by one corner: a chord is `c = sqrt(h^2 + 4)` long and
+/// goes from one diagonal, sqrt 2 from the axis, to the next. A third of the way the cubic has
+/// 20/27 of its first point and 7/27 of its last, and is drawn in along the two diagonals by 4/27
+/// and 2/27 of `c`. So the first of three rows' two rings is at `20/27 sqrt 2 - 4/27 c` on the one
+/// and `7/27 sqrt 2 - 2/27 c` on the other, and the second ring at the same two the other way
+/// round. Halfway between the rings all strands meet on the axis if those add up to nothing:
+/// `sqrt 2 = 6/27 c`, so `c = 4.5 sqrt 2` and `h = sqrt 36.5 = 6.0415`. The straight strands stay
+/// 0.71 of the width apart, and on the rings the way still points as theirs does up to `h = 6.33`.
+#[test]
+fn a_twisted_bridge_that_turns_inside_out_between_two_rings_is_refused() {
+    let shifted = |gap: f64, rows| {
+        let (points, faces, _) = two_plates(gap);
+        bridge_rings(&points, &faces, &from_hole([25, 21, 22, 26]), rows, 1.0)
+    };
+    let ring = &shifted(5.9, 3).unwrap()[0];
+    let chord = (5.9f64 * 5.9 + 4.0).sqrt();
+    let own = 20.0 / 27.0 * SQRT_2 - 4.0 / 27.0 * chord;
+    let other = 7.0 / 27.0 * SQRT_2 - 2.0 / 27.0 * chord;
+    for q in ring {
+        let from_axis = q.to_vec().dot(q.to_vec()) - q.z * q.z;
+        assert!(
+            (from_axis - own * own - other * other).abs() < 1e-12,
+            "{q:?}"
+        );
+    }
+    assert!(shifted(6.03, 3).is_ok());
+    for gap in [6.05, 6.2, 6.3, 6.5, 50.0] {
+        let why = shifted(gap, 3).unwrap_err().to_string();
+        assert!(why.contains("inside out"), "{gap}: {why}");
+    }
+    // The strands themselves meet halfway at c = 4 sqrt 2, h = sqrt 28 = 5.29, and with a ring there
+    // it is refused from that height on.
+    for rows in [2, 4] {
+        assert!(shifted(5.29, rows).is_ok() && shifted(5.3, rows).is_err());
+    }
+}
+
 /// A pairing shifted by half a turn: each strand goes to the corner across, so all four meet on
 /// the axis halfway. With an odd number of rows no ring lies there. Shifted by one corner the
 /// strands keep 1/sqrt 2 of the way out.
@@ -300,6 +337,32 @@ fn a_handles_strands_rise_over_each_other() {
         for (rows, blend) in [(2, 0.0), (3, 0.0), (1, 1.0)] {
             let why = bridge_rings(&points, &faces, &strands, rows, blend).unwrap_err();
             assert!(why.to_string().contains("with less twist"), "{why}");
+        }
+    }
+}
+
+/// The same handle with both tubes leaning by 2 degrees toward each other. Halfway the straight
+/// strands of the inner and the outer side are 2 sin 2 = 0.07 apart, and near there the way from
+/// the one strand to the other points against theirs, but it is over 1/2 long: the outer strand
+/// passes well over the inner one.
+#[test]
+fn a_handle_that_leans_a_little_is_built() {
+    let first = squares(&[-1.0, 0.0]);
+    let turn = 2f64.to_radians();
+    let lean = |q: &Point3, side: f64| {
+        let (sin, cos) = (side * fmath::sin(turn), fmath::cos(turn));
+        p(cos * q.x + sin * q.z, q.y, cos * q.z - sin * q.x)
+    };
+    let second = first
+        .iter()
+        .map(|q| lean(q, -1.0) + Vec3::new(5.0, 0.0, 0.0));
+    let points: Vec<_> = first.iter().map(|q| lean(q, 1.0)).chain(second).collect();
+    let faces: Vec<_> = walls(0, 4).chain(walls(8, 12)).collect();
+    let strands = [[4, 13], [5, 12], [6, 15], [7, 14]];
+    for rows in [2, 3, 5] {
+        let rings = bridge_rings(&points, &faces, &strands, rows, 1.0).unwrap();
+        for ring in &rings {
+            assert!(ring[0].distance(ring[1]) > 0.5, "{rows}: {ring:?}");
         }
     }
 }

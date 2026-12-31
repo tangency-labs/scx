@@ -49,6 +49,13 @@
 //! both the straight strands and the strands themselves meet. A single row has no ring that could
 //! rise: a handle needs two rows or more.
 //!
+//! **A bridge that turns inside out is refused**: on a ring, where the way to the strand beside
+//! points against that of the straight strands. A twisted bridge that narrows too far can also turn
+//! between two rings, by leading its strands past each other. So the two are compared within each
+//! row as well, where the strands are drawn together to a tenth. Farther apart they don't meet,
+//! even if they point against each other for a while: in a handle that leans, one strand passes
+//! well over the other.
+//!
 //! On a ring where the straight strands are that close, the way they point says nothing, and only
 //! the distance counts. That is right for handles between openings of the same width that look the
 //! same way to within about 11 degrees, and a little less for unequal ones. Where they lean further
@@ -181,40 +188,79 @@ impl Strand {
             + ROUNDING * from_origin(self).max(from_origin(other));
         let straight = |t: f64| other.straight(t) - self.straight(t);
         let untwisted = |t: f64| (1.0 - t) * straight(0.0).length() + t * straight(1.0).length();
-        // A way as a part of the width without a twist. Strands may share a point of an opening:
-        // there is no such part there.
-        let part = |way: Vec3, t: f64| {
-            let width = untwisted(t);
-            (width > nothing).then(|| way / width)
-        };
-        let first = part(straight(0.0), 0.0);
-        let last = part(straight(1.0), 1.0);
+        // The way and the straight strands' way at each end of a row, as parts of the width without
+        // a twist. Strands may share a point of an opening: there are no such parts there.
         let rows = (ways.len() + 1) as f64;
-        let rings = ways
+        let on_rings = ways
             .iter()
             .zip(1..)
             .map(|(&way, row)| (way, f64::from(row) / rows));
-        // Along a row the way and the width change evenly, so the part runs on a straight line.
-        let on_rings = rings.clone().map(|(way, t)| part(way, t));
-        let along = std::iter::once(first).chain(on_rings).chain([last]);
-        if nearest([first, last].into_iter().flatten()) <= DRAWN_TOGETHER
-            && nearest(along.flatten()) <= DRAWN_TOGETHER
+        let along: Vec<Beside> = std::iter::once((straight(0.0), 0.0))
+            .chain(on_rings)
+            .chain([(straight(1.0), 1.0)])
+            .filter_map(|(way, t)| {
+                let width = untwisted(t);
+                (width > nothing).then(|| Beside {
+                    way: way / width,
+                    straight: straight(t) / width,
+                })
+            })
+            .collect();
+        if nearest(along.iter().map(|b| b.straight)) <= DRAWN_TOGETHER
+            && nearest(along.iter().map(|b| b.way)) <= DRAWN_TOGETHER
         {
             return Err(bad(
                 "two strands of the bridge meet, pair the points with less twist, \
                  or for a handle take a larger blend",
             ));
         }
-        for (way, t) in rings {
-            let width = untwisted(t);
-            if width > nothing
-                && straight(t).length() > DRAWN_TOGETHER * width
-                && way.dot(straight(t)) <= 0.0
-            {
-                return Err(bad("the bridge turns inside out, take a smaller blend"));
-            }
+        let turned =
+            |b: &Beside| b.straight.length() > DRAWN_TOGETHER && b.way.dot(b.straight) <= 0.0;
+        let rows = along.iter().zip(along.iter().skip(1));
+        if along.iter().any(turned) || rows.into_iter().any(|(a, b)| a.turns_before(b)) {
+            return Err(bad("the bridge turns inside out, take a smaller blend"));
         }
         Ok(())
+    }
+}
+
+/// The way from a strand to the one beside it at one place, and that of the straight strands, both
+/// as parts of the width without a twist. Along a row all three change evenly, so both parts run
+/// on straight lines there, and evenly with each other.
+struct Beside {
+    way: Vec3,
+    straight: Vec3,
+}
+
+impl Beside {
+    /// Whether the way, from here to the other end `to` of a row, points against the straight
+    /// strands' somewhere where it is drawn together. Farther apart than that it may: in a handle
+    /// that leans, one strand passes well over the other.
+    fn turns_before(&self, to: &Self) -> bool {
+        let (way, straight) = (to.way - self.way, to.straight - self.straight);
+        // Where |self.way + s way| = DRAWN_TOGETHER.
+        let (square, half) = (way.dot(way), self.way.dot(way));
+        let over = self.way.dot(self.way) - DRAWN_TOGETHER * DRAWN_TOGETHER;
+        let root = half * half - square * over;
+        if square <= 0.0 || root < 0.0 {
+            // As near at every place as at the two ends, or nowhere drawn together.
+            return false;
+        }
+        let [from, until] = [-root.sqrt(), root.sqrt()].map(|r| (r - half) / square);
+        if until < 0.0 || from > 1.0 {
+            return false;
+        }
+        let (from, until) = (from.max(0.0), until.min(1.0));
+        let along = |s: f64| (self.way + way * s).dot(self.straight + straight * s);
+        // The product is least at an end of that part, or where its slope is 0.
+        let bend = 2.0 * way.dot(straight);
+        let slope = self.way.dot(straight) + self.straight.dot(way);
+        let lowest = if bend > 0.0 {
+            (-slope / bend).clamp(from, until)
+        } else {
+            from
+        };
+        [from, lowest, until].into_iter().any(|s| along(s) <= 0.0)
     }
 }
 
