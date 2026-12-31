@@ -834,3 +834,6 @@ mod radial_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod panels;
