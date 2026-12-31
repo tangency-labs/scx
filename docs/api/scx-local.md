@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move, replace and delete faces with the gap healed, fillet identification and removal, untrim, extend, dome and the face draft.
 
-**Layer:** 11 · **Path:** `scx_local` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 309 (309 with a doc comment)
+**Layer:** 11 · **Path:** `scx_local` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 317 (317 with a doc comment)
 
 ### Entry-point functions
 
@@ -22,6 +22,7 @@
 | `scx_local::blend::stored_supports` | `fn stored_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>>` | [blend.rs](../../crates/scx-local/src/blend.rs) | The support faces of `f` when it is a round by its stored blend definition (`BL19`'s first route, `Identified::Stored`); `None` for every other face. |
 | `scx_local::chord_ends` | `fn chord_ends(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<ChordEnds, LocalError>` | [end_panels.rs](../../crates/scx-local/src/delete/end_panels.rs) | What a reader of a blend's own ends asks before it takes one of a chord chamfer's with a person's pick: whoever takes it, it goes only where it is proved covered (rows `PF9761` and `PF9234`). |
 | `scx_local::clip_end` | `fn clip_end(body: &Brep, cap: FaceId, plane: &Surface, cx: &mut Cx<'_>, budget: &mut Budget) -> Result<Option<Done<Moved>>, LocalError>` | [cap.rs](../../crates/scx-local/src/motion/cap.rs) | Intersect the parallel rulings between two end planes with a tilted replacement of one end. |
+| `scx_local::closing_faces` | `fn closing_faces(body: &Brep, picked: &[FaceId], cx: &mut Cx<'_>) -> Result<Closing, ClosingError>` | [closing.rs](../../crates/scx-local/src/closing.rs) | The faces `picked` needs so that its gap closes, and the body with the gap closed (module docs for the reading). |
 | `scx_local::common_ray` | `fn common_ray(a: (Vec3, f64), b: (Vec3, f64), tol: f64) -> Option<(Vec3, f64)>` | [seams.rs](../../crates/scx-local/src/seams.rs) | A cone can have a different radius at each junction. |
 | `scx_local::convert_faces` | `fn convert_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Converted, LocalError>` | [convert.rs](../../crates/scx-local/src/cvs/convert.rs) | `body` with each of `faces` on a NURBS surface it lies on exactly: on its own net where it has one, else on its image over its box, trimmed (module docs). |
 | `scx_local::covers` | `fn covers(body: &Brep, support: FaceId, corners: &[Point3], tip: Point3) -> Option<bool>` | [beyond.rs](../../crates/scx-local/src/beyond.rs) | Whether a flat with straight edges on `corners` is shown to lie in the material once the face `support` is carried on over it, to the resolution (rows `PF9798`, `PF9761`): what a closure over the flat has to show of each face it carries on before the flat may go with a deleted one. |
@@ -109,6 +110,7 @@
 | `scx_local::split_edge` | `fn split_edge(body: &Brep, edge: EdgeId, t: f64, cx: &mut Cx<'_>) -> Result<EdgeSplit, LocalError>` | [edge_edit.rs](../../crates/scx-local/src/edge_edit.rs) | `edge` of `body` cut at its curve's parameter `t` (module docs), built in `body.edit()`. |
 | `scx_local::split_lobes` | `fn split_lobes(draft: &mut Draft, face: FaceId, v: VertexId, budget: &mut Budget, stop: &Stop) -> Result<Option<Option<FaceId>>, Halted>` | [crevice.rs](../../crates/scx-local/src/crevice.rs) | Where `face` (other than the crevice's own) has a loop that passes `v` (the opened end) twice, in two lobes, each read as bounding a region from outside or as a hole (proved, `LoopRecord::is_outer`), the lobes that bound regions of their own become faces, as the two touching faces were before the union joined them across the crevice: - both lobes outer (two cylinders' caps on one plane; a plate's top whose two sides a round boss's foot touches): the face is two, one for each lobe; - one lobe outer and one a hole, beside the face's own outer loop (a rod's end in the mouth of the bore it stands in): the outer lobe is a face of its own, and the hole stays in the face. |
 | `scx_local::split_touching_edge` | `fn split_touching_edge(body: &Brep, edge: EdgeId, side: TouchSide, cx: &mut Cx<'_>) -> Result<Option<TouchSplit>, LocalError>` | [touch_edges.rs](../../crates/scx-local/src/touch_edges.rs) | `edge` of `body`, an edge of four faces or more, split into one for each pair of its fins across `side` (module docs), built in `body.edit()`. |
+| `scx_local::split_touching_edge_keeping` | `fn split_touching_edge_keeping(body: &Brep, edge: EdgeId, side: TouchSide, kept: Fin, cx: &mut Cx<'_>) -> Result<Option<TouchSplit>, LocalError>` | [touch_edges.rs](../../crates/scx-local/src/touch_edges.rs) | `split_touching_edge`, where the pair of uses that holds `kept` keeps `edge` and every other pair gets an edge made from it. Which pair keeps it otherwise hangs on the order the uses are held in. |
 | `scx_local::split_vertex_fans` | `fn split_vertex_fans(body: &Brep, vertex: VertexId, cx: &mut Cx<'_>) -> Result<FansSplit, LocalError>` | [fans.rs](../../crates/scx-local/src/fans.rs) | `vertex` of `body` split into one vertex per fan of faces (module docs), built in `body.edit()`. |
 | `scx_local::stands` | `fn stands(bounds: &[LumpBound], tol: f64) -> bool` | [grown.rs](../../crates/scx-local/src/grown.rs) | Whether a boss or pocket bounded by `bounds` (its faces left, each with its outward normal, and its bases) still closes round: no direction leaves it without crossing one (`open_direction`; `tol` bounds a sine). |
 | `scx_local::stands_in_reach` | `fn stands_in_reach(body: &Brep, faces: &[FaceId]) -> bool` | [delete.rs](../../crates/scx-local/src/delete.rs) | Whether another face of `body` stands where a deletion of `faces` together would heal: its box meets the box over `faces`, both read in the frame the heal is held in, and it shares no edge with them, nor is it clear of what straight rounds heal to one by one (`chord`). |
@@ -123,6 +125,7 @@
 | `scx_local::wall_range` | `fn wall_range(s: &Surface) -> Option<Extent2d>` | [delete.rs](../../crates/scx-local/src/delete.rs) | The parameters a net beside a round that comes off is continued over by its end pieces' own polynomials, and no others: twice its own range past each end, as the pin's fillet removal grows its neighbours' domains (`FilletRemoval::find_side_edge_extensions`, `expand_relative(2.0)`). |
 | `scx_local::walls_turned` | `fn walls_turned(body: &Brep, f: FaceId, by: Length, meter: &mut Meter<'_>) -> Result<BTreeMap<FaceId, BTreeSet<FaceId>>, LocalError>` | [swept.rs](../../crates/scx-local/src/swept.rs) | The walls beside the flat face `f` of `body` that it passes whole, moved out by `by`, with a face level with it behind them (module docs, "A wall passed whole"): the move turns them round. |
 | `scx_local::went` | `fn went(changes: &Changes, faces: impl IntoIterator<Item = FaceId>, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<Vec<(FaceId, FaceId)>, LocalError>` | [notched_bevel.rs](../../crates/scx-local/src/notched_bevel.rs) | What each of `faces` went to by `changes`, with the face it was, in their order: each change read once for them all. |
+| `scx_local::with_sheet_filled` | `fn with_sheet_filled<K, E>(body: &Brep, cx: &mut Cx<'_>, own: impl Fn(LocalError) -> E, op: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, E>) -> Result<Done<K>, E>` | [closed_sheet.rs](../../crates/scx-local/src/closed_sheet.rs) | Runs `op` on `body`; where `body` is a closed sheet in one piece that records the space it encloses (`Brep::enclosed_region`), on that sheet with the space made material, which is empty again in the result (D196's reading of such a sheet, row `PF11450`). |
 | `scx_local::without_cut_open` | `fn without_cut_open<K>(body: &Brep, faces: &[FaceId], done: Done<K>, cx: &mut Cx<'_>) -> Result<Done<K>, LocalError>` | [cut_open.rs](../../crates/scx-local/src/cut_open.rs) | `done`, a local edit of `body` that moved `faces`, with what it cut open of a boss on one of them made whole (module docs). |
 | `scx_local::without_engulfed` | `fn without_engulfed<K>(body: &Brep, done: Done<K>, cx: &mut Cx<'_>) -> Result<Done<K>, LocalError>` | [engulfed.rs](../../crates/scx-local/src/engulfed.rs) | `done`, a local edit of `body`, without what its faces passed of the closed shells (module docs). |
 | `scx_local::without_engulfed_on` | `fn without_engulfed_on<K>(body: &Brep, done: Done<K>, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<Done<K>, LocalError>` | [engulfed.rs](../../crates/scx-local/src/engulfed.rs) | `without_engulfed` on the caller's `budget`, which holds what the edit's own work left of it and is charged the question's. |
@@ -139,6 +142,7 @@
 | `AtPlate::from_code` | `fn from_code(code: &str) -> Option<Self>` | [at_plate.rs](../../crates/scx-local/src/motion/at_plate.rs) | The choice of a saved `Self::code`; `None` for any other word. |
 | `scx_local::Cavity` | `struct Cavity<'a>` | [plane_itself.rs](../../crates/scx-local/src/crossing/plane_itself.rs) | What a shell's cavity is read against: the body offset, its open faces, and the wall. |
 | `scx_local::ChordEnds` | `struct ChordEnds` | [end_panels.rs](../../crates/scx-local/src/delete/end_panels.rs) | The chord chamfers among a pick, and the ends of theirs that may go with them (`chord_ends`). |
+| `scx_local::Closing` | `struct Closing` | [closing.rs](../../crates/scx-local/src/closing.rs) | What closes a picked set's gap (`closing_faces`). |
 | `scx_local::Continuation` | `enum Continuation` | [extend.rs](../../crates/scx-local/src/extend.rs) | How the surface is continued past its old trim. On a plane or a cylinder each is the surface itself: it is smooth to every order, so it meets the old face with any continuity. |
 | `scx_local::Converted` | `struct Converted` | [convert.rs](../../crates/scx-local/src/cvs/convert.rs) | The body `convert_faces` made. |
 | `scx_local::CutThrough` | `struct CutThrough` | [draft.rs](../../crates/scx-local/src/draft.rs) | A point of the face a draft breaks into (`DraftRefusal::BreaksThrough`) that lies strictly between the drafted face's old and new surfaces, with its foot on the old surface inside the drafted face (off its edges), and how far past the new surface it lies: the face reaches at least that far into the material the draft adds or takes away. |
@@ -266,6 +270,8 @@
 | `scx_local::Unclassified` | `enum Unclassified` | [events.rs](../../crates/scx-local/src/events.rs) | What `local_events` could not follow. |
 | `scx_local::Untrim` | `enum Untrim` | [untrim.rs](../../crates/scx-local/src/untrim.rs) | What to untrim. |
 | `scx_local::Untrimmed` | `struct Untrimmed` | [untrim.rs](../../crates/scx-local/src/untrim.rs) | The face untrimmed. |
+| `scx_local::WhyOpen` | `enum WhyOpen` | [closing.rs](../../crates/scx-local/src/closing.rs) | Why no set of faces that closes is named (`ClosingError::Open`). |
+| `WhyOpen::name` | `const fn name(self) -> &'static str` | [closing.rs](../../crates/scx-local/src/closing.rs) | The reason's stable name. |
 | `scx_local::blend::FilletChain` | `struct FilletChain` | [blend.rs](../../crates/scx-local/src/blend.rs) | A chain of rounds (and the balls joining them), as `identify` reads it. |
 | `FilletChain::faces` | `fn faces(&self) -> &[FaceId]` | [blend.rs](../../crates/scx-local/src/blend.rs) | The faces, ascending. |
 | `FilletChain::kinds` | `fn kinds(&self) -> &[RoundKind]` | [blend.rs](../../crates/scx-local/src/blend.rs) | Each face's kind, in the order of `FilletChain::faces`. |
@@ -296,7 +302,7 @@
 | `scx_local::read_nets::Pick` | `struct Pick` | [read_nets.rs](../../crates/scx-local/src/read_nets.rs) | A face to read on its net. |
 | `scx_local::read_nets::Read` | `struct Read` | [read_nets.rs](../../crates/scx-local/src/read_nets.rs) | A body with procedural faces put on their nets, and what to put back. |
 | `Read::kept` | `fn kept(self, cx: &mut Cx<'_>) -> Brep` | [read_nets.rs](../../crates/scx-local/src/read_nets.rs) | `Read::body` itself, for an edit that works on the nets and puts none back: `Owed::FitNetRead` is recorded for each face on a fitted one. |
-| `Read::back` | `fn back<K>(self, asked: impl Fn(FaceId) -> bool, done: Done<K>, cx: &mut Cx<'_>) -> Result<Done<K>, FinishCause>` | [read_nets.rs](../../crates/scx-local/src/read_nets.rs) | `done`, the edit of `Read::body`, with the faces not `asked` put back on their own surfaces where their nets were closed forms, and `Owed::FitNetRead` recorded where a fitted net stays. |
+| `Read::back` | `fn back<K>(self, asked: impl Fn(FaceId) -> bool, done: Done<K>, cx: &mut Cx<'_>) -> Result<Done<K>, LocalError>` | [read_nets.rs](../../crates/scx-local/src/read_nets.rs) | `done`, the edit of `Read::body`, with the faces not `asked` put back on their own surfaces where their nets were closed forms and the face ends within them, and `Owed::FitNetRead` recorded where a fitted net stays. |
 | `scx_local::ring::Ring` | `struct Ring` | [ring.rs](../../crates/scx-local/src/ring.rs) | The ring route for one wall, chosen (`choose`). |
 | `scx_local::room::Faces` | `struct Faces<'a>` | [room.rs](../../crates/scx-local/src/room.rs) | The faces of one body by their boxes: read once for every wedge of a request. |
 | `Faces::of` | `fn of<E>(body: &'a Brep, pay: &mut dyn FnMut(usize) -> Result<(), E>) -> Result<Self, E>` | [room.rs](../../crates/scx-local/src/room.rs) | The boxes are filled on first read, from every use, edge and vertex of the body and the knots and poles under them, a procedural surface's net and definition included (`Surface::box_work`). |
@@ -307,6 +313,8 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_local::ClosingError` | `enum ClosingError` | [closing.rs](../../crates/scx-local/src/closing.rs) | Why `closing_faces` names no faces. |
+| `ClosingError::kind` | `const fn kind(&self) -> ErrorKind` | [closing.rs](../../crates/scx-local/src/closing.rs) | The kind: `ErrorKind::Refused` for `ClosingError::Open`, else the cause's. |
 | `scx_local::DomeRefusal` | `enum DomeRefusal` | [dome.rs](../../crates/scx-local/src/dome.rs) | Why a dome is refused. |
 | `scx_local::EdgeInFaceError` | `enum EdgeInFaceError` | [edge_edit.rs](../../crates/scx-local/src/edge_edit.rs) | Why an edge was not made in a face. |
 | `EdgeInFaceError::kind` | `const fn kind(&self) -> ErrorKind` | [edge_edit.rs](../../crates/scx-local/src/edge_edit.rs) | What kind of failure. |
@@ -359,6 +367,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_local::BEYOND_PIECES` | `BEYOND_PIECES` | [beyond.rs](../../crates/scx-local/src/beyond.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::Cavity` | `Cavity` | [plane_itself.rs](../../crates/scx-local/src/crossing/plane_itself.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::ChordEnds` | `ChordEnds` | [end_panels.rs](../../crates/scx-local/src/delete/end_panels.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::Closing` | `Closing` | [closing.rs](../../crates/scx-local/src/closing.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::ClosingError` | `ClosingError` | [closing.rs](../../crates/scx-local/src/closing.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::Continuation` | `Continuation` | [extend.rs](../../crates/scx-local/src/extend.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::Converted` | `Converted` | [convert.rs](../../crates/scx-local/src/cvs/convert.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::CutThrough` | `CutThrough` | [draft.rs](../../crates/scx-local/src/draft.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
@@ -471,11 +481,13 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_local::Unclassified` | `Unclassified` | [events.rs](../../crates/scx-local/src/events.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::Untrim` | `Untrim` | [untrim.rs](../../crates/scx-local/src/untrim.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::Untrimmed` | `Untrimmed` | [untrim.rs](../../crates/scx-local/src/untrim.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::WhyOpen` | `WhyOpen` | [closing.rs](../../crates/scx-local/src/closing.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::ball_in_one` | `ball_in_one` | [ball.rs](../../crates/scx-local/src/seams/ball.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::ball_run_on` | `ball_run_on` | [ball.rs](../../crates/scx-local/src/seams/ball.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::beyond_surface` | `beyond_surface` | [beyond.rs](../../crates/scx-local/src/beyond.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::chord_ends` | `chord_ends` | [end_panels.rs](../../crates/scx-local/src/delete/end_panels.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::clip_end` | `clip_end` | [cap.rs](../../crates/scx-local/src/motion/cap.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::closing_faces` | `closing_faces` | [closing.rs](../../crates/scx-local/src/closing.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::common_ray` | `common_ray` | [seams.rs](../../crates/scx-local/src/seams.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::convert_faces` | `convert_faces` | [convert.rs](../../crates/scx-local/src/cvs/convert.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::covers` | `covers` | [beyond.rs](../../crates/scx-local/src/beyond.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
@@ -549,6 +561,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_local::split_edge` | `split_edge` | [edge_edit.rs](../../crates/scx-local/src/edge_edit.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::split_lobes` | `split_lobes` | [crevice.rs](../../crates/scx-local/src/crevice.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::split_touching_edge` | `split_touching_edge` | [touch_edges.rs](../../crates/scx-local/src/touch_edges.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::split_touching_edge_keeping` | `split_touching_edge_keeping` | [touch_edges.rs](../../crates/scx-local/src/touch_edges.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::split_vertex_fans` | `split_vertex_fans` | [fans.rs](../../crates/scx-local/src/fans.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::stands` | `stands` | [grown.rs](../../crates/scx-local/src/grown.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::stands_in_reach` | `stands_in_reach` | [delete.rs](../../crates/scx-local/src/delete.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
@@ -563,6 +576,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_local::wall_range` | `wall_range` | [delete.rs](../../crates/scx-local/src/delete.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::walls_turned` | `walls_turned` | [swept.rs](../../crates/scx-local/src/swept.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::went` | `went` | [notched_bevel.rs](../../crates/scx-local/src/notched_bevel.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::with_sheet_filled` | `with_sheet_filled` | [closed_sheet.rs](../../crates/scx-local/src/closed_sheet.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::without_cut_open` | `without_cut_open` | [cut_open.rs](../../crates/scx-local/src/cut_open.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::without_engulfed` | `without_engulfed` | [engulfed.rs](../../crates/scx-local/src/engulfed.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::without_engulfed_on` | `without_engulfed_on` | [engulfed.rs](../../crates/scx-local/src/engulfed.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |

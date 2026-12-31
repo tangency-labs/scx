@@ -26,14 +26,19 @@ const H: f64 = 8.0;
 const SEAMS: [f64; 6] = [0.0, 90.0, 150.0, 179.0, 180.0, -179.0];
 
 /// An upright disc of radius `r` about `(x, y)` with its seam at `turn` degrees.
-fn disc([x, y]: [f64; 2], r: f64, turn: f64) -> Brep {
+fn disc(at: [f64; 2], r: f64, turn: f64) -> Brep {
+    post(at, r, turn, [0.0, H])
+}
+
+/// [`disc`] from the height `low` to `high`.
+fn post([x, y]: [f64; 2], r: f64, turn: f64, [low, high]: [f64; 2]) -> Brep {
     let a = turn.to_radians();
     let at = frame(
-        p3(x, y, 0.0),
+        p3(x, y, low),
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(fmath::cos(a), fmath::sin(a), 0.0),
     );
-    with_cx(|cx| scx_make::cylinder(&at, mm(r), mm(H), cx))
+    with_cx(|cx| scx_make::cylinder(&at, mm(r), mm(high - low), cx))
         .unwrap()
         .body
 }
@@ -47,12 +52,17 @@ fn nose(r: f64, turn: f64) -> Brep {
 
 /// [`nose`], the nose moved by `off` from the wall.
 fn nose_off(r: f64, turn: f64, off: f64) -> Brep {
+    on_block(r, &disc([20.0 + r + off, 20.0 + r], r, turn))
+}
+
+/// The L with a block of side `r` in its inside corner, and `nose`.
+fn on_block(r: f64, nose: &Brep) -> Brep {
     let l = union(
         &block([0.0, 0.0, 0.0], [60.0, 20.0, H]),
         &block([0.0, 0.0, 0.0], [20.0, 60.0, H]),
     );
     let filled = union(&l, &block([20.0, 20.0, 0.0], [20.0 + r, 20.0 + r, H]));
-    union(&filled, &disc([20.0 + r + off, 20.0 + r], r, turn))
+    union(&filled, nose)
 }
 
 /// The volume of [`nose`]: the L, the block and the three quarters of the nose outside it.
@@ -340,6 +350,76 @@ fn a_blend_ends_flat_at_both_ends_and_at_both_walls_of_a_nose() {
                 assert_eq!(faces(&made), faces(b) + new, "{what}");
                 close(vol(&made), vol(b) - length * area, 1e-9, what);
             }
+        }
+    }
+}
+
+/// Issue 2976, by its volumes: a post of 7. The blend ends on the same section beside a post higher than
+/// the plate.
+#[test]
+fn a_blend_ends_flat_beside_a_post_as_high_as_the_plate_or_higher() {
+    let r = 7.0;
+    for turn in SEAMS {
+        for high in [H, H + 0.001, 12.0] {
+            let b = on_block(r, &post([27.0, 27.0], r, turn, [0.0, high]));
+            let at = [p3(20.0, 43.0, H)];
+            let stands = (high - H) * PI * r * r;
+            for (what, made, area, said) in [
+                ("chamfer", chamfer(&b, &at, 1.5), flat(1.5), 17_278.503_2),
+                ("round", fillet(&b, &at, 1.5), round(1.5), 17_299.694_1),
+            ] {
+                let want = nose_volume(r) - 33.0 * area;
+                close(want, said, 1e-8, "the issue's volume");
+                let what = format!("seam {turn}, up to {high}, {what}");
+                right(&made.unwrap(), &b, want + stands, &what);
+            }
+        }
+    }
+}
+
+/// Row `PF12089`: a pocket of the same outline, and one whose round end goes deeper. The edge between the
+/// floor and the wall is filled up to the line where the round end touches the wall. The stock's own
+/// wedge ends there, so no face stands in the fill's way.
+#[test]
+fn a_fill_ends_flat_where_a_pockets_round_end_touches_its_wall() {
+    let r = 7.0;
+    let stock = block([-5.0, -5.0, -5.0], [65.0, 65.0, H]);
+    for turn in SEAMS {
+        for low in [0.0, -3.0] {
+            let b = cut(&stock, &on_block(r, &post([27.0, 27.0], r, turn, [low, H])));
+            let at = [p3(20.0, 43.0, 0.0)];
+            for d in [0.1, 1.5, 4.0] {
+                let what = format!("seam {turn}, down to {low}, size {d}");
+                let want = vol(&b) + 33.0 * flat(d);
+                right(&chamfer(&b, &at, d).unwrap(), &b, want, &what);
+                let want = vol(&b) + 33.0 * round(d);
+                right(&fillet(&b, &at, d).unwrap(), &b, want, &what);
+            }
+        }
+    }
+}
+
+/// A pocket's round end a hair off the wall or past it: right and clean, or refused by name.
+#[test]
+fn a_fill_beside_a_round_end_a_hair_off_the_wall_is_right_or_refused() {
+    let r = 7.0;
+    let stock = block([-5.0, -5.0, -5.0], [65.0, 65.0, H]);
+    for off in [
+        1e-3, 3e-5, 4e-6, 1e-6, 1e-9, 1e-11, -1e-11, -1e-9, -1e-6, -4e-6, -3e-5, -1e-3, -0.1,
+    ] {
+        let b = cut(&stock, &nose_off(r, 0.0, off));
+        let at = [p3(20.0, 43.0, 0.0)];
+        // the edge ends within this of the tip
+        let short = (4.0 * r * f64::abs(off).max(1e-5)).sqrt();
+        for (what, made, area) in [
+            ("chamfer", chamfer(&b, &at, 1.0), flat(1.0)),
+            ("round", fillet(&b, &at, 1.0), round(1.0)),
+        ] {
+            let Ok(made) = made else { continue };
+            let what = format!("round end off by {off}, {what}");
+            full_clean(&made, &what);
+            let want = vol(&b) + 33.0 * area;
+            close(vol(&made), want, short * area / want, &what);
         }
     }
 }

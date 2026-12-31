@@ -7,7 +7,8 @@
 //!   face's surface by the rigid map ([`Surface::transformed`]): an exact image of a plane, cylinder, cone, sphere or torus.
 //! - **[`Motion::Offset`]** is `scx_surface`'s closed-form offset (research 80 `OF2a`) along the
 //!   face's outward normal, the side the material is not on: a positive distance grows the
-//!   solid at that face, a negative one cuts into it. A sheet's face has no outward side
+//!   solid at that face, a negative one cuts into it. The outward side of a closed sheet that records the
+//!   space it encloses is the one away from it; any other sheet's face has none
 //!   ([`MoveRefusal::NoMaterialSide`]). An offset that collapses its surface (a radius to
 //!   zero) is [`MoveRefusal::OffsetCollapses`], carrying the distance at which it collapses.
 //!   A NURBS face's offset is PK2's certified `Definition::Offset` (`LO4n`), made over the
@@ -372,6 +373,9 @@ pub enum MoveUnsupported {
 /// before there was a choice. A new feature asks for one of [`AtPlate::OFFERED`] and passes it to
 /// [`move_faces_with`]: its [`AtPlate::CutIn`] cuts in at the corner too.
 ///
+/// A closed sheet that records the space it encloses moves as that space's solid, and stays a sheet
+/// ([`with_sheet_filled`](crate::with_sheet_filled)).
+///
 /// The work in the report is [`replace_faces`](crate::replace_faces)' and the reading of the
 /// faces left standing ([`say_left_standing`]) and of a second stop passed (row PF11267). The reading for `EndRunsOn` has a grant of its own, 20,000 units, which is
 /// outside the work reported; where it ends early `EndRunsOnUnread` says so.
@@ -399,6 +403,19 @@ pub fn move_faces(
 ///
 /// As [`move_faces`], and [`MoveUnsupported::StopAtPlate`] where stopping at the plate is not made.
 pub fn move_faces_with(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    at: AtPlate,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, LocalError> {
+    crate::with_sheet_filled(body, cx, core::convert::identity, |body, cx| {
+        moved_and_said(body, faces, by, at, cx)
+    })
+}
+
+/// [`move_faces_with`] of a body that says where its material is.
+fn moved_and_said(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,
@@ -1302,8 +1319,7 @@ fn met_around(
     let mut done = match read_beside(body, &with, cx)? {
         Some(nets) => {
             let done = replace_carrying(&nets.body, &with, carry, cx)?;
-            nets.back(|_| false, done, cx)
-                .map_err(LocalDefect::Finish)?
+            nets.back(|_| false, done, cx)?
         }
         None => replace_carrying(body, &with, carry, cx)?,
     };

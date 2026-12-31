@@ -7,7 +7,7 @@
 //! against its closed form. Equal chamfers on two edges of one plane face, together wider than it,
 //! build their `A ∩ B` instead (rule B, row `PF3953`, the owner's ruling 12-14,
 //! re-truthed on purpose, docs/12 `equal-crossing-rounds-built-a-and-b`): a sharp ridge along
-//! the face's middle.
+//! the face's middle. So do a straight edge and a hole's rim beside it.
 
 #![allow(
     clippy::unwrap_used,
@@ -450,10 +450,13 @@ fn equal_chamfers_across_a_tube_s_top_name_where_the_rings_meet() {
 
 /// Equal chamfers on a plate's top front edge (y = 0) and on the rim of a through hole of
 /// radius 1 about (10, 2): the bands, on a line and a circle, are nearest at (10, 0) and
-/// (10, 1), and 0.6 names 0.5. At 0.5 the plate (20 x 10 x 5 less the hole, `1000 - 5 pi`)
-/// loses a prism of legs 0.5 along 20 and a ring of legs 0.5 at centroid radius 7/6.
+/// (10, 1). At 0.5 the plate (20 x 10 x 5 less the hole, `1000 - 5 pi`) loses a prism of legs 0.5
+/// along 20 and a ring of legs 0.5 at centroid radius 7/6. At 0.6 the bands cross at the thin place
+/// and the plate loses both all the same, what they share once: at the depth where each reaches `d`
+/// past its edge, the circle of radius `1 + d` past the line `2 - d` from its centre (rule B as for two
+/// straight edges; issue 3356, where one order of two rounds built so and the pin names 0.5).
 #[test]
-fn equal_chamfers_on_a_line_and_a_hole_s_rim_name_where_they_meet() {
+fn equal_chamfers_on_a_line_and_a_hole_s_rim_cross_at_the_thin_place() {
     let doc = Document::default();
     let at = |o: [f64; 3]| {
         Frame::new(
@@ -491,9 +494,33 @@ fn equal_chamfers_on_a_line_and_a_hole_s_rim_name_where_they_meet() {
         .unwrap()
         .id();
     let es = [front, rim];
-    let named = fits(chamfer(&body, &es, Size::Chamfer(Chamfer::Equal(mm(0.6)))));
-    near(named, 0.5, 1e-12);
     let (v, _) = chamfer(&body, &es, Size::Chamfer(Chamfer::Equal(mm(0.5)))).unwrap();
     let ring = TAU * (7.0 / 6.0) * 0.125;
     near(v, 1000.0 - 5.0 * PI - 20.0 * 0.125 - ring, 1e-9);
+    // `d = 0.5 + 0.1 t^2`, by Simpson's rule: the lens grows as `t^3` from where the bands meet.
+    let lens = |t: f64| {
+        let d = 0.5 + 0.1 * t * t;
+        let (r, c) = (1.0 + d, 2.0 - d);
+        let half = (r * r - c * c).max(0.0).sqrt();
+        (r * r * fmath::atan2(half, c) - c * half) * 0.2 * t
+    };
+    let n = 200_u32;
+    let shared = (0..=n)
+        .map(|i| {
+            let weight = match i {
+                0 => 1.0,
+                _ if i == n => 1.0,
+                _ if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            weight * lens(f64::from(i) / f64::from(n))
+        })
+        .sum::<f64>()
+        / (3.0 * f64::from(n));
+    let ring = TAU * 1.2 * 0.18;
+    for es in [[front, rim], [rim, front]] {
+        let (v, faces) = chamfer(&body, &es, Size::Chamfer(Chamfer::Equal(mm(0.6)))).unwrap();
+        near(v, 1000.0 - 5.0 * PI - 20.0 * 0.18 - ring + shared, 1e-9);
+        assert_eq!(faces, 9);
+    }
 }

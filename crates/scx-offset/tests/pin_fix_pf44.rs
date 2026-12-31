@@ -519,8 +519,8 @@ fn a_boss_overhanging_the_outer_edge_between_the_steps_shells() {
 /// PF2667, re-expected by PF2788: just past the resolution (1.00001e-5 to 1.4e-5) the
 /// union keeps the boss's underside past the side, a sliver up to the overhang wide (the
 /// 12-10 sub-resolution ruling, clause (e): nothing at or above the resolution is removed),
-/// so the shell keeps it too: the sliver moved in with the top and the side, 18 faces, 39
-/// edges and 25 vertices, a solid clean under the full check (the union too), its volume
+/// so the shell keeps it too: the sliver moved in with the top and the side, 18 faces, 40
+/// edges and 26 vertices, a solid clean under the full check (the union too), its volume
 /// the closed form (`a_boss_overhanging_the_outer_edge_between_the_steps_shells`). At
 /// 1.00001e-5 the sliver's two long edges stand 1e-10 past the reach: the check reads that
 /// by a point's closed-form gap from a line. Before PF2788 the union
@@ -528,6 +528,11 @@ fn a_boss_overhanging_the_outer_edge_between_the_steps_shells() {
 /// cylinder by up to the overhang, and this test proved the shell linked each moved
 /// vertex to that chord by the side's and the cylinder's section (the pin's 16 faces, 38
 /// edges and 26 vertices; the pin drops the sliver, `boss-over-edge-sliver-dropped`).
+///
+/// The counts are the union's 9, 19 and 12 twice, and at each of the two corners where the top, the
+/// side, the boss and its underside met one edge and one vertex more, the corner parted (row
+/// PF12993). The cavity's cylinder keeps the seam where the boss has it, with a corner of its
+/// own at the foot; it was turned onto one of the two corners before, an edge and a vertex less.
 #[test]
 fn a_boss_overhanging_the_outer_edge_just_past_the_resolution_shells_its_sliver() {
     for over in [1.00001e-5, 1.001e-5, 1.4e-5] {
@@ -547,7 +552,7 @@ fn a_boss_overhanging_the_outer_edge_just_past_the_resolution_shells_its_sliver(
                 made.edges().count(),
                 made.vertices().count()
             ),
-            (18, 39, 25),
+            (18, 40, 26),
             "{over}"
         );
         let found = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();

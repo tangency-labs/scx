@@ -573,6 +573,29 @@ fn a_tube_through_an_open_section_is_refused() {
     );
 }
 
+/// The sections `m` is said to run through a corner at.
+fn straddled(m: &Made<SpaceLoft>) -> Vec<usize> {
+    let warnings = m.warnings();
+    let named = warnings.iter().filter_map(|w| match w.kind {
+        WarningKind::SectionMayStraddleCorner { section } => Some(section),
+        _ => None,
+    });
+    named.collect()
+}
+
+/// The volume of `m`'s body, a solid.
+fn volume_of(m: &Made<SpaceLoft>) -> f64 {
+    scx_mass::volume(
+        &m.body,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
 /// The area of `m`'s body.
 fn area_of(m: &Made<SpaceLoft>) -> f64 {
     use scx_brep::op::Scratch;
@@ -708,15 +731,7 @@ fn capped_circles_along_a_rail_close_the_cylinder() {
         panic!("not a solid: {:?}", made.faces.skin);
     };
     assert_eq!((walls.len(), ends.len()), (2, 2));
-    let volume = scx_mass::volume(
-        &made.body,
-        scx_mass::RelAccuracy::new(1e-10).unwrap(),
-        &mut Scratch::new(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .value;
+    let volume = volume_of(&made);
     let exact = 5.0 * PI;
     assert!(
         (volume - exact).abs() <= 1e-6 * exact,
@@ -744,10 +759,14 @@ fn full_findings(body: &scx_brep::Brep, proofs: Proofs) -> String {
 }
 
 /// A square tube 10 wide round 60 degrees, on a rail up its outer side whose corner is cut by a chord 8
-/// long, drawn either way: the loft runs smooth through the section on the chord and names it, as it may
-/// be a corner's or a bend's (PF11526). Along a straight rail it says nothing.
+/// long, drawn either way, with a section on the chord: the loft goes along the legs and the chord, mitred
+/// between them, where it ran smooth over all of it and named the section (PF11526).
+///
+/// The section on the chord is `mid` wide, less than 10, so the tube tapers evenly to it: `at` wide where
+/// the leg, `leg` long, meets the chord. Between the rail and the tube's inner side, cut at 15 degrees
+/// there, lie a leg's four corners and those of half the chord. Along a straight rail it is 6000.
 #[test]
-fn a_tube_that_runs_smooth_through_a_turn_names_the_section_on_it() {
+fn a_tube_round_a_chord_with_a_section_on_it_goes_along_the_rail() {
     let turn = PI / 3.0;
     let (s, c) = (fmath::sin(turn), fmath::cos(turn));
     let (half_s, half_c) = (fmath::sin(turn / 2.0), fmath::cos(turn / 2.0));
@@ -782,31 +801,100 @@ fn a_tube_that_runs_smooth_through_a_turn_names_the_section_on_it() {
             [corner[0] - off * s, corner[1] + off * c, 0.0],
             [-30.0 * s + 5.0 * c, 30.0 * c + 5.0 * s, 0.0],
         ],
-        vec![1],
+        {
+            let (leg, mid) = (30.0 + corner[1] - off, 10.0 / half_c - off * half_s);
+            let at = 10.0 + (mid - 10.0) * leg / (leg + 4.0);
+            let cut = at * fmath::tan(turn / 4.0);
+            let leg = leg * at + (leg - cut) * 10.0;
+            10.0 * (leg + 4.0 * mid + 4.0 * at - cut * mid)
+        },
     );
     let straight = (
         [-30.0, 0.0, 30.0]
             .map(|y| square([0.0, y], 0.0, -5.0, 5.0))
             .to_vec(),
         vec![[5.0, -30.0, 0.0], [5.0, 30.0, 0.0]],
-        vec![],
+        6000.0,
     );
-    for (mut sections, mut rail, want) in [bent, straight] {
+    for (mut sections, mut rail, right) in [bent, straight] {
         for back in [false, true] {
             if back {
                 sections.reverse();
                 rail.reverse();
             }
-            let made = lofted(&sections, &[polyline(rail.clone())], RailFit::Scale, 4e-3).unwrap();
-            let named: Vec<usize> = made
-                .warnings()
-                .iter()
-                .filter_map(|w| match w.kind {
-                    WarningKind::SectionMayStraddleCorner { section } => Some(section),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(named, want, "back {back}");
+            let rail = [polyline(rail.clone())];
+            let made = lofted_with(&sections, &rail, RailFit::Scale, 4e-3, SpaceEnds::Capped);
+            let made = made.unwrap();
+            assert_eq!(straddled(&made), [0_usize; 0], "back {back}");
+            let v = volume_of(&made);
+            assert!((v - right).abs() < 1e-4 * right, "{back}: {v} for {right}");
+        }
+    }
+}
+
+/// A section in space on the turn, a square warped out of its plane, does not say how the loft goes round
+/// there: it runs smooth over the turn, as it did, and the section is named (PF11526). With the square flat
+/// the tube goes along the rail, `60 - 2 half + 8` long, and with the rail straight on there is no turn to
+/// name.
+#[test]
+fn a_tube_with_a_section_in_space_on_the_turn_is_named() {
+    let bend = PI / 3.0;
+    let square = |[x, y]: [f64; 2], a: f64, warp: f64| {
+        let (s, c) = (fmath::sin(a), fmath::cos(a));
+        let ring = [
+            [-5.0, -5.0, warp],
+            [5.0, -5.0, -warp],
+            [5.0, 5.0, warp],
+            [-5.0, 5.0, -warp],
+            [-5.0, -5.0, warp],
+        ];
+        let at = |[u, z, n]: [f64; 3]| [x + u * c - n * s, y + u * s + n * c, z];
+        CurveSection {
+            curve: polyline(ring.map(at).to_vec()),
+            plane: Vec3::new(-s, c, 0.0)
+                .normalized()
+                .filter(|_| warp == 0.0)
+                .map(|n| (Point3::new(x, y, 0.0), n)),
+        }
+    };
+    let (s, c) = (fmath::sin(bend), fmath::cos(bend));
+    let (sin, cos) = (fmath::sin(0.5 * bend), fmath::cos(0.5 * bend));
+    // The rail along the middle of the top, with a flat of 8 across the turn.
+    let half = 4.0 / cos;
+    let bent = [
+        [0.0, -30.0, 5.0],
+        [0.0, -half, 5.0],
+        [-half * s, half * c, 5.0],
+        [-30.0 * s, 30.0 * c, 5.0],
+    ];
+    let ends = |turn: f64| {
+        let far = [-30.0 * fmath::sin(turn), 30.0 * fmath::cos(turn)];
+        [square([0.0, -30.0], 0.0, 0.0), square(far, turn, 0.0)]
+    };
+    let on = [-half * sin * cos, -half * sin * sin];
+    let long = 60.0 - 2.0 * half + 8.0;
+    for (warp, turn, on, rail, want, right) in [
+        (0.0, bend, on, &bent[..], &[][..], Some(100.0 * long)),
+        (0.2, bend, on, &bent[..], &[1][..], None),
+        (
+            0.2,
+            0.0,
+            [0.0; 2],
+            &[[0.0, -30.0, 5.0], [0.0, 30.0, 5.0]][..],
+            &[][..],
+            None,
+        ),
+    ] {
+        let what = format!("warped by {warp}, round {turn}");
+        let [first, last] = ends(turn);
+        let sections = [first, square(on, 0.5 * turn, warp), last];
+        let rail = [polyline(rail.to_vec())];
+        let made = lofted_with(&sections, &rail, RailFit::Scale, 4e-3, SpaceEnds::Capped);
+        let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(straddled(&made), want, "{what}");
+        if let Some(right) = right {
+            let v = volume_of(&made);
+            assert!((v - right).abs() < 1e-9 * right, "{what}: {v} for {right}");
         }
     }
 }
@@ -880,15 +968,7 @@ fn squares_drawn_as_one_curve_loft_to_a_block_of_four_walls() {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         assert_eq!(full_findings(&made.body, proofs), "", "{proofs:?}");
     }
-    let volume = scx_mass::volume(
-        &made.body,
-        scx_mass::RelAccuracy::new(1e-10).unwrap(),
-        &mut Scratch::new(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .value;
+    let volume = volume_of(&made);
     assert!((volume - 8000.0).abs() <= 1e-6 * 8000.0, "{volume}");
     assert!((area_of(&made) - 2400.0).abs() <= 1e-6 * 2400.0);
 }

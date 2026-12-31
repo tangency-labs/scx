@@ -297,11 +297,14 @@ fn cast_read(
     // No edge or vertex may come within coincidence of the ray before the horizon: there
     // the faces' uv tests may both miss a crossing (a crack), or the nearest hit's face may
     // end just past it.
-    let mut edges: Vec<EdgeId> = faces
-        .iter()
-        .filter(|(t0, _)| *t0 <= horizon)
-        .flat_map(|(_, f)| f.uses().map(|u| u.edge().id()))
-        .collect();
+    // A missed slab excludes all its children. Each quotient in slab is monotone
+    // in the box end for fixed origin and direction, including the rounding. Use
+    // the same horizon and retain the individual test and id order below.
+    let mut edges: Vec<EdgeId> = Vec::new();
+    for (_, face) in faces.iter().filter(|(t0, _)| *t0 <= horizon) {
+        let enters = |b: &Extent3d| slab(b, p, d, horizon).is_some();
+        face.rim_candidates::<BodyqError>(&mut edges, enters, budget, stop)?;
+    }
     edges.sort_unstable();
     edges.dedup();
     let tube = Tube::new(p, d, horizon)?;

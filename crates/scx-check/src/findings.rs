@@ -156,6 +156,7 @@ use scx_ssi::SsiError;
 use scx_ssi::general::March;
 use scx_surface::{Bracket, Flaw};
 
+use crate::carried;
 use crate::clearance;
 use crate::cross::{self, Touching};
 use crate::curves;
@@ -1050,6 +1051,13 @@ pub struct VanishingTouch {
 pub struct Findings {
     /// The defects, by kind and then id: the same list on every run.
     pub list: Vec<Finding>,
+    /// The faults the body had before the edit and the edit left as they were or only trimmed, by
+    /// kind and then id (row PF12554, 09 §6): [`Finding::WideEdge`], [`Finding::LooseEdge`],
+    /// [`Finding::WideVertex`] and [`Finding::CurveShape`] on what the body before the edit has too,
+    /// no wider there now. A warning, not a reason to refuse the edit. Filled only by a check that is
+    /// given the body before the edit ([`check_edit`], [`check_since`], [`check_feature`]); every
+    /// other check has them in [`Findings::list`].
+    pub carried: Vec<Finding>,
     /// What could not be decided, by kind and then id. A body with any is not known to be
     /// clean; its length is the count of items left undecided (74 R6).
     pub undecided: Vec<Undecided>,
@@ -1105,7 +1113,8 @@ pub struct Findings {
 }
 
 impl Findings {
-    /// Whether nothing was found and nothing is undecided, among what the check proved. Under
+    /// Whether nothing was found, a fault from before the edit included ([`Findings::carried`]),
+    /// and nothing is undecided, among what the check proved. Under
     /// [`Proofs::Defer`](scx_num::cert::Proofs::Defer) it does not exclude a defect under a use
     /// listed in [`Findings::unchecked`]: that use's gap was taken as its record states, so a
     /// fault the operation's own sampler missed there (defer-review-1 measured 100+ zones) is
@@ -1113,7 +1122,7 @@ impl Findings {
     /// body) asks [`Findings::is_proved`], or checks again under Prove.
     #[must_use]
     pub fn is_clean(&self) -> bool {
-        self.list.is_empty() && self.undecided.is_empty()
+        self.list.is_empty() && self.carried.is_empty() && self.undecided.is_empty()
     }
 
     /// Whether the body is clean ([`Findings::is_clean`]) with no gap taken unproved
@@ -1156,6 +1165,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
             list,
+            carried: Vec::new(),
             undecided,
             class,
             spent: Spent {
@@ -1199,6 +1209,7 @@ pub fn faces_cross_new(
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
             list,
+            carried: Vec::new(),
             undecided,
             class,
             spent: Spent {
@@ -1315,6 +1326,7 @@ pub fn faces_cross_since(
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
             list,
+            carried: Vec::new(),
             undecided,
             class,
             spent: Spent {
@@ -1377,6 +1389,7 @@ pub fn faces_cross_of_capped(
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
             list,
+            carried: Vec::new(),
             undecided,
             class,
             spent: Spent {
@@ -1433,6 +1446,7 @@ pub fn faces_cross_lifted(
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
             list,
+            carried: Vec::new(),
             undecided,
             class,
             spent: Spent {
@@ -1484,6 +1498,7 @@ pub fn faces_cross_except(
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
             list,
+            carried: Vec::new(),
             undecided,
             class,
             spent: Spent {
@@ -1519,6 +1534,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
             list,
+            carried: Vec::new(),
             undecided,
             class,
             spent: Spent {
@@ -1811,6 +1827,7 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
             list,
+            carried: Vec::new(),
             undecided,
             class: classify(body).0,
             spent: Spent {
@@ -1841,6 +1858,7 @@ pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findi
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
             list,
+            carried: Vec::new(),
             undecided,
             class: classify(body).0,
             spent: Spent {
@@ -1902,6 +1920,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
         unchecked.dedup();
         Ok(Findings {
             list,
+            carried: Vec::new(),
             undecided,
             class: classify(body).0,
             spent: Spent {
@@ -2043,6 +2062,7 @@ pub fn tube_clearance(
         let found = tube::one(body, entity, budget, cx.stop)?;
         Ok(Findings {
             list: found.list,
+            carried: Vec::new(),
             undecided: found.undecided,
             class: classify(body).0,
             spent: Spent {
@@ -2079,6 +2099,7 @@ pub fn vertex_clearance(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckE
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
             list,
+            carried: Vec::new(),
             undecided,
             class: classify(body).0,
             spent: Spent {
@@ -2117,7 +2138,7 @@ pub fn check_proved(
 /// edit left as they were is `base`'s, and is taken as `base` passed it. Of the pairs left, a
 /// pair a live proof in `cross` names, and a pair the tube lemma decides from its two
 /// surfaces, are taken as decided without being asked ([`pairs_taken`], research 101). Under
-/// every other scope it is [`check`]. Reads only.
+/// every other scope it asks what [`check`] asks. Reads only.
 ///
 /// In a cx that does not prove, a pair taken as [`CrossWhy::Inherited`] is not taken: it
 /// stands on the operand's own check having passed it, and under Defer and Sample that check
@@ -2130,7 +2151,10 @@ pub fn check_proved(
 /// whose curve, accuracy, ends, fins, end points or accuracies, or faces' surfaces or own
 /// uses differ from `base`'s. Those are everything an edge's gaps read, so every other edge
 /// would get `base`'s answer, and is taken as `base` passed it. The ratio limit
-/// ([`Finding::WideEdge`], [`Finding::WideVertex`]) is still read of every edge and vertex.
+/// ([`Finding::WideEdge`], [`Finding::WideVertex`]) is still read of every edge and vertex; one
+/// `base` had, on what the edit left alone or only trimmed, is in [`Findings::carried`] and not in
+/// [`Findings::list`], and so is a curve's shape (row PF12554, 09 §6). That holds in every scope
+/// that asks them.
 ///
 /// Fold checks ([`Finding::FaceFolds`]) are scoped to [`faces_since`]: a face is asked only where
 /// it is one of these, as its surface and trims are all a fold reads. Every other face is taken as
@@ -2178,11 +2202,14 @@ pub fn check_since(
 /// asked only where [`Brep::edges_since`] lists it, a face's folds only where [`faces_since`]
 /// does, and every other edge and face is taken as `base` passed it. No face pair is asked under
 /// [`Scope::Feature`], as [`check`] asks none; that is what sets it apart from [`check_since`],
-/// which also asks the pairs the edit could have changed. Under every other scope it is [`check`]. Reads only.
+/// which also asks the pairs the edit could have changed. Under every other scope it asks what
+/// [`check`] asks. Reads only.
 ///
 /// The findings are [`check`]'s under `scope`, less the gaps and the folds `base` already had on
 /// edges and faces the edit left as they were (the caller checked `base` at its own feature),
 /// and less the creases of the surfaces `base` has a face on, as [`check_since`] leaves them out.
+/// The records past the ratio limit and the curves' shapes `base` had are told apart, in
+/// [`Findings::carried`].
 /// Nothing is carried between calls: what is reused is found by comparing `body` with `base` record by record
 /// ([`Brep::changed_since`]), so the caller holds only `base`. A `base` of another resolution
 /// scopes nothing, and the result is [`check`]'s.
@@ -2257,7 +2284,18 @@ pub fn check_feature(
         scope == FeatureScope::FullExceptOwedPairs
     );
     match scope {
-        FeatureScope::Full => check(body, cx, Scope::Full),
+        // every question of `check`, what `base` had already told apart (`Findings::carried`)
+        FeatureScope::Full => checked(
+            body,
+            &[],
+            Some(Edit {
+                base,
+                pairs: None,
+                every_fold: true,
+            }),
+            cx,
+            Scope::Full,
+        ),
         FeatureScope::FullExceptOwedPairs => {
             let edit = Edit {
                 base,
@@ -2623,8 +2661,15 @@ fn checked(
         unchecked.dedup();
         list.sort_by_key(gaps::finding_key);
         undecided.sort_by_key(gaps::undecided_key);
+        let (list, carried) = match edit {
+            Some(e) if scope.own_result() && body.resolution() == e.base.resolution() => {
+                carried::part(body, e.base, list, budget, cx)?
+            }
+            _ => (list, Vec::new()),
+        };
         Ok(Findings {
             list,
+            carried,
             undecided,
             class,
             spent: Spent {

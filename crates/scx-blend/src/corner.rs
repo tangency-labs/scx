@@ -709,6 +709,11 @@ pub struct BlendOptions {
     /// the new vertices made at the two of a pair stay two. The blend sets it; not for callers.
     #[doc(hidden)]
     pub opened: Vec<[VertexId; 2]>,
+    /// The vertices at which the blend of a smooth chain ends though the chain runs on: a wall's
+    /// foot touches the edges there, and the wall takes the blend's whole width. The blend sets it;
+    /// not for callers.
+    #[doc(hidden)]
+    pub pinched: Vec<VertexId>,
     /// The choice of single edges (row `PF9455`): a round of a listed edge ends as listed, any other
     /// as [`BlendOptions::surface_extension`]. For a blend that makes rounds of earlier operations
     /// again with a new one: each keeps the choice it was made with. Refused before anything is
@@ -727,6 +732,11 @@ pub struct BlendOptions {
     /// callers.
     #[doc(hidden)]
     pub net_goal: NetGoal,
+    /// Which wedge an ask means of an edge that more than two faces share (scx#3251): one entry for
+    /// each wedge of it an ask blends. Without one such an edge is refused
+    /// ([`crate::InsertError::Wedge`]), and the refusal lists its wedges. What the other options say of
+    /// the edge holds for every wedge of it asked.
+    pub wedges: Vec<crate::WedgePick>,
 }
 
 /// How near the net of a blend's face is fitted to the blend ([`BlendOptions`], issue 1087). The
@@ -1177,6 +1187,7 @@ impl BlendOptions {
             listed: self.edge_extensions.as_slice(),
             ends: self.ends,
             opened: self.opened.as_slice(),
+            pinched: self.pinched.as_slice(),
             wall_foot: self.wall_foot,
             end_at: self.end_at.as_slice(),
         }
@@ -3742,6 +3753,8 @@ fn turn_closes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> 
         || crate::turn::chamfer_side_turn(body, plan, corner)
         || crate::turn::nets_side_turn(body, plan, corner)
         || crate::turn::chamfer_net_side_turn(body, plan, corner)
+        // one of the two off its face: the overflow's own trim caps both on the mitre
+        || crate::cone_wall::turns(body, plan, asks, corner)
 }
 
 /// `routes` with the turns of two straight chamfers that only the crease trim builds (row `PF12247`,
@@ -7872,7 +7885,12 @@ pub(crate) fn foot_away(
 }
 
 /// The edge of `face` other than `e` that ends at `v`.
-fn beside(body: &Brep, face: FaceId, e: EdgeId, v: VertexId) -> Result<EdgeId, SetbackError> {
+pub(crate) fn beside(
+    body: &Brep,
+    face: FaceId,
+    e: EdgeId,
+    v: VertexId,
+) -> Result<EdgeId, SetbackError> {
     let bad = SetbackError::FaceCorner { face };
     let f = body.face(face).ok_or(bad)?;
     let mut found = None;

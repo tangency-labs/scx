@@ -38,6 +38,7 @@ use crate::error::{BooleanDefect, BooleanError, NurbsSite};
 use crate::faceface::FaceFace;
 use crate::geom::nurbs_at;
 use crate::geom::recorded;
+use crate::passing_edge::{bounds_nothing, one_line};
 
 impl Build<'_> {
     /// Folds each section into the lying piece it doubles (module docs). A section is folded
@@ -105,6 +106,7 @@ impl Build<'_> {
             let Some(own) = self.ops.of(l.side).edge(l.edge) else {
                 continue;
             };
+            let seam = (own.fins().next()).is_some_and(|x| bounds_nothing(own, x.face));
             // Both lying and fold leave each face's cuts sorted. Read the
             // adjacent lists once and test membership before searching
             // the sections, which span both operands.
@@ -188,12 +190,24 @@ impl Build<'_> {
                     // less than its own gap otherwise. The rest of the section still proves within
                     // `reach`.
                     let (balls, ends_bound) = self.end_balls(&kc, kt, kends, sg.ends, add(ka, sa));
-                    let d = near(&kc, kt, sc, *st, reach, &balls, ends_bound, budget, stop)
-                        .map_err(|e| match e {
-                            CurveError::Exhausted(x) => BooleanError::of_budget(x),
-                            CurveError::Stopped => BooleanError::Cancelled,
-                            _ => nurbs_at(l.edge, l.side, NurbsSite::CurveSearch),
-                        })?;
+                    let failed = |e| match e {
+                        CurveError::Exhausted(x) => BooleanError::of_budget(x),
+                        CurveError::Stopped => BooleanError::Cancelled,
+                        _ => nurbs_at(l.edge, l.side, NurbsSite::CurveSearch),
+                    };
+                    let mut d = near(&kc, kt, sc, *st, reach, &balls, ends_bound, budget, stop)
+                        .map_err(failed)?;
+                    // A seam that ends farther from the section than the coincidence at a vertex that
+                    // holds both: the stretch at the vertex is the vertex's (PF12710, [`one_line`]).
+                    if d.is_none() && seam && chain.len() == 1 {
+                        let [Some(x), Some(y)] = kends.map(|v| self.draft.vertex(v)) else {
+                            break;
+                        };
+                        let places = [x.point(), y.point()];
+                        let zone = self.ops.coincidence(None, None);
+                        d = one_line((&kc, kt), (sc, *st), places, [reach, zone], budget, stop)
+                            .map_err(failed)?;
+                    }
                     match d {
                         Some(d) => bounds.push(d),
                         None => break,
@@ -333,7 +347,7 @@ fn add(x: Option<Accuracy>, y: Option<Accuracy>) -> Option<Accuracy> {
 /// # Errors
 ///
 /// [`CurveError`] where the proof runs out of budget or is stopped.
-pub(super) fn near(
+pub(crate) fn near(
     keep: &Curve,
     tk: Extent1d,
     other: &Curve,

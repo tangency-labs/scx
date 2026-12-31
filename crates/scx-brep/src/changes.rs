@@ -956,6 +956,13 @@ impl Log {
         }
     }
 
+    /// The faces the draft started with that were written, in the order first written, and then a
+    /// slot for each face added since, of the draft's `slots`: one removed is still named.
+    pub(crate) fn faces_written(&self, slots: usize) -> impl Iterator<Item = FaceId> + '_ {
+        let new = (self.start.faces..slots).filter_map(|s| u32::try_from(s).ok());
+        (self.faces.list.iter().map(|(id, _)| *id)).chain(new.map(FaceId::from_slot))
+    }
+
     /// Before the first write to an edge's geometry part: keeps it, without its cells.
     pub(crate) fn edge_written(&mut self, id: EdgeId, geom: &EdgeGeom) {
         if id.index() < self.start.edges {

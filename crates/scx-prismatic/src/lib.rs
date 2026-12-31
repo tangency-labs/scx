@@ -55,8 +55,8 @@ pub use extrude_to_next::{
 pub use hole::{Depth, Hole, Shape, hole};
 pub use params::{Canonical, Feature, MAGIC, ParamError, Params};
 pub use pattern::{
-    Layout, Leg, LegFault, MOST_INSTANCES, Op, Orient, Pattern, PatternCause, Seed, Skip, Spacing,
-    pattern,
+    FacesTool, Layout, Leg, LegFault, MOST_INSTANCES, Op, Orient, Pattern, PatternCause, Seed,
+    Skip, Spacing, faces_tool, pattern,
 };
 pub use pocket::{Pocket, pocket};
 pub use scx_boolean::stop::{DEPTH, Side, TOUCH, Work, side};

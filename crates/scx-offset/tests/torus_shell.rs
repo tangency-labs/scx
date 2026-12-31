@@ -625,3 +625,181 @@ fn a_torus_and_ball_opened_at_its_cap_and_tube_keeps_the_top_caps_wall() {
     close(vol(&s), 174.903_182_641, "cap and tube open");
     assert_eq!(s.faces().count(), 3);
 }
+
+/// Row PF12617: the closed shell of the ring and the ball is one body whichever of the two is
+/// named first in the union. With the ball first, the ring is the second operand, and its face had
+/// lost the whole tube it was made over: the hollow's tube ran on straight past its face's end, and
+/// each ridge took 2.0300 too much.
+#[test]
+fn a_ball_and_torus_united_the_other_way_round_shell_the_same() {
+    let b = union(&sphere([0.0; 3], 10.0), &torus([0.0; 3], 10.0, 9.0));
+    let tube = (b.faces())
+        .find(|f| matches!(f.surface(), Surface::Torus(_)))
+        .unwrap();
+    let made = tube.record().made_box().unwrap();
+    assert!(made.y_max() - made.y_min() >= 1.0, "{made:?}");
+    let s = shelled(&b, &[], 2.0).unwrap();
+    sound("closed shell", &s);
+    close(vol(&s), 16_603.948_787 - 10_474.825_208, "closed shell");
+}
+
+/// Row PF12617 (issue #3301): a pipe bend of radius 20 and tube radius 7 about z, from -85 to 85
+/// degrees, runs through a plate 10 x 50 x 50 that stands at x 12 to 22.
+mod bend_through_a_plate {
+    use super::*;
+    use crate::sc_b11::{extrude_xy, frame, mm, polygon};
+
+    /// The bend, its ring's seam `turn` degrees round from +x.
+    fn bend(turn: f64) -> Brep {
+        let (t, a) = (turn.to_radians(), 85f64.to_radians());
+        let at = frame([0.0; 3], [0.0, 0.0, 1.0], [cos(t), sin(t), 0.0]);
+        let ring = with_cx(|cx| scx_make::torus(&at, mm(20.0), mm(7.0), cx).unwrap().body);
+        let (x, y) = (60.0 * cos(a), 60.0 * sin(a));
+        let beyond = [[0.0, 0.0], [x, y], [-60.0, 60.0], [-60.0, -60.0], [x, -y]];
+        cut(&ring, &extrude_xy(polygon(&beyond), -12.0, 12.0))
+    }
+
+    fn plate() -> Brep {
+        block([12.0, -25.0, -25.0], [10.0, 50.0, 50.0])
+    }
+
+    /// The bend's end at 85 degrees, where it is open.
+    fn end() -> [f64; 3] {
+        let a = 85f64.to_radians();
+        [20.0 * cos(a), 20.0 * sin(a), 1.0]
+    }
+
+    /// Shelled `wall` (below 0: outward) and checked: every wall of the bend, the hollow's too, is on
+    /// its ring's own torus, and the volume is `want`.
+    fn shell_is(b: &Brep, wall: f64, want: f64, what: &str) {
+        let s = shelled(b, &[end()], wall).unwrap();
+        sound(what, &s);
+        assert_eq!(s.faces().count(), 21, "{what}");
+        let tubes = |r: f64| {
+            (s.faces())
+                .filter(|f| {
+                    matches!(f.surface(), Surface::Torus(t) if (t.minor().mm() - r).abs() < 1e-12)
+                })
+                .count()
+        };
+        assert_eq!((tubes(7.0), tubes(7.0 - wall)), (3, 3), "{what}");
+        close(vol(&s), want, what);
+    }
+
+    /// The body less the plate and the tube each moved 1.2 in, worked out by slices square to z (each a
+    /// ring's sector cut by the plate's planes): `8793.003226`, wherever the ring's seam lies and
+    /// whichever of the two is named first. The hollow's middle piece of the bend had run on straight
+    /// past its face's ends (0.2202 too much taken), and where the seam lay at or near the closed end the
+    /// shell was not decided in minutes.
+    #[test]
+    fn its_shell_is_one_body_wherever_the_seam_lies() {
+        for turn in [0.0, 35.128, 90.0, 120.0, -45.0, -85.0, -150.0] {
+            let b = union(&plate(), &bend(turn));
+            close(vol(&b), 29_417.985_746_893, "the part");
+            shell_is(&b, 1.2, INWARD, &format!("seam at {turn}"));
+        }
+    }
+
+    #[test]
+    fn its_shell_is_the_same_with_the_bend_named_first() {
+        for turn in [0.0, -85.0] {
+            let b = union(&bend(turn), &plate());
+            shell_is(&b, 1.2, INWARD, &format!("bend first, seam at {turn}"));
+        }
+    }
+
+    /// Grown 1.2 outward, the open end in its plane.
+    #[test]
+    fn its_outward_shell_keeps_the_tube_too() {
+        for turn in [0.0, -85.0] {
+            let b = union(&plate(), &bend(turn));
+            shell_is(&b, -1.2, OUTWARD, &format!("outward, seam at {turn}"));
+        }
+    }
+
+    /// Row PF12807: the plate's side at y = 15 cuts the bend, so the plane at x = 22 cuts the ring once
+    /// at the plate and once more past the plate's edge. Traced, such
+    /// pairs of a side and the ring made this shell cost twice what it did before PF12617.
+    #[test]
+    fn a_plate_that_ends_inside_the_bend_is_shelled() {
+        let plate = block([12.0, -25.0, -25.0], [10.0, 40.0, 50.0]);
+        for turn in [0.0, -85.0] {
+            let s = shelled(&union(&plate, &bend(turn)), &[end()], 1.2).unwrap();
+            let what = format!("side in the bend, seam at {turn}");
+            sound(&what, &s);
+            close(vol(&s), 7_623.355_475_387, &what);
+        }
+    }
+
+    /// Row PF12617: a part read from its record keeps no box. Its pieces in a union are then made over
+    /// what its faces were in the part, whichever operand it is; a face not cut keeps none.
+    #[test]
+    fn a_part_read_from_its_record_was_made_as_it_was_read() {
+        let doc = Document::default();
+        let read = |b: &Brep| {
+            let bytes = scx_record::encode(b).unwrap();
+            scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap()
+        };
+        let part = read(&bend(-85.0));
+        assert!(part.faces().all(|f| f.record().made_box().is_none()));
+        let tube = |b: &Brep| {
+            let mut boxes: Vec<_> = (b.faces())
+                .filter(|f| matches!(f.surface(), Surface::Torus(_)))
+                .map(|f| f.record().made_box())
+                .collect();
+            assert_eq!(boxes.len(), 3);
+            boxes.dedup();
+            boxes
+        };
+        let was = part
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .unwrap();
+        let want = vec![was.uv_extent()];
+        assert_eq!(tube(&union(&plate(), &part)), want);
+        assert_eq!(tube(&union(&part, &plate())), want);
+        // The bend's ends, planes the plate doesn't reach.
+        let flat = |b: &Brep| {
+            (b.faces())
+                .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+                .filter(|f| f.record().made_box().is_none())
+                .count()
+        };
+        assert_eq!(flat(&union(&plate(), &part)), flat(&union(&part, &plate())));
+    }
+
+    /// Row PF12617: where a piece's face was made is read once, and paid for: nothing where the face keeps
+    /// its box, a search along each traced edge where it keeps none, all of it or a refusal.
+    #[test]
+    fn where_a_face_was_made_is_paid_for() {
+        let b = union(&plate(), &bend(0.0));
+        let kept = (b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Torus(_)))
+            .unwrap())
+        .record();
+        let read = |r: &scx_brep::FaceRecord, grant: u64| {
+            let mut budget = Budget::new(grant);
+            (
+                r.made_for_pieces_within(&mut budget, &Stop::new()),
+                budget.used(),
+            )
+        };
+        assert_eq!(read(kept, 0), (Ok(kept.made_box()), 0));
+        assert!(kept.made_box().is_some());
+        // The same face with no box kept, each time read anew.
+        let bare =
+            || scx_brep::FaceRecord::new(kept.surface.clone(), kept.sides, kept.loops.clone());
+        let (whole, cost) = read(&bare(), u64::MAX - 1);
+        assert_eq!(whole.unwrap(), bare().uv_extent());
+        assert!(cost > 0);
+        assert!(read(&bare(), cost).0.is_ok());
+        assert!(matches!(
+            read(&bare(), cost - 1).0,
+            Err(scx_curve::CurveError::Exhausted(_))
+        ));
+    }
+
+    const INWARD: f64 = 8_793.003_225_717;
+    const OUTWARD: f64 = 10_089.365_940_976;
+}

@@ -57,6 +57,7 @@ use super::patch::ByBox;
 use crate::error::SsiError;
 
 mod sides;
+mod slivers;
 
 #[cfg(test)]
 pub(super) use sides::{Part, Stretch};
@@ -586,7 +587,18 @@ impl<'s> Candidates<'s> {
             return Err(whole_pair(a, ae, b, be));
         };
         let reach = sa.reach.max(sb.reach);
-        let found = tree_a.pairs(tree_b, box_tolerance(tol, reach));
+        let mut found = tree_a.pairs(tree_b, box_tolerance(tol, reach));
+        // perf: cells long beside the other side's are cut once, not in each of so many pairs
+        // ([`slivers`]).
+        let mut parts = None;
+        if found.len() > slivers::CROWD
+            && let Some((cut, fewer)) =
+                slivers::cut([a, b], [ca, cb], tol, found.len(), budget, stop)?
+        {
+            (parts, found) = (Some(cut), fewer);
+        }
+        let whole = parts.is_none();
+        let (ca, cb) = (parts.as_ref()).map_or((&ca[..], &cb[..]), |[a, b]| (&a[..], &b[..]));
         // A cell's slabs are worked out only once a pair the box tree reports holds it: a
         // cell whose box meets nothing of the other surface is never asked about (PF2125: a
         // small window of one face against the whole of a 640-cell net).
@@ -597,8 +609,8 @@ impl<'s> Candidates<'s> {
             budget.charge(1)?;
             stop.check()?;
             let (Some(p), Some(q)) = (
-                out.piece_of_cell(0, ca, &mut pa, i),
-                out.piece_of_cell(1, cb, &mut pb, j),
+                out.piece_of_cell(0, (ca, whole), &mut pa, i),
+                out.piece_of_cell(1, (cb, whole), &mut pb, j),
             ) else {
                 continue;
             };
@@ -1601,18 +1613,19 @@ impl Candidates<'_> {
     }
 
     /// The piece of cell `k` of surface `side` ([`SideCells::new`]), its slabs worked out at its
-    /// first ask and kept in `done`. `None` for an index past the cells.
+    /// first ask and kept in `done`; `whole` where `cells` are the side's own, and no parts of them
+    /// ([`slivers`]). `None` for an index past the cells.
     fn piece_of_cell(
         &self,
         side: usize,
-        cells: &[CellBox],
+        (cells, whole): (&[CellBox], bool),
         done: &mut [Option<Piece>],
         k: usize,
     ) -> Option<Piece> {
         let slot = done.get_mut(k)?;
         if slot.is_none() {
             let c = cells.get(k)?;
-            *slot = self.piece_in(side, c.uv, c.bbox, c.cell, Some(k));
+            *slot = self.piece_in(side, c.uv, c.bbox, c.cell, whole.then_some(k));
         }
         *slot
     }

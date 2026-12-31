@@ -196,7 +196,7 @@ impl FaceRecord {
 
     /// A cache hit must fail at the same unit as a cold search, even
     /// when the remaining grant covers only part of the recorded work.
-    fn extent_within(
+    pub(crate) fn extent_within(
         &self,
         budget: &mut Budget,
         stop: &Stop,

@@ -237,8 +237,8 @@ pub enum EdgePending {
     /// ([`FinOrderError::Tied`](scx_brep::FinOrderError::Tied)), or its curve stands still at
     /// its middle ([`FinOrderError::Still`](scx_brep::FinOrderError::Still)).
     Radial,
-    /// A face of the absorbed edge has no exact pcurve of the kept edge's curve (it needs
-    /// the fitter, BR9), or the curve lies beyond the edge's reach of the face.
+    /// A face of the absorbed edge has no exact pcurve of the kept edge's curve, and none was
+    /// fitted within the distance the join proved.
     Fit,
     /// Two closed edges at one vertex whose start directions do not decide whether they
     /// run the same way.

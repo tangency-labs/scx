@@ -1190,6 +1190,7 @@ fn march_piece(
             AfterExit::RollsOn
         },
         creased: None,
+        scanned: None,
     };
 
     // the first station: the same ball as the run's (the round is tangent to the face it

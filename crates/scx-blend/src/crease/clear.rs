@@ -651,6 +651,7 @@ mod tests {
             arcs: Vec::new(),
             across: Vec::new(),
             beside: Vec::new(),
+            landed: <[_; 2]>::default(),
         }
     }
 

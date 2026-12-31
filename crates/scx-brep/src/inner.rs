@@ -121,16 +121,42 @@ impl FaceRecord {
     pub fn inner_uvs(&self) -> Vec<Point2> {
         DENSITIES
             .into_iter()
-            .map(|n| {
-                let mut uvs = Vec::new();
-                scan_each(self, n, &SCANS_ACROSS, |uv| {
-                    uvs.push(uv);
-                    false
-                });
-                uvs
-            })
+            .map(|n| self.inner_uvs_at(n))
             .find(|uvs| !uvs.is_empty())
             .unwrap_or_default()
+    }
+
+    /// [`FaceRecord::inner_uvs`] at one of the sampling densities.
+    fn inner_uvs_at(&self, samples: usize) -> Vec<Point2> {
+        let mut uvs = Vec::new();
+        scan_each(self, samples, &SCANS_ACROSS, |uv| {
+            uvs.push(uv);
+            false
+        });
+        uvs
+    }
+
+    /// [`FaceRecord::inner_uvs`] for a caller that pays for it or may stop it, as
+    /// [`FaceRecord::inner_uv_by`] is for the first of the points: `charge` is told before each
+    /// sampling density one unit for each [`SAMPLES`] samples of the loops' uses and each scan
+    /// line they are held against. The answer is the same.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn inner_uvs_by<E>(
+        &self,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Vec<Point2>, E> {
+        let uses: usize = self.loops.iter().map(|l| l.uses.len()).sum();
+        for n in DENSITIES {
+            charge((uses * (n / SAMPLES) * 2 * SCANS_ACROSS.len()) as u64)?;
+            let uvs = self.inner_uvs_at(n);
+            if !uvs.is_empty() {
+                return Ok(uvs);
+            }
+        }
+        Ok(Vec::new())
     }
 }
 

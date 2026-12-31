@@ -138,6 +138,88 @@ impl Judged {
     }
 }
 
+/// What the scan that found a ball regular looked at. It says nothing of a dip narrower than its stations
+/// are apart, nor of a station whose section it did not find: past a pole of a face the foot is on the far
+/// side in the chart, and Newton started from the edge's own point does not come round (row `PF12538`: a
+/// rim beside the pole of its ball, where the ball folds). The march has both, its feet and stations as
+/// close as the centre's curve bends: the run is judged there once more ([`piece`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Scanned {
+    /// How far apart the stations were.
+    step: f64,
+    /// Whether one had no section.
+    unread: bool,
+}
+
+/// The parts of the scan's step a run is judged at where the scan had a station with no section.
+const PARTS: f64 = 4.0;
+
+/// The dips of a run searched for their least, the lowest ones ([`piece`]).
+const DIPS: usize = 3;
+
+/// The spans walked over for a unit.
+const WALKED: usize = 64;
+
+impl Scanned {
+    /// The spans of a march, in order up the spine, that say what this scan did not see over `over`: of
+    /// each stretch as long as its step the shortest, for the march steps shortest where the centre's
+    /// curve bends most, and those 1, 2, 4 and so on from it in the stretch, so that a dip has stations
+    /// beside it as close as it is narrow. None of a stretch where the shortest is half the step or more,
+    /// the march having found nothing narrower there than the scan had. Where a station had no section,
+    /// also one in each [`PARTS`]th of the step.
+    fn unseen(self, spans: &[RailSpan], [lo, hi]: [f64; 2]) -> Vec<&RailSpan> {
+        let length = |s: &RailSpan| {
+            let [a, b] = s.t();
+            b - a
+        };
+        let inside: Vec<&RailSpan> = (spans.iter())
+            .filter(|s| {
+                let [a, b] = s.t();
+                a.max(lo) < b.min(hi)
+            })
+            .collect();
+        let mut out = Vec::new();
+        let mut rest = inside.as_slice();
+        while let Some(first) = rest.first() {
+            let from = first.t()[0];
+            let n = rest.partition_point(|s| s.t()[0] < from + self.step).max(1);
+            let (stretch, after) = rest.split_at(n);
+            rest = after;
+            let least = (stretch.iter().enumerate())
+                .min_by(|a, b| length(a.1).total_cmp(&length(b.1)))
+                .map_or(0, |(k, _)| k);
+            let mut take = vec![false; n];
+            if self.unread
+                || stretch
+                    .get(least)
+                    .is_some_and(|s| length(s) < 0.5 * self.step)
+            {
+                let beside = core::iter::successors(Some(1_usize), |d| d.checked_mul(2));
+                let beside = beside.take_while(|&d| d < n);
+                for k in beside.flat_map(|d| [least.checked_sub(d), Some(least + d)]) {
+                    if let Some(t) = k.and_then(|k| take.get_mut(k)) {
+                        *t = true;
+                    }
+                }
+                if let Some(t) = take.get_mut(least) {
+                    *t = true;
+                }
+            }
+            let mut part = 0.0;
+            for (s, take) in stretch.iter().zip(take) {
+                let due = self.unread && s.t()[1] - from >= part * self.step / PARTS;
+                if due {
+                    part = ((s.t()[1] - from) * PARTS / self.step).floor() + 1.0;
+                }
+                if take || due {
+                    out.push(*s);
+                }
+            }
+        }
+        out
+    }
+}
+
 /// What the scan names where a station fails.
 pub(super) enum Irregular {
     /// A face curves tighter than the offset `offset` off it; an offset below `fits` fits.
@@ -405,7 +487,8 @@ fn moves_rigidly(tracer: &Tracer<'_>) -> bool {
 /// The ball or offsets of `tracer`'s blend judged along its edge (the pin's
 /// `ball_is_regular`: the scan, then for a ball the dip pass; module docs): `None` where every
 /// station is regular or unjudged, else what the worst station names. `seeds` start the
-/// station nearest the edge's middle `tm`; each next one starts from the last found.
+/// station nearest the edge's middle `tm`; each next one starts from the last found. With it what the
+/// scan of one ball looked at, where its section does not move rigidly.
 ///
 /// # Errors
 ///
@@ -416,18 +499,21 @@ pub(super) fn irregular(
     seeds: [Point2; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Irregular>, TraceError> {
+) -> Result<(Option<Irregular>, Option<Scanned>), TraceError> {
     let Some(rolls) = judged_as(tracer) else {
-        return Ok(None);
+        return Ok((None, None));
     };
     // a section moved rigidly along the edge keeps its faces' wedge: no dip (below)
     let rigid = moves_rigidly(tracer);
     let drops = Drops::default();
-    let first = scan(tracer, rolls, rigid, tm, seeds, &drops, budget, stop)?;
+    let (first, unread) = scan(tracer, rolls, rigid, tm, seeds, &drops, budget, stop)?;
     if !rolls || rigid {
-        return Ok(first);
+        return Ok((first, None));
     }
-    dip_pass(tracer, first, &drops, budget, stop)
+    let [ta, tb] = tracer.edge_t;
+    let step = (tb - ta).abs() / STEPS as f64;
+    let judged = dip_pass(tracer, first, &drops, budget, stop)?;
+    Ok((judged, Some(Scanned { step, unread })))
 }
 
 /// How `tracer`'s blend is judged: `Some(true)` for one ball, `Some(false)` for offsets
@@ -463,7 +549,7 @@ fn judged_as(tracer: &Tracer<'_>) -> Option<bool> {
 
 /// The pin's `ball_is_regular_scan` (module docs): the ball (`rolls`) or offsets of
 /// `tracer`'s blend judged at the scan's stations; `rigid` where its section moves rigidly
-/// along the edge ([`moves_rigidly`]).
+/// along the edge ([`moves_rigidly`]). And whether a station had no section.
 ///
 /// # Errors
 ///
@@ -477,14 +563,14 @@ fn scan(
     drops: &Drops,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Irregular>, TraceError> {
+) -> Result<(Option<Irregular>, bool), TraceError> {
     let blend = &tracer.blend;
     // the trace's own first station: where none is found the march refuses it as before
     // (a ball wider than a face by its definition, else the station), and the scan has
     // nothing to add
     budget.charge(1)?;
     let Ok(first) = blend.station_from(tm, seeds) else {
-        return Ok(None);
+        return Ok((None, true));
     };
     // judged as every station is, at Newton's values (`section_at`)
     let first = first.near();
@@ -493,15 +579,15 @@ fn scan(
     if rigid {
         let at = judge(blend, &first, rolls, tracer.tol);
         let works = if at.regular() {
-            return Ok(None);
+            return Ok((None, false));
         } else if rolls {
             limit_at(tracer, tm, &at, first.uv, drops, budget, stop)?
         } else if at.check == Check::NotEnclosed {
             at.fits
         } else {
-            return Ok(None);
+            return Ok((None, false));
         };
-        return Ok(Some(named(&at, works, rolls)));
+        return Ok((Some(named(&at, works, rolls)), false));
     }
     let [ta, tb] = tracer.edge_t;
     let ts: Vec<f64> = (0..STEPS)
@@ -633,13 +719,14 @@ fn scan(
             }
         }
     }
+    let unread = judged.iter().any(Option::is_none);
     let Some((at, mut works, t, seed)) = worst else {
-        return Ok(None);
+        return Ok((None, unread));
     };
     if rolls && works > 0.0 {
         works = works.min(refine(tracer, at.radius, t, seed, drops, budget, stop)?);
     }
-    Ok(Some(named(&at, works, rolls)))
+    Ok((Some(named(&at, works, rolls)), unread))
 }
 
 /// The refusal of the failing station `at`, whose size `works` works; `rolls` for one
@@ -828,11 +915,13 @@ fn edge_closed(tracer: &Tracer<'_>) -> bool {
     closed.is_ok_and(|c| c) && tracer.edge.curve(tracer.body).is_ok()
 }
 
-/// The share a trial radius is stepped down by from a ball that folds ([`Piece::limit`]).
-const STEP_DOWN: f64 = 0.95;
+/// The shares of itself a trial radius is stepped down by from a ball that folds, the first and the most
+/// ([`Piece::limit`]): beside a pole of a face a foot goes far in the chart over a small step (row
+/// `PF12538`), and Newton started from the last ball's feet does not follow it over a long one.
+const STEP_DOWN: [f64; 2] = [1.0 / 1024.0, 0.05];
 
 /// The steps down at most, to a twentieth of the ball's radius.
-const STEPS_DOWN: usize = 60;
+const STEPS_DOWN: usize = 70;
 
 /// A piece rolled on past a seam as its ball is judged ([`piece`]).
 struct Piece<'a> {
@@ -862,8 +951,8 @@ impl Piece<'_> {
     }
 
     /// The largest radius whose ball does not fold at `t`, `seed` the feet of the ball that
-    /// does: stepped down from it, each ball's feet the next one's start, then bisected. 0
-    /// where none is found.
+    /// does: stepped down from it, each ball's feet the next one's start, by steps that double, then
+    /// bisected. 0 where none is found, or a ball on the way has no section.
     fn limit(
         &self,
         t: f64,
@@ -883,16 +972,19 @@ impl Piece<'_> {
             self.judged(&b, t, seed, budget, stop)
         };
         let (mut lo, mut hi) = (0.0, self.radius);
+        let [mut step, most] = STEP_DOWN;
         for _ in 0..STEPS_DOWN {
-            let Some((at, uv)) = trial(hi * STEP_DOWN, seed, budget)? else {
+            let next = hi * (1.0 - step);
+            let Some((at, uv)) = trial(next, seed, budget)? else {
                 return Ok(0.0);
             };
             seed = uv;
             if at.regular() {
-                lo = hi * STEP_DOWN;
+                lo = next;
                 break;
             }
-            hi *= STEP_DOWN;
+            hi = next;
+            step = most.min(2.0 * step);
         }
         if lo == 0.0 {
             return Ok(0.0);
@@ -954,8 +1046,13 @@ fn least_between(
 /// that does not settle is not read. Judged for one constant radius, as there; a law's piece is
 /// not (row `PF10677`).
 ///
+/// The run on the edge's own faces is judged so too (row `PF12538`), on the spans alone that say what the
+/// scan before the march did not see (`scanned`, [`Scanned::unseen`]), and of its dips the [`DIPS`]
+/// lowest are searched: a proved march has spans by the thousand, and as many dips of rounding alone.
+///
 /// perf: three sections a span and some 27 more a dip, each a Newton step or two from the marched
-/// feet, on a piece rolled on over a seam only.
+/// feet, on a piece rolled on over a seam. On a run some ten sections and more, by the logarithm of its
+/// spans, for each of the scan's steps where its spans are short, and [`DIPS`] such searches.
 ///
 /// # Errors
 ///
@@ -963,7 +1060,7 @@ fn least_between(
 pub(super) fn piece(
     blend: &Blend,
     spans: &[RailSpan],
-    over: [f64; 2],
+    (over, scanned): ([f64; 2], Option<Scanned>),
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -974,8 +1071,16 @@ pub(super) fn piece(
     let radius = radius.mm();
     let p = Piece { blend, radius, tol };
     let [lo, hi] = over;
-    let mut read: Vec<(f64, f64, [Point2; 2])> = Vec::with_capacity(2 * spans.len() + 1);
-    for s in spans {
+    let looked: Vec<&RailSpan> = match scanned {
+        Some(scanned) => {
+            stop.check()?;
+            budget.charge(spans.len().div_ceil(WALKED) as u64)?;
+            scanned.unseen(spans, over)
+        }
+        None => spans.iter().collect(),
+    };
+    let mut read: Vec<(f64, f64, [Point2; 2])> = Vec::with_capacity(2 * looked.len() + 1);
+    for s in looked {
         let [a, b] = s.t();
         let (from, to) = (a.max(lo), b.min(hi));
         if !(from < to) {
@@ -994,18 +1099,29 @@ pub(super) fn piece(
     }
     // the least progress: at a station, or between the two beside one lower than both
     let mut folds: Vec<(f64, [Point2; 2])> = Vec::new();
+    let mut dips: Vec<(f64, usize)> = Vec::new();
     for (i, &(t, y, uv)) in read.iter().enumerate() {
         if y <= 0.0 {
             folds.push((t, uv));
             continue;
         }
-        let beside = |j: Option<usize>| j.and_then(|j| read.get(j)).copied();
-        let (before, after) = (beside(i.checked_sub(1)), beside(Some(i + 1)));
-        let lower = |n: Option<(f64, f64, [Point2; 2])>| n.is_none_or(|n| y <= n.1);
-        if !y.is_finite() || !lower(before) || !lower(after) {
-            continue;
+        let beside = |j: Option<usize>| j.and_then(|j| read.get(j));
+        let lower = |n: Option<&(f64, f64, [Point2; 2])>| n.is_none_or(|n| y <= n.1);
+        if y.is_finite() && lower(beside(i.checked_sub(1))) && lower(beside(Some(i + 1))) {
+            dips.push((y, i));
         }
-        let ends = [before.map_or(t, |n| n.0), after.map_or(t, |n| n.0)];
+    }
+    if scanned.is_some() {
+        dips.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // one that folds at a station is found
+        dips.truncate(if folds.is_empty() { DIPS } else { 0 });
+    }
+    for (_, i) in dips {
+        let Some(&(t, _, uv)) = read.get(i) else {
+            continue;
+        };
+        let at = |j: Option<usize>| j.and_then(|j| read.get(j)).map_or(t, |n| n.0);
+        let ends = [at(i.checked_sub(1)), at(Some(i + 1))];
         let mut at_uv = uv;
         let (at, least) = least_between(
             ends,

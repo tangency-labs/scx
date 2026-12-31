@@ -399,6 +399,16 @@ pub fn blend_ends(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<BlendEnd>, InsertError> {
+    crate::picked_wedge::ends(body, asks, opts, ends_listed, cx)
+}
+
+/// [`blend_ends`] of asks whose every edge is one wedge.
+fn ends_listed(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<BlendEnd>, InsertError> {
     let mut budget = cx.budget();
     let read = crate::touching::read(asks, &mut budget, cx.stop).map_err(asks_unread);
     let out = read.and_then(|read| match read {

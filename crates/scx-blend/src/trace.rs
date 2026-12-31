@@ -2061,7 +2061,7 @@ pub(crate) fn piece_folds(
     }
     let [[a0, b0], [a1, b1]] = run.rails();
     let over = [a0.max(a1), b0.min(b1)];
-    let folds = ball_regular::piece(run.blend(), run.spans(), over, tol, budget, stop)?;
+    let folds = ball_regular::piece(run.blend(), run.spans(), (over, None), tol, budget, stop)?;
     Ok(match folds {
         Some(ball_regular::Irregular::Folds { radius, fits }) => Some(TraceError::BallFolds {
             edge: run.lead(),
@@ -2070,6 +2070,52 @@ pub(crate) fn piece_folds(
         }),
         _ => None,
     })
+}
+
+/// The crease a round is cut along whose ball of `radius` folds over itself, one of `fits` not (rows
+/// `PF7108`, `PF12538`).
+///
+/// # Errors
+///
+/// [`TraceError::BallFolds`] of `edge` where it is not cut there, and the budget's and the stop's.
+fn crease_of(
+    tracer: &Tracer<'_>,
+    edge: EdgeId,
+    (radius, fits): (f64, Option<f64>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Creased, TraceError> {
+    let cut = ball_crease::creases(tracer.proofs, &tracer.blend, tracer.edge_t, budget, stop)?;
+    let mark = cut.ok_or(TraceError::BallFolds { edge, radius, fits })?;
+    Ok(Creased { radius, fits, mark })
+}
+
+/// The crease of the run marched over `spans`, its rails over `rails`: the scan's before the march, or
+/// one the march shows where that scan did not look closely enough ([`ball_regular::Scanned`], row
+/// `PF12538`), beside the edge itself, as the scan reads it.
+///
+/// # Errors
+///
+/// [`crease_of`]'s.
+fn crease_marched(
+    tracer: &Tracer<'_>,
+    spans: &[RailSpan],
+    [[a0, b0], [a1, b1]]: [[f64; 2]; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Creased>, TraceError> {
+    let (None, Some(scanned)) = (tracer.creased, tracer.scanned) else {
+        return Ok(tracer.creased);
+    };
+    let [ta, tb] = tracer.edge_t;
+    let over = [a0.max(a1).max(ta.min(tb)), b0.min(b1).min(ta.max(tb))];
+    let ask = (over, Some(scanned));
+    match ball_regular::piece(&tracer.blend, spans, ask, tracer.tol, budget, stop)? {
+        Some(ball_regular::Irregular::Folds { radius, fits }) => {
+            crease_of(tracer, tracer.edge.named(), (radius, fits), budget, stop).map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Row `PF101`: the refusal of the first link left waiting ([`Begun::Waits`]) where `e` ends
@@ -6157,6 +6203,8 @@ struct Tracer<'a> {
     cut: &'a crate::earlier_cut::CutEdges,
     /// Where its ball folds over itself inside its round ([`Run::creased`]).
     creased: Option<Creased>,
+    /// What the scan that found its ball regular looked at; `None` where none did ([`crease_of`]).
+    scanned: Option<ball_regular::Scanned>,
     /// The march's questions of where a rail's foot or cell lies against its face
     /// ([`Tracer::point_side`], [`Tracer::cell_side`]), the pcurves' enclosures they work
     /// out kept for the next ([`Sides`]).
@@ -8561,6 +8609,7 @@ fn run<R: Reach>(
         ring_rail: None,
         planned: None,
         creased: None,
+        scanned: None,
     };
 
     // a closed form's spine: none on a joined spine (row `PF2406`)
@@ -8937,7 +8986,9 @@ fn run<R: Reach>(
     // `ball_is_regular`, asked of every blend by `refuse_irregular_balls`); a chamfer held from
     // the edge has no ball (its offset point is the spine's, row PF5145), so none is judged
     if R::JUDGES && !tracer.blend.size().from_edge() {
-        match ball_regular::irregular(&tracer, tm, seeds, budget, stop)? {
+        let (irregular, scanned) = ball_regular::irregular(&tracer, tm, seeds, budget, stop)?;
+        tracer.scanned = scanned;
+        match irregular {
             None => {}
             Some(ball_regular::Irregular::NotEnclosed {
                 face,
@@ -8972,16 +9023,8 @@ fn run<R: Reach>(
             // one line, and is cut there (row `PF7108`, Sample's: the claim is
             // [`Owed::BallsCover`]'s); any other fold is no round. Prove refuses every fold
             Some(ball_regular::Irregular::Folds { radius, fits }) => {
-                let over = [ta, tb];
-                let cut = ball_crease::creases(tracer.proofs, &tracer.blend, over, budget, stop)?;
-                let Some(mark) = cut else {
-                    return Err(TraceError::BallFolds {
-                        edge: e.named(),
-                        radius,
-                        fits,
-                    });
-                };
-                tracer.creased = Some(Creased { radius, fits, mark });
+                let cut = crease_of(&tracer, e.named(), (radius, fits), budget, stop)?;
+                tracer.creased = Some(cut);
             }
         }
     }
@@ -12481,6 +12524,7 @@ fn march_run<R: Reach>(
     );
     let periods = room::periods(&blend);
     let wedge_unkept = tracer.sides.unkept(&spans);
+    let creased = crease_marched(tracer, &spans, rails, budget, stop)?;
     Ok(R::ran(Run {
         pieces: tracer.edge.into(),
         faces: reading.faces,
@@ -12548,7 +12592,7 @@ fn march_run<R: Reach>(
             .map(|v| v.1)
             .collect(),
         seam_station: None,
-        creased: tracer.creased,
+        creased,
     }))
 }
 
@@ -21348,6 +21392,7 @@ mod tests {
                 far_edge: [None; 2],
                 after_exit: AfterExit::RollsOn,
                 creased: None,
+                scanned: None,
             }
         };
         // each foot about its distance along its own face, square to the edge
@@ -22837,6 +22882,7 @@ mod tests {
             far_edge: [None; 2],
             after_exit: AfterExit::RollsOn,
             creased: None,
+            scanned: None,
         }
     }
 
@@ -25336,6 +25382,7 @@ mod tests {
             far_edge: [None; 2],
             after_exit: AfterExit::RollsOn,
             creased: None,
+            scanned: None,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under
         // the resolution

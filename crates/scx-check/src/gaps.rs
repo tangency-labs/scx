@@ -76,7 +76,9 @@ use core::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof};
+use scx_brep::{
+    Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof, Vertex,
+};
 use scx_curve::{ChartKind, Circle, Curve, Curve2, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, Licence, Owed, Recorded};
@@ -702,7 +704,7 @@ impl<'a> Whole<'a> {
             return Some(at);
         }
         budget.charge(self.body.vertices().len() as u64).ok()?;
-        let points = self.body.vertices().map(scx_brep::Vertex::point);
+        let points = self.body.vertices().map(Vertex::point);
         Some(*self.farthest.get_or_init(|| scx_brep::farthest(points)))
     }
 }
@@ -739,45 +741,54 @@ fn each_edge(
 /// vertex's past twice that (the pin's Test #82 with `GROWTH_PAST_RATIO`; from once to twice
 /// it the vertex is held by its clearance, [`crate::tube`]); and an edge's past the zone but
 /// short of the limit whose curve ends off its vertex past the zone, [`Finding::LooseEdge`]
-/// (`PF3406`, [`bridged`]: the pin has no such test, its tolerances being raised freely).
+/// (`PF3406`, [`end_bridged`]: the pin has no such test, its tolerances being raised freely).
 fn wide(body: &Brep, res: Resolution, out: &mut Found) {
+    out.list
+        .extend(body.vertices().filter_map(|v| wide_vertex(v, res)));
+    out.list
+        .extend(body.edges().filter_map(|e| wide_edge(e, res)));
+}
+
+/// [`wide`]'s finding on the vertex `v`, if it has one.
+pub(crate) fn wide_vertex(v: Vertex<'_>, res: Resolution) -> Option<Finding> {
+    let past = crate::tube::PAST_RATIO * crate::tube::limit(res);
+    let accuracy = v.accuracy().map(|r| r.acc.length())?;
+    (accuracy.mm() > past).then(|| Finding::WideVertex {
+        vertex: v.id(),
+        accuracy,
+        limit: Length::from_mm(past),
+    })
+}
+
+/// [`wide`]'s finding on the edge `e`, if it has one.
+pub(crate) fn wide_edge(e: Edge<'_>, res: Resolution) -> Option<Finding> {
     let limit = crate::tube::limit(res);
-    let over = |r: Option<&Recorded>| {
-        r.map(|r| r.acc.length())
-            .filter(|acc| acc.mm().partial_cmp(&limit) != Some(Ordering::Less))
-    };
-    let past = crate::tube::PAST_RATIO * limit;
-    for v in body.vertices() {
-        if let Some(accuracy) = v.accuracy().map(|r| r.acc.length())
-            && accuracy.mm() > past
-        {
-            out.list.push(Finding::WideVertex {
-                vertex: v.id(),
-                accuracy,
-                limit: Length::from_mm(past),
-            });
-        }
-    }
     let zone = res.zone();
-    for e in body.edges() {
-        if let Some(accuracy) = over(e.accuracy()) {
-            out.list.push(Finding::WideEdge {
-                edge: e.id(),
-                accuracy,
-                limit: Length::from_mm(limit),
-            });
-        } else if let Some(accuracy) = e
-            .accuracy()
-            .map(|r| r.acc.length())
-            .filter(|acc| acc.mm() > zone.mm() && constructed(e) && bridged(e, zone.mm()))
-        {
-            out.list.push(Finding::LooseEdge {
-                edge: e.id(),
-                accuracy,
-                zone,
-            });
-        }
+    let accuracy = e.accuracy().map(|r| r.acc.length())?;
+    if accuracy.mm().partial_cmp(&limit) != Some(Ordering::Less) {
+        return Some(Finding::WideEdge {
+            edge: e.id(),
+            accuracy,
+            limit: Length::from_mm(limit),
+        });
     }
+    [EdgeEnd::Start, EdgeEnd::End]
+        .into_iter()
+        .any(|end| end_loose(e, end, zone.mm()))
+        .then(|| Finding::LooseEdge {
+            edge: e.id(),
+            accuracy,
+            zone,
+        })
+}
+
+/// Whether the record of `e`, its construction's and past the zone, is all that reaches from its curve to its
+/// vertex at `end` ([`end_bridged`]): the fault [`Finding::LooseEdge`] names, asked of the one end, also of an
+/// edge whose finding is another ([`Finding::WideEdge`] goes first).
+pub(crate) fn end_loose(e: Edge<'_>, end: EdgeEnd, zone: f64) -> bool {
+    e.accuracy().is_some_and(|r| r.acc.length().mm() > zone)
+        && constructed(e)
+        && end_bridged(e, end, zone)
 }
 
 /// Whether `e`'s record is its construction's, not an importer's statement: a `Stated`
@@ -789,27 +800,34 @@ fn constructed(e: Edge<'_>) -> bool {
         .is_some_and(|r| !matches!(r.basis, Basis::Stated))
 }
 
-/// Whether an end of the curve edge `e` stands off its vertex past the zone and the
+/// One end of an edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EdgeEnd {
+    Start,
+    End,
+}
+
+/// Whether the curve edge `e` stands off its vertex at `end` past the zone and the
 /// vertex's own record (with the rounding of the two points): a gap only the edge's own
 /// record reaches across (`PF3406`). An edge whose recorded accuracy is past the zone is
 /// legitimate where the record is its construction's bound (a blend traced to its
 /// tolerance, a section through nets, 09 §3); where its curve does not run to its vertex,
 /// the record is a raise covering that gap, which a constructed edge may not make (09 §6).
-/// Two curve points per edge past the zone.
-fn bridged(e: Edge<'_>, zone: f64) -> bool {
+/// One curve point.
+fn end_bridged(e: Edge<'_>, end: EdgeEnd, zone: f64) -> bool {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return false;
     };
-    [(e.start(), interval.min()), (e.end(), interval.max())]
-        .into_iter()
-        .any(|(v, t)| {
-            let p = v.point();
-            let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
-            let reach = zone
-                + v.accuracy().map_or(0.0, |r| r.acc.length().mm())
-                + scx_num::certified::gamma(64) * size;
-            p.distance(curve.point(t)) > reach
-        })
+    let (v, t) = match end {
+        EdgeEnd::Start => (e.start(), interval.min()),
+        EdgeEnd::End => (e.end(), interval.max()),
+    };
+    let p = v.point();
+    let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let reach = zone
+        + v.accuracy().map_or(0.0, |r| r.acc.length().mm())
+        + scx_num::certified::gamma(64) * size;
+    p.distance(curve.point(t)) > reach
 }
 
 /// How a bracket stands against its allowance.
@@ -1177,7 +1195,7 @@ fn edge_gaps(
     let least = if far(interval.max()) || far(interval.mid()) {
         re
     } else if let Some(at) = whole.farthest(budget) {
-        let ends = [edge.start(), edge.end()].map(scx_brep::Vertex::accuracy);
+        let ends = [edge.start(), edge.end()].map(Vertex::accuracy);
         let known = scx_brep::ends_rounding(ends, res);
         scx_brep::shortest_edge(res, re, chord, at, known)
     } else {
