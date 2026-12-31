@@ -13,7 +13,9 @@ use scx_brep::op::{LoftFault, Mm, PlainCx, Scratch, Warning, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
 use scx_curve::{Circle, Curve, Line};
-use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, loft, loft_capped, loft_capped_loops};
+use scx_make::loft::{
+    Loft, LoftError, LoftRefusal, LoftRules, Section, loft, loft_capped, loft_capped_loops,
+};
 use scx_make::{MakeError, PatchSide};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -53,9 +55,13 @@ fn made(shape: Shape, wide: &[f64], heights: &[f64]) -> Brep {
         })
         .collect();
     let doc = Document::default();
-    let body = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
-        .unwrap()
-        .body;
+    let body = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let found = check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(found.is_clean(), "{wide:?} {heights:?}: {found:?}");
     body
@@ -200,7 +206,12 @@ fn a_wall_that_rises_all_the_way_stays() {
 fn a_rim_too_sharp_for_the_check_is_refused() {
     let sections = circles(&[[21.0, 0.0], [104.0, 9.5], [21.0, 10.0]]);
     let doc = Document::default();
-    let refused = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap_err();
+    let refused = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap_err();
     // Said of the wall it was seen on, and where: at the wide section, 104 from the axis or nearly.
     let MakeError::Loft(LoftError::Refused(LoftRefusal::NoSoundWall { place, seen })) = refused
     else {
@@ -252,7 +263,12 @@ fn doubts(warnings: &[Warning]) -> Vec<(LoftFault, [f64; 3])> {
 fn a_wall_seen_wrong_and_kept_is_warned_of() {
     let doc = Document::default();
     let kept = [[20.0, 0.0], [18.0, 9.5], [10.0, 10.0]];
-    let whole = loft(&circles(&kept), &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+    let whole = loft(
+        &circles(&kept),
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
     assert!((volume_of(&whole.body) - 12_673.381_187_488).abs() < 1e-6);
     let said = doubts(&whole.faces.warnings);
     let [(LoftFault::PastEnd, [x, y, z])] = said[..] else {
@@ -262,11 +278,23 @@ fn a_wall_seen_wrong_and_kept_is_warned_of() {
         z > 10.0 && z < 10.5 && fmath::hypot(x, y) < 20.0,
         "{said:?}"
     );
-    let capped = loft_capped(&sides(&kept), 3, &mut PlainCx::new().cx(&doc)).unwrap();
+    let capped = loft_capped(
+        &sides(&kept),
+        3,
+        LoftRules::as_saved(),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
     assert_eq!(doubts(&capped.faces.warnings).len(), 1);
     let [outer, hole] = [&[[50.0, 0.0], [50.0, 9.5], [50.0, 10.0]], &kept].map(|s| sides(s));
     let loops: Vec<_> = outer.into_iter().zip(hole).map(|(a, b)| [a, b]).collect();
-    let holed = loft_capped_loops(&loops, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+    let holed = loft_capped_loops(
+        &loops,
+        3,
+        LoftRules::as_saved(),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
     assert_eq!(doubts(&holed.faces.warnings).len(), 1);
 }
 
@@ -298,7 +326,13 @@ fn a_wall_whose_end_leaves_by_a_quadratic_is_kept_and_warned_of() {
             };
             (0..4).map(line).collect::<Vec<_>>()
         };
-        let capped = loft_capped(&of.map(ring), 3, &mut PlainCx::new().cx(&doc)).unwrap();
+        let capped = loft_capped(
+            &of.map(ring),
+            3,
+            LoftRules::as_saved(),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
         let got = volume_of(&capped.body);
         assert!((got - capped_holds).abs() < 1e-8 * got, "{of:?}: {got}");
         assert_eq!(doubts(&capped.faces.warnings).len(), 1, "{of:?}");
@@ -308,7 +342,12 @@ fn a_wall_whose_end_leaves_by_a_quadratic_is_kept_and_warned_of() {
             let sides = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
             Section::new(at, sides.collect())
         };
-        let whole = loft(&of.map(flat), &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+        let whole = loft(
+            &of.map(flat),
+            &Loft::new(LoftRules::as_saved()),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
         let got = volume_of(&whole.body);
         assert!((got - holds).abs() < 1e-8 * got, "{of:?}: {got}");
         assert_eq!(doubts(&whole.faces.warnings), [], "{of:?}");
@@ -324,9 +363,20 @@ fn a_wall_not_seen_wrong_is_not_warned_of() {
         [[20.0, 0.0], [10.0, 5.0], [20.0, 40.0]],
         [[20.0, 0.0], [4.0, 2.0], [18.0, 40.0]],
     ] {
-        let whole = loft(&circles(&of), &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+        let whole = loft(
+            &circles(&of),
+            &Loft::new(LoftRules::as_saved()),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
         assert_eq!(doubts(&whole.faces.warnings), [], "{of:?}");
-        let capped = loft_capped(&sides(&of), 3, &mut PlainCx::new().cx(&doc)).unwrap();
+        let capped = loft_capped(
+            &sides(&of),
+            3,
+            LoftRules::as_saved(),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
         assert_eq!(doubts(&capped.faces.warnings), [], "{of:?}");
     }
 }

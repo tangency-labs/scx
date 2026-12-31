@@ -18,7 +18,7 @@ use core::f64::consts::PI;
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
-use scx_make::loft::{Loft, LoftFaces, Section, SectionPoint, loft, loft_rails};
+use scx_make::loft::{Loft, LoftFaces, LoftRules, Section, SectionPoint, loft, loft_rails};
 use scx_make::{Made, RailFit};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -67,7 +67,7 @@ fn made_how(sections: &[Section], how: &Loft) -> Made<LoftFaces> {
 /// The loft: one wall and two caps, which the full check finds nothing wrong with.
 #[track_caller]
 fn made(sections: &[Section]) -> Brep {
-    let m = made_how(sections, &Loft::new());
+    let m = made_how(sections, &Loft::new(LoftRules::as_saved()));
     assert_eq!(m.faces.walls.len(), 1);
     assert_eq!(m.body.faces().len(), 3);
     clean(&m.body);
@@ -312,7 +312,7 @@ fn connectors_still_twist_circles_on_purpose() {
         };
         let m = made_how(
             sections,
-            &Loft::new().with_connectors(vec![fractions.map(on).to_vec()]),
+            &Loft::new(LoftRules::as_saved()).with_connectors(vec![fractions.map(on).to_vec()]),
         );
         assert_eq!(m.faces.walls.len(), 1);
         clean(&m.body);
@@ -347,7 +347,7 @@ fn straight_rails_hold_circles_wherever_they_start() {
         for rails in [vec![0.0], vec![0.0, 180.0], vec![0.0, 90.0, 180.0, 270.0]] {
             let m = loft_rails(
                 &[at(0.0, 5.0, 0.0), at(10.0, 3.0, start)],
-                &Loft::new(),
+                &Loft::new(LoftRules::as_saved()),
                 &rails.iter().copied().map(rail).collect::<Vec<_>>(),
                 RailFit::Scale,
                 Accuracy::new(Length::from_mm(1e-3)).unwrap(),
@@ -386,7 +386,7 @@ fn bowed_and_turned_rails_are_followed_wherever_circles_start() {
         let railed = |start: f64| {
             let m = loft_rails(
                 &[at(0.0, 5.0, 0.0), at(10.0, 3.0, start)],
-                &Loft::new(),
+                &Loft::new(LoftRules::as_saved()),
                 &rails,
                 RailFit::Scale,
                 Accuracy::new(Length::from_mm(1e-3)).unwrap(),

@@ -16,7 +16,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
-use super::{drawn_back, imprint_met};
+use super::{MayGo, drawn_back, imprint_met};
 use crate::insert::blend_placed;
 use crate::{BlendAsk, BlendOptions, Size};
 
@@ -142,7 +142,7 @@ fn a_blend_with_no_budget_left_for_its_lines_is_out_of_budget() {
     let cx = &mut plain.cx(&doc);
     let blended = blend_placed(&body, &[ask], &opts, crate::plan::Earlier::default(), cx).unwrap();
     let cuts = [line([-10.0, 8.0], [10.0, 8.0])];
-    let short = drawn_back(blended, top, (&cuts, true), &mut Budget::new(3), cx).unwrap_err();
+    let short = drawn_back(blended, top, (&cuts, MayGo::Yes), &mut Budget::new(3), cx).unwrap_err();
     assert_eq!(short.kind(), ErrorKind::Exhausted, "{short}");
     assert!(matches!(short, crate::InsertError::Exhausted(_)), "{short}");
 }
@@ -204,7 +204,7 @@ fn what_the_blend_said_is_still_said_with_the_lines_drawn_back() {
     blended.done.report.warnings = vec![on(foot), on(side)];
     let cuts = [line([-10.0, 8.0], [10.0, 8.0])];
     let mut budget = Budget::new(1_000_000);
-    let made = drawn_back(blended, top, (&cuts, true), &mut budget, cx).unwrap();
+    let made = drawn_back(blended, top, (&cuts, MayGo::Yes), &mut budget, cx).unwrap();
     let pieces = &made.done.changes.edges.split_of(side).unwrap().pieces;
     assert_eq!(pieces.len(), 2);
     let said = &made.done.report.warnings;
@@ -231,7 +231,7 @@ fn a_line_that_does_not_go_back_refuses_the_blend() {
     let blended = blend_placed(&body, &[ask], &opts, crate::plan::Earlier::default(), cx).unwrap();
     let cuts = [line([-10.0, 8.0], [0.0, 8.0])];
     let mut budget = Budget::new(1_000_000);
-    let kept = drawn_back(blended, top, (&cuts, true), &mut budget, cx).unwrap_err();
+    let kept = drawn_back(blended, top, (&cuts, MayGo::Yes), &mut budget, cx).unwrap_err();
     assert!(
         matches!(kept, crate::InsertError::SplitBack { face, .. } if face == top),
         "{kept:?}"

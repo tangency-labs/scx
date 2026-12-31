@@ -19,8 +19,8 @@ use scx_brep::op::Scratch;
 use scx_brep::op::{Cx, NoTrace, Outcome, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
-    Guides, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, MAX_RAILS, RailNode, Section, Wire,
-    WireAt, loft_guided, loft_rails, loft_rails_to_point,
+    Guides, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, MAX_RAILS, RailNode,
+    Section, Wire, WireAt, loft_guided, loft_rails, loft_rails_to_point,
 };
 use scx_make::{Made, MakeError};
 use scx_make::{RailFault, RailFit};
@@ -89,7 +89,7 @@ fn railed(
 ) -> Result<Made<LoftFaces>, LoftError> {
     match loft_rails(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         rails,
         RailFit::Scale,
         tol(tolerance),
@@ -601,7 +601,7 @@ fn kept(
 ) -> Made<LoftFaces> {
     match loft_rails(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         rails,
         fit,
         tol(within),
@@ -956,7 +956,7 @@ fn a_plate_short_of_work_is_not_turned_instead() {
         let fit = RailFit::Scale;
         let m = loft_rails(
             &sections,
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             &rails,
             fit,
             within,
@@ -1073,7 +1073,7 @@ fn necked(
     let settings = Settings::new().with_proofs(proofs);
     let made = loft_rails(
         &[section(0.0), section(40.0)],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &[rail(-1.0, other), rail(1.0, !other)],
         RailFit::Scale,
         tol(1e-3),
@@ -1855,7 +1855,7 @@ fn a_loft_along_dense_polyline_rails_keeps_a_cut_off_its_rail_unhalved() {
     let mut cx = PlainCx::new();
     let m = loft_rails(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &rails,
         RailFit::Scale,
         tol(tolerance),
@@ -2255,7 +2255,7 @@ fn railed_owing(
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let m = loft_rails(
             sections,
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             rails,
             RailFit::Scale,
             tol(tolerance),
@@ -2840,7 +2840,7 @@ fn rails_that_turn_where_flat_and_round_walls_meet_hold_both() {
     let half = |k: usize| {
         let m = scx_make::loft::loft(
             &sections[k..k + 2],
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             &mut PlainCx::new().cx(&fine()),
         )
         .unwrap();
@@ -3040,7 +3040,10 @@ fn stations_inside_a_wall_do_not_free_the_edge_a_rail_runs_along() {
         weight: 1.0,
         order: 1,
     };
-    for how in [Loft::new(), Loft::new().with_ends(square, square)] {
+    for how in [
+        Loft::new(LoftRules::as_saved()),
+        Loft::new(LoftRules::as_saved()).with_ends(square, square),
+    ] {
         let made = loft_guided(
             &sections,
             &how,

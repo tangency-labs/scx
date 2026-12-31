@@ -128,11 +128,17 @@ pub(super) fn closing(
     };
     read.pay(walls.len())?;
     let faces: Vec<FaceId> = walls.into_keys().collect();
-    let (stated, not) = stated_each(body, &faces, &near)?;
+    let (stated, not) = stated_each(body, &faces, &near, read.budget, read.stop)?;
     if !not.is_empty() {
         return Ok(None);
     }
-    let (with, moves, _, _) = made_each(body, stated, &near, &BTreeMap::new())?;
+    let (with, moves, _, _) = made_each(
+        body,
+        stated,
+        &near,
+        &BTreeMap::new(),
+        (&mut *read.budget, read.stop),
+    )?;
     let shape = arranged(body, &with, &near, &rims, read)?;
     Ok(shape.map(|shape| Closing {
         shape,
@@ -910,9 +916,12 @@ mod tests {
         };
         let wall = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
         let walls: Vec<_> = body.faces().filter(wall).map(scx_brep::Face::id).collect();
-        let (stated, not) = stated_each(body, &walls, &pull).unwrap();
+        let (mut free, go) = (Budget::unlimited(), Stop::new());
+        let (stated, not) = stated_each(body, &walls, &pull, &mut free, &go).unwrap();
         assert!(not.is_empty());
-        let with = made_each(body, stated, &pull, &BTreeMap::new()).unwrap().0;
+        let with = made_each(body, stated, &pull, &BTreeMap::new(), (&mut free, &go))
+            .unwrap()
+            .0;
         let (mut budget, stop) = (Budget::new(limit), Stop::new());
         if halted {
             stop.set();

@@ -320,7 +320,7 @@ fn march_joined(
     // a support whose own seam the rails cross at a joint is unrolled across it, as a
     // single link's rails crossing its face's seam (`crate::unroll`, research 80 `BL45f`): its
     // middle copy is the face's own surface, so the first link's spans read on it as they are;
-    // one that does not close exactly keeps its group apart
+    // one that does not close ([`unroll::Closes`]) keeps its group apart
     let (mut supports, mut ruled) = (first.blend.supports().clone(), first.ruled);
     for (j, (s, r)) in supports.iter_mut().zip(&mut ruled).enumerate() {
         if let Some(on) = ruled_at_both(body, first, last, j)? {
@@ -359,10 +359,11 @@ fn march_joined(
             Surface::Procedural(_) => return Ok(None),
             _ => continue,
         };
-        let Some((axis, l)) = unroll::closed_axis(n) else {
+        let closes = unroll::Closes::paid(s.surface(), tol, budget, stop)?;
+        let Some((axis, l)) = closes.one() else {
             return Ok(None);
         };
-        let Some(u) = unroll::unrolled(n, axis, l) else {
+        let Some(u) = unroll::unrolled_paid(n, axis, l, budget, stop)? else {
             return Ok(None);
         };
         let own = n.knot_vector(axis).domain();
@@ -521,7 +522,7 @@ fn march_joined(
     .narrowing_as(&tracer.blend);
     // a leg that winds past the copies its support is unrolled into is off the face there
     // (row PF7289): the group is kept apart
-    if !on_copies(body, &blend, run, (end, limit), tol, budget)? {
+    if !on_copies(body, &blend, run, (end, limit), tol, budget, stop)? {
         return Ok(None);
     }
     // a chord leans with its two feet, so where one turns at a joint (the edge was cut there,
@@ -680,6 +681,7 @@ pub(super) fn on_copies(
     (end, limit): (usize, f64),
     tol: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, TraceError> {
     for ((s, face), [lo, hi]) in blend.supports().iter().zip(run.faces).zip(run.rails) {
         let far = if end == 0 { hi } else { lo };
@@ -689,7 +691,7 @@ pub(super) fn on_copies(
         ) else {
             return Ok(false);
         };
-        let past = unroll::past_copies(face.surface(), s.surface(), s.rail(), over, budget)?;
+        let past = unroll::past_copies(face.surface(), s.surface(), s.rail(), over, budget, stop)?;
         if past.is_none_or(|by| by > tol) {
             return Ok(false);
         }

@@ -28,7 +28,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::Segment;
 use scx_testkit::bodies::check::{Tolerance, violations};
 
-const PLAIN: LoftRules = LoftRules::new();
+const PLAIN: LoftRules = LoftRules::as_saved();
 const SPACED: LoftRules = PLAIN.with_weighted_spacing(true);
 const OWN: LoftRules = PLAIN.with_own_end_speeds(true);
 const LEANING: LoftRules = PLAIN.with_leaning_stations(true);
@@ -111,7 +111,9 @@ fn arches(by: [f64; 2]) -> [Section; 3] {
 
 fn solid(sections: &[Section], ends: [LoftEnd; 2], rules: LoftRules) -> f64 {
     let doc = Document::default();
-    let how = Loft::new().with_ends(ends[0], ends[1]).with_rules(rules);
+    let how = Loft::new(LoftRules::as_saved())
+        .with_ends(ends[0], ends[1])
+        .with_rules(rules);
     let made = loft(sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
     volume_of(&made.body)
 }
@@ -182,7 +184,7 @@ fn end_frames_are_of_the_loft_made_by_the_rules() {
         fraction: 0.5,
     }; 2];
     let speed = |rules| {
-        let how = Loft::new().with_rules(rules);
+        let how = Loft::new(LoftRules::as_saved()).with_rules(rules);
         let mut run = PlainCx::new();
         let frames = loft_end_frames(&arches([0.0; 2]), &how, at, &mut run.cx(&doc)).unwrap();
         frames[0].speed
@@ -263,7 +265,7 @@ fn stations_along_three_rails_lean_when_asked() {
         })
         .collect();
     let made = |rules| {
-        let how = Loft::new().with_rules(rules);
+        let how = Loft::new(LoftRules::as_saved()).with_rules(rules);
         let mut run = PlainCx::new();
         let cx = &mut run.cx(&doc);
         let made = loft_rails(&sections, &how, &rails, RailFit::Scale, tolerance(), cx);

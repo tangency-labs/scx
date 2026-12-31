@@ -18,21 +18,27 @@
 //!
 //! Between two places where they meet a cut stays on one side. That side is read where the cut leaves
 //! the end and where it comes back to it, at the first point past the end by more than the search tells
-//! apart (`tol`, half the resolution). All the way before it is shown to lie within that of the end, and
-//! where it isn't, the side is not told. Further off the surface may have turned away, and a point stands
-//! on the one side in space and on the other along the surface. Where the surface's normals at that
-//! near point and at the end beside it part by more than about 45 degrees, the side is not told either.
-//! That compares the two places, and says nothing of the surface between them.
+//! apart: a decision at the working allowance of `17/16` of `tol`, half the resolution. All the way
+//! before it is shown to lie within that of the end, and where it isn't, the side is not told. Further
+//! off the surface may have turned away, and a point stands on the one side in space and on the other
+//! along the surface. Where the surface's normals at that near point and at the end beside it part by
+//! more than about 45 degrees, the side is not told either. That compares the two places, and says
+//! nothing of the surface between them.
 //!
 //! A refusal needs the side on the rails and a stretch between two meetings on the other, read from
 //! either end of the two. Where a side is not told, whether the two ends of a stretch don't agree or a
 //! reading fails, nothing is said, and the blend is built and checked as it is without this reading.
 //!
+//! Where the ends stay clear, the face carried on can still pass the other end beside the blend
+//! ([`beside`]).
+//!
 //! Two flat end faces cannot cross. Their planes meet along a line. A cut lies in the triangle of
 //! the edge's end and the ends of the two rails, and where these three are on one side of the line,
 //! so is the cut.
 
-use scx_brep::{Brep, Face, FaceId};
+mod beside;
+
+use scx_brep::{Brep, EdgeId, Face, FaceId};
 use scx_curve::{Curve, Curve2, CurveError, Foot, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -68,17 +74,36 @@ const FACES: usize = 8;
 /// The curves of one end listed for one unit of work.
 const RIBS: usize = 16;
 
-/// A stretch of a curve on a blend's face: the curve, and the surface with the curve on it by the same
-/// parameter.
+/// A stretch of a curve on a face, and that face.
 #[derive(Debug, Clone, Copy)]
 struct Piece<'a> {
     curve: &'a Curve,
     over: Extent1d,
-    on: (&'a Surface, &'a Curve2),
+    on: On<'a>,
+}
+
+/// The face a curve lies on, for its normal.
+#[derive(Debug, Clone, Copy)]
+enum On<'a> {
+    /// A blend's surface, with the curve on it by the same parameter.
+    Blend(&'a Surface, &'a Curve2),
+    /// A face of the body, or its surface carried on.
+    Body(&'a Brep, FaceId),
+}
+
+impl On<'_> {
+    /// Whether two ends are on one surface.
+    fn one_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Blend(a, _), Self::Blend(b, _)) => a == b,
+            (Self::Body(a, f), Self::Body(b, g)) => core::ptr::eq(*a, *b) && f == g,
+            _ => false,
+        }
+    }
 }
 
 /// Refuses the faces of an open chain with a blend of size `size` mm where an end with a curved cut
-/// crosses another end between the rails.
+/// crosses another end between the rails, or its end face passes the other end beside them.
 ///
 /// The ends are told by their kind. `faces` holds the pieces of the roll-ons after all others, and
 /// a face's ends stand along its own edge, so neither says which are the chain's.
@@ -111,6 +136,13 @@ pub(crate) fn check(
             }
         }
     }
+    let refused = |edge: EdgeId| GeomError::EndsCross {
+        edge,
+        left: 0.0,
+        size,
+        fits: 0.0,
+    };
+    let mut any = false;
     for (i, (face, own, end)) in ends.iter().enumerate() {
         budget.charge((own.len() / RIBS) as u64)?;
         let mut bulges = false;
@@ -120,6 +152,7 @@ pub(crate) fn check(
         if !bulges {
             continue;
         }
+        any = true;
         let around = boxed(own, budget, stop)?;
         let mut crossed = false;
         for (j, (_, other, _)) in ends.iter().enumerate() {
@@ -137,13 +170,11 @@ pub(crate) fn check(
             }
         }
         if crossed {
-            return Err(GeomError::EndsCross {
-                edge: face.lead(),
-                left: 0.0,
-                size,
-                fits: 0.0,
-            });
+            return Err(refused(face.lead()));
         }
+    }
+    if any && let Some(edge) = beside::passes(body, faces, tol, budget, stop)? {
+        return Err(refused(edge));
     }
     Ok(())
 }
@@ -152,7 +183,7 @@ fn piece<'a>(face: &'a BlendFace, rib: &'a Rib) -> Piece<'a> {
     Piece {
         curve: &rib.curve,
         over: rib.over,
-        on: (&face.surface, &rib.on_blend),
+        on: On::Blend(&face.surface, &rib.on_blend),
     }
 }
 
@@ -525,13 +556,16 @@ impl<'a> Course<'a> {
     }
 
     /// The side `way` leaves this end to, a stretch of another from a place where the two meet: that of
-    /// its first point across the end by more than `tol`. [`Side::On`] where it is shown to have none.
+    /// its first point across the end by more than the working allowance, `17/16` of `tol`. [`Side::On`]
+    /// where it is shown to have none. This is a decision at that allowance: a way past the end by more
+    /// than `tol` and less than that counts as on it.
     ///
     /// The way is parted from its start on, and a stretch is passed only if all of it is shown to stay
-    /// within `tol` of the end: by the bounds of the two curves, or because a point of it is nearer than
-    /// that by all the length of the stretch. One no longer than `tol` can be past the end on one side only,
-    /// so a point of it that is tells its side. [`Side::Open`] where neither is found in [`STEPS`]
-    /// stretches, or where no number is left between the parameters of one.
+    /// within the allowance of the end: by the bounds of the two curves, or because a point of it is nearer
+    /// than that by the diameter of the box round the stretch. One whose box has no greater diameter
+    /// than the allowance can be past the end on one side only, so a point of it that is tells its side.
+    /// [`Side::Open`] where neither is found in [`STEPS`] stretches, or where no number is left between the
+    /// parameters of one.
     fn leaves(
         &self,
         way: &[(Piece<'_>, [f64; 2])],
@@ -554,25 +588,26 @@ impl<'a> Course<'a> {
                 }
                 stop.check()?;
                 budget.charge(1)?;
-                let long = {
+                let diameter = {
                     let over = piece.curve.enclose_over(a.min(b), a.max(b));
                     let [x, y, z] = [over.x, over.y, over.z].map(|i| i.hi - i.lo);
                     Vec3::new(x, y, z).length()
                 };
                 let mid = 0.5 * (a + b);
-                if long <= tol {
+                if diameter <= tol {
                     let mut all = Side::On;
                     let mut nearest = f64::INFINITY;
                     for t in [a, mid, b] {
-                        let (side, off) = self.reads(piece.at(t), tol, budget, stop)?;
+                        let (side, off) =
+                            self.reads(piece.at(t, budget, stop)?, tol, budget, stop)?;
                         all = all.with(side);
                         nearest = nearest.min(off);
                     }
                     if all != Side::On {
                         return Ok(all);
                     }
-                    // every point of the stretch is within its box's diameter of the one read
-                    if nearest + long <= tol {
+                    // every point of the stretch is within the diameter of its box of the one read
+                    if nearest + diameter <= tol {
                         continue;
                     }
                 }
@@ -649,7 +684,8 @@ impl<'a> Course<'a> {
                 continue;
             }
             for side in [Approach::Below, Approach::Above] {
-                all = all.with(piece.side((p, own), &foot, side, from <= to, tol));
+                let normal = piece.normal(foot.at, foot.point, side, budget, stop)?;
+                all = all.with(piece.side((p, own), (&foot, normal), side, from <= to, tol));
             }
         }
         Ok((all, nearest))
@@ -661,40 +697,54 @@ fn along([from, to]: [f64; 2], t: f64) -> f64 {
     if from <= to { t } else { -t }
 }
 
-/// The surface a point is on and its normal there, where it has one.
-type Own<'a> = Option<(&'a Surface, Vec3)>;
+/// The face a point is on and its normal there, where it has one.
+type Own<'a> = Option<(On<'a>, Vec3)>;
 
 impl<'a> Piece<'a> {
-    /// The point at `t`, and the blend's surface there.
-    fn at(&self, t: f64) -> (Point3, Own<'a>) {
-        let (surface, on) = self.on;
-        let normal = surface.normal(on.point(t), [Approach::Above; 2]);
-        (self.curve.point(t), normal.map(|n| (surface, n.as_vec())))
+    /// The point at `t`, and the face there.
+    fn at(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<(Point3, Own<'a>), GeomError> {
+        let p = self.curve.point(t);
+        let normal = self.normal(t, p, Approach::Above, budget, stop)?;
+        Ok((p, normal.map(|n| (self.on, n))))
+    }
+
+    /// The normal of the face at `t`, where the curve has the point `p`, read from the pieces `side` of it.
+    fn normal(
+        &self,
+        t: f64,
+        p: Point3,
+        side: Approach,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec3>, GeomError> {
+        Ok(match self.on {
+            On::Blend(surface, on) => {
+                let normal = surface.normal(on.point(t), [side; 2]);
+                normal.map(scx_num::vector3d::UnitVec3::as_vec)
+            }
+            On::Body(body, face) => crate::on_edge::outward_at(body, face, p, budget, stop)?,
+        })
     }
 
     /// The side of this piece, run by its parameter where `forward`, that `p` is on, read at `foot`
-    /// from the pieces `side` of it.
+    /// with the `normal` there from the pieces `side` of it.
     fn side(
         &self,
         (p, own): (Point3, Own<'_>),
-        foot: &Foot,
+        (foot, normal): (&Foot, Option<Vec3>),
         side: Approach,
         forward: bool,
         tol: f64,
     ) -> Side {
-        let (surface, on) = self.on;
-        let (Some(dir), Some(normal)) = (
-            self.curve.tangent_dir(foot.at, side),
-            surface.normal(on.point(foot.at), [side; 2]),
-        ) else {
+        let (Some(dir), Some(normal)) = (self.curve.tangent_dir(foot.at, side), normal) else {
             return Side::Open;
         };
-        let (dir, normal) = (dir.as_vec(), normal.as_vec());
+        let dir = dir.as_vec();
         let Some(left) = normal.cross(dir).normalized() else {
             return Side::Open;
         };
         // on the one surface, it must not turn away between the two
-        if let Some((_, there)) = own.filter(|(s, _)| *s == surface)
+        if let Some((_, there)) = own.filter(|(on, _)| on.one_as(&self.on))
             && there.dot(normal) < TURNED
         {
             return Side::Open;
@@ -732,7 +782,7 @@ mod tests {
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::{Plane, Surface};
 
-    use super::{Course, Piece, Side, crosses, one_section};
+    use super::{Course, On, Piece, Side, crosses, one_section};
 
     /// A stretch of a curve in the plane `z = 0`.
     type Flat<'a> = (&'a Curve, Extent1d);
@@ -770,7 +820,7 @@ mod tests {
     }
 
     fn flat<'a>((surface, on): &'a (Surface, Curve2), pieces: &[Flat<'a>]) -> Vec<Piece<'a>> {
-        let on = (surface, on);
+        let on = On::Blend(surface, on);
         let piece = |&(curve, over): &Flat<'a>| Piece { curve, over, on };
         pieces.iter().map(piece).collect()
     }
@@ -974,7 +1024,7 @@ mod tests {
             let line = [Piece {
                 curve: &long,
                 over: e(-2.0, 2.0),
-                on: (&face, &on),
+                on: On::Blend(&face, &on),
             }];
             let less = |by: f64| {
                 let mut xx = times(&x, &x);
@@ -988,7 +1038,7 @@ mod tests {
                 let turn = [Piece {
                     curve: &curve,
                     over: e(0.0, 1.0),
-                    on: (&face, &on),
+                    on: On::Blend(&face, &on),
                 }];
                 assert_eq!(cross(&turn, &line), want, "k {k}");
             }
@@ -1020,7 +1070,7 @@ mod tests {
             let line = [Piece {
                 curve: &long,
                 over: e(-1.02, 1.02),
-                on: (&face, &on),
+                on: On::Blend(&face, &on),
             }];
             let mut once = times(&x, &x);
             once[0] -= 1.0;
@@ -1036,7 +1086,7 @@ mod tests {
                 let turn = [Piece {
                     curve: &curve,
                     over: e(0.0, 1.0),
-                    on: (&face, &on),
+                    on: On::Blend(&face, &on),
                 }];
                 for tol in [1e-6, 5e-6] {
                     assert_eq!(cross_at(&turn, &line, tol), want, "c {c}, {tol:e}");

@@ -11,7 +11,7 @@ use scx_step::pmi::{
 
 /// A file of three faces: a position (#43) with Ⓜ, a Ø zone and datum A at Ⓜ, a flatness (#46)
 /// and a size (#50), all read whole.
-const TEXT: &str = "ISO-10303-21;
+pub(super) const TEXT: &str = "ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION((''),'2;1');
 FILE_NAME('','',(''),(''),'','','');
@@ -119,15 +119,9 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
         // else that a record holds).
         (modifiers, "((.LEAST_MATERIAL_REQUIREMENT.,.MAXIMUM_MATERIAL_REQUIREMENT.))POS", "",
             lost(43, Loss::Modifier(word("MAXIMUM_MATERIAL_REQUIREMENT")))),
-        // A unit that is no length, or whose sizes do not make its area.
+        // A length unit with no measure. Broken areas are covered in unit_areas.rs.
         (position, "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT($)POSITION_TOLERANCE()", "",
             lost(43, unit(None, None, None))),
-        (position, "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT(.CIRCULAR.,#7)\
-            GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT(#6)POSITION_TOLERANCE()", "",
-            lost(43, unit(Some(25.0), Some("CIRCULAR"), Some(12.0)))),
-        (position, "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT(.RECTANGULAR.,$)\
-            GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT(#6)POSITION_TOLERANCE()", "",
-            lost(43, unit(Some(25.0), Some("RECTANGULAR"), None))),
         (position, "POSITION_TOLERANCE()UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE($)", "",
             lost(43, Loss::Disposition { displacement_mm: None })),
         // An upper limit that is not above the value.

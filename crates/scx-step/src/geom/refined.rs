@@ -20,7 +20,7 @@ use scx_p21::{Exchange, Instance, Param};
 use super::Recognize;
 use crate::LocalSplineFault as Fault;
 use basis::{Axis, Grid};
-pub(crate) use locals::{Locals, surface_below};
+pub(crate) use locals::{Given, Locals, surface_below};
 
 mod basis;
 mod locals;

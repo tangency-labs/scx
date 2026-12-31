@@ -1824,7 +1824,7 @@ impl App {
                 let allowed = self
                     .side()
                     .and_then(|s| s.reach)
-                    .map_or_else(String::new, |r| format!(" ({r:.3e} mm)"));
+                    .map_or_else(String::new, |r| format!(" ({r:.3e} mm, rounded)"));
                 let apart = format!(
                     "edges farther from every edge of the other kernel's body than the two \
                      bodies' resolutions summed{allowed}, each kernel's on its own view. Hover \

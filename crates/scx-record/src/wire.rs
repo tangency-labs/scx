@@ -10,10 +10,14 @@
 //! empty), so a count larger than the input left is [`Truncated`](ReadCause::Truncated)
 //! before anything is allocated.
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::units::Resolution;
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::{SlotKind, Tag};
+
+/// The most items a read makes room for on a count's word alone.
+pub(crate) const ROOM: usize = 1024;
 
 /// The format version this crate writes, and the newest it reads (63 §7.2). Adding a record
 /// kind or a field is a new version (01 §7.4). Decoding that depends on the version is a
@@ -411,6 +415,8 @@ pub trait Source {
     fn line(&mut self);
     /// The record is over: refuse anything after it ([`ReadCause::Trailing`]).
     fn finish(self) -> Result<(), ReadError>;
+    /// The budget and the stop flag a value proved or fitted again on reading works within.
+    fn work(&mut self) -> (&mut Budget, &Stop);
 
     /// Read a top-level record's header: `magic`, then the version, refused when it is 0
     /// or newer than [`FORMAT_VERSION`], or one of [`UNKNOWN_VERSIONS`]. Returns the version, for the record's `match`.
@@ -461,7 +467,8 @@ pub trait Source {
         mut take: impl FnMut(&mut Self) -> Result<T, ReadError>,
     ) -> Result<Vec<T>, ReadError> {
         let n = self.count()?;
-        let mut out = Vec::with_capacity(n);
+        // an item is larger in memory than on the wire: room grows as items are read
+        let mut out = Vec::with_capacity(n.min(ROOM));
         for _ in 0..n {
             out.push(take(self)?);
         }
@@ -484,7 +491,7 @@ pub trait Source {
             return Err(ReadError::new(at, ReadCause::TooMany { count, limit }));
         }
         let total = count as usize;
-        let mut out = Vec::with_capacity(total.min(self.remaining()));
+        let mut out = Vec::with_capacity(total.min(ROOM));
         let mut after_gap = false;
         while out.len() < total {
             self.line();

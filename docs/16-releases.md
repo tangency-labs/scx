@@ -27,7 +27,7 @@ How scx's crates are published, and how a fix in scx reaches SolidCraft.
 
 ### Checks on the packages
 
-CI's `pack` job makes most of these checks on every merge gate and on `main` ([02 §8a](02-testing.md)), and keeps the packages with their checksums for 7 days, as the run's artifact `packages`. A green run without that artifact is no release: every version is on crates.io already, or, on `main`, a crate changed without a new version. The publisher needs the artifact of the exact commit, packs that commit again and uploads only when the checksums are the same.
+CI's `pack` job makes most of these checks on every merge gate and on `main` ([02 §8a](02-testing.md)), and keeps a release commit's packages with their checksums for 7 days, as the run's artifact `packages`. A release commit is one whose subject begins with "Release "; the packages of any other commit are checked but never kept, even when its version is not on crates.io yet. A green run without that artifact is no release: every version is on crates.io already, or the commit is no release commit. Between releases `main` carries the last release's version, and the next release commit ("Release X.Y.Z") raises it by the breaks since. The publisher needs the artifact of the exact commit, packs that commit again and uploads only when the checksums are the same.
 
 - `cargo package --list` holds only what belongs in the crate, with `LICENSE` and `NOTICE`.
 - `cargo publish --dry-run` passes, no path into the workspace is left in the packed manifest, and the crate is under crates.io's 10 MB limit.
@@ -48,8 +48,9 @@ CI's `pack` job makes most of these checks on every merge gate and on `main` ([0
 Every later scx release will read scx's own binary and text records written by published releases from format 37 onward, preserving their recorded meaning. If a documented safety limit prevents reading, or the meaning cannot be preserved, scx will refuse the record and name the reason. Dropping support for an old format is not such an exception.
 
 - Format 37 is what 0.1.0 wrote. The other way round there is no promise: an older version refuses a newer format.
+- Ids are part of the recorded meaning: a body reads back with the ids its regions, shells, faces, edges and vertices had, deleted slots included, whichever of these formats it was saved in. An id is only valid within that one body's record; it is not a name across edits ([01 §2.2](01-architecture.md#22-ids)).
 - One limit already applies: 0.1.0 could write surfaces nested 33 deep. Since 0.2.0 at most 32 are written and read, and such a record is refused as `TooDeep`.
-- A join that changes `FORMAT_VERSION` keeps a record of the new format in both encodings, with a test of the values it restores (`crates/scx-record/tests`), and says so in the release notes.
+- A join that changes `FORMAT_VERSION` keeps a record of the new format in both encodings, with a test of the values and the ids it restores (`crates/scx-record/tests`), and says so in the release notes.
 
 ### When
 

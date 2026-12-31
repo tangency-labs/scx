@@ -20,7 +20,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_make::MakeError;
-use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, loft};
+use scx_make::loft::{Loft, LoftError, LoftRefusal, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -83,7 +83,12 @@ impl Place {
 
 fn lofted(sections: &[Section]) -> Result<Brep, MakeError> {
     let cx = &mut PlainCx::new();
-    loft(sections, &Loft::new(), &mut cx.cx(&Document::default())).map(|m| m.body)
+    loft(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut cx.cx(&Document::default()),
+    )
+    .map(|m| m.body)
 }
 
 /// The loft of two sections of outlines `low` and `high`, the second centred `h` up and tilted

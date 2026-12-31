@@ -748,6 +748,8 @@ fn as_numbered(e: PatchError, order: &[Vec<usize>; 2]) -> PatchError {
             | PatchUnsupported::BallSide(_)
             | PatchUnsupported::ConeApex(_)
             | PatchUnsupported::AcrossOrder
+            | PatchUnsupported::HeldWeights { .. }
+            | PatchUnsupported::HeldSpeed { .. }
             | PatchUnsupported::CurvatureBothWays
             | PatchUnsupported::Rational(_)
             | PatchUnsupported::RationalAcross
@@ -1151,7 +1153,7 @@ pub(super) fn loft_curves_within(
         [true; 2],
         doc.resolution().zone().mm(),
     )?;
-    loft_face_of(surface, &strands, &v_at, cx, budget, stop)
+    loft_face_of(surface, &strands, &v_at, None, cx, budget, stop)
 }
 
 /// `surface`, a loft's skin through `strands`, with each side where every curve ends at one
@@ -1281,10 +1283,21 @@ pub(super) fn skin_surface(skin: &NurbsSurface<4>) -> Result<NurbsSurface<3>, Pa
 }
 
 /// The face of a loft's skin surface and each curve's proved bound from its iso-curve.
+///
+/// A curve is bounded between the nodes `(x, s)` of `placed`, the surface's parameter and the
+/// curve's, where a maker changed the curves before the skin and says where they went. Then
+/// nothing else holds the surface to the curves as given, so each has to be proved within the
+/// zone.
+///
+/// # Errors
+///
+/// [`PatchRefusal::PastTolerance`] where a curve of `placed` isn't.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn loft_face_of(
     surface: NurbsSurface<3>,
     strands: &[Strand],
     v_at: &[f64],
+    placed: Option<&[Vec<(f64, f64)>]>,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1292,20 +1305,22 @@ pub(super) fn loft_face_of(
     let doc = *cx.doc;
     let accuracy = target(doc)?;
     let mut curves = Vec::with_capacity(strands.len());
-    for (c, &v) in strands.iter().zip(v_at) {
-        let nodes: Vec<(f64, f64)> = (0..=LOFT_NODES)
-            .map(|i| i as f64 / LOFT_NODES as f64)
-            .map(|x| (x, x))
-            .collect();
-        curves.push(bound(
-            &surface,
-            c,
-            &nodes,
-            |x| [x, v],
-            accuracy,
-            budget,
-            stop,
-        )?);
+    let eighths: Vec<(f64, f64)> = (0..=LOFT_NODES)
+        .map(|i| i as f64 / LOFT_NODES as f64)
+        .map(|x| (x, x))
+        .collect();
+    for (k, (c, &v)) in strands.iter().zip(v_at).enumerate() {
+        let nodes = match placed {
+            Some(placed) => placed.get(k).ok_or(defect("a loft's nodes"))?,
+            None => &eighths,
+        };
+        let on = |x| [x, v];
+        let reached = bound(&surface, c, nodes, on, accuracy, budget, stop)?;
+        if placed.is_some() && !within(&[reached], accuracy.length().mm()) {
+            let refused = PatchRefusal::PastTolerance { bound: reached };
+            return Err(PatchError::Refused(refused));
+        }
+        curves.push(reached);
     }
     let domain = surface.domain();
     let made = face(&held(surface), &Bound::Box(domain), cx)?;
@@ -1319,7 +1334,7 @@ pub(super) fn loft_face_of(
 }
 
 /// Nodes a loft's curve is bounded between.
-const LOFT_NODES: usize = 8;
+pub(super) const LOFT_NODES: usize = 8;
 
 /// One curve of the network, turned so its crossings rise.
 #[derive(Clone)]

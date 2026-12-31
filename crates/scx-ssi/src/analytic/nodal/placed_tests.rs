@@ -15,10 +15,13 @@ use scx_surface::{Closed, Cylinder, Sphere, Surface};
 
 use crate::analytic::{
     Beyond, Intersection, IntersectionCurve, Places, Rims, ThinLens, asks_capture, intersect,
-    intersect_lens,
+    intersect_lens, touch_in_a_corner, touches_as_placed,
 };
 
 type Face = (Surface, Extent2d);
+
+/// A part of a cylinder: its angles and its heights.
+type Part = [[f64; 2]; 2];
 
 /// A place turned by a 3-4-5 and a 5-12-13 angle, `far` along each axis.
 fn place(far: f64) -> Frame {
@@ -617,4 +620,337 @@ fn the_capture_is_asked_for_only_where_it_can_decide() {
     assert!(!asks(&near, &bar(0.0, 0.0, Y, 5.0)));
     let f = Frame::new(Point3::new(0.0, 0.0, 1e5), Z, X).unwrap();
     assert!(!asks(&far, &ball(f, 10.0)));
+}
+
+/// A part of the cylinder of `r` about `f`'s axis: angles from its x, and lengths along it.
+fn rod(f: Frame, r: f64, [[a0, a1], [h0, h1]]: Part) -> Face {
+    let c = Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap();
+    let at = |u, v| c.from_step(Point2::new(u, v));
+    let e = over(at(a0, h0), at(a1, h1));
+    (Surface::Cylinder(c), e)
+}
+
+/// A post of `big` along `z` at the height `far` along `y`, and a bar of `r` along `x` that stands `gap` past its touch
+/// of the post's wall from inside, at the foot `(0, far - big, 0)`. Each is over the part given: angles from `x` and
+/// from `y`, and lengths along the axes.
+fn tee(
+    (far, gap): (f64, f64),
+    [big, r]: [f64; 2],
+    post_over: [[f64; 2]; 2],
+    bar_over: [[f64; 2]; 2],
+) -> [Face; 2] {
+    let at = |y: f64, z, x| Frame::new(Point3::new(0.0, y, 0.0), z, x).unwrap();
+    [
+        rod(at(far, Z, X), big, post_over),
+        rod(at(far - (big - r) - gap, X, Y), r, bar_over),
+    ]
+}
+
+/// A bar and a post stored a rounding off their touch may be read as touching by a cut where the touch is a corner
+/// of both parts, with one branch of the section or none running from it into both. Not where two do, nor all four,
+/// nor where the walls as stored cross too far beside the touch, nor for a gap past the places' rounding, nor where
+/// the numbers have the touch.
+#[test]
+fn a_touch_in_a_corner_is_told_from_one_the_section_runs_through() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    // Paid for only where the section is solved: never for a pair its axes tell.
+    let asks = |[a, b]: &[Face; 2]| {
+        let told = |a: &Face, b: &Face| {
+            let acc = [Accuracy::ZERO; 2];
+            let mut paid = 0;
+            let pay = || -> Result<(), ()> {
+                paid += 1;
+                Ok(())
+            };
+            let walls: [&[_]; 2] = [&[(&a.0, a.1)], &[(&b.0, b.1)]];
+            let yes = touch_in_a_corner(walls, acc, res, pay).unwrap().is_some();
+            let axes = touches_as_placed((&a.0, &a.1), (&b.0, &b.1), acc, res);
+            assert_eq!(paid > 0, axes);
+            assert!(axes || !yes);
+            let refused = touch_in_a_corner(walls, acc, res, || Err(()));
+            assert_eq!(refused, if axes { Err(()) } else { Ok(None) });
+            yes
+        };
+        let one = told(a, b);
+        assert_eq!(one, told(b, a));
+        one
+    };
+    let quarter = 0.25 * TAU;
+    // The post's wall past the touch; the bar's to one side of its line of contact, and to the other.
+    let (past, one_side, other) = (
+        [-quarter, 0.0],
+        [0.5 * TAU, 0.75 * TAU],
+        [quarter, 0.5 * TAU],
+    );
+    for size in [[8.0, 5.0], [8.0, 7.99]] {
+        let l = 3.0 * size[0];
+        let (long, back, on) = ([-l, l], [-l, 0.0], [0.0, l]);
+        // A unit in the last place of 1e5, either way: no more than 1.6e-5 beside the walls' crossing, and at
+        // eight 3.4e-5 or more.
+        let last = 1.0 / 68_719_476_736.0;
+        for gap in [last, -last] {
+            let ask = |post, bar| asks(&tee((1e5, gap), size, post, bar));
+            let what = format!("{size:?} {gap:e}");
+            assert!(ask([past, long], [one_side, back]), "none: {what}");
+            assert!(ask([past, long], [one_side, on]), "one: {what}");
+            assert!(ask([past, long], [other, on]), "the other: {what}");
+            let both = [quarter, 0.75 * TAU];
+            assert!(!ask([past, long], [both, on]), "two: {what}");
+            assert!(!ask([[0.0, TAU], long], [[0.0, TAU], long]), "four: {what}");
+        }
+        let part = |place| asks(&tee(place, size, [past, long], [one_side, back]));
+        assert!(!part((1e5, 8.0 * last)), "too far beside it: {size:?}");
+        assert!(!part((1e5, -8.0 * last)), "too far beside it: {size:?}");
+        assert!(!part((1e5, 1e-6)), "a real gap: {size:?}");
+        assert!(!part((0.0, 0.0)), "touching as stored: {size:?}");
+    }
+}
+
+/// The branches are counted over the whole of either wall: a wall divided through the touch, or a hair beside it,
+/// has one branch or none in each pair of its parts, and no pair of them is in a corner. Every pair of the parts is
+/// told alike, one that the touch is not on among them, and a face on another cylinder is no part of the wall.
+#[test]
+fn a_wall_divided_through_a_touch_is_counted_whole() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let (quarter, whole) = (0.25 * TAU, [[0.0, TAU], [-20.0, 20.0]]);
+    let size = [9.0, 4.0];
+    let last = 1.0 / 68_719_476_736.0;
+    for gap in [last, -last] {
+        let part = |post, bar| tee((1e5, gap), size, post, bar);
+        // Whether each pair of the walls' parts is told as in a corner: one answer.
+        let told = |posts: &[Part], bars: &[Part], more: &[Face]| {
+            let posts: Vec<Face> = (posts.iter()).map(|&p| part(p, whole)[0].clone()).collect();
+            let bars: Vec<Face> = (bars.iter()).map(|&p| part(whole, p)[1].clone()).collect();
+            // The part asked about first, then the others and `more`.
+            let list = |own: &[Face], at: usize| -> Vec<Face> {
+                let mut all = own.to_vec();
+                all.swap(0, at);
+                all.extend(more.iter().cloned());
+                all
+            };
+            let mut said = Vec::new();
+            for i in 0..posts.len() {
+                for j in 0..bars.len() {
+                    let (a, b) = (list(&posts, i), list(&bars, j));
+                    let a: Vec<_> = a.iter().map(|(s, e)| (s, *e)).collect();
+                    let b: Vec<_> = b.iter().map(|(s, e)| (s, *e)).collect();
+                    let acc = [Accuracy::ZERO; 2];
+                    for walls in [[&a[..], &b[..]], [&b[..], &a[..]]] {
+                        let touch =
+                            touch_in_a_corner(walls, acc, res, || Ok::<(), ()>(())).unwrap();
+                        if let Some(p) = touch {
+                            assert!(p.distance(Point3::new(0.0, 1e5 - 9.0, 0.0)) < 1e-5, "{p:?}");
+                        }
+                        said.push(touch.is_some());
+                    }
+                }
+            }
+            assert!(said.iter().all(|s| Some(s) == said.first()), "{said:?}");
+            said.first().copied().unwrap()
+        };
+        let (past, one_side, other) = (
+            [-quarter, 0.0],
+            [0.5 * TAU, 0.75 * TAU],
+            [quarter, 0.5 * TAU],
+        );
+        let (back, on) = ([-20.0, 0.0], [0.0, 20.0]);
+        let round = [0.0, TAU];
+        let halves = |at: f64| [[round, [-20.0, at]], [round, [at, 20.0]]];
+        for at in [0.0, 3e-6, -3e-6, 3e-5] {
+            assert!(!told(&halves(at), &halves(at), &[]), "{gap:e} at {at:e}");
+            assert!(!told(&halves(at), &halves(0.0), &[]), "{gap:e} at {at:e}");
+        }
+        assert!(!told(&halves(0.0), &[whole], &[]));
+        // One quadrant of the bar and the post's wall past the touch, the post divided or not.
+        let far = [[past, back], [past, on]];
+        assert!(told(&[[past, [-20.0, 20.0]]], &[[one_side, on]], &[]));
+        assert!(told(&far, &[[one_side, on]], &[]));
+        // Two quadrants of it, each a corner by itself.
+        assert!(!told(&far, &[[one_side, on], [other, on]], &[]));
+        // Other cylinders' faces are none of the wall's.
+        let others = tee((1e5 + 3.0, 0.0), [7.0, 2.0], whole, whole);
+        assert!(told(&far, &[[one_side, on]], &others));
+    }
+}
+
+/// Whether the first of `posts` and the first of `bars` are told as in a corner, with what it paid.
+fn told(posts: &[Face], bars: &[Face]) -> (bool, usize) {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let a: Vec<_> = posts.iter().map(|(s, e)| (s, *e)).collect();
+    let b: Vec<_> = bars.iter().map(|(s, e)| (s, *e)).collect();
+    let mut paid = 0;
+    let pay = || -> Result<(), ()> {
+        paid += 1;
+        Ok(())
+    };
+    let touch = touch_in_a_corner([&a, &b], [Accuracy::ZERO; 2], res, pay).unwrap();
+    (touch.is_some(), paid)
+}
+
+/// The one answer of every pair of the parts, each list told from each of its parts, forwards and backwards,
+/// and the walls either way round.
+fn one_answer(posts: &[Face], bars: &[Face]) -> bool {
+    let orders = |all: &[Face]| -> Vec<Vec<Face>> {
+        let turned = (0..all.len()).map(|i| {
+            let mut v = all.to_vec();
+            v.rotate_left(i);
+            v
+        });
+        turned
+            .flat_map(|v| {
+                let mut back = v.clone();
+                back.reverse();
+                [v, back]
+            })
+            .collect()
+    };
+    let mut said = Vec::new();
+    for a in orders(posts) {
+        for b in orders(bars) {
+            said.extend([told(&a, &b).0, told(&b, &a).0]);
+        }
+    }
+    assert!(said.iter().all(|s| Some(s) == said.first()), "{said:?}");
+    said[0]
+}
+
+/// Two parts of a post stored some last places apart: one may be near enough its touch with the bar and the other
+/// not. Every pair has to be, so the answer is the same whichever part is asked about first, in either list's order.
+/// It went by the first pair alone.
+#[test]
+fn parts_of_a_wall_some_last_places_apart_are_told_alike() {
+    let (quarter, last) = (0.25 * TAU, 1.0 / 68_719_476_736.0);
+    let past = [-quarter, 0.0];
+    let whole = [[0.0, TAU], [-20.0, 20.0]];
+    let bar_over = [[0.5 * TAU, 0.75 * TAU], [0.0, 20.0]];
+    let [_, bar] = tee((1e5, last), [9.0, 4.0], whole, bar_over);
+    let post = |n: f64, h| {
+        let f = Frame::new(Point3::new(0.0, 1e5 + n * last, 0.0), Z, X).unwrap();
+        rod(f, 9.0, [past, h])
+    };
+    for (n, corner) in [
+        (0.0, true),
+        (3.0, false),
+        (5.0, false),
+        (7.0, false),
+        (23.0, false),
+    ] {
+        let posts = [post(0.0, [-20.0, 0.0]), post(n, [0.0, 20.0])];
+        assert_eq!(
+            one_answer(&posts, std::slice::from_ref(&bar)),
+            corner,
+            "{n} last places"
+        );
+    }
+}
+
+/// Both walls divided, and a part of each some last places off the other. A pair may cross up to between three and four
+/// last places off its touch here. While each pair is within that there is one node, in every order of the lists and of
+/// the walls; and none in any order as soon as one pair is not, though that pair is away from the touch.
+#[test]
+fn both_walls_in_parts_give_one_node_in_every_order() {
+    let last = 1.0 / 68_719_476_736.0;
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let (past, one_side) = ([-0.25 * TAU, 0.0], [0.5 * TAU, 0.75 * TAU]);
+    for gap in [last, -last] {
+        for (j, corner) in [(0.0, true), (1.0, true), (2.0, false), (3.0, false)] {
+            // The post's far part and the bar's stand off the touch opposite ways, so the last pair stands farthest.
+            let post = |off: f64, h| {
+                tee((1e5 + off, gap), [9.0, 4.0], [past, h], [one_side; 2])[0].clone()
+            };
+            let bar = |off: f64, h| {
+                tee((1e5 - off, gap), [9.0, 4.0], [past; 2], [one_side, h])[1].clone()
+            };
+            let posts = [post(0.0, [-20.0, 4.0]), post(gap, [4.0, 20.0])];
+            let bars = [bar(0.0, [0.0, 7.0]), bar(j * gap, [7.0, 20.0])];
+            let mut nodes = Vec::new();
+            for turned in 0..8 {
+                let list = |all: &[Face; 2], back: bool| {
+                    let [a, b] = [0, 1].map(|i| all[usize::from(back) ^ i].clone());
+                    [a, b]
+                };
+                let (a, b) = (list(&posts, turned & 1 != 0), list(&bars, turned & 2 != 0));
+                let a = a.each_ref().map(|(s, e)| (s, *e));
+                let b = b.each_ref().map(|(s, e)| (s, *e));
+                let walls: [&[_]; 2] = if turned & 4 != 0 { [&b, &a] } else { [&a, &b] };
+                let pay = || Ok::<(), ()>(());
+                nodes.extend(touch_in_a_corner(walls, [Accuracy::ZERO; 2], res, pay).unwrap());
+            }
+            assert_eq!(nodes.len(), if corner { 8 } else { 0 }, "{gap:e}, {j}");
+            assert!(nodes.iter().all(|n| Some(n) == nodes.first()), "{nodes:?}");
+        }
+    }
+}
+
+/// Faces that are one cylinder to some of its parts and not to others: along the bar, where the touch stays a touch,
+/// a post's three parts stand a step apart each. Within the tolerance from first to last they are one wall. Past it
+/// the middle one is of both, and there is no telling, from any of them.
+#[test]
+fn a_wall_is_the_same_faces_from_each_of_its_parts() {
+    let (quarter, last) = (0.25 * TAU, 1.0 / 68_719_476_736.0);
+    let past = [-quarter, 0.0];
+    let whole = [[0.0, TAU], [-20.0, 20.0]];
+    let bar_over = [[0.5 * TAU, 0.75 * TAU], [0.0, 20.0]];
+    let [_, bar] = tee((1e5, last), [9.0, 4.0], whole, bar_over);
+    for (step, corner) in [(2e-6, true), (4e-6, true), (7e-6, false), (2.5e-5, true)] {
+        let posts = [(0.0, [-20.0, -5.0]), (1.0, [-5.0, 5.0]), (2.0, [5.0, 20.0])].map(|(n, h)| {
+            let f = Frame::new(Point3::new(n * step, 1e5, 0.0), Z, X).unwrap();
+            rod(f, 9.0, [past, h])
+        });
+        if step > 1e-5 {
+            // Three cylinders, told each by itself: the touch is on the middle one's part alone.
+            let held = [0, 1, 2].map(|i| {
+                let mut own = posts.to_vec();
+                own.swap(0, i);
+                told(&own, std::slice::from_ref(&bar)).0
+            });
+            assert_eq!(held, [false, corner, false], "{step:e}");
+        } else {
+            assert_eq!(
+                one_answer(&posts, std::slice::from_ref(&bar)),
+                corner,
+                "{step:e}"
+            );
+        }
+    }
+}
+
+/// What is paid grows with the faces looked at, and with the pairs of the walls' parts alone. A refusal to pay comes
+/// out as it is wherever it falls, among the faces that are no part of either wall too.
+#[test]
+fn a_corner_is_paid_for_face_by_face() {
+    let (quarter, last) = (0.25 * TAU, 1.0 / 68_719_476_736.0);
+    let over = [[-quarter, 0.0], [-20.0, 20.0]];
+    let bar_over = [[0.5 * TAU, 0.75 * TAU], [0.0, 20.0]];
+    let count = |n: usize| {
+        let [post, bar] = tee((1e5, last), [9.0, 4.0], over, bar_over);
+        let (mut posts, mut bars) = (vec![post], vec![bar]);
+        for i in 1..n {
+            let h = 25.0 + 2.0 * f64::from(u32::try_from(i).unwrap());
+            posts.push(tee((1e5, last), [9.0, 4.0], [over[0], [h, h + 1.0]], bar_over)[0].clone());
+            bars.push(tee((1e5 + h, last), [9.0, 4.0], over, bar_over)[1].clone());
+        }
+        let (yes, paid) = told(&posts, &bars);
+        assert!(yes, "{n}");
+        // The lists' faces three times over, then each post's part with the one bar twice.
+        assert_eq!(paid, 3 * 2 * n + 2 * n, "{n}");
+        (posts, bars, paid)
+    };
+    count(64);
+    let (posts, bars, paid) = count(16);
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let a: Vec<_> = posts.iter().map(|(s, e)| (s, *e)).collect();
+    let b: Vec<_> = bars.iter().map(|(s, e)| (s, *e)).collect();
+    for grant in 0..=paid {
+        let mut left = grant;
+        let pay = || {
+            left = left.checked_sub(1).ok_or(())?;
+            Ok(())
+        };
+        let got = touch_in_a_corner([&a, &b], [Accuracy::ZERO; 2], res, pay);
+        assert_eq!(
+            got.map(|t| t.is_some()),
+            if grant < paid { Err(()) } else { Ok(true) }
+        );
+    }
 }

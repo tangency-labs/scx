@@ -247,7 +247,7 @@ pub(super) fn upper(u: Use<'_>, limit: f64, budget: &mut Budget, stop: &Stop) ->
         return None;
     }
     stop.check().ok()?;
-    let mut trial = Budget::new(grant);
+    let mut trial = budget.part(grant);
     let answer = match (curve, u.face().surface()) {
         (Curve::Nurbs(c), Surface::Nurbs(w)) => {
             straight::upper(w, c, u.geom(), limit, &mut trial, stop)

@@ -24,6 +24,7 @@ use scx_check::{Class, Scope};
 use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -175,6 +176,35 @@ fn a_shell_moves_a_balls_rim_past_its_poles() {
             let what = format!("{op:?} at {s}, open {open}");
             shells_to(&b, open, w, want(op, s, w, open), &what);
         }
+    }
+}
+
+/// Such a shell on every budget up to the least it is built on. The first try is refused at the ball's poles, and
+/// the one that builds comes after it: where the budget ends in that one, it is told, and not the first refusal.
+#[test]
+fn a_ball_on_the_side_short_of_budget_says_so() {
+    for (op, s) in [(BooleanOp::Union, 0.0), (BooleanOp::Subtract, -0.5)] {
+        let b = part(op, on_y(s));
+        let (doc, mut limit, mut wrong) = (Document::default(), 0, Vec::new());
+        let body = loop {
+            let mut short = PlainCx::with_budget(limit);
+            match shell(&b, &[], mm(-1.0), Join::Extend, &mut short.cx(&doc)) {
+                Ok(done) => break done.body,
+                Err(e) if e.kind() == ErrorKind::Exhausted => {}
+                Err(e) => wrong.push((limit, e)),
+            }
+            limit += 1;
+            assert!(limit < 2_000);
+        };
+        let (first, last) = (wrong.first(), wrong.last());
+        assert!(
+            wrong.is_empty(),
+            "{op:?}: {} of {limit}, {first:?} to {last:?}",
+            wrong.len()
+        );
+        assert!(limit > 50, "{limit}");
+        let (got, want) = (vol(&body), want(op, s, 1.0, false));
+        assert!((got - want).abs() < 1e-9 * want, "{op:?}: {got} {want}");
     }
 }
 

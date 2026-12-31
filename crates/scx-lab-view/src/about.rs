@@ -416,8 +416,18 @@ pub fn node_label(case: &Case, i: usize) -> String {
                 )
             };
             let swell = if l.limited { ", swell limited" } else { "" };
+            let rules = if l.saved {
+                ", by a saved loft's rules"
+            } else {
+                ""
+            };
+            let mut between = String::new();
+            for (_, p) in &l.through {
+                between += " through ";
+                between += &profile_about(p);
+            }
             format!(
-                "loft {} to {}{ends}{swell}",
+                "loft {}{between} to {}{ends}{swell}{rules}",
                 profile_about(a),
                 profile_about(b)
             )

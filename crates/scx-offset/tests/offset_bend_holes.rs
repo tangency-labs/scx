@@ -24,8 +24,8 @@ use scx_offset::{BlendWhy, HoleWhy, Join, OffsetError, OffsetUnsupported, offset
 use scx_planar::{Region, Segment, Sense};
 
 use crate::sc_b12::{
-    block, counts, cut, cylinder, extrude_xy, face_at, fillet, frame, mm, offset_at, p2, polygon,
-    rel, union, vol, with_cx,
+    block, counts, cut, cylinder, extrude_in, extrude_xy, face_at, fillet, frame, mm, offset_at,
+    p2, polygon, rel, solid_shells, union, vol, with_cx,
 };
 
 /// How wide the sheets are.
@@ -467,10 +467,7 @@ fn a_net_bore_is_read_as_a_cylinder_only_where_geometry_is_promoted() {
 #[test]
 fn a_hollow_in_the_drills_way_refuses_the_move() {
     // from the sheet's side, under the moved top, up and over
-    let foot = block([45.0, -2.0, 0.5], [2.0, 2.0, 1.5]);
-    let post = block([45.0, -2.0, 0.5], [2.0, 1.0, 3.6]);
-    let over = block([45.0, -2.0, 3.7], [10.8, 23.0, 0.4]);
-    let bridge = union(&union(&foot, &post), &over);
+    let bridge = bridge_over_the_hole(3.7, 0.4);
     let bridge = cut(&bridge, &block([54.55, 19.95, 3.85], [0.1; 3]));
     let b = union(&cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 0.8)), &bridge);
     let wall = face_at(&b, [53.8, 20.0, 1.5]);
@@ -584,5 +581,106 @@ fn a_loose_sheet_is_not_drilled_away() {
                 Err(e) => panic!("{at:?} {proofs:?}: {e:?}"),
             }
         }
+    }
+}
+
+/// A bridge of the sheet's solid from its near side up and over the hole, its underside at `z`,
+/// `t` thick.
+fn bridge_over_the_hole(z: f64, t: f64) -> Brep {
+    let foot = block([45.0, -2.0, 0.5], [2.0, 2.0, 1.5]);
+    let post = block([45.0, -2.0, 0.5], [2.0, 1.0, z + t - 0.5]);
+    let over = block([45.0, -2.0, z], [10.8, 23.0, t]);
+    union(&union(&foot, &post), &over)
+}
+
+/// A strip of the section `pts` (x, z) from y = 15 to 25.
+fn strip(pts: &[[f64; 2]]) -> Brep {
+    let f = frame([0.0, 25.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    extrude_in(&f, polygon(pts), Vec::new(), 0.0, 10.0)
+}
+
+/// A strip `t` thick that comes out of the sheet's top at x = 45 and rises by `slope` over the hole.
+fn ramp_over_the_hole(slope: f64, t: f64) -> Brep {
+    let z = |x: f64| 3.0 + slope * (x - 45.0);
+    let low = 45.0 - 2.0 / slope;
+    strip(&[
+        [low, z(low)],
+        [55.9, z(55.9)],
+        [55.9, z(55.9) + t],
+        [low, z(low) + t],
+    ])
+}
+
+/// The drill, run on past the bend, would open a second wall of the same solid: the move is refused
+/// and the hole named. A bridge from the sheet's side, over the hole or under it, is told by its
+/// faces, none of them beside the hole's mouths, and by its walls being a second piece; a ramp out of
+/// the top, on faces beside a mouth, by its walls alone; and the top of a low flange, which the
+/// bore breaks out of as the flange's inside moves out over the hole, by that face alone: the walls
+/// are one piece.
+#[test]
+fn a_second_wall_in_the_drills_way_refuses_the_move() {
+    let drilled = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 0.8));
+    let under = union(
+        &union(
+            &block([45.0, -2.0, 1.0], [2.0, 2.0, 1.0]),
+            &block([45.0, -2.0, -0.9], [2.0, 1.0, 2.9]),
+        ),
+        &block([45.0, -2.0, -0.9], [10.8, 23.0, 0.2]),
+    );
+    let low = cut(
+        &bent(3.0, 3.0),
+        &block([50.0, -1.0, 6.6], [20.0, 60.0, 30.0]),
+    );
+    let (top, hole) = (([10.0, 25.0, 3.0], -0.6), [53.8, 20.0, 1.5]);
+    let mut wrong = Vec::new();
+    for (name, b, ask, hole) in [
+        (
+            "bridge",
+            union(&drilled, &bridge_over_the_hole(3.7, 0.2)),
+            top,
+            hole,
+        ),
+        ("bridge under", union(&drilled, &under), top, hole),
+        (
+            "ramp",
+            union(&drilled, &ramp_over_the_hole(0.1, 0.15)),
+            top,
+            hole,
+        ),
+        (
+            "low flange",
+            cut(&low, &bore([55.6, 20.0], 1.2)),
+            ([57.0, 25.0, 6.3], 1.0),
+            [54.4, 20.0, 1.5],
+        ),
+    ] {
+        assert_eq!(solid_shells(&b), 1, "{name}");
+        let wall = face_at(&b, hole);
+        let made = offset_at(&b, &[ask]);
+        if !matches!(
+            &made,
+            Err(OffsetError::Unsupported(OffsetUnsupported::Hole { faces, why: HoleWhy::SecondWall }))
+                if *faces == [wall]
+        ) {
+            wrong.push(format!("{name}: {:?}", made.map(|m| vol(&m) - vol(&b))));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A bridge and a ramp out of the drill's reach, which ends 4.75 up: the hole is drilled in the sheet
+/// alone.
+#[test]
+fn a_second_wall_past_the_drills_reach_stays_whole() {
+    let drilled = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 0.8));
+    let (at, d) = ([10.0, 25.0, 3.0], -0.6);
+    // the top lowered by 0.6 lays 0.6 / 0.4 more of the ramp's length bare, 0.3 thick and 10 wide
+    for (name, over, more) in [
+        ("bridge", bridge_over_the_hole(5.0, 0.4), 0.0),
+        ("ramp", ramp_over_the_hole(0.4, 0.3), 4.5),
+    ] {
+        let b = union(&drilled, &over);
+        let want = vol(&b) + (WIDTH * 57.0 - PI * 0.64) * d + more;
+        assert_eq!(moved(&b, at, d, want), None, "{name}");
     }
 }

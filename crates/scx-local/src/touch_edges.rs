@@ -84,7 +84,7 @@ fn paid<T>(
 
 /// The entities of `body` and the uses of its loops, paid for as they are counted: what an edit of
 /// it, the sorting of its shells or its finish may read.
-fn whole(body: &Brep, pay: &mut Pay<'_>) -> Result<usize, LocalError> {
+pub(crate) fn whole(body: &Brep, pay: &mut Pay<'_>) -> Result<usize, LocalError> {
     let mut n = body.edges().len() + body.vertices().len();
     pay(1)?;
     for block in blocks(body.face_slots()) {
@@ -101,7 +101,7 @@ const BLOCK: usize = 256;
 
 /// The slots of a table in blocks of [`BLOCK`], each to be paid for before it is read: a slot left empty
 /// is read as any other, and a body may have many more of them than entities.
-fn blocks(slots: usize) -> impl Iterator<Item = Range<u32>> {
+pub(crate) fn blocks(slots: usize) -> impl Iterator<Item = Range<u32>> {
     let end = u32::try_from(slots).unwrap_or(u32::MAX);
     let block = move |from: u32| from..end.min(from.saturating_add(BLOCK as u32));
     (0..end).step_by(BLOCK).map(block)

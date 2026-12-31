@@ -1423,7 +1423,7 @@ mod tests {
             )
         };
         let sections = [square(0.0, 0.0), square(45.0, 100.0)];
-        let how = scx_make::loft::Loft::new();
+        let how = scx_make::loft::Loft::new(scx_make::loft::LoftRules::as_saved());
         let b = with_sample(|cx| scx_make::loft::loft(&sections, &how, cx).unwrap().body);
         let ball = with_sample(|cx| scx_make::sphere(&at([0.0, 0.0, 50.0]), mm(55.0), cx))
             .unwrap()

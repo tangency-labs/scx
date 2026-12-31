@@ -23,6 +23,7 @@ use scx_local::{
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
@@ -909,6 +910,61 @@ fn a_nurbs_cylinder_wall_offset_is_the_cylinder_of_the_larger_radius() {
     assert_eq!(class(&done.body), Class::Solid);
 }
 
+/// A flat net, a net round and a revolved spline wall moved on every budget up to the first that is enough: each
+/// below it says that it ran out, in the fit of the moved wall too, and none that the wall has no offset.
+#[test]
+fn a_curved_wall_moved_short_of_budget_says_so() {
+    let (c, h) = (cube(), half_cylinder());
+    let round = h.faces.walls[0][1];
+    let (parabola, wall) = revolved_parabola();
+    for (what, b, face, d) in [
+        (
+            "flat",
+            with_nurbs_image(&c.body, c.faces.top),
+            c.faces.top,
+            2.0,
+        ),
+        ("round", with_nurbs_image(&h.body, round), round, 0.5),
+        ("parabola", parabola, wall, 0.25),
+    ] {
+        let (doc, mut limit, mut wrong) = (doc(), 0, Vec::new());
+        let made = loop {
+            let mut short = PlainCx::with_budget(limit);
+            match move_faces(&b, &[face], Motion::Offset(mm(d)), &mut short.cx(&doc)) {
+                Ok(done) => break done.body,
+                Err(e) if e.kind() == ErrorKind::Exhausted => {}
+                Err(e) => wrong.push((limit, e)),
+            }
+            limit += 1 + limit / 25;
+            assert!(limit < 10_000_000, "{what}");
+        };
+        let (first, last) = (wrong.first(), wrong.last());
+        assert!(
+            wrong.is_empty(),
+            "{what}: {} below {limit}, {first:?} to {last:?}",
+            wrong.len()
+        );
+        let ample = mv(&b, &[face], Motion::Offset(mm(d))).unwrap().body;
+        assert_eq!(vol(&made).to_bits(), vol(&ample).to_bits(), "{what}");
+    }
+}
+
+/// A move stopped while the wall is fitted is stopped, on a net and on a revolution.
+#[test]
+fn a_curved_wall_moved_and_stopped_says_so() {
+    let h = half_cylinder();
+    let round = h.faces.walls[0][1];
+    let (parabola, wall) = revolved_parabola();
+    for (b, face) in [(with_nurbs_image(&h.body, round), round), (parabola, wall)] {
+        let (doc, stop) = (doc(), Stop::new());
+        stop.set();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx_stopping(&doc, &stop);
+        let stopped = move_faces(&b, &[face], Motion::Offset(mm(0.25)), cx);
+        assert_eq!(stopped.unwrap_err(), LocalError::Stopped);
+    }
+}
+
 /// The half cylinder of height `h` with its round the NURBS wall over `v` in `[-1, 3]` with a
 /// knot at `v = 0`, where the lower cap runs: of radius 1 above it and `1 + a v^2` below.
 /// Where `a` is not 0 the knot is a joint, at which the second derivative steps.
@@ -1727,8 +1783,9 @@ fn a_short_seam_follows_both_ends_of_an_oblique_cylinder() {
 /// common turn must still fit its budget on planar and curved stock.
 #[test]
 fn the_parallel_ends_use_the_replacement_budget() {
+    use scx_base::error::ErrorKind;
     use scx_local::{LocalCause, MoveUnsupported};
-    let check = |b: &Brep, ids: [FaceId; 2], work: u64| {
+    let check = |b: &Brep, ids: [FaceId; 2], work: u64, initial: f64| {
         let d = doc();
         let point = Point3::new(5., 5., 5.);
         let axis = unit(1., -2., 0.);
@@ -1740,15 +1797,46 @@ fn the_parallel_ends_use_the_replacement_budget() {
                 angle,
                 shift: Vec3::new(0., 0., 0.),
             };
-            let run = |op, limit| move_faces(b, &ids, op, &mut PlainCx::with_budget(limit).cx(&d));
-            assert_eq!(run(general, work).unwrap().report.work, work);
-            assert_eq!(run(by, work).unwrap().report.work, work);
-            assert!(matches!(
-                run(by, work - 1),
-                Err(LocalError::Unsupported(LocalCause::Move(
-                    MoveUnsupported::CarryExhausted | MoveUnsupported::TangencyUndecided { .. }
-                )))
-            ));
+            let ordinary = move_faces(b, &ids, general, &mut PlainCx::with_budget(work).cx(&d));
+            assert_eq!(ordinary.unwrap().report.work, work);
+            let mut exact = PlainCx::with_budget(work);
+            let done = move_faces(b, &ids, by, &mut exact.cx(&d)).unwrap();
+            assert_eq!(done.report.work, work);
+            assert_eq!(exact.charged(), work);
+            // The distance along each ruling grows by the reciprocal of the cosine.
+            close(vol(&done.body), initial / scx_num::fmath::cos(angle));
+            let full =
+                with_cx(|cx| scx_check::check(&done.body, cx, scx_check::Scope::Full)).unwrap();
+            assert!(full.is_clean(), "{full:?}");
+
+            let mut pc = PlainCx::new();
+            let mut cx = pc.cx(&d);
+            let mut budget = Budget::new(work - 1);
+            let err = cx
+                .metered(&mut budget, |cx| move_faces(b, &ids, by, cx))
+                .unwrap_err();
+            // The cylinder's two circular rims already need four units to check tangency.
+            if work == 4 {
+                assert!(matches!(
+                    err,
+                    LocalError::Unsupported(LocalCause::Move(
+                        MoveUnsupported::TangencyUndecided { .. }
+                    ))
+                ));
+            } else {
+                assert_eq!(err, LocalError::from(MoveUnsupported::CarryExhausted));
+                assert_eq!(err.kind(), ErrorKind::Exhausted);
+                assert!(err.spent());
+                assert_eq!(budget.used(), work);
+                assert_eq!(cx.scratch.unreported(), work);
+                // The budget of the turn and that of the move around it.
+                assert_eq!(cx.scratch.overruns(), 2);
+            }
+            for limit in 0..work {
+                let short = move_faces(b, &ids, by, &mut PlainCx::with_budget(limit).cx(&d));
+                let short = short.unwrap_err();
+                assert_eq!(short.kind(), ErrorKind::Exhausted, "{limit}: {short:?}");
+            }
             let mut pc = PlainCx::with_budget(work);
             let mut cx = pc.cx(&d);
             cx.stop.set();
@@ -1759,11 +1847,16 @@ fn the_parallel_ends_use_the_replacement_budget() {
         }
     };
     let m = cube();
-    check(&m.body, [m.faces.bottom, m.faces.top], 16);
+    check(&m.body, [m.faces.bottom, m.faces.top], 16, 1000.);
     let m = cylinder();
-    check(&m.body, [m.faces.bottom, m.faces.top], 4);
+    check(&m.body, [m.faces.bottom, m.faces.top], 4, 250. * PI);
     let m = two_holes();
-    check(&m.body, [m.faces.start, m.faces.end], 24);
+    check(
+        &m.body,
+        [m.faces.start, m.faces.end],
+        24,
+        8. * (1200. - 18. * PI),
+    );
 }
 
 /// Carrying the end planes must not accept a reversed solid made by

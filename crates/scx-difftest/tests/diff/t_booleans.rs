@@ -193,6 +193,18 @@ fn true_volume(name: &str, recorded: f64) -> f64 {
     *v
 }
 
+/// Cases that expect a refusal and say the sliver itself would be right too: its volume, and the
+/// relative error the integral and scx's own section curve leave it.
+///
+/// `38456-ball-in-a-coil-that-touches-it-shared`: the depth of the coil's recorded wall inside
+/// the ball (1.85e-5 at most, more than the resolution), integrated over the wall on grids of
+/// 161 and 321 points a side: 4.00933e-9 and 4.00927e-9.
+const SLIVERS: [(&str, f64, f64); 1] = [(
+    "38456-ball-in-a-coil-that-touches-it-shared",
+    4.0093e-9,
+    0.02,
+)];
+
 /// The relative accuracy both sides' volumes and areas are asked for.
 const ACCURACY: f64 = 1e-8;
 /// The relative difference of scx's volume and area from the pin's that still counts as the
@@ -621,6 +633,8 @@ fn calls_in(paths: Vec<PathBuf>, wanted: impl Fn(&str) -> bool) -> Vec<Call> {
                 }
                 _ => None,
             };
+            let sliver = SLIVERS.iter().find(|c| refusal_expected && c.0 == name);
+            let truth = truth.or_else(|| sliver.map(|c| (c.1, serde_json::json!({ "rel": c.2 }))));
             out.push(Call {
                 key,
                 op,

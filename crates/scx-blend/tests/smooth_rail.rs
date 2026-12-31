@@ -104,7 +104,7 @@ fn tapered(eps: f64) -> Brep {
     };
     let sections = [section(0.0, 1.0), section(10.0, 1.0 - eps)];
     under(Proofs::Prove, |cx| {
-        scx_make::loft::loft_piecewise(&sections, cx)
+        scx_make::loft::loft_piecewise(&sections, scx_make::loft::LoftRules::as_saved(), cx)
     })
     .unwrap()
     .body

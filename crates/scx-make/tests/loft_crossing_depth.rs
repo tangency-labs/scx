@@ -17,7 +17,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, Located, Locus};
 use scx_check::{Class, Scope};
 use scx_make::MakeError;
-use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, SectionPoint, loft};
+use scx_make::loft::{Loft, LoftError, LoftRefusal, LoftRules, Section, SectionPoint, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -67,7 +67,12 @@ fn section(z: f64, y: f64, e: f64, first: usize, mirrored: bool) -> Section {
 
 fn lofted(sections: &[Section]) -> Result<Brep, MakeError> {
     let doc = Document::default();
-    loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).map(|m| m.body)
+    loft(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map(|m| m.body)
 }
 
 /// The area under the curved side, from y = 0 down to it, over x from 0 to 10, and the rest.
@@ -173,7 +178,8 @@ fn a_fold_whose_middle_stands_still_is_found() {
             let fraction = 0.0;
             vec![SectionPoint { segment, fraction }; 2]
         };
-        let how = Loft::new().with_connectors([0, 2, 3, 4, 5].map(corner).to_vec());
+        let how =
+            Loft::new(LoftRules::as_saved()).with_connectors([0, 2, 3, 4, 5].map(corner).to_vec());
         let doc = Document::default();
         let got = loft(&sections, &how, &mut PlainCx::new().cx(&doc));
         let got = got.map(|m| m.body.faces().count());
@@ -235,7 +241,8 @@ fn in_halves(b: f64, powers: [usize; 2], swapped: bool) -> Result<Brep, MakeErro
         let fraction = 0.0;
         vec![SectionPoint { segment, fraction }; 2]
     };
-    let how = Loft::new().with_connectors([0, 2, 3, 4, 5].map(corner).to_vec());
+    let how =
+        Loft::new(LoftRules::as_saved()).with_connectors([0, 2, 3, 4, 5].map(corner).to_vec());
     let doc = Document::default();
     loft(&sections, &how, &mut PlainCx::new().cx(&doc)).map(|m| m.body)
 }
@@ -418,7 +425,8 @@ fn folded_twice(x: [f64; 6], parted: bool) -> Result<Brep, MakeError> {
         let fraction = 0.0;
         vec![SectionPoint { segment, fraction }; 2]
     };
-    let how = Loft::new().with_connectors((0..5 + usize::from(parted)).map(corner).collect());
+    let how = Loft::new(LoftRules::as_saved())
+        .with_connectors((0..5 + usize::from(parted)).map(corner).collect());
     let doc = Document::default();
     loft(&sections, &how, &mut PlainCx::new().cx(&doc)).map(|m| m.body)
 }
@@ -498,7 +506,7 @@ fn between(frames: [Frame; 2], b: f64, k: f64) -> Result<Brep, MakeError> {
         let fraction = 0.0;
         vec![SectionPoint { segment, fraction }; 2]
     };
-    let how = Loft::new().with_connectors((0..5).map(corner).collect());
+    let how = Loft::new(LoftRules::as_saved()).with_connectors((0..5).map(corner).collect());
     let doc = Document::default();
     loft(&sections, &how, &mut PlainCx::new().cx(&doc)).map(|m| m.body)
 }

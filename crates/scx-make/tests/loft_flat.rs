@@ -17,7 +17,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, LoftEnd, Section, loft};
+use scx_make::loft::{Loft, LoftEnd, LoftRules, Section, loft};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -94,7 +94,7 @@ fn a_frustum_loft_has_plane_walls() {
     let m = lofted(
         Section::new(level_y(0.0), square(12.0, 0.0, 0.0)),
         Section::new(level_y(40.0), square(6.0, 0.0, 0.0)),
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     valid(&m.body);
     assert_eq!(m.body.faces().count(), 6);
@@ -109,7 +109,7 @@ fn an_oblique_prism_loft_has_plane_walls() {
     let m = lofted(
         Section::new(level_y(0.0), square(5.0, 0.0, 0.0)),
         Section::new(level_y(8.0), square(5.0, 6.0, 0.0)),
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     valid(&m.body);
     assert_eq!(planes(&m.body), 6);
@@ -121,13 +121,13 @@ fn a_turned_top_or_a_square_end_keeps_the_skin() {
     let turned = lofted(
         Section::new(level_y(0.0), square(5.0, 0.0, 0.0)),
         Section::new(level_y(8.0), square(5.0, 0.0, 0.2)),
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     assert_eq!(planes(&turned.body), 2, "twisted walls are not flat");
     let square_end = lofted(
         Section::new(level_y(0.0), square(5.0, 0.0, 0.0)),
         Section::new(level_y(8.0), square(3.0, 0.0, 0.0)),
-        &Loft::new().with_ends(
+        &Loft::new(LoftRules::as_saved()).with_ends(
             LoftEnd::Square {
                 weight: 1.0,
                 order: 1,
@@ -144,12 +144,12 @@ fn the_hollow_reducer_is_the_frustums_difference() {
     let outer = lofted(
         Section::new(level_y(0.0), square(12.0, 0.0, 0.0)),
         Section::new(level_y(40.0), square(6.0, 0.0, 0.0)),
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     let hole = lofted(
         Section::new(level_y(-1.0), square(10.15, 0.0, 0.0)),
         Section::new(level_y(41.0), square(3.85, 0.0, 0.0)),
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
     );
     let doc = Document::default();
     let mut scratch = Scratch::new();
@@ -223,7 +223,7 @@ fn between(
             Section::new(level_y(0.0), outline(a)),
             Section::new(level_y(TALL), outline(b)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .map_err(|e| format!("{e:?}"))

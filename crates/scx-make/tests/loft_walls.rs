@@ -28,7 +28,7 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, FaceSide};
 use scx_make::Made;
 use scx_make::MakeError;
-use scx_make::loft::{Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft};
+use scx_make::loft::{Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, Section, loft};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -84,7 +84,7 @@ fn d_shape(k: f64) -> Vec<Segment> {
 fn made(sections: &[Section]) -> Made<LoftFaces> {
     loft(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
@@ -332,7 +332,7 @@ fn a_square_end_with_no_side_to_leave_to_is_refused() {
                 Section::new(level(0.0), square(5.0, true)),
                 Section::new(level(dz), square(5.0, true)),
             ],
-            &Loft::new().with_ends(
+            &Loft::new(LoftRules::as_saved()).with_ends(
                 LoftEnd::Square {
                     weight: 1.0,
                     order: 1,
@@ -381,7 +381,7 @@ fn a_loft_returning_to_its_start_plane_has_two_outward_downward_caps() {
     let back = [up.clone(), Section::new(level(10.0), square(3.0, true)), up];
     let e = loft(
         &back,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .err();

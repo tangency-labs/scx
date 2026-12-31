@@ -205,8 +205,7 @@ fn round(work: &mut Work<'_, '_>, f: FaceId) -> Result<Option<Round>, LocalError
             let Some(zone) = Accuracy::new(work.res.zone()) else {
                 return Ok(None);
             };
-            let found = recognize(surface, &over, zone, work.budget, work.stop)
-                .map_err(LocalDefect::Surface)?
+            let found = recognize(surface, &over, zone, work.budget, work.stop)?
                 .filter(|r| r.side_holds(over, || face.uv_enclosure()));
             match found.map(|r| r.surface) {
                 Some(Surface::Sphere(s)) => (s, over),

@@ -13,7 +13,7 @@
 
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -49,7 +49,7 @@ fn lofted(o: (f64, f64)) -> Vec<Point3> {
     ];
     let made = loft(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap_or_else(|e| panic!("{o:?}: refused {e:?}"));

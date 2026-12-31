@@ -23,9 +23,9 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_make::loft::{
-    Connector, Guides, Loft, LoftError, LoftFaces, LoftRefusal, RailNode, Section, SectionPoint,
-    Spiral, Wire, WireAt, loft, loft_connectors, loft_guided, loft_open, loft_rails, loft_spirals,
-    open_connectors,
+    Connector, Guides, Loft, LoftError, LoftFaces, LoftRefusal, LoftRules, RailNode, Section,
+    SectionPoint, Spiral, Wire, WireAt, loft, loft_connectors, loft_guided, loft_open, loft_rails,
+    loft_spirals, open_connectors,
 };
 use scx_make::{Made, MakeError, RailFit};
 use scx_mass::{RelAccuracy, area, volume};
@@ -102,7 +102,7 @@ fn places(sections: &[Section], shown: &[Connector]) -> Vec<Vec<Q>> {
 }
 
 fn how(connectors: &[Vec<SectionPoint>]) -> Loft {
-    Loft::new().with_connectors(connectors.to_vec())
+    Loft::new(LoftRules::as_saved()).with_connectors(connectors.to_vec())
 }
 
 fn shown(sections: &[Section], connectors: &[Vec<SectionPoint>]) -> Vec<Connector> {
@@ -208,7 +208,7 @@ fn without_connectors_the_edges_shown_are_the_matchs() {
     }
     let plain = loft(
         &given,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -362,7 +362,7 @@ fn a_rail_turns_a_circles_breaks_without_cutting() {
         let cx = &mut PlainCx::new();
         let edges = loft_connectors(
             sections,
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             rails,
             &mut cx.cx(&Document::default()),
         );
@@ -397,7 +397,7 @@ fn a_rail_turns_a_circles_breaks_without_cutting() {
     assert!(close(&now, &edges(&given(false), rails)));
     let m = loft_rails(
         &given(true),
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         rails,
         RailFit::Scale,
         Accuracy::new(Length::from_mm(1e-3)).unwrap(),
@@ -937,7 +937,7 @@ fn a_guided_loft_has_the_walls_its_connectors_make_and_is_the_frustum() {
     // Without the connector it is four walls, and the same body.
     let alone = loft_guided(
         &given,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &guide,
         tol,
         &mut PlainCx::new().cx(&Document::default()),

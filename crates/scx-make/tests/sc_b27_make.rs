@@ -19,7 +19,7 @@ use core::f64::consts::PI;
 
 use scx_brep::Brep;
 use scx_brep::op::{PlainCx, Scratch};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Screw, ScrewAxis, Span, screw};
 use scx_mass::{RelAccuracy, area, edge_length};
 use scx_num::budget::{Budget, Stop};
@@ -370,7 +370,7 @@ fn twisted_ruled_faces_are_meshed_to_the_chord_tolerance() {
             ccw(&top),
         ),
     ];
-    let b = with_cx(|cx| loft(&sections, &Loft::new(), cx))
+    let b = with_cx(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx))
         .unwrap_or_else(|e| panic!("loft: {e:?}"))
         .body;
     let exact = volume(&b);

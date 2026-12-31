@@ -18,6 +18,10 @@ from format 37 (scx 0.1.0) onward, preserving their recorded meaning. If a docum
 prevents reading, or the meaning cannot be preserved, scx will refuse the record and name the
 reason. Dropping support for an old format is not such an exception.
 
+Ids are part of the recorded meaning: a body reads back with the ids its regions, shells, faces,
+edges and vertices had, deleted slots included, whichever of these formats it was saved in. An id is
+only valid within that one body's record; it is not a name across edits.
+
 One limit already applies: 0.1.0 could write surfaces nested 33 deep, for example 32 rounds each on
 the one before. This version reads 32 and refuses more (`ReadCause::TooDeep`).
 

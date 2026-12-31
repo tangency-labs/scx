@@ -399,6 +399,28 @@ fn a_length_is_in_millimetres_whatever_the_file_is_in() {
     }
 }
 
+/// An attribute is on a `FACE` of polygons as on any face the build makes; a `FACE` without one
+/// is no such face.
+#[test]
+fn an_attribute_on_a_face_of_polygons_is_on_a_face() {
+    let entities = "#34=FACE('',(#36));\n#35=FACE('',());\n#36=FACE_OUTER_BOUND('',#37,.T.);\n\
+         #37=POLY_LOOP('',());\n#40=SHAPE_ASPECT('','',#13,.T.);\n\
+         #41=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#40,#99,#34);\n\
+         #42=SHAPE_ASPECT('','',#13,.T.);\n\
+         #43=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#99,#35);\n"
+        .to_owned()
+        + &attribute(100, "a", 40, &text("x"))
+        + &attribute(110, "b", 42, &text("x"));
+    let on: Vec<Vec<Item>> = whole(&file(MM, &entities))
+        .iter()
+        .map(|a| match &a.on {
+            On::Shape { items, .. } => items.to_vec(),
+            on => panic!("{on:?}"),
+        })
+        .collect();
+    assert_eq!(on, [[Item::Face(34)], [Item::Other(35)]]);
+}
+
 /// A property without an association, as older files write an attribute, is read under its own name
 /// with each value it has, on whatever an attribute may be on. What another reader looks for by its
 /// name is not, and neither is one with no name, no value or no reading of what it is on.

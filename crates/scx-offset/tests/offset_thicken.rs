@@ -341,7 +341,7 @@ mod circular_sections {
     use scx_check::{Class, Scope};
     use scx_curve::{Circle, Curve};
     use scx_make::PatchSide;
-    use scx_make::loft::{Leave, Loft, Section, loft_sheet, loft_uncapped};
+    use scx_make::loft::{Leave, Loft, LoftRules, Section, loft_sheet, loft_uncapped};
     use scx_num::budget::Stop;
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Sense;
@@ -382,7 +382,7 @@ mod circular_sections {
     }
 
     fn loft(sections: &[Section]) -> Brep {
-        with_cx(|cx| loft_uncapped(sections, &Loft::default(), cx))
+        with_cx(|cx| loft_uncapped(sections, &Loft::new(LoftRules::as_saved()), cx))
             .unwrap()
             .body
     }
@@ -413,9 +413,10 @@ mod circular_sections {
                     )]
                 };
                 let rings = [sides(&sections[0], r), sides(&sections[1], s)];
-                let uncapped =
-                    with_proofs(proofs, |cx| loft_uncapped(&sections, &Loft::default(), cx))
-                        .unwrap();
+                let uncapped = with_proofs(proofs, |cx| {
+                    loft_uncapped(&sections, &Loft::new(LoftRules::as_saved()), cx)
+                })
+                .unwrap();
                 let sheet = with_proofs(proofs, |cx| {
                     loft_sheet(&rings, 1, [Leave::default(); 2], cx)
                 })
@@ -538,7 +539,7 @@ mod circular_sections {
         let doc = Document::default();
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let made = loft_uncapped(&sections, &Loft::default(), &mut cx).unwrap();
+        let made = loft_uncapped(&sections, &Loft::new(LoftRules::as_saved()), &mut cx).unwrap();
         assert_eq!(made.faces.walls.len(), 1);
         assert!(
             made.body
@@ -738,7 +739,8 @@ mod circular_sections {
 
     /// The sheet and the distance stated of it.
     fn made(sections: &[Section]) -> (Brep, f64) {
-        let made = with_cx(|cx| loft_uncapped(sections, &Loft::default(), cx)).unwrap();
+        let made =
+            with_cx(|cx| loft_uncapped(sections, &Loft::new(LoftRules::as_saved()), cx)).unwrap();
         (made.body, made.faces.certificate.through)
     }
 

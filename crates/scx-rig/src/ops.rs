@@ -553,6 +553,10 @@ fn screw_sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
     joined(bodies, cx)
 }
 
+/// Match `scx-make`'s `ARC_PATH_GAP` in mm. Axes within the document's zone can still
+/// put the end of a wide profile off the path if read as a single turn.
+const ARC_PATH_GAP: f64 = 1e-9;
+
 /// `sweep` (profile, path, frame, cap): `scx_paths::sweep_point_path` of each region the
 /// profile bounds along the path's pieces (lines, arcs, NURBS: `scx_paths::curve_segs`), the
 /// pin's `sweep_placed`. `frame: follow` keeps the profile square to the path (the plane at the
@@ -584,12 +588,11 @@ fn sweep(p: &Json, cx: &mut Cx<'_>) -> Result<Ran, Land> {
         return sweep_open(p, &segs, translate, cx);
     }
     // the pin's arc route (a path of arcs is no line, the route before it)
-    let zone = cx.doc.resolution().zone().mm();
     // (one arc's walls along it are already the turn's, one column; a profile the revolve
     // does not take, the walls along the path take, as before)
     if !translate
         && segs.len() > 1
-        && let Some(arc) = scx_paths::path_as_arc(&segs, zone)
+        && let Some(arc) = scx_paths::path_as_arc(&segs, ARC_PATH_GAP)
     {
         let profile = get(p, "profile");
         match turned(profile, arc.centre, arc.axis.as_vec(), arc.angle, false, cx) {
@@ -673,7 +676,7 @@ fn sweep_open(
         ))
         .map(Ran::made);
     }
-    if !translate && let Some(arc) = scx_paths::path_as_arc(segs, zone) {
+    if !translate && let Some(arc) = scx_paths::path_as_arc(segs, ARC_PATH_GAP) {
         let profile = get(p, "profile");
         return turned(profile, arc.centre, arc.axis.as_vec(), arc.angle, true, cx);
     }
@@ -1176,7 +1179,11 @@ fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         _ => None,
     };
     if let Some(out) = planar {
-        return made(scx_make::loft::loft_piecewise(&out, cx));
+        return made(scx_make::loft::loft_piecewise(
+            &out,
+            scx_make::loft::LoftRules::as_saved(),
+            cx,
+        ));
     }
     let loops = looped?;
     if !one_loop {
@@ -1185,11 +1192,21 @@ fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         if !cap {
             return Err(Land::Unsupported("loft open with holes".into()));
         }
-        return made(scx_make::loft::loft_capped_loops(&loops, degree, cx));
+        return made(scx_make::loft::loft_capped_loops(
+            &loops,
+            degree,
+            scx_make::loft::LoftRules::as_saved(),
+            cx,
+        ));
     }
     let sides: Vec<_> = loops.into_iter().flatten().collect();
     if cap {
-        made(scx_make::loft::loft_capped(&sides, degree, cx))
+        made(scx_make::loft::loft_capped(
+            &sides,
+            degree,
+            scx_make::loft::LoftRules::as_saved(),
+            cx,
+        ))
     } else {
         let free = [scx_make::loft::Leave::default(); 2];
         made(scx_make::loft::loft_sheet(&sides, degree, free, cx))

@@ -13,7 +13,7 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 # Base crates only (PF2556): no NURBS, surfaces or topology. scx-forms re-exports every type
 # here, so `scx_forms::cage` and `scx_forms::subdivision` paths are unchanged.
 [dependencies]
-scx-num = { path = "../scx-num", version = "=0.9.0" }
+scx-num = { path = "../scx-num", version = "=0.10.0" }
 
 [lints]
 workspace = true

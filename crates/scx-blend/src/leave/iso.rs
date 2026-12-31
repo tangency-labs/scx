@@ -26,22 +26,31 @@ use scx_curve::{AngleAxis, Curve2};
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::interval::Ivl;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use super::Candidate;
 
+/// A rail's support as the exit reader needs it.
+#[derive(Clone, Copy)]
+pub(super) struct On<'a> {
+    pub(super) surface: &'a Surface,
+    /// Whether it is the face's own surface carried on past its domain ([`super::Leaver::continued`]).
+    pub(super) continued: bool,
+    /// The axis (0 for u, 1 for v) along which it is the face's closed net unrolled
+    /// ([`super::Leaver::round`]).
+    pub(super) round: Option<usize>,
+}
+
 /// The iso line `(axis, value)` that candidate `c`'s edge's pcurve on `face` is, where the
-/// support `support` is the face's surface in the face's own parameters (module docs);
+/// support `on` is the face's surface in the face's own parameters (module docs);
 /// `None` otherwise.
 pub(super) fn iso(
     body: &Brep,
     face: FaceId,
-    support: &Surface,
+    on: On<'_>,
     c: &Candidate<'_>,
-    continued: bool,
 ) -> Option<(usize, f64)> {
-    iso_read(body, face, (support, continued), c, iso_of)
+    iso_read(body, face, on, c, iso_of)
 }
 
 /// [`iso`], where the pcurve may also be a still angle line ([`iso_or_still_of`]): asked by
@@ -52,39 +61,26 @@ pub(super) fn iso(
 pub(super) fn iso_or_still(
     body: &Brep,
     face: FaceId,
-    support: &Surface,
+    on: On<'_>,
     c: &Candidate<'_>,
-    continued: bool,
 ) -> Option<(usize, f64)> {
-    iso_read(body, face, (support, continued), c, iso_or_still_of)
+    iso_read(body, face, on, c, iso_or_still_of)
 }
 
 /// [`iso`] with the pcurve read by `read`.
 fn iso_read(
     body: &Brep,
     face: FaceId,
-    support: (&Surface, bool),
+    on: On<'_>,
     c: &Candidate<'_>,
     read: fn(&Curve2) -> Option<(usize, f64)>,
 ) -> Option<(usize, f64)> {
-    edge_iso_read(body, face, support, c.edge, read).or_else(|| {
+    edge_iso_read(body, face, (on.surface, on.continued), c.edge, read).or_else(|| {
         // row PF9615: on the face's closed net unrolled the same line, where it is one round the
         // net: every copy has the face's own parameters across the direction it was unrolled in
-        let round = unrolled_of(body, face, support.0)?;
+        let round = on.round?;
         pcurve_iso(body, face, c, read).filter(|&(axis, _)| axis != round)
     })
-}
-
-/// The axis (0 for u, 1 for v) along which `support` is `face`'s closed net unrolled
-/// ([`crate::unroll::unrolled`]); `None` where it is not.
-// perf: the net unrolled again, only for an edge no other reading has a line for
-fn unrolled_of(body: &Brep, face: FaceId, support: &Surface) -> Option<usize> {
-    let (Surface::Nurbs(net), Surface::Nurbs(own)) = (support, body.face(face)?.surface()) else {
-        return None;
-    };
-    let (axis, length) = crate::unroll::closed_axis(own)?;
-    let copies = crate::unroll::unrolled(own, axis, length)?;
-    (copies == **net).then_some(usize::from(axis == ParamAxis::V))
 }
 
 /// The iso line `(axis, value)` that `edge`'s pcurve on `face` is, where the support

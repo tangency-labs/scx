@@ -1718,6 +1718,23 @@ impl Assembler<'_> {
                 // where no seat has room for that, the sphere's own seam as its outer bound.
                 match self.sphere_outside(&surface, fi, &nat, &lifted, work)? {
                     Some(Outside::Seated(seated)) => {
+                        // Seated once already, and the lift, which reads the edges at steps, sees no
+                        // loop wind there though their exact pieces do: seated again it would be the
+                        // same. On its sphere as it was, a meridian clear of the loops settles it.
+                        if let Some(before) = self.seated.get(&fi).cloned() {
+                            let Some(u) = self.outside_meridian(&before, &nat) else {
+                                return wait(Waits::Seamless);
+                            };
+                            let Some(seam) = self.whole_meridian(&before, &mut points, u)? else {
+                                return wait(Waits::Seamless);
+                            };
+                            if let Some(f) = self.faces.get_mut(fi) {
+                                f.surface = before;
+                                f.given.clear();
+                            }
+                            return self.add_seam(fi, entity, seam);
+                        }
+                        self.seated.insert(fi, surface);
                         if let Some(f) = self.faces.get_mut(fi) {
                             f.surface = seated;
                             f.given.clear();

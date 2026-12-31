@@ -13,7 +13,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::RailFit;
-use scx_make::loft::{Loft, Section, loft_rails};
+use scx_make::loft::{Loft, LoftRules, Section, loft_rails};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -91,7 +91,7 @@ fn lofted() -> (Brep, [FaceId; 2]) {
     ];
     let m = loft_rails(
         &[circle(start), circle(end)],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &rails,
         RailFit::Scale,
         Accuracy::new(Length::from_mm(TOLERANCE)).unwrap(),

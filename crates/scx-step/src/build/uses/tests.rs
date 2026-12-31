@@ -805,12 +805,17 @@ fn a_bound_of_no_use_counts_as_one() {
             let ex = file(times);
             let body = body_of(&ex);
             let (made, work) = charged(|cx| build(&ex, &body, cx));
-            assert_eq!(work, 0, "{entity}");
-            (made.unwrap_err(), body.entity)
+            (made.unwrap_err(), body.entity, work)
         };
         let count = |why: &BuildError| why.to_string().contains("edge uses");
-        assert!(!count(&refused(limit / BOUNDS).0), "{entity}");
-        let (why, body) = refused(limit / BOUNDS + 1);
+        // The search for a face beside a chain looks at the one face, however often it is listed,
+        // where its loops can be followed.
+        let (why, _, work) = refused(limit / BOUNDS);
+        assert!(!count(&why), "{entity}");
+        assert_eq!(work, u64::from(entity.starts_with("EDGE_LOOP")), "{entity}");
+        // A body with too many uses is refused before any search.
+        let (why, body, work) = refused(limit / BOUNDS + 1);
+        assert_eq!(work, 0, "{entity}");
         let used = (limit / BOUNDS + 1) * BOUNDS;
         assert_eq!(why, too_many(body, Counted::Uses, used, limit), "{entity}");
 

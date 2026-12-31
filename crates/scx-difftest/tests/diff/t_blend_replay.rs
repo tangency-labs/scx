@@ -3051,9 +3051,9 @@ fn box_diff_cyl(cs: &mut Vec<Case>) {
 /// #24283's `17346` corpus cases (the pin records their blends' operands as built steps, so
 /// `t_fillets` cannot replay them): a round larger than the corner cylinder it runs past, built
 /// here from scx's own block and boolean, judged against the volume of the corner's own ball rolled
-/// on along the crease of the larger rounds (`scx_testkit::tight_corner`). The pin's patch there is
-/// no ball's (row `PF7558`, bug:pin-tight-corner-not-a-ball): 14139.952832593 and 14204.941040741
-/// for the pocket, 15341.179788058 for the box.
+/// on along the crease of the larger rounds (`scx_testkit::tight_corner`). The pin has
+/// that ball since its #42251 (row `PF7558`); its patch before gave 14139.952832593 and
+/// 14204.941040741 for the pocket, 15341.179788058 for the box.
 fn tight_corners(cs: &mut Vec<Case>) {
     use scx_testkit::tight_corner::holds;
     let f = "fillets/17346";
@@ -5820,7 +5820,7 @@ fn step_by_drafted_spline(draft: f64, bulge: f64) -> Brep {
 fn a_step_corner_beside_a_drafted_spline_wall_is_set_back_along_its_lines() {
     // (draft, bulge, K, the pin's volume). At `K` 0.3 the pair's round goes past `K`'s, a
     // tighter corner: the pin's 1033.283532830 less the 1.41554e-4 its patch there leaves over
-    // the ball rolled (row PF7558, docs/12 `pin-tight-corner-not-a-ball`)
+    // the ball rolled (row PF7558; the pin rolls it since its #42251)
     for (draft, bulge, k, pin) in [
         (-0.05, 2.0, 0.3, 1_033.283_391_276_564),
         (-0.05, 2.0, 1.0, 1_034.586_792_898_896),

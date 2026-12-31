@@ -31,9 +31,13 @@ fn neck(foot: f64, head: f64) -> Brep {
     let sections = [(foot, 0.0), (head, 3.0)]
         .map(|(c, z)| scx_make::loft::Section::new(at([0.0, 0.0, z]), section(c)));
     let neck = with_cx(|cx| {
-        scx_make::loft::loft(&sections, &scx_make::loft::Loft::new(), cx)
-            .unwrap()
-            .body
+        scx_make::loft::loft(
+            &sections,
+            &scx_make::loft::Loft::new(scx_make::loft::LoftRules::as_saved()),
+            cx,
+        )
+        .unwrap()
+        .body
     });
     let plate = block([-6.0, -17.0, 3.0], [12.0, 21.0, 8.0]);
     union(&neck, &plate)

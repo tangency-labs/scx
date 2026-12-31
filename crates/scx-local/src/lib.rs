@@ -91,6 +91,7 @@ pub mod ring;
 mod roof;
 pub mod room;
 mod runs_on;
+mod s_joint;
 mod seams;
 mod subdivide;
 mod swept;
@@ -160,9 +161,11 @@ pub use reach::SupportReach;
 pub use remove::{NoItems, Removal, remove_faces, remove_faces_keeping};
 pub use replace::{
     Fit, GapCause, Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
-    replace_faces_crossing, replace_faces_given, replace_faces_opened, touching_loops_hold,
+    replace_faces_crossing, replace_faces_given, replace_faces_opened, replace_faces_walled,
+    touching_loops_hold,
 };
 pub use runs_on::{Meter, only_a_lip, say_runs_on};
+pub use s_joint::{NoRoll, Opening, Rolled, SJoint, edge_look, met as s_joint};
 pub use seams::ball::{ball_in_one, ball_run_on};
 pub use seams::common_ray;
 pub use seams::poles::{poles_off_rims, restore_sphere_cap};

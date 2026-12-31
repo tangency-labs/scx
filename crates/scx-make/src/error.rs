@@ -266,7 +266,9 @@ pub enum Refusal {
         clear_at: f64,
     },
     /// A sweep's line piece is too short for the mitres at its ends: some profile point's
-    /// two mitres are not more than the resolution apart along it, so the walls would fold.
+    /// two mitres are not more than the resolution apart along it, so the walls would fold. Or the
+    /// line lies between turns that leave one of its neighbours short past it, and the neighbours'
+    /// own lines do not meet: they are not in one plane with it, or run past each other.
     MitresMeet {
         /// The path piece.
         piece: usize,

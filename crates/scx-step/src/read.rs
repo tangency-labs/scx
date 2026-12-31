@@ -16,6 +16,7 @@ use crate::construction::ConstructionKind;
 use crate::curves::{self, CurveSetKind, ImportedCurves};
 use crate::error::StepError;
 use crate::external;
+use crate::places::{BodyPlaces, BodySource, Numbering};
 use crate::products::{self, Lengths, ProductTree, Related, is_new_body};
 use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipped};
 use crate::shapes;
@@ -64,6 +65,10 @@ pub struct ReadOptions {
     /// Optional lower limit on the total samples imported from point clouds in one file.
     /// The default is [the reader's limit](tessellated::MAX_CLOUD_POINTS).
     pub max_scan_points: Option<usize>,
+    /// The rule the bodies and faces are numbered by ([`ImportedBody::number`],
+    /// [`Built::face_numbers`](crate::Built::face_numbers)): an application that saves such
+    /// numbers saves it with them ([`Numbering::code`]).
+    pub numbering: Numbering,
 }
 
 /// What a `SHELL_BASED_SURFACE_MODEL` whose shells are all `CLOSED_SHELL`s is read as, where
@@ -80,8 +85,10 @@ pub struct ReadOptions {
 pub enum ClosedModels {
     /// The solid each shell encloses, less the shells in it that face inward: its hollows
     /// ([`Note::ClosedShellWithin`](crate::Note::ClosedShellWithin) names one in it that does not
-    /// tell). In a model with open shells too each is a solid of its own
-    /// ([`ImportWarning::ClosedShellsApart`]). The default.
+    /// tell). In a model with open shells too each is a solid of its own, and so it is where all
+    /// of them are tied together by edges they share, as [`import`](crate::import) and
+    /// [`build_bodies`](crate::build_bodies) make them ([`ImportWarning::ClosedShellsApart`]).
+    /// The default.
     #[default]
     Solids,
     /// The surface: each shell bounds a region that holds no material. A model with open
@@ -133,6 +140,13 @@ impl ReadOptions {
     #[must_use]
     pub const fn assuming_units(mut self, units: Units) -> Self {
         self.assume_units = Some(units);
+        self
+    }
+
+    /// These options, numbering bodies and faces by the rule `numbering`.
+    #[must_use]
+    pub const fn numbering_by(mut self, numbering: Numbering) -> Self {
+        self.numbering = numbering;
         self
     }
 
@@ -189,8 +203,21 @@ pub struct ImportedBody {
     /// shells beside open ones, row PF3095) all carry the model's.
     pub entity: u64,
     /// Its number among the file's bodies, from 0, those of the layers of composite parts and of
-    /// construction geometry counted with the others: its place in [`Imported::bodies`] when these were bodies too. What was
-    /// saved by such a place is found by it ([`Imported::numbered`]).
+    /// construction geometry counted with the others: what was saved by it is found again by
+    /// [`Imported::numbered`].
+    ///
+    /// Under [`Numbering::File`] it is a place in the file's own lists: the solids and surface
+    /// models in the order in which the representations, by id, first list them, a surface model
+    /// counted once for each shell it lists. One that is not read leaves its number unused. A body
+    /// of several shells of a model has the number of each ([`BodySource::numbers`]), and this is
+    /// the first. A body of the file's unlisted topology comes after all of these. Under
+    /// [`Numbering::V0_8`] it is the body's place among those that were read, in the order in which
+    /// their kinds came to be.
+    ///
+    /// Closed shells of one surface model that touch are one body for [`read`](crate::read), and
+    /// for [`import`](crate::import) a body each ([`build_bodies`](crate::build_bodies)), each with
+    /// the number of its shell. Under [`Numbering::V0_8`], which gives the model one number, the
+    /// first keeps that and each of the others has one past those of all bodies read.
     pub number: usize,
     /// Its name.
     pub name: String,
@@ -209,6 +236,8 @@ pub struct ImportedBody {
     pub shells: Vec<ShellPlan>,
     /// How tight its build proves its gaps: the read's [`ReadOptions::proved_to`].
     pub proved_to: ProvedTo,
+    /// Where it stands in the file's lists: its numbers, and the rule they are given by.
+    pub source: Arc<BodySource>,
 }
 
 impl ImportedBody {
@@ -222,8 +251,7 @@ impl ImportedBody {
 /// SP2 adds each body's `Brep` and its findings to [`ImportedBody`]; the rest is as built here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Imported {
-    /// The bodies, in the order of the first representations that list them, then of their
-    /// items.
+    /// The bodies, in the order of their numbers.
     pub bodies: Vec<ImportedBody>,
     /// The bodies only the layers of composite parts list, or those and construction geometry, in
     /// the same order: no bodies of a part. [`composite::read`](crate::composite::read) has the
@@ -247,6 +275,9 @@ pub struct Imported {
     pub skipped: Vec<Skipped>,
     /// What else the read has to say.
     pub report: ImportReport,
+    /// The numbers of the file's solids and surface models, read or not; none under
+    /// [`Numbering::V0_8`].
+    pub(crate) places: BodyPlaces,
 }
 
 impl Imported {
@@ -442,6 +473,7 @@ pub(crate) fn read_with(
         match context.and_then(|context| Ok((context, planned?))) {
             Ok((context, p)) => {
                 let pieces = skeleton::pieces(p);
+                let sources = BodySource::of_pieces(opts.numbering, &pieces);
                 if pieces.len() > 1 {
                     let closed =
                         |(_, s): &&(SolidOrSheet, Vec<ShellPlan>)| s.iter().all(|s| s.closed);
@@ -451,7 +483,7 @@ pub(crate) fn read_with(
                         apart.push(ImportWarning::ClosedShellsApart { model, shells });
                     }
                 }
-                for (kind, shells) in pieces {
+                for ((kind, shells), source) in pieces.into_iter().zip(sources) {
                     list.push(ImportedBody {
                         entity,
                         number,
@@ -461,6 +493,7 @@ pub(crate) fn read_with(
                         context,
                         shells,
                         proved_to: opts.proved_to,
+                        source: Arc::new(source),
                     });
                     number += 1;
                 }
@@ -491,6 +524,10 @@ pub(crate) fn read_with(
         }
     }
     let mut seen = BTreeSet::new();
+    let mut places = match opts.numbering {
+        Numbering::File => BodyPlaces::listed(ex),
+        Numbering::V0_8 => BodyPlaces::default(),
+    };
     let mut turns = BTreeMap::new();
     let mut met = solids::Met::default();
     for (r, rep) in whole.representations.iter().enumerate() {
@@ -578,6 +615,9 @@ pub(crate) fn read_with(
             let context = contexts.first().copied();
             let context = resolve(None, context).map_err(|fault| refused(None, context, fault))?;
             for (id, kind) in roots {
+                if opts.numbering == Numbering::File {
+                    places.add(ex, id);
+                }
                 let name = ex
                     .get(id)
                     .and_then(|e| e.params().first())
@@ -620,7 +660,13 @@ pub(crate) fn read_with(
             }
         }
     }
-    number_by_turn([&mut bodies, &mut layers, &mut construction], &turns);
+    match opts.numbering {
+        Numbering::File => places.number(ex, [&mut bodies, &mut layers, &mut construction]),
+        Numbering::V0_8 => {
+            number_by_turn([&mut bodies, &mut layers, &mut construction], &turns);
+            BodyPlaces::as_counted([&mut bodies, &mut layers, &mut construction]);
+        }
+    }
     of_units.sort_by_key(|(representation, _)| *representation);
     warnings.extend(of_units.into_iter().map(|(_, w)| w));
     warnings.extend(apart);
@@ -868,6 +914,7 @@ pub(crate) fn read_with(
             assumed,
             raised: Vec::new(),
         },
+        places,
     };
     Ok(Whole {
         read,

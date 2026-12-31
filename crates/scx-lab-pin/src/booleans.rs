@@ -127,7 +127,12 @@ fn held_against(a: &Body, b: &Body, op: BooleanOp, made: Option<&Body>) -> ops::
     let (mut points, mut moved) = (Vec::new(), MOVED);
     for body in [a, b] {
         let (record, order) = body.to_record()?;
-        let taken = body.area_samples(&order, HELD_SPACING, HELD_AGAINST)?;
+        let taken = body.area_samples(
+            &order,
+            HELD_SPACING,
+            HELD_AGAINST,
+            ops::measure::AreaPart::ALL,
+        )?;
         points.extend(taken.points.into_iter().map(|p| p.point));
         moved = record.edges.iter().fold(moved, |m, e| m.max(e.tolerance));
     }

@@ -1,4 +1,4 @@
-# pin ad0b97bd24e87f37d24a6fd281b220764978af03 driver d7323f3f575e5a1f
+# pin 1cc827a82349371818ca5244607ddec9c61839ea driver d7323f3f575e5a1f
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -103,21 +103,21 @@
 21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076%232 790853423a9d23d3 refused too%20large:%20it%20builds%20at%20a%20Distance%20of%200.19401066341672707
 21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4%232 3d0fb29de300f588 refused too%20large
 21937-chamfer-slot-edge-tangent-chain-into-groove-round-1-2%232 dc836bb0d30ef3dd refused too%20large
-22151-fillet-wing-cusps-tangent-chain-r2%235 6db7453074fc39af built ok 40fdc7cd2a142fbf ok
+22151-fillet-wing-cusps-tangent-chain-r2%235 6db7453074fc39af built ok 40fdc7cd2a142fbc ok
 22186-free-caps-on-a-through-opening%230 92d8ac6bd75dcf8b built ok 40ee2f31cc15b487 ok
 22186-inside-edge-at-rounded-pocket-opening%230 a5d71c61191015c8 built ok 410169a546882559 ok
 22186-inside-round-in-a-hexagonal-socket%230 2830032240ad116e built ok 40ea3ddef8a9c56d ok
 22186-seven-inside-edges-at-a-pocket-opening%230 68c74c64d5f5bac6 built ok 4101b1d9966ee390 ok
-22821-chamfer-concave-edge-ends-on-split-cove%232 e0310f83825243f2 built ok 40dfe1ebf30e1e83 ok
-22821-round-concave-edge-ends-on-split-cove%232 1fc09bcee9f33979 built ok 40dfda0c85bba3d2 ok
+22821-chamfer-concave-edge-ends-on-split-cove%232 e0310f83825243f2 built ok 40dfe1ebf30e1e7d ok
+22821-round-concave-edge-ends-on-split-cove%232 1fc09bcee9f33979 built ok 40dfda0c85bba3c8 ok
 2341-pattern-of-chamfered-bosses%233 ad7285331b718cab built ok 40e34ef1d0d85c0d ok
 237-fillet-concave-edge-between-two-cylinders%233 dfedb634efaeff36 built ok 40c544e2fb2a4036 ok
-23831-chamfer-chain-folds-onto-a-step-over-a-cove%236 806782f182c21ab4 built ok 40e039fce9daefdd ok
+23831-chamfer-chain-folds-onto-a-step-over-a-cove%236 806782f182c21ab4 built ok 40e039fce9daefd8 ok
 23831-chamfer-chain-folds-onto-a-step-over-a-cove%239 d6aa3fdd8a0389da built ok 40e03858bf32aebf ok
 23831-round-boss-meets-1-deg-drafted-pocket-wall%237 e50e1a069de5c3e9 built ok 40d00fcd1edcf74c ok
 23831-round-boss-meets-vertical-pocket-wall%237 41e5560c2d1ff903 built ok 40d00d7cbb406c23 ok
-23831-round-fold-and-cove-chain-meet-where-the-cove-is-split%235 806782f182c21ab4 built ok 40e039fce9daefdd ok
-23831-round-fold-and-cove-chain-meet-where-the-cove-is-split%238 b63a64952b22266b built ok 40e03935ca54c016 ok
+23831-round-fold-and-cove-chain-meet-where-the-cove-is-split%235 806782f182c21ab4 built ok 40e039fce9daefd8 ok
+23831-round-fold-and-cove-chain-meet-where-the-cove-is-split%238 b63a64952b22266b built ok 40e03935ca54c019 ok
 23835-boss-round-touches-floor-round-at-its-rail-middle%237 40cd443b12077e93 built ok 40ed815a7cd1489f ok
 23835-cylinder-boss-round-touches-floor-round%237 f2647cb80b49cf05 built ok 40ed815a7cd1489f ok
 23835-two-boss-rounds-touch-at-a-seam%239 1bd7a2cc4a05b010 built ok 40edafef7fec3bd2 ok
@@ -162,7 +162,7 @@
 29970-cone-rim-bore-d24-4-top-only%236 328b987a02a43ea3 built ok 40e7633f0d615ddb ok
 29970-cone-rim-bore-d24-4-top-then-foot%236 328b987a02a43ea3 built ok 40e7633f0d615ddb ok
 29970-cone-rim-bore-d24-4-top-then-foot%238 eb62d022ae2293e6 built ok 40e783946052aac1 ok
-29970-cone-rim-bore-d24-4001-top-only%236 0ba3cae67657509c built ok 40e7633b20a5ceec ok
+29970-cone-rim-bore-d24-4001-top-only%236 0ba3cae67657509c built ok 40e7633b20a5ceed ok
 29970-cone-rim-bore-d24-41-foot-then-top%236 d6636a08fb97f92f built ok 40e78e9d10a65579 ok
 29970-cone-rim-bore-d24-41-foot-then-top%238 983d8b1b6dca3aa5 built ok 40e7820bd2adf10d ok
 29970-cone-rim-bore-d24-41-top-only%236 b4b6f7ec422a69e7 built ok 40e761b67fbca426 ok
@@ -218,8 +218,11 @@
 4143-fillet-notch-rim-on-bspline-ramp%233 deffb698d31f9478 built ok 40dadf43a62023be ok
 4174-fillet-cylinder-base-arc-ending-at-block-edge%233 2484d286bf8c6102 built ok 40d00915a9cea508 ok
 4265-chamfers-meeting-on-a-face-as-tall-as-both%233 7f6fc71dfd62c70b built ok 40ad4c0000000000 ok
+43024-chamfer-rim-past-the-corner-of-a-chamfered-pocket%234 2572dbcffff1c6d6 built ok 40d6a12aaaaaaaab ok
+43024-chamfer-rim-past-the-corner-of-a-chamfered-pocket%238 a4e9273621c8ce0a built ok 40d69a2e66731ea5 ok
 4332-two-distance-chamfer-of-spline-rim%233 8e825eef7b80c4ae built ok 40d583b4d724a1c7 ok
 43494-inside-and-outside-edge-opposite-at-a-corner%234 24ab155f0a3b26e4 built ok 40d8143659a7f094 ok
+43530-round-ending-at-a-slight-bend%232 8c1d6f00f08a9cc3 built ok 40946b6bdaca0e16 ok
 4365-fillet-top-outline-chain-ending-at-boss%233 ed92df4bc6f94970 built ok 40d987a0893b4248 ok
 4369-fillet-boss-base-arc-running-out-at-outer-wall%233 df4b97be3c0ee158 built ok 40d9b4e2d31d814d ok
 4702-chamfer-slot-wall-edge-on-outer-cylinder%233 25847d47c1cce97d built ok 40adb65433cd19c8 ok
@@ -274,7 +277,7 @@ chamfer-slot-back-wall-across-a-rounded-groove-0-4%2313 e6481116fa20da60 built o
 chamfer-slot-back-wall-across-a-rounded-groove-0-4%2325 baf083fcbd210bde built ok 40befbd3aa6fc359 ok
 cov-chamfer-concave-edge-through-up-down-joined-squares%233 01930df8fb6b08c0 built ok 40b77a0000000000 ok
 cov-chamfer-outer-corner-edge-of-a-shelled-box-with-a-lip%233 5d83888bca0b9a6a built ok 40d5f24000000002 ok
-cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar%233 bd47adb49f24cb06 built ok 40acb7fc9dd02afa ok
+cov-fillet-arc-edge-on-an-oblique-cut-of-a-bar%233 bd47adb49f24cb06 built ok 40acb7fc9dd02ac3 ok
 cov-fillet-exact-coaxial-cones-r2%233 8043ce13bcb7ad3c built ok 409a47e1330e83d5 ok
 cov-fillet-exact-cone-cylinder-sharing-a-ball-r1%233 c223d8cee4e9dc15 built ok 40d5416d45cd9767 ok
 cov-fillet-exact-cylinders-touching-at-a-point-r1%233 0b532e9104707d4d built ok 40ca415a002edcf9 ok
@@ -370,7 +373,7 @@ every-pocket-floor-and-rim-edges-r2%233 8349d1a261faf7f6 built ok 40d4807750a999
 every-pocket-floor-edges-r2%233 7a8aa9f6e3db87c7 built ok 40d496b176ed77b4 ok
 every-pocket-rim-edges-r2%233 6451ff114a0b1de1 built ok 40d46bc5d9bc21cd ok
 every-pocket-rim-edges-r5-as-deep-as-pocket%233 f2b69f0ab0ad8189 built ok 40d3efe3daf2d2dc ok
-report-chamfer-inside-corner-ending-on-coves%2313 f0cf281733e47d57 built ok 40d3aa39999999ad ok
+report-chamfer-inside-corner-ending-on-coves%2313 f0cf281733e47d57 built ok 40d3aa39999999a5 ok
 report-chamfer-slanted-side-front-upright-corner%2317 df5641ccd38bd873 built ok 40dfd817b28ef8ff ok
 report-chamfer-slanted-side-front-upright-corner%235 e30187a15f8991b3 built ok 40cb69999999999a ok
 report-chamfer-slanted-side-into-upright-corner%2317 80c3c39a950552b8 built ok 40dfd817b28ef8fe ok
@@ -401,7 +404,7 @@ report-peg-front-round-then-concave-round-r2%233 72faffabe4c8ca1f built ok 40c25
 report-peg-step-front-and-concave-rounds-together-r2%235 34935e57bd232b32 built ok 40c25bb10c14eadc ok
 report-peg-step-front-round-r2%233 92e888ceecd49d54 built ok 40c253cfad2cf953 ok
 report-round-branch-tube-under-flange-ledge%2320 164044bb3d3856e9 built ok 41102576bd7ad36f ok
-report-round-inside-corner-ending-on-coves%2313 9aaa5b62f5b1da0d built ok 40d3a86259bdd0c0 ok
+report-round-inside-corner-ending-on-coves%2313 9aaa5b62f5b1da0d built ok 40d3a86259bdd0b4 ok
 report-round-wider-than-a-round-the-edge-ends-on%235 62188f9bd0512f12 built ok 40cc2e0196c96018 ok
 rim-round-chamfer-edge-and-cone-end-r1%230 48670af1448dbf2e built ok 40c946cbd6738ea8 ok
 rim-round-chamfer-edge-capped-at-cone-r1%230 6910f5cfe3114405 built ok 40c947a61a1a3c86 ok

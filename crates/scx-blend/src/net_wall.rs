@@ -19,6 +19,12 @@
 //! 4. that piece is taken from the part itself, each of those walls on its net carried on, so the
 //!    wall's face grows down to the blend and no edge is left at its foot.
 //!
+//! Where much of the part lies far from the edges and the blend's own numbers say how far it reaches
+//! ([`reach_is_known`]), 1 and 2 are tried on the piece of the part in a box round the edges first
+//! ([`near_picks`]). That saves work and decides nothing: a blend that is refused there, or comes near
+//! where the piece was cut out, is made on the whole part ([`on_piece`]). 3 and 4 and the checks read
+//! what it took and the part itself.
+//!
 //! A hole that touches two walls parts its floor in two faces. Those the same net carries, at the same
 //! parameters, are carried on as one ([`on_one_net`]), and their walls are all cut with.
 //!
@@ -38,6 +44,7 @@
 
 use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_base::union_find::Sets;
@@ -53,6 +60,9 @@ use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::NurbsSurface;
@@ -62,10 +72,13 @@ use scx_surface::blend::Section;
 use crate::balance::{noted, on_balance};
 use crate::carry_on::{concave_edge, failed, own_by, stopped, stops};
 use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
-use crate::past_opening::{edge_middle_along, edges_beside, edges_through, faces_of};
+use crate::past_opening::{
+    edge_ends_along, edge_middle_along, edges_beside, edges_through, faces_of,
+};
 use crate::plan::Character;
 use crate::round_into_wall::{Pick, carried_by, followed_by, joined_by, picks_by, vertex_near};
-use crate::{BlendAsk, BlendOptions, EdgeOverflow, NetGoal};
+use crate::wedge::{narrowest_wedge, widest_wedge};
+use crate::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, NetGoal, Size};
 
 /// Why the blend is built here.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,6 +89,26 @@ pub(crate) enum Route {
     /// owing [`Owed::ScxRetry`] (row PF12754).
     ScxRetry,
 }
+
+/// How far past the picked edges' boxes, in blend sizes, the piece of the part goes that the blend is
+/// tried on first ([`near_picks`]).
+const ROUND_PICKS: f64 = 4.0;
+
+/// How far from the edges, in blend sizes, the blend may reach by its own numbers for that
+/// ([`reach_is_known`]).
+const REACH_KNOWN: f64 = 3.0;
+
+/// How far off the ends of that piece, in blend sizes, what the blend took and its faces have to stay.
+/// Where the picks have unlike sizes that is this many of the smallest at the least: the boxes round
+/// them are joined.
+const OFF_ENDS: f64 = 0.5;
+
+/// How near the narrowest and the widest wedge along a pick are read, in their cosines.
+const WEDGE_GAP: f64 = 0.05;
+
+/// The faces a part may have past that box and still be worked on whole: the cut would cost more
+/// than it saves.
+const FAR_FACES: usize = 32;
 
 /// A NURBS face beside picked edges, and what stands on it.
 struct Floor {
@@ -109,7 +142,9 @@ struct Taken {
 /// A spent budget, counted from the scratch's count `since`, a stop, or a step's defect
 /// ([`InsertError::RunOutDefect`]).
 // perf: only where a blend was refused into a wall and no route on planes took it: two splits, two
-// Booleans and the blend on the part without the walls, all on what the refused blend left
+// Booleans and the blend on the part without the walls, all on what the refused blend left. In a part
+// of many faces the first split, one Boolean and the blend are tried on a piece of it before, and made
+// again on the whole part where that gives nothing ([`on_piece`])
 pub(crate) fn blend_beside_net_walls(
     body: &Brep,
     asks: &[BlendAsk],
@@ -555,9 +590,137 @@ fn taken(
         )
         .flat_map(|x| x.walls.iter().copied())
         .collect();
-    let Some(low) = side_of(&part, (&net, floor.under), first, left, cx)? else {
+    let on = (&net, floor.under);
+    let mut found = on_piece((body, &part), on, (asks, opts, each), &walls, left, cx)?;
+    if found.is_none() {
+        let whole = From {
+            body: &part,
+            changes: None,
+            within: None,
+        };
+        found = blended_under((body, whole), on, (asks, opts, each), &walls, left, cx)?;
+    }
+    let Some((took, made)) = found else {
         return Ok(None);
     };
+    let mut out = Taken {
+        body: took,
+        made,
+        cuts: Vec::new(),
+        walls: Vec::new(),
+        floor: parts,
+    };
+    let mut cut_by = BTreeSet::new();
+    for (foot, wall) in walls {
+        if cut_by.contains(&wall) {
+            continue;
+        }
+        out.body.read_boxes_by(|n| pay(n, left, cx))?;
+        let at = edge_box(body, foot, left, cx)?;
+        let (Some(held), Some(at)) = (out.body.bounding_box(), at) else {
+            return Ok(None);
+        };
+        if scx_num::certified::above(held.min_distance_squared(&at), tol * tol) {
+            continue;
+        }
+        // (the foot is in the box, so the net carried on by its size passes all of it)
+        let both = held.union(at);
+        let reach = both.size().length();
+        let (Some(net), Some(behind)) = (carried_on(body, wall, reach, tol), material(body, wall))
+        else {
+            return Ok(None);
+        };
+        let Some(front) = side_of(&out.body, (&net, behind.other()), first, left, cx)? else {
+            return Ok(None);
+        };
+        out.made = followed_by(&out.made, &front.changes, &front.body, |n| pay(n, left, cx))?;
+        let faces = (front.changes.faces).kept_index(|n| pay(n, left, cx))?;
+        let mut cuts: Vec<FaceId> = out.cuts.iter().flat_map(|c| faces.of(*c)).collect();
+        cuts.extend(front.by.iter().copied());
+        cuts.retain(|c| front.body.face(*c).is_some());
+        out.cuts = cuts;
+        cut_by.insert(wall);
+        out.walls.push((wall, net));
+        out.body = front.body;
+    }
+    Ok((!out.walls.is_empty()).then_some(out))
+}
+
+/// What the blend is tried on: the part `body`, or the piece of it round the picks.
+struct From<'a> {
+    body: &'a Brep,
+    /// What cutting the piece out changed.
+    changes: Option<Changes>,
+    /// The box that the blend's faces and what it takes have to lie in, clear of where the piece was
+    /// cut out.
+    within: Option<Extent3d>,
+}
+
+/// [`blended_under`] on the piece of `part` round the picks ([`near_picks`]). `None`, with what was
+/// noted on the way given up, where there is no such piece or it does not show the blend clear of its
+/// own ends: `part` is then worked on whole. So a refusal or a defect on the piece is never an answer.
+///
+/// What is built clear of them is the blend of `part`: what it takes and its faces lie where the piece
+/// is the part, and nothing it took is off a face the cut made.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn on_piece(
+    (body, part): (&Brep, &Brep),
+    on: (&Surface, FaceSide),
+    asked: (&[BlendAsk], &BlendOptions, &[Pick]),
+    walls: &[(EdgeId, FaceId)],
+    left: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Vec<MadeFace>)>, InsertError> {
+    let mark = cx.scratch.owed_mark();
+    let mut on_it = |cx: &mut Cx<'_>| {
+        let Some((piece, changes, within)) = near_picks(body, part, asked, left, cx)? else {
+            return Ok(None);
+        };
+        let from = From {
+            body: &piece,
+            changes: Some(changes),
+            within: Some(within),
+        };
+        blended_under((body, from), on, asked, walls, left, cx)
+    };
+    match on_it(cx) {
+        Ok(Some(found)) => return Ok(Some(found)),
+        // (one that met a limit of its own, with units left on the call's balance, is a refusal too)
+        Err(e) if stops(e.kind()) => pay(0, left, cx)?,
+        Ok(None) | Err(_) => {}
+    }
+    cx.scratch.take_owed(mark);
+    Ok(None)
+}
+
+/// What the blend takes `from` the part under the floor's net `on`, without its walls (the module docs,
+/// 1 and 2), and its faces on that, each for the edge of `body` it is of. `None` where a step gives
+/// nothing, or where a piece's blend is not clear of the piece's own ends ([`From::within`]).
+///
+/// # Errors
+///
+/// As [`taken`].
+fn blended_under(
+    (body, from): (&Brep, From<'_>),
+    on: (&Surface, FaceSide),
+    (asks, opts, each): (&[BlendAsk], &BlendOptions, &[Pick]),
+    walls: &[(EdgeId, FaceId)],
+    left: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Vec<MadeFace>)>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let Some(first) = each.first().map(|p| p.edge) else {
+        return Ok(None);
+    };
+    let Some(mut low) = side_of(from.body, on, first, left, cx)? else {
+        return Ok(None);
+    };
+    if let Some(cut) = from.changes {
+        low.changes = cut.then_by(low.changes, &low.body, |o| o, |n| pay(n, left, cx))?;
+    }
     let picked: BTreeSet<VertexId> = (each.iter().filter_map(|p| body.edge(p.edge)))
         .flat_map(scx_brep::Edge::ends)
         .collect();
@@ -627,6 +790,24 @@ fn taken(
     let Some(less) = op(less, first, left, cx)? else {
         return Ok(None);
     };
+    if let Some(within) = from.within {
+        // (the body's box holds each of its faces, and is none for a body without any)
+        less.body.read_boxes_by(|n| pay(n, left, cx))?;
+        done.done.body.read_boxes_by(|n| pay(n, left, cx))?;
+        let clear = |held: Option<Extent3d>| held.is_some_and(|b| b.is_contained_by(&within, 0.0));
+        let blended = |m: &MadeFace| {
+            clear(
+                done.done
+                    .body
+                    .face(m.face)
+                    .and_then(scx_brep::Face::bounding_box),
+            )
+        };
+        pay(done.made.len(), left, cx)?;
+        if !clear(less.body.bounding_box()) || !done.made.iter().all(blended) {
+            return Ok(None);
+        }
+    }
     // the blend's faces on what it took, each for the part's own edge
     let mut made = Vec::new();
     let of: BTreeMap<EdgeId, &Pick> = (each.iter().zip(&found).rev())
@@ -642,47 +823,7 @@ fn taken(
             ..m
         });
     }
-    let mut out = Taken {
-        body: less.body,
-        made,
-        cuts: Vec::new(),
-        walls: Vec::new(),
-        floor: parts,
-    };
-    let mut cut_by = BTreeSet::new();
-    for (foot, wall) in walls {
-        if cut_by.contains(&wall) {
-            continue;
-        }
-        out.body.read_boxes_by(|n| pay(n, left, cx))?;
-        let at = edge_box(body, foot, left, cx)?;
-        let (Some(held), Some(at)) = (out.body.bounding_box(), at) else {
-            return Ok(None);
-        };
-        if scx_num::certified::above(held.min_distance_squared(&at), tol * tol) {
-            continue;
-        }
-        // (the foot is in the box, so the net carried on by its size passes all of it)
-        let both = held.union(at);
-        let reach = both.size().length();
-        let (Some(net), Some(behind)) = (carried_on(body, wall, reach, tol), material(body, wall))
-        else {
-            return Ok(None);
-        };
-        let Some(front) = side_of(&out.body, (&net, behind.other()), first, left, cx)? else {
-            return Ok(None);
-        };
-        out.made = followed_by(&out.made, &front.changes, &front.body, |n| pay(n, left, cx))?;
-        let faces = (front.changes.faces).kept_index(|n| pay(n, left, cx))?;
-        let mut cuts: Vec<FaceId> = out.cuts.iter().flat_map(|c| faces.of(*c)).collect();
-        cuts.extend(front.by.iter().copied());
-        cuts.retain(|c| front.body.face(*c).is_some());
-        out.cuts = cuts;
-        cut_by.insert(wall);
-        out.walls.push((wall, net));
-        out.body = front.body;
-    }
-    Ok((!out.walls.is_empty()).then_some(out))
+    Ok(Some((less.body, made)))
 }
 
 /// The part once what the blend took is cut from it.
@@ -897,6 +1038,140 @@ fn on_surfaces(body: &Brep, with: &[(FaceId, Surface)], cx: &Cx<'_>) -> Option<B
     d.finish(cx.doc).ok().map(|(b, _)| b)
 }
 
+/// Whether the blend's own numbers keep it within [`REACH_KNOWN`] sizes of its picks.
+///
+/// *The feet.* Between flat faces at a wedge `w` everywhere from `lo` to `hi`, with `q` the cotangent
+/// of half the smaller of `lo` and `pi - hi`: a ball of radius `s` stands `s cot(w/2) <= q s` back from
+/// the edge, and so do offsets of at most `s`. A chord `s` wide is less than that or `s` back. A
+/// chamfer's setbacks of at most `s` become offsets of at most `s q` at the wedge they are read at, which
+/// are at most `s q^2` back at any other. So `q^2` sizes hold every one, and 3 every wedge from 60 to 120
+/// degrees. A distance and an angle say nothing of the second setback without the wedge, and a smooth
+/// section may start farther back than its ball: neither is asked for here.
+///
+/// *Along the edges.* A blend that ends at an open end of a pick runs on over the face there, as far
+/// as that leans. So each vertex of a pick has two picks of one ask there, and none has a setback; two
+/// that turn by an angle from straight on meet at the feet's distance over the sine of half the angle
+/// between them. That takes equal setbacks: lines set back unequally from two nearly straight picks can
+/// meet much farther along.
+///
+/// So it allows a try and proves nothing, least of all for faces that bend: what the blend did is read
+/// afterwards ([`blended_under`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: the wedge's bounds along each pick, a few dozen enclosures each
+fn reach_is_known(
+    body: &Brep,
+    (asks, opts, each): (&[BlendAsk], &BlendOptions, &[Pick]),
+    left: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    pay(asks.len(), left, cx)?;
+    let known = |a: &BlendAsk| {
+        let size = &a.size;
+        !matches!(a.section, Section::Smooth { .. })
+            && !matches!(
+                size,
+                Size::Touches(_) | Size::Chamfer(Chamfer::DistanceAngle { .. })
+            )
+    };
+    if !opts.setbacks.is_empty() || !asks.iter().all(known) {
+        return Ok(false);
+    }
+    let mut ends: BTreeMap<VertexId, Vec<(usize, Vec3, f64)>> = BTreeMap::new();
+    for p in each {
+        pay(1, left, cx)?;
+        let (Some(e), Some([from, to])) = (body.edge(p.edge), edge_ends_along(body, p.edge)) else {
+            return Ok(false);
+        };
+        let lo = noted(left, cx, |b, _| {
+            narrowest_wedge(body, p.edge, WEDGE_GAP, &|_| false, b)
+        });
+        pay(0, left, cx)?;
+        let hi = noted(left, cx, |b, _| {
+            widest_wedge(body, p.edge, WEDGE_GAP, &|_| false, b)
+        });
+        pay(0, left, cx)?;
+        let (Ok(lo), Ok(hi)) = (lo, hi) else {
+            return Ok(false);
+        };
+        let q = 1.0 / fmath::tan(0.5 * lo.bound.min(PI - hi));
+        let feet = q * q;
+        if feet.is_nan() || feet > REACH_KNOWN {
+            return Ok(false);
+        }
+        let [start, end] = e.ends();
+        ends.entry(start).or_default().push((p.ask, from, feet));
+        ends.entry(end).or_default().push((p.ask, -to, feet));
+    }
+    let meet = |at: &Vec<(usize, Vec3, f64)>| {
+        let [(ask, a, near), (other, b, far)] = at.as_slice() else {
+            return false;
+        };
+        let half = (0.5 * (1.0 - a.dot(*b))).max(0.0).sqrt();
+        ask == other && near.max(*far) <= REACH_KNOWN * half
+    };
+    Ok(ends.values().all(meet))
+}
+
+/// The piece of `part`, which is `body` with some faces on longer nets, in the box round the picks
+/// ([`ROUND_PICKS`]), what changed, and the smaller box a blend on it has to stay in ([`OFF_ENDS`]). The
+/// split by the floor's net and what the blend took are both read off faces that lie on each other, at a
+/// cost that grows with the square of what is on them. `None`, the part worked on whole, where at most
+/// [`FAR_FACES`] faces are past the box, where how far the blend reaches is not known
+/// ([`reach_is_known`]), or where the box does not cut.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: the boxes of the faces are read already; one Boolean with a block of six faces, only in a part of
+// many
+fn near_picks(
+    body: &Brep,
+    part: &Brep,
+    asked: (&[BlendAsk], &BlendOptions, &[Pick]),
+    left: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Changes, Extent3d)>, InsertError> {
+    let mut boxes: Option<[Extent3d; 2]> = None;
+    for p in asked.2 {
+        let Some(held) = edge_box(body, p.edge, left, cx)? else {
+            return Ok(None);
+        };
+        let past = |sizes: f64| held.expanded(sizes * p.reach);
+        let (Some(round), Some(within)) = (past(ROUND_PICKS), past(ROUND_PICKS - OFF_ENDS)) else {
+            return Ok(None);
+        };
+        boxes = Some(boxes.map_or([round, within], |[r, w]| [r.union(round), w.union(within)]));
+    }
+    let Some([round, within]) = boxes else {
+        return Ok(None);
+    };
+    pay(body.faces().len(), left, cx)?;
+    let past = |f: &scx_brep::Face<'_>| {
+        (f.bounding_box()).is_some_and(|held| held.min_distance_squared(&round) > 0.0)
+    };
+    if body.faces().filter(past).count() <= FAR_FACES || !reach_is_known(body, asked, left, cx)? {
+        return Ok(None);
+    }
+    let Some(at) = Frame::new(round.min(), Vec3::Z, Vec3::X) else {
+        return Ok(None);
+    };
+    let size = [round.x_length(), round.y_length(), round.z_length()].map(Length::from_mm);
+    let block = on_balance(left, cx, |cx| scx_make::block(&at, size, cx), |_| 0)?;
+    let Ok(block) = block else {
+        return Ok(None);
+    };
+    let work = |r: &Result<Done<NoItems>, _>| r.as_ref().map_or(0, |d| d.report.work);
+    let cut = |cx: &mut Cx<'_>| boolean(part, &block.body, BooleanOp::Intersect, cx);
+    match on_balance(left, cx, cut, work)? {
+        Ok(cut) => Ok(Some((cut.body, cut.changes, within))),
+        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The part of a body on one side of a surface ([`side_of`]).
 struct Part {
     body: Brep,
@@ -1008,11 +1283,8 @@ mod tests {
     use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings, WarningKind};
     use scx_brep::{Document, Origins};
     use scx_num::budget::Stop;
-    use scx_num::frame::Frame;
-    use scx_num::units::Length;
 
     use super::*;
-    use crate::{Chamfer, Size};
 
     /// A step of the route, for a failure put in its place.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1051,9 +1323,17 @@ mod tests {
         }
     }
 
+    /// How a step fails: its defect, a refusal, or a refusal with the call's stop set in it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum How {
+        Defect,
+        Refusal,
+        Stop,
+    }
+
     /// The failures asked for: the call's stop (by address, so the tests beside it run as they are),
-    /// the step and whether it is a defect.
-    static INJECT: std::sync::Mutex<Vec<(usize, At, bool)>> = std::sync::Mutex::new(Vec::new());
+    /// the step and how it fails.
+    static INJECT: std::sync::Mutex<Vec<(usize, At, How)>> = std::sync::Mutex::new(Vec::new());
 
     /// `made`, or the failure asked for this step of the call `stop` is of ([`INJECT`]).
     pub(super) fn injected<T, E: Broken>(made: Result<T, E>, at: At, stop: &Stop) -> Result<T, E> {
@@ -1062,9 +1342,12 @@ mod tests {
         let Some(i) = (asked.iter()).position(|(k, a, _)| *k == key && *a == at) else {
             return made;
         };
-        let (_, _, defect) = asked.remove(i);
+        let (_, _, how) = asked.remove(i);
         drop(asked);
-        Err(E::broken(defect))
+        if how == How::Stop {
+            stop.set();
+        }
+        Err(E::broken(how == How::Defect))
     }
 
     /// A plate 40 x 30 x 10 with `posts` posts far from a hole of radius 5 that touches the wall on
@@ -1274,15 +1557,15 @@ mod tests {
     fn a_defect_of_a_step_beside_a_net_wall_is_not_hidden() {
         let (_, rim) = plate(1);
         for at in [At::Split, At::Blend, At::Subtract, At::Cut] {
-            for defect in [true, false] {
+            for how in [How::Defect, How::Refusal] {
                 let stop = Stop::new();
                 let key = std::ptr::from_ref(&stop) as usize;
-                INJECT.lock().unwrap().push((key, at, defect));
+                INJECT.lock().unwrap().push((key, at, how));
                 let asks = [chamfer(rim.clone())];
                 let (made, _) = route(&asks, (u64::MAX, 0), Route::Chosen, &stop);
                 let asked = INJECT.lock().unwrap().iter().any(|(k, ..)| *k == key);
                 assert!(!asked, "{at:?}: not reached");
-                if defect {
+                if how == How::Defect {
                     let e = made.map(|_| ()).unwrap_err();
                     assert_eq!(e.kind(), ErrorKind::Defect, "{at:?}: {e:?}");
                     let named =
@@ -1293,6 +1576,97 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// On a part with many faces far off, a step that fails on the piece round the picks, by a refusal or
+    /// a defect, leaves the blend to the whole part: the same faces, for more work. All of it is on the
+    /// one balance: a short grant is spent as itself wherever it ends, and a stop set in the piece's
+    /// step is seen.
+    #[test]
+    fn what_fails_on_the_piece_round_the_picks_is_made_on_the_whole_part() {
+        let (b, rim) = plate(10);
+        let ask = |size: f64| BlendAsk {
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(size))),
+            ..chamfer(rim.clone())
+        };
+        let run = |fails: Option<(At, How)>, grant| {
+            let stop = Stop::new();
+            let key = std::ptr::from_ref(&stop) as usize;
+            if let Some((at, how)) = fails {
+                INJECT.lock().unwrap().push((key, at, how));
+            }
+            let made = with(grant, &stop, |cx| {
+                let opts = BlendOptions::default();
+                blend_beside_net_walls(&b, &[ask(1.0)], &opts, Route::Chosen, 0, cx)
+            });
+            let mut asked = INJECT.lock().unwrap();
+            let reached = !asked.iter().any(|(k, ..)| *k == key);
+            asked.retain(|(k, ..)| *k != key);
+            (made.0, made.1, reached)
+        };
+        let shape = |made: Result<Option<Blended>, InsertError>| {
+            let made = made.unwrap().unwrap();
+            let body = &made.done.body;
+            (body.faces().len(), body.edges().len(), made.made.len())
+        };
+        let (made, on_piece, _) = run(None, u64::MAX);
+        let want = shape(made);
+        for at in [At::Split, At::Blend, At::Subtract] {
+            for how in [How::Defect, How::Refusal] {
+                let (made, work, reached) = run(Some((at, how)), u64::MAX);
+                assert!(reached && work > on_piece, "{at:?}, {how:?}: {work}");
+                assert_eq!(shape(made), want, "{at:?}, {how:?}");
+            }
+            let (made, _, reached) = run(Some((at, How::Stop)), u64::MAX);
+            assert!(
+                reached && matches!(made, Err(InsertError::Stopped)),
+                "{at:?}"
+            );
+        }
+        let fails = Some((At::Subtract, How::Refusal));
+        let whole = run(fails, u64::MAX).1;
+        for grant in (1..8).map(|k| whole * k / 8).chain([whole - 1]) {
+            let made = run(fails, grant).0;
+            let spent = matches!(made, Err(InsertError::Exhausted(e)) if e.limit == grant);
+            assert!(spent, "{grant} of {whole}");
+        }
+        assert_eq!(shape(run(fails, whole).0), want);
+    }
+
+    /// How far a blend reaches is known by its numbers on a square rim, whatever the size, and not for a
+    /// distance and an angle, a smooth section, or picks that end where no other goes on.
+    #[test]
+    fn a_blends_reach_is_known_by_its_own_numbers() {
+        let (b, rim) = plate(0);
+        let along = faces_of(&b, rim[0])[0];
+        let known = |edges: &[EdgeId], size: Size, section: Section| {
+            let asks = [BlendAsk {
+                edges: edges.to_vec(),
+                size,
+                section,
+            }];
+            let opts = BlendOptions::default();
+            let stop = Stop::new();
+            let (known, _) = with(u64::MAX, &stop, |cx| {
+                let left = &mut Budget::new(u64::MAX);
+                let each = picks_by(&asks, |n| pay(n, left, cx))?.unwrap();
+                reach_is_known(&b, (&asks, &opts, &each), left, cx)
+            });
+            known.unwrap()
+        };
+        let mm = Length::from_mm;
+        let equal = Size::Chamfer(Chamfer::Equal(mm(2.0)));
+        assert!(known(&rim, equal.clone(), Section::Chord));
+        assert!(known(&rim, Size::Radius(mm(4.0)), Section::Circle));
+        assert!(known(&rim, Size::ChordWidth(mm(1.0)), Section::Circle));
+        let angled = Chamfer::DistanceAngle {
+            distance: mm(2.0),
+            angle: 0.7,
+            along,
+        };
+        assert!(!known(&rim, Size::Chamfer(angled), Section::Chord));
+        assert!(rim.len() > 1);
+        assert!(!known(&rim[..1], equal, Section::Chord));
     }
 
     /// `f` paid for as the route pays, `grant` units in all, the stop set once `stop_at` are spent.
