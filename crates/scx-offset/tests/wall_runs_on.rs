@@ -84,25 +84,26 @@ impl Side {
     /// The prism's volume with its top moved by `d`: under the cubic carried on to where it is first that high, which
     /// is before the parameter `to`.
     fn holds(&self, d: f64, to: f64) -> f64 {
-        let at = |k: usize, t: f64| {
-            let ([a, b, c, e], s) = (self.0.map(|p| p[k]), 1.0 - t);
+        let (x, y) = (self.0.map(|[x, _]| x), self.0.map(|[_, y]| y));
+        let at = |[a, b, c, e]: [f64; 4], t: f64| {
+            let s = 1.0 - t;
             s * s * s * a + 3.0 * s * s * t * b + 3.0 * s * t * t * c + t * t * t * e
         };
         let slope = |t: f64| {
-            let ([a, b, c, e], s) = (self.0.map(|p| p[1]), 1.0 - t);
+            let ([a, b, c, e], s) = (y, 1.0 - t);
             3.0 * (s * s * (b - a) + 2.0 * s * t * (c - b) + t * t * (e - c))
         };
         let (mut lo, mut hi) = (1.0, to);
         for _ in 0..60 {
             let mid = 0.5 * (lo + hi);
-            if at(1, mid) < self.0[3][1] + d {
+            if at(y, mid) < y[3] + d {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
         // Boole's rule is exact for the fifth degree
-        let f = |k: f64| at(0, lo * k / 4.0) * slope(lo * k / 4.0);
+        let f = |k: f64| at(x, lo * k / 4.0) * slope(lo * k / 4.0);
         20.0 * lo / 90.0
             * (7.0 * f(0.0) + 32.0 * f(1.0) + 12.0 * f(2.0) + 32.0 * f(3.0) + 7.0 * f(4.0))
     }
