@@ -1181,18 +1181,22 @@ fn cornered(sheet: &Brep, how: Thicken) -> bool {
 /// between two distances from the sheet, inside the bend positive.
 fn both_ways(name: &str, sheet: &Brep, want: impl Fn([f64; 2]) -> f64) -> Vec<String> {
     let mut found = wrong(name, sheet, both(0.5), want([-0.5, 0.5]), 1);
-    let [inside, outside] = [want([0.0, 1.0]), want([-1.0, 0.0])];
+    found.extend(one_sided(name, sheet, [[0.0, 1.0], [-1.0, 0.0]].map(want)));
+    found
+}
+
+/// [`wrong`] for 1 to each side, `inside` the bend and `outside`, whichever way the sheet's front is.
+fn one_sided(name: &str, sheet: &Brep, [inside, outside]: [f64; 2]) -> Vec<String> {
     let read = |out: f64, inner: f64| {
         let mut found = wrong(name, sheet, Thicken::Out(mm(1.0)), out, 1);
         found.extend(wrong(name, sheet, Thicken::In(mm(1.0)), inner, 1));
         found
     };
     let (one, other) = (read(inside, outside), read(outside, inside));
-    if !one.is_empty() && !other.is_empty() {
-        found.extend(one);
-        found.extend(other);
+    if one.is_empty() || other.is_empty() {
+        return Vec::new();
     }
-    found
+    [one, other].concat()
 }
 
 /// The volume of the walls [`gusset`] makes: at each height the higher wall with its square end, and
@@ -1404,5 +1408,49 @@ fn a_hole_beside_an_uneven_bend() {
         let walls: [Wall; 2] = [(0.0, 20.0), (90.0, 15.0)];
         6.0 * section(&walls, &[[0, 1]], [lo, hi]) + (80.0 - core::f64::consts::PI) * (hi - lo)
     });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// The higher wall, 20 by 10, a lower one of 15 by 6 at a right angle to it, and `third` at the far
+/// edge of that, `deg` from it on the higher one's side, its top corner at the first of its outline.
+fn on_into(deg: f64, third: &[P]) -> [Brep; 3] {
+    let [x, y] = dir(deg - 90.0);
+    let third = with_cx(|cx| {
+        let r = Region::new(polygon(third), vec![], cx.doc.resolution()).unwrap();
+        let on = frame([0.0, 15.0, 0.0], [y, -x, 0.0], [x, y, 0.0]);
+        scx_make::sheet(&[r], &on, cx).unwrap().body
+    });
+    [
+        standing((0.0, 20.0), 10.0),
+        standing((90.0, 15.0), 6.0),
+        third,
+    ]
+}
+
+/// The lower wall bends on into a third one whose top falls from 6 to nothing at 6 off. By hand, with `c`
+/// the cotangent of half the second bend's angle: each bend has or lacks 6 times the thickness squared
+/// times its cotangent, and the falling top adds `c^2 / 6`. To both sides such a crease is refused, as
+/// without the higher wall.
+#[test]
+fn a_lower_wall_that_bends_on_into_a_falling_one() {
+    for (deg, c) in [(90.0, 1.0), (60.0, 3f64.sqrt())] {
+        let walls = on_into(deg, &[[0.0, 0.0], [6.0, 0.0], [0.0, 6.0]]);
+        let sheet = stitched(&walls);
+        assert_eq!(sheet.edges().filter(|e| e.fins().len() == 2).count(), 2);
+        let [inside, outside] = [-1.0, 1.0].map(|s| 308.0 + s * 6.0 * (1.0 + c) + c * c / 6.0);
+        let found = one_sided("three", &sheet, [inside, outside]);
+        assert!(found.is_empty(), "{deg}: {found:#?}");
+        assert!(cornered(&stitched(&walls[1..]), both(0.5)), "{deg}");
+        assert!(cornered(&sheet, both(0.5)), "{deg}");
+    }
+}
+
+/// The third wall is shorter than half the thickness, at 120 degrees: whole, the lower wall's square end would
+/// stand out past it, by 6 times a triangle of 0.008.
+#[test]
+fn a_lower_wall_that_bends_on_into_a_short_one() {
+    let walls = on_into(120.0, &[[0.0, 0.0], [0.35, 0.0], [0.35, 6.0], [0.0, 6.0]]);
+    let mut found = wrong("two", &stitched(&walls[1..]), both(0.5), 92.1, 1);
+    found.extend(wrong("three", &stitched(&walls), both(0.5), 292.1, 1));
     assert!(found.is_empty(), "{found:#?}");
 }

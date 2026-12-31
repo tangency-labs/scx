@@ -22,13 +22,16 @@
 //! wall that goes on has the square end of an open rim. So the solid has the mitre as far as both walls
 //! go and a square end above.
 //!
-//! **Not the same to both sides** ([`Strips`]). The bend's own solid is made of a strip of each wall beside the
-//! edge, so that the square ends it has farther off lie in the walls' own: whole, its walls would end
-//! square where they have further bends, and reach through the walls there. Inside a sharp bend, of less
-//! than a right angle, a side's square end would reach through the other wall, by up to `h / tan` of the
-//! angle along its own; so the sides are made without a strip twice that wide, which the bend has too
-//! ([`notched`]). With the same thickness to both sides all these ends are in the other wall's further half,
-//! and the walls are taken whole.
+//! **Strips** ([`Strips`]). A bend's own solid made of whole walls ends square at their far edges. Where a wall
+//! bends on there, that end may stand out past the next wall: through it, where the thickness isn't the same
+//! to both sides, or over its end, where that is shorter than the thickness. So the bend's solid is made of a
+//! strip of each wall beside the edge, and the square ends of that lie in the walls' own solids. Where neither
+//! wall bends on and the thickness is the same to both sides, the walls are taken whole.
+//!
+//! Inside a sharp bend, of less than a right angle, a side's square end reaches along the other wall by up to
+//! `h / tan` of the angle. With the same thickness to both sides that is in the other wall's further half. Else it
+//! would come through, so the sides are made without a strip twice that wide, which the bend has too
+//! ([`notched`]).
 //!
 //! **Once.** All the uneven bends are taken apart at once, and a part is thickened by a route that does
 //! not come back here ([`UnevenBends::Refused`]). A cut that leaves such a bend, its rim within a rounding
@@ -37,9 +40,9 @@
 //! **Not built**, with the ordinary refusal ([`SheetWhy::Corner`]): two sides of a bend that hang
 //! together another way (a ring of walls with one such bend), a wall that ends
 //! or has a hole nearer the edge than the bend's solid needs, a rim that turns away on a curve that is not
-//! square to the edge; with a wall not the same to both sides also a bend with a curved face, and a sharp one
-//! whose rim turns away at a slant; more than the two rims at the bend's end, and whatever a part
-//! or the union refuses.
+//! square to the edge; a bend with a curved face, where strips are needed; with a wall not the same to both
+//! sides also a sharp one whose rim turns away at a slant; more than the two rims at the bend's end, and
+//! whatever a part or the union refuses.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -131,15 +134,14 @@ fn built(
     let alike = matches!(how, Thicken::Both { .. }) && out == inside;
     let mut wide = Vec::new();
     for bend in &bends {
-        let of = if alike {
+        // whole walls only where the thickness is the same to both sides and neither bends on
+        let of = if alike && !bends_on(body, bend, budget, cx.stop)? {
             None
         } else {
-            Some(Strips::of(body, bend, reach))
-        };
-        let of = match of {
-            Some(None) => return Ok(None),
-            Some(of) => of,
-            None => None,
+            let Some(strips) = Strips::of(body, bend, reach, alike) else {
+                return Ok(None);
+            };
+            Some(strips)
         };
         let least = of
             .as_ref()
@@ -170,7 +172,7 @@ fn built(
     Ok(Some(made))
 }
 
-/// How wide the strips beside a bend's edge are where the wall isn't the same to both sides.
+/// How wide the strips beside a bend's edge are, where its own solid is not made of the whole walls.
 struct Strips {
     /// The strip the bend's own solid is made of: past its mitre and past `left_out`. Its square ends
     /// are inside the walls' own solids, however the walls end farther off.
@@ -183,15 +185,16 @@ struct Strips {
 }
 
 impl Strips {
-    /// `None` where the bend is not built with such a wall: a face of it is no plane, so that the angle
+    /// `None` where the bend is not built so: a face of it is no plane, so that the angle
     /// between the walls is not one, or it is sharp and the rim that turns away is not square to the edge,
     /// where the strip left out would leave a gap above that rim.
-    fn of(body: &Brep, bend: &Uneven, reach: f64) -> Option<Self> {
+    fn of(body: &Brep, bend: &Uneven, reach: f64, alike: bool) -> Option<Self> {
         let flat = |&f: &FaceId| {
             body.face(f)
                 .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
         };
-        let sharp = bend.cot > SMOOTH_ANGLE;
+        // alike, a side's square end stays in the other wall's further half
+        let sharp = bend.cot > SMOOTH_ANGLE && !alike;
         if !bend.faces.iter().all(flat) || (sharp && !bend.square) {
             return None;
         }
@@ -380,6 +383,31 @@ impl Cut {
         }
         Ok(made)
     }
+}
+
+/// Whether a face of `bend` has a crease at another edge: whole, it would end square there, and stand out
+/// past a neighbour that is shorter than the thickness, or not as high.
+fn bends_on(
+    body: &Brep,
+    bend: &Uneven,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    pay(body.edge_slots(), budget, stop)?;
+    Ok(body.edges().filter(|e| e.id() != bend.edge).any(|e| {
+        let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        match *faces.as_slice() {
+            [_] => false,
+            _ if !faces.iter().any(|f| bend.faces.contains(f)) => false,
+            [a, b] if a != b => ![e.start(), e.end()].iter().all(|&v| {
+                let into = |f| off_edge(e, v, f).map(|(_, into)| into);
+                into(a)
+                    .zip(into(b))
+                    .is_some_and(|(a, b)| apart(a, -b) <= SMOOTH_ANGLE)
+            }),
+            _ => true,
+        }
+    }))
 }
 
 /// Whether a wall of `bend` ends, or has a hole, nearer its edge than `least`: the square end of the
