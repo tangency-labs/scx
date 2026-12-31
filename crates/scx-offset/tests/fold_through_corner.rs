@@ -15,7 +15,7 @@
 //! rounding may choose between two bodies. And as a control it runs through an outside corner, where four faces meet.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -156,7 +156,7 @@ impl Shape {
 enum Due {
     Right,
     /// Stopping at the neighbour's end and cutting through give two bodies, and which one is a choice (#3737). Refused:
-    /// the flat roof raised at a valley, a wall moved in past a valley, a wall moved out past a ridge.
+    /// the flat roof raised at a valley, a wall moved past a valley, a wall moved out past a ridge.
     Open,
     /// The sloping one: the same in the pocket. On the body it cuts through, by a route of its own.
     OpenInPocket,
@@ -186,37 +186,63 @@ type Case = (&'static str, Vec<[f64; 3]>, f64, Shape, Due);
 /// `it` and the same as a hole in a block, each of `cases` moved both ways: right, on a clean body.
 /// `bar` is how much of the volume may be missing. Gives what is not.
 fn wrong(told: &str, it: &Shape, cases: &[Case], bar: f64) -> Vec<String> {
+    let both = both(told, it, bar);
+    let mut wrong = Vec::new();
+    for (what, at, by, then, due) in cases {
+        let asks: Vec<_> = at.iter().map(|&p| (p, *by)).collect();
+        let more = then.volume() - it.volume();
+        let told = format!("{told}, {what} by {by}");
+        wrong.extend(tried(&told, &both, &asks, more, *due, bar));
+    }
+    wrong
+}
+
+/// `it`, and the same as a hole in a block.
+fn both(told: &str, it: &Shape, bar: f64) -> [Brep; 2] {
     let one = it.body();
     let was = it.volume();
     assert!(rel(vol(&one), was) < bar, "{told}: {} for {was}", vol(&one));
     let hole = cut(&block([-30.0, -50.0, -30.0], [100.0, 100.0, 210.0]), &one);
+    [one, hole]
+}
+
+/// The faces at the points of `asks` moved in one go, each by its distance, on the body and on the hole: what is not as
+/// `due` says. The shape gets `more` larger.
+fn tried(
+    told: &str,
+    [one, hole]: &[Brep; 2],
+    asks: &[([f64; 3], f64)],
+    more: f64,
+    due: Due,
+    bar: f64,
+) -> Vec<String> {
     let mut wrong = Vec::new();
-    for (what, at, by, then, due) in cases {
-        for (b, sign) in [(&one, 1.0), (&hole, -1.0)] {
-            // the flat roof is one face where the fold passes the corner on the far side
-            let faces: BTreeSet<_> = at.iter().map(|p| face_at(b, *p)).collect();
-            let asks: Vec<_> = faces.into_iter().map(|f| (f, mm(sign * by))).collect();
-            let want = vol(b) + sign * (then.volume() - was);
-            let (may, must) = due.refused(sign < 0.0);
-            for proofs in [Proofs::Prove, Proofs::Sample] {
-                let settings = Settings::new().with_proofs(proofs);
-                let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
-                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                let told = format!("{told}, {what} by {by}, {sign} {proofs:?}");
-                match offset_faces(b, &asks, Join::Extend, &mut cx) {
-                    Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-                        ..
-                    })) if may => {}
-                    Ok(m) if must => {
-                        wrong.push(format!("{told}: {} and not refused", vol(&m.body)));
+    for (b, sign) in [(one, 1.0), (hole, -1.0)] {
+        // the flat roof is one face where the fold passes the corner on the far side
+        let faces: BTreeMap<_, _> = asks.iter().map(|&(p, by)| (face_at(b, p), by)).collect();
+        let asks: Vec<_> = faces
+            .into_iter()
+            .map(|(f, by)| (f, mm(sign * by)))
+            .collect();
+        let want = vol(b) + sign * more;
+        let (may, must) = due.refused(sign < 0.0);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new().with_proofs(proofs);
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let told = format!("{told}, {sign} {proofs:?}");
+            match offset_faces(b, &asks, Join::Extend, &mut cx) {
+                Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) if may => {
+                }
+                Ok(m) if must => {
+                    wrong.push(format!("{told}: {} and not refused", vol(&m.body)));
+                }
+                Err(e) => wrong.push(format!("{told}: {e:?}")),
+                Ok(m) => {
+                    if rel(vol(&m.body), want) > bar {
+                        wrong.push(format!("{told}: {} for {want}", vol(&m.body)));
                     }
-                    Err(e) => wrong.push(format!("{told}: {e:?}")),
-                    Ok(m) => {
-                        if rel(vol(&m.body), want) > bar {
-                            wrong.push(format!("{told}: {} for {want}", vol(&m.body)));
-                        }
-                        sound(&told, &m.body);
-                    }
+                    sound(&told, &m.body);
                 }
             }
         }
@@ -277,17 +303,18 @@ fn a_face_beside_a_valley_through_an_inside_corner_moves() {
     none(&check("valley", &ell(-0.5, 0.0), &STEPS, 1e-9, None));
 }
 
-/// A wall moved out, and the flat roof raised with it so that a ridge comes back past the corner: the wall's new strip
-/// could run on at the flat roof's height or fall with the sloping one (#3737), so it is refused. Where the ridge stays
-/// ahead of the corner there is one body. Moved in and lowered, the wall has the ridge ahead of it as well.
+/// A wall moved out, and the flat roof raised with it so that a ridge comes back past where the corner was: the wall's
+/// new strip could run on at the flat roof's height or fall with the sloping one (#3737), so it is refused. That is so
+/// wherever the corner comes to: at a slope of 0.5 the ridge comes back past it too, at 1.4 it doesn't. Moved in and
+/// lowered, the wall gives nothing new.
 #[test]
 fn a_wall_and_the_roof_moved_past_a_ridge_together() {
     // the ridge comes back by 1.5 / s, the corner by 1.5
-    for (s, out) in [(0.5, Due::Open), (1.4, Due::Right)] {
+    for s in [0.5, 1.4] {
         let it = ell(s, 0.0);
         let roof = [[5.0, 5.0, 60.0], [30.0, -15.0, 60.0]];
         let mut cases: Vec<Case> = Vec::new();
-        for (by, due) in [(1.5, out), (-1.5, Due::Right)] {
+        for (by, due) in [(1.5, Due::Open), (-1.5, Due::Right)] {
             let up = it.roof_up(by, true);
             for (what, wall, then) in [
                 (
@@ -305,6 +332,102 @@ fn a_wall_and_the_roof_moved_past_a_ridge_together() {
             }
         }
         none(&wrong(&format!("with the roof {s}"), &it, &cases, 1e-9));
+    }
+}
+
+/// A wall moved out and the flat roof lowered with it at a valley, which comes back by 1 or 3 past where the corner
+/// was, and the corner by 1.5: refused, whether the corner ends before the valley or past it.
+#[test]
+fn a_wall_moved_out_and_the_roof_lowered_past_a_valley_is_refused() {
+    let it = ell(-0.5, 0.0);
+    let bodies = both("valley", &it, 1e-9);
+    for down in [-0.5, -1.5] {
+        let roof = [([5.0, 5.0, 60.0], down), ([30.0, -15.0, 60.0], down)];
+        for wall in [[10.0, 0.0, 30.0], [20.0, -10.0, 30.0]] {
+            let asks = [(wall, 1.5), roof[0], roof[1]];
+            let told = format!("{wall:?} out, roof by {down}");
+            none(&tried(&told, &bodies, &asks, 0.0, Due::Open, 1e-9));
+        }
+    }
+}
+
+/// One wall moved in by 5 and the other out by 1, the roof at rest: the corner goes over the fold, and what is new lies
+/// before it. At a ridge that is one body; at a valley what the first wall leaves is a choice.
+#[test]
+fn one_wall_moved_in_and_the_other_out() {
+    for (s, due) in [(0.5, Due::Right), (-0.5, Due::Open)] {
+        let it = ell(s, 0.0);
+        let bodies = both("walls", &it, 1e-9);
+        for (low, left) in [(-5.0, 1.0), (1.0, -5.0)] {
+            let then = it
+                .plan_moved([0, 1], [0.0, -low])
+                .plan_moved([1, 2], [-left, 0.0]);
+            let asks = [([10.0, 0.0, 30.0], low), ([20.0, -10.0, 30.0], left)];
+            let told = format!("walls {s} by {low} and {left}");
+            let more = then.volume() - it.volume();
+            none(&tried(&told, &bodies, &asks, more, due, 1e-9));
+        }
+    }
+}
+
+/// A ridge through the corner and a second fold past it, at x + y = 22. A wall moved in by 1 stays before that one,
+/// by 3 and by 5 the corner goes past both. Past a second ridge it is one body; past a valley what rises beyond is a
+/// choice (#3737), so it is refused. It was built with that left standing.
+#[test]
+fn a_wall_moved_in_past_a_second_fold() {
+    let (long, second) = (2.0_f64.sqrt(), 22.0);
+    for (s, t) in [(0.5, 0.4), (0.2, 0.6), (0.5, -0.3)] {
+        // the roof falls by `s` past the first fold and by `t` more past the second
+        let it = ell(s, 0.0);
+        let volume = |p: &Shape| {
+            let more = Shape {
+                high: 0.0,
+                fold: second,
+                s: t,
+                ..p.clone()
+            };
+            p.volume() + more.volume()
+        };
+        let knee = (second - it.fold) / long;
+        let at = |d: f64| it.high - long * (s * d + t * (d - knee).max(0.0));
+        let air = [
+            [-90.0, 60.0],
+            [0.0, 60.0],
+            [knee, at(knee)],
+            [90.0, at(90.0)],
+            [90.0, 350.0],
+            [-90.0, 350.0],
+        ];
+        let f = frame(
+            [10.0, 10.0, 0.0],
+            [1.0 / long, -1.0 / long, 0.0],
+            [1.0 / long, 1.0 / long, 0.0],
+        );
+        let air = extrude_in(&f, polygon(&air), Vec::new(), -120.0, 120.0);
+        let one = cut(&extrude_xy(polygon(&it.plan), 0.0, 160.0), &air);
+        assert!(
+            rel(vol(&one), volume(&it)) < 1e-9,
+            "{s} {t}: {} for {}",
+            vol(&one),
+            volume(&it)
+        );
+        let hole = cut(&block([-30.0, -50.0, -30.0], [100.0, 100.0, 210.0]), &one);
+        let bodies = [one, hole];
+        for by in [-1.0, -3.0, -5.0] {
+            let due = if t < 0.0 && by < -2.0 {
+                Due::Open
+            } else {
+                Due::Right
+            };
+            for (wall, then) in [
+                ([10.0, 0.0, 30.0], it.plan_moved([0, 1], [0.0, -by])),
+                ([20.0, -10.0, 30.0], it.plan_moved([1, 2], [-by, 0.0])),
+            ] {
+                let told = format!("folds {s} and {t}, {wall:?} by {by}");
+                let more = volume(&then) - volume(&it);
+                none(&tried(&told, &bodies, &[(wall, by)], more, due, 1e-9));
+            }
+        }
     }
 }
 

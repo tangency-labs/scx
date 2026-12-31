@@ -1594,10 +1594,11 @@ impl Soup {
                     let a = get(&across, (i + k - 1) % k, 0);
                     let bk = get(&across, i, 0);
                     let five = !every && u.start().edges().nth(4).is_some();
-                    let fold = five.then(|| {
-                        let read = || fold_through::read(u.start(), &planes, tol);
-                        &*folds.entry(u.start().id()).or_insert_with(read)
-                    });
+                    if five && !folds.contains_key(&u.start().id()) {
+                        let is = fold_through::read(body, u.start(), &planes, tol, budget)?;
+                        folds.insert(u.start().id(), is);
+                    }
+                    let fold = folds.get(&u.start().id());
                     if let Some(fold_through::Corner::Untold) = fold {
                         return Err(topology(asks));
                     }

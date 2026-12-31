@@ -20,17 +20,21 @@
 //! the next face. Which one is a choice of its own (#3737); without it the move is refused here. Those are
 //!
 //! - a piece of the roof raised at a valley, so that the fold passes the corner,
-//! - a wall moved so that the corner goes over a valley: what rises beyond stays, or is cut,
-//! - a wall moved out where the corner goes over a ridge, by a roof moved with it: the wall's new strip runs on at the
-//!   near height, or falls with the roof.
+//! - a wall moved so that the corner goes over a valley: what rises beyond stays, or is cut. The same where the valley
+//!   comes back past where the corner was,
+//! - a wall moved out where a ridge comes back past where the corner was, by a roof moved with it: the wall's new strip
+//!   runs on at the near height, or falls with the roof.
 //!
-//! A wall moved in over a ridge leaves nothing over either way, and is made.
+//! A wall moved in over a ridge leaves nothing over either way, and is made. Past it the walls' corner may come to more
+//! folds: it is followed over the roof ([`comes_to_a_valley`]), and past a valley there the move is refused too.
 
-use scx_brep::{EdgeId, FaceId, Vertex};
+use scx_brep::{Brep, EdgeId, FaceId, Vertex};
+use scx_num::budget::Budget;
 use scx_num::vector3d::Vec3;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{In, Pl, SAME_DIR, Slide, meet3};
+use super::{In, Pl, SAME_DIR, Slide, exhausted, meet3};
+use crate::error::OffsetError;
 
 /// The sine under which two directions are not told apart.
 const FLAT: f64 = 1e-9;
@@ -85,13 +89,105 @@ impl Ray {
     }
 }
 
-/// How the corner `v` parts where a fold runs straight through it (module docs).
-pub(super) fn read(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Corner {
-    parts(v, planes, tol).unwrap_or(Corner::Other)
+/// How the corner `v` of `body` parts where a fold runs straight through it (module docs).
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]: each edge of a face the walls' corner is followed over is charged.
+pub(super) fn read(
+    body: &Brep,
+    v: Vertex<'_>,
+    planes: &BTreeMap<FaceId, In>,
+    tol: f64,
+    budget: &mut Budget,
+) -> Result<Corner, OffsetError> {
+    let Some((corner, path)) = parts(v, planes, tol) else {
+        return Ok(Corner::Other);
+    };
+    match path {
+        Some(path) if comes_to_a_valley(body, planes, &path, tol, budget)? => Ok(Corner::Untold),
+        _ => Ok(corner),
+    }
 }
 
-/// [`read`], and `None` for any other corner.
-fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<Corner> {
+/// The way of the walls' corner over the roof, from the fold on, seen along the edge the walls share.
+struct Path {
+    /// Where the corner was.
+    from: Vec3,
+    /// The way the walls' edge runs, and the way the corner goes, square to it.
+    post: Vec3,
+    way: Vec3,
+    /// How far it goes.
+    reach: f64,
+    /// The face past the fold, and the fold's edges.
+    first: FaceId,
+    fold: [EdgeId; 2],
+    /// Whether the shape is solid, and not a pocket.
+    out: bool,
+}
+
+/// Whether the corner comes past a valley of the roof on `path`, or its way isn't told: along an edge, or over a face
+/// that stands along the walls' own edge.
+fn comes_to_a_valley(
+    body: &Brep,
+    planes: &BTreeMap<FaceId, In>,
+    path: &Path,
+    tol: f64,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let across = path.post.cross(path.way);
+    let cut = (across, across.dot(path.from));
+    let moved = |i: &In| (i.n, i.h + i.d);
+    let mut seen: BTreeSet<EdgeId> = path.fold.into();
+    let (mut on, mut at) = (path.first, 0.0_f64);
+    loop {
+        let (Some(face), Some(me)) = (body.face(on), planes.get(&on)) else {
+            return Ok(true);
+        };
+        let rise = path.post.dot(me.n);
+        if rise.abs() <= FLAT {
+            return Ok(true);
+        }
+        // the way the corner goes on this face
+        let along = path.way - path.post * (path.way.dot(me.n) / rise);
+        let mut next: Option<(f64, EdgeId, FaceId, bool)> = None;
+        for edge in face.uses().map(scx_brep::Use::edge) {
+            budget.charge(1).map_err(exhausted)?;
+            let [p, q] = [edge.start(), edge.end()].map(|v| across.dot(v.point().to_vec()) - cut.1);
+            if seen.contains(&edge.id()) || p.min(q) > tol || p.max(q) < -tol {
+                continue;
+            }
+            let other = edge.fins().map(|x| x.face).find(|f| *f != on);
+            let Some(other) = other.and_then(|f| planes.get(&f)) else {
+                return Ok(true);
+            };
+            let Some(meet) = meet3(cut, moved(me), moved(other)) else {
+                return Ok(true);
+            };
+            let place = path.way.dot(meet - path.from);
+            if place < at - tol || place > path.reach - tol {
+                continue;
+            }
+            let bend = other.n.dot(along);
+            let valley = if path.out { bend < 0.0 } else { bend > 0.0 };
+            // of two at one place the valley counts
+            if next.is_none_or(|n| place < n.0 - tol || (place <= n.0 + tol && valley)) {
+                next = Some((place, edge.id(), other.id, valley));
+            }
+        }
+        match next {
+            None => return Ok(false),
+            Some((.., true)) => return Ok(true),
+            Some((place, edge, to, false)) => {
+                seen.insert(edge);
+                (on, at) = (to, place);
+            }
+        }
+    }
+}
+
+/// [`read`], with the way the corner goes past a ridge where a wall moves it there. `None` for any other corner.
+fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<(Corner, Option<Path>)> {
     let mut rays = Vec::with_capacity(5);
     for e in v.edges().take(6) {
         let mut fins = e.fins().map(|f| planes.get(&f.face).copied());
@@ -184,14 +280,37 @@ fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<Corne
     // At a valley the near piece rises over the far face's plane, seen from the side the roof looks to.
     let raised = |i: In| if out { i.d > 0.0 } else { i.d < 0.0 };
     if side != out && over.abs() > tol && [n0, n1, far].into_iter().any(raised) {
-        return Some(Corner::Untold);
+        return Some((Corner::Untold, None));
     }
     let drawn_back = over.abs() > tol && (over < 0.0) == side;
-    // The walls' corner has gone over: at a valley by a wall moved at all, at a ridge by one moved out.
-    let apart = |w: In| if side == out { raised(w) } else { w.d != 0.0 };
-    if over.abs() > tol && !drawn_back && [w0, w1].into_iter().any(apart) {
-        return Some(Corner::Untold);
+    // What a wall gives or takes lies between where the walls' corner was and where it comes to. Where that crosses the
+    // moved fold there are two bodies: at a valley for any move of a wall, at a ridge for one that goes out.
+    let was = meet3((w0.n, w0.h), (w1.n, w1.h), moved(n0))?;
+    let past = |x: f64| x.abs() > tol && (x < 0.0) != side;
+    let was = past(far.n.dot(was) - (far.h + far.d));
+    let two = if side == out {
+        was && (raised(w0) || raised(w1))
+    } else {
+        (was || past(over)) && (w0.d != 0.0 || w1.d != 0.0)
+    };
+    if two {
+        return Some((Corner::Untold, None));
     }
+    let path = || {
+        let gone = tip - v.point().to_vec();
+        let gone = gone - post.to * gone.dot(post.to);
+        let reach = gone.length();
+        (reach > tol).then(|| Path {
+            from: v.point().to_vec(),
+            post: post.to,
+            way: gone / reach,
+            reach,
+            first: far.id,
+            fold: [f0.id, f1.id],
+            out,
+        })
+    };
+    let path = past(over).then(path).flatten();
     let pl = |i: In| {
         let (n, c) = moved(i);
         Pl { n, c }
@@ -204,7 +323,7 @@ fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<Corne
             c: f0.to.dot(v.point().to_vec()),
         };
         let on = [pl(n0), pl(far), square];
-        return Some(Corner::Parts(Box::new(Through {
+        let parts = Corner::Parts(Box::new(Through {
             ends: [
                 slide(r0, tip),
                 slide(*post, tip),
@@ -213,11 +332,12 @@ fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<Corne
                 slide(f1, on),
             ],
             far: None,
-        })));
+        }));
+        return Some((parts, None));
     }
     let (at0, at1) = ([pl(n0), pl(far), pl(w0)], [pl(n0), pl(far), pl(w1)]);
     let under = [pl(w0), pl(w1), pl(far)];
-    Some(Corner::Parts(Box::new(Through {
+    let parts = Corner::Parts(Box::new(Through {
         ends: [
             slide(r0, at0),
             slide(f0, at0),
@@ -226,5 +346,6 @@ fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<Corne
             slide(*post, under),
         ],
         far: Some((far.id, under)),
-    })))
+    }));
+    Some((parts, path))
 }
