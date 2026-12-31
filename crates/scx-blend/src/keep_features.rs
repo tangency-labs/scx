@@ -4615,20 +4615,24 @@ fn mouth_under_fill(body: &Brep, boss: &Feature, asks: &[BlendAsk]) -> bool {
     let beside_walls = |face: &scx_brep::Face<'_>| {
         (face.uses()).any(|u| u.edge().fins().any(|x| walls.contains(&x.face)))
     };
-    let mut caps = (boss.faces.iter()).filter(|&f| !walls.contains(f)).filter(|&&f| {
-        body.face(f).is_some_and(|face| {
-            matches!(face.surface(), Surface::Plane(p) if Vec3::from(p.frame().z()).dot(up).abs() > 0.5)
-                && beside_walls(&face)
-        })
-    });
-    let cap = match (caps.next(), caps.next()) {
-        (Some(&cap), None) => Some(cap),
+    // the one other face beside the walls, where it is flat and lies across them: with a second one there
+    // it may be the floor of a pocket in the side
+    let mut across = (boss.faces.iter().filter(|&f| !walls.contains(f)))
+        .filter_map(|&f| body.face(f))
+        .filter(beside_walls);
+    let cap = match (across.next(), across.next()) {
+        (Some(face), None) => match face.surface() {
+            Surface::Plane(p) => {
+                (Vec3::from(p.frame().z()).dot(up).abs() > 0.5).then_some(face.id())
+            }
+            _ => None,
+        },
         _ => None,
     };
     let plain = |f: FaceId| walls.contains(&f) || cap == Some(f);
     let others = boss.faces.iter().filter(|&&f| !plain(f));
     others.filter_map(|&f| body.face(f)).any(|face| {
-        (face.uses().map(|u| u.edge()))
+        (face.uses().map(scx_brep::Use::edge))
             .filter(|e| e.fins().any(|x| plain(x.face)))
             .any(|e| {
                 e.bounding_box()
