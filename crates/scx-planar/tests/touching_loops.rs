@@ -1011,3 +1011,102 @@ fn a_joint_rounded_onto_a_side_far_out_is_a_touch() {
         }
     }
 }
+
+/// A circle in two arcs on a side, whose top stands `d` off it, so that the arcs are drawn at a radius
+/// `d / 2` off: at a height of 10000, where `d` can be rounding, and moved back. A side with a bend up
+/// reaches into the circle at every radius or by more than rounding, whatever `d` is. On a straight
+/// side an arc drawn larger by more than rounding reaches over it, and a smaller one does not.
+#[test]
+fn an_arc_of_two_radii_hides_no_crossing() {
+    let step = 1e4_f64.next_up() - 1e4;
+    for y in [1e4, 0.0] {
+        let at = |u: f64, v: f64| (u, y + v);
+        let square = [(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)];
+        let outline = poly(&square.map(|(u, v)| at(u, v)));
+        // of the side, of the joint beside the touch, of the top
+        let with = |h: f64, q: f64, d: f64| {
+            let below = poly(&[
+                at(-10.0, -5.0),
+                at(10.0, -5.0),
+                at(10.0, 0.0),
+                at(0.1, h),
+                at(0.0, 0.0),
+                at(-10.0, 0.0),
+            ]);
+            let on = if q == 0.0 {
+                p(0.0, y)
+            } else {
+                let a = -PI / 2.0 + q / 5.0;
+                p(5.0 * fmath::cos(a), y + (5.0 + 5.0 * fmath::sin(a)))
+            };
+            let (c, top) = (p(0.0, y + 5.0), p(0.0, y + 10.0 + d));
+            let round = vec![
+                Segment::arc(c, on, top, Sense::Forward),
+                Segment::arc(c, top, on, Sense::Forward),
+            ];
+            let mut all = Vec::new();
+            for a in [below.clone(), back(&below)] {
+                for b in [round.clone(), back(&round)] {
+                    all.push(vec![a.clone(), b.clone()]);
+                    all.push(vec![b, a.clone()]);
+                }
+            }
+            all.into_iter()
+                .map(|h| Region::drawn(outline.clone(), h, Resolution::default()))
+                .collect::<Vec<_>>()
+        };
+        let refused = |got: &Result<Drawn, PlanarError>| {
+            matches!(
+                got,
+                Err(PlanarError::Touching { .. } | PlanarError::Crossing { .. })
+            )
+        };
+        let h = 10_000.000_000_129_363 - 1e4;
+        for q in [0.0, 1e-6, -1e-6] {
+            for size in [
+                0.0,
+                step,
+                2.0 * step,
+                3.0 * step,
+                4.0 * step,
+                50.0 * step,
+                1e-6,
+                4e-6,
+                9e-6,
+            ] {
+                for d in [size, -size] {
+                    for got in with(h, q, d) {
+                        assert!(refused(&got), "{y} {q} {d}: {got:?}");
+                    }
+                }
+            }
+            // Straight sides: true touches, their numbers rounded or not. The circle through a
+            // joint beside the touch reaches over the side by a hair, so the top has to say that it need
+            // not: a top farther out, or nearer by more than rounding, says nothing of it.
+            let rounded: &[f64] = match (y == 0.0, q == 0.0) {
+                (true, true) => &[0.0, -1e-6, -4e-6],
+                (true, false) => &[0.0],
+                (false, true) => &[0.0, step, -step, 2.0 * step, -2.0 * step, -1e-6, -4e-6],
+                (false, false) => &[0.0, -step, -2.0 * step],
+            };
+            for &d in rounded {
+                for got in with(0.0, q, d) {
+                    let region = got.unwrap_or_else(|e| panic!("{y} {q} {d}: {e}"));
+                    // at the touch or at the joint beside it
+                    let [at] = region.region().pinches() else {
+                        panic!("{y} {q} {d}: {:?}", region.region().pinches());
+                    };
+                    assert!(
+                        at.distance(p(0.0, y)) < q.abs() + 1e-11,
+                        "{y} {q} {d}: {at:?}"
+                    );
+                }
+            }
+            for d in [1e-6, 4e-6, 9e-6] {
+                for got in with(0.0, q, d) {
+                    assert!(refused(&got), "{y} {q} {d}: {got:?}");
+                }
+            }
+        }
+    }
+}

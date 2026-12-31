@@ -20,6 +20,7 @@
 use core::f64::consts::{PI, TAU};
 
 use scx_num::certified::{Verdict, gamma};
+use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::cert::{IP, Iv, greater};
@@ -206,19 +207,151 @@ pub(crate) fn clear(a: &Shape, b: &Shape) -> bool {
     known(a) && known(b) && contact(a, b, &[], &Zone::sharp(0.0)) == Contact::Apart
 }
 
-/// How deep a meeting beside its end `p` the arc `s` leaves open: its two ends, each rounded, can be
-/// at two distances from its centre, and at the other one it may only touch there. No more than
-/// rounding puts the numbers off across it, so an arc drawn wide of its circle gets no more.
-fn slack(s: &Segment, p: Point2) -> f64 {
-    let Segment::Arc {
-        centre, start, end, ..
-    } = *s
-    else {
-        return 0.0;
+/// A circle through a pinch: from its centre to the pinch, and how much farther from the centre the
+/// piece's other end is, below 0 where it is nearer. The piece is drawn at the mean of the two radii.
+struct Bend {
+    w: IP,
+    out: Iv,
+    /// What the rounding of its ends and its centre can make of `out`.
+    rounding: f64,
+}
+
+impl Bend {
+    fn of(s: &Segment, p: Point2) -> Option<Self> {
+        let (c, far) = match *s {
+            Segment::Arc {
+                centre, start, end, ..
+            } => (centre, if start == p { end } else { start }),
+            Segment::Circle { centre, .. } => (centre, p),
+            _ => return None,
+        };
+        let across = |q: Point2| rounding_across(q - c, q) + rounding_across(q - c, c);
+        let w = IP::exact(p).sub(IP::exact(c));
+        Some(Self {
+            w,
+            out: {
+                // its own size to a few bits; an interval of each radius would be wider than they differ
+                let out = crate::touch_gap::farther(c, p, far);
+                Iv::exact(out).hull(Iv::exact(out * (1.0 + gamma(16))))
+            },
+            rounding: across(p) + across(far),
+        })
+    }
+
+    fn radius(&self) -> Iv {
+        self.w.norm2().sqrt()
+    }
+
+    /// How far a chord with the square `half2` of its half stands off the circle, at the most.
+    fn sag(&self, half2: Iv) -> Iv {
+        let r2 = self.w.norm2();
+        half2.div(r2.sqrt() + (r2 - half2).sqrt())
+    }
+}
+
+/// What a line and a circle, or two circles, shut in between a pinch and their other point.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lens {
+    /// No more than a touch has.
+    Touch,
+    /// None at the pinch, but as they are drawn, at the mean of an arc's two radii, one reaches into the
+    /// other beside it where they run the same way.
+    Drawn,
+    /// More.
+    Deep,
+}
+
+/// The lens of `bends` at `p`, `half2` the square of half the chord between the two points.
+///
+/// It is a touch's where the circles through `p` reach into each other by no more than the rounding of
+/// the smaller one, and the arcs as they are drawn by no more than that beyond it. Far out the two ends
+/// of an arc are rounded to two radii, and it is one too where all of these hold: no arc is drawn
+/// larger by more than rounding can make it; at the radii rounding leaves open the pieces do not reach
+/// into each other; and through `p` they do by less than half a step of the coordinates there.
+fn lens(bends: &[Bend], half2: Iv, p: Point2) -> Lens {
+    let least = bends
+        .iter()
+        .map(|b| b.radius().hi())
+        .fold(f64::INFINITY, f64::min);
+    let touch = gamma(16) * 2.0 * least;
+    // How much farther each reaches into the other at its far end's radius: more for a larger
+    // circle, but where one lies within the other, for the outer one, less. `None` where it is not told
+    // which that is.
+    let zero = Iv::exact(0.0);
+    let (deep, reach) = match bends {
+        [b] => (b.sag(half2), Some([b.out, zero])),
+        [a, b] => {
+            let (r, q) = (a.sag(half2), b.sag(half2));
+            if a.w.dot(b.w).neg_sign() == Verdict::Yes {
+                (r + q, Some([a.out, b.out]))
+            } else if greater(a.radius(), b.radius()) == Verdict::Yes {
+                (q - r, Some([-a.out, b.out]))
+            } else if greater(b.radius(), a.radius()) == Verdict::Yes {
+                (r - q, Some([a.out, -b.out]))
+            } else {
+                (r + q, None)
+            }
+        }
+        _ => return Lens::Deep,
     };
-    let n = p - centre;
-    let open = (centre.distance(start) - centre.distance(end)).abs();
-    (2.0 * open).min(rounding_across(n, p) + rounding_across(n, centre))
+    // The outer circle's own sag takes nothing off what counts as one: two that nearly lie on each
+    // other over a long way are no touch.
+    let all = bends.iter().fold(zero, |d, b| d + b.sag(half2));
+    let most = |v: Iv| v.hi().max((-v).hi());
+    let drawn = match reach {
+        Some(r) => r
+            .iter()
+            .fold(zero, |d, r| d + Iv::exact(0.5 * r.hi().max(0.0))),
+        None => bends
+            .iter()
+            .fold(zero, |d, b| d + Iv::exact(0.5 * most(b.out))),
+    };
+    let once = all.hi() <= touch;
+    if once && drawn.hi() <= touch {
+        return Lens::Touch;
+    }
+    let step = bends
+        .iter()
+        .map(|b| {
+            let c = Vec2::new(b.w.x.0.mid(), b.w.y.0.mid());
+            0.5 * rounding_across(c, p)
+        })
+        .fold(f64::INFINITY, f64::min);
+    // At the radius that reaches in less, where rounding can make the two that different. An arc drawn
+    // smaller than that takes nothing off: what it is off by says nothing of the other numbers.
+    let clear = reach.is_some_and(|reach| {
+        let less = bends.iter().zip(reach).try_fold(deep, |d, (b, r)| {
+            if most(b.out) <= b.rounding {
+                Some(d + Iv::exact(r.hi().min(0.0)))
+            } else {
+                (r.hi() <= 0.0).then_some(d)
+            }
+        });
+        less.is_some_and(|d| d.hi() <= touch)
+    });
+    if clear && deep.hi() <= step {
+        Lens::Touch
+    } else if once {
+        Lens::Drawn
+    } else {
+        Lens::Deep
+    }
+}
+
+/// The direction a line, an arc or a circle goes in from its end `p`.
+fn away(s: &Segment, p: Point2) -> Vec2 {
+    let leaving = s.start() == p;
+    match *s {
+        Segment::Arc { centre, sense, .. } | Segment::Circle { centre, sense, .. } => {
+            let n = (p - centre).perp();
+            if leaving == (sense == Sense::Forward) {
+                n
+            } else {
+                -n
+            }
+        }
+        _ => (if leaving { s.end() } else { s.start() }) - p,
+    }
 }
 
 /// Whether [`meet_once`] can tell of `s`: a line, an arc or a circle.
@@ -231,8 +364,7 @@ pub(crate) const fn known(s: &Segment) -> bool {
 
 /// Whether two pieces that end at `p` meet there alone, or at another end they share, a pinch of its
 /// own: the other point that the two lines or circles through `p` have in common is proved off one of
-/// the pieces, or so near `p` that what they shut in between is no deeper than the rounding of the
-/// smaller circle, or than an arc leaves its radius open ([`slack`]), as a touch may be. Two lines
+/// the pieces, or so near `p` that what they shut in between is a touch's ([`lens`]). Two lines
 /// meet once, and of two arcs of one circle the wedges tell. `false` for the other curves.
 pub(crate) fn meet_once(a: &Segment, b: &Segment, p: Point2) -> bool {
     // Two lines or circles have no third point in common.
@@ -251,12 +383,12 @@ pub(crate) fn meet_once(a: &Segment, b: &Segment, p: Point2) -> bool {
         _ => None,
     };
     // from `p` to the other point
-    let (by, bends) = match (line(a), line(b), centre(a), centre(b)) {
+    let by = match (line(a), line(b), centre(a), centre(b)) {
         (Some(_), Some(_), ..) => return true,
         (Some(d), _, _, Some(c)) | (_, Some(d), Some(c), _) => {
             let w = ip.sub(IP::exact(c));
             let along = (w.dot(d) * Iv::exact(-2.0)).div(d.norm2());
-            (d.scale(along), [Some(w), None])
+            d.scale(along)
         }
         (_, _, Some(c), Some(e)) if c == e => return true,
         (_, _, Some(c), Some(e)) => {
@@ -264,20 +396,20 @@ pub(crate) fn meet_once(a: &Segment, b: &Segment, p: Point2) -> bool {
             let (w, v) = (ip.sub(IP::exact(c)), IP::exact(e).sub(IP::exact(c)));
             let n = v.perp();
             let across = (w.dot(n) * Iv::exact(-2.0)).div(n.norm2());
-            (n.scale(across), [Some(w), Some(ip.sub(IP::exact(e)))])
+            n.scale(across)
         }
         _ => return false,
     };
-    let radii = bends.into_iter().flatten().map(|w| w.norm2().sqrt());
-    let (mut least, mut bend) = (f64::INFINITY, Iv::exact(0.0));
-    for r in radii {
-        least = least.min(r.hi());
-        bend = bend + Iv::exact(1.0).div(r);
-    }
-    // a chord `l` stands `l^2 / 8 r` off its circle
-    let deep = by.norm2() * bend * Iv::exact(0.125);
-    if deep.hi() <= gamma(16) * 2.0 * least + slack(a, p) + slack(b, p) {
-        return true;
+    let bends: Vec<Bend> = [a, b].into_iter().filter_map(|s| Bend::of(s, p)).collect();
+    match lens(&bends, by.norm2() * Iv::exact(0.25), p) {
+        Lens::Touch => return true,
+        // Side by side one reaches into the other from the pinch on; the other way round they part. A
+        // whole circle goes both ways.
+        Lens::Drawn => {
+            let whole = |s: &Segment| matches!(s, Segment::Circle { .. });
+            return !whole(a) && !whole(b) && away(a, p).dot(away(b, p)) < 0.0;
+        }
+        Lens::Deep => {}
     }
     let at = ip.add(by);
     let off = |s: &Segment| match Shape::new(s) {
@@ -330,7 +462,6 @@ pub(crate) fn from<E>(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
-    use scx_num::frame::Sense;
 
     /// The circle of radius 5 about the origin in `n` arcs, the first starting at (5, 0).
     fn round(n: u32) -> Vec<Segment> {
@@ -388,6 +519,45 @@ mod tests {
         assert!(meet_once(&side(3.0), &over, at));
         assert!(meet_once(&side(2.0), &arc, at));
         assert!(!meet_once(&side(4.0), &arc, at));
+    }
+
+    /// An arc drawn larger than its circle through the pinch reaches over a side it runs along, and not
+    /// over one that goes on from it the other way.
+    #[test]
+    fn an_arc_drawn_larger_reaches_over_the_side_it_runs_along() {
+        let p = Point2::new;
+        let arc = |d: f64| {
+            let (c, top) = (p(0.0, 5.0), p(0.0, 10.0 + d));
+            Segment::arc(c, Point2::ORIGIN, top, Sense::Forward)
+        };
+        let side = |x: f64| Segment::line(Point2::ORIGIN, p(x, 0.0));
+        for (d, along) in [(1e-6, false), (0.0, true), (-1e-6, true)] {
+            assert_eq!(meet_once(&arc(d), &side(9.0), Point2::ORIGIN), along, "{d}");
+            assert!(meet_once(&arc(d), &side(-9.0), Point2::ORIGIN), "{d}");
+        }
+    }
+
+    /// A sketch's small circle a hair off the point where it touches a large one (#9216): drawn smaller
+    /// than through that point, whatever bits the large arc's two radii are apart.
+    #[test]
+    fn a_small_circle_drawn_short_of_a_large_one_touches_it() {
+        let p = Point2::new;
+        let at = p(0.0, -60.0);
+        let small = Segment::arc(
+            p(2.589_620_916_414_858e-8, -63.500_000_000_576_23),
+            at,
+            p(2.589_620_916_414_858e-8, -67.000_000_000_576_23),
+            Sense::Reversed,
+        );
+        let mut beyond = 0;
+        for k in 1..40 {
+            let (sn, cs) = scx_num::fmath::sin_cos(0.02 * f64::from(k));
+            let far = p(60.0 * sn, -60.0 * cs);
+            beyond += i32::from(Point2::ORIGIN.distance(far) > 60.0);
+            let large = Segment::arc(Point2::ORIGIN, at, far, Sense::Forward);
+            assert!(meet_once(&small, &large, at), "{k}");
+        }
+        assert!(beyond > 0);
     }
 
     /// A line goes on past a joint on it, and not past a bend or back over itself.
