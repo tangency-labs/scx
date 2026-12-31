@@ -4690,8 +4690,9 @@ fn principal_axes(u: Vec2, v: Vec2) -> Option<(Vec2, f64)> {
 /// fill.
 ///
 /// A mouth is not told by its loop: in a side with a seam it can be a part of the outer one. So every edge
-/// between the boss's walls or its one flat cap and another of its faces counts as one, a dome's foot and
-/// a chamfer's too.
+/// of a face of the boss other than its walls and its one flat cap counts as one where it is on those or
+/// outside the foot's outline: a dome's foot, a chamfer's, and the free end of a skirt that hangs back
+/// from a head on a neck.
 fn mouth_under_fill(body: &Brep, boss: &Feature, asks: &[BlendAsk]) -> bool {
     let Some(column) = &boss.column else {
         return false;
@@ -4733,10 +4734,23 @@ fn mouth_under_fill(body: &Brep, boss: &Feature, asks: &[BlendAsk]) -> bool {
         _ => None,
     };
     let plain = |f: FaceId| walls.contains(&f) || cap == Some(f);
+    // what lies in the outline of the foot has the boss's own material around it: a bore's floor
+    let within = |e: &scx_brep::Edge<'_>| {
+        let [a, b] = e.ends().map(|v| body.vertex(v).map(|v| v.point()));
+        let mid = match e.shape() {
+            EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+            EdgeShape::Collapsed => a,
+        };
+        [a, b, mid].into_iter().all(|p| {
+            let p = p.map(|p| column.frame.to_local(p));
+            p.and_then(|p| scx_planar::loop_winding(&column.segs, Point2::new(p.x, p.y)))
+                .is_some_and(|turns| turns != 0)
+        })
+    };
     let others = boss.faces.iter().filter(|&&f| !plain(f));
     others.filter_map(|&f| body.face(f)).any(|face| {
         (face.uses().map(scx_brep::Use::edge))
-            .filter(|e| e.fins().any(|x| plain(x.face)))
+            .filter(|e| e.fins().any(|x| plain(x.face)) || !within(e))
             .any(|e| {
                 e.bounding_box()
                     .is_none_or(|b| b.corners().iter().any(|p| (*p - origin).dot(up) <= high))
