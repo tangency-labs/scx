@@ -202,8 +202,9 @@ fn bar_floor() -> Brep {
 }
 
 /// A square hole whose roof is off by a hair at its far end, as from a file with rounded coordinates, runs along its
-/// walls too, 2 deep or 10 long: the round adds what it adds over the straight one, to what the roof is off by at
-/// the mouth, and never the 0.73 less of one that goes up square to the wall.
+/// walls too, 2 deep or 10 long: the round adds what it adds over the straight one, but for the roof, 2 wide and 12
+/// long from the round to its end, which lies within `off` of the level one: 24 `off` at most. Square to the
+/// wall it would be 0.73 less.
 #[test]
 fn walls_off_one_line_by_a_hair_still_run_along_it() {
     let at = frame(p3(0.0, 16.0, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::X);
@@ -221,7 +222,7 @@ fn walls_off_one_line_by_a_hair_still_run_along_it() {
             full_clean(&made, &what);
             let got = vol(&made) - vol(&part);
             assert!(
-                (got - adds).abs() <= 1e-6 + 3.0 * off,
+                (got - adds).abs() <= 1e-6 + 24.0 * off,
                 "{what}: adds {got}, not {adds}"
             );
         }
