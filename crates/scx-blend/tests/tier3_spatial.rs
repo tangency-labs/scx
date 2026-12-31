@@ -1312,4 +1312,293 @@ fn milestone3_foreign_boss_stop_and_cut_under() {
         (cut_vol - expected_cut_vol).abs() < 1.0e-3,
         "foreign boss WallFoot::CutUnder volume mismatch: Tier3={cut_vol}, expected={expected_cut_vol}"
     );
+    assert!(
+        !t3_stop.made.is_empty() && !t3_cut.made.is_empty(),
+        "foreign handler must populate Blended::made metadata"
+    );
+}
+
+#[test]
+fn milestone4_chamfer_cliffs_and_mixed_disjoint_edges() {
+    // Low-step slab (60 x 30 x 10 at z -10..0) + step (60 x 29.5 x 1.2 at y 0.5..30, z 0..1.2).
+    let stepped = under(Proofs::Prove, |cx| {
+        let slab = block(
+            &Frame::from_axes(
+                Point3::new(0.0, 0.0, -10.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+            [
+                Length::from_mm(60.0),
+                Length::from_mm(30.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let step = block(
+            &Frame::from_axes(
+                Point3::new(0.0, 0.5, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+            [
+                Length::from_mm(60.0),
+                Length::from_mm(29.5),
+                Length::from_mm(1.2),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&slab, &step, BooleanOp::Union, cx).unwrap().body
+    });
+
+    let front = edge_near(&stepped, Point3::new(30.0, 0.0, 0.0), 0.2);
+    let top = edge_near(&stepped, Point3::new(30.0, 0.5, 1.2), 0.2);
+
+    // 1. Front chamfer under WallFoot::Stop (clamps to g=0.5 -> removes 60 * 0.25 = 15 mm^3 -> 20109.0).
+    let chamf_front = vec![BlendAsk {
+        edges: vec![front],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(1.0))),
+        section: Section::Chord,
+    }];
+    let t3_cstop = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &stepped,
+            &chamf_front,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&t3_cstop.done.body, "chamfer_cliff_stop");
+    assert!((body_volume(&t3_cstop.done.body) - 20109.0).abs() < 1.0e-3);
+
+    // 2. Front chamfer under WallFoot::CutUnder (full 1x1 triangle -> removes 30 mm^3 -> 20094.0).
+    let cut_opts = BlendOptions {
+        wall_foot: scx_blend::WallFoot::CutUnder,
+        ..BlendOptions::default()
+    };
+    let t3_ccut = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &stepped,
+            &chamf_front,
+            &cut_opts,
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&t3_ccut.done.body, "chamfer_cliff_cut_under");
+    assert!((body_volume(&t3_ccut.done.body) - 20094.0).abs() < 1.0e-3);
+    assert!(!t3_ccut.made.is_empty());
+
+    // 3. Mixed disjoint request (front cliff + clean top) for both round and chamfer.
+    let both_round = vec![BlendAsk {
+        edges: vec![front, top],
+        size: Size::Radius(Length::from_mm(1.0)),
+        section: Section::Circle,
+    }];
+    let t3_both_r = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &stepped,
+            &both_round,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    let leg_both_r = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &stepped,
+            &both_round,
+            &BlendOptions::default(),
+            SpatialPolicy::LegacyOnly,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&t3_both_r.done.body, "mixed_both_round");
+    assert!(
+        (body_volume(&t3_both_r.done.body) - body_volume(&leg_both_r.done.body)).abs() < 1.0e-3
+    );
+
+    let both_chamf = vec![BlendAsk {
+        edges: vec![front, top],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(1.0))),
+        section: Section::Chord,
+    }];
+    let t3_both_c = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &stepped,
+            &both_chamf,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&t3_both_c.done.body, "mixed_both_chamfer");
+    assert!((body_volume(&t3_both_c.done.body) - 20079.0).abs() < 1.0e-3);
+}
+
+#[test]
+fn milestone4_collinear_slot_bridge_and_boss_revolve() {
+    // 1. Stepped block with a rectangular slot parting its concave floor edge (`step_edge_pocket` slot).
+    let slotted = under(Proofs::Prove, |cx| {
+        let base = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(20.0),
+                Length::from_mm(12.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let step_cut = block(
+            &Frame::from_axes(
+                Point3::new(8.0, -1.0, 6.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+            [
+                Length::from_mm(13.0),
+                Length::from_mm(22.0),
+                Length::from_mm(7.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let stepped = boolean(&base, &step_cut, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let slot = block(
+            &Frame::from_axes(
+                Point3::new(8.0, 10.0 - 1.3, 2.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+            [
+                Length::from_mm(0.5),
+                Length::from_mm(2.6),
+                Length::from_mm(11.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&stepped, &slot, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+
+    let e1 = edge_near(&slotted, Point3::new(8.0, 4.35, 6.0), 0.3);
+    let e2 = edge_near(&slotted, Point3::new(8.0, 15.65, 6.0), 0.3);
+    let slot_asks = vec![BlendAsk {
+        edges: vec![e1, e2],
+        size: Size::Radius(Length::from_mm(1.0)),
+        section: Section::Circle,
+    }];
+    let t3_slot = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &slotted,
+            &slot_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&t3_slot.done.body, "collinear_slot_bridge");
+    assert_eq!(t3_slot.done.body.faces().count(), 13);
+    assert!(
+        (body_volume(&t3_slot.done.body) - 3358.590477).abs() < 1.0e-3,
+        "slot bridge volume mismatch: {}",
+        body_volume(&t3_slot.done.body)
+    );
+    assert!(!t3_slot.made.is_empty());
+
+    // 2. Cylindrical boss on a flat plate: concave boss foot built via analytic revolved Torus.
+    let boss_plate = under(Proofs::Prove, |cx| {
+        let plate = block(
+            &Frame::from_axes(
+                Point3::new(-15.0, -15.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(30.0),
+                Length::from_mm(5.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let boss = cylinder(
+            &Frame::from_axes(
+                Point3::new(0.0, 0.0, 5.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            )
+            .unwrap(),
+            Length::from_mm(6.0),
+            Length::from_mm(10.0),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&plate, &boss, BooleanOp::Union, cx).unwrap().body
+    });
+    let foot = boss_plate
+        .edges()
+        .find(|e| {
+            e.middle()
+                .is_some_and(|m| (m.z - 5.0).abs() < 1.0e-3 && (m.x * m.x + m.y * m.y).sqrt() < 7.0)
+        })
+        .unwrap()
+        .id();
+    let boss_asks = vec![BlendAsk {
+        edges: vec![foot],
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    }];
+    let leg_boss = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &boss_plate,
+            &boss_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::LegacyOnly,
+            cx,
+        )
+    })
+    .unwrap();
+    let t3_boss = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &boss_plate,
+            &boss_asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&t3_boss.done.body, "concave_boss_revolve");
+    assert_eq!(
+        t3_boss.done.body.faces().count(),
+        leg_boss.done.body.faces().count()
+    );
+    assert!((body_volume(&t3_boss.done.body) - body_volume(&leg_boss.done.body)).abs() < 1.0e-3);
 }

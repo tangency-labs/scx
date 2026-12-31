@@ -17,9 +17,9 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::BooleanOp;
 use scx_brep::{
-    Brep, EdgeShape, Entity,
+    Brep, EdgeShape, Entity, FaceId,
     op::{Cx, Done, Mm, Report, Warning, WarningKind, settle},
 };
 use scx_curve::{Circle, Curve, Curve2, Line, Line2};
@@ -31,14 +31,25 @@ use scx_num::{
     fmath,
     frame::{Frame, Sense},
     units::Length,
-    vector2d::Vec2,
+    vector2d::{Point2, Vec2},
     vector3d::{Point3, Vec3},
 };
-use scx_surface::blend::{Side, Support};
+use scx_surface::{
+    Surface,
+    blend::{Section, Side, Support},
+};
 
-use crate::{BlendAsk, Blended, EdgeRoll, InsertError, MadeBlend, MadeFace};
+use crate::{
+    BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, EdgeRoll, InsertError, MadeBlend,
+    MadeFace, Size,
+};
 
 use super::{
+    footprint::FootprintRange,
+    gear1::{
+        SelectedEdgeInfo, edge_dihedral_and_convexity, estimate_edge_to_edge_distance,
+        face_outward_normal, into_face_direction,
+    },
     refine::{CliffHoldLineEvent, HoldLineStation},
     sliver::canonicalize_warnings,
 };
@@ -89,6 +100,22 @@ pub fn build_cliff_hold_line_blends(
     events: &[CliffHoldLineEvent],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    build_cliff_hold_line_blends_with_options(body, asks, &BlendOptions::default(), events, cx)
+}
+
+/// Build one or more Mode B sharp cliff-edge hold-line or [`EdgeOverflow::RollPast`] blends
+/// (rounds and chamfers) with explicit [`BlendOptions`].
+///
+/// # Errors
+///
+/// Propagates [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub fn build_cliff_hold_line_blends_with_options(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    events: &[CliffHoldLineEvent],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
     if events.is_empty() {
         return Ok(None);
     }
@@ -99,10 +126,13 @@ pub fn build_cliff_hold_line_blends(
     let mut composed_report = Report::empty(0);
 
     for event in events {
-        if event.stations.len() < 2 || asks.get(event.ask_index).is_none() {
+        let Some(ask) = asks.get(event.ask_index) else {
+            return Ok(None);
+        };
+        if !matches!(ask.size, Size::Chamfer(_)) && event.stations.len() < 2 {
             return Ok(None);
         }
-        let tools = build_event_tools(body, event, cx)?;
+        let tools = build_event_tools(body, ask, opts, event, cx)?;
         let Some(tools) = tools else {
             return Ok(None);
         };
@@ -113,17 +143,23 @@ pub fn build_cliff_hold_line_blends(
         };
 
         for tool in &tools {
-            let done_bool = match boolean(&current_body, tool, bool_op, cx) {
-                Ok(done) => done,
-                Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
-                    return Err(InsertError::Exhausted(Exhausted {
-                        limit: cx.settings.budget().limit(),
-                    }));
-                }
-                Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
-                    return Err(InsertError::Stopped);
-                }
-                Err(_) => return Ok(None),
+            let mut hint_faces = Vec::new();
+            if let Some(ch) = &composed_changes {
+                hint_faces.extend(ch.faces.kept(event.kept_face));
+                hint_faces.extend(ch.faces.kept(event.cliff_face));
+            } else {
+                hint_faces.push(event.kept_face);
+                hint_faces.push(event.cliff_face);
+            }
+            let Some(done_bool) = super::boolean_fast::boolean_with_facts(
+                &current_body,
+                tool,
+                bool_op,
+                &hint_faces,
+                cx,
+            )?
+            else {
+                return Ok(None);
             };
             composed_changes = Some(match composed_changes {
                 None => done_bool.changes,
@@ -151,14 +187,16 @@ pub fn build_cliff_hold_line_blends(
             ));
         }
 
-        composed_report.warnings.push(Warning {
-            entity: Entity::Edge(event.blend_edge),
-            kind: WarningKind::ClampedAtCliffEdge {
-                cliff_edge: event.cliff_edge,
-                requested_r: Mm::new(event.requested_r),
-                min_effective_r: Mm::new(event.min_effective_r),
-            },
-        });
+        if matches!(opts.edge_overflow, EdgeOverflow::KeepEdges) {
+            composed_report.warnings.push(Warning {
+                entity: Entity::Edge(event.blend_edge),
+                kind: WarningKind::ClampedAtCliffEdge {
+                    cliff_edge: event.cliff_edge,
+                    requested_r: Mm::new(event.requested_r),
+                    min_effective_r: Mm::new(event.min_effective_r),
+                },
+            });
+        }
 
         let cliff_survived = final_changes
             .faces
@@ -197,14 +235,86 @@ pub fn build_cliff_hold_line_blends(
     Ok(Some(Blended::new(done, made, Vec::new())))
 }
 
-/// Build one exact revolved ring tool solid (for closed axisymmetric circular cliffs), two
-/// overlapping open lofted tool halves (for general closed periodic curved cliffs), or one
-/// open lofted tool solid (for open edges).
+/// Build one exact revolved ring tool solid (for closed axisymmetric circular cliffs), one
+/// analytic extruded prism/cylinder (for straight rounds or chamfers), or lofted tool(s) for
+/// general curved cliffs. Also handles [`EdgeOverflow::RollPast`] by constructing the unclamped
+/// full-radius tool solid.
 fn build_event_tools(
     body: &Brep,
+    ask: &BlendAsk,
+    opts: &BlendOptions,
     event: &CliffHoldLineEvent,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<Brep>>, InsertError> {
+    if matches!(ask.size, Size::Chamfer(_)) {
+        if !matches!(ask.section, Section::Chord) {
+            return Ok(None);
+        }
+        let Some(pair) = body.edge_face_pair(event.blend_edge) else {
+            return Ok(None);
+        };
+        let faces = if pair[0] <= pair[1] {
+            pair
+        } else {
+            [pair[1], pair[0]]
+        };
+        let (dihedral_rad, is_convex) = edge_dihedral_and_convexity(body, event.blend_edge, faces);
+        let footprint = FootprintRange::from_ask(ask, dihedral_rad);
+        let info = SelectedEdgeInfo {
+            edge: event.blend_edge,
+            ask_index: event.ask_index,
+            faces,
+            is_convex,
+            dihedral_rad,
+            footprint,
+        };
+        let cliff_width = estimate_edge_to_edge_distance(body, event.blend_edge, event.cliff_edge);
+        let clamp = if matches!(opts.edge_overflow, EdgeOverflow::RollPast) {
+            None
+        } else {
+            Some((event.cliff_face, cliff_width, event.cliff_edge_is_convex))
+        };
+        let flush = !event.cliff_edge_is_convex;
+        let Some(tool) = try_extrude_straight_chamfer_tool(body, info, ask, flush, clamp, cx)?
+        else {
+            return Ok(None);
+        };
+        return Ok(Some(vec![tool]));
+    }
+
+    if matches!(opts.edge_overflow, EdgeOverflow::RollPast) {
+        if !matches!(ask.section, Section::Circle) {
+            return Ok(None);
+        }
+        let Some(pair) = body.edge_face_pair(event.blend_edge) else {
+            return Ok(None);
+        };
+        let faces = if pair[0] <= pair[1] {
+            pair
+        } else {
+            [pair[1], pair[0]]
+        };
+        let (dihedral_rad, is_convex) = edge_dihedral_and_convexity(body, event.blend_edge, faces);
+        let footprint = FootprintRange::from_ask(ask, dihedral_rad);
+        let info = SelectedEdgeInfo {
+            edge: event.blend_edge,
+            ask_index: event.ask_index,
+            faces,
+            is_convex,
+            dihedral_rad,
+            footprint,
+        };
+        let full_stations = super::foreign::build_rolling_ball_stations(body, ask, info);
+        if full_stations.len() < 2 {
+            return Ok(None);
+        }
+        let Some(tool) = loft_station_arc(body.resolution(), &full_stations, is_convex, true, cx)?
+        else {
+            return Ok(None);
+        };
+        return Ok(Some(vec![tool]));
+    }
+
     if is_closed_station_loop(&event.stations) {
         if let Some(revolved) = try_revolve_circular_cliff_tool(body, event, cx)? {
             return Ok(Some(vec![revolved]));
@@ -249,6 +359,221 @@ fn build_event_tools(
             return Ok(None);
         };
         Ok(Some(vec![t]))
+    }
+}
+
+/// Resolve chamfer setbacks `[d0, d1]` along `faces[0]` and `faces[1]` for a `Size::Chamfer`.
+pub(crate) fn chamfer_setbacks(
+    size: &Size,
+    faces: [FaceId; 2],
+    dihedral_rad: f64,
+) -> Option<[f64; 2]> {
+    let Size::Chamfer(ch) = size else {
+        return None;
+    };
+    match *ch {
+        Chamfer::Equal(d) => {
+            let v = d.mm();
+            (v.is_finite() && v > 1.0e-7).then_some([v, v])
+        }
+        Chamfer::Distances {
+            first,
+            second,
+            along,
+        } => {
+            let (a, b) = (first.mm(), second.mm());
+            if !a.is_finite() || !b.is_finite() || a <= 1.0e-7 || b <= 1.0e-7 {
+                return None;
+            }
+            if along == faces[0] {
+                Some([a, b])
+            } else if along == faces[1] {
+                Some([b, a])
+            } else {
+                None
+            }
+        }
+        Chamfer::DistanceAngle {
+            distance,
+            angle,
+            along,
+        } => {
+            let d = distance.mm();
+            let opp = PI - dihedral_rad - angle;
+            if !d.is_finite() || d <= 1.0e-7 || opp <= 1.0e-4 || angle <= 1.0e-4 {
+                return None;
+            }
+            let other = d * fmath::sin(angle) / fmath::sin(opp);
+            if !other.is_finite() || other <= 1.0e-7 {
+                return None;
+            }
+            if along == faces[0] {
+                Some([d, other])
+            } else if along == faces[1] {
+                Some([other, d])
+            } else {
+                None
+            }
+        }
+        Chamfer::Offsets { .. } => None,
+    }
+}
+
+/// Extrude an exact analytic planar-bevel chamfer tool solid along a straight edge between two
+/// planar support faces via `scx_make::extrude`.
+///
+/// - When `clamp_cliff` is `None`: builds the full `[d0, d1]` chamfer triangle (for `CutUnder`,
+///   `RollPast`, or full-size foreign-obstructed chamfers).
+/// - When `clamp_cliff` is `Some((cliff_face, width, false))` (concave wall-foot under
+///   `WallFoot::Stop`): truncates the full chamfer triangle at `width` along `cliff_face`,
+///   emitting the exact 4-vertex trapezoid (`g - g^2 / (2 d)` area).
+/// - When `clamp_cliff` is `Some((cliff_face, width, true))` (convex outer cliff under
+///   `EdgeOverflow::KeepEdges`): connects `(width, 0)` on `cliff_face` to `(0, d_kept)` on the
+///   kept face.
+pub(crate) fn try_extrude_straight_chamfer_tool(
+    body: &Brep,
+    info: SelectedEdgeInfo,
+    ask: &BlendAsk,
+    flush_corner: bool,
+    clamp_cliff: Option<(FaceId, f64, bool)>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let Some([d0, d1]) = chamfer_setbacks(&ask.size, info.faces, info.dihedral_rad) else {
+        return Ok(None);
+    };
+    let (Some(edge_view), Some(f0), Some(f1)) = (
+        body.edge(info.edge),
+        body.face(info.faces[0]),
+        body.face(info.faces[1]),
+    ) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = edge_view.shape()
+    else {
+        return Ok(None);
+    };
+    if !matches!(f0.surface(), Surface::Plane(_)) || !matches!(f1.surface(), Surface::Plane(_)) {
+        return Ok(None);
+    }
+
+    let lo = interval.min();
+    let hi = interval.max();
+    let p_start = line.point(lo);
+    let p_end = line.point(hi);
+    let chord = p_end - p_start;
+    let raw_len = chord.length();
+    if !raw_len.is_finite() || raw_len <= 1.0e-6 {
+        return Ok(None);
+    }
+    let ez = Vec3::new(chord.x / raw_len, chord.y / raw_len, chord.z / raw_len);
+    let ext = (raw_len * 0.04).clamp(0.05, 0.5);
+    let t_mid = 0.5 * (lo + hi);
+    let (Some(uv0), Some(uv1)) = (
+        f0.uv_on_edge(info.edge, t_mid),
+        f1.uv_on_edge(info.edge, t_mid),
+    ) else {
+        return Ok(None);
+    };
+    let (Some(n0), Some(n1)) = (
+        face_outward_normal(body, info.faces[0], uv0),
+        face_outward_normal(body, info.faces[1], uv1),
+    ) else {
+        return Ok(None);
+    };
+    let u0 = into_face_direction(f0, info.edge, t_mid, n0, ez);
+    let u1 = into_face_direction(f1, info.edge, t_mid, n1, ez);
+
+    let origin = p_start - ez * ext;
+    let span_len = raw_len + 2.0 * ext;
+    let ex = {
+        let raw = u0 - ez * u0.dot(ez);
+        let l = raw.length();
+        if l <= 1.0e-7 {
+            return Ok(None);
+        }
+        Vec3::new(raw.x / l, raw.y / l, raw.z / l)
+    };
+    let ey = ez.cross(ex);
+    let proj2 = |v: Vec3| Point2::new(v.dot(ex), v.dot(ey));
+
+    let p_edge = Point2::ORIGIN;
+    let p_out = if flush_corner {
+        p_edge
+    } else {
+        let bisect = {
+            let b = u0 + u1;
+            let bl = b.length();
+            if bl <= 1.0e-7 {
+                return Ok(None);
+            }
+            let sign = if info.is_convex { -1.0 } else { 1.0 };
+            Vec3::new(sign * b.x / bl, sign * b.y / bl, sign * b.z / bl)
+        };
+        let push = (d0.min(d1) * 0.25).max(0.05);
+        proj2(bisect * push)
+    };
+
+    let mut poly: Vec<Point2> = match clamp_cliff {
+        Some((cliff_fid, width, _)) if width > 1.0e-6 => {
+            // EdgeOverflow::KeepEdges chamfer: clamp the cliff-side setback to `width` while
+            // holding the requested setback on the kept face (`DistanceStopsAtEdge`).
+            let (e0, e1) = if cliff_fid == info.faces[0] {
+                (d0.min(width), d1)
+            } else if cliff_fid == info.faces[1] {
+                (d0, d1.min(width))
+            } else {
+                (d0, d1)
+            };
+            vec![proj2(u0 * e0), proj2(u1 * e1), p_out]
+        }
+        _ => vec![proj2(u0 * d0), proj2(u1 * d1), p_out],
+    };
+
+    // Orient polygon CCW (`signed_area > 0`) for `Region::new`.
+    let mut area2 = 0.0;
+    let n_poly = poly.len();
+    for i in 0..n_poly {
+        let (Some(&a), Some(&b)) = (poly.get(i), poly.get((i + 1) % n_poly)) else {
+            return Ok(None);
+        };
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    if !area2.is_finite() || area2.abs() <= 1.0e-9 {
+        return Ok(None);
+    }
+    if area2 < 0.0 {
+        poly.reverse();
+    }
+
+    let mut segs = Vec::with_capacity(n_poly);
+    for i in 0..n_poly {
+        let (Some(&start), Some(&end)) = (poly.get(i), poly.get((i + 1) % n_poly)) else {
+            return Ok(None);
+        };
+        if start.distance(end) <= 1.0e-7 {
+            return Ok(None);
+        }
+        segs.push(scx_planar::Segment::Line { start, end });
+    }
+    let Ok(region) = scx_planar::Region::new(segs, Vec::new(), body.resolution()) else {
+        return Ok(None);
+    };
+    let Ok(frame) = Frame::from_axes(origin, ex, ez) else {
+        return Ok(None);
+    };
+    let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(span_len));
+    match scx_make::extrude(&region, &frame, span, cx) {
+        Ok(made) => Ok(Some(made.body)),
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+            Err(InsertError::Exhausted(Exhausted {
+                limit: cx.settings.budget().limit(),
+            }))
+        }
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
     }
 }
 
@@ -315,10 +640,10 @@ fn try_revolve_circular_cliff_tool(
         return Ok(None);
     }
 
-    let p_kept = scx_num::vector2d::Point2::new(rk0, hk0);
-    let p_cliff = scx_num::vector2d::Point2::new(rc0, hc0);
-    let p_center = scx_num::vector2d::Point2::new(ro0, ho0);
-    let p_out = scx_num::vector2d::Point2::new(r_out, h_out);
+    let p_kept = Point2::new(rk0, hk0);
+    let p_cliff = Point2::new(rc0, hc0);
+    let p_center = Point2::new(ro0, ho0);
+    let p_out = Point2::new(r_out, h_out);
 
     // Orient the 3-segment 2D loop CCW (`area2 > 0`) for `Region::new`.
     let area2 = (p_cliff.x - p_kept.x) * (p_out.y - p_kept.y)
@@ -417,12 +742,12 @@ pub(crate) fn try_extrude_straight_tool(
     let ex = Vec3::new(vk_perp.x / lk, vk_perp.y / lk, vk_perp.z / lk);
     let ey = ez.cross(ex);
 
-    let proj2 = |p: Point3| -> scx_num::vector2d::Point2 {
+    let proj2 = |p: Point3| -> Point2 {
         let d = p - first.center;
-        scx_num::vector2d::Point2::new(d.dot(ex), d.dot(ey))
+        Point2::new(d.dot(ex), d.dot(ey))
     };
 
-    let p_center = scx_num::vector2d::Point2::new(0.0, 0.0);
+    let p_center = Point2::new(0.0, 0.0);
     let p_kept = proj2(first.kept_point);
     let p_cliff = proj2(first.cliff_point);
     let p_edge = proj2(first.edge_point);

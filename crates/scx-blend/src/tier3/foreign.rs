@@ -12,16 +12,19 @@
 //! 4. Apply `scx_boolean::boolean`, compose `Changes` and `Report`, and stamp
 //!    [`Owed::Tier3SpatialPlan`] (Q6).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::BooleanOp;
 use scx_brep::{
     Brep, EdgeId, EdgeShape, FaceId,
     op::{Cx, Done, Report, settle},
 };
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_make::{PatchSide, block, cylinder, loft::loft_capped};
 use scx_num::{
     budget::Exhausted,
@@ -30,11 +33,15 @@ use scx_num::{
     fmath,
     frame::{Frame, Sense},
     units::Length,
+    vector2d::{Point2, Vec2},
     vector3d::{Point3, Vec3},
 };
-use scx_surface::Surface;
+use scx_surface::{
+    Surface,
+    blend::{Blend, Side, Support},
+};
 
-use crate::{BlendAsk, BlendOptions, Blended, InsertError, Size, WallFoot};
+use crate::{BlendAsk, BlendOptions, Blended, InsertError, MadeBlend, MadeFace, Size, WallFoot};
 
 use super::{
     footprint::{FootprintRange, setback_for_radius},
@@ -77,14 +84,16 @@ pub fn build_foreign_obstruction_blend(
         }
     }
 
-    // Only take over when every asked edge is a non-chamfer round covered by foreign events
-    // (avoiding partial handling when mixed with unrelated corners/chamfers).
+    // Only take over when every asked edge is a supported round or chamfer covered by foreign
+    // events (avoiding partial handling when mixed with unsupported sections).
     let mut edge_tasks: Vec<(EdgeId, usize)> = Vec::new();
     let mut seen_edges: BTreeSet<EdgeId> = BTreeSet::new();
     for (ask_idx, ask) in asks.iter().enumerate() {
-        if matches!(ask.size, Size::Chamfer(_))
-            || !matches!(ask.section, scx_surface::blend::Section::Circle)
-        {
+        let ok_kind = match ask.size {
+            Size::Chamfer(_) => matches!(ask.section, scx_surface::blend::Section::Chord),
+            _ => matches!(ask.section, scx_surface::blend::Section::Circle),
+        };
+        if !ok_kind {
             return Ok(None);
         }
         for &eid in &ask.edges {
@@ -104,6 +113,8 @@ pub fn build_foreign_obstruction_blend(
     let mut current_body = body.clone();
     let mut composed_changes: Option<scx_brep::Changes> = None;
     let mut composed_report = Report::empty(0);
+
+    let mut built_edges: Vec<(SelectedEdgeInfo, Vec<HoldLineStation>)> = Vec::new();
 
     for (edge_id, ask_idx) in edge_tasks {
         let Some(ask) = asks.get(ask_idx) else {
@@ -135,8 +146,11 @@ pub fn build_foreign_obstruction_blend(
         if stations.len() < 2 {
             return Ok(None);
         }
-        let Some(mut tool) = loft_flush_spandrel_tool(body.resolution(), &stations, is_convex, cx)?
-        else {
+        let Some(mut tool) = (if matches!(ask.size, Size::Chamfer(_)) {
+            super::hold_line::try_extrude_straight_chamfer_tool(body, info, ask, true, None, cx)?
+        } else {
+            loft_flush_spandrel_tool(body.resolution(), &stations, is_convex, cx)?
+        }) else {
             return Ok(None);
         };
 
@@ -149,33 +163,37 @@ pub fn build_foreign_obstruction_blend(
                 let Some(keep_prism) = build_obstacle_keep_volume(body, info, obs_fid, cx)? else {
                     continue;
                 };
-                let clipped = match boolean(&tool, &keep_prism, BooleanOp::Subtract, cx) {
-                    Ok(done) => done.body,
-                    Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
-                        return Err(InsertError::Exhausted(Exhausted {
-                            limit: cx.settings.budget().limit(),
-                        }));
-                    }
-                    Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
-                        return Err(InsertError::Stopped);
-                    }
-                    Err(_) => return Ok(None),
+                let Some(clipped) = super::boolean_fast::boolean_with_facts(
+                    &tool,
+                    &keep_prism,
+                    BooleanOp::Subtract,
+                    &[],
+                    cx,
+                )?
+                else {
+                    return Ok(None);
                 };
-                tool = clipped;
+                tool = clipped.body;
             }
         }
 
-        let done_bool = match boolean(&current_body, &tool, BooleanOp::Subtract, cx) {
-            Ok(done) => done,
-            Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
-                return Err(InsertError::Exhausted(Exhausted {
-                    limit: cx.settings.budget().limit(),
-                }));
-            }
-            Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
-                return Err(InsertError::Stopped);
-            }
-            Err(_) => return Ok(None),
+        let mut hint_faces = Vec::new();
+        if let Some(ch) = &composed_changes {
+            hint_faces.extend(ch.faces.kept(info.faces[0]));
+            hint_faces.extend(ch.faces.kept(info.faces[1]));
+        } else {
+            hint_faces.push(info.faces[0]);
+            hint_faces.push(info.faces[1]);
+        }
+        let Some(done_bool) = super::boolean_fast::boolean_with_facts(
+            &current_body,
+            &tool,
+            BooleanOp::Subtract,
+            &hint_faces,
+            cx,
+        )?
+        else {
+            return Ok(None);
         };
         composed_changes = Some(match composed_changes {
             None => done_bool.changes,
@@ -183,11 +201,26 @@ pub fn build_foreign_obstruction_blend(
         });
         composed_report = composed_report.then(done_bool.report);
         current_body = done_bool.body;
+        built_edges.push((info, stations));
     }
 
     let Some(final_changes) = composed_changes else {
         return Ok(None);
     };
+
+    let mut made = Vec::new();
+    for (info, stations) in &built_edges {
+        if let Some(ask) = asks.get(info.ask_index) {
+            made.extend(collect_rolled_made_faces(
+                body,
+                &current_body,
+                &final_changes,
+                *info,
+                stations,
+                ask,
+            ));
+        }
+    }
 
     cx.scratch.owe(Owed::Tier3SpatialPlan, None);
     let owed_warnings = settle(&mut current_body, cx.scratch, owed_mark);
@@ -202,12 +235,12 @@ pub fn build_foreign_obstruction_blend(
         closed: composed_report.closed,
     };
     let done = Done::new(current_body, final_changes, report);
-    Ok(Some(Blended::new(done, Vec::new(), Vec::new())))
+    Ok(Some(Blended::new(done, made, Vec::new())))
 }
 
 /// Construct rolling-ball cross-section stations along `info.edge` on its two primary support
 /// faces `info.faces`.
-fn build_rolling_ball_stations(
+pub(crate) fn build_rolling_ball_stations(
     body: &Brep,
     ask: &BlendAsk,
     info: SelectedEdgeInfo,
@@ -426,14 +459,9 @@ fn build_obstacle_keep_volume(
     match obs_face.surface() {
         Surface::Plane(plane) => {
             // Outward normal of the obstacle face; flip if pointing away from the blend edge.
-            let uv = obs_face
-                .uv_box()
-                .map_or(scx_num::vector2d::Point2::ORIGIN, |b| {
-                    scx_num::vector2d::Point2::new(
-                        0.5 * (b.min().x + b.max().x),
-                        0.5 * (b.min().y + b.max().y),
-                    )
-                });
+            let uv = obs_face.uv_box().map_or(Point2::ORIGIN, |b| {
+                Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y))
+            });
             let n_obs = face_outward_normal(body, obs_fid, uv)
                 .unwrap_or_else(|| plane.frame().z().as_vec());
             let obs_center = Point3::new(
@@ -596,4 +624,104 @@ fn project_box_onto_axes(
         }
     }
     (x_min, x_max, y_min, z_min, z_max)
+}
+
+/// Record newly created blend faces on `result` as [`MadeBlend::Rolled`] so downstream
+/// consumers (`scx-offset`, `scx-local`, `scx-record`) recognize the blend provenance.
+pub(crate) fn collect_rolled_made_faces(
+    orig: &Brep,
+    result: &Brep,
+    changes: &scx_brep::Changes,
+    info: SelectedEdgeInfo,
+    stations: &[HoldLineStation],
+    ask: &BlendAsk,
+) -> Vec<MadeFace> {
+    let (Some(f0), Some(f1), Some(first), Some(last)) = (
+        orig.face(info.faces[0]),
+        orig.face(info.faces[1]),
+        stations.first(),
+        stations.last(),
+    ) else {
+        return Vec::new();
+    };
+    let spine_dir = last.center - first.center;
+    let spine_len = spine_dir.length();
+    let spine_curve = if spine_len > 1.0e-9 {
+        let Ok(line) = Line::new(
+            first.center,
+            Vec3::new(
+                spine_dir.x / spine_len,
+                spine_dir.y / spine_len,
+                spine_dir.z / spine_len,
+            ),
+        ) else {
+            return Vec::new();
+        };
+        Curve::Line(line)
+    } else if let Some(ev) = orig.edge(info.edge)
+        && let EdgeShape::Curve { curve, .. } = ev.shape()
+    {
+        curve.clone()
+    } else {
+        return Vec::new();
+    };
+
+    let Ok(rail_line) = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)) else {
+        return Vec::new();
+    };
+    let side = if info.is_convex {
+        Side::Back
+    } else {
+        Side::Front
+    };
+    let sup0 = Support::new(
+        Arc::new(f0.surface().clone()),
+        side,
+        Curve2::Line(rail_line),
+    );
+    let sup1 = Support::new(
+        Arc::new(f1.surface().clone()),
+        side,
+        Curve2::Line(rail_line),
+    );
+    let def_size = scx_surface::blend::Size::Constant(Length::from_mm(info.footprint.r_eff_max));
+    let Ok(blend_def) = Blend::new([sup0, sup1], spine_curve, def_size, ask.section) else {
+        return Vec::new();
+    };
+
+    let is_chamfer = matches!(ask.size, Size::Chamfer(_));
+    let mid = stations.get(stations.len() / 2).copied().unwrap_or(*first);
+    let r = mid.effective_r.max(0.1);
+    let mut out = Vec::new();
+    for &(fid, _) in &changes.faces.created {
+        let Some(f) = result.face(fid) else {
+            continue;
+        };
+        if !is_chamfer && matches!(f.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        let Some(fb) = f.bounding_box() else {
+            continue;
+        };
+        let lo = fb.min();
+        let hi = fb.max();
+        let near = |p: Point3| {
+            p.x >= lo.x - r * 0.5
+                && p.x <= hi.x + r * 0.5
+                && p.y >= lo.y - r * 0.5
+                && p.y <= hi.y + r * 0.5
+                && p.z >= lo.z - r * 0.5
+                && p.z <= hi.z + r * 0.5
+        };
+        if near(mid.kept_point) || near(mid.cliff_point) {
+            out.push(MadeFace {
+                face: fid,
+                edge: info.edge,
+                chain: 0,
+                ask: info.ask_index,
+                blend: MadeBlend::Rolled(blend_def.clone()),
+            });
+        }
+    }
+    out
 }

@@ -24,6 +24,8 @@
 //! with zero ambient state. Callers opting into a custom oracle or explicit Tier-3 mode use
 //! [`blend_with_oracle`] or [`blend_with_options_and_oracle`] (`D10`).
 
+pub mod boolean_fast;
+pub mod concave_revolve;
 pub mod footprint;
 pub mod foreign;
 pub mod gear1;
@@ -48,13 +50,15 @@ pub use swallowtail::{
     EnvelopeStation, FoldInterval, detect_envelope_folds, prune_folded_stations,
 };
 
+use std::collections::BTreeSet;
+
 use scx_algo::spatial::{
     CandidateSitePair, CpuSpatialOracle, OracleQuery, SpatialError, SpatialSiteOracle,
     canonicalize_candidates,
 };
-use scx_brep::{Brep, op::Cx};
+use scx_brep::{Brep, EdgeId, VertexId, op::Cx};
 
-use crate::{BlendAsk, BlendOptions, Blended, InsertError, blend_with};
+use crate::{BlendAsk, BlendOptions, Blended, InsertError, MadeFace, blend_with};
 
 /// Execution policy selecting how the Tier-3 spatial planner interacts with the core
 /// `scx-blend` pipeline (`D2`, Q4 comparison mode).
@@ -67,8 +71,9 @@ pub enum SpatialPolicy {
     AutoTwoGear,
     /// Run the Tier-3 spatial planner rules directly on flagged neighborhoods (prioritizing
     /// Tier-3 Mode B hold-lines, `scx-ssi` colliding-rib ridge merges, multi-sliver
-    /// absorption, and swallowtail pruning over legacy planar special cases) so differences
-    /// between the new planner and legacy routes can be measured directly (Q4).
+    /// absorption, foreign-wall stop/cut-under, concave boss/slot builders, and swallowtail
+    /// pruning over legacy planar special cases) so differences between the new planner and
+    /// legacy routes can be measured directly (Q4).
     Tier3First,
     /// Bypass Tier 3 completely (pure legacy `blend_with` baseline for A/B comparison).
     LegacyOnly,
@@ -136,11 +141,22 @@ pub fn blend_with_options_and_oracle(
     let gear1 = check_gear1(body, asks, cx.stop)?;
     let (edges, flags) = match gear1 {
         Gear1Verdict::Clear => {
-            // Clean mechanical edges skip Tier 3 completely (D2).
-            return blend_with(body, asks, opts, cx);
+            // Clean mechanical edges skip Tier 3 AND legacy speculative overflow/boss probes (D2).
+            return crate::insert::blend_with_gear1_clear(body, asks, opts, cx);
         }
         Gear1Verdict::Escalate { edges, flags } => (edges, flags),
     };
+
+    // Fast analytic concave paths (axisymmetric boss feet over split lines, collinear slot bridges)
+    // can run immediately under Tier3First before building a full Gear-2 BVH snapshot!
+    if matches!(policy, SpatialPolicy::Tier3First) {
+        if let Some(made) = concave_revolve::try_build_concave_boss_revolve(body, asks, cx)? {
+            return Ok(made);
+        }
+        if let Some(made) = concave_revolve::try_build_collinear_slot_bridge(body, asks, cx)? {
+            return Ok(made);
+        }
+    }
 
     // Gear 2: build flat #[repr(C)] SoA snapshot -> oracle -> canonical sort barrier -> exact refinement.
     let scene = build_tier3_scene(body, &edges, cx.stop)?;
@@ -162,7 +178,9 @@ pub fn blend_with_options_and_oracle(
 
     match policy {
         SpatialPolicy::Tier3First => {
-            execute_tier3_events(body, asks, opts, &refined, res, true, cx)
+            let mut made = execute_tier3_events(body, asks, opts, &refined, res, true, cx)?;
+            made.done.report.work = made.done.report.work.saturating_add(spent);
+            Ok(made)
         }
         SpatialPolicy::AutoTwoGear => {
             // Under AutoTwoGear, execute Tier-3 directly for events where Tier-3 provides
@@ -325,9 +343,9 @@ fn try_execute_tier3_handlers(
         return Ok(Some(made));
     }
 
-    // 3. Mode B sharp cliff-edge hold-line procedural blends (Milestone 2, D4):
-    // handles open single edges, closed periodic curved rings, and multi-edge cliff corners
-    // whenever EdgeOverflow::KeepEdges is active and every asked edge has a confirmed cliff event.
+    // 3. Mode B sharp cliff-edge hold-line & RollPast procedural blends (Milestone 2, D4):
+    // handles open edges, closed periodic rings, multi-edge cliff corners, chamfers, and
+    // disjoint mixed requests (cliff edges + clean edges with no shared corner vertex).
     // Concave cliff edges (such as a rising step wall foot) only clamp under WallFoot::Stop;
     // under WallFoot::CutUnder the blend cuts underneath the riser instead.
     let active_cliffs: Vec<CliffHoldLineEvent> = refined
@@ -336,27 +354,49 @@ fn try_execute_tier3_handlers(
         .filter(|c| c.cliff_edge_is_convex || matches!(opts.wall_foot, crate::WallFoot::Stop))
         .cloned()
         .collect();
-    if matches!(opts.edge_overflow, crate::EdgeOverflow::KeepEdges)
-        && !active_cliffs.is_empty()
-        && all_asked_edges_have_cliffs(asks, &active_cliffs)
-        && let Some(made) = hold_line::build_cliff_hold_line_blends(body, asks, &active_cliffs, cx)?
+    let roll_past_ok = !matches!(opts.edge_overflow, crate::EdgeOverflow::RollPast)
+        || !cliff_events_share_vertex(body, &active_cliffs);
+    if matches!(
+        opts.edge_overflow,
+        crate::EdgeOverflow::KeepEdges | crate::EdgeOverflow::RollPast
+    ) && !active_cliffs.is_empty()
+        && roll_past_ok
     {
-        return Ok(Some(made));
+        if all_asked_edges_have_cliffs(asks, &active_cliffs) {
+            if let Some(made) = hold_line::build_cliff_hold_line_blends_with_options(
+                body,
+                asks,
+                opts,
+                &active_cliffs,
+                cx,
+            )? {
+                return Ok(Some(made));
+            }
+        } else if let Some(made) = try_mixed_disjoint_cliffs(body, asks, opts, &active_cliffs, cx)?
+        {
+            return Ok(Some(made));
+        }
     }
 
-    // 4. Non-local foreign wall/boss obstruction stop & cut-under handler (Tier3First).
-    if prefer_tier3_foreign
-        && !refined.foreign_obstructions.is_empty()
-        && let Some(mut made) = foreign::build_foreign_obstruction_blend(
+    // 4. Non-local foreign wall/boss obstruction stop & cut-under handler (Tier3First),
+    // including disjoint mixed requests (foreign-obstructed edges + clean edges).
+    if prefer_tier3_foreign && !refined.foreign_obstructions.is_empty() {
+        if let Some(mut made) = foreign::build_foreign_obstruction_blend(
             body,
             asks,
             opts,
             &refined.foreign_obstructions,
             cx,
-        )?
-    {
-        sliver::annotate_collapsed_faces(&mut made, &refined.collapsed_faces, res);
-        return Ok(Some(made));
+        )? {
+            sliver::annotate_collapsed_faces(&mut made, &refined.collapsed_faces, res);
+            return Ok(Some(made));
+        }
+        if let Some(mut made) =
+            try_mixed_disjoint_foreign(body, asks, opts, &refined.foreign_obstructions, cx)?
+        {
+            sliver::annotate_collapsed_faces(&mut made, &refined.collapsed_faces, res);
+            return Ok(Some(made));
+        }
     }
 
     // 5. Swallowtail curvature-fold pruning (Milestone 2).
@@ -374,9 +414,6 @@ fn try_execute_tier3_handlers(
 fn all_asked_edges_have_cliffs(asks: &[BlendAsk], cliffs: &[CliffHoldLineEvent]) -> bool {
     let mut any = false;
     for ask in asks {
-        if matches!(ask.size, crate::Size::Chamfer(_)) {
-            return false;
-        }
         for &eid in &ask.edges {
             any = true;
             if !cliffs.iter().any(|c| c.blend_edge == eid) {
@@ -385,4 +422,217 @@ fn all_asked_edges_have_cliffs(asks: &[BlendAsk], cliffs: &[CliffHoldLineEvent])
         }
     }
     any
+}
+
+/// Partition `asks` into cliff-handled edges and vertex-disjoint remaining edges (e.g.
+/// `low_step_edges` with `edges = both`), run Tier-3 on the cliff subset first, then run
+/// the clean remaining edges on the updated body and compose `Changes`, `Report`, and `MadeFace`.
+fn try_mixed_disjoint_cliffs(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cliffs: &[CliffHoldLineEvent],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let cliff_edges: BTreeSet<EdgeId> = cliffs.iter().map(|c| c.blend_edge).collect();
+    let (tier3_asks, rem_asks, rem_orig_idx) = split_asks_by_edge_set(asks, &cliff_edges);
+    if tier3_asks.is_empty() || rem_asks.is_empty() {
+        return Ok(None);
+    }
+    let rem_edges: BTreeSet<EdgeId> = rem_asks
+        .iter()
+        .flat_map(|a| a.edges.iter().copied())
+        .collect();
+    if edge_sets_share_vertex(body, &cliff_edges, &rem_edges) {
+        return Ok(None);
+    }
+    // Remap each cliff event's `ask_index` to match `tier3_asks`.
+    let mut mapped_cliffs = Vec::with_capacity(cliffs.len());
+    for c in cliffs {
+        if let Some((new_idx, _)) = tier3_asks
+            .iter()
+            .enumerate()
+            .find(|(_, a)| a.edges.contains(&c.blend_edge))
+        {
+            let mut copy = c.clone();
+            copy.ask_index = new_idx;
+            mapped_cliffs.push(copy);
+        }
+    }
+    let Some(step1) = hold_line::build_cliff_hold_line_blends_with_options(
+        body,
+        &tier3_asks,
+        opts,
+        &mapped_cliffs,
+        cx,
+    )?
+    else {
+        return Ok(None);
+    };
+    compose_with_remaining_asks(step1, asks, &rem_asks, &rem_orig_idx, opts, cx)
+}
+
+/// Partition `asks` into foreign-obstructed edges and vertex-disjoint remaining edges, run
+/// Tier-3 foreign handler on the obstructed subset first, then run remaining edges and compose.
+fn try_mixed_disjoint_foreign(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    events: &[ForeignObstructionEvent],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let obs_edges: BTreeSet<EdgeId> = events.iter().map(|e| e.blend_edge).collect();
+    let (tier3_asks, rem_asks, rem_orig_idx) = split_asks_by_edge_set(asks, &obs_edges);
+    if tier3_asks.is_empty() || rem_asks.is_empty() {
+        return Ok(None);
+    }
+    let rem_edges: BTreeSet<EdgeId> = rem_asks
+        .iter()
+        .flat_map(|a| a.edges.iter().copied())
+        .collect();
+    if edge_sets_share_vertex(body, &obs_edges, &rem_edges) {
+        return Ok(None);
+    }
+    let Some(step1) =
+        foreign::build_foreign_obstruction_blend(body, &tier3_asks, opts, events, cx)?
+    else {
+        return Ok(None);
+    };
+    compose_with_remaining_asks(step1, asks, &rem_asks, &rem_orig_idx, opts, cx)
+}
+
+fn split_asks_by_edge_set(
+    asks: &[BlendAsk],
+    selected: &BTreeSet<EdgeId>,
+) -> (Vec<BlendAsk>, Vec<BlendAsk>, Vec<usize>) {
+    let mut in_set = Vec::new();
+    let mut out_set = Vec::new();
+    let mut out_orig = Vec::new();
+    for (idx, ask) in asks.iter().enumerate() {
+        let mut a_in = Vec::new();
+        let mut a_out = Vec::new();
+        for &e in &ask.edges {
+            if selected.contains(&e) {
+                a_in.push(e);
+            } else {
+                a_out.push(e);
+            }
+        }
+        if !a_in.is_empty() {
+            in_set.push(BlendAsk {
+                edges: a_in,
+                size: ask.size.clone(),
+                section: ask.section,
+            });
+        }
+        if !a_out.is_empty() {
+            out_set.push(BlendAsk {
+                edges: a_out,
+                size: ask.size.clone(),
+                section: ask.section,
+            });
+            out_orig.push(idx);
+        }
+    }
+    (in_set, out_set, out_orig)
+}
+
+fn cliff_events_share_vertex(body: &Brep, cliffs: &[CliffHoldLineEvent]) -> bool {
+    let mut seen: BTreeSet<VertexId> = BTreeSet::new();
+    for c in cliffs {
+        if let Some(ev) = body.edge(c.blend_edge) {
+            for v in ev.ends() {
+                if !seen.insert(v) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn edge_sets_share_vertex(body: &Brep, set_a: &BTreeSet<EdgeId>, set_b: &BTreeSet<EdgeId>) -> bool {
+    let mut verts_a: BTreeSet<VertexId> = BTreeSet::new();
+    for &e in set_a {
+        if let Some(ev) = body.edge(e) {
+            for v in ev.ends() {
+                verts_a.insert(v);
+            }
+        }
+    }
+    for &e in set_b {
+        if let Some(ev) = body.edge(e)
+            && ev.ends().into_iter().any(|v| verts_a.contains(&v))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn compose_with_remaining_asks(
+    step1: Blended,
+    orig_asks: &[BlendAsk],
+    rem_asks: &[BlendAsk],
+    rem_orig_idx: &[usize],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    let mut remapped = Vec::with_capacity(rem_asks.len());
+    for ask in rem_asks {
+        let mut new_edges = Vec::with_capacity(ask.edges.len());
+        for &old_e in &ask.edges {
+            let kept = step1.done.changes.edges.kept(old_e);
+            let live: Vec<EdgeId> = kept
+                .into_iter()
+                .filter(|&eid| step1.done.body.edge(eid).is_some())
+                .collect();
+            if live.is_empty() {
+                return Ok(None);
+            }
+            new_edges.extend(live);
+        }
+        remapped.push(BlendAsk {
+            edges: new_edges,
+            size: ask.size.clone(),
+            section: ask.section,
+        });
+    }
+
+    let step2 = crate::insert::blend_with_gear1_clear(&step1.done.body, &remapped, opts, cx)?;
+    let changes = step1
+        .done
+        .changes
+        .then(step2.done.changes.clone(), &step2.done.body, |o| o);
+    let mut report = step1.done.report.then(step2.done.report);
+    sliver::canonicalize_warnings(&mut report.warnings);
+
+    // Remap step1 made faces onto step2's final body and restore original ask indices.
+    let mut made: Vec<MadeFace> = Vec::new();
+    for m in step1.made {
+        let orig_ask = orig_asks
+            .iter()
+            .position(|a| a.edges.contains(&m.edge))
+            .unwrap_or(m.ask);
+        for new_f in step2.done.changes.faces.kept(m.face) {
+            if step2.done.body.face(new_f).is_some() {
+                made.push(MadeFace {
+                    face: new_f,
+                    edge: m.edge,
+                    chain: m.chain,
+                    ask: orig_ask,
+                    blend: m.blend.clone(),
+                });
+            }
+        }
+    }
+    for mut m in step2.made {
+        if let Some(&orig_idx) = rem_orig_idx.get(m.ask) {
+            m.ask = orig_idx;
+        }
+        made.push(m);
+    }
+
+    let done = scx_brep::op::Done::new(step2.done.body, changes, report);
+    Ok(Some(Blended::new(done, made, step2.corners)))
 }

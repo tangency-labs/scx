@@ -3574,6 +3574,59 @@ fn blend_plain(
         .map_err(|e| read.refused(e))
 }
 
+/// Fast path for [`blend_with`] invoked when Tier-3's Gear-1 check proves `Gear1Verdict::Clear`
+/// (every selected edge has strict positive clearance to all support boundaries, zero non-incident
+/// foreign faces within reach, zero competing rib overlaps, and no curvature folds).
+///
+/// Jumps straight to [`blend_clean`] after basic request validation, skipping legacy speculative
+/// overflow/cliff/boss pre-probes (`flat_corner`, `ball_filled`, `corner_face`, `taken_whole`,
+/// `keep_features::ahead`, `outline::still`, `feet_apart`) and post-pass overflow scans. Falls
+/// back safely to full [`blend_with`] on any non-standard options or recoverable refusal.
+///
+/// # Errors
+///
+/// As [`blend_with`].
+pub(crate) fn blend_with_gear1_clear(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let eligible = opts.end_at.is_empty()
+        && !opts.ends.stops()
+        && opts.edge_extensions.is_empty()
+        && asks.iter().all(|a| {
+            matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_))
+                && matches!(
+                    a.section,
+                    scx_surface::blend::Section::Circle
+                        | scx_surface::blend::Section::Smooth { .. }
+                        | scx_surface::blend::Section::Conic(_)
+                )
+        });
+    if !eligible {
+        return blend_with(body, asks, opts, cx);
+    }
+
+    if request_checked(body, asks, opts).is_err() {
+        return blend_with(body, asks, opts, cx);
+    }
+    if let Some(refused) =
+        crate::too_small::rounds_too_small(body, asks, &mut cx.budget(), cx.stop)?
+    {
+        return Err(refused);
+    }
+
+    match blend_clean(body, asks, opts, Earlier::default(), cx) {
+        Ok(mut done) => {
+            done.ends = crate::ends::records_as_before(body, asks, &done.made, cx.stop);
+            Ok(done)
+        }
+        Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => Err(e),
+        Err(_) => blend_with(body, asks, opts, cx),
+    }
+}
+
 /// [`blend_with`] of asks by no circle.
 fn with_balls(
     body: &Brep,
