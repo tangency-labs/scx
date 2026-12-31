@@ -190,7 +190,7 @@ fn turned(fit: &[Point3]) -> f64 {
     fmath::atan2(a.cross(b).dot(Vec3::Z), a.dot(b))
 }
 
-/// A wave in a plane through nine points, up and down four times, longer at its end.
+/// A wave in a plane through nine points, longer at its end.
 fn wave() -> Vec<Point3> {
     points(&[
         [0.0, 0.0, 0.0],
