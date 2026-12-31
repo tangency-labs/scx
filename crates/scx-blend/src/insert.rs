@@ -3574,6 +3574,67 @@ fn blend_plain(
         .map_err(|e| read.refused(e))
 }
 
+/// Run `f` after standard `scx-blend` request normalization (`by_circle` lead-in touching-circle
+/// resolution, `by_distance` chord-width/radius-chamfer conversion + `widths_held`,
+/// `opts.ends_resolved`, `request_checked`, `one_pick_each` deduplication, and
+/// `unhonoured_setbacks` warning attribution), populate `done.ends`, and run the standard
+/// post-build report annotators ([`finish_blend_report`]) when `f` built the body itself
+/// (`already_reported == false`).
+///
+/// # Errors
+///
+/// Returns [`InsertError`] from request validation, conversion, or `f`.
+pub(crate) fn with_normalized_request(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(
+        &Brep,
+        &[BlendAsk],
+        &BlendOptions,
+        &mut Cx<'_>,
+    ) -> Result<(Blended, bool), InsertError>,
+) -> Result<Blended, InsertError> {
+    let (circle_read, circle_spent) = by_circle(asks, cx)?;
+    let run_known = |asks: &[BlendAsk], cx: &mut Cx<'_>| -> Result<Blended, InsertError> {
+        as_known(body, asks, cx, |asks, cx| {
+            let resolved = opts.ends_resolved(body, asks)?;
+            let opts = resolved.as_ref().unwrap_or(opts);
+            request_checked(body, asks, opts)?;
+            let run_once = |asks: &[BlendAsk], cx: &mut Cx<'_>| -> Result<Blended, InsertError> {
+                let (honoured, unhonoured) = unhonoured_setbacks(body, asks, opts, cx)?;
+                let opts_h = honoured.as_ref().unwrap_or(opts);
+                let before = cx.scratch.charged();
+                let (mut made, already_reported) = f(body, asks, opts_h, cx)?;
+                if !unhonoured.is_empty() {
+                    let warnings = &mut made.done.report.warnings;
+                    warnings.extend(unhonoured);
+                    warnings.sort();
+                    warnings.dedup();
+                }
+                if made.ends.is_empty() && !opts_h.ends.stops() && opts_h.end_at.is_empty() {
+                    made.ends = crate::ends::records_as_before(body, asks, &made.made, cx.stop);
+                }
+                if !already_reported && !opts_h.ends.stops() && opts_h.end_at.is_empty() {
+                    made = finish_blend_report(body, asks, opts_h, before, made, cx)?;
+                }
+                Ok(made)
+            };
+            match one_pick_each(asks) {
+                None => run_once(asks, cx),
+                Some(once) => run_once(&once.asks, cx)
+                    .map(|made| once.made_as_given(made))
+                    .map_err(|e| once.error_as_given(e)),
+            }
+        })
+    };
+    let Some(read) = circle_read else {
+        return after_spending(circle_spent, cx, |cx| run_known(asks, cx));
+    };
+    after_spending(circle_spent, cx, |cx| run_known(&read.asks, cx)).map_err(|e| read.refused(e))
+}
+
 /// Fast path for [`blend_with`] invoked when Tier-3's Gear-1 check proves `Gear1Verdict::Clear`
 /// (every selected edge has strict positive clearance to all support boundaries, zero non-incident
 /// foreign faces within reach, zero competing rib overlaps, and no curvature folds).
@@ -3582,6 +3643,9 @@ fn blend_plain(
 /// overflow/cliff/boss pre-probes (`flat_corner`, `ball_filled`, `corner_face`, `taken_whole`,
 /// `keep_features::ahead`, `outline::still`, `feet_apart`) and post-pass overflow scans. Falls
 /// back safely to full [`blend_with`] on any non-standard options or recoverable refusal.
+///
+/// Returns `(blended, already_reported)` where `already_reported` is `true` iff [`blend_with`]
+/// already ran [`finish_blend_report`].
 ///
 /// # Errors
 ///
@@ -3592,25 +3656,23 @@ pub(crate) fn blend_with_gear1_clear(
     opts: &BlendOptions,
     aabb_isolated: bool,
     cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
+) -> Result<(Blended, bool), InsertError> {
     let eligible = opts.end_at.is_empty()
         && !opts.ends.stops()
         && opts.edge_extensions.is_empty()
         && asks.iter().all(|a| {
-            matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_))
+            (matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_))
                 && matches!(
                     a.section,
                     scx_surface::blend::Section::Circle
                         | scx_surface::blend::Section::Smooth { .. }
                         | scx_surface::blend::Section::Conic(_)
-                )
+                ))
+                || (matches!(a.size, crate::Size::Chamfer(_))
+                    && matches!(a.section, scx_surface::blend::Section::Chord))
         });
-    if !eligible {
-        return blend_with(body, asks, opts, cx);
-    }
-
-    if request_checked(body, asks, opts).is_err() {
-        return blend_with(body, asks, opts, cx);
+    if !eligible || request_checked(body, asks, opts).is_err() {
+        return Ok((blend_with(body, asks, opts, cx)?, true));
     }
     if let Some(refused) =
         crate::too_small::rounds_too_small(body, asks, &mut cx.budget(), cx.stop)?
@@ -3625,10 +3687,10 @@ pub(crate) fn blend_with_gear1_clear(
     match blend_clean(body, asks, opts, earlier, cx) {
         Ok(mut done) => {
             done.ends = crate::ends::records_as_before(body, asks, &done.made, cx.stop);
-            Ok(done)
+            Ok((done, false))
         }
         Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => Err(e),
-        Err(_) => blend_with(body, asks, opts, cx),
+        Err(_) => Ok((blend_with(body, asks, opts, cx)?, true)),
     }
 }
 
@@ -3756,6 +3818,24 @@ fn blend_said(
     let opts = resolved.as_ref().unwrap_or(opts);
     let before = cx.scratch.charged();
     let made = step_within(body, asks, opts, cx)?;
+    finish_blend_report(body, asks, opts, before, made, cx)
+}
+
+/// Run the standard post-build report annotators (`past_seam_end`, `outline::feet_passed`,
+/// `taken_whole::used_up`, `cut_edges::noted`, `turned_wall::noted`, `band_cut::touches_said`)
+/// and check the operation budget since `before`.
+///
+/// # Errors
+///
+/// Returns [`InsertError`] if budget is exhausted or cancellation is requested.
+pub(crate) fn finish_blend_report(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    before: u64,
+    made: Blended,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let spent = cx.scratch.charged().saturating_sub(before);
     let made = crate::past_seam_end::checked(body, made, spent, cx)?;
     let spent = cx.scratch.charged().saturating_sub(before);

@@ -201,6 +201,51 @@ fn roll_across_noncoplanar_slivers(
             faces[0]
         };
         let target_face = ev.target_face;
+        // Guard against rolling convexly inside a tighter concave rim cylinder/torus (fold!).
+        if is_convex && let Some(tf) = body.face(target_face) {
+            let fold_r = match tf.surface() {
+                scx_surface::Surface::Cylinder(c) => Some(c.radius().mm()),
+                scx_surface::Surface::Torus(tor) => Some(tor.minor().mm()),
+                _ => None,
+            };
+            if let Some(rr) = fold_r
+                && rr <= r + 1.0e-6
+                && let Some(uv) = tf.uv_box().map(|b| {
+                    scx_num::vector2d::Point2::new(
+                        0.5 * (b.min().x + b.max().x),
+                        0.5 * (b.min().y + b.max().y),
+                    )
+                })
+                && let Some(n_out) = face_outward_normal(body, target_face, uv)
+            {
+                let p = tf.surface().point(uv);
+                let is_concave_wall = match tf.surface() {
+                    scx_surface::Surface::Cylinder(c) => {
+                        let ax = c.frame().z().as_vec();
+                        let v = p - c.frame().origin();
+                        let rad = v - ax * v.dot(ax);
+                        n_out.dot(rad) < 0.0
+                    }
+                    scx_surface::Surface::Torus(tor) => {
+                        let ax = tor.frame().z().as_vec();
+                        let v = p - tor.frame().origin();
+                        let rad = v - ax * v.dot(ax);
+                        let rl = rad.length();
+                        if rl > 1.0e-9 {
+                            let c_tube = tor.frame().origin()
+                                + Vec3::new(rad.x / rl, rad.y / rl, rad.z / rl) * tor.major().mm();
+                            n_out.dot(p - c_tube) < 0.0
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if is_concave_wall {
+                    return Ok(None);
+                }
+            }
+        }
         let stations = solve_noncoplanar_rolling_stations(
             body,
             ev.blend_edge,

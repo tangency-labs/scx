@@ -134,6 +134,24 @@ pub struct CollidingRibEvent {
     pub seed_points: Vec<Point3>,
 }
 
+/// Confirmed opposite-convexity colliding step-pair event: convex top edge and concave foot
+/// edge sharing a narrow riser face with `r_top + r_foot > riser_height` (`low_step_pairs`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LowStepPairEvent {
+    /// Convex top edge of the step.
+    pub top_edge: EdgeId,
+    /// Originating ask index for `top_edge`.
+    pub top_ask: usize,
+    /// Concave foot edge of the step.
+    pub foot_edge: EdgeId,
+    /// Originating ask index for `foot_edge`.
+    pub foot_ask: usize,
+    /// Shared narrow riser face consumed by the tangent S-curve join.
+    pub riser_face: FaceId,
+    /// Measured riser height between `top_edge` and `foot_edge`.
+    pub riser_height: f64,
+}
+
 /// Confirmed non-local foreign boss/wall obstruction event (`§4.1` role 5).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForeignObstructionEvent {
@@ -157,8 +175,10 @@ pub struct RefinedPlan {
     pub cliff_hold_lines: Vec<CliffHoldLineEvent>,
     /// Curvature-fold / swallowtail detections.
     pub swallowtails: Vec<SwallowtailEvent>,
-    /// Head-on colliding selected blends across narrow ribs/saddles.
+    /// Head-on colliding selected blends across narrow ribs/saddles (same convexity).
     pub colliding_ribs: Vec<CollidingRibEvent>,
+    /// Opposite-convexity colliding step pairs (convex top + concave foot on a low riser).
+    pub low_step_pairs: Vec<LowStepPairEvent>,
     /// Exact-verified non-local foreign face obstructions.
     pub foreign_obstructions: Vec<ForeignObstructionEvent>,
 }
@@ -172,6 +192,7 @@ impl RefinedPlan {
             || !self.cliff_hold_lines.is_empty()
             || !self.swallowtails.is_empty()
             || !self.colliding_ribs.is_empty()
+            || !self.low_step_pairs.is_empty()
             || !self.foreign_obstructions.is_empty()
     }
 }
@@ -282,13 +303,10 @@ pub fn refine_candidates(
             let (Some(&ia), Some(&ib)) = (edge_by_id.get(&edge_a), edge_by_id.get(&edge_b)) else {
                 continue;
             };
-            if ia.is_convex != ib.is_convex {
-                continue;
-            }
             // Exact tangent full-rounds (e.g. `2 * r == wall_width` on `tube_on_leg` or
             // `cylinder_out_of_nowhere`) are handled cleanly by the core tangent-join engine;
             // only strictly overlapping competing blends (`combined_reach > face_width + 10*res`)
-            // form a head-on SSI ridge collision.
+            // form a head-on collision.
             if combined_reach <= face_width + 10.0 * res {
                 continue;
             }
@@ -312,6 +330,18 @@ pub fn refine_candidates(
                 continue;
             };
             if into_a.dot(into_b) > -0.25 {
+                continue;
+            }
+            if ia.is_convex != ib.is_convex {
+                let (top_info, foot_info) = if ia.is_convex { (ia, ib) } else { (ib, ia) };
+                plan.low_step_pairs.push(LowStepPairEvent {
+                    top_edge: top_info.edge,
+                    top_ask: top_info.ask_index,
+                    foot_edge: foot_info.edge,
+                    foot_ask: foot_info.ask_index,
+                    riser_face: shared_face,
+                    riser_height: face_width,
+                });
                 continue;
             }
             // Collect any matching oracle seed points between the outer support faces of edge_a and edge_b.
@@ -348,11 +378,14 @@ pub fn refine_candidates(
     }
 
     // 3. Refine Mode B Sharp Cliff Hold-Lines & D190 (< eps_res) Zero-Width Collapsed Faces.
-    let rib_faces: BTreeSet<FaceId> = plan
+    let mut rib_faces: BTreeSet<FaceId> = plan
         .colliding_ribs
         .iter()
         .map(|r| r.consumed_face)
         .collect();
+    for step in &plan.low_step_pairs {
+        rib_faces.insert(step.riser_face);
+    }
     let sliver_faces: BTreeSet<FaceId> = plan
         .smooth_slivers
         .iter()
@@ -385,8 +418,30 @@ pub fn refine_candidates(
                 continue;
             }
 
+            // Use face-specific setback for asymmetric chamfers (so a short side that fits
+            // never triggers a false cliff clamp because the other side has a larger distance).
+            let face_reach = if let Some([d0, d1]) =
+                super::hold_line::chamfer_setbacks(&ask.size, info.faces, info.dihedral_rad)
+            {
+                if cliff_face == info.faces[0] {
+                    d0
+                } else if cliff_face == info.faces[1] {
+                    d1
+                } else {
+                    info.footprint.setback_reach
+                }
+            } else {
+                info.footprint.setback_reach
+            };
+
+            // Verify `cliff_edge` genuinely opposes `info.edge` across its span (rejecting short
+            // oblique corner bevels, filled-corner window cuts, or local notches).
+            if !cliff_edge_opposes_blend_span(body, info.edge, cliff_edge, face_reach) {
+                continue;
+            }
+
             let face_width = estimate_edge_to_edge_distance(body, info.edge, cliff_edge);
-            let remaining = face_width - info.footprint.setback_reach;
+            let remaining = face_width - face_reach;
             // D190: width `== eps_res` stays; only strictly `< eps_res` collapses or clamps.
             // Guard against normal/dihedral floating-point rounding (~64 ulp) so an exact
             // `Document::resolution()` strip is never falsely collapsed.
@@ -520,8 +575,9 @@ pub fn refine_candidates(
                 continue;
             }
             budget.charge(4).map_err(InsertError::Exhausted)?;
+            let reach = info.footprint.r_eff_max.max(info.footprint.setback_reach);
             if let Some(clearance) = verify_obstacle_clearance(body, info, *obs_face, seeds)
-                && clearance < info.footprint.r_eff_max - res
+                && clearance < reach - res
             {
                 plan.foreign_obstructions.push(ForeignObstructionEvent {
                     blend_edge: info.edge,
@@ -813,17 +869,20 @@ fn verify_obstacle_clearance(
     seeds: &[Point3],
 ) -> Option<f64> {
     let obs = body.face(obstacle_face)?;
+    let ev = body.edge(info.edge)?;
     let uv_box = obs.uv_box()?;
     let surf = obs.surface();
-    let edge_pts = sample_edge_points(body, info.edge, 7);
+    let edge_pts = sample_edge_points(body, info.edge, 13);
     if edge_pts.is_empty() {
         return None;
     }
 
-    let mid_uv = Point2::new(
-        0.5 * (uv_box.min().x + uv_box.max().x),
-        0.5 * (uv_box.min().y + uv_box.max().y),
-    );
+    let u_lo = uv_box.min().x;
+    let u_hi = uv_box.max().x;
+    let v_lo = uv_box.min().y;
+    let v_hi = uv_box.max().y;
+    let mid_uv = Point2::new(0.5 * (u_lo + u_hi), 0.5 * (v_lo + v_hi));
+
     let mut best = f64::INFINITY;
     for &ep in &edge_pts {
         if let Some(uv) = project_point_onto_surface_fast(surf, ep, mid_uv)
@@ -836,6 +895,52 @@ fn verify_obstacle_clearance(
             }
         }
     }
+
+    // Also project sample points on `obstacle_face` (and its boundary edges) onto the blend
+    // edge curve so small bosses/holes located between coarse edge samples are detected accurately.
+    if let EdgeShape::Curve { curve, interval } = ev.shape() {
+        let mut obs_pts: Vec<Point3> = Vec::with_capacity(12);
+        for iu in 0..3_u32 {
+            let tu = f64::from(iu) * 0.5;
+            let u = u_lo + tu * (u_hi - u_lo);
+            for iv in 0..3_u32 {
+                let tv = f64::from(iv) * 0.5;
+                let v = v_lo + tv * (v_hi - v_lo);
+                let uv = Point2::new(u, v);
+                if !matches!(obs.contains_uv(uv), Some(UvSide::Outside)) {
+                    obs_pts.push(surf.point(uv));
+                }
+            }
+        }
+        for p in obs_pts {
+            let closest_pt = if let scx_curve::Curve::Line(line) = curve {
+                let t = (p - line.origin())
+                    .dot(line.direction())
+                    .clamp(interval.min(), interval.max());
+                line.point(t)
+            } else {
+                // Nearest of sampled edge points.
+                let Some(&first_ep) = edge_pts.first() else {
+                    continue;
+                };
+                let mut best_p = first_ep;
+                let mut best_d2 = f64::INFINITY;
+                for &ep in &edge_pts {
+                    let d2 = (p - ep).length_squared();
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best_p = ep;
+                    }
+                }
+                best_p
+            };
+            let d = (p - closest_pt).length();
+            if d < best {
+                best = d;
+            }
+        }
+    }
+
     for &sp in seeds.iter().take(4) {
         if let Some(uv) = project_point_onto_surface_fast(surf, sp, mid_uv)
             && !matches!(obs.contains_uv(uv), Some(UvSide::Outside))
@@ -848,4 +953,85 @@ fn verify_obstacle_clearance(
         }
     }
     best.is_finite().then_some(best)
+}
+
+/// Verify that `cliff_edge` genuinely opposes `blend_edge` across its span rather than being a
+/// short oblique corner bevel, inner-loop island, or local notch.
+fn cliff_edge_opposes_blend_span(
+    body: &Brep,
+    blend_edge: EdgeId,
+    cliff_edge: EdgeId,
+    reach: f64,
+) -> bool {
+    let (Some(be), Some(ce)) = (body.edge(blend_edge), body.edge(cliff_edge)) else {
+        return false;
+    };
+    let (
+        EdgeShape::Curve {
+            curve: bc,
+            interval: bi,
+        },
+        EdgeShape::Curve {
+            curve: cc,
+            interval: ci,
+        },
+    ) = (be.shape(), ce.shape())
+    else {
+        return false;
+    };
+
+    let b0 = bc.point(bi.min());
+    let b1 = bc.point(bi.max());
+    let c0 = cc.point(ci.min());
+    let c1 = cc.point(ci.max());
+    let b_closed = (b0 - b1).length() <= 1.0e-5;
+    let c_closed = (c0 - c1).length() <= 1.0e-5;
+
+    // A closed island loop is never a cliff for an open blend edge, nor vice versa.
+    if b_closed != c_closed {
+        return false;
+    }
+    if b_closed {
+        // Closed loops (boss/bore/disc rims): check that cliff loop stays within reasonable
+        // distance around the whole perimeter (rejecting small distant holes on a disc).
+        if let (scx_curve::Curve::Circle(c_b), scx_curve::Curve::Circle(c_c)) = (bc, cc) {
+            let center_dist = (c_b.frame().origin() - c_c.frame().origin()).length();
+            let rad_diff = (c_b.radius().mm() - c_c.radius().mm()).abs();
+            return (center_dist + rad_diff) <= reach * 2.5 + 1.0;
+        }
+        let b_mid = bc.point(bi.mid());
+        let c_pts = sample_edge_points(body, cliff_edge, 32);
+        if c_pts.is_empty() {
+            return false;
+        }
+        let min_d = c_pts
+            .iter()
+            .map(|&p| (p - b_mid).length())
+            .fold(f64::INFINITY, f64::min);
+        return min_d <= reach * 2.5 + 1.0;
+    }
+
+    // Open edges: require tangents at midpoints to be roughly aligned (not perpendicular end cuts)
+    // and cliff chord projection along blend chord to cover most of the blend edge's span.
+    let chord_b = b1 - b0;
+    let len_b = chord_b.length();
+    let chord_c = c1 - c0;
+    let len_c = chord_c.length();
+    if len_b <= 1.0e-7 || len_c <= 1.0e-7 {
+        return false;
+    }
+    let dir_b = Vec3::new(chord_b.x / len_b, chord_b.y / len_b, chord_b.z / len_b);
+    let dir_c = Vec3::new(chord_c.x / len_c, chord_c.y / len_c, chord_c.z / len_c);
+    if dir_b.dot(dir_c).abs() < 0.5 {
+        return false;
+    }
+
+    // Project cliff endpoints onto blend chord axis and verify span overlap >= 50% of blend span
+    // (allowing angled/leaning side walls where the far edge is shorter or longer than the near edge).
+    let s0 = (c0 - b0).dot(dir_b);
+    let s1 = (c1 - b0).dot(dir_b);
+    let c_lo = s0.min(s1);
+    let c_hi = s0.max(s1);
+    let overlap = (c_hi.min(len_b) - c_lo.max(0.0)).max(0.0);
+    overlap >= 0.5 * len_b || len_b <= reach * 2.0
 }

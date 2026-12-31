@@ -21,15 +21,27 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::BooleanOp;
 use scx_brep::{
-    Brep, EdgeId, Entity, FaceId,
+    Brep, EdgeId, EdgeShape, Entity, FaceId,
     op::{Cx, Done, Report, Warning, WarningKind, settle},
 };
-use scx_num::cert::Owed;
+use scx_curve::Curve;
+use scx_num::{
+    budget::Exhausted,
+    cert::Owed,
+    frame::{Frame, Sense},
+    units::Length,
+    vector2d::Point2,
+    vector3d::Vec3,
+};
 use scx_surface::Surface;
 
-use crate::{BlendAsk, BlendOptions, Blended, InsertError, MadeFace, blend_with};
+use crate::{BlendAsk, BlendOptions, Blended, InsertError, MadeFace, Size, blend_with};
 
-use super::{refine::CollidingRibEvent, sliver::canonicalize_warnings};
+use super::{
+    gear1::{curve_tangent_unit, face_outward_normal, into_face_direction},
+    refine::{CollidingRibEvent, LowStepPairEvent},
+    sliver::canonicalize_warnings,
+};
 
 /// Merge a single colliding rib pair (convenience wrapper over [`build_colliding_rib_network`]).
 ///
@@ -101,7 +113,7 @@ pub fn build_colliding_rib_network(
     for (eid, ask) in single_asks {
         let built =
             match crate::insert::blend_with_gear1_clear(body, &[ask], &single_opts, false, cx) {
-                Ok(b) => b,
+                Ok((b, _)) => b,
                 Err(InsertError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
                 Err(InsertError::Stopped) => return Err(InsertError::Stopped),
                 Err(_) => return Ok(None),
@@ -405,4 +417,497 @@ fn remaining_asks_after_set(
         }
     }
     out
+}
+
+/// Build opposite-convexity colliding low-step pairs (convex top round `t` + concave foot round
+/// `f` sharing a narrow riser face of height `h < t + f`, `low_step_pairs`) using two exact
+/// analytic S-curve tangent-join booleans (`Subtract(Above_S)` then `Union(Below_S)`).
+///
+/// Certifies cleanly without [`Owed::Tier3SpatialPlan`] because every generated face is an exact
+/// analytic `Surface::Cylinder` (straight step) or `Surface::Torus` (circular step).
+///
+/// # Errors
+///
+/// Propagates [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub fn build_low_step_pairs(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    events: &[LowStepPairEvent],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    if events.is_empty() {
+        return Ok(None);
+    }
+
+    let mut handled: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut current_body = body.clone();
+    let mut composed_changes: Option<scx_brep::Changes> = None;
+    let mut composed_report = Report::empty(0);
+
+    for ev in events {
+        let (Some(top_ask), Some(foot_ask)) = (asks.get(ev.top_ask), asks.get(ev.foot_ask)) else {
+            return Ok(None);
+        };
+        let (
+            Size::Radius(r_top_len),
+            Size::Radius(r_foot_len),
+            scx_surface::blend::Section::Circle,
+            scx_surface::blend::Section::Circle,
+        ) = (
+            &top_ask.size,
+            &foot_ask.size,
+            top_ask.section,
+            foot_ask.section,
+        )
+        else {
+            return Ok(None);
+        };
+        let t = r_top_len.mm();
+        let f = r_foot_len.mm();
+        let h = ev.riser_height;
+        let up = t + f - h;
+        if !t.is_finite()
+            || !f.is_finite()
+            || !h.is_finite()
+            || t <= 1.0e-6
+            || f <= 1.0e-6
+            || h <= 1.0e-6
+            || up <= 1.0e-6
+        {
+            return Ok(None);
+        }
+        let disc = (t + f) * (t + f) - up * up;
+        if disc <= 1.0e-9 {
+            return Ok(None);
+        }
+        let d = disc.sqrt();
+
+        let Some((above_tool, below_tool)) = build_scurve_step_tools(body, ev, t, f, h, d, cx)?
+        else {
+            return Ok(None);
+        };
+
+        let Some(step1) = super::boolean_fast::boolean_with_facts(
+            &current_body,
+            &above_tool,
+            BooleanOp::Subtract,
+            &[],
+            cx,
+        )?
+        else {
+            return Ok(None);
+        };
+        composed_changes = Some(match composed_changes {
+            None => step1.changes,
+            Some(prev) => prev.then(step1.changes, &step1.body, |o| o),
+        });
+        composed_report = composed_report.then(step1.report);
+        current_body = step1.body;
+
+        let Some(step2) = super::boolean_fast::boolean_with_facts(
+            &current_body,
+            &below_tool,
+            BooleanOp::Union,
+            &[],
+            cx,
+        )?
+        else {
+            return Ok(None);
+        };
+        composed_changes = Some(match composed_changes {
+            None => step2.changes,
+            Some(prev) => prev.then(step2.changes, &step2.body, |o| o),
+        });
+        composed_report = composed_report.then(step2.report);
+        current_body = step2.body;
+
+        handled.insert(ev.top_edge);
+        handled.insert(ev.foot_edge);
+    }
+
+    let Some(final_changes) = composed_changes else {
+        return Ok(None);
+    };
+
+    let base_report = Report {
+        warnings: composed_report.warnings,
+        skipped: Vec::new(),
+        raised: composed_report.raised,
+        work: composed_report.work,
+        closed: composed_report.closed,
+    };
+
+    // If additional un-colliding edges were also requested in `asks`, blend them on the result.
+    let rem_asks = remaining_asks_after_set(asks, &handled, &final_changes, &current_body);
+    if !rem_asks.is_empty() {
+        let step_rem = match crate::insert::blend_with_gear1_clear(
+            &current_body,
+            &rem_asks,
+            opts,
+            false,
+            cx,
+        ) {
+            Ok((b, _)) => b,
+            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        let changes = final_changes.then(step_rem.done.changes, &step_rem.done.body, |o| o);
+        let mut report = base_report.then(step_rem.done.report);
+        canonicalize_warnings(&mut report.warnings);
+        return Ok(Some(Blended::new(
+            Done::new(step_rem.done.body, changes, report),
+            step_rem.made,
+            step_rem.corners,
+        )));
+    }
+
+    let mut report = base_report;
+    canonicalize_warnings(&mut report.warnings);
+    let done = Done::new(current_body, final_changes, report);
+    Ok(Some(Blended::new(done, Vec::new(), Vec::new())))
+}
+
+/// Build the `(Above_S, Below_S)` exact analytic extruded or revolved S-curve tool solids for a
+/// straight or circular coaxial step pair.
+fn build_scurve_step_tools(
+    body: &Brep,
+    ev: &LowStepPairEvent,
+    t: f64,
+    f: f64,
+    h: f64,
+    d: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Brep)>, InsertError> {
+    let (Some(top_e), Some(foot_e), Some(riser_f)) = (
+        body.edge(ev.top_edge),
+        body.edge(ev.foot_edge),
+        body.face(ev.riser_face),
+    ) else {
+        return Ok(None);
+    };
+    let (Some(top_pair), Some(foot_pair)) = (
+        body.edge_face_pair(ev.top_edge),
+        body.edge_face_pair(ev.foot_edge),
+    ) else {
+        return Ok(None);
+    };
+    let top_fid = if top_pair[0] == ev.riser_face {
+        top_pair[1]
+    } else {
+        top_pair[0]
+    };
+    let foot_fid = if foot_pair[0] == ev.riser_face {
+        foot_pair[1]
+    } else {
+        foot_pair[0]
+    };
+    let (Some(top_f), Some(foot_f)) = (body.face(top_fid), body.face(foot_fid)) else {
+        return Ok(None);
+    };
+    if !matches!(top_f.surface(), Surface::Plane(_))
+        || !matches!(foot_f.surface(), Surface::Plane(_))
+    {
+        return Ok(None);
+    }
+
+    let ty = t;
+    let fy = t - d;
+    let jy = fy + (ty - fy) * f / (t + f);
+    let jz = h * f / (t + f);
+    let push = (t.max(f) * 0.25).max(0.1);
+
+    let p_top = Point2::new(ty, h);
+    let c_top = Point2::new(ty, h - t);
+    let p_join = Point2::new(jy, jz);
+    let p_foot = Point2::new(fy, 0.0);
+    let c_foot = Point2::new(fy, f);
+    let p_hi_left = Point2::new(fy, h + push);
+    let p_hi_right = Point2::new(ty, h + push);
+    let p_join_base = Point2::new(jy, 0.0);
+
+    let above_segs = vec![
+        scx_planar::Segment::Line {
+            start: p_top,
+            end: p_hi_right,
+        },
+        scx_planar::Segment::Line {
+            start: p_hi_right,
+            end: p_hi_left,
+        },
+        scx_planar::Segment::Line {
+            start: p_hi_left,
+            end: p_foot,
+        },
+        scx_planar::Segment::Arc {
+            centre: c_foot,
+            start: p_foot,
+            end: p_join,
+            sense: Sense::Forward,
+        },
+        scx_planar::Segment::Arc {
+            centre: c_top,
+            start: p_join,
+            end: p_top,
+            sense: Sense::Reversed,
+        },
+    ];
+    let below_segs = vec![
+        scx_planar::Segment::Line {
+            start: p_foot,
+            end: p_join_base,
+        },
+        scx_planar::Segment::Line {
+            start: p_join_base,
+            end: p_join,
+        },
+        scx_planar::Segment::Arc {
+            centre: c_foot,
+            start: p_join,
+            end: p_foot,
+            sense: Sense::Reversed,
+        },
+    ];
+
+    match (top_e.shape(), foot_e.shape(), riser_f.surface()) {
+        (
+            EdgeShape::Curve {
+                curve: Curve::Line(line),
+                interval,
+            },
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            },
+            Surface::Plane(_),
+        ) => {
+            let p_start = line.point(interval.min());
+            let p_end = line.point(interval.max());
+            let chord = p_end - p_start;
+            let raw_len = chord.length();
+            if !raw_len.is_finite() || raw_len <= 1.0e-6 {
+                return Ok(None);
+            }
+            let t_mid = interval.mid();
+            let (Some(uv_top), Some(uv_riser), Some(uv_foot_mid)) = (
+                top_f.uv_on_edge(ev.top_edge, t_mid),
+                riser_f.uv_on_edge(ev.top_edge, t_mid),
+                foot_f.uv_box().map(|b| {
+                    Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y))
+                }),
+            ) else {
+                return Ok(None);
+            };
+            let (Some(n_top), Some(n_riser), Some(n_foot), Some(t_dir)) = (
+                face_outward_normal(body, top_fid, uv_top),
+                face_outward_normal(body, ev.riser_face, uv_riser),
+                face_outward_normal(body, foot_fid, uv_foot_mid),
+                curve_tangent_unit(&Curve::Line(*line), t_mid),
+            ) else {
+                return Ok(None);
+            };
+            // Require parallel horizontal top/floor planes and perpendicular vertical riser.
+            if n_top.dot(n_foot) < 0.999 || n_top.dot(n_riser).abs() > 1.0e-3 {
+                return Ok(None);
+            }
+            let e_y = into_face_direction(top_f, ev.top_edge, t_mid, n_top, t_dir);
+            let e_z = n_top;
+            let e_x = e_y.cross(e_z);
+            let ex_len = e_x.length();
+            if ex_len <= 1.0e-7 {
+                return Ok(None);
+            }
+            let e_x = Vec3::new(e_x.x / ex_len, e_x.y / ex_len, e_x.z / ex_len);
+
+            // Order endpoints along `+e_x` and apply lip-safe end extrapolation.
+            let flip = chord.dot(e_x) < 0.0;
+            let (orig_top, ext_lo, ext_hi) = {
+                let can_s =
+                    super::hold_line::can_extrapolate_past_end(body, ev.top_edge, top_pair, true);
+                let can_e =
+                    super::hold_line::can_extrapolate_past_end(body, ev.top_edge, top_pair, false);
+                let pad = (raw_len * 0.04).clamp(0.05, 0.5);
+                if flip {
+                    (
+                        p_end,
+                        if can_e { pad } else { 0.0 },
+                        if can_s { pad } else { 0.0 },
+                    )
+                } else {
+                    (
+                        p_start,
+                        if can_s { pad } else { 0.0 },
+                        if can_e { pad } else { 0.0 },
+                    )
+                }
+            };
+            let origin = orig_top - e_z * h - e_x * ext_lo;
+            let span = scx_make::Span::new(
+                Length::from_mm(0.0),
+                Length::from_mm(raw_len + ext_lo + ext_hi),
+            );
+            let Ok(frame) = Frame::from_axes(origin, e_y, e_x) else {
+                return Ok(None);
+            };
+            let Ok(reg_a) = scx_planar::Region::new(above_segs, Vec::new(), body.resolution())
+            else {
+                return Ok(None);
+            };
+            let Ok(reg_b) = scx_planar::Region::new(below_segs, Vec::new(), body.resolution())
+            else {
+                return Ok(None);
+            };
+            let above = match scx_make::extrude(&reg_a, &frame, span, cx) {
+                Ok(m) => m.body,
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+                    return Err(InsertError::Exhausted(Exhausted {
+                        limit: cx.settings.budget().limit(),
+                    }));
+                }
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+                    return Err(InsertError::Stopped);
+                }
+                Err(_) => return Ok(None),
+            };
+            let below = match scx_make::extrude(&reg_b, &frame, span, cx) {
+                Ok(m) => m.body,
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+                    return Err(InsertError::Exhausted(Exhausted {
+                        limit: cx.settings.budget().limit(),
+                    }));
+                }
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+                    return Err(InsertError::Stopped);
+                }
+                Err(_) => return Ok(None),
+            };
+            Ok(Some((above, below)))
+        }
+        (
+            EdgeShape::Curve {
+                curve: Curve::Circle(circ),
+                interval,
+            },
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            },
+            Surface::Cylinder(cyl),
+        ) => {
+            let span_ang = (interval.max() - interval.min()).abs();
+            if span_ang < core::f64::consts::TAU - 1.0e-3 {
+                return Ok(None);
+            }
+            let axis = cyl.frame().z().as_vec();
+            let t_mid = interval.mid();
+            let e_pt = circ.point(t_mid);
+            let (Some(uv_top), Some(uv_riser)) = (
+                top_f.uv_on_edge(ev.top_edge, t_mid),
+                riser_f.uv_on_edge(ev.top_edge, t_mid),
+            ) else {
+                return Ok(None);
+            };
+            let (Some(n_top), Some(n_riser)) = (
+                face_outward_normal(body, top_fid, uv_top),
+                face_outward_normal(body, ev.riser_face, uv_riser),
+            ) else {
+                return Ok(None);
+            };
+            let e_z = n_top;
+            if e_z.dot(axis).abs() < 0.999 {
+                return Ok(None);
+            }
+            let rad_v = {
+                let v = e_pt - cyl.frame().origin();
+                let r = v - e_z * v.dot(e_z);
+                let l = r.length();
+                if l <= 1.0e-7 {
+                    return Ok(None);
+                }
+                Vec3::new(r.x / l, r.y / l, r.z / l)
+            };
+            let r_riser = cyl.radius().mm();
+            // `dir_r = +1` if top face lies radially inward (boss), `-1` if outward (bore).
+            let dir_r = if n_riser.dot(rad_v) >= 0.0 { -1.0 } else { 1.0 };
+            let map_pt = |p: Point2| Point2::new(r_riser + dir_r * p.x, p.y);
+            let map_seg = |s: scx_planar::Segment| match s {
+                scx_planar::Segment::Line { start, end } => scx_planar::Segment::Line {
+                    start: map_pt(start),
+                    end: map_pt(end),
+                },
+                scx_planar::Segment::Arc {
+                    centre,
+                    start,
+                    end,
+                    sense,
+                } => {
+                    let s2 = if dir_r < 0.0 {
+                        match sense {
+                            Sense::Forward => Sense::Reversed,
+                            Sense::Reversed => Sense::Forward,
+                        }
+                    } else {
+                        sense
+                    };
+                    scx_planar::Segment::Arc {
+                        centre: map_pt(centre),
+                        start: map_pt(start),
+                        end: map_pt(end),
+                        sense: s2,
+                    }
+                }
+                other => other,
+            };
+            let mut segs_a: Vec<scx_planar::Segment> =
+                above_segs.into_iter().map(map_seg).collect();
+            let mut segs_b: Vec<scx_planar::Segment> =
+                below_segs.into_iter().map(map_seg).collect();
+            if dir_r < 0.0 {
+                segs_a = segs_a.into_iter().rev().map(|s| s.reversed()).collect();
+                segs_b = segs_b.into_iter().rev().map(|s| s.reversed()).collect();
+            }
+            if segs_a.iter().any(|s| s.start().x <= 1.0e-4)
+                || segs_b.iter().any(|s| s.start().x <= 1.0e-4)
+            {
+                return Ok(None);
+            }
+            let Ok(reg_a) = scx_planar::Region::new(segs_a, Vec::new(), body.resolution()) else {
+                return Ok(None);
+            };
+            let Ok(reg_b) = scx_planar::Region::new(segs_b, Vec::new(), body.resolution()) else {
+                return Ok(None);
+            };
+            let base_orig = circ.frame().origin() - e_z * h;
+            let rz = rad_v.cross(e_z);
+            let Ok(rev_frame) = Frame::from_axes(base_orig, rad_v, rz) else {
+                return Ok(None);
+            };
+            let above = match scx_make::revolve(&reg_a, &rev_frame, scx_make::Turn::Full, cx) {
+                Ok(m) => m.body,
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+                    return Err(InsertError::Exhausted(Exhausted {
+                        limit: cx.settings.budget().limit(),
+                    }));
+                }
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+                    return Err(InsertError::Stopped);
+                }
+                Err(_) => return Ok(None),
+            };
+            let below = match scx_make::revolve(&reg_b, &rev_frame, scx_make::Turn::Full, cx) {
+                Ok(m) => m.body,
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+                    return Err(InsertError::Exhausted(Exhausted {
+                        limit: cx.settings.budget().limit(),
+                    }));
+                }
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+                    return Err(InsertError::Stopped);
+                }
+                Err(_) => return Ok(None),
+            };
+            Ok(Some((above, below)))
+        }
+        _ => Ok(None),
+    }
 }

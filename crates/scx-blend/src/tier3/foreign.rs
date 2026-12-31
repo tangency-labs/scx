@@ -25,7 +25,7 @@ use scx_brep::{
     op::{Cx, Done, Report, settle},
 };
 use scx_curve::{Circle, Curve, Curve2, Line, Line2};
-use scx_make::{PatchSide, block, cylinder, loft::loft_capped};
+use scx_make::{PatchSide, block, cone, cylinder, extrude, loft::loft_capped, sphere, torus};
 use scx_num::{
     budget::Exhausted,
     cert::Owed,
@@ -38,7 +38,7 @@ use scx_num::{
 };
 use scx_surface::{
     Surface,
-    blend::{Blend, Side, Support},
+    blend::{Blend, Section, Side, Support},
 };
 
 use crate::{BlendAsk, BlendOptions, Blended, InsertError, MadeBlend, MadeFace, Size, WallFoot};
@@ -53,13 +53,16 @@ use super::{
     sliver::canonicalize_warnings,
 };
 
-/// Build a blend trimmed against non-local foreign wall/boss obstructions (`WallFoot::Stop`)
-/// or cut cleanly underneath them (`WallFoot::CutUnder`).
+/// Build a blend trimmed against non-local foreign wall/boss/hole obstructions
+/// (`WallFoot::Stop`) or cut cleanly underneath them (`WallFoot::CutUnder`).
 ///
-/// Currently handles circular constant/variable-radius convex blends on edges where every asked
-/// edge has verified [`ForeignObstructionEvent`]s and clean primary support faces. Returns
-/// `Ok(None)` for unsupported sections/chamfers or if any boolean step declines, allowing the
-/// caller to fall through cleanly.
+/// Handles both convex (`BooleanOp::Subtract`) and concave (`BooleanOp::Union`) edges across
+/// `Circle`, `Conic`, `Smooth` (G2), and `Chamfer` sections, including:
+/// - Convex blend + Boss (`WallFoot::Stop`): clips `T_blend` against boss keep-volume
+///   (exact inner-loop prism extrusion, Cylinder, Cone, Sphere, Torus, or planar wall).
+/// - Convex blend + Hole/Pocket: leaves `T_blend` unclipped so subtraction naturally trims the void.
+/// - Concave blend + Boss: leaves `T_blend` unclipped so union keeps the boss standing through.
+/// - Concave blend + Hole/Pocket: clips `T_blend` against the hole mouth's straight-up void column.
 ///
 /// # Errors
 ///
@@ -90,8 +93,11 @@ pub fn build_foreign_obstruction_blend(
     let mut seen_edges: BTreeSet<EdgeId> = BTreeSet::new();
     for (ask_idx, ask) in asks.iter().enumerate() {
         let ok_kind = match ask.size {
-            Size::Chamfer(_) => matches!(ask.section, scx_surface::blend::Section::Chord),
-            _ => matches!(ask.section, scx_surface::blend::Section::Circle),
+            Size::Chamfer(_) => matches!(ask.section, Section::Chord),
+            _ => matches!(
+                ask.section,
+                Section::Circle | Section::Conic(_) | Section::Smooth { .. }
+            ),
         };
         if !ok_kind {
             return Ok(None);
@@ -130,9 +136,6 @@ pub fn build_foreign_obstruction_blend(
             [pair[1], pair[0]]
         };
         let (dihedral_rad, is_convex) = edge_dihedral_and_convexity(body, edge_id, faces);
-        if !is_convex {
-            return Ok(None);
-        }
         let footprint = FootprintRange::from_ask(ask, dihedral_rad);
         let info = SelectedEdgeInfo {
             edge: edge_id,
@@ -143,40 +146,75 @@ pub fn build_foreign_obstruction_blend(
             footprint,
         };
 
+        // Avoid attempting a coarse lofted spandrel boolean along strongly curved/twisted
+        // non-analytic double-NURBS edges (e.g. `twisted_bar`) where there is no interior
+        // boss/hole loop on a planar support face.
+        let both_nurbs = body
+            .face(faces[0])
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            && body
+                .face(faces[1])
+                .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        if both_nurbs {
+            let has_inner_loop = body.face(faces[0]).is_some_and(|f| f.loops().len() > 1)
+                || body.face(faces[1]).is_some_and(|f| f.loops().len() > 1);
+            if !has_inner_loop {
+                return Ok(None);
+            }
+        }
+
         let stations = build_rolling_ball_stations(body, ask, info);
-        if stations.len() < 2 {
+        if !matches!(ask.size, Size::Chamfer(_)) && stations.len() < 2 {
             return Ok(None);
         }
-        let Some((mut tool, edge_analytic)) = (if matches!(ask.size, Size::Chamfer(_)) {
-            super::hold_line::try_extrude_straight_chamfer_tool(body, info, ask, true, None, cx)?
-                .map(|t| (t, true))
-        } else {
-            loft_flush_spandrel_tool(body.resolution(), &stations, is_convex, cx)?
-        }) else {
+        let Some((mut tool, edge_analytic)) =
+            build_foreign_spandrel_tool(body, info, ask, &stations, cx)?
+        else {
             return Ok(None);
         };
         all_analytic &= edge_analytic;
 
-        // Under WallFoot::Stop, clip the blend tool solid against every foreign obstacle's
-        // keep-column carried into the blend band along the incident support normal.
-        if matches!(opts.wall_foot, WallFoot::Stop)
-            && let Some(obs_faces) = obs_by_edge.get(&edge_id)
-        {
+        // Symmetric clipping rule:
+        // - Convex + WallFoot::Stop: clip against protruding Boss keep-volumes (leave Holes unclipped).
+        // - Concave: clip against recessed Void/Hole mouth columns (leave Bosses unclipped).
+        let need_clip = !is_convex || matches!(opts.wall_foot, WallFoot::Stop);
+        if need_clip && let Some(obs_faces) = obs_by_edge.get(&edge_id) {
+            let mut extruded_loops: BTreeSet<(FaceId, usize)> = BTreeSet::new();
             for &obs_fid in obs_faces {
-                let Some(keep_prism) = build_obstacle_keep_volume(body, info, obs_fid, cx)? else {
+                let kind = classify_obstacle_kind(body, info, obs_fid);
+                let should_clip = matches!(
+                    (is_convex, kind),
+                    (true, ObstacleKind::Boss) | (false, ObstacleKind::Void)
+                );
+                if !should_clip {
+                    continue;
+                }
+                let keep_prism = match try_build_inner_loop_column(
+                    body,
+                    info,
+                    obs_fid,
+                    is_convex,
+                    &extruded_loops,
+                    cx,
+                )? {
+                    InnerLoopColumn::Built(sup_f, loop_idx, loop_solid) => {
+                        extruded_loops.insert((sup_f, loop_idx));
+                        Some(loop_solid)
+                    }
+                    InnerLoopColumn::AlreadyHandled => continue,
+                    InnerLoopColumn::NotApplicable => {
+                        build_obstacle_keep_volume(body, info, obs_fid, is_convex, cx)?
+                    }
+                };
+                let Some(keep_prism) = keep_prism else {
                     continue;
                 };
-                let Some(clipped) = super::boolean_fast::boolean_with_facts(
-                    &tool,
-                    &keep_prism,
-                    BooleanOp::Subtract,
-                    &[],
-                    cx,
-                )?
+                let Some(clipped_tool) =
+                    clip_tool_by_keep_volume(body, &tool, &keep_prism, obs_fid, is_convex, cx)?
                 else {
                     return Ok(None);
                 };
-                tool = clipped.body;
+                tool = clipped_tool;
             }
         }
 
@@ -188,10 +226,15 @@ pub fn build_foreign_obstruction_blend(
             hint_faces.push(info.faces[0]);
             hint_faces.push(info.faces[1]);
         }
+        let bool_op = if is_convex {
+            BooleanOp::Subtract
+        } else {
+            BooleanOp::Union
+        };
         let Some(done_bool) = super::boolean_fast::boolean_with_facts(
             &current_body,
             &tool,
-            BooleanOp::Subtract,
+            bool_op,
             &hint_faces,
             cx,
         )?
@@ -245,8 +288,9 @@ pub fn build_foreign_obstruction_blend(
     Ok(Some(Blended::new(done, made, Vec::new())))
 }
 
-/// Construct rolling-ball cross-section stations along `info.edge` on its two primary support
-/// faces `info.faces`.
+/// Construct exact rolling-ball cross-section stations along `info.edge` on its two primary
+/// support faces `info.faces`, solving analytic offset intersections for `Plane + Cylinder`,
+/// `Plane + Sphere`, and `Plane + Torus` pairs in addition to `Plane + Plane`.
 pub(crate) fn build_rolling_ball_stations(
     body: &Brep,
     ask: &BlendAsk,
@@ -263,8 +307,11 @@ pub(crate) fn build_rolling_ball_stations(
         return Vec::new();
     };
     let is_straight = matches!(curve, Curve::Line(_))
-        && matches!(f0.surface(), Surface::Plane(_))
-        && matches!(f1.surface(), Surface::Plane(_));
+        && matches!(
+            (f0.surface(), f1.surface()),
+            (Surface::Plane(_), Surface::Plane(_) | Surface::Cylinder(_))
+                | (Surface::Cylinder(_), Surface::Plane(_))
+        );
     let n_stations: usize = if is_straight && !matches!(ask.size, Size::Law(_)) {
         3
     } else {
@@ -298,6 +345,26 @@ pub(crate) fn build_rolling_ball_stations(
         if !r.is_finite() || r <= 1.0e-7 || !s.is_finite() || s <= 1.0e-7 {
             continue;
         }
+
+        // Exact analytic rolling-ball contact when a planar support meets a Cylinder, Sphere,
+        // or Torus (critical for curved-wall RollPast in cylinder_cliff / sphere_cliff).
+        if let Some(exact) = solve_analytic_plane_curved_station(
+            f0.surface(),
+            f1.surface(),
+            e_pt,
+            uv0,
+            n0,
+            n1,
+            u0,
+            u1,
+            side_sign,
+            r,
+            t,
+        ) {
+            stations.push(exact);
+            continue;
+        }
+
         let p0 = e_pt + u0 * s;
         let p1 = e_pt + u1 * s;
         let c0 = p0 + n0 * (side_sign * r);
@@ -321,6 +388,129 @@ pub(crate) fn build_rolling_ball_stations(
     stations
 }
 
+/// Exact closed-form rolling-ball station between a `Surface::Plane` and an analytic curved
+/// support (`Cylinder`, `Sphere`, or `Torus`) at edge point `e_pt`.
+#[allow(clippy::too_many_arguments)]
+fn solve_analytic_plane_curved_station(
+    s0: &Surface,
+    s1: &Surface,
+    e_pt: Point3,
+    uv0: Point2,
+    n0: Vec3,
+    n1: Vec3,
+    u0: Vec3,
+    u1: Vec3,
+    side_sign: f64,
+    r: f64,
+    t: f64,
+) -> Option<HoldLineStation> {
+    let (plane_is_0, n_p, u_p, n_c, curved) = match (s0, s1) {
+        (Surface::Plane(_), Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_)) => {
+            (true, n0, u0, n1, s1)
+        }
+        (Surface::Cylinder(_) | Surface::Sphere(_) | Surface::Torus(_), Surface::Plane(_)) => {
+            (false, n1, u1, n0, s0)
+        }
+        _ => return None,
+    };
+
+    // Plane offset point: ball center lies on the plane `P_off` shifted by `side_sign * r * n_p`.
+    let p_off = e_pt + n_p * (side_sign * r);
+
+    // Find the curved surface's local circle of curvature center `c_curv` and radius `r_curv`
+    // in the cross-section plane through `e_pt` spanned by `(u_p, n_p)`.
+    let (c_curv, r_curv, wall_convex) = match curved {
+        Surface::Cylinder(cyl) => {
+            let axis = cyl.frame().z().as_vec();
+            let orig = cyl.frame().origin();
+            // Require cylinder axis roughly parallel to the cross-section normal (perpendicular to u_p & n_p)
+            // OR axis perpendicular to plane (axisymmetric boss/bore: handled by standard tangent formula).
+            if axis.dot(n_p).abs() > 0.5 {
+                return None;
+            }
+            let v = e_pt - orig;
+            let c_ax = orig + axis * v.dot(axis);
+            let rad_out = e_pt - c_ax;
+            let wall_convex = n_c.dot(rad_out) >= 0.0;
+            (c_ax, cyl.radius().mm(), wall_convex)
+        }
+        Surface::Sphere(sph) => {
+            let c_sph = sph.frame().origin();
+            let rad_out = e_pt - c_sph;
+            let wall_convex = n_c.dot(rad_out) >= 0.0;
+            (c_sph, sph.radius().mm(), wall_convex)
+        }
+        Surface::Torus(tor) => {
+            let axis = tor.frame().z().as_vec();
+            let orig = tor.frame().origin();
+            let v = e_pt - orig;
+            let rad = v - axis * v.dot(axis);
+            let rl = rad.length();
+            if rl <= 1.0e-9 {
+                return None;
+            }
+            let c_tube = orig + Vec3::new(rad.x / rl, rad.y / rl, rad.z / rl) * tor.major().mm();
+            let wall_convex = n_c.dot(e_pt - c_tube) >= 0.0;
+            (c_tube, tor.minor().mm(), wall_convex)
+        }
+        _ => return None,
+    };
+
+    // Offset radius from `c_curv` to ball center:
+    // - If ball moves inside the curved surface (`side_sign * wall_convex < 0` for convex blend on convex wall):
+    //   `r_off = r_curv - r`
+    // - Otherwise `r_off = r_curv + r`.
+    let into_curv = if wall_convex { side_sign } else { -side_sign };
+    let r_off = r_curv + into_curv * r;
+    if !r_off.is_finite() || r_off <= 1.0e-7 {
+        return None;
+    }
+
+    // Solve `|(p_off + s * u_p) - c_curv|^2 = r_off^2` for `s > 0` (choosing root closest to `e_pt`
+    // moving along `u_p` into the planar face).
+    let d0 = p_off - c_curv;
+    let b = d0.dot(u_p);
+    let c = d0.dot(d0) - r_off * r_off;
+    let disc = b * b - c;
+    if !disc.is_finite() || disc < 0.0 {
+        return None;
+    }
+    let root = disc.sqrt();
+    let s1_cand = -b - root;
+    let s2_cand = -b + root;
+    let s = match (s1_cand > 1.0e-7, s2_cand > 1.0e-7) {
+        (true, true) => s1_cand.min(s2_cand),
+        (true, false) => s1_cand,
+        (false, true) => s2_cand,
+        (false, false) => return None,
+    };
+
+    let center = p_off + u_p * s;
+    let p_plane = e_pt + u_p * s;
+    let vc = center - c_curv;
+    let vcl = vc.length();
+    if !vcl.is_finite() || vcl <= 1.0e-9 {
+        return None;
+    }
+    let p_curved = c_curv + Vec3::new(vc.x / vcl, vc.y / vcl, vc.z / vcl) * r_curv;
+
+    let (kept_point, cliff_point, kept_normal) = if plane_is_0 {
+        (p_plane, p_curved, n_p)
+    } else {
+        (p_curved, p_plane, n_c)
+    };
+    Some(HoldLineStation {
+        cliff_param: t,
+        cliff_point,
+        kept_uv: uv0,
+        kept_point,
+        kept_normal,
+        center,
+        effective_r: r,
+        edge_point: e_pt,
+    })
+}
+
 /// Loft a rolling-ball spandrel tool whose closing faces stay flush with the original sharp
 /// edge corner (`p0 -> arc -> p1 -> edge_point -> p0`), so the tool strictly encloses only the
 /// fillet spandrel inside the support wedge and never clips overhanging bosses above the
@@ -329,20 +519,24 @@ fn loft_flush_spandrel_tool(
     resolution: scx_num::units::Resolution,
     stations: &[HoldLineStation],
     is_convex: bool,
+    ext_start: bool,
+    ext_end: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Option<(Brep, bool)>, InsertError> {
     let n = stations.len();
     if n < 2 {
         return Ok(None);
     }
-    // Extrapolate start and end stations slightly past open edge ends to avoid coplanar end caps.
+    // Extrapolate start/end stations slightly past free open ends (never past lips/walls).
     let mut ext = Vec::with_capacity(n);
     for (i, &st) in stations.iter().enumerate() {
         let shifted = if i == 0
+            && ext_start
             && let Some(&next) = stations.get(1)
         {
             extrapolate_st(&st, &next, 0.08)
         } else if i + 1 == n
+            && ext_end
             && let Some(&prev) = stations.get(n - 2)
         {
             extrapolate_st(&st, &prev, 0.08)
@@ -440,13 +634,746 @@ fn build_flush_spandrel_loop(st: &HoldLineStation) -> Option<Vec<PatchSide>> {
     ])
 }
 
-/// Construct the solid keep-column for a planar or cylindrical foreign obstacle face
-/// (`WallFoot::Stop`), extending behind the obstacle wall and downward into the blend band
-/// along the support normal while preserving exact lateral bounds along the blend edge.
+/// Build the spandrel tool solid for a foreign-obstructed edge (supports chamfers, analytic
+/// straight Circle/Conic/Smooth extrusions, revolved circular rim rounds, and variable-law lofts).
+fn build_foreign_spandrel_tool(
+    body: &Brep,
+    info: SelectedEdgeInfo,
+    ask: &BlendAsk,
+    stations: &[HoldLineStation],
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, bool)>, InsertError> {
+    if matches!(ask.size, Size::Chamfer(_)) {
+        return Ok(super::hold_line::try_extrude_straight_chamfer_tool(
+            body,
+            info,
+            ask,
+            info.is_convex,
+            None,
+            cx,
+        )?
+        .map(|t| (t, true)));
+    }
+    let ext_start = super::hold_line::can_extrapolate_past_end(body, info.edge, info.faces, true);
+    let ext_end = super::hold_line::can_extrapolate_past_end(body, info.edge, info.faces, false);
+    if !matches!(ask.section, Section::Circle) {
+        let mut ext = Vec::with_capacity(stations.len());
+        let n = stations.len();
+        for (i, &st) in stations.iter().enumerate() {
+            let shifted = if i == 0
+                && ext_start
+                && let Some(&next) = stations.get(1)
+            {
+                extrapolate_st(&st, &next, 0.08)
+            } else if i + 1 == n
+                && ext_end
+                && let Some(&prev) = stations.get(n - 2)
+            {
+                extrapolate_st(&st, &prev, 0.08)
+            } else {
+                st
+            };
+            ext.push(shifted);
+        }
+        return Ok(super::hold_line::try_extrude_straight_tool_with_section(
+            body.resolution(),
+            &ext,
+            ask.section,
+            info.is_convex,
+            info.is_convex,
+            cx,
+        )?
+        .map(|t| (t, false)));
+    }
+    if let Some((revolved, analytic)) = try_revolve_foreign_rim_tool(body, info, stations, cx)? {
+        return Ok(Some((revolved, analytic)));
+    }
+    loft_flush_spandrel_tool(
+        body.resolution(),
+        stations,
+        info.is_convex,
+        ext_start,
+        ext_end,
+        cx,
+    )
+}
+
+/// Revolve an exact analytic torus spandrel solid when `info.edge` is a circular rim (`Curve::Circle`)
+/// with constant-radius axisymmetric stations.
+fn try_revolve_foreign_rim_tool(
+    body: &Brep,
+    info: SelectedEdgeInfo,
+    stations: &[HoldLineStation],
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, bool)>, InsertError> {
+    let Some(ev) = body.edge(info.edge) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Circle(circ),
+        interval,
+    } = ev.shape()
+    else {
+        return Ok(None);
+    };
+    let Some(st0) = stations.first() else {
+        return Ok(None);
+    };
+    let orig = circ.frame().origin();
+    let axis = circ.frame().z().as_vec();
+    let project_rz = |p: Point3| -> (f64, f64) {
+        let v = p - orig;
+        let h = v.dot(axis);
+        let radial = v - axis * h;
+        (radial.length(), h)
+    };
+    let (rk0, hk0) = project_rz(st0.kept_point);
+    let (rc0, hc0) = project_rz(st0.cliff_point);
+    let (ro0, ho0) = project_rz(st0.center);
+    let (re0, he0) = project_rz(st0.edge_point);
+    for st in stations {
+        if (st.effective_r - st0.effective_r).abs() > 1.0e-4 * st0.effective_r.max(1.0) {
+            return Ok(None);
+        }
+        let (rk, hk) = project_rz(st.kept_point);
+        let (rc, hc) = project_rz(st.cliff_point);
+        if (rk - rk0).abs() > 1.0e-4
+            || (hk - hk0).abs() > 1.0e-4
+            || (rc - rc0).abs() > 1.0e-4
+            || (hc - hc0).abs() > 1.0e-4
+        {
+            return Ok(None);
+        }
+    }
+    if rk0 <= 1.0e-4 || rc0 <= 1.0e-4 || re0 <= 1.0e-4 {
+        return Ok(None);
+    }
+
+    let p_kept = Point2::new(rk0, hk0);
+    let p_cliff = Point2::new(rc0, hc0);
+    let p_center = Point2::new(ro0, ho0);
+    let p_edge = Point2::new(re0, he0);
+
+    let area2 = (p_cliff.x - p_kept.x) * (p_edge.y - p_kept.y)
+        - (p_cliff.y - p_kept.y) * (p_edge.x - p_kept.x);
+    if !area2.is_finite() || area2.abs() <= 1.0e-9 {
+        return Ok(None);
+    }
+    let (arc_start, arc_end) = if area2 >= 0.0 {
+        (p_kept, p_cliff)
+    } else {
+        (p_cliff, p_kept)
+    };
+    let v1 = arc_start - p_center;
+    let v2 = arc_end - p_center;
+    let cross = v1.x * v2.y - v1.y * v2.x;
+    if !cross.is_finite() || cross.abs() <= 1.0e-9 {
+        return Ok(None);
+    }
+    let sense = if cross >= 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let segs = vec![
+        scx_planar::Segment::Arc {
+            centre: p_center,
+            start: arc_start,
+            end: arc_end,
+            sense,
+        },
+        scx_planar::Segment::Line {
+            start: arc_end,
+            end: p_edge,
+        },
+        scx_planar::Segment::Line {
+            start: p_edge,
+            end: arc_start,
+        },
+    ];
+    let Ok(region) = scx_planar::Region::new(segs, Vec::new(), body.resolution()) else {
+        return Ok(None);
+    };
+
+    let span = (interval.max() - interval.min()).abs();
+    let (rx, turn) = if span >= core::f64::consts::TAU - 1.0e-3 {
+        (circ.frame().x().as_vec(), scx_make::Turn::Full)
+    } else if span > 1.0e-4 {
+        let p_start = circ.point(interval.min());
+        let r_s = (p_start - orig) - axis * (p_start - orig).dot(axis);
+        let r_l = r_s.length();
+        if r_l <= 1.0e-6 {
+            return Ok(None);
+        }
+        let rx_s = Vec3::new(r_s.x / r_l, r_s.y / r_l, r_s.z / r_l);
+        let p_mid = circ.point(interval.mid());
+        let r_m = (p_mid - orig) - axis * (p_mid - orig).dot(axis);
+        let sign = if r_m.dot(axis.cross(rx_s)) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let pad = (span * 0.04).min(0.05);
+        let (from, to) = if sign >= 0.0 {
+            (-pad, span + pad)
+        } else {
+            (-span - pad, pad)
+        };
+        if to - from >= core::f64::consts::TAU - 1.0e-3 {
+            return Ok(None);
+        }
+        (rx_s, scx_make::Turn::Partial { from, to })
+    } else {
+        return Ok(None);
+    };
+
+    let rz = rx.cross(axis);
+    let Ok(rev_frame) = Frame::from_axes(orig, rx, rz) else {
+        return Ok(None);
+    };
+    match scx_make::revolve(&region, &rev_frame, turn, cx) {
+        Ok(made) => Ok(Some((made.body, true))),
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+            Err(InsertError::Exhausted(Exhausted {
+                limit: cx.settings.budget().limit(),
+            }))
+        }
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Classification of a non-incident foreign obstacle face relative to the blend's support faces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObstacleKind {
+    /// Protruding solid feature (boss, wall, riser, sphere/torus/cone protrusion).
+    Boss,
+    /// Recessed void feature (drilled/tapered hole, pocket, slot, dimple cavity).
+    Void,
+    /// Cap or floor face parallel to the support face (top of boss / bottom of blind pocket).
+    CapOrBottom,
+}
+
+fn classify_obstacle_kind(body: &Brep, info: SelectedEdgeInfo, obs_fid: FaceId) -> ObstacleKind {
+    let Some(obs_face) = body.face(obs_fid) else {
+        return ObstacleKind::CapOrBottom;
+    };
+    let uv = obs_face.uv_box().map_or(Point2::ORIGIN, |b| {
+        Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y))
+    });
+    let p_mid = obs_face.surface().point(uv);
+    let Some(n_obs) = face_outward_normal(body, obs_fid, uv) else {
+        return ObstacleKind::CapOrBottom;
+    };
+
+    match obs_face.surface() {
+        Surface::Cylinder(cyl) => {
+            let axis = cyl.frame().z().as_vec();
+            let v = p_mid - cyl.frame().origin();
+            let radial = v - axis * v.dot(axis);
+            if n_obs.dot(radial) >= 0.0 {
+                ObstacleKind::Boss
+            } else {
+                ObstacleKind::Void
+            }
+        }
+        Surface::Cone(cn) => {
+            let axis = cn.frame().z().as_vec();
+            let v = p_mid - cn.frame().origin();
+            let radial = v - axis * v.dot(axis);
+            if n_obs.dot(radial) >= 0.0 {
+                ObstacleKind::Boss
+            } else {
+                ObstacleKind::Void
+            }
+        }
+        Surface::Sphere(sph) => {
+            let radial = p_mid - sph.frame().origin();
+            if n_obs.dot(radial) >= 0.0 {
+                ObstacleKind::Boss
+            } else {
+                ObstacleKind::Void
+            }
+        }
+        Surface::Torus(tor) => {
+            let axis = tor.frame().z().as_vec();
+            let v = p_mid - tor.frame().origin();
+            let rad = v - axis * v.dot(axis);
+            let rl = rad.length();
+            if rl <= 1.0e-9 {
+                return ObstacleKind::Boss;
+            }
+            let c_tube = tor.frame().origin()
+                + Vec3::new(rad.x / rl, rad.y / rl, rad.z / rl) * tor.major().mm();
+            if n_obs.dot(p_mid - c_tube) >= 0.0 {
+                ObstacleKind::Boss
+            } else {
+                ObstacleKind::Void
+            }
+        }
+        _ => {
+            // Check height of `obs_face` relative to whichever planar support face it borders
+            // (or is closest to).
+            let Some(obs_box) = obs_face.bounding_box() else {
+                return ObstacleKind::CapOrBottom;
+            };
+            let obs_center = Point3::new(
+                0.5 * (obs_box.min().x + obs_box.max().x),
+                0.5 * (obs_box.min().y + obs_box.max().y),
+                0.5 * (obs_box.min().z + obs_box.max().z),
+            );
+            for &sup_fid in &info.faces {
+                let Some(sup_f) = body.face(sup_fid) else {
+                    continue;
+                };
+                let Surface::Plane(sup_plane) = sup_f.surface() else {
+                    continue;
+                };
+                // Check if `obs_fid` directly shares an edge with `sup_fid`.
+                let shares_edge = sup_f.uses().any(|u| {
+                    body.edge_face_pair(u.edge().id())
+                        .is_some_and(|[a, b]| a == obs_fid || b == obs_fid)
+                });
+                if !shares_edge {
+                    continue;
+                }
+                let sup_uv = sup_f.uv_box().map_or(Point2::ORIGIN, |b| {
+                    Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y))
+                });
+                let sup_n = face_outward_normal(body, sup_fid, sup_uv)
+                    .unwrap_or_else(|| sup_plane.frame().z().as_vec());
+                if n_obs.dot(sup_n).abs() > 0.98 {
+                    return ObstacleKind::CapOrBottom;
+                }
+                let h = (obs_center - sup_plane.frame().origin()).dot(sup_n);
+                return if h >= 1.0e-4 {
+                    ObstacleKind::Boss
+                } else {
+                    ObstacleKind::Void
+                };
+            }
+            // Fallback for non-adjacent planar obstacles (e.g. step risers): treat as Boss if
+            // above any support plane, otherwise Void.
+            for &sup_fid in &info.faces {
+                if let Some(sup_f) = body.face(sup_fid)
+                    && let Surface::Plane(sup_plane) = sup_f.surface()
+                {
+                    let sup_uv = sup_f.uv_box().map_or(Point2::ORIGIN, |b| {
+                        Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y))
+                    });
+                    let sup_n = face_outward_normal(body, sup_fid, sup_uv)
+                        .unwrap_or_else(|| sup_plane.frame().z().as_vec());
+                    if n_obs.dot(sup_n).abs() > 0.98 {
+                        continue;
+                    }
+                    if (obs_center - sup_plane.frame().origin()).dot(sup_n) >= 1.0e-4 {
+                        return ObstacleKind::Boss;
+                    }
+                }
+            }
+            ObstacleKind::Void
+        }
+    }
+}
+
+enum InnerLoopColumn {
+    Built(FaceId, usize, Brep),
+    AlreadyHandled,
+    NotApplicable,
+}
+
+/// Subtract `keep_prism` from `tool`, discarding any disconnected lower re-emergence lump of
+/// `tool ∩ keep_prism` that does not touch the obstacle face (`boss_out_twice`, row `PF9565`).
+fn clip_tool_by_keep_volume(
+    body: &Brep,
+    tool: &Brep,
+    keep_prism: &Brep,
+    obs_fid: FaceId,
+    is_convex: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    if is_convex
+        && let Some(obs_f) = body.face(obs_fid)
+        && !matches!(obs_f.surface(), Surface::Cylinder(_))
+        && let Some(obs_box) = obs_f.bounding_box()
+        && let Some(inter) = super::boolean_fast::boolean_with_facts(
+            tool,
+            keep_prism,
+            BooleanOp::Intersect,
+            &[],
+            cx,
+        )?
+    {
+        let lumps: Vec<scx_brep::RegionId> = inter.body.lumps().collect();
+        if lumps.len() > 1 {
+            let tol = body.resolution().zone().mm().max(1.0e-3) * 10.0;
+            let olo = obs_box.min();
+            let ohi = obs_box.max();
+            let mut connected = Vec::new();
+            for &rid in &lumps {
+                let Some(reg) = inter.body.region(rid) else {
+                    continue;
+                };
+                let mut r_touches = false;
+                for sh in reg.shells() {
+                    for (f, _) in sh.faces() {
+                        if let Some(fb) = f.bounding_box() {
+                            let flo = fb.min();
+                            let fhi = fb.max();
+                            if flo.x <= ohi.x + tol
+                                && fhi.x >= olo.x - tol
+                                && flo.y <= ohi.y + tol
+                                && fhi.y >= olo.y - tol
+                                && flo.z <= ohi.z + tol
+                                && fhi.z >= olo.z - tol
+                            {
+                                r_touches = true;
+                                break;
+                            }
+                        }
+                    }
+                    if r_touches {
+                        break;
+                    }
+                }
+                if r_touches {
+                    connected.push(rid);
+                }
+            }
+            if !connected.is_empty()
+                && connected.len() < lumps.len()
+                && let Ok((connected_keep, _)) = inter.body.part(&connected, cx.doc)
+            {
+                let Some(clipped) = super::boolean_fast::boolean_with_facts(
+                    tool,
+                    &connected_keep,
+                    BooleanOp::Subtract,
+                    &[],
+                    cx,
+                )?
+                else {
+                    return Ok(None);
+                };
+                return Ok(Some(clipped.body));
+            }
+        }
+    }
+
+    let Some(clipped) =
+        super::boolean_fast::boolean_with_facts(tool, keep_prism, BooleanOp::Subtract, &[], cx)?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(clipped.body))
+}
+
+/// If `obs_fid` borders an inner loop on a planar support face of `info`, build the exact solid
+/// keep-column for that entire inner loop (extruded vertically for upright bosses or any hole
+/// mouth, or intersected wall half-spaces for convex leaning planar frustum bosses).
+fn try_build_inner_loop_column(
+    body: &Brep,
+    info: SelectedEdgeInfo,
+    obs_fid: FaceId,
+    is_convex: bool,
+    already_extruded: &BTreeSet<(FaceId, usize)>,
+    cx: &mut Cx<'_>,
+) -> Result<InnerLoopColumn, InsertError> {
+    let r_pad = info.footprint.r_eff_max * 2.5 + 1.0;
+    for &sup_fid in &info.faces {
+        let Some(sup_f) = body.face(sup_fid) else {
+            continue;
+        };
+        let Surface::Plane(plane) = sup_f.surface() else {
+            continue;
+        };
+        let plane_frame = *plane.frame();
+        let sup_uv = sup_f.uv_box().map_or(Point2::ORIGIN, |b| {
+            Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y))
+        });
+        let sup_n =
+            face_outward_normal(body, sup_fid, sup_uv).unwrap_or_else(|| plane_frame.z().as_vec());
+
+        for (li, lp) in sup_f.loops().enumerate() {
+            if li == 0 {
+                continue;
+            }
+            let touches_obs = lp.uses().any(|u| {
+                body.edge_face_pair(u.edge().id())
+                    .is_some_and(|[a, b]| a == obs_fid || b == obs_fid)
+            });
+            if !touches_obs {
+                continue;
+            }
+            if already_extruded.contains(&(sup_fid, li)) {
+                return Ok(InnerLoopColumn::AlreadyHandled);
+            }
+
+            // For convex blends (keeping a protruding boss), check whether every wall around the
+            // inner loop is upright (extrude footprint) or leaning planar (intersect half-spaces).
+            // Cones, spheres, tori, and NURBS walls follow their own surfaces via
+            // `build_obstacle_keep_volume`.
+            // For concave blends (keeping a hole open straight up from its mouth), ANY hole
+            // mouth extrudes straight up along `sup_n`!
+            if is_convex {
+                let mut wall_faces: Vec<FaceId> = Vec::new();
+                let mut all_upright = true;
+                let mut all_planar = true;
+                for u in lp.uses() {
+                    let Some([a, b]) = body.edge_face_pair(u.edge().id()) else {
+                        all_upright = false;
+                        all_planar = false;
+                        break;
+                    };
+                    let other = if a == sup_fid { b } else { a };
+                    if !wall_faces.contains(&other) {
+                        wall_faces.push(other);
+                    }
+                    let Some(of) = body.face(other) else {
+                        all_upright = false;
+                        all_planar = false;
+                        break;
+                    };
+                    match of.surface() {
+                        Surface::Plane(_) => {
+                            let ouv = of.uv_box().map_or(Point2::ORIGIN, |bx| {
+                                Point2::new(
+                                    0.5 * (bx.min().x + bx.max().x),
+                                    0.5 * (bx.min().y + bx.max().y),
+                                )
+                            });
+                            if !face_outward_normal(body, other, ouv)
+                                .is_some_and(|n| n.dot(sup_n).abs() <= 1.0e-3)
+                            {
+                                all_upright = false;
+                            }
+                        }
+                        Surface::Cylinder(_) => {
+                            all_planar = false;
+                            let ouv = of.uv_box().map_or(Point2::ORIGIN, |bx| {
+                                Point2::new(
+                                    0.5 * (bx.min().x + bx.max().x),
+                                    0.5 * (bx.min().y + bx.max().y),
+                                )
+                            });
+                            if !face_outward_normal(body, other, ouv)
+                                .is_some_and(|n| n.dot(sup_n).abs() <= 1.0e-3)
+                            {
+                                all_upright = false;
+                            }
+                        }
+                        _ => {
+                            all_upright = false;
+                            all_planar = false;
+                        }
+                    }
+                }
+                if !all_upright {
+                    if all_planar
+                        && wall_faces.len() >= 3
+                        && let Some(frustum) = build_leaning_planar_boss_intersection(
+                            body,
+                            info,
+                            &wall_faces,
+                            sup_n,
+                            r_pad,
+                            cx,
+                        )?
+                    {
+                        return Ok(InnerLoopColumn::Built(sup_fid, li, frustum));
+                    }
+                    return Ok(InnerLoopColumn::NotApplicable);
+                }
+            }
+
+            let to_2d = |p: Point3| -> Point2 {
+                let v = p - plane_frame.origin();
+                Point2::new(
+                    v.dot(plane_frame.x().as_vec()),
+                    v.dot(plane_frame.y().as_vec()),
+                )
+            };
+
+            let mut segs: Vec<scx_planar::Segment> = Vec::new();
+            let mut sample_pts: Vec<Point2> = Vec::new();
+            let mut ok = true;
+            for u in lp.uses() {
+                let ev = u.edge();
+                let EdgeShape::Curve { curve, interval } = ev.shape() else {
+                    ok = false;
+                    break;
+                };
+                let (t0, t1) = match u.sense() {
+                    Sense::Forward => (interval.min(), interval.max()),
+                    Sense::Reversed => (interval.max(), interval.min()),
+                };
+                let p0 = to_2d(curve.point(t0));
+                let p1 = to_2d(curve.point(t1));
+                let pm = to_2d(curve.point(0.5 * (t0 + t1)));
+                sample_pts.push(p0);
+                sample_pts.push(pm);
+                match curve {
+                    Curve::Line(_) => {
+                        if p0.distance(p1) <= 1.0e-7 {
+                            continue;
+                        }
+                        segs.push(scx_planar::Segment::Line { start: p0, end: p1 });
+                    }
+                    Curve::Circle(c) => {
+                        let centre = to_2d(c.frame().origin());
+                        let span = (interval.max() - interval.min()).abs();
+                        if span >= core::f64::consts::TAU - 1.0e-4 {
+                            let Some(seg) = scx_planar::Segment::circle_seamed_at(
+                                centre,
+                                c.radius().mm(),
+                                p0,
+                                Sense::Forward,
+                            ) else {
+                                ok = false;
+                                break;
+                            };
+                            segs.push(seg);
+                        } else {
+                            let cross =
+                                (pm.x - p0.x) * (p1.y - p0.y) - (pm.y - p0.y) * (p1.x - p0.x);
+                            let sense = if cross >= 0.0 {
+                                Sense::Reversed
+                            } else {
+                                Sense::Forward
+                            };
+                            segs.push(scx_planar::Segment::Arc {
+                                centre,
+                                start: p0,
+                                end: p1,
+                                sense,
+                            });
+                        }
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !ok || segs.is_empty() {
+                return Ok(InnerLoopColumn::NotApplicable);
+            }
+            if segs.len() > 1 {
+                let mut area2 = 0.0;
+                let m = sample_pts.len();
+                for i in 0..m {
+                    if let (Some(&a), Some(&b)) = (sample_pts.get(i), sample_pts.get((i + 1) % m)) {
+                        area2 += a.x * b.y - b.x * a.y;
+                    }
+                }
+                if area2 < 0.0 {
+                    segs = segs.into_iter().rev().map(|s| s.reversed()).collect();
+                }
+            }
+            let Ok(region) = scx_planar::Region::new(segs, Vec::new(), body.resolution()) else {
+                return Ok(InnerLoopColumn::NotApplicable);
+            };
+            let span = scx_make::Span::new(Length::from_mm(-r_pad), Length::from_mm(r_pad));
+            match extrude(&region, &plane_frame, span, cx) {
+                Ok(made) => return Ok(InnerLoopColumn::Built(sup_fid, li, made.body)),
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+                    return Err(InsertError::Exhausted(Exhausted {
+                        limit: cx.settings.budget().limit(),
+                    }));
+                }
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+                    return Err(InsertError::Stopped);
+                }
+                Err(_) => return Ok(InnerLoopColumn::NotApplicable),
+            }
+        }
+    }
+    Ok(InnerLoopColumn::NotApplicable)
+}
+
+/// Build the exact extended convex frustum solid for a multi-face leaning planar boss by
+/// intersecting the inward half-spaces of all its planar walls inside a padded bounding box.
+fn build_leaning_planar_boss_intersection(
+    body: &Brep,
+    info: SelectedEdgeInfo,
+    wall_faces: &[FaceId],
+    _sup_n: Vec3,
+    r_pad: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let mut lo = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut hi = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut planes: Vec<(Point3, Vec3)> = Vec::with_capacity(wall_faces.len());
+    for &wf in wall_faces {
+        let Some(f) = body.face(wf) else {
+            return Ok(None);
+        };
+        let Surface::Plane(pl) = f.surface() else {
+            return Ok(None);
+        };
+        let Some(bx) = f.bounding_box() else {
+            return Ok(None);
+        };
+        lo = Point3::new(
+            lo.x.min(bx.min().x),
+            lo.y.min(bx.min().y),
+            lo.z.min(bx.min().z),
+        );
+        hi = Point3::new(
+            hi.x.max(bx.max().x),
+            hi.y.max(bx.max().y),
+            hi.z.max(bx.max().z),
+        );
+        let uv = f.uv_box().map_or(Point2::ORIGIN, |b| {
+            Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y))
+        });
+        let n_out = face_outward_normal(body, wf, uv).unwrap_or_else(|| pl.frame().z().as_vec());
+        planes.push((pl.frame().origin(), n_out));
+    }
+    let pad = r_pad * 2.0 + 4.0;
+    let origin = Point3::new(lo.x - pad, lo.y - pad, lo.z - pad);
+    let size = [
+        Length::from_mm((hi.x - lo.x) + 2.0 * pad),
+        Length::from_mm((hi.y - lo.y) + 2.0 * pad),
+        Length::from_mm((hi.z - lo.z) + 2.0 * pad),
+    ];
+    let Ok(frame) = Frame::from_axes(origin, Vec3::X, Vec3::Z) else {
+        return Ok(None);
+    };
+    let mut solid = match block(&frame, size, cx) {
+        Ok(made) => made.body,
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+            return Err(InsertError::Exhausted(Exhausted {
+                limit: cx.settings.budget().limit(),
+            }));
+        }
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+            return Err(InsertError::Stopped);
+        }
+        Err(_) => return Ok(None),
+    };
+    for (pt, n_out) in planes {
+        let Some(clipped) = super::hold_line::clip_tool_to_plane(
+            &solid,
+            pt,
+            n_out,
+            info.footprint.r_eff_max + pad,
+            cx,
+        )?
+        else {
+            return Ok(None);
+        };
+        solid = clipped;
+    }
+    Ok(Some(solid))
+}
+
+/// Construct the solid keep-column for a planar, cylindrical, conical, spherical, or toroidal
+/// foreign obstacle face, extending along the obstacle's own surface into the blend band.
 fn build_obstacle_keep_volume(
     body: &Brep,
     info: SelectedEdgeInfo,
     obs_fid: FaceId,
+    is_convex: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
     let (Some(obs_face), Some(edge_view)) = (body.face(obs_fid), body.edge(info.edge)) else {
@@ -465,7 +1392,9 @@ fn build_obstacle_keep_volume(
 
     match obs_face.surface() {
         Surface::Plane(plane) => {
-            // Outward normal of the obstacle face; flip if pointing away from the blend edge.
+            if !is_convex {
+                return Ok(None);
+            }
             let uv = obs_face.uv_box().map_or(Point2::ORIGIN, |b| {
                 Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y))
             });
@@ -481,10 +1410,6 @@ fn build_obstacle_keep_volume(
                 return Ok(None);
             }
 
-            // Build an orthonormal basis:
-            // - `into_obs = -n_obs` (depth behind obstacle wall)
-            // - `axis_e` (along the blend edge tangent projected into the obstacle plane)
-            // - `axis_h` (height / normal-to-support axis)
             let into_obs = Vec3::new(-n_obs.x, -n_obs.y, -n_obs.z);
             let e_tan = match edge_view.shape() {
                 EdgeShape::Curve { curve, interval } => {
@@ -507,15 +1432,11 @@ fn build_obstacle_keep_volume(
             }
             let axis_h = Vec3::new(axis_h.x / ah_len, axis_h.y / ah_len, axis_h.z / ah_len);
 
-            // Project obstacle bounding-box corners onto `(axis_e, into_obs, axis_h)`.
-            let (e_lo, e_hi, d_lo, h_lo, h_hi) =
+            let (e_lo, e_hi, _, h_lo, h_hi) =
                 project_box_onto_axes(&obs_box, axis_e, into_obs, axis_h);
             let (edge_e_lo, edge_e_hi, _, _, _) =
                 project_box_onto_axes(&edge_box, axis_e, into_obs, axis_h);
 
-            // Pad lateral bounds only when the obstacle spans all the way to the blend edge's
-            // open ends (avoiding coplanar end grazing on full-width step risers), while keeping
-            // exact lateral bounds on interior bosses!
             let lat_lo = if e_lo <= edge_e_lo + 1.0e-3 {
                 e_lo - r_pad
             } else {
@@ -526,8 +1447,9 @@ fn build_obstacle_keep_volume(
             } else {
                 e_hi
             };
-            let depth_lo = d_lo;
-            let depth_hi = d_lo + r_pad * 1.5;
+            let po = plane.frame().origin();
+            let depth_lo = Vec3::new(po.x, po.y, po.z).dot(into_obs);
+            let depth_hi = depth_lo + r_pad * 1.5;
             let height_lo = h_lo - r_pad;
             let height_hi = h_hi + r_pad;
 
@@ -595,6 +1517,85 @@ fn build_obstacle_keep_volume(
                 Err(_) => Ok(None),
             }
         }
+        Surface::Cone(cn) => {
+            let axis = cn.frame().z().as_vec();
+            let orig = cn.frame().origin();
+            let (_, _, _, h_lo, h_hi) = project_box_onto_axes(
+                &obs_box,
+                cn.frame().x().as_vec(),
+                cn.frame().y().as_vec(),
+                axis,
+            );
+            let o_h = Vec3::new(orig.x, orig.y, orig.z).dot(axis);
+            let slope = cn.slope_along_z();
+            let r_at = |z: f64| cn.radius().mm() + z * slope;
+            let mut z0 = h_lo - o_h - r_pad;
+            let mut z1 = h_hi - o_h + r_pad;
+            let eps_r = body.resolution().zone().mm() * 2.0;
+            // Clamp either end cleanly at the cone's apex (`r == 0`) if the extension crosses it.
+            if r_at(z0) <= eps_r && slope > 1.0e-9 {
+                z0 = -cn.radius().mm() / slope;
+            }
+            if r_at(z1) <= eps_r && slope < -1.0e-9 {
+                z1 = -cn.radius().mm() / slope;
+            }
+            let r0 = r_at(z0).max(0.0);
+            let r1 = r_at(z1).max(0.0);
+            let height = z1 - z0;
+            if height <= 1.0e-5 || (r0 <= eps_r && r1 <= eps_r) {
+                return Ok(None);
+            }
+            let base_pt = orig + axis * z0;
+            let Ok(frame) = Frame::from_axes(base_pt, cn.frame().x().as_vec(), axis) else {
+                return Ok(None);
+            };
+            let len0 = if r0 <= eps_r {
+                Length::from_mm(0.0)
+            } else {
+                Length::from_mm(r0)
+            };
+            let len1 = if r1 <= eps_r {
+                Length::from_mm(0.0)
+            } else {
+                Length::from_mm(r1)
+            };
+            match cone(&frame, [len0, len1], Length::from_mm(height), cx) {
+                Ok(made) => Ok(Some(made.body)),
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+                    Err(InsertError::Exhausted(Exhausted {
+                        limit: cx.settings.budget().limit(),
+                    }))
+                }
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+                    Err(InsertError::Stopped)
+                }
+                Err(_) => Ok(None),
+            }
+        }
+        Surface::Sphere(sph) => match sphere(sph.frame(), sph.radius(), cx) {
+            Ok(made) => Ok(Some(made.body)),
+            Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+                Err(InsertError::Exhausted(Exhausted {
+                    limit: cx.settings.budget().limit(),
+                }))
+            }
+            Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+                Err(InsertError::Stopped)
+            }
+            Err(_) => Ok(None),
+        },
+        Surface::Torus(tor) => match torus(tor.frame(), tor.major(), tor.minor(), cx) {
+            Ok(made) => Ok(Some(made.body)),
+            Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+                Err(InsertError::Exhausted(Exhausted {
+                    limit: cx.settings.budget().limit(),
+                }))
+            }
+            Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+                Err(InsertError::Stopped)
+            }
+            Err(_) => Ok(None),
+        },
         _ => Ok(None),
     }
 }

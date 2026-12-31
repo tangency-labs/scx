@@ -43,7 +43,8 @@ pub use gear1::{
 };
 pub use refine::{
     CliffHoldLineEvent, CollapsedFaceEvent, CollidingRibEvent, ForeignObstructionEvent,
-    HoldLineStation, RefinedPlan, SmoothSliverEvent, SwallowtailEvent, refine_candidates,
+    HoldLineStation, LowStepPairEvent, RefinedPlan, SmoothSliverEvent, SwallowtailEvent,
+    refine_candidates,
 };
 pub use snapshot::{SiteEntity, SmoothGroup, Tier3Scene, build_tier3_scene};
 pub use swallowtail::{
@@ -137,73 +138,82 @@ pub fn blend_with_options_and_oracle(
         return blend_with(body, asks, opts, cx);
     }
 
-    // Gear 1: microsecond BoxTree + boundary-margin + curvature pre-check (with Scratch::memo).
-    let (gear1, aabb_isolated) = gear1::check_gear1_cached(body, asks, cx)?;
-    let (edges, flags) = match gear1 {
-        Gear1Verdict::Clear => {
-            // Clean mechanical edges skip Tier 3 AND legacy speculative overflow/boss probes (D2).
-            return crate::insert::blend_with_gear1_clear(body, asks, opts, aabb_isolated, cx);
+    crate::insert::with_normalized_request(body, asks, opts, cx, |body, asks, opts, cx| {
+        // Explicit EndStyle::Square / EndStyle::RunOn / end_at requests have dedicated
+        // end-placement semantics handled by `step_within`.
+        if opts.ends.stops() || !opts.end_at.is_empty() {
+            return Ok((blend_with(body, asks, opts, cx)?, true));
         }
-        Gear1Verdict::Escalate { edges, flags } => (edges, flags),
-    };
 
-    // Fast analytic concave paths (axisymmetric boss feet over split lines/overhanging edges,
-    // collinear slot/pocket bridges, and floor hole/bored-pin blends) run directly before
-    // building a full Gear-2 BVH snapshot.
-    if matches!(
-        policy,
-        SpatialPolicy::Tier3First | SpatialPolicy::AutoTwoGear
-    ) {
-        if let Some(made) = concave_revolve::try_build_concave_boss_revolve(body, asks, cx)? {
-            return Ok(made);
-        }
-        if let Some(made) = concave_revolve::try_build_collinear_slot_bridge(body, asks, cx)? {
-            return Ok(made);
-        }
-    }
-
-    // Gear 2: build flat #[repr(C)] SoA snapshot -> oracle -> canonical sort barrier -> exact refinement.
-    let scene = build_tier3_scene(body, &edges, cx.stop)?;
-    let mut budget = cx.budget();
-    let mut candidates = run_oracle(&scene, oracle, &mut budget, cx.stop)?;
-    canonicalize_candidates(&mut candidates);
-
-    let refined = refine_candidates(
-        body,
-        asks,
-        &scene,
-        &flags,
-        &candidates,
-        &mut budget,
-        cx.stop,
-    )?;
-    let spent = budget.used();
-    let res = body.resolution().zone().mm();
-
-    match policy {
-        SpatialPolicy::Tier3First => {
-            let mut made = execute_tier3_events(body, asks, opts, &refined, res, true, cx)?;
-            made.done.report.work = made.done.report.work.saturating_add(spent);
-            Ok(made)
-        }
-        SpatialPolicy::AutoTwoGear => {
-            // Under AutoTwoGear, execute Tier-3 directly for events where Tier-3 provides
-            // explicit new rules (smooth multi-slivers, colliding ribs, Mode B hold-lines,
-            // swallowtail pruning) or when the core fast path refuses; always annotate
-            // D190 collapsed faces.
-            if let Some(mut made) =
-                try_execute_tier3_handlers(body, asks, opts, &refined, res, false, cx)?
-            {
-                made.done.report.work = made.done.report.work.saturating_add(spent);
-                return Ok(made);
+        // Gear 1: microsecond BoxTree + boundary-margin + curvature pre-check (with Scratch::memo).
+        let (gear1, aabb_isolated) = gear1::check_gear1_cached(body, asks, cx)?;
+        let (edges, flags) = match gear1 {
+            Gear1Verdict::Clear => {
+                // Clean mechanical edges skip Tier 3 AND legacy speculative overflow/boss probes (D2).
+                return crate::insert::blend_with_gear1_clear(body, asks, opts, aabb_isolated, cx);
             }
-            let mut base = blend_with(body, asks, opts, cx)?;
-            sliver::annotate_collapsed_faces(&mut base, &refined.collapsed_faces, res);
-            base.done.report.work = base.done.report.work.saturating_add(spent);
-            Ok(base)
+            Gear1Verdict::Escalate { edges, flags } => (edges, flags),
+        };
+
+        // Fast analytic concave paths (axisymmetric boss feet over split lines/overhanging edges,
+        // collinear slot/pocket bridges, and floor hole/bored-pin blends) run directly before
+        // building a full Gear-2 BVH snapshot.
+        if matches!(
+            policy,
+            SpatialPolicy::Tier3First | SpatialPolicy::AutoTwoGear
+        ) {
+            if let Some(made) = concave_revolve::try_build_concave_boss_revolve(body, asks, cx)? {
+                return Ok((made, false));
+            }
+            if let Some(made) = concave_revolve::try_build_collinear_slot_bridge(body, asks, cx)? {
+                return Ok((made, false));
+            }
         }
-        SpatialPolicy::LegacyOnly => blend_with(body, asks, opts, cx),
-    }
+
+        // Gear 2: build flat #[repr(C)] SoA snapshot -> oracle -> canonical sort barrier -> exact refinement.
+        let scene = build_tier3_scene(body, &edges, cx.stop)?;
+        let mut budget = cx.budget();
+        let mut candidates = run_oracle(&scene, oracle, &mut budget, cx.stop)?;
+        canonicalize_candidates(&mut candidates);
+
+        let refined = refine_candidates(
+            body,
+            asks,
+            &scene,
+            &flags,
+            &candidates,
+            &mut budget,
+            cx.stop,
+        )?;
+        let spent = budget.used();
+        let res = body.resolution().zone().mm();
+
+        match policy {
+            SpatialPolicy::Tier3First => {
+                let (mut made, already_reported) =
+                    execute_tier3_events(body, asks, opts, &refined, res, true, cx)?;
+                made.done.report.work = made.done.report.work.saturating_add(spent);
+                Ok((made, already_reported))
+            }
+            SpatialPolicy::AutoTwoGear => {
+                // Under AutoTwoGear, execute Tier-3 directly for events where Tier-3 provides
+                // explicit new rules (smooth multi-slivers, colliding ribs, Mode B hold-lines,
+                // swallowtail pruning) or when the core fast path refuses; always annotate
+                // D190 collapsed faces.
+                if let Some(mut made) =
+                    try_execute_tier3_handlers(body, asks, opts, &refined, res, false, cx)?
+                {
+                    made.done.report.work = made.done.report.work.saturating_add(spent);
+                    return Ok((made, false));
+                }
+                let mut base = blend_with(body, asks, opts, cx)?;
+                sliver::annotate_collapsed_faces(&mut base, &refined.collapsed_faces, res);
+                base.done.report.work = base.done.report.work.saturating_add(spent);
+                Ok((base, true))
+            }
+            SpatialPolicy::LegacyOnly => Ok((blend_with(body, asks, opts, cx)?, true)),
+        }
+    })
 }
 
 /// Run the read-only Tier-3 diagnostic pipeline (Gear 1 -> Snapshot -> Oracle -> Exact
@@ -310,15 +320,15 @@ fn execute_tier3_events(
     res: f64,
     prefer_tier3_foreign: bool,
     cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
+) -> Result<(Blended, bool), InsertError> {
     if let Some(made) =
         try_execute_tier3_handlers(body, asks, opts, refined, res, prefer_tier3_foreign, cx)?
     {
-        return Ok(made);
+        return Ok((made, false));
     }
     let mut base = blend_with(body, asks, opts, cx)?;
     sliver::annotate_collapsed_faces(&mut base, &refined.collapsed_faces, res);
-    Ok(base)
+    Ok((base, true))
 }
 
 fn try_execute_tier3_handlers(
@@ -348,17 +358,19 @@ fn try_execute_tier3_handlers(
         return Ok(Some(made));
     }
 
-    // 3. Mode B sharp cliff-edge hold-line & RollPast procedural blends (Milestone 2, D4):
+    // 2b. Opposite-convexity colliding low-step pairs (convex top + concave foot S-curve join).
+    if !refined.low_step_pairs.is_empty()
+        && let Some(mut made) =
+            rib_ridge::build_low_step_pairs(body, asks, opts, &refined.low_step_pairs, cx)?
+    {
+        sliver::annotate_collapsed_faces(&mut made, &refined.collapsed_faces, res);
+        return Ok(Some(made));
+    }
+
+    // 3. Mode B sharp cliff-edge hold-line, RollPast, and WallFoot::CutUnder procedural blends:
     // handles open edges, closed periodic rings, multi-edge cliff corners, chamfers, and
-    // disjoint mixed requests (cliff edges + clean edges with no shared corner vertex).
-    // Concave cliff edges (such as a rising step wall foot) only clamp under WallFoot::Stop;
-    // under WallFoot::CutUnder the blend cuts underneath the riser instead.
-    let active_cliffs: Vec<CliffHoldLineEvent> = refined
-        .cliff_hold_lines
-        .iter()
-        .filter(|c| c.cliff_edge_is_convex || matches!(opts.wall_foot, crate::WallFoot::Stop))
-        .cloned()
-        .collect();
+    // disjoint/vertex-sharing mixed requests.
+    let active_cliffs: Vec<CliffHoldLineEvent> = refined.cliff_hold_lines.clone();
     let roll_past_ok = !matches!(opts.edge_overflow, crate::EdgeOverflow::RollPast)
         || !cliff_events_share_vertex(body, &active_cliffs);
     if matches!(
@@ -664,7 +676,7 @@ fn compose_with_remaining_asks(
 
     let step2 =
         match crate::insert::blend_with_gear1_clear(&step1.done.body, &remapped, opts, false, cx) {
-            Ok(b) => b,
+            Ok((b, _)) => b,
             Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
             Err(_) if allow_fallback_on_step2_err => return Ok(None),
             Err(e) => return Err(e),

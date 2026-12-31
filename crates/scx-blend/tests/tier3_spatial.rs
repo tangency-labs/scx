@@ -2217,3 +2217,438 @@ fn wave3_vertex_sharing_mixed_cliff_corner_and_contract_since() {
         "incremental contract_since volume enclosure {iv:?} must overlap full {fv:?} and enclose {v_out}"
     );
 }
+
+#[test]
+fn round2_chamfer_cliff_modes_revolved_and_pick_not_honoured() {
+    // 1. Stepped block (60x20x10 base + step at y=0.5, z=10..11.2):
+    //    Equal chamfer d=1.0 on front top edge (y=0, z=10) under KeepEdges + WallFoot::Stop
+    //    must stop at foot (g=0.5) and emit `PickNotHonoured(DistanceStopsAtEdge)`.
+    let stepped = under(Proofs::Prove, |cx| {
+        let base = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(60.0),
+                Length::from_mm(20.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let step_frame = Frame::from_axes(Point3::new(0.0, 0.5, 10.0), Vec3::X, Vec3::Z).unwrap();
+        let step = block(
+            &step_frame,
+            [
+                Length::from_mm(60.0),
+                Length::from_mm(19.5),
+                Length::from_mm(1.2),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&base, &step, BooleanOp::Union, cx).unwrap().body
+    });
+    let front = edge_near(&stepped, Point3::new(30.0, 0.0, 10.0), 0.2);
+
+    let ask_eq = vec![BlendAsk {
+        edges: vec![front],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(1.0))),
+        section: Section::Chord,
+    }];
+    let res_stop = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &stepped,
+            &ask_eq,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res_stop.done.body, "round2_chamfer_stop_at_foot");
+    assert!(
+        res_stop.done.report.warnings.iter().any(|w| matches!(
+            w.kind,
+            WarningKind::PickNotHonoured {
+                why: scx_brep::op::NotHonoured::DistanceStopsAtEdge { .. }
+            }
+        )),
+        "expected PickNotHonoured(DistanceStopsAtEdge), got {:?}",
+        res_stop.done.report.warnings
+    );
+
+    // DistanceAngle chamfer on the same concave foot rolls past (truncated at foot plane)
+    // and emits `PickNotHonoured(EdgeRolledPast)`.
+    let top_ledge = stepped
+        .faces()
+        .find(|f| {
+            f.box_3d().is_some_and(|b| {
+                (b.min().z - 10.0).abs() < 1e-3
+                    && (b.max().z - 10.0).abs() < 1e-3
+                    && b.max().y < 1.0
+            })
+        })
+        .unwrap()
+        .id();
+    let ask_ang = vec![BlendAsk {
+        edges: vec![front],
+        size: Size::Chamfer(scx_blend::Chamfer::DistanceAngle {
+            distance: Length::from_mm(1.0),
+            angle: scx_num::units::Angle::from_rad(core::f64::consts::FRAC_PI_4),
+            along: top_ledge,
+        }),
+        section: Section::Chord,
+    }];
+    let res_ang = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &stepped,
+            &ask_ang,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(
+        &res_ang.done.body,
+        "round2_chamfer_distance_angle_roll_past",
+    );
+    assert!(
+        res_ang.done.report.warnings.iter().any(|w| matches!(
+            w.kind,
+            WarningKind::PickNotHonoured {
+                why: scx_brep::op::NotHonoured::EdgeRolledPast
+            }
+        )),
+        "expected PickNotHonoured(EdgeRolledPast), got {:?}",
+        res_ang.done.report.warnings
+    );
+
+    // 2. Revolved circular chamfer on a hollow tube across seam angles (0°, 90°, 180°).
+    for seam_deg in [0.0_f64, 90.0, 180.0] {
+        let tube = hollow_tube(10.0, 9.0, 20.0, seam_deg);
+        let outer_top = tube
+            .edges()
+            .find(|e| {
+                e.middle().is_some_and(|m| {
+                    (m.z - 20.0).abs() < 1.0e-3 && (m.x * m.x + m.y * m.y).sqrt() > 9.5
+                })
+            })
+            .unwrap()
+            .id();
+        let ask_tube = vec![BlendAsk {
+            edges: vec![outer_top],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(1.5))),
+            section: Section::Chord,
+        }];
+        let res_tube = under(Proofs::Prove, |cx| {
+            blend_tier3(
+                &tube,
+                &ask_tube,
+                &BlendOptions::default(),
+                SpatialPolicy::Tier3First,
+                cx,
+            )
+        })
+        .unwrap();
+        assert_contract_valid(&res_tube.done.body, "round2_revolved_tube_chamfer");
+        let v_before = body_volume(&tube);
+        let v_after = body_volume(&res_tube.done.body);
+        assert!(
+            v_after < v_before - 10.0 && v_after > 0.0,
+            "revolved chamfer at seam {seam_deg}° must remove material cleanly: before={v_before}, after={v_after}"
+        );
+    }
+}
+
+#[test]
+fn round2_curved_wall_roll_past_and_slanted_end_clipping() {
+    // 1. Curved-wall cliff (`cylinder_cliff`-style cylinder topped by a flat shelf):
+    //    Rounding the shelf-cylinder intersection wider than the cylinder's cliff face rolls
+    //    smoothly onto the continued cylinder surface under KeepEdges.
+    let cyl_bar = under(Proofs::Prove, |cx| {
+        let cyl_frame = Frame::from_axes(Point3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+        let cyl = cylinder(&cyl_frame, Length::from_mm(10.0), Length::from_mm(40.0), cx)
+            .unwrap()
+            .body;
+        let cut_frame = Frame::from_axes(Point3::new(-1.0, -15.0, 8.5), Vec3::X, Vec3::Z).unwrap();
+        let cutter = block(
+            &cut_frame,
+            [
+                Length::from_mm(42.0),
+                Length::from_mm(30.0),
+                Length::from_mm(5.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let flat_top = boolean(&cyl, &cutter, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let bot_frame =
+            Frame::from_axes(Point3::new(-1.0, -15.0, -15.0), Vec3::X, Vec3::Z).unwrap();
+        let bot_cut = block(
+            &bot_frame,
+            [
+                Length::from_mm(42.0),
+                Length::from_mm(30.0),
+                Length::from_mm(20.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&flat_top, &bot_cut, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let top_edge = cyl_bar
+        .edges()
+        .find(|e| {
+            e.middle()
+                .is_some_and(|m| (m.z - 8.5).abs() < 1e-2 && m.y > 0.0 && (m.x - 20.0).abs() < 5.0)
+        })
+        .unwrap()
+        .id();
+    let ask_cyl = vec![BlendAsk {
+        edges: vec![top_edge],
+        size: Size::Radius(Length::from_mm(4.5)),
+        section: Section::Circle,
+    }];
+    let res_cyl = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &cyl_bar,
+            &ask_cyl,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res_cyl.done.body, "round2_curved_wall_roll_past");
+    assert!(body_volume(&res_cyl.done.body) < body_volume(&cyl_bar));
+
+    // 2. Slanted end-plane chamfer clipping: a trapezoidal prism whose front top edge meets
+    //    a slanted end wall at x = 20..24; chamfering wider than the step width clips flush on
+    //    the slanted end wall via `slanted_end_plane` + `clip_tool_to_plane`.
+    let trap = under(Proofs::Prove, |cx| {
+        let segs = vec![
+            Segment::line(Point2::new(0.0, 0.0), Point2::new(20.0, 0.0)),
+            Segment::line(Point2::new(20.0, 0.0), Point2::new(24.0, 10.0)),
+            Segment::line(Point2::new(24.0, 10.0), Point2::new(0.0, 10.0)),
+            Segment::line(Point2::new(0.0, 10.0), Point2::new(0.0, 0.0)),
+        ];
+        let reg = Region::new(segs, vec![], Document::default().resolution()).unwrap();
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(1.5)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let front_top = edge_near(&trap, Point3::new(10.0, 0.0, 1.5), 0.2);
+    let ask_slant = vec![BlendAsk {
+        edges: vec![front_top],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(2.0))),
+        section: Section::Chord,
+    }];
+    let res_slant = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &trap,
+            &ask_slant,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res_slant.done.body, "round2_slanted_end_chamfer");
+    let v_trap = body_volume(&trap);
+    let v_out = body_volume(&res_slant.done.body);
+    assert!(
+        v_out < v_trap - 5.0 && v_out > 0.0,
+        "slanted-end chamfer must cut cleanly: before={v_trap}, after={v_out}"
+    );
+}
+
+#[test]
+fn round2_symmetric_foreign_boss_hole_and_leaning_frustum() {
+    // 1. Concave fillet along an L-bracket root with a recessed circular blind hole in its
+    //    band: Tier-3 clips the concave fill tool against the hole mouth column so the hole
+    //    remains open through the fillet.
+    let bracket_with_hole = under(Proofs::Prove, |cx| {
+        let base = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(25.0),
+                Length::from_mm(6.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let wall_frame = Frame::from_axes(Point3::new(0.0, 0.0, 6.0), Vec3::X, Vec3::Z).unwrap();
+        let wall = block(
+            &wall_frame,
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(6.0),
+                Length::from_mm(16.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let l_body = boolean(&base, &wall, BooleanOp::Union, cx).unwrap().body;
+        let hole_frame = Frame::from_axes(Point3::new(20.0, 8.5, 2.0), Vec3::X, Vec3::Z).unwrap();
+        let hole = cylinder(&hole_frame, Length::from_mm(1.5), Length::from_mm(6.0), cx)
+            .unwrap()
+            .body;
+        boolean(&l_body, &hole, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let root = edge_near(&bracket_with_hole, Point3::new(20.0, 6.0, 6.0), 0.2);
+    let ask_concave = vec![BlendAsk {
+        edges: vec![root],
+        size: Size::Radius(Length::from_mm(5.0)),
+        section: Section::Circle,
+    }];
+    let res_hole = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &bracket_with_hole,
+            &ask_concave,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res_hole.done.body, "round2_concave_fillet_keeps_hole_open");
+    // Volume gain must be strictly less than an unobstructed 40mm R=5 concave fillet
+    // because the hole mouth stays open through the fill.
+    let full_gain = 40.0 * (1.0 - PI / 4.0) * 25.0;
+    let actual_gain = body_volume(&res_hole.done.body) - body_volume(&bracket_with_hole);
+    assert!(
+        actual_gain > 0.5 * full_gain && actual_gain < full_gain - 1.0,
+        "hole must stay open through concave fillet: gain={actual_gain}, full={full_gain}"
+    );
+
+    // 2. Convex round past a leaning planar frustum boss (`build_leaning_planar_boss_intersection`):
+    //    Boss walls lean inward; round stops against the leaning boss footprint.
+    let with_frustum = under(Proofs::Prove, |cx| {
+        let base = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(25.0),
+                Length::from_mm(12.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let frustum_frame =
+            Frame::from_axes(Point3::new(20.0, 5.0, 12.0), Vec3::X, Vec3::Z).unwrap();
+        let cone_boss = scx_make::cone(
+            &frustum_frame,
+            [Length::from_mm(2.2), Length::from_mm(1.2)],
+            Length::from_mm(5.0),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&base, &cone_boss, BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let front_top = edge_near(&with_frustum, Point3::new(20.0, 0.0, 12.0), 0.2);
+    let ask_convex = vec![BlendAsk {
+        edges: vec![front_top],
+        size: Size::Radius(Length::from_mm(6.0)),
+        section: Section::Circle,
+    }];
+    let res_boss = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &with_frustum,
+            &ask_convex,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res_boss.done.body, "round2_convex_round_conical_boss");
+    let full_loss = 40.0 * (1.0 - PI / 4.0) * 36.0;
+    let actual_loss = body_volume(&with_frustum) - body_volume(&res_boss.done.body);
+    assert!(
+        actual_loss > 0.5 * full_loss && actual_loss < full_loss - 0.5,
+        "conical boss must preserve material under convex round: loss={actual_loss}, full={full_loss}"
+    );
+}
+
+#[test]
+fn round2_opposite_convexity_low_step_pair_s_curve() {
+    // Stepped block with shallow riser height H = 3.0 mm; simultaneous convex top round (R=2.0)
+    // and concave foot fillet (R=2.0) have combined reach 4.0 > 3.0, triggering LowStepPairEvent.
+    let step_body = under(Proofs::Prove, |cx| {
+        let base = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(30.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let upper_frame = Frame::from_axes(Point3::new(0.0, 15.0, 10.0), Vec3::X, Vec3::Z).unwrap();
+        let upper = block(
+            &upper_frame,
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(15.0),
+                Length::from_mm(3.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&base, &upper, BooleanOp::Union, cx).unwrap().body
+    });
+    let step_foot = edge_near(&step_body, Point3::new(20.0, 15.0, 10.0), 0.2);
+    let step_top = edge_near(&step_body, Point3::new(20.0, 15.0, 13.0), 0.2);
+    let asks = vec![BlendAsk {
+        edges: vec![step_top, step_foot],
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    }];
+
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&step_body, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        !diag.refined.low_step_pairs.is_empty(),
+        "expected LowStepPairEvent on shallow step H=3 with R_top=R_foot=2"
+    );
+
+    let res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &step_body,
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res.done.body, "round2_low_step_pair_s_curve");
+    assert!(!res.made.is_empty());
+}

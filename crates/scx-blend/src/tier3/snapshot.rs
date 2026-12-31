@@ -172,16 +172,30 @@ pub fn build_tier3_scene(
             let mut sharp_boundaries: Vec<(EdgeId, FaceId)> = Vec::new();
             let mut seen_sharp: BTreeSet<EdgeId> = BTreeSet::new();
 
+            let blend_edge_is_closed = body.edge(info.edge).is_some_and(|ev| {
+                let [v0, v1] = ev.ends();
+                v0 == v1
+            });
+
             while let Some((cur_face, depth)) = queue.pop_front() {
                 let Some(f_view) = body.face(cur_face) else {
                     continue;
                 };
-                // Collect unique edges of cur_face in canonical EdgeId order.
-                let mut face_edges: BTreeSet<EdgeId> = BTreeSet::new();
-                for u in f_view.uses() {
-                    face_edges.insert(u.edge().id());
+                // Track loop membership: edges on inner loops (boss/hole footprints inside an
+                // open blend edge's support face) belong to local foreign obstacles, never
+                // full-span Mode B outer cliff hold-lines.
+                let mut blend_loop_idx: Option<usize> = None;
+                let mut edge_loop_idx: BTreeMap<EdgeId, usize> = BTreeMap::new();
+                for (li, lp) in f_view.loops().enumerate() {
+                    for u in lp.uses() {
+                        let eid = u.edge().id();
+                        if eid == info.edge {
+                            blend_loop_idx = Some(li);
+                        }
+                        edge_loop_idx.entry(eid).or_insert(li);
+                    }
                 }
-                for be in face_edges {
+                for (be, be_loop) in edge_loop_idx {
                     if selected_set.contains(&be) {
                         continue;
                     }
@@ -202,9 +216,16 @@ pub fn build_tier3_scene(
                             queue.push_back((other_face, depth + 1));
                         }
                     } else if seen_sharp.insert(be) {
-                        // Exclude edges solely incident to terminal end caps if they only touch an
-                        // end vertex of `info.edge`? Keep all non-selected sharp boundary edges
-                        // that do not merely touch a terminal end cap perpendicular to the spine.
+                        // An inner-loop edge (hole or boss island sitting inside a support face)
+                        // is never a Mode B cliff for an open blend edge on the outer loop.
+                        let is_inner_island = !blend_edge_is_closed
+                            && cur_face == primary_face
+                            && blend_loop_idx == Some(0)
+                            && be_loop > 0;
+                        if is_inner_island {
+                            continue;
+                        }
+                        // Exclude edges solely incident to terminal end caps perpendicular to spine.
                         let be_ends = body.edge(be).map(scx_brep::Edge::ends);
                         let is_end_rib = be_ends.is_some_and(|[v0, v1]| {
                             let e_ends =

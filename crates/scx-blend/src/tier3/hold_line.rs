@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use scx_boolean::BooleanOp;
 use scx_brep::{
-    Brep, EdgeShape, Entity, FaceId,
-    op::{Cx, Done, Mm, Report, Warning, WarningKind, settle},
+    Brep, EdgeId, EdgeShape, Entity, FaceId,
+    op::{Cx, Done, Mm, NotHonoured, Report, Warning, WarningKind, settle},
 };
 use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_make::{PatchSide, loft::loft_capped};
@@ -40,7 +40,7 @@ use scx_surface::{
 
 use crate::{
     BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, EdgeRoll, InsertError, MadeBlend,
-    MadeFace, Size,
+    MadeFace, Size, WallFoot,
 };
 
 use super::{
@@ -213,7 +213,8 @@ pub fn build_cliff_hold_line_blends_with_options(
     // Identify newly created hold-line blend face(s) and emit structured warnings per event.
     let mut made = Vec::new();
     for event in events {
-        if let Some(ask) = asks.get(event.ask_index) {
+        let ask_opt = asks.get(event.ask_index);
+        if let Some(ask) = ask_opt {
             made.extend(collect_edge_roll_made_faces(
                 body,
                 &current_body,
@@ -223,15 +224,60 @@ pub fn build_cliff_hold_line_blends_with_options(
             ));
         }
 
-        if matches!(opts.edge_overflow, EdgeOverflow::KeepEdges) {
-            composed_report.warnings.push(Warning {
-                entity: Entity::Edge(event.blend_edge),
-                kind: WarningKind::ClampedAtCliffEdge {
-                    cliff_edge: event.cliff_edge,
-                    requested_r: Mm::new(event.requested_r),
-                    min_effective_r: Mm::new(event.min_effective_r),
-                },
-            });
+        let is_cut_under_foot =
+            !event.cliff_edge_is_convex && matches!(opts.wall_foot, WallFoot::CutUnder);
+        if let Some(ask) = ask_opt
+            && matches!(ask.size, Size::Chamfer(_))
+        {
+            match classify_chamfer_cliff_mode(ask, opts, event) {
+                ChamferCliffMode::StopAtFoot => {
+                    composed_report.warnings.push(Warning {
+                        entity: Entity::Edge(event.blend_edge),
+                        kind: WarningKind::PickNotHonoured {
+                            why: NotHonoured::DistanceStopsAtEdge {
+                                edge: event.cliff_edge,
+                            },
+                        },
+                    });
+                    composed_report.warnings.push(Warning {
+                        entity: Entity::Edge(event.blend_edge),
+                        kind: WarningKind::ClampedAtCliffEdge {
+                            cliff_edge: event.cliff_edge,
+                            requested_r: Mm::new(event.requested_r),
+                            min_effective_r: Mm::new(event.min_effective_r),
+                        },
+                    });
+                }
+                ChamferCliffMode::RollPast { .. } => {
+                    if matches!(opts.edge_overflow, EdgeOverflow::KeepEdges) {
+                        composed_report.warnings.push(Warning {
+                            entity: Entity::Edge(event.blend_edge),
+                            kind: WarningKind::PickNotHonoured {
+                                why: NotHonoured::EdgeRolledPast,
+                            },
+                        });
+                    }
+                }
+                ChamferCliffMode::CutUnder => {}
+            }
+        } else if matches!(opts.edge_overflow, EdgeOverflow::KeepEdges) && !is_cut_under_foot {
+            if curved_wall_requires_roll_past(body, event) {
+                composed_report.warnings.push(Warning {
+                    entity: Entity::Edge(event.blend_edge),
+                    kind: WarningKind::PickNotHonoured {
+                        why: NotHonoured::EdgeRolledPast,
+                    },
+                });
+            } else {
+                composed_report.warnings.push(Warning {
+                    entity: Entity::Edge(event.blend_edge),
+                    kind: WarningKind::ClampedAtCliffEdge {
+                        cliff_edge: event.cliff_edge,
+                        requested_r: Mm::new(event.requested_r),
+                        min_effective_r: Mm::new(event.min_effective_r),
+                    },
+                });
+            }
         }
 
         let cliff_survived = final_changes
@@ -275,10 +321,68 @@ pub fn build_cliff_hold_line_blends_with_options(
     Ok(Some(Blended::new(done, made, Vec::new())))
 }
 
+/// Whether `event.cliff_face` curves in cross-section (`Sphere`, `Torus`, or `Cylinder` whose axis
+/// is parallel to a planar `kept_face`, as in `cylinder_cliff` / `sphere_cliff`), where a Mode B
+/// hold-line ball touching the far edge would cut into or bulge away from the curved wall instead
+/// of rolling tangent onto the continued analytic surface (`EdgeOverflow::KeepEdges` "cutting neither").
+fn curved_wall_requires_roll_past(body: &Brep, event: &CliffHoldLineEvent) -> bool {
+    let (Some(cf), Some(kf)) = (body.face(event.cliff_face), body.face(event.kept_face)) else {
+        return false;
+    };
+    match (cf.surface(), kf.surface()) {
+        (Surface::Sphere(_) | Surface::Torus(_), Surface::Plane(_)) => true,
+        (Surface::Cylinder(cyl), Surface::Plane(plane)) => {
+            // Axisymmetric boss/bore cylinders have `axis` parallel to `plane.z()` (dot ~ 1);
+            // side-curving bar walls (`cylinder_cliff`) have `axis` perpendicular to `plane.z()` (dot ~ 0).
+            cyl.frame()
+                .z()
+                .as_vec()
+                .dot(plane.frame().z().as_vec())
+                .abs()
+                < 0.5
+        }
+        _ => false,
+    }
+}
+
+/// Geometric rule for a chamfer meeting a cliff edge (SCX D134–D136 / `kept_far_edge`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChamferCliffMode {
+    /// Hold a concave foot edge (`!cliff_edge_is_convex`) under `KeepEdges` + `WallFoot::Stop`
+    /// for Equal / Distances chamfers: clamp cliff-side distance to face width, keep other exact.
+    StopAtFoot,
+    /// Roll past at the exact requested distances/angle. When `truncate_at_foot` is true (a
+    /// concave wall foot under `WallFoot::Stop`), clip the tool at the foot plane so it rolls
+    /// onto the floor without cutting underneath it.
+    RollPast { truncate_at_foot: bool },
+    /// Cut beneath a concave wall foot taking the full chamfer triangle (`WallFoot::CutUnder`).
+    CutUnder,
+}
+
+fn classify_chamfer_cliff_mode(
+    ask: &BlendAsk,
+    opts: &BlendOptions,
+    event: &CliffHoldLineEvent,
+) -> ChamferCliffMode {
+    if !event.cliff_edge_is_convex && matches!(opts.wall_foot, WallFoot::CutUnder) {
+        return ChamferCliffMode::CutUnder;
+    }
+    let is_typed_angle = matches!(ask.size, Size::Chamfer(Chamfer::DistanceAngle { .. }));
+    if matches!(opts.edge_overflow, EdgeOverflow::RollPast)
+        || event.cliff_edge_is_convex
+        || is_typed_angle
+    {
+        ChamferCliffMode::RollPast {
+            truncate_at_foot: !event.cliff_edge_is_convex,
+        }
+    } else {
+        ChamferCliffMode::StopAtFoot
+    }
+}
+
 /// Build one exact revolved ring tool solid (for closed axisymmetric circular cliffs), one
 /// analytic extruded prism/cylinder (for straight rounds or chamfers), or lofted tool(s) for
-/// general curved cliffs. Also handles [`EdgeOverflow::RollPast`] by constructing the unclamped
-/// full-radius tool solid.
+/// general curved cliffs. Also handles [`EdgeOverflow::RollPast`] and [`WallFoot::CutUnder`].
 fn build_event_tools(
     body: &Brep,
     ask: &BlendAsk,
@@ -309,20 +413,38 @@ fn build_event_tools(
             footprint,
         };
         let cliff_width = estimate_edge_to_edge_distance(body, event.blend_edge, event.cliff_edge);
-        let clamp = if matches!(opts.edge_overflow, EdgeOverflow::RollPast) {
-            None
-        } else {
-            Some((event.cliff_face, cliff_width, event.cliff_edge_is_convex))
+        let mode = classify_chamfer_cliff_mode(ask, opts, event);
+        let clamp = match mode {
+            ChamferCliffMode::StopAtFoot => Some((event.cliff_face, cliff_width, false)),
+            ChamferCliffMode::RollPast {
+                truncate_at_foot: true,
+            } => Some((event.cliff_face, cliff_width, true)),
+            ChamferCliffMode::RollPast {
+                truncate_at_foot: false,
+            }
+            | ChamferCliffMode::CutUnder => None,
         };
-        let flush = !event.cliff_edge_is_convex;
-        let Some(tool) = try_extrude_straight_chamfer_tool(body, info, ask, flush, clamp, cx)?
-        else {
-            return Ok(None);
-        };
-        return Ok(Some((vec![tool], true)));
+        let flush = matches!(
+            mode,
+            ChamferCliffMode::StopAtFoot
+                | ChamferCliffMode::CutUnder
+                | ChamferCliffMode::RollPast {
+                    truncate_at_foot: true,
+                }
+        );
+        if let Some(tool) = try_extrude_straight_chamfer_tool(body, info, ask, flush, clamp, cx)? {
+            return Ok(Some((vec![tool], true)));
+        }
+        if let Some(tool) = try_revolve_circular_chamfer_tool(body, info, ask, event, mode, cx)? {
+            return Ok(Some((vec![tool], true)));
+        }
+        return Ok(None);
     }
 
-    if matches!(opts.edge_overflow, EdgeOverflow::RollPast) {
+    let is_unclamped_round = matches!(opts.edge_overflow, EdgeOverflow::RollPast)
+        || (!event.cliff_edge_is_convex && matches!(opts.wall_foot, WallFoot::CutUnder))
+        || curved_wall_requires_roll_past(body, event);
+    if is_unclamped_round {
         if !matches!(
             ask.section,
             Section::Circle | Section::Conic(_) | Section::Smooth { .. }
@@ -351,11 +473,21 @@ fn build_event_tools(
         if full_stations.len() < 2 {
             return Ok(None);
         }
+        let mut full_event = event.clone();
+        full_event.stations.clone_from(&full_stations);
+        let closed = is_closed_station_loop(&event.stations);
+        if let Some((revolved, analytic)) =
+            try_revolve_circular_cliff_tool(body, ask.section, &full_event, closed, cx)?
+        {
+            return Ok(Some((vec![revolved], analytic)));
+        }
+        let ext_start = can_extrapolate_past_end(body, info.edge, info.faces, true);
+        let ext_end = can_extrapolate_past_end(body, info.edge, info.faces, false);
+        let full_used = extend_end_stations_sides(&full_stations, ext_start, ext_end);
         if !matches!(ask.section, Section::Circle) {
-            let ext = extend_end_stations(&full_stations);
             if let Some(extruded) = try_extrude_straight_tool_with_section(
                 body.resolution(),
-                &ext,
+                &full_used,
                 ask.section,
                 is_convex,
                 false,
@@ -366,7 +498,7 @@ fn build_event_tools(
             return Ok(None);
         }
         let Some((tool, analytic)) =
-            loft_station_arc(body.resolution(), &full_stations, is_convex, true, cx)?
+            loft_station_arc(body.resolution(), &full_used, is_convex, false, cx)?
         else {
             return Ok(None);
         };
@@ -415,11 +547,14 @@ fn build_event_tools(
         {
             return Ok(Some((vec![revolved], analytic)));
         }
+        let faces = [event.kept_face, event.cliff_face];
+        let ext_start = can_extrapolate_past_end(body, event.blend_edge, faces, true);
+        let ext_end = can_extrapolate_past_end(body, event.blend_edge, faces, false);
+        let used = extend_end_stations_sides(&event.stations, ext_start, ext_end);
         if !matches!(ask.section, Section::Circle) {
-            let ext = extend_end_stations(&event.stations);
             if let Some(extruded) = try_extrude_straight_tool_with_section(
                 body.resolution(),
-                &ext,
+                &used,
                 ask.section,
                 event.is_convex,
                 false,
@@ -429,13 +564,8 @@ fn build_event_tools(
             }
             return Ok(None);
         }
-        let Some((t, analytic)) = loft_station_arc(
-            body.resolution(),
-            &event.stations,
-            event.is_convex,
-            true,
-            cx,
-        )?
+        let Some((t, analytic)) =
+            loft_station_arc(body.resolution(), &used, event.is_convex, false, cx)?
         else {
             return Ok(None);
         };
@@ -550,7 +680,26 @@ pub(crate) fn try_extrude_straight_chamfer_tool(
         return Ok(None);
     }
     let ez = Vec3::new(chord.x / raw_len, chord.y / raw_len, chord.z / raw_len);
-    let ext = (raw_len * 0.04).clamp(0.05, 0.5);
+    let reach = d0.max(d1);
+    let ext_pad = (raw_len * 0.04).clamp(0.05, 0.5);
+    let slant_start = slanted_end_plane(body, info.edge, info.faces, true);
+    let slant_end = slanted_end_plane(body, info.edge, info.faces, false);
+    let ext_start = if let Some((_, n_away)) = slant_start {
+        let cos_a = n_away.dot(ez).abs().max(0.2);
+        (reach / cos_a) + 0.5
+    } else if can_extrapolate_past_end(body, info.edge, info.faces, true) {
+        ext_pad
+    } else {
+        0.0
+    };
+    let ext_end = if let Some((_, n_away)) = slant_end {
+        let cos_a = n_away.dot(ez).abs().max(0.2);
+        (reach / cos_a) + 0.5
+    } else if can_extrapolate_past_end(body, info.edge, info.faces, false) {
+        ext_pad
+    } else {
+        0.0
+    };
     let t_mid = 0.5 * (lo + hi);
     let (Some(uv0), Some(uv1)) = (
         f0.uv_on_edge(info.edge, t_mid),
@@ -567,8 +716,8 @@ pub(crate) fn try_extrude_straight_chamfer_tool(
     let u0 = into_face_direction(f0, info.edge, t_mid, n0, ez);
     let u1 = into_face_direction(f1, info.edge, t_mid, n1, ez);
 
-    let origin = p_start - ez * ext;
-    let span_len = raw_len + 2.0 * ext;
+    let origin = p_start - ez * ext_start;
+    let span_len = raw_len + ext_start + ext_end;
     let ex = {
         let raw = u0 - ez * u0.dot(ez);
         let l = raw.length();
@@ -580,6 +729,7 @@ pub(crate) fn try_extrude_straight_chamfer_tool(
     let ey = ez.cross(ex);
     let proj2 = |v: Vec3| Point2::new(v.dot(ex), v.dot(ey));
 
+    let push = (d0.min(d1) * 0.25).max(0.05);
     let p_edge = Point2::ORIGIN;
     let p_out = if flush_corner {
         p_edge
@@ -593,22 +743,34 @@ pub(crate) fn try_extrude_straight_chamfer_tool(
             let sign = if info.is_convex { -1.0 } else { 1.0 };
             Vec3::new(sign * b.x / bl, sign * b.y / bl, sign * b.z / bl)
         };
-        let push = (d0.min(d1) * 0.25).max(0.05);
         proj2(bisect * push)
     };
 
     let mut poly: Vec<Point2> = match clamp_cliff {
-        Some((cliff_fid, width, _)) if width > 1.0e-6 => {
-            // EdgeOverflow::KeepEdges chamfer: clamp the cliff-side setback to `width` while
-            // holding the requested setback on the kept face (`DistanceStopsAtEdge`).
-            let (e0, e1) = if cliff_fid == info.faces[0] {
-                (d0.min(width), d1)
+        Some((cliff_fid, width, truncate_roll_past)) if width > 1.0e-6 => {
+            let (u_c, u_k, d_c, d_k) = if cliff_fid == info.faces[0] {
+                (u0, u1, d0, d1)
             } else if cliff_fid == info.faces[1] {
-                (d0, d1.min(width))
+                (u1, u0, d1, d0)
             } else {
-                (d0, d1)
+                return Ok(None);
             };
-            vec![proj2(u0 * e0), proj2(u1 * e1), p_out]
+            if truncate_roll_past && width < d_c - 1.0e-7 {
+                // Concave wall-foot RollPast (WallFoot::Stop): keep exact bevel angle/distances,
+                // truncating cleanly at `s = width` on the floor plane (4-vertex trapezoid).
+                let t_foot = d_k * (1.0 - width / d_c);
+                let v0 = proj2(u_k * d_k);
+                let v1 = proj2(u_k * t_foot + u_c * width);
+                let v2 = proj2(u_c * width - u_k * push);
+                let v3 = proj2(-u_k * push - u_c * push);
+                vec![v0, v1, v2, v3]
+            } else {
+                // StopAtFoot (`DistanceStopsAtEdge`): clamp cliff-side setback to `width` while
+                // keeping `d_k` exact on the kept face.
+                let e_c = d_c.min(width);
+                let v_out = proj2(-u_k * push - u_c * push);
+                vec![proj2(u_k * d_k), proj2(u_c * e_c), v_out]
+            }
         }
         _ => vec![proj2(u0 * d0), proj2(u1 * d1), p_out],
     };
@@ -646,7 +808,222 @@ pub(crate) fn try_extrude_straight_chamfer_tool(
         return Ok(None);
     };
     let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(span_len));
-    match scx_make::extrude(&region, &frame, span, cx) {
+    let mut tool = match scx_make::extrude(&region, &frame, span, cx) {
+        Ok(made) => made.body,
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+            return Err(InsertError::Exhausted(Exhausted {
+                limit: cx.settings.budget().limit(),
+            }));
+        }
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+            return Err(InsertError::Stopped);
+        }
+        Err(_) => return Ok(None),
+    };
+    for slant in [slant_start, slant_end].into_iter().flatten() {
+        let Some(clipped) = clip_tool_to_plane(&tool, slant.0, slant.1, reach, cx)? else {
+            return Ok(None);
+        };
+        tool = clipped;
+    }
+    Ok(Some(tool))
+}
+
+/// Revolve an exact analytic conical chamfer tool solid (`Surface::Cone`) around an axisymmetric
+/// circular boss, bore, or disc rim (`Curve::Circle`) under [`ChamferCliffMode`].
+fn try_revolve_circular_chamfer_tool(
+    body: &Brep,
+    info: SelectedEdgeInfo,
+    ask: &BlendAsk,
+    event: &CliffHoldLineEvent,
+    mode: ChamferCliffMode,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let Some([d0, d1]) = chamfer_setbacks(&ask.size, info.faces, info.dihedral_rad) else {
+        return Ok(None);
+    };
+    let (Some(edge_view), Some(f0), Some(f1)) = (
+        body.edge(info.edge),
+        body.face(info.faces[0]),
+        body.face(info.faces[1]),
+    ) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Circle(circ),
+        interval,
+    } = edge_view.shape()
+    else {
+        return Ok(None);
+    };
+    let (d_c, d_k, cliff_face_v, kept_face_v) = if event.cliff_face == info.faces[0] {
+        (d0, d1, f0, f1)
+    } else if event.cliff_face == info.faces[1] {
+        (d1, d0, f1, f0)
+    } else {
+        return Ok(None);
+    };
+    // Require axisymmetric planar + cylindrical supports.
+    let ok_surf = |s: &Surface| matches!(s, Surface::Plane(_) | Surface::Cylinder(_));
+    if !ok_surf(cliff_face_v.surface()) || !ok_surf(kept_face_v.surface()) {
+        return Ok(None);
+    }
+
+    let orig = circ.frame().origin();
+    let axis = circ.frame().z().as_vec();
+    let t_mid = interval.mid();
+    let e_pt = circ.point(t_mid);
+    let (Some(uv_c), Some(uv_k)) = (
+        cliff_face_v.uv_on_edge(info.edge, t_mid),
+        kept_face_v.uv_on_edge(info.edge, t_mid),
+    ) else {
+        return Ok(None);
+    };
+    let (Some(n_c), Some(n_k), Some(t_dir)) = (
+        face_outward_normal(body, event.cliff_face, uv_c),
+        face_outward_normal(body, event.kept_face, uv_k),
+        super::gear1::curve_tangent_unit(&Curve::Circle(*circ), t_mid),
+    ) else {
+        return Ok(None);
+    };
+    let u_c = into_face_direction(cliff_face_v, info.edge, t_mid, n_c, t_dir);
+    let u_k = into_face_direction(kept_face_v, info.edge, t_mid, n_k, t_dir);
+
+    let rad_vec = {
+        let v = e_pt - orig;
+        let r = v - axis * v.dot(axis);
+        let l = r.length();
+        if l <= 1.0e-7 {
+            return Ok(None);
+        }
+        Vec3::new(r.x / l, r.y / l, r.z / l)
+    };
+    let to_rz = |p: Point3| -> Point2 {
+        let v = p - orig;
+        Point2::new(v.dot(rad_vec), v.dot(axis))
+    };
+
+    let width = estimate_edge_to_edge_distance(body, event.blend_edge, event.cliff_edge);
+    if !width.is_finite() || width <= 1.0e-6 {
+        return Ok(None);
+    }
+    let axis_eps = (body.resolution().zone().mm() * 10.0).max(1.0e-3);
+    let push = (d_c.min(d_k) * 0.25).max(0.05);
+
+    let clamp_r = |p: Point2| Point2::new(p.x.max(axis_eps), p.y);
+    let mut poly: Vec<Point2> = match mode {
+        ChamferCliffMode::StopAtFoot => {
+            let e_c = d_c.min(width);
+            let p_k = to_rz(e_pt + u_k * d_k);
+            let p_c = to_rz(e_pt + u_c * e_c);
+            // If kept setback crosses the revolution axis (`p_k.x < axis_eps`), clip the bevel
+            // line onto `r = axis_eps`.
+            let p_k_use = if p_k.x < axis_eps && p_c.x > axis_eps + 1.0e-6 {
+                let frac = (axis_eps - p_c.x) / (p_k.x - p_c.x);
+                Point2::new(axis_eps, p_c.y + frac * (p_k.y - p_c.y))
+            } else {
+                p_k
+            };
+            let p_out = clamp_r(to_rz(e_pt - u_k * push - u_c * push));
+            vec![p_k_use, p_c, p_out]
+        }
+        ChamferCliffMode::RollPast {
+            truncate_at_foot: true,
+        } if width < d_c - 1.0e-7 => {
+            let t_foot = d_k * (1.0 - width / d_c);
+            let p_k = to_rz(e_pt + u_k * d_k);
+            let p_f = to_rz(e_pt + u_k * t_foot + u_c * width);
+            let p_air_f = clamp_r(to_rz(e_pt + u_c * width - u_k * push));
+            let p_air_o = clamp_r(to_rz(e_pt - u_k * push - u_c * push));
+            if p_k.x < axis_eps || p_f.x < axis_eps {
+                return Ok(None);
+            }
+            vec![p_k, p_f, p_air_f, p_air_o]
+        }
+        ChamferCliffMode::RollPast { .. } | ChamferCliffMode::CutUnder => {
+            let p_k = to_rz(e_pt + u_k * d_k);
+            let p_c = to_rz(e_pt + u_c * d_c);
+            let p_k_use = if p_k.x < axis_eps && p_c.x > axis_eps + 1.0e-6 {
+                let frac = (axis_eps - p_c.x) / (p_k.x - p_c.x);
+                Point2::new(axis_eps, p_c.y + frac * (p_k.y - p_c.y))
+            } else {
+                p_k
+            };
+            let p_out = clamp_r(to_rz(e_pt - u_k * push - u_c * push));
+            vec![p_k_use, p_c, p_out]
+        }
+    };
+
+    if poly.iter().any(|p| p.x <= 1.0e-5) {
+        return Ok(None);
+    }
+
+    // Orient CCW for `Region::new`.
+    let mut area2 = 0.0;
+    let n_poly = poly.len();
+    for i in 0..n_poly {
+        let (Some(&a), Some(&b)) = (poly.get(i), poly.get((i + 1) % n_poly)) else {
+            return Ok(None);
+        };
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    if !area2.is_finite() || area2.abs() <= 1.0e-9 {
+        return Ok(None);
+    }
+    if area2 < 0.0 {
+        poly.reverse();
+    }
+
+    let mut segs = Vec::with_capacity(n_poly);
+    for i in 0..n_poly {
+        let (Some(&start), Some(&end)) = (poly.get(i), poly.get((i + 1) % n_poly)) else {
+            return Ok(None);
+        };
+        if start.distance(end) <= 1.0e-7 {
+            return Ok(None);
+        }
+        segs.push(scx_planar::Segment::Line { start, end });
+    }
+    let Ok(region) = scx_planar::Region::new(segs, Vec::new(), body.resolution()) else {
+        return Ok(None);
+    };
+
+    let span = (interval.max() - interval.min()).abs();
+    let (rx, turn) = if span >= core::f64::consts::TAU - 1.0e-3 {
+        (rad_vec, scx_make::Turn::Full)
+    } else if span > 1.0e-4 {
+        let p_start = circ.point(interval.min());
+        let r_s = (p_start - orig) - axis * (p_start - orig).dot(axis);
+        let r_l = r_s.length();
+        if r_l <= 1.0e-6 {
+            return Ok(None);
+        }
+        let rx_s = Vec3::new(r_s.x / r_l, r_s.y / r_l, r_s.z / r_l);
+        let r_m = (e_pt - orig) - axis * (e_pt - orig).dot(axis);
+        let sign = if r_m.dot(axis.cross(rx_s)) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let pad = (span * 0.05).min(0.05);
+        let (from, to) = if sign >= 0.0 {
+            (-pad, span + pad)
+        } else {
+            (-span - pad, pad)
+        };
+        if to - from >= core::f64::consts::TAU - 1.0e-3 {
+            return Ok(None);
+        }
+        (rx_s, scx_make::Turn::Partial { from, to })
+    } else {
+        return Ok(None);
+    };
+
+    let rz = rx.cross(axis);
+    let Ok(rev_frame) = Frame::from_axes(orig, rx, rz) else {
+        return Ok(None);
+    };
+    match scx_make::revolve(&region, &rev_frame, turn, cx) {
         Ok(made) => Ok(Some(made.body)),
         Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
             Err(InsertError::Exhausted(Exhausted {
@@ -1269,21 +1646,219 @@ pub(crate) fn build_station_wedge_loop(
     ])
 }
 
+/// Whether a blend tool solid along `edge_id` may safely extrapolate slightly past its start
+/// (`at_start = true`) or end (`at_start = false`) vertex into open air.
+///
+/// Returns `false` (requiring flush termination at the vertex) whenever either primary support
+/// face continues past the vertex along the outward edge tangent or any non-support face at the
+/// vertex blocks that direction (e.g. notch lips in `rail_rests_on_edge` or window side walls in
+/// `chamfer_past_slivers`).
+pub(crate) fn can_extrapolate_past_end(
+    body: &Brep,
+    edge_id: EdgeId,
+    faces: [FaceId; 2],
+    at_start: bool,
+) -> bool {
+    let Some(ev) = body.edge(edge_id) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, interval } = ev.shape() else {
+        return false;
+    };
+    let [v_start, v_end] = ev.ends();
+    if v_start == v_end {
+        return false;
+    }
+    let (v_pt, t_out) = if at_start {
+        let Some(t) = super::gear1::curve_tangent_unit(curve, interval.min()) else {
+            return false;
+        };
+        (curve.point(interval.min()), Vec3::new(-t.x, -t.y, -t.z))
+    } else {
+        let Some(t) = super::gear1::curve_tangent_unit(curve, interval.max()) else {
+            return false;
+        };
+        (curve.point(interval.max()), t)
+    };
+    let v_proj = Vec3::new(v_pt.x, v_pt.y, v_pt.z).dot(t_out);
+    for &fid in &faces {
+        if let Some(f) = body.face(fid)
+            && let Some(bx) = f.bounding_box()
+        {
+            let lo = bx.min();
+            let hi = bx.max();
+            let max_proj = (if t_out.x >= 0.0 { hi.x } else { lo.x }) * t_out.x
+                + (if t_out.y >= 0.0 { hi.y } else { lo.y }) * t_out.y
+                + (if t_out.z >= 0.0 { hi.z } else { lo.z }) * t_out.z;
+            if max_proj > v_proj + 1.0e-3 {
+                return false;
+            }
+        }
+    }
+    let target_v = if at_start { v_start } else { v_end };
+    for f in body.faces() {
+        let fid = f.id();
+        if fid == faces[0] || fid == faces[1] {
+            continue;
+        }
+        let uses_v = f.uses().any(|u| {
+            let [a, b] = u.edge().ends();
+            a == target_v || b == target_v
+        });
+        if !uses_v {
+            continue;
+        }
+        if let Some(uv) = f
+            .uv_box()
+            .map(|b| Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y)))
+            && let Some(n_out) = face_outward_normal(body, fid, uv)
+            && n_out.dot(t_out) < -0.1
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// If the end vertex of `edge_id` meets a slanted planar end face (e.g., flared/narrowing window
+/// side walls in `chamfer_past_slivers` or leaning plate ends in `kept_far_edge`), return
+/// `(vertex_point, unit_normal_pointing_away_from_edge_midpoint)`.
+pub(crate) fn slanted_end_plane(
+    body: &Brep,
+    edge_id: EdgeId,
+    faces: [FaceId; 2],
+    at_start: bool,
+) -> Option<(Point3, Vec3)> {
+    let ev = body.edge(edge_id)?;
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = ev.shape()
+    else {
+        return None;
+    };
+    let [v_start, v_end] = ev.ends();
+    if v_start == v_end {
+        return None;
+    }
+    let ez = line.direction();
+    let v_pt = line.point(if at_start {
+        interval.min()
+    } else {
+        interval.max()
+    });
+    let mid_pt = line.point(interval.mid());
+    let target_v = if at_start { v_start } else { v_end };
+
+    let mut found: Option<Vec3> = None;
+    for f in body.faces() {
+        let fid = f.id();
+        if fid == faces[0] || fid == faces[1] {
+            continue;
+        }
+        let uses_v = f.uses().any(|u| {
+            let [a, b] = u.edge().ends();
+            a == target_v || b == target_v
+        });
+        if !uses_v {
+            continue;
+        }
+        let Surface::Plane(plane) = f.surface() else {
+            return None;
+        };
+        let n_raw = plane.frame().z().as_vec();
+        let align = n_raw.dot(ez).abs();
+        // Skip coplanar/parallel faces; only capture genuinely slanted end planes.
+        if align <= 0.15 || align >= 1.0 - 1.0e-5 {
+            continue;
+        }
+        let n_away = if (mid_pt - v_pt).dot(n_raw) > 0.0 {
+            Vec3::new(-n_raw.x, -n_raw.y, -n_raw.z)
+        } else {
+            n_raw
+        };
+        if found.is_some() {
+            // Multiple distinct slanted planes at one vertex: let native corner engine handle it.
+            return None;
+        }
+        found = Some(n_away);
+    }
+    found.map(|n| (v_pt, n))
+}
+
+/// Subtract the half-space `{ p : (p - plane_pt) · n_away >= 0 }` from `tool` so `tool` ends
+/// flush on the exact slanted end plane.
+pub(crate) fn clip_tool_to_plane(
+    tool: &Brep,
+    plane_pt: Point3,
+    n_away: Vec3,
+    reach: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let Some(tb) = tool.bounding_box() else {
+        return Ok(None);
+    };
+    let span_diag = (tb.max() - tb.min()).length().max(reach * 4.0) + 4.0;
+    let ref_v = if n_away.x.abs() < 0.8 {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let ax_raw = ref_v - n_away * ref_v.dot(n_away);
+    let ax_len = ax_raw.length();
+    if ax_len <= 1.0e-9 {
+        return Ok(None);
+    }
+    let ax = Vec3::new(ax_raw.x / ax_len, ax_raw.y / ax_len, ax_raw.z / ax_len);
+    let ay = n_away.cross(ax);
+    let origin = plane_pt - ax * span_diag - ay * span_diag;
+    let Ok(frame) = Frame::from_axes(origin, ax, n_away) else {
+        return Ok(None);
+    };
+    let side = Length::from_mm(2.0 * span_diag);
+    let depth = Length::from_mm(span_diag);
+    let half_space = match scx_make::block(&frame, [side, side, depth], cx) {
+        Ok(made) => made.body,
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+            return Err(InsertError::Exhausted(Exhausted {
+                limit: cx.settings.budget().limit(),
+            }));
+        }
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+            return Err(InsertError::Stopped);
+        }
+        Err(_) => return Ok(None),
+    };
+    Ok(
+        super::boolean_fast::boolean_with_facts(tool, &half_space, BooleanOp::Subtract, &[], cx)?
+            .map(|d| d.body),
+    )
+}
+
 /// Extrapolate start and end stations slightly past the edge ends to avoid coplanar end caps.
 fn extend_end_stations(stations: &[HoldLineStation]) -> Vec<HoldLineStation> {
+    extend_end_stations_sides(stations, true, true)
+}
+
+/// Extrapolate only the open ends approved by [`can_extrapolate_past_end`].
+fn extend_end_stations_sides(
+    stations: &[HoldLineStation],
+    ext_start: bool,
+    ext_end: bool,
+) -> Vec<HoldLineStation> {
     let n = stations.len();
-    if n < 2 {
+    if n < 2 || (!ext_start && !ext_end) {
         return stations.to_vec();
     }
     let mut out = Vec::with_capacity(n);
     for (i, &st) in stations.iter().enumerate() {
-        if i == 0 {
+        if i == 0 && ext_start {
             if let Some(&next) = stations.get(1) {
                 out.push(extrapolate_station(&st, &next, 0.08));
             } else {
                 out.push(st);
             }
-        } else if i + 1 == n {
+        } else if i + 1 == n && ext_end {
             if let Some(&prev) = stations.get(n - 2) {
                 out.push(extrapolate_station(&st, &prev, 0.08));
             } else {
