@@ -507,7 +507,11 @@ fn an_edge_at_an_inner_corner_does_not_run_into_another_face() {
         assert_eq!(both.faces().count(), 2);
         let grown = edge_through(&both, at);
         let mine = both.edge(grown).unwrap().fins().next().unwrap().face;
-        let far = both.faces().map(|f| f.id()).find(|f| *f != mine).unwrap();
+        let far = both
+            .faces()
+            .map(scx_brep::Face::id)
+            .find(|f| *f != mine)
+            .unwrap();
         grows_to(&both, at, 1.0, area);
         for by in [2.0, 2.5] {
             assert_eq!(

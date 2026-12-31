@@ -922,7 +922,7 @@ fn touches_off_shared(
         EdgeShape::Curve { curve, interval } => {
             Some((curve.clone(), [interval.min(), interval.max()]))
         }
-        _ => None,
+        EdgeShape::Collapsed => None,
     });
     any_off_shared(edges.collect(), sheet, shared, budget, cx)
 }
