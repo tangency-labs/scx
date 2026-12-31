@@ -598,3 +598,55 @@ fn a_short_stretch_between_two_ends_bends_with_the_path() {
         assert!(read >= 3, "{read}");
     }
 }
+
+/// An end that begins a few hundred-thousandths of a millimetre from a joint of the path, or from
+/// the other end, begins there: no sliver of wall is left.
+#[test]
+fn an_end_a_hair_from_a_joint_begins_there() {
+    let angle = PI / 4.0;
+    let (path, long) = (bent(5.0, angle, 5.0), 10.0 + BEND * angle);
+    let normal = Vec3::new(0.35_f64.cos(), 0.35_f64.sin(), 0.0);
+    for d in [
+        -0.000_05, -0.000_03, -0.000_02, 0.000_02, 0.000_03, 0.000_05,
+    ] {
+        for ends in [
+            [taper(5.0 + d), SQUARE],
+            [round(5.0 + d), SQUARE],
+            [SQUARE, round(5.0 + d)],
+        ] {
+            let what = format!("{ends:?}");
+            let of = |normal, region: &Region| {
+                let made = leaning(region, &path, normal, Shape::PLAIN, ends, Proofs::Prove);
+                made.unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            };
+            let want = PI * (long - lost(ends[0]) - lost(ends[1]));
+            for (made, want) in [
+                (of(normal, &disk()), want * 0.35_f64.cos()),
+                (of(Vec3::X, &disk()), want),
+            ] {
+                let (list, open) = full(&made, Proofs::Prove);
+                assert!(
+                    list.is_empty() && open.is_empty(),
+                    "{what}: {list:?} {open:?}"
+                );
+                holds(&what, &made, made.faces().count(), want);
+            }
+            let (list, open) = full(&of(Vec3::X, &bead()), Proofs::Prove);
+            assert!(
+                list.is_empty() && open.is_empty(),
+                "{what}: {list:?} {open:?}"
+            );
+        }
+    }
+    let line = straight(10.0);
+    for d in [0.000_02, 0.000_03] {
+        for ends in [[taper(5.0 - d), round(5.0)], [taper(10.0 - d), SQUARE]] {
+            let made = sweep(&bead(), &line, Shape::PLAIN, ends, Proofs::Prove).unwrap();
+            let (list, open) = full(&made, Proofs::Prove);
+            assert!(
+                list.is_empty() && open.is_empty(),
+                "{ends:?}: {list:?} {open:?}"
+            );
+        }
+    }
+}

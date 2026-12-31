@@ -51,6 +51,8 @@ const SHORTEST: f64 = 1000.0;
 /// How many zones of an end's length go to the square of its steps: `16 / (pi / 2)^2`, for two zones
 /// from the point to the cone's first row.
 const SQUARED: f64 = 6.5;
+/// How near, in zones, an end begins to a joint or to where the other one does to begin there.
+const BESIDE: f64 = 4.0;
 /// The least sections of the wall between two ends: as many as its degree across them needs.
 const BETWEEN: usize = 4;
 
@@ -61,7 +63,9 @@ pub enum SweepEnd {
     /// On the whole section, with a cap.
     #[default]
     Square,
-    /// In a point on the path: the section shrinks evenly over `length` of the path.
+    /// In a point on the path: the section shrinks evenly over `length` of the path. An end that would
+    /// begin within 4 times the resolution of a joint of the path, or of where the other end begins,
+    /// begins there.
     Taper {
         /// How far along the path the end reaches.
         length: Length,
@@ -206,8 +210,8 @@ pub(crate) struct Ends {
 
 impl Ends {
     /// `kinds` on a path of the length `total` with its joints at the fractions `joints`. An end that
-    /// begins within `zone` of a joint begins there, and two that leave no more than that between
-    /// them meet.
+    /// begins within [`BESIDE`] zones of a joint or of the path's other end begins there, and two that
+    /// leave no more than that between them meet: a piece of wall so short is a sliver, or no step.
     pub(crate) fn new(
         kinds: [SweepEnd; 2],
         total: f64,
@@ -238,32 +242,33 @@ impl Ends {
         if (a + b).partial_cmp(&(total + zone)) != Some(core::cmp::Ordering::Less) {
             return Err(long);
         }
+        let beside = BESIDE * zone / total;
         let near = |u: f64| {
-            let joint = joints.iter().find(|&&j| (j - u).abs() * total <= zone);
-            joint.copied().unwrap_or(u)
+            let off = |j: f64| (j - u).abs();
+            let joint = joints
+                .iter()
+                .copied()
+                .min_by(|&a, &b| off(a).total_cmp(&off(b)));
+            joint.filter(|&j| off(j) <= beside).unwrap_or(u)
         };
         let snapped = |u: f64| {
-            if u * total <= zone {
+            if u <= beside {
                 0.0
-            } else if (1.0 - u) * total <= zone {
+            } else if 1.0 - u <= beside {
                 1.0
             } else {
                 near(u)
             }
         };
         let (from, to) = (snapped(a / total), snapped(1.0 - b / total));
-        let to = if (to - from) * total <= zone {
-            from
-        } else {
-            to
-        };
+        let to = if to - from <= beside { from } else { to };
         let ends = Self {
             kinds,
             total,
             cuts: [from, to],
             steps,
         };
-        // an end on all of the path but the zone leaves the other none
+        // an end on all of the path but a few zones leaves the other none
         if (ends.shrinks(0) && from == 0.0) || (ends.shrinks(1) && to == 1.0) {
             return Err(long);
         }
@@ -351,8 +356,7 @@ impl Ends {
         at.sort_by(f64::total_cmp);
         at.dedup();
         let inside = at.iter().filter(|&&u| u > from && u < to).count();
-        // a stretch shorter than a few zones is straight to within the zone
-        if inside + 2 < BETWEEN && (to - from) * self.total > BETWEEN as f64 * zone {
+        if inside + 2 < BETWEEN && to > from {
             let share = |k: usize| from + (to - from) * (k as f64 / (BETWEEN - 1) as f64);
             let step = (to - from) / (BETWEEN - 1) as f64;
             at.retain(|&u| {
@@ -432,8 +436,10 @@ mod tests {
     fn ends_meet_on_a_joint_or_are_refused() {
         let taper = |l: f64| SweepEnd::Taper { length: mm(l) };
         let new = |a, b| Ends::new([a, b], 10.0, &[0.4], 1e-5);
-        assert_eq!(new(taper(4.000_005), taper(3.0)).unwrap().cuts, [0.4, 0.7]);
+        assert_eq!(new(taper(4.000_03), taper(3.0)).unwrap().cuts, [0.4, 0.7]);
+        assert_eq!(new(taper(3.999_97), taper(3.0)).unwrap().cuts, [0.4, 0.7]);
         assert_eq!(new(taper(4.0), taper(6.0)).unwrap().cuts, [0.4, 0.4]);
+        assert_eq!(new(taper(3.0), taper(6.999_97)).unwrap().cuts, [0.3; 2]);
         assert_eq!(new(taper(10.0), SweepEnd::Square).unwrap().cuts, [1.0; 2]);
         assert_eq!(new(SweepEnd::Square, taper(10.0)).unwrap().cuts, [0.0; 2]);
         let long = new(taper(4.0), taper(6.001)).unwrap_err();
