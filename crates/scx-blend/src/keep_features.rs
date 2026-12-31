@@ -3605,7 +3605,8 @@ fn no_room(
 ///
 /// `None` where the faces the rim cuts off are not told, or the boss is not all of upright walls
 /// between flat ends: a wall that leans would run into the cut's, or out of the fill again lower down
-/// (row `PF9565`), and the fill would close a bore in the boss, or stop at one through its side.
+/// (row `PF9565`), and the fill would stop at a bore through the boss's side. A bore down from a flat end
+/// is a cut of its own, open through the fill ([`bores`]).
 ///
 /// # Errors
 ///
@@ -3631,19 +3632,14 @@ fn beside(
         let Some(face) = body.face(f) else {
             return Ok(None);
         };
-        // upright walls, one that stands over the mouth alone among them, and its flat ends with no bore
-        let fits = runs_along(face.surface(), up, SQUARE)
-            || !risers.contains(&f)
-                && matches!(face.surface(), Surface::Plane(p)
-                if Vec3::from(p.frame().z()).cross(up).length() <= SQUARE)
-                && face.loops().count() == 1;
-        if !fits {
-            return Ok(None);
-        }
         for u in face.uses() {
             walk.step()?;
             if rims.contains(&u.edge().id()) {
                 continue;
+            }
+            // a bore out of the boss into the rest of the body
+            if asked.contains(&u.edge().id()) {
+                return Ok(None);
             }
             for fin in u.edge().fins() {
                 walk.step()?;
@@ -3651,6 +3647,43 @@ fn beside(
                     front.push(fin.face);
                 }
             }
+        }
+    }
+    // the bores down from its flat ends go up through the fill as cuts of their own
+    let bores = bores(
+        body,
+        support,
+        (risers, &mut boss),
+        (size, asked),
+        budget,
+        cx,
+    )?;
+    let mut walk = Walk::new(budget, cx.stop);
+    // upright walls, one that stands over the mouth alone among them, and flat ends, with no other hole
+    let mut rims_of_bores = BTreeSet::new();
+    for &f in bores.iter().flat_map(|b| &b.faces) {
+        for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+            walk.step()?;
+            rims_of_bores.insert(u.edge().id());
+        }
+    }
+    for &f in &boss {
+        walk.step()?;
+        let Some(face) = body.face(f) else {
+            return Ok(None);
+        };
+        let mut open = 0;
+        for l in face.loops() {
+            walk.step()?;
+            open += usize::from(!l.uses().any(|u| rims_of_bores.contains(&u.edge().id())));
+        }
+        let fits = runs_along(face.surface(), up, SQUARE)
+            || !risers.contains(&f)
+                && matches!(face.surface(), Surface::Plane(p)
+                if Vec3::from(p.frame().z()).cross(up).length() <= SQUARE)
+                && open == 1;
+        if !fits {
+            return Ok(None);
         }
     }
     let Some((faces, leaks)) = flooded(body, (support, walls, &rims), asked, &mut walk)? else {
@@ -3664,6 +3697,9 @@ fn beside(
     } else {
         faces
     };
+    let own: BTreeSet<FaceId> = bores.iter().flat_map(|b| b.faces.iter().copied()).collect();
+    walk.steps(own.len())?;
+    let faces: BTreeSet<FaceId> = faces.difference(&own).copied().collect();
     // where the fill keeps off the mouth the blend can go round the boss by itself: it does where the boss
     // only touches the mouth, no edge between the two, and where there is no room to open the cut beside it:
     // under what hangs over the pair, which can't be taken off the body there, and over a boss hardly higher
@@ -3686,7 +3722,7 @@ fn beside(
         faces: faces.into_iter().collect(),
         column: None,
         through: None,
-        bores: Vec::new(),
+        bores,
         open: leaks,
         beside: Some(mouth),
     }))

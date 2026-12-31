@@ -433,10 +433,10 @@ fn right_or_refused(b: &Brep, clear: f64, want: impl Fn(f64) -> f64, what: &str)
 }
 
 /// A boss that isn't all upright walls between flat ends is not kept beside the hole: tapered in, or
-/// out, or with a bore through its side or down its top. Where the fill goes over the hole's mouth the
-/// round is refused by name.
+/// out, or with a bore through its side. Where the fill goes over the hole's mouth the round is refused
+/// by name.
 #[test]
-fn a_leaning_or_bored_boss_across_a_hole_is_right_or_refused() {
+fn a_leaning_boss_across_a_hole_is_right_or_refused() {
     let holed = cut(&step(), &post([30.0, -3.0], 1.0, [-30.0, 1.0], 0.0));
     let foot = |[x, y]: [f64; 2]| {
         frame(
@@ -464,12 +464,37 @@ fn a_leaning_or_bored_boss_across_a_hole_is_right_or_refused() {
                 right_or_refused(&union(&holed, &boss), clear, volume, &what);
             }
         }
-        // the bore's floor is higher than the fill of a round under 4
-        let b = bossed([31.0, -3.0], top, [0.0, 0.0]);
-        let down = post([31.4, -3.0], 0.2, [0.5 * top, top + 1.0], 0.0);
-        let volume = |r: f64| bossed_volume([31.0, -3.0], top, r) - 0.02 * PI * top;
-        let what = format!("bored down its top, {top} high");
-        right_or_refused(&cut(&b, &down), 2.0, volume, &what);
+    }
+}
+
+/// What a bore of `q` about `y` from `floor` up takes of the boss `top` high and of the fill of the
+/// round of `r` over it: the bore is open through the fill.
+fn bore_volume(y: f64, q: f64, [floor, top]: [f64; 2], r: f64) -> f64 {
+    let n = 200_000;
+    let d = 2.0 * q / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let at = y - q + (f64::from(i) + 0.5) * d;
+            2.0 * half(at, y, q) * (fill(at, r).max(top) - floor) * d
+        })
+        .sum()
+}
+
+/// A blind bore down the boss's top goes up through the fill as the hole beside the boss does: under a
+/// low boss, whose top and bore the fill covers, and a high one, at two turns of the seams.
+#[test]
+fn a_round_goes_round_a_bored_boss_across_a_hole() {
+    let at = [31.0, -3.0];
+    for turns in [[0.0, 0.0], [40.0, 130.0]] {
+        for top in [0.5, 5.0] {
+            let down = post([31.4, -3.0], 0.2, [0.5 * top, top + 1.0], turns[1]);
+            let b = cut(&bossed(at, top, turns), &down);
+            for r in OVER_AND_TOUCHING.into_iter().chain([9.0]) {
+                let want = bossed_volume(at, top, r) - bore_volume(-3.0, 0.2, [0.5 * top, top], r);
+                let what = format!("bored, {top} high, seams at {turns:?}, round {r}");
+                right(&b, r, want, &what);
+            }
+        }
     }
 }
 
@@ -498,8 +523,7 @@ fn a_boss_bored_through_its_side_across_a_hole_is_refused_by_name() {
 }
 
 /// The round's edge just touches the hole's far side, and the boss has a blind bore down its top. The
-/// hole was closed by the fill, with no word of it: 79211.4110 where 79196.9099 is right. The refusal names
-/// the way round, the round made before the hole, and that gives the right volume.
+/// hole was closed by the fill, with no word of it: 79211.4110 where 79196.9099 is right.
 #[test]
 fn a_round_that_touches_a_hole_past_a_bored_boss_does_not_close_it() {
     let low = union(
@@ -513,25 +537,20 @@ fn a_round_that_touches_a_hole_past_a_bored_boss_does_not_close_it() {
     };
     let b = bored(&low);
     full_clean(&b, "the part");
+    let span = |y: f64| [30.0 - half(y, -3.0, 2.5), 30.0 + half(y, -3.0, 2.5)];
+    let foot = |y: f64| [28.5 - half(y, -4.0, 1.5), 28.5 + half(y, -4.0, 1.5)];
+    // the wall is 6 high here, and the bore 1.5 deep
+    let volume = |r: f64| want(r, 2.5, 20.0, span, foot) - 60.0 * 20.0 * 14.0 - 0.375 * PI;
+    for (r, by_hand) in [(5.4, 79183.656), (5.5, 79196.910)] {
+        close(volume(r), by_hand, 1e-8, "by hand");
+    }
     for r in [5.4, 5.5, 5.6] {
-        let e = fillet(&b, &[p3(2.0, 0.0, 0.0)], r).err();
-        let e = e.unwrap_or_else(|| panic!("round {r}: built"));
-        assert!(
-            matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
-            "round {r}: {e}"
-        );
-        let way = "make the round before the cut";
-        assert!(e.to_string().contains(way), "round {r}: {e}");
+        right(&b, r, volume(r), &format!("round {r}"));
     }
     let first = fillet(&low, &[p3(2.0, 0.0, 0.0)], 5.5).unwrap();
     let made = bored(&first);
     full_clean(&made, "the round first");
-    let span = |y: f64| [30.0 - half(y, -3.0, 2.5), 30.0 + half(y, -3.0, 2.5)];
-    let foot = |y: f64| [28.5 - half(y, -4.0, 1.5), 28.5 + half(y, -4.0, 1.5)];
-    // the wall is 6 high here, and the bore 1.5 deep
-    let volume = want(5.5, 2.5, 20.0, span, foot) - 60.0 * 20.0 * 14.0 - 0.375 * PI;
-    close(volume, 79196.9099, 1e-9, "by hand");
-    close(vol(&made), volume, 2e-9, "the round first");
+    close(vol(&made), volume(5.5), 2e-9, "the round first");
 }
 
 /// An arm of a post beside the hole hangs over its mouth, lower than the fill: how far up the hole goes
