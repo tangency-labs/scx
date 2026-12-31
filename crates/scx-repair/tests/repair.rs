@@ -716,8 +716,7 @@ fn the_rebuild_is_a_step_and_goes_before_the_sew() {
             }
         }
     }
-    // Six lists end done and two (the sew first, under each mode) end in its error.
-    assert_eq!(agreed, (6, 2));
+    assert_eq!(agreed, (8, 0));
     // The pin's order: the lid is a plane again, then sewn shut.
     let done = listed(&b, &[Step::Heal, Step::Rebuild, g], OnItemFailure::Stop, &d).unwrap();
     assert!(open_edges(&done.body).is_empty());
@@ -746,22 +745,16 @@ fn the_rebuild_is_a_step_and_goes_before_the_sew() {
     .unwrap();
     let r = listed(&b, &[Step::Rebuild, g], OnItemFailure::Stop, &d).unwrap();
     assert_eq!(r.report.work, alone.done.report.work + sewn.report.work);
-    // The sew first cannot write the absorbed edge's pcurve on the NURBS lid: a
-    // projection there has no closed form, so the stitch waits on the fitter.
-    let first = listed(&b, &[g], OnItemFailure::Skip, &d).unwrap_err();
-    let RepairError::Step { step: 0, error } = first else {
-        panic!("{first:?}")
-    };
-    assert!(
-        matches!(
-            *error,
-            RepairError::Cause(RepairCause::Stitch(scx_stitch::StitchError::Unsupported(
-                scx_stitch::StitchUnsupported::Edges {
-                    why: scx_stitch::EdgePending::Fit,
-                    ..
-                }
-            )))
-        ),
-        "{error:?}"
-    );
+    // The sew alone shuts the box too, as it does with the lid on its plane: the rim's lines are
+    // fitted on the NURBS lid they stand 0.05 under, and the lid stays as it is.
+    let first = listed(&b, &[g], OnItemFailure::Skip, &d).unwrap().body;
+    assert!(open_edges(&first).is_empty());
+    assert_eq!(counts(&first), counts(&done.body));
+    let nets = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
+    assert_eq!(first.faces().filter(nets).count(), 1);
+    let rim = first
+        .edges()
+        .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()));
+    let widest = rim.fold(0.0, f64::max);
+    assert!((0.05..0.05 + ZONE).contains(&widest), "{widest}");
 }

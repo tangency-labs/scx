@@ -9,8 +9,13 @@ use crate::{LocalDefect, LocalError};
 
 /// One unit, after a look at the stop.
 pub(crate) fn look(budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+    pay(budget, stop, 1)
+}
+
+/// `units` units, after a look at the stop.
+pub(crate) fn pay(budget: &mut Budget, stop: &Stop, units: usize) -> Result<(), LocalError> {
     stop.check().map_err(|_| LocalError::Stopped)?;
-    Ok(budget.charge(1).map_err(CurveError::from)?)
+    Ok(budget.charge(units as u64).map_err(CurveError::from)?)
 }
 
 /// Merges each pair's first vertex into its second ([`Draft::merge_vertex_pairs`]): a unit for each,

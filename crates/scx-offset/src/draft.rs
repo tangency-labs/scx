@@ -72,6 +72,9 @@ use crate::standing::{over_round, reached, refused, without};
 /// [`scx_local::draft_faces`] names it ([`scx_local::draft_picks`], row `PF3130`), the blends
 /// following only the faces drafted.
 ///
+/// A closed sheet that records the space it encloses is drafted as that space's solid, and stays a
+/// sheet ([`scx_local::with_sheet_filled`]).
+///
 /// The work in the report is the draft's, plus the blends' removal and making again.
 ///
 /// # Errors
@@ -105,6 +108,19 @@ pub fn draft_faces_with(
     neutral: &Plane,
     (pull, angle): (UnitVec3, DraftAngle),
     at: AtPlate,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, OffsetError> {
+    scx_local::with_sheet_filled(body, cx, OffsetError::Local, |body, cx| {
+        settled(body, faces, neutral, (pull, angle, at), cx)
+    })
+}
+
+/// [`draft_faces_with`] of a body that says where its material is.
+fn settled(
+    body: &Brep,
+    faces: &[FaceId],
+    neutral: &Plane,
+    (pull, angle, at): (UnitVec3, DraftAngle, AtPlate),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
     let mark = cx.scratch.owed_mark();

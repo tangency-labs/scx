@@ -780,12 +780,13 @@ fn an_ellipse_run_by_a_square_rounds_as_the_ellipse() {
 
 /// An edge 3e-9 off the arc run by `(u^2 + u^3) / 2` keeps its own parameter, and its round cannot
 /// run on past the end without speed: where the end face, a net, leans out past the round's last
-/// section it is refused, and is not capped at the vertex with a fin of the part left standing (row
-/// PF9134).
+/// section it is not capped at the vertex with a fin of the part left standing (row PF9134). The
+/// whole rim's round is taken (`past_opening::rim_past_edge`), or it is refused.
 #[test]
-fn a_round_not_run_on_past_its_end_is_refused_at_a_leaning_end_face() {
+fn a_round_not_run_on_past_its_end_leaves_no_fin_at_a_leaning_end_face() {
     use scx_brep::op::Proofs;
     let mut plain = wedge(-3.0);
+    let whole = vol(&plain);
     for f in end_faces(&plain) {
         plain = crate::plan::as_nurbs(&plain, f);
     }
@@ -798,8 +799,15 @@ fn a_round_not_run_on_past_its_end_is_refused_at_a_leaning_end_face() {
         let b = near_arc(&plain, g, still, 0.0);
         for proofs in [Proofs::Prove, Proofs::Sample] {
             for r in [0.5, 1.0, 3.0] {
-                let got = rounded(&b, g, r, proofs).map(|x| vol(&x));
-                assert!(got.is_err(), "{still:?} {proofs:?} {r}: {got:?}");
+                let out = rounded(&b, g, r, proofs)
+                    .unwrap_or_else(|e| panic!("{still:?} {proofs:?} {r}: {e:?}"));
+                let report = with(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
+                assert_eq!(report.class, Class::Solid, "{still:?} {r}: {report:?}");
+                let (took, want) = (whole - vol(&out), wedge_takes(-3.0, r, Section::Circle));
+                assert!(
+                    (took - want).abs() < 1e-6,
+                    "{still:?} {proofs:?} {r}: {took} for {want}"
+                );
             }
         }
     }

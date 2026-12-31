@@ -41,7 +41,7 @@ point chamfer_2
   expect ahead
 
 point chamfer_2_nurbs
-  note NURBS twin of chamfer_2: The rim touching the wall, chamfered 2, cut off by the back wall carried down (closed form 15546.538019).
+  note NURBS twin of chamfer_2: The rim touching the wall, chamfered 2, cut off by the back wall carried down (closed form 15546.538019). The pin refuses it. scx cuts the blend off by the walls carried down, as on the analytic faces (#1085).
   mode sample
   param a 5.0
   param blend chamfer
@@ -51,9 +51,7 @@ point chamfer_2_nurbs
   param side_gap 0.0
   param walls back
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":5,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
-  expect match
-  twin scx PF6001 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point round_2
   note The rim rounded 2 (closed form 15581.424948).
@@ -69,7 +67,7 @@ point round_2
   expect ahead
 
 point round_2_nurbs
-  note NURBS twin of round_2: The rim rounded 2 (closed form 15581.424948).
+  note NURBS twin of round_2: The rim rounded 2 (closed form 15581.424948). The pin refuses it. scx cuts the blend off by the walls carried down, as on the analytic faces (#1085).
   mode sample
   param a 5.0
   param blend round
@@ -79,9 +77,7 @@ point round_2_nurbs
   param side_gap 0.0
   param walls back
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":5,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
-  expect match
-  twin scx PF6001 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point chamfer_4
   note The rim chamfered 4 (closed form 15352.727015).
@@ -97,7 +93,7 @@ point chamfer_4
   expect ahead
 
 point chamfer_4_nurbs
-  note NURBS twin of chamfer_4: The rim chamfered 4 (closed form 15352.727015).
+  note NURBS twin of chamfer_4: The rim chamfered 4 (closed form 15352.727015). The pin refuses it. scx cuts the blend off by the walls carried down, as on the analytic faces (#1085).
   mode sample
   param a 5.0
   param blend chamfer
@@ -107,9 +103,7 @@ point chamfer_4_nurbs
   param side_gap 0.0
   param walls back
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":5,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
-  expect match
-  twin scx PF6001 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point gap1_chamfer_3
   note The rim 1 clear of the wall, chamfered 3 (closed form 15448.939789).
@@ -125,7 +119,7 @@ point gap1_chamfer_3
   expect ahead
 
 point gap1_chamfer_3_nurbs
-  note NURBS twin of gap1_chamfer_3: The rim 1 clear of the wall, chamfered 3 (closed form 15448.939789).
+  note NURBS twin of gap1_chamfer_3: The rim 1 clear of the wall, chamfered 3 (closed form 15448.939789). The pin refuses it. scx cuts the blend off by the walls carried down, as on the analytic faces (#1085).
   mode sample
   param a 5.0
   param blend chamfer
@@ -135,9 +129,7 @@ point gap1_chamfer_3_nurbs
   param side_gap 0.0
   param walls back
   pin {"area":null,"kind":"pin","name":"TooLarge","node":5,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF6002 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point corner_chamfer_2
   note A side wall too: the hole in the corner touching both walls, chamfered 2, the cut-offs apart (closed form 18556.984554, 14 faces).
@@ -153,7 +145,7 @@ point corner_chamfer_2
   expect ahead
 
 point corner_chamfer_2_nurbs
-  note NURBS twin of corner_chamfer_2: A side wall too: the hole in the corner touching both walls, chamfered 2, the cut-offs apart (closed form 18556.984554, 14 faces).
+  note NURBS twin of corner_chamfer_2: A side wall too: the hole in the corner touching both walls, chamfered 2, the cut-offs apart (closed form 18556.984554, 14 faces). The pin refuses it. scx cuts the blend off by the walls carried down, as on the analytic faces (#1085).
   mode sample
   param a 5.0
   param blend chamfer
@@ -163,9 +155,7 @@ point corner_chamfer_2_nurbs
   param side_gap 0.0
   param walls back+side
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":7,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
-  expect match
-  twin scx PF6001 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point corner_chamfer_4
   note In the corner, chamfered 4: the two cut-offs overlap (closed form 18414.228233, 13 faces).
@@ -181,7 +171,7 @@ point corner_chamfer_4
   expect ahead
 
 point corner_chamfer_4_nurbs
-  note NURBS twin of corner_chamfer_4: In the corner, chamfered 4: the two cut-offs overlap (closed form 18414.228233, 13 faces).
+  note NURBS twin of corner_chamfer_4: In the corner, chamfered 4: the two cut-offs overlap (closed form 18414.228233, 13 faces). The pin refuses it. scx cuts the blend off by the walls carried down, as on the analytic faces (#1085).
   mode sample
   param a 5.0
   param blend chamfer
@@ -191,9 +181,7 @@ point corner_chamfer_4_nurbs
   param side_gap 0.0
   param walls back+side
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":7,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
-  expect match
-  twin scx PF6001 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point corner_side_gap1_chamfer_3
   note In the corner, the side wall 1 clear, chamfered 3 (closed form 18278.887997).
@@ -209,7 +197,7 @@ point corner_side_gap1_chamfer_3
   expect ahead
 
 point corner_side_gap1_chamfer_3_nurbs
-  note NURBS twin of corner_side_gap1_chamfer_3: In the corner, the side wall 1 clear, chamfered 3 (closed form 18278.887997).
+  note NURBS twin of corner_side_gap1_chamfer_3: In the corner, the side wall 1 clear, chamfered 3 (closed form 18278.887997). The pin refuses it. scx cuts the blend off by the walls carried down, as on the analytic faces (#1085).
   mode sample
   param a 5.0
   param blend chamfer
@@ -219,9 +207,7 @@ point corner_side_gap1_chamfer_3_nurbs
   param side_gap 1.0
   param walls back+side
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":7,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
-  expect match
-  twin scx PF6001 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point corner_gaps_chamfer_1
   note In the corner, both walls 0.5 clear, chamfered 1 (closed form 18491.185182).
@@ -237,7 +223,7 @@ point corner_gaps_chamfer_1
   expect ahead
 
 point corner_gaps_chamfer_1_nurbs
-  note NURBS twin of corner_gaps_chamfer_1: In the corner, both walls 0.5 clear, chamfered 1 (closed form 18491.185182).
+  note NURBS twin of corner_gaps_chamfer_1: In the corner, both walls 0.5 clear, chamfered 1 (closed form 18491.185182). The pin refuses it. scx cuts the blend off by the walls carried down, as on the analytic faces (#1085).
   mode sample
   param a 5.0
   param blend chamfer
@@ -247,9 +233,7 @@ point corner_gaps_chamfer_1_nurbs
   param side_gap 0.5
   param walls back+side
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF6002 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point three_walls_gaps_round
   note Walls back and both sides, clear by 1 and 0.5, rounded 2.5 (closed form 21366.776811).
@@ -265,7 +249,7 @@ point three_walls_gaps_round
   expect ahead
 
 point three_walls_gaps_round_nurbs
-  note NURBS twin of three_walls_gaps_round: Walls back and both sides, clear by 1 and 0.5, rounded 2.5 (closed form 21366.776811).
+  note NURBS twin of three_walls_gaps_round: Walls back and both sides, clear by 1 and 0.5, rounded 2.5 (closed form 21366.776811). The pin refuses it. scx cuts the blend off by the walls carried down, as on the analytic faces (#1085).
   mode sample
   param a 5.0
   param blend round
@@ -275,9 +259,7 @@ point three_walls_gaps_round_nurbs
   param side_gap 0.5
   param walls back+sides
   pin {"area":null,"kind":"pin","name":"TooLarge","node":9,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF6003 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead
 
 point three_walls_chamfer_2
   note Walls back and both sides, the rim touching all three, chamfered 2, cut off by the three walls carried down (closed form 21567.431089).
@@ -375,7 +357,7 @@ point chamfer_1
   expect ahead
 
 point chamfer_1_nurbs
-  note NURBS twin of chamfer_1: The rim touching the wall, chamfered 1 (closed form 15592.314392).
+  note NURBS twin of chamfer_1: The rim touching the wall, chamfered 1 (closed form 15592.314392). The pin refuses it. scx cuts the blend off by the walls carried down, as on the analytic faces (#1085).
   mode sample
   param a 5.0
   param blend chamfer
@@ -385,6 +367,4 @@ point chamfer_1_nurbs
   param side_gap 0.0
   param walls back
   pin {"area":null,"kind":"pin","name":"FaceClosesToPoint","node":5,"outcome":"FaceClosesToPoint","rank":0,"volume":null}
-  expect match
-  twin scx PF6001 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer
+  expect ahead

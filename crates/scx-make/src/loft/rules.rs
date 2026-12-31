@@ -42,6 +42,9 @@ pub struct LoftRules {
     /// by its way along the rails; where that leaves a station no way past the wire before it the
     /// loft is refused ([`LoftRefusal::StationsTogether`](super::LoftRefusal::StationsTogether)).
     ///
+    /// Along one rail that turns between two sections the loft stays the one it was too: no section is laid
+    /// in at the turn, and its size there is off as it was. A new loft keeps the turns.
+    ///
     /// A loft whose sections move as [`Loft::with_motions`](super::Loft::with_motions) says is at the
     /// parameters given there, and not spaced at all.
     ///

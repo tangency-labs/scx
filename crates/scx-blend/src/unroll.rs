@@ -628,6 +628,20 @@ pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<N
     n.laid(axis, knots, 3)
 }
 
+/// `wall` unrolled across its own seam over the knots `support` has, as a round whose rail runs over
+/// that seam stores its support (module docs). `None` where that is not how `support` is laid out.
+/// The control points are the wall's: how far they are from the support's the caller compares, since
+/// a body moved twice has a wall moved twice and a support placed once.
+#[must_use]
+pub fn unrolled_like(wall: &NurbsSurface<3>, support: &NurbsSurface<3>) -> Option<NurbsSurface<3>> {
+    let axes = [ParamAxis::U, ParamAxis::V];
+    let long = |n: &NurbsSurface<3>, axis| n.knots(axis).len();
+    axes.into_iter()
+        .filter(|&axis| long(support, axis) > long(wall, axis))
+        .filter_map(|axis| unrolled(wall, axis, closed_exactly(wall, axis)?))
+        .find(|u| axes.iter().all(|&a| u.knots(a) == support.knots(a)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,6 +700,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_wall_is_told_from_its_unrolled_support_and_no_other() {
+        let n = ring(0.0);
+        let (axis, l) = closed_axis(&n).unwrap();
+        let on = unrolled(&n, axis, l).unwrap();
+        assert_eq!(unrolled_like(&n, &on).as_ref(), Some(&on));
+        // not the wall itself, nor the wall as a support of its support
+        assert!(unrolled_like(&n, &n).is_none() && unrolled_like(&on, &n).is_none());
+        // nor the same ring over other knots
+        assert!(unrolled_like(&ring(0.5), &on).is_none());
     }
 
     /// A closed wall 50 high over one span of degree 5, its first leg leaning along the cut by

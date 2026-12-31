@@ -4679,7 +4679,10 @@ impl Work<'_, '_> {
     /// [`scx_surface::recognize`] proves a plane, cylinder, cone, sphere or torus over its
     /// box continues as itself (row PF1512, the rule of [`scx_surface::continuation_for`], the pin's
     /// `analytic_extended_sides`), round its axis no farther than it leaves open
-    /// ([`scx_surface::extend_short_of_itself`]), decided before anything is extended. A carried net
+    /// ([`scx_surface::extend_short_of_itself`]), decided before anything is extended. So does an arc
+    /// turned about an axis past its centre, a barrel's wall, which is none of those (row `PF12664`,
+    /// [`scx_surface::extend_turned_arc`], the pin's `arc_carried_on`): straight on is never the
+    /// arc, and the moved end's rim was then found off the wall. A carried net
     /// is not read with geometry promotion disabled ([`Carry::promotes`]): it goes on Ruled,
     /// whatever it is near. A kept one is read either way. What the Ruled growth
     /// owes (the closure test, `Owed::SurfaceClosure`) is noted on the operation
@@ -4738,14 +4741,24 @@ impl Work<'_, '_> {
         // perf: the closure test of each kept net beside the change
         let s = &Surface::Nurbs(Arc::clone(net).with_smooth_periods());
         let carried = self.carry.as_ref().filter(|_| rides);
-        let known = if carried.is_some_and(|c| !c.promotes) {
+        let exact = if carried.is_some_and(|c| !c.promotes) {
             None
         } else {
-            scx_surface::recognize(s, &fb, accuracy, self.budget, self.stop)?
+            match scx_surface::recognize(s, &fb, accuracy, self.budget, self.stop)? {
+                Some(known) => Some(scx_surface::extend_short_of_itself(
+                    s,
+                    fb,
+                    margin,
+                    &known.surface,
+                    accuracy,
+                )),
+                // perf: PF12664: a kept net that is none of those is read as an arc turned
+                None => {
+                    scx_surface::extend_turned_arc(s, fb, margin, accuracy, self.budget, self.stop)?
+                }
+            }
         };
-        let grown = if let Some(known) = known {
-            let (x, to) =
-                scx_surface::extend_short_of_itself(s, fb, margin, &known.surface, accuracy);
+        let grown = if let Some((x, to)) = exact {
             grown::Grown::of(s, fb, (x, to, Vec::new()))
         } else {
             grown::ruled(

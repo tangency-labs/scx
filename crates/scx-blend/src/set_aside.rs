@@ -439,6 +439,18 @@ pub(crate) fn apart(
     }
 }
 
+/// The solids of `body` that no `picked` edge is on.
+pub(crate) fn unpicked(body: &Brep, picked: &impl Fn(EdgeId) -> bool) -> BTreeSet<RegionId> {
+    // (no box is asked for: each would walk every face of a solid far off)
+    let on = |r: RegionId| {
+        (body.region(r).into_iter())
+            .flat_map(scx_brep::Region::shells)
+            .flat_map(scx_brep::Shell::faces)
+            .any(|(f, _)| f.uses().any(|u| picked(u.edge().id())))
+    };
+    body.lumps().filter(|r| !on(*r)).collect()
+}
+
 /// The solids of `body` that no `picked` edge is on and whose box is `near`.
 fn reached(
     body: &Brep,

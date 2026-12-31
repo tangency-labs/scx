@@ -610,6 +610,7 @@ impl Fill {
         let made: Vec<MadeFace> = (changes.faces.created.iter())
             .filter(|(face, _)| rounds.contains(face))
             .map(|(face, _)| MadeFace {
+                wedge: None,
                 face: *face,
                 edge: self.edge,
                 chain: 0,

@@ -2902,6 +2902,7 @@ fn build(
                 continue;
             };
             made.push(MadeFace {
+                wedge: None,
                 face: f,
                 edge: *edge,
                 chain: made.len(),
@@ -2928,6 +2929,7 @@ fn build(
             }
             match face_uv(&out, f, p.face_point, &mut budget, cx.stop) {
                 Ok(foot) if foot.gap <= tolerance => made.push(MadeFace {
+                    wedge: None,
                     face: f,
                     edge: *edge,
                     chain: made.len(),

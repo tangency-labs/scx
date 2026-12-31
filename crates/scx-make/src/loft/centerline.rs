@@ -489,7 +489,7 @@ fn skin_along(
     }
     let compatible = CompatibleCurves::from_curves(&wires).map_err(LoftError::from)?;
     // Its sections are in no planes: nothing is placed by height, and nothing owed.
-    let (_, skin, _) = skinned(
+    let ((_, skin, _), _) = skinned(
         &compatible,
         None,
         true,

@@ -1771,9 +1771,11 @@ fn a_block_in_a_rim_rounds_missing_corner_is_never_healed_over() {
 }
 
 #[test]
-fn a_countersink_wider_than_the_sharp_rim_is_refused() {
+fn a_countersink_wider_than_the_sharp_rim_opens_through_it() {
     // The hole widens upwards: where it cuts the round it stays inside radius 20, but on the
-    // top plane its mouth (radius 3.5 about x = 17) would cross the sharp rim.
+    // top plane its mouth (radius 3.5 about x = 17) crosses the sharp rim, and it opens through the
+    // side (refused before issue 2829). What it takes, by quadrature over its sections, each a disc
+    // less what of it is outside radius 20: 74.176701765.
     let p = |x: f64, y: f64| Point2::new(x, y);
     let sink = |top: f64| {
         turned(
@@ -1789,11 +1791,7 @@ fn a_countersink_wider_than_the_sharp_rim_is_refused() {
     };
     let part = rim_rounded(2.0);
     let body = combine(&part, &sink(3.5), BooleanOp::Subtract);
-    let round = tori(&body);
-    assert!(matches!(
-        delete(&body, &round),
-        Err(LocalError::Unsupported(_))
-    ));
+    healed(&body, &tori(&body), SHARP - 74.176_701_765);
     // The same with a mouth of radius 2 closes.
     let body = combine(&part, &sink(2.0), BooleanOp::Subtract);
     let cone = std::f64::consts::PI * 5.0 * (4.0 + 1.0 + 0.25) / 3.0;

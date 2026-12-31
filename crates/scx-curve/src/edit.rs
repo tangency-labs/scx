@@ -318,10 +318,10 @@ impl Curve2 {
 
     /// The same curve on the shifted parameter: `p'(t') = p(stretch t' - by)`, where the new
     /// parameter is `t' = (t + by) / stretch` ([`ParamShift`]). Exact up to the rounding of
-    /// the new coefficients for a line (any stretch), an angle line or an angle wave (stretch
-    /// one: their angle runs at unit rate), a NURBS curve (its knots moved, where none two
-    /// distinct meet) and an `OnChart` (its shift composed); `None` for any other kind or
-    /// case.
+    /// the new coefficients for a line (any stretch), an angle line, angle wave or boost line
+    /// (stretch one: their angle runs at unit rate), a NURBS curve (its knots moved, where
+    /// none two distinct meet) and an `OnChart` (its shift composed); `None` for any other
+    /// kind or case.
     #[must_use]
     pub fn reparametrized(&self, shift: ParamShift) -> Option<Self> {
         let (by, k) = (shift.by, shift.stretch);
@@ -367,7 +367,10 @@ impl Curve2 {
                 .ok()
                 .map(Self::AngleWave)
             }
-            Self::BoostLine(l) if k == 1.0 => Some(Self::BoostLine(l.shifted(by))),
+            Self::BoostLine(l) if k == 1.0 => {
+                let s = l.shifted(by);
+                (s.start().is_finite() && s.other().is_finite()).then_some(Self::BoostLine(s))
+            }
             Self::OnChart(o) => o.reparametrized(shift).ok().map(Self::from),
             Self::Nurbs(n) => shifted_nurbs(n, shift).map(|c| Self::Nurbs(Arc::new(c))),
             _ => None,
@@ -510,6 +513,202 @@ mod tests {
                         "{axis:?} {sense:?} {t}: {p:?} {q:?}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn boost_line_reparametrized_rejects_non_finite_overflow() {
+        let boosts = crate::boost_line::Boosts::new(-1.0, 1.0, 2).unwrap();
+        let start_big = crate::boost_line::BoostLine2::new(
+            boosts,
+            crate::AngleAxis::U,
+            -1e308,
+            Sense::Forward,
+            0.0,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(
+            Curve2::BoostLine(start_big).reparametrized(ParamShift::new(1e308)),
+            None
+        );
+        let other_big = crate::boost_line::BoostLine2::new(
+            boosts,
+            crate::AngleAxis::V,
+            0.0,
+            Sense::Forward,
+            1e308,
+            1e10,
+        )
+        .unwrap();
+        assert_eq!(
+            Curve2::BoostLine(other_big).reparametrized(ParamShift::new(-1e300)),
+            None
+        );
+    }
+
+    #[test]
+    fn reparametrized_matches_points_and_derivatives_across_all_curve2_kinds() {
+        use crate::angle_line::AngleAxis;
+        use crate::arcs::Arcs;
+        use crate::boost_line::{BoostLine2, Boosts};
+        use crate::chart::{Chart, ChartKind, OnChart};
+        use scx_num::vector2d::{Point2, Vec2};
+
+        let check_jet = |c: &Curve2, r: &Curve2, shift: ParamShift, ts: &[f64], tol: f64| {
+            for &t in ts {
+                let s = shift.apply(t);
+                let j = c.jet::<1>(t, Approach::Above);
+                let k = r.jet::<1>(s, Approach::Above);
+                let dp = (k.point - j.point).length();
+                let dd = (k.d[0] - j.d[0] * shift.stretch()).length();
+                assert!(
+                    dp <= tol && dd <= tol,
+                    "t={t} s={s}: dp={dp} dd={dd}\n  orig={j:?}\n  new ={k:?}"
+                );
+            }
+        };
+
+        // 1. Line2: arbitrary affine shift + overflow / underflow refusal
+        let line = Curve2::Line(Line2::new(Point2::new(1.5, -2.0), Vec2::new(3.0, -4.0)).unwrap());
+        let affine = ParamShift::try_affine(1.75, 2.5).unwrap();
+        let line_r = line.reparametrized(affine).unwrap();
+        check_jet(&line, &line_r, affine, &[-2.0, 0.0, 0.5, 3.25], 1e-12);
+        assert_eq!(line.reparametrized(ParamShift::new(1e308)), None);
+        let unit_dir = Curve2::Line(Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap());
+        assert_eq!(
+            unit_dir.reparametrized(ParamShift::try_affine(0.0, 1e-20).unwrap()),
+            None
+        );
+
+        // 2. AngleLine2 (quarter arcs): both axes & senses, non-zero rate; k != 1 & overflow -> None
+        let arcs = Arcs::turn(2.0 * core::f64::consts::PI);
+        for axis in [AngleAxis::U, AngleAxis::V] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let l = AngleLine2::new(arcs, axis, 0.4, sense, -1.2, 0.75).unwrap();
+                let c = Curve2::AngleLine(l);
+                let sh = ParamShift::new(0.6);
+                let r = c.reparametrized(sh).unwrap();
+                check_jet(&c, &r, sh, &[-1.2, -0.3, 0.0, 0.8, 2.1], 1e-12);
+                assert_eq!(c.reparametrized(affine), None);
+            }
+        }
+        let big_angle =
+            AngleLine2::new(arcs, AngleAxis::U, -1e308, Sense::Forward, 0.0, 0.0).unwrap();
+        assert_eq!(
+            Curve2::AngleLine(big_angle).reparametrized(ParamShift::new(1e308)),
+            None
+        );
+
+        // 3. Single-arc Mobius AngleLine2: k != 1 and overflow -> None
+        let mob = Arcs::mobius(1.4).unwrap();
+        let mob_l = AngleLine2::on_arc(mob, 0.7, AngleAxis::U, -0.3, Sense::Forward, 2.5).unwrap();
+        assert_eq!(Curve2::AngleLine(mob_l).reparametrized(affine), None);
+        let mob_big =
+            AngleLine2::on_arc(mob, 0.7, AngleAxis::U, -1e308, Sense::Forward, 2.5).unwrap();
+        assert_eq!(
+            Curve2::AngleLine(mob_big).reparametrized(ParamShift::new(1e308)),
+            None
+        );
+
+        // 4. AngleWave2: both senses, positive & negative shifts; k != 1 & overflow -> None
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let w = AngleWave2::new(arcs, 0.3, sense, 1.5, 2.2, -0.9).unwrap();
+            let c = Curve2::AngleWave(w);
+            for by in [0.7, -1.1] {
+                let sh = ParamShift::new(by);
+                let r = c.reparametrized(sh).unwrap();
+                check_jet(&c, &r, sh, &[-1.5, -0.2, 0.0, 0.9, 2.4], 1e-12);
+            }
+            assert_eq!(c.reparametrized(affine), None);
+        }
+        let big_wave = AngleWave2::new(arcs, 0.0, Sense::Forward, 0.0, 1.5e308, -1.5e308).unwrap();
+        assert_eq!(
+            Curve2::AngleWave(big_wave)
+                .reparametrized(ParamShift::new(core::f64::consts::FRAC_PI_4)),
+            None
+        );
+
+        // 5. BoostLine2: both axes & senses, non-zero rate; k != 1 -> None
+        let boosts = Boosts::new(-1.0, 1.0, 3).unwrap();
+        for axis in [AngleAxis::U, AngleAxis::V] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let b = BoostLine2::new(boosts, axis, 0.2, sense, -0.5, 1.3).unwrap();
+                let c = Curve2::BoostLine(b);
+                let sh = ParamShift::new(-0.35);
+                let r = c.reparametrized(sh).unwrap();
+                check_jet(&c, &r, sh, &[-0.8, -0.1, 0.0, 0.4, 0.9], 1e-12);
+                assert_eq!(c.reparametrized(affine), None);
+            }
+        }
+
+        // 6. OnChart: affine shift + composed second shift + overflow -> None
+        let cyl = Chart::new(
+            Frame::WORLD,
+            Sense::Forward,
+            ChartKind::Cylinder {
+                radius: Length::from_mm(2.0),
+            },
+        )
+        .unwrap();
+        let circ =
+            Curve::from(Circle::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let oc = OnChart::new(
+            circ,
+            cyl,
+            over,
+            [
+                cyl.inverse(Point3::new(2.0, 0.0, 0.0)),
+                cyl.inverse(Point3::new(
+                    2.0 * fmath::cos(1.0),
+                    2.0 * fmath::sin(1.0),
+                    0.0,
+                )),
+            ],
+        )
+        .unwrap();
+        let c_oc = Curve2::OnChart(Arc::new(oc));
+        let sh1 = ParamShift::try_affine(-0.4, 1.5).unwrap();
+        let sh2 = ParamShift::try_affine(0.9, 0.5).unwrap();
+        let r1 = c_oc.reparametrized(sh1).unwrap();
+        check_jet(&c_oc, &r1, sh1, &[0.1, 0.5, 0.9], 1e-12);
+        let r2 = r1.reparametrized(sh2).unwrap();
+        let composed = sh1.then(sh2).unwrap();
+        check_jet(&c_oc, &r2, composed, &[0.1, 0.5, 0.9], 1e-12);
+        assert_eq!(
+            r1.reparametrized(ParamShift::try_affine(1.5e308, 1.0).unwrap()),
+            None
+        );
+
+        // 7. Nurbs: rational quadratic under affine shift, plus knot collapse -> None
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let n = NurbsCurve::new(
+            kv,
+            vec![[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            Some(vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0]),
+        )
+        .unwrap();
+        let c_nurbs = Curve2::Nurbs(Arc::new(n));
+        let sh_n = ParamShift::try_affine(2.0, 0.25).unwrap();
+        let r_n = c_nurbs.reparametrized(sh_n).unwrap();
+        assert_eq!(
+            r_n.domain(),
+            ParamDomain::Bounded(Extent1d::new(8.0, 12.0).unwrap())
+        );
+        check_jet(&c_nurbs, &r_n, sh_n, &[0.0, 0.25, 0.5, 0.75, 1.0], 1e-12);
+        // Huge translation collapses distinct knots [0, 1] -> None
+        assert_eq!(c_nurbs.reparametrized(ParamShift::new(1e17)), None);
+
+        // 8. Unsupported analytic kinds (Circle, Ellipse, Parabola, Hyperbola) -> None
+        for c in curves2(5) {
+            if matches!(
+                c,
+                Curve2::Circle(_) | Curve2::Ellipse(_) | Curve2::Parabola(_) | Curve2::Hyperbola(_)
+            ) {
+                assert_eq!(c.reparametrized(ParamShift::NONE), None, "{c:?}");
+                assert_eq!(c.reparametrized(affine), None, "{c:?}");
             }
         }
     }

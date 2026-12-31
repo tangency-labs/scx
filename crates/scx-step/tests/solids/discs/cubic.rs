@@ -307,7 +307,8 @@ fn an_arch_in_two_sizes() {
 }
 
 /// A short straight one takes any disc, and a replica far out leans a wide one by more than its wall is
-/// off: that is said, or refused. Farther out the loft of the widest ones refuses first.
+/// off: that is said, or refused. Farther out the loft of the widest ones refuses first: its wall runs
+/// back through an end, and so does the one made in its place.
 #[test]
 fn a_wide_disc_along_a_short_cubic_far_out() {
     let points = [0., 0.06, 0.14, 0.2].map(|x| [x, 0., x]);
@@ -326,7 +327,11 @@ fn a_wide_disc_along_a_short_cubic_far_out() {
                 }
                 Err(why) => {
                     assert!(wide > 1., "{far} {wide}: {why:?}");
-                    let known = ["step_directrix_unsure", "loft_back_through_end"];
+                    let known = [
+                        "step_directrix_unsure",
+                        "loft_back_through_end",
+                        "loft_no_sound_wall",
+                    ];
                     assert!(known.contains(&why.name()), "{far} {wide}: {why:?}");
                 }
             }

@@ -30,48 +30,53 @@ use super::{Cell, Crossing, Halt, Range, Work};
 
 /// The steps toward a place where two sheets meet.
 const STEPS: usize = 24;
-/// How often the patch is halved.
+/// The sizes of a patch that are tried, each half of the one before.
 const HALVED: usize = 12;
+/// The sizes too wide for the domain that don't count as tried, where two ends come together round a
+/// turn: they meet beside a border, by however little.
+const SPARE: usize = 40;
 
-/// The two places of a proved crossing near the cells `a` and `b`.
+/// The two places of a proved crossing near the cells `a` and `b`, sought from their middles, or for
+/// two that come together round a turn from the places `turned`.
 pub(super) fn proved(
     s: &Sheet<'_>,
-    a: Cell,
-    b: Cell,
+    [a, b]: [Cell; 2],
+    turned: Option<[[f64; 2]; 2]>,
     work: &mut Work<'_>,
 ) -> Result<Crossing, Halt> {
-    let [p, q] = meet(s, a, b, work)?;
-    let reach = [(a, p), (b, q)]
+    let from = turned.unwrap_or_else(|| [a, b].map(|c| c.map(|[lo, hi]| f64::midpoint(lo, hi))));
+    let [p, q] = meet(s, [a, b], from, work)?;
+    let reach = [(a, &p), (b, &q)]
         .into_iter()
-        .filter_map(|([u, v], at)| {
-            let [su, sv] = Jet::at(s, at)?.along;
-            Some((su.length() * (u[1] - u[0])).max(sv.length() * (v[1] - v[0])))
+        .map(|([u, v], at)| {
+            let [su, sv] = at.along;
+            (su.length() * (u[1] - u[0])).max(sv.length() * (v[1] - v[0]))
         })
         .fold(0.0_f64, f64::max);
     // Each sheet as the patch, the other's line along either parameter, the steepest first.
     let mut ways = Vec::new();
-    for (p, q) in [(p, q), (q, p)] {
-        let (Some(at), Some(other)) = (Jet::at(s, p), Jet::at(s, q)) else {
-            continue;
-        };
-        let n = at.along[0].cross(at.along[1]).normalized();
+    for (p, q) in [(&p, &q), (&q, &p)] {
+        let n = p.along[0].cross(p.along[1]).normalized();
         let n = Vec3::from(n.ok_or(Halt::Unproved)?);
-        for (k, d) in other.along.into_iter().enumerate() {
+        for (k, d) in q.along.into_iter().enumerate() {
             let sine = d.normalized().map_or(0.0, |d| Vec3::from(d).dot(n).abs());
             ways.push((sine, p, q, k));
         }
     }
     ways.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let spare = if turned.is_some() { SPARE } else { 0 };
     for (_, patch, line, k) in ways.into_iter().filter(|w| w.0 > 1.0e-3) {
-        if let Some(by) = settled(through(s, patch, line, k, reach, work))? {
-            return Ok(Crossing { at: [p, q], by });
+        if let Some(by) = settled(through(s, patch, line, (k, reach), spare, work))? {
+            let at = [p.at, q.at];
+            return Ok(Crossing { at, by });
         }
     }
     Err(Halt::Unproved)
 }
 
-/// A point and its two partials, plain numbers.
+/// A place, its point and the two partials there, plain numbers.
 struct Jet {
+    at: [f64; 2],
     point: Vec3,
     along: [Vec3; 2],
 }
@@ -80,16 +85,20 @@ impl Jet {
     fn at(s: &Sheet<'_>, uv: [f64; 2]) -> Option<Self> {
         let jet = s.net.jet::<1>(uv, [Approach::Above; 2]).ok()?;
         Some(Self {
+            at: uv,
             point: Vec3::from(jet.point()),
             along: [jet.get(1, 0)?.into(), jet.get(0, 1)?.into()],
         })
     }
 }
 
-/// Two places near the middles of `a` and `b` with one image, about.
-fn meet(s: &Sheet<'_>, a: Cell, b: Cell, work: &mut Work<'_>) -> Result<[[f64; 2]; 2], Halt> {
-    let start = |c: Cell| c.map(|[lo, hi]| f64::midpoint(lo, hi));
-    let (mut p, mut q) = (start(a), start(b));
+/// Two places of the cells `a` and `b` or near them with one image, about, sought from `p` and `q`.
+fn meet(
+    s: &Sheet<'_>,
+    [a, b]: [Cell; 2],
+    [mut p, mut q]: [[f64; 2]; 2],
+    work: &mut Work<'_>,
+) -> Result<[Jet; 2], Halt> {
     // Each parameter measured by its cell's width.
     let wide = |c: Cell| c.map(|[lo, hi]| hi - lo);
     let (wp, wq) = (wide(a), wide(b));
@@ -104,7 +113,7 @@ fn meet(s: &Sheet<'_>, a: Cell, b: Cell, work: &mut Work<'_>) -> Result<[[f64; 2
         };
         let off = at.point - other.point;
         if off.length() <= 1.0e-3 * s.zone {
-            return Ok([p, q]);
+            return Ok([at, other]);
         }
         let columns = [
             at.along[0] * wp[0],
@@ -138,43 +147,68 @@ fn meet(s: &Sheet<'_>, a: Cell, b: Cell, work: &mut Work<'_>) -> Result<[[f64; 2
 }
 
 /// The line through `q` along the parameter `k` proved to pass through a patch about `p`.
+///
+/// The patch is half of `reach` wide, or half of that and so on: [`HALVED`] sizes, and as many more
+/// as do not lie in the domain, up to `spare`.
 fn through(
     s: &Sheet<'_>,
-    p: [f64; 2],
-    q: [f64; 2],
-    k: usize,
-    reach: f64,
+    p: &Jet,
+    q: &Jet,
+    (k, reach): (usize, f64),
+    mut spare: usize,
     work: &mut Work<'_>,
 ) -> Result<f64, Halt> {
     let no = || Halt::Unproved;
-    let at = Jet::at(s, p).ok_or_else(no)?;
-    let other = Jet::at(s, q).ok_or_else(no)?;
-    let n = at.along[0].cross(at.along[1]).normalized();
+    let n = p.along[0].cross(p.along[1]).normalized();
     let n = Vec3::from(n.ok_or_else(no)?);
-    let along = *other.along.get(k).ok_or_else(no)?;
+    let along = *q.along.get(k).ok_or_else(no)?;
     let mut size = 0.5 * reach;
-    for _ in 0..HALVED {
-        let h = at.along.map(|d| size / d.length());
-        let rows = dual(at.along[0] * h[0], at.along[1] * h[1]).ok_or_else(no)?;
+    let mut tried = 0;
+    while tried < HALVED {
+        let h = p.along.map(|d| size / d.length());
+        let rows = dual(p.along[0] * h[0], p.along[1] * h[1]).ok_or_else(no)?;
         // The line covers half the patch, or as much of its height as the patch is wide.
         let across = rows.map(|r| r.dot(along).abs());
         let t = (0.5 / across[0].max(across[1])).min(size / along.length());
+        size *= 0.5;
+        let Some((patch, run)) = fit(s, p.at, h, k, q.at, t) else {
+            if spare > 0 {
+                spare -= 1;
+            } else {
+                tried += 1;
+            }
+            continue;
+        };
+        tried += 1;
         let ask = Ask {
-            p,
-            q,
+            p: p.at,
+            q: q.at,
             k,
-            h,
-            t,
+            patch,
+            run,
             n,
             rows,
-            about: at.point,
+            about: p.point,
         };
         if let Some(by) = settled(passes(s, &ask, work))? {
             return Ok(by);
         }
-        size *= 0.5;
     }
     Err(Halt::Unproved)
+}
+
+/// The patch `h` either way of `p`, and the range `t` either way of `q` along the parameter `k`,
+/// where both lie in the domain.
+fn fit(
+    s: &Sheet<'_>,
+    p: [f64; 2],
+    h: [f64; 2],
+    k: usize,
+    q: [f64; 2],
+    t: f64,
+) -> Option<(Cell, Range)> {
+    let patch = [range(s, 0, p[0], h[0])?, range(s, 1, p[1], h[1])?];
+    Some((patch, range(s, k, *q.get(k)?, t)?))
 }
 
 /// What [`passes`] is asked.
@@ -183,9 +217,9 @@ struct Ask {
     q: [f64; 2],
     /// The parameter the line runs along.
     k: usize,
-    /// The patch's half widths, and the line's half length.
-    h: [f64; 2],
-    t: f64,
+    /// The patch, and the line's range.
+    patch: Cell,
+    run: Range,
     n: Vec3,
     rows: [Vec3; 2],
     /// `X0`.
@@ -206,17 +240,12 @@ fn passes(s: &Sheet<'_>, ask: &Ask, work: &mut Work<'_>) -> Result<f64, Halt> {
         p,
         q,
         k,
-        h,
-        t,
+        patch,
+        run,
         n,
         rows,
         about: x0,
     } = ask;
-    let patch = [
-        range(s, 0, p[0], h[0]).ok_or_else(no)?,
-        range(s, 1, p[1], h[1]).ok_or_else(no)?,
-    ];
-    let run = range(s, k, *q.get(k).ok_or_else(no)?, t).ok_or_else(no)?;
     let line = if k == 0 {
         [run, [q[1], q[1]]]
     } else {
@@ -389,7 +418,7 @@ mod tests {
             let sheet = Sheet::new(&net, 1.0e-5, &mut work).unwrap().unwrap();
             let across = [0.1275, 0.8725];
             let (a, b) = ([[lo, hi], across], [[size + 2.9, size + 3.1], across]);
-            let found = settled(proved(&sheet, a, b, &mut work)).unwrap();
+            let found = settled(proved(&sheet, [a, b], None, &mut work)).unwrap();
             assert_eq!(found, None, "size {size}");
         }
     }

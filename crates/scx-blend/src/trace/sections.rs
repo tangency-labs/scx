@@ -612,6 +612,7 @@ impl Rolling<'_> {
             far_edge: [None; 2],
             after_exit: AfterExit::RollsOn,
             creased: None,
+            scanned: None,
         };
         let face = pick(self.faces, first);
         let other = pick(self.faces, !first);

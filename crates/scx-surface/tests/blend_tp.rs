@@ -19,6 +19,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -375,6 +376,56 @@ fn a_blend_faces_jets_are_its_jet_bit_for_bit() {
         }
     }
     assert_eq!(checked, 2 * 13 * 13 * 4 * 3);
+}
+
+/// How far a net fitted by samples bends from its round is estimated from the distances it was
+/// measured at: such a net states no bound, and with the estimate infinite every point a moved
+/// round was judged at solved the ball (PF12041). The estimate holds here, against the round's own
+/// definition, and follows the placement's scale.
+#[test]
+fn a_sampled_nets_curvature_comes_with_an_estimate_that_holds() {
+    let n = square(1.0, 1.0, bent(1.0, 1.0))
+        .to_nurbs_sampled(
+            Extent1d::new(1.3, 1.9).unwrap(),
+            &[],
+            &[],
+            1e-6,
+            scx_surface::blend::NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    let blend = BlendSurface::from(n);
+    assert!(blend.bound().is_infinite());
+    let twice = Affine::uniform_scaling(Point3::ORIGIN, 2.0).unwrap();
+    let grown = BlendSurface::placed(blend.base().clone(), &twice, [false; 2]).unwrap();
+    let grown = Surface::Procedural(Arc::new(Procedural::new(Definition::Blend(grown)).unwrap()));
+    let s = Surface::Procedural(Arc::new(Procedural::new(Definition::Blend(blend)).unwrap()));
+    let Surface::Procedural(p) = &s else {
+        unreachable!()
+    };
+    let d = p.exact_net().unwrap().domain();
+    let (u, v) = (d.x_interval(), d.y_interval());
+    for i in 0..9 {
+        for j in 0..5 {
+            let at = Point2::new(
+                u.min() + u.length() * (0.03 + 0.117 * f64::from(i)),
+                v.min() + v.length() * (0.07 + 0.21 * f64::from(j)),
+            );
+            let (drawn, off) = s.drawn_curvatures(at, ABOVE).unwrap();
+            let own = s.principal_curvatures(at, ABOVE).unwrap();
+            assert!(off < 0.1, "{at:?}: {off}");
+            // twice as large it bends half as much, and so does the estimate
+            let (_, half) = grown.drawn_curvatures(at, ABOVE).unwrap();
+            assert!(
+                (2.0 * half - off).abs() <= 1e-6 * off,
+                "{at:?}: {half} {off}"
+            );
+            for (x, y) in drawn.into_iter().zip(own) {
+                assert!((x - y).abs() <= off, "{at:?}: {x} {y} within {off}");
+            }
+        }
+    }
 }
 
 // The angle on the intersection of the offsets follows the plane normal

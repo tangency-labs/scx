@@ -57,6 +57,23 @@ impl Outline {
         Self { corners, r }
     }
 
+    /// The outline moved by `(x, y)`.
+    fn at(mut self, x: f64, y: f64) -> Self {
+        for c in &mut self.corners {
+            *c = [c[0] + x, c[1] + y];
+        }
+        self
+    }
+
+    /// The outline turned by `degrees` about the origin.
+    fn turned(mut self, degrees: f64) -> Self {
+        let (sn, cs) = fmath::sin_cos(degrees * (PI / 180.0));
+        for c in &mut self.corners {
+            *c = [cs * c[0] - sn * c[1], sn * c[0] + cs * c[1]];
+        }
+        self
+    }
+
     /// Its base `a` along x, `b` high.
     fn triangle(a: f64, b: f64, r: f64) -> Self {
         let corners = vec![[-0.5 * a, 0.0], [0.5 * a, 0.0], [0.0, b]];
@@ -257,6 +274,46 @@ fn a_corner_used_up_all_the_way_up_is_sharp_inside() {
     let outline = Outline::rectangle(28.0, 18.0, 3.0);
     outline.holds([12.0, -5.0, 4.0], 15);
     outline.holds([12.0, 5.0, 5.0], 15);
+}
+
+/// The tapers and volumes of issue #3069, a corner of the outline's frame at the origin: a wall's
+/// touch with its corner's cone was lost there, and which angles were hit hung on the place.
+#[test]
+fn a_tapered_box_beside_the_origin_is_shelled_at_the_reported_angles() {
+    for ([a, b, r, h], degrees, want) in [
+        ([20.0, 14.0, 3.0, 12.0], -9.0, 859.821_015),
+        ([20.0, 14.0, 3.0, 12.0], 5.0, 973.649_791),
+        ([20.0, 14.0, 3.0, 12.0], 9.0, 1_013.856_997),
+        ([20.0, 14.0, 3.0, 12.0], 13.0, 1_059.161_223),
+        ([60.0, 40.0, 6.0, 20.0], -13.0, 5_686.469_788),
+        ([60.0, 40.0, 6.0, 20.0], 13.0, 6_324.274_151),
+        ([80.0, 50.0, 5.0, 20.0], -5.0, 8_592.466_709),
+        ([80.0, 50.0, 5.0, 20.0], 5.0, 8_834.633_856),
+        ([80.0, 50.0, 5.0, 20.0], 5.1, 8_837.806_951),
+        ([80.0, 50.0, 5.0, 20.0], 9.0, 8_974.744_871),
+    ] {
+        let outline = Outline::rectangle(a, b, r).at(0.5 * a, 0.5 * b);
+        let integral = outline.shell_volume(h, degrees, 1.0);
+        assert!((integral - want).abs() < 1e-6, "{degrees}: {integral}");
+        outline.holds([h, degrees, 1.0], 19);
+    }
+}
+
+/// Every tenth of a degree of taper from 0.1 to 30, both ways, at two places of the outline
+/// (#3069): beside the origin as drawn, and turned and moved.
+#[test]
+fn a_taper_is_walked_from_a_tenth_to_thirty_degrees_at_two_places() {
+    let near = Outline::rectangle(20.0, 14.0, 3.0).at(10.0, 7.0);
+    let away = Outline::rectangle(20.0, 14.0, 3.0)
+        .turned(35.128)
+        .at(17.3, -41.9);
+    for tenths in 1..=300_i32 {
+        let degrees = f64::from(tenths) / 10.0;
+        for outline in [&near, &away] {
+            outline.holds([4.0, degrees, 1.0], 19);
+            outline.holds([4.0, -degrees, 1.0], 19);
+        }
+    }
 }
 
 /// A wall as thick as the corner's radius uses the corner up exactly, however sharp the corner: the

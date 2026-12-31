@@ -1061,14 +1061,16 @@ fn hollow_can_with_its_lid_at(lid_z: f64) -> Exchange {
 /// the option it comes in as its bottom and wall, the lid left out and named, their area
 /// exact; the existing patch closes the can again at the rim, a solid of the can's volume.
 /// Row PF2029: the size limit on an edge's gap (`GapPastBody`, PF1659) holds a raise, not
-/// the file's own accuracy. The can's lid 0.05 mm above its rim is past what a can 17 mm
-/// across carries as a raise (0.05 x 1000 > 17.3), and is refused where the file states
-/// 1e-7 mm; where the file states 0.1 mm, every entity is asserted only to that, the gap is
-/// within it, no raise is made, and the can is built (as the pin builds it): the rim records
-/// the gap as its accuracy, and the volume lies between the two readings of the lid.
+/// the file's own accuracy. The can's lid 0.4 mm above its rim is past what a can 17.32 mm
+/// across carries as a raise (a fiftieth of it, 0.346 mm: #3236), and is refused where the file
+/// states 1e-7 mm; where the file states 0.5 mm, every entity is asserted only to that, the gap
+/// is within it, no raise is made, and the can is built (as the pin builds it): the rim records
+/// the gap as its accuracy, and the volume lies between the two readings of the lid. A lid
+/// 0.05 mm above it is within the raise too: a solid with the raise and its warning where the
+/// file states 1e-7 mm, and with neither where it states 0.1 mm.
 #[test]
 fn a_gap_within_the_files_uncertainty_is_not_held_to_the_bodys_size() {
-    let fine = imported(&can_within(10.05, 1e-7));
+    let fine = imported(&can_within(10.4, 1e-7));
     assert!(
         matches!(
             fine.unbuilt.first().map(|u| &u.why),
@@ -1077,16 +1079,32 @@ fn a_gap_within_the_files_uncertainty_is_not_held_to_the_bodys_size() {
         "{:?}",
         fine.unbuilt
     );
-    let coarse = imported(&can_within(10.05, 0.1));
-    assert!(coarse.unbuilt.is_empty(), "{:?}", coarse.unbuilt);
-    let b = &coarse.built[0];
-    assert!(b.raised.is_empty(), "{:?}", b.raised);
-    let v = vol(b);
-    // 25 pi x 10 at the rim, 25 pi x 10.05 at the lid's plane.
-    assert!(
-        (250.0 * PI - 1e-6..=251.25 * PI + 1e-6).contains(&v),
-        "volume {v}"
-    );
+    // 25 pi x 10 at the rim, 25 pi x `lid` at the lid's plane.
+    let between = |b: &Built, lid: f64| {
+        let v = vol(b);
+        let (rim, top) = (250.0 * PI - 1e-6, 25.0 * PI * lid + 1e-6);
+        assert!((rim..=top).contains(&v), "volume {v}");
+    };
+    for (lid, stated) in [(10.4, 0.5), (10.05, 0.1)] {
+        let coarse = imported(&can_within(lid, stated));
+        assert!(coarse.unbuilt.is_empty(), "{:?}", coarse.unbuilt);
+        let b = &coarse.built[0];
+        assert!(b.raised.is_empty(), "{:?}", b.raised);
+        assert!(!warned(b), "{:?}", b.notes);
+        between(b, lid);
+    }
+    let near = imported(&can_within(10.05, 1e-7));
+    assert!(near.unbuilt.is_empty(), "{:?}", near.unbuilt);
+    let b = &near.built[0];
+    assert!(b.raised.iter().any(|r| r.entity == 35), "{:?}", b.raised);
+    assert!(warned(b), "{:?}", b.notes);
+    between(b, 10.05);
+}
+
+/// Whether `b`'s notes name the rim at the can's lid as an edge with a wide gap (#3236).
+fn warned(b: &Built) -> bool {
+    let rim = |n: &scx_step::Note| matches!(n, scx_step::Note::WideGap { edge: 35, .. });
+    b.notes.iter().any(rim)
 }
 
 /// Row PF2870: a face built alone for a refused body's sheet is held to the body's size,

@@ -3111,6 +3111,34 @@ impl EdgeArcs {
             .map(|(b, _, h)| (b, h))
     }
 
+    /// The first ask of [`EdgeArcs::of`] paid for piece by piece, the stop asked at each
+    /// ([`Curve::as_arc_by`]): what is asked after it is known. Nothing is kept where it ends early.
+    pub(crate) fn prove(
+        &self,
+        (side, e): (Side, EdgeId),
+        edge: &Curve,
+        interval: Extent1d,
+        reach: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        let key = (side, e, reach.to_bits());
+        let known = |arcs: &BTreeMap<_, _>| arcs.contains_key(&key);
+        if known(&self.0.lock().unwrap_or_else(PoisonError::into_inner)) {
+            return Ok(());
+        }
+        let arc = edge.as_arc_by(interval, reach, &mut |work| {
+            stop.check()?;
+            budget.charge(work)?;
+            Ok::<_, BooleanError>(())
+        })?;
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, arc);
+        Ok(())
+    }
+
     /// [`EdgeArcs::of`] with the angle range of the circle the edge runs over.
     pub(crate) fn arc_of(
         &self,
@@ -3157,7 +3185,7 @@ fn vertex_ball(ops: Operands<'_>, side: Side, ends: [VertexId; 2], points: [Poin
 /// The foot of `x` on `edge` over `interval`, which only chooses the edge's stretch. A foot
 /// outside the interval is the interval's end nearer `x`: on a closed edge a foot a rounding
 /// before the start is read a turn on, past the far end.
-fn foot_within(
+pub(crate) fn foot_within(
     edge: &Curve,
     interval: &Extent1d,
     x: Point3,
@@ -7393,6 +7421,7 @@ fn stage(
         }
     }
     crate::seam_strip::seam_strips(ops, &mut found.points, &mut out, budget, stop)?;
+    crate::passing_edge::passing_edges(ops, &mut found.points, &mut out, budget, stop)?;
     pole_join::seams(
         ops,
         &found.points,

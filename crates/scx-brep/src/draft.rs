@@ -1224,6 +1224,12 @@ impl Draft {
         self.at().faces()
     }
 
+    /// The faces the draft wrote or added so far, without a look at any other: a walk over these
+    /// costs what was edited, not what the body has. One removed since may still be named.
+    pub fn faces_written(&self) -> impl Iterator<Item = FaceId> + '_ {
+        self.log.faces_written(self.t.faces.slots())
+    }
+
     /// The live edges in id order.
     pub fn edges(
         &self,

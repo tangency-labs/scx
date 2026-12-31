@@ -512,6 +512,9 @@ pub enum DraftUnsupported {
 /// The top of a block that stands on a plate, drafted below the plate's face, ends at that face and
 /// the plate stays whole ([`AtPlate::Stop`]); [`draft_faces_with`] takes the other choice too.
 ///
+/// A closed sheet that records the space it encloses is drafted as that space's solid, and stays a
+/// sheet ([`with_sheet_filled`](crate::with_sheet_filled)).
+///
 /// The work in the report is the clip's, or the reading of round walls that may meet in a point at
 /// their cap (one unit a wall and an edge use, more where they do; `apex` module docs), the roof's
 /// reading, [`replace_faces`]' and the break-through check's surface and curve-surface
@@ -552,6 +555,19 @@ pub fn draft_faces_with(
     neutral: &Plane,
     (pull, angle): (UnitVec3, DraftAngle),
     at: AtPlate,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Drafted>, LocalError> {
+    crate::with_sheet_filled(body, cx, core::convert::identity, |body, cx| {
+        drafted(body, faces, neutral, (pull, angle, at), cx)
+    })
+}
+
+/// [`draft_faces_with`] of a body that says where its material is.
+fn drafted(
+    body: &Brep,
+    faces: &[FaceId],
+    neutral: &Plane,
+    (pull, angle, at): (UnitVec3, DraftAngle, AtPlate),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, LocalError> {
     if body.resolution() != cx.doc.resolution() {

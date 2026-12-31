@@ -1341,7 +1341,7 @@ fn on_share<T>(
 
 /// [`band::crease::plane_crease_clean`] [`on_share`].
 fn crease_clean<'b>(
-    faces: [Face<'b>; 2],
+    faces: [(Face<'b>, Extent2d); 2],
     shared: &[EdgeId],
     zone: f64,
     spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
@@ -3319,6 +3319,8 @@ fn pair<'n, 'b: 'n>(
         out.undecided.push(open(Why::Enclosure));
         return Ok(());
     };
+    // Each face and its whole box, for the proofs of the whole pair among the asks of its pieces.
+    let whole = [(a, ea), (b, eb)];
     // The contact classifier on each edge the pair shares.
     let zone = res.zone().mm();
     let shared: Vec<EdgeId> = ba
@@ -3582,13 +3584,15 @@ fn pair<'n, 'b: 'n>(
     let mut creased = !plane(a)
         && !plane(b)
         && (shared.is_empty() || !band::crease::flat_beside_curved(faces, allowed, spans));
-    if band::crease::across_the_box([a, b], &shared, allowed, spans) {
+    // A plane and a ring are asked after their closed forms ("Creases on a plane", "A ring").
+    let ringed = band::crease::plane_and_ring([a.surface(), b.surface()]);
+    if !ringed && band::crease::across_the_box([a, b], &shared, allowed, spans) {
         creased = true;
         let most = band::crease::Cells::Most;
-        if crease_clean([a, b], &shared, zone, spans, most, budget, &mut out.asked) {
+        if crease_clean(whole, &shared, zone, spans, most, budget, &mut out.asked) {
             return Ok(());
         }
-    } else if !slow && tied.is_none() && !creases.is_empty() && (plane(a) || plane(b)) {
+    } else if !ringed && !slow && tied.is_none() && !creases.is_empty() && (plane(a) || plane(b)) {
         // A plane and a net that leave each other at a crease along a side of the net: the
         // heights over the plane decide it in some cells, where the bands beside it cut the
         // edge into pieces and prove every pair of them (row PF7708). Chosen from the faces'
@@ -3596,7 +3600,7 @@ fn pair<'n, 'b: 'n>(
         // perf: PF7708: a pair these cells leave undecided (at most `FEW_CELLS` of them) pays
         // for them and is banded and asked as before.
         let few = band::crease::Cells::Few;
-        if crease_clean([a, b], &shared, zone, spans, few, budget, &mut out.asked) {
+        if crease_clean(whole, &shared, zone, spans, few, budget, &mut out.asked) {
             return Ok(());
         }
     }
@@ -3804,6 +3808,15 @@ fn pair<'n, 'b: 'n>(
                 Ok(Some(near)) if near <= allowed => return Ok(()),
                 Ok(_) => {}
                 Err(e) => return halt(e.into(), open, out),
+            }
+        }
+        // A plane and a ring that no closed form answers, from the ring's heights over the plane.
+        // perf: a pair the cells leave open pays for them, 4,096 at most, and is traced as before.
+        if ringed && !slow {
+            creased = true;
+            let most = band::crease::Cells::Most;
+            if crease_clean(whole, &shared, zone, spans, most, budget, &mut out.asked) {
+                return Ok(());
             }
         }
         let within = Length::from_mm(allowed * WITHIN);
@@ -4698,7 +4711,7 @@ fn pair<'n, 'b: 'n>(
             if !creased {
                 creased = true;
                 if crease_clean(
-                    [a, b],
+                    whole,
                     &shared,
                     zone,
                     spans,

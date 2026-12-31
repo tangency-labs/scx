@@ -12,7 +12,7 @@
 //! `CornerSolve` `Apart` at the corner, and its bodies' volumes are the pin's.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, BlendOptions, CornerError, GeomError, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, CornerError, InsertError, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -182,7 +182,9 @@ fn equal_radii_at_a_forty_degree_gap_build_clean() {
 /// `(2 pi - gap)` times the first moment of the corner's section about the axis,
 /// `a (2 R a - a^2) / 2 - (R - a) pi a^2 / 4 - a^3 / 3`. The pin refuses these (a step after
 /// its choice of the smooth end fails, `CalcFilletIntSideFace`); scx builds the closed form.
-/// Past the tangency (30 degrees) the round runs out and both refuse.
+/// Past the tangency (30 degrees) the round runs out over the chord's face, which cuts it: it takes
+/// `∫ (a - sqrt(a^2 - (r - R + a)^2)) r (2 pi - 2 acos(min(1, R cos 15 / r))) dr` over `R - a..R`,
+/// 3.11174644, worked outside the kernel (the pin refuses it).
 #[test]
 fn a_rim_round_alone_ends_square_where_the_chord_runs_on_nearly_tangent() {
     let a = 0.5;
@@ -202,16 +204,9 @@ fn a_rim_round_alone_ends_square_where_the_chord_runs_on_nearly_tangent() {
             "gap {gap}: volume {v}, closed form {truth}"
         );
     }
+    // past it: the round of the whole rim, less where the chord's face has cut the disc off
     let (part, [top, _]) = part(30.0);
-    let got = rounded(&part, &[(top, a)]);
-    assert!(
-        matches!(
-            got,
-            Err(InsertError::Geom {
-                cause: GeomError::RunOut { .. },
-                ..
-            })
-        ),
-        "{got:?}"
-    );
+    let body = rounded(&part, &[(top, a)]).unwrap();
+    let took = mass(&part) - mass(&body);
+    assert!((took - 3.111_746_44).abs() < 1e-7, "gap 30: took {took}");
 }

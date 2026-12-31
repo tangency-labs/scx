@@ -99,6 +99,7 @@ use scx_surface::{
     WholeBox,
 };
 
+use crate::between::read;
 use crate::closed;
 use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
@@ -330,7 +331,7 @@ fn metered_thicken(
     let sheet_body = read_as.as_ref().unwrap_or(sheet_body);
     // A closed sheet that says what it encloses is the shell of that solid, with the shell's own
     // refusals, its room's among them.
-    if let Some(region) = closed::enclosed_region(sheet_body, budget, cx.stop)? {
+    if let Some(region) = sheet_body.enclosed_region(|n| read(budget, n, cx.stop))? {
         return closed::thicken_closed(sheet_body, region, how, (budget, nested), cx);
     }
     let made = thickened(sheet_body, how, budget, nested, cx);

@@ -1103,6 +1103,7 @@ pub(crate) fn build(
         let edge = *on.get(&m.edge).ok_or_else(none)?;
         for face in of(Stands::Blend(k)) {
             faces.push(MadeFace {
+                wedge: None,
                 face,
                 edge,
                 chain: m.chain,
