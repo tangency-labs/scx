@@ -270,8 +270,8 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// refused, a last try shells the input with each sphere whose rims run round another axis
 /// placed about it (a ball standing on a block's side, its poles on or beside the rim: the
 /// pin's `Clearance::SpherePoles`, solidcraft#31454); it owes [`Owed::PinRetry`] too (RD102,
-/// PF4928), and keeps the placed sphere. A shell built by a
-/// route taken after the faces' offset refused owes [`Owed::ScxRetry`] (RD54, PF1221).
+/// PF4928), and keeps the placed sphere; where that one runs out of budget, it is told and not the first
+/// refusal. A shell built by a route taken after the faces' offset refused owes [`Owed::ScxRetry`] (RD54, PF1221).
 ///
 /// Where two rounds turn a corner of the face they both roll on (the ends of a slot whose edges are
 /// rounded) and an inward wall is thinner than they are, the patch between them is made again as they are:
@@ -1810,7 +1810,8 @@ fn seams_tried(
         return Err(refusal);
     };
     match tried.next(0, cx, |cx| on(Some(placed), cx)) {
-        Err(e) if e.kind() == ErrorKind::Cancelled => Err(e),
+        // stopped or out of budget it says nothing of the shell, and that is told
+        Err(e) if e.out_of_work() => Err(OffsetError::of_spent(e.kind()).unwrap_or(e)),
         Err(_) => Err(refusal),
         Ok(done) => {
             cx.scratch.owe(Owed::PinRetry, None);
