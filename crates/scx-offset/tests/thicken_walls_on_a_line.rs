@@ -679,6 +679,64 @@ fn an_odd_number_of_walls_stand_on_their_line() {
     }
 }
 
+/// One bend joins the walls of another edge: below, the walls at 0 and 100 degrees are more than a
+/// half turn apart, and above, beside a third wall on their other side, they are not. Whichever edge
+/// is read first they are a bend at both.
+#[test]
+fn a_bend_at_one_edge_is_one_at_the_next() {
+    let walls: [Wall; 4] = [(0.0, 12.0), (100.0, 15.0), (50.0, 13.0), (230.0, 14.0)];
+    let half = 0.5;
+    let beside = |k: usize| {
+        let bend = mitred(&walls, [0, 1], [-half, half]);
+        joined(&[bend, stands(walls[k], half)], None)
+    };
+    let right = 5.0 * beside(2) + 5.0 * beside(3);
+    let between = |k: usize, [lo, hi]: [f64; 2]| {
+        let [x, y] = dir(walls[k].0);
+        let long = walls[k].1;
+        rect(
+            [0.0, 0.0, lo],
+            [x * long, y * long, 0.0],
+            [0.0, 0.0, hi - lo],
+        )
+    };
+    let all = [
+        between(0, [0.0, 10.0]),
+        between(1, [0.0, 10.0]),
+        between(2, [0.0, 5.0]),
+        between(3, [5.0, 10.0]),
+    ];
+    for order in orders(4) {
+        let sheet = stitched(&order.iter().map(|&i| all[i].clone()).collect::<Vec<_>>());
+        assert_eq!(sheet.edges().filter(|e| e.fins().len() == 3).count(), 2);
+        let done = made(&sheet, both(half), BOTH[1]).unwrap_or_else(|e| panic!("{order:?}: {e:?}"));
+        let b = &done.body;
+        let report = with(BOTH[1], |cx| check(b, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "{order:?}: {report:?}");
+        let got = vol(b);
+        assert!((got - right).abs() < 1e-7, "{order:?}: {got} for {right}");
+    }
+}
+
+/// Four walls below and three above, two of them one part by the bends below: the bend with one
+/// wall that ends lower is refused at that corner, not taken apart again.
+#[test]
+fn four_walls_below_three_end_in_the_corner_of_the_lower_one() {
+    let high = [8.0, 5.0, 8.0, 8.0];
+    let walls: [Wall; 4] = [(0.0, 12.0), (80.0, 12.0), (170.0, 12.0), (230.0, 12.0)];
+    for order in orders(4) {
+        let all: Vec<Brep> = order.iter().map(|&i| standing(walls[i], high[i])).collect();
+        for proofs in BOTH {
+            match made(&stitched(&all), both(0.5), proofs) {
+                Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Corner {
+                    ..
+                }))) => {}
+                other => panic!("{order:?}: {:?}", other.map(|d| d.body.faces().count())),
+            }
+        }
+    }
+}
+
 /// Two of three walls go on higher than the third: they are one part above it, so a bend beside it too.
 #[test]
 fn two_of_three_walls_go_on_higher() {

@@ -51,7 +51,9 @@
 //! **An odd number** of faces at the edge of which no two run on (row `PF7243`): three walls that
 //! meet like a Y. Each stands on the edge as a rib does, a part of its own with a square end
 //! ([`Ring::fan`]). Between two neighbours less than a half turn apart nothing is left open: a point
-//! there is over one of the two, and within `h` of the edge it is within `h` of that one. Two that are
+//! there within `h` of the edge lies ahead of the end of one of them, so the nearest point of that
+//! wall is not on the edge and the line to it is square to the wall: the point is within `h` over it,
+//! of a curved wall as of a flat one, where it does not bend tighter than `h`. Two that are
 //! more than a half turn apart, and there is one such pair at most, would leave a notch between their
 //! ends, so they are a bend, whose mitre fills it. So are neighbours that are one part already, as
 //! where two of the walls go on higher than the third.
@@ -600,27 +602,40 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
         there.push((*edge, made.iter().map(|b| b.faces[0]).collect()));
         bends.extend(made);
     }
-    // After those, whose bends may go on past an edge with one wall less.
-    for ring in &rings {
-        let Ring { edge, walls, .. } = ring;
-        if walls.len().is_multiple_of(2) {
-            continue;
+    // After those, whose bends may go on past an edge with one wall less. A bend at one odd edge may
+    // join two walls of another, so they are read again until none does: each round but the last
+    // makes one part of two.
+    let odd: Vec<&Ring> = (rings.iter())
+        .filter(|r| !r.walls.len().is_multiple_of(2))
+        .collect();
+    let fans = loop {
+        let mut more = false;
+        let mut fans = Vec::with_capacity(odd.len());
+        for &ring in &odd {
+            let Ring { edge, walls, .. } = ring;
+            pay(3 * walls.len(), budget, stop)?;
+            let roots: Vec<usize> = (walls.iter())
+                .map(|w| union_find::root(&mut of, w.face.index()))
+                .collect();
+            let made = ring
+                .fan(|i, j| roots.get(i) == roots.get(j))
+                .map_err(|why| sheet(SheetWhy::Shared { edge: *edge, why }))?;
+            for b in &made {
+                let [i, j] = b.faces.map(FaceId::index);
+                more |= union_find::root(&mut of, i) != union_find::root(&mut of, j);
+                union_find::join(&mut of, i, j);
+            }
+            fans.push((ring, made));
         }
-        pay(3 * walls.len(), budget, stop)?;
-        let roots: Vec<usize> = (walls.iter())
-            .map(|w| union_find::root(&mut of, w.face.index()))
-            .collect();
-        let made = ring
-            .fan(|i, j| roots.get(i) == roots.get(j))
-            .map_err(|why| sheet(SheetWhy::Shared { edge: *edge, why }))?;
-        let mut begins: Vec<FaceId> = walls.iter().map(|w| w.face).collect();
-        for b in &made {
-            let [i, j] = b.faces;
-            union_find::join(&mut of, i.index(), j.index());
-            begins.retain(|&f| f != j);
+        if !more {
+            break fans;
         }
-        through_at = through_at.or(Some(*edge));
-        there.push((*edge, begins));
+    };
+    for (ring, made) in fans {
+        let mut begins: Vec<FaceId> = ring.walls.iter().map(|w| w.face).collect();
+        begins.retain(|f| made.iter().all(|b| b.faces[1] != *f));
+        through_at = through_at.or(Some(ring.edge));
+        there.push((ring.edge, begins));
         bends.extend(made);
     }
     // Asked once every edge is read: a pair at one edge may bring a part back to another.
