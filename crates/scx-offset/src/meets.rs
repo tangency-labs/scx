@@ -2551,7 +2551,7 @@ mod tests {
             .flat_map(|&x| at.iter().map(move |&y| [x, y, 0.15 * c(x) * c(y)]))
             .collect();
         let net = Net::new(count, count, points).unwrap();
-        let base = scx_nurbs_surface::NurbsSurface::new(k.clone(), k, net, None).unwrap();
+        let base = NurbsSurface::new(k.clone(), k, net, None).unwrap();
         let body = scx_make::nurbs_sheet(base, None, &mut PlainCx::new().cx(&Document::default()))
             .unwrap()
             .body;
