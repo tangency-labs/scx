@@ -238,6 +238,7 @@ pub(crate) use nets::Nets;
 pub(crate) use over_round::{over_round, wall_gone};
 mod past_touch;
 mod rings;
+pub(crate) mod rising;
 mod sides;
 pub(crate) use over_edge::over_edge;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
@@ -7308,6 +7309,16 @@ fn end_cut(
                 plan.corner(v).map(crate::Corner::kind),
                 Some(CornerKind::End(EndKind::AtSmooth { .. }))
             );
+    // asked to stop there, it ends on the plane of the level top, one face or several, also where the top
+    // beside it comes to rise before the feet (row PF12983)
+    if es.len() > 2
+        && r.turned.is_none()
+        && plan.stops_at(r.edge, v)
+        && plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::End(EndKind::OnEndFace))
+        && let Some(cut) = stopped_under_rise(body, &es, r, v, flats, tol, (&mut *budget, stop))?
+    {
+        return Ok(cut);
+    }
     // one curved end face's surface holds the other's side edge, which ends short of the rail
     // (row PF6974)
     if let Some(held) = held
@@ -7903,6 +7914,68 @@ fn flat_pieces_cap(body: &Brep, es: &[EdgeId], r: &Round, v: VertexId, tol: f64)
         return None;
     }
     plane_cap(r, v, at, first, n)
+}
+
+/// The cap of the straight round `r` at `v`, asked to stop there, on the one plane of all the faces there
+/// but its own two, or the one of them square to the edge, each a plane or a net read as one, where the top beside it comes to rise over that plane
+/// before the feet and nowhere falls below it (row `PF12983`): the end is flat, whatever rises past it.
+/// `None` for any other end.
+///
+/// # Errors
+///
+/// [`RollWhy::NotPlane`] for a net not read yet; a spent budget and a stop.
+fn stopped_under_rise(
+    body: &Brep,
+    es: &[EdgeId],
+    r: &Round,
+    v: VertexId,
+    flats: &Flats,
+    tol: f64,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Option<Cut>, NoCut> {
+    let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+        return Ok(None);
+    };
+    let (into, feet, _) = at_end(r, v);
+    let room = feet[0].length().max(feet[1].length());
+    let away = unit(into).map(|d| -d);
+    let mut found: Vec<(FaceId, Vec3)> = Vec::new();
+    for f in es
+        .iter()
+        .filter_map(|e| body.edge(*e))
+        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+        .filter(|f| !r.faces.contains(f))
+    {
+        crate::flat::pay(1, budget, stop)?;
+        let plane = match body.face(f).map(scx_brep::Face::surface) {
+            Some(Surface::Plane(p)) => Some(*p),
+            Some(Surface::Nurbs(_)) if !flats.tried(f) => {
+                return Err(RollWhy::NotPlane { face: f }.into());
+            }
+            _ => flats.get(f).copied(),
+        };
+        let Some((p, n)) = plane.and_then(|p| Some((p, crate::runout::outward_of(body, f, &p)?)))
+        else {
+            return Ok(None);
+        };
+        if (p.frame().origin() - at).dot(n).abs() > tol {
+            return Ok(None);
+        }
+        found.push((f, n));
+    }
+    // the one plane of them all, or the one square to the edge ([`rising::at`])
+    let one = |a: Vec3, b: Vec3| a.dot(b) > 0.0 && a.cross(b).length() * room <= tol;
+    let level = found
+        .first()
+        .filter(|a| found.iter().all(|b| one(a.1, b.1)))
+        .or_else(|| found.iter().find(|a| away.is_some_and(|d| one(a.1, d))));
+    let Some(&(g, n)) = level else {
+        return Ok(None);
+    };
+    if !rising::only_rises(body, r, (v, at, n), tol, (budget, stop))? {
+        return Ok(None);
+    }
+    Ok(plane_cap(r, v, at, g, n))
 }
 
 /// Of the two end faces `faces` at the straight round `r`'s end vertex `v` (at `at`; a
@@ -10874,7 +10947,7 @@ fn joined_arcs(
 ///
 /// perf: a pass over the edges of the faces replaced, on each region's Boolean; `charge` is asked
 /// before each is read ([`joined_arcs`], [`same_edges`]).
-fn without_rewritten<'c>(
+pub(crate) fn without_rewritten<'c>(
     at: &Brep,
     out: &Brep,
     changes: &'c Changes,
@@ -15647,6 +15720,15 @@ pub(crate) struct Owned {
 }
 
 impl Owned {
+    /// An operand's round faces, each with the edge it is made along; its other faces are no edge's.
+    pub(crate) fn rounds(rounds: Vec<(FaceId, EdgeId)>) -> Self {
+        Self {
+            rounds,
+            others: BTreeMap::new(),
+            edge: None,
+        }
+    }
+
     /// An operand of one round, `face`, made along `edge` as its other faces are.
     pub(crate) fn one(face: FaceId, edge: EdgeId) -> Self {
         Self {
@@ -15660,9 +15742,16 @@ impl Owned {
 /// [`own`], operand `i + 1` given by `table[i]` with any number of rounds (row `PF6256`: a
 /// [`Tool`] that holds several regions).
 pub(crate) fn own_tools(mut c: Changes, table: &[Owned]) -> (Changes, BTreeSet<FaceId>) {
+    // each operand's rounds by their faces, the first of a face that is named twice
+    let mut index: BTreeMap<(usize, FaceId), EdgeId> = BTreeMap::new();
+    for (i, t) in table.iter().enumerate() {
+        for (f, e) in &t.rounds {
+            index.entry((i, *f)).or_insert(*e);
+        }
+    }
     let round = |op: Operand, f: FaceId| {
-        let t = op.index().checked_sub(1).and_then(|i| table.get(i))?;
-        t.rounds.iter().find(|(g, _)| *g == f).map(|(_, e)| *e)
+        let i = op.index().checked_sub(1)?;
+        index.get(&(i, f)).copied()
     };
     let map = |o: &Origin| match *o {
         Origin::Operand(op, Entity::Face(f)) => round(op, f).map_or(Origin::Free, Origin::Edge),

@@ -833,8 +833,7 @@ fn march_piece(
     let off_uv = *pick(&before.uv(), swap);
     let round_uv = match cut_between(body, *pick(&run.faces(), swap), at.onto, off_uv) {
         Some(line) => {
-            stop.check()?;
-            let homing = crate::unroll::Homing::of(round.surface(), budget)?;
+            let homing = crate::unroll::Homing::of(round.surface(), budget, stop)?;
             crate::unroll::beside(&homing, inv.foot().at, line)
         }
         None => inv.foot().at,
@@ -1456,7 +1455,14 @@ fn march_piece(
             fold: None,
             rim: tracer.rim,
             on_meeting: tracer.on_meeting,
-            unrolled: tracer.unrolled,
+            // the kept support is the run's, on its copies where that is (row PF12844)
+            unrolled: {
+                let mut on = [None; 2];
+                if let (Some(slot), Some(&was)) = (on.get_mut(keep), run.unrolled.get(keep)) {
+                    *slot = was;
+                }
+                on
+            },
             proofs: tracer.proofs,
             stops: tracer.stops,
             cut: tracer.cut.clone(),

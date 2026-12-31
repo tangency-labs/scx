@@ -13,6 +13,7 @@ use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -289,6 +290,44 @@ fn a_sheet_that_turns_back_past_its_edges_is_thickened() {
             );
         }
     }
+}
+
+/// Such a sheet on every budget up to the least it is thickened on. The images of its rims are fitted: a fit that
+/// runs out of budget is told, and not as an edge that cannot be done.
+#[test]
+fn a_sheet_that_turns_back_short_of_budget_says_so() {
+    let turn = turns(false, 1).next().unwrap();
+    let (body, faces) = turn.made();
+    let away: Vec<_> = (faces.iter().enumerate())
+        .filter(|(i, _)| *i != 1)
+        .map(|(_, &f)| f)
+        .collect();
+    let sheet = with_cx(|cx| scx_local::remove_faces(&body, &away, cx)).unwrap();
+    let (sheet, t) = (sheet.done.body, 0.8);
+    let (doc, mut limit, mut wrong) = (doc(), 0, Vec::new());
+    let made = loop {
+        let mut short = PlainCx::with_budget(limit);
+        match thicken(
+            &sheet,
+            Thicken::Out(mm(t)),
+            Join::Extend,
+            &mut short.cx(&doc),
+        ) {
+            Ok(done) => break done.body,
+            Err(e) if e.kind() == ErrorKind::Exhausted => {}
+            Err(e) => wrong.push((limit, e)),
+        }
+        limit += 1;
+        assert!(limit < 4_000);
+    };
+    let (first, last) = (wrong.first(), wrong.last());
+    assert!(
+        wrong.is_empty(),
+        "{} of {limit}, {first:?} to {last:?}",
+        wrong.len()
+    );
+    assert!(limit > 50, "{limit}");
+    held(Ok(made), 19.0 * t * 8.0, "short of budget");
 }
 
 /// A drum's wall in two halves, the frame of one turned about the axis by less than the resolution

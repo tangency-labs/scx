@@ -17,7 +17,8 @@ use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_make::MakeError;
 use scx_make::loft::{
-    Loft, LoftError, LoftRefusal, MatchedSection, Section, loft, loft_connectors, matched_sections,
+    Loft, LoftError, LoftRefusal, LoftRules, MatchedSection, Section, loft, loft_connectors,
+    matched_sections,
 };
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -161,7 +162,7 @@ fn a_square_and_a_halved_one_match_vertex_for_vertex() {
         Section::new(level(0.0), square(5.0)),
         Section::new(level(10.0), halved_square(3.0)),
     ];
-    let m = matched(&sections, &Loft::new()).unwrap();
+    let m = matched(&sections, &Loft::new(LoftRules::as_saved())).unwrap();
     kept(&m, &sections);
     assert_eq!(m[0].segments.len(), 8);
     // The first is cut at its sides' middles, so each vertex of the second is 3/5 of the first's.
@@ -178,7 +179,7 @@ fn a_square_and_a_halved_one_match_vertex_for_vertex() {
         assert_eq!(m[0].sources[j], vec![m[1].sources[j][0] / 2], "segment {j}");
     }
     assert!(m.iter().all(|s| twice_area(&s.segments) > 0.0));
-    let walls = walls_of(&sections, &Loft::new());
+    let walls = walls_of(&sections, &Loft::new(LoftRules::as_saved()));
     for (k, s) in m.iter().enumerate() {
         assert_eq!(by_wall(s), walls[k], "section {k}");
     }
@@ -194,7 +195,7 @@ fn a_section_given_the_other_way_round_comes_back_counter_clockwise() {
         Section::new(level(0.0), square(5.0)),
         Section::new(level(10.0), turned),
     ];
-    let m = matched(&sections, &Loft::new()).unwrap();
+    let m = matched(&sections, &Loft::new(LoftRules::as_saved())).unwrap();
     kept(&m, &sections);
     assert!(m.iter().all(|s| twice_area(&s.segments) > 0.0));
     // Side i of the turned square, given as segment 3 - i, lies over side i of the first.
@@ -210,7 +211,7 @@ fn a_section_whose_plane_faces_back_is_read_with_the_shared_normal() {
         Section::new(level(0.0), square(5.0)),
         Section::new(down, square(3.0)),
     ];
-    let m = matched(&sections, &Loft::new()).unwrap();
+    let m = matched(&sections, &Loft::new(LoftRules::as_saved())).unwrap();
     kept(&m, &sections);
     assert!(m[1].frame.z().dot(Vec3::Z) > 1.0 - 1e-12);
     assert!(m.iter().all(|s| twice_area(&s.segments) > 0.0));
@@ -229,10 +230,10 @@ fn a_run_of_one_drawn_curve_keeps_its_joins_and_the_loft_walls() {
         Section::new(level(8.0), square(6.0)),
         joined(15.0, 0.6),
     ];
-    let m = matched(&sections, &Loft::new()).unwrap();
+    let m = matched(&sections, &Loft::new(LoftRules::as_saved())).unwrap();
     kept(&m, &sections);
     // The square's corners keep vertices, so the walls are its four sides' runs.
-    let walls = walls_of(&sections, &Loft::new());
+    let walls = walls_of(&sections, &Loft::new(LoftRules::as_saved()));
     for (k, s) in m.iter().enumerate() {
         assert_eq!(by_wall(s), walls[k], "section {k}");
     }
@@ -240,7 +241,7 @@ fn a_run_of_one_drawn_curve_keeps_its_joins_and_the_loft_walls() {
     assert_eq!(starts, walls[0].len());
     let shown = loft_connectors(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &[],
         &mut PlainCx::new().cx(&Document::default()),
     )
@@ -257,7 +258,7 @@ fn a_segment_of_no_length_is_named_with_the_one_before() {
         Section::new(level(0.0), twice),
         Section::new(level(10.0), polygon(&rect)),
     ];
-    let m = matched(&sections, &Loft::new()).unwrap();
+    let m = matched(&sections, &Loft::new(LoftRules::as_saved())).unwrap();
     kept(&m, &sections);
     assert_eq!(m[0].segments.len(), 4);
     assert!(
@@ -265,14 +266,14 @@ fn a_segment_of_no_length_is_named_with_the_one_before() {
         "{:?}",
         m[0].sources
     );
-    let walls = walls_of(&sections, &Loft::new());
+    let walls = walls_of(&sections, &Loft::new(LoftRules::as_saved()));
     assert_eq!(by_wall(&m[0]), walls[0]);
 }
 
 #[test]
 fn one_section_is_refused_as_the_loft_refuses_it() {
     let sections = [Section::new(level(0.0), square(5.0))];
-    let e = matched(&sections, &Loft::new()).unwrap_err();
+    let e = matched(&sections, &Loft::new(LoftRules::as_saved())).unwrap_err();
     assert!(
         matches!(
             e,

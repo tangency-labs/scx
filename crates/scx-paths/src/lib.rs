@@ -21,6 +21,7 @@ mod fold;
 mod helix;
 mod kink;
 mod lean_wall;
+mod path_ends;
 mod path_shape;
 mod path_sweep;
 mod pin_stations;
@@ -41,11 +42,12 @@ pub use helix::{
     loft_to_point, loft_to_point_with_rails, sweep_helix, sweep_helix_mesh,
 };
 pub use lean_wall::{LeanWall, slid_off, turn_share};
+pub use path_ends::{SweepEnd, SweepEndFault};
 pub use path_shape::{ArcPath, LinePath, path_as_arc, path_as_line};
 pub use path_sweep::{
     MAX_PATH_SEGMENTS, PathSweepCause, PathSwept, SUBSTEPS, sweep_point_path,
-    sweep_point_path_joined, sweep_point_path_open, sweep_point_path_open_joined,
-    sweep_point_path_with,
+    sweep_point_path_ended, sweep_point_path_joined, sweep_point_path_open,
+    sweep_point_path_open_joined, sweep_point_path_with,
 };
 pub use point_path::{
     PathCause, PathPiece, PointPath, SectionCause, along_path, along_segs, curve_path, curve_segs,

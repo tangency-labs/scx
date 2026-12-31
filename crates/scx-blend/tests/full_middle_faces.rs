@@ -11,6 +11,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
+use scx_num::frame::Frame;
 use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface};
 
@@ -141,6 +142,31 @@ fn the_whole_middle_goes_in_either_order_on_a_rib_and_in_a_groove() {
                 assert_eq!(out.construction_radii, reference.construction_radii);
                 history(&s, &ask, &out);
             }
+        }
+    }
+}
+
+/// The pieces need not come from one cut: here one of three has the same plane with another frame, before or behind
+/// the others', as a part put together from blocks has.
+#[test]
+fn a_piece_on_the_same_plane_with_another_frame_is_part_of_the_middle() {
+    let (b, plain) = shape(false);
+    let want = vol(&run(&b, &plain).unwrap().done.body);
+    let (s, ask) = split(&b, &plain, &[across(-4.0), across(7.5)]);
+    for piece in 0..3 {
+        for x in [-100.0, 100.0] {
+            let mut d = s.edit();
+            let at = Frame::new(p3(x, 0.0, 20.0), Vec3::Z, Vec3::X).unwrap();
+            d.edit_face(ask.middle[piece], |rec| {
+                rec.surface = Surface::Plane(Plane::new(at));
+            });
+            let doc = Document::default();
+            d.write_pcurves(ask.middle[piece], &doc).unwrap();
+            let mixed = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let out = run(&mixed, &ask).unwrap_or_else(|e| panic!("piece {piece}, {x}: {e}"));
+            full_clean(&out.done.body, "a middle with two frames");
+            assert!((vol(&out.done.body) - want).abs() < 1e-6);
+            history(&mixed, &ask, &out);
         }
     }
 }

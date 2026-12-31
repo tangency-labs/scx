@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: generic numerical algorithms over `scx-num` (Bernstein polynomials and their roots, closed-form polynomial roots, the local 1-D and N-D solvers, the adaptive ODE integrator and quadrature, the box tree, the executor).
 
-**Layer:** 1 · **Path:** `scx_algo` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 703 (703 with a doc comment)
+**Layer:** 1 · **Path:** `scx_algo` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 704 (704 with a doc comment)
 
 ### Entry-point functions
 
@@ -15,6 +15,7 @@
 | `scx_algo::bernstein::product_rounding` | `fn product_rounding(du: usize, dv: usize) -> usize` | [bernstein.rs](../../crates/scx-algo/src/bernstein.rs) | The rounded operations behind one coefficient of a Bernstein product of degrees `(du, dv)` (`Bernstein2::mul`), relative to the product of the factors' largest coefficient magnitudes. |
 | `scx_algo::cdt::triangulate` | `fn triangulate(points: &[Point2], segments: &[[u32; 2]], budget: &mut Budget) -> Result<Vec<[u32; 3]>, CdtError>` | [cdt.rs](../../crates/scx-algo/src/cdt.rs) | The triangles of the region `segments` bound, each counter-clockwise by index into `points`, with no point added: the constrained Delaunay triangulation of `points` with `segments` kept as edges, and of it the triangles inside an odd number of times (a segment given twice is a slit and bounds nothing). |
 | `scx_algo::cdt::triangulate_as` | `fn triangulate_as(points: &[Point2], segments: &[[u32; 2]], lenient: Lenient, budget: &mut Budget) -> Result<Vec<[u32; 3]>, CdtError>` | [cdt.rs](../../crates/scx-algo/src/cdt.rs) | `triangulate`, or with `lenient` its lenient fill (`Lenient::Yes`). |
+| `scx_algo::executor::join` | `fn join<A: Send, B: Send>(executor: &dyn Executor, left: impl FnOnce() -> A + Send, right: impl FnOnce() -> B + Send) -> Option<(A, B)>` | [executor.rs](../../crates/scx-algo/src/executor.rs) | Run two independent jobs with different inputs and outputs, for example a full check and a display mesh of the same immutable body. |
 | `scx_algo::executor::map` | `fn map<T: Send + Sync>(executor: &dyn Executor, n: usize, f: impl Fn(usize) -> T + Sync) -> Option<Vec<T>>` | [executor.rs](../../crates/scx-algo/src/executor.rs) | `f(i)` for each `i` in `0..n`, run by `executor`, in index order. `None` when the executor did not call some item (a broken executor). |
 | `scx_algo::geom::align_321::align_321` | `fn align_321(primary: Primary<'_>, secondary: Secondary, origin: Point3, flip: [bool; 2], target: &Frame, tol: f64) -> Result<Aligned, Align321Error>` | [align_321.rs](../../crates/scx-algo/src/geom/align_321.rs) | The 3-2-1 alignment (the pin's `solve_alignment`): the primary plane `primary`, the secondary direction `secondary` projected into it and `origin` projected onto it make the source frame (`source_frame`, reversed as `flip` says: normal, direction), and the motion takes it onto `target`. |
 | `scx_algo::geom::align_321::fit_primary` | `fn fit_primary(points: &[Point3], tol: f64) -> Result<PrimaryFit, Align321Error>` | [align_321.rs](../../crates/scx-algo/src/geom/align_321.rs) | The least-squares plane through `points` (at least three, not on one line), its residuals, and whether they are all within `tol`. |

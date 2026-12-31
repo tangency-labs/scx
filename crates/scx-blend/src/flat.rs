@@ -45,7 +45,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
-use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Owed, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -65,7 +65,7 @@ use scx_surface::{
     curve_surface_gap, normals_oppose, recognize, recognize_kinds,
 };
 
-use crate::{Corner, CornerRoute, InsertError, Plan, SetbackWhy};
+use crate::{Corner, CornerRoute, InsertError, Plan, SetbackWhy, TraceError};
 
 /// The start and unit direction of the line `curve` lies on over `interval`, within `tol`
 /// ([`Curve::line_within`]).
@@ -80,6 +80,27 @@ pub(crate) enum Halt {
     Exhausted(Exhausted),
     /// The call was stopped.
     Stopped,
+}
+
+impl From<Exhausted> for Halt {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for Halt {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}
+
+impl From<Halt> for TraceError {
+    fn from(h: Halt) -> Self {
+        match h {
+            Halt::Exhausted(e) => e.into(),
+            Halt::Stopped => Stopped.into(),
+        }
+    }
 }
 
 impl From<Halt> for InsertError {
@@ -113,7 +134,7 @@ impl From<Halt> for crate::PlanError {
     fn from(h: Halt) -> Self {
         match h {
             Halt::Exhausted(e) => e.into(),
-            Halt::Stopped => scx_num::budget::Stopped.into(),
+            Halt::Stopped => Stopped.into(),
         }
     }
 }

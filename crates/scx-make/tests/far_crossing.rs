@@ -15,7 +15,7 @@
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Section, loft_piecewise};
+use scx_make::loft::{LoftRules, Section, loft_piecewise};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -62,7 +62,9 @@ fn body(sections: &[[f64; 4]], to: f64) -> Brep {
         .collect();
     let (doc, settings, mut scratch, stop) = parts(Proofs::Prove);
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    loft_piecewise(&sections, &mut cx).unwrap().body
+    loft_piecewise(&sections, LoftRules::as_saved(), &mut cx)
+        .unwrap()
+        .body
 }
 
 /// The heights `y` of the wall of `b` at the middles of `n[0]` even steps of `x` on the levels at

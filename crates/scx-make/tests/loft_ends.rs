@@ -16,7 +16,7 @@
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, FaceId};
 use scx_make::loft::{
-    DraftMiss, End, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft,
+    DraftMiss, End, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, Section, loft,
 };
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -59,7 +59,7 @@ fn run(
     let end = LoftEnd::Square { weight, order: 1 };
     loft(
         sections,
-        &Loft::new().with_ends(end, end),
+        &Loft::new(LoftRules::as_saved()).with_ends(end, end),
         &mut PlainCx::new().cx(&Document::default()),
     )
 }
@@ -240,7 +240,7 @@ fn a_square_start_s_wall_is_smooth_across_its_knots() {
     for sections in cases {
         let m = loft(
             &sections,
-            &Loft::new().with_ends(square_of(1.0, 1), LoftEnd::Free),
+            &Loft::new(LoftRules::as_saved()).with_ends(square_of(1.0, 1), LoftEnd::Free),
             &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap();
@@ -307,7 +307,7 @@ fn a_square_start_s_length_does_not_depend_on_the_seam() {
         ];
         let m = loft(
             &sections,
-            &Loft::new().with_ends(square_of(1.0, 1), LoftEnd::Free),
+            &Loft::new(LoftRules::as_saved()).with_ends(square_of(1.0, 1), LoftEnd::Free),
             &mut PlainCx::new().cx(&Document::default()),
         )
         .unwrap();
@@ -349,7 +349,7 @@ fn an_overflowing_end_is_refused_not_made() {
         );
         let only_end = loft(
             &sections,
-            &Loft::new().with_ends(
+            &Loft::new(LoftRules::as_saved()).with_ends(
                 LoftEnd::Free,
                 LoftEnd::Square {
                     weight: w,
@@ -389,7 +389,7 @@ fn higher_orders_leave_on_the_prism() {
     ];
     let m = loft(
         &sections,
-        &Loft::new().with_ends(square_of(0.7, 2), square_of(1.2, 3)),
+        &Loft::new(LoftRules::as_saved()).with_ends(square_of(0.7, 2), square_of(1.2, 3)),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -426,7 +426,7 @@ fn a_second_order_end_keeps_the_tangent_s_length() {
     ];
     let m = loft(
         &sections,
-        &Loft::new().with_ends(square_of(0.9, 2), square_of(1.8, 1)),
+        &Loft::new(LoftRules::as_saved()).with_ends(square_of(0.9, 2), square_of(1.8, 1)),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -469,7 +469,7 @@ fn an_order_outside_one_to_three_is_refused() {
         ] {
             let e = loft(
                 &sections,
-                &Loft::new().with_ends(ends[0], ends[1]),
+                &Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]),
                 &mut PlainCx::new().cx(&Document::default()),
             )
             .unwrap_err();
@@ -510,7 +510,7 @@ fn lofted(
 ) -> Result<scx_make::Made<LoftFaces>, scx_make::MakeError> {
     loft(
         sections,
-        &Loft::new().with_ends(ends[0], ends[1]),
+        &Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]),
         &mut PlainCx::new().cx(&Document::default()),
     )
 }

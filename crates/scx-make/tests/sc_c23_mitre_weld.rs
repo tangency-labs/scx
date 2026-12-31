@@ -23,7 +23,7 @@ use core::f64::consts::{FRAC_PI_2, SQRT_2};
 
 use scx_boolean::BooleanOp;
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Span, extrude};
 use scx_num::fmath::{atan2, cos, sin};
 use scx_num::frame::{Frame, Sense};
@@ -313,8 +313,11 @@ impl Face {
         let ramp = self.reach(e) - e;
         let up = leg(Place::turned(e, 0.0), 0.0, long - SHORT);
         let down = leg(Place::along(e, ramp), SHORT - long * SQRT_2, -ramp);
-        let lofted =
-            |sections: Vec<Section>| run(|cx| loft(&sections, &Loft::new(), cx)).unwrap().body;
+        let lofted = |sections: Vec<Section>| {
+            run(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx))
+                .unwrap()
+                .body
+        };
         let stations = || (0..=parts).map(|i| f64::from(i) / f64::from(parts));
         let bend = lofted(
             stations()

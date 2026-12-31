@@ -87,7 +87,7 @@ impl core::ops::Deref for At<'_> {
 }
 
 /// What is left of the operation's budget.
-fn left(since: u64, cx: &Cx<'_>) -> Budget {
+pub(crate) fn left(since: u64, cx: &Cx<'_>) -> Budget {
     let spent = cx.scratch.charged().saturating_sub(since);
     Budget::new(cx.settings.budget.saturating_sub(spent))
 }

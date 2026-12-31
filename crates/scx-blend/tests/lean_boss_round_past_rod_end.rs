@@ -1013,11 +1013,11 @@ fn a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls() {
                     scx_check::check(&got, cx, Scope::Full).unwrap()
                 });
                 let off = before - vol(&got);
-                // two strips more, no end walls
+                // one strip more, over the round's seam (row `PF12844`), no end walls
                 let faces = got.faces().count();
                 if !report.is_clean()
                     || report.class != Class::Solid
-                    || faces != body.faces().count() + 2
+                    || faces != body.faces().count() + 1
                     || (off - truth).abs() > 3e-4 * truth
                 {
                     failed.push(format!(

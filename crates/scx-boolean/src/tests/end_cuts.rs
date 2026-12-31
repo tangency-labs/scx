@@ -58,6 +58,7 @@ fn contact(mine: Member, theirs: Member) -> Contact {
         off_end: None,
         placed_by: None,
         closing: false,
+        by_section: false,
     }
 }
 

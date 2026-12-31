@@ -228,6 +228,7 @@ pub(super) fn rounded_in(x: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::rules::LoftRules;
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
@@ -273,7 +274,7 @@ mod tests {
     /// start, and the angle suggested there.
     fn asked(sections: &[Section], how: &Loft) -> (bool, Option<f64>) {
         let (doc, stop) = (Document::default(), Stop::new());
-        let to = Holds::default();
+        let to = Holds::by(LoftRules::as_saved());
         let plan =
             Plan::build(sections, how.ends, to, doc, &mut Budget::unlimited(), &stop).unwrap();
         let zone = doc.resolution().zone().mm();
@@ -304,7 +305,7 @@ mod tests {
             LoftEnd::Leave(Leave { angle, strength })
         };
         for (other, want) in [(LoftEnd::Free, None), (leave(0.0, 1.5), Some(0.0))] {
-            let how = Loft::new().with_ends(leave(80.0, 1.0), other);
+            let how = Loft::new(LoftRules::as_saved()).with_ends(leave(80.0, 1.0), other);
             let (mut clear, mut crossed) = (10.0, 18.0);
             assert!(asked(&sections(clear), &how).1.is_some_and(|a| a > 0.0));
             assert!(!asked(&sections(crossed), &how).0);
@@ -349,7 +350,7 @@ mod tests {
             angle: 80_f64.to_radians(),
             strength: 1.0,
         };
-        let how = Loft::new().with_ends(LoftEnd::Leave(leave), LoftEnd::Free);
+        let how = Loft::new(LoftRules::as_saved()).with_ends(LoftEnd::Leave(leave), LoftEnd::Free);
         let made = |limit: u64| {
             let mut cx = PlainCx::with_budget(limit);
             crate::loft::loft(&sections, &how, &mut cx.cx(&doc)).unwrap_err()

@@ -22,7 +22,9 @@
 use scx_brep::Brep;
 use scx_brep::op::Cx;
 use scx_make::RailFit;
-use scx_make::loft::{CurveSection, Loft as How, Section, SpaceEnds, loft_rails, loft_rails_space};
+use scx_make::loft::{
+    CurveSection, Loft as How, LoftRules, Section, SpaceEnds, loft_rails, loft_rails_space,
+};
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
@@ -148,7 +150,15 @@ pub fn build(l: &Railed, node: usize, cx: &mut Cx<'_>) -> Result<Brep, NotMade> 
                 .ok_or_else(|| named("refused", "lab_profile_degenerate"))?;
             sections.push(Section::new(f, segments));
         }
-        loft_rails(&sections, &How::new(), &rails, fit, tolerance, cx).map(|m| m.body)
+        loft_rails(
+            &sections,
+            &How::new(LoftRules::as_saved()),
+            &rails,
+            fit,
+            tolerance,
+            cx,
+        )
+        .map(|m| m.body)
     };
     made.map_err(|e| named(e.kind().name(), e.name()))
 }

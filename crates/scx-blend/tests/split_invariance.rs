@@ -1171,7 +1171,7 @@ fn a_foot_chamfered_by_a_radius_stands_where_the_ball_touches_the_plate_round() 
 /// leave: the rounds of 4 past the upright's 3, a tighter corner (row `PF7558`). The area is the
 /// volume's rate as every face moves in, `V` a cubic in the move. The pin's 23729.728536208 and
 /// 5043.442619 (the pin, probed with this suite's recipe at ba1011fe0d) are its patch's there,
-/// which is no ball's (docs/12 `pin-tight-corner-not-a-ball`).
+/// which was no ball's until its #42251.
 #[test]
 fn setback3_has_the_volume_and_the_area_the_balls_leave() {
     // the 40 x 30 x 20 box, its three sharp faces standing, moved in by `t`

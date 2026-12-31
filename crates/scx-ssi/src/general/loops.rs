@@ -1117,7 +1117,7 @@ impl<'s> Survey<'s> {
     ) -> Result<Vec<Plan>, SsiError> {
         // A caller's budget below the survey's own limit is the limit, so running out there is
         // the caller's.
-        let mut own = Budget::new(left.min(budget.remaining()));
+        let mut own = budget.part(left.min(budget.remaining()));
         let mut stands: Vec<Alone> = Vec::new();
         let capped = own.limit() == left;
         let mut out = Vec::new();

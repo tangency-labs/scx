@@ -156,7 +156,7 @@ fn a_stop_ends_the_gathering_of_pairs() {
 
 /// Of what is left at most half is taken, though a charge that failed counts as used in the half:
 /// of 10 units 5 for a question of 12 faces. No unit short of the whole question places a shell,
-/// and a stop is no spent budget.
+/// a half that ends early is counted, and a stop is no spent budget.
 #[test]
 fn the_asking_takes_no_more_than_its_half() {
     let doc = Document::default();
@@ -180,7 +180,12 @@ fn the_asking_takes_no_more_than_its_half() {
     for left in [0, 1, 10, 24, 100] {
         let mut budget = Budget::new(left + 7);
         budget.charge(7).unwrap();
-        let places = places(&body, &[shell; 2], &mut budget, &stop).unwrap();
+        let mut own = PlainCx::new();
+        let mut cx = own.cx_stopping(&doc, &stop);
+        let places = places(&body, &[shell; 2], &mut budget, &mut cx).unwrap();
+        if left <= 10 {
+            assert_eq!(cx.scratch.overruns(), 1, "{left}");
+        }
         assert!(
             places.iter().all(|p| matches!(p, Place::Untold(_, Open))),
             "{left}: {places:?}"
@@ -190,7 +195,13 @@ fn the_asking_takes_no_more_than_its_half() {
     }
     stop.set();
     let mut budget = Budget::new(10);
-    let stopped = places(&body, &[shell; 2], &mut budget, &stop);
+    let mut own = PlainCx::new();
+    let stopped = places(
+        &body,
+        &[shell; 2],
+        &mut budget,
+        &mut own.cx_stopping(&doc, &stop),
+    );
     assert!(matches!(stopped, Err(BuildError::Cancelled)));
     assert_eq!(budget.used(), 0);
 }

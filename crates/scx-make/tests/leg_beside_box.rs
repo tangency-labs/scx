@@ -15,7 +15,7 @@ use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Span, block, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -145,7 +145,9 @@ impl Part {
             let z = self.thick + s * self.high;
             Section::new(at(0.0, 0.0, z), ring(&self.level(s)))
         });
-        let leg = loft(&ends, &Loft::new(), cx).unwrap().body;
+        let leg = loft(&ends, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body;
         let body = boolean(&plate, &leg, BooleanOp::Union, cx).unwrap().body;
         let foot = at(self.cut[0], self.deep + d, self.thick - self.below);
         let past = [0.4 * self.deep, 0.25 * self.high];

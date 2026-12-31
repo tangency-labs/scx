@@ -45,7 +45,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, Entity, FaceId};
 use scx_check::{Class, Scope, Undecided};
 use scx_make::Span;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
@@ -139,7 +139,14 @@ fn twisted(f0: f64, fh: f64) -> (Brep, FaceId, [FaceId; 2]) {
             ],
         )
     };
-    let m = with_cx(|cx| loft(&[sec(0.0, f0), sec(20.0, fh)], &Loft::new(), cx)).unwrap();
+    let m = with_cx(|cx| {
+        loft(
+            &[sec(0.0, f0), sec(20.0, fh)],
+            &Loft::new(LoftRules::as_saved()),
+            cx,
+        )
+    })
+    .unwrap();
     let base = m.faces.start.unwrap();
     (m.body, base, [m.faces.walls[0], m.faces.walls[1]])
 }
@@ -229,7 +236,7 @@ fn a_side_edge_whose_fold_changes_sign_is_not_smooth() {
         let m = with_cx(|cx| {
             loft(
                 &[sec(0.0, f, 0.0), sec(2.0, -f, 2.0 * tan(lean))],
-                &Loft::new(),
+                &Loft::new(LoftRules::as_saved()),
                 cx,
             )
         })

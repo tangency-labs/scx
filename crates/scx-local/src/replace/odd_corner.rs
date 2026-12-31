@@ -608,7 +608,7 @@ fn all_within(
 
 impl Work<'_, '_> {
     /// Asks the stop and pays `units`, before they are worked.
-    fn pay(&mut self, units: usize) -> Result<(), LocalError> {
+    pub(super) fn pay(&mut self, units: usize) -> Result<(), LocalError> {
         self.stop.check().map_err(|_| LocalError::Stopped)?;
         let paid = self.budget.charge(units as u64);
         Ok(paid.map_err(SurfaceError::Exhausted)?)

@@ -829,6 +829,28 @@ pub(super) fn on_planes(
     Ok(Some(made))
 }
 
+/// [`NetsRead::back`] of `made` on `budget`. The report of what it gives says the work of putting the nets
+/// back and the `read` units that were spent before the edit, beside that of the edit.
+///
+/// # Errors
+///
+/// As [`NetsRead::back`].
+pub(crate) fn put_back<K>(
+    nets: &NetsRead,
+    made: Done<K>,
+    (budget, read): (&mut Budget, u64),
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<K>>, LocalError> {
+    let before = budget.used();
+    let back = nets.back(made, budget, cx);
+    let work = budget.used() - before;
+    cx.scratch.note_charged(work);
+    Ok(back?.map(|mut done| {
+        done.report = done.report.plus_work(read.saturating_add(work));
+        done
+    }))
+}
+
 /// [`past_flush`] for the face offset, where an end may have a chamfer that
 /// its pull uses up: on a cylinder, with the pull reaching its far end, the
 /// chamfer is taken out first (row PF7789), as the direct move does for any
@@ -1398,13 +1420,11 @@ pub(super) fn closed(
     let Some(closes) = super::vanish::all(&nets.body, faces, request, cx, &mut budget)? else {
         return Ok(None);
     };
+    let read = budget.used();
     let made = cx.metered(&mut budget, |cx| {
         super::construct(&nets.body, faces, request, Some(&closes), cx)
     })?;
-    let before = budget.used();
-    let back = nets.back(made, &mut budget, cx);
-    cx.scratch.note_charged(budget.used() - before);
-    back.map_err(OffsetError::of_move)
+    put_back(&nets, made, (&mut budget, read), cx).map_err(OffsetError::of_move)
 }
 
 /// Whether `asks` is every face of `body`, and those are two or more pieces of one torus, sphere or net.

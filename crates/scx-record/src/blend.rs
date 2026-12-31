@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 use scx_num::Length;
-use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
@@ -513,16 +513,9 @@ fn take_stand_in<R: Source>(r: &mut R, surface: &Surface) -> Result<StandIn, Rea
         |l: Length| Accuracy::new(l).ok_or_else(|| ReadError::new(at, ReadCause::BadAccuracy));
     let within = accuracy(Length::from_mm(r.f64()?))?;
     let allowed = accuracy(r.resolution().approx())?;
-    StandIn::proved(
-        surface,
-        claimed,
-        over,
-        within,
-        allowed,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .map_err(|e| ReadError::new(at_claim, ReadCause::StandIn(Box::new(e))))
+    let (budget, stop) = r.work();
+    StandIn::proved(surface, claimed, over, within, allowed, budget, stop)
+        .map_err(|e| ReadError::new(at_claim, ReadCause::StandIn(Box::new(e))))
 }
 
 /// Refuses to write a support used where what it stands for was not proved
@@ -878,7 +871,7 @@ fn take_law<R: Source>(r: &mut R, round: LawRound) -> Result<Law, ReadError> {
     let at = r.at();
     let (origin, scale) = (r.f64()?, r.f64()?);
     let n = r.count()?;
-    let mut values = Vec::with_capacity(n);
+    let mut values = Vec::with_capacity(n.min(crate::wire::ROOM));
     for _ in 0..n {
         values.push(r.f64()?);
     }
@@ -1396,8 +1389,8 @@ fn take_parts<R: Source>(
 }
 
 /// The blend's face of format versions 1 and 2, which stored no net: the blend, the run, the
-/// tolerance and the fit, then the placing. Its net is built again (no budget: the record
-/// was built once within one). That is the face written where its net was built in one
+/// tolerance and the fit, then the placing. Its net is built again, within the reader's budget
+/// ([`Source::work`]). That is the face written where its net was built in one
 /// certified run; a net sampled, closed at a tangent end, joined or widened reads back as
 /// another one or is refused, which is why version 3 stores it.
 pub(crate) fn take_rebuilt<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
@@ -1425,11 +1418,17 @@ pub(crate) fn take_rebuilt<R: Source>(r: &mut R, at: usize) -> Result<Surface, R
             ));
         }
     };
-    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let net = blend
-        .to_nurbs(along, tolerance, fit, &mut budget, &stop)
-        .map_err(net_refused(at))?;
-    face(net, &place, flip, at)
+    let (budget, stop) = r.work();
+    let net = match blend.to_nurbs(along, tolerance, fit, budget, stop) {
+        Err(e) if e.kind() == ErrorKind::Cancelled => return Err(net_refused(at)(e)),
+        net => net,
+    };
+    // A net the budget ran out in is built all the same, with the spans it left out unproved: not
+    // the face written. One it could not build after that says the budget too, not a damaged record.
+    budget
+        .charge(0)
+        .map_err(|e| net_refused(at)(NetError::Exhausted(e)))?;
+    face(net.map_err(net_refused(at))?, &place, flip, at)
 }
 
 fn face(net: BlendNet, place: &Affine, flip: [bool; 2], at: usize) -> Result<Surface, ReadError> {

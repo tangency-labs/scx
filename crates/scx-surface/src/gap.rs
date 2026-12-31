@@ -484,7 +484,7 @@ pub enum GapError {
         why: Short,
     },
     /// The range is not finite, or the geometry over it cannot be enclosed (a value
-    /// overflows).
+    /// overflows, or two brackets of one gap do not meet).
     NotFinite,
     /// The aim's value is not finite, or not above zero (a width) or negative (an
     /// allowance).
@@ -1864,7 +1864,38 @@ enum Kind {
     Torus {
         major: f64,
         minor: f64,
+        /// Whether the tube is read by both bounds ([`by_both`]), not by `far` alone.
+        both: bool,
     },
+}
+
+/// The work past its first points for which a curve's gap from a thin torus is searched by `far`
+/// alone ([`curve_surface_gap_then`]): a Boolean records these brackets, and with other ones it
+/// refused rounds at the foot of a post that it builds.
+///
+/// perf: a search that `far` alone does not end within it is started again, and has then paid
+/// for this work and its first points twice.
+const FAR_FIRST: u64 = 1280;
+
+/// The share of a torus's major radius up to which its tube is thin: only a thin tube is searched
+/// again by both bounds. A measured choice: on a tube of a fifteenth `near` saves little more than
+/// the first search costs.
+const THIN: f64 = 0.0625;
+
+/// The square of the distance from the middle of a torus's tube: what `far`, `q - 2 R rho + R^2`,
+/// and `near`, `(rho - R)^2 + z^2`, both allow. `far` subtracts numbers near `R^2`, which hides a
+/// thin tube until the pieces are very short. `near` is loose on a circle about the ring's centre
+/// with `rho > R`, where `q` is constant. Their meet is no wider than `far` but for the rounding
+/// of `R^2`, which is enclosed here.
+fn by_both(l: &Loc, rho: &Jet2, major: f64) -> Jet2 {
+    let across = *rho - Jet2::lift(major);
+    let near = across * across + l.z * l.z;
+    let far = l.q - rho.scale(2.0 * major) + Jet2::lift_ivl(sq(Ivl::from(major)));
+    Jet2::new(
+        near.f.narrowed(far.f),
+        near.d1.narrowed(far.d1),
+        near.d2.narrowed(far.d2),
+    )
 }
 
 /// A distance as the kind gives it.
@@ -1881,9 +1912,13 @@ impl Kind {
         match self {
             Self::Plane => Dist::Exact(l.z),
             Self::Sphere { r } | Self::Cylinder { r } => Dist::Exact(l.rr.sqrt() - Jet2::lift(r)),
-            Self::Torus { major, minor } => {
+            Self::Torus { major, minor, both } => {
                 let rho = l.rr.sqrt();
-                let tube = l.q - rho.scale(2.0 * major) + Jet2::lift(major * major);
+                let tube = if both {
+                    by_both(l, &rho, major)
+                } else {
+                    l.q - rho.scale(2.0 * major) + Jet2::lift(major * major)
+                };
                 Dist::Exact(tube.sqrt() - Jet2::lift(minor))
             }
             Self::Cone { r, k } => {
@@ -1907,7 +1942,7 @@ impl Kind {
     /// and `| |along| - sign along |` is twice the part on the other side. `None` for other
     /// kinds and for curves with no plane.
     fn planar(self, l: &Loc, sign: f64) -> Option<(Jet2, f64)> {
-        let (Self::Torus { major, minor }, Some(p)) = (self, l.plane) else {
+        let (Self::Torus { major, minor, .. }, Some(p)) = (self, l.plane) else {
             return None;
         };
         let rho = p.along.scale(sign);
@@ -2201,6 +2236,7 @@ fn kind_of(s: &Surface) -> Option<(Kind, Axes)> {
             Kind::Torus {
                 major: k.major().mm(),
                 minor: k.minor().mm(),
+                both: false,
             },
             k.axes(),
         ),
@@ -2243,9 +2279,16 @@ pub fn curve_surface_gap(
 /// is searched as [`curve_surface_gap`] searches it, and `then` afresh. The first bracket,
 /// and the second where asked.
 ///
+/// A thin torus ([`THIN`]) is searched twice where the first search, past its first points, does
+/// not end within [`FAR_FIRST`] units: then it is given up and the gap searched afresh by both
+/// of the tube's bounds ([`by_both`]), for both brackets. Both searches are charged. A budget
+/// that does not cover two such searches is spent on the first alone. `carry_on` may be asked in
+/// each search, of a bracket of its own: it answers the same for the same bracket.
+///
 /// # Errors
 ///
-/// As [`curve_surface_gap`], for either aim.
+/// As [`curve_surface_gap`], for either aim. [`GapError::NotFinite`] too where a thin torus's two
+/// searches both end short with brackets that do not meet: one gap is in both.
 #[allow(clippy::too_many_arguments)]
 pub fn curve_surface_gap_then(
     curve: &Curve,
@@ -2363,12 +2406,77 @@ pub fn curve_surface_gap_then(
         None => (curve, axes),
     };
     let about = About::new(kind, &axes);
-    let src = Source::new(curve, kind, about);
-    let alt = src
-        .cancels(kind, lo + (hi - lo) / 2.0, first.asks().min(then.asks()))
-        .then_some(Source::Jet { curve, about });
-    let field = ToSurface { src, alt, kind };
-    staged(field, &cuts, (first, then, carry_on), 0.0, budget, stop)
+    // Whether the curve's jet goes with its series is decided once, by `far`.
+    let jet = Source::new(curve, kind, about).cancels(
+        kind,
+        lo + (hi - lo) / 2.0,
+        first.asks().min(then.asks()),
+    );
+    let field = |kind: Kind| ToSurface {
+        src: Source::new(curve, kind, about),
+        alt: jet.then_some(Source::Jet { curve, about }),
+        kind,
+    };
+    // A search reads every cut before it cuts a piece.
+    let share = FAR_FIRST.saturating_add(u64::try_from(cuts.len()).unwrap_or(u64::MAX));
+    let thin = match kind {
+        Kind::Torus { major, minor, .. } if minor <= THIN * major => Some((major, minor)),
+        _ => None,
+    };
+    let (Some((major, minor)), true) = (thin, budget.remaining() / 2 >= share) else {
+        return staged(
+            field(kind),
+            &cuts,
+            (first, then, carry_on),
+            0.0,
+            budget,
+            stop,
+        );
+    };
+    // By `far` alone on a share of the budget: a search that ends within it is the answer.
+    let mut own = Budget::new(share);
+    let got = staged(
+        field(kind),
+        &cuts,
+        (first, then, &carry_on),
+        0.0,
+        &mut own,
+        stop,
+    );
+    budget.record(own.used().min(share));
+    let Err(GapError::Undecided {
+        reached: by_far,
+        why: Short::Exhausted(_),
+    }) = got
+    else {
+        return got;
+    };
+    let both = Kind::Torus {
+        major,
+        minor,
+        both: true,
+    };
+    staged(
+        field(both),
+        &cuts,
+        (first, then, carry_on),
+        0.0,
+        budget,
+        stop,
+    )
+    .map_err(|e| match e {
+        // Each holds the gap, so they meet.
+        GapError::Undecided { reached, why } => {
+            let upper = reached.upper.min(by_far.upper);
+            let lower = reached.lower.max(by_far.lower);
+            if lower > upper {
+                return GapError::NotFinite;
+            }
+            let reached = Bracket { lower, upper };
+            GapError::Undecided { reached, why }
+        }
+        e => e,
+    })
 }
 
 /// A polynomial spline and the surface's origin `o`, both moved by the same vector: along each
@@ -2906,7 +3014,9 @@ fn off_kind(kind: Kind, q2: Ivl, z: Ivl) -> Option<Ivl> {
         Kind::Plane => None,
         Kind::Cylinder { r } => Some(less(q2, r)),
         Kind::Sphere { r } => Some(less(q2 + z.square(), r)),
-        Kind::Torus { major, minor } => Some(less(less(q2, major).square() + z.square(), minor)),
+        Kind::Torus { major, minor, .. } => {
+            Some(less(less(q2, major).square() + z.square(), minor))
+        }
         Kind::Cone { r, k } => {
             let (past, k) = (less(q2, r), Ivl::from(k));
             let turn = k.square() + Ivl::from(1.0);

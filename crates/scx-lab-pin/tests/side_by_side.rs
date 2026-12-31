@@ -78,16 +78,13 @@ fn crossed_cylinders_rounded_differ_only_by_the_round_faces_kind() {
     assert!(matches!(s.pin.read, Some(Read::Opened(_))));
 }
 
-/// The sphere's seam near the box's corner: scx builds the round, the pin refuses it at the
-/// round (node 3) with `NoRoomBecause`.
+/// The sphere's seam 30 degrees round from the box's face: scx builds the round, the pin refuses
+/// it at the round (node 3) with `NoRoomBecause`.
 #[test]
-fn seam_near_the_corner_is_built_by_scx_alone() {
+fn a_seam_at_30_degrees_is_built_by_scx_alone() {
     let s = case(
         "sphere_box",
-        &[
-            ("angle", Value::Num(329.03624346792645)),
-            ("blend", text("round")),
-        ],
+        &[("angle", Value::Num(30.0)), ("blend", text("round"))],
     );
     assert_eq!(s.standing, Standing::ScxOnly, "{}", s.json(false).line());
     let n = s.pin.not_made.as_ref().unwrap();

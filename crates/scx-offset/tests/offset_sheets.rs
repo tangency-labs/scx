@@ -544,6 +544,44 @@ fn a_revolved_offset_fits_its_edges() {
     );
 }
 
+/// The same faces offset on every budget up to the first that is enough: each below it says that it ran out, in
+/// the images of the edges too, on the definition and on the net of a revolution, and none that an edge has none.
+#[test]
+fn a_sheet_offset_short_of_budget_says_so() {
+    for across in [true, false] {
+        let s = nurbs_quarter(across);
+        let Surface::Nurbs(n) = &s else {
+            unreachable!()
+        };
+        let (doc, uv) = (Document::default(), scx_make::Bound::Box(n.domain()));
+        let made = scx_make::face(&s, &uv, &mut PlainCx::new().cx(&doc)).unwrap();
+        let (mut limit, mut wrong) = (0, Vec::new());
+        let out = loop {
+            let settings = Settings::new().with_budget(limit);
+            match granted(&made.body, &[(made.faces, 1.0)], settings) {
+                Ok(out) => break out,
+                Err(e) if e.kind() == ErrorKind::Exhausted => {}
+                Err(e) => wrong.push((limit, e)),
+            }
+            limit += 1 + limit / 200;
+            assert!(limit < 1_000_000);
+        };
+        let (first, last) = (wrong.first(), wrong.last());
+        assert!(
+            wrong.is_empty(),
+            "{across}: {} below {limit}, {first:?} to {last:?}",
+            wrong.len()
+        );
+        assert!(limit > 20, "{limit}");
+        let ample = run(&made.body, &[(made.faces, 1.0)]).unwrap();
+        let (got, want) = (area_of(&out.done.body), area_of(&ample.done.body));
+        assert_eq!(got.to_bits(), want.to_bits(), "{across}: {got} {want}");
+        let r = if across { 4.0 } else { 6.0 };
+        let source = area_of(&made.body);
+        assert!(rel(got, source * r / 5.0) < 1e-6, "{across}: {got}");
+    }
+}
+
 // ------------------------------------------------------- certified_offset_net
 
 /// A radius-5 NURBS cylinder over its whole domain, its `u` along the axis and its turn raised

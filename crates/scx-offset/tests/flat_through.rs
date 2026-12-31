@@ -441,7 +441,7 @@ fn no_offset_reports_more_work_than_its_limit() {
     // (the pick, the cap, 4 uses of 2 faces each, and 5 faces). Past a bore a Boolean that keeps
     // one side of a cut is made, which looks through its sections for a ring's strip: one unit for
     // up to 64 looks (PF9842). It also looks through them for a strip beside a corner: one unit for up to 64
-    // looks (PF12521).
+    // looks (PF12521). It reads both for the circles a ball crosses a wall in, one unit each (PF12791).
     // Each move also checks the flat rim: one pick, one cap and four edges.
     // An offset looks for rounds that rest on an edge along the floor, 5 units: the pick and its 4 uses,
     // and past its uses for one a hole parts from it, 4.
@@ -475,10 +475,10 @@ fn no_offset_reports_more_work_than_its_limit() {
     // edges, and the 3 at its first corner, where the walls grow with it and the look ends. That is 42. Past or over
     // a bore it is 12, and 13 for the pocket, as the bore's wall is among the last faces.
     let pinned = [
-        ("slot past a bore", "offset", 1606, 0),
-        ("slot past a bore", "move", 2009, 0),
-        ("pocket past a bore", "offset", 1302, 12),
-        ("pocket past a bore", "move", 1600, 0),
+        ("slot past a bore", "offset", 1608, 0),
+        ("slot past a bore", "move", 2011, 0),
+        ("pocket past a bore", "offset", 1304, 12),
+        ("pocket past a bore", "move", 1602, 0),
         ("slot over a bore", "offset", 1392, 0),
         ("slot over a bore", "move", 1455, 0),
         ("slot", "offset", 1030, 0),
@@ -489,13 +489,16 @@ fn no_offset_reports_more_work_than_its_limit() {
     // uses each. Every inward offset and move checks for an existing split,
     // and reads the rim once before for what counts as one wall.
     // A bore excludes the planar join.
+    // The look for rounds in an S beside the flat (#3771) is a unit for each of its four edges, and for a
+    // move the pick and those edges once more.
     let pinned = pinned.map(|(name, entry, work, extra)| {
         let shelf = match (name, entry) {
             ("pocket past a bore", "move") => 8 + 16 + 4,
             ("slot", "offset") | (_, "move") => 8 + 24 + 4,
             _ => 8,
         };
-        (name, entry, work + shelf, extra)
+        let look = if entry == "move" { 9 } else { 4 };
+        (name, entry, work + shelf + look, extra)
     });
     assert_eq!(costs, pinned);
 }

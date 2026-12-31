@@ -6,7 +6,7 @@ use core::f64::consts::PI;
 
 use scx_brep::op::PlainCx;
 use scx_make::RailFit;
-use scx_make::loft::{Loft, Section, loft_rails, loft_rails_to_point};
+use scx_make::loft::{Loft, LoftRules, Section, loft_rails, loft_rails_to_point};
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length};
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -83,7 +83,7 @@ fn two_rails_carry_the_sections_between_them() {
     for (fit, want) in [(RailFit::Stretch, 10.0 * iw), (RailFit::Scale, iw2)] {
         let m = loft_rails(
             &sections,
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             &[left.clone(), right.clone()],
             fit,
             tol(1e-3),

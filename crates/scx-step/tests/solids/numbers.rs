@@ -1,6 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The numbers of solids by construction and of the bodies beside them, which what was saved of a
-//! file names them by: a kind of body that came to be read later changes none of the others.
+//! file names them by. By the rule of 0.8.0 a kind of body that came to be read later changes none
+//! of the others; by the file's lists each has its place there.
+
+use scx_step::Numbering;
 
 use super::*;
 
@@ -27,6 +30,24 @@ const TREE: &str = "#500=CSG_SOLID('tree',#501);\n#501=BLOCK('',#30,1.,2.,3.);\n
 /// Bodies, by name or entity, each with a number.
 type Numbered<T> = Vec<(T, usize)>;
 
+/// The import of `text` by the numbers of 0.8.0, whose rule these tests are of, after it is seen
+/// that by the file's lists each body has its place in `listed`.
+#[track_caller]
+fn as_0_8(text: &str, listed: &[u64]) -> Import {
+    let now = read(text);
+    let all: Vec<_> = now.built.iter().map(|b| (b.entity, b.number)).collect();
+    let want: Vec<_> = listed.iter().copied().zip(0..).collect();
+    assert_eq!(all, want);
+    let old = ReadOptions::default().numbering_by(Numbering::V0_8);
+    run(|cx| import(&exchange(text), &old, cx)).unwrap()
+}
+
+/// The entities `items` names, in its order.
+fn ids(items: &str) -> Vec<u64> {
+    let each = items.split(',').map(|i| i.trim_start_matches('#').parse());
+    each.collect::<Result<_, _>>().unwrap()
+}
+
 /// The bodies of `got` with their numbers, and the bodies placed by the numbers of the places.
 fn numbers(got: &Import) -> (Numbered<&str>, Numbered<u64>) {
     let bodies = got.built.iter().map(|b| (&b.name[..], b.number)).collect();
@@ -43,11 +64,14 @@ fn numbers(got: &Import) -> (Numbered<&str>, Numbered<u64>) {
 fn a_face_based_surface_model_keeps_its_numbers() {
     let records = format!("{}{BLOCK}{SHEET}", PLAIN.records());
     for items in ["#40,#200", "#200,#40"] {
-        let alone = read(&part(Unit::Mm, items, &records));
+        let alone = as_0_8(&part(Unit::Mm, items, &records), &ids(items));
         let (bodies, placed) = numbers(&alone);
         assert_eq!(bodies, [("sheet", 0), ("block", 1)], "{items}");
         assert_eq!(placed, [(200, 0), (40, 1)], "{items}");
-        let twice = read(&part(Unit::Mm, items, &format!("{records}{TWICE}")));
+        let twice = as_0_8(
+            &part(Unit::Mm, items, &format!("{records}{TWICE}")),
+            &ids(items),
+        );
         let (bodies, placed) = numbers(&twice);
         assert_eq!(bodies, [("sheet", 0), ("block", 1)], "{items}");
         assert_eq!(placed, [(200, 0), (200, 1), (40, 2), (40, 3)], "{items}");
@@ -66,7 +90,7 @@ fn a_face_based_surface_model_of_an_alternative_keeps_its_numbers() {
 #404=NAME_ATTRIBUTE('alternative shape representation',#403);",
         PLAIN.records()
     );
-    let got = read(&part(Unit::Mm, "#40,#200", &records));
+    let got = as_0_8(&part(Unit::Mm, "#40,#200", &records), &[40, 200, 401, 300]);
     let (bodies, placed) = numbers(&got);
     let names = [("sheet", 0), ("sheet", 1), ("block", 2), ("other", 3)];
     assert_eq!(bodies, names);
@@ -80,7 +104,7 @@ fn a_tree_is_numbered_last() {
     let records = format!("{}{BLOCK}{SHEET}{TREE}", PLAIN.records());
     for items in ["#500,#40,#200", "#40,#500,#200", "#200,#40,#500"] {
         let twice = format!("{records}{TWICE}");
-        let got = read(&part(Unit::Mm, items, &twice));
+        let got = as_0_8(&part(Unit::Mm, items, &twice), &ids(items));
         let (bodies, placed) = numbers(&got);
         assert_eq!(bodies, [("sheet", 0), ("block", 1), ("tree", 2)], "{items}");
         let places = [(200, 0), (200, 1), (40, 2), (40, 3), (500, 4), (500, 5)];
@@ -98,7 +122,10 @@ fn a_tree_with_an_operation_is_numbered_after_those_without() {
 #602=SPHERE('',1.,#32);
 ";
     let records = format!("{}{BLOCK}{SHEET}{TREE}{operation}", PLAIN.records());
-    let got = read(&part(Unit::Mm, "#600,#500,#40,#200", &records));
+    let got = as_0_8(
+        &part(Unit::Mm, "#600,#500,#40,#200", &records),
+        &[600, 500, 40, 200],
+    );
     let (bodies, placed) = numbers(&got);
     let names = [("sheet", 0), ("block", 1), ("tree", 2), ("cut", 3)];
     assert_eq!(bodies, names);
@@ -114,14 +141,14 @@ fn a_copy_is_numbered_last() {
 ";
     let records = format!("{}{BLOCK}{SHEET}{TREE}{copy}{TWICE}", PLAIN.records());
     for items in ["#700,#500,#40,#200", "#200,#40,#700,#500"] {
-        let got = read(&part(Unit::Mm, items, &records));
+        let got = as_0_8(&part(Unit::Mm, items, &records), &ids(items));
         let (bodies, placed) = numbers(&got);
         let names = [("sheet", 0), ("block", 1), ("tree", 2), ("copy", 3)];
         assert_eq!(bodies, names, "{items}");
         let ids: Vec<_> = placed.iter().map(|(body, _)| *body).collect();
         assert_eq!(ids, [200, 200, 40, 40, 500, 500, 700, 700], "{items}");
     }
-    let got = read(&part(Unit::Mm, "#700,#200", &records));
+    let got = as_0_8(&part(Unit::Mm, "#700,#200", &records), &[700, 200]);
     assert_eq!(numbers(&got).0, [("sheet", 0), ("copy", 1)]);
 }
 
@@ -149,7 +176,7 @@ fn a_disc_is_numbered_last() {
             &["cut disc", "copied disc", "disc"],
         ),
     ] {
-        let got = read(&part(Unit::Mm, items, &records));
+        let got = as_0_8(&part(Unit::Mm, items, &records), &ids(items));
         let (bodies, _) = numbers(&got);
         let (old, new) = bodies.split_at(first.len());
         assert_eq!(old, first, "{items}");

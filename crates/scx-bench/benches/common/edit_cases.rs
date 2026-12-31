@@ -23,7 +23,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use scx_brep::{Entity, EntityKind, FaceId};
 use scx_local::{Motion, delete_faces, draft_faces, move_faces};
-use scx_make::loft::{Loft, Section, Spiral, loft, loft_hull, loft_rails, loft_spirals};
+use scx_make::loft::{Loft, LoftRules, Section, Spiral, loft, loft_hull, loft_rails, loft_spirals};
 use scx_make::{Path, PathFrame, Piece, RailFit, Screw, screw, sweep};
 use scx_num::frame::{Frame as NFrame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -1300,9 +1300,13 @@ fn duct_elbow(doc: Document) -> Result<Brep, String> {
 }
 
 fn loft_two(a: Section, b: Section, doc: Document) -> Result<Brep, String> {
-    loft(&[a, b], &Loft::new(), &mut PlainCx::new().cx(&doc))
-        .map(|m| m.body)
-        .map_err(|e| deep_name(&e))
+    loft(
+        &[a, b],
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map(|m| m.body)
+    .map_err(|e| deep_name(&e))
 }
 
 /// The convex hull of two convex sections on parallel planes: a sheet-metal transition
@@ -1500,7 +1504,7 @@ fn pinched_slab(doc: Document) -> Result<Brep, String> {
             Section::new(level_z(0.0)?, rect(12.0, 3.2)),
             Section::new(level_z(24.0)?, rect(3.0, 12.2)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &rails,
         RailFit::Scale,
         tol,
@@ -1539,7 +1543,7 @@ fn spiral_loft(base: &[Pt2], h: f64, turn: f64, scale: f64, doc: Document) -> Re
             Section::new(level_z(0.0)?, segs(base)),
             Section::new(level_z(h)?, segs(&top)),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &spirals,
         RailFit::Scale,
         tol,

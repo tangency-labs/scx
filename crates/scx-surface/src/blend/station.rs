@@ -30,6 +30,7 @@ use crate::{Surface, SurfaceError};
 
 mod chord;
 mod cover;
+pub(super) mod radius;
 
 use cover::WALKED;
 

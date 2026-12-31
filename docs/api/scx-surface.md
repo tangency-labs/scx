@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4).
 
-**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1819 (1819 with a doc comment)
+**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1828 (1828 with a doc comment)
 
 ### Entry-point functions
 
@@ -1239,6 +1239,8 @@
 | `Blend::section_near` | `fn section_near(&self, station: &FeetNear, memo: &mut SectionMemo) -> Result<SectionCurve, SectionError>` | [section.rs](../../crates/scx-surface/src/blend/section.rs) | `Blend::section_at` at feet Newton left unproved (`Blend::feet_from`): the same curve from the same values, for a caller that samples (the pin's sampled fit solves its stations in `f64` and proves none, row `PF3856`). |
 | `Blend::chord_crosses` | `fn chord_crosses(&self, t: f64, uv: [Point2; 2], tol: f64, budget: &mut Budget, stop: &Stop) -> Result<Option<ChordCrossing>, ChordError>` | [chord.rs](../../crates/scx-surface/src/blend/station/chord.rs) | The first section the chord is not clear of short of its foot, of the station at `t` with its feet at `uv`, by its support and which side of the seam it is on; `None` where the chord stays inside both, and for every size but a chamfer held from the edge. |
 | `Blend::touched` | `fn touched(&self, t: f64, uv: [Point2; 2], tol: f64) -> Option<usize>` | [chord.rs](../../crates/scx-surface/src/blend/station/chord.rs) | The support whose face the chord touches at its foot where the wedge limits the station at `t`, its feet at `uv`, on a link that narrows (`Blend::narrowing_to`); `None` where it touches neither. |
+| `Blend::radius_band` | `fn radius_band(&self, t: f64, seed: [Point2; 2], radii: Ivl) -> Option<RadiusBand<'_>>` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | Prove a single branch through `Self::station_from` at `t`, for every radius in `radii` (mm), including this blend's own. The caller can then solve just this station as the radius changes. |
+| `Blend::radius_band_over` | `fn radius_band_over(&self, ts: Ivl, seed: [Point2; 2], radii: Ivl) -> Option<RadiusBand<'_>>` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | Prove the same branch over both spine parameter and radius. |
 | `scx_surface::blend::BlendNet` | `struct BlendNet` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | A blend's net over a run of spine parameters, with its spans' certificates (module docs). |
 | `BlendNet::from_parts` | `fn from_parts(parts: NetParts) -> Result<Self, NetError>` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | The net of `parts`, for a record's reader: the same net, to the bit, as the one the parts were read from. |
 | `BlendNet::blend` | `const fn blend(&self) -> &Blend` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | The blend. |
@@ -1361,6 +1363,13 @@
 | `scx_surface::blend::Piece` | `struct Piece` | [spine.rs](../../crates/scx-surface/src/blend/spine.rs) | A piece past a joint: its curve read at `u = at + scale (t - joint)`. |
 | `Piece::u` | `fn u(&self, t: f64) -> f64` | [spine.rs](../../crates/scx-surface/src/blend/spine.rs) | The piece's own parameter at spine parameter `t`. |
 | `Piece::t` | `fn t(&self, u: f64) -> f64` | [spine.rs](../../crates/scx-surface/src/blend/spine.rs) | The spine parameter at the piece's own parameter `u`. |
+| `scx_surface::blend::RadiusBand` | `struct RadiusBand<'a>` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | One branch over closed intervals of spine parameters and constant radii. |
+| `RadiusBand::at` | `fn at(&self, radius: Length) -> Option<Station>` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | A station at the midpoint of the parameter interval at this radius on the anchor's branch, with its own outward-rounded error bound. |
+| `RadiusBand::at_parameter` | `fn at_parameter(&self, t: f64, radius: Length) -> Option<Station>` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | As `Self::at`, at a chosen parameter inside the proved interval. A returned point belongs to the branch through the anchor, even if a separate solve from a different seed would pick another root. |
+| `RadiusBand::rail_knots` | `fn rail_knots(self) -> Option<RadiusKnots<'a>>` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | Prove a common fourth-order bound for both rails. |
+| `scx_surface::blend::RadiusKnots` | `struct RadiusKnots<'a>` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | Shared fourth-order bounds for the knots of a proved family. |
+| `RadiusKnots::at_parameter` | `fn at_parameter(&self, t: f64, radius: Length) -> Option<super::super::RailKnot>` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | Prove the station and tangent at this radius from above. The fourth coefficient bounds cover every knot of the prepared family. |
+| `RadiusKnots::span` | `fn span(&self, sub: Ivl, radius: Length) -> Option<super::super::RailSpan>` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | Prove both rail cubics over a subinterval. |
 | `scx_surface::blend::RailJoint` | `struct RailJoint` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | A rail crossing a `KnotLine` as two blends joined at one station (the pin's sided station at a `C0` knot, research 80 `BL45c` decision 3): the near blend, whose crossed support is the piece the march comes from, and the far blend, on the piece it goes on to; each piece's polynomial continued past the line, so neither sees it. |
 | `scx_surface::blend::RailKnot` | `struct RailKnot` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | A rail's end at one station: the station, the feet's parameters and their derivative along `t` as stored, both enclosed, and the fourth coefficient's size there (the step rule reads it). |
 | `RailKnot::station` | `const fn station(&self) -> Option<&Station>` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | The proved station, where the knot was solved at one; `None` for a sampled trace's knot solved by Newton alone (`Blend::rail_knot_sampled_from`): its station, where one is needed, is `Blend::knot_station`. |
@@ -2193,6 +2202,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_surface::blend::PartsCause` | `PartsCause` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::blend::Past` | `Past` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::blend::Piece` | `Piece` | [spine.rs](../../crates/scx-surface/src/blend/spine.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
+| `scx_surface::blend::RadiusBand` | `RadiusBand` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
+| `scx_surface::blend::RadiusKnots` | `RadiusKnots` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::blend::RailError` | `RailError` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::blend::RailJoint` | `RailJoint` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::blend::RailKnot` | `RailKnot` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |

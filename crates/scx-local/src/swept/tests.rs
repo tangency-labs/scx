@@ -524,7 +524,7 @@ fn the_walls_near_a_space_are_read_on_one_grant() {
 fn many_sided(n: u32, cx: &mut Cx<'_>) -> (Brep, FaceId) {
     let corner = |i: u32| {
         let a = f64::from(i % n) * core::f64::consts::TAU / f64::from(n);
-        Point2::new(20.0 * scx_num::fmath::cos(a), 20.0 * scx_num::fmath::sin(a))
+        Point2::new(20.0 * fmath::cos(a), 20.0 * fmath::sin(a))
     };
     let sides = (0..n)
         .map(|i| Segment::line(corner(i), corner(i + 1)))
@@ -817,4 +817,142 @@ fn long(cx: &mut Cx<'_>) -> (Brep, FaceId) {
     let top = |f: &Face<'_>| f.uses().all(|u| u.start().point().z > -1.0);
     let top = body.faces().find(top).unwrap().id();
     (body, top)
+}
+
+/// What `read` costs. On that grant it is done; on every shorter one it runs out, and a stop set when it begins
+/// or on its way ends it, each as itself.
+fn all_paid<T: std::fmt::Debug>(read: impl Fn(&mut Meter<'_>) -> Result<T, LocalError>) -> u64 {
+    let run = |grant: u64, stop_after: Option<u64>| {
+        let (mut budget, stop) = (Budget::new(grant), Stop::new());
+        let mut meter = Meter::new(&mut budget, &stop);
+        meter.stop_after = stop_after;
+        let kind = read(&mut meter).map(drop).map_err(|e| e.kind());
+        (kind, budget.used())
+    };
+    let (made, all) = run(u64::MAX, None);
+    assert_eq!(made, Ok(()));
+    assert_eq!(run(all, None), (Ok(()), all));
+    for grant in (0..all).step_by(1 + all as usize / 40).chain([all - 1]) {
+        assert_eq!(
+            run(grant, None).0,
+            Err(ErrorKind::Exhausted),
+            "{grant} of {all}"
+        );
+    }
+    for after in [0, all / 3, all / 2] {
+        let (made, used) = run(u64::MAX, Some(after));
+        assert_eq!(made, Err(ErrorKind::Cancelled), "{after} of {all}");
+        assert!(after <= used && used < all, "{after}: {used} of {all}");
+    }
+    all
+}
+
+/// A plate 10 high with `n` three-sided holes through it, and its top.
+fn drilled(n: u32, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+    let ring = |at: &[[f64; 2]]| {
+        let at: Vec<Point2> = at.iter().map(|q| Point2::new(q[0], q[1])).collect();
+        (0..at.len())
+            .map(|i| Segment::line(at[i], at[(i + 1) % at.len()]))
+            .collect::<Vec<_>>()
+    };
+    let long = 3.0 * f64::from(n) + 1.0;
+    let holes = (0..n)
+        .map(|i| {
+            let x = 3.0 * f64::from(i) + 1.0;
+            ring(&[[x, 1.0], [x, 3.0], [x + 2.0, 1.0]])
+        })
+        .collect();
+    let outline = ring(&[[0.0, 0.0], [long, 0.0], [long, 4.0], [0.0, 4.0]]);
+    let region = Region::new(outline, holes, cx.doc.resolution()).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+    let body = scx_make::extrude(&region, &Frame::WORLD, span, cx)
+        .unwrap()
+        .body;
+    let top = body
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().z > 5.0))
+        .unwrap()
+        .id();
+    (body, top)
+}
+
+/// The walls round a top and their feet are read on the caller's grant, and what is read of the top is read
+/// once, however many of its walls are gone: four times the sides, or the holes, cost four times as much.
+#[test]
+fn the_walls_and_feet_round_a_top_are_paid_for_and_read_once() {
+    let doc = scx_brep::Document::default();
+    let mut own = PlainCx::new();
+    for (holes, z) in [(false, 4.0), (false, -3.0), (true, 4.0), (true, -3.0)] {
+        let costs = [16, 64].map(|n| {
+            let cx = &mut own.cx(&doc);
+            let (body, top) = if holes {
+                drilled(n, cx)
+            } else {
+                many_sided(n, cx)
+            };
+            let (to, under) = (Surface::Plane(level(z)), z < 0.0);
+            let with = [(top, to.clone())];
+            let moves = BTreeMap::from([(top, (&to, false))]);
+            let gone: Vec<FaceId> = beside(&body, top).into_iter().collect();
+
+            let mut free = Budget::unlimited();
+            let (stop, plenty) = (Stop::new(), &mut free);
+            let mut free = Meter::new(plenty, &stop);
+            assert_eq!(beside_paid(&body, top, &mut free), Ok(beside(&body, top)));
+            assert_eq!(any_used_up(&body, &gone, &moves, &mut free), Ok(false));
+            let past = past_the_plate(&body, &body, &with, &mut free);
+            assert_eq!(past, Ok(under.then_some(top)));
+            let cuts = cuts_inside_feet(&body, &body, &with, &mut free).unwrap();
+            // The body itself is no cut, though the plane passes every foot.
+            assert_eq!(cuts, BTreeSet::new());
+            [
+                all_paid(|m| beside_paid(&body, top, m)),
+                all_paid(|m| any_used_up(&body, &gone, &moves, m)),
+                all_paid(|m| past_the_plate(&body, &body, &with, m)),
+                all_paid(|m| cuts_inside_feet(&body, &body, &with, m)),
+            ]
+        });
+        for (few, many) in costs[0].iter().zip(costs[1]) {
+            assert!(*few >= 16 && many <= 4 * few, "{holes} {z}: {costs:?}");
+        }
+    }
+}
+
+/// The use of `b` that starts beside the origin and runs along x.
+fn way(b: &Brep) -> Use<'_> {
+    let near = |u: &Use<'_>| u.start().point().distance(Point3::ORIGIN) < 0.1;
+    (b.faces().flat_map(Face::uses))
+        .find(|u| near(u) && u.end().point().x > 1.0)
+        .unwrap()
+}
+
+/// Straight edges stand for one only where each stays within the tolerance of it: beside it across both ways
+/// together, and not past its end.
+#[test]
+fn an_edge_past_the_end_of_another_is_not_in_its_place() {
+    let doc = scx_brep::Document::default();
+    let mut own = PlainCx::new();
+    let bar = |y: f64, z: f64, long: f64, own: &mut PlainCx| {
+        let frame = Frame::new(Point3::new(0.0, y, z), Vec3::Z, Vec3::X).unwrap();
+        let [long, one] = [long, 1.0].map(Length::from_mm);
+        scx_make::block(&frame, [long, one, one], &mut own.cx(&doc))
+            .unwrap()
+            .body
+    };
+    let old = bar(0.0, 0.0, 10.0, &mut own);
+    let tol = 1e-5;
+    for ([y, z, past], is) in [
+        ([0.0, 0.0, 0.0], true),
+        ([6e-6, 6e-6, 0.0], true),
+        ([8e-6, 8e-6, 0.0], false),
+        ([0.0, 0.0, 9e-6], true),
+        ([0.0, 0.0, 2e-5], false),
+        ([6e-6, 6e-6, 8e-6], false),
+    ] {
+        let new = bar(y, z, 10.0 + past, &mut own);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let meter = &mut Meter::new(&mut budget, &stop);
+        let read = runs_as(way(&old), way(&new), &mut std::iter::empty(), tol, meter);
+        assert_eq!(read, Ok(is), "{y} {z} {past}");
+    }
 }

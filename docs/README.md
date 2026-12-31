@@ -27,6 +27,7 @@ Before handing off a change, follow the [pull request instructions](../AGENTS.md
 | [14-missing-from-solidcore.md](14-missing-from-solidcore.md) | What solidcore can do that scx can't yet, by capability, with sizes and rows |
 | [15-issue-tracking.md](15-issue-tracking.md) | How the public issues work: finding work, labels and priorities, claiming, triage, closing |
 | [16-releases.md](16-releases.md) | Publishing on crates.io: what is agreed, the rules for a release, and how a fix here reaches SolidCraft |
+| [17-loft-decisions.md](17-loft-decisions.md) | How a loft curves between its sections: every choice made, its date, the cases behind it and what replaced what |
 | [research/](research/README.md) | 47 investigation reports with an index that says which to trust, plus reviews, issue texts and earlier plans |
 
 ## The plan in eight lines

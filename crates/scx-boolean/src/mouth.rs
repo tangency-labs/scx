@@ -107,6 +107,11 @@ impl Pinch {
         !self.solid(Membership::BOTH) && (self.solid(Membership::A) || self.solid(Membership::B))
     }
 
+    /// Whether the selection is a cut's: the material of one operand alone solid, and nothing the other holds.
+    pub(crate) fn cuts(self) -> bool {
+        !self.solid(Membership::BOTH) && self.solid(Membership::A) != self.solid(Membership::B)
+    }
+
     /// Whether the selection is a union's or a common part's: what both operands hold solid, and what
     /// either holds alone alike.
     pub(crate) fn keeps_common(self) -> bool {

@@ -14,7 +14,7 @@ use core::f64::consts::TAU;
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_make::MakeError;
-use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, loft, matched_sections};
+use scx_make::loft::{Loft, LoftError, LoftRefusal, LoftRules, Section, loft, matched_sections};
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -84,7 +84,7 @@ fn spline_section(z: f64, points: &[[f64; 2]]) -> Section {
 fn lofted(sections: &[Section]) -> Result<scx_make::Made<scx_make::loft::LoftFaces>, MakeError> {
     loft(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
 }
@@ -119,7 +119,12 @@ fn self_crossings(p: &[Vec2]) -> usize {
 fn a_loft_from_a_blob_to_a_folded_outline_does_not_pass_through_itself() {
     let sections = [spline_section(0.0, &BLOB), spline_section(250.0, &FOLDED)];
     let (doc, mut plain) = (Document::default(), PlainCx::new());
-    let m = loft(&sections, &Loft::new(), &mut plain.cx(&doc)).unwrap();
+    let m = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut plain.cx(&doc),
+    )
+    .unwrap();
     // The nearest start folds, so the start is moved (the pin's own fallback, RD79), and the
     // walls were sampled: both are the returned body's debt (PF5491), read before anything
     // settles the scratch.
@@ -197,7 +202,7 @@ fn a_loft_whose_walls_fold_for_every_start_is_refused() {
     refused(
         matched_sections(
             &sections,
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             &[],
             &mut PlainCx::new().cx(&Document::default()),
         )
@@ -226,7 +231,7 @@ fn smooth_sections_that_do_not_fold_build_from_their_nearest_start() {
     assert_eq!(m.faces.walls.len(), 1);
     let matched = matched_sections(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &[],
         &mut PlainCx::new().cx(&Document::default()),
     )

@@ -17,7 +17,7 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -81,7 +81,7 @@ fn section(h: f64, outline: &[Cubic]) -> Section {
 fn band(doc: Document, lo: (f64, &[Cubic]), hi: (f64, &[Cubic])) -> Brep {
     loft(
         &[section(lo.0, lo.1), section(hi.0, hi.1)],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
