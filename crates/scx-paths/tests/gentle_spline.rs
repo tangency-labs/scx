@@ -26,12 +26,12 @@ fn swept(radius: f64, proofs: Proofs) -> Result<Brep, PathSweepCause> {
         fit: fit.to_vec(),
         reversed: false,
     }];
-    along(PointPath { pieces }, proofs)
+    along(&PointPath { pieces }, proofs)
 }
 
 /// The triangle along `path`.
-fn along(path: PointPath, proofs: Proofs) -> Result<Brep, PathSweepCause> {
-    let along = path.segs().unwrap()[0].tangents().unwrap().0;
+fn along(path: &PointPath, proofs: Proofs) -> Result<Brep, PathSweepCause> {
+    let along = path.segs().unwrap().first().unwrap().tangents().unwrap().0;
     let at = [[0.0, 0.0], [1.5, 0.0], [0.0, 1.5]].map(|[x, y]| Point2::new(x, y));
     let next = at.iter().cycle().skip(1);
     let sides = at.iter().zip(next).map(|(&a, &b)| Segment::line(a, b));
@@ -42,7 +42,7 @@ fn along(path: PointPath, proofs: Proofs) -> Result<Brep, PathSweepCause> {
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let (frame, mut budget) = (PathFrame::Shaped(Shape::PLAIN), Budget::unlimited());
-    Ok(sweep_point_path(&region, &plane, &path, &frame, &mut cx, &mut budget)?.body)
+    Ok(sweep_point_path(&region, &plane, path, &frame, &mut cx, &mut budget)?.body)
 }
 
 /// Every radius builds, with how many of the five faces are planes: the two ends, and of the three walls
@@ -122,7 +122,7 @@ fn a_triangle_along_a_straight_path_has_planes_alone() {
             let what = format!("{piece:?} {proofs:?}");
             let pieces = vec![piece];
             let body =
-                along(PointPath { pieces }, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                along(&PointPath { pieces }, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
             let plane = |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_));
             assert!(body.faces().all(plane), "{what}");
         }
