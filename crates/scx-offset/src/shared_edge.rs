@@ -39,8 +39,7 @@
 //! alike within [`SMOOTH_ANGLE`] neither is taken.
 //!
 //! - **Heights.** Walls of different heights cut the line into several edges. Two bends each of one
-//!   height are built. Where only one wall of a bend goes on, an odd number of faces is left at an edge,
-//!   and that is refused; so is a bend of two unlike walls by itself.
+//!   height are built. A bend of two unlike walls is refused, by itself as among others.
 //! - **The side.** A sheet stitched from walls has faces that look every way, by the order they were
 //!   given in, so a one-sided wall does not go by them. [`Thicken::Out`] is the side inside the bends,
 //!   where the faces' angle is less than a half turn, and [`Thicken::In`] the other. A part whose
@@ -49,10 +48,18 @@
 //! - **What they share.** Inside, two bends only touch, along the edge: the body has an edge of four
 //!   faces there. Outside and to both sides they overlap, and the union counts that once.
 //!
-//! **Not joined** ([`SheetWhy::Shared`], naming the edge): an odd number of faces none of which runs
-//! on; two pairings alike; it is not clear which run on; a part comes back to an edge it goes through
-//! or begins at; a wall not the same on both sides where a face runs on through, for the side of the
-//! rib is then the caller's to say, and a natural normal is not something they see.
+//! **An odd number** of faces at the edge of which no two run on (row `PF7243`): three walls that
+//! meet like a Y. Each stands on the edge as a rib does, a part of its own with a square end
+//! ([`Ring::fan`]). Between two neighbours less than a half turn apart nothing is left open: a point
+//! there is over one of the two, and within `h` of the edge it is within `h` of that one. Two that are
+//! more than a half turn apart, and there is one such pair at most, would leave a notch between their
+//! ends, so they are a bend, whose mitre fills it. So are neighbours that are one part already, as
+//! where two of the walls go on higher than the third.
+//!
+//! **Not joined** ([`SheetWhy::Shared`], naming the edge): two pairings alike; it is not clear which
+//! run on; a part comes back to an edge it goes through or begins at; a wall not the same on both
+//! sides where a face runs on through or the number is odd, for the side of the rib is then the
+//! caller's to say, and a natural normal is not something they see.
 //!
 //! The pin has no such sheet to thicken: its stitch joins two of the faces and leaves the third
 //! beside them (docs/12 `three-sheets-on-one-edge-joins-two`).
@@ -351,15 +358,43 @@ impl Ring {
         let pairs = self.walls.iter().zip(next);
         let gaps = start.iter().zip(middle).zip(end);
         (pairs.zip(gaps).skip(first).step_by(2))
-            .map(|((&a, &b), ((s, m), e))| {
-                // Which side is inside turns where the walls open past a half turn on the way.
-                let less = *m < PI;
-                if (*s < PI) != less || (*e < PI) != less {
-                    return Err(SharedWhy::Unclear);
-                }
-                Ok(Bend::new(self.edge, [a, b], less))
-            })
+            .map(|((&a, &b), ((s, m), e))| Ok(Bend::new(self.edge, [a, b], less([*s, *m, *e])?)))
             .collect()
+    }
+
+    /// The bends round the edge where the number of walls is odd, every other wall a part by itself:
+    /// neighbours more than a half turn apart, and those `one` says are one part already.
+    fn fan(&self, one: impl Fn(usize, usize) -> bool) -> Result<Vec<Bend>, SharedWhy> {
+        let n = self.walls.len();
+        let [start, middle, end] = &self.gaps;
+        let next = self.walls.iter().cycle().skip(1);
+        let pairs = self.walls.iter().zip(next);
+        let gaps = start.iter().zip(middle).zip(end);
+        let mut bends = Vec::new();
+        let mut taken = BTreeSet::new();
+        for (i, ((&a, &b), ((s, m), e))) in pairs.zip(gaps).enumerate() {
+            let j = (i + 1) % n;
+            let less = less([*s, *m, *e])?;
+            if less && !one(i, j) {
+                continue;
+            }
+            // a wall in two bends would make one part of three walls at the edge
+            if !taken.insert(i) || !taken.insert(j) {
+                return Err(SharedWhy::OnItself);
+            }
+            bends.push(Bend::new(self.edge, [a, b], less));
+        }
+        Ok(bends)
+    }
+}
+
+/// Whether two walls with these angles between them, at three places along their edge, are less than a
+/// half turn apart: which side of them is inside turns where they open past it on the way.
+fn less(gaps: [f64; 3]) -> Result<bool, SharedWhy> {
+    match gaps.map(|g| g < PI) {
+        [true, true, true] => Ok(true),
+        [false, false, false] => Ok(false),
+        _ => Err(SharedWhy::Unclear),
     }
 }
 
@@ -531,9 +566,6 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
             begins.push(u.face);
         }
         if !through {
-            if !on.len().is_multiple_of(2) {
-                return Err(refused(SharedWhy::NoneRunsOn));
-            }
             let walls = on.iter().map(|u| Wall {
                 face: u.face,
                 sense: u.sense,
@@ -551,6 +583,9 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
     let mut bends = Vec::new();
     for ring in &rings {
         let Ring { edge, walls, .. } = ring;
+        if !walls.len().is_multiple_of(2) {
+            continue;
+        }
         pay(3 * walls.len() * walls.len(), budget, stop)?;
         let roots: Vec<usize> = (walls.iter())
             .map(|w| union_find::root(&mut fixed, w.face.index()))
@@ -563,6 +598,29 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
             union_find::join(&mut of, i, j);
         }
         there.push((*edge, made.iter().map(|b| b.faces[0]).collect()));
+        bends.extend(made);
+    }
+    // After those, whose bends may go on past an edge with one wall less.
+    for ring in &rings {
+        let Ring { edge, walls, .. } = ring;
+        if walls.len().is_multiple_of(2) {
+            continue;
+        }
+        pay(3 * walls.len(), budget, stop)?;
+        let roots: Vec<usize> = (walls.iter())
+            .map(|w| union_find::root(&mut of, w.face.index()))
+            .collect();
+        let made = ring
+            .fan(|i, j| roots.get(i) == roots.get(j))
+            .map_err(|why| sheet(SheetWhy::Shared { edge: *edge, why }))?;
+        let mut begins: Vec<FaceId> = walls.iter().map(|w| w.face).collect();
+        for b in &made {
+            let [i, j] = b.faces;
+            union_find::join(&mut of, i.index(), j.index());
+            begins.retain(|&f| f != j);
+        }
+        through_at = through_at.or(Some(*edge));
+        there.push((*edge, begins));
         bends.extend(made);
     }
     // Asked once every edge is read: a pair at one edge may bring a part back to another.
@@ -596,7 +654,7 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
         }
     }
     for (root, part) in &mut sets {
-        // a face that runs on through an edge has a rib on it, or is one
+        // a face that runs on through an edge has a rib on it, or is one; so is one of an odd number
         part.unsaid = through_at.or(part.unsaid);
         let outward = into.get(root).is_some_and(|&i| !i);
         for f in &part.faces {

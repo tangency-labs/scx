@@ -178406,7 +178406,10 @@ place of the floor) and what the order of the parts can change.
   Each is thickened as it would be alone, and joined by one union. The history is one edit of the sheet (`Changes::reunite`).
 - **Ordinary sheets** take the same way as before: the walk over the edges that refused such a sheet (`one_way`) names the edge,
   and only then is it taken part by part.
-- **Refused, naming the edge** (`SheetWhy::Shared`): no two faces run on (`NoneRunsOn`), it is not clear which do (`Unclear`), a part
+- **An odd number, none running on** (box 4 of issue 1410): each face stands on the edge as a rib does, with a square end. Two neighbours more than a half
+  turn apart, one pair at most, are a bend, as their ends would leave a notch between them; so are neighbours that are one part above the edge.
+  Volumes by hand for three and five walls: `thicken_walls_on_a_line.rs`. Before, this was `SharedWhy::NoneRunsOn`, which is gone.
+- **Refused, naming the edge** (`SheetWhy::Shared`): it is not clear which faces run on (`Unclear`), a part
   comes back to the edge (`OnItself`), the wall is not the same on both sides (`SideNotSaid`).
 - **Said:** `PartInsideWall`, no face of the body comes from the rib: it lies in the floor's wall, or stands out by no more than the
   resolution.
@@ -180073,7 +180076,7 @@ was refused (`SharedWhy::NoneRunsOn`). The module docs of `crates/scx-offset/src
   bends touch along the line alone: two solids of one body, with an edge of four faces. To the outside and to both sides they overlap, counted once.
 - **A crease in two edges of one line** (PF10683; first box of issue 1410) was refused as `Corner`: a vertex met by two edges of one crease and by nothing else goes to
   where the plane square to the crease there crosses the crease's image. Two bends of different heights need it.
-- **Still refused:** an odd number (`NoneRunsOn`); a bend of two walls of different heights, by itself as among others (`Corner`).
+- **Still refused:** a bend of two walls of different heights, by itself as among others (`Corner`).
 - **solidcore** sews such walls two by two in the order given, so which make a bend, and the side, go by that order.
 - **Table**, volumes from the section by hand (areas of four-sided figures, less what they share), full check, exact and sampled proofs: the issue's walls in 24 orders and
   with each of the 16 choices of faces turned; 57 drawn fans of four and six walls, walls 0.05, 0.5 and 3, sizes 1/100, 1 and 100, 1,848 tries. None wrong, none refused.
