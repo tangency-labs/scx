@@ -1565,9 +1565,10 @@ fn sections<'a>(
         .collect()
 }
 
-/// An open path with no corner whose `ends` shrink (module `path_ends`): each such end lofted to its
-/// point on the path, what lies between them as [`lofted`] lofts it, and their walls stitched
-/// where an end begins, on the section they share. A crease or a fold within an end is not cut there.
+/// An open path with no corner whose `ends` shrink (module `path_ends`), in pieces stitched on the
+/// sections they share: each such end lofted to its point on the path from the crease nearest to
+/// it, or from where it begins; what is left lofted as [`lofted`] does it, cut where an end begins and
+/// at its `creases`.
 fn ended(
     region: &Region,
     run: &[Placed],
@@ -1580,19 +1581,31 @@ fn ended(
     let (segments, joins) = (region.outer().segments(), kept_at(kept, 0));
     let place = |u: f64| run.iter().position(|p| p.u == u);
     let [from, to] = ends.cuts;
-    let (Some(from), Some(to)) = (place(from), place(to)) else {
+    let (Some(from), Some(to), Some(last)) = (place(from), place(to), run.len().checked_sub(1))
+    else {
         return Err(PathSweepCause::Station);
     };
     let run: Vec<Placed> = run.iter().map(|p| p.sized(ends.scale(p.u))).collect();
-    // an end that is the whole sweep keeps its cap, and is the solid
-    let alone = from == to && ends.shrinks(0) != ends.shrinks(1);
-    let mut walls = Vec::with_capacity(3);
-    // an end's sections go on to its point, so the start's are taken from where it begins
-    let head: Vec<&Placed> = run.get(..=from).into_iter().flatten().rev().collect();
-    let tail: Vec<&Placed> = run.get(to..).into_iter().flatten().collect();
-    for (end, along) in [head, tail].into_iter().enumerate() {
-        if !ends.shrinks(end) {
-            continue;
+    // the sections the two points are lofted from
+    let crease = |k: Option<&usize>| k.copied();
+    let head = ends
+        .shrinks(0)
+        .then(|| crease(creases.first()).unwrap_or(from).min(from));
+    let tail = ends
+        .shrinks(1)
+        .then(|| crease(creases.last()).unwrap_or(to).max(to));
+    let mut walls = Vec::new();
+    // a cap stays where the whole section ends the path
+    let capped = |k: usize| k == 0 || k == last;
+    for (base, end) in [(head, 0), (tail, last)] {
+        let Some(base) = base else { continue };
+        // from its base on to its point
+        let mut along: Vec<&Placed> = (run.get(base.min(end)..=base.max(end)))
+            .into_iter()
+            .flatten()
+            .collect();
+        if end == 0 {
+            along.reverse();
         }
         let Some((tip, along)) = along.split_last() else {
             return Err(PathSweepCause::Station);
@@ -1601,25 +1614,35 @@ fn ended(
         let made = cx.metered(budget, |cx| {
             scx_make::loft::loft_to_point(&sections, tip.origin, LoftEnd::Free, cx)
         })?;
-        if alone {
-            return Ok(made.body);
-        }
-        walls.push(open(&made, [true, false], cx)?);
+        walls.push((made, [!capped(base), false]));
     }
-    if from < to {
-        let part = run.get(from..=to).ok_or(PathSweepCause::Station)?;
+    let mut breaks = vec![head.unwrap_or(0), from, to, tail.unwrap_or(last)];
+    breaks.dedup();
+    for w in breaks.windows(2) {
+        let [a, b] = *w else { continue };
+        let part = run.get(a..=b).ok_or(PathSweepCause::Station)?;
         let sections = sections(segments, part, joins)?;
-        let cuts = creases.iter().filter(|&&k| k > from && k < to);
-        let folds = folds.iter().filter(|f| f.start >= from && f.end <= to);
-        let motions = motions.get(from..=to).unwrap_or_default();
+        let cuts = creases.iter().filter(|&&k| k > a && k < b);
+        let folds = folds.iter().filter(|f| f.start >= a && f.end <= b);
+        // the motion that is known is the whole section's
+        let motions = match a >= from && b <= to {
+            true => motions.get(a..=b).unwrap_or_default(),
+            false => &[],
+        };
         paid(motions.len(), budget, cx.stop)?;
         let how = Loft::new()
-            .with_corners(cuts.map(|k| k - from).collect())
-            .with_folds(folds.map(|f| f.start - from..f.end - from).collect())
+            .with_corners(cuts.map(|k| k - a).collect())
+            .with_folds(folds.map(|f| f.start - a..f.end - a).collect())
             .with_motions(motions.to_vec());
         let made = cx.metered(budget, |cx| loft(&sections, &how, cx))?;
-        walls.push(open(&made, [ends.shrinks(0), ends.shrinks(1)], cx)?);
+        walls.push((made, [a, b].map(|k| !capped(k))));
     }
+    if let [(made, [false, false])] = walls.as_mut_slice() {
+        return Ok(made.body.clone());
+    }
+    let walls = (walls.iter())
+        .map(|(made, drop)| open(made, *drop, cx))
+        .collect::<Result<Vec<_>, _>>()?;
     let refs: Vec<&Brep> = walls.iter().collect();
     let stitched = cx
         .metered(budget, |cx| stitch(&refs, Want::Solid, cx))
@@ -3220,19 +3243,26 @@ impl<'a> Walk<'a> {
             } else {
                 here.sides[0]
             };
-            let rates = before.zip(here.sides[1]);
+            let mut rates = before.zip(here.sides[1]);
+            let mut axes = (here.section.x, here.section.y);
+            // within a shrinking end the section grows as it moves on
+            if let Some([size, grows]) = self.ends.as_ref().and_then(|e| e.rate(u)) {
+                rates = rates.map(|(before, after)| {
+                    let by = |r: Rate| r.sized((size, grows), axes);
+                    (by(before), by(after))
+                });
+                axes = (axes.0 * size, axes.1 * size);
+            }
             // no jump: nothing creases, also where a section turns back (PF6369), whose walls run
             // along the outline somewhere and tell no turn there
             if rates.is_some_and(|(before, after)| before.runs_on(&after)) {
                 continue;
             }
-            let turn =
-                rates
-                    .zip(outline)
-                    .map_or(JointTurn::Untold, |((before, after), outline)| {
-                        let axes = (here.section.x, here.section.y);
-                        wall_turn(outline, axes, [&before, &after], smooth)
-                    });
+            let turn = rates
+                .zip(outline)
+                .map_or(JointTurn::Untold, |((before, after), outline)| {
+                    wall_turn(outline, axes, [&before, &after], smooth)
+                });
             // also where the turn is not told: a cut there is no proof of a crease
             let JointTurn::Under(turn) = turn else {
                 untold += usize::from(turn == JointTurn::Untold);
@@ -3252,6 +3282,35 @@ impl<'a> Walk<'a> {
         })
     }
 
+    /// The sections of `run` its skin is cut at ([`creases`]), with shrinking ends each stretch read on
+    /// its own: where an end begins the skin is cut whatever is beside it.
+    fn creases(&self, run: &[Placed], cut: &[f64], round: bool) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        let begun = self.begun().chain(core::iter::once(1.0));
+        for end in begun {
+            let stop = run.iter().position(|p| p.u == end);
+            let stop = stop.unwrap_or(run.len().saturating_sub(1));
+            let part = run.get(start..=stop).unwrap_or_default();
+            // a cut at the stretch's own ends is made already
+            let inner: Vec<f64> = (cut.iter().copied())
+                .filter(|&u| {
+                    let at_end = |p: Option<&Placed>| p.is_some_and(|p| p.u == u);
+                    self.ends.is_none() || !(at_end(part.first()) || at_end(part.last()))
+                })
+                .collect();
+            out.extend(creases(part, &inner, round).into_iter().map(|k| k + start));
+            start = stop;
+        }
+        out
+    }
+
+    /// Where the shrinking ends begin, each a break of the skin; none where the sweep has none.
+    fn begun(&self) -> impl Iterator<Item = f64> {
+        let cuts = self.ends.as_ref().map(|e| e.cuts);
+        cuts.into_iter().flatten().filter(|&u| u > 0.0 && u < 1.0)
+    }
+
     /// The stations `at` and the breaks of the skin (`cut`, the pin's `run_cuts` and the corners)
     /// by the path's length, for [`crate::kink`].
     fn pieces(&self, at: &[f64], cut: &[f64], run_cuts: &[f64]) -> (Vec<f64>, Vec<f64>, bool) {
@@ -3262,6 +3321,7 @@ impl<'a> Walk<'a> {
             .chain(run_cuts)
             .copied()
             .chain(self.corners.iter().filter_map(|&j| joints.get(j).copied()))
+            .chain(self.begun())
             .map(|u| u * self.total)
             .collect();
         (at.iter().map(|u| u * self.total).collect(), cuts, round)
@@ -3290,9 +3350,11 @@ impl<'a> Walk<'a> {
             let mut ends: Vec<f64> = core::iter::once(0.0)
                 .chain(cut.iter().copied().filter(|&u| u > 0.0))
                 .chain(self.corners.iter().filter_map(|&j| joints.get(j).copied()))
+                .chain(self.begun())
                 .chain(core::iter::once(1.0))
                 .collect();
             ends.sort_by(f64::total_cmp);
+            ends.dedup();
             let mut placed = at.clone();
             if !cut.is_empty() {
                 for w in ends.windows(2) {
@@ -3608,6 +3670,13 @@ impl<'a> Walk<'a> {
                     .filter(|(j, _)| !self.corners.contains(j))
                     .map(|(_, &u)| u),
             );
+        } else if let Some(ends) = &self.ends {
+            // a section that shrinks moves off the path's tangent
+            read.extend(
+                joints
+                    .iter()
+                    .filter(|&&u| u < 1.0 && ends.rate(u).is_some()),
+            );
         }
         let lay = |at: &[f64], read: &[f64], knots: Option<Vec<Knot>>, meter: &mut Meter<'_>| {
             meter.spend(at.len())?;
@@ -3729,14 +3798,18 @@ impl<'a> Walk<'a> {
                 if cut.is_empty() {
                     Vec::new()
                 } else {
-                    creases(run, &cut, round && runs.len() == 1)
+                    self.creases(run, &cut, round && runs.len() == 1)
                 }
             })
             .collect();
         // a crease whose piece has too few sections to be cut is left whole, and counted
         for (run, cuts) in runs.iter().zip(&creases) {
             let inner = run.get(1..run.len().saturating_sub(1)).unwrap_or_default();
-            let asked = inner.iter().filter(|p| creased.contains(&p.u)).count();
+            // one where a shrinking end begins is cut there
+            let begun: Vec<f64> = self.begun().collect();
+            let asked = (inner.iter())
+                .filter(|p| creased.contains(&p.u) && !begun.contains(&p.u))
+                .count();
             let made = cuts
                 .iter()
                 .filter_map(|&k| run.get(k))

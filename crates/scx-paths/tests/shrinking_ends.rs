@@ -11,7 +11,7 @@
 use core::f64::consts::PI;
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_make::{Orientation, PathFrame, Shape};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -108,13 +108,25 @@ fn in_space() -> Path {
 
 fn sweep(
     region: &Region,
-    (path, along): &Path,
+    path: &Path,
+    shape: Shape,
+    ends: [SweepEnd; 2],
+    proofs: Proofs,
+) -> Result<Brep, PathSweepCause> {
+    leaning(region, path, path.1, shape, ends, proofs)
+}
+
+/// [`sweep`] with the section's plane square to `normal` instead of to the path.
+fn leaning(
+    region: &Region,
+    (path, _): &Path,
+    normal: Vec3,
     shape: Shape,
     ends: [SweepEnd; 2],
     proofs: Proofs,
 ) -> Result<Brep, PathSweepCause> {
     let start = path.segs().unwrap()[0].start();
-    let plane = Frame::new(start, *along, Vec3::Z).unwrap();
+    let plane = Frame::new(start, normal, Vec3::Z).unwrap();
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -308,10 +320,11 @@ fn what_has_no_such_end_is_refused_by_name() {
         path: mm(10.0),
     };
     assert_eq!(fault(&disk(), &line, plain, [taper(4.5), round(6.0)]), long);
-    for l in [0.0, -3.0, 1e-5] {
+    for l in [0.0, -3.0, 1e-5, 0.000_02, 0.001, 0.009_9] {
         let short = SweepEndFault::Length {
             end: 0,
             length: mm(l),
+            least: mm(1000.0 * 1e-5),
         };
         assert_eq!(fault(&disk(), &line, plain, [round(l), SQUARE]), short);
     }
@@ -353,6 +366,17 @@ fn sections_held_another_way_shrink_too() {
     }
 }
 
+/// What the full check finds wrong with `made`, and what it leaves open.
+fn full(made: &Brep, proofs: Proofs) -> (Vec<scx_check::Finding>, Vec<scx_check::Undecided>) {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let r = scx_check::check(made, &mut cx, scx_check::Scope::Full).unwrap();
+    assert_eq!(r.class, scx_check::Class::Solid);
+    (r.list, r.undecided)
+}
+
 /// The full check finds nothing wrong, on a section with a corner on the path too: at a rounded
 /// end's point that corner's edge has a tangent. It leaves open only whether two walls cross in the
 /// point they meet in (issue 3458), and that only at a rounded end on a curved path, with proofs.
@@ -369,23 +393,208 @@ fn the_full_check_finds_nothing() {
                 for proofs in BOTH {
                     let what = format!("{name}, curved {curved}, {ends:?}, {proofs:?}");
                     let made = sweep(&region, path, Shape::PLAIN, ends, proofs).unwrap();
-                    let doc = Document::default();
-                    let settings = Settings::new().with_proofs(proofs);
-                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                    let r = scx_check::check(&made, &mut cx, scx_check::Scope::Full).unwrap();
-                    assert!(r.list.is_empty(), "{what}: {:?}", r.list);
+                    let (list, undecided) = full(&made, proofs);
+                    assert!(list.is_empty(), "{what}: {list:?}");
                     let rounded = ends.contains(&round(3.0));
                     let may = curved && name == "bead" && rounded && proofs == Proofs::Prove;
-                    let pairs = (r.undecided.iter())
+                    let pairs = (undecided.iter())
                         .all(|u| matches!(u, scx_check::Undecided::SsiRefused { .. }));
                     assert!(
-                        r.undecided.is_empty() || (may && pairs),
+                        undecided.is_empty() || (may && pairs),
                         "{what}: {:?}",
-                        r.undecided
+                        undecided
                     );
                 }
             }
         }
+    }
+}
+
+/// Ends down to the least length there is, on a bead whose root lies on the path.
+///
+/// Along the spline none is between 0.02 and 0.1 mm long: there one wall of an end is flat to within
+/// the resolution and the wall beside it is not, which a loft does not build yet, whatever its length
+/// (a plain sweep along a spline of the radius 500 000 mm meets it too).
+#[test]
+fn short_ends_are_sound() {
+    let ends = [
+        [round(0.2), SQUARE],
+        [SQUARE, round(0.01)],
+        [round(0.02), taper(0.01)],
+        [taper(0.01), round(0.01)],
+        [round(0.05), SQUARE],
+        [taper(0.05), round(0.03)],
+    ];
+    for (path, ends) in [(straight(10.0), &ends[..]), (in_space(), &ends[..4])] {
+        for &ends in ends {
+            for proofs in BOTH {
+                let what = format!("{ends:?} {proofs:?}");
+                let made = sweep(&bead(), &path, Shape::PLAIN, ends, proofs);
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let (list, _) = full(&made, proofs);
+                assert!(list.is_empty(), "{what}: {list:?}");
+            }
+        }
+    }
+}
+
+const BEND: f64 = 20.0;
+
+/// `before` along x, a bend of the radius [`BEND`] through `angle` to the left, and `after`, without
+/// a corner; a straight piece of no length is left out.
+fn bent(before: f64, angle: f64, after: f64) -> Path {
+    let (s, c) = angle.sin_cos();
+    let joint = at([before, 0.0, 0.0]);
+    let on = at([before + BEND * s, BEND * (1.0 - c), 0.0]);
+    let line = |a: Point3, b: Point3| PathPiece::Polyline(vec![a, b]);
+    let arc = Piece::Arc {
+        centre: at([before, BEND, 0.0]),
+        axis: Vec3::Z.normalized().unwrap(),
+        start: joint,
+        angle,
+    };
+    let mut pieces = Vec::new();
+    if before > 0.0 {
+        pieces.push(line(Point3::ORIGIN, joint));
+    }
+    pieces.push(PathPiece::Exact(vec![arc]));
+    if after > 0.0 {
+        pieces.push(line(on, on + Vec3::new(c, s, 0.0) * after));
+    }
+    (PointPath { pieces }, Vec3::X)
+}
+
+/// The integral over an end of the section's size to the third, from `a` to `b` off its point.
+fn cubed(end: SweepEnd, a: f64, b: f64) -> f64 {
+    let long = end.length().unwrap().mm();
+    let n = 200_000;
+    let h = (b - a) / f64::from(n);
+    let size = |d: f64| match end {
+        SweepEnd::Round { .. } => (d / long * (2.0 - d / long)).sqrt(),
+        _ => d / long,
+    };
+    let sum: f64 = (0..n)
+        .map(|i| size(a + h * (f64::from(i) + 0.5)).powi(3))
+        .sum();
+    sum * h
+}
+
+/// Both ends reach over a joint of the path from a line into a bend. The bead's centroid is off the
+/// path on the bend's inside or outside, which only the bend's stretch feels.
+#[test]
+fn an_end_reaches_over_a_joint_of_the_path() {
+    let angle = PI / 4.0;
+    let (path, arc) = (bent(5.0, angle, 5.0), BEND * angle);
+    let (area, off) = (0.5 * 1.5 * 1.5, 0.5);
+    for ends in [
+        [taper(8.0), round(8.0)],
+        [round(8.0), taper(8.0)],
+        // from a hair before the joint, and from the joint itself
+        [taper(4.7), round(4.99)],
+        [round(5.0), taper(5.0)],
+    ] {
+        let shrunk = lost(ends[0]) + lost(ends[1]);
+        let round_bead = PI * (10.0 + arc - shrunk);
+        let mut on_bend = arc;
+        for end in ends {
+            let long = end.length().unwrap().mm();
+            if long > 5.0 {
+                on_bend += cubed(end, 5.0, long) - (long - 5.0);
+            }
+        }
+        let flat = area * (10.0 + arc - shrunk);
+        for proofs in BOTH {
+            let what = format!("{ends:?} {proofs:?}");
+            let made = sweep(&disk(), &path, Shape::PLAIN, ends, proofs).unwrap();
+            holds(&what, &made, made.faces().count(), round_bead);
+            let made = sweep(&bead(), &path, Shape::PLAIN, ends, proofs).unwrap();
+            let got = volume(&made);
+            let side = area * off / BEND * on_bend;
+            let near = [flat - side, flat + side].map(|want| (got - want).abs() / want);
+            assert!(near[0].min(near[1]) <= VOLUME, "{what}: {got}, {near:?}");
+            let (list, _) = full(&made, proofs);
+            assert!(list.is_empty(), "{what}: {list:?}");
+        }
+    }
+}
+
+/// Where a section shrinks fast as the path begins to bend, the wall turns there by more than smooth
+/// walls may, and it is cut: 1 mm of taper, half on the line.
+#[test]
+fn a_steep_end_is_cut_at_a_joint_in_it() {
+    let path = bent(0.5, PI / 4.0, 0.0);
+    let ends = [taper(1.0), SQUARE];
+    for proofs in BOTH {
+        let made = sweep(&bead(), &path, Shape::PLAIN, ends, proofs).unwrap();
+        // three walls to the point, three to where the end begins, three on, and a cap
+        assert_eq!(made.faces().count(), 10, "{proofs:?}");
+        let on_bend = BEND * PI / 4.0 + cubed(ends[0], 0.5, 1.0) - 0.5;
+        let area = 0.5 * 1.5 * 1.5;
+        let flat = area * (0.5 + BEND * PI / 4.0 - lost(ends[0]));
+        let side = area * 0.5 / BEND * on_bend;
+        let got = volume(&made);
+        let near = [flat - side, flat + side].map(|want| (got - want).abs() / want);
+        assert!(near[0].min(near[1]) <= VOLUME, "{got}, {near:?}");
+        let (list, _) = full(&made, proofs);
+        assert!(list.is_empty(), "{proofs:?}: {list:?}");
+    }
+}
+
+/// A section leaning from square creases the wall where the bend begins, also within an end and a hair
+/// from where one begins. Its volume is that of the square one times the cosine of its lean.
+#[test]
+fn a_leaning_section_is_cut_at_a_joint_in_an_end() {
+    let (angle, lean) = (PI / 4.0, 0.35_f64);
+    let path = bent(5.0, angle, 5.0);
+    let normal = Vec3::new(lean.cos(), lean.sin(), 0.0);
+    let long = 10.0 + BEND * angle;
+    for (ends, walls) in [
+        ([SQUARE; 2], 1),
+        ([taper(8.0), SQUARE], 4),
+        ([taper(8.0), round(8.0)], 5),
+        ([round(4.7), SQUARE], 4),
+        ([taper(5.0), round(4.7)], 4),
+        ([taper(5.3), round(5.3)], 5),
+    ] {
+        let caps = ends.iter().filter(|e| **e == SQUARE).count();
+        let want = PI * lean.cos() * (long - lost(ends[0]) - lost(ends[1]));
+        for proofs in BOTH {
+            let what = format!("{ends:?} {proofs:?}");
+            let made = leaning(&disk(), &path, normal, Shape::PLAIN, ends, proofs);
+            let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let (list, _) = full(&made, proofs);
+            assert!(list.is_empty(), "{what}: {list:?}");
+            holds(&what, &made, walls + caps, want);
+        }
+    }
+}
+
+/// Two ends that leave 0.9 mm of a bend between them: the wall there bends too.
+#[test]
+fn a_short_stretch_between_two_ends_bends_with_the_path() {
+    let path = bent(0.0, 0.5, 0.0);
+    let ends = [taper(4.6), round(4.5)];
+    let want = PI * (10.0 - lost(ends[0]) - lost(ends[1]));
+    for proofs in BOTH {
+        let made = sweep(&disk(), &path, Shape::PLAIN, ends, proofs).unwrap();
+        holds(&format!("{proofs:?}"), &made, 3, want);
+        // how far a point is from the path
+        let off = |p: Point3| {
+            let out = (p.x * p.x + (p.y - BEND) * (p.y - BEND)).sqrt() - BEND;
+            (out * out + p.z * p.z).sqrt()
+        };
+        let mut read = 0;
+        for e in made.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            let [a, mid, b] = [0.0, 0.5, 1.0]
+                .map(|t| off(curve.point(interval.min() + t * (interval.max() - interval.min()))));
+            if (a - 1.0).abs() < 1e-5 && (b - 1.0).abs() < 1e-5 {
+                read += 1;
+                assert!((mid - 1.0).abs() < 1e-5, "{proofs:?}: {mid}");
+            }
+        }
+        assert!(read >= 3, "{read}");
     }
 }
