@@ -558,6 +558,81 @@ fn a_round_goes_round_a_boss_with_other_bores_or_is_refused() {
     }
 }
 
+/// Bores that end where neither the hole beside the boss nor a cut straight up from the boss's end opens them:
+/// through an arm over the plate, over the mouth, or half over each, up into an arm's or the boss's own
+/// underside, twice in the one top, slanting, and into the hole's wall. Each is refused by name.
+#[test]
+fn a_round_does_not_close_a_bore_that_ends_elsewhere() {
+    let tube = |from: Point3, to: Point3, q: f64| {
+        let d = to - from;
+        // square to every one of them
+        let across = if d.y == 0.0 { Vec3::Y } else { Vec3::X };
+        let at = frame(from, d * (1.0 / d.length()), across);
+        with_cx(|cx| scx_make::cylinder(&at, mm(q), mm(d.length()), cx))
+            .unwrap()
+            .body
+    };
+    let up = |x: f64, floor: f64| post([x, -3.0], 0.15, [floor, 9.0], 30.0);
+    let none = bossed([31.0, -3.0], 5.0, [0.0, 0.0]);
+    let mut parts: Vec<(String, Brep)> = Vec::new();
+    for top in [0.7, 5.0] {
+        let b = bossed([31.0, -3.0], top, [0.0, 0.0]);
+        // arms from the boss over the plate and over the mouth
+        let out = union(&b, &block([31.5, -3.3, 0.4], [34.0, -2.7, 0.7]));
+        let over = union(&b, &block([28.0, -3.3, 0.4], [30.5, -2.7, 0.7]));
+        let rows = [
+            ("through an arm over the plate", &out, up(33.0, 0.1)),
+            ("through an arm over the mouth", &over, up(29.6, 0.1)),
+            ("through an arm over the mouth's edge", &over, up(29.0, 0.1)),
+            (
+                "up into an arm",
+                &out,
+                post([33.0, -3.0], 0.15, [0.2, 0.6], 30.0),
+            ),
+            (
+                "up into the boss over the mouth",
+                &b,
+                post([30.5, -3.0], 0.15, [-0.2, 0.3], 30.0),
+            ),
+            (
+                "slanting",
+                &b,
+                tube(p3(31.0, -3.0, 0.2), p3(31.6, -3.0, top + 1.0), 0.12),
+            ),
+            (
+                "into the hole's wall",
+                &b,
+                tube(
+                    p3(30.8, -3.0, -1.0),
+                    p3(31.2 + 0.1 * top, -3.0, top + 1.0),
+                    0.1,
+                ),
+            ),
+        ];
+        for (name, b, tool) in rows {
+            parts.push((format!("{name}, {top} high"), cut(b, &tool)));
+        }
+    }
+    let twice = [
+        post([31.3, -3.4], 0.12, [4.0, 9.0], 0.0),
+        post([31.3, -2.6], 0.12, [4.0, 9.0], 0.0),
+        tube(p3(31.3, -3.4, 4.0), p3(31.3, -2.6, 4.0), 0.12),
+    ];
+    let twice = union(&union(&twice[0], &twice[1]), &twice[2]);
+    parts.push(("twice in the one top".into(), cut(&none, &twice)));
+    for (name, part) in &parts {
+        full_clean(part, name);
+        for r in [2.5, 6.0] {
+            let what = format!("{name}, round {r}");
+            let e = fillet(part, &[p3(2.0, 0.0, 0.0)], r).err();
+            let e = e.unwrap_or_else(|| panic!("{what}: built"));
+            assert_eq!(e.kind(), ErrorKind::Refused, "{what}: {e}");
+            let way = "make the round before the cut";
+            assert!(e.to_string().contains(way), "{what}: {e}");
+        }
+    }
+}
+
 /// With a bore through its side, which the fill would run into.
 #[test]
 fn a_boss_bored_through_its_side_across_a_hole_is_refused_by_name() {
