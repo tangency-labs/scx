@@ -16,8 +16,15 @@
 //! Which one is read from where the walls' moved line meets the near plane. The same with solid and air
 //! exchanged, and with a fold that is a valley.
 //!
-//! **Not told:** a piece of the roof raised at a valley, so that the fold passes the corner. It could cut through what
-//! rises beyond, or keep a step there (#3183). A fold a little beside the corner keeps it; here the move is refused.
+//! **Not told:** a move that comes to another body where it stops at its neighbour's end than where it cuts through to
+//! the next face. Which one is a choice of its own (#3737); without it the move is refused here. Those are
+//!
+//! - a piece of the roof raised at a valley, so that the fold passes the corner,
+//! - a wall moved so that the corner goes over a valley: what rises beyond stays, or is cut,
+//! - a wall moved out where the corner goes over a ridge, by a roof moved with it: the wall's new strip runs on at the
+//!   near height, or falls with the roof.
+//!
+//! A wall moved in over a ridge leaves nothing over either way, and is made.
 
 use scx_brep::{EdgeId, FaceId, Vertex};
 use scx_num::vector3d::Vec3;
@@ -180,6 +187,11 @@ fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<Corne
         return Some(Corner::Untold);
     }
     let drawn_back = over.abs() > tol && (over < 0.0) == side;
+    // The walls' corner has gone over: at a valley by a wall moved at all, at a ridge by one moved out.
+    let apart = |w: In| if side == out { raised(w) } else { w.d != 0.0 };
+    if over.abs() > tol && !drawn_back && [w0, w1].into_iter().any(apart) {
+        return Some(Corner::Untold);
+    }
     let pl = |i: In| {
         let (n, c) = moved(i);
         Pl { n, c }

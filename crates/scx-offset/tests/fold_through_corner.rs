@@ -155,7 +155,8 @@ impl Shape {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Due {
     Right,
-    /// The flat roof raised at a valley, so that the fold passes the corner: cut through, or a step (#3183)? Refused.
+    /// Stopping at the neighbour's end and cutting through give two bodies, and which one is a choice (#3737). Refused:
+    /// the flat roof raised at a valley, a wall moved in past a valley, a wall moved out past a ridge.
     Open,
     /// The sloping one: the same in the pocket. On the body it cuts through, by a route of its own.
     OpenInPocket,
@@ -243,6 +244,7 @@ fn check(told: &str, it: &Shape, by: &[f64], bar: f64, zone: Option<f64>) -> Vec
         let up = by > 0.0;
         let (walls, flats, slopes) = match (it.s < 0.0, zone) {
             (true, _) if up => (Due::Right, Due::Open, Due::OpenInPocket),
+            (true, _) => (Due::Open, Due::Right, Due::Right),
             (false, Some(k)) if up && k > 0.9 => (Due::Owed, Due::Right, Due::OwedInPocket),
             (false, Some(k)) if k > 0.9 => (Due::Owed, Due::Right, Due::Right),
             (false, Some(_)) if up => (Due::Right, Due::Right, Due::OwedInPocket),
@@ -273,6 +275,37 @@ fn a_face_beside_a_ridge_through_an_inside_corner_moves() {
 #[test]
 fn a_face_beside_a_valley_through_an_inside_corner_moves() {
     none(&check("valley", &ell(-0.5, 0.0), &STEPS, 1e-9, None));
+}
+
+/// A wall moved out, and the flat roof raised with it so that a ridge comes back past the corner: the wall's new strip
+/// could run on at the flat roof's height or fall with the sloping one (#3737), so it is refused. Where the ridge stays
+/// ahead of the corner there is one body. Moved in and lowered, the wall has the ridge ahead of it as well.
+#[test]
+fn a_wall_and_the_roof_moved_past_a_ridge_together() {
+    // the ridge comes back by 1.5 / s, the corner by 1.5
+    for (s, out) in [(0.5, Due::Open), (1.4, Due::Right)] {
+        let it = ell(s, 0.0);
+        let roof = [[5.0, 5.0, 60.0], [30.0, -15.0, 60.0]];
+        let mut cases: Vec<Case> = Vec::new();
+        for (by, due) in [(1.5, out), (-1.5, Due::Right)] {
+            let up = it.roof_up(by, true);
+            for (what, wall, then) in [
+                (
+                    "wall y = 0",
+                    [10.0, 0.0, 30.0],
+                    up.plan_moved([0, 1], [0.0, -by]),
+                ),
+                (
+                    "wall x = 20",
+                    [20.0, -10.0, 30.0],
+                    up.plan_moved([1, 2], [-by, 0.0]),
+                ),
+            ] {
+                cases.push((what, vec![wall, roof[0], roof[1]], by, then, due));
+            }
+        }
+        none(&wrong(&format!("with the roof {s}"), &it, &cases, 1e-9));
+    }
 }
 
 /// The flat roof has a corner of four faces as well, over the block with the ramp: its neighbours there lie on one
