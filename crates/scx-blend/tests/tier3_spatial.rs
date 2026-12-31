@@ -1,0 +1,1082 @@
+// Written for solidcorex. Apache-2.0.
+//! Integration, contract, determinism, and legacy-vs-Tier-3 comparison tests for the
+//! Tier-3 Spatial & Offset-Medial Overflow Planner (`scx_blend::tier3`, Milestones 0–3).
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::disallowed_methods)]
+
+use core::f64::consts::PI;
+
+use scx_algo::spatial::{
+    CandidateSitePair, CpuSpatialOracle, OracleQuery, SpatialBandSnapshot, SpatialError,
+    SpatialSiteOracle,
+};
+use scx_blend::tier3::{Gear1Verdict, section_flare_factor};
+use scx_blend::{
+    BlendAsk, BlendOptions, EdgeLaw, MadeBlend, Size, SpatialPolicy, blend, blend_tier3,
+    blend_with_options_and_oracle, blend_with_oracle, diagnose_tier3,
+};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId};
+use scx_check::contract;
+use scx_make::{Span, block, cylinder, extrude};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
+
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    f(&mut Cx::new(
+        &doc,
+        &settings,
+        &mut Scratch::new(),
+        &Stop::new(),
+        &NoTrace,
+    ))
+}
+
+fn body_volume(body: &Brep) -> f64 {
+    let mut budget = Budget::new(2_000_000);
+    volume(
+        body,
+        RelAccuracy::new(1.0e-7).unwrap(),
+        &mut Scratch::new(),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn assert_contract_valid(body: &Brep, label: &str) {
+    under(Proofs::Prove, |cx| {
+        contract(body, cx, scx_brep::Contacts::default())
+            .unwrap_or_else(|e| panic!("{label}: contract failed: {e}"));
+    });
+}
+
+fn record_bytes(body: &Brep) -> Vec<u8> {
+    scx_record::encode(body).unwrap()
+}
+
+fn edge_near(body: &Brep, target: Point3, tol: f64) -> EdgeId {
+    body.edges()
+        .find(|e| e.middle().is_some_and(|m| m.distance(target) < tol))
+        .unwrap_or_else(|| panic!("no edge found near {target:?}"))
+        .id()
+}
+
+/// Mock oracle simulating non-deterministic GPU warp scheduling by reversing, flipping
+/// `(site_a, site_b)`, and duplicating the candidates returned by [`CpuSpatialOracle`].
+struct ScrambledGpuLikeOracle;
+
+impl SpatialSiteOracle for ScrambledGpuLikeOracle {
+    fn query_candidates(
+        &self,
+        snapshot: &SpatialBandSnapshot,
+        query: &OracleQuery,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<CandidateSitePair>, SpatialError> {
+        let mut out = CpuSpatialOracle.query_candidates(snapshot, query, budget, stop)?;
+        out.reverse();
+        for pair in &mut out {
+            core::mem::swap(&mut pair.site_a, &mut pair.site_b);
+        }
+        let dup = out.clone();
+        out.extend(dup);
+        Ok(out)
+    }
+}
+
+/// Build a hollow tube (`outer_r = 10`, `inner_r = 9`, `height = 20`) rotated around Z by
+/// `seam_deg` to verify seam-invariance (`AGENTS.md`).
+fn hollow_tube(outer_r: f64, inner_r: f64, height: f64, seam_deg: f64) -> Brep {
+    let rad = seam_deg.to_radians();
+    let (s, c) = rad.sin_cos();
+    let frame = Frame::from_axes(
+        Point3::ORIGIN,
+        Vec3::new(c, s, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    under(Proofs::Prove, |cx| {
+        let outer = cylinder(
+            &frame,
+            Length::from_mm(outer_r),
+            Length::from_mm(height),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let inner = cylinder(
+            &frame,
+            Length::from_mm(inner_r),
+            Length::from_mm(height),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&outer, &inner, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// Build an extruded rectangular prism whose top face is split into `n_slivers + 1` smooth
+/// coplanar strips along the +Y side (simulating split NURBS/imported smooth $G^1$ slivers).
+fn block_with_smooth_slivers(
+    width_x: f64,
+    depth_y: f64,
+    height_z: f64,
+    sliver_widths: &[f64],
+) -> Brep {
+    // Extrude along X so the XZ profile has segmented top edges -> split coplanar top faces!
+    let mut y_coords = vec![0.0_f64];
+    let mut acc = 0.0;
+    for &w in sliver_widths {
+        acc += w;
+        y_coords.push(acc);
+    }
+    y_coords.push(depth_y);
+
+    let mut segs = Vec::new();
+    // Bottom edge: (depth_y, 0) -> (0, 0)
+    // Left vertical: (0, 0) -> (0, height_z)
+    segs.push(Segment::Line {
+        start: Point2::new(0.0, 0.0),
+        end: Point2::new(depth_y, 0.0),
+    });
+    segs.push(Segment::Line {
+        start: Point2::new(depth_y, 0.0),
+        end: Point2::new(depth_y, height_z),
+    });
+    // Top segmented smooth edges going from depth_y back down to 0.
+    for pair in y_coords.windows(2).rev() {
+        let [y0, y1] = *pair else { continue };
+        segs.push(Segment::Line {
+            start: Point2::new(y1, height_z),
+            end: Point2::new(y0, height_z),
+        });
+    }
+    segs.push(Segment::Line {
+        start: Point2::new(0.0, height_z),
+        end: Point2::new(0.0, 0.0),
+    });
+
+    let region = Region::new(segs, vec![], Document::default().resolution()).unwrap();
+    let frame = Frame::from_axes(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(width_x));
+    under(Proofs::Prove, |cx| extrude(&region, &frame, span, cx))
+        .unwrap()
+        .body
+}
+
+#[test]
+fn gear1_fast_path_skips_tier3_on_rounded_block() {
+    let body = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(60.0),
+                Length::from_mm(40.0),
+                Length::from_mm(25.0),
+            ],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let all_edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+    let asks = vec![BlendAsk {
+        edges: all_edges,
+        size: Size::Radius(Length::from_mm(6.0)),
+        section: Section::Circle,
+    }];
+
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        diag.gear1.is_clear(),
+        "expected Gear1Verdict::Clear on 60x40x25 R=6 block, got {:?}",
+        diag.gear1
+    );
+    assert!(diag.scene.is_none());
+    assert!(diag.candidates.is_empty());
+
+    let legacy = under(Proofs::Prove, |cx| blend(&body, &asks, cx)).unwrap();
+    let via_oracle = under(Proofs::Prove, |cx| {
+        blend_with_oracle(&body, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+
+    assert_contract_valid(&via_oracle.done.body, "rounded_block_via_oracle");
+    assert_eq!(
+        record_bytes(&legacy.done.body),
+        record_bytes(&via_oracle.done.body),
+        "Gear-1 fast path must be bit-identical to legacy blend"
+    );
+}
+
+#[test]
+fn milestone1_d190_tube_rim_collapse_across_seam_angles() {
+    // Tube: outer R=10, inner R=9, wall W=1.0, height=20. Fillet outer top rim at R=1.0 (= W).
+    // Closed-form volume: pi*(10^2 - 9^2)*20 - (2*pi*9)*(1 - pi/4)*1^2 - pi*(1 - pi/4)*...
+    // Exact Pappus volume removed by quarter-circle of radius 1 at centroid x_c = 10 - 1 + 4/(3*pi)?
+    // Actually centroid of the removed spandrel [9..10] x [19..20] outside circle centered at (9, 19):
+    // area_spandrel = 1 - pi/4, integral_{x=9}^{10} x*(1 - sqrt(1 - (x-9)^2)) dx.
+    // Let u = x - 9 in [0,1]: int_0^1 (9 + u)*(1 - sqrt(1 - u^2)) du
+    //   = 9*(1 - pi/4) + (1/2 - 1/3) = 9*(1 - pi/4) + 1/6.
+    // Removed volume = 2*pi * (9*(1 - pi/4) + 1/6).
+    let expected_vol = PI * (100.0 - 81.0) * 20.0 - 2.0 * PI * (9.0 * (1.0 - PI / 4.0) + 1.0 / 6.0);
+
+    for &seam_deg in &[0.0_f64, 73.0, 197.0] {
+        let tube = hollow_tube(10.0, 9.0, 20.0, seam_deg);
+        // Find the top outer rim circle (z = 20, radius ~ 10).
+        let outer_top = tube
+            .edges()
+            .find(|e| {
+                e.middle().is_some_and(|m| {
+                    (m.z - 20.0).abs() < 1.0e-3 && (m.x * m.x + m.y * m.y).sqrt() > 9.5
+                })
+            })
+            .unwrap()
+            .id();
+
+        let asks = vec![BlendAsk {
+            edges: vec![outer_top],
+            size: Size::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+        }];
+
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(&tube, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            matches!(diag.gear1, Gear1Verdict::Escalate { .. }),
+            "tube rim R=W should escalate to Tier 3 at seam {seam_deg}°"
+        );
+        assert!(
+            !diag.refined.collapsed_faces.is_empty(),
+            "expected D190 collapsed face event on tube rim R=W at seam {seam_deg}°"
+        );
+
+        let r1 = under(Proofs::Prove, |cx| {
+            blend_with_oracle(&tube, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        let r2 = under(Proofs::Prove, |cx| {
+            blend_with_oracle(&tube, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+
+        assert_contract_valid(&r1.done.body, "tube_rim_collapse");
+        assert_eq!(
+            record_bytes(&r1.done.body),
+            record_bytes(&r2.done.body),
+            "tube rim must be bit-identical across runs at seam {seam_deg}°"
+        );
+        let vol = body_volume(&r1.done.body);
+        assert!(
+            (vol - expected_vol).abs() < 1.0e-3,
+            "tube rim volume mismatch at seam {seam_deg}°: got {vol}, expected {expected_vol}"
+        );
+        assert!(
+            r1.done
+                .report
+                .warnings
+                .iter()
+                .any(|w| matches!(w.kind, WarningKind::FaceCollapsedToBoundary { .. })),
+            "expected FaceCollapsedToBoundary warning at seam {seam_deg}°, got {:?}",
+            r1.done.report.warnings
+        );
+    }
+}
+
+#[test]
+fn milestone1_smooth_g1_multi_sliver_absorption() {
+    // 20x10x10 block whose top face has two narrow smooth coplanar sliver strips (0.4 mm + 0.4 mm)
+    // adjacent to the picked y = 0, z = 10 edge; fillet with R = 2.0 mm consumes both slivers!
+    let body = block_with_smooth_slivers(20.0, 10.0, 10.0, &[0.4, 0.4]);
+    let edge = edge_near(&body, Point3::new(10.0, 0.0, 10.0), 0.1);
+    let asks = vec![BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    }];
+
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        !diag.refined.smooth_slivers.is_empty(),
+        "expected SmoothSliverEvent for 2-hop smooth micro-slivers"
+    );
+    assert!(
+        diag.refined.smooth_slivers[0].consumed_slivers.len() >= 2,
+        "expected multi-hop (>= 2) smooth sliver chain, got {:?}",
+        diag.refined.smooth_slivers
+    );
+
+    let res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &body,
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res.done.body, "smooth_multi_sliver");
+
+    // Exact volume of 20x10x10 block with one 20mm edge filleted at R=2:
+    let expected_vol = 20.0 * 10.0 * 10.0 - 20.0 * (4.0 - PI);
+    let got_vol = body_volume(&res.done.body);
+    assert!(
+        (got_vol - expected_vol).abs() < 1.0e-3,
+        "multi-sliver volume mismatch: got {got_vol}, expected {expected_vol}"
+    );
+    assert!(
+        res.done
+            .report
+            .warnings
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::SmoothSliverConsumed)),
+        "expected SmoothSliverConsumed warning, got {:?}",
+        res.done.report.warnings
+    );
+    assert!(
+        res.done.report.warnings.iter().any(|w| matches!(
+            w.kind,
+            WarningKind::Sampled {
+                owed: Owed::Tier3SpatialPlan
+            }
+        )),
+        "expected Owed::Tier3SpatialPlan warning in Prove mode"
+    );
+}
+
+#[test]
+fn milestone2_mode_b_sharp_cliff_hold_line_and_scrambled_oracle_determinism() {
+    // Thin 20x10x1.5 plate: rounding one top edge (y=0, z=1.5) with R=3.0 > height 1.5
+    // hits the sharp bottom cliff edge (y=0, z=0) on the 1.5 mm front wall!
+    let body = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(10.0),
+                Length::from_mm(1.5),
+            ],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let top_front = edge_near(&body, Point3::new(10.0, 0.0, 1.5), 0.1);
+    let asks = vec![BlendAsk {
+        edges: vec![top_front],
+        size: Size::Radius(Length::from_mm(3.0)),
+        section: Section::Circle,
+    }];
+
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        !diag.refined.cliff_hold_lines.is_empty(),
+        "expected Mode B CliffHoldLineEvent for R=3.0 on 1.5mm cliff wall"
+    );
+
+    let cpu_res = under(Proofs::Prove, |cx| {
+        blend_with_options_and_oracle(
+            &body,
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            &CpuSpatialOracle,
+            cx,
+        )
+    })
+    .unwrap();
+    let gpu_like_res = under(Proofs::Prove, |cx| {
+        blend_with_options_and_oracle(
+            &body,
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            &ScrambledGpuLikeOracle,
+            cx,
+        )
+    })
+    .unwrap();
+
+    assert_contract_valid(&cpu_res.done.body, "mode_b_cliff_hold_line");
+    assert_eq!(
+        record_bytes(&cpu_res.done.body),
+        record_bytes(&gpu_like_res.done.body),
+        "Scrambled GPU-like oracle must produce 100% bit-identical Brep vs CpuSpatialOracle"
+    );
+    assert!(
+        cpu_res
+            .done
+            .report
+            .warnings
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::ClampedAtCliffEdge { .. })),
+        "expected ClampedAtCliffEdge warning, got {:?}",
+        cpu_res.done.report.warnings
+    );
+    assert!(
+        cpu_res
+            .made
+            .iter()
+            .any(|m| matches!(m.blend(), MadeBlend::OnEdge(_))),
+        "expected MadeBlend::OnEdge provenance on cliff hold-line face"
+    );
+}
+
+#[test]
+fn milestone2_nurbs_proxy_bvh_snapshot_is_well_formed() {
+    // Extruded elliptical cylinder (curved NURBS/conic wall) rounded along its top rim:
+    // verifies snapshot construction with proxy triangles + flat-BVH (ADR-01).
+    let segs = vec![
+        Segment::Ellipse {
+            centre: Point2::ORIGIN,
+            major: Vec2::new(10.0, 0.0),
+            ratio: 0.4,
+            start: Point2::new(10.0, 0.0),
+            end: Point2::new(-10.0, 0.0),
+            sense: Sense::Forward,
+        },
+        Segment::Ellipse {
+            centre: Point2::ORIGIN,
+            major: Vec2::new(10.0, 0.0),
+            ratio: 0.4,
+            start: Point2::new(-10.0, 0.0),
+            end: Point2::new(10.0, 0.0),
+            sense: Sense::Forward,
+        },
+    ];
+    let reg = Region::new(segs, vec![], Document::default().resolution()).unwrap();
+    let body = under(Proofs::Prove, |cx| {
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(2.0)),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let top_edge = body
+        .edges()
+        .find(|e| e.middle().is_some_and(|m| (m.z - 2.0).abs() < 1.0e-3))
+        .unwrap()
+        .id();
+    let asks = vec![BlendAsk {
+        edges: vec![top_edge],
+        size: Size::Radius(Length::from_mm(3.0)),
+        section: Section::Circle,
+    }];
+
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    let scene = diag
+        .scene
+        .expect("expected escalated Tier-3 scene on shallow ellipse");
+    assert!(scene.snapshot.is_well_formed());
+    assert!(
+        !scene.snapshot.tris.is_empty(),
+        "expected NURBS/elliptic proxy triangles"
+    );
+    assert!(
+        !scene.snapshot.nodes.is_empty(),
+        "expected flat BVH over proxy triangles"
+    );
+}
+
+#[test]
+fn milestone3_colliding_selected_blends_merge_at_ssi_ridge_and_g2_flare() {
+    // 20x4x10 narrow rib: select BOTH top long edges simultaneously (y=0, z=10 and y=4, z=10).
+    let rib = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(4.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let e_front = edge_near(&rib, Point3::new(10.0, 0.0, 10.0), 0.1);
+    let e_back = edge_near(&rib, Point3::new(10.0, 4.0, 10.0), 0.1);
+
+    // 1. Equal colliding radii: R1 = 3.0, R2 = 3.0 across 4.0 mm rib (R1 + R2 = 6 > 4).
+    let asks_eq = vec![BlendAsk {
+        edges: vec![e_front, e_back],
+        size: Size::Radius(Length::from_mm(3.0)),
+        section: Section::Circle,
+    }];
+    let eq_res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &rib,
+            &asks_eq,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&eq_res.done.body, "colliding_rib_equal");
+    assert!(
+        eq_res
+            .done
+            .report
+            .warnings
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::CollidingBlendsMergedAtRidge { .. })),
+        "expected CollidingBlendsMergedAtRidge warning on equal colliding rib, got {:?}",
+        eq_res.done.report.warnings
+    );
+
+    // 2. Unequal colliding radii: R1 = 3.5, R2 = 2.5 across 4.0 mm rib (R1 + R2 = 6 > 4).
+    // Note Q4 comparison: Legacy `flat_corner` builds a single R=3.5 corner + CornerAtLarger;
+    // Tier-3 D6 merges the two blend tubes along an exact scx-ssi ridge curve!
+    let asks_uneq = vec![
+        BlendAsk {
+            edges: vec![e_front],
+            size: Size::Radius(Length::from_mm(3.5)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![e_back],
+            size: Size::Radius(Length::from_mm(2.5)),
+            section: Section::Circle,
+        },
+    ];
+    let uneq_tier3 = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &rib,
+            &asks_uneq,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&uneq_tier3.done.body, "colliding_rib_unequal_tier3");
+    assert!(
+        uneq_tier3
+            .done
+            .report
+            .warnings
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::CollidingBlendsMergedAtRidge { .. })),
+        "expected CollidingBlendsMergedAtRidge on unequal colliding rib"
+    );
+
+    // 3. G2 (`Section::Smooth`) dihedral flare scaling (D8):
+    // Across a 4.0 mm rib, R = 1.6 circular leaves 0.8 mm flat (Gear1 Clear), whereas
+    // G2 flare (~1.45x -> R_eff ~ 2.32, combined 4.64 > 4.0) escalates to Tier 3!
+    let g2 = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let flare = section_flare_factor(g2, 0.5 * PI);
+    assert!(
+        (1.25..=1.65).contains(&flare),
+        "unexpected G2 flare {flare}"
+    );
+
+    let asks_circle_clear = vec![BlendAsk {
+        edges: vec![e_front, e_back],
+        size: Size::Radius(Length::from_mm(1.6)),
+        section: Section::Circle,
+    }];
+    let asks_g2_escalate = vec![BlendAsk {
+        edges: vec![e_front, e_back],
+        size: Size::Radius(Length::from_mm(1.6)),
+        section: g2,
+    }];
+    let diag_c = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&rib, &asks_circle_clear, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    let diag_g2 = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&rib, &asks_g2_escalate, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        diag_c.gear1.is_clear(),
+        "R=1.6 circle on 4mm rib should be Gear-1 Clear"
+    );
+    assert!(
+        !diag_g2.gear1.is_clear(),
+        "R=1.6 G2 on 4mm rib should escalate via D8 flare scaling"
+    );
+
+    // 4. Variable-radius EdgeLaw colliding across the rib (1.5 -> 3.0 mm).
+    let v_start = rib.edge(e_front).unwrap().start().id();
+    let law_front = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::CrossSection,
+        &[Length::from_mm(1.5), Length::from_mm(3.0)],
+        v_start,
+    )
+    .unwrap();
+    let asks_var = vec![
+        BlendAsk {
+            edges: vec![e_front],
+            size: Size::law(law_front),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![e_back],
+            size: Size::Radius(Length::from_mm(2.0)),
+            section: Section::Circle,
+        },
+    ];
+    let diag_var = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&rib, &asks_var, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        !diag_var.refined.colliding_ribs.is_empty(),
+        "variable-radius 1.5..3.0 + R=2.0 on 4mm rib must flag CollidingRibEvent"
+    );
+}
+
+#[test]
+fn milestone1_d190_exact_resolution_strip_stays_uncollapsed() {
+    // Ruling D190: strictly `< Document::resolution()` (1e-5 mm) collapses; width `== eps_res`
+    // stays uncollapsed. Verify the exact boundary in Tier-3 refinement.
+    let eps = Document::default().resolution().zone().mm();
+    let tube = hollow_tube(10.0, 9.0, 20.0, 0.0);
+    let outer_top = tube
+        .edges()
+        .find(|e| {
+            e.middle().is_some_and(|m| {
+                (m.z - 20.0).abs() < 1.0e-3 && (m.x * m.x + m.y * m.y).sqrt() > 9.5
+            })
+        })
+        .unwrap()
+        .id();
+
+    // Wall W = 1.0 mm. Pick R = 1.0 - eps (surviving strip == eps_res): must NOT collapse.
+    let asks_keep = vec![BlendAsk {
+        edges: vec![outer_top],
+        size: Size::Radius(Length::from_mm(1.0 - eps)),
+        section: Section::Circle,
+    }];
+    let diag_keep = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&tube, &asks_keep, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        diag_keep.refined.collapsed_faces.is_empty(),
+        "D190: surviving strip of exact eps_res ({eps} mm) must NOT collapse, got {:?}",
+        diag_keep.refined.collapsed_faces
+    );
+
+    // Pick R = 1.0 - 0.25 * eps (surviving strip < eps_res): MUST collapse.
+    let asks_collapse = vec![BlendAsk {
+        edges: vec![outer_top],
+        size: Size::Radius(Length::from_mm(1.0 - 0.25 * eps)),
+        section: Section::Circle,
+    }];
+    let diag_collapse = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&tube, &asks_collapse, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        !diag_collapse.refined.collapsed_faces.is_empty(),
+        "D190: surviving strip strictly < eps_res ({} mm) must collapse",
+        0.25 * eps
+    );
+}
+
+#[test]
+fn milestone2_nonlocal_foreign_boss_detected_by_spatial_oracle() {
+    // 30x20x5 base plate with a 6x6x6 boss standing 2.0 mm away from the top-front edge (y=0, z=5).
+    // Rounding the top-front edge at R=3.5 reaches past y=2.0 and collides with the non-local boss!
+    let housing = under(Proofs::Prove, |cx| {
+        let base = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(20.0),
+                Length::from_mm(5.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let boss_frame = Frame::from_axes(
+            Point3::new(12.0, 2.0, 5.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let boss = block(
+            &boss_frame,
+            [
+                Length::from_mm(6.0),
+                Length::from_mm(6.0),
+                Length::from_mm(6.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&base, &boss, BooleanOp::Union, cx).unwrap().body
+    });
+
+    let front_top = edge_near(&housing, Point3::new(15.0, 0.0, 5.0), 0.2);
+    let asks = vec![BlendAsk {
+        edges: vec![front_top],
+        size: Size::Radius(Length::from_mm(3.5)),
+        section: Section::Circle,
+    }];
+
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&housing, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        matches!(diag.gear1, Gear1Verdict::Escalate { .. }),
+        "non-local boss within 2.5*R must escalate Gear 1"
+    );
+    assert!(
+        !diag.refined.foreign_obstructions.is_empty(),
+        "Tier-3 spatial oracle must detect the non-local boss as a ForeignObstructionEvent"
+    );
+}
+
+#[test]
+fn q4_legacy_vs_tier3_comparison_matrix() {
+    // Runs a broad matrix of representative geometries through both LegacyOnly and Tier3First
+    // so behavioral parity, improvements, and gaps between legacy special-case paths and the
+    // Tier-3 spatial planner are explicitly measured and verified (Q4).
+    let block_clean = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(60.0),
+                Length::from_mm(40.0),
+                Length::from_mm(25.0),
+            ],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let all_block_edges: Vec<EdgeId> = block_clean.edges().map(scx_brep::Edge::id).collect();
+
+    let tube = hollow_tube(10.0, 9.0, 20.0, 73.0);
+    let tube_outer_top = tube
+        .edges()
+        .find(|e| {
+            e.middle().is_some_and(|m| {
+                (m.z - 20.0).abs() < 1.0e-3 && (m.x * m.x + m.y * m.y).sqrt() > 9.5
+            })
+        })
+        .unwrap()
+        .id();
+
+    let slivers = block_with_smooth_slivers(20.0, 10.0, 10.0, &[0.4, 0.4]);
+    let sliver_edge = edge_near(&slivers, Point3::new(10.0, 0.0, 10.0), 0.1);
+
+    let cliff_plate = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(10.0),
+                Length::from_mm(1.5),
+            ],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let cliff_edge = edge_near(&cliff_plate, Point3::new(10.0, 0.0, 1.5), 0.1);
+
+    let cliff_disc = under(Proofs::Prove, |cx| {
+        cylinder(
+            &Frame::WORLD,
+            Length::from_mm(10.0),
+            Length::from_mm(1.5),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let cliff_disc_top = cliff_disc
+        .edges()
+        .find(|e| e.middle().is_some_and(|m| (m.z - 1.5).abs() < 1.0e-3))
+        .unwrap()
+        .id();
+
+    let rib = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(4.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let e_front = edge_near(&rib, Point3::new(10.0, 0.0, 10.0), 0.1);
+    let e_back = edge_near(&rib, Point3::new(10.0, 4.0, 10.0), 0.1);
+    let v_start = rib.edge(e_front).unwrap().start().id();
+    let var_law = EdgeLaw::new(
+        Measure::Radius,
+        LawRound::CrossSection,
+        &[Length::from_mm(1.5), Length::from_mm(3.0)],
+        v_start,
+    )
+    .unwrap();
+
+    let housing = under(Proofs::Prove, |cx| {
+        let base = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(20.0),
+                Length::from_mm(5.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let boss_frame = Frame::from_axes(
+            Point3::new(12.0, 2.0, 5.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let boss = block(
+            &boss_frame,
+            [
+                Length::from_mm(6.0),
+                Length::from_mm(6.0),
+                Length::from_mm(6.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&base, &boss, BooleanOp::Union, cx).unwrap().body
+    });
+    let housing_edge = edge_near(&housing, Point3::new(15.0, 0.0, 5.0), 0.2);
+
+    let cases: Vec<(&str, &Brep, Vec<BlendAsk>)> = vec![
+        (
+            "rounded_block_60x40x25_r6",
+            &block_clean,
+            vec![BlendAsk {
+                edges: all_block_edges,
+                size: Size::Radius(Length::from_mm(6.0)),
+                section: Section::Circle,
+            }],
+        ),
+        (
+            "tube_rim_collapse_r1_w1",
+            &tube,
+            vec![BlendAsk {
+                edges: vec![tube_outer_top],
+                size: Size::Radius(Length::from_mm(1.0)),
+                section: Section::Circle,
+            }],
+        ),
+        (
+            "smooth_g1_two_slivers_r2",
+            &slivers,
+            vec![BlendAsk {
+                edges: vec![sliver_edge],
+                size: Size::Radius(Length::from_mm(2.0)),
+                section: Section::Circle,
+            }],
+        ),
+        (
+            "sharp_cliff_ledge_h1.5_r3",
+            &cliff_plate,
+            vec![BlendAsk {
+                edges: vec![cliff_edge],
+                size: Size::Radius(Length::from_mm(3.0)),
+                section: Section::Circle,
+            }],
+        ),
+        (
+            "curved_cliff_disc_h1.5_r3",
+            &cliff_disc,
+            vec![BlendAsk {
+                edges: vec![cliff_disc_top],
+                size: Size::Radius(Length::from_mm(3.0)),
+                section: Section::Circle,
+            }],
+        ),
+        (
+            "equal_colliding_rib_r3",
+            &rib,
+            vec![BlendAsk {
+                edges: vec![e_front, e_back],
+                size: Size::Radius(Length::from_mm(3.0)),
+                section: Section::Circle,
+            }],
+        ),
+        (
+            "unequal_colliding_rib_r3.5_r2.5",
+            &rib,
+            vec![
+                BlendAsk {
+                    edges: vec![e_front],
+                    size: Size::Radius(Length::from_mm(3.5)),
+                    section: Section::Circle,
+                },
+                BlendAsk {
+                    edges: vec![e_back],
+                    size: Size::Radius(Length::from_mm(2.5)),
+                    section: Section::Circle,
+                },
+            ],
+        ),
+        (
+            "variable_radius_colliding_rib",
+            &rib,
+            vec![
+                BlendAsk {
+                    edges: vec![e_front],
+                    size: Size::law(var_law),
+                    section: Section::Circle,
+                },
+                BlendAsk {
+                    edges: vec![e_back],
+                    size: Size::Radius(Length::from_mm(2.0)),
+                    section: Section::Circle,
+                },
+            ],
+        ),
+        (
+            "housing_near_foreign_boss_r3.5",
+            &housing,
+            vec![BlendAsk {
+                edges: vec![housing_edge],
+                size: Size::Radius(Length::from_mm(3.5)),
+                section: Section::Circle,
+            }],
+        ),
+    ];
+
+    for (name, body, asks) in cases {
+        let legacy = under(Proofs::Prove, |cx| {
+            blend_tier3(
+                body,
+                &asks,
+                &BlendOptions::default(),
+                SpatialPolicy::LegacyOnly,
+                cx,
+            )
+        });
+        let tier3 = under(Proofs::Prove, |cx| {
+            blend_tier3(
+                body,
+                &asks,
+                &BlendOptions::default(),
+                SpatialPolicy::Tier3First,
+                cx,
+            )
+        });
+
+        let leg_summary = match &legacy {
+            Ok(b) => {
+                assert_contract_valid(&b.done.body, &format!("{name}::legacy"));
+                format!(
+                    "OK(faces={}, vol={:.4}, warns={})",
+                    b.done.body.faces().count(),
+                    body_volume(&b.done.body),
+                    b.done.report.warnings.len()
+                )
+            }
+            Err(e) => format!("ERR({e})"),
+        };
+        let t3_summary = match &tier3 {
+            Ok(b) => {
+                assert_contract_valid(&b.done.body, &format!("{name}::tier3"));
+                format!(
+                    "OK(faces={}, vol={:.4}, warns={})",
+                    b.done.body.faces().count(),
+                    body_volume(&b.done.body),
+                    b.done.report.warnings.len()
+                )
+            }
+            Err(e) => format!("ERR({e})"),
+        };
+        eprintln!("[Q4 matrix] {name:34} | Legacy: {leg_summary:42} | Tier3: {t3_summary}");
+
+        if let (Ok(leg), Ok(t3)) = (&legacy, &tier3) {
+            let leg_vol = body_volume(&leg.done.body);
+            let t3_vol = body_volume(&t3.done.body);
+            if matches!(
+                name,
+                "rounded_block_60x40x25_r6"
+                    | "tube_rim_collapse_r1_w1"
+                    | "smooth_g1_two_slivers_r2"
+                    | "equal_colliding_rib_r3"
+            ) {
+                assert!(
+                    (t3_vol - leg_vol).abs() < 1.0e-3,
+                    "{name}: Tier3 volume {t3_vol} != legacy {leg_vol}"
+                );
+            } else if name == "unequal_colliding_rib_r3.5_r2.5" {
+                // Unequal colliding ribs intentionally differ: Tier-3 builds the D6 ssi ridge
+                // (2 distinct blend faces meeting at a ridge) vs legacy PF4027 single R=3.5 corner.
+                assert!(
+                    t3.done.body.faces().count() >= leg.done.body.faces().count(),
+                    "{name}: expected Tier-3 ridge to preserve both blend faces"
+                );
+            }
+        }
+        if tier3.is_err()
+            && matches!(
+                name,
+                "rounded_block_60x40x25_r6"
+                    | "tube_rim_collapse_r1_w1"
+                    | "smooth_g1_two_slivers_r2"
+                    | "sharp_cliff_ledge_h1.5_r3"
+                    | "equal_colliding_rib_r3"
+                    | "unequal_colliding_rib_r3.5_r2.5"
+            )
+        {
+            panic!("{name}: expected Tier3First to succeed; got {tier3:?}");
+        }
+    }
+}
