@@ -5181,6 +5181,7 @@ fn mouth_under_fill(body: &Brep, boss: &Feature, asks: &[BlendAsk]) -> bool {
     };
     let plain = |f: FaceId| walls.contains(&f) || cap == Some(f);
     // what lies in the outline of the foot has the boss's own material around it: a bore's floor
+    // (five places of an edge are asked: one that leaves the outline between two of them is missed)
     let within = |e: &scx_brep::Edge<'_>| {
         let inside = |p: Point3| {
             let p = column.frame.to_local(p);
