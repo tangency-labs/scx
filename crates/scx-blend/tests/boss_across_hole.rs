@@ -756,6 +756,22 @@ fn a_round_does_not_close_a_bore_that_ends_elsewhere() {
     }
 }
 
+/// A blind bore in a low step of the boss, with a higher part of it hanging over the bore: the bore goes up through
+/// the fill over the step, and not into what hangs there.
+#[test]
+fn a_bore_under_a_shelf_of_the_boss_goes_up_through_the_fill_alone() {
+    let b = bossed([31.0, -3.0], 5.0, [0.0, 0.0]);
+    for shelf in [1.4, 3.0] {
+        let slotted = cut(&b, &block([31.3, -5.0, 0.7], [33.0, 0.0, shelf]));
+        let bore = post([31.6, -3.0], 0.12, [0.3, shelf], 0.0);
+        for r in [2.5, 4.0, 6.0] {
+            let whole = fillet(&slotted, &[p3(2.0, 0.0, 0.0)], r).unwrap();
+            let what = format!("a shelf at {shelf}, round {r}");
+            right(&cut(&slotted, &bore), r, vol(&cut(&whole, &bore)), &what);
+        }
+    }
+}
+
 /// With a bore through its side, which the fill would run into.
 #[test]
 fn a_boss_bored_through_its_side_across_a_hole_is_refused_by_name() {
