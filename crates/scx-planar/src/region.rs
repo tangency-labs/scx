@@ -1991,8 +1991,12 @@ fn contacts_noting<E>(
         // perf: only for a pair found touching
         if c == Contact::Touching && ra.in_loop != rb.in_loop {
             let of = |k: usize| runs.get(k).into_iter().flatten().flatten();
+            // Two pieces that end at the pinch are asked for with its wedges. Of any other two the run
+            // tells nothing where they are near the pinch, so they have to be clear of each other.
+            let ends = |s: &Segment, p: Point2| s.start() == p || s.end() == p;
+            let own = |p: Point2| (ends(ga, p) && ends(gb, p)) || crate::run::clear(sa, sb);
             for a in of(i) {
-                for b in of(j).filter(|b| b.at == a.at) {
+                for b in of(j).filter(|b| b.at == a.at && own(a.at)) {
                     pay(1)?;
                     // Each piece is no farther from its run than the run's `off`.
                     let zone = Zone::sharp((res + a.off + b.off).next_up());

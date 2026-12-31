@@ -91,6 +91,10 @@ struct Rays {
     out: SegmentRef,
     /// Where each crosses the circle about the pinch, the leaving one first.
     at: [IP; 2],
+    /// The two segments that end at the pinch, the leaving one first, and whether one of them ends
+    /// short of that circle.
+    ends: [Segment; 2],
+    short: bool,
 }
 
 /// Checks the wedges of the loops at each pinch: every two loops' rays proved not to
@@ -135,9 +139,9 @@ pub(crate) fn check_wedges<E>(
         // regions with no pinch do none of it
         let s = Iv::exact(2.0 * joint_reach(rmax, res));
         let mut rays = Vec::with_capacity(through.len());
-        for ((out_ref, back_ref, ..), (segs, i)) in through.iter().zip(&sides) {
+        for ((out_ref, back_ref, out, back), (segs, i)) in through.iter().zip(&sides) {
             let mut ray = |leaving| run_point(segs, *i, leaving, s, res, pay);
-            let (Some(a), Some(b)) = (
+            let (Some((a, more)), Some((b, before))) = (
                 ray(true).map_err(Halt::Ended)?,
                 ray(false).map_err(Halt::Ended)?,
             ) else {
@@ -146,6 +150,8 @@ pub(crate) fn check_wedges<E>(
             rays.push(Rays {
                 out: *out_ref,
                 at: [a, b],
+                ends: [*out, *back],
+                short: more || before,
             });
         }
         let ip = IP::exact(p);
@@ -162,6 +168,16 @@ pub(crate) fn check_wedges<E>(
                 } else {
                     (b.out, a.out)
                 };
+                // Past the circle the order is told by where the sides go on: that they do not cross
+                // before is asked of the pieces inside it.
+                let once = |s: &Segment| b.ends.iter().all(|t| crate::run::meet_once(s, t, p));
+                if (a.short || b.short) && !a.ends.iter().all(once) {
+                    return Err(PlanarError::Touching {
+                        a: pair.0,
+                        b: pair.1,
+                    }
+                    .into());
+                }
                 match (first, second) {
                     (Verdict::Yes, Verdict::Yes) | (Verdict::No, Verdict::No) => {}
                     (Verdict::Yes, Verdict::No) | (Verdict::No, Verdict::Yes) => {
@@ -230,7 +246,7 @@ fn reach(seg: &Segment, res: f64) -> f64 {
 
 /// [`ray_point`] of the side of the loop `segs` that leaves the pinch its segment `k` starts at, or
 /// arrives there: past the joints that lie on its line or circle ([`crate::run`]), which can be
-/// nearer the pinch than the circle of radius `s` is.
+/// nearer the pinch than the circle of radius `s` is; and whether they are.
 fn run_point<E>(
     segs: &[Segment],
     k: usize,
@@ -238,13 +254,13 @@ fn run_point<E>(
     s: Iv,
     res: f64,
     pay: &mut impl FnMut(u64) -> Result<(), E>,
-) -> Result<Option<IP>, E> {
+) -> Result<Option<(IP, bool)>, E> {
     // perf: one piece, and no more work than before, where the first ends past the circle
     let run = crate::run::from(segs, k, leaving, s.hi(), pay)?;
     Ok(run.and_then(|r| {
         let at = ray_point(&r.whole, r.at, leaving, s, res)?;
         if r.off == 0.0 {
-            return Some(at);
+            return Some((at, false));
         }
         // A line crosses the circle about the pinch square to it, an arc of a radius over `s` within
         // 30 degrees of that: its pieces cross within twice what they are off it.
@@ -252,7 +268,7 @@ fn run_point<E>(
             Segment::Arc { centre, start, .. } => centre.distance(start),
             _ => f64::INFINITY,
         };
-        (radius > s.hi()).then(|| at.widened(2.0 * r.off))
+        (radius > s.hi()).then(|| (at.widened(2.0 * r.off), true))
     }))
 }
 
@@ -377,7 +393,7 @@ pub(crate) fn order<E>(
     let mut dirs: Vec<(Ray, IP)> = Vec::with_capacity(rays.len());
     for ((ray, _), (segs, i)) in rays.iter().zip(&sides) {
         let q = run_point(segs, *i, ray.leaving, s, res, pay).map_err(Halt::Ended)?;
-        let q = q.ok_or_else(undecided)?;
+        let (q, _) = q.ok_or_else(undecided)?;
         dirs.push((*ray, q.sub(ip)));
     }
     let Some(&(_, r0)) = dirs.first() else {

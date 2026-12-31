@@ -773,3 +773,138 @@ fn a_touch_beside_the_end_of_a_slots_side() {
     let got = drawn(vec![slot(), circle(46.0 - 1e-3, 29.0, 5.0, 0.3)]);
     assert!(matches!(got, Err(PlanarError::Touching { .. })), "{got:?}");
 }
+
+/// A bend of a hair in a side a short way past a touch, far out along the side: it shuts in a second
+/// meeting with the circle there, however little it is beside the coordinates, and is refused. A side
+/// that goes straight on, or bends away, is pinched.
+#[test]
+fn a_bend_beside_a_touch_far_out_is_no_straight_side() {
+    for (x, y) in [
+        (0.0, 0.0),
+        (1e6, 0.0),
+        (9e6, 0.0),
+        (0.0, 1e6),
+        (0.0, 9e6),
+        (9e6, 9e6),
+    ] {
+        let at = |u: f64, v: f64| (x + u, y + v);
+        let outline = poly(&[
+            at(-20.0, -20.0),
+            at(20.0, -20.0),
+            at(20.0, 20.0),
+            at(-20.0, 20.0),
+        ]);
+        for mirrored in [false, true] {
+            let with = |h: f64| {
+                let m = if mirrored { -1.0 } else { 1.0 };
+                let below = poly(&[
+                    at(-10.0 * m, -5.0),
+                    at(10.0 * m, -5.0),
+                    at(10.0 * m, 0.0),
+                    at(0.0004 * m, h),
+                    at(0.0, 0.0),
+                    at(-10.0 * m, 0.0),
+                ]);
+                let round = circle(x, y + 5.0, 5.0, -PI / 2.0);
+                let holes = vec![
+                    vec![below.clone(), round.clone()],
+                    vec![round.clone(), below.clone()],
+                    vec![back(&below), back(&round)],
+                ];
+                holes
+                    .into_iter()
+                    .map(|h| Region::drawn(outline.clone(), h, Resolution::default()))
+                    .collect::<Vec<_>>()
+            };
+            for h in [1e-8, 1e-9] {
+                if y + h == y {
+                    continue;
+                }
+                for got in with(h) {
+                    let refused = matches!(got, Err(PlanarError::Touching { .. }));
+                    assert!(refused, "({x}, {y}) {mirrored} {h}: {got:?}");
+                }
+            }
+            for got in with(0.0) {
+                let region = got.unwrap_or_else(|e| panic!("({x}, {y}) {mirrored}: {e}"));
+                assert_eq!(region.region().pinches(), &[p(x, y)], "{mirrored}");
+            }
+            // a bend away meets the circle nowhere else: pinched or refused, never crossing
+            for got in with(-1e-8) {
+                match got {
+                    Ok(d) => assert_eq!(d.region().pinches(), &[p(x, y)]),
+                    Err(e) => assert!(matches!(e, PlanarError::Touching { .. }), "{e}"),
+                }
+            }
+        }
+    }
+}
+
+/// The same with a hole whose arc is divided a short way past the touch, its second piece about the
+/// same centre a hair wider: it reaches into the other hole beside the touch.
+#[test]
+fn a_wider_piece_beside_a_touch_far_out_is_no_one_circle() {
+    for (x, y) in [(0.0, 0.0), (1e6, 0.0), (9e6, 0.0), (0.0, 1e6), (0.0, 9e6)] {
+        let at = |u: f64, v: f64| p(x + u, y + v);
+        let outline = poly(&[
+            (x - 20.0, y - 20.0),
+            (x + 20.0, y - 20.0),
+            (x + 20.0, y + 20.0),
+            (x - 20.0, y + 20.0),
+        ]);
+        // the lower hole's joint at `u` beside the touch, `h` off its circle
+        let with = |h: f64, u: f64| {
+            let j = at(u, -u * u / 10.0 + h);
+            let (c, top, low) = (at(0.0, -5.0), at(0.0, 0.0), at(0.0, -10.0));
+            let lower = vec![
+                Segment::arc(
+                    c,
+                    low,
+                    j,
+                    if u > 0.0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                ),
+                Segment::arc(
+                    c,
+                    j,
+                    top,
+                    if u > 0.0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                ),
+                Segment::arc(
+                    c,
+                    top,
+                    low,
+                    if u > 0.0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                ),
+            ];
+            let upper = circle(x, y + 5.0, 5.0, -PI / 2.0);
+            [
+                vec![lower.clone(), upper.clone()],
+                vec![upper, back(&lower)],
+            ]
+            .map(|h| Region::drawn(outline.clone(), h, Resolution::default()))
+        };
+        for u in [1e-3, -1e-3] {
+            // 2e-7 is what the two circles are apart there
+            for h in [1e-6, 3e-7] {
+                for got in with(h, u) {
+                    assert!(got.is_err(), "({x}, {y}) {u} {h}: {got:?}");
+                }
+            }
+        }
+    }
+    let lower = arcs((25.0, 15.0), 5.0, &[PI / 2.0, PI / 2.0 + 2e-4, 1.5 * PI]);
+    let got = drawn(vec![lower, circle(25.0, 25.0, 5.0, 0.3)]);
+    holds(got, &[p(25.0, 20.0)], 4000.0 - 50.0 * PI, "one circle");
+}

@@ -7,15 +7,23 @@
 //! it, and the piece before it is too short to say which way the side goes on. The run of both is a
 //! side that ends at the pinch, as if the joint were not drawn.
 //!
-//! The pieces of a drawing are one line or circle to the rounding of their numbers only. How far they
-//! can lie from the run is kept with it ([`Run::off`]), and every answer read from the run allows for it.
-//! A side that goes on past a joint in another line, circle or curve is not followed.
+//! The pieces of a drawing are one line or circle to the rounding of their numbers only: of what the
+//! coordinates of a joint can be out by across the side, not along it. How far the pieces can lie from
+//! the run is kept with it ([`Run::off`]), and every answer read from the run allows for it. A side that
+//! goes on past a joint in another line, circle or curve is not followed.
+//!
+//! The run says that two sides are apart once they have left the pinch. That they do not meet again
+//! before is asked of the pieces themselves, as a bend within the rounding can still shut in an
+//! overlap: those that do not end at the pinch have to be clear of the other loop ([`clear`]), and two
+//! that do have to meet there alone ([`meet_once`]).
 
 use core::f64::consts::{PI, TAU};
 
-use scx_num::certified::gamma;
-use scx_num::vector2d::Point2;
+use scx_num::certified::{Verdict, gamma};
+use scx_num::vector2d::{Point2, Vec2};
 
+use crate::cert::{IP, Iv, greater};
+use crate::contact::{Contact, Shape, Zone, contact};
 use crate::pinch::position;
 use crate::segment::Segment;
 use crate::winding::arc_sweep;
@@ -32,8 +40,15 @@ pub(crate) struct Run {
     turned: f64,
 }
 
-fn size(p: Point2) -> f64 {
-    p.x.abs().max(p.y.abs())
+/// What the two coordinates of `p`, each rounded once or twice, can put it off across a side with the
+/// normal `n` there.
+fn rounding_across(n: Vec2, p: Point2) -> f64 {
+    let l = n.length();
+    if l > 0.0 {
+        gamma(2) * (n.x.abs() * p.x.abs() + n.y.abs() * p.y.abs()) / l
+    } else {
+        0.0
+    }
 }
 
 impl Run {
@@ -63,8 +78,9 @@ impl Run {
         } else {
             [far, self.at]
         };
-        // the run, how far off it this joint and piece put a point, and the size of the numbers
-        let (whole, new, scale, turned) = match (self.whole, *next) {
+        // the run, how far off it this joint and piece put a point, what rounding the joint across it
+        // can do, and the size of the two themselves
+        let (whole, new, joints, local, turned) = match (self.whole, *next) {
             (Segment::Line { .. }, Segment::Line { .. }) => {
                 let on = joint - self.at;
                 if on.dot(far - joint) <= 0.0 {
@@ -72,8 +88,11 @@ impl Run {
                 }
                 // The run so far is nowhere farther from this one than at the joint, its end.
                 let new = crate::touch_gap::line_to_point(ends, joint);
-                let scale = size(self.at).max(size(joint)).max(size(far));
-                (Segment::line(ends[0], ends[1]), new, scale, 0.0)
+                let across = (far - self.at).perp();
+                let joints = [self.at, joint, far].map(|p| rounding_across(across, p));
+                let local = self.at.distance(joint) + joint.distance(far);
+                let whole = Segment::line(ends[0], ends[1]);
+                (whole, new, joints.iter().sum::<f64>(), local, 0.0)
             }
             (
                 Segment::Arc {
@@ -99,13 +118,18 @@ impl Run {
                 // Between its ends a piece is about its own centre, at the radius of either.
                 let new = beside(joint).max(beside(far)) + 2.0 * centre.distance(c);
                 let whole = Segment::arc(centre, ends[0], ends[1], sense);
-                (whole, new, size(centre) + r, turned)
+                let across = |p: Point2| {
+                    let n = p - centre;
+                    rounding_across(n, p) + rounding_across(n, centre)
+                };
+                let joints = across(self.at) + across(joint).max(across(far));
+                (whole, new, joints, r, turned)
             }
             _ => return None,
         };
-        // what the few operations above can be out by
-        let rounding = gamma(16) * scale;
-        (new <= rounding).then_some(Self {
+        // The differences above are of points near each other: what they are out by goes with those.
+        let rounding = gamma(16) * local;
+        (new <= joints + rounding).then_some(Self {
             at: self.at,
             whole,
             // on circles about one centre the two do add up to less
@@ -173,6 +197,69 @@ const fn nth(k: usize, j: usize, n: usize, leaving: bool) -> usize {
     } else {
         (k + n - 1 - j) % n
     }
+}
+
+/// Whether two pieces of two loops, not both ending at the pinch, are proved to have no point in
+/// common. Asked of lines, arcs and circles only.
+pub(crate) fn clear(a: &Shape, b: &Shape) -> bool {
+    let known = |s: &Shape| !matches!(s, Shape::General(_));
+    known(a) && known(b) && contact(a, b, &[], &Zone::sharp(0.0)) == Contact::Apart
+}
+
+/// Whether two pieces that end at `p` meet there alone: the other point that the two lines or circles
+/// through `p` have in common is proved off one of the pieces, or so near `p` that what they shut in
+/// between is no deeper than the rounding of the smaller circle, as a touch may be. Two lines meet
+/// once. `false` for the other curves.
+pub(crate) fn meet_once(a: &Segment, b: &Segment, p: Point2) -> bool {
+    let ip = IP::exact(p);
+    // the centre, or the direction of a line
+    let centre = |s: &Segment| match *s {
+        Segment::Arc { centre, .. } | Segment::Circle { centre, .. } => Some(centre),
+        _ => None,
+    };
+    let line = |s: &Segment| match *s {
+        Segment::Line { start, end } => Some(IP::exact(end).sub(IP::exact(start))),
+        _ => None,
+    };
+    // from `p` to the other point
+    let (by, bends) = match (line(a), line(b), centre(a), centre(b)) {
+        (Some(_), Some(_), ..) => return true,
+        (Some(d), _, _, Some(c)) | (_, Some(d), Some(c), _) => {
+            let w = ip.sub(IP::exact(c));
+            let along = (w.dot(d) * Iv::exact(-2.0)).div(d.norm2());
+            (d.scale(along), [Some(w), None])
+        }
+        (_, _, Some(c), Some(e)) => {
+            // `p` mirrored in the line of the centres
+            let (w, v) = (ip.sub(IP::exact(c)), IP::exact(e).sub(IP::exact(c)));
+            let n = v.perp();
+            let across = (w.dot(n) * Iv::exact(-2.0)).div(n.norm2());
+            (n.scale(across), [Some(w), Some(ip.sub(IP::exact(e)))])
+        }
+        _ => return false,
+    };
+    let radii = bends.into_iter().flatten().map(|w| w.norm2().sqrt());
+    let (mut least, mut bend) = (f64::INFINITY, Iv::exact(0.0));
+    for r in radii {
+        least = least.min(r.hi());
+        bend = bend + Iv::exact(1.0).div(r);
+    }
+    // a chord `l` stands `l^2 / 8 r` off its circle
+    let deep = by.norm2() * bend * Iv::exact(0.125);
+    if deep.hi() <= gamma(16) * 2.0 * least {
+        return true;
+    }
+    let at = ip.add(by);
+    let off = |s: &Segment| match Shape::new(s) {
+        Shape::Arc(g) => g.contains_dir(at.sub(IP::exact(g.c))) == Verdict::No,
+        Shape::Line(l) => {
+            let (o, d) = (IP::exact(l.a), IP::exact(l.b).sub(IP::exact(l.a)));
+            let t = at.sub(o).dot(d);
+            t.neg_sign() == Verdict::Yes || greater(t, d.norm2()) == Verdict::Yes
+        }
+        Shape::General(_) => false,
+    };
+    off(a) || off(b)
 }
 
 /// The side of the loop `segs` that leaves `p`, where its segment `k` starts, or arrives there:
