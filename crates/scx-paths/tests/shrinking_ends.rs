@@ -6,7 +6,7 @@
 //! `(A s^2 - A s^3 kappa . c) ds`, `c` the whole section's centroid from the path (Pappus). Over an
 //! end of the length `L` the mean of `s^2` is 1/3 for a taper and 2/3 for a rounded one, and of
 //! `s^3` 1/4 and `3 pi / 16`.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use core::f64::consts::PI;
 
@@ -15,6 +15,7 @@ use scx_brep::{Brep, Document, EdgeShape};
 use scx_make::{Orientation, PathFrame, Shape};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -401,8 +402,7 @@ fn the_full_check_finds_nothing() {
                         .all(|u| matches!(u, scx_check::Undecided::SsiRefused { .. }));
                     assert!(
                         undecided.is_empty() || (may && pairs),
-                        "{what}: {:?}",
-                        undecided
+                        "{what}: {undecided:?}"
                     );
                 }
             }
@@ -443,7 +443,7 @@ const BEND: f64 = 20.0;
 /// `before` along x, a bend of the radius [`BEND`] through `angle` to the left, and `after`, without
 /// a corner; a straight piece of no length is left out.
 fn bent(before: f64, angle: f64, after: f64) -> Path {
-    let (s, c) = angle.sin_cos();
+    let (s, c) = (sin(angle), cos(angle));
     let joint = at([before, 0.0, 0.0]);
     let on = at([before + BEND * s, BEND * (1.0 - c), 0.0]);
     let line = |a: Point3, b: Point3| PathPiece::Polyline(vec![a, b]);
@@ -474,7 +474,8 @@ fn cubed(end: SweepEnd, a: f64, b: f64) -> f64 {
         _ => d / long,
     };
     let sum: f64 = (0..n)
-        .map(|i| size(a + h * (f64::from(i) + 0.5)).powi(3))
+        .map(|i| size(a + h * (f64::from(i) + 0.5)))
+        .map(|s| s * s * s)
         .sum();
     sum * h
 }
@@ -546,7 +547,7 @@ fn a_steep_end_is_cut_at_a_joint_in_it() {
 fn a_leaning_section_is_cut_at_a_joint_in_an_end() {
     let (angle, lean) = (PI / 4.0, 0.35_f64);
     let path = bent(5.0, angle, 5.0);
-    let normal = Vec3::new(lean.cos(), lean.sin(), 0.0);
+    let normal = Vec3::new(cos(lean), sin(lean), 0.0);
     let long = 10.0 + BEND * angle;
     for (ends, walls) in [
         ([SQUARE; 2], 1),
@@ -557,7 +558,7 @@ fn a_leaning_section_is_cut_at_a_joint_in_an_end() {
         ([taper(5.3), round(5.3)], 5),
     ] {
         let caps = ends.iter().filter(|e| **e == SQUARE).count();
-        let want = PI * lean.cos() * (long - lost(ends[0]) - lost(ends[1]));
+        let want = PI * cos(lean) * (long - lost(ends[0]) - lost(ends[1]));
         for proofs in BOTH {
             let what = format!("{ends:?} {proofs:?}");
             let made = leaning(&disk(), &path, normal, Shape::PLAIN, ends, proofs);
@@ -605,7 +606,7 @@ fn a_short_stretch_between_two_ends_bends_with_the_path() {
 fn an_end_a_hair_from_a_joint_begins_there() {
     let angle = PI / 4.0;
     let (path, long) = (bent(5.0, angle, 5.0), 10.0 + BEND * angle);
-    let normal = Vec3::new(0.35_f64.cos(), 0.35_f64.sin(), 0.0);
+    let normal = Vec3::new(cos(0.35), sin(0.35), 0.0);
     for d in [
         -0.000_05, -0.000_03, -0.000_02, 0.000_02, 0.000_03, 0.000_05,
     ] {
@@ -621,7 +622,7 @@ fn an_end_a_hair_from_a_joint_begins_there() {
             };
             let want = PI * (long - lost(ends[0]) - lost(ends[1]));
             for (made, want) in [
-                (of(normal, &disk()), want * 0.35_f64.cos()),
+                (of(normal, &disk()), want * cos(0.35)),
                 (of(Vec3::X, &disk()), want),
             ] {
                 let (list, open) = full(&made, Proofs::Prove);
