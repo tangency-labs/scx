@@ -265,9 +265,12 @@ fn half_a_turn_between_unequal_openings_is_refused_up_to_a_tenth() {
 #[test]
 fn a_handles_strands_rise_over_each_other() {
     let handle = |off: f64| -> (Vec<Point3>, Vec<Vec<usize>>) {
-        let second = |q: &Point3| match q.x > 0.0 {
-            true => p(6.0 + off, q.y, q.z - off),
-            false => p(4.0, q.y, q.z),
+        let second = |q: &Point3| {
+            if q.x > 0.0 {
+                p(6.0 + off, q.y, q.z - off)
+            } else {
+                p(4.0, q.y, q.z)
+            }
         };
         let first = squares(&[-1.0, 0.0]);
         let both = first.iter().copied().chain(first.iter().map(second));
