@@ -532,6 +532,7 @@ mod rim_of_nets;
 mod rim_onto_spline_round;
 mod rim_over_corner;
 mod rim_over_foot;
+mod rim_over_post_seam;
 mod rim_over_shallow_step;
 mod rim_over_smooth_circle;
 mod rim_past_seam_step;
