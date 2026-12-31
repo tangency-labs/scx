@@ -399,6 +399,8 @@ fn volume_of(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<Meas
     result
 }
 
+const BATCH_POINTS: usize = 64;
+
 /// A single directed remainder for the projections of a net. This encloses
 /// the same Cartesian interval hull of both representations of a control
 /// point (stored p and h/w). An uncertain sign takes the pointwise walk.
@@ -409,7 +411,7 @@ fn net_height(
     slack: f64,
 ) -> Option<Ivl> {
     let points = w.points().points();
-    if points.len() < 64 || !k.is_finite() || n.iter().any(|a| !a.is_finite()) {
+    if points.len() < BATCH_POINTS || !k.is_finite() || n.iter().any(|a| !a.is_finite()) {
         return None;
     }
     let one = Ivl::from;
@@ -489,10 +491,13 @@ fn projected_side(
     plane: &scx_surface::Plane,
 ) -> Option<f64> {
     use scx_num::interval::Ivl;
+    // A small polynomial net already has a cheap control hull in
+    // face_range. Reserve the interval walk for rational nets or
+    // nets large enough to use the batched error bound.
     if !parts.iter().any(|&(id, _)| {
-        t.faces
-            .get(id)
-            .is_some_and(|r| matches!(r.surface, Surface::Nurbs(_)))
+        t.faces.get(id).is_some_and(|r| {
+            matches!(&r.surface, Surface::Nurbs(w) if w.weights().is_some() || w.points().points().len() >= BATCH_POINTS)
+        })
     }) {
         return None;
     }

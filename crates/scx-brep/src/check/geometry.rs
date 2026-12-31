@@ -286,10 +286,19 @@ pub(super) fn check(
     edges: Sel<'_, EdgeId>,
     faces: Sel<'_, FaceId>,
 ) -> Result<(), GeometryCause> {
+    // Touched edits walk the same immutable rows as the scheduled
+    // path. Share only exact NURBS intervals, in the original order.
+    let cache = match edges {
+        Sel::Only(ids) => Some(Rows::new(t, ids)),
+        Sel::All => None,
+    };
+    let rows = cache.as_ref().filter(|c| !c.slots.is_empty());
     each(&t.edges, edges, |id, edge| {
-        edge_check(None, t, res, id, edge)
+        edge_check(rows, t, res, id, edge)
     })?;
-    each(&t.faces, faces, |id, face| face_check(t, res, id, face))
+    each(&t.faces, faces, |id, face| {
+        face_from(rows, t, res, id, face, None)
+    })
 }
 
 /// The first end of `edge` (start, then end) whose curve point stands off its vertex past
@@ -473,14 +482,6 @@ struct Joint {
     end_budget: f64,
 }
 
-fn face_check(
-    t: &Tables,
-    res: Resolution,
-    id: FaceId,
-    face: &FaceRecord,
-) -> Result<(), GeometryCause> {
-    face_from(None, t, res, id, face, None)
-}
 fn face_from(
     rows: Option<&Rows>,
     t: &Tables,
