@@ -7,6 +7,11 @@
 //! `sqrt(1 - (1 - d / L)^2)`, a quarter ellipse, for a rounded one. At the path's end it is a point
 //! on the path, where the walls close with no cap.
 //!
+//! **The point.** An ellipse meets the path at a right angle: near its end `d` goes by the square of
+//! the angle, so a corner of the section that lies on the path (a bead's root) would come to a stop
+//! there, and its edge have no tangent. A rounded end is therefore a cone over its last step, the
+//! last 1 / 1868 of its length ([`TIP`]), up to the ellipse's own section there.
+//!
 //! **Volume.** The sections of a square profile sweep `integral of the area ds` where the path runs
 //! through their centroid (Pappus), and the area goes by `s^2`: over the end that is a third of the
 //! length for a taper and two thirds for a rounded end.
@@ -28,6 +33,12 @@ use scx_num::units::Length;
 /// a quarter ellipse at this many even angles: a bead of radius 1 with two such ends of 5 mm and
 /// nothing between is off its volume by 1.7e-7 of it, and by 7e-7 with 32 of them.
 const LEAST: usize = 48;
+/// Where a rounded end turns from its cone to its ellipse, in quarter turns: one of [`LEAST`] steps.
+/// The cone is inside the ellipse by at most `(pi / 2 / 48)^2 / 8`, 1 / 7470 of the end's length.
+const TIP: f64 = 1.0 / LEAST as f64;
+/// The even steps on that cone. A cubic spline's ripple from a change of step falls to about a
+/// quarter with each row: after four the rows at the point run evenly to a hundredth.
+const CONE: usize = 4;
 /// Stations nearer than this many zones to each other are one.
 const APART: f64 = 4.0;
 
@@ -67,7 +78,15 @@ impl SweepEnd {
             Self::Square => 1.0,
             Self::Taper { .. } => x,
             // `1 - (1 - x)^2`, with no difference of near numbers at the point
-            Self::Round { .. } => (x * (2.0 - x)).sqrt(),
+            Self::Round { .. } => {
+                let round = |x: f64| (x * (2.0 - x)).sqrt();
+                let tip = quarter(TIP);
+                if x < tip {
+                    round(tip) * (x / tip)
+                } else {
+                    round(x)
+                }
+            }
         }
     }
 
@@ -77,13 +96,16 @@ impl SweepEnd {
         let x = i as f64 / n as f64;
         match self {
             Self::Square | Self::Taper { .. } => x,
-            Self::Round { .. } => {
-                // `1 - cos`, as twice a sine squared
-                let half = fmath::sin(core::f64::consts::FRAC_PI_4 * x);
-                2.0 * half * half
-            }
+            Self::Round { .. } => quarter(x),
         }
     }
+}
+
+/// How far from a quarter ellipse's point, as a share of its length, it is at `x` quarter turns:
+/// `1 - cos`, as twice a sine squared.
+fn quarter(x: f64) -> f64 {
+    let half = fmath::sin(core::f64::consts::FRAC_PI_4 * x);
+    2.0 * half * half
 }
 
 /// Why a sweep has no shrinking end ([`crate::PathSweepCause::End`]).
@@ -237,8 +259,14 @@ impl Ends {
             // a rounded end's widest step is `pi / 2` times its even one
             let n = (long * whole as f64 * core::f64::consts::FRAC_PI_2).ceil() as usize;
             let n = n.max(LEAST);
-            own.extend((1..n).map(|i| {
-                let d = long * kind.share(i, n);
+            let round = matches!(kind, SweepEnd::Round { .. });
+            let cone = (1..=CONE).map(|i| quarter(TIP) * (i as f64 / CONE as f64));
+            let shares = (1..n)
+                .map(|i| kind.share(i, n))
+                .filter(|&x| !round || x > quarter(TIP));
+            let shares = shares.chain(cone.filter(|_| round));
+            own.extend(shares.map(|x| {
+                let d = long * x;
                 if end == 0 { d } else { 1.0 - d }
             }));
         }
@@ -281,6 +309,10 @@ mod tests {
         // 3 of 4 from where it begins
         near(0.9, (1.0_f64 - 0.75 * 0.75).sqrt());
         near(1.0, 0.0);
+        // the cone at its point: half as wide halfway up it
+        let tip = 0.4 * quarter(TIP);
+        near(1.0 - tip, fmath::sin(core::f64::consts::FRAC_PI_2 * TIP));
+        near(1.0 - tip / 2.0, ends.scale(1.0 - tip) / 2.0);
         let mut at: Vec<f64> = (0..=10).map(|i| f64::from(i) / 10.0).collect();
         ends.place(&mut at, &[0.1], 10, 1e-5);
         assert!(at.windows(2).all(|w| w[0] < w[1]));

@@ -352,3 +352,40 @@ fn sections_held_another_way_shrink_too() {
         holds(&format!("{orientation:?}"), &made, 3, want);
     }
 }
+
+/// The full check finds nothing wrong, on a section with a corner on the path too: at a rounded
+/// end's point that corner's edge has a tangent. It leaves open only whether two walls cross in the
+/// point they meet in (issue 3458), and that only at a rounded end on a curved path, with proofs.
+#[test]
+fn the_full_check_finds_nothing() {
+    let (space, line) = (in_space(), straight(10.0));
+    for (name, region) in [("disk", disk()), ("bead", bead())] {
+        for (curved, path) in [(false, &line), (true, &space)] {
+            for ends in [
+                [taper(3.0), round(3.0)],
+                [taper(3.0), SQUARE],
+                [round(3.0), SQUARE],
+            ] {
+                for proofs in BOTH {
+                    let what = format!("{name}, curved {curved}, {ends:?}, {proofs:?}");
+                    let made = sweep(&region, path, Shape::PLAIN, ends, proofs).unwrap();
+                    let doc = Document::default();
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let r = scx_check::check(&made, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert!(r.list.is_empty(), "{what}: {:?}", r.list);
+                    let rounded = ends.contains(&round(3.0));
+                    let may = curved && name == "bead" && rounded && proofs == Proofs::Prove;
+                    let pairs = (r.undecided.iter())
+                        .all(|u| matches!(u, scx_check::Undecided::SsiRefused { .. }));
+                    assert!(
+                        r.undecided.is_empty() || (may && pairs),
+                        "{what}: {:?}",
+                        r.undecided
+                    );
+                }
+            }
+        }
+    }
+}
