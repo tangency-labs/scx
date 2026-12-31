@@ -541,6 +541,9 @@ pub struct Assembler<'a> {
     against: BTreeSet<usize>,
     /// The faces the seam pass turned over ([`seam`]): none is turned a second time.
     turned_over: BTreeSet<usize>,
+    /// The faces whose sphere the seam pass turned to put a pole inside one of their loops
+    /// ([`seam`]), each with its sphere before: none is turned so a second time.
+    seated: BTreeMap<usize, Surface>,
     /// Whether the body is a surface model's whose closed shells may be hollows of each other
     /// ([`hollows`]).
     of_model: bool,
@@ -666,6 +669,7 @@ impl<'a> Assembler<'a> {
             reoriented: BTreeSet::new(),
             against: BTreeSet::new(),
             turned_over: BTreeSet::new(),
+            seated: BTreeMap::new(),
             of_model: false,
             shells,
             draft: Draft::new(),

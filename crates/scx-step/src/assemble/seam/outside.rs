@@ -213,12 +213,34 @@ impl Assembler<'_> {
                 return Ok(Some(Outside::Seated(seated)));
             }
         }
-        let clear =
-            sweeps(&own).is_some_and(|s| s.iter().all(|s| s.turns == 0 && s.area < -s.error));
-        Ok(clear
-            .then(|| self.clear_meridian(surface, nat, &[]))
-            .flatten()
-            .map(Outside::Meridian))
+        Ok(self.outside_meridian(surface, nat).map(Outside::Meridian))
+    }
+
+    /// The `u` of a meridian of sphere `surface` clear of the loops `nat` (about the natural
+    /// normal) of a face that is the outside of them all: where each goes round neither pole and
+    /// runs clockwise about the outward normal, so that both poles are on the face.
+    pub(super) fn outside_meridian(
+        &self,
+        surface: &Surface,
+        nat: &[Vec<(EdgeId, Sense)>],
+    ) -> Option<f64> {
+        let Surface::Sphere(sphere) = surface else {
+            return None;
+        };
+        let own = Perpendicular::from_frame(sphere.frame(), TURN);
+        let out = outward(surface, &own, EQUATOR)?;
+        let hole = |l: &Vec<(EdgeId, Sense)>| {
+            let swept = if out > 0.0 {
+                self.sweep(&own, l)
+            } else {
+                self.sweep(&own, &reversed(l))
+            };
+            swept.is_some_and(|s| s.turns == 0 && s.area < -s.error)
+        };
+        if !nat.iter().all(hole) {
+            return None;
+        }
+        self.clear_meridian(surface, nat, &[])
     }
 
     /// Sphere `surface` turned about its centre to have a pole at each of `points`, where a face
