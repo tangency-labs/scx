@@ -3,8 +3,11 @@
 //! upright walls on one line, the one higher than the other.
 //!
 //! **Where.** At the end of an edge of two faces that make a crease, the open rim of the one runs on
-//! along the edge's line and the rim of the other turns away. The edge is an uneven bend; the
+//! along the edge's line, in that face or in a neighbour it goes over into with no crease, and the rim
+//! of the other turns away. The edge is an uneven bend; the
 //! ordinary thicken has no layer there that has both the mitre below and the square end above.
+//!
+//! A face that ends at such a seam just where it would be cut needs no cut.
 //!
 //! **Parts.** The sheet is taken apart at its uneven bends: what is left on each side of one is a part,
 //! which ends at the edge as an open rim. Each bend's two faces are a part too, the wall that
@@ -325,60 +328,112 @@ fn bends(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Uneven>, O
     Ok(found.into_values().collect())
 }
 
-/// The uneven bend that ends at `v`, with the plane the wall that goes on there is cut by. `None` where no such bend does, or more than one rim of each face is there.
+/// The uneven bend that ends at `v`, with the plane the wall that goes on there is cut by. `None`
+/// where no such bend does, or more is there than the two rims and a seam the wall goes on over.
 fn ended(v: Vertex<'_>) -> Option<Uneven> {
-    let mut edge = None;
+    let mut inner = Vec::new();
     let mut rims = Vec::new();
     for e in v.edges() {
         let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
         match *faces.as_slice() {
-            [a, b] if a != b && edge.is_none() => edge = Some((e, [a, b])),
+            [a, b] if a != b => inner.push((e, [a, b])),
             [a] => rims.push((e, a)),
             _ => return None,
         }
     }
-    let (e, faces) = edge?;
     let &[one, other] = rims.as_slice() else {
         return None;
     };
-    if one.1 == other.1 || !faces.contains(&one.1) || !faces.contains(&other.1) {
-        return None;
+    match *inner.as_slice() {
+        [bend] => ended_at(v, bend, [one, other], None),
+        [a, b] => {
+            ended_at(v, a, [one, other], Some(b)).or_else(|| ended_at(v, b, [one, other], Some(a)))
+        }
+        _ => None,
     }
+}
+
+/// [`ended`] with the bend the edge `e` of `faces`, and `seam` the other edge of two faces there.
+fn ended_at(
+    v: Vertex<'_>,
+    (e, faces): (Edge<'_>, [FaceId; 2]),
+    [one, other]: [(Edge<'_>, FaceId); 2],
+    seam: Option<(Edge<'_>, [FaceId; 2])>,
+) -> Option<Uneven> {
     // on along the edge, past its end
     let (back, _) = leaving(e, v)?;
     let on = -back;
     let runs_on = |rim: Edge<'_>| {
         let (t, _) = leaving(rim, v)?;
-        Some(fmath::atan2(t.cross(on).length(), t.dot(on)) <= SMOOTH_ANGLE)
+        Some(apart(t, on) <= SMOOTH_ANGLE)
     };
     let (goes, ends) = match (runs_on(one.0)?, runs_on(other.0)?) {
         (true, false) => (one, other),
         (false, true) => (other, one),
         _ => return None,
     };
+    let [a, b] = faces;
+    // the bend's face of the wall that goes on, and the one that ends
+    let wall = if a == ends.1 {
+        b
+    } else if b == ends.1 {
+        a
+    } else {
+        return None;
+    };
     let (rim, _) = leaving(ends.0, v)?;
-    let (normal, into) = off_edge(e, v, goes.1)?;
+    let (normal, into) = off_edge(e, v, wall)?;
     // no crease: the walls run on into each other, and there is no mitre
     let (_, beside) = off_edge(e, v, ends.1)?;
-    if fmath::atan2(into.cross(beside).length(), -into.dot(beside)) <= SMOOTH_ANGLE {
+    if apart(into, -beside) <= SMOOTH_ANGLE {
         return None;
     }
     let along = rim.dot(on);
     let turned = on * along + into * rim.cross(on).length();
-    let frame = Frame::new(v.point(), normal.cross(turned), normal)?;
-    let sin = into.cross(beside).length();
-    let cot = into.dot(beside) / sin;
+    let needed = match seam {
+        None if goes.1 == wall => true,
+        // the wall goes on in its neighbour, over a seam with no crease
+        Some((seam, [f, g])) if [[f, g], [g, f]].contains(&[wall, goes.1]) => {
+            let (_, from) = off_edge(seam, v, wall)?;
+            let (_, to) = off_edge(seam, v, goes.1)?;
+            if apart(from, -to) > SMOOTH_ANGLE {
+                return None;
+            }
+            let (way, _) = leaving(seam, v)?;
+            if apart(way, turned) <= SMOOTH_ANGLE {
+                // the wall's face ends where it would be cut
+                false
+            } else if (way - turned * way.dot(turned)).dot(on) > 0.0 {
+                true
+            } else {
+                // it ends before that: a cut of the neighbour too, not built
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    let mut cuts = Vec::new();
+    if needed {
+        let frame = Frame::new(v.point(), normal.cross(turned), normal)?;
+        cuts.push((wall, Plane::new(frame)));
+    }
+    let cot = into.dot(beside) / into.cross(beside).length();
     // a hair under a right angle its square end reaches no farther than the resolution
     let sharp = (cot > SMOOTH_ANGLE).then(|| {
-        let of = |f: FaceId| if f == goes.1 { into } else { beside };
+        let of = |f: FaceId| if f == wall { into } else { beside };
         (cot, v.point(), faces.map(of))
     });
     Some(Uneven {
         edge: e.id(),
         faces,
-        cuts: vec![(goes.1, Plane::new(frame))],
+        cuts,
         sharp,
     })
+}
+
+/// The angle between two directions.
+fn apart(a: Vec3, b: Vec3) -> f64 {
+    fmath::atan2(a.cross(b).length(), a.dot(b))
 }
 
 /// The unit direction `e` leaves its end `v` in, and the curve's parameter and side there. `None` for an

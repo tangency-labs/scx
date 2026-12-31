@@ -802,3 +802,30 @@ fn two_walls_of_different_heights_have_a_mitre_and_a_square_end() {
         assert!(one.is_empty() || other.is_empty(), "{one:#?} {other:#?}");
     }
 }
+
+/// Two floors side by side, an upright wall on each long edge of the second (scx#3623): each bend ends
+/// where the first floor carries the second one on. Half each way every wall is its area times the
+/// thickness.
+#[test]
+fn a_floor_that_goes_on_past_its_walls_in_another_floor() {
+    let floor = |x: f64| rect([x, 0.0, 0.0], [50.0, 0.0, 0.0], [0.0, 50.0, 0.0]);
+    let wall = |y: f64| rect([50.0, y, 0.0], [50.0, 0.0, 0.0], [0.0, 0.0, 20.0]);
+    let all = [floor(0.0), floor(50.0), wall(0.0), wall(50.0)];
+    for order in orders(4) {
+        let sheet = stitched(&order.iter().map(|&i| all[i].clone()).collect::<Vec<_>>());
+        let found = wrong(&format!("{order:?}"), &sheet, both(1.0), 14_000.0, 1);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+    // to one side: the walls stand on the floor's middle plane, so the side they are on has the
+    // floor's 100 x 50 and, above it, two walls 19 high; the other has mitres outside them
+    let sheet = stitched(&all);
+    let inside = 1.0 * (5000.0 + 2.0 * 19.0 * 50.0);
+    let outside = 1.0 * (5000.0 + 2.0 * 21.0 * 50.0);
+    let read = |out: f64, inner: f64| {
+        let mut found = wrong("out", &sheet, Thicken::Out(mm(1.0)), out, 1);
+        found.extend(wrong("in", &sheet, Thicken::In(mm(1.0)), inner, 1));
+        found
+    };
+    let (one, other) = (read(inside, outside), read(outside, inside));
+    assert!(one.is_empty() || other.is_empty(), "{one:#?} {other:#?}");
+}
