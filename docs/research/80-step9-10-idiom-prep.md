@@ -18864,3 +18864,21 @@ The pin moves from SolidCraft 6589c047a1 to 42939542c5, whose `solidcore/` is th
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 154 pin bodies changed, 15 of their rows go from ported to partial, 267 rows are added, unmapped, 2 marked stale, 1 key moved. The PR's row stands on 357 of them.
 
 **Tests.** 174 `#[test]` functions under `solidcore/` (159 added, 11 changed, 4 removed) and 555 in SolidCraft outside it (475 added, 72 changed, 8 removed). With the move come, as geometry with their own sizes and closed forms: scx-boolean `tests/sc_repin_c41_booleans.rs` (#40304, #41159, #40617) and a U cut across one leg in `tests/trim.rs` (#42669), scx-blend `tests/sc_repin_c41_blends.rs` (#38522, #43347, #42851), scx-offset `tests/repin_c41.rs` (#36701). The eight are independent checks of geometry; one takes the missing part by numerical integration. scx had all of them right before.
+
+## repin-c42 as built (pin ad0b97bd24, 12-30)
+
+The pin moves from SolidCraft 42939542c5 to ad0b97bd24, whose `solidcore/` is the public mirror at 683275f7de (tree 75fac86ae3). 62 first-parent merges touch `solidcore/` in the range. No kernel code changes here: recordings, counts, one case, ledger, references, tests and notes.
+
+**Rows.** Wrong in scx, by plain values: PF12122 (#39009, without a message: Move Face of a ball-ended pin, hole or cone takes the lower of the two circles where wall and ball meet, 16 of 16) and PF12075 (#38963, with the warning `BlendCutEdge`: a round or chamfer that ends at a wall stepped back by less than its size, 6 of 6). Refused: PF12078 (#42610), PF12079 (#43495), PF12080 (#42034), PF12081 (#42203), PF12082 (#37329), PF11898 (#43742), PF12151 (#43345), PF11579 (#43078, 18 of 18), PF12152 (#42811), PF12153 (#42049), PF12154 (#42886), PF12070 (#41957), PF6013 (#42193). The speed merges stand on PF11587 and were not measured. Tests are on PF12155.
+
+**Re-record.** All 45 suites at the new pin. No built answer is lost and none changes its kind. One case is new: a square bar that kinks, its side widening by 30 degrees and its bottom rising by 25, with the inside and the outside edge at one corner rounded 2 in one step (#43495). The pin gives 24656.849222; the bar is 24656.296859 by integration and the two rounds add 0.5524. scx refuses it (`blend_mixed_of_four_edges`, PF12079). Five areas of 41.88 move by 1.3e-8, and two more numbers by one last place.
+
+**Run besides, on both kernels, by plain values** (scx at ea04dffbf4, the pins 6589c047a1 and ad0b97bd24, Sample): 824 Booleans of #40196, #40163 and #39024, none refused or wrong in scx. The new pin builds every body the older one built, except common parts that hold nothing and guide rails that pass each other, which it refuses by name.
+
+**docs/12.** Three faults the new pin still has get an entry: a chamfer wider than the short side beside it, a round over a chamfer made in one step with a round far from it, and a changing round along a cylinder's whole rim. Three that this range cured join the fixed ones (#38963, #42951, #40196).
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 309 pin bodies changed, 16 of their rows go from ported to partial, 420 rows are added, unmapped, 36 marked stale. Most of the 36 are private copies that #40656 replaced by two shared functions. The PR's row stands on 435 of them.
+
+**Tests.** 318 `#[test]` functions under `solidcore/` (291 added, 24 changed, 3 removed) and 815 in SolidCraft outside it (636 added, 170 changed, 9 removed). With the move come, as geometry with their own sizes and closed forms: scx-blend `tests/sc_repin_c42_blends.rs` (#42951, #43192 and the first two docs/12 entries), scx-boolean `tests/sc_repin_c42_booleans.rs` (#40163, #39024), scx-offset `tests/repin_c42.rs` (#39009 between flat walls, #42245, #40196). scx had all nine right before.
+
+**Form twins.** The census on 0.4.0's kernel with these commits, against that of 12-28 on f2c71fb370: 3432 calls, none lower, 7 better. One recorded call gives no line, because its plain body is refused by name since PF11284 (`blend_too_large`).

@@ -29,14 +29,18 @@
 //! missed once, at the highest place ([`Ended::Part`]); where one does, each place is a piece
 //! that ends while the rest goes on. The section only shrinks inward (`slope > 0`), so that
 //! piece is of the part ([`Ended::Arm`]); outward it only grows, and it is an opening
-//! ([`Ended::Opening`]).
+//! ([`Ended::Opening`]). Where no cap reaches the end and the walls meet just there, within the
+//! resolution, no end is missed, but none has a face: that is said as
+//! [`WarningKind::FaceUsedUp`], as the draft of a prism says it (issue #1241). A place that ends there
+//! beside a cap is quiet.
 
 use scx_brep::Entity;
 use scx_brep::op::{Ended, Mm, Warning, WarningKind};
 use scx_brep::{RegionId, VertexId};
 use scx_num::fmath;
+use scx_num::tol::rounding_of_copies;
 use scx_num::vector2d::Point2;
-use scx_planar::{PieceCarrier, PlanPiece, PlanRef, Segment};
+use scx_planar::{Event, EventKind, Offset, PieceCarrier, PlanPiece, PlanRef, Segment};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Build, Closing, Stage, Top};
@@ -64,7 +68,7 @@ struct Next<'a> {
     of: &'a [PlanRef],
 }
 
-/// A place where walls meet short of the span's end.
+/// A place where walls meet short of the span's end, or just at it.
 pub(super) struct Short {
     at: [Mm; 3],
     /// The height over the span's start.
@@ -73,8 +77,14 @@ pub(super) struct Short {
 }
 
 /// The warnings of the places `short`, where a cap reaches the span's end (`capped`) or none
-/// does, `apart` from its start.
-pub(super) fn said(short: Vec<Short>, capped: bool, slope: f64, apart: f64) -> Vec<Warning> {
+/// does, `apart` from its start; one within `tol` of the end is not short of it.
+pub(super) fn said(
+    mut short: Vec<Short>,
+    capped: bool,
+    slope: f64,
+    apart: f64,
+    tol: f64,
+) -> Vec<Warning> {
     let warning = |s: Short, what| Warning {
         entity: s.entity,
         kind: WarningKind::EndedShort {
@@ -89,8 +99,23 @@ pub(super) fn said(short: Vec<Short>, capped: bool, slope: f64, apart: f64) -> V
         let top = short
             .into_iter()
             .reduce(|a, b| if b.height > a.height { b } else { a });
-        return top.map(|s| warning(s, Ended::Part)).into_iter().collect();
+        let said = top.map(|s| {
+            if apart - s.height > tol {
+                return warning(s, Ended::Part);
+            }
+            Warning {
+                entity: s.entity,
+                kind: WarningKind::FaceUsedUp {
+                    at: s.at,
+                    after: Some(Mm::new(s.height)),
+                    clear: Some(Mm::new((apart - s.height).max(0.0))),
+                    others: 0,
+                },
+            }
+        });
+        return said.into_iter().collect();
     }
+    short.retain(|s| apart - s.height > tol);
     let what = if slope > 0.0 {
         Ended::Arm
     } else {
@@ -357,8 +382,27 @@ fn section(
         .map(Ok)
 }
 
+/// Whether the walls of `off` end the resolution short of where they close, `at` over their base and moved
+/// by `offset` there, and leave a cap no side of which is that short: as much as the resolution stays, and
+/// only less goes (ruling D190). The two heights are compared to their rounding.
+pub(super) fn keeps_cap(off: &Offset, closes: &Event, offset: f64, at: f64, tol: f64) -> bool {
+    let whole = matches!(
+        closes.kind,
+        EventKind::Apex { .. } | EventKind::Ridge { .. }
+    );
+    if !whole || closes.height - at < tol - rounding_of_copies(closes.height).mm() {
+        return false;
+    }
+    let long = |s: &Segment| s.length(tol).is_some_and(|l| l.min() > tol);
+    off.joints_at(at).is_ok_and(|joints| {
+        off.plan().iter().zip(&joints).all(|(ring, joints)| {
+            matches!(section(&ring.pieces, joints, offset, tol), Some(Ok(cap)) if cap.iter().all(long))
+        })
+    })
+}
+
 impl Build<'_> {
-    /// The places the stage `si`, just written, ends short of the span's end. `tops` are its
+    /// The places the stage `si`, just written, ends short of the span's end or closes at it. `tops` are its
     /// joints at its top and `top_v` their vertices, ring by ring (a whole circle's ring has
     /// a vertex and no joint).
     pub(super) fn ended(
@@ -372,9 +416,6 @@ impl Build<'_> {
             return Vec::new();
         };
         let reached = st.h0 + st.h_top;
-        if self.apart - reached <= self.tol {
-            return Vec::new();
-        }
         let short = |at: Point2, vertex: Option<VertexId>| {
             let p = self.place.at(at, st.h_top);
             Short {

@@ -27,12 +27,14 @@
 //! [`section_runs`]: super::section_runs
 
 use scx_brep::op::Cx;
+use scx_num::budget::Budget;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
 
 use super::build::MAX_DEGREE;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::nurbs::{self, Ends};
+use super::rules::LoftRules;
 use super::runs::{RunSection, end, halves, longest, strip_runs, whole};
 use super::section::{Piece, Section};
 use super::sheet::{
@@ -97,8 +99,24 @@ pub fn loft_open_space(
     sections: &[OpenSection],
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    let rows = matched(sections, cx)?;
-    sheet(&rows, false, MAX_DEGREE, None, cx)
+    loft_open_space_by(sections, LoftRules::new(), cx)
+}
+
+/// [`loft_open_space`] by `rules`. A new loft should ask for [`LoftRules::steady_halves`].
+///
+/// # Errors
+///
+/// As [`loft_open_space`].
+pub fn loft_open_space_by(
+    sections: &[OpenSection],
+    rules: LoftRules,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftSheet>, MakeError> {
+    let mut budget = cx.budget();
+    let rows = matched(sections, rules, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let rows = rows?;
+    sheet(&rows, false, MAX_DEGREE, None, rules, &mut budget, cx)
 }
 
 /// The open `sections` of [`loft_open_space`] matched, each as one curve with its pieces (or runs)
@@ -113,7 +131,20 @@ pub fn open_space_curves(
     sections: &[OpenSection],
     cx: &Cx<'_>,
 ) -> Result<Vec<CurveSection>, MakeError> {
-    let rows = matched(sections, cx)?;
+    open_space_curves_by(sections, LoftRules::new(), cx)
+}
+
+/// [`open_space_curves`] by `rules`, as [`loft_open_space_by`] matches the sections.
+///
+/// # Errors
+///
+/// As [`open_space_curves`].
+pub fn open_space_curves_by(
+    sections: &[OpenSection],
+    rules: LoftRules,
+    cx: &Cx<'_>,
+) -> Result<Vec<CurveSection>, MakeError> {
+    let rows = matched(sections, rules, &mut cx.budget(), cx)?;
     let planes = sections.iter().map(|s| match s {
         OpenSection::Flat(f) => Some((f.frame.origin(), f.frame.z())),
         OpenSection::Space(_) => None,
@@ -198,10 +229,10 @@ impl Spaced {
         Some(if self.turned { [e, s] } else { ends })
     }
 
-    /// Cuts the longest piece (the last of equal ones) in half until there are `most`.
-    fn halve(&mut self, most: usize) -> Result<(), LoftError> {
+    /// Cuts the longest piece (the last of equal ones, by `rules`) in half until there are `most`.
+    fn halve(&mut self, most: usize, rules: LoftRules) -> Result<(), LoftError> {
         while self.pieces.len() < most {
-            let i = longest(self.pieces.iter().map(|(c, _)| c))?
+            let i = longest(self.pieces.iter().map(|(c, _)| c), rules)?
                 .ok_or(LoftError::Defect(LoftDefect::Matching))?;
             let (c, of) = self
                 .pieces
@@ -233,7 +264,12 @@ impl Drawn {
 }
 
 /// The open `sections` as the rows of a skin, with as many columns as each other.
-pub(super) fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>, MakeError> {
+pub(super) fn matched(
+    sections: &[OpenSection],
+    rules: LoftRules,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Row>, MakeError> {
     let count = sections.len();
     if count < 2 {
         return Err(LoftError::Refused(LoftRefusal::TooFewSections { count }).into());
@@ -243,19 +279,32 @@ pub(super) fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>,
         OpenSection::Flat(f) => f.segments.len(),
         OpenSection::Space(s) => s.sides.len(),
     };
-    let most = sections.iter().map(given).max().unwrap_or(0);
-    few_enough(most.saturating_mul(count))?;
+    let given = sections.iter().map(given).max().unwrap_or(0);
+    few_enough(given.saturating_mul(count))?;
     let runs = sections.iter().any(|s| match s {
         OpenSection::Flat(f) => f.joins.is_some(),
         OpenSection::Space(s) => s.joins.is_some(),
     });
-    let mut drawn: Vec<Drawn> = Vec::with_capacity(count);
+    let mut read: Vec<Drawn> = Vec::with_capacity(count);
     for (section, s) in sections.iter().enumerate() {
         cx.stop.check()?;
-        let mut d = match s {
-            OpenSection::Flat(f) => Drawn::Flat(Open::new(section, f, zone)?),
+        read.push(match s {
+            OpenSection::Flat(f) => {
+                let kept = f.without_points(zone, budget, cx.stop)?;
+                Drawn::Flat(Open::new(section, &kept, zone)?)
+            }
             OpenSection::Space(s) => Drawn::Space(Spaced::new(section, s, zone)?),
-        };
+        });
+    }
+    // A curve left out, one point, has no column.
+    let pieces = |d: &Drawn| match d {
+        Drawn::Flat(o) => o.placed.pieces.len(),
+        Drawn::Space(s) => s.pieces.len(),
+    };
+    let most = read.iter().map(pieces).max().unwrap_or(0);
+    let mut drawn: Vec<Drawn> = Vec::with_capacity(count);
+    for mut d in read {
+        cx.stop.check()?;
         if !runs {
             match &mut d {
                 Drawn::Flat(o) => {
@@ -266,10 +315,10 @@ pub(super) fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>,
                         .copied()
                         .zip(o.from.iter().copied())
                         .collect();
-                    halve(&mut pieces, most);
+                    halve(&mut pieces, most, rules);
                     (o.placed.pieces, o.from) = pieces.into_iter().unzip();
                 }
-                Drawn::Space(s) => s.halve(most)?,
+                Drawn::Space(s) => s.halve(most, rules)?,
             }
         }
         let before = drawn.last().and_then(Drawn::ends);
@@ -336,7 +385,7 @@ pub(super) fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>,
         }
     }
     if runs {
-        for (runs, of) in strip_runs(&given, &[], false, zone)?
+        for (runs, of) in strip_runs(&given, &[], false, zone, rules)?
             .into_iter()
             .zip(sources)
         {

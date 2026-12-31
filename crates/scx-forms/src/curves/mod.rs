@@ -559,4 +559,114 @@ mod tests {
             .is_err()
         );
     }
+
+    #[test]
+    fn a_normal_is_turned_to_the_way_the_boundary_goes_round() {
+        // an L, seen from inside, from one of its corners, and from where two of its sides are passed the
+        // other way
+        let corners = [
+            [0., 0.],
+            [4., 0.],
+            [4., 1.],
+            [1., 1.],
+            [1., 3.],
+            [0., 3.],
+            [0., 0.],
+        ];
+        let shift = Vec3::new(100.0, -50.0, 7.0);
+        for (x, y) in [(0.5, 0.5), (0.0, 0.0), (2.0, -1.0)] {
+            let origin = Point3::new(x, y, 0.0);
+            let at = corners.map(|[x, y]| Point3::new(x, y, 0.0) + shift);
+            let origin = origin + shift;
+            for normal in [Vec3::Z, -Vec3::Z] {
+                assert_eq!(winding_normal(origin, normal, at.into_iter()), Vec3::Z);
+                let back = winding_normal(origin, normal, at.into_iter().rev());
+                assert_eq!(back, -Vec3::Z);
+            }
+        }
+        // a boundary that is not closed goes round one point and back round another
+        let arc = [Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)];
+        let far = Point3::new(1.0, 1.0, 0.0);
+        assert_eq!(
+            winding_normal(Point3::ORIGIN, Vec3::Z, arc.into_iter()),
+            Vec3::Z
+        );
+        assert_eq!(winding_normal(far, Vec3::Z, arc.into_iter()), -Vec3::Z);
+        // nothing swept: the normal stays as it is given
+        for stations in [&[][..], &[Vec3::X.to_point()][..]] {
+            let kept = winding_normal(Point3::ORIGIN, -Vec3::Z, stations.iter().copied());
+            assert_eq!(kept, -Vec3::Z);
+        }
+    }
+
+    #[test]
+    fn a_walls_caps_lie_a_thickness_apart_on_the_side_asked_for() {
+        let offsets = |thickness, symmetric| {
+            wall_offsets(Vec3::Z, thickness, symmetric)
+                .map(|(caps, _)| caps.map(|c| [c.x, c.y, c.z]))
+        };
+        for (thickness, symmetric, caps) in [
+            (2.0, false, [0.0, 2.0]),
+            (-2.0, false, [0.0, -2.0]),
+            (2.0, true, [-1.0, 1.0]),
+            (-2.0, true, [-1.0, 1.0]),
+        ] {
+            let want = caps.map(|z| [0.0, 0.0, z]);
+            assert_eq!(
+                offsets(thickness, symmetric),
+                Some(want),
+                "{thickness} {symmetric}"
+            );
+        }
+        for none in [0.0, 1e-9, -1e-9, f64::NAN, f64::INFINITY] {
+            assert_eq!(offsets(none, false), None, "{none}");
+            assert_eq!(offsets(none, true), None, "{none}");
+        }
+        // sewn to a hundredth of the thickness, and never wider than 1e-7
+        for (thickness, sew) in [(2e-9, 2e-11), (-2e-6, 2e-8), (1e-4, 1e-7), (-5.0, 1e-7)] {
+            let (_, got) = wall_offsets(Vec3::Z, thickness, false).unwrap();
+            assert!((got - sew).abs() <= 1e-12 * sew, "{thickness}: {got}");
+        }
+    }
+
+    #[test]
+    fn rational_controls_are_read_in_the_frame_with_the_first_weight_one() {
+        let line = |points: Vec<[f64; 3]>, weights: Option<Vec<f64>>| {
+            let last = points.len() - 1;
+            #[expect(clippy::cast_precision_loss, reason = "at most 257 controls")]
+            let mut knots: Vec<f64> = (0..=last).map(|i| i as f64).collect();
+            knots.insert(0, knots[0]);
+            knots.push(knots[last + 1]);
+            NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, weights).unwrap()
+        };
+        let ends = || vec![[9.0, 8.0, 7.0], [9.0, 10.0, 12.0]];
+        // the frame's axes along Y, Z and X from (9, 8, 7)
+        let placement = Affine::from_axes(Vec3::Y, Vec3::Z, Vec3::X, Point3::new(9.0, 8.0, 7.0));
+        let inverse = placement.inverse().unwrap();
+        let points = vec![Point3::ORIGIN, Point3::new(2.0, 5.0, 0.0)];
+        for (weights, want) in [
+            (None, vec![1.0, 1.0]),
+            (Some(vec![2.0, 4.0]), vec![1.0, 2.0]),
+            (Some(vec![4.0, 1.0]), vec![1.0, 0.25]),
+        ] {
+            let got = rational_controls_in_frame(&line(ends(), weights), &inverse);
+            assert_eq!(got, Some((points.clone(), want)));
+        }
+        // a weight that is no number any more, or zero, once it is divided by the first
+        for weights in [vec![1e-200, 1e200], vec![1e200, 1e-200]] {
+            assert_eq!(
+                rational_controls_in_frame(&line(ends(), Some(weights)), &inverse),
+                None
+            );
+        }
+        // a point the frame carries past what a number holds
+        let huge = Affine::from_axes(Vec3::X * 1e200, Vec3::Y, Vec3::Z, Point3::ORIGIN);
+        let far = line(vec![[0.0; 3], [1e200, 0.0, 0.0]], None);
+        assert_eq!(rational_controls_in_frame(&far, &huge), None);
+        for (count, read) in [(256, true), (257, false)] {
+            let points = (0..count).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+            let got = rational_controls_in_frame(&line(points, None), &inverse);
+            assert_eq!(got.is_some(), read, "{count} controls");
+        }
+    }
 }

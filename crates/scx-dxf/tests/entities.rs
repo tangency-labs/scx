@@ -1729,6 +1729,52 @@ fn a_nearly_whole_arc_in_a_block_is_closed_at_its_inserts_scale() {
     }
 }
 
+#[test]
+fn a_scaled_arc_closes_the_same_gap_before_and_after_expansion() {
+    for (radius, scale) in [(10.0, 1.0), (1e308, 1e-307)] {
+        let arc = plain_arc(radius, 0.0, 359.999);
+        let mut direct = ok(&ents(arc.clone())).entities.remove(0);
+        let ins = insert("B", (0.0, 0.0), scale, scale, 0.0, vec![]);
+        let d = ok(&file(vec![], block("B", (0.0, 0.0), arc), ins));
+        let mut placed = expand(&d).entities.remove(0);
+        let placed_gap = closed(&mut placed, 1.0).unwrap().gap;
+        let direct_gap = closed(&mut direct, scale).unwrap().gap;
+        assert!((placed_gap - 0.000_174_532_925_2).abs() < 1e-13);
+        assert!((direct_gap - placed_gap).abs() < 1e-13);
+    }
+}
+
+/// Even if the ends round to one point, a bad angle is not a lost gap.
+#[test]
+fn a_scaled_arc_with_a_nonfinite_angle_is_left_alone() {
+    let arc = tenth_open((1e15, 1e15), 0.0, 1.0);
+    let good = &ok(&ents(arc)).entities[0];
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut e = good.clone();
+        e.open_turn.as_mut().unwrap().left_out = bad;
+        assert_eq!(e.close_circle(1.0), None);
+        // Compare the angle by its bits, as NaN does not equal itself.
+        let turn = e.open_turn.as_mut().unwrap();
+        assert_eq!(turn.left_out.to_bits(), bad.to_bits());
+        turn.left_out = good.open_turn.unwrap().left_out;
+        assert_eq!(&e, good);
+    }
+}
+
+#[test]
+fn a_scaled_arc_with_a_nonfinite_angle_is_refused_on_expansion() {
+    let arc = plain_arc(10.0, 0.0, 359.999);
+    let mut d = ok(&ents(cat(vec![arc.clone(), arc])));
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        d.entities[0].open_turn.as_mut().unwrap().left_out = bad;
+        let x = expand(&d);
+        assert_eq!(x.refused.len(), 1);
+        assert_eq!(x.refused[0].cause, RefusalCause::NotFinite);
+        assert_eq!(x.refused[0].line, d.entities[0].line);
+        assert_eq!(x.entities, d.entities[1..]);
+    }
+}
+
 /// The gap of an open arc is the file's, times the scale of its inserts, wherever they put it.
 #[test]
 fn an_open_arc_far_away_keeps_its_gap_through_nested_inserts() {

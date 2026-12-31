@@ -17,7 +17,6 @@ doubt concave_square_loft seams_from_y_cw
 doubt concave_square_loft seams_from_y_cw_nurbs
 doubt concave_square_loft seams_unsplit
 doubt concave_square_loft seams_unsplit_nurbs
-doubt groove_tip_in_sphere chamfer_runs_round_nurbs
 doubt ramp_pinched_round design
 doubt ramp_pinched_round design_nurbs
 doubt ramp_pinched_round r2
@@ -35,7 +34,6 @@ doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
 doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_11_orrery just_over_shallow
 pin acid_9_twisted_loft bore_ball_nurbs
-pin post_pushed_back under_7_push_nurbs
 pin slit_in_block blind_end_knife_nurbs
 pin slit_in_block blind_knife_edge_nurbs
 pin slit_in_block blind_run_off_nurbs
@@ -113,6 +111,8 @@ scx box_sphere_cap offset_xy_far_chamfer_nurbs
 scx box_sphere_cap offset_xy_seam_touch
 scx box_sphere_cap touch_round
 scx box_sphere_cap touch_round_0_25
+scx box_sphere_cap touch_round_0_25_nurbs
+scx box_sphere_cap touch_round_nurbs
 scx column_on_round chamfer_10
 scx column_on_round chamfer_2
 scx column_on_round chamfer_2_nurbs
@@ -249,6 +249,7 @@ scx flat_disc_corner acute
 scx flat_disc_corner drawn_100_below
 scx foot_over_split_lines ellipse_over_inner
 scx foot_over_split_lines ellipse_over_outer
+scx foot_over_split_lines ellipse_over_outer_and_edge
 scx foot_over_split_lines over_inner
 scx foot_over_split_lines over_inner_nurbs
 scx foot_over_split_lines over_outer
@@ -256,6 +257,7 @@ scx foot_over_split_lines square_over_outer
 scx foot_over_split_lines triangle_over_inner
 scx foot_over_split_lines triangle_past_the_top
 scx groove_tip_in_sphere chamfer_runs_round
+scx groove_tip_in_sphere chamfer_runs_round_nurbs
 scx groove_tip_in_sphere cyl_above_sstar
 scx groove_tip_in_sphere cyl_above_sstar_nurbs
 scx groove_tip_in_sphere cyl_below_sstar
@@ -354,6 +356,9 @@ scx hole_tangent_wall round_2
 scx hole_tangent_wall three_walls_chamfer_2
 scx hole_tangent_wall three_walls_gaps_round
 scx hole_tangent_wall three_walls_round_2
+scx leaning_side_rounds leaning_first
+scx leaning_side_rounds r_6
+scx leaning_side_rounds r_6_leaning_first
 scx leaning_side_rounds twice_r
 scx pad_corner_rounds corner_5_kept
 scx pad_corner_rounds corner_5_rolled
@@ -401,16 +406,27 @@ scx post_in_walls corner_past_the_post
 scx post_in_walls corner_past_the_post_nurbs
 scx post_in_walls feet_and_corners
 scx post_pushed_back beside_13_offset
+scx post_pushed_back beside_13_offset_nurbs
 scx post_pushed_back beside_13_push
+scx post_pushed_back beside_13_push_nurbs
 scx post_pushed_back beside_21_push
+scx post_pushed_back beside_21_push_nurbs
 scx post_pushed_back beside_27_push
+scx post_pushed_back beside_27_push_nurbs
 scx post_pushed_back beside_7_offset
+scx post_pushed_back beside_7_offset_nurbs
 scx post_pushed_back beside_7_push
+scx post_pushed_back beside_7_push_nurbs
 scx post_pushed_back under_13_hole
+scx post_pushed_back under_13_hole_nurbs
 scx post_pushed_back under_13_offset
+scx post_pushed_back under_13_offset_nurbs
 scx post_pushed_back under_13_push
+scx post_pushed_back under_13_push_nurbs
 scx post_pushed_back under_13_two_offset
+scx post_pushed_back under_13_two_offset_nurbs
 scx post_pushed_back under_27_offset
+scx post_pushed_back under_27_offset_nurbs
 scx post_side_bores bore_seam_split_nurbs
 scx post_slot_mouth slot_mouth_chamfer
 scx post_slot_mouth slot_mouth_chamfer_nurbs
@@ -751,6 +767,8 @@ undecided slanted_cylinder by_radius_3
 undecided slanted_cylinder by_radius_3_nurbs
 undecided slanted_cylinder by_radius_3_on_a_45_degree_cut
 undecided slanted_cylinder by_radius_3_on_a_45_degree_cut_nurbs
+undecided sphere_box slab_top_half
+undecided sphere_box slab_top_half_nurbs
 undecided sphere_box small_square_corner_nurbs
 undecided tapered_stadium fillet1_raised_3e_4_nurbs
 undecided three_cylinders all_linear_1_2

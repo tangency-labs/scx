@@ -258,6 +258,65 @@ fn the_unbuilt_joins_and_asks_are_typed() {
     ));
 }
 
+/// A face asked for twice is refused by its name on every route, also where the move takes a piece out before
+/// any face is offset: a post closed by its sides, a cavity filled, a groove's floor raised to its rim and a riser gone
+/// past. Each is asked with its own distance twice and with none, first and last.
+#[test]
+fn a_face_asked_twice_is_refused_whatever_the_move_takes_out() {
+    use crate::sc_b11::{block, cut, extrude_xy, face_at, polygon, union};
+    let cube = block([0.; 3], [10.; 3]);
+    let post = union(&cube, &block([4., 4., 10.], [1., 1., 5.]));
+    let hollow = cut(&cube, &block([3.; 3], [4.; 3]));
+    let groove = cut(&cube, &block([4., -1., 8.], [1., 12., 3.]));
+    let outline = [
+        [0., 0.],
+        [21., 0.],
+        [21., 5.],
+        [15., 5.],
+        [15., 8.],
+        [13., 9.],
+        [0., 9.],
+    ];
+    let step = extrude_xy(polygon(&outline), 0., 11.);
+    let at = |b: &Brep, ps: &[[f64; 3]]| ps.iter().map(|&p| face_at(b, p)).collect::<Vec<_>>();
+    for (name, b, faces, d) in [
+        (
+            "post",
+            &post,
+            at(&post, &[[4., 4.5, 12.], [5., 4.5, 12.]]),
+            -5.,
+        ),
+        (
+            "cavity",
+            &hollow,
+            hollow.faces().map(scx_brep::Face::id).collect(),
+            2.,
+        ),
+        ("groove", &groove, at(&groove, &[[4.5, 5., 8.]]), 2.),
+        (
+            "riser",
+            &step,
+            at(&step, &[[15., 6.5, 5.], [14., 8.5, 5.], [5., 9., 5.]]),
+            -2.,
+        ),
+    ] {
+        for &face in &faces {
+            let once = faces.iter().map(|&f| (f, d));
+            for again in [d, 0.] {
+                let first = [(face, again)].into_iter().chain(once.clone());
+                let last = once.clone().chain([(face, again)]);
+                for asks in [first.collect::<Vec<_>>(), last.collect()] {
+                    let made = off(b, &asks);
+                    assert!(
+                        matches!(made, Err(OffsetError::Faces(OffsetFacesError::Repeated { face: f })) if f == face),
+                        "{name} {asks:?}: {made:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_clean_body_has_no_outline_touch() {
     let m = block(30.0, 20.0, 10.0);

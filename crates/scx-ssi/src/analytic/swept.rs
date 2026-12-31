@@ -1400,8 +1400,8 @@ fn farthest(
     Some(0.5 * (a + b))
 }
 
-mod pair;
-pub(super) use pair::pair;
+pub(super) mod pair;
+pub(super) use pair::{pair, profile_poles};
 
 #[cfg(test)]
 mod tests;

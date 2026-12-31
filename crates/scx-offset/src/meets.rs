@@ -65,7 +65,9 @@
 //!   `PF9013`; [`crate::margin`], "Where offsets part"), and as itself past a neighbour that stays
 //!   or is open. The pin offsets the meridian over the
 //!   face's own domain and continues the offset Ruled past every side (`extended_by_margin`):
-//!   different on purpose past a neighbour that stays.
+//!   different on purpose past a neighbour that stays. An offset that passes the axis at an
+//!   end of the face is cut there, and its net is not grown back to the face's box, which runs on
+//!   past the cut (row `PF12326`): the pin too continues the cut surface from its own ends.
 //!   A circle's arcs turned about the axis (a round's corner) offset to their torus, which
 //!   the face takes whole (row `PF4546`): the pin keeps the `SurfOfRevolution`, scx the exact
 //!   torus the closed-form sections read.
@@ -92,14 +94,15 @@ use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::domain::{ParamDomain, UvDomain};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     ApproximateError, ContinueAs, Definition, FaceRegion, Flaw, FoldProof, MarginCut, Offset,
-    OffsetError as SurfaceOffsetError, OtherSides, Place, Procedural, ProceduralError, SideMargins,
-    Surface, SurfaceError,
+    OffsetError as SurfaceOffsetError, OtherSides, Place, Procedural, ProceduralError,
+    RevolvedError, SideMargins, Surface, SurfaceError,
 };
 
 use crate::error::{NetWhy, OffsetDefect, OffsetFacesError, OffsetSurfaceError};
@@ -107,8 +110,8 @@ use crate::faces::offsets_by;
 use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
 use crate::surface::{
-    Apex, Regular, Route, clamped, continued, continued_screw, fold_on, offset_with, revolved,
-    screwed,
+    Apex, Regular, Route, SurfaceOffset, clamped, continued, continued_screw, fold_on, offset_with,
+    revolved, screwed,
 };
 
 /// An asked face's surface for the replacement, or why it has none.
@@ -273,7 +276,7 @@ impl Ask {
 /// within the bar under `Proofs::Defer` and `Proofs::Sample` (row PF2827). Closed where the base
 /// is, or along `closes` for a torus taken as its exact image.
 fn taken_net(
-    made: &crate::surface::SurfaceOffset,
+    made: &SurfaceOffset,
     base: &Surface,
     closes: Option<Closes>,
     mut owed: Vec<Owed>,
@@ -780,6 +783,34 @@ pub(crate) fn continued_ruled(
     Ok(keeps.iter().any(|(_, _, _, keeps)| !keeps))
 }
 
+/// What the offset `made` holds of the face's box `fb`. Where a part of it is left, however thin, or
+/// only the line the offset ends on, the checks of what is built judge it.
+///
+/// # Errors
+///
+/// [`RevolvedError::CrossesAxis`] at the parameter a revolution's offset was cut at, where all of the box
+/// lies past that; [`OffsetSurfaceError::NoBox`] for any other offset that holds none of it.
+fn held_box(fb: Extent2d, made: &SurfaceOffset) -> Result<Extent2d, OffsetSurfaceError> {
+    let held = made.surface.domain();
+    if let Some(b) = clamped(fb, &held) {
+        return Ok(b);
+    }
+    let passed = |e: Extent1d, p: &ParamDomain| match *p {
+        ParamDomain::Bounded(k) if e.max() < k.min() => Some(k.min()),
+        ParamDomain::Bounded(k) if e.min() > k.max() => Some(k.max()),
+        _ => None,
+    };
+    let cut = passed(fb.x_interval(), &held.u).or_else(|| passed(fb.y_interval(), &held.v));
+    Err(match (cut, made.route) {
+        (Some(at), Route::Revolved) => {
+            OffsetSurfaceError::Surface(SurfaceOffsetError::Revolved(RevolvedError::CrossesAxis {
+                at,
+            }))
+        }
+        _ => OffsetSurfaceError::NoBox,
+    })
+}
+
 /// How [`meet_revolved`] fits an offset generator: within `aim`, a revolution's meridian and a
 /// screw's profile each proved or sampled.
 #[derive(Clone, Copy)]
@@ -925,6 +956,10 @@ pub(crate) fn meet_revolved(
         let (fb, margins, ..) = grown_by()?;
         (fb, margins)
     };
+    // An offset past the axis is cut there and ends in a pole (`scx_surface::offset_revolved`, "An
+    // end off the axis"), and the face's box runs on past it. The net is grown from what the offset
+    // holds: grown from the box it went on through the axis, its pole inside it (row PF12326).
+    let fb = held_box(fb, &made)?;
     let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
     // The replacement traces no procedural face: a screw's offset goes on its sweep's net (the
     // screw's quadratic lift on the source's stations), as the pin's face is that net, its
@@ -1526,9 +1561,11 @@ mod tests {
 
     use scx_brep::op::PlainCx;
     use scx_brep::{Brep, Document};
-    use scx_num::vector3d::Point3;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
+    use scx_planar::{Region, Segment, Sense};
 
     use super::*;
 
@@ -1585,6 +1622,110 @@ mod tests {
         scx_make::nurbs_solid(s, &mut PlainCx::new().cx(&Document::default()))
             .unwrap()
             .body
+    }
+
+    /// Row PF12326: a barrel's side, an arc of radius 20 with its centre 10 past the axis, moved in by 9
+    /// passes the axis at both rims and is cut there, each cut a pole. A face's box that reaches past a
+    /// cut keeps what the offset holds: a sliver, or the line it ends on. Neither is grown past the pole.
+    /// A box wholly past it is refused with the parameter of the cut.
+    #[test]
+    fn a_box_past_a_cut_pole_keeps_what_the_offset_holds() {
+        let p = Point2::new;
+        let end = 300.0_f64.sqrt() - 10.0;
+        let profile = vec![
+            Segment::line(p(0.0, 0.0), p(end, 0.0)),
+            Segment::arc(p(-10.0, 10.0), p(end, 0.0), p(end, 20.0), Sense::Forward),
+            Segment::line(p(end, 20.0), p(0.0, 20.0)),
+            Segment::line(p(0.0, 20.0), p(0.0, 0.0)),
+        ];
+        let doc = Document::default();
+        let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let frame = Frame::new(Point3::ORIGIN, x.cross(z), x).unwrap();
+        let mut plain = PlainCx::new();
+        let made = scx_make::revolve(&region, &frame, scx_make::Turn::Full, &mut plain.cx(&doc));
+        let barrel = made.unwrap().body;
+        let (side, net) = barrel
+            .faces()
+            .find_map(|f| match f.surface() {
+                Surface::Procedural(p) => Some((f, Surface::Nurbs(Arc::clone(p.shared_net())))),
+                _ => None,
+            })
+            .unwrap();
+        let fb = side.uv_box().unwrap();
+        // the side's normal points out of the barrel
+        let (made, ..) = revolved(
+            &net,
+            Length::from_mm(-9.0),
+            (doc.resolution().approx().mm(), Proofs::Prove),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let held = made.surface.domain();
+        let old = [fb.x_interval(), fb.y_interval()];
+        // the meridian's direction is the one the cuts shortened, at both ends
+        let cut = |old: Extent1d, p: ParamDomain| match p {
+            ParamDomain::Bounded(k) => (old.min() < k.min() && k.max() < old.max()).then_some(k),
+            _ => None,
+        };
+        let (cut_u, cut_v) = (cut(old[0], held.u), cut(old[1], held.v));
+        let along_u = cut_u.is_some();
+        assert!(along_u != cut_v.is_some(), "{old:?} on {held:?}");
+        let whole = if along_u { old[0] } else { old[1] };
+        let k = cut_u.or(cut_v).unwrap();
+        let past = |lo: f64, hi: f64| {
+            let e = Extent1d::new(lo, hi).unwrap();
+            let (x, y) = if along_u { (e, old[1]) } else { (old[0], e) };
+            Extent2d::from_intervals(x, y)
+        };
+        let kept = |b: Extent2d| {
+            let b = held_box(b, &made).unwrap();
+            if along_u {
+                b.x_interval()
+            } else {
+                b.y_interval()
+            }
+        };
+        let (lo, hi) = (k.min(), k.max());
+        let same = |e: Extent1d, a: f64, b: f64| {
+            assert_eq!(
+                [e.min(), e.max()].map(f64::to_bits),
+                [a, b].map(f64::to_bits)
+            );
+        };
+        same(kept(past(hi.next_down(), whole.max())), hi.next_down(), hi);
+        same(kept(past(hi, whole.max())), hi, hi);
+        same(kept(past(whole.min(), lo.next_up())), lo, lo.next_up());
+        same(kept(past(whole.min(), lo)), lo, lo);
+        for (b, at) in [
+            (past(hi.next_up(), whole.max()), hi),
+            (past(whole.min(), lo.next_down()), lo),
+        ] {
+            let Err(OffsetSurfaceError::Surface(SurfaceOffsetError::Revolved(
+                RevolvedError::CrossesAxis { at: named },
+            ))) = held_box(b, &made)
+            else {
+                panic!("not refused at {at}");
+            };
+            assert_eq!(named.to_bits(), at.to_bits());
+        }
+        let margins = SideMargins::all(0.5);
+        for b in [
+            fb,
+            past(hi.next_down(), whole.max()),
+            past(hi, whole.max()),
+            past(whole.min(), lo),
+        ] {
+            let b = held_box(b, &made).unwrap();
+            let (net, _) = scx_surface::extend_by_side_margins(&made.surface, b, margins);
+            let d = net.domain();
+            let ParamDomain::Bounded(d) = (if along_u { d.u } else { d.v }) else {
+                panic!("a net's domain: {d:?}");
+            };
+            same(d, lo, hi);
+        }
     }
 
     /// Row PF2849: a revolution's offset carries its fit's distance from the exact offset

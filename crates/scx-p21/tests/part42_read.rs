@@ -32,6 +32,7 @@
     clippy::indexing_slicing
 )]
 
+use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -44,7 +45,7 @@ use scx_p21::part42::geom::{
     Solid, SolidOperator, Surface, SurfaceCurveKind, SurfaceForm, Swept, Trim, TrimPreference,
     Vector,
 };
-use scx_p21::part42::read::{MAX_CTRL, MAX_DEGREE, MAX_GEOM_DEPTH, Reader};
+use scx_p21::part42::read::{MAX_CTRL, MAX_DEGREE, MAX_GEOM_DEPTH, Reader, made_from};
 use scx_p21::units::Units;
 use scx_p21::{Exchange, P21Error, parse};
 
@@ -697,6 +698,67 @@ fn nesting_is_bounded() {
             limit: MAX_GEOM_DEPTH
         }))
     );
+}
+
+/// A curve and a surface that the reader has no form for, given to it: what is made from them reads, also
+/// where it was asked for before, and what was nested too deep under them is read again.
+#[test]
+fn what_is_given_is_read_from() {
+    let data = "#20=LOCALLY_REFINED_SPLINE_SURFACE('');
+#21=OFFSET_SURFACE('',#20,2.,.F.);
+#22=SURFACE_REPLICA('',#21,#25);
+#25=CARTESIAN_TRANSFORMATION_OPERATOR_3D('',$,'',$,$,#1,3.,$);
+#30=LOCALLY_REFINED_SPLINE_CURVE('');
+#31=TRIMMED_CURVE('',#30,(PARAMETER_VALUE(0.5)),(PARAMETER_VALUE(1.)),.T.,.PARAMETER.);
+#32=SURFACE_OF_LINEAR_EXTRUSION('',#31,#33);
+#33=VECTOR('',#2,4.);
+#40=SURFACE_CURVE('',#30,(#41,#22),.CURVE_3D.);
+#41=PCURVE('',#21,#42);";
+    let ex = file(&format!("{BASE}{data}"));
+    let mut r = Reader::new(&ex, MM);
+    let lost = unsupported(20, "LOCALLY_REFINED_SPLINE_SURFACE");
+    assert_eq!(r.surface(20).unwrap_err(), lost);
+    assert!(r.surface(22).is_err() && r.surface(32).is_err());
+    assert!(r.curve(31).is_err() && r.curve(40).is_err());
+
+    let plane = Surface::Plane { position: WORLD };
+    r.give_surface(20, plane.clone());
+    r.give_curve(30, Curve::Polyline(vec![[0.0; 3], [1.0, 2.0, 3.0]]));
+    assert_eq!(*r.surface(20).unwrap(), plane);
+    let copy = r.surface(22).unwrap();
+    let Surface::Replica { parent, .. } = &*copy else {
+        panic!("{copy:?}")
+    };
+    let Surface::Offset {
+        basis, distance, ..
+    } = &**parent
+    else {
+        panic!("{parent:?}")
+    };
+    assert_eq!((&**basis, *distance), (&plane, 2.0));
+    let swept = r.surface(32).unwrap();
+    let Surface::Extrusion { profile, .. } = &*swept else {
+        panic!("{swept:?}")
+    };
+    assert!(
+        matches!(&**profile, Curve::Trimmed { basis, .. } if matches!(**basis, Curve::Polyline(_)))
+    );
+    // Neither the pcurve on one nor the surface made from it is a fault of the curve.
+    let on = r.curve(40).unwrap();
+    assert!(matches!(&*on, Curve::SurfaceCurve { associated, .. }
+        if associated[..] == [Associated::Unread(41), Associated::Unread(22)]));
+    assert_eq!(r.unread_associated(), BTreeSet::new());
+}
+
+#[test]
+fn made_from_names_the_one_it_is_of() {
+    let ex = file(
+        "#5=OFFSET_SURFACE('',#6,1.,.F.);#6=TRIMMED_CURVE('',#7,(),(),.T.,.PARAMETER.);
+#7=LINE('',#1,#2);#8=OFFSET_SURFACE('');#9=(OFFSET_SURFACE('',#6) SURFACE());
+#10=SEAM_CURVE('',#7,(),.CURVE_3D.);",
+    );
+    let of = [5, 6, 7, 8, 9, 10].map(|id| made_from(ex.get(id).unwrap()));
+    assert_eq!(of, [Some(6), Some(7), None, None, None, Some(7)]);
 }
 
 #[test]

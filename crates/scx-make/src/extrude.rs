@@ -1204,11 +1204,19 @@ fn ring_plan<'s>(
     // Each run of arcs of one circle as its one arc or whole circle, by the run's first
     // segment (`Arcs::Join`). The pin cuts no arc joint above, so these runs meet no other.
     let mut arc_runs: Vec<Option<Segment>> = vec![None; segments.len()];
-    if arcs == Arcs::Join {
+    // A circle given whole that the region holds in two arcs (one touched where no direction puts
+    // its start, `Region::drawn`) goes on over its cut: its wall is the cylinder, asked or not.
+    let is_arc = |s: &Segment| matches!(s, Segment::Arc { .. });
+    let cut_arc = joins.iter().zip(segments).any(|(&j, s)| j && is_arc(s));
+    if arcs == Arcs::Join || cut_arc {
         for run in crate::join_circle_runs(segments, doc.resolution()) {
             let [first, rest @ ..] = run.members.as_slice() else {
                 continue;
             };
+            let gone_on = |&i: &usize| joins.get(i).copied().unwrap_or(false);
+            if arcs == Arcs::AsGiven && !rest.iter().all(gone_on) {
+                continue;
+            }
             // a pinch inside the run keeps its arcs as given, and an open chain's runs end at
             // its ends (`join_circle_runs` reads a chain whose ends meet as closed)
             if rest.is_empty()

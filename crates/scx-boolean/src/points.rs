@@ -28,6 +28,8 @@
 //!    alone of an edge with a face read through its fitted net is placed on the edge
 //!    ([`Contact::placed_by`]): the pin's `find_position_from_pcs` places every definition on
 //!    its lower-dimensional member, scx only where the other member is an approximation.
+//!    A fitted edge that touches a face where the surfaces say is placed on the face
+//!    ([`crate::fitted_touch`]): there the edge is the approximation.
 //! 4. A point whose contacts' places (vertex, else midpoint; tangent hits left out) spread
 //!    farther apart than twice the largest reach among them is [`BooleanRefusal::SpreadPastCoincidence`]: chained contacts are
 //!    not one place past that (clause (f) of Brett's 12-10 sub-resolution ruling, PF2789).

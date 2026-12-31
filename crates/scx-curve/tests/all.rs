@@ -41,6 +41,7 @@ mod sc_repin_c15_deform;
 mod shape_check;
 mod stays_within;
 mod stored_boxes;
+mod touch;
 mod tp_src_d;
 mod truth_ops_a;
 mod truth_tv14;

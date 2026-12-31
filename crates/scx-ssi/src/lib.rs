@@ -56,12 +56,13 @@ pub enum Answer {
 /// Where `a` over `ae` meets `b` over `be` (73 §4.11): [`analytic::intersect`] first, and
 /// [`general::intersect`] when it answers `General`. The arguments are theirs.
 ///
-/// The closed forms charge nothing to `budget` and do not poll `stop`; the general method
-/// charges and polls as its docs say.
+/// `stop` is looked at once before the closed forms, which charge nothing to `budget` and do not poll
+/// it: what they take is bounded for one pair, not over many, so a caller of many looks between them.
+/// The general method charges and polls as its docs say.
 ///
 /// # Errors
 ///
-/// [`general::intersect`]'s, for a pair with no closed form; [`SsiError::Unresolved`] also where it
+/// [`SsiError::Stopped`] where `stop` is set; [`general::intersect`]'s, for a pair with no closed form; [`SsiError::Unresolved`] also where it
 /// finds nothing for a wall and a plane along it that the closed form leaves open and does not prove
 /// apart: the general method cuts a contact to the extents exactly, and one within the tolerance
 /// of a side is lost there with no word (row PF6749).
@@ -76,6 +77,7 @@ pub fn intersect(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Answer, SsiError> {
+    stop.check()?;
     if let Closed::Solved(i) = analytic::intersect(a, ae, b, be, acc, res) {
         return Ok(Answer::Closed(i));
     }

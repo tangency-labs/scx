@@ -124,7 +124,8 @@ use crate::{InsertError, MadeBlend, MadeCorner, MadeFace, PlanError, TraceError}
 
 mod rings;
 mod wall;
-use rings::{Meter, Passed, inside_out};
+pub(crate) use rings::Meter;
+use rings::{Passed, inside_out};
 use wall::Wall;
 
 /// The new face that breaks through.
@@ -1215,7 +1216,7 @@ type Crossings = (Vec<Finding>, Vec<((FaceId, FaceId), bool)>);
 
 /// The pair `u` leaves undecided, and whether for the budget it was asked with
 /// ([`Why::Exhausted`]: a larger one grants it more).
-fn left_open(u: &Undecided) -> Option<((FaceId, FaceId), bool)> {
+pub(crate) fn left_open(u: &Undecided) -> Option<((FaceId, FaceId), bool)> {
     match *u {
         Undecided::FacesCross { a, b, why, .. } | Undecided::ShellsTouch { a, b, why, .. } => {
             Some(((a, b), why == Why::Exhausted))

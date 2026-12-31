@@ -1345,6 +1345,11 @@ impl OffsetError {
             e => Self::Local(e),
         }
     }
+
+    /// [`Self::of_move`] of a step's error: a stop is this operation's stop, and a budget spent its own.
+    pub(crate) fn of_step(e: LocalError) -> Self {
+        Self::of_spent(e.kind()).unwrap_or_else(|| Self::of_move(e))
+    }
 }
 
 /// `made`, or [`OffsetError::NoSolid`] where it has no face left: what an operation of this crate

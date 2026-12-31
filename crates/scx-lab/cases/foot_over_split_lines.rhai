@@ -62,6 +62,39 @@ fn ring(shape, r, t, a, b) {
     sum
 }
 
+// the ellipse's round past the cube's edges: along each of 400 rays square to the foot, the round's height
+// over the top less the boss's own, from the contact on the wall (`from`, inside the foot) to the contact
+// on the top or the cube's side. The outline `s` out is `l + s bend` long to a step of the angle, so both
+// integrals over `s` are in closed form.
+fn oval_ring(r, t) {
+    let from = t - r * sin_deg(85.0);
+    let t5 = sin_deg(5.0) / cos_deg(5.0);
+    let sum = 0.0;
+    for i in 0..400 {
+        let at = pi() * (i + 0.5) / 200.0;
+        let c = cos(at);
+        let s = sin(at);
+        let l = hypot(3.0 * s, 6.0 * c);
+        let bend = 18.0 / (l * l);
+        // to the sides at 10, by symmetry in the first quarter
+        let across = (10.0 - 3.0 * abs(c)) * l / (6.0 * abs(c));
+        let along = (10.0 - 6.0 * abs(s)) * l / (3.0 * abs(s));
+        let end = if across < along { across } else { along };
+        let end = if t < end { t } else { end };
+        // under the ball, by the way from its centre: the areas and moments of its section
+        let a = t - end;
+        let b = t - from;
+        let ha = sqrt(r * r - a * a);
+        let hb = sqrt(r * r - b * b);
+        let disc = (b * hb - a * ha + r * r * (asin(b / r) - asin(a / r))) / 2.0;
+        let area = r * (end - from) - disc - from * from / (2.0 * t5);
+        let moment = r * (end * end - from * from) / 2.0 - t * disc
+            + (ha * ha * ha - hb * hb * hb) / 3.0 - from * from * from / (3.0 * t5);
+        sum += (l * area + bend * moment) * pi() / 200.0;
+    }
+    sum
+}
+
 describe("foot_over_split_lines", "A tapered boss (round, oval, three- or four-sided) on a cube whose top is split by sketch lines round it, the foot rounded over the lines and past the cube's edges");
 
 let r     = param("r", 0.0, #{ min: 0.0, max: 9.0, unit: "mm" });
@@ -146,9 +179,7 @@ if r > 0.0 {
         adds += ring(shape, r, t, from, 2.0 * phi);
         expect(out, #{ check: "clean", volume: [volume + adds, 0.0001] });
     } else {
-        // the ellipse past the cube's edges: no volume is derived here, so a clean body is all that is
-        // asked, and a wrong size would pass
-        expect(out, #{ check: "clean" });
+        expect(out, #{ check: "clean", volume: [volume + oval_ring(r, t), 0.0001] });
     }
     show(out);
 }

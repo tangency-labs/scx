@@ -1331,6 +1331,32 @@ impl Shoot<'_> {
         ))
     }
 
+    /// The foot of `p` in the box. One past a side of the box is the side's own point where that lies
+    /// within the settling distance of it: the feet of a curve that is a face's own edge lie a rounding to
+    /// either side of the box's side, as those along a joint do ([`Shoot::on_break`]).
+    ///
+    /// # Errors
+    ///
+    /// [`GeodesicOffsetError::NoFoot`] farther out.
+    // perf: one point more, only for a foot outside the box.
+    fn foot(&mut self, p: Point3) -> Result<Point2, GeodesicOffsetError> {
+        let found = (self.surface).invert(p, None, Some(self.domain), self.budget, self.stop)?;
+        match found {
+            Inversion::Inside(f) => Ok(f.at),
+            Inversion::Outside(f) => {
+                let (u, v) = (self.domain.x_interval(), self.domain.y_interval());
+                let side = self.domain.clamp_point(Point2::new(
+                    u.clamp_periodic_value(f.at.x, self.periods.0, 0.0),
+                    v.clamp_periodic_value(f.at.y, self.periods.1, 0.0),
+                ));
+                let past = (self.surface.point(side) - self.surface.point(f.at)).length();
+                (past <= self.settle)
+                    .then_some(side)
+                    .ok_or(GeodesicOffsetError::NoFoot)
+            }
+        }
+    }
+
     /// The state of a geodesic leaving `from` along `direction` (taken into the tangent plane
     /// there), its foot's point and that unit direction.
     fn leaving_point(
@@ -1338,13 +1364,7 @@ impl Shoot<'_> {
         from: Point3,
         direction: Vec3,
     ) -> Result<([f64; 4], Point3, Vec3), GeodesicOffsetError> {
-        let uv = match self
-            .surface
-            .invert(from, None, Some(self.domain), self.budget, self.stop)?
-        {
-            Inversion::Inside(f) => f.at,
-            Inversion::Outside(_) => return Err(GeodesicOffsetError::NoFoot),
-        };
+        let uv = self.foot(from)?;
         let uv = self.on_break(uv)?;
         let d = self.derivs(uv, (0.0, 0.0))?;
         let n: Vec3 =
@@ -1416,13 +1436,7 @@ impl Shoot<'_> {
         let curve = self.curve.ok_or(GeodesicOffsetError::NoTangent)?;
         let c = curve.jet::<1>(t, Approach::Above);
         let (p, [tangent]) = (c.point, c.d);
-        let foot = match self
-            .surface
-            .invert(p, None, Some(self.domain), self.budget, self.stop)?
-        {
-            Inversion::Inside(f) => f.at,
-            Inversion::Outside(_) => return Err(GeodesicOffsetError::NoFoot),
-        };
+        let foot = self.foot(p)?;
         let foot = self.on_break(foot)?;
         let d = self.derivs(foot, (0.0, 0.0))?;
         let n: Vec3 =

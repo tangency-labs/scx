@@ -43,6 +43,14 @@ CI's `pack` job makes most of these checks on every merge gate and on `main` ([0
 - **No API break since the last release:** 0.N.P becomes 0.N.P+1. **An API break:** 0.N becomes 0.N+1.0, and the release notes list it. `cargo semver-checks` against the last published version helps to decide; it doesn't see every break, so one that is known counts whatever the tool says. The commit of a published version is in its package, in `.cargo_vcs_info.json`.
 - Before 1.0, public fields and enums that can't grow without a break are allowed ([01 §7.4](01-architecture.md#74-platforms-semver-and-features) asks for more at 1.0).
 
+### Saved bodies
+
+Every later scx release will read scx's own binary and text records written by published releases from format 37 onward, preserving their recorded meaning. If a documented safety limit prevents reading, or the meaning cannot be preserved, scx will refuse the record and name the reason. Dropping support for an old format is not such an exception.
+
+- Format 37 is what 0.1.0 wrote. The other way round there is no promise: an older version refuses a newer format.
+- One limit already applies: 0.1.0 could write surfaces nested 33 deep. Since 0.2.0 at most 32 are written and read, and such a record is refused as `TooDeep`.
+- A join that changes `FORMAT_VERSION` keeps a record of the new format in both encodings, with a test of the values it restores (`crates/scx-record/tests`), and says so in the release notes.
+
 ### When
 
 - About every 8 hours, at 00:00, 08:00 and 16:00 UTC: the newest join on `main` that passed its gate, once it has its confirmations. When it isn't confirmed, that release is left out; an older join is not taken instead.

@@ -72,6 +72,7 @@ mod restated;
 mod rim_curves;
 mod rim_point;
 mod rims;
+mod ring_joint;
 mod ring_pair;
 mod same_place;
 mod sampled;
@@ -460,9 +461,10 @@ pub fn intersect_within_under(
 /// Whether [`intersect`] answers the pair `a`, `b` in closed form wherever its general
 /// method does not: a ring torus and a cylinder on parallel axes off the torus's axis, or on
 /// square axes of the tube's radius (the `tube` module, research 80 `BL15s`, PF1723), two ring
-/// tori of one size on parallel axes with level centres (the `ring_pair` module, PF2205), or two
-/// of one size that mirror each other and nearly touch, over extents whose whole crossing lies in
-/// the mirror plane (the `mirror_rings` module, PF8508). The form holds the whole curves, so such a pair is
+/// tori of one size on parallel axes with level centres (the `ring_pair` module, PF2205), two that
+/// share a tube circle (the `ring_joint` module, PF12532), or two of one size that mirror each
+/// other and nearly touch, over extents whose whole crossing lies in the mirror plane (the
+/// `mirror_rings` module, PF8508). The form holds the whole curves, so such a pair is
 /// answered with a crease's coincident strip included; asked at the tolerances [`intersect`]
 /// reads (`res`, `within`). Decided from the surfaces, and from the extents only for the mirrored
 /// pair and where a pair is the form's to its numbers' rounding at one crossing of its axes and
@@ -481,6 +483,22 @@ pub fn in_closed_form(
     tube::tangent(a, ae, b, be, (res.approx().mm(), stored), bar).is_some()
         || ring_pair::tangent(a, b, stored, bar)
         || mirror_rings::takes(a, ae, b, be, res.zone().mm(), bar)
+        || ring_joint::tangent(a, b, stored, bar)
+}
+
+/// Whether `a` and `b` are two ring tori that share a tube circle (the `ring_joint` module,
+/// PF12532): alike in both orders, and read from the surfaces alone. It says nothing of which method
+/// answered the pair: [`intersect`] may have traced it by another closed form (two rings that also
+/// mirror each other) or by its general method, and the bounds of the branches are their
+/// certificates' to tell.
+///
+/// Where such rings cross they part from the circle at an angle that grows from nothing, 1e-7 of a
+/// radian at a fiftieth of the tube's radius. A curve within the tolerance of both may stand past it
+/// from their crossing there, so a re-trace judged by the distance to both walls
+/// ([`refit_keeping`]) can lose what a branch had, whoever traced it.
+#[must_use]
+pub fn share_a_circle([a, b]: [&Surface; 2], res: Resolution) -> bool {
+    ring_joint::tangent(a, b, tube::stored(a, b), res.approx().mm())
 }
 
 /// [`intersect`], and where that refuses two NURBS patches, the pin's boundary-curve step (row
@@ -900,6 +918,7 @@ fn spindles_by(
         &pieces::kept_onto_knots(None, b, be, acc[1]),
     );
     let bar = within.mm().min(res.approx().mm());
+    let tol = coincident(res, acc[0], acc[1]).mm();
     let mut here = |a: &Surface, b: &Surface, pair: &SpindlePair| {
         let survey = Survey::new(a, ae, b, be, acc, res, budget, stop)?;
         let found = survey.candidates();
@@ -922,8 +941,8 @@ fn spindles_by(
             }
         }))
     };
-    let local =
-        local::Local::of(a, ae, b, be, &[]).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
+    let local = local::Local::of(a, ae, b, be, tol, &[])
+        .and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
     let mut found = match local {
         Some((l, (la, ra), (lb, rb))) => here(&la, &lb, &pair.framed(l.shift(), [ra, rb]))
             .map_err(|e| l.error(e))?
@@ -1107,7 +1126,9 @@ fn moved_in(
         Some([a?, b?])
     };
     let exact = |[la, lb]: &[local::Asked; 2]| la.off == 0.0 && lb.off == 0.0;
-    let first = local::Local::of(a, ae, b, be, &[]).and_then(|l| Some((l, into(&mut store, &l)?)));
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    let first =
+        local::Local::of(a, ae, b, be, tol, &[]).and_then(|l| Some((l, into(&mut store, &l)?)));
     // Both surfaces move into the frame exactly, so what is proved in it is proved of the
     // surfaces given (row PF7345): into the first where they do, else into the finest they do.
     // But where a side kept a point stands off its stored place, both surfaces' displacements are
@@ -1139,7 +1160,7 @@ fn moved_in(
                 None => local::Room::of(s),
             };
             let rooms = room(a).zip(room(b));
-            let l = rooms.and_then(|(ra, rb)| local::Local::of(a, ae, b, be, &[ra, rb]));
+            let l = rooms.and_then(|(ra, rb)| local::Local::of(a, ae, b, be, tol, &[ra, rb]));
             l.and_then(|l| {
                 let at = into(&mut store, &l)?;
                 exact(&at).then(|| (l, at.map(|x| x.surface), [0.0; 2], acc))
@@ -1574,6 +1595,12 @@ fn intersect_here(
     // Two ring tori that mirror each other (PF8508): cut in the mirror plane, however nearly they
     // touch along it, where the extents are proved to hold no other crossing.
     if let Some(t) = mirror_rings::closed(a, ae, b, be, res.zone().mm(), bar, budget, stop)? {
+        return Ok(t);
+    }
+    // Two ring tori that share a tube circle (PF12532): they touch along it and cross from two
+    // of its points, where the general method can prove nothing. The closed form, asked after the
+    // mirrored pair's, which proves its crossing up to the touch.
+    if let Some(t) = ring_joint::closed(a, ae, b, be, stored, bar, budget, stop)? {
         return Ok(t);
     }
     let near = (res.approx().mm(), stored);

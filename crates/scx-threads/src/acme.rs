@@ -27,7 +27,7 @@
 use core::fmt;
 
 use crate::error::{Broken, Quantity, Result, Sought, ThreadError};
-use crate::num::{half_even, inch_decimal_label, inch_fraction_label, parse_fraction, r4};
+use crate::num::{half_even, inch_decimal_label, inch_fraction_label, parse_fraction, py_max, r4};
 use crate::types::{Inches, KeptLimit, Limits, Side, checked_in_range};
 
 #[cfg(test)]
@@ -1032,11 +1032,6 @@ fn he(x: f64) -> Result<f64> {
 
 fn up4(x: f64) -> Result<f64> {
     r4(x).ok_or_else(no_limit)
-}
-
-/// Python's `max(a, b)`: `a` unless `b` is strictly larger.
-fn py_max(a: f64, b: f64) -> f64 {
-    if b > a { b } else { a }
 }
 
 /// The inch limits from the six numbers.

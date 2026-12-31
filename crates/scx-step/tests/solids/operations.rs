@@ -632,7 +632,7 @@ fn a_build_that_ends_while_it_reads() {
 
 /// The operations #1000 and on, one for each of `operators`, each done on the one before (the first
 /// on the block #52), its first operand where `left`, and on the block #51.
-fn chain<'a>(operators: impl IntoIterator<Item = &'a str>, left: bool) -> String {
+pub(super) fn chain<'a>(operators: impl IntoIterator<Item = &'a str>, left: bool) -> String {
     let (mut text, mut before) = (String::new(), 52);
     for (id, operator) in (1000..).zip(operators) {
         let (a, b) = if left { (before, 51) } else { (51, before) };

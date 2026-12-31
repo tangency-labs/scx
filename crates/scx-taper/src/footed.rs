@@ -188,6 +188,17 @@ fn from_start(w: Warning, foot: f64, changes: &Changes) -> Warning {
             lost,
             what,
         },
+        WarningKind::FaceUsedUp {
+            at,
+            after,
+            clear,
+            others,
+        } => WarningKind::FaceUsedUp {
+            at,
+            after: after.map(up),
+            clear,
+            others,
+        },
         kind => kind,
     };
     let was = Origin::Operand(Operand::from_raw(1), w.entity);

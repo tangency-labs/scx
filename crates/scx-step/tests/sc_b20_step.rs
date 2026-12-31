@@ -4506,9 +4506,9 @@ fn an_upright_cut_ellipsoid_is_its_upper_half_whichever_way_its_reference_points
 
 /// [`upright_solid`] for a rim whose arcs are off one circle within the allowance: the one
 /// solid of two faces, no shell turned, checked Full: Solid, no findings, nothing unchecked,
-/// and exactly the one pair the check leaves undecided there, the cap and the revolved face
-/// (faces 0 and 1, `SsiRefused`, the intersector refusing the procedural operand 1; row
-/// PF6028; t2 1220zzJK, 1220zzJU).
+/// and at most the one pair undecided there, the cap and the revolved face (faces 0 and 1,
+/// `SsiRefused`, the intersector refusing the procedural operand 1; row PF6028; t2 1220zzJK,
+/// 1220zzJU): their circle has a closed form where it surely is one touch (row PF12005).
 #[track_caller]
 fn upright_solid_off_one_circle(text: &str, what: &str) -> (f64, f64) {
     let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
@@ -4526,14 +4526,17 @@ fn upright_solid_off_one_circle(text: &str, what: &str) -> (f64, f64) {
         r.class == Class::Solid
             && r.list.is_empty()
             && r.unchecked.is_empty()
-            && matches!(
-                r.undecided.as_slice(),
-                [scx_check::Undecided::SsiRefused {
-                    a,
-                    b,
-                    cause: scx_ssi::SsiError::Procedural { operand: 1 },
-                }] if a.index() == 0 && b.index() == 1
-            ),
+            && match r.undecided.as_slice() {
+                [] => true,
+                [
+                    scx_check::Undecided::SsiRefused {
+                        a,
+                        b,
+                        cause: scx_ssi::SsiError::Procedural { operand: 1 },
+                    },
+                ] => a.index() == 0 && b.index() == 1,
+                _ => false,
+            },
         "{what}: {r:?}"
     );
     assert_eq!(b.body.faces().count(), 2, "{what}");

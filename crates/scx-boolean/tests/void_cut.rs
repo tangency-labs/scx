@@ -17,7 +17,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Surface};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cylinder, sphere};
 
 fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -290,6 +290,40 @@ fn voids_a_removed_plug_lay_between_become_one() {
     is(&without(5.0), left(10.0), 1);
     is(&without(95.0), left(10.0), 1);
     is(&part(&s.done.body, &s.front), left(30.0), 0);
+}
+
+/// #2716: an 8 mm cavity in the left half of a 20 mm cube holds a loose ball.
+#[test]
+fn a_plane_beside_or_through_the_hollow_keeps_the_loose_ball() {
+    let cube = cuboid([0.0; 3], [20.0; 3]);
+    let cavity = cuboid([1.0, 6.0, 6.0], [9.0, 14.0, 14.0]);
+    let ball = sphere(
+        &frame([5.0, 10.0, 10.0], Z, X),
+        Length::from_mm(2.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let body = op(&less(&cube, &cavity), &ball, BooleanOp::Union);
+    let ball_volume = 32.0 * PI / 3.0;
+    is(&body, 8000.0 - 512.0 + ball_volume, 1);
+
+    // At x = 10 the whole cavity stays behind. At x = 8 the cut opens it,
+    // leaving 7 mm of the cavity behind and 1 mm in front. Both miss the ball.
+    for (x, depth, closed) in [(10.0, 8.0, 1), (8.0, 7.0, 0)] {
+        let s = cut(&body, &across(x));
+        let b = &s.done.body;
+        assert_eq!(b.lumps().count(), 3);
+        assert_eq!((s.front.len(), s.back.len()), (1, 2));
+        let front = part(b, &s.front);
+        let mut back = [s.back[0], s.back[1]].map(|r| part(b, &[r]));
+        back.sort_by(|a, b| volume(a).total_cmp(&volume(b)));
+        is(&back[0], ball_volume, 0);
+        is(&back[1], 400.0 * x - 64.0 * depth, closed);
+        is(&front, 400.0 * (20.0 - x) - 64.0 * (8.0 - depth), 0);
+        let sum = volume(&front) + volume(&back[0]) + volume(&back[1]);
+        is(&body, sum, 1);
+    }
 }
 
 /// A hollow block (half sides 50 and 40) with a hollow block (20 and 10) in its void.

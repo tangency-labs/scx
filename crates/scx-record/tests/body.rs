@@ -1408,3 +1408,96 @@ fn the_writer_decides_nothing_of_a_bodys_sides() {
         }
     }
 }
+
+/// A body as a published version wrote it: a cylinder of radius 1 and height 2, its wall in three
+/// parts, with a feature left out, a flat a round took whole and three notes. `runs` are the runs of
+/// crossings of its first two vertices.
+fn holds_the_published_cylinder(b: &Brep, runs: &[Vec<CrossingRun>; 2]) {
+    let s = 0.75_f64.sqrt();
+    let at = [(1.0, 0.0), (-0.5, s), (-0.5, -s)]
+        .into_iter()
+        .flat_map(|(x, y)| [0.0, 2.0].map(|z| Point3::new(x, y, z)));
+    assert_eq!(b.vertices().count(), 6);
+    for (v, p) in b.vertices().zip(at) {
+        assert!(v.point().distance(p) < 1e-15, "{:?} for {p:?}", v.point());
+    }
+    let mut ends = Vec::new();
+    for f in b.faces() {
+        match f.surface() {
+            scx_surface::Surface::Cylinder(c) => {
+                assert_eq!((c.radius().mm(), c.sense()), (1.0, Sense::Forward));
+                assert_eq!(c.frame().origin(), Point3::ORIGIN);
+            }
+            scx_surface::Surface::Plane(p) => {
+                ends.push((p.frame().origin().z, p.frame().z().as_vec().z));
+            }
+            s => panic!("{s:?}"),
+        }
+    }
+    assert_eq!(
+        (b.faces().count(), ends),
+        (5, vec![(0.0, -1.0), (2.0, 1.0)])
+    );
+    assert!(b.sides_hold());
+    let gone = |how, area, bound, owed| Removed {
+        how,
+        area,
+        bound,
+        owed,
+    };
+    let want = [
+        gone(Removal::Opened, 0.5, 5e-6, Some(Owed::LegacyRemoved)),
+        gone(Removal::Rounded, 0.25, 0.0, None),
+    ];
+    assert_eq!(b.removed(), want);
+    assert!((0..2).all(|i| b.removed_on(i).is_none()));
+    assert_eq!(b.noted(), NOTES);
+    for (i, v) in b.vertices().enumerate() {
+        assert_eq!(
+            v.crossing_runs(),
+            runs.get(i).map_or(&[][..], Vec::as_slice)
+        );
+    }
+}
+
+/// The body scx 0.1.0 wrote, the first published version, format 37: both its records read with the
+/// values it had, and no run of a crossing, which that format does not know. The files are 0.1.0's
+/// own and stay as they are: every later version reads them (`scx_record`'s docs).
+#[test]
+fn a_published_body_of_version_37_reads_with_its_values() {
+    let bytes = include_bytes!("data/body_v37_published.bin");
+    let text = include_str!("data/body_v37_published.txt");
+    assert_eq!(bytes[4..6], 37_u16.to_le_bytes());
+    assert!(text.starts_with("SCXB 37 "));
+    for b in [dec(bytes).unwrap(), dec_text(text).unwrap()] {
+        holds_the_published_cylinder(&b, &[vec![], vec![]]);
+        round_trip(&b, "version 37");
+    }
+}
+
+/// The body scx 0.5.0 wrote, the first published version of format 38, with the runs of crossings that
+/// format adds: both its records read with the values they had. The files are 0.5.0's own and stay as
+/// they are.
+#[test]
+fn a_published_body_of_version_38_reads_with_its_values() {
+    use scx_num::vector3d::Vec3;
+    let bytes = include_bytes!("data/body_v38_published.bin");
+    let text = include_str!("data/body_v38_published.txt");
+    assert_eq!(bytes[4..6], 38_u16.to_le_bytes());
+    assert!(text.starts_with("SCXB 38 "));
+    let wall = |r: f64| {
+        let o = Point3::new(r, 0.5, 0.0);
+        let f = scx_num::frame::Frame::new(o, Vec3::Z, Vec3::X).unwrap();
+        scx_surface::Cylinder::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+    };
+    let run = |at, r, mm| CrossingRun::new(at, [wall(15.0), wall(r)], Length::from_mm(mm)).unwrap();
+    let top = Point3::new(1.0, 0.0, 2.0);
+    let runs = [
+        vec![run(Point3::new(1.0, 2.0, 3.0), 5.0, 1.5e-4)],
+        vec![run(top, 5.0, 2.5e-4), run(top, 4.0, 3e-5)],
+    ];
+    for b in [dec(bytes).unwrap(), dec_text(text).unwrap()] {
+        holds_the_published_cylinder(&b, &runs);
+        round_trip(&b, "version 38");
+    }
+}

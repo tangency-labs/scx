@@ -213,7 +213,19 @@ pub(super) fn section(
         return answer;
     }
     let Some(part) = Part::of(s, se) else {
-        return Closed::General;
+        // A plane square to the axis of a revolution with a section of its own (row PF12005). A
+        // net is left to the general method: its rims are splines, and where one lies in the plane
+        // a Boolean places the circle's points on it by feet it does not prove, which it need not
+        // for the rim alone.
+        if !matches!(s, Surface::Procedural(_)) {
+            return Closed::General;
+        }
+        let (flat, zone) = (Surface::Plane(*plane), res.zone().mm());
+        let met = match order {
+            Order::PlaneSecond => super::parallels::meet(s, se, &flat, pe, tol, zone),
+            Order::PlaneFirst => super::parallels::meet(&flat, pe, s, se, tol, zone),
+        };
+        return met.map_or(Closed::General, Closed::Solved);
     };
     let flat = Part::plane(plane, pe);
     let clip = match order {

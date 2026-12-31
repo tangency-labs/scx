@@ -58,6 +58,7 @@ use scx_planar::{LoopId, Region, RegionBooleanError, RegionOp, Segment, Which};
 use super::cornered::{Part, unite};
 use super::ends::turned;
 use super::mitred;
+use super::ring::{Flat, Ring};
 use super::walls::crossing::Asks;
 use super::walls::{SweepFaces, reach};
 use super::within::{Within, part};
@@ -399,13 +400,9 @@ pub(super) fn reaches_a_bend(
 /// helix, or a section of `segments` tilted off the start's normal plane.
 fn across(segments: &[Segment], plane: &Frame, path: &Path, zone: f64) -> Option<Across> {
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
-    let (t, start) = pieces.first().and_then(|p| {
-        let at = match *p {
-            Piece::Line { from, .. } => from,
-            Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
-        };
-        p.tangents().map(|(t, _)| (t.as_vec(), at))
-    })?;
+    let (t, start) = pieces
+        .first()
+        .and_then(|p| p.tangents().map(|(t, _)| (t.as_vec(), p.start())))?;
     // the path's plane: an arc's axis, else the turn between two lines
     let normal = pieces
         .iter()
@@ -434,6 +431,20 @@ fn across(segments: &[Segment], plane: &Frame, path: &Path, zone: f64) -> Option
         }
         Piece::Helix { .. } => false,
     });
+    if !planar {
+        return None;
+    }
+    across_in(segments, plane, t, normal, zone)
+}
+
+/// [`across`] for a path in the plane of `normal`, leaving its start along `t`.
+fn across_in(
+    segments: &[Segment],
+    plane: &Frame,
+    t: Vec3,
+    normal: Vec3,
+    zone: f64,
+) -> Option<Across> {
     let w = normal.cross(t).normalized().map(UnitVec3::as_vec)?;
     let size = segments
         .iter()
@@ -441,7 +452,7 @@ fn across(segments: &[Segment], plane: &Frame, path: &Path, zone: f64) -> Option
         .map(|p| p.distance(Point2::ORIGIN))
         .fold(0.0, f64::max);
     // the mirror's line lies in the section's plane
-    if !planar || w.dot(plane.z().as_vec()).abs() * size > zone {
+    if w.dot(plane.z().as_vec()).abs() * size > zone {
         return None;
     }
     Some(Across {
@@ -542,19 +553,40 @@ pub(super) fn reaches_in(
 /// outer loop mirrored about the path: the reflection of the section across the plane
 /// through the path's start spanned by its tangent and the normal of the path's plane maps
 /// the loop onto itself (each line or arc segment onto one of the loop's, within `zone`, an
-/// arc by its centre, ends and middle),
+/// arc by its centre, ends and middle; round a closed path of lines that only just lies in a plane,
+/// within what the section is carried off it more),
 /// so it reaches as far into each bend as out of it. Only such sections are swept across a
 /// line whose mitres meet (PF3073), and round a closed path past a bend's axis (PF3072) only
 /// they and those [`reaches_in`] takes: an asymmetric or holed one there came out off the
 /// swept set (sweep-review-4 FIX 1-2; PF3469 has since ruled the mitre-trimmed body). `false` for a path not in one plane (or of
 /// one straight line), a helix, a section tilted off the start's normal plane, or a loop
 /// with any other kind of segment.
-pub(super) fn mirror_symmetric(profile: &Region, plane: &Frame, path: &Path, zone: f64) -> bool {
+///
+/// `ring` is what the path is to the profile ([`Ring::round`]).
+pub(super) fn mirror_symmetric(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    ring: Ring,
+    zone: f64,
+) -> bool {
     if !profile.holes().is_empty() {
         return false;
     }
     let segments = profile.outer().segments();
-    let Some(Across { w: d, .. }) = across(segments, plane, path, zone) else {
+    // round a closed path of lines the plane is the whole ring's, not its first corner's, and a
+    // section mirrored about the one line is off it on another by what it is carried off the plane
+    let (set, zone) = match ring {
+        Ring::Flat(Flat { normal, off }) => {
+            let start = path.joints().next().and_then(|(p, ..)| p.tangents());
+            let n = normal.as_vec();
+            let set = start.and_then(|(t, _)| across_in(segments, plane, t.as_vec(), n, zone));
+            (set, zone + 2.0 * off)
+        }
+        Ring::Folded => (None, zone),
+        Ring::No => (across(segments, plane, path, zone), zone),
+    };
+    let Some(Across { w: d, .. }) = set else {
         return false;
     };
     let flip = |p: Point2| {
@@ -586,11 +618,15 @@ pub(super) fn mirror_symmetric(profile: &Region, plane: &Frame, path: &Path, zon
 /// Whether closed `path` goes on smoothly through its start: the tangents at its end and its
 /// start within the walls' G1 rule ([`G1_TANGENTS`], no closing corner).
 pub(super) fn closing_smooth(path: &Path) -> bool {
-    let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
-    match (
-        pieces.first().and_then(Piece::tangents),
-        pieces.last().and_then(Piece::tangents),
-    ) {
+    let mut pieces = path.joints().map(|(p, _, _)| p);
+    let first = pieces.next();
+    // (a path of one piece closes on itself)
+    first.is_some_and(|first| goes_on(pieces.last().unwrap_or(first), first))
+}
+
+/// Whether the path goes on smoothly from the end of `before` to the start of `after`.
+pub(super) fn goes_on(before: &Piece, after: &Piece) -> bool {
+    match (after.tangents(), before.tangents()) {
         (Some((t_start, _)), Some((_, t_end))) => {
             (t_end.as_vec() - t_start.as_vec()).length() <= G1_TANGENTS
         }
@@ -2847,7 +2883,7 @@ mod tests {
             ] {
                 let half = Region::new(segments, Vec::new(), res).unwrap();
                 assert!(
-                    !mirror_symmetric(&half, &plane, &path, zone),
+                    !mirror_symmetric(&half, &plane, &path, Ring::No, zone),
                     "r {r}, {side}"
                 );
             }
@@ -2860,7 +2896,10 @@ mod tests {
                 res,
             )
             .unwrap();
-            assert!(mirror_symmetric(&full, &plane, &path, zone), "full r {r}");
+            assert!(
+                mirror_symmetric(&full, &plane, &path, Ring::No, zone),
+                "full r {r}"
+            );
         }
     }
 

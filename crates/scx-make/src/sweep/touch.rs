@@ -207,14 +207,6 @@ fn tangents(p: &Piece) -> Option<[V; 2]> {
     }
 }
 
-/// Where a piece starts, as stored.
-fn start_of(p: &Piece) -> Point3 {
-    match *p {
-        Piece::Line { from, .. } => from,
-        Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
-    }
-}
-
 /// The section: the profile's outer loop on two unit axes square to each other, and its plane's
 /// origin from the path.
 #[derive(Clone, Debug)]
@@ -574,7 +566,7 @@ impl<'a> Route<'a> {
     fn drawn(&self, i: usize) -> Option<Axes> {
         let (origin, x, y) = self.plane;
         let first = self.piece(0)?;
-        self.carried(Axes::of(V::between(start_of(first), origin), x, y)?, 0, i)
+        self.carried(Axes::of(V::between(first.start(), origin), x, y)?, 0, i)
     }
 
     /// Every section piece `i` may be swept with: a run past a cut corner is framed square to
@@ -634,7 +626,7 @@ impl<'a> Route<'a> {
             let last = tangents(self.piece(self.before(joint)?)?)?;
             let n = halving(&last[1], &tangents(next)?[0])?;
             let n = if ahead { n } else { n.times(&Fine::of(-1.0)) };
-            let at = start_of(next);
+            let at = next.start();
             Some(self.swept(i)?.iter().any(|s| s.reaches(self.outer, at, &n)))
         };
         !self.pieces.iter().all(stored) || asked().unwrap_or(true)
@@ -1027,7 +1019,7 @@ mod tests {
             for (end, reaches) in [(-23.000_000_08, true), (-22.999_999_8, false)] {
                 let pieces = round_to(end);
                 let outer = disc(20.0);
-                let plane = (start_of(&pieces[0]), Vec3::new(cos, sin, 0.0), -Vec3::Z);
+                let plane = (pieces[0].start(), Vec3::new(cos, sin, 0.0), -Vec3::Z);
                 let route = Route::of(&path(&pieces), false, &outer, plane);
                 assert_eq!(route.reaches(4, 1, false), reaches, "{lean} {end}");
                 // the first run keeps its lean alone, the last has both
@@ -1131,7 +1123,7 @@ mod tests {
             let vec = |v: &V| Vec3::new(v.0[0].get(), v.0[1].get(), v.0[2].get());
             let mut turned = pieces;
             turned.rotate_left(s);
-            let plane = (start_of(&turned[0]), vec(&there.x), vec(&there.y));
+            let plane = (turned[0].start(), vec(&there.x), vec(&there.y));
             let route = Route::of(&path(&turned), true, &outer, plane);
             let (first, bend) = ((7 - s) % 7, (9 - s) % 7);
             let most = route

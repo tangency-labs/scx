@@ -275,7 +275,7 @@ fn march_past(
         joints,
         valleys: valleys_on(run, &leg, end),
         wedge_unkept,
-        held: tracer.held_walls(&run.held),
+        held: tracer.held_feet(&run.held),
         ..run.clone()
     }))
 }

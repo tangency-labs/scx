@@ -33,7 +33,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
-use scx_prismatic::{Next, UpTo, extrude_to_next};
+use scx_prismatic::{MixedStart, Next, UpTo, extrude_to_next};
 
 fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let d = Document::default();
@@ -106,6 +106,7 @@ fn up_to(profile: &Region, plane: Frame, stops: &[&Brep]) -> Next {
         profile,
         plane,
         reach: 200.0,
+        mixed: MixedStart::Refuse,
     };
     run(|cx| extrude_to_next(&up, stops, cx)).unwrap_or_else(|e| panic!("{e}"))
 }

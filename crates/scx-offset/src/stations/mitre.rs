@@ -279,7 +279,9 @@ fn short(
 }
 
 /// The point of `round`'s line at `v` on `beside`, by Newton's method on `[u, s, t]` from
-/// `near`: run while its step shrinks, and taken where the two surfaces lie within `within`.
+/// `near`: run while its step shrinks, or to the last pass where it shrinks on below the
+/// points' own rounding ([`super::at_rounding`]), and taken where the two surfaces lie within
+/// `within`.
 fn at(
     [round, beside]: [&Surface; 2],
     v: f64,
@@ -289,6 +291,7 @@ fn at(
     let side = [Approach::Above; 2];
     let mut x = near;
     let mut last = f64::INFINITY;
+    let mut settled = None;
     // each pass shrinks the step or ends the solve; a double has no more bits to settle
     for _ in 0..f64::MANTISSA_DIGITS {
         let a = round.jet::<1>(Point2::new(x[0], v), side);
@@ -311,11 +314,14 @@ fn at(
             return (gap.length() <= within).then(|| (x, Point3::new(p.x, p.y, p.z)));
         }
         last = step;
+        settled = (gap.length() <= within
+            && super::at_rounding([a.point(), b.point()], [du, ds, dt], x, dx))
+        .then(|| (x, Point3::new(p.x, p.y, p.z)));
         for (xi, d) in x.iter_mut().zip(dx) {
             *xi -= d;
         }
     }
-    None
+    settled
 }
 
 /// The mitre (module docs) over the source edge's interval, its place across the section affine

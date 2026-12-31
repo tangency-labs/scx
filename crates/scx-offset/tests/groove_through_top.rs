@@ -142,15 +142,19 @@ fn holds(body: &Brep, want: f64, case: &str) {
     assert!((got - want).abs() < 1e-4, "{case}: {got} for {want}");
 }
 
-/// The block shelled closed by `wall`, against its own volume less the void.
 fn shells(open: Open, wall: f64, left: bool) {
+    shells_within(open, wall, left, &mut Budget::unlimited());
+}
+
+/// The block shelled closed by `wall`, each step within `grant`, against its own volume less the void.
+fn shells_within(open: Open, wall: f64, left: bool, grant: &mut Budget) {
     let block = open.cut(BooleanOp::Subtract);
     let block = if left { mirrored(&block) } else { block };
     let case = format!("{open:?} by {wall}, left {left}");
     let made = with(Proofs::Sample, |cx| {
-        shell(&block, &[], mm(-wall), Join::Extend, cx).map(|d| d.body)
+        cx.metered(grant, |cx| shell(&block, &[], mm(-wall), Join::Extend, cx))
     });
-    let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+    let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}")).body;
     let side = 30.0 - 2.0 * wall;
     let void = side * side * (open.top() - 2.0 * wall) - open.volume(Wall::all(wall), -wall);
     holds(&made, vol(&block) - void, &case);
@@ -176,6 +180,27 @@ fn a_left_hand_thread_that_runs_out_through_the_top_shells_so_too() {
         start: 37.0,
     };
     shells(open, 0.5, true);
+}
+
+/// Each step of a threaded hole's shell gets by on a grant far below what one of an application's calls
+/// has: beside dense nets a rim is paid what it reads (row `PF12845`).
+#[test]
+fn a_thread_from_the_mouth_shells_within_a_small_grant() {
+    for (above, grant) in [(1.0, 5_000_000), (6.0, 12_000_000)] {
+        let open = Open { above, start: 0.0 };
+        shells_within(open, 0.5, false, &mut Budget::new(grant));
+    }
+}
+
+/// At this wall two flanks grown past each other are nets of 412,000 and 172,000 points: whether they are one
+/// surface isn't asked for a rim beside them, which took minutes and no units (row `PF12845`).
+#[test]
+fn a_thread_from_the_mouth_shells_where_its_grown_flanks_pass() {
+    let open = Open {
+        above: 1.0,
+        start: 0.0,
+    };
+    shells(open, 1.5, false);
 }
 
 /// The lid held, or moved out with the rest: then the open end goes round by up to 1.7 turns, past

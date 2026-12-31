@@ -284,6 +284,40 @@ fn bare(ex: &Exchange, mut e: P21Error) -> P21Error {
     e
 }
 
+/// The splines this module has no form for, unless one is given ([`Reader::give_curve`]).
+const LOCALLY_REFINED: [&str; 4] = [
+    "LOCALLY_REFINED_SPLINE_CURVE",
+    "LOCALLY_REFINED_SPLINE_SURFACE",
+    "RATIONAL_LOCALLY_REFINED_SPLINE_CURVE",
+    "RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE",
+];
+
+/// The one curve or surface (entity id) that the curve or surface `e` is trimmed from, offset from, a
+/// copy of or swept by. `None` for any other.
+#[must_use]
+pub fn made_from(e: &Instance) -> Option<u64> {
+    // All of them name it first, after their own name.
+    match e.name() {
+        "BOUNDED_SURFACE_CURVE"
+        | "CURVE_REPLICA"
+        | "INTERSECTION_CURVE"
+        | "OFFSET_CURVE_3D"
+        | "OFFSET_SURFACE"
+        | "RECTANGULAR_TRIMMED_SURFACE"
+        | "SEAM_CURVE"
+        | "SURFACE_CURVE"
+        | "SURFACE_OF_LINEAR_EXTRUSION"
+        | "SURFACE_OF_REVOLUTION"
+        | "SURFACE_REPLICA"
+        | "TRIMMED_CURVE"
+            if !e.is_complex() =>
+        {
+            e.params().get(1)?.as_ref_id()
+        }
+        _ => None,
+    }
+}
+
 /// `#id` is not `expected`. What it is, [`Reader::named`] says.
 fn wrong_type<T>(id: u64, expected: &'static str) -> Result<T> {
     let found = String::new();
@@ -749,8 +783,8 @@ impl<'a> Reader<'a> {
     /// here by its own number where its list of them does not read. One that was nested
     /// too deep is read again from there once what was past the limit has been read, and is here
     /// if it is lost there still. What only that reading comes to and loses is here too. One on a
-    /// locally refined spline surface is not here: this module has no form for it, and nothing is
-    /// known to be wrong with it.
+    /// surface that is a locally refined spline, or is made from one, is not here: this module has no
+    /// form for it, and nothing is known to be wrong with it.
     ///
     /// The list is of the depths the items were met at. It does not replay a curve's whole
     /// request, in which a result kept for that request alone can let an item through or come to
@@ -1026,6 +1060,27 @@ impl<'a> Reader<'a> {
         self.named(got)
     }
 
+    /// Takes `read` for the curve in space `#id`, an entity that this module has no form for. What is made
+    /// from it, a trim or an offset, then reads as from any other curve.
+    pub fn give_curve(&mut self, id: u64, read: Curve) {
+        let key = curve_key(id, self.space());
+        self.curves.whole.insert(key, Ok(Arc::new(read)));
+        self.freed(Asked::Curve(key));
+    }
+
+    /// Takes `read` for the surface `#id`, as [`Self::give_curve`].
+    pub fn give_surface(&mut self, id: u64, read: Surface) {
+        self.surfaces.whole.insert(id, Ok(Arc::new(read)));
+        self.freed(Asked::Surface(id));
+    }
+
+    /// What was lost for want of `asked` can be read again.
+    fn freed(&mut self, asked: Asked) {
+        if let Some(freed) = self.lost.remove(&asked) {
+            self.ready.extend(freed);
+        }
+    }
+
     fn curve_in(&mut self, id: u64, depth: usize) -> Result<Arc<Curve>> {
         self.curve_at(id, self.space(), depth)
     }
@@ -1072,10 +1127,8 @@ impl<'a> Reader<'a> {
             Err(_) if below => {}
             _ => {
                 kept.whole.insert(key, got.clone());
-                if got.is_ok()
-                    && let Some(freed) = self.lost.remove(&asked)
-                {
-                    self.ready.extend(freed);
+                if got.is_ok() {
+                    self.freed(asked);
                 }
             }
         }
@@ -1372,16 +1425,24 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// Whether `#id` is a locally refined spline surface, or a `PCURVE` on one.
+    /// Whether `#id` is a surface that is, or is made from, a locally refined spline, or a `PCURVE` on
+    /// one.
     fn on_locally_refined(&self, id: u64) -> bool {
-        let on = self.ex.get(id).and_then(|e| match e.name() {
-            "PCURVE" => self.ex.get(Fields::of(id, e).opt_ref(1)?),
-            _ => Some(e),
-        });
-        on.is_some_and(|s| {
-            s.has("LOCALLY_REFINED_SPLINE_SURFACE")
-                || s.has("RATIONAL_LOCALLY_REFINED_SPLINE_SURFACE")
-        })
+        let of = |id: u64, name: &str| {
+            let e = self.ex.get(id).filter(|e| e.name() == name)?;
+            Fields::of(id, e).opt_ref(1)
+        };
+        let mut next = Some(of(id, "PCURVE").unwrap_or(id));
+        for _ in 0..=MAX_GEOM_DEPTH {
+            let Some(e) = next.and_then(|id| self.ex.get(id)) else {
+                return false;
+            };
+            if LOCALLY_REFINED.iter().any(|name| e.has(name)) {
+                return true;
+            }
+            next = made_from(e);
+        }
+        false
     }
 
     /// How a surface's (u, v) parameters scale from file units. Recursion follows the

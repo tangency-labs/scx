@@ -142,6 +142,7 @@ fn sweep_two_rails_within(
         tolerance,
         &skin_of,
         Around::Open,
+        None,
         budget,
         stop,
     )?;

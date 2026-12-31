@@ -3,10 +3,11 @@
 //! a lost denominator. Compare parameters first, then test the resulting solid.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use super::*;
 use crate::{
-    ReadOptions, import,
+    BuildError, Note, ReadOptions, import,
     write::{Body, WriteOptions, write_bodies},
 };
 use scx_bodyq::{PointClass, classify_point};
@@ -21,6 +22,7 @@ use scx_num::{
 };
 use scx_nurbs::Approach;
 use scx_nurbs_surface::NurbsSurface;
+use scx_p21::part42::geom::Surface;
 use scx_p21::{parse, protocol::Ap242Edition, units::Units};
 
 const HATS: &str = "
@@ -71,6 +73,18 @@ ENDSEC;END-ISO-10303-21;"
     .exchange
 }
 
+/// The surface `surface` of the face `face` and what is lost of it.
+fn on_face(
+    ex: &Exchange,
+    reader: &mut Reader<'_>,
+    face: u64,
+    surface: u64,
+    rec: &mut Recognize<'_>,
+) -> std::result::Result<(Arc<Surface>, Option<Note>), BuildError> {
+    let (read, given) = Locals::default().on_face(ex, reader, face, surface, rec)?;
+    Ok((read, given.note))
+}
+
 fn read(ex: &Exchange, tol: f64) -> std::result::Result<NurbsSurface<3>, BuildError> {
     let mut reader = Reader::new(ex, Units::default());
     let mut rec = Recognize {
@@ -87,6 +101,24 @@ fn read(ex: &Exchange, tol: f64) -> std::result::Result<NurbsSurface<3>, BuildEr
         panic!("expected a net before recognition")
     };
     Ok(super::super::nurbs(b).unwrap())
+}
+
+/// The common grid of the functions `ids` along an axis with `knots`.
+fn grid(ex: &Exchange, ids: &[u64], knots: &[f64], domain: [f64; 2]) -> Result<Grid> {
+    let reals = |x: &[f64]| x.iter().copied().map(Param::Real).collect::<Vec<_>>();
+    let functions: Vec<_> = ids.iter().map(|id| ex.get(*id).unwrap()).collect();
+    let mut axis = Axis::new(&reals(knots), &Param::List(reals(&domain)), functions[0])?;
+    for f in functions {
+        axis.include(f)?;
+    }
+    axis.grid()
+}
+
+/// `count` knots from 0 to 1, as a file has them.
+fn even(count: usize) -> String {
+    let last = (count - 1) as f64;
+    let knots = (0..count).map(|i| format!("{:?}", i as f64 / last));
+    format!("({})", knots.collect::<Vec<_>>().join(","))
 }
 
 fn at(n: &NurbsSurface<3>, u: f64, v: f64) -> P3 {
@@ -175,7 +207,7 @@ fn malformed_support_weights_partition_rounding_and_grid_limits() {
             Fault::Scaling,
         ),
         (
-            p.replace(".LR_B_SPLINE.", ".STANDARD_T_SPLINE."),
+            p.replace(".LR_B_SPLINE.", ".TORN_B_SPLINE."),
             Fault::Unsupported,
         ),
         (
@@ -242,18 +274,13 @@ fn size_work_and_stop_are_checked_before_expansion() {
 }
 
 #[test]
-fn free_and_wrapped_local_surfaces_are_not_silently_consumed() {
+fn a_free_local_surface_is_not_silently_consumed() {
     let patch = patch(1.0, 0.0);
     let ex = file(&patch, 3);
     let warnings = crate::unused::warnings(&ex, &crate::unused::Taken::default());
     assert!(matches!(&warnings[..], [crate::ImportWarning::Unused {
             what, count: 1, first: 920
         }] if what == "surfaces"));
-    let wrapped = patch.replace("#920=", "#921=");
-    let ex = file(&format!("{wrapped}#920=OFFSET_SURFACE('',#921,1.,.F.);"), 3);
-    assert!(matches!(read(&ex, 1e-7), Err(BuildError::LocalSpline {
-        face: 42, surface: 921, entity_name: RATIONAL, form, cause: Fault::Unsupported
-    }) if form == "LR_B_SPLINE"));
 }
 
 /// The same four control points in both orders of the component records.
@@ -308,8 +335,46 @@ fn a_free_complex_local_surface_is_counted_once_in_either_order() {
     }
 }
 
+/// Another component could say something else about the surface. None is passed over.
 #[test]
-fn a_complex_local_face_keeps_its_edition_warning_and_refusal_in_either_order() {
+fn every_component_of_a_complex_patch_is_looked_at() {
+    for (rational, first) in [(false, true), (false, false), (true, true), (true, false)] {
+        let data = complex_patch(rational, first);
+        let name = if rational { RATIONAL } else { LOCAL };
+        let mut bad = vec![
+            ("SURFACE());", "SURFACE() PLANE(#910));", Fault::Unsupported),
+            (
+                "SURFACE());",
+                "B_SPLINE_SURFACE(1,1,((#910,#912),(#911,#913)),.U.,.F.,.F.,.F.) SURFACE());",
+                Fault::Unsupported,
+            ),
+            (
+                "REPRESENTATION_ITEM('')",
+                "REPRESENTATION_ITEM()",
+                Fault::Support,
+            ),
+            ("BOUNDED_SURFACE()", "BOUNDED_SURFACE(1)", Fault::Support),
+            ("((0.,1.),(0.,1.)))", "((0.,1.),(0.,1.)),$)", Fault::Support),
+        ];
+        if rational {
+            bad.push(("((1.,2.,1.,2.))", "((1.,2.,1.,2.),$)", Fault::Support));
+            bad.push(("((1.,2.,1.,2.))", "((1.,2.,1.))", Fault::Support));
+        }
+        for (from, to, why) in bad {
+            assert!(data.contains(from), "{from}");
+            let ex = file(&data.replace(from, to), 3);
+            assert!(
+                matches!(read(&ex, 1e-7), Err(BuildError::LocalSpline {
+                    face: 42, surface: 920, entity_name, form, cause
+                }) if entity_name == name && form == "LR_B_SPLINE" && cause == why),
+                "{to}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_complex_local_face_is_read_with_its_edition_warning_in_either_order() {
     use crate::ImportWarning::{LocalSplineInFirstEdition, Unused};
 
     let corners = [
@@ -321,7 +386,7 @@ fn a_complex_local_face_keeps_its_edition_warning_and_refusal_in_either_order() 
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    for (rational, entity_name) in [(false, LOCAL), (true, RATIONAL)] {
+    for rational in [false, true] {
         for bounded_first in [true, false] {
             let data = sheet(&complex_patch(rational, bounded_first), &corners, false);
             for edition in [1, 3] {
@@ -342,18 +407,16 @@ fn a_complex_local_face_keeps_its_edition_warning_and_refusal_in_either_order() 
                         .iter()
                         .any(|w| matches!(w, Unused { what, .. } if what == "surfaces"))
                 );
-                assert!(got.built.is_empty());
-                assert_eq!(got.unbuilt.len(), 1);
-                assert_eq!(
-                    got.unbuilt[0].why,
-                    BuildError::LocalSpline {
-                        face: 12,
-                        surface: 920,
-                        entity_name,
-                        form: "LR_B_SPLINE".into(),
-                        cause: Fault::Unsupported,
-                    }
-                );
+                assert_eq!(got.unbuilt, []);
+                let [is] = &got.built[..] else { panic!() };
+                close(area_and_findings(is).0, 80.0);
+                let lost = Note::LocalRefinementLost {
+                    face: 12,
+                    surface: 920,
+                    grid: [2, 2],
+                    moved: 0.0,
+                };
+                assert_eq!(is.notes.iter().filter(|n| **n == lost).count(), 1);
             }
         }
     }
@@ -387,7 +450,16 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let opts = WriteOptions::default().in_edition(Ap242Edition::Second);
-    for scale in [0.0, 1.0, 3.0] {
+    // The patch itself, the same trimmed to the strip, and 1 mm above it.
+    let around = [
+        "",
+        "RECTANGULAR_TRIMMED_SURFACE('',#9990,0.3333333333333333,0.5,0.,1.,.T.,.T.)",
+        "OFFSET_SURFACE('',#9990,1.,.F.)",
+    ];
+    for (scale, around) in [0.0, 1.0, 3.0]
+        .into_iter()
+        .flat_map(|scale| around.map(|a| (scale, a)))
+    {
         let weighted = scale != 0.0;
         let n = read(&file(&patch(scale, 0.0), 3), 1e-7).unwrap();
         let a = at(&n, 1.0 / 3.0, 0.0)[0];
@@ -420,7 +492,18 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
             .lines()
             .find(|l| l.trim_start().starts_with(&format!("#{top}=")))
             .unwrap();
-        let local = patch(scale, 3.0).replace("#920=", &format!("#{top}="));
+        let (patched, local) = if around.is_empty() {
+            let local = patch(scale, 3.0).replace("#920=", &format!("#{top}="));
+            (top, local)
+        } else {
+            let z = if around.starts_with("OFFSET") {
+                2.0
+            } else {
+                3.0
+            };
+            let local = patch(scale, z).replace("#920=", "#9990=");
+            (9990, format!("{local}\n#{top}={around};"))
+        };
         let input = text.replace(line, &local);
         let exchange = parse(&input).unwrap().exchange;
         let got = import(&exchange, &ReadOptions::default(), &mut cx).unwrap();
@@ -430,7 +513,10 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
             first
                 .report
                 .warnings
-                .contains(&crate::ImportWarning::LocalSplineInFirstEdition { face, surface: top })
+                .contains(&crate::ImportWarning::LocalSplineInFirstEdition {
+                    face,
+                    surface: patched
+                })
         );
         assert!(!got.read.report.warnings.iter().any(|w| matches!(
             w,
@@ -446,7 +532,7 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
                 s.notes.iter().any(|note| {
                     matches!(note, Note::LocalRefinementLost {
                         face: f, surface, grid: [3, 3], ..
-                    } if *f == face && *surface == top)
+                    } if *f == face && *surface == patched)
                 })
             })
             .unwrap();
@@ -465,7 +551,7 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
         assert_eq!(reread.built.len(), 1);
         probes(&reread.built[0].body, weighted);
 
-        let bad = input.replace(".LR_B_SPLINE.", ".STANDARD_T_SPLINE.");
+        let bad = input.replace(".LR_B_SPLINE.", ".TORN_B_SPLINE.");
         let refused = import(
             &parse(&bad).unwrap().exchange,
             &ReadOptions::default(),
@@ -478,11 +564,11 @@ fn the_two_strips_have_equal_volume_but_opposite_probes_even_after_exchange() {
         assert!(
             matches!(why, BuildError::LocalSpline {
                 face: f, surface, form, cause: Fault::Unsupported, ..
-            } if *f == face && *surface == top && form == "STANDARD_T_SPLINE"),
+            } if *f == face && *surface == patched && form == "TORN_B_SPLINE"),
             "{why}"
         );
         let msg = why.to_string();
-        assert!(msg.contains(&format!("face #{face}")) && msg.contains("STANDARD_T_SPLINE"));
+        assert!(msg.contains(&format!("face #{face}")) && msg.contains("TORN_B_SPLINE"));
         assert!(msg.contains(if weighted { RATIONAL } else { LOCAL }));
         if scale == 1.0 {
             let options = ReadOptions {
@@ -657,13 +743,8 @@ fn points_and_slopes_between_uneven_knots_are_the_files_own() {
     }
 }
 
-/// One face on the surface `#920`, bounded by straight sides through `corners`, each a point
-/// and its parameters. With `pcurves` each side is a `SURFACE_CURVE` with its line in the
-/// face's parameters too, as many systems write it.
-fn sheet(surface: &str, corners: &[([f64; 3], [f64; 2])], pcurves: bool) -> String {
-    let n = corners.len();
-    let mut data = String::from(
-        "#1=APPLICATION_CONTEXT('');
+/// A sheet of the one face `#12` on the surface `#920` with the loop `#14`, both to be written.
+const SHEET: &str = "#1=APPLICATION_CONTEXT('');
 #2=PRODUCT_CONTEXT('',#1,'mechanical');
 #3=PRODUCT('p','p','',(#2));
 #4=PRODUCT_DEFINITION_FORMATION('','',#3);
@@ -684,8 +765,14 @@ GLOBAL_UNIT_ASSIGNED_CONTEXT((#21,#22,#23)) REPRESENTATION_CONTEXT('',''));
 #24=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-05),#21,'distance_accuracy_value','');
 #25=(GEOMETRIC_REPRESENTATION_CONTEXT(2) PARAMETRIC_REPRESENTATION_CONTEXT()
 REPRESENTATION_CONTEXT('',''));
-",
-    );
+";
+
+/// One face on the surface `#920`, bounded by straight sides through `corners`, each a point
+/// and its parameters. With `pcurves` each side is a `SURFACE_CURVE` with its line in the
+/// face's parameters too, as many systems write it.
+fn sheet(surface: &str, corners: &[([f64; 3], [f64; 2])], pcurves: bool) -> String {
+    let n = corners.len();
+    let mut data = String::from(SHEET);
     let len = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
     let mut used = Vec::new();
     for (k, &(p, uv)) in corners.iter().enumerate() {
@@ -741,6 +828,10 @@ fn area_of(data: &str) -> std::result::Result<(f64, String), String> {
     let [built] = &got.built[..] else {
         panic!("{:?}", got.read.report.warnings)
     };
+    Ok(area_and_findings(built))
+}
+
+fn area_and_findings(built: &crate::Built) -> (f64, String) {
     let found = &built.findings;
     let found = if found.is_clean() {
         String::new()
@@ -754,7 +845,7 @@ fn area_of(data: &str) -> std::result::Result<(f64, String), String> {
         &mut Budget::unlimited(),
         &Stop::new(),
     );
-    Ok((area.unwrap().value, found))
+    (area.unwrap().value, found)
 }
 
 /// A patch that is no plane: the corner at (10, 8) stands 3 mm up, so z = 3uv. The local patch,
@@ -828,5 +919,9 @@ fn a_creased_local_patch_is_treated_as_the_ordinary_net() {
     assert_eq!(found, crease);
 }
 
+mod closed;
 mod cubic;
+mod curves;
+mod degrees;
+mod nested;
 mod quadratic;

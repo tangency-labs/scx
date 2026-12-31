@@ -36,6 +36,8 @@
 //! the B-rep sweep and the procedural surface. `scx-make` re-exports it.
 
 mod curve;
+#[cfg(test)]
+mod tests;
 
 pub use curve::{
     CurveFrameError, CurveFrames, CurveStation, FrameRate, Neighbours, NormalSource, SweepMotion,
@@ -257,6 +259,39 @@ impl Piece {
             Rotation::about(t, -s.rise * phi / fmath::hypot(a, s.rise)).after(&screw)
         };
         Some((p, t, m))
+    }
+
+    /// Where the piece starts, as it is stated.
+    #[must_use]
+    pub const fn start(&self) -> Point3 {
+        match *self {
+            Self::Line { from, .. } => from,
+            Self::Arc { start, .. } | Self::Helix { start, .. } => start,
+        }
+    }
+
+    /// Where the piece ends: a line's end as it is stated, a curved piece's start turned about its
+    /// centre and risen along its axis. [`frames`] places a station there by the start's foot on
+    /// the axis instead, so the two may differ by rounding.
+    #[must_use]
+    pub fn end(&self) -> Point3 {
+        let (centre, axis, start, angle, rise) = match *self {
+            Self::Line { to, .. } => return to,
+            Self::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => (centre, axis, start, angle, Vec3::ZERO),
+            Self::Helix {
+                centre,
+                axis,
+                start,
+                angle,
+                rise,
+            } => (centre, axis, start, angle, axis.as_vec() * (rise * angle)),
+        };
+        centre + Rotation::about(axis, angle).apply(start - centre) + rise
     }
 
     /// The unit tangents at the piece's start and end; `None` for a piece with no length

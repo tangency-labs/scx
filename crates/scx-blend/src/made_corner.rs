@@ -9,8 +9,9 @@
 //! [`CornerShape::Other`] unless the passes know their joint shape ([`named`]), as the mixed
 //! passes and the saddle passes do.
 
+use core::convert::Infallible;
 use core::fmt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, FaceId, Origin, VertexId};
@@ -186,20 +187,96 @@ impl MadeCorner {
     /// The corner carried across an edit `c` that made `out`: each face gone, the pieces cut
     /// from it.
     pub(crate) fn carried(&mut self, c: &Changes, out: &Brep) {
+        let mut free = |_: usize| Ok::<_, Infallible>(());
+        let done = Pieces::of(self.faces.iter().copied(), c, &mut free)
+            .and_then(|pieces| self.carried_by(&pieces, out, &mut free));
+        let Ok(()) = done;
+    }
+
+    /// [`MadeCorner::carried`] by the `pieces` of the edit, among them those of this corner's faces; `pay` is
+    /// told of each before it is read.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, the corner as it was.
+    pub(crate) fn carried_by<E>(
+        &mut self,
+        pieces: &Pieces,
+        out: &Brep,
+        pay: &mut dyn FnMut(usize) -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut faces = Vec::with_capacity(self.faces.len());
         for &f in &self.faces {
+            pay(1)?;
             if out.face(f).is_some() {
                 faces.push(f);
             }
-            faces.extend(
-                c.faces
-                    .created
-                    .iter()
-                    .filter(|(p, os)| os.contains(Origin::Face(f)) && out.face(*p).is_some())
-                    .map(|(p, _)| *p),
-            );
+            for &p in pieces.from(f) {
+                pay(1)?;
+                if out.face(p).is_some() {
+                    faces.push(p);
+                }
+            }
         }
         self.faces = faces;
+        Ok(())
+    }
+}
+
+/// Where an edit left some faces of the body it edited: found in one pass over its lists, however many the
+/// faces are.
+pub(crate) struct Pieces {
+    /// For each of the faces, the new faces with it among their origins, in the order of the edit's list.
+    from: BTreeMap<FaceId, Vec<FaceId>>,
+    /// Those of the faces the edit removed.
+    gone: BTreeSet<FaceId>,
+}
+
+impl Pieces {
+    /// Of `faces`, across the edit `c`; `pay` is told of each entry before it is read.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives.
+    pub(crate) fn of<E>(
+        faces: impl Iterator<Item = FaceId>,
+        c: &Changes,
+        pay: &mut dyn FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut from: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+        for f in faces {
+            pay(1)?;
+            from.entry(f).or_default();
+        }
+        for (piece, origins) in &c.faces.created {
+            pay(1)?;
+            for o in origins {
+                pay(1)?;
+                if let Origin::Face(f) = o
+                    && let Some(to) = from.get_mut(f)
+                {
+                    to.push(*piece);
+                }
+            }
+        }
+        let mut gone = BTreeSet::new();
+        for f in &c.faces.removed {
+            pay(1)?;
+            if from.contains_key(f) {
+                gone.insert(*f);
+            }
+        }
+        Ok(Self { from, gone })
+    }
+
+    /// The new faces that come from `f`.
+    pub(crate) fn from(&self, f: FaceId) -> &[FaceId] {
+        self.from.get(&f).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the edit removed `f`.
+    pub(crate) fn is_gone(&self, f: FaceId) -> bool {
+        self.gone.contains(&f)
     }
 }
 
@@ -555,5 +632,44 @@ mod tests {
             let told: Vec<_> = corners.iter().map(|c| (c.vertex(), c.faces())).collect();
             assert_eq!(told, [(v[0], &[g][..])], "through another face: {through}");
         }
+    }
+
+    /// What one pass over an edit's lists finds of many faces is what a look through them for each face does,
+    /// in the same order, a face asked twice and one with no piece too; and it reads each entry once.
+    #[test]
+    fn the_pieces_of_many_faces_are_found_in_one_pass() {
+        let id = |i: usize| FaceId::from_raw(u32::try_from(i).unwrap());
+        let n = 200;
+        let mut c = Changes::default();
+        c.faces.created = (0..n)
+            .map(|k| {
+                let of = [k * 7 % n, k * 3 % 11, n + k].map(|f| Origin::Face(id(f)));
+                (id(1000 + k), Origins::new(of.to_vec()))
+            })
+            .collect();
+        c.faces.removed = (0..n).step_by(3).map(id).collect();
+        let asked = || (0..n).chain([5, 5 * n]).map(id);
+        let mut paid = 0;
+        let mut pay = |units: usize| {
+            paid += units;
+            Ok::<_, Infallible>(())
+        };
+        let pieces = Pieces::of(asked(), &c, &mut pay).unwrap();
+        for f in asked() {
+            let each: Vec<FaceId> = (c.faces.created.iter())
+                .filter(|(_, os)| os.contains(Origin::Face(f)))
+                .map(|(p, _)| *p)
+                .collect();
+            assert_eq!(pieces.from(f), each, "{f:?}");
+            assert_eq!(pieces.is_gone(f), c.faces.removed.contains(&f), "{f:?}");
+        }
+        let named: usize = c
+            .faces
+            .created
+            .iter()
+            .map(|(_, os)| os.iter().count())
+            .sum();
+        let entries = c.faces.created.len() + c.faces.removed.len();
+        assert_eq!(paid, asked().count() + named + entries);
     }
 }

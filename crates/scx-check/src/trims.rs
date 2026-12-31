@@ -864,7 +864,7 @@ fn piece(trim: &NurbsCurve<2>, interval: Extent1d) -> Cow<'_, NurbsCurve<2>> {
     let (lo, hi) = spans_over(trim, interval);
     match Extent1d::new(lo, hi) {
         Some(over) if over != trim.domain() => {
-            trim.trimmed(over).map_or(Cow::Borrowed(trim), Cow::Owned)
+            crate::curves::whole_piece(trim, over).map_or(Cow::Borrowed(trim), Cow::Owned)
         }
         _ => Cow::Borrowed(trim),
     }

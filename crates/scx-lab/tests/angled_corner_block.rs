@@ -467,3 +467,120 @@ fn a_chamfer_past_the_rims_bend_names_the_sampled_fit() {
         assert!((fits - 2.683_288).abs() < 2e-6, "{size}: {fits}");
     }
 }
+
+/// A block with one top edge rounded 15, its flat meeting the round at x = 45, cut by a skew upright
+/// wall whose rim stops at x = 45 + `eps`, on the round, at an end wall 150 degrees round from it:
+/// the rim's chamfer runs on past there, over the round's side. `hand` 1 has the part on the side
+/// where the chamfer's foot is over the side before the rim is, -1 on the other.
+const SKEW_RIM: &str = r#"
+describe("skew_rim", "A rounded block's skew wall, its rim chamfered on past the round's side");
+let hand = param("hand", 1.0, #{ min: -1.0, max: 1.0 });
+let eps = param("eps", 0.5, #{ min: 0.0, max: 5.0, unit: "mm" });
+let size = param("size", 1.0, #{ min: 0.0, max: 5.0, unit: "mm" });
+let up = [0.0, 0.0, 1.0];
+let block = box(frame([0.0, 0.0, 0.0], up), 60.0, 60.0, 20.0);
+let body = round(block, meeting(block, [60.0, 30.0, 20.0], [1.0, 0.0, 0.0], [60.0, 30.0, 20.0], up), 15.0);
+let h = sqrt(0.5);
+let at = |run, across| [45.0 + eps - h * run - hand * h * across, 30.0 + h * run - hand * h * across];
+let out = 28.0 * sin_deg(60.0);
+let sides = [at.call(-10.0, 0.0), at.call(0.0, 0.0), at.call(out, 14.0), at.call(-10.0, 28.0)];
+if hand > 0.0 { sides = [sides[3], sides[2], sides[1], sides[0]]; }
+let tool = extruded(frame([0.0, 0.0, -1.0], up, [1.0, 0.0, 0.0]), polygon(sides), 22.0);
+let body = intersect(body, tool);
+let on = at.call(-0.25, 0.0);
+let drop = 45.0 + eps + 0.25 * h - 45.0;
+let z = 5.0 + sqrt(225.0 - drop * drop);
+if size > 0.0 { body = chamfer(body, edges_at([[on[0], on[1], z]]), size); }
+expect(body, #{ check: "clean" });
+show(body);
+"#;
+
+/// What the chamfer of [`SKEW_RIM`] takes away, by its size, on the hand where the foot is over the
+/// side before the rim is: the sections past the rim's end start on the side's flat. Integrated apart
+/// from the kernel, the foot walked along the walls as they are.
+#[test]
+fn a_chamfer_runs_on_past_a_rounds_side_along_the_next_wall() {
+    let removed = |size: f64, mode: Mode| {
+        let volume = |size: f64| {
+            let p: Point = [
+                ("size", Value::Num(size)),
+                ("nurbs", Value::Text("on".to_string())),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+            let case = match load(SKEW_RIM, &p) {
+                Ok(c) => c,
+                Err(e) => panic!("{e:?}"),
+            };
+            let (m, _) = run_mode_body(&case, mode);
+            assert!(m.findings.is_empty(), "{size}: {:?}", m.findings);
+            m.volume.map(|(v, _)| v)
+        };
+        volume(0.0).zip(volume(size)).map(|(a, b)| a - b)
+    };
+    for mode in [Mode::Sample, Mode::Prove] {
+        for (size, truth) in [(1.0, 5.330_617), (2.0, 22.584_715)] {
+            let got = removed(size, mode);
+            assert!(
+                got.is_some_and(|r| (r - truth).abs() < 5e-5),
+                "{mode:?} {size}: {got:?}, not {truth}"
+            );
+        }
+    }
+}
+
+/// What the rim's chamfer of `size` takes away with the corner rounded 15 and the cut rounded `cut`,
+/// the part drawn (`nurbs` "off") or as nets ("on"), and the refusal's name where it is refused.
+fn rim(cut: f64, size: f64, nurbs: &str) -> (Option<f64>, String) {
+    let run = |hole: &str, nurbs: &str| {
+        let p: Point = [
+            ("cut_size", Value::Num(cut)),
+            ("hole", Value::Text(hole.to_string())),
+            ("hole_size", Value::Num(size)),
+            ("nurbs", Value::Text(nurbs.to_string())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let (m, _) = run_mode_body(&load(CASE, &p).unwrap_or_default(), Mode::Sample);
+        let refused = m.not_made.map(|n| n.name.clone());
+        (m.volume.map(|(v, _)| v), refused.unwrap_or_default())
+    };
+    let (after, outcome) = run("chamfer", nurbs);
+    let (before, _) = run("none", "off");
+    (before.zip(after).map(|(a, b)| a - b), outcome)
+}
+
+/// Past the rim's end the spine is over the flat beside the cut's round. The integral walks the
+/// foot along the walls as they are; the chamfer of 2.6 was off it by 0.0212. As drawn: as nets the
+/// walls end at the rim's end, and these sizes are refused there.
+#[test]
+fn the_rims_chamfer_past_its_end_is_held_from_the_walls_as_they_are() {
+    for (size, truth) in [(2.0, 27.690_162), (2.3, 37.347_807), (2.6, 48.583_180)] {
+        let (got, outcome) = rim(15.0, size, "off");
+        assert!(
+            got.is_some_and(|r| (r - truth).abs() < 2e-4),
+            "{size}: {got:?} ({outcome}), not {truth}"
+        );
+    }
+}
+
+/// Row PF11877: with the cut rounded 20 the foot passes the line where the round turns flat beyond
+/// the end of that edge, outside the part. Kept on the round, the chamfer would stand off by 1.4e-3
+/// at 2.3 and 5.1e-3 at 2.6, so it is refused, as drawn and as nets alike. At 1.0 no section in the
+/// part has its foot past the line, and it is built.
+#[test]
+fn a_chamfer_past_the_end_of_its_walls_smooth_edge_is_refused() {
+    for nurbs in ["off", "on"] {
+        for size in [2.3, 2.6] {
+            let (got, outcome) = rim(20.0, size, nurbs);
+            assert_eq!(outcome, "blend_past_seam_end", "{nurbs} {size}: {got:?}");
+        }
+        let (got, outcome) = rim(20.0, 1.0, nurbs);
+        assert!(
+            got.is_some_and(|r| (r - 5.675_132).abs() < 2e-5),
+            "{nurbs}: {got:?} ({outcome})"
+        );
+    }
+}

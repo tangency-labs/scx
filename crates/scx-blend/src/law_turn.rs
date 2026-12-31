@@ -43,7 +43,7 @@ pub(crate) fn analytic_round(ask: &BlendAsk) -> bool {
                     && law.round() == LawRound::RollingBall
                     && (0..law.pieces()).all(|j| linear(law.values(j)))
             }
-            Size::ChordWidth(_) | Size::Chamfer(_) => false,
+            Size::Touches(_) | Size::ChordWidth(_) | Size::Chamfer(_) => false,
         }
 }
 
@@ -72,7 +72,7 @@ pub(crate) fn takes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner
                 && match &k.size {
                     Size::Radius(_) => true,
                     Size::Law(law) => law.measure() == Measure::Radius,
-                    Size::ChordWidth(_) | Size::Chamfer(_) => false,
+                    Size::Touches(_) | Size::ChordWidth(_) | Size::Chamfer(_) => false,
                 }
         })
     };

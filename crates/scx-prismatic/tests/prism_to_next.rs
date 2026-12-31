@@ -21,7 +21,9 @@ use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_prismatic::{Caused, FeatureError, Next, NextFace, PrismEnds, UpToCause, prism_to_next};
+use scx_prismatic::{
+    Caused, FeatureError, MixedStart, Next, NextFace, PrismEnds, UpToCause, prism_to_next,
+};
 use scx_testkit::bodies::made::{block, cone, cylinder};
 
 type Out = Result<Next, FeatureError<UpToCause>>;
@@ -82,7 +84,7 @@ fn close(a: f64, b: f64) -> bool {
 /// `prism_to_next` of a prism square to its way.
 fn square_to_next(prism: &Brep, along: Vec3, bodies: &[&Brep], cx: &mut Cx<'_>) -> Out {
     let ends = PrismEnds::square(prism, along, cx)?;
-    prism_to_next(prism, &ends, along, bodies, cx)
+    prism_to_next(prism, &ends, along, bodies, MixedStart::Refuse, cx)
 }
 
 /// `prism_to_next` twice, the inputs unchanged and the two answers the same.

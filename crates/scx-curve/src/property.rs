@@ -981,7 +981,7 @@ impl Curve {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Zero>> {
-        self.zeros_in(over, prop, tol, false, budget, stop)
+        self.zeros_in(over, prop, tol, Seek::Zeros, budget, stop)
     }
 
     /// A place where the curve may stop within `over`, or `None` where its speed is proved off
@@ -1132,17 +1132,83 @@ impl Curve {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Zero>> {
-        self.zeros_in(over, prop, tol, true, budget, stop)
+        self.zeros_in(over, prop, tol, Seek::ToPositive, budget, stop)
     }
 
-    /// [`Curve::property_zeros`], ending at the first middle read positive where
-    /// `to_positive` ([`Curve::property_zeros_to_positive`]).
+    /// [`Curve::property_zeros`], and with them every stretch over which the property stays within
+    /// `tol` though it has no zero there: a line from rounded points runs at `1e-13` to the plane
+    /// it lies in all along, which is proved not to be zero. What is given as such a stretch is
+    /// within `2 tol`; what is within `tol` is given but where the property changes one way only and
+    /// leaves the tolerance on the same piece.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::property_zeros`].
+    pub(crate) fn property_level(
+        &self,
+        over: Extent1d,
+        prop: Property,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Zero>> {
+        self.zeros_in(over, prop, tol, Seek::Level, budget, stop)
+    }
+
+    /// Where a zero found at `t` ([`Zero::At`]) lies, out to where the property is proved to have a
+    /// sign on either side, or to `ends` (inside `over`'s breaks but for `t` itself, which may be
+    /// one); and whether it is proved to change its sign there once. `t` is halved to by the
+    /// property as computed: where that goes through zero slowly its rounding covers a range.
+    pub(crate) fn crossing_within(
+        &self,
+        t: f64,
+        prop: Property,
+        [first, last]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<([f64; 2], bool)> {
+        let s = Search {
+            curve: self,
+            prop,
+            about: prop.about(),
+            tol: 0.0,
+        };
+        let units = enclosure_units(self);
+        let mut found = [(t, None, None); 2];
+        for (side, end) in found.iter_mut().zip([first, last]) {
+            let (a, b) = (t.min(end), t.max(end));
+            let mut step = if end < t {
+                t - t.next_down()
+            } else {
+                t.next_up() - t
+            };
+            while side.0 != end && side.1.is_none() {
+                charge_units(budget, stop, units)?;
+                side.0 = if end < t {
+                    (t - step).max(end)
+                } else {
+                    (t + step).min(end)
+                };
+                side.1 = sign(s.at_ivl(side.0, a, b).f);
+                step *= 2.0;
+            }
+            if side.0 != t {
+                charge_units(budget, stop, units)?;
+                side.2 = sign(s.over(side.0.min(t), side.0.max(t)).slope);
+            }
+        }
+        let [(lo, f, down), (hi, g, up)] = found;
+        let turns = f.is_some() && g.is_some() && f != g && down.is_some() && down == up;
+        Ok(([lo, hi], turns))
+    }
+
+    /// [`Curve::property_zeros`], or what `seek` says.
     fn zeros_in(
         &self,
         over: Extent1d,
         prop: Property,
         tol: f64,
-        to_positive: bool,
+        seek: Seek,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Zero>> {
@@ -1168,7 +1234,7 @@ impl Curve {
                 a,
                 b,
                 [true, !(closes && i + 1 == n)],
-                to_positive,
+                seek,
                 budget,
                 stop,
                 &mut out,
@@ -1316,9 +1382,20 @@ impl Curve {
     }
 }
 
+/// What a search over a range is after.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seek {
+    /// The zeros ([`Curve::property_zeros`]).
+    Zeros,
+    /// Those up to the first middle read positive ([`Curve::property_zeros_to_positive`]).
+    ToPositive,
+    /// The zeros and the stretches within the tolerance ([`Curve::property_level`]).
+    Level,
+}
+
 impl Search<'_> {
     /// The zeros in the piece `[a, b]` (inside one break), into `out`; its ends are asked as
-    /// zeros to rounding ([`Self::end_zeros`]) where `ends` says. With `to_positive`, ends
+    /// zeros to rounding ([`Self::end_zeros`]) where `ends` says. With [`Seek::ToPositive`], ends
     /// at the first middle read positive ([`Curve::property_zeros_to_positive`]) and answers
     /// `true`.
     #[allow(clippy::too_many_arguments)]
@@ -1327,7 +1404,7 @@ impl Search<'_> {
         a: f64,
         b: f64,
         ends: [bool; 2],
-        to_positive: bool,
+        seek: Seek,
         budget: &mut Budget,
         stop: &Stop,
         out: &mut Vec<Zero>,
@@ -1343,6 +1420,16 @@ impl Search<'_> {
                 continue;
             }
             if !holds_zero(e.f) {
+                if seek == Seek::Level && e.f.mig() <= self.tol {
+                    let mid = 0.5 * lo + 0.5 * hi;
+                    let near = |f: Ivl| f.mag() <= 2.0 * self.tol;
+                    if near(e.f) || near(self.centred(&e, lo, mid, hi, a, b)) {
+                        out.extend(extent(lo, hi).map(Zero::Along));
+                    } else if holds_zero(e.slope) && lo < mid && mid < hi {
+                        stack.push((mid, hi));
+                        stack.push((lo, mid));
+                    }
+                }
                 continue;
             }
             let inside = |f: Ivl| -self.tol <= f.lo && f.hi <= self.tol;
@@ -1357,7 +1444,7 @@ impl Search<'_> {
                 continue;
             }
             let mid = 0.5 * lo + 0.5 * hi;
-            if to_positive && e.touch.is_none() && lo < mid && mid < hi {
+            if seek == Seek::ToPositive && e.touch.is_none() && lo < mid && mid < hi {
                 // perf: one more reading a piece that does not separate its zeros.
                 let m = self.at_ivl(mid, a, b);
                 if m.f.lo > 0.0 {

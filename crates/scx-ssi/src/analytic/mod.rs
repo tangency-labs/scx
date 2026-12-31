@@ -57,6 +57,10 @@
 //! - a screw sweep's wall of a line and a plane: the section on the net, rational quartics
 //!   and whole rulings in the plane (`screw_plane.rs`, rows PF1572, PF1577); and a cone on
 //!   the screw's axis, the same way (row PF2616);
+//! - a surface of revolution with any section (a procedural one or a net proved one) and a
+//!   cylinder, cone, sphere, torus or such a surface on its axis, or, for a procedural one, a
+//!   plane square to it: the circles through the places where the two meridians meet
+//!   (`parallels.rs`, row PF12005);
 //! - two procedural revolutions on one axis with planar generators that meet only on the
 //!   axis, their faces turned through apart angles or one wall inside the other: only the
 //!   shared poles, tangent (`axis_touch.rs`, rows PF2641, PF3544);
@@ -187,6 +191,7 @@ mod nodal;
 mod oblique;
 mod overlap;
 mod paired;
+mod parallels;
 mod polygon;
 mod quadric;
 mod ring_rod;
@@ -207,6 +212,7 @@ mod turned;
 mod twin;
 
 pub use ball_post::seam_crossings;
+pub use coaxial::{axis_across, axis_off};
 pub use nodal::tangent_tee;
 use screw::On;
 use section::Order;
@@ -223,7 +229,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, coincide};
-use scx_surface::{Closed, Cylinder, Plane, Procedural, Sphere, Surface};
+use scx_surface::{
+    Closed, Cylinder, Definition, Plane, Procedural, Sphere, Surface, net_revolution_proved,
+};
 
 /// The sine of the angle within which a crossing is a tangent: `sin 2deg` (the pin's
 /// `deg2rad(2.0)` with `is_perpendicular_to`), for the extrusion routes' crossings.
@@ -1047,6 +1055,51 @@ pub fn intersect_lens(
     )
 }
 
+/// [`intersect`] for a caller that wants its curves of touch alone, and takes one surface as it takes
+/// [`Closed::General`]. Any curve of touch it gives is [`intersect`]'s: the certificate that two NURBS nets are one
+/// surface is left out, and asked only where an arm after it found such a curve. Two nets of one surface over
+/// windows that share a strip hardly wider than the tolerance are read by those arms as touching along its end.
+// perf: the certificate reads dense nets against each other piece by piece, minutes for two of 412,000 and
+// 172,000 points (row PF12845), and most pairs beside a rim touch nowhere.
+#[must_use]
+pub fn intersect_unless_one(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+) -> Closed<Intersection> {
+    let mut left = false;
+    let closed = lens_by(
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        res,
+        Rims::default(),
+        ThinLens::Touch,
+        Places::AsStored,
+        Beyond::default(),
+        &mut |_, _, _, _| {
+            left = true;
+            None
+        },
+    );
+    let touches = |x: &Intersection| match x {
+        Intersection::Pieces { curves, .. } => curves.iter().any(|c| c.contact == Contact::Tangent),
+        _ => false,
+    };
+    match (&closed, a, b) {
+        (Closed::Solved(x), Surface::Nurbs(n), Surface::Nurbs(m)) if left && touches(x) => {
+            overlap::certified(n, ae, m, be)
+                .map_or(closed, |o| Closed::Solved(Intersection::Coincident(o)))
+        }
+        _ => closed,
+    }
+}
+
 /// [`intersect_lens`] under `proofs`: two NURBS nets are certified one surface at the
 /// decision site `CoincideBudget` (row PF4645): under [`Proofs::Sample`] the pin's budgeted
 /// proof is asked first ([`coincide::within_budget`]), and only a pair past the budget is
@@ -1181,6 +1234,32 @@ pub fn one_sweep(
     let [acc_a, acc_b] = acc;
     let tol = coincident(res, acc_a, acc_b);
     swept::pair(x, ae, y, be, tol.mm(), res.zone().mm())
+}
+
+/// How many pairs of poles [`intersect`] may cross of the profiles of `a` and `b`: where both are nets of
+/// extrusions, and where both are revolutions of a generator. Whether the two share their line or axis is not
+/// asked. 0 rules out these two crossings and nothing else: it is no bound for the certificate that two nets
+/// are one surface, which [`intersect_unless_one`] defers until a tangent curve is found.
+// perf: a pass or two over each net, the second's only where the first is of the kind.
+#[must_use]
+pub fn profile_pairs(a: &Surface, b: &Surface, res: Resolution) -> u64 {
+    let swept = |s: &Surface| match s {
+        Surface::Nurbs(n) => swept::profile_poles(n, res.zone().mm()),
+        _ => None,
+    };
+    let turned = |s: &Surface| match s {
+        Surface::Nurbs(n) => net_revolution_proved(n).map(|r| r.meridian.points().len()),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) => Some(r.generator_points()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let both = |of: &dyn Fn(&Surface) -> Option<usize>| -> Option<u64> {
+        Some((of(a)? as u64).saturating_mul(of(b)? as u64))
+    };
+    let [swept, turned] = [both(&swept), both(&turned)].map(Option::unwrap_or_default);
+    swept.saturating_add(turned)
 }
 
 /// What [`near_node`] answers.

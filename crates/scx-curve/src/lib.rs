@@ -96,6 +96,7 @@ mod sharp_ends;
 mod span;
 mod straight_stop;
 mod tangent;
+pub mod touch;
 mod turns;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2, RationalSpan};

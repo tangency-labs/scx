@@ -50,6 +50,7 @@ use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::free::GAUSS_8;
+use super::rules::LoftRules;
 use super::tangent::smooth_joints;
 use super::two_rails::unit;
 
@@ -123,6 +124,21 @@ pub fn section_runs(
     closed: bool,
     gap: f64,
 ) -> Result<Vec<Vec<SectionRun>>, LoftError> {
+    section_runs_by(sections, closed, gap, LoftRules::new())
+}
+
+/// [`section_runs`] by `rules`, whose [`LoftRules::steady_halves`] says which run of an open section
+/// with fewer is cut.
+///
+/// # Errors
+///
+/// As [`section_runs`].
+pub fn section_runs_by(
+    sections: &[RunSection],
+    closed: bool,
+    gap: f64,
+    rules: LoftRules,
+) -> Result<Vec<Vec<SectionRun>>, LoftError> {
     let sections = sections
         .iter()
         .map(|s| {
@@ -136,7 +152,7 @@ pub fn section_runs(
             })
         })
         .collect::<Result<Vec<_>, LoftError>>()?;
-    strip_runs(&sections, &[], closed, gap)
+    strip_runs(&sections, &[], closed, gap, rules)
 }
 
 /// [`section_runs`] where the open sections are held together at `strips`: for each section the
@@ -148,6 +164,7 @@ pub(super) fn strip_runs(
     strips: &[Vec<usize>],
     closed: bool,
     gap: f64,
+    rules: LoftRules,
 ) -> Result<Vec<Vec<SectionRun>>, LoftError> {
     let count = |section, count| LoftError::Refused(LoftRefusal::Count { section, count });
     let mut all = sections
@@ -177,7 +194,7 @@ pub(super) fn strip_runs(
                 let after = runs.split_off(most + own);
                 let mut strip = runs.split_off(most);
                 while strip.len() < want {
-                    halve_longest(&mut strip)?;
+                    halve_longest(&mut strip, rules)?;
                 }
                 runs.extend(strip);
                 runs.extend(after);
@@ -337,9 +354,9 @@ fn runs_of(k: usize, s: &RunSection, closed: bool, gap: f64) -> Result<Vec<Run>,
         .collect()
 }
 
-/// Cuts the longest run (the last of equal ones) in half at the middle of its parameter.
-fn halve_longest(runs: &mut Vec<Run>) -> Result<(), LoftError> {
-    let longest = longest(runs.iter().map(|r| &r.curve))?;
+/// Cuts the longest run (the last of equal ones, by `rules`) in half at the middle of its parameter.
+fn halve_longest(runs: &mut Vec<Run>, rules: LoftRules) -> Result<(), LoftError> {
+    let longest = longest(runs.iter().map(|r| &r.curve), rules)?;
     let Some((i, run)) = longest.and_then(|i| Some((i, runs.get(i)?))) else {
         return Err(LoftError::Defect(LoftDefect::Matching));
     };
@@ -354,16 +371,17 @@ fn halve_longest(runs: &mut Vec<Run>) -> Result<(), LoftError> {
     Ok(())
 }
 
-/// Which of `curves` is the longest (the last of equal ones), by length: `None` for no curves.
+/// Which of `curves` is the longest (the last of equal ones, by `rules`), by length: `None` for no
+/// curves.
 pub(super) fn longest<'a>(
     curves: impl IntoIterator<Item = &'a NurbsCurve<3>>,
+    rules: LoftRules,
 ) -> Result<Option<usize>, LoftError> {
     let lengths = curves
         .into_iter()
         .map(length)
         .collect::<Result<Vec<_>, _>>()?;
-    let at = |k: usize| lengths.get(k).copied().unwrap_or(0.0);
-    Ok((0..lengths.len()).max_by(|&a, &b| at(a).total_cmp(&at(b))))
+    Ok(rules.longest(lengths.iter().copied()))
 }
 
 /// The curve `c`, over `[0, 1]`, cut at the middle of its parameter: each half over `[0, 1]`.

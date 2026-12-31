@@ -1957,11 +1957,46 @@ fn mapped(curve: &Curve2, uv: &UvMap, domain: &UvDomain) -> Option<Curve2> {
         // homogeneous points are multiplied as they are (`NurbsCurve::scaled`), so the image
         // is the old pcurve's to one rounding of each coefficient, and exact, bit for bit,
         // where the scales are signed powers of two ([`exact_uv`]).
-        Curve2::Nurbs(n) if [cu, cv] == [0.0; 2] => {
-            n.scaled([p, s]).map(Arc::new).map(Curve2::Nurbs)
-        }
+        Curve2::Nurbs(n) if [cu, cv] == [0.0; 2] => scaled_trim(n, [p, s], exact_uv(uv))
+            .map(Arc::new)
+            .map(Curve2::Nurbs),
         _ => None,
     }
+}
+
+/// A rounded change of parameter can scale Cartesian points and homogeneous
+/// numerators to a pair that neither of the two record encodings represents.
+/// Preserve the evaluated rational polynomial (all numerators and weights)
+/// and derive the Cartesian cache only if neither encoding is exact.
+fn scaled_trim(
+    net: &scx_nurbs::NurbsCurve<2>,
+    factors: [f64; 2],
+    exact: bool,
+) -> Option<scx_nurbs::NurbsCurve<2>> {
+    let image = net.scaled(factors)?;
+    if !exact && let (Some(w), Some(h)) = (image.weights(), image.weighted_points()) {
+        let pairs = h.iter().zip(w).zip(image.points());
+        let cartesian = pairs.clone().all(|((q, t), a)| {
+            a.iter()
+                .zip(q)
+                .all(|(x, y)| (x * t).to_bits() == y.to_bits())
+        });
+        if !cartesian
+            && !pairs.clone().all(|((q, t), a)| {
+                a.iter()
+                    .zip(q)
+                    .all(|(x, y)| (y / t).to_bits() == x.to_bits())
+            })
+        {
+            return scx_nurbs::NurbsCurve::from_homogeneous(
+                image.knot_vector().clone(),
+                h.to_vec(),
+                w.to_vec(),
+            )
+            .ok();
+        }
+    }
+    Some(image)
 }
 
 /// The arcs of the new surface's angle direction, where the map scales that coordinate by
@@ -2250,6 +2285,39 @@ mod turned_over {
     use scx_num::frame::Frame;
     use scx_nurbs_surface::ParamAxis;
     use scx_surface::Plane;
+
+    #[test]
+    fn rounded_trim_preserves_numerators_and_recovers_a_single_encoding() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let net = NurbsCurve::new(
+            KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+            vec![[0.9, 0.1], [1.1, 0.7]],
+            Some(vec![0.3, 0.7]),
+        )
+        .unwrap();
+        let scale = [1.25, 0.75];
+        let raw = net.scaled(scale).unwrap();
+        let a = raw.points()[0][0];
+        let q = raw.weighted_points().unwrap()[0][0];
+        assert_ne!((a * 0.3).to_bits(), q.to_bits());
+        assert_ne!((q / 0.3).to_bits(), a.to_bits());
+        let mapped = scaled_trim(&net, scale, false).unwrap();
+        assert_eq!(mapped.knot_vector(), net.knot_vector());
+        assert_eq!(mapped.weights(), raw.weights());
+        assert_eq!(mapped.weighted_points(), raw.weighted_points());
+        for ((h, w), point) in mapped
+            .weighted_points()
+            .unwrap()
+            .iter()
+            .zip(mapped.weights().unwrap())
+            .zip(mapped.points())
+        {
+            assert_eq!(h.map(|q| (q / w).to_bits()), point.map(f64::to_bits));
+        }
+        let mirror = [-2., 0.5];
+        assert_eq!(scaled_trim(&net, mirror, true), net.scaled(mirror));
+        assert_eq!(scaled_trim(&net, [1., 1.], false).unwrap(), net);
+    }
 
     /// A face turned over along `v`: `(u, v) -> (u, -v)`, the map a reversed plane gives.
     fn turned() -> UvMap {

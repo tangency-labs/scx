@@ -41,9 +41,10 @@ interleaved-grids-4 5307
 interleaved-grids-8 22011
 lo-delete-boss 0
 lo-dome-box-top 28
-lo-move-top-in 49
-lo-move-top-out 44
-lo-move-wall-out 44
+# PF12118: 49, 44 and 44 before: a move pays for the faces read for what it closes, 71 on a box
+lo-move-top-in 129
+lo-move-top-out 116
+lo-move-wall-out 116
 lo-remove-top 0
 lo-untrim-top-hole 0
 s7-all-intersect-3-cubes 895
@@ -55,9 +56,15 @@ s7-all-union-chain-5-boxes 1996
 # open ends, 2 more to see whether a hole stands in an earlier round
 # 100 before PF11676: 7 more to look for a touch along an edge at the pick's ends, one for the pick and one for
 # each edge there
-s7-blend-box-edge 107
+# 109 before PF12262: 9 more to look for an earlier round beside the edge, one for the chain and one for each of the
+# eight edge uses of the edge's two faces, a face read once for all the picks on it
+# 118 before join 1316: 8 more to look for an edge that crosses the end face at either end of the pick (PF12383), and
+# 5 over its other branches, a unit or two each
+s7-blend-box-edge 131
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
-s7-blend-cylinder-rim 82
+# 82 before issue 2585: 4 more to see that the pick is no rim of a ball (its ask, the edge, two faces);
+# one more for the look at the seam at a closed rim's vertex (issue 2623)
+s7-blend-cylinder-rim 95
 s7-boolean-union-3-spheres-folded 73
 s7-combine-symmetric-difference 176
 s7-cut-circle-in-top-face 8

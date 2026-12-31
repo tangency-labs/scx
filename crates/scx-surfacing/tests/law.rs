@@ -895,6 +895,172 @@ fn flat(o: Point3, n: Vec3, x: Vec3, pts: &[(f64, f64)]) -> Brep {
         .body
 }
 
+/// A 40 by 20 sheet runs another 10 to an upright sheet. The line at x = 50 is
+/// either its bottom edge or the join of two faces (#2702). Both the straight
+/// reach cut back from x = 60 and the sewn law strip must end on that line.
+#[test]
+fn an_extension_stops_at_a_sheets_free_edge_or_join() {
+    use scx_boolean::stop::{Reach, Start, Stop as Stopped, stop_at_bodies};
+    use scx_check::{Class, Scope, check};
+    use scx_local::extend_sheet_to_cut;
+    use scx_stitch::{Want, stitch};
+
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let rect = |a, b, c, d| [(a, c), (b, c), (b, d), (a, d)];
+    let s = flat(Point3::ORIGIN, z, x, &rect(0.0, 40.0, 0.0, 20.0));
+    let end = [edge_at(&s, p(40.0, 10.0, 0.0))];
+    let long = with_cx(|cx| {
+        extend_sheet_to_cut(
+            &s,
+            &end,
+            mm(20.0),
+            Continuation::Natural,
+            Measure::AtMiddle,
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let start = Start {
+        edges: &[edge_at(&long, p(0.0, 10.0, 0.0))],
+        along: x,
+    };
+    let cut = |tool: &Brep| {
+        with_cx(|cx| stop_at_bodies(&long, start, Reach::Extension { original: &s }, &[tool], cx))
+            .unwrap()
+    };
+    let wall = |lo, hi| flat(p(50.0, 0.0, 0.0), x, y, &rect(-5.0, 25.0, lo, hi));
+    let free = wall(0.0, 15.0);
+    let joined = with_cx(|cx| stitch(&[&free, &wall(-15.0, 0.0)], Want::Sheets, cx))
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(joined.edges().filter(|e| e.fins().len() == 2).count(), 1);
+    for tool in [&free, &joined] {
+        let Stopped::Stopped(done) = cut(tool) else {
+            panic!("the extension missed the edge")
+        };
+        for out in [done.body, up_to_body(&s, &end, 0.0, tool).unwrap()] {
+            let found = with_cx(|cx| check(&out, cx, Scope::Full)).unwrap();
+            assert!(
+                found.is_clean() && found.class == Class::Sheet,
+                "{:?}",
+                found.list
+            );
+            assert!(rel(area_of(&out), 50.0 * 20.0) < 1e-9, "{}", area_of(&out));
+            let (lo, hi) = vertex_box(&out);
+            assert!(lo.distance(Point3::ORIGIN) < 1e-9 && hi.distance(p(50.0, 20.0, 0.0)) < 1e-9);
+        }
+    }
+
+    // The plane still meets the reach, but its bounded sheet starts 20 nm above it.
+    let past = wall(2e-5, 15.0);
+    assert!(matches!(cut(&past), Stopped::Clear { .. }));
+    assert_eq!(
+        up_to_body(&s, &end, 0.0, &past).unwrap_err(),
+        LawError::Refused(LawRefusal::Missed)
+    );
+
+    // A rim covering just part of its width doesn't part the reach.
+    let part = flat(p(50.0, 0.0, 0.0), x, y, &rect(5.0, 15.0, 0.0, 15.0));
+    assert!(matches!(cut(&part), Stopped::Clear { .. }));
+}
+
+/// The same sheet run on, natural and as a law strip, up to sheets that meet its plane along
+/// their edges in other ways. It ends at the first edge across its whole width; an edge that
+/// doesn't part it leaves the answer to the wall behind it, which is met by a section.
+#[test]
+fn an_extension_ends_at_the_first_sheet_edge_across_it() {
+    use scx_boolean::stop::{Reach, Start, Stop as Stopped, stop_at_bodies};
+    use scx_check::{Class, Scope, check};
+    use scx_local::extend_sheet_to_cut;
+    use scx_stitch::{Want, stitch};
+
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let rect = |a, b, c, d| [(a, c), (b, c), (b, d), (a, d)];
+    let s = flat(Point3::ORIGIN, z, x, &rect(0.0, 40.0, 0.0, 20.0));
+    let end = [edge_at(&s, p(40.0, 10.0, 0.0))];
+    let long = with_cx(|cx| {
+        let (by, how) = (mm(20.0), Continuation::Natural);
+        extend_sheet_to_cut(&s, &end, by, how, Measure::AtMiddle, cx)
+    })
+    .unwrap()
+    .body;
+    let start = Start {
+        edges: &[edge_at(&long, p(0.0, 10.0, 0.0))],
+        along: x,
+    };
+    let ends = |name: &str, tool: &Brep, area: f64| {
+        let reach = Reach::Extension { original: &s };
+        let cut = with_cx(|cx| stop_at_bodies(&long, start, reach, &[tool], cx));
+        let Ok(Stopped::Stopped(done)) = cut else {
+            panic!("{name}: {cut:?}")
+        };
+        for out in [done.body, up_to_body(&s, &end, 0.0, tool).expect(name)] {
+            let found = with_cx(|cx| check(&out, cx, Scope::Full)).unwrap();
+            assert!(found.is_clean() && found.class == Class::Sheet, "{name}");
+            assert!(rel(area_of(&out), area) < 1e-9, "{name}: {}", area_of(&out));
+        }
+    };
+    let wall = |at: f64, lo, hi| flat(p(at, 0.0, 0.0), x, y, &rect(-5.0, 25.0, lo, hi));
+    let floor = |a, b| flat(Point3::ORIGIN, z, x, &rect(a, b, -5.0, 25.0));
+    let sewn = |a: &Brep, b: &Brep| {
+        let done = with_cx(|cx| stitch(&[a, b], Want::Sheets, cx))
+            .unwrap()
+            .done;
+        assert_eq!(done.body.edges().filter(|e| e.fins().len() == 2).count(), 1);
+        done.body
+    };
+
+    // An angle: its upright stands at 50, its floor runs on behind that, or before it.
+    ends(
+        "floor behind",
+        &sewn(&wall(50.0, 0.0, 15.0), &floor(50.0, 70.0)),
+        1000.0,
+    );
+    ends(
+        "floor before",
+        &sewn(&wall(50.0, 0.0, 15.0), &floor(45.0, 50.0)),
+        900.0,
+    );
+    ends("floor alone", &floor(45.0, 55.0), 900.0);
+
+    // Edges that don't part the extension, and a wall it runs into at 55.
+    let far = wall(55.0, -15.0, 15.0);
+    let with_far = |near: &Brep| {
+        let mut both = far.edit();
+        both.append(near).unwrap();
+        both.finish(&Document::default()).unwrap().0
+    };
+    let narrow = |at: f64, lo, hi| flat(p(at, 0.0, 0.0), x, y, &rect(lo, hi, 0.0, 9.0));
+    ends(
+        "part of the width",
+        &with_far(&narrow(45.0, 5.0, 15.0)),
+        1100.0,
+    );
+    ends(
+        "on the sheet itself",
+        &with_far(&narrow(20.0, -5.0, 25.0)),
+        1100.0,
+    );
+    // Not joined to the wall, a sheet in the plane that ends exactly in it: its edge and the
+    // wall's section are one line. The whole width ends the extension, a part of it doesn't.
+    ends("ends in the wall", &with_far(&floor(45.0, 55.0)), 900.0);
+    let part = flat(Point3::ORIGIN, z, x, &rect(45.0, 55.0, -5.0, 10.0));
+    ends("part ends in the wall", &with_far(&part), 1100.0);
+    let side = flat(
+        p(0.0, 20.0, 0.0),
+        y,
+        Vec3::new(0.0, 0.0, 1.0),
+        &rect(0.0, 9.0, 42.0, 52.0),
+    );
+    ends("along the side", &with_far(&side), 1100.0);
+}
+
 /// The solid `a` and the sheet `b` in one body, not united.
 fn with_sheet(a: &Brep, b: &Brep) -> Brep {
     let mut d = a.edit();
@@ -1820,5 +1986,132 @@ fn a_grown_offset_s_net_is_proved_in_either_mode() {
         assert!(!net.pad_is_estimate(), "{proofs:?}");
         let owed = scx_brep::op::deferred(&grown.body);
         assert!(owed.iter().all(|&(_, o)| o != Owed::OffsetFit), "{owed:?}");
+    }
+}
+
+/// An earlier cut that a later look leaves standing keeps what it owes, and all the looks are in its work
+/// (review 1411B). The sheet is run on to x = 60 as a law strip; the body is a wall across it at 57 and a
+/// sheet in its plane from 57 to 64, so that the third look has nothing left to cut. With a direction the
+/// side of the cut is proved; without one it is sampled, and the body says so.
+#[test]
+fn an_earlier_cut_keeps_its_debt_past_a_look_that_finds_nothing() {
+    use scx_boolean::stop::{Stop as Stopped, StopError, stop_extension};
+
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let rect = |a, b, c, d| [(a, c), (b, c), (b, d), (a, d)];
+    let s = flat(Point3::ORIGIN, z, x, &rect(0.0, 40.0, 0.0, 20.0));
+    let long = law(&s, &[edge_at(&s, p(40.0, 10.0, 0.0))], 0.0, 20.0).unwrap();
+    let seeds: Vec<_> = long
+        .faces()
+        .filter(|f| {
+            f.loops()
+                .flat_map(|l| l.uses().map(|u| u.start().point().x).collect::<Vec<_>>())
+                .all(|x| x < 41.0)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(seeds.len(), 1);
+    let far = [edge_at(&long, p(60.0, 10.0, 0.0))];
+    let wall = flat(p(57.0, 0.0, 0.0), x, y, &rect(-5.0, 25.0, -10.0, 10.0));
+    let tool = beside(
+        &wall,
+        &flat(Point3::ORIGIN, z, x, &rect(57.0, 64.0, -5.0, 25.0)),
+    );
+    let sampled = scx_brep::op::WarningKind::Sampled {
+        owed: Owed::ExtensionSide,
+    };
+    for along in [Some(x), None] {
+        let run = |cx: &mut Cx<'_>| match stop_extension(&long, &s, &seeds, &far, along, &tool, cx)?
+        {
+            Stopped::Stopped(done) => Ok::<_, StopError>(done),
+            Stopped::Clear { .. } => panic!("missed the wall"),
+        };
+        let made = with_cx(run).unwrap();
+        assert!(rel(area_of(&made.body), 1140.0) < 1e-9);
+        let told = made.report.warnings.iter().any(|w| w.kind == sampled);
+        assert_eq!(told, along.is_none(), "{:?}", made.report.warnings);
+        assert_eq!(owes(&made.body, Owed::ExtensionSide), along.is_none());
+        let work = made.report.work;
+        for limit in [work / 2, work - 1] {
+            let e = limited(limit, run).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e}");
+        }
+        assert_eq!(limited(work, run).unwrap().report.work, work);
+    }
+}
+
+/// The looks an extension takes at a body spend one budget, reported whole, and one that runs
+/// out or is stopped ends the search, whichever look it is in: never another refusal in its
+/// place, also where the imprint ran out (review 1410H). A wall crossed at 57 and, with it in one
+/// body: a rim across the width at 47 (one look); a rim on the original sheet, alone and with
+/// that one (two looks); a sheet in the plane that ends in the wall (three looks).
+///
+/// The third row is a known limit: right is 940, the rim at 47 (#3470).
+#[test]
+fn the_looks_at_a_body_spend_one_budget_and_hear_the_stop() {
+    use scx_boolean::stop::{Reach, Start, Stop as Stopped, StopError, stop_at_bodies};
+
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let rect = |a, b, c, d| [(a, c), (b, c), (b, d), (a, d)];
+    let s = flat(Point3::ORIGIN, z, x, &rect(0.0, 40.0, 0.0, 20.0));
+    let end = [edge_at(&s, p(40.0, 10.0, 0.0))];
+    let long = flat(Point3::ORIGIN, z, x, &rect(0.0, 60.0, 0.0, 20.0));
+    let start = Start {
+        edges: &[edge_at(&long, p(0.0, 10.0, 0.0))],
+        along: x,
+    };
+    let up = |at: f64, lo| flat(p(at, 0.0, 0.0), x, y, &rect(-5.0, 25.0, lo, 10.0));
+    let wall = up(57.0, -10.0);
+    let floor = flat(Point3::ORIGIN, z, x, &rect(47.0, 57.0, -5.0, 25.0));
+    let on = beside(&wall, &up(25.0, 0.0));
+    let rows = [
+        (beside(&wall, &up(47.0, 0.0)), 940.0, 76, 1),
+        (on.clone(), 1140.0, 51, 2),
+        (beside(&on, &up(47.0, 0.0)), 1140.0, 51, 2),
+        (beside(&wall, &floor), 940.0, 76, 3),
+    ];
+    for (tool, area, grant, looks) in &rows {
+        let natural = |cx: &mut Cx<'_>| {
+            let reach = Reach::Extension { original: &s };
+            match stop_at_bodies(&long, start, reach, &[tool], cx)? {
+                Stopped::Stopped(done) => Ok::<_, StopError>(done),
+                Stopped::Clear { .. } => panic!("missed the wall"),
+            }
+        };
+        let made = with_cx(natural).unwrap();
+        assert!(rel(area_of(&made.body), *area) < 1e-9);
+        let work = made.report.work;
+        for limit in (1..work).step_by(3).chain([*grant, work - 1]) {
+            match limited(limit, natural) {
+                Ok(_) => assert!(limit >= work, "{limit} of {work}"),
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e}"),
+            }
+        }
+        if *looks == 1 {
+            assert!(work <= *grant, "{work}");
+        }
+        reports_its_whole_work(|cx| law_up_to_body(&s, &end, 0.0, tool, cx));
+
+        for at in 1..=*looks {
+            let d = Document::default();
+            let (settings, mut scratch) = (Settings::default(), Scratch::new());
+            let stop = Stop::new();
+            let trace = StopAt {
+                stop: &stop,
+                name: "stop.again",
+                at,
+                seen: std::sync::atomic::AtomicUsize::new(0),
+            };
+            let got = natural(&mut Cx::new(&d, &settings, &mut scratch, &stop, &trace));
+            // the first look has no phase of its own: `looks - 1` can be stopped
+            match got {
+                Ok(_) => assert_eq!(at, *looks),
+                Err(e) => assert!(at < *looks && e.kind() == ErrorKind::Cancelled, "{at}: {e}"),
+            }
+        }
     }
 }

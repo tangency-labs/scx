@@ -38,12 +38,12 @@
 //! pin-shape: the pin marks the made faces with an attribute carried through the last cut;
 //! here they are followed through the composed [`Changes`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{PointClass, classify_point_under, closest_to_point, face_contains, tight_box};
 use scx_boolean::{BooleanOp, NoItems, Tool, boolean, split};
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, settle};
-use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, RegionId, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, Origin, RegionId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_make::{Span, Turn};
 use scx_num::budget::{Budget, Stop};
@@ -423,6 +423,20 @@ impl Meter {
         Ok(())
     }
 
+    /// [`Self::charge`] for work about to be done, the stop looked at first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::charge`], and a stop.
+    fn pay(&mut self, work: u64, cx: &mut Cx<'_>) -> Result<(), InsertError> {
+        #[cfg(test)]
+        if tests::fails_here(cx.stop, "pay") {
+            cx.stop.set();
+        }
+        cx.stop.check()?;
+        self.charge(work, cx)
+    }
+
     /// `f` run on what is left, charged once: the scratch's charges inside, and the rest of
     /// `work` (what only its report carries).
     ///
@@ -665,10 +679,31 @@ pub(crate) fn faces_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
 
 /// The ends of the `picked` edges at which no other of them ends (there two blends meet at a
 /// corner) and that lie on one face besides the edge's two: the edge, the end, its faces, that face.
-fn free_ends(body: &Brep, picked: &[EdgeId]) -> Vec<(EdgeId, VertexId, [FaceId; 2], FaceId)> {
+fn free_ends(body: &Brep, picked: &[EdgeId]) -> Vec<FreeEnd> {
+    match free_ends_paid(body, picked, || Ok::<_, core::convert::Infallible>(())) {
+        Ok(ends) => ends,
+        Err(never) => match never {},
+    }
+}
+
+/// An end of a picked edge ([`free_ends`]): the edge, the end, its faces, the one face past it.
+type FreeEnd = (EdgeId, VertexId, [FaceId; 2], FaceId);
+
+/// [`free_ends`], with `each` asked before each picked edge and each edge at an end of one is read, for a
+/// caller that pays for the walk or may stop it.
+///
+/// # Errors
+///
+/// `each`'s, at once.
+fn free_ends_paid<E>(
+    body: &Brep,
+    picked: &[EdgeId],
+    mut each: impl FnMut() -> Result<(), E>,
+) -> Result<Vec<FreeEnd>, E> {
     // one picked edge at each vertex, and whether there are more
     let mut at: BTreeMap<VertexId, (EdgeId, bool)> = BTreeMap::new();
     for &e in picked {
+        each()?;
         for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
             let here = at.entry(v).or_insert((e, false));
             here.1 |= here.0 != e;
@@ -683,14 +718,75 @@ fn free_ends(body: &Brep, picked: &[EdgeId]) -> Vec<(EdgeId, VertexId, [FaceId; 
             if at.get(&v).is_some_and(|x| x.1) {
                 continue;
             }
-            let mut others = faces_at(body, v);
-            others.retain(|f| *f != s0 && *f != s1);
-            if let [wall] = others[..] {
+            // the one other face there, if no second one is
+            let (mut wall, mut more) = (None, false);
+            for x in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+                each()?;
+                for f in faces_of(body, x.id()) {
+                    if f != s0 && f != s1 {
+                        more |= *wall.get_or_insert(f) != f;
+                    }
+                }
+                if more {
+                    break;
+                }
+            }
+            if let Some(wall) = wall.filter(|_| !more) {
                 out.push((e, v, [s0, s1], wall));
             }
         }
     }
-    out
+    Ok(out)
+}
+
+/// Where a point stands on a face: within it, on its boundary or off it, or not told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stands {
+    In,
+    Rim,
+    Out,
+    Unread,
+}
+
+/// Where `p` stands on the face `f`, its boundary taken `clear` wide on either side.
+///
+/// # Errors
+///
+/// The kind of a spent budget or a stop.
+pub(crate) fn stands(
+    body: &Brep,
+    f: FaceId,
+    p: Point3,
+    clear: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Stands, scx_num::error::ErrorKind> {
+    let within = match face_contains(body, f, p, budget, stop) {
+        Ok(within) => within,
+        Err(x) if stops(x.kind()) => return Err(x.kind()),
+        Err(_) => return Ok(Stands::Unread),
+    };
+    let mut edges = Vec::new();
+    for u in body
+        .face(f)
+        .into_iter()
+        .flat_map(scx_brep::Face::loops)
+        .flat_map(scx_brep::Loop::uses)
+    {
+        budget
+            .charge(1)
+            .map_err(|_| scx_num::error::ErrorKind::Exhausted)?;
+        stop.check()
+            .map_err(|_| scx_num::error::ErrorKind::Cancelled)?;
+        edges.push(u.edge().id());
+    }
+    match closest_to_point(body, &[], &edges, p, budget, stop) {
+        Ok(Some(c)) if c.distance.mm() <= clear => Ok(Stands::Rim),
+        Ok(_) if within => Ok(Stands::In),
+        Ok(_) => Ok(Stands::Out),
+        Err(x) if stops(x.kind()) => Err(x.kind()),
+        Err(_) => Ok(Stands::Unread),
+    }
 }
 
 /// The faces across the boundary edges of the faces `group`, none of them in it.
@@ -1243,15 +1339,40 @@ pub(crate) fn runs_on_across(
 /// Whether faces `f` and `g` of `body` lie on one exact surface, to the body's resolution. Two
 /// cutters nearer each other than the search tolerance ([`FIND`]) but not one within the
 /// resolution are two surfaces.
-fn one_surface(body: &Brep, f: FaceId, g: FaceId) -> bool {
-    let Some(size) = body.bounding_box().map(|b| b.min().distance(b.max())) else {
-        return f == g;
+pub(crate) fn one_surface(body: &Brep, f: FaceId, g: FaceId) -> bool {
+    if f == g {
+        return true;
+    }
+    let size = || {
+        let size = body.bounding_box().map(|b| b.min().distance(b.max()));
+        Ok::<_, core::convert::Infallible>(size)
     };
-    let zone = body.resolution().zone().mm();
-    f == g
-        || Quadric::of(body, f)
-            .zip(Quadric::of(body, g))
-            .is_some_and(|(a, b)| a.same(&b, zone, size))
+    let Ok(one) = one_quadric(body, f, g, size);
+    one
+}
+
+/// [`one_surface`] of two faces, the body's size asked of `size` alone, and only for two quadrics no
+/// farther apart than the resolution whatever it is: the first read of the body's own box fills every
+/// face's, so a caller that pays for its work brings a size it has paid for.
+///
+/// # Errors
+///
+/// What `size` gives.
+pub(crate) fn one_quadric<E>(
+    body: &Brep,
+    f: FaceId,
+    g: FaceId,
+    size: impl FnOnce() -> Result<Option<f64>, E>,
+) -> Result<bool, E> {
+    let Some((a, b)) = Quadric::of(body, f).zip(Quadric::of(body, g)) else {
+        return Ok(false);
+    };
+    let tol = body.resolution().zone().mm();
+    // a smaller size takes a wider angle: two that are not one by the widest are not one
+    if !a.same(&b, tol, tol) {
+        return Ok(false);
+    }
+    Ok(size()?.is_some_and(|size| a.same(&b, tol, size)))
 }
 
 /// Whether the picked run `loose` is a piece of the rim `e` that the opening past `e`'s end `v`
@@ -2099,7 +2220,7 @@ fn splits_merged(
         }
     }
     let mut draft = body.edit();
-    let none = std::collections::BTreeSet::new();
+    let none = BTreeSet::new();
     let mut any = false;
     for e in on_column {
         // an edge a merge before took away, or between faces on two surfaces, stays as it is
@@ -2111,46 +2232,177 @@ fn splits_merged(
     Ok(draft.finish(cx.doc).ok())
 }
 
-/// `body` with the faces either side of each edge on one of the planes `caps` (a point and the
-/// normal) merged where they lie on one surface, and the curves parted at such a plane joined.
+/// Pays for a copy of `c`: `pay` is told of each entry and all it names before that is read. Composing it with
+/// another is more, and paid for there ([`Changes::then_by`]).
+///
+/// # Errors
+///
+/// The one `pay` gives, which ends the reading.
+fn read_history<E>(c: &Changes, mut pay: impl FnMut(u64) -> Result<(), E>) -> Result<(), E> {
+    fn kind<I, E>(
+        k: &scx_brep::EntityChanges<I>,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for (_, from) in &k.created {
+            pay(1 + from.as_slice().len() as u64)?;
+        }
+        for m in &k.merged {
+            pay(1 + (m.absorbed.len() + m.taken.len()) as u64)?;
+        }
+        for s in &k.split {
+            pay(1 + s.pieces.len() as u64)?;
+        }
+        pay((k.replaced.len() + k.removed.len() + k.coincident.len()) as u64)
+    }
+    kind(&c.faces, &mut pay)?;
+    kind(&c.edges, &mut pay)?;
+    kind(&c.vertices, &mut pay)
+}
+
+/// `changes` and then `cuts`, whose result is `out`, as one, both left as they are: the copies are paid for
+/// before they are made, and then each read of the composing.
+///
+/// # Errors
+///
+/// A spent balance or a stop.
+fn composed(
+    changes: &Changes,
+    cuts: Option<&Changes>,
+    out: &Brep,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Changes, InsertError> {
+    for c in core::iter::once(changes).chain(cuts) {
+        read_history(c, |n| m.pay(n, cx))?;
+    }
+    Ok(match cuts {
+        Some(c) => (changes.clone()).then_by(c.clone(), out, |o| o, |n| m.pay(n as u64, cx))?,
+        None => changes.clone(),
+    })
+}
+
+/// How many slots of a table are paid for at once, the stop looked at before them.
+const SLOTS: usize = 256;
+
+/// The `i`-th slot of `slots` about to be read, a deleted entity's too: the next [`SLOTS`] of them are paid
+/// for where it is the first of those.
+fn slot_read(i: usize, slots: usize, m: &mut Meter, cx: &mut Cx<'_>) -> Result<(), InsertError> {
+    if i.is_multiple_of(SLOTS) {
+        m.pay(SLOTS.min(slots - i) as u64, cx)?;
+    }
+    Ok(())
+}
+
+/// Whether an entity with the origins `from` (`None`: one that was there before) is new, none of them being
+/// `own`, one of its kind. The origins are paid for before they are read.
+fn is_new(
+    from: Option<&scx_brep::Origins>,
+    own: impl Fn(&Origin) -> bool,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(from) = from else {
+        return Ok(false);
+    };
+    m.pay(from.as_slice().len() as u64, cx)?;
+    Ok(!from.iter().any(own))
+}
+
+/// `body` with the ends of the fills within their openings taken out again: for each of `caps`, planes (a
+/// point and the normal) and the column the fill was of, the faces either side of each edge that lies on such
+/// a plane and on or in that column merged where they lie on one surface, and the curves parted there
+/// joined. Only what is not the part's own by `changes`, all that was done to the part so far from the part as
+/// it was given: a line drawn on it stays, level with a fill's end or on it (row `PF12375`). A division that
+/// does not merge or join stays too, so the part's edges are not counted on to be as many as before.
 /// `None` where nothing merges or the draft does not finish.
+///
+/// # Errors
+///
+/// A spent balance or a stop, looked at in every walk and before each merge and each join.
+// perf: PF12375: a point of each new edge and vertex on such a plane is classified against the column; a
+// merge or a join passes over the tables, which is paid before it is made
 fn caps_merged(
     body: &Brep,
-    caps: &[(Point3, Vec3)],
+    caps: &[(&[(Point3, Vec3)], &Brep)],
+    changes: &Changes,
     near: f64,
-    cx: &Cx<'_>,
-) -> Option<(Brep, Changes)> {
-    let on = |p: Point3| caps.iter().any(|(o, n)| (p - *o).dot(*n).abs() <= near);
-    let along: Vec<EdgeId> = body
-        .edges()
-        .filter(|e| {
-            e.ends()
-                .into_iter()
-                .all(|v| body.vertex(v).is_some_and(|v| on(v.point())))
-                && edge_middle(body, e.id()).is_some_and(on)
-        })
-        .map(scx_brep::Edge::id)
-        .collect();
-    let at: Vec<VertexId> = body
-        .vertices()
-        .filter(|v| on(v.point()))
-        .map(scx_brep::Vertex::id)
-        .collect();
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Step<(Brep, Changes)> {
+    let on = |planes: &[(Point3, Vec3)], p: Point3| {
+        let level = |(o, n): &(Point3, Vec3)| (p - *o).dot(*n).abs() <= near;
+        planes.iter().any(level)
+    };
+    let slot = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
+    // in the order they are found, each once
+    let (mut along, mut held) = (Vec::new(), BTreeSet::new());
+    let slots = body.edge_slots();
+    for (planes, column) in caps {
+        for i in 0..slots {
+            slot_read(i, slots, m, cx)?;
+            let id = EdgeId::from_raw(slot(i));
+            let Some(e) = body.edge(id).filter(|_| !held.contains(&id)) else {
+                continue;
+            };
+            if !(on(planes, e.start().point()) && on(planes, e.end().point())) {
+                continue;
+            }
+            let own = |o: &Origin| matches!(o, Origin::Edge(_));
+            if !is_new(changes.edges.origins(id), own, m, cx)? {
+                continue;
+            }
+            let Some(mid) = edge_middle(body, id).filter(|p| on(planes, *p)) else {
+                continue;
+            };
+            if m.class(column, mid, cx)?.is_some_and(|c| c != OUTSIDE) {
+                along.push(id);
+                held.insert(id);
+            }
+        }
+    }
+    if along.is_empty() {
+        return Ok(None);
+    }
+    let pass = (body.face_slots() + slots + body.vertex_slots()) as u64;
+    m.pay(pass, cx)?;
     let mut draft = body.edit();
-    let none = std::collections::BTreeSet::new();
+    let none = BTreeSet::new();
     let mut any = false;
     for e in along {
+        m.pay(pass, cx)?;
         any |= draft.merge_faces_across(e, &none, cx.doc).is_ok();
     }
     if !any {
-        return None;
+        return Ok(None);
+    }
+    let (mut at, mut held) = (Vec::new(), BTreeSet::new());
+    let slots = body.vertex_slots();
+    for (planes, column) in caps {
+        for i in 0..slots {
+            slot_read(i, slots, m, cx)?;
+            let id = VertexId::from_raw(slot(i));
+            let Some(v) = body.vertex(id).filter(|_| !held.contains(&id)) else {
+                continue;
+            };
+            let own = |o: &Origin| matches!(o, Origin::Vertex(_));
+            if on(planes, v.point())
+                && is_new(changes.vertices.origins(id), own, m, cx)?
+                && m.class(column, v.point(), cx)?
+                    .is_some_and(|c| c != OUTSIDE)
+            {
+                at.push(id);
+                held.insert(id);
+            }
+        }
     }
     for v in at {
+        m.pay(2 * pass, cx)?;
         // a vertex the merge took away, or one that joins anything else, stays as it is
         let _joined = draft.join_edges_at(v, &none, cx.doc).is_ok()
             || draft.join_curves_at(v, cx.doc).is_ok();
     }
-    draft.finish(cx.doc).ok()
+    m.pay(pass, cx)?;
+    Ok(draft.finish(cx.doc).ok())
 }
 
 /// `body` with the faces `made` merged across each edge between two of them where they lie
@@ -2171,7 +2423,7 @@ fn made_merged(body: &Brep, made: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
         return None;
     }
     let mut draft = body.edit();
-    let none = std::collections::BTreeSet::new();
+    let none = BTreeSet::new();
     let mut ends: Vec<VertexId> = Vec::new();
     let mut any = false;
     for e in between {
@@ -2204,7 +2456,7 @@ fn plain_joints(body: &Brep, picked: &[EdgeId]) -> Vec<Point3> {
 /// joined into one. A vertex that joins anything else, or whose join is refused, stays.
 pub(crate) fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
     let mut draft = body.edit();
-    let none = std::collections::BTreeSet::new();
+    let none = BTreeSet::new();
     let mut any = false;
     for &v in at {
         if faces_at(&body, v).len() != 2 || body.vertex(v).is_none_or(|x| x.edges().count() != 2) {
@@ -3438,12 +3690,19 @@ fn built(
     }
     // (row PF7443) the wall either side of a column's end within the opening, one face again, and
     // its seam and rims whole
-    let caps: Vec<(Point3, Vec3)> = plans.iter().flat_map(|p| p.caps.clone()).collect();
-    if !caps.is_empty()
-        && let Some((merged, merge_changes)) = caps_merged(&out, &caps, near, cx)
-    {
-        cuts = Some(then(cuts, merge_changes, &merged));
-        out = merged;
+    let caps: Vec<(&[(Point3, Vec3)], &Brep)> = (plans.iter().zip(&columns))
+        .filter(|(p, _)| !p.caps.is_empty())
+        .map(|(p, column)| (&p.caps[..], column))
+        .collect();
+    if !caps.is_empty() {
+        let so_far = composed(&changes, cuts.as_ref(), &out, m, cx)?;
+        if let Some((merged, merge_changes)) = caps_merged(&out, &caps, &so_far, near, m, cx)? {
+            cuts = Some(match cuts {
+                Some(c) => c.then_by(merge_changes, &merged, |o| o, |n| m.pay(n as u64, cx))?,
+                None => merge_changes,
+            });
+            out = merged;
+        }
     }
     // (the pin's T-7369, #34594) where an opening's rim touches the chain, its wall and the
     // round both run tangent to the round's other face there and the curve they meet in turns
@@ -4761,5 +5020,175 @@ pub(crate) mod tests {
                 Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
             }
         }
+    }
+
+    /// A prism of `n` sides, its sides parted at half its height, and the parting's changes.
+    fn parted_prism(n: u32) -> (Brep, Changes) {
+        in_cx(|cx| {
+            let corner = |k: u32| {
+                let turn = core::f64::consts::TAU * (f64::from(k) + 0.25) / f64::from(n);
+                let (s, c) = fmath::sin_cos(turn);
+                Point2::new(20.0 * c, 20.0 * s)
+            };
+            let sides = (0..n)
+                .map(|k| Segment::line(corner(k), corner((k + 1) % n)))
+                .collect();
+            let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+            let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+            let span = Span::new(Length::ZERO, Length::from_mm(10.0));
+            let prism = scx_make::extrude(&region, &frame, span, cx).unwrap().body;
+            let walls: Vec<FaceId> = (prism.faces())
+                .filter(|f| {
+                    f.bounding_box()
+                        .is_some_and(|b| b.max().z - b.min().z > 9.0)
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(walls.len(), n as usize);
+            let half = Frame::new(Point3::new(0.0, 0.0, 5.0), Vec3::Z, Vec3::X).unwrap();
+            let half = Surface::Plane(Plane::new(half));
+            let done =
+                scx_boolean::split_faces(&prism, &walls, &[Tool::Surface(&half)], cx).unwrap();
+            assert_eq!(done.body.faces().count(), 2 * n as usize + 2);
+            (done.body, done.changes)
+        })
+    }
+
+    /// Of many lines level with a fill's end, those the route made within the fill's column go, each once
+    /// however many columns hold it, and the others stay; with none its own all stay, and there is no body.
+    /// Each walk is paid for, that which finds nothing too, and short of it or stopped at any payment the
+    /// route ends there.
+    #[test]
+    fn the_ends_of_fills_are_taken_out_in_paid_steps() {
+        let (body, changes) = parted_prism(96);
+        let column = in_cx(|cx| {
+            let at = Frame::new(Point3::new(0.0, -30.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+            let size = [30.0, 60.0, 5.0].map(Length::from_mm);
+            scx_make::block(&at, size, cx).unwrap().body
+        });
+        let plane = [(Point3::new(0.0, 0.0, 5.0), Vec3::Z)];
+        let above = [(Point3::new(0.0, 0.0, 6.0), Vec3::Z)];
+        // the last cap has none of the lines, and the one before only lines that are held already
+        let caps = [
+            (&plane[..], &column),
+            (&plane[..], &column),
+            (&above[..], &column),
+        ];
+        let within = (body.edges().map(scx_brep::Edge::id))
+            .filter_map(|e| edge_middle(&body, e))
+            .filter(|p| (p.z - 5.0).abs() < 1e-9 && p.x > 0.0)
+            .count();
+        assert!((44..52).contains(&within), "{within}");
+        // the route on the budget `limit`, stopped at its payment `stop_at`
+        let run_on = |body: &Brep, changes: &Changes, limit: u64, stop_at: Option<usize>| {
+            let doc = Document::default();
+            let settings = Settings::new()
+                .with_proofs(Proofs::Sample)
+                .with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut m = Meter::new(cx, 0, false, None).unwrap();
+            let step = stop_at.map(|k| fail_after(&stop, ("pay", k)));
+            let got = composed(changes, None, body, &mut m, cx)
+                .and_then(|so_far| caps_merged(body, &caps, &so_far, 1e-6, &mut m, cx));
+            let not_reached = step.is_some_and(|s| s.waits());
+            (got, m.used(), not_reached)
+        };
+        let run = |changes: &Changes, limit, stop_at| run_on(&body, changes, limit, stop_at);
+        let (merged, used, _) = run(&changes, 1_000_000_000, None);
+        let (merged, _) = merged.unwrap().unwrap();
+        assert_eq!(merged.faces().count(), body.faces().count() - within);
+        let slots = (body.edge_slots() * caps.len()) as u64;
+        assert!(used > slots, "{used} for {slots}");
+        // every line the part's own: nothing merges, and the walks are paid for all the same
+        let (none, own, _) = run(&Changes::default(), 1_000_000_000, None);
+        assert!(none.unwrap().is_none());
+        assert!((slots..used).contains(&own), "{own} for {slots}");
+        // the slots of the lines taken out are walked and paid for too
+        assert!(merged.edges().count() + within <= merged.edge_slots());
+        let (none, holes, _) = run_on(&merged, &Changes::default(), 1_000_000_000, None);
+        assert!(none.unwrap().is_none());
+        assert!(
+            holes >= (merged.edge_slots() * caps.len()) as u64,
+            "{holes}"
+        );
+        for (changes, all) in [(&changes, used), (&Changes::default(), own)] {
+            assert!(run(changes, all, None).0.is_ok());
+            for limit in (0..12).map(|k| all * k / 12).chain([all - 1]) {
+                let short = run(changes, limit, None).0;
+                assert!(matches!(short, Err(InsertError::Exhausted(_))), "{limit}");
+            }
+            for k in 0.. {
+                let (got, _, not_reached) = run(changes, 1_000_000_000, Some(k));
+                if not_reached {
+                    // with nothing to merge: one for each kind of the history, and each walk's blocks
+                    let walks = caps.len() * body.edge_slots().div_ceil(SLOTS);
+                    assert!(walks > caps.len() && k >= 3 + walks, "{k} payments");
+                    assert!(all != own || k == 3 + walks, "{k} payments");
+                    break;
+                }
+                assert!(matches!(got, Err(InsertError::Stopped)), "{k}");
+            }
+        }
+    }
+
+    /// Histories are paid for by every entry and all it names, as often as it is read: 50 edges the second makes
+    /// of one that the first made of 5000. A short balance ends that anywhere, one unit short too, and a stop at
+    /// any payment, the last too.
+    #[test]
+    fn composing_the_histories_is_paid_for_before_it() {
+        use scx_brep::Origins;
+        let body = in_cx(|cx| {
+            scx_make::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), cx)
+                .unwrap()
+                .body
+        });
+        let id = EdgeId::from_raw;
+        let (origins, times) = (5000, 50);
+        let mut first = Changes::default();
+        let many = (0..origins).map(|k| Origin::Edge(id(k))).collect();
+        first.edges.created.push((id(6000), Origins::new(many)));
+        let mut next = Changes::default();
+        next.edges.created = (0..times)
+            .map(|k| (id(7000 + k), Origins::new(vec![Origin::Edge(id(6000))])))
+            .collect();
+        next.edges.removed.push(id(6000));
+        let run = |limit: u64, stop_at: Option<usize>| {
+            let doc = Document::default();
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut m = Meter::new(cx, 0, false, None).unwrap();
+            let step = stop_at.map(|k| fail_after(&stop, ("pay", k)));
+            let got = composed(&first, Some(&next), &body, &mut m, cx);
+            (got, m.used(), step.is_some_and(|s| s.waits()))
+        };
+        let (got, used, _) = run(u64::MAX, None);
+        let got = got.unwrap();
+        let named = (got.edges.created.iter()).map(|(_, os)| os.as_slice().len() as u64);
+        let named: u64 = named.sum();
+        assert_eq!(named, u64::from(origins * times));
+        assert!(used > named, "{used} for {named}");
+        assert_eq!(run(used, None).0.unwrap(), got);
+        for limit in (0..12).map(|k| used * k / 12).chain([used - 1]) {
+            let short = run(limit, None).0;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{limit}");
+        }
+        // how many payments there are, the last of them the first that a stop is not late for
+        let (mut heard, mut late) = (0, 1 << 20);
+        assert!(run(u64::MAX, Some(late)).2);
+        while late - heard > 1 {
+            let k = usize::midpoint(heard, late);
+            let (got, _, not_reached) = run(u64::MAX, Some(k));
+            if not_reached {
+                assert!(got.is_ok(), "{k}");
+                late = k;
+            } else {
+                assert!(matches!(got, Err(InsertError::Stopped)), "{k}");
+                heard = k;
+            }
+        }
+        // no payment is for more than a block
+        assert!(late as u64 >= used / 1024, "{late} for {used}");
     }
 }

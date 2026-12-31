@@ -439,7 +439,7 @@ impl Reading<'_> {
         let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
         let (a, z) = (p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?);
         let same = p.get(4)?.as_bool()?;
-        let read = self.reader.curve(p.get(3)?.as_ref_id()?).ok()?;
+        let read = self.curve(p.get(3)?.as_ref_id()?, budget, stop)?;
         let (curve, _) = crate::geom::edge_curve(&read).ok()?;
         let [pa, pz] = [self.vertex_at(a)?, self.vertex_at(z)?];
         let near = self.asm.allowance();
@@ -682,7 +682,7 @@ impl Reading<'_> {
         let along = (same == forward) == *face.loop_senses.first()?;
         let jet = curve.jet::<1>(0.5 * (s + t), Approach::Above);
         let (m, run) = (jet.point, if along { jet.d[0] } else { -jet.d[0] });
-        let read = self.reader.surface(face.surface).ok()?;
+        let read = self.surface(face.surface, budget, stop)?;
         let (basis, turned) = crate::geom::untrimmed(&read);
         let mut rec = crate::geom::Recognize {
             accuracy: scx_num::units::Accuracy::ZERO,
@@ -873,7 +873,7 @@ impl Reading<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<f64> {
-        let read = self.reader.surface(surface).ok()?;
+        let read = self.surface(surface, budget, stop)?;
         let (basis, _) = crate::geom::untrimmed(&read);
         let mut rec = crate::geom::Recognize {
             accuracy: scx_num::units::Accuracy::ZERO,

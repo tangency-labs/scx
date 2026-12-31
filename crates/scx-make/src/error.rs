@@ -12,7 +12,7 @@ use scx_num::error::ErrorKind;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_nurbs_surface::parameter_line::ParameterLineError;
-use scx_planar::{CrossError, PlanarError, RegionBooleanError, SegmentRef};
+use scx_planar::{CrossError, LinesFault, PlanarError, RegionBooleanError, SegmentRef};
 use scx_surface::SurfaceError;
 
 use crate::blended_revolve::BlendedFault;
@@ -122,6 +122,9 @@ pub enum Refusal {
     ZeroRadii,
     /// A prism or sheet of no regions.
     NoRegions,
+    /// Lines drawn on a sheet ([`sheet_with_lines`](crate::sheet_with_lines)) that its region does
+    /// not hold, or that would cut it in two.
+    Lines(LinesFault),
     /// A face's uv box that is empty, not finite, longer than a period of the surface, or
     /// past its domain (a sphere's `v` outside `[0, 1]`, a cone's beyond its apex).
     UvBox {
@@ -235,6 +238,22 @@ pub enum Refusal {
     HelixPrecision {
         /// The path piece.
         piece: usize,
+    },
+    /// The coils of a sweep along a helix piece of more than one turn run into each other: the
+    /// samples of the search indicate an outer-wall crossing (no certified passage), or the helix rises no more than the
+    /// resolution in a turn, so that each coil lies on the one before. Only the profile's outer
+    /// outline is read, so a hollow profile is refused as the solid one is, though its walls may
+    /// share no more than thin rims. Helix pieces that run on as one are named by the first.
+    CoilsMeet {
+        /// The path piece.
+        piece: usize,
+        /// The helix's pitch: how far it rises along its axis in a whole turn (mm).
+        pitch: f64,
+        /// A larger pitch to try (mm): the same search finds the coils apart there, with the same
+        /// radius, turns and laws. It is no limit: a lower pitch may do, the coils may meet again
+        /// at a higher one where the profile turns, the search reads places of the profile and not
+        /// all of it, and the sweep may still be refused for another reason, as at its end faces.
+        clear_at: f64,
     },
     /// A sweep's line piece is too short for the mitres at its ends: some profile point's
     /// two mitres are not more than the resolution apart along it, so the walls would fold.
@@ -439,7 +458,9 @@ pub enum Unsupported {
     /// [`sweep_open`](crate::sweep_open) fills the gap where the two runs' cuts part (module
     /// `sweep::gap`, PF1536) and returns it only where that fill is not made: a segment whose
     /// crossings of the mitre plane the certified arithmetic leaves undecided, or a run's cut
-    /// that is not one path through the ends found for the gap.
+    /// that is not one path through the ends found for the gap; and where no point of the chain
+    /// goes once from one corner's cut to the next, so that which part of the run is kept is not
+    /// known.
     /// Corner `j` is [`Stop::Corner`](crate::Stop::Corner)`(j)`; a closed path's closing
     /// corner is the one after the path's last.
     CornerOnArc {
@@ -646,7 +667,8 @@ impl MakeError {
                 | Refusal::ShortPiece { piece: p, .. }
                 | Refusal::ArcTurn { piece: p, .. }
                 | Refusal::HelixStations { piece: p, .. }
-                | Refusal::HelixPrecision { piece: p } => *p = piece(*p),
+                | Refusal::HelixPrecision { piece: p }
+                | Refusal::CoilsMeet { piece: p, .. } => *p = piece(*p),
                 Refusal::PiecesMeet { first, second, .. }
                 | Refusal::PiecesUndecided { first, second } => pair(first, second),
                 Refusal::MitreCrossing { corner: k, .. } => *k = corner(*k),
@@ -676,6 +698,7 @@ impl MakeError {
                 | Refusal::Turn { .. }
                 | Refusal::Placement { .. }
                 | Refusal::ClosedTurned { .. }
+                | Refusal::Lines(_)
                 | Refusal::WedgeTop { .. } => {}
             },
             Self::Unsupported(u) => match u {
@@ -745,6 +768,8 @@ impl MakeError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(Refusal::Screw(ScrewFault::Meeting(e))) => e.kind(),
+            Self::Refused(Refusal::Lines(LinesFault::Exhausted(e))) => e.kind(),
+            Self::Refused(Refusal::Lines(LinesFault::Stopped(e))) | Self::Stopped(e) => e.kind(),
             Self::Unsupported(
                 Unsupported::EndsJoin(e) | Unsupported::SkinHole(e) | Unsupported::CornerJoin(e),
             ) => e.kind(),
@@ -779,7 +804,6 @@ impl MakeError {
                 Defect::Surface(SurfaceError::Stopped) | Defect::Curve(CurveError::Stopped),
             ) => ErrorKind::Cancelled,
             Self::Defect(_) => ErrorKind::Defect,
-            Self::Stopped(e) => e.kind(),
             Self::Loft(e) => e.kind(),
         }
     }
@@ -798,6 +822,7 @@ impl MakeError {
             Self::Refused(Refusal::Annulus { .. }) => "annulus",
             Self::Refused(Refusal::ZeroRadii) => "zero_radii",
             Self::Refused(Refusal::NoRegions) => "no_regions",
+            Self::Refused(Refusal::Lines(_)) => "lines",
             Self::Unsupported(Unsupported::RegionsMeet { .. }) => "regions_meet",
             Self::Unsupported(Unsupported::RegionsTouch { .. }) => "regions_touch",
             Self::Unsupported(Unsupported::RegionUnion(_)) => "region_union",
@@ -830,6 +855,7 @@ impl MakeError {
             Self::Refused(Refusal::Placement { .. }) => "placement",
             Self::Refused(Refusal::MitreCrossing { .. }) => "mitre_crossing",
             Self::Refused(Refusal::TightArc { .. }) => "tight_arc",
+            Self::Refused(Refusal::CoilsMeet { .. }) => "coils_meet",
             Self::Refused(Refusal::MitresMeet { .. }) => "mitres_meet",
             Self::Refused(Refusal::HelixStations { .. }) => "helix_stations",
             Self::Refused(Refusal::HelixPrecision { .. }) => "helix_precision",
@@ -920,6 +946,7 @@ impl fmt::Display for MakeError {
             ),
             Self::Refused(Refusal::ZeroRadii) => write!(f, "both radii of the cone are zero"),
             Self::Refused(Refusal::NoRegions) => write!(f, "no regions were given"),
+            Self::Refused(Refusal::Lines(e)) => write!(f, "{e}"),
             Self::Unsupported(Unsupported::RegionsMeet { first, second }) => write!(
                 f,
                 "regions {first} and {second} overlap, touch or cross: merging them is not done yet"
@@ -1054,6 +1081,14 @@ impl fmt::Display for MakeError {
             Self::Refused(Refusal::HelixPrecision { piece }) => write!(
                 f,
                 "path piece {piece}'s helix is too small a part of the path for its skin stations to be told apart"
+            ),
+            Self::Refused(Refusal::CoilsMeet {
+                piece,
+                pitch,
+                clear_at,
+            }) => write!(
+                f,
+                "path piece {piece}'s helix rises {pitch} mm a turn, and the samples indicate an outer-wall crossing of neighbouring coils, or the coils lie on each other: try a pitch of {clear_at} mm"
             ),
             Self::Refused(Refusal::MitresMeet { piece }) => write!(
                 f,

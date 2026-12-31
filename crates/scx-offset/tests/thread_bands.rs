@@ -13,7 +13,7 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope, check};
 use scx_make::{Screw, ScrewAxis, screw};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_offset::{Join, shell};
@@ -252,5 +252,25 @@ fn a_band_refused_or_out_of_budget_is_the_shell_s_own_answer() {
             let got = refused(body, w, Some(limit)).unwrap_err();
             assert_eq!(got, (ErrorKind::Exhausted, name), "wall {w}, {limit}");
         }
+    }
+}
+
+/// Each step of the shell gets by on a grant far below what one of an application's calls has: beside
+/// dense nets a rim is paid what it reads (row `PF12845`).
+#[test]
+fn a_thread_shells_within_a_small_grant() {
+    for (turns, grant) in [(3.0, 3_000_000), (6.0, 5_000_000)] {
+        let thread = Thread {
+            pitch: 1.0,
+            turns,
+            start: 90.0,
+        };
+        let body = thread.body();
+        let made = with(Proofs::Sample, |cx| {
+            let grant = &mut Budget::new(grant);
+            cx.metered(grant, |cx| shell(&body, &[], mm(-0.5), Join::Extend, cx))
+        });
+        let got = vol(&body) - vol(&made.unwrap().body);
+        assert!((got - thread.void(0.5)).abs() < 1e-4, "{thread:?}: {got}");
     }
 }

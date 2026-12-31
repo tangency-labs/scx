@@ -5,13 +5,14 @@
 use core::f64::consts::PI;
 
 use scx_curve::Curve;
+use scx_num::budget::Stop;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::super::{Contact, Intersection};
-use super::{Swept, View, Wall, pair};
+use super::{Swept, View, Wall, Work, clear, pair, parted};
 
 const TOL: f64 = 1e-5;
 
@@ -529,11 +530,13 @@ fn a_touch_does_not_take_a_crossing_past_a_gap() {
         ];
         let wave = swept(2, &knots, &p, [0.0, 0.0, 8.0]);
         for (a, b) in [(&flat, &wave), (&wave, &flat)] {
+            let stop = Stop::new();
+            let mut work = Work::new(u64::MAX, &stop);
             let (view, x, y) = seen(a, b);
-            let mut met = view.meets(&x, &y).unwrap();
+            let mut met = view.meets(&x, &y, &mut work).unwrap();
             met.reverse();
             let mut xs: Vec<f64> = view
-                .once(&x, &y, met)
+                .once(&x, &y, met, &mut work)
                 .unwrap()
                 .iter()
                 .map(|(m, _)| m.points[0].x)
@@ -589,13 +592,15 @@ fn a_crossing_beside_a_touch_the_long_way_round_is_another() {
     let knots = [0.0, 0.0, 0.0, 0.01, 0.01, 0.02, 0.02, 0.03, 0.03, 0.03];
     let back = swept(2, &knots, &p, [0.0, 0.0, 8.0]);
     for (a, b) in [(&flat, &back), (&back, &flat)] {
+        let stop = Stop::new();
+        let mut work = Work::new(u64::MAX, &stop);
         let (view, x, y) = seen(a, b);
-        let met = view.meets(&x, &y).unwrap();
+        let met = view.meets(&x, &y, &mut work).unwrap();
         for at in [0.0, -1.8e-5] {
             let there = |m: &super::Found| (m.points[0].x - at).abs() < 1e-7;
             assert!(met.iter().any(there), "nothing met at {at}");
         }
-        if let Some(kept) = view.once(&x, &y, met) {
+        if let Some(kept) = view.once(&x, &y, met, &mut work) {
             assert_eq!(kept.len(), 2);
         }
         match pair(a, &over(a), b, &over(b), TOL, TOL) {
@@ -1058,4 +1063,60 @@ fn a_span_whose_parameters_do_not_place_a_point_is_not_read() {
             assert!((x - w).abs() < 2e-5, "swapped {swap}: {xs:?}");
         }
     }
+}
+
+/// The depth between two crossings on two profiles of 600 spans is paid from one allowance, the
+/// spans cut and the distances alike: as many units as it takes are enough and one less is not, a
+/// few are none, and a stop set once the crossings are found is seen.
+#[test]
+fn a_lens_between_long_profiles_is_told_within_its_allowance_alone() {
+    // y = h (1 - x^2) in spans of the second degree
+    let bow = |h: f64| {
+        let n = 600;
+        let at = |i: i32| f64::from(i.clamp(0, n)) / f64::from(n) * 2.0 - 1.0;
+        let knots: Vec<f64> = (-2..=n + 2).map(at).collect();
+        let points: Vec<[f64; 3]> = (0..n + 2)
+            .map(|i| {
+                let (s, t) = (at(i - 1), at(i));
+                [0.5 * (s + t), h * (1.0 - s * t), 0.0]
+            })
+            .collect();
+        swept(2, &knots, &points, [0.0, 0.0, 8.0])
+    };
+    let (a, b) = (bow(0.5), bow(-0.5));
+    let clear_stop = Stop::new();
+    let mut free = Work::new(u64::MAX, &clear_stop);
+    let (_, x, y) = seen(&a, &b);
+    let (at, by) = (|| vec![-1.0, 1.0], 2.0 * TOL);
+    assert_eq!(parted(&x, &y, at(), by, &mut free), Some(true));
+    let took = u64::MAX - free.left;
+    assert!(took > 600, "the spans are paid for: {took}");
+    for (units, told) in [
+        (took, Some(true)),
+        (took - 1, None),
+        (took / 2, None),
+        (600, None),
+        (1, None),
+        (0, None),
+    ] {
+        let mut work = Work::new(units, &clear_stop);
+        assert_eq!(
+            parted(&x, &y, at(), by, &mut work),
+            told,
+            "{units} of {took}"
+        );
+        assert_eq!(work.left, 0, "{units} of {took}");
+    }
+    let late = Stop::new();
+    late.set();
+    let mut work = Work::new(u64::MAX, &late);
+    assert_eq!(parted(&x, &y, at(), by, &mut work), None);
+    let top = scx_num::vector3d::Vec3::new(0.0, 0.5, 0.0);
+    let on = [-1.0, 1.0];
+    assert_eq!(clear(top, &y, on, by, &mut free), Some(true));
+    assert_eq!(clear(top, &y, on, by, &mut work), None);
+    assert_eq!(
+        clear(top, &y, on, by, &mut Work::new(600, &clear_stop)),
+        None
+    );
 }

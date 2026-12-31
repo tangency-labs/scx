@@ -158,3 +158,28 @@ fn walls_of_11_and_12_seal_the_lemon_cavity_off_the_open_floor() {
         );
     }
 }
+
+/// The same walls with nothing open, and 11.9 just below the 11.9462 from which the side's offset
+/// passes the axis at the rims (row PF12326): the hollow lies between the moved caps, clear of the
+/// axis at 11 and 12 alike.
+#[test]
+fn walls_of_11_and_12_with_nothing_open_leave_no_crossing_on_the_cavity() {
+    let b = barrel();
+    let whole = integral(RADIUS, 2.0 * HALF_HEIGHT) - integral(RADIUS, 0.0);
+    for (t, known) in [
+        (11.0, Some(13_544.538_586)),
+        (11.9, None),
+        (12.0, Some(13_639.451_390)),
+    ] {
+        let r = shelled(&b, &[], t).unwrap();
+        sound("closed barrel", &r);
+        assert_eq!((r.faces().len(), solid_shells(&r)), (6, 2), "{t}");
+        let inner = RADIUS - t;
+        let want = whole - (integral(inner, 2.0 * HALF_HEIGHT - t) - integral(inner, t));
+        assert!(
+            known.is_none_or(|k: f64| (k - want).abs() < 1e-5),
+            "{t}: {want}"
+        );
+        near("closed barrel", vol(&r), want, 1e-9);
+    }
+}
