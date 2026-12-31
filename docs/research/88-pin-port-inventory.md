@@ -180259,3 +180259,19 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## A corner that leaves its roof through the middle of a fold, as built (12-30, issue #3636)
+
+An inside corner of two walls under a valley's flat side: a wall moves in, the corner goes past the valley, and the strip of the rising roof over what the wall left stayed there, outside the body, h^3 / 12 for a corner h past a valley of slope 1 / 2. No message.
+
+- **Why nothing saw it.** The corner leaves its face through the middle of that face's edge with the next one. No edge closes and none turns round, which is what PF11636 and PF12210 ask. The raw offset keeps the corner in the first face's plane, and the piece between the four planes stands.
+- **As built** (`planar/past_folds.rs`). Each corner of the raw offset goes evenly along a line. Where it crosses an edge of its own face on the way, away from that edge's ends, the walls meet in the face beyond from there on: the edge is parted between the walls, the face beyond gets their corner, and the first face falls into two outlines, or a hole in it opens. The first such edge on the way first, then again from the face beyond. The planes stay as they are.
+- **An edge that closes after that** (the wall goes on past the valley's end, where a third part of the roof begins) goes to PF12210's second reading, with the edges that came here and the part of the move at which they came. The corners that come of it are asked for folds once more after that. A corner that meets the end of a fold on one of its own walls sets that reading off only where it would leave the next face past a fold where the piece shows.
+- **Not told:** the corner goes out within the resolution of an end of the edge, on neither of the walls. The move is refused where the piece would show.
+- **Only where the piece shows,** that is where the walls' edge and the fold are both inside edges or both outside ones, or the corner goes on to such a fold. Else the piece is counted twice, and nothing changes.
+- **Not at the bottom of a slot,** where the moved wall's edge has an inside corner at either end. A notch in a riser that goes down past a steep tread is a pit behind it, and a slot in a roof whose end goes in past a valley is the same body turned over. Both stay as they were (#3737).
+- **A valley that runs along the moved wall:** the three planes have no corner. That was wrong without a word where the wall ends at an inside corner on one side, and is refused by name (`TopologyCause::FoldAlongWall`).
+- **No thicker than the resolution** on the fold at the end of the move: no piece, nothing changes.
+- **Left as it was:** a roof that is moved itself past its valley (#3183), and a face beyond that leans less from the moved wall than from the roof. That one is a step beside the wall (`Wall::trims`), and a step stays. A roof steeper than that keeps its lump (#3737).
+- **Measured against 73563c1eec**, right by the volume by hand. 132 moves with a valley from 1e-5 to 1 past the corner were wrong and are right; none that was right is lost. A corner that goes out from 0.9 before to 1 past a valley's end, 156 moves: 42 right, 70 refused and 44 wrong without a word before, 138 right and 18 refused now.
+- Tests: `wall_past_a_valley.rs`. sampled: none. retries: none new; PF12210's second reading runs for more moves. slow-downs: each corner beside a moved wall, in a face that stays, is held against every edge of that face.

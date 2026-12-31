@@ -78,6 +78,8 @@ pub(super) struct Followed {
     pub edges: BTreeSet<Pair>,
     /// By polygon, the part of the move at which its first edge closed, at the earliest.
     pub since: BTreeMap<usize, f64>,
+    /// The part of the move at which each edge came.
+    pub came: BTreeMap<Pair, f64>,
 }
 
 /// Where three planes meet, and how far off that may be by rounding.
@@ -129,6 +131,8 @@ pub(super) struct Net<'a> {
     pub wrong: &'a BTreeSet<Pair>,
     /// The three planes of each corner.
     pub corners: BTreeMap<usize, [Key; 3]>,
+    /// The edges that came on the way already ([`super::past_folds`]), and at which part of it.
+    pub came: BTreeMap<Pair, f64>,
     pub tol: f64,
 }
 
@@ -234,7 +238,7 @@ pub(super) const fn key(a: usize, b: usize) -> Pair {
 }
 
 /// Takes out the corners that stand twice on end.
-fn tidy(pts: &mut Vec<usize>) {
+pub(super) fn tidy(pts: &mut Vec<usize>) {
     pts.dedup();
     while pts.len() > 1 && pts.first() == pts.last() {
         pts.pop();
@@ -279,7 +283,7 @@ impl Net<'_> {
         // The edges as given, those left as they are, and since when each stands between its two corners.
         let given: BTreeSet<Pair> = self.edges(budget, stop)?.uses.into_keys().collect();
         let mut left: BTreeSet<Pair> = BTreeSet::new();
-        let mut since: BTreeMap<Pair, f64> = BTreeMap::new();
+        let mut since: BTreeMap<Pair, f64> = std::mem::take(&mut self.came);
         let mut gone_through: BTreeSet<[Key; 4]> = BTreeSet::new();
         let mut first: BTreeMap<usize, f64> = BTreeMap::new();
         let mut now = 0.0;
@@ -399,6 +403,7 @@ impl Net<'_> {
         Ok(Some(Followed {
             edges: edges.uses.into_keys().collect(),
             since: first,
+            came: since.clone(),
         }))
     }
 
@@ -933,6 +938,7 @@ mod tests {
             from: &from,
             wrong: &wrong,
             corners,
+            came: BTreeMap::new(),
             tol: 1e-5,
         };
         let end = |z: usize| net.meet([on[s], on[r], on[z]]).unwrap();

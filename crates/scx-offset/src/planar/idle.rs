@@ -546,6 +546,7 @@ mod tests {
             given: None,
             over: Vec::new(),
             trimmed: Vec::new(),
+            untold: false,
             looks: BTreeMap::new(),
             since: BTreeMap::new(),
         }

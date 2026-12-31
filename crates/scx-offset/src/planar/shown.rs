@@ -90,8 +90,14 @@ impl Wall {
     /// Whether the plane at the edge's other end goes on with the roof `roof` that the wall trims: it leans
     /// less from it than from the wall. Else it is a step of the wall, and stays.
     pub(super) fn trims(&self, roof: Vec3) -> bool {
-        self.next.dot(roof).abs() >= self.next.dot(self.n).abs()
+        trims(self.next, roof, self.n)
     }
+}
+
+/// Whether a plane across `next` goes on with the roof across `roof` that a wall across `wall` trims
+/// ([`Wall::trims`]).
+pub(super) fn trims(next: Vec3, roof: Vec3, wall: Vec3) -> bool {
+    next.dot(roof).abs() >= next.dot(wall).abs()
 }
 
 /// A piece a face that stays had where a moved wall went past it, and still has in its raw outline.

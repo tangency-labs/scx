@@ -76,6 +76,7 @@ mod again;
 mod cells;
 mod ends;
 mod idle;
+mod past_folds;
 mod shown;
 mod stages;
 
@@ -108,7 +109,7 @@ use scx_surface::{Plane, Surface};
 pub(crate) use ends::{At, across, at, outer, past_ends, stock_behind};
 
 use crate::between::read;
-use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
+use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, TopologyCause};
 use again::Reading;
 
 /// What the winding path built.
@@ -366,6 +367,10 @@ fn by_winding(
             }
         }
         return Err(refused);
+    }
+    // Where nothing above refused it for an edge that turned: then the second reading tells.
+    if soup.untold && matches!(reading, Reading::Stands(_)) {
+        return Err(topology(asks));
     }
     let mut slabs = Slabs::of(body, &ins, &soup.ways, asks, budget, cx.stop)?;
     if let Some(slabs) = &mut slabs {
@@ -1334,6 +1339,8 @@ struct Soup {
     over: Vec<shown::LeftOver>,
     /// Two faces that stay, at an edge that turned where a moved wall trims them, and where it lies then.
     trimmed: Vec<shown::Trimmed>,
+    /// Whether a corner went past a fold where it is not told over which edge ([`past_folds`]).
+    untold: bool,
     /// The way each face and step looks out, where a face of the result is held to it: where every face
     /// moves, and where there is a body as given (its faces alone).
     looks: BTreeMap<Src, Vec3>,
@@ -1687,6 +1694,79 @@ impl Soup {
         if given.is_some() || !turns.is_empty() && !round {
             looks.extend(ins.iter().map(|i| (Src::Face(i.id), i.n)));
         }
+        read(budget, 2 * polys.len() + b.corners.len(), stop)?;
+        // Each plane's constant in the body as given, and the way each polygon's face looks out.
+        let mut from: Vec<f64> = b.planes.iter().map(|p| p.c).collect();
+        let mut known = BTreeSet::new();
+        let mut out = Vec::with_capacity(polys.len());
+        let mut seen = BTreeSet::new();
+        let mut moves = BTreeSet::new();
+        for (poly, &key) in polys.iter().zip(&on) {
+            let face = match poly.src {
+                Src::Face(f) => face_in(f),
+                Src::Step(_) => None,
+            };
+            out.push(face.map(|i| i.n));
+            if face.is_some_and(|i| i.d != 0.0) {
+                moves.insert(key);
+            }
+            if let (Some(i), Some(at)) = (face.filter(|i| seen.insert(i.id)), from.get_mut(key)) {
+                let was = canonical(Pl { n: i.n, c: i.h }).1;
+                // Two faces that come onto one plane from two: its corners have no one way.
+                let one = known.insert(key) || (*at - was).abs() <= tol;
+                *at = if one { was } else { f64::NAN };
+            }
+        }
+        let planes_of = |b: &Builder| -> BTreeMap<usize, [Key; 3]> {
+            let corners = b.corners.iter();
+            corners.filter_map(|(k, p)| p.map(|p| (p, *k))).collect()
+        };
+        // Where the body as given and the raw offset lie too close, nothing is asked of a corner's way.
+        let mut slots = None;
+        let parted = if fine {
+            past_folds::Parted::default()
+        } else {
+            let folds = past_folds::Folds {
+                polys: &mut polys,
+                on: &mut on,
+                out: &mut out,
+                corners: planes_of(&b),
+                planes: &mut b,
+                from: &from,
+                moves: &moves,
+                since: BTreeMap::new(),
+                slots: &mut slots,
+                tol,
+            };
+            folds.part(budget, stop)?
+        };
+        if let Some(keys) = parted.level {
+            let face = |key: Key| {
+                let mut faces = polys.iter().zip(&on).filter(|(_, at)| **at == key);
+                faces.find_map(|(poly, _)| match poly.src {
+                    Src::Face(f) => Some(f),
+                    Src::Step(_) => None,
+                })
+            };
+            let [wall, at, past] = keys.map(face);
+            let cause = wall.zip(at.zip(past)).map(|(wall, (at, past))| {
+                let roof = [at, past];
+                TopologyCause::FoldAlongWall { wall, roof }
+            });
+            return Err(OffsetError::Unsupported(
+                OffsetUnsupported::TopologyChanges {
+                    faces: asks.iter().map(|a| a.0).collect(),
+                    cause,
+                },
+            ));
+        }
+        for back in backs.values_mut() {
+            back.at = parted.now.get(&back.at).copied().unwrap_or(back.at);
+        }
+        if matches!(reading, Reading::Stands(_)) && !parted.turned.is_empty() {
+            parted.turned.iter().for_each(|&at| reading.wrong(at));
+            return Err(topology(asks));
+        }
         let mut followed = None;
         if let Reading::Along(wrong) = &*reading {
             // perf: only where it is known to be wrong as it stands: every corner of the raw offset once for each
@@ -1694,27 +1774,7 @@ impl Soup {
             if fine {
                 return Err(topology(asks));
             }
-            read(budget, 2 * polys.len() + b.corners.len(), stop)?;
-            let mut from: Vec<f64> = b.planes.iter().map(|p| p.c).collect();
-            let mut known = BTreeSet::new();
-            let mut out = Vec::with_capacity(polys.len());
-            let mut seen = BTreeSet::new();
-            for (poly, &key) in polys.iter().zip(&on) {
-                let face = match poly.src {
-                    Src::Face(f) => face_in(f),
-                    Src::Step(_) => None,
-                };
-                out.push(face.map(|i| i.n));
-                if let (Some(i), Some(at)) = (face.filter(|i| seen.insert(i.id)), from.get_mut(key))
-                {
-                    let was = canonical(Pl { n: i.n, c: i.h }).1;
-                    // Two faces that come onto one plane from two: its corners have no one way.
-                    let one = known.insert(key) || (*at - was).abs() <= tol;
-                    *at = if one { was } else { f64::NAN };
-                }
-            }
-            let corners = b.corners.iter();
-            let corners = corners.filter_map(|(k, p)| p.map(|p| (p, *k))).collect();
+            let corners = planes_of(&b);
             let net = again::Net {
                 polys: &mut polys,
                 on: &on,
@@ -1723,6 +1783,7 @@ impl Soup {
                 from: &from,
                 wrong,
                 corners,
+                came: parted.came,
                 tol,
             };
             followed = Some(net.follow(budget, stop)?.ok_or_else(|| topology(asks))?);
@@ -1732,6 +1793,30 @@ impl Soup {
             if let Some(Src::Face(f)) = polys.get(i).map(|p| p.src) {
                 since.entry(f).and_modify(|x| *x = x.min(at)).or_insert(at);
             }
+        }
+        if let Some(followed) = &mut followed {
+            // The corners that came as edges closed may go past a fold in their turn.
+            let folds = past_folds::Folds {
+                polys: &mut polys,
+                on: &mut on,
+                out: &mut out,
+                corners: planes_of(&b),
+                planes: &mut b,
+                from: &from,
+                moves: &moves,
+                since: std::mem::take(&mut followed.came),
+                slots: &mut slots,
+                tol,
+            };
+            let parted = folds.part(budget, stop)?;
+            if parted.untold || !parted.turned.is_empty() {
+                return Err(topology(asks));
+            }
+            for back in backs.values_mut() {
+                back.at = parted.now.get(&back.at).copied().unwrap_or(back.at);
+            }
+            followed.edges.extend(parted.now.into_values());
+            followed.edges.extend(parted.came.into_keys());
         }
         let mut soup = Self {
             since,
@@ -1747,6 +1832,7 @@ impl Soup {
             looks,
             over: Vec::new(),
             trimmed: Vec::new(),
+            untold: parted.untold,
         };
         soup.welded = soup.weld(tol, told);
         if !soup.closed() {
@@ -5193,6 +5279,7 @@ mod tests {
             over: Vec::new(),
             since: BTreeMap::new(),
             trimmed: Vec::new(),
+            untold: false,
             looks: BTreeMap::new(),
         };
         let square = [Poly {

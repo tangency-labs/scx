@@ -310,6 +310,15 @@ pub enum TopologyCause {
         /// The two flanks.
         faces: [FaceId; 2],
     },
+    /// A moved wall goes past a fold of the roof that runs along it, and on one side it ends at an inside
+    /// corner. The wall and the two roof faces have no common corner there, so where the roof past the fold
+    /// ends beside the wall is not told. Cutting the strip away with a block gives that body.
+    FoldAlongWall {
+        /// The wall.
+        wall: FaceId,
+        /// The roof's face at the wall and the one past the fold.
+        roof: [FaceId; 2],
+    },
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).
@@ -847,6 +856,12 @@ impl fmt::Display for OffsetUnsupported {
             // Written above, with its face.
             Self::Kind { .. } => "a face cannot be offset",
             Self::Net { .. } => "a NURBS face's offset folds or is not fitted within the tolerance",
+            Self::TopologyChanges {
+                cause: Some(TopologyCause::FoldAlongWall { .. }),
+                ..
+            } => {
+                "a fold of the roof runs along the moved wall; cut the strip away instead of moving the wall"
+            }
             Self::TopologyChanges { .. } => "the offsets change the body's topology",
             Self::Apex { .. } => "a cone's apex under a round join is not built",
             Self::Shell(ShellWhy::SplitBall { .. }) => {
