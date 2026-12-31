@@ -57,7 +57,7 @@ use scx_step::{BuildError, Note, Raise, Recognition, ShellRole, SolidOrSheet, Un
 use scx_stitch::{StitchReport, open_edges};
 use scx_surface::Surface as MadeSurface;
 
-use crate::carrier::{Carriers, Made, rigid};
+use crate::carrier::{Carriers, Made, Room, interrupted, rigid};
 use crate::cause::{Cause, ModelError};
 use crate::index::Index;
 use crate::key::{Kind, key};
@@ -413,11 +413,15 @@ impl<'m> Reader<'m> {
 
     /// The curve at `i` made, with whether it runs at the model curve's own parameter
     /// ([`carriers::edge_curve`]); `None` for a point.
-    fn made_curve(&mut self, i: usize) -> Result<Option<(MadeCurve, bool)>, Cause> {
+    fn made_curve(
+        &mut self,
+        i: usize,
+        room: &mut Room<'_>,
+    ) -> Result<Option<(MadeCurve, bool)>, Cause> {
         if let Some(Some(r)) = self.curves.get(i) {
             return r.clone().map(Some);
         }
-        let r = match self.carriers.curve(&self.ids, i)? {
+        let r = match self.carriers.curve(&self.ids, i, room)? {
             Made::Point(_) => return Ok(None),
             Made::Curve(g) => carriers::edge_curve(key(Kind::Curve, i), &g).map_err(Cause::Build),
         };
@@ -427,18 +431,29 @@ impl<'m> Reader<'m> {
         r.map(Some)
     }
 
-    fn edge(&mut self, i: usize) -> Result<EdgeIs, Cause> {
+    /// The edge at `i`, decided once. Where `room` ends it, it stays undecided.
+    fn edge(&mut self, i: usize, room: &mut Room<'_>) -> Result<EdgeIs, Cause> {
         if let Some(Some(r)) = self.edges.get(i) {
             return r.clone();
         }
-        let r = self.decide_edge(i);
+        let r = self.decide_edge(i, room);
+        if let Err(e) = &r
+            && interrupted(e)
+        {
+            return r;
+        }
         if let Some(s) = self.edges.get_mut(i) {
             *s = Some(r.clone());
         }
         r
     }
 
-    fn decide_edge(&mut self, i: usize) -> Result<EdgeIs, Cause> {
+    /// The edge at `i` of a face accepted, which decided it.
+    fn decided(&self, i: usize) -> Result<EdgeIs, Cause> {
+        (self.edges.get(i).cloned().flatten()).unwrap_or_else(|| Err(gone(Kind::Edge)))
+    }
+
+    fn decide_edge(&mut self, i: usize, room: &mut Room<'_>) -> Result<EdgeIs, Cause> {
         let m = self.m;
         let e = m.edges.get(i).ok_or_else(|| gone(Kind::Edge))?;
         let start = self.ids.get(Kind::Vertex, &e.start)?;
@@ -454,7 +469,7 @@ impl<'m> Reader<'m> {
         let Some(curve) = curve else {
             return Ok(EdgeIs::Collapsed { start, end });
         };
-        Ok(match self.made_curve(curve)? {
+        Ok(match self.made_curve(curve, room)? {
             Some((made, same_parameter)) => EdgeIs::Curve {
                 curve,
                 made,
@@ -482,7 +497,12 @@ impl<'m> Reader<'m> {
         let (made, deviation) = if let Some(r) = surfaces.get(&si) {
             r.clone()?
         } else {
-            let r = self.carriers.surface(&self.ids, si).and_then(|g| {
+            let mut room = Room {
+                budget: &mut *rec.budget,
+                stop: rec.stop,
+            };
+            let g = self.carriers.surface(&self.ids, si, &mut room);
+            let r = g.and_then(|g| {
                 carriers::surface(key(Kind::Surface, si), &g, rec).map_err(Cause::Build)
             });
             surfaces.insert(si, r.clone());
@@ -547,7 +567,11 @@ impl<'m> Reader<'m> {
                     });
                 }
                 let ei = self.ids.get(Kind::Edge, &c.edge)?;
-                match self.edge(ei)? {
+                let mut room = Room {
+                    budget: &mut *rec.budget,
+                    stop: rec.stop,
+                };
+                match self.edge(ei, &mut room)? {
                     EdgeIs::Curve { same_parameter, .. } => {
                         // A pcurve is over the model curve's parameter: not taken where the
                         // edge is read at another (the writer's closed form or the fit makes it).
@@ -919,7 +943,7 @@ impl<'m> Reader<'m> {
         for p in plans {
             for &(e, _) in p.bounds.iter().flat_map(|(ring, _)| ring) {
                 if let Ok(EdgeIs::Curve { start, end, .. } | EdgeIs::Collapsed { start, end }) =
-                    self.edge(e)
+                    self.decided(e)
                 {
                     for v in [start, end] {
                         let r = self.root(v);
@@ -1116,7 +1140,7 @@ impl<'m> Reader<'m> {
                     // made runs that curve its own way (not turned, not a copy of another).
                     if let Some((_, _, pc)) = given.next_if(|g| g.0 == b && g.1 == i) {
                         let runs = way == Way::Forward
-                            && matches!(self.edge(e), Ok(EdgeIs::Curve { made, .. })
+                            && matches!(self.decided(e), Ok(EdgeIs::Curve { made, .. })
                                 if asm.edge_curve(eid).as_ref() == Some(&made));
                         pcurves.resize(i, None);
                         pcurves.push(runs.then(|| pc.clone()));
@@ -1173,7 +1197,7 @@ impl<'m> Reader<'m> {
             start,
             end,
             ..
-        }) = self.edge(e)
+        }) = self.decided(e)
         else {
             return Err(BuildError::Degenerate { edge: k });
         };

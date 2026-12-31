@@ -7,16 +7,22 @@
 //! and a frame as an `AXIS2_PLACEMENT_3D` with both directions stated. A placed carrier is its
 //! basis moved by the placement, which must be rigid (a rotation within 64 ε, as the pin's
 //! `is_rigid`): a mirror would turn a curve's sense and a scale its sizes, and neither is a
-//! placement here. Each carrier is resolved once, the first time it is asked for, and a chain of
-//! placements is followed without recursion, so a hostile chain costs its length and a cycle is a
-//! typed [`Cause::Cycle`]. A carrier on a chain is kept as the one at its end, shared, with its
+//! placement here. A chain of placements is followed without recursion, once, and a cycle is a typed
+//! [`Cause::Cycle`]. A carrier on a chain is kept as the one at its end, shared, with its
 //! own placement and the carrier that one places; it has data of its own once it is asked for itself,
 //! or once it was halfway to one that was ([`own`]).
+//!
+//! Following a chain and moving points are paid from the caller's budget and end where its stop is
+//! set ([`Room`]). What ends so says nothing of the carrier: nothing of it is kept, and the carrier
+//! is resolved anew when it is asked for again.
 
 use std::sync::Arc;
 
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_p21::part42::geom;
 use scx_p21::part42::geom::{Curve as G, Surface as GS};
+use scx_step::BuildError;
 
 use crate::cause::{Cause, PlacementFault};
 use crate::index::Index;
@@ -25,6 +31,37 @@ use crate::{CurveCarrier, Frame, Model, Placement, SurfaceCarrier};
 
 /// 64 ε, the pin's `SIMILARITY` bound on a placement's squareness and scale.
 const SIMILARITY: f64 = 64.0 * f64::EPSILON;
+
+/// The units a point made is charged for the memory it takes, beside one for each placement it goes
+/// through.
+const POINT_UNITS: u64 = 4;
+
+/// How many units of work go between two questions for the stop.
+const BLOCK: usize = 1 << 16;
+
+/// What pays for resolving a carrier, and what ends it.
+pub(crate) struct Room<'a> {
+    pub(crate) budget: &'a mut Budget,
+    pub(crate) stop: &'a Stop,
+}
+
+impl Room<'_> {
+    fn charge(&mut self, work: u64) -> Result<(), Cause> {
+        self.budget
+            .charge(work)
+            .map_err(|e| Cause::Build(BuildError::Exhausted(e)))?;
+        self.go_on()
+    }
+
+    fn go_on(&self) -> Result<(), Cause> {
+        (self.stop.check()).map_err(|_| Cause::Build(BuildError::Cancelled))
+    }
+}
+
+/// Whether `why` is the budget run out or the stop, which says nothing of what was read.
+pub(crate) fn interrupted(why: &Cause) -> bool {
+    matches!(why, Cause::Build(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled))
+}
 
 /// A curve carrier resolved: a curve, or a point (a degenerate curve).
 #[derive(Clone, Debug)]
@@ -89,13 +126,31 @@ impl Placements {
         }
     }
 
-    fn points(&self, ps: &[[f64; 3]]) -> Vec<[f64; 3]> {
-        ps.iter().map(|&p| self.point(p)).collect()
+    /// Pays for `n` points moved and kept.
+    fn pay(&self, n: usize, room: &mut Room<'_>) -> Result<(), Cause> {
+        let each = POINT_UNITS.saturating_add(self.0.len() as u64);
+        room.charge(each.saturating_mul(n as u64))
     }
 
-    fn curve(&self, c: &geom::Curve) -> geom::Curve {
+    /// The points moved, which are paid for ([`Self::pay`]).
+    fn points(&self, ps: &[[f64; 3]], room: &Room<'_>) -> Result<Vec<[f64; 3]>, Cause> {
+        let mut out = Vec::with_capacity(ps.len());
+        for block in ps.chunks((BLOCK / self.0.len().max(1)).max(1)) {
+            room.go_on()?;
+            out.extend(block.iter().map(|&p| self.point(p)));
+        }
+        Ok(out)
+    }
+
+    fn curve(&self, c: &geom::Curve, room: &mut Room<'_>) -> Result<geom::Curve, Cause> {
         use geom::Curve as C;
-        match c {
+        let points = match c {
+            C::BSpline(b) => b.points.len(),
+            C::Polyline(p) => p.len(),
+            _ => 1,
+        };
+        self.pay(points, room)?;
+        Ok(match c {
             C::Line { origin, vector } => C::Line {
                 origin: self.point(*origin),
                 vector: geom::Vector {
@@ -133,18 +188,23 @@ impl Placements {
                 focal_dist: *focal_dist,
             },
             C::BSpline(b) => C::BSpline(Box::new(geom::BSplineCurve {
-                points: self.points(&b.points),
+                points: self.points(&b.points, room)?,
                 ..(**b).clone()
             })),
-            C::Polyline(p) => C::Polyline(self.points(p)),
+            C::Polyline(p) => C::Polyline(self.points(p, room)?),
             // Only the kinds above are made from a model's carriers.
             other => other.clone(),
-        }
+        })
     }
 
-    fn surface(&self, s: &geom::Surface) -> geom::Surface {
+    fn surface(&self, s: &geom::Surface, room: &mut Room<'_>) -> Result<geom::Surface, Cause> {
         use geom::Surface as S;
-        match s {
+        let points = match s {
+            S::BSpline(b) => b.points.iter().map(Vec::len).sum(),
+            _ => 1,
+        };
+        self.pay(points, room)?;
+        Ok(match s {
             S::Plane { position } => S::Plane {
                 position: self.placement(position),
             },
@@ -175,25 +235,27 @@ impl Placements {
                 minor_radius: *minor_radius,
             },
             S::BSpline(b) => S::BSpline(Box::new(geom::BSplineSurface {
-                points: b.points.iter().map(|row| self.points(row)).collect(),
+                points: (b.points.iter())
+                    .map(|row| self.points(row, room))
+                    .collect::<Result<_, _>>()?,
                 ..(**b).clone()
             })),
             S::Revolution { profile, axis } => S::Revolution {
-                profile: Arc::new(self.curve(profile)),
+                profile: Arc::new(self.curve(profile, room)?),
                 axis: geom::Axis1 {
                     origin: self.point(axis.origin),
                     direction: axis.direction.map(|d| self.dir(d)),
                 },
             },
             S::Extrusion { profile, vector } => S::Extrusion {
-                profile: Arc::new(self.curve(profile)),
+                profile: Arc::new(self.curve(profile, room)?),
                 vector: geom::Vector {
                     orientation: self.dir(vector.orientation),
                     ..*vector
                 },
             },
             other => other.clone(),
-        }
+        })
     }
 }
 
@@ -302,11 +364,13 @@ fn start<T: Clone>(
     slots: &[Slot<Placed<T>>],
     i: usize,
     at: &Placed<T>,
-) -> (T, Vec<(usize, Rigid)>) {
+    room: &mut Room<'_>,
+) -> Result<(T, Vec<(usize, Rigid)>), Cause> {
     let mut steps = Vec::new();
     let (mut k, mut next) = (i, at.place);
     let mut from = at.base.clone();
     while let Some((before, by)) = next {
+        room.charge(1)?;
         steps.push((k, by));
         (k, next) = (before, None);
         if let Slot::Done(Ok(c)) = slot(slots, before) {
@@ -317,7 +381,7 @@ fn start<T: Clone>(
         }
     }
     steps.reverse();
-    (from, steps)
+    Ok((from, steps))
 }
 
 /// The carrier `i`, `at`, where it is; `moved` puts one through placements. It is kept, and so is the
@@ -327,23 +391,24 @@ fn own<T: Clone>(
     slots: &mut [Slot<Placed<T>>],
     i: usize,
     at: Placed<T>,
-    moved: impl Fn(&Placements, &T) -> T,
-) -> T {
+    room: &mut Room<'_>,
+    moved: impl Fn(&Placements, &T, &mut Room<'_>) -> Result<T, Cause>,
+) -> Result<T, Cause> {
     if at.place.is_none() || at.own.is_some() {
-        return at.own.unwrap_or(at.base);
+        return Ok(at.own.unwrap_or(at.base));
     }
-    let (mut from, steps) = start(slots, i, &at);
+    let (mut from, steps) = start(slots, i, &at, room)?;
     let (first, rest) = steps.split_at(steps.len() / 2);
     for part in [first, rest] {
         let Some(&(k, _)) = part.last() else {
             continue;
         };
-        from = moved(&Placements(part.iter().map(|s| s.1).collect()), &from);
+        from = moved(&Placements(part.iter().map(|s| s.1).collect()), &from, room)?;
         if let Some(Slot::Done(Ok(c))) = slots.get_mut(k) {
             c.own = Some(from.clone());
         }
     }
-    from
+    Ok(from)
 }
 
 /// The model's carriers, resolved on demand, once each.
@@ -390,6 +455,14 @@ fn set<T>(slots: &mut [Slot<T>], i: usize, to: Slot<T>) {
     }
 }
 
+/// The end of a chain of placements that was not followed to its end: the carriers on it are as they
+/// were before.
+fn reopen<T>(slots: &mut [Slot<T>], chain: &[(usize, Result<Rigid, Cause>)]) {
+    for &(k, _) in chain {
+        set(slots, k, Slot::Open);
+    }
+}
+
 impl<'m> Carriers<'m> {
     pub(crate) fn new(model: &'m Model, mm: f64) -> Self {
         Self {
@@ -401,16 +474,35 @@ impl<'m> Carriers<'m> {
     }
 
     /// The curve at `i`, resolved.
-    pub(crate) fn curve(&mut self, ids: &Index<'_>, i: usize) -> Result<Made, Cause> {
-        let at = self.placed_curve(ids, i)?;
-        Ok(own(&mut self.curves, i, at, |place, from| match from {
-            Made::Point(p) => Made::Point(place.point(*p)),
-            Made::Curve(c) => Made::Curve(Arc::new(place.curve(c))),
-        }))
+    ///
+    /// # Errors
+    ///
+    /// Why it is not read, which is kept, or that `room` ends it ([`interrupted`]), which is not.
+    pub(crate) fn curve(
+        &mut self,
+        ids: &Index<'_>,
+        i: usize,
+        room: &mut Room<'_>,
+    ) -> Result<Made, Cause> {
+        let at = self.placed_curve(ids, i, room)?;
+        own(&mut self.curves, i, at, room, |place, from, room| {
+            Ok(match from {
+                Made::Point(p) => {
+                    place.pay(1, room)?;
+                    Made::Point(place.point(*p))
+                }
+                Made::Curve(c) => Made::Curve(Arc::new(place.curve(c, room)?)),
+            })
+        })
     }
 
     /// The curve at `i` as the one at the end of its chain of placements and how it is placed.
-    fn placed_curve(&mut self, ids: &Index<'_>, i: usize) -> Result<Placed<Made>, Cause> {
+    fn placed_curve(
+        &mut self,
+        ids: &Index<'_>,
+        i: usize,
+        room: &mut Room<'_>,
+    ) -> Result<Placed<Made>, Cause> {
         if let Slot::Done(r) = slot(&self.curves, i) {
             return r.clone();
         }
@@ -435,6 +527,10 @@ impl<'m> Carriers<'m> {
                 Slot::Open => {}
             }
             if let CurveCarrier::Placed { basis, placement } = &c.carrier {
+                if let Err(e) = room.charge(1) {
+                    reopen(&mut self.curves, &chain);
+                    return Err(e);
+                }
                 set(&mut self.curves, at, Slot::Busy);
                 let place = rigid(placement, self.mm).map_err(|fault| Cause::Placement {
                     kind: Kind::Curve,
@@ -585,9 +681,14 @@ impl<'m> Carriers<'m> {
     }
 
     /// The curve `id` a surface sweeps, resolved; a point is refused.
-    fn profile(&mut self, ids: &Index<'_>, id: &str) -> Result<Arc<geom::Curve>, Cause> {
+    fn profile(
+        &mut self,
+        ids: &Index<'_>,
+        id: &str,
+        room: &mut Room<'_>,
+    ) -> Result<Arc<geom::Curve>, Cause> {
         let j = ids.get(Kind::Curve, id)?;
-        match self.curve(ids, j)? {
+        match self.curve(ids, j, room)? {
             Made::Curve(c) => Ok(c),
             Made::Point(_) => Err(Cause::Point {
                 kind: Kind::Curve,
@@ -597,15 +698,20 @@ impl<'m> Carriers<'m> {
     }
 
     /// The surface at `i`, resolved.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::curve`].
     pub(crate) fn surface(
         &mut self,
         ids: &Index<'_>,
         i: usize,
+        room: &mut Room<'_>,
     ) -> Result<Arc<geom::Surface>, Cause> {
-        let at = self.placed_surface(ids, i)?;
-        Ok(own(&mut self.surfaces, i, at, |place, from| {
-            Arc::new(place.surface(from))
-        }))
+        let at = self.placed_surface(ids, i, room)?;
+        own(&mut self.surfaces, i, at, room, |place, from, room| {
+            Ok(Arc::new(place.surface(from, room)?))
+        })
     }
 
     /// The surface at `i`, as [`Self::placed_curve`].
@@ -613,6 +719,7 @@ impl<'m> Carriers<'m> {
         &mut self,
         ids: &Index<'_>,
         i: usize,
+        room: &mut Room<'_>,
     ) -> Result<Placed<Arc<geom::Surface>>, Cause> {
         if let Slot::Done(r) = slot(&self.surfaces, i) {
             return r.clone();
@@ -637,6 +744,10 @@ impl<'m> Carriers<'m> {
                 Slot::Open => {}
             }
             if let SurfaceCarrier::Placed { basis, placement } = &s.carrier {
+                if let Err(e) = room.charge(1) {
+                    reopen(&mut self.surfaces, &chain);
+                    return Err(e);
+                }
                 set(&mut self.surfaces, at, Slot::Busy);
                 let place = rigid(placement, self.mm).map_err(|fault| Cause::Placement {
                     kind: Kind::Surface,
@@ -649,7 +760,13 @@ impl<'m> Carriers<'m> {
                     Err(e) => break Err(e),
                 }
             } else {
-                let r = self.base_surface(ids, at).map(Placed::given);
+                let r = self.base_surface(ids, at, room).map(Placed::given);
+                if let Err(e) = &r
+                    && interrupted(e)
+                {
+                    reopen(&mut self.surfaces, &chain);
+                    return r;
+                }
                 set(&mut self.surfaces, at, Slot::Done(r.clone()));
                 break r;
             }
@@ -667,7 +784,12 @@ impl<'m> Carriers<'m> {
     }
 
     /// A surface that is not placed.
-    fn base_surface(&mut self, ids: &Index<'_>, i: usize) -> Result<Arc<geom::Surface>, Cause> {
+    fn base_surface(
+        &mut self,
+        ids: &Index<'_>,
+        i: usize,
+        room: &mut Room<'_>,
+    ) -> Result<Arc<geom::Surface>, Cause> {
         let mm = self.mm;
         let model = self.model;
         let Some(s) = model.surfaces.get(i) else {
@@ -756,7 +878,7 @@ impl<'m> Carriers<'m> {
             SurfaceCarrier::Extrusion { profile, vector: v } => {
                 ok(finite(v))?;
                 GS::Extrusion {
-                    profile: self.profile(ids, profile)?,
+                    profile: self.profile(ids, profile, room)?,
                     vector: vector(*v, mm),
                 }
             }
@@ -767,7 +889,7 @@ impl<'m> Carriers<'m> {
             } => {
                 ok(finite(origin) && finite(axis))?;
                 GS::Revolution {
-                    profile: self.profile(ids, profile)?,
+                    profile: self.profile(ids, profile, room)?,
                     axis: geom::Axis1 {
                         origin: scaled(*origin, mm),
                         direction: Some(*axis),
@@ -922,14 +1044,19 @@ mod tests {
     fn the_carriers_of_a_chain_share_their_points() {
         let model = chained();
         let ids = Index::new(&model);
+        let (mut paid, stop) = (Budget::unlimited(), Stop::new());
+        let mut room = Room {
+            budget: &mut paid,
+            stop: &stop,
+        };
         let mut carriers = Carriers::new(&model, 1.0);
-        carriers.curve(&ids, LINKS).unwrap();
-        carriers.surface(&ids, LINKS).unwrap();
+        carriers.curve(&ids, LINKS, &mut room).unwrap();
+        carriers.surface(&ids, LINKS, &mut room).unwrap();
 
-        let Ok(Made::Curve(base)) = carriers.curve(&ids, 0) else {
+        let Ok(Made::Curve(base)) = carriers.curve(&ids, 0, &mut room) else {
             panic!("no curve");
         };
-        let net = carriers.surface(&ids, 0).unwrap();
+        let net = carriers.surface(&ids, 0, &mut room).unwrap();
         for i in 1..=LINKS {
             let Slot::Done(Ok(c)) = slot(&carriers.curves, i) else {
                 panic!("{i}");
@@ -960,14 +1087,19 @@ mod tests {
             });
         }
         let ids = Index::new(&model);
+        let (mut paid, stop) = (Budget::unlimited(), Stop::new());
+        let mut room = Room {
+            budget: &mut paid,
+            stop: &stop,
+        };
         let mut carriers = Carriers::new(&model, 1.0);
         let mut all = 0;
         for i in asked {
-            let at = carriers.placed_curve(&ids, i).unwrap();
+            let at = carriers.placed_curve(&ids, i, &mut room).unwrap();
             if at.own.is_none() {
-                all += start(&carriers.curves, i, &at).1.len();
+                all += start(&carriers.curves, i, &at, &mut room).unwrap().1.len();
             }
-            carriers.curve(&ids, i).unwrap();
+            carriers.curve(&ids, i, &mut room).unwrap();
         }
         all
     }
@@ -995,6 +1127,11 @@ mod tests {
         };
         let model = chained();
         let ids = Index::new(&model);
+        let (mut paid, stop) = (Budget::unlimited(), Stop::new());
+        let mut room = Room {
+            budget: &mut paid,
+            stop: &stop,
+        };
         for asked in [
             [LINKS, 3, 2, 1, LINKS - 1],
             [1, 2, 3, LINKS - 1, LINKS],
@@ -1003,12 +1140,12 @@ mod tests {
             let mut carriers = Carriers::new(&model, 1.0);
             let mut made = HashMap::new();
             for i in asked {
-                let curve = curve_points(&carriers.curve(&ids, i).unwrap());
-                let net = surface_points(&carriers.surface(&ids, i).unwrap());
+                let curve = curve_points(&carriers.curve(&ids, i, &mut room).unwrap());
+                let net = surface_points(&carriers.surface(&ids, i, &mut room).unwrap());
                 made.insert(i, (bits(curve), bits(net)));
             }
-            let mut points = curve_points(&carriers.curve(&ids, 0).unwrap());
-            let mut net = surface_points(&carriers.surface(&ids, 0).unwrap());
+            let mut points = curve_points(&carriers.curve(&ids, 0, &mut room).unwrap());
+            let mut net = surface_points(&carriers.surface(&ids, 0, &mut room).unwrap());
             for i in 1..=LINKS {
                 let one = rigid(&step(i), 1.0).unwrap();
                 points = points.iter().map(|p| one.point(*p)).collect();
@@ -1019,5 +1156,113 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What resolving the last carrier of [`chained`] costs: each link once to follow the chain and
+    /// once to go back along it, and each of its 3 points, moved over each half of the chain, four
+    /// units and one for each placement.
+    const ALL: u64 = 2 * LINKS as u64 + 3 * (2 * POINT_UNITS + LINKS as u64);
+
+    /// The curve at the end of [`chained`] on `limit` units, and what was used of them.
+    fn last(
+        carriers: &mut Carriers<'_>,
+        ids: &Index<'_>,
+        limit: u64,
+        stop: &Stop,
+    ) -> (Result<Made, Cause>, u64) {
+        let mut budget = Budget::new(limit);
+        let mut room = Room {
+            budget: &mut budget,
+            stop,
+        };
+        let made = carriers.curve(ids, LINKS, &mut room);
+        (made, budget.used())
+    }
+
+    /// A carrier is paid for the first time it is asked for, by its chain and its points.
+    #[test]
+    fn a_placed_carrier_is_paid_for_once() {
+        let model = chained();
+        let ids = Index::new(&model);
+        let mut carriers = Carriers::new(&model, 1.0);
+        let (made, used) = last(&mut carriers, &ids, ALL, &Stop::new());
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(used, ALL);
+        let (made, used) = last(&mut carriers, &ids, 0, &Stop::new());
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(used, 0);
+    }
+
+    /// Where the budget runs out or the stop is set, nothing is kept that says so: asked for again,
+    /// the carrier is the one a first question gives, to the bit.
+    #[test]
+    fn a_carrier_that_was_not_finished_is_resolved_anew() {
+        let model = chained();
+        let ids = Index::new(&model);
+        let bits = |made: &Made| -> Vec<[u64; 3]> {
+            let points = curve_points(made);
+            points.iter().map(|p| p.map(f64::to_bits)).collect()
+        };
+        let first = last(&mut Carriers::new(&model, 1.0), &ids, ALL, &Stop::new()).0;
+        let first = bits(&first.unwrap());
+        let links = LINKS as u64;
+        // In following the chain, in going back along it, before each half's points, and at the end.
+        for limit in [0, 1, links - 1, links, 2 * links, 2 * links + 100, ALL - 1] {
+            let mut carriers = Carriers::new(&model, 1.0);
+            let why = last(&mut carriers, &ids, limit, &Stop::new()).0;
+            let why = why.expect_err("not enough");
+            assert_eq!(why.kind(), ErrorKind::Exhausted, "{limit}");
+            assert!(
+                !(carriers.curves.iter()).any(|s| matches!(s, Slot::Busy | Slot::Done(Err(_)))),
+                "{limit}"
+            );
+            let again = last(&mut carriers, &ids, ALL, &Stop::new()).0;
+            assert!(bits(&again.unwrap()) == first, "{limit}");
+        }
+        let mut carriers = Carriers::new(&model, 1.0);
+        let stop = Stop::new();
+        stop.set();
+        let why = last(&mut carriers, &ids, ALL, &stop).0;
+        let why = why.expect_err("stopped");
+        assert_eq!(why.kind(), ErrorKind::Cancelled);
+        let again = last(&mut carriers, &ids, ALL, &Stop::new()).0;
+        assert_eq!(bits(&again.unwrap()), first);
+    }
+
+    /// The same for a surface that sweeps a placed curve: the curve that could not be paid for is no
+    /// reason to refuse the surface for good.
+    #[test]
+    fn a_surface_whose_profile_was_not_finished_is_resolved_anew() {
+        let mut model = chained();
+        model.surfaces.push(Surface {
+            id: "swept".to_owned(),
+            carrier: SurfaceCarrier::Extrusion {
+                profile: LINKS.to_string(),
+                vector: [0.0, 0.0, 1.0],
+            },
+        });
+        model.surfaces.push(Surface {
+            id: "placed".to_owned(),
+            carrier: SurfaceCarrier::Placed {
+                basis: "swept".to_owned(),
+                placement: step(0),
+            },
+        });
+        let ids = Index::new(&model);
+        let mut carriers = Carriers::new(&model, 1.0);
+        let stop = Stop::new();
+        let mut on = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let mut room = Room {
+                budget: &mut budget,
+                stop: &stop,
+            };
+            let made = carriers.surface(&ids, LINKS + 2, &mut room);
+            made.map(|_| ()).map_err(|e| e.kind())
+        };
+        for limit in [0, 1, LINKS as u64, ALL] {
+            assert_eq!(on(limit), Err(ErrorKind::Exhausted), "{limit}");
+        }
+        assert_eq!(on(ALL), Ok(()));
     }
 }
