@@ -297,9 +297,10 @@ impl Caused for PathSweepCause {
         match self {
             Self::Path(c) => c.kind(),
             Self::Segments(_) | Self::Folds(_) => ErrorKind::Refused,
-            Self::Segment | Self::Shrink(_) | Self::HelixOblique { .. } => ErrorKind::Unsupported,
             Self::End(e) if e.by_length() => ErrorKind::Refused,
-            Self::End(_) => ErrorKind::Unsupported,
+            Self::Segment | Self::Shrink(_) | Self::HelixOblique { .. } | Self::End(_) => {
+                ErrorKind::Unsupported
+            }
             Self::Station => ErrorKind::Defect,
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
@@ -1625,9 +1626,10 @@ fn ended(
         let cuts = creases.iter().filter(|&&k| k > a && k < b);
         let folds = folds.iter().filter(|f| f.start >= a && f.end <= b);
         // the motion that is known is the whole section's
-        let motions = match a >= from && b <= to {
-            true => motions.get(a..=b).unwrap_or_default(),
-            false => &[],
+        let motions = if a >= from && b <= to {
+            motions.get(a..=b).unwrap_or_default()
+        } else {
+            &[]
         };
         paid(motions.len(), budget, cx.stop)?;
         let how = Loft::new()
@@ -3290,7 +3292,7 @@ impl<'a> Walk<'a> {
         let begun = self.begun().chain(core::iter::once(1.0));
         for end in begun {
             let stop = run.iter().position(|p| p.u == end);
-            let stop = stop.unwrap_or(run.len().saturating_sub(1));
+            let stop = stop.unwrap_or_else(|| run.len().saturating_sub(1));
             let part = run.get(start..=stop).unwrap_or_default();
             // a cut at the stretch's own ends is made already
             let inner: Vec<f64> = (cut.iter().copied())
