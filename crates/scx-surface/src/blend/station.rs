@@ -1978,6 +1978,20 @@ fn seam_met(
             }
         }
     }
+    // a seam that ends at the spine's point may end short of the station's plane there by what its
+    // vertex is off its curve: no sample changes sign, and the plane meets it just past its end
+    // (issue 3695: 2e-11 at the joint a run rolls on to over the seam that ends there). It is read
+    // there along its tangent, within [`SEAM_OFF`] of the end, where it leaves its tangent by less
+    // than any reading here shows
+    if best.is_none() && n > 0 && lead.throughout() {
+        for t in [a, b] {
+            let j = seam_jet(lead, t);
+            let on = j.d[0] * (-(j.point - Point3::ORIGIN - c).dot(d) / j.d[0].dot(d));
+            if on.length() <= SEAM_OFF {
+                return Some(Some((j.point + on, t)));
+            }
+        }
+    }
     // a lead past a joint ([`super::RolledOff::on`]) whose station plane meets the seam
     // nowhere in its span (the station at the joint itself, its plane through the vertex)
     // has no section on the face rolled off: the section is the support's own from the
