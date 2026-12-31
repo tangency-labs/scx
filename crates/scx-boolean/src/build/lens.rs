@@ -127,7 +127,24 @@ struct Kept {
 /// read against its top rim raised to 1.9e-5 by the lens over it, ls-review-1).
 ///
 /// Also each face collapsed, with the face across that took its place ([`Lenses::across`]).
+///
+/// A search that the budget or the stop ends reads as one that proves nothing, and keeps the face or
+/// refuses it. Neither is known then, so the spent budget or the stop is the answer.
 pub(crate) fn lenses(
+    m: &mut Imprint,
+    crossings: &OwnCrossings,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Lenses, BooleanError> {
+    let done = lenses_found(m, crossings, doc, budget, stop);
+    stop.check()?;
+    budget.charge(0)?;
+    done
+}
+
+/// [`lenses`], whose answer holds only where neither the budget nor the stop ended a search.
+fn lenses_found(
     m: &mut Imprint,
     crossings: &OwnCrossings,
     doc: Document,
