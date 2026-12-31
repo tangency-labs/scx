@@ -837,3 +837,21 @@ mod radial_tests {
 
 #[cfg(test)]
 mod panels;
+
+// A quarter cylinder on a prism. The adjoining sloping wall is
+// represented by a degree (7,2) rational net.
+#[test]
+fn cylinder_ribbon_on_a_closed_solid() {
+    let doc = scx_brep::Document::default();
+    let body = scx_record::decode(
+        include_bytes!("../../../tests/data/cylinder_ribbon.scxr"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(body.faces().len(), 6);
+    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1);
+    let mut plain = scx_brep::op::PlainCx::new();
+    let result = crate::check(&body, &mut plain.cx(&doc), crate::Scope::Full).unwrap();
+    assert!(result.is_proved(), "{result:?}");
+}
