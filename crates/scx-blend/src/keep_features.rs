@@ -3604,6 +3604,84 @@ fn no_room(
     Ok(own.is_none_or(|r| r.found.iter().any(|&(low, _)| low / 2.0 < least)))
 }
 
+/// Where a bore of a boss across a cut's mouth ends ([`bore_ends`]).
+enum BoreEnds {
+    /// In the boss or the part under it: it has one mouth, in a flat end of the boss.
+    Blind,
+    /// Over the cut's mouth, which goes up through it.
+    OverMouth,
+}
+
+/// Where the `bore` of a `boss` across the mouth of a cut with the walls `cut` in `support` ends, `up` being
+/// the way out of that. `None` for one that is neither of [`BoreEnds`] and so would be closed by the fill or
+/// opened another way than it runs: one that comes out under an arm of the boss or into the cut's wall, that has
+/// two mouths in one end, that is a pocket in an underside, or whose walls lean at its mouth.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn bore_ends(
+    body: &Brep,
+    (support, up): (FaceId, Vec3),
+    (bore, boss, cut): (&Feature, &BTreeSet<FaceId>, &BTreeSet<FaceId>),
+    walk: &mut Walk<'_>,
+) -> Result<Option<BoreEnds>, InsertError> {
+    let zone = body.resolution().zone().mm();
+    let Some(o) = (body.face(support)).and_then(|s| s.uses().map(|u| u.start().point()).next())
+    else {
+        return Ok(None);
+    };
+    walk.steps(bore.faces.len())?;
+    let own: BTreeSet<FaceId> = bore.faces.iter().copied().collect();
+    let mut ends = BTreeSet::new();
+    let mut upright = true;
+    for g in own.iter().filter_map(|&f| body.face(f)) {
+        let along = runs_along(g.surface(), up, SQUARE);
+        upright &= along;
+        for u in g.uses() {
+            for fin in u.edge().fins() {
+                walk.step()?;
+                if own.contains(&fin.face) {
+                    continue;
+                }
+                if !along || !boss.contains(&fin.face) {
+                    return Ok(None);
+                }
+                ends.insert(fin.face);
+            }
+        }
+    }
+    let mut down = 0;
+    for g in ends.iter().filter_map(|&f| body.face(f)) {
+        let (mut mouths, mut over) = (0, false);
+        for l in g.loops() {
+            let mut of_bore = false;
+            for fin in l.uses().flat_map(|u| u.edge().fins().collect::<Vec<_>>()) {
+                walk.step()?;
+                of_bore |= own.contains(&fin.face);
+                over |= cut.contains(&fin.face);
+            }
+            mouths += usize::from(of_bore);
+        }
+        let (Surface::Plane(p), Some(out)) = (g.surface(), crate::runout::outward(body, g.id()))
+        else {
+            return Ok(None);
+        };
+        // level with the support and with the cut's wall at its rim, it lies over the cut's mouth
+        let level = (p.frame().origin() - o).dot(up).abs() <= zone;
+        let looks_down = out.dot(up) < 0.0;
+        if mouths != 1 || looks_down && !(level && over) {
+            return Ok(None);
+        }
+        down += usize::from(looks_down);
+    }
+    Ok(match (ends.len(), down) {
+        (1, 0) => Some(BoreEnds::Blind),
+        (2.., 1) if upright => Some(BoreEnds::OverMouth),
+        _ => None,
+    })
+}
+
 /// A cut with a boss across its mouth, whose rim is the loop `rim` of the plane face `support`: the
 /// boss's foot where it bends one way, the cut's mouth where it bends the other (scx issue 2834).
 /// Under a concave round's fill the boss stands as it is, and the cut is
@@ -3669,24 +3747,19 @@ fn beside(
     let mut walk = Walk::new(budget, cx.stop);
     let mut bores = Vec::new();
     let mut rims_of_bores = BTreeSet::new();
+    let cut: BTreeSet<FaceId> = walls.difference(risers).copied().collect();
     for bore in found {
-        let mut ends = BTreeSet::new();
-        let mut upright = true;
         for g in bore.faces.iter().filter_map(|&f| body.face(f)) {
-            upright &= runs_along(g.surface(), up, SQUARE);
             for u in g.uses() {
                 walk.step()?;
                 rims_of_bores.insert(u.edge().id());
-                ends.extend(u.edge().fins().map(|n| n.face).filter(|n| boss.contains(n)));
             }
         }
-        if ends.len() < 2 {
-            bores.push(bore);
-        } else if upright {
-            // one that comes out over the mouth: the cut beside the boss goes up through it too
-            boss.extend(bore.faces);
-        } else {
-            return Ok(None);
+        match bore_ends(body, (support, up), (&bore, &boss, &cut), &mut walk)? {
+            Some(BoreEnds::Blind) => bores.push(bore),
+            // the cut beside the boss goes up through it too
+            Some(BoreEnds::OverMouth) => boss.extend(bore.faces),
+            None => return Ok(None),
         }
     }
     // upright walls, one that stands over the mouth alone among them, or a plane's, a cylinder's or a cone's that lean, and
@@ -3743,7 +3816,7 @@ fn beside(
     // where the fill keeps off the mouth the blend can go round the boss by itself: it does where the boss
     // only touches the mouth, no edge between the two, and where there is no room to open the cut beside it:
     // under what hangs over the pair, which can't be taken off the body there, and over a boss hardly higher
-    // than the resolution
+    // than the resolution. The floor of a bore counts as hanging there, so round a bored boss it always does
     let mut touch = true;
     for &f in &boss {
         for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
