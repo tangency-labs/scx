@@ -9,11 +9,13 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
 use crate::Surface;
+
+/// The vector of no length.
+const NIL: Vec3 = Vec3::new(0.0, 0.0, 0.0);
 
 /// A search cut short: no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,13 +54,14 @@ pub fn injective(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halted> {
-    injective_over(s, vec![about], about.mid(), most, budget, stop)
+    injective_over(s, vec![about], most, budget, stop)
 }
 
 /// [`injective`] over `parts` that are one convex box of parameters once those past a closed
 /// surface's cut are put a turn on: the box runs across the cut, where the surface joins itself
 /// (its two end rows one row), so it is continuous there and the integral crosses it. The pair is
-/// read at `at`.
+/// read midway between the partials at the parts' middles ([`midway`]), so that a corner at the cut
+/// is read from both its sides.
 ///
 /// # Errors
 ///
@@ -66,13 +69,20 @@ pub fn injective(
 pub fn injective_over(
     s: &Surface,
     parts: Vec<Extent2d>,
-    at: Point2,
     most: usize,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Halted> {
-    let jet = s.jet::<1>(at, [Approach::Above; 2]);
-    let (Some(a), Some(b)) = (jet.get(1, 0), jet.get(0, 1)) else {
+    let mut read = Vec::with_capacity(parts.len());
+    for r in &parts {
+        let jet = s.jet::<1>(r.mid(), [Approach::Above; 2]);
+        let (Some(a), Some(b)) = (jet.get(1, 0), jet.get(0, 1)) else {
+            return Ok(false);
+        };
+        read.push([a, b]);
+    }
+    let [Some(a), Some(b)] = [0, 1].map(|i| midway(read.iter().filter_map(|p| p.get(i).copied())))
+    else {
         return Ok(false);
     };
     let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
@@ -97,6 +107,23 @@ pub fn injective_over(
             && q.is_positive()
             && (Ivl::from(p.lo) * Ivl::from(q.lo) - off.square()).is_positive()
     })
+}
+
+/// The direction midway between those of `partials`, as long as they are on average: the one that
+/// leans least from any of two, whichever is the longer. One partial alone is itself. `None` where
+/// one has no direction or two are opposite.
+fn midway(partials: impl Iterator<Item = Vec3>) -> Option<Vec3> {
+    let all: Vec<Vec3> = partials.collect();
+    if let [one] = all.as_slice() {
+        return Some(*one);
+    }
+    let (mut way, mut length, mut n) = (NIL, 0.0, 0.0);
+    for p in all {
+        way += p.normalized()?.as_vec();
+        length += p.length();
+        n += 1.0;
+    }
+    Some(way.normalized()?.as_vec() * (length / n))
 }
 
 /// Whether the images of `these` and `those` are proved clear of each other: each pair cut,
