@@ -1353,6 +1353,107 @@ pub(crate) fn ahead(
     })
 }
 
+/// A wall both of whose long edges are rounded, lower than the two rounds together: nothing of it is
+/// left between them ([`crate::low_step`]).
+pub(crate) struct LowWall {
+    pub(crate) face: FaceId,
+    /// The ends of its top edge.
+    pub(crate) top: [Point3; 2],
+    /// From that edge, square to it, to where its round touches the wall.
+    pub(crate) reach: Vec3,
+    /// That round's radius.
+    pub(crate) size: f64,
+}
+
+/// The bosses on `walls` that the top's round reaches, as [`Kept`] for the two rounds together: each goes
+/// down to them by its column. `None` where there is none. A boss whose foot only touches the line where
+/// that round ends counts, by twice the zone. One that no column keeps is left to the rounds.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+pub(crate) fn on_low_walls(
+    body: &Brep,
+    asks: &[BlendAsk],
+    walls: &[LowWall],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Kept>, InsertError> {
+    let asked: BTreeSet<_> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let zone = body.resolution().zone().mm();
+    let mut features: Vec<Feature> = Vec::new();
+    let mut taken: BTreeSet<FaceId> = BTreeSet::new();
+    for wall in walls {
+        let Some(face) = body.face(wall.face) else {
+            continue;
+        };
+        let Surface::Plane(plane) = face.surface() else {
+            continue;
+        };
+        let normal = Vec3::from(plane.frame().z());
+        let [a, b] = wall.top;
+        let (long, reach) = (b.distance(a), wall.reach.length());
+        if long <= zone || reach <= zone {
+            continue;
+        }
+        let foot = a + wall.reach * (1.0 + 3.0 * zone / reach);
+        let band = Band::strip(a, b, (b - a) / long, foot, Across::Near(false));
+        for (at, l) in face.loops().enumerate() {
+            cx.stop.check()?;
+            budget.charge(1)?;
+            if l.uses().any(|u| asked.contains(&u.edge().id()))
+                || !in_band(l, &band, zone, budget, cx)?
+            {
+                continue;
+            }
+            let outer = (face.record().loops.get(at)).and_then(|x| x.is_outer(face.surface()));
+            let (origin, x) = band.frame_at();
+            let (Some(footbox), Some(frame)) = (loop_box(l), Frame::new(origin, normal, x)) else {
+                continue;
+            };
+            if outer == Some(true) {
+                continue;
+            }
+            let rim: Vec<_> = l.uses().map(|u| u.edge().id()).collect();
+            let foot = (
+                Some((normal, frame, footprint(l, &frame, normal, zone))),
+                footbox,
+            );
+            let read = feature(
+                body,
+                wall.face,
+                (at, &rim, outer == Some(false)),
+                &asked,
+                foot,
+                (wall.size, false, true),
+                budget,
+                cx,
+            );
+            match read {
+                Ok(Some(boss))
+                    if boss.column.is_some() && !boss.faces.iter().any(|f| taken.contains(f)) =>
+                {
+                    taken.extend(boss.faces.iter().copied());
+                    features.push(boss);
+                }
+                Err(e) if crate::carry_on::stops(e.kind()) => return Err(e),
+                Ok(_) | Err(_) => {}
+            }
+        }
+    }
+    if features.is_empty() {
+        return Ok(None);
+    }
+    let supports = features.iter().map(|f| f.support).collect();
+    let ending = at_end::ending_on(body, asks, &supports, &mut Lines::of(body), budget, cx)?;
+    Ok(Some(Kept {
+        features,
+        past: Vec::new(),
+        ending,
+        adding: BTreeSet::new(),
+    }))
+}
+
 /// Refuses a bore that crosses the corner to a mouth that is not told and that no other cut's prism opens.
 fn carried_or_refused(f: &Feature) -> Result<(), InsertError> {
     let waits = f.through.as_ref().filter(|t| t.opened.is_none());

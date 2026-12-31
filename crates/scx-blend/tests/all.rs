@@ -345,6 +345,7 @@ mod long_ridge_round;
 mod long_step_foot;
 mod loose_beside_tools;
 mod low_corner;
+mod low_step_boss;
 mod low_step_chamfers;
 mod low_step_pairs;
 mod made_merge;
