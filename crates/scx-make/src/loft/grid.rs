@@ -90,7 +90,8 @@ pub(super) struct Grid<'a> {
 pub(super) enum Flat {
     /// Every wall its piece of the skin.
     Skin,
-    /// A sheet's: a wall flat within the zone (mm) is its plane, and an edge straight within
+    /// A sheet's: a wall flat within the zone (mm) is its plane, unless a curved edge of it is farther
+    /// than half of that off it ([`Grid::keep_skin_at_curves`]), and an edge straight within
     /// it a line; a side that is one point where none is declared is
     /// [`LoftRefusal::SectionsMeet`], a flat wall whose sides cross or that has no area
     /// [`LoftRefusal::Folded`].
@@ -356,15 +357,7 @@ impl Grid<'_> {
             let column = corners.get(j % lines).ok_or(bad())?;
             column.get(i % levels).copied().ok_or(bad())
         };
-        // The edge is straight, and no wall it bounds is on the skin.
-        let is_line = |beside: [Option<(usize, usize, usize)>; 2]| {
-            beside.into_iter().flatten().all(|(j, i, side)| {
-                walls.get(j * bands + i).is_some_and(|w| {
-                    (w.plane.is_some() || w.collapsed || w.lined.is_some())
-                        && w.straight.get(side).copied().unwrap_or(false)
-                })
-            })
-        };
+        let is_line = |beside| Self::is_line(&walls, bands, beside);
         // The row edges written on a parameter of their own ([`length_shift`]).
         let mut shifts: Vec<(EdgeId, ParamShift)> = Vec::new();
         let mut along: Vec<Vec<Option<EdgeId>>> = vec![Vec::with_capacity(n); levels];
@@ -667,12 +660,7 @@ impl Grid<'_> {
                         out.push(wall);
                         continue;
                     }
-                    let declared = [
-                        i == 0 && self.points.rows[0].is_some(),
-                        self.column_is_point(j + 1),
-                        i + 2 == self.vs.len() && self.points.rows[1].is_some(),
-                        self.column_is_point(j),
-                    ];
+                    let declared = self.point_sides(j, i);
                     let met = |(side, &declared): (&Vec<Point3>, &bool)| {
                         !declared && one_point(side, zone)
                     };
@@ -708,7 +696,91 @@ impl Grid<'_> {
                 return Err(LoftError::Refused(LoftRefusal::Folded { at }).into());
             }
         }
+        if let Flat::Sheet(zone) | Flat::Solid(zone) | Flat::Uncapped(zone) = self.flat {
+            self.keep_skin_at_curves(&mut out, zone);
+        }
         Ok(out)
+    }
+
+    /// Takes the plane from every wall a curved edge of which is not shown to lie on it. A wall is
+    /// flat within `zone`, but the writer of the curves on a plane takes a curve within half of that
+    /// (`Resolution::approx`), and an edge keeps the skin's curve where either wall beside it is on
+    /// the skin ([`Grid::is_line`]). So a wall that loses its plane may curve its neighbours' edges,
+    /// and they are read again; each wall loses its plane once.
+    fn keep_skin_at_curves(&self, walls: &mut [Wall], zone: f64) {
+        let bands = self.vs.len().saturating_sub(1).max(1);
+        let mut left: Vec<usize> = (0..walls.len()).collect();
+        while let Some(at) = left.pop() {
+            let (j, i) = (at / bands, at % bands);
+            let Some((wall, plane)) = walls.get(at).and_then(|w| Some((w, w.plane?))) else {
+                continue;
+            };
+            let beside = self.beside(j, i);
+            let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+            let points = self.point_sides(j, i);
+            let off = wall.sides().iter().enumerate().any(|(k, side)| {
+                let next = beside.get(k).copied().flatten();
+                let point = points.get(k).copied().unwrap_or(false);
+                // the curve is in the hull of its control points
+                !point
+                    && !Self::is_line(walls, bands, [Some((j, i, k)), next])
+                    && side.iter().any(|&p| (p - o).dot(n).abs() > 0.5 * zone)
+            });
+            if off && let Some(wall) = walls.get_mut(at) {
+                wall.plane = None;
+                left.extend(beside.iter().flatten().map(|&(j, i, _)| j * bands + i));
+            }
+        }
+    }
+
+    /// Whether the edge the walls `beside` share, each a column, a band and a side of it, is written as
+    /// a line: it is straight, and none of them is on the skin.
+    fn is_line(walls: &[Wall], bands: usize, beside: [Option<(usize, usize, usize)>; 2]) -> bool {
+        beside.into_iter().flatten().all(|(j, i, side)| {
+            walls.get(j * bands + i).is_some_and(|w| {
+                (w.plane.is_some() || w.collapsed || w.lined.is_some())
+                    && w.straight.get(side).copied().unwrap_or(false)
+            })
+        })
+    }
+
+    /// What is across each side of the wall at column `j` and band `i`, in [`Wall::sides`]' order: its
+    /// column, its band and its side there. `None` at an open end.
+    fn beside(&self, j: usize, i: usize) -> [Option<(usize, usize, usize)>; 4] {
+        let n = self.us.len().saturating_sub(1).max(1);
+        let bands = self.vs.len().saturating_sub(1).max(1);
+        // The last row of a skin closed across is the first, `shift` columns on.
+        let shift = if self.across { self.shift % n } else { 0 };
+        let below = match i.checked_sub(1) {
+            None => (self.across).then(|| ((j + n - shift) % n, bands - 1, 2)),
+            Some(i) => Some((j, i, 2)),
+        };
+        let above = if i + 1 < bands {
+            Some((j, i + 1, 0))
+        } else {
+            self.across.then(|| ((j + shift) % n, 0, 0))
+        };
+        let after = if j + 1 < n {
+            Some((j + 1, i, 3))
+        } else {
+            self.round.then_some((0, i, 3))
+        };
+        let before = match j.checked_sub(1) {
+            None => self.round.then_some((n - 1, i, 1)),
+            Some(j) => Some((j, i, 1)),
+        };
+        [below, after, above, before]
+    }
+
+    /// Which sides of the wall at column `j` and band `i` are declared one point, in [`Wall::sides`]'
+    /// order.
+    fn point_sides(&self, j: usize, i: usize) -> [bool; 4] {
+        [
+            i == 0 && self.points.rows[0].is_some(),
+            self.column_is_point(j + 1),
+            i + 2 == self.vs.len() && self.points.rows[1].is_some(),
+            self.column_is_point(j),
+        ]
     }
 }
 
