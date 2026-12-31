@@ -33000,7 +33000,8 @@ impl Insert<'_> {
     /// - Each crease edge the rails cross is notched: split at its two crossings (the rails'
     ///   vertices there, the edge's feet within the reach), its middle (inside the round)
     ///   taken out of both its faces. The far face's piece then fills the gap as any piece
-    ///   does ([`Self::splice_piece`]).
+    ///   does ([`Self::splice_piece`]). Two edges crossed once each, one circle parted by a
+    ///   seam that ends on it, are notched together ([`Self::notch_between`]).
     /// - The face the round runs on whole (one piece closed on itself, at the edge's vertex)
     ///   takes the ring in place of the edge's use, and its seam at the vertex is re-ended at
     ///   the ring's vertex ([`Self::reend`]).
@@ -33010,8 +33011,8 @@ impl Insert<'_> {
     ///
     /// # Errors
     ///
-    /// [`InsertError::Trim`] where a crease edge is not crossed at exactly two rail vertices;
-    /// [`InsertError::Loop`] where a face's loops do not close or turn as read.
+    /// [`InsertError::Trim`] where a crease edge is not crossed at exactly two rail vertices, nor two
+    /// of them at one each; [`InsertError::Loop`] where a face's loops do not close or turn as read.
     fn creased_ring(
         &mut self,
         free: Vec<FreePiece>,
