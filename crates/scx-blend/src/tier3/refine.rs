@@ -285,6 +285,35 @@ pub fn refine_candidates(
             if ia.is_convex != ib.is_convex {
                 continue;
             }
+            // Exact tangent full-rounds (e.g. `2 * r == wall_width` on `tube_on_leg` or
+            // `cylinder_out_of_nowhere`) are handled cleanly by the core tangent-join engine;
+            // only strictly overlapping competing blends (`combined_reach > face_width + 10*res`)
+            // form a head-on SSI ridge collision.
+            if combined_reach <= face_width + 10.0 * res {
+                continue;
+            }
+            // Confirm the two edges actually march head-on toward each other across `shared_face`
+            // (filtering out perpendicular/adjacent edges of a closed tangent outline separated by
+            // a small corner arc, such as `acid_5_far_box`).
+            let edge_into_mid = |eid: EdgeId| -> Option<Vec3> {
+                let fv = body.face(shared_face)?;
+                let ev = body.edge(eid)?;
+                let EdgeShape::Curve { curve, interval } = ev.shape() else {
+                    return None;
+                };
+                let t_mid = 0.5 * (interval.min() + interval.max());
+                let uv = fv.uv_on_edge(eid, t_mid)?;
+                let n_out = face_outward_normal(body, shared_face, uv)?;
+                let t_unit = curve_tangent_unit(curve, t_mid)?;
+                Some(into_face_direction(fv, eid, t_mid, n_out, t_unit))
+            };
+            let (Some(into_a), Some(into_b)) = (edge_into_mid(edge_a), edge_into_mid(edge_b))
+            else {
+                continue;
+            };
+            if into_a.dot(into_b) > -0.25 {
+                continue;
+            }
             // Collect any matching oracle seed points between the outer support faces of edge_a and edge_b.
             let outer_a = if ia.faces[0] == shared_face {
                 ia.faces[1]
