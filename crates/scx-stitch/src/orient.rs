@@ -34,7 +34,9 @@
 //!    shell of the parent's solid). The ray is certified against NURBS faces (88
 //!    PT400); near a procedural face with no net within the zone it is refused
 //!    ([`NestingPending::Nurbs`]), and a box the search cannot prove is
-//!    [`NestingPending::Unclear`].
+//!    [`NestingPending::Unclear`]. A cavity that touches the solid it lies in, over an area, in a
+//!    line or in a point, is [`NestingPending::Touching`] (issue 3746): the wall would be of no
+//!    thickness there, and to open it is to cut faces.
 //!
 //! The trial body is the answer when no sign is negative and nothing nests, so the common
 //! case finishes once; otherwise the stitched draft is labelled again and finished.
@@ -104,6 +106,9 @@ struct Plan {
     /// The region each unit lies in where no other holds it: the outside, or a void of a solid
     /// it was stitched beside ([`beside`]).
     base: Vec<RegionId>,
+    /// A face of each hollow that is kept on the wall it lies in, and the wall's face there
+    /// ([`Build::on_wall`]).
+    on_wall: Vec<[FaceId; 2]>,
 }
 
 impl Plan {
@@ -113,6 +118,7 @@ impl Plan {
             parent: vec![None; n],
             depth: vec![0; n],
             base: vec![RegionId::OUTSIDE; n],
+            on_wall: Vec::new(),
         }
     }
 
@@ -151,6 +157,7 @@ impl Build<'_> {
         if plan.is_trivial() {
             return Ok((body, changes));
         }
+        self.keep_on_wall(&plan);
         let mut draft = std::mem::replace(&mut self.draft, Draft::new());
         label(&mut draft, &units, &plan, BTreeSet::new())?;
         draft.finish(&doc).map_err(finish_defect)
@@ -369,7 +376,7 @@ impl Build<'_> {
             boxes.push(bx.ok_or_else(lost)?);
         }
         let lies = self.kept_apart(body, (units, &boxes), &plan, cx, budget)?;
-        for &(i, _) in &lies.open {
+        for &(i, _) in lies.open.keys() {
             budget.charge(1)?;
             let at = units.get(i).and_then(|u| u.faces.first());
             cx.scratch
@@ -402,7 +409,7 @@ impl Build<'_> {
             }
         }
         // Two whose insides overlap are one in the other, or nothing tells what they are.
-        for &(i, j) in &lies.nested {
+        for &(i, j) in lies.nested.keys() {
             budget.charge(1)?;
             let holds = |o: usize, k: usize| within.get(k).is_some_and(|w| w.contains(&o));
             if plan.base.get(i) == plan.base.get(j) && !holds(i, j) && !holds(j, i) {
@@ -419,6 +426,19 @@ impl Build<'_> {
                 .find(|&o| within.get(o).is_some_and(|w| w.len() + 1 == depth));
             if depth > 0 && parent.is_none() {
                 return Err(self.touching(units, k)?);
+            }
+            // A hollow that touches the wall it lies in has no wall there between it and the
+            // outside. A solid may stand on the wall of the hollow it lies in.
+            if depth % 2 == 1
+                && let Some([a, b]) = parent.and_then(|p| lies.touch(p, k))
+            {
+                let u = units.get(k).ok_or_else(lost)?;
+                let own = u.faces.binary_search_by_key(&a, |s| s.0).is_ok();
+                let (own, wall) = if own { (a, b) } else { (b, a) };
+                if self.on_wall.is_none() {
+                    return Err(self.at_fault(own, crossed::How::Touch));
+                }
+                plan.on_wall.push([own, wall]);
             }
             *plan.depth.get_mut(k).ok_or_else(lost)? = depth;
             *plan.parent.get_mut(k).ok_or_else(lost)? = parent;
@@ -463,6 +483,13 @@ impl Build<'_> {
             }
         }
         Err(self.touching(units, k)?)
+    }
+
+    /// Notes the hollows of `plan` that are kept on the wall they lie in.
+    fn keep_on_wall(&mut self, plan: &Plan) {
+        if let Some(kept) = &mut self.on_wall {
+            kept.extend(&plan.on_wall);
+        }
     }
 
     /// Unit `k` touches another, and whether it lies in it is not told.

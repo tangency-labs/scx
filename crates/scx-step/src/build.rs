@@ -1640,6 +1640,14 @@ fn import_on(
             match made {
                 Ok(b) => {
                     raised.extend(b.raised.iter().copied());
+                    said.extend(b.notes.iter().filter_map(|n| match *n {
+                        Note::HollowOnWall { face, wall } => Some(ImportWarning::HollowOnWall {
+                            body: b.entity,
+                            face,
+                            wall,
+                        }),
+                        _ => None,
+                    }));
                     built.push(b);
                 }
                 Err(why) => unbuilt.push(Unbuilt {

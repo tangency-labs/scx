@@ -21,7 +21,9 @@
 //!   structure fails (a shell its regions misplace, faces turned against their neighbours, a
 //!   closed shell with an open edge) is built again as sheets ([`Layout::Sheets`]) and sewn by `scx-stitch`, which joins
 //!   what lies within reach and orients a closed result by its certified volume sign
-//!   ([`Want::Solid`] when the record has a solid region). What stitch cannot heal is refused
+//!   ([`Want::AsSaved`] when the record has a solid region: a hollow that touches the wall it lies
+//!   in stays, with a [`HollowOnWall`](WarningKind::HollowOnWall) warning, where a new stitch
+//!   refuses it). What stitch cannot heal is refused
 //!   with its cause ([`OpenCause::Stitch`]); nothing else is repaired (86 Q14).
 //!
 //! A body that opens as written but touches itself along a line saved as two copies, each
@@ -351,7 +353,7 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
             let body = settle(draft, trust, doc, &mut raised, &mut reversed)
                 .map_err(|c| refuse(&index, c))?;
             let want = if record.regions.iter().skip(1).any(|r| !r.void) {
-                Want::Solid
+                Want::AsSaved
             } else {
                 Want::Sheets
             };

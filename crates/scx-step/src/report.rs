@@ -313,6 +313,18 @@ pub enum ImportWarning {
         /// The shell (entity id).
         shell: u64,
     },
+    /// A hollow of a solid touches the wall it lies in: it is kept as the file has it, but it is open
+    /// to the outside there and the wall has no thickness
+    /// ([`Note::HollowOnWall`](crate::Note::HollowOnWall)). Once for each such hollow of a body whose
+    /// faces were sewn; one that closed as the file wrote it isn't asked.
+    HollowOnWall {
+        /// The body (entity id).
+        body: u64,
+        /// The hollow's face that touches (entity id), where it is known.
+        face: Option<u64>,
+        /// The wall's face there (entity id), where it is known.
+        wall: Option<u64>,
+    },
     /// The parts have more construction geometry than
     /// [`MAX_CONSTRUCTION`](crate::MAX_CONSTRUCTION) items; the rest are left out.
     ConstructionLeftOut {
@@ -598,6 +610,16 @@ impl core::fmt::Display for ImportWarning {
                 f,
                 "shell #{shell} of surface model #{model} could not be read as a body and is left out; the model's other shells are read without it, and one of them may be its hollow"
             ),
+            Self::HollowOnWall { body, face, wall } => {
+                write!(f, "a hollow of solid #{body} touches the wall it lies in")?;
+                if let (Some(face), Some(wall)) = (face, wall) {
+                    write!(f, " (face #{face} on face #{wall})")?;
+                }
+                write!(
+                    f,
+                    ": it is kept, but it is open to the outside there and the wall has no thickness"
+                )
+            }
             Self::ConstructionLeftOut { limit } => write!(
                 f,
                 "more than {limit} items of construction geometry: the rest are left out"

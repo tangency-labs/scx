@@ -18,10 +18,10 @@
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{
-    Document, EdgeShape, FaceSide, FinishCause, GeometryCause, PcurveWriteError, StructureCause,
-    UseGeom,
+    Document, EdgeShape, Entity, FaceSide, FinishCause, GeometryCause, PcurveWriteError,
+    StructureCause, UseGeom,
 };
 use scx_check::Class;
 use scx_curve::{Curve, CurveError};
@@ -6772,5 +6772,126 @@ fn independent_step_builds_collect_in_file_order() {
         assert_eq!(got.unbuilt.iter().filter(cancelled).count(), 6, "{limit}");
         assert_eq!(built.len() + got.unbuilt.len(), 8, "{limit}");
         assert_eq!(scratch.overruns(), done[0].2 + done[1].2, "{limit}");
+    }
+}
+
+/// The box's six faces, each with vertices and edges of its own.
+fn loose_box(w: &mut W, lo: V, hi: V) -> Vec<u64> {
+    let all = |w: &mut W| box_faces(w, lo, hi, BoxStyle::default(), &mut |_, _| Vec::new());
+    (0..6).map(|k| all(w)[k]).collect()
+}
+
+/// A box of 6 in a box of 10 with one side `clear` of the wall at x = 10, in a file whose faces have
+/// to be sewn (#3746). The nine ways of writing it: both boxes in one shell with their edges
+/// shared, a corner written twice, and the faces of either or both boxes with edges of their own;
+/// the last two also with the inner box as the void of a `BREP_WITH_VOIDS`.
+fn boxes_to_sew(clear: f64) -> Vec<(String, Exchange)> {
+    let (lo, hi) = ([4.0, 2.0, 2.0], [10.0 - clear, 8.0, 8.0]);
+    let twice = BoxStyle {
+        dup_vertex: Some(0.0),
+        ..Default::default()
+    };
+    let shared = BoxStyle::default();
+    let ways = [
+        ("shared", shared, [false; 2]),
+        ("a corner twice", twice, [false; 2]),
+        ("outer loose", shared, [true, false]),
+        ("inner loose", shared, [false, true]),
+        ("both loose", shared, [true; 2]),
+    ];
+    let mut files = Vec::new();
+    for (how, style, loose) in ways {
+        for void in [false, true] {
+            if void && how == "shared" {
+                continue; // it closes as written
+            }
+            let mut w = W::default();
+            let mut faces = |lo, hi, style, loose| {
+                if loose {
+                    loose_box(&mut w, lo, hi)
+                } else {
+                    box_faces(&mut w, lo, hi, style, &mut |_, _| Vec::new())
+                }
+            };
+            let mut outer = faces([0.0; 3], [10.0; 3], style, loose[0]);
+            let inner = faces(lo, hi, shared, loose[1]);
+            let solid = if void {
+                let (o, i) = (closed_shell(&mut w, &outer), closed_shell(&mut w, &inner));
+                let v = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{i},.F.)"));
+                w.add(format!("BREP_WITH_VOIDS('',#{o},(#{v}))"))
+            } else {
+                outer.extend(inner);
+                let o = closed_shell(&mut w, &outer);
+                w.add(format!("MANIFOLD_SOLID_BREP('',#{o})"))
+            };
+            files.push((format!("{how}, void {void}"), w.file(&[solid])));
+        }
+    }
+    files
+}
+
+/// #3746: a file with a hollow that touches the wall it lies in is read as before, 10^3 - 6^3 = 784
+/// of one solid with a void, and the import says so: in the body's notes and warnings and in the
+/// report, by the two faces at x = 10. One 0.001 clear of the wall says nothing.
+#[test]
+fn a_hollow_on_the_wall_is_kept_and_told() {
+    let opts = ReadOptions::default().closing_gaps();
+    let flush = boxes_to_sew(0.0);
+    assert_eq!(flush.len(), 9);
+    for (what, ex) in &flush {
+        let i = imported(ex, &opts);
+        let [b] = &i.built[..] else {
+            panic!("{what}: {:?}", i.unbuilt);
+        };
+        assert!(b.stitch.is_some() && b.findings.is_clean(), "{what}");
+        assert_eq!((b.kind, b.body.faces().len()), (SolidOrSheet::Solid, 12));
+        let solids = b.body.regions().filter(|r| r.is_solid()).count();
+        assert_eq!((solids, b.body.regions().count()), (1, 3), "{what}");
+        assert!((vol(b) - 784.0).abs() < 1e-6, "{what}: {}", vol(b));
+
+        let told: Vec<_> = (b.notes.iter())
+            .filter_map(|n| match *n {
+                Note::HollowOnWall { face, wall } => Some((face.unwrap(), wall.unwrap())),
+                _ => None,
+            })
+            .collect();
+        let [(face, wall)] = told[..] else {
+            panic!("{what}: {:?}", b.notes);
+        };
+        let body = b.entity;
+        let said = ImportWarning::HollowOnWall {
+            body,
+            face: Some(face),
+            wall: Some(wall),
+        };
+        assert_eq!(i.read.report.warnings, [said], "{what}");
+        let own = |entity| b.faces.iter().find(|f| f.0 == entity).unwrap().1;
+        let (face, wall) = (own(face), own(wall));
+        let on_body = Warning {
+            entity: Entity::Face(face),
+            kind: WarningKind::HollowOnWall { wall },
+        };
+        assert!(
+            b.warnings().contains(&on_body),
+            "{what}: {:?}",
+            b.warnings()
+        );
+        // both at x = 10, the hollow's 6 x 6 and the wall's 10 x 10
+        for (id, size) in [(face, 6.0), (wall, 10.0)] {
+            let at = b.body.face(id).unwrap().surface_box().unwrap();
+            let (low, high) = (at.min(), at.max());
+            assert!((low.x - 10.0).abs() < 1e-6 && (high.x - 10.0).abs() < 1e-6);
+            assert!((high.y - low.y - size).abs() < 1e-6, "{what}: {at:?}");
+        }
+    }
+    for (what, ex) in &boxes_to_sew(0.001) {
+        let i = imported(ex, &opts);
+        let [b] = &i.built[..] else {
+            panic!("{what}: {:?}", i.unbuilt);
+        };
+        assert!((vol(b) - 784.036).abs() < 1e-6, "{what}: {}", vol(b));
+        let on_wall = |n: &Note| matches!(n, Note::HollowOnWall { .. });
+        assert!(!b.notes.iter().any(on_wall), "{what}: {:?}", b.notes);
+        assert!(i.read.report.warnings.is_empty(), "{what}");
     }
 }

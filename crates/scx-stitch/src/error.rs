@@ -311,11 +311,13 @@ pub enum NestingPending {
     /// non-manifold point).
     Unclear,
     /// Every vertex of the inner sheet lies on the outer one or is known too loosely to be off
-    /// it, or the containers do not nest: the sheets touch. Of a body, a lone vertex or a wire
-    /// beside a space a sheet closes off: it is not proved clear of the space's faces, which it
-    /// may touch or cross, nor, of a body, to stand against them only. Of a sheet's face at such a
-    /// space, or of two closed sets of sheets: it is not settled whether it crosses another; at such
-    /// a space, too, it meets a face of the solid where no vertex they share holds it.
+    /// it, or the containers do not nest: the sheets touch. So does a sheet that would be a hollow
+    /// and meets the sheet it lies in, over an area, in a line or in a point. Of a body, a lone
+    /// vertex or a wire beside a space a sheet closes off: it is not proved clear of the space's
+    /// faces, which it may touch or cross, nor, of a body, to stand against them only. Of a sheet's
+    /// face at such a space, or of two closed sets of sheets: it is not settled whether it crosses
+    /// another; at such a space, too, it meets a face of the solid where no vertex they share holds
+    /// it.
     Touching,
     /// A body, a lone vertex or a wire lies in the space a sheet closes off with a solid it is
     /// not joined to: made material, the space would bury it (row PF6547). The same of a closed
@@ -668,8 +670,13 @@ impl fmt::Display for StitchError {
             ),
             Self::Unsupported(StitchUnsupported::Nesting { operand, at, why }) => write!(
                 f,
-                "{operand}: {at}: the closed sheet's nesting waits on {}",
-                why.name()
+                "{operand}: {at}: the closed sheet's nesting waits on {}{}",
+                why.name(),
+                if matches!(why, NestingPending::Touching) {
+                    "; to open a pocket where a body in another meets its wall, subtract it with a Boolean"
+                } else {
+                    ""
+                }
             ),
             Self::Unsupported(StitchUnsupported::Loose { at }) => {
                 write!(f, "{at}: a wire or lone vertex, which sewing would lose")

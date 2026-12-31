@@ -83,7 +83,11 @@ const UNIT: u64 = 1;
 ///
 /// **Closed sets of sheets**, for the same two: each is a solid, one inside another its cavity, and
 /// two that only stand against each other are two solids. Two that run through each other are
-/// refused ([`SolidFault::Crossing`](crate::SolidFault::Crossing)).
+/// refused ([`SolidFault::Crossing`](crate::SolidFault::Crossing)). So is one inside another that
+/// touches its wall, over an area, in a line or in a point
+/// ([`NestingPending::Touching`](crate::NestingPending::Touching)): the hollow would be open there,
+/// and the faces given have no hole for it. A Boolean subtraction makes that pocket.
+/// [`Want::AsSaved`] alone keeps such a hollow, and warns of it.
 ///
 /// **A closed set of sheets beside a solid** (row `PF11389`), joined to none, for the same two:
 /// it is made a solid, nested ones cavities, as with no solid among the sheets. In a solid's void
@@ -221,6 +225,8 @@ fn stitched_on(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Stitched, EdgeNames), StitchError> {
+    let as_saved = want == Want::AsSaved;
+    let want = if as_saved { Want::Solid } else { want };
     let res = cx.doc.resolution();
     let n = same_document(sheets, cx)?;
     // Whether every sheet is a sheet: only then can the result be oriented. A sheet that came
@@ -451,6 +457,7 @@ fn stitched_on(
     let mut b = Build::new(sheets, &ix, &groups, first, cx.settings.proofs);
     (b.gap, b.seams) = (gap, met.as_deref());
     b.given_rims = given_rims;
+    b.on_wall = as_saved.then(Vec::new);
     b.vertices(budget, cx.stop)?;
     let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, cx.stop)?;
     b.copy(budget, cx.stop)?;
@@ -559,6 +566,10 @@ fn stitched_on(
             .finish(cx.doc)
             .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?
     };
+    warnings.extend(b.on_wall.iter().flatten().map(|&[own, wall]| Warning {
+        entity: Entity::Face(own),
+        kind: WarningKind::HollowOnWall { wall },
+    }));
     let changes = match first_changes {
         Some(c) => c.then(changes, &body, |o| o),
         None => changes,
@@ -754,6 +765,9 @@ pub(crate) struct Build<'a> {
     pub(crate) proofs: Proofs,
     /// The marks of sampled join tests that joined no pair: the body owes them.
     pub(crate) marks: Vec<Mark>,
+    /// Where a hollow that touches the wall it lies in is kept ([`Want::AsSaved`]), a face of each
+    /// such hollow and the wall's face it touches; `None` where one is refused.
+    pub(crate) on_wall: Option<Vec<[FaceId; 2]>>,
 }
 
 /// What [`Build::accuracy`] gives: the warnings, the raises and the report's entries.
@@ -786,6 +800,7 @@ impl<'a> Build<'a> {
             own: false,
             proofs,
             marks: Vec::new(),
+            on_wall: None,
         }
     }
 }

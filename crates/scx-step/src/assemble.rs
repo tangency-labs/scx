@@ -50,7 +50,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Scratch};
+use scx_brep::op::{Cx, Scratch, Warning, WarningKind};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceRecord,
     FaceSide, Fin, FinishCause, FitCause, Given, Located, Locus, OnSurface, Origin,
@@ -3679,11 +3679,31 @@ fn restarted(n: &NurbsCurve<3>, t: f64, gap: f64) -> Option<NurbsCurve<3>> {
     b.joined(&a, gap).ok()
 }
 
+/// Notes each hollow a stitch kept on the wall it lies in ([`Note::HollowOnWall`]), by the source's
+/// faces.
+fn on_walls(said: &[Warning], parts: &mut Assembled) {
+    let of = |id: FaceId| parts.faces.iter().find(|&&(_, f)| f == id).map(|&(e, _)| e);
+    let notes: Vec<Note> = said
+        .iter()
+        .filter_map(|w| match (w.entity, w.kind) {
+            (Entity::Face(own), WarningKind::HollowOnWall { wall }) => Some(Note::HollowOnWall {
+                face: of(own),
+                wall: of(wall),
+            }),
+            _ => None,
+        })
+        .collect();
+    parts.notes.extend(notes);
+}
+
 /// A body [`Assembler::finish`]ed face by face (with `join`), sewn by [`sew_within`] at `join`:
 /// vertices and edges of different faces within it are one, each join certified, and a solid's
 /// result is oriented by the certified volume sign (74 §68). The sewn body's faces are the
 /// sheets' faces, kept under their keys or derived from them; each source edge and vertex is
 /// listed with every entity of the sewn body that stands for one of its copies ([`through`]).
+///
+/// A solid's hollow that touches the wall it lies in stays as the file has it
+/// ([`Want::AsSaved`]), noted [`Note::HollowOnWall`].
 ///
 /// The stitch runs on a fresh budget of `cx`'s limit ([`sew_on`] for a build's own).
 ///
@@ -3715,7 +3735,7 @@ pub fn sew_on(
     work: &mut Budget,
 ) -> Result<(Brep, Assembled, StitchReport)> {
     let want = match kind {
-        SolidOrSheet::Solid => Want::Solid,
+        SolidOrSheet::Solid => Want::AsSaved,
         SolidOrSheet::Sheet => Want::Sheets,
     };
     let sewn = cx
@@ -3742,6 +3762,7 @@ pub fn sew_on(
             sheet_face.get(&from).map(|&e| (e, id))
         })
         .collect();
+    on_walls(&sewn.done.report.warnings, &mut parts);
     crate::places::pay_followed(&sewn.done.changes.faces, &parts.origins, cx.stop, work)?;
     parts.origins = crate::places::followed(&sewn.done.changes.faces, &parts.origins);
     (parts.origins).retain(|o| sewn.done.body.face(o.face).is_some());

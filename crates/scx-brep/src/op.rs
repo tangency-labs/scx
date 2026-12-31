@@ -1595,6 +1595,15 @@ pub enum WarningKind {
     /// operand; its id may be gone from the result), each piece of a split round named (row
     /// `PF7356`).
     RoundOpenedAcross,
+    /// A hollow of a solid read from a file touches the wall it lies in, over an area, in a line or
+    /// in a point (issue 3746), and its regions had to be made from its faces: the hollow is kept as
+    /// the file has it, a closed one, but there it is open to the outside and the wall has no
+    /// thickness. The volume is right. The entity is a face of the hollow that touches. A stitch
+    /// asked for a new body refuses such a hollow.
+    HollowOnWall {
+        /// The wall's face that the hollow touches there.
+        wall: FaceId,
+    },
     /// The entity is a pick of the operation's ask (an entity of the operand, its id kept in
     /// the result where it survives) that no geometry honours: the operation built the rest
     /// of the ask, as if the pick had not been made, and says so here (12-12 pick-warnings

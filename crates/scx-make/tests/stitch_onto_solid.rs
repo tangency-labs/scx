@@ -2206,24 +2206,23 @@ fn closed_round_sheets_through_each_other_are_refused() {
     }
 }
 
-/// Two closed sets that stand against each other are two solids, and one that stands against the
-/// other's wall from inside is a cavity: the check finds that they touch, as it does of two solids
-/// that do, but nothing is counted twice.
+/// Two closed sets that stand against each other are two solids: the check finds that they touch, as
+/// it does of two solids that do, but nothing is counted twice. One that stands against the other's
+/// wall from inside is refused (issue 3746; `tests/hollow.rs` in scx-stitch).
 #[test]
 fn closed_sheets_that_only_touch_are_solids_of_their_own() {
     let pi = core::f64::consts::PI;
     for at in At::all() {
         let cube = at.six([0.0; 3], [10.0; 3]);
-        for (lo, size, right, n) in [
-            ([10.0, 2.0, 2.0], [10.0, 6.0, 6.0], 1360.0, 2),
-            ([10.0, -2.0, 2.0], [10.0, 14.0, 6.0], 1840.0, 2),
-            ([4.0, 2.0, 2.0], [6.0, 6.0, 6.0], 784.0, 1),
+        for (lo, size, right) in [
+            ([10.0, 2.0, 2.0], [10.0, 6.0, 6.0], 1360.0),
+            ([10.0, -2.0, 2.0], [10.0, 14.0, 6.0], 1840.0),
         ] {
             let mut sheets = cube.clone();
             sheets.extend(at.six(lo, size));
             each_way(&sheets, |got| {
                 let b = got.unwrap().done.body;
-                assert_eq!((b.faces().len(), solids(&b)), (12, n));
+                assert_eq!((b.faces().len(), solids(&b)), (12, 2));
                 assert!((vol(&b) - right).abs() < 1e-6, "{} vs {right}", vol(&b));
             });
         }
