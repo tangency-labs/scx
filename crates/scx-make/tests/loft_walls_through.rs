@@ -17,7 +17,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Document, Located, Locus};
 use scx_check::Scope;
 use scx_make::MakeError;
-use scx_make::loft::{Loft, LoftError, LoftFaces, LoftRefusal, Section, loft};
+use scx_make::loft::{Loft, LoftError, LoftFaces, LoftRefusal, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -77,7 +77,11 @@ fn slot(x: [f64; 2], y: [f64; 2]) -> Vec<Segment> {
 
 fn made(sections: &[Section]) -> Result<scx_make::Made<LoftFaces>, LoftRefusal> {
     let doc = Document::default();
-    match loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc)) {
+    match loft(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    ) {
         Ok(made) => Ok(made),
         Err(MakeError::Loft(LoftError::Refused(e))) => Err(e),
         Err(e) => panic!("{e:?}"),
@@ -202,7 +206,12 @@ fn a_tube_that_comes_back_through_itself_is_refused() {
     assert!(by > 2.0e-5, "{by}");
     // The error gives the place as data too.
     let doc = Document::default();
-    let error = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap_err();
+    let error = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap_err();
     assert_eq!(error.loci(), [Locus::Point(place)]);
 }
 

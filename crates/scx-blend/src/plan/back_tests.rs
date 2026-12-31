@@ -3,7 +3,7 @@
 //! edge's end (row `PF12016`): one that does not is refused, by whatever reads that end next.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use super::{Backed, Crossing, Overflow, Toward, back_on, plan, roll_on_chained};
+use super::{Backed, Crossing, NextRuns, Overflow, Toward, back_on, plan, roll_on_chained};
 use crate::{BlendAsk, Size, TraceError, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
@@ -87,6 +87,7 @@ fn past_the_crossing(b: &Brep, t: &crate::Trace, r: f64) -> Result<bool, TraceEr
         0,
         at,
         l.edge(),
+        &mut NextRuns::new(b, t.runs()),
         false,
         true,
         tol,
@@ -112,7 +113,22 @@ fn a_ball_that_cannot_come_back_is_not_waved_through_at_the_end() {
         let t = crate::trace(&b, &chain, &size, Section::Circle, tol, &mut budget, &stop).unwrap();
         let past = past_the_crossing(&b, &t, r);
         let at = (tol.mm(), r);
-        let back = back_on(&b, &t, 0, [false; 2], false, at, &mut budget, &stop).unwrap();
+        let mut next = NextRuns::new(&b, t.runs());
+        let ends = t.runs()[0].pieces().ends(&b).unwrap();
+        let back = back_on(
+            &b,
+            &t,
+            &mut next,
+            0,
+            ends,
+            None,
+            [false; 2],
+            false,
+            at,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
         let p = plan(&b, &[ask(top.clone(), r)], tol, &mut budget, &stop).unwrap();
         let seams = p.chains()[0].seams().len();
         if fits {

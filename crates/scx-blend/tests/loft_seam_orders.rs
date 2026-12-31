@@ -56,7 +56,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Leave, LeaveRule, Loft, LoftEnd, Section as Profile, loft};
+use scx_make::loft::{Leave, LeaveRule, Loft, LoftEnd, LoftRules, Section as Profile, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -174,7 +174,7 @@ fn lofted_by(rule: LeaveRule, start: usize, cw: bool, split: bool, both: bool) -
         })
     };
     let last = if both { leave(30.0) } else { LoftEnd::Free };
-    let how = Loft::new()
+    let how = Loft::new(LoftRules::as_saved())
         .with_ends(leave(15.0), last)
         .with_leave_rule(rule);
     cx_run(|cx| loft(&sections, &how, cx)).unwrap().body

@@ -21,7 +21,7 @@ use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
-    End, LoftCapped, LoftError, LoftRefusal, LoftSheet, SectionCurve, loft_capped,
+    End, LoftCapped, LoftError, LoftRefusal, LoftRules, LoftSheet, SectionCurve, loft_capped,
     loft_capped_loops,
 };
 use scx_make::{Made, MakeError, PatchSide};
@@ -82,7 +82,13 @@ fn cx_doc() -> Document {
 
 #[track_caller]
 fn built(sections: &[Vec<PatchSide>], degree: usize) -> Made<LoftCapped> {
-    let m = loft_capped(sections, degree, &mut PlainCx::new().cx(&cx_doc())).unwrap();
+    let m = loft_capped(
+        sections,
+        degree,
+        LoftRules::as_saved(),
+        &mut PlainCx::new().cx(&cx_doc()),
+    )
+    .unwrap();
     let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&cx_doc()), Scope::Full).unwrap();
     assert!(found.is_clean(), "{found:?}");
     assert_eq!(found.class, Class::Solid);
@@ -109,7 +115,12 @@ fn near(got: f64, want: f64) {
 
 #[track_caller]
 fn refused(sections: &[Vec<PatchSide>], degree: usize) -> LoftRefusal {
-    match loft_capped(sections, degree, &mut PlainCx::new().cx(&cx_doc())) {
+    match loft_capped(
+        sections,
+        degree,
+        LoftRules::as_saved(),
+        &mut PlainCx::new().cx(&cx_doc()),
+    ) {
         Err(MakeError::Loft(LoftError::Refused(r))) => r,
         other => panic!("not refused: {other:?}"),
     }
@@ -291,7 +302,13 @@ fn square_at(h: f64, z: f64) -> Vec<PatchSide> {
 
 #[track_caller]
 fn built_loops(sections: &[Vec<Vec<PatchSide>>], degree: usize) -> Made<LoftCapped> {
-    let m = loft_capped_loops(sections, degree, &mut PlainCx::new().cx(&cx_doc())).unwrap();
+    let m = loft_capped_loops(
+        sections,
+        degree,
+        LoftRules::as_saved(),
+        &mut PlainCx::new().cx(&cx_doc()),
+    )
+    .unwrap();
     let found = scx_check::check(&m.body, &mut PlainCx::new().cx(&cx_doc()), Scope::Full).unwrap();
     assert!(found.is_clean(), "{found:?}");
     assert_eq!(found.class, Class::Solid);
@@ -300,7 +317,12 @@ fn built_loops(sections: &[Vec<Vec<PatchSide>>], degree: usize) -> Made<LoftCapp
 
 #[track_caller]
 fn refused_loops(sections: &[Vec<Vec<PatchSide>>]) -> LoftRefusal {
-    match loft_capped_loops(sections, 1, &mut PlainCx::new().cx(&cx_doc())) {
+    match loft_capped_loops(
+        sections,
+        1,
+        LoftRules::as_saved(),
+        &mut PlainCx::new().cx(&cx_doc()),
+    ) {
         Err(MakeError::Loft(LoftError::Refused(r))) => r,
         other => panic!("not refused: {other:?}"),
     }

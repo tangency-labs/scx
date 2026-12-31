@@ -2026,7 +2026,7 @@ fn on_share<T>(
     work: impl FnOnce(&mut Budget) -> Result<Option<T>, SsiError>,
 ) -> Result<(Option<T>, u64), SsiError> {
     let cap = share.min(budget.remaining());
-    let mut own = Budget::new(cap);
+    let mut own = budget.part(cap);
     let got = work(&mut own);
     // A charge that failed on what the caller had left has failed on the caller's budget too.
     let spent = own.used().min(share);

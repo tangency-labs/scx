@@ -26,7 +26,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::op::{Removal, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -66,7 +66,11 @@ fn band() -> Brep {
             )
         })
         .collect();
-    with_cx(|cx| loft(&s, &Loft::new(), cx).unwrap().body)
+    with_cx(|cx| {
+        loft(&s, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    })
 }
 
 /// A volume good to a part in 10^9 (the loft's walls are splines).

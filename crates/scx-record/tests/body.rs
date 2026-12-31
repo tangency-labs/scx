@@ -13,14 +13,17 @@
     clippy::unwrap_used
 )]
 
+use std::fmt::Write as _;
+
 use scx_base::hash::Rng;
 use scx_brep::op::{Removal, Removed};
 use scx_brep::{
-    Brep, CrossingRun, Draft, EdgeId, EdgeShape, FinishCause, GeometryCause, LinePiece,
-    StructureCause, VertexId,
+    Brep, CrossingRun, Draft, EdgeId, EdgeShape, FaceId, FinishCause, GeometryCause, LinePiece,
+    RegionId, ShellId, StructureCause, UseGeom, VertexId,
 };
 use scx_num::error::ErrorKind;
 use scx_record::{Limits, ReadCause, ReadError, WrittenBy, decode, encode, write_text};
+use scx_surface::Surface;
 use scx_testkit::bodies::Kind;
 
 mod common;
@@ -1424,11 +1427,11 @@ fn holds_the_published_cylinder(b: &Brep, runs: &[Vec<CrossingRun>; 2]) {
     let mut ends = Vec::new();
     for f in b.faces() {
         match f.surface() {
-            scx_surface::Surface::Cylinder(c) => {
+            Surface::Cylinder(c) => {
                 assert_eq!((c.radius().mm(), c.sense()), (1.0, Sense::Forward));
                 assert_eq!(c.frame().origin(), Point3::ORIGIN);
             }
-            scx_surface::Surface::Plane(p) => {
+            Surface::Plane(p) => {
                 ends.push((p.frame().origin().z, p.frame().z().as_vec().z));
             }
             s => panic!("{s:?}"),
@@ -1499,5 +1502,155 @@ fn a_published_body_of_version_38_reads_with_its_values() {
     for b in [dec(bytes).unwrap(), dec_text(text).unwrap()] {
         holds_the_published_cylinder(&b, &runs);
         round_trip(&b, "version 38");
+    }
+}
+
+/// The tables of `b` by id, read off the body and not off a record: how many slots each has, and of
+/// each live entry what stands under its id. Each number is spelled so that it reads back to the bit.
+fn ids_of(b: &Brep) -> String {
+    let mut s = String::new();
+    let slots = [
+        b.region_slots(),
+        b.shell_slots(),
+        b.face_slots(),
+        b.edge_slots(),
+        b.vertex_slots(),
+    ];
+    writeln!(s, "slots {slots:?}").unwrap();
+    for i in 0..b.region_slots() as u32 {
+        if let Some(r) = b.region(RegionId::from_raw(i)) {
+            writeln!(s, "region {i} solid {}", r.record().solid).unwrap();
+        }
+    }
+    for i in 0..b.shell_slots() as u32 {
+        if let Some(x) = b.shell(ShellId::from_raw(i)) {
+            writeln!(s, "shell {i} region {}", x.record().region.raw()).unwrap();
+        }
+    }
+    let p3 = |p: Point3| format!("{:?} {:?} {:?}", p.x, p.y, p.z);
+    for i in 0..b.face_slots() as u32 {
+        let Some(f) = b.face(FaceId::from_raw(i)) else {
+            continue;
+        };
+        let on = match f.surface() {
+            Surface::Plane(p) => {
+                let z = p.frame().z().as_vec();
+                format!(
+                    "plane {} normal {:?} {:?} {:?}",
+                    p3(p.frame().origin()),
+                    z.x,
+                    z.y,
+                    z.z
+                )
+            }
+            Surface::Cylinder(c) => {
+                format!(
+                    "cylinder {} radius {:?}",
+                    p3(c.frame().origin()),
+                    c.radius().mm()
+                )
+            }
+            Surface::Procedural(_) => "round".to_owned(),
+            other => panic!("{other:?}"),
+        };
+        let sides = f.record().sides.map(|x| x.raw());
+        writeln!(s, "face {i} {on} shells {sides:?}").unwrap();
+        for l in &f.record().loops {
+            writeln!(s, " loop").unwrap();
+            for u in &l.uses {
+                let range = match &u.geom {
+                    UseGeom::Pcurve { interval, .. } => {
+                        format!("{:?} {:?}", interval.min(), interval.max())
+                    }
+                    UseGeom::Point(p) => format!("point {:?} {:?}", p.x, p.y),
+                };
+                writeln!(s, "  edge {} {:?} {range}", u.edge.raw(), u.sense).unwrap();
+            }
+        }
+    }
+    for i in 0..b.edge_slots() as u32 {
+        let Some(e) = b.edge(EdgeId::from_raw(i)) else {
+            continue;
+        };
+        let ends = e.geometry().ends.map(|v| v.raw());
+        let fins: Vec<_> = e
+            .adjacency()
+            .fins
+            .iter()
+            .map(|f| format!("{} {:?}", f.face.raw(), f.sense))
+            .collect();
+        writeln!(s, "edge {i} vertices {ends:?} faces {fins:?}").unwrap();
+    }
+    for i in 0..b.vertex_slots() as u32 {
+        if let Some(v) = b.vertex(VertexId::from_raw(i)) {
+            writeln!(s, "vertex {i} {}", p3(v.point())).unwrap();
+        }
+    }
+    s
+}
+
+/// A block with a hole, a second hole, then a corner cut off with the first hole in it and an edge
+/// rounded (a smooth round of equal area), as the published versions wrote it: 0.1.0 (format 37),
+/// 0.5.0 (38), 0.7.1 (39) and 0.8.0 (40). The edits left gaps in the tables of faces, edges and
+/// vertices. Each `.ids` file is the list that version made of its own body before it saved it. Both
+/// records read back with the same slots, the same live ids and the same thing under each id, and so
+/// does what is saved again in the newest format. The files stay as they are.
+#[test]
+fn published_bodies_keep_the_ids_of_their_faces_edges_and_vertices() {
+    let kept: [(u16, &[u8], &str, &str); 4] = [
+        (
+            37,
+            include_bytes!("data/body_v37_gaps.bin"),
+            include_str!("data/body_v37_gaps.txt"),
+            include_str!("data/body_v37_gaps.ids"),
+        ),
+        (
+            38,
+            include_bytes!("data/body_v38_gaps.bin"),
+            include_str!("data/body_v38_gaps.txt"),
+            include_str!("data/body_v38_gaps.ids"),
+        ),
+        (
+            39,
+            include_bytes!("data/body_v39_gaps.bin"),
+            include_str!("data/body_v39_gaps.txt"),
+            include_str!("data/body_v39_gaps.ids"),
+        ),
+        (
+            40,
+            include_bytes!("data/body_v40_gaps.bin"),
+            include_str!("data/body_v40_gaps.txt"),
+            include_str!("data/body_v40_gaps.ids"),
+        ),
+    ];
+    for (v, bytes, text, ids) in kept {
+        assert_eq!(bytes[4..6], v.to_le_bytes());
+        assert!(text.starts_with(&format!("SCXB {v} ")));
+        for b in [dec(bytes).unwrap(), dec_text(text).unwrap()] {
+            // An id that moved would be seen: a live entry stands behind a gap in each table.
+            let last = [
+                b.faces().map(|f| f.id().raw()).max(),
+                b.edges().map(|e| e.id().raw()).max(),
+                b.vertices().map(|v| v.id().raw()).max(),
+            ];
+            let live = [b.faces().count(), b.edges().count(), b.vertices().count()];
+            for (last, live) in last.into_iter().zip(live) {
+                assert!(last.unwrap() as usize >= live, "version {v}: no gap");
+            }
+            assert_eq!(ids_of(&b), ids, "version {v}");
+            // Saved again, nothing but the header and the lists that format lacked is new.
+            let (again, again_text) = (encode(&b).unwrap(), write_text(&b).unwrap());
+            assert!(again == common::current(bytes), "version {v}: binary");
+            assert!(
+                again_text == common::current_text(text),
+                "version {v}: text"
+            );
+            assert_eq!(ids_of(&dec(&again).unwrap()), ids, "version {v} again");
+            assert_eq!(
+                ids_of(&dec_text(&again_text).unwrap()),
+                ids,
+                "version {v} again"
+            );
+        }
     }
 }

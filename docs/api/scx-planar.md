@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`).
 
-**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 648 (648 with a doc comment)
+**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 649 (649 with a doc comment)
 
 ### Entry-point functions
 
@@ -161,6 +161,7 @@
 | `scx_planar::spline::fit_beziers` | `fn fit_beziers(points: &[Point2], closure: Closure) -> Result<Vec<[Point2; 4]>, SplineError>` | [spline.rs](../../crates/scx-planar/src/spline.rs) | The cubic Bézier pieces of the spline through `points`, one per pair of neighbours. |
 | `scx_planar::spline::fit_pieces` | `fn fit_pieces(points: &[Point2], closure: Closure) -> Result<Vec<Seg2>, SplineError>` | [spline.rs](../../crates/scx-planar/src/spline.rs) | `fit_beziers` as profile pieces (`Seg2::Cubic`). |
 | `scx_planar::split_spline_at` | `fn split_spline_at(curve: &NurbsCurve<2>, at: &[Point2], rel: f64) -> Result<Option<Vec<NurbsCurve<2>>>, ControlError>` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | `curve` cut exactly, in order along it, at the interior knot nearest each of `at` that passes within `rel (1 + extent)` of it, `extent` the larger spread of its control points along x or y (its size, which a move leaves alone); a point that near an end of `curve` cuts nothing. |
+| `scx_planar::stretches_left` | `fn stretches_left(side: [Point2; 2], taken: &[[Point2; 2]], tol: f64) -> Vec<[Point2; 2]>` | [stretches.rs](../../crates/scx-planar/src/stretches.rs) | The stretches of the segment `side` that none of `taken` covers, in order from its start to its end, each running as `side` does. An end of `side` that is left is given back as it came. |
 | `scx_planar::supporting_circle` | `fn supporting_circle(c: Point2, r: f64) -> Result<Bounds>` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | Enclose a complete circular support, rounded outwards. |
 | `scx_planar::surely_one_curve` | `fn surely_one_curve(a: &Segment, b: &Segment, res: Resolution, carried: &[[Vec3; 2]]) -> bool` | [general.rs](../../crates/scx-planar/src/general.rs) | Whether one curve surely runs on across the joint from `a`'s end to `b`'s start (PF7381), for pieces no caller drew as one curve. |
 | `scx_planar::tangent_circles` | `fn tangent_circles(c1: Point2, r1: f64, c2: Point2, r2: f64, res: Resolution) -> Result<Option<Point2>, PolylineError>` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | Where the circles about `c1` of radius `r1` and about `c2` of radius `r2` touch without crossing, to the resolution: outside (the distance of the centres within `res.zone()` of `r1 + r2`) or inside (of `\|r1 - r2\|`). |
@@ -950,6 +951,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_planar::smooth_joint` | `smooth_joint` | [general.rs](../../crates/scx-planar/src/general.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::smooth_joint_moved` | `smooth_joint_moved` | [general.rs](../../crates/scx-planar/src/general.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::split_spline_at` | `split_spline_at` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::stretches_left` | `stretches_left` | [stretches.rs](../../crates/scx-planar/src/stretches.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::supporting_circle` | `supporting_circle` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::surely_one_curve` | `surely_one_curve` | [general.rs](../../crates/scx-planar/src/general.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::tangent_circles` | `tangent_circles` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |

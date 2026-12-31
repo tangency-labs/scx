@@ -36,6 +36,7 @@ use super::relied::{Claim, Relied};
 use super::{AskSize, Brep, Carried, Cx, FaceId, OffsetError, Section, Surface};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::line::nearest_on_segment_2d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -263,14 +264,7 @@ fn over(n: Point2, p: Point2) -> f64 {
 
 /// How far `p` is from the segment between `a` and `b`.
 fn apart(p: Point2, a: Point2, b: Point2) -> f64 {
-    let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let long = dx * dx + dy * dy;
-    let t = if long > 0.0 {
-        (((p.x - a.x) * dx + (p.y - a.y) * dy) / long).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    fmath::hypot(a.x + dx * t - p.x, a.y + dy * t - p.y)
+    p.distance(nearest_on_segment_2d(p, a, b).0)
 }
 
 struct Read<'a, 'b> {

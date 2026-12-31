@@ -16,7 +16,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_make::MakeError;
-use scx_make::loft::{Loft, LoftError, Section, loft};
+use scx_make::loft::{Loft, LoftError, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -72,7 +72,12 @@ fn four(b: Option<f64>) -> Vec<Section> {
 
 fn lofted(sections: &[Section]) -> Result<Brep, MakeError> {
     let doc = Document::default();
-    loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).map(|m| m.body)
+    loft(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .map(|m| m.body)
 }
 
 /// The volume of `body`, whose full check finds nothing.

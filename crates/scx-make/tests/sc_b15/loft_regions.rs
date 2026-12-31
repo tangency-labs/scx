@@ -10,7 +10,7 @@ use core::f64::consts::{PI, TAU};
 use scx_brep::op::PlainCx;
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
-    HoledSection, LoftError, LoftRefusal, MAX_HOLES, loft_capped_loops, pair_holes,
+    HoledSection, LoftError, LoftRefusal, LoftRules, MAX_HOLES, loft_capped_loops, pair_holes,
 };
 use scx_make::{MakeError, PatchSide};
 use scx_num::extent1d::Extent1d;
@@ -112,7 +112,13 @@ fn loft_regions_smooth_inner_and_outer_walls_together() {
     let secs = [ring(0.0, 20.0), ring(20.0, 10.0), ring(40.0, 20.0)];
     let back: Vec<HoledSection> = secs.iter().rev().cloned().collect();
     for secs in [secs.to_vec(), back] {
-        let m = loft_capped_loops(&paired_loops(&secs), 2, &mut PlainCx::new().cx(&doc())).unwrap();
+        let m = loft_capped_loops(
+            &paired_loops(&secs),
+            2,
+            LoftRules::as_saved(),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         solid(&m.body);
         close(volume(&m.body), 22400.0, 1e-9, "volume");
         assert_eq!(
@@ -145,7 +151,13 @@ fn loft_regions_match_holes_in_opposite_curve_orders_and_facing_planes() {
         vec![vec![0, 1], vec![1, 0]]
     );
     for secs in [vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]] {
-        let m = loft_capped_loops(&paired_loops(&secs), 1, &mut PlainCx::new().cx(&doc())).unwrap();
+        let m = loft_capped_loops(
+            &paired_loops(&secs),
+            1,
+            LoftRules::as_saved(),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
         solid(&m.body);
         close(volume(&m.body), (1600.0 - PI * 34.0) * 20.0, 1e-9, "volume");
         assert_eq!(m.faces.holes.len(), 2);
@@ -258,7 +270,12 @@ fn loft_regions_bound_segments_after_matching() {
         square(20.0),
         vec![split(-8.0, 2), split(8.0, 10_001)],
     );
-    match loft_capped_loops(&paired_loops(&[a, b]), 1, &mut PlainCx::new().cx(&doc())) {
+    match loft_capped_loops(
+        &paired_loops(&[a, b]),
+        1,
+        LoftRules::as_saved(),
+        &mut PlainCx::new().cx(&doc()),
+    ) {
         Err(MakeError::Loft(LoftError::Refused(r))) => {
             assert!(
                 matches!(

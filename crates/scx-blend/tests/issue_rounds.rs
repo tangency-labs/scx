@@ -14,7 +14,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_brep::{Brep, FaceId};
-use scx_make::loft::{Leave, LeaveRule, Loft, LoftEnd, loft};
+use scx_make::loft::{Leave, LeaveRule, Loft, LoftEnd, LoftRules, loft};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{acos, atan, cos, sin, tan};
 use scx_num::frame::Frame;
@@ -153,7 +153,7 @@ fn lofted_post(leave: [f64; 2]) -> Brep {
             strength: 1.0,
         })
     };
-    let how = Loft::new()
+    let how = Loft::new(LoftRules::as_saved())
         .with_ends(end(leave[0]), end(leave[1]))
         .with_leave_rule(LeaveRule::ControlPoints);
     let sections = [

@@ -34,7 +34,7 @@ mod end_cuts;
 mod face_face;
 mod films;
 pub(crate) mod flat_walls;
-mod hinged;
+pub(crate) mod hinged;
 mod imprint;
 mod joins;
 mod kept_patch;

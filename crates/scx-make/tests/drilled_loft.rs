@@ -23,7 +23,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Contacts, Finding, Scope};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Turn, revolve};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -70,7 +70,9 @@ fn leaning(wide: f64, lofted: bool, cx: &mut Cx<'_>) -> Brep {
             Section::new(at(0.0), oval(wide, DEEP)),
             Section::new(at(HEIGHT), oval(TOP, TOP)),
         ];
-        return loft(&sections, &Loft::new(), cx).unwrap().body;
+        return loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body;
     }
     let mm = Length::from_mm;
     cone(&at(0.0), [mm(wide), mm(TOP)], mm(HEIGHT), cx.doc)

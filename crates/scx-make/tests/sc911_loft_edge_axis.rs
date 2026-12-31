@@ -9,7 +9,7 @@ use scx_algo::geom::datum::Tolerances;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Document, EdgeShape};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Span, extrude};
 use scx_num::budget::Stop;
 use scx_num::frame::{Frame, Sense};
@@ -47,7 +47,9 @@ fn a_lofts_bottom_edges_on_the_plate_are_lines() {
             vec![Segment::circle(Point2::new(0.0, 0.0), 6.0, Sense::Forward)],
         ),
     ];
-    let lofted = loft(&sections, &Loft::new(), &mut cx).unwrap().body;
+    let lofted = loft(&sections, &Loft::new(LoftRules::as_saved()), &mut cx)
+        .unwrap()
+        .body;
     let tol = Tolerances::of_model(
         Resolution::DEFAULT,
         Length::from_mm(scx_num::tol::MODEL_SIZE_ESTIMATE),

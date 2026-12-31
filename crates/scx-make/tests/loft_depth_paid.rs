@@ -14,7 +14,7 @@ use std::sync::Arc;
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
 use scx_curve::Curve;
-use scx_make::loft::{Leaves, Loft, Section, loft, loft_sheet};
+use scx_make::loft::{Leaves, Loft, LoftRules, Section, loft, loft_sheet};
 use scx_make::{MakeError, PatchSide};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -118,7 +118,12 @@ fn paid(what: &str, made: &dyn Fn(&mut PlainCx) -> Result<usize, MakeError>) -> 
 fn the_place_and_the_depth_of_a_fold_are_paid_for() {
     let doc = Document::default();
     let run = |sections: &[Section], cx: &mut PlainCx| {
-        loft(sections, &Loft::new(), &mut cx.cx(&doc)).map(|m| m.body.faces().count())
+        loft(
+            sections,
+            &Loft::new(LoftRules::as_saved()),
+            &mut cx.cx(&doc),
+        )
+        .map(|m| m.body.faces().count())
     };
     let folded = [curled(0.0, -3.0), curled(10.0, 6.0)];
     let (got, _) = said(&|cx| run(&folded, cx), None);
@@ -185,8 +190,8 @@ fn a_wall_read_and_made_again_is_paid_for() {
     let doc = Document::default();
     let circle =
         |[r, z]: [f64; 2]| level(z, vec![Segment::circle(Point2::ORIGIN, r, Sense::Forward)]);
-    let run = |sections: &[Section], cx: &mut PlainCx| {
-        let made = loft(sections, &Loft::new(), &mut cx.cx(&doc))?;
+    let by = |sections: &[Section], rules: LoftRules, cx: &mut PlainCx| {
+        let made = loft(sections, &Loft::new(rules), &mut cx.cx(&doc))?;
         // (which wall it is shows in its rows across; and whether it is warned of)
         let rows = made.body.faces().filter_map(|f| match f.surface() {
             Surface::Nurbs(n) => Some(n.points().ncols()),
@@ -194,6 +199,8 @@ fn a_wall_read_and_made_again_is_paid_for() {
         });
         Ok(rows.sum::<usize>() * 10 + made.faces.warnings.len())
     };
+    let run = |sections: &[Section], cx: &mut PlainCx| by(sections, LoftRules::as_saved(), cx);
+    let new = |sections: &[Section], cx: &mut PlainCx| by(sections, LoftRules::for_new_loft(), cx);
     // Made again; kept, and warned of; refused for its rim.
     let squares = [square(0.0, 40.0), square(2.0, 10.0), square(40.0, 36.0)];
     let kept = [[20.0, 0.0], [18.0, 9.5], [10.0, 10.0]].map(circle);
@@ -209,4 +216,10 @@ fn a_wall_read_and_made_again_is_paid_for() {
     assert!(both > least + 97 * 96 / 64, "{both} {least}");
     let refused = paid("refused", &|cx| run(&tight, cx));
     assert!(refused > least + 97 * 96 / 64, "{refused} {least}");
+    // Spaced by points on the curves: those are paid for on top, 17 places on each of three circles,
+    // and where that wall is seen wrong it is made again from the same grant.
+    let curves = paid("spaced on the curves", &|cx| new(&plain, cx));
+    assert!(curves > least, "{curves} {least}");
+    let again = paid("spaced on the curves and made again", &|cx| new(&kept, cx));
+    assert!(again > curves, "{again} {curves}");
 }

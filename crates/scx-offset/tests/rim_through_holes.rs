@@ -13,7 +13,7 @@ use std::f64::consts::PI;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, NoClosure, delete_faces};
-use scx_make::loft::{Loft, Section as LoftSection, loft};
+use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -254,7 +254,7 @@ fn pocketed(second: f64, lips: bool) -> Brep {
         with_cx(|cx| {
             loft(
                 &[at_height(from, by[0]), at_height(to, by[1])],
-                &Loft::new(),
+                &Loft::new(LoftRules::as_saved()),
                 cx,
             )
             .unwrap()

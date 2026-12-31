@@ -751,7 +751,16 @@ struct Retruth {
 /// One wall-foot setting, stop by default (row `PF5612`, Brett D69 12-18): the pocket's rim
 /// chamfered 5.5 all round stops on its floor carried on under the sides, 19278.333333333
 /// (t_fillets `TRUTHS`), where the case's 19265.666666667 is the cut under (ruling d7).
+///
+/// A round stops square where its picked edge ends at a slight bend (Brett D166): 1298.08890281
+/// (t_fillets `TRUTHS`), where the case's 1306.8553268 ends on the walls past the bends.
 const RETRUTHED: &[Retruth] = &[
+    Retruth {
+        case: "fillets/43530-round-ending-at-a-slight-bend",
+        call: 2,
+        volume: 1_298.088_902_81,
+        row: "PF12988",
+    },
     Retruth {
         case: "fillets/4782-fillet-two-end-verticals-past-a-full-round",
         call: 3,
@@ -817,8 +826,8 @@ struct ResultTruth {
 /// 0.001760628 (midpoints, 2e5 steps).
 ///
 /// A round past a tighter corner is the ball rolled there (row `PF7558`): the cases' figures are
-/// the pin's volumes, whose patch in the corner is no ball's (docs/12
-/// `pin-tight-corner-not-a-ball`; t_fillets `TRUTHS`, with the integral).
+/// the pin's volumes, whose patch in the corner was no ball's until its #42251
+/// (t_fillets `TRUTHS`, with the integral).
 ///
 /// The two spline flares (row `PF7411`) state their volume as a range; the truth is the closed
 /// form in its middle, worked out again from the control points. With `t` the second zero of the

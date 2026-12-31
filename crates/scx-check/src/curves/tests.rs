@@ -21,7 +21,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Plane, Surface};
 
-use super::{Found, run, section::Sections};
+use super::{Found, passes_as_an_edge, run, section::Sections};
 use crate::{CheckError, ShapeOpen, Undecided};
 
 /// A side of a flat sheet: its curve in space and in the plane, and the interval of both.
@@ -203,4 +203,73 @@ fn an_ellipse_after_many_lines_is_open_without_its_unit() {
     );
     assert!(matches!(cut, Err(CheckError::Cancelled)));
     assert_eq!(budget.used(), 0);
+}
+
+/// A curve asked of alone, before an edge is written on it: the same tests on the same whole pieces. The
+/// half of a nose that comes to a radius of 0.00047 at its tip is no edge, however little of its one piece is
+/// asked for; cut off before the tip it is one, and so is the half of a nose whose tip has 0.0075. An arc is
+/// held to the resolution alone.
+#[test]
+fn a_curve_is_told_an_edge_by_the_checks_own_tests() {
+    let nose = |tip: f64| {
+        let (y, q) = (-0.5 * (4.0 + tip), 0.25 * (4.0 + tip));
+        let points = vec![
+            [0.0, -4.0, 1.0],
+            [4.0, y, 1.0],
+            [6.0, -q, 1.0],
+            [6.0, 0.0, 1.0],
+        ];
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(knots, points, None).unwrap()
+    };
+    let arc = |r: f64| {
+        let points = vec![[r, 0.0, 0.0], [r, r, 0.0], [0.0, r, 0.0]];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(
+            knots,
+            points,
+            Some(vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0]),
+        )
+        .unwrap()
+    };
+    let res = Document::default().resolution();
+    let ask = |c: NurbsCurve<3>, [a, b]: [f64; 2], budget: &mut Budget, stop: &Stop| {
+        passes_as_an_edge(&Arc::new(c), ext(a, b), res, budget, stop)
+    };
+    let part = |c: &NurbsCurve<3>| c.trimmed(ext(0.0, 0.3)).unwrap();
+    let sharp = nose(-3.9);
+    for (c, over, expected) in [
+        (sharp.clone(), [0.0, 1.0], false),
+        (sharp.reversed(), [-1.0, 0.0], false),
+        (sharp.clone(), [0.0, 0.3], false),
+        (part(&sharp), [0.0, 0.3], true),
+        (nose(-3.6), [0.0, 1.0], true),
+        (arc(1.0), [0.0, 1.0], true),
+        (arc(1e-4), [0.0, 1.0], true),
+        (arc(5e-6), [0.0, 1.0], false),
+    ] {
+        let mut budget = Budget::unlimited();
+        assert_eq!(
+            ask(c.clone(), over, &mut budget, &Stop::new()),
+            Ok(expected),
+            "{c:?}"
+        );
+        let used = budget.used();
+        assert!(used > 0);
+        assert_eq!(
+            ask(c.clone(), over, &mut Budget::new(used), &Stop::new()),
+            Ok(expected)
+        );
+        let short = ask(c.clone(), over, &mut Budget::new(used - 1), &Stop::new());
+        assert!(
+            matches!(short, Err(CheckError::Exhausted { .. })),
+            "{short:?} {c:?}"
+        );
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(
+            ask(c, over, &mut Budget::unlimited(), &stop),
+            Err(CheckError::Cancelled)
+        );
+    }
 }

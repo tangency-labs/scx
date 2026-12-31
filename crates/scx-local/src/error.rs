@@ -19,7 +19,7 @@ use scx_make::{EditableError, MakeError};
 use scx_num::error::ErrorKind;
 use scx_nurbs_surface::net_edit::NetEditError;
 use scx_nurbs_surface::offset_field::FieldError;
-use scx_surface::{OffsetError, SurfaceError};
+use scx_surface::{ApproximateError, OffsetError, ProceduralError, SurfaceError};
 
 use crate::cvs::{NetRefusal, NetUnsupported};
 use crate::delete::{DeleteRefusal, DeleteUnsupported};
@@ -229,22 +229,25 @@ impl LocalError {
     /// (a curve's or surface's [`Exhausted`](scx_num::budget::Exhausted), as a section's
     /// short charge is carried, row PF6291; a body query's, row PF6248, whose stop is
     /// [`ErrorKind::Cancelled`] too; a maker's of either, row PF9764; the clip of a prism's end,
-    /// row PF10840; a face's exact form's or image's, row PF11032); a Boolean's own kind for
-    /// [`LocalError::Boolean`].
+    /// row PF10840; the turn of parallel ends and the tangency of a moved face's edge, which keeps
+    /// the edge, row PF13173; a face's exact form's or image's, row PF11032). [`LocalError::Boolean`]
+    /// keeps the Boolean's own kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
-            Self::Unsupported(LocalCause::Move(MoveUnsupported::ClipBudget { .. })) => {
-                ErrorKind::Exhausted
-            }
-            Self::Unsupported(_) => ErrorKind::Unsupported,
-            Self::Defect(
+            Self::Unsupported(LocalCause::Move(
+                MoveUnsupported::ClipBudget { .. }
+                | MoveUnsupported::CarryExhausted
+                | MoveUnsupported::TangencyUndecided { .. },
+            ))
+            | Self::Defect(
                 LocalDefect::Curve(CurveError::Exhausted(_))
                 | LocalDefect::Surface(SurfaceError::Exhausted(_)),
             )
             | Self::RailProjectionExhausted(_)
             | Self::SeamProofExhausted(_) => ErrorKind::Exhausted,
+            Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(LocalDefect::Pcurves(e)) => match e.kind() {
                 spent @ (ErrorKind::Exhausted | ErrorKind::Cancelled) => spent,
                 _ => ErrorKind::Defect,
@@ -297,6 +300,7 @@ impl LocalError {
     /// `cause`, of continuing `face`'s surface past its sides: [`LocalDefect::Extension`]
     /// naming the face; a spent budget or a stop as itself.
     pub(crate) fn extension(face: FaceId, cause: SurfaceError) -> Self {
+        let cause = halt_of_fit(cause);
         match cause {
             SurfaceError::Stopped | SurfaceError::Exhausted(_) => cause.into(),
             cause => Self::Defect(LocalDefect::Extension { face, cause }),
@@ -433,9 +437,23 @@ impl From<CurveError> for LocalError {
     }
 }
 
+/// `e`, with the stop or the spent budget of a procedural surface's fit as the surface's own: both are the
+/// caller's, not a fault of the fit.
+fn halt_of_fit(e: SurfaceError) -> SurfaceError {
+    match e {
+        SurfaceError::Procedural(ProceduralError::Fit(ApproximateError::Stopped(_))) => {
+            SurfaceError::Stopped
+        }
+        SurfaceError::Procedural(ProceduralError::Fit(ApproximateError::Exhausted(spent))) => {
+            SurfaceError::Exhausted(spent)
+        }
+        e => e,
+    }
+}
+
 impl From<SurfaceError> for LocalError {
     fn from(e: SurfaceError) -> Self {
-        match e {
+        match halt_of_fit(e) {
             SurfaceError::Stopped => Self::Stopped,
             e => Self::Defect(LocalDefect::Surface(e)),
         }
@@ -681,7 +699,6 @@ impl fmt::Display for LocalDefect {
 impl fmt::Display for DomeUnsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Inward => f.write_str("a dome cut into the body is not made"),
             Self::EdgeCurve { .. } => {
                 f.write_str("an outline edge's curve has no exact NURBS form here")
             }
@@ -734,8 +751,8 @@ impl fmt::Display for MoveRefusal {
             Self::NoSolid { .. } => f.write_str("the move leaves no solid"),
             Self::Touches { .. } => f.write_str("the move would leave the body touching itself"),
             Self::PassesAsNet { .. } => f.write_str(
-                "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and reading \
-                 such a face as the analytic surface it is is turned off",
+                "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and a face \
+                 of the body it makes can't be put back on the NURBS surface it came from",
             ),
             Self::PassesThrough { .. } => {
                 f.write_str("the move would take a face through another face of the body")
@@ -743,6 +760,11 @@ impl fmt::Display for MoveRefusal {
             Self::PassesEnd { .. } => f.write_str(
                 "the move takes the face past the end of a wall beside it: a hole's floor, a shelf or \
                  a boss's foot or top; move it less far, or remove the hole, step or boss first",
+            ),
+            Self::PastRim { .. } => f.write_str(
+                "the move takes a hollow's floor past the whole of a flat wall beside it and out over the \
+                 face behind that wall, and the floor would grow past its outline there; move it less \
+                 far, make the hollow with its final depth, or delete its faces to fill it",
             ),
             Self::WebOver { .. } => f.write_str(
                 "two walls beside the moved face meet before they reach it, past the face they \
@@ -1308,6 +1330,7 @@ impl scx_brep::Located for LocalRefusal {
             Self::NoFace(c0) | Self::NoOuterLoop(c0) | Self::NothingToUntrim(c0) => c0.loci(),
             Self::NoEdge(c0) => c0.loci(),
             Self::NotAHole { face, .. } => face.loci(),
+            Self::Dome(c0) => c0.loci(),
             Self::Replace(c0) => c0.loci(),
             Self::Delete(c0) => c0.loci(),
             Self::Extend(c0) => c0.loci(),
@@ -1320,7 +1343,6 @@ impl scx_brep::Located for LocalRefusal {
             | Self::NoFaces
             | Self::EveryFace
             | Self::JoinAngle
-            | Self::Dome(..)
             | Self::Fans(..)
             | Self::EdgeEdit(..) => Vec::new(),
         }
@@ -1330,7 +1352,7 @@ impl scx_brep::Located for LocalRefusal {
 #[cfg(test)]
 mod tests {
     use scx_brep::Located;
-    use scx_num::budget::Exhausted;
+    use scx_num::budget::{Exhausted, Stopped};
     use scx_num::error::ErrorKind;
 
     use super::*;
@@ -1348,6 +1370,42 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Exhausted);
         let e = LocalError::extension(face, SurfaceError::Stopped);
         assert_eq!(e, LocalError::Stopped);
+    }
+
+    /// The same for a stop and a spent budget inside a procedural surface's fit; a fit that fails for its own
+    /// reason is a defect.
+    #[test]
+    fn a_fits_stop_and_spent_budget_are_the_callers() {
+        let fit = |e| SurfaceError::Procedural(ProceduralError::Fit(e));
+        let face = FaceId::from_raw(4);
+        let both = |e: ApproximateError| {
+            [
+                LocalError::from(fit(e)),
+                LocalError::extension(face, fit(e)),
+            ]
+        };
+        for e in both(ApproximateError::Stopped(Stopped)) {
+            assert_eq!(e, LocalError::Stopped);
+        }
+        let spent = Exhausted { limit: 7 };
+        for e in both(ApproximateError::Exhausted(spent)) {
+            let own = LocalDefect::Surface(SurfaceError::Exhausted(spent));
+            assert_eq!(e, LocalError::Defect(own));
+            assert_eq!(e.kind(), ErrorKind::Exhausted);
+        }
+        for e in both(ApproximateError::RunsIn) {
+            assert_eq!(e.kind(), ErrorKind::Defect, "{e:?}");
+        }
+    }
+
+    /// The refusal of a net that does not go back comes with geometry promotion on too, so it speaks of the
+    /// net and not of a setting.
+    #[test]
+    fn a_net_that_does_not_go_back_is_named_as_the_reason() {
+        let faces = vec![FaceId::from_raw(4)];
+        let says = MoveRefusal::PassesAsNet { faces }.to_string();
+        let of_the_net = says.contains("can't be put back on the NURBS surface it came from");
+        assert!(of_the_net && !says.contains("turned off"), "{says}");
     }
 
     /// A maker's stop and a full table keep their kinds in a local defect; its own fault is one.

@@ -11,7 +11,7 @@
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Leave, Loft, LoftEnd, Section, loft};
+use scx_make::loft::{Leave, Loft, LoftEnd, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -59,8 +59,11 @@ fn a_loft_moved_whole_keeps_its_volume_and_area() {
     };
     let mut failures = Vec::new();
     for (name, how) in [
-        ("plain", Loft::new()),
-        ("leaving", Loft::new().with_ends(leave(1.2), leave(1.0))),
+        ("plain", Loft::new(LoftRules::as_saved())),
+        (
+            "leaving",
+            Loft::new(LoftRules::as_saved()).with_ends(leave(1.2), leave(1.0)),
+        ),
     ] {
         let mut base: Option<[f64; 2]> = None;
         for [x, y, z] in [

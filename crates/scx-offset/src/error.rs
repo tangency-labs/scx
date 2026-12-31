@@ -21,7 +21,10 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_ssi::SsiError;
 use scx_surface::blend::{Section, Size};
-use scx_surface::{Definition, OffsetError as SurfaceOffsetError, Surface};
+use scx_surface::{
+    ApproximateError, Definition, OffsetError as SurfaceOffsetError, ProceduralError,
+    RevolvedError, ScrewedError, Surface,
+};
 
 use crate::sheets::OffsetSheetsError;
 
@@ -126,6 +129,32 @@ impl OffsetSurfaceError {
             Self::Stopped => "offset_surface_stopped",
             Self::Surface(_) => "offset_surface_failed",
         }
+    }
+}
+
+impl OffsetSurfaceError {
+    /// The stop, or the caller's budget spent, as the operation's own error. `None` for a refusal of the offset
+    /// itself: a fit past its aim and a check past its own halvings are such, though their kind is
+    /// [`ErrorKind::Exhausted`] too.
+    pub(crate) const fn halt(&self) -> Option<OffsetError> {
+        match self {
+            Self::Surface(SurfaceOffsetError::Definition(e)) => halt_of_definition(e),
+            Self::Surface(
+                SurfaceOffsetError::Revolved(RevolvedError::Exhausted)
+                | SurfaceOffsetError::Screwed(ScrewedError::Exhausted),
+            ) => Some(OffsetError::Exhausted),
+            e if matches!(e.kind(), ErrorKind::Cancelled) => Some(OffsetError::Stopped),
+            _ => None,
+        }
+    }
+}
+
+/// [`OffsetSurfaceError::halt`] of an offset by its definition.
+pub(crate) const fn halt_of_definition(e: &ProceduralError) -> Option<OffsetError> {
+    match e {
+        ProceduralError::Fit(ApproximateError::Exhausted(_)) => Some(OffsetError::Exhausted),
+        e if matches!(e.kind(), ErrorKind::Cancelled) => Some(OffsetError::Stopped),
+        _ => None,
     }
 }
 
@@ -568,6 +597,14 @@ pub enum BlendWhy {
     /// The round or chamfer round a boss's foot would be left hanging over the edge of the moved
     /// face or of a round that follows it (the pin's `hanging_feet`, row `PF10364`).
     Hanging,
+    /// Two rounds that run into each other in an S, with both their flats or both of them asked, would
+    /// have to shift sideways, and nothing says which of the two holds its place (#3771).
+    WhichHolds,
+    /// The round runs into the next one in an S, and would roll past the end of that one (#3771).
+    PastEnd,
+    /// The round runs into the next one in an S, and the body stands so far from the origin that rounding hides
+    /// whether a wall as high as the resolution opens between them (#3771).
+    InDoubt,
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
@@ -689,9 +726,6 @@ pub enum ShellWhy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SharedWhy {
-    /// No two of the faces run on smoothly into each other through the edge, so none of them is
-    /// the floor the others stand on, and their number is odd, so they do not pair into bends either.
-    NoneRunsOn,
     /// No two of an even number of faces run on, and the two ways to pair neighbours into bends have
     /// the same sum of angles, within half a degree: neither is taken.
     PairsAlike,
@@ -710,9 +744,6 @@ impl SharedWhy {
     #[must_use]
     pub const fn words(&self) -> &'static str {
         match self {
-            Self::NoneRunsOn => {
-                "an odd number of faces meet in an edge and no two of them run on through it"
-            }
             Self::PairsAlike => {
                 "faces that meet in an edge pair into bends in two ways, and the angles of both add up to the same"
             }
@@ -805,6 +836,9 @@ pub enum SheetWhy {
         /// The face.
         face: FaceId,
     },
+    /// The side of the sheet the point of [`Thicken::Toward`](crate::Thicken::Toward) lies on is not read: the
+    /// nearest point of a face or edge is not found.
+    Side(scx_bodyq::BodyqUnsupported),
 }
 
 /// A stage the shell or thicken builds through refused what it was given: the
@@ -1591,6 +1625,9 @@ impl scx_brep::Located for BlendWhy {
             | Self::OtherPatch
             | Self::Chain
             | Self::WhichEdge
+            | Self::WhichHolds
+            | Self::PastEnd
+            | Self::InDoubt
             | Self::Supports
             | Self::Size
             | Self::NoEdge
@@ -1695,6 +1732,7 @@ impl scx_brep::Located for SheetWhy {
             | Self::Wall { edge } => edge.loci(),
             Self::FacingApart { faces } => faces.loci(),
             Self::Corner { vertex } => vertex.loci(),
+            Self::Side(why) => why.loci(),
             Self::Faces { .. } | Self::Pieces { .. } => Vec::new(),
         }
     }

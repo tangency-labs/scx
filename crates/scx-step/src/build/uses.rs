@@ -17,7 +17,7 @@ use scx_p21::{Exchange, P21Error, Param};
 use super::{MAX_BOUNDS, Result};
 use crate::FacePlan;
 use crate::import::BuildError;
-use crate::skeleton::Loop;
+use crate::skeleton::{Loop, flat};
 
 /// How often a body may have each use the file lists, all its faces together: twice what the two
 /// sides of every loop take.
@@ -154,6 +154,7 @@ fn bounds(ex: &Exchange, face: u64) -> &[Param] {
         .and_then(|f| {
             f.record("ADVANCED_FACE")
                 .or_else(|| f.record("FACE_SURFACE"))
+                .or_else(|| flat(f, |i| ex.get(i)))
         })
         .and_then(|p| p.get(1)?.as_list())
         .unwrap_or_default()

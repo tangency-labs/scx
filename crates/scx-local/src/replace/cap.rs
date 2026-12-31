@@ -815,8 +815,7 @@ fn side_on(
 ) -> Result<Option<f64>, LocalError> {
     for t in SAMPLES {
         let d = s
-            .invert(from.lerp(to, t), None, None, budget, stop)
-            .map_err(LocalDefect::Surface)?
+            .invert(from.lerp(to, t), None, None, budget, stop)?
             .foot()
             .distance;
         // NaN is past `tol` too: never taken as on the face.
@@ -1318,5 +1317,26 @@ mod tests {
         let plane = Surface::Plane(Plane::new(frame));
         let flat = side_on(&plane, from, to, tol, &mut budget, &stop).unwrap();
         assert!(flat.is_some_and(|d| d <= 1.0e-15), "{flat:?}");
+    }
+
+    /// A probe that is stopped is the caller's stop, and one that runs out of budget a spent budget: neither
+    /// is a fault of the surface.
+    #[test]
+    fn a_side_stopped_or_out_of_budget_at_a_probe_says_so() {
+        let surface = quintic_extrusion();
+        let (from, to) = (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0));
+        let ask = |budget: u64, stop: &Stop| {
+            let budget = &mut Budget::new(budget);
+            side_on(&surface, from, to, 1.0e-3, budget, stop)
+        };
+        let (clear, set) = (Stop::new(), Stop::new());
+        set.set();
+        assert_eq!(ask(u64::MAX, &set), Err(LocalError::Stopped));
+        let spent = ask(0, &clear).unwrap_err();
+        assert_eq!(
+            spent.kind(),
+            scx_base::error::ErrorKind::Exhausted,
+            "{spent:?}"
+        );
     }
 }

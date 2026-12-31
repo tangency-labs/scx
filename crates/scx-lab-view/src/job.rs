@@ -1001,12 +1001,37 @@ impl CheckSlot {
 
     /// `from` answered check `seq` at `scope` (a report or its failure): whether it was the
     /// one awaited, then no longer awaited.
+    #[must_use]
     pub fn answered(&mut self, seq: u64, scope: Scope, from: CheckOwner) -> bool {
         let is = self.0 == Some((seq, scope, from));
         if is {
             self.0 = None;
         }
         is
+    }
+
+    /// A build can return its Feature report in the same poll as the body,
+    /// before the page asks for it. Never rearm a cancelled or superseded check.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn shown(&mut self, seq: u64, newest: Option<u64>) -> bool {
+        if newest != Some(seq) || self.pending().is_some() {
+            return false;
+        }
+        self.ask(seq, Scope::Feature, CheckOwner::Build);
+        true
+    }
+
+    /// Only the awaited report may reach the page, once, with its own body.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn report(&mut self, from: CheckOwner, c: crate::wire::Checked) -> Option<Done> {
+        self.answered(c.seq, c.scope, from).then(|| Done::Checked {
+            seq: c.seq,
+            scope: c.scope,
+            report: Box::new(c.report),
+            body: Some(crate::pin::ScxBody::carried(c.body)),
+            timing: c.timing,
+            key: c.key,
+        })
     }
 
     /// The check worker failed, numbered `failure` or its own failure (`None`): the check it
@@ -1292,8 +1317,9 @@ pub(crate) mod web {
         /// The last request whose Feature report came from its build worker: its check is
         /// not asked again.
         reported: u64,
-        /// The newest build started: an older one's report is not waited for.
-        newest: u64,
+        /// The newest build still eligible to report. An edit cancels the
+        /// report even while its replacement is queued behind this build.
+        newest: Option<u64>,
         /// The check worker, for the Full button (it builds for itself) and a Feature check
         /// whose build worker is gone: a newer edit ends it while it checks.
         checker: Worker,
@@ -1317,7 +1343,7 @@ pub(crate) mod web {
                 checker: Worker::new(&wake),
                 reporting: Vec::new(),
                 reported: 0,
-                newest: 0,
+                newest: None,
                 busy: super::CheckSlot::default(),
                 out: Vec::new(),
                 wake,
@@ -1339,7 +1365,7 @@ pub(crate) mod web {
         }
 
         pub(super) fn start(&mut self, req: Request) {
-            self.newest = self.newest.max(req.seq);
+            self.newest = self.newest.max(Some(req.seq));
             match load(&req.source, &req.point) {
                 Err(e) => {
                     let why = match (e.line, e.column) {
@@ -1426,6 +1452,7 @@ pub(crate) mod web {
         /// Ends a running check: a worker cannot be interrupted, so it is terminated and the
         /// next check starts a new one. An ask still held for loading is simply dropped.
         pub(super) fn cancel_check(&mut self) {
+            self.newest = None;
             self.drop_asked();
             // a build worker's report is a check too: ended, a fresh worker in its place
             for (_, w, _) in std::mem::take(&mut self.reporting) {
@@ -1461,16 +1488,16 @@ pub(crate) mod web {
         }
 
         pub(super) fn check(&mut self, req: Request, scope: Scope) {
-            // the build's own worker reports on its build at Feature: nothing more to ask
-            if scope == Scope::Feature
-                && (self.reported == req.seq
-                    || self.reporting.iter().any(|(s, _, _)| *s == req.seq))
-            {
-                self.drop_asked();
-                if self.reported != req.seq {
-                    self.busy.ask(req.seq, scope, CheckOwner::Build);
+            // The body already registered its Feature check, which may even
+            // have finished in the poll that delivered the body.
+            if scope == Scope::Feature {
+                if self.reported == req.seq {
+                    self.drop_asked();
+                    return;
                 }
-                return;
+                if self.busy.pending() == Some((req.seq, scope, CheckOwner::Build)) {
+                    return;
+                }
             }
             self.cancel_check();
             self.busy.ask(req.seq, scope, CheckOwner::Checker);
@@ -1519,11 +1546,10 @@ pub(crate) mod web {
                     })));
                     // the worker goes on to report on its build (lab-one-build-1); an older
                     // value's report is not wanted: its worker is ended
-                    if n < self.newest {
-                        self.spares.replace(b.worker);
-                    } else {
-                        // its report may have come with the body
+                    if self.busy.shown(n, self.newest) {
                         self.reporting.push((n, b.worker, got.collect()));
+                    } else {
+                        self.spares.replace(b.worker);
                     }
                     return false;
                 }
@@ -1548,18 +1574,17 @@ pub(crate) mod web {
                 for t in std::mem::take(held).into_iter().chain(got) {
                     let (_, t) = untimed(&t);
                     if let Some(c) = checked_of(t) {
-                        self.busy.answered(c.seq, c.scope, CheckOwner::Build);
-                        self.reported = c.seq;
-                        self.out.push(Done::Checked {
-                            seq: c.seq,
-                            scope: c.scope,
-                            report: Box::new(c.report),
-                            body: Some(crate::pin::ScxBody::carried(c.body)),
-                            timing: c.timing,
-                            key: c.key,
-                        });
+                        if c.seq != seq {
+                            continue;
+                        }
+                        let Some(report) = self.busy.report(CheckOwner::Build, c) else {
+                            continue;
+                        };
+                        self.out.push(report);
                         done = Some(Ok(()));
-                    } else if let Some((n, why)) = failed_of(t) {
+                    } else if let Some((n, why)) = failed_of(t)
+                        && n.is_none_or(|s| s == seq)
+                    {
                         retire |= n.is_none();
                         if done.is_none() {
                             done = Some(Err(why));
@@ -1570,14 +1595,17 @@ pub(crate) mod web {
                     let (_, w, _) = self.reporting.swap_remove(i);
                     // the build's Feature result is in, a report or a failure: a Feature
                     // check asked later (or already) takes it, never building again
-                    self.reported = seq;
-                    if let Err(why) = d {
-                        self.busy.answered(seq, Scope::Feature, CheckOwner::Build);
-                        self.out.push(Done::Failed {
-                            seq,
-                            scope: Scope::Feature,
-                            why,
-                        });
+                    match d {
+                        Ok(()) => self.reported = seq,
+                        Err(why) if self.busy.answered(seq, Scope::Feature, CheckOwner::Build) => {
+                            self.reported = seq;
+                            self.out.push(Done::Failed {
+                                seq,
+                                scope: Scope::Feature,
+                                why,
+                            });
+                        }
+                        Err(_) => {}
                     }
                     if retire {
                         self.spares.replace(w);
@@ -1611,19 +1639,10 @@ pub(crate) mod web {
                     self.checker_fault(seq, &why);
                     continue;
                 }
-                if let Some(c) = checked_of(t) {
-                    let (seq, scope) = (c.seq, c.scope);
-                    // the active scope stays with the number: a stale scope's report never
-                    // clears the pending one (t2 1218zzFB)
-                    self.busy.answered(seq, scope, CheckOwner::Checker);
-                    self.out.push(Done::Checked {
-                        seq,
-                        scope,
-                        report: Box::new(c.report),
-                        body: Some(crate::pin::ScxBody::carried(c.body)),
-                        timing: c.timing,
-                        key: c.key,
-                    });
+                if let Some(c) = checked_of(t)
+                    && let Some(report) = self.busy.report(CheckOwner::Checker, c)
+                {
+                    self.out.push(report);
                 }
             }
             std::mem::take(&mut self.out)
@@ -1836,6 +1855,64 @@ mod tests {
         spares.replace(a);
         assert_eq!(spares.starts.failed, 1);
         assert!(spares.idle.is_empty());
+    }
+
+    #[test]
+    fn only_the_current_bodys_report_reaches_the_page_once() {
+        use super::{CheckOwner, CheckSlot, Done, Scope};
+        use crate::wire::checked_of;
+
+        let report = |seq: u64, scope: &str| {
+            checked_of(&format!(
+                "report\t{seq}\t{scope}\tsample\nbody\tbody{seq}\n"
+            ))
+            .expect("worker report")
+        };
+        let mut slot = CheckSlot::default();
+        // A drag queued a replacement, but the old body can still be displayed.
+        assert!(!slot.shown(1, None));
+        assert!(!slot.shown(1, Some(2)));
+        assert!(
+            slot.report(CheckOwner::Build, report(1, "feature"))
+                .is_none()
+        );
+        // The current body and its report arrived together.
+        assert!(slot.shown(2, Some(2)));
+        assert!(
+            slot.report(CheckOwner::Build, report(2, "feature"))
+                .is_some()
+        );
+        for (owner, other) in [
+            (CheckOwner::Build, CheckOwner::Checker),
+            (CheckOwner::Checker, CheckOwner::Build),
+        ] {
+            slot.ask(1, Scope::Feature, owner);
+            slot.ask(2, Scope::Feature, owner);
+            assert!(!slot.shown(1, Some(1)));
+            assert!(slot.report(owner, report(1, "feature")).is_none());
+            assert!(slot.report(owner, report(2, "full")).is_none());
+            assert!(slot.report(other, report(2, "feature")).is_none());
+            assert_eq!(slot.pending(), Some((2, Scope::Feature, owner)));
+            assert!(matches!(
+                slot.report(owner, report(2, "feature")),
+                Some(Done::Checked {
+                    seq: 2,
+                    body: Some(crate::pin::ScxBody::Record(body)),
+                    ..
+                }) if body.as_ref() == "body2"
+            ));
+            assert!(slot.report(owner, report(1, "feature")).is_none());
+            assert!(slot.report(owner, report(2, "feature")).is_none());
+        }
+        slot.ask(2, Scope::Full, CheckOwner::Checker);
+        assert!(
+            slot.report(CheckOwner::Checker, report(2, "feature"))
+                .is_none()
+        );
+        assert!(
+            slot.report(CheckOwner::Checker, report(2, "full"))
+                .is_some()
+        );
     }
 
     /// The page's checks as its poll meets them (t2 1221zzMJ): the build worker reports on

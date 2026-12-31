@@ -46,9 +46,9 @@
 14775-shell-box-with-vertical-edges-chamfered-2-inward-4-5#3 built - pin=built -
 15407-chamfer-notch-upright-edge-and-top-edges-of-an-l-plate-d0-5#3 built truth pin=built -
 15487-fillet-pocket-floor-edges-past-the-corner-round-r3#5 built - pin=built -
-15487-fillet-pocket-floor-edges-past-the-corner-round-r3#8 built truth pin=built - differs=1e-4
+15487-fillet-pocket-floor-edges-past-the-corner-round-r3#8 built truth pin=built -
 15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate#5 built - pin=built -
-15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate#8 built truth pin=built - differs=1e-4
+15487-fillet-pocket-floor-loop-past-the-corner-round-r8-in-a-plate#8 built truth pin=built -
 16352-shell-closed-box-with-all-twelve-edges-rounded-r3-wall-2#3 built - pin=built -
 16352-shell-open-top-box-with-all-twelve-edges-rounded-r3-wall-2#3 built - pin=built -
 16404-fillet-foot-circle-of-a-boss-on-a-round-base-r2#5 built truth pin=built -
@@ -58,7 +58,7 @@
 16936-fillet-groove-rounds-after-hip-rounds-on-a-tapered-decagon-r1#5 built - pin=built -
 16936-fillet-groove-rounds-after-hip-rounds-on-a-tapered-decagon-r1#10 failed - pin=refused blend_corner_solve
 16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5#7 built sampled pin=built owed=SideFaceTurn
-16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5#10 unsupported - pin=refused BL7n: geom_rib_needs_general
+16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5#10 unsupported - pin=built BL7n: geom_rib_needs_general
 17130-shell-slot-wall-chamfer-consumed-by-a-2-mm-inward-shell#3 built - pin=built -
 17130-shell-slot-wall-chamfer-consumed-with-the-side-open#3 built - pin=built -
 17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2#5 built sampled pin=built owed=EndBallGrown
@@ -140,7 +140,7 @@
 20516-fillet-corner-of-a-plate-with-r-equal-to-its-thickness-r1-5#3 built truth pin=built -
 20516-fillet-edge-and-crease-of-a-shallow-bend-r1-5#3 refused - pin=refused blend_corner_solve
 20516-fillet-edge-beside-a-boss-foot-round-r2#5 built - pin=built -
-20516-fillet-edge-beside-a-boss-foot-round-r2#8 refused - pin=refused blend_too_large
+20516-fillet-edge-beside-a-boss-foot-round-r2#8 refused - pin=built blend_too_large
 20516-fillet-inner-corners-of-a-flat-between-two-round-ends-r0-65#3 built truth pin=built -
 20516-fillet-lip-of-a-slit-ring-r2-5#7 built truth pin=built -
 20516-fillet-rib-end-edges-after-the-rib-sides-r0-5#5 built - pin=built -
@@ -169,7 +169,7 @@
 24200-fillet-boss-round-5e-5-short-of-the-floor-round-r1#7 built sampled pin=built owed=RailBand
 24200-fillet-boss-round-overlapping-the-floor-round-by-3e-5-r1#7 built sampled pin=built owed=RailMeetings
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2#6 built - pin=built -
-24318-fillet-step-and-round-chain-on-a-leaning-side-r2#9 setback - pin=refused NotPlanar
+24318-fillet-step-and-round-chain-on-a-leaning-side-r2#9 setback - pin=built NotPlanar
 24512-fillet-ear-nose-chain-runs-into-a-ring-rim-past-a-sloped-cone-r2#7 setback - pin=refused NotPlanar
 24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9 built sampled pin=built owed=EndBallGrown
 24642-shell-of-a-stadium-base-with-only-the-rim-round-r2#9 built - pin=built -

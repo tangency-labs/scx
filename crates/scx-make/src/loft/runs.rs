@@ -124,7 +124,7 @@ pub fn section_runs(
     closed: bool,
     gap: f64,
 ) -> Result<Vec<Vec<SectionRun>>, LoftError> {
-    section_runs_by(sections, closed, gap, LoftRules::new())
+    section_runs_by(sections, closed, gap, LoftRules::as_saved())
 }
 
 /// [`section_runs`] by `rules`, whose [`LoftRules::steady_halves`] says which run of an open section
@@ -139,6 +139,7 @@ pub fn section_runs_by(
     gap: f64,
     rules: LoftRules,
 ) -> Result<Vec<Vec<SectionRun>>, LoftError> {
+    rules.check()?;
     let sections = sections
         .iter()
         .map(|s| {

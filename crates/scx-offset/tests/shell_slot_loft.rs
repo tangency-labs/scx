@@ -27,7 +27,7 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
-use scx_make::loft::{Loft, Section, loft, loft_piecewise};
+use scx_make::loft::{Loft, LoftRules, Section, loft, loft_piecewise};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -127,9 +127,9 @@ fn slot_to_circle_as(joined: Option<bool>) -> Brep {
     }
     with_cx(|cx| {
         if joined == Some(false) {
-            loft_piecewise(&[bottom, top], cx)
+            loft_piecewise(&[bottom, top], LoftRules::as_saved(), cx)
         } else {
-            loft(&[bottom, top], &Loft::new(), cx)
+            loft(&[bottom, top], &Loft::new(LoftRules::as_saved()), cx)
         }
     })
     .unwrap()

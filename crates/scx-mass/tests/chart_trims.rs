@@ -2,7 +2,8 @@
 //! A round bar whose wall is the cylinder's own net, closed round it, in the cylinder's uv; the
 //! wall's trims are 3-D curves read through the cylinder's chart ([`OnChart`]). The trims along
 //! the net's cut pass it by a rounding, any number of times: the volume's enclosure has an end
-//! there, holds the closed form, and the sign is told.
+//! there, holds the closed form, and the sign is told. The same goes for the cylinder itself, whose
+//! seam is a line of it as well.
 
 #![allow(
     missing_docs,
@@ -20,6 +21,7 @@ use scx_mass::{Settle, Sign, enclose_volume, volume_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -60,8 +62,9 @@ fn rational([a, b]: [Point3; 2], _: Vec3) -> NurbsCurve<3> {
     NurbsCurve::new(knots, points.to_vec(), Some(weights)).unwrap()
 }
 
-/// The testkit's bar of `seed`, and its volume `pi r^2 h`.
-fn bar(along: Along, seed: u64) -> (Brep, f64) {
+/// The testkit's bar of `seed`, its wall the net or the cylinder that it was, and its volume
+/// `pi r^2 h`.
+fn bar(along: Along, seed: u64, net: bool) -> (Brep, f64) {
     let doc = Document::default();
     let b = generate(Kind::Cylinder, seed, 1).unwrap().draft;
     let b = b.finish(&doc).unwrap().0;
@@ -80,9 +83,11 @@ fn bar(along: Along, seed: u64) -> (Brep, f64) {
         )
         .unwrap();
         exact = PI * r * r * (uv.y_max() - uv.y_min());
-        let net = f.surface().to_nurbs_about(&over, &over, 1e-9).unwrap();
         let rec = d.face_mut(f.id()).unwrap();
-        rec.surface = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()));
+        if net {
+            let net = f.surface().to_nurbs_about(&over, &over, 1e-9).unwrap();
+            rec.surface = Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()));
+        }
         for (lp, rl) in f.loops().zip(&mut rec.loops) {
             for (u, ru) in lp.uses().zip(&mut rl.uses) {
                 let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
@@ -127,7 +132,7 @@ fn a_trim_through_the_chart_along_a_net_s_cut_has_a_bound() {
         ("rational", rational),
     ];
     for (seed, (name, along)) in [0, 1, 2].into_iter().flat_map(|s| kinds.map(|k| (s, k))) {
-        let ((b, exact), stop) = (bar(along, seed), Stop::new());
+        let ((b, exact), stop) = (bar(along, seed, true), Stop::new());
         let width = if seed == 2 { 0.1 } else { 1e-6 };
         let v = enclose_volume(&b, width, &mut Budget::new(3_000_000), &stop).unwrap();
         assert_eq!(v.settle, Settle::Reached, "{seed}, {name}: {v:?}");
@@ -152,6 +157,88 @@ fn a_trim_through_the_chart_along_a_net_s_cut_has_a_bound() {
             set.set();
             let mut whole = Budget::unlimited();
             assert!(volume_sign(&b, s.id(), &mut Scratch::new(), &mut whole, &set).is_err());
+        }
+    }
+}
+
+/// `b` turned about an axis askew.
+fn leaning(b: &Brep, angle: f64) -> Brep {
+    let (doc, axis) = (Document::default(), Vec3::new(1.0, -2.0, 0.5));
+    let mut d = b.edit();
+    d.transform(
+        &Affine::rotation(Point3::ORIGIN, axis, angle).unwrap(),
+        &doc,
+    )
+    .unwrap();
+    d.finish(&doc).unwrap().0
+}
+
+/// On the cylinder a cell under such a trim takes in no volume, and its enclosure was as wide as the
+/// cell is long however short it was (#3629): where the axis leans, the products of the two ways along
+/// it are each read alone. The seam of bar 0 is on a line of the cylinder. That of bar 1 is beside
+/// one, and was enclosed as it is.
+#[test]
+fn a_trim_through_the_chart_along_a_cylinder_s_seam_encloses_nothing() {
+    let kinds = [
+        ("in the plane", in_the_plane as Along),
+        ("about the plane", about_the_plane),
+        ("rational", rational),
+    ];
+    for (name, along) in kinds {
+        for (seed, angle) in [(0, 0.0), (0, 0.3), (0, 1.1), (0, 2.5), (1, 1.1)] {
+            let ((b, exact), stop) = (bar(along, seed, false), Stop::new());
+            let b = leaning(&b, angle);
+            let what = format!("{seed}, {name}, {angle}");
+            let mut budget = Budget::new(3_000_000);
+            let v = enclose_volume(&b, 1e-3 * exact, &mut budget, &stop).unwrap();
+            assert_eq!(v.settle, Settle::Reached, "{what}: {v:?}");
+            assert!(v.holds(exact), "{what}: {v:?} misses {exact}");
+            // The work is told: a unit less ends it.
+            let mut short = Budget::new(budget.used() - 1);
+            assert!(enclose_volume(&b, 1e-3 * exact, &mut short, &stop).is_err());
+        }
+    }
+}
+
+/// Off that line and back to it by a billionth, and by a millionth to both sides in turn.
+fn beside_the_plane<const FAR: bool>(ends: [Point3; 2], round: Vec3) -> NurbsCurve<3> {
+    let n = if FAR { 24 } else { 7 };
+    let off = move |i: usize| match (FAR, i % 4) {
+        _ if i == 0 || i == n => 0.0,
+        (false, _) => 1e-9,
+        (true, 1) => 1e-6,
+        (true, 3) => -1e-6,
+        (true, _) => 0.0,
+    };
+    spans(ends, |i| round * off(i), n)
+}
+
+/// A seam that is not the line itself: the cells under it take in a little, once each way round the
+/// wall, and the factors may not call that nothing. What one use takes in the other gives back.
+#[test]
+fn a_seam_beside_a_cylinder_s_line_is_enclosed_with_what_it_takes_in() {
+    for (name, along) in [
+        ("a billionth", beside_the_plane::<false> as Along),
+        ("a millionth", beside_the_plane::<true>),
+    ] {
+        for angle in [0.0, 1.1, 2.5] {
+            let ((b, exact), stop) = (bar(along, 0, false), Stop::new());
+            let b = leaning(&b, angle);
+            let what = format!("{name}, {angle}");
+            let mut budget = Budget::new(3_000_000);
+            let v = enclose_volume(&b, 1e-4 * exact, &mut budget, &stop).unwrap();
+            assert_eq!(v.settle, Settle::Reached, "{what}: {v:?}");
+            assert!(v.holds(exact), "{what}: {v:?} misses {exact}");
+            for s in b.shells() {
+                let mut budget = Budget::new(3_000_000);
+                let sign = volume_sign(&b, s.id(), &mut Scratch::new(), &mut budget, &stop);
+                let want = if s.region().is_solid() {
+                    Sign::Positive
+                } else {
+                    Sign::Negative
+                };
+                assert_eq!(sign.unwrap(), want, "{what}");
+            }
         }
     }
 }

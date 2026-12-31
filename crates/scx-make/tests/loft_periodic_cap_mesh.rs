@@ -9,7 +9,7 @@
 
 use scx_brep::Document;
 use scx_brep::op::{PlainCx, Scratch};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -54,9 +54,13 @@ fn sections() -> Vec<Section> {
 fn a_loft_of_periodic_sections_meshes_with_its_caps() {
     let doc = Document::default();
     let secs = sections();
-    let body = loft(&secs, &Loft::new(), &mut PlainCx::new().cx(&doc))
-        .unwrap()
-        .body;
+    let body = loft(
+        &secs,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let (mut s, mut budget, stop) = (Scratch::new(), Budget::unlimited(), Stop::new());
     let acc = RelAccuracy::new(1e-9).unwrap();
     let v = volume(&body, acc, &mut s, &mut budget, &stop)

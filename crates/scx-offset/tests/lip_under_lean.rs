@@ -128,6 +128,35 @@ impl Lip {
         ]
     }
 
+    /// The volume with the lip kept and the wall whole up to its top: what the wall's inset and the opening's line
+    /// have between them, from the lip's top moved in to the lip's top, stays solid too. So it does behind the end
+    /// blocks' fronts, up to the sides they have beside the opening, over the lip's top.
+    fn whole(self, t: f64) -> f64 {
+        let wide = LIP + 10.0 * self.taper;
+        // the width of that at the lip's top, and `t` under it
+        let (a, b) = (t - wide, t - wide + self.s * t);
+        let area = if b >= 0.0 {
+            0.5 * t * (a + b)
+        } else if a > 0.0 {
+            0.5 * a * a / -self.s
+        } else {
+            0.0
+        };
+        // over the lip, `over` high to the cavity's far end, `a` wide at its foot and `s` less for each unit up
+        let over = self.top - FOOT - t;
+        let c = a - self.s * over;
+        let beside = if a >= 0.0 && c >= 0.0 {
+            0.5 * over * (a + c)
+        } else if c > 0.0 {
+            0.5 * c * c / -self.s
+        } else if a > 0.0 {
+            0.5 * a * a / self.s
+        } else {
+            0.0
+        };
+        self.left(t)[0] + (20.0 + 2.0 * t) * area + 2.0 * t * beside
+    }
+
     /// The slope at which the wall's inset meets the opening just at the cavity's far end.
     fn limit(self, t: f64) -> f64 {
         (t - LIP) / (self.top - FOOT - t)
@@ -255,45 +284,40 @@ fn near(a: f64, b: f64, what: &str) {
     );
 }
 
-/// The lip is kept, and what is said is `thinnest` and `largest`.
-fn kept(p: Lip, t: f64, way: Way, thinnest: f64, largest: f64) {
+/// Under an upright opening the lip is kept, the wall beside it is whole up to the lip's top, and nothing is said.
+/// Under a leaning one the shell is refused by the name of what is too narrow: never made thin.
+fn kept(p: Lip, t: f64, way: Way) {
     let name = format!("{p:?} wall {t} {way:?}");
-    let m = made(p, t, way).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-    near(m.volume, p.left(t)[0], &name);
-    let [[Some(a), Some(b)]] = m.thin.as_slice() else {
-        panic!("{name}: {:?}", m.thin);
-    };
-    near(*a, thinnest, &name);
-    near(*b, largest, &name);
-    // that thin beside the lip's top moved in, or at its foot, and no thinner
-    let y = if p.s > 0.0 {
-        FOOT - t + 1e-3
-    } else {
-        FOOT - 1e-3
-    };
-    for (x, material) in [(thinnest - 2e-3, true), (thinnest + 2e-3, false)] {
-        let q = [x, y, 10.0].map(|x| x * p.k);
+    let m = made(p, t, way);
+    if p.s != 0.0 {
+        // the lip and the end blocks' sides are all narrower than the wall, and the shell with them is not built
+        assert!(
+            matches!(m, Err(OffsetError::FaceCloses { largest, .. }) if largest.mm() <= LIP * p.k),
+            "{name}: {:?}",
+            m.map(|m| m.volume)
+        );
+        return;
+    }
+    let m = m.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    near(m.volume, p.whole(t), &name);
+    assert!(m.thin.is_empty(), "{name}: {:?}", m.thin);
+    for (x, material) in [(t - 2e-3, true), (t + 2e-3, false)] {
+        let q = [x, FOOT - 1e-3, 10.0].map(|x| x * p.k);
         assert_eq!(inside(&m.body, q), material, "{name}: {q:?}");
     }
 }
 
-/// Every lean at which the wall's inset misses the opening, none and the other way too, keeps the
-/// lip and says how thin the wall beside it is, on planes and on nets, up to the very lean at
+/// Every lean at which the wall's inset misses the opening, none and the other way too, has the
+/// lip kept and the wall beside it whole up to the lip's top, or is refused, on planes and on nets, up to the very lean at
 /// which the two meet at the cavity's far end. From there on the wall ends on the opening, whole, and
 /// nothing is said, or the shell is refused by the lip's name.
 #[test]
-fn a_wall_that_misses_a_leaning_opening_is_said_to_be_thin() {
+fn a_wall_that_misses_the_opening_is_whole_up_to_the_lip_or_refused() {
     for t in [0.3, 0.4, 0.5] {
         let limit = lip(0.0).limit(t);
         for s in [-0.09, -0.02, 0.0, 1e-3, 0.5 * limit, 0.99 * limit] {
             for way in WAYS {
-                kept(
-                    lip(s),
-                    t,
-                    way,
-                    LIP - s.max(0.0) * t,
-                    LIP / (1.0 + s.max(0.0)),
-                );
+                kept(lip(s), t, way);
             }
         }
         for s in [1.01 * limit, 0.5 * (limit + 0.1), 0.12, 0.2, 0.4] {
@@ -309,7 +333,9 @@ fn a_wall_that_misses_a_leaning_opening_is_said_to_be_thin() {
                     Err(OffsetError::FaceCloses { largest, .. }) if !closes && s > limit => {
                         near(largest.mm(), LIP / (1.0 + s), &name);
                     }
-                    Ok(m) if s < limit => near(m.volume, lip(s).left(t)[0], &name),
+                    Err(OffsetError::FaceCloses { largest, .. }) if s < limit => {
+                        assert!(largest.mm() <= LIP, "{name}: {largest:?}");
+                    }
                     other => panic!("{name}: {:?}", other.map(|m| m.volume)),
                 }
             }
@@ -320,8 +346,8 @@ fn a_wall_that_misses_a_leaning_opening_is_said_to_be_thin() {
 /// Where the bodies of the tests below stand.
 const PLACES: [f64; 3] = [0.0, 1_048_576.0, -262_144.0];
 
-/// An opening that runs along the bar to 4.8e-6 over its 20 only, half the zone: the lip and what is said
-/// are the same wherever the part stands, and what is said is of the narrow end. Read at the point of
+/// An opening that runs along the bar to 4.8e-6 over its 20 only, half the zone: the shell
+/// is the same wherever the part stands. Read at the point of
 /// its line nearest the origin, the lip had no width 2^20 off and was 0.3125 wide at -2^18.
 #[test]
 fn a_lip_that_widens_a_little_is_read_at_its_own_ends() {
@@ -334,7 +360,7 @@ fn a_lip_that_widens_a_little_is_read_at_its_own_ends() {
                     up,
                     ..lip(s)
                 };
-                kept(p, 0.4, way, LIP - s * 0.4, LIP / (1.0 + s));
+                kept(p, 0.4, way);
             }
         }
         // past the lean where the wall ends on the opening
@@ -351,7 +377,7 @@ fn a_lip_that_widens_a_little_is_read_at_its_own_ends() {
 
 /// The widening lip at the lean where the wall's inset meets the opening just at the cavity's far end. Where
 /// it meets it there on half of the bar only, the strip is offset as any other face: never refused by the
-/// lip's name, as the wide end alone would be. Under that lean the lip is kept and said, over it the
+/// lip's name, as the wide end alone would be. Under that lean the lip is kept, over it the
 /// name is given with the narrow end's size, each wherever the part stands.
 #[test]
 fn a_lip_past_the_switch_at_one_end_only_is_no_strip() {
@@ -369,7 +395,7 @@ fn a_lip_past_the_switch_at_one_end_only_is_no_strip() {
                 };
                 let name = format!("{p:?} {way:?}");
                 if by < -1e-5 {
-                    kept(p, 0.4, way, LIP - s * 0.4, LIP / (1.0 + s));
+                    kept(p, 0.4, way);
                     return true;
                 }
                 match made(p, 0.4, way) {
@@ -378,10 +404,14 @@ fn a_lip_past_the_switch_at_one_end_only_is_no_strip() {
                         false
                     }
                     // the opening's end is narrower than the zone there: refused for that, or built
-                    Err(OffsetError::Unsupported(_)) if by < 0.0 => false,
+                    Err(OffsetError::Unsupported(_) | OffsetError::FaceCloses { .. })
+                        if by < 0.0 =>
+                    {
+                        false
+                    }
                     Ok(m) if by < 0.0 => {
-                        near(m.volume, p.left(0.4)[0], &name);
-                        assert_eq!(m.thin.len(), 1, "{name}");
+                        near(m.volume, p.whole(0.4), &name);
+                        assert!(m.thin.is_empty(), "{name}: {:?}", m.thin);
                         true
                     }
                     other => panic!("{name}: {:?}", other.map(|m| m.volume)),
@@ -400,70 +430,73 @@ fn a_turned_part_of_nets_is_read_the_same_wherever_it_stands() {
     for up in PLACES {
         for s in [0.0, 1e-3, 0.05] {
             let p = Lip { up, ..lip(s) };
-            kept(p, 0.4, WAYS[3], LIP - s * 0.4, LIP / (1.0 + s));
+            kept(p, 0.4, WAYS[3]);
         }
     }
 }
 
-/// A part ten times the size, walls 3 and 4: the same shells, the same words.
+/// A part ten times the size, walls 3 and 4: the same answers.
 #[test]
-fn a_thick_wall_is_said_to_be_thin_by_the_same_rule() {
+fn a_part_ten_times_the_size_has_the_same_answers() {
     for (s, t) in [(-0.05_f64, 0.4), (0.0, 0.4), (0.05, 0.4), (0.02, 0.3)] {
         let p = Lip { k: 10.0, ..lip(s) };
-        kept(
-            p,
-            t,
-            WAYS[1],
-            LIP - s.max(0.0) * t,
-            LIP / (1.0 + s.max(0.0)),
-        );
+        kept(p, t, WAYS[1]);
     }
 }
 
 /// An opening that leans out far over a thin lip: the lip's top, moved in, still faces the right way,
-/// and the wall is as thin as the lip at its foot all the same.
+/// and the shell is refused all the same.
 #[test]
-fn a_wall_under_an_opening_leaning_out_is_as_thin_as_the_lip() {
+fn a_wall_under_an_opening_leaning_out_is_never_thin() {
     for t in [0.3, 0.4] {
         let p = Lip {
             top: 3.0,
             ..lip(-0.4)
         };
-        kept(p, t, PLAIN, LIP, LIP);
+        kept(p, t, PLAIN);
     }
 }
 
-/// The largest wall that is said fits: nothing is thin there, and a hair over it something is.
+/// At the wall where the lip's top closes, less a hair, the shell is whole; a hair more is as any wall over it.
 #[test]
-fn the_largest_wall_beside_a_leaning_opening_fits() {
+fn a_wall_a_hair_either_side_of_the_lips_width_is_never_thin() {
     for s in [-0.09_f64, 0.0, 0.03, 0.06] {
         let largest = LIP / (1.0 + s.max(0.0));
+        // (leaning out, the end blocks' sides are narrower than the lip)
         let fits = made(lip(s), largest - 1e-4, PLAIN).unwrap();
-        near(fits.volume, lip(s).left(largest - 1e-4)[0], "fits");
+        near(fits.volume, lip(s).whole(largest - 1e-4), "fits");
         assert!(fits.thin.is_empty(), "slope {s}: {:?}", fits.thin);
         let over = largest + 1e-3;
         if s <= lip(s).limit(over) {
-            kept(lip(s), over, PLAIN, LIP - s.max(0.0) * over, largest);
+            kept(lip(s), over, PLAIN);
         }
     }
 }
 
 /// A rounded or chamfered outer edge of the lip: a wall thinner than the lip is built, and
 /// one thicker is refused, as it was. The chamfer is not moved in with a wall that thick, so where the
-/// opening leans the wall square to it may be thinner than asked, and that is said.
+/// opening leans the wall square to it may be thinner than asked: that is said, or the shell is refused by the
+/// lip's name (row `PF13047`).
 #[test]
 fn a_lip_with_its_edge_taken_off_is_whole_or_refused() {
     for rim in [Rim::Round(0.1), Rim::Round(0.2), Rim::Bevel(0.1)] {
         for s in [-0.05, 0.0, 0.05, 0.08, 0.2] {
             let p = Lip { rim, ..lip(s) };
             let name = format!("{p:?}");
-            let m = made(p, 0.2, PLAIN).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            near(m.volume, p.left(0.2)[0], &name);
+            for way in WAYS {
+                assert!(made(p, 0.4, way).is_err(), "{name} {way:?}");
+            }
+            let m = made(p, 0.2, PLAIN);
             // square to the chamfer from its top edge, 0.1 along the lip's top, to the opening's line
             let square = match rim {
                 Rim::Bevel(c) => (LIP - c) * core::f64::consts::SQRT_2 / (1.0 + s),
                 _ => f64::INFINITY,
             };
+            let m = match m {
+                Err(OffsetError::FaceCloses { .. }) if square < 0.2 => continue,
+                m => m.unwrap_or_else(|e| panic!("{name}: {e:?}")),
+            };
+            near(m.volume, p.whole(0.2), &name);
             match m.thin.as_slice() {
                 [] => assert!(square >= 0.2 - 1e-5, "{name}"),
                 [[Some(a), Some(b)]] => {
@@ -471,9 +504,6 @@ fn a_lip_with_its_edge_taken_off_is_whole_or_refused() {
                     near(*b, square, &name);
                 }
                 _ => panic!("{name}: {:?}", m.thin),
-            }
-            for way in WAYS {
-                assert!(made(p, 0.4, way).is_err(), "{name} {way:?}");
             }
         }
     }

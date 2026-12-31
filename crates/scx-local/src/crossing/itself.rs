@@ -368,6 +368,7 @@ fn resolve_face(
         fits: BTreeMap::new(),
         definitions: Vec::new(),
         reaches: BTreeMap::new(),
+        walls: BTreeMap::new(),
         proposed: None,
         grown: None,
         riding: BTreeMap::new(),

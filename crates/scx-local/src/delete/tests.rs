@@ -42,7 +42,7 @@ use super::{
     misses_boxes, nearest_run, net_apart, net_held, net_keeps_off, off_rim, off_tube, on_seam,
     only_joints, outside_trim, plane_apart, planning, read_as, surface_pieces, within,
 };
-use crate::error::{LocalDefect, LocalError, LocalRefusal};
+use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::replace::{ReplaceRefusal, Work};
 
 fn mm(x: f64) -> Length {
@@ -687,6 +687,32 @@ fn a_ring_box_past_the_seam_stands_over_its_face() {
     // The face's own region is inside the box's, and the box's point there is the face's.
     let inside = moved.face(made.faces).unwrap().contains_uv(face.mid());
     assert_eq!(inside, Some(scx_brep::UvSide::Inside));
+}
+
+/// A face whose making is stopped is the caller's stop, no boundary this build cannot make. A box
+/// wider than the surface's turn is such a boundary.
+#[test]
+fn a_boxed_face_stopped_says_so() {
+    let doc = Document::default();
+    let cyl = Surface::Cylinder(Cylinder::new(upright(), mm(5.0), Sense::Forward).unwrap());
+    let period = cyl.domain().u.period().unwrap();
+    let uv = |turns: f64| Extent2d::from_bounds(0.0, 0.0, turns * period, 10.0).unwrap();
+    let make = |turns: f64, stop: &Stop| {
+        let mut plain = PlainCx::new();
+        super::extended::boxed_face(&cyl, uv(turns), &mut plain.cx_stopping(&doc, stop))
+    };
+    let (clear, set) = (Stop::new(), Stop::new());
+    set.set();
+    assert!(make(0.25, &clear).is_ok());
+    assert_eq!(make(0.25, &set).unwrap_err(), LocalError::Stopped);
+    let wide = make(1.5, &clear).unwrap_err();
+    assert!(
+        matches!(wide, LocalError::Unsupported(LocalCause::Boundary(_))),
+        "{wide:?}"
+    );
+    let spent = scx_surface::SurfaceError::Exhausted(scx_num::budget::Exhausted { limit: 7 });
+    let short = super::extended::face_not_made(spent.into());
+    assert_eq!(short.kind(), scx_num::error::ErrorKind::Exhausted);
 }
 
 /// Three bores, radius 3, through an 80 x 50 x 10 block, their axes (q, q, 1) for q 0, 8e-7

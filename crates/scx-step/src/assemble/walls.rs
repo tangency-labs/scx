@@ -50,6 +50,7 @@ use scx_surface::{Cylinder, Plane, Surface};
 
 use super::{Assembler, EdgeIn, FaceIn, Result};
 use crate::import::{BuildError, GeomCause, Note};
+use crate::places::Made;
 
 /// The highest wall (mm) built again between a floor and the edges it was given: a step a few
 /// mm deep at most (the pin's `MAX_WALL_HEIGHT`). An edge further off its face is no missing
@@ -245,7 +246,7 @@ impl Assembler<'_> {
         let Some(floor) = self.faces.get(fi) else {
             return Ok(());
         };
-        let (entity, shell) = (floor.entity, floor.shell);
+        let (entity, of, shell) = (floor.entity, floor.of.0, floor.shell);
         let Surface::Plane(plane) = floor.surface else {
             return Ok(());
         };
@@ -336,6 +337,7 @@ impl Assembler<'_> {
             let natural = p.wall.natural_forward == (s == Sense::Forward);
             self.faces.push(FaceIn {
                 entity,
+                of: (of, Made::Wall),
                 shell,
                 surface: p.wall.surface,
                 natural,

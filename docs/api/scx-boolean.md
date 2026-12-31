@@ -5,7 +5,7 @@
 
 **Purpose:** The Boolean of two finished bodies: union, subtraction and intersection (research 72 §5, as ruled in §12.4 rows 3 and 4).
 
-**Layer:** 9 · **Path:** `scx_boolean` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 146 (146 with a doc comment)
+**Layer:** 9 · **Path:** `scx_boolean` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-mass`](scx-mass.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 151 (151 with a doc comment)
 
 ### Entry-point functions
 
@@ -28,6 +28,7 @@
 | `scx_boolean::curve_sweep::reach_past` | `fn reach_past(reach: &Extent3d, from: Point3) -> f64` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | How far an open chain's end at `from` must run on in a straight line to pass the box from wherever it starts: the box's diagonal and the distance from `from` to its middle. |
 | `scx_boolean::curve_sweep::run_on_across` | `fn run_on_across(at: Point3, along: Vec3, dir: Vec3, far: f64) -> Option<Point3>` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | The point on from `at` along the direction `along` (backward for a negative `far`) that has run `far` square to the sweep `dir`: a tangent square to the sweep runs `far` itself, a steeper one `far / sin(angle to dir)`. |
 | `scx_boolean::curve_sweep::sweep` | `fn sweep(pieces: &[Piece], dir: UnitVec3, reach: &Extent3d, res: Resolution) -> Result<Vec<Swept>, SweepError>` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | The chain `pieces` (each piece's end the next one's start) swept along the unit `dir` across the box `reach`: one `Swept` per piece, in order, and for an open chain whose end piece is not a line a line before it or after it. |
+| `scx_boolean::curve_sweep::sweep_between` | `fn sweep_between(pieces: &[Piece], dir: UnitVec3, heights: Heights, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Vec<HeightStrip>, HeightError>` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | The closed chain `pieces` (each piece's end the next one's start, the last one's end the first one's start) swept along the unit `dir` as `sweep` sweeps it, but every strip ending at `heights` from its own curve: `below` against `dir`, `above` along it. |
 | `scx_boolean::curve_sweep::sweep_direction` | `fn sweep_direction(samples: &[Sample], given: Option<Vec3>) -> Result<UnitVec3, SweepRefusal>` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | The unit direction to sweep a curve along: `given`, or with none the mean of the face normals at the samples, each at the foot nearest its sample (the first of equals). |
 | `scx_boolean::curve_sweep::turn_about` | `fn turn_about(points: &[Point3], dir: Vec3) -> f64` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | The area a closed polyline encloses seen along `dir`: positive counter-clockwise (right hand about `dir`), where the curve's left as the sweep sees it is inside. |
 | `scx_boolean::face_section` | `fn face_section(body: &Brep, face: FaceId, by: &Surface, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [section.rs](../../crates/scx-boolean/src/section.rs) | The section of `face` of `body` by the surface `by`: the wire where the plane crosses the face and the points where it touches it, built as `section`'s sheet case over that face's pairs alone. |
@@ -62,6 +63,7 @@
 | `scx_boolean::with_analytics_repaired` | `fn with_analytics_repaired(body: &Brep, doc: &Document, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<Option<ReadRepaired>, BooleanError>` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | `with_analytics`, a ball's face that reaches a pole its net is a point at by rounding alone put on its sphere too, where the net with those poles made points is proved to take the sphere's side (`repaired`, row `PF8809`), and told with what the repair moved: the caller says so of its result (`Repair::warning`). |
 | `scx_boolean::with_flat_nets` | `fn with_flat_nets(body: &Brep, faces: &BTreeSet<FaceId>, doc: &Document, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<Option<Brep>, BooleanError>` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | `body` with each of `faces`, on nets of any degree and any number of points, written as the plane its net is proved to be over its whole domain within the approximation tolerance, every id kept; `None` where none is. |
 | `scx_boolean::with_nets` | `fn with_nets(body: &Brep, nets: Vec<(FaceId, Surface)>, doc: &Document, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<Option<Brep>, BooleanError>` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | `body` with each face of `nets`, on an analytic surface, put on the net given for it, every id kept: the way back from `with_analytics` and `with_flat_nets`. |
+| `scx_boolean::with_rounds` | `fn with_rounds(body: &Brep, faces: &BTreeSet<FaceId>, doc: &Document, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<Option<Brep>, BooleanError>` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | `with_analytics` first, by its own rules. |
 
 ### Types
 
@@ -134,6 +136,8 @@
 | `scx_boolean::Tool` | `enum Tool<'a>` | [split.rs](../../crates/scx-boolean/src/split.rs) | What a body is cut by. |
 | `scx_boolean::TrimRefusal` | `enum TrimRefusal` | [trim.rs](../../crates/scx-boolean/src/trim.rs) | Why a trim is refused. |
 | `scx_boolean::curve_sweep::Foot` | `struct Foot` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | A face's point nearest a sample of the curve, and the face's normal there (any length). |
+| `scx_boolean::curve_sweep::HeightStrip` | `struct HeightStrip` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | One piece's strip between two heights (`sweep_between`). |
+| `scx_boolean::curve_sweep::Heights` | `struct Heights` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | How far a strip of `sweep_between` runs from its curve, each measured along the sweep from the curve's own point, whatever way the curve runs there: a point `C` of the curve sweeps the segment from `C - below dir` to `C + above dir`. |
 | `scx_boolean::curve_sweep::Piece` | `struct Piece` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | A piece of a chain: a curve over a part of its parameter, run from `span.min()` to `span.max()`. |
 | `scx_boolean::curve_sweep::Sample` | `struct Sample` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | A sample of a curve and each face's nearest point to it. |
 | `scx_boolean::curve_sweep::SweepRefusal` | `enum SweepRefusal` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | Why a curve is not swept. |
@@ -155,6 +159,7 @@
 | `scx_boolean::BooleanError` | `enum BooleanError` | [error.rs](../../crates/scx-boolean/src/error.rs) | Why a Boolean did not finish. |
 | `BooleanError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-boolean/src/error.rs) | The kind. |
 | `BooleanError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-boolean/src/error.rs) | A stable name. |
+| `scx_boolean::curve_sweep::HeightError` | `enum HeightError` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | Why `sweep_between` gave no strips. |
 | `scx_boolean::curve_sweep::SweepError` | `enum SweepError` | [curve_sweep.rs](../../crates/scx-boolean/src/curve_sweep.rs) | Why `sweep` gave no sheet. |
 | `scx_boolean::stop::StopCause` | `enum StopCause` | [stop.rs](../../crates/scx-boolean/src/stop.rs) | Why `stop_at_bodies` or `stop_extension` gave no answer. |
 | `StopCause::kind` | `const fn kind(&self) -> ErrorKind` | [stop.rs](../../crates/scx-boolean/src/stop.rs) | The cause's kind. |
@@ -269,6 +274,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_boolean::with_analytics_repaired` | `with_analytics_repaired` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 | `scx_boolean::with_flat_nets` | `with_flat_nets` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 | `scx_boolean::with_nets` | `with_nets` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::with_rounds` | `with_rounds` | [analytics.rs](../../crates/scx-boolean/src/analytics.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 
 <!-- api:end -->
 

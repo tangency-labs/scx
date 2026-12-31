@@ -4,7 +4,9 @@
 //! over the curves as they are written here, without a kernel.
 //!
 //! Beside a corner that points into the loop the four-sided patch lies over itself: over the
-//! lines through (0, 0), (20, 0), (6, 6) and (0, 20) its area is 137.415, the region's 120.
+//! lines through (0, 0), (20, 0), (6, 6) and (0, 20) its area is 137.415, the region's 120. The
+//! patch folds in other flat loops too, which their corners do not show, and with a third curve
+//! inside or a side held to a face (scx#3379, scx#3384): that is read from the finished patch.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -20,19 +22,22 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve};
-use scx_make::{EndOrder, PatchSide};
+use scx_make::{Bound, EndOrder, PatchError, PatchRefusal, PatchSide};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface};
 use scx_surfacing::bridge::{
-    BoundaryCurve, BoundaryFace, BridgeError, CurveSource, boundary_surface,
+    BoundaryCurve, BoundaryFace, BridgeError, CurveSource, boundary_join, boundary_surface,
 };
 
 type P = [f64; 2];
@@ -220,36 +225,44 @@ fn is_its_region(sides: &[Side; 4], want: f64, within: f64, plane: bool) {
     let curves = sides.iter().filter(|s| !matches!(s, Side::Apex(_))).count();
     for (what, place, sides, down) in every_way(sides) {
         let (b, f) = through(&sides, &place).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        let got = area_of(&b);
-        assert!((got - want).abs() < within, "{what}: area {got} vs {want}");
-        assert_eq!(b.faces().len(), 1, "{what}");
-        let edges = b
-            .edges()
-            .filter(|e| !matches!(e.shape(), EdgeShape::Collapsed))
-            .count();
-        assert_eq!(edges, curves, "{what}: one edge a curve");
-        let face = b.face(f).unwrap();
-        let on_plane = matches!(face.surface(), Surface::Plane(_));
-        assert_eq!(on_plane, plane, "{what}: {:?}", face.surface());
-        let uv = face.uv_box().unwrap();
-        let mid = Point2::new(
-            0.5 * (uv.min().x + uv.max().x),
-            0.5 * (uv.min().y + uv.max().y),
-        );
-        let n = face.surface().normal(mid, [Approach::Above; 2]).unwrap();
         let up = place.x.cross(place.y) * if down { -1.0 } else { 1.0 };
-        assert!(
-            n.as_vec().dot(up) > 1.0 - 1e-9,
-            "{what}: {n:?} against {up:?}"
-        );
-        let r = scx_check::check(
-            &b,
-            &mut PlainCx::new().cx(&Document::default()),
-            Scope::Full,
-        )
-        .unwrap();
-        assert!(r.is_clean() && r.class != Class::Solid, "{what}: {r:?}");
+        is_the_face(&what, (&b, f), (want, within), curves, up, plane);
     }
+}
+
+/// `b` is one clean face `f` of the area `want`, to `within`, with `edges` edges, its normal
+/// `up`; on the plane (`Surface::Plane`) or on a patch as `plane` says.
+fn is_the_face(
+    what: &str,
+    (b, f): (&Brep, FaceId),
+    (want, within): (f64, f64),
+    edges: usize,
+    up: Vec3,
+    plane: bool,
+) {
+    let got = area_of(b);
+    assert!((got - want).abs() < within, "{what}: area {got} vs {want}");
+    assert_eq!(b.faces().len(), 1, "{what}");
+    let found = b
+        .edges()
+        .filter(|e| !matches!(e.shape(), EdgeShape::Collapsed))
+        .count();
+    assert_eq!(found, edges, "{what}: one edge a curve");
+    let face = b.face(f).unwrap();
+    let on_plane = matches!(face.surface(), Surface::Plane(_));
+    assert_eq!(on_plane, plane, "{what}: {:?}", face.surface());
+    let uv = face.uv_box().unwrap();
+    let mid = Point2::new(
+        0.5 * (uv.min().x + uv.max().x),
+        0.5 * (uv.min().y + uv.max().y),
+    );
+    let n = face.surface().normal(mid, [Approach::Above; 2]).unwrap();
+    assert!(
+        n.as_vec().dot(up) > 1.0 - 1e-9,
+        "{what}: {n:?} against {up:?}"
+    );
+    let r = scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full).unwrap();
+    assert!(r.is_clean() && r.class != Class::Solid, "{what}: {r:?}");
 }
 
 /// Four lines, the corner (6, 6) pointing in. By the shoelace formula the area is
@@ -606,5 +619,672 @@ fn reading_a_flat_loop_is_paid_for_by_what_its_curves_store() {
         assert!(used <= 2100, "{used}");
         let (got, _) = run(1000, inward, u64::MAX, true);
         assert!(matches!(got, Err(BridgeError::Stopped(_))), "{got:?}");
+    }
+}
+
+/// Where a side starts and where it ends.
+fn ends(side: &Side) -> [P; 2] {
+    match *side {
+        Side::Line(a, b) | Side::Cubic([a, .., b]) | Side::Divided([a, .., b]) => [a, b],
+        Side::Arc(c, r, from, sweep) => {
+            [from, from + sweep].map(|t| [c[0] + r * fmath::cos(t), c[1] + r * fmath::sin(t)])
+        }
+        Side::Apex(p) => [p, p],
+    }
+}
+
+/// The side of the drawing a sheet through `u` and `v` faces, 1 up and -1 down, its loop
+/// counter-clockwise `drawn`: by the right-hand rule about the loop, run as the curve of `u` is
+/// drawn that the first of `v` starts on (`boundary_surface`, "Its side"). The other curve of its
+/// direction stands for an apex.
+fn faces(drawn: &[Side; 4], u: &[Side], v: &[Side]) -> f64 {
+    let at = |a: P, b: P| fmath::hypot(a[0] - b[0], a[1] - b[1]) < 1e-3;
+    let runs = |s: &&Side| !matches!(s, Side::Apex(_));
+    let with = |s: &Side| {
+        let [a, b] = ends(s);
+        let same = |[p, q]: [P; 2]| at(a, p) && at(b, q);
+        if drawn.iter().map(ends).any(same) {
+            1.0
+        } else {
+            -1.0
+        }
+    };
+    let [from, _] = ends(v.iter().find(runs).unwrap());
+    let outer = [&u[0], &u[u.len() - 1]];
+    let on = |s: &Side| ends(s).into_iter().any(|p| at(p, from));
+    let k = usize::from(!on(outer[0]));
+    match outer[k] {
+        Side::Apex(_) => -with(outer[1 - k]),
+        s => with(s),
+    }
+}
+
+/// A side that comes back on itself, every corner pointing out: a cubic from (0, 0) to (20, 6)
+/// under the lines x = 0, y = 16 and x = 20. The patch over it covers 278.587; the area between
+/// the cubic and the top line is 260.
+fn overhanging() -> [Side; 4] {
+    [
+        Side::Cubic([[0.0, 0.0], [30.0, 0.5], [-10.0, 5.5], [20.0, 6.0]]),
+        Side::Line([20.0, 6.0], [20.0, 16.0]),
+        Side::Line([20.0, 16.0], [0.0, 16.0]),
+        Side::Line([0.0, 16.0], [0.0, 0.0]),
+    ]
+}
+
+#[test]
+fn a_side_that_comes_back_on_itself_is_the_face_inside_the_loop() {
+    is_its_region(&overhanging(), 260.0, 1e-9, true);
+}
+
+/// A loop that crosses itself with every corner pointing out: the cubic reaches y = 12 and
+/// crosses the line y = 10 twice. No area is inside it, so it is refused, naming the loop.
+#[test]
+fn a_flat_loop_that_crosses_itself_with_its_corners_out_is_refused() {
+    let sides = [
+        Side::Cubic([[0.0, 0.0], [5.0, 16.0], [15.0, 16.0], [20.0, 0.0]]),
+        Side::Line([20.0, 0.0], [20.0, 10.0]),
+        Side::Line([20.0, 10.0], [0.0, 10.0]),
+        Side::Line([0.0, 10.0], [0.0, 0.0]),
+    ];
+    for (what, place, sides, _) in every_way(&sides) {
+        let e = through(&sides, &place).map(|(_, f)| f).expect_err(&what);
+        assert!(
+            matches!(
+                e,
+                BridgeError::Region(scx_planar::CurveRegionsError::Loop { .. })
+            ),
+            "{what}: {e:?}"
+        );
+    }
+}
+
+/// The four lines round the corner (6, 6), which points in: 120 inside them.
+const INWARD: [P; 4] = [[0.0, 0.0], [20.0, 0.0], [6.0, 6.0], [0.0, 20.0]];
+/// The same with (14, 14), which points out: 280 inside them.
+const OUTWARD: [P; 4] = [[0.0, 0.0], [20.0, 0.0], [14.0, 14.0], [0.0, 20.0]];
+
+/// The curves of a network one way, then the other.
+type Ways = [Vec<BoundaryCurve>; 2];
+
+/// Every way a loop with a third curve `inner` from its last side to its second can be given: in
+/// each place, each direction's curves from either end, either direction first, the curves run
+/// as drawn or every other one back. With the way the face looks and the third curve's index.
+fn every_network(sides: &[Side; 4], inner: Side) -> Vec<(String, Place, Ways, Vec3, usize)> {
+    let mut out = Vec::new();
+    for (n, place) in places().into_iter().enumerate() {
+        for turned in 0..16 {
+            let [flip_u, flip_v, swap, against] = [1, 2, 4, 8].map(|bit| turned & bit != 0);
+            let [a, b, c, d] = *sides;
+            let mut u = vec![a, inner, c];
+            let mut v = vec![d, b];
+            if against {
+                u[1] = back(u[1]);
+                u[2] = back(u[2]);
+                v[0] = back(v[0]);
+            }
+            if flip_u {
+                u.reverse();
+            }
+            if flip_v {
+                v.reverse();
+            }
+            let give = |s: &[Side]| s.iter().map(|s| place.curve(s)).collect::<Vec<_>>();
+            let (ways, third) = if swap {
+                ([give(&v), give(&u)], 3)
+            } else {
+                ([give(&u), give(&v)], 1)
+            };
+            let side = if swap {
+                faces(sides, &v, &u)
+            } else {
+                faces(sides, &u, &v)
+            };
+            let up = place.x.cross(place.y) * side;
+            out.push((
+                format!("place {n}, turned {turned:04b}"),
+                place,
+                ways,
+                up,
+                third,
+            ));
+        }
+    }
+    out
+}
+
+fn network([u, v]: &Ways) -> Result<(Brep, BoundaryFace), BridgeError> {
+    let made = boundary_surface(u, v, &mut PlainCx::new().cx(&Document::default()))?;
+    Ok((made.body, made.faces))
+}
+
+/// The loop with the third curve `inner` is one clean face of the area `want` with its four
+/// sides as edges, however it is given: on the plane, or on the patch it has always had. A
+/// network with cubic sides is fitted, which takes long, so one in seven ways to give it is asked.
+fn is_the_region_of(sides: &[Side; 4], inner: Side, want: f64, plane: bool) {
+    is_the_region_owing(sides, inner, want, plane, None);
+}
+
+/// [`is_the_region_of`], its face owing `owed`.
+fn is_the_region_owing(sides: &[Side; 4], inner: Side, want: f64, plane: bool, owed: Option<Owed>) {
+    let basis = owed.map(|owed| Basis::Sampled { owed });
+    let fitted = matches!(sides[1], Side::Cubic(_));
+    let ways = every_network(sides, inner).into_iter();
+    for (what, _, ways, up, _) in ways.step_by(if fitted { 7 } else { 1 }) {
+        let (b, made) = network(&ways).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_eq!(made.basis, basis, "{what}: what is owed");
+        is_the_face(&what, (&b, made.face), (want, 1e-6), 4, up, plane);
+    }
+}
+
+/// The third curve is refused by name in the loop, however it is given.
+fn is_outside(sides: &[Side; 4], inner: Side) {
+    for (what, _, ways, _, third) in every_network(sides, inner) {
+        let e = network(&ways).map(|(_, f)| f).expect_err(&what);
+        assert!(
+            matches!(e, BridgeError::OutsideLoop { curve, .. } if curve == third),
+            "{what}: {e:?}"
+        );
+    }
+}
+
+/// The lines through `corners`, the second and the fourth as cubics on the same points. A third
+/// curve that crosses those two at different shares of their length is not fitted between lines.
+fn between_cubics(corners: [P; 4]) -> [Side; 4] {
+    let cubic = |side: Side| {
+        let Side::Line(a, b) = side else {
+            return side;
+        };
+        let at = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        Side::Cubic([a, at(1.0 / 3.0), at(2.0 / 3.0), b])
+    };
+    let [a, b, c, d] = lines(corners);
+    [a, cubic(b), c, cubic(d)]
+}
+
+/// Third curves that stay inside the loop, one 0.24 mm and one 2.45 mm under the corner (6, 6):
+/// the face inside the loop holds them.
+#[test]
+fn a_third_curve_inside_a_loop_with_an_inward_corner_is_on_the_face_inside_it() {
+    let near = Side::Line([0.0, 8.0], [14.4, 2.4]);
+    is_the_region_of(&lines(INWARD), near, 120.0, true);
+    let far = Side::Line([0.0, 4.0], [13.0, 3.0]);
+    is_the_region_of(&between_cubics(INWARD), far, 120.0, true);
+}
+
+/// Where the corner points out the network keeps its patch.
+#[test]
+fn a_third_curve_inside_a_loop_with_its_corners_out_keeps_its_patch() {
+    let half = Side::Line([0.0, 10.0], [17.0, 7.0]);
+    is_the_region_of(&lines(OUTWARD), half, 280.0, false);
+    let low = Side::Line([0.0, 4.0], [17.0, 7.0]);
+    is_the_region_of(&between_cubics(OUTWARD), low, 280.0, false);
+}
+
+/// A third curve that passes the corner (6, 6) by 0.68 mm on the outside is not on the face
+/// inside the loop: refused, naming the curve.
+#[test]
+fn a_third_curve_that_leaves_the_loop_is_refused_by_name() {
+    is_outside(&lines(INWARD), Side::Line([0.0, 10.0], [13.0, 3.0]));
+}
+
+/// The cubic `y = c0 + c1 x + c2 x^2 + c3 x^3` from x = 0 to `end`.
+fn graph(c: [f64; 4], end: f64) -> Side {
+    let [a0, a1, a2, a3] = [c[0], c[1] * end, c[2] * end * end, c[3] * end * end * end];
+    Side::Cubic([
+        [0.0, a0],
+        [end / 3.0, a0 + a1 / 3.0],
+        [2.0 * end / 3.0, a0 + 2.0 * a1 / 3.0 + a2 / 3.0],
+        [end, a0 + a1 + a2 + a3],
+    ])
+}
+
+/// `y = (x - 10)^2 (p + q x) - off` from (0, 8) to (14.4, 2.4): `off` below the loop's first side
+/// at (10, 0) and inside the loop everywhere else.
+fn down_to_the_first_side(off: f64) -> Side {
+    let p = (8.0 + off) / 100.0;
+    let q = ((2.4 + off) / (4.4 * 4.4) - p) / 14.4;
+    graph(
+        [100.0 * p - off, 100.0 * q - 20.0 * p, p - 20.0 * q, q],
+        14.4,
+    )
+}
+
+/// A third curve that only touches a side of the loop is inside it. So is one that passes the
+/// side by less than the resolution; one that passes it by more is outside.
+#[test]
+fn a_third_curve_that_touches_a_side_of_the_loop_is_inside_to_the_resolution() {
+    for off in [-4.0e-5, 0.0, 0.7e-5] {
+        is_the_region_of(&lines(INWARD), down_to_the_first_side(off), 120.0, true);
+    }
+    is_outside(&lines(INWARD), down_to_the_first_side(4.0e-5));
+}
+
+/// The parabola `y = 6 + off - (x - 6) + c (x - 6)^2` from x = 0 to (13, 3). It passes `off` over
+/// the corner (6, 6) and is under both sides everywhere else.
+fn round_the_corner(off: f64) -> Side {
+    let c = (4.0 - off) / 49.0;
+    graph([12.0 + off + 36.0 * c, -1.0 - 12.0 * c, c, 0.0], 13.0)
+}
+
+/// A third curve that touches the loop at the corner (6, 6), within the resolution, meets the
+/// side it ends on twice, there and at its end: no patch is made through such a network, and it is
+/// refused for that whichever side of the corner rounding puts it on. One that passes under the
+/// corner by more than the resolution is on the face inside the loop.
+#[test]
+fn a_third_curve_that_touches_the_loop_at_its_corner_crosses_a_side_twice() {
+    let sides = between_cubics(INWARD);
+    is_the_region_of(&sides, round_the_corner(-4.0e-5), 120.0, true);
+    for off in [-0.7e-5, 0.0, 0.7e-5] {
+        for (what, _, ways, _, _) in every_network(&sides, round_the_corner(off)) {
+            let e = network(&ways).map(|(_, f)| f).expect_err(&what);
+            assert!(
+                matches!(
+                    e,
+                    BridgeError::Patch(PatchError::Refused(PatchRefusal::Crossings {
+                        count: 2,
+                        ..
+                    }))
+                ),
+                "off by {off}, {what}: {e:?}"
+            );
+        }
+    }
+}
+
+/// A flat sheet in the plane of `place`, over `x` and `y`, and its edge along `side`, a line, held
+/// in the `order`. With the line the way that edge is drawn.
+fn sheet_beside(
+    place: &Place,
+    [x, y]: [[f64; 2]; 2],
+    side: Side,
+    order: EndOrder,
+) -> (Brep, BoundaryCurve, Side) {
+    let over = |[a, b]: [f64; 2]| Extent1d::new(0.0, b - a).unwrap();
+    let f = Frame::new(place.at([x[0], y[0]]), place.x.cross(place.y), place.x).unwrap();
+    let b = scx_make::face(
+        &Surface::Plane(Plane::new(f)),
+        &Bound::Box(Extent2d::from_intervals(over(x), over(y))),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let [from, to] = ends(&side).map(|p| place.at(p));
+    let (edge, drawn) = b
+        .edges()
+        .find_map(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            let [p, q] = [interval.min(), interval.max()].map(|t| curve.point(t));
+            let runs = |a: Point3, b: Point3| p.distance(a) < 1e-9 && q.distance(b) < 1e-9;
+            if runs(from, to) {
+                Some((e.id(), side))
+            } else {
+                runs(to, from).then(|| (e.id(), back(side)))
+            }
+        })
+        .unwrap();
+    let source = CurveSource::Edge {
+        body: b.clone(),
+        edge,
+    };
+    let curve = BoundaryCurve {
+        source,
+        order,
+        strength: 1.0,
+    };
+    (b, curve, drawn)
+}
+
+/// The loop with its first side held to the flat sheet `beside` it: the sheet, the result, the
+/// way its face looks. The held direction is given first, then second, and the first curve across
+/// it, the loop's last side, is drawn with the loop, then against it: the patch starts at the side
+/// across from the held one, then at the held one.
+#[allow(clippy::type_complexity)]
+fn held(
+    sides: &[Side; 4],
+    y: [f64; 2],
+    order: EndOrder,
+) -> Vec<(
+    String,
+    Brep,
+    Vec3,
+    Result<(Brep, BoundaryFace), BridgeError>,
+)> {
+    let mut out = Vec::new();
+    for (n, place) in places().into_iter().enumerate() {
+        let (sheet, a, drawn) = sheet_beside(&place, [[0.0, 20.0], y], sides[0], order);
+        for against in [false, true] {
+            let [_, b, c, mut d] = *sides;
+            if against {
+                d = back(d);
+            }
+            let up = place.x.cross(place.y) * faces(sides, &[drawn, c], &[d, b]);
+            let [b, c, d] = [b, c, d].map(|s| place.curve(&s));
+            for (swap, ways) in [
+                (
+                    false,
+                    [vec![a.clone(), c.clone()], vec![d.clone(), b.clone()]],
+                ),
+                (true, [vec![d, b], vec![a.clone(), c]]),
+            ] {
+                // held only the second way, the ways are taken the other way round
+                let what = format!("place {n}, {order:?}, against {against}, swapped {swap}");
+                out.push((what, sheet.clone(), up, network(&ways)));
+            }
+        }
+    }
+    out
+}
+
+/// The first line held to a flat sheet on its other side. The flat face goes on from the sheet
+/// in one plane, so it is held; it joins the sheet along that line, 200 and the area inside.
+/// Where the corner points in the patch covers 131.283.
+#[test]
+fn a_loop_held_to_a_flat_sheet_is_the_face_inside_it() {
+    for (corners, want, plane) in [(INWARD, 120.0, true), (OUTWARD, 280.0, false)] {
+        for order in [EndOrder::G1, EndOrder::G2] {
+            for (what, sheet, up, made) in held(&lines(corners), [-10.0, 0.0], order) {
+                let (b, made) = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let owed = Some(Basis::Sampled {
+                    owed: Owed::BoundaryContinuity,
+                });
+                assert_eq!(made.basis, owed, "{what}");
+                is_the_face(&what, (&b, made.face), (want, 1e-6), 4, up, plane);
+                let doc = Document::default();
+                let joined = boundary_join(&sheet, &b, &mut PlainCx::new().cx(&doc)).unwrap();
+                let got = area_of(&joined);
+                assert!((got - want - 200.0).abs() < 1e-6, "{what}: joined {got}");
+            }
+        }
+    }
+}
+
+/// Four lines round the corner (3, 3), which points in, the first and the last each held to a flat
+/// sheet of 200 on its other side, so that a curve is held both ways: the face inside them, by the
+/// shoelace formula `(20 * 3 + 3 * 20) / 2 = 60`, and 460 joined to both sheets. The other two are
+/// drawn either way and either direction is given first, from either end, so each held curve comes
+/// first in the patch and last. The corner is so far in that the patch is turned over at the
+/// middle of the sides across from the held ones: only at the held ones does it face as the loop.
+#[test]
+fn a_loop_held_to_flat_sheets_both_ways_is_the_face_inside_it() {
+    let sides = lines([[0.0, 0.0], [20.0, 0.0], [3.0, 3.0], [0.0, 20.0]]);
+    for (n, place) in places().into_iter().enumerate() {
+        let below = [[0.0, 20.0], [-10.0, 0.0]];
+        let left = [[-10.0, 0.0], [0.0, 20.0]];
+        let (under, a, a_drawn) = sheet_beside(&place, below, sides[0], EndOrder::G1);
+        let (beside, d, d_drawn) = sheet_beside(&place, left, sides[3], EndOrder::G1);
+        for turned in 0..16 {
+            let [back_b, back_c, flip, swap] = [1, 2, 4, 8].map(|bit| turned & bit != 0);
+            let what = format!("place {n}, turned {turned:04b}");
+            let run = |s: Side, turn: bool| {
+                let s = if turn { back(s) } else { s };
+                (s, place.curve(&s))
+            };
+            let mut u = vec![(a_drawn, a.clone()), run(sides[2], back_c)];
+            let mut v = vec![(d_drawn, d.clone()), run(sides[1], back_b)];
+            if swap {
+                core::mem::swap(&mut u, &mut v);
+            }
+            if flip {
+                v.reverse();
+            }
+            let ([u_drawn, v_drawn], ways): ([Vec<Side>; 2], Ways) = {
+                let ((us, u), (vs, v)) = (u.into_iter().unzip(), v.into_iter().unzip());
+                ([us, vs], [u, v])
+            };
+            let up = place.x.cross(place.y) * faces(&sides, &u_drawn, &v_drawn);
+            let (b, made) = network(&ways).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            is_the_face(&what, (&b, made.face), (60.0, 1e-6), 4, up, true);
+            let doc = Document::default();
+            let mut joined = b;
+            for sheet in [&under, &beside] {
+                joined = boundary_join(sheet, &joined, &mut PlainCx::new().cx(&doc)).unwrap();
+            }
+            let got = area_of(&joined);
+            assert!((got - 460.0).abs() < 1e-6, "{what}: joined {got}");
+        }
+    }
+}
+
+/// The inside of the loop lies over the sheet: its sides leave the sheet and come back round it.
+/// The flat face would turn back over the sheet at the held line, so the fold is refused.
+#[test]
+fn a_loop_held_to_a_flat_sheet_inside_it_is_refused() {
+    let sides = [
+        Side::Line([0.0, 0.0], [20.0, 0.0]),
+        Side::Cubic([[20.0, 0.0], [25.0, -20.0], [40.0, 0.0], [20.0, 20.0]]),
+        Side::Line([20.0, 20.0], [0.0, 20.0]),
+        Side::Cubic([[0.0, 20.0], [-20.0, 0.0], [-5.0, -20.0], [0.0, 0.0]]),
+    ];
+    for (what, _, _, made) in held(&sides, [0.0, 10.0], EndOrder::G1) {
+        let e = made.map(|(_, f)| f).expect_err(&what);
+        assert!(matches!(e, BridgeError::Folds { .. }), "{what}: {e:?}");
+    }
+}
+
+/// A line as a spline of `degree`: its control points stand evenly on it. From degree 29 on its
+/// part of the loop's area is not read.
+fn raised(place: &Place, a: P, b: P, degree: usize) -> BoundaryCurve {
+    let knots = [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat();
+    let points = (0..=degree)
+        .map(|k| {
+            let t = k as f64 / degree as f64;
+            let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            place.at(p).to_array()
+        })
+        .collect();
+    let c = NurbsCurve::<3>::new(KnotVector::new(degree, knots).unwrap(), points, None).unwrap();
+    BoundaryCurve {
+        source: CurveSource::Side(PatchSide::new(
+            Curve::Nurbs(Arc::new(c)),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        )),
+        order: EndOrder::G0,
+        strength: 1.0,
+    }
+}
+
+/// Beside a side whose area is not read the corners tell nothing, and the finished patch is
+/// asked: it folds at the corner that points in, and a region takes no spline of that degree. The
+/// loop is refused with that reason; with the corner out it keeps its patch.
+#[test]
+fn a_side_whose_area_is_not_read_does_not_hide_a_fold() {
+    for degree in [28, 29, 31] {
+        for place in places() {
+            let with = |c: [P; 4]| {
+                let [_, b, top, d] = lines(c).map(|s| place.curve(&s));
+                network(&[vec![raised(&place, c[0], c[1], degree), top], vec![d, b]])
+            };
+            let e = with(INWARD).map(|(_, f)| f).expect_err("it folds");
+            assert!(
+                matches!(
+                    e,
+                    BridgeError::Region(scx_planar::CurveRegionsError::Spans { .. })
+                ),
+                "degree {degree}: {e:?}"
+            );
+            let (b, made) = with(OUTWARD).unwrap();
+            let up = place.x.cross(place.y);
+            is_the_face("corner out", (&b, made.face), (280.0, 1e-9), 4, up, false);
+        }
+    }
+}
+
+/// The asking counts against the caller's budget: a hundred units read the loop and make the patch
+/// over the side that comes back on itself, and don't tell whether it folds.
+#[test]
+fn asking_whether_the_patch_folds_is_charged_to_the_budget() {
+    let place = places()[0];
+    let [a, b, c, d] = overhanging().map(|s| place.curve(&s));
+    let mut cx = PlainCx::with_budget(100);
+    let e = boundary_surface(&[a, c], &[d, b], &mut cx.cx(&Document::default()))
+        .map(|m| m.faces)
+        .expect_err("a hundred units are too few");
+    assert!(matches!(e, BridgeError::Fold(_)), "{e:?}");
+    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
+}
+
+/// The area inside a loop of cubics by Green's theorem: Gauss's rule of four points a side is exact
+/// to degree 7, and `x y' - y x'` has degree 5.
+fn inside(sides: &[Side; 4]) -> f64 {
+    let gauss = [
+        (0.861_136_311_594_052_6, 0.347_854_845_137_453_85),
+        (0.339_981_043_584_856_26, 0.652_145_154_862_546_1),
+    ];
+    let mut twice = 0.0;
+    for side in sides {
+        let Side::Cubic(c) = *side else {
+            panic!("cubics only: {side:?}");
+        };
+        for (x, w) in gauss {
+            for t in [0.5 - 0.5 * x, 0.5 + 0.5 * x] {
+                let s = 1.0 - t;
+                let at = |k: usize| {
+                    s * s * s * c[0][k]
+                        + 3.0 * s * t * (s * c[1][k] + t * c[2][k])
+                        + t * t * t * c[3][k]
+                };
+                let by = |k: usize| {
+                    3.0 * (s * s * (c[1][k] - c[0][k])
+                        + 2.0 * s * t * (c[2][k] - c[1][k])
+                        + t * t * (c[3][k] - c[2][k]))
+                };
+                twice += 0.5 * w * (at(0) * by(1) - at(1) * by(0));
+            }
+        }
+    }
+    0.5 * twice
+}
+
+/// Loops of cubics with every corner pointing out, whose patches the fold search
+/// (`NurbsSurface::planar_fold`) leaves undecided. The first patch folds and was given as it was,
+/// its area too large; the region inside the loop stands in for all of them.
+#[test]
+fn a_loop_whose_fold_is_not_decided_is_the_face_inside_it() {
+    let folds = [
+        [[-0.26, 9.03], [5.12, 3.34], [18.48, -1.02], [29.63, -11.32]],
+        [
+            [29.63, -11.32],
+            [26.72, -1.11],
+            [24.11, 5.26],
+            [15.31, 11.67],
+        ],
+        [[15.31, 11.67], [8.38, 14.49], [0.63, 27.93], [-8.99, 28.96]],
+        [
+            [-8.99, 28.96],
+            [-5.72, 21.45],
+            [-2.29, 18.06],
+            [-0.26, 9.03],
+        ],
+    ];
+    let thin = [
+        [[-10.1, 10.8], [-1.9, 2.3], [12.3, 4.6], [10.3, -1.6]],
+        [[10.3, -1.6], [14.0, -4.7], [22.4, -1.3], [29.1, 11.7]],
+        [[29.1, 11.7], [23.7, 9.3], [11.4, 18.4], [9.3, 29.9]],
+        [[9.3, 29.9], [-6.3, 20.1], [4.2, 14.7], [-10.1, 10.8]],
+    ];
+    let drawn_in = [
+        [[10.3, -3.0], [16.0, -2.7], [17.2, 10.1], [22.3, 10.7]],
+        [[22.3, 10.7], [21.3, 12.6], [29.2, 21.0], [30.4, 21.6]],
+        [[30.4, 21.6], [21.6, 18.0], [3.6, 15.4], [-8.8, 8.2]],
+        [[-8.8, 8.2], [-5.8, 8.1], [8.3, -0.1], [10.3, -3.0]],
+    ];
+    for l in [folds, thin, drawn_in] {
+        let sides = l.map(Side::Cubic);
+        is_its_region(&sides, inside(&sides), 1e-6, true);
+    }
+}
+
+/// A third curve that leaves the last side along it: the search for the places where the two meet
+/// does not prove that it gives them all, so the face says what it owes. One that leaves the side
+/// at a clear angle owes nothing.
+#[test]
+fn a_third_curve_that_leaves_a_side_along_it_is_on_a_face_that_owes_a_proof() {
+    let sides = between_cubics(INWARD);
+    let from = |x: f64| Side::Cubic([[0.0, 8.0], [x, 6.0], [8.0, 3.0], [14.4, 2.4]]);
+    is_the_region_owing(&sides, from(0.0), 120.0, true, Some(Owed::InnerMeetings));
+    is_the_region_of(&sides, from(1.0), 120.0, true);
+}
+
+/// A flat boundary surface costs no more than its grant, whatever it is made of: a corner that
+/// points in, a third curve, one each way, a side that comes back, a side held to a sheet, a patch
+/// that stays, and a loop whose fold the first search is cut off over. What it charges without a
+/// limit is enough; one unit less is not, nor is any of the smaller grants tried.
+#[test]
+fn a_flat_boundary_surface_costs_no_more_than_its_grant() {
+    let place = places()[0];
+    let line = |a: P, b: P| place.curve(&Side::Line(a, b));
+    let lay = |s: [Side; 4]| s.map(|s| place.curve(&s));
+    let [a, b, c, d] = lay(lines(INWARD));
+    let fifth = line([0.0, 8.0], [14.4, 2.4]);
+    let across = line([6.0, 0.0], [1.8, 15.8]);
+    let [oa, ob, oc, od] = lay(lines(OUTWARD));
+    let [ha, hb, hc, hd] = lay(overhanging());
+    let [ca, cb, cc, cd] = lay([
+        [[-0.26, 9.03], [5.12, 3.34], [18.48, -1.02], [29.63, -11.32]],
+        [
+            [29.63, -11.32],
+            [26.72, -1.11],
+            [24.11, 5.26],
+            [15.31, 11.67],
+        ],
+        [[15.31, 11.67], [8.38, 14.49], [0.63, 27.93], [-8.99, 28.96]],
+        [
+            [-8.99, 28.96],
+            [-5.72, 21.45],
+            [-2.29, 18.06],
+            [-0.26, 9.03],
+        ],
+    ]
+    .map(Side::Cubic));
+    let beside = [[0.0, 20.0], [-10.0, 0.0]];
+    let (_, first, _) = sheet_beside(&place, beside, lines(INWARD)[0], EndOrder::G1);
+    let held = [vec![first, c.clone()], vec![d.clone(), b.clone()]];
+    let cases: [(&str, Ways, bool); 7] = [
+        (
+            "third",
+            [
+                vec![a.clone(), fifth.clone(), c.clone()],
+                vec![d.clone(), b.clone()],
+            ],
+            true,
+        ),
+        (
+            "each way",
+            [
+                vec![a.clone(), fifth, c.clone()],
+                vec![d.clone(), across, b.clone()],
+            ],
+            true,
+        ),
+        ("corner", [vec![a, c], vec![d, b]], true),
+        ("comes back", [vec![ha, hc], vec![hd, hb]], true),
+        ("patch", [vec![oa, oc], vec![od, ob]], false),
+        ("undecided", [vec![ca, cc], vec![cd, cb]], true),
+        ("held", held, true),
+    ];
+    let doc = Document::default();
+    for (what, [u, v], plane) in cases {
+        let run = |grant: u64| {
+            let mut own = PlainCx::with_budget(grant);
+            let made = boundary_surface(&u, &v, &mut own.cx(&doc));
+            (made, own.charged())
+        };
+        let (made, whole) = run(u64::MAX);
+        let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let face = made.body.face(made.faces.face).unwrap();
+        assert_eq!(matches!(face.surface(), Surface::Plane(_)), plane, "{what}");
+        let (again, used) = run(whole);
+        let again = again.unwrap_or_else(|e| panic!("{what}, exact: {e:?}"));
+        assert_eq!(used, whole, "{what}");
+        assert_eq!(area_of(&again.body), area_of(&made.body), "{what}");
+        // the grants between are spread out; 200 and 256 answered at 329 for the third curve
+        let few = (0..32).map(|k| whole * k / 32);
+        for grant in few.chain([200, 256, whole - 1]).filter(|g| *g < whole) {
+            let (made, _) = run(grant);
+            let e = made.map(|m| m.faces).expect_err(what);
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{what}, {grant}: {e:?}");
+        }
     }
 }

@@ -70,7 +70,7 @@ impl<'a> Graph<'a> {
         };
         graph.items.extend(items.filter_map(|id| {
             let (_, e) = graph.records.get(place(&graph.records, id)?)?;
-            Some((id, item(e, id)?))
+            Some((id, item(ex, e, id)?))
         }));
         let groups: BTreeSet<Group<'_>> = unused.iter().map(|(_, group)| *group).collect();
         let groups: BTreeMap<Group<'_>, usize> = groups.into_iter().zip(0..).collect();

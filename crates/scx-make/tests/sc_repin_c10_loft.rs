@@ -22,7 +22,7 @@ use core::f64::consts::PI;
 
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -77,7 +77,7 @@ fn loft_keeps_a_vertex_with_a_small_turn() {
             Section::new(level(0.0), bottom),
             Section::new(level(2.0), top),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -118,7 +118,7 @@ fn elliptic_skin_fitted_joints_do_not_add_walls() {
         .collect();
     let m = loft(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();

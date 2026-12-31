@@ -19,7 +19,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -79,9 +79,15 @@ fn sheet() -> Brep {
         ];
         Section::new(across(z), round)
     };
-    within(|cx, _| loft(&[at(-10.0), at(10.0)], &Loft::new(), cx))
-        .unwrap()
-        .body
+    within(|cx, _| {
+        loft(
+            &[at(-10.0), at(10.0)],
+            &Loft::new(LoftRules::as_saved()),
+            cx,
+        )
+    })
+    .unwrap()
+    .body
 }
 
 /// The part of the rod beside it, its faces nets.

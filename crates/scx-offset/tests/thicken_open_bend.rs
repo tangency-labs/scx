@@ -20,6 +20,7 @@ use scx_check::{Class, Scope};
 use scx_make::{Bound, face};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{cos, hypot, sin};
 use scx_num::frame::{Frame, Sense};
@@ -753,4 +754,41 @@ fn a_net_bend_off_its_circle_keeps_its_net() {
             );
         }
     }
+}
+
+/// The net bend beside the spline wall, thickened past its radius on budgets up to one that is enough: each short
+/// one says that it ran out, in the feet the wall's meet with the floor is looked for from too, and none that the
+/// bend's offset collapses.
+#[test]
+fn a_net_bend_past_its_radius_short_of_budget_says_so() {
+    let sheet = net_bent(Section::Cubic);
+    let doc = Document::default();
+    let run = |limit| {
+        let mut plain = PlainCx::with_budget(limit);
+        thicken(
+            &sheet,
+            Thicken::Out(mm(2.5)),
+            Join::Extend,
+            &mut plain.cx(&doc),
+        )
+        .map(|d| d.body)
+    };
+    let whole = measured(&run(u64::MAX).unwrap()).0;
+    let (mut limit, mut wrong) = (0, Vec::new());
+    let made = loop {
+        match run(limit) {
+            Ok(body) => break body,
+            Err(e) if e.kind() == ErrorKind::Exhausted => {}
+            Err(e) => wrong.push((limit, e)),
+        }
+        limit += 1 + limit / 200;
+        assert!(limit < 1_000_000);
+    };
+    let (first, last) = (wrong.first(), wrong.last());
+    assert!(
+        wrong.is_empty(),
+        "{} below {limit}, {first:?} to {last:?}",
+        wrong.len()
+    );
+    assert_eq!(measured(&made).0.to_bits(), whole.to_bits());
 }

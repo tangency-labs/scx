@@ -14,8 +14,8 @@ use super::super::{axis_item, construction, geometry, p42, r, refs, s};
 use super::records::Check;
 use super::{E, Out, PmiCause, R, centre, logical, real};
 use crate::pmi::{
-    AffectedPlane, Compartment, DatumModifier, DatumRef, On, Record, Tolerance, ToleranceModifier,
-    Zone, ZoneDirection,
+    AffectedPlane, Compartment, DatumModifier, DatumRef, On, PerUnit, Record, Tolerance,
+    ToleranceModifier, UnitSize, Zone, ZoneDirection,
 };
 
 /// Keep the modifier of `(A-B)(M)` distinct from that of `A-B(M)`.
@@ -109,7 +109,11 @@ pub(super) fn first(t: &Tolerance<On>) -> Ap242Edition {
         Some(_) => Second,
         None => First,
     };
-    modifiers.fold(zone.max(direction), Ord::max)
+    let unit = match t.per_unit {
+        Some(PerUnit::Cylindrical { .. } | PerUnit::Spherical { .. }) => Second,
+        _ => First,
+    };
+    modifiers.fold(zone.max(direction).max(unit), Ord::max)
 }
 
 /// The modifiers of `t` and the frames below it that no edition of AP242 has a word for, each with
@@ -299,15 +303,15 @@ impl Out<'_, '_, '_> {
             ));
         }
         if let Some(unit) = t.per_unit {
-            let (size, second) = unit.sizes();
-            let size = self.length(size)?;
+            let (size, second) = unit.measures();
+            let size = self.unit_size(size)?;
             records.push(P21Record::new(
                 "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT",
                 vec![r(size)],
             ));
             if let Some(area) = unit.area() {
                 let second = match second {
-                    Some(v) => r(self.length(v)?),
+                    Some(v) => r(self.unit_size(v)?),
                     None => Param::Unset,
                 };
                 records.push(P21Record::new(
@@ -386,6 +390,13 @@ impl Out<'_, '_, '_> {
             self.affected_plane(rec, zone, plane)?;
         }
         Ok(())
+    }
+
+    fn unit_size(&mut self, size: UnitSize) -> R<u64> {
+        match size {
+            UnitSize::Length(mm) => self.length(mm),
+            UnitSize::Angle(rad) => self.zone_angle(rad),
+        }
     }
 
     /// A plane angle in radians.

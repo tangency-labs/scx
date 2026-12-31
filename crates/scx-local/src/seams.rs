@@ -220,14 +220,9 @@ fn wraps(face: Face<'_>) -> bool {
     ) {
         return false;
     }
-    let mut seen = Vec::new();
-    for u in face.record().loops.iter().flat_map(|l| l.uses.iter()) {
-        if seen.contains(&u.edge) {
-            return true;
-        }
-        seen.push(u.edge);
-    }
-    false
+    let mut seen = BTreeSet::new();
+    let mut uses = face.record().loops.iter().flat_map(|l| l.uses.iter());
+    uses.any(|u| !seen.insert(u.edge))
 }
 
 /// The faces outside `replaced` that share an edge with one in it and wrap.

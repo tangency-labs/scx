@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::PointClass;
+use scx_bodyq::{BodyqError, PointClass};
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Origin};
@@ -38,7 +38,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::delete::Deleted;
-use crate::error::LocalError;
+use crate::error::{LocalDefect, LocalError};
 
 /// The face the gap is: a plane (a chamfer) or a cylinder along its straight edges (a round).
 #[derive(Clone, Copy, Debug)]
@@ -248,12 +248,13 @@ fn straight_edges(body: &Brep, face: FaceId) -> Option<[(Point3, Point3); 2]> {
 
 /// The deletion of the one face `face` closed by its wedge, or `None` where the gap is not
 /// one face between two walls, its wedge does not confirm against the body, or the Boolean
-/// does not answer (the caller keeps its refusal). Every neighbour must be a plane, as the
+/// refuses (the caller keeps its refusal). Every neighbour must be a plane, as the
 /// pin's planar heal that this one stands behind asks.
 ///
 /// # Errors
 ///
-/// [`LocalError::Stopped`] when the stop flag was set; nothing else.
+/// [`LocalError::Stopped`] when the stop flag was set, and a spent budget as such: neither says that no
+/// wedge closes the gap. A defect of `flipped`.
 pub(crate) fn heal_by_wedge(
     body: &Brep,
     face: FaceId,
@@ -309,25 +310,26 @@ pub(crate) fn heal_by_wedge(
     };
     let mut budget = cx.budget();
     cx.rest_on_nets(body);
-    let class = |p: Point3, budget: &mut _| {
-        scx_bodyq::classify_witness_under(body, p, cx.settings.proofs, budget, cx.stop).map_err(
-            |e| match e {
-                scx_bodyq::BodyqError::Cancelled => Some(LocalError::Stopped),
-                _ => None,
-            },
-        )
+    let class = |p: Point3, budget: &mut _| match scx_bodyq::classify_witness_under(
+        body,
+        p,
+        cx.settings.proofs,
+        budget,
+        cx.stop,
+    ) {
+        Ok(at) => Ok(Some(at)),
+        Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+        Err(e @ BodyqError::Exhausted { .. }) => Err(LocalDefect::Query(e).into()),
+        Err(_) => Ok(None),
     };
-    match class(w.middle, &mut budget) {
-        Ok(PointClass::On(_)) => {}
-        Ok(_) | Err(None) => return Ok(None),
-        Err(Some(e)) => return Err(e),
-    }
+    let Some(PointClass::On(_)) = class(w.middle, &mut budget)? else {
+        return Ok(None);
+    };
     if let Some(p) = w.segment {
-        let solid = match class(p, &mut budget) {
-            Ok(PointClass::In(r)) => body.region(r).is_some_and(scx_brep::Region::is_solid),
-            Ok(_) | Err(None) => return Ok(None),
-            Err(Some(e)) => return Err(e),
+        let Some(PointClass::In(r)) = class(p, &mut budget)? else {
+            return Ok(None);
         };
+        let solid = body.region(r).is_some_and(scx_brep::Region::is_solid);
         // between a round and its chord: material where the wedge is added, air where it is
         // taken away
         if solid != w.add {
@@ -359,6 +361,7 @@ pub(crate) fn heal_by_wedge(
     let done = match scx_boolean::boolean(body, &made.body, op, cx) {
         Ok(done) => done,
         Err(BooleanError::Cancelled) => return Err(LocalError::Stopped),
+        Err(e @ BooleanError::Exhausted { .. }) => return Err(LocalError::Boolean(e)),
         Err(_) => return Ok(None),
     };
     let mut changes = done.changes;
@@ -401,6 +404,14 @@ pub(crate) fn operand_as(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{PlainCx, Scratch};
+    use scx_make::Span;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
 
     fn plane(face: u32, n: [f64; 3], d: f64) -> FacePlane {
         FacePlane {
@@ -456,5 +467,50 @@ mod tests {
         ];
         let n = Vec3::new(0.0, -1.0, 1.0);
         assert!(wedge(edges, GapFace::Plane { n }, &[], 1e-9).is_none());
+    }
+
+    /// A 10 mm cube with one upright edge rounded by 2, on every budget up to the first that gives the sharp
+    /// cube back: each below it says that it ran out, in the look for the round's side as in the Boolean, and
+    /// none that there is no wedge.
+    #[test]
+    fn a_wedge_short_of_budget_is_not_a_missing_one() {
+        let doc = Document::default();
+        let p = Point2::new;
+        let outline = vec![
+            Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+            Segment::line(p(10.0, 0.0), p(10.0, 8.0)),
+            Segment::arc(p(8.0, 8.0), p(10.0, 8.0), p(8.0, 10.0), Sense::Forward),
+            Segment::line(p(8.0, 10.0), p(0.0, 10.0)),
+            Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+        ];
+        let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+        let mut plain = PlainCx::new();
+        let made = scx_make::extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc));
+        let body = made.unwrap().body;
+        let round = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+        let face = body.faces().find(round).unwrap().id();
+        let tol = doc.resolution().xsect().mm();
+        let run = |limit| {
+            let mut short = PlainCx::with_budget(limit);
+            heal_by_wedge(&body, face, |_| Ok(false), tol, &mut short.cx(&doc))
+        };
+        let mut limit = 0;
+        let done = loop {
+            match run(limit) {
+                Ok(done) => break done.unwrap(),
+                Err(e) => assert!(e.spent(), "{limit}: {e:?}"),
+            }
+            limit += 1;
+        };
+        assert!(limit > 100, "{limit}");
+        let volume = scx_mass::volume(
+            &done.body,
+            scx_mass::RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert!((volume.unwrap().value - 1000.0).abs() < 1e-6);
     }
 }

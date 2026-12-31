@@ -8,7 +8,7 @@
 use core::f64::consts::PI;
 
 use scx_brep::Brep;
-use scx_make::loft::{Loft, Section as LoftSection, loft};
+use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
 use scx_num::fmath;
 
 use crate::sc::{edge_at, frame, polygon, rel, round, sound, vol, with_cx};
@@ -54,7 +54,7 @@ impl RhombusLoft {
                     section(self.a0, self.b0, 0.0),
                     section(self.a1, self.b1, self.h),
                 ],
-                &Loft::new(),
+                &Loft::new(LoftRules::as_saved()),
                 cx,
             )
             .unwrap()

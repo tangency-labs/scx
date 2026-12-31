@@ -18,7 +18,7 @@ use scx_blend::{
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, Origin};
-use scx_make::loft::{Loft, Section as LoftSection, loft};
+use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
 use scx_num::budget::Stop;
 use scx_planar::Segment;
 use scx_surface::Surface;
@@ -370,7 +370,11 @@ fn fan(x: f64, g: f64, moved: bool) -> Brep {
         LoftSection::new(at(14.0), ring(1.0)),
         LoftSection::new(at(18.0), ring(1.0 + 4.0 * g)),
     ];
-    with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body)
+    with_cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    })
 }
 
 const OUTLINE: [[[f64; 2]; 4]; 2] = [
@@ -459,7 +463,11 @@ fn shrinking(x: f64, apex: f64) -> Brep {
         LoftSection::new(at(14.0), ring(3.0)),
         LoftSection::new(at(18.0), ring(3.0 * (1.0 + 4.0 / apex))),
     ];
-    with_cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body)
+    with_cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    })
 }
 
 /// Its sides close at the apex. 5.7 down, a hair under the 5.625 a blend of 5 carries them, where the

@@ -36,7 +36,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, Entity, EntityKind, FaceId};
 use scx_local::draft_faces;
-use scx_make::loft::{Loft, Section as LoftSection, loft};
+use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
 use scx_make::{Screw, Span, block, cone, cylinder, extrude, screw, sphere, torus};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -1388,7 +1388,7 @@ fn acid9() -> Vec<Stage> {
                 };
                 let b = loft(
                     &[sec(0.0)?, sec(100.0)?],
-                    &Loft::new(),
+                    &Loft::new(LoftRules::as_saved()),
                     &mut PlainCx::new().cx(&m.doc),
                 )
                 .map(|r| r.body)

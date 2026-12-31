@@ -999,7 +999,7 @@ begun which tolerances write.
   AP242's rule `non_uniform_zone_definition_constraint` has on the form `non uniform` alone; with
   another it stays a `Loss::NonUniformZone`. All three need a zone: on a `Width` they are refused,
   name the form, if only as `Unknown`.
-- **On the value.** `per_unit` (a length, square, circle or rectangle), `unequal_mm` (Ⓤ),
+- **On the value.** `per_unit` (a length, square, circle, rectangle, cylindrical or spherical area), `unequal_mm` (Ⓤ),
   `upper_limit_mm`.
 - **All over** (RP 4.1 §6.3) is a tolerance of `Pmi::overall` (slice 15), and holds all of this but
   Ⓐ, as the whole part has no derived feature. So does one of `Pmi::unspecified`, whose group has a
@@ -1226,8 +1226,20 @@ shape tolerance schema (ISO 10303-47, WG12 N10087 and N11259).
 - Edition 1 has runout definitions and projected offsets. The existing edition check omits
   a frame needing a later edition with its whole tolerance, or refuses the write in strict mode.
 
-Cylindrical and spherical unit areas (edition 2) are still named as losses. A tolerance's
-description text is neither held nor named.
+**Unit areas** (scx issue 423). The [AP242 long form, WG12 N11521](https://github.com/usnistgov/UUID/blob/aedcd2202684429c3330e29e53d964cc54f1186e/ap242_schema/mim_lf.exp#L19116-L19152)
+requires two sizes for a rectangle, a cylindrical area or a spherical area (WR1). The reader
+checks the measure types, their values and their units. A rectangle has two lengths, a
+cylindrical area a length and a plane angle, and a spherical area two plane angles (WR2–WR4).
+A measure that names no kind of its own (a plain `MEASURE_WITH_UNIT`, a representation item) is
+what its value and its unit say; one that names another kind than its value is refused. A circle
+and a square have no second size: `$`, `*` or nothing at all.
+Lengths are in mm and angles in radians. A spherical area needs an oriented zone that names
+this tolerance and has its own datum system (WR5). A directed zone does not qualify.
+
+An invalid area skips its tolerance (`Skip::UnitArea` or `Skip::SphericalZone`) with
+`Loss::UnitBasis`. Keeping just the magnitude would apply it to the whole feature. The two
+curved areas need edition 2 or later. An export to edition 1 lists the omitted tolerance or
+refuses the write in strict mode. A tolerance's description text is still neither held nor named.
 
 ## Slice 20: what a dimension says beside its value (12-24, scx issue 424)
 

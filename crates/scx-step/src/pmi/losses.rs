@@ -87,9 +87,9 @@ pub enum Loss {
     /// §6.9.6).
     UnitBasis {
         /// The unit's size: a length, a circle's diameter, a square's side or a rectangle's
-        /// first side.
+        /// first side or a cylindrical area's length. Angles are never reported as lengths.
         size_mm: Option<f64>,
-        /// The unit area's kind (`CIRCULAR`, `RECTANGULAR`, `SQUARE`); none for a length.
+        /// The unit area's kind as given in the file; none for a length.
         area: Option<String>,
         /// A rectangle's second side.
         second_mm: Option<f64>,

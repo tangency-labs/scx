@@ -1,0 +1,119 @@
+b19_cr_edgetol_0001.step
+  body 0 #196 of 7: 0=81 1=114 2=136 3=158 4=170 5=182 6=194 22=+194 38=+194 54=+194 70=+194
+b19_cylinders_offset_by_a_strip.step
+  body 0 #120 of 6: 0=85 1=66 2=106 3=118 4=76 5=94
+b19_net_steps_back_within_tolerance.step
+  body 0 #90 of 4: 0=70 1=76 2=82 3=88
+b19_swept_tube_last_wall.step
+  body 0 #176 of 3: 0=161 1=165 2=174
+b19_torus_patch_and_rest.step
+  body 0 #79 of 2: 0=77 1=66
+b19_torus_patch_and_rest_revolved.step
+  body 0 #101 of 2: 0=99 1=79
+b19_tube_windows_covering_every_angle.step
+  body 0 #380 of 12: 0=100 1=200 2=212 3=224 4=246 5=268 6=280 7=292 8=314 9=336 10=348 11=360
+ball_screw_flank.step
+  body 0 #3017 of 1: 0=3015
+ball_through_hole_and_flat_axes_turned.step
+  body 0 #140 of 3: 0=100 1=119 2=138
+ball_through_hole_beside_flat_axes_turned.step
+  body 0 #110 of 3: 0=48 1=91 2=108
+ball_through_hole_seams_in_two_and_three_edges.step
+  body 0 #84 of 3: 0=61 1=73 2=82
+ball_two_flats_seam_runs_on_to_a_pole.step
+  body 0 #132 of 3: 0=119 1=124 2=130
+ball_two_holes_one_touching_the_seam.step
+  body 0 #913 of 3: 0=446 1=895 2=911
+bar_stepped_end_sloped.step
+  body 0 #119 of 5: 0=66 1=75 2=95 3=105 4=117
+bent_strip_micrometre_cuts.step
+  body 0 #414 of 9: 0=151 1=205 2=237 3=309 4=344 5=378 6=384 7=405 8=412
+block_bore_rim_edge_without_curve.step
+  body 0 #221 of 7: 0=97 1=129 2=151 3=173 4=190 5=205 6=219
+block_edge_off_its_face.step
+  body 0 #101 of 6: 0=411 1=431 2=451 3=471 4=491 5=511
+block_hole_two_half_arc_rims.step
+  body 0 #194 of 7: 0=77 1=110 2=132 3=154 4=166 5=178 6=192
+block_hole_two_half_arc_rims_reversed.step
+  body 0 #194 of 7: 0=77 1=110 2=132 3=154 4=166 5=178 6=192
+block_vertex_off_its_edges.step
+  body 0 #150 of 6: 0=48 1=80 2=102 3=124 4=136 5=148
+coil_groove_sphere_g1066.step
+  body 0 #4596 of 3: 0=2347 1=3843 2=4594
+cone_band_rims_same_winding.step
+  body 0 #48 of 3: 0=28 1=37 2=46
+cone_band_split_rim_same_winding.step
+  body 0 #53 of 3: 0=32 1=42 2=51
+curve_warnings_block.step
+  body 0 #1070 of 12: 0=110 1=682 2=776 3=829 4=865 5=900 6=953 7=984 8=1029 9=1045 10=1059 11=1068
+cylinder_placed.step
+  body 0 #73 of 3: 0=50 1=62 2=71
+cylinder_rim_off_its_wall.step
+  body 0 #61 of 3: 0=38 1=47 2=59
+cylinder_rim_two_edges_at_spline_seam.step
+  body 0 #74 of 3: 0=36 1=46 2=59
+cylinder_spline_rims.step
+  body 0 #65 of 3: 0=42 1=51 2=63
+elliptic_ring_ends_a_rounding_apart.step
+  body 0 #165 of 3: 0=149 1=156 2=163
+elliptic_ring_seam_opposite_spline_start.step
+  body 0 #131 of 2: 0=122 1=129
+elliptic_ring_seam_opposite_spline_start_above.step
+  body 0 #131 of 2: 0=122 1=129
+elliptic_ring_stretched_ends_a_rounding_apart.step
+  body 0 #138 of 2: 0=129 1=136
+elliptic_segment.step
+  body 0 #102 of 4: 0=63 1=73 2=85 3=100
+grooved_shaft_one_cylinder_face.step
+  body 0 #97 of 6: 0=52 1=57 2=65 3=73 4=81 12=+95 26=+95 | 5 #95 in 2 pieces
+grooved_shaft_without_outer_bound.step
+  body 0 #122 of 6: 1=78 2=87 3=99 4=111 5=120 7=+66 21=+66 | 0 #66 in 2 pieces
+hole_round_revolved.step
+  body 0 #231 of 8: 0=229 1=215 2=204 3=189 4=173 5=153 6=121 7=85
+local_spline_style.step
+  body 0 #10 of 1: 0=12
+  body 1 #1010 of 1: 0=1012
+plate_pmi.step
+  body 0 #162 of 7: 0=64 1=84 2=99 3=115 4=126 5=146 6=160
+rod_cross_hole_rim_off_curve_start.step
+  body 0 #871 of 4: 0=838 1=847 2=856 3=869
+rounded-cylinder-0.69.0.step
+  body 0 #109 of 4: 0=61 1=65 2=103 3=107
+rounded_disc_cut_vertices_off.step
+  body 0 #634 of 5: 0=590 1=598 2=610 3=620 4=632
+spindle_pin_end_in_halves.step
+  body 0 #86 of 4: 0=43 1=51 2=57 3=63
+spline_tube_top_vertex_off_seam.step
+  body 0 #301 of 3: 0=276 1=287 2=298
+stepped_block_lens.step
+  body 0 #255 of 9: 0=153 1=167 2=179 3=191 4=203 5=217 6=231 8=253 | 7 #241 left out
+stepped_block_plain.step
+  body 0 #221 of 8: 0=133 1=147 2=159 3=171 4=183 5=195 6=207 7=219
+stepped_block_wide_lens.step
+  body 0 #255 of 9: 0=153 1=167 2=179 3=191 4=203 5=217 6=231 7=241 8=253
+thin_plate_spline_round.step
+  body 0 #195 of 7: 0=110 1=123 2=135 3=147 4=169 5=181 6=193
+thread_crest_band.step
+  body 0 #61 of 1: 0=49
+tiny_knot_span_block.step
+  body 0 #151 of 6: 0=49 1=85 2=105 3=125 4=137 5=149
+tiny_rounds_coarse_tolerance.step
+  body 0 #125 of 3: 0=42 1=77 2=121
+tiny_rounds_stepped_bar.step
+  body 0 #419 of 11: 0=292 1=309 2=321 3=333 4=345 5=357 6=369 7=381 8=393 9=405 10=417
+torus_ring_flat_one_loop.step
+  body 0 #172 of 2: 0=143 1=152
+tube_fitted_edge_seam_vertex.step
+  body 0 #365 of 5: 0=337 1=344 2=353 3=358 4=363
+tube_patch_shorter_than_its_face.step
+  body 0 #78 of 3: 0=47 1=56 2=63
+usage_quantified.step
+  body 0 #179 of 6: 0=77 1=109 2=131 3=153 4=165 5=177
+usage_root_with_documents.step
+  body 0 #181 of 6: 0=79 1=111 2=133 3=155 4=167 5=179
+usage_specified_higher.step
+  body 0 #190 of 6: 0=88 1=120 2=142 3=164 4=176 5=188
+wall_edges_off.step
+  body 0 #27 of 1: 0=25
+washer.step
+  body 0 #99 of 4: 0=61 1=73 2=85 3=97
