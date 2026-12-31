@@ -8,7 +8,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, Size};
+use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, InsertError, KeepError, Size};
 use scx_brep::op::Settings;
 use scx_brep::{Brep, Document};
 use scx_num::cert::Proofs;
@@ -768,6 +768,69 @@ fn a_bore_under_a_shelf_of_the_boss_goes_up_through_the_fill_alone() {
             let whole = fillet(&slotted, &[p3(2.0, 0.0, 0.0)], r).unwrap();
             let what = format!("a shelf at {shelf}, round {r}");
             right(&cut(&slotted, &bore), r, vol(&cut(&whole, &bore)), &what);
+        }
+    }
+}
+
+/// Whether `e` says that the fill would close a cut.
+fn sealed(e: &InsertError) -> bool {
+    matches!(
+        e,
+        InsertError::Kept {
+            cause: KeepError::SealedCut { .. },
+            ..
+        }
+    )
+}
+
+/// A pocket 0.6 wide in the boss's side: where the fill keeps out of it the part is the one without the pocket
+/// less what the pocket takes, and where the fill stands in its mouth the round is refused by name. It was
+/// filled, or closed with a hollow left in it, with no word of either.
+#[test]
+fn a_round_does_not_fill_a_pocket_in_the_side_of_a_boss_across_a_hole() {
+    let low = union(
+        &block([0.0, -40.0, -20.0], [60.0, 20.0, 0.0]),
+        &block([0.0, 0.0, -20.0], [60.0, 20.0, 6.0]),
+    );
+    let holed = cut(&low, &post([30.0, -3.0], 2.5, [-30.0, 9.0], 0.0));
+    let plain = union(&holed, &post([28.5, -4.0], 1.5, [0.0, 2.5], 0.0));
+    let bored = cut(&plain, &post([28.5, -4.0], 0.5, [1.0, 9.0], 0.0));
+    let edge = [p3(2.0, 0.0, 0.0)];
+    // the fill is as high as this at the boss's side to the wall, 2.5 from it
+    let high = |r: f64| fill(-2.5, r);
+    for (what, floor, pocket) in [
+        // the lowest the fill may not reach; none reaches these two
+        ("away", None, block([26.5, -4.3, 0.5], [27.5, -3.7, 1.1])),
+        ("over", None, block([29.4, -4.3, 0.5], [30.4, -3.7, 1.1])),
+        (
+            "to the wall",
+            Some(0.5),
+            block([28.2, -3.0, 0.5], [28.8, -2.0, 1.1]),
+        ),
+        (
+            "to the wall, low",
+            Some(0.2),
+            block([28.2, -3.0, 0.2], [28.8, -2.0, 0.6]),
+        ),
+    ] {
+        for (how, whole) in [("plain", &plain), ("bored", &bored)] {
+            let part = cut(whole, &pocket);
+            let takes = vol(whole) - vol(&part);
+            // just under and just over 3.7 and 4.581, where the fill comes up to 0.2 and to 0.5
+            for r in [0.3, 1.5, 2.5, 3.67, 3.73, 4.0, 4.55, 4.61, 5.4, 5.5, 5.6] {
+                let what = format!("{how}, pocket {what}, round {r}");
+                let made = fillet(&part, &edge, r);
+                if floor.is_some_and(|z| high(r) > z) {
+                    let e = made.map(|b| vol(&b)).expect_err(&what);
+                    assert!(sealed(&e), "{what}: {e}");
+                } else {
+                    let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                    full_clean(&made, &what);
+                    assert_eq!(shells(&made), 1, "{what}");
+                    let want = vol(&fillet(whole, &edge, r).unwrap()) - takes;
+                    close(vol(&made), want, 2e-9, &what);
+                }
+            }
         }
     }
 }
