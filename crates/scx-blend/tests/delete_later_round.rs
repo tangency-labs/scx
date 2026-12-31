@@ -5,7 +5,7 @@
 //! had never been there (the later round put on the sharp edges), with the pin's volumes.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::sc::b4::base::{block, chain, cut, faces, round_ask, vol, with_cx};
+use crate::sc::b4::base::{block, chain, chamfer, cut, faces, round_ask, union, vol, with_cx};
 use crate::sc::b4::{blend_turn, pick};
 use scx_blend::{TurnChoice, delete_faces_past_later_round};
 use scx_brep::op::{PlainCx, WarningKind};
@@ -360,3 +360,196 @@ const PIN_POCKET: f64 = 72_219.431_046_646;
 // The block case's later round alone off (`solidcore_ops::trim::remove_extending_neighbours_retrying`).
 const PIN_LATER_OFF: f64 = 23_732.819_407_683_2;
 const PIN_POCKET_UPRIGHT: f64 = 72_214.601_836_602_6;
+
+/// The upright rounds of radius `r` of `b`.
+fn uprights(b: &Brep, r: f64) -> Vec<FaceId> {
+    let of = |s: &Surface| matches!(s, Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9);
+    b.faces()
+        .filter(|f| of(f.surface()))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// `picks` off `b` by way of the later round: the body has `count` faces and the volume `want`, by hand.
+fn off(what: &str, b: &Brep, picks: &[FaceId], (count, want): (usize, f64)) {
+    let done = with_cx(|cx| delete_faces_past_later_round(b, picks, cx))
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let made = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full)).unwrap();
+    assert!(made.is_clean(), "{what}: {made:?}");
+    assert_eq!(faces(&done.body), count, "{what}");
+    let got = vol(&done.body);
+    assert!((got - want).abs() < 1e-8 * want, "{what}: {got} for {want}");
+}
+
+/// The `some` upright rounds of radius `r` of `b` [`off`].
+fn uprights_off(what: &str, b: &Brep, (r, some): (f64, usize), want: (usize, f64)) {
+    let picks = uprights(b, r);
+    assert_eq!(picks.len(), some, "{what}");
+    off(what, b, &picks, want);
+}
+
+/// What rounds of `r` along `long` of edge add in a crease, less what they share at `n` corners the crease
+/// turns into itself at: over the height `z` a round stands `d = r - sqrt(2 r z - z^2)` off its wall, so
+/// `long d - n d^2`, summed over the height.
+fn added(r: f64, long: f64, n: f64) -> f64 {
+    let pi = core::f64::consts::PI;
+    long * (1.0 - pi / 4.0) * r * r - n * (5.0 / 3.0 - pi / 2.0) * r * r * r
+}
+
+/// A pocket 60 x 40 x 20 with one to four of its uprights rounded and then its floor all round, and a boss of
+/// that size with its top: the later round rolls round each upright's end as a piece of a ring.
+#[test]
+fn uprights_come_off_under_a_later_round_all_the_way_round() {
+    let corners = [
+        p(10.0, 10.0, 20.0),
+        p(70.0, 50.0, 20.0),
+        p(10.0, 50.0, 20.0),
+        p(70.0, 10.0, 20.0),
+    ];
+    for boss in [false, true] {
+        for (n, upright, later) in [(1, 6.0, 2.0), (2, 6.0, 3.0), (3, 6.04, 2.32), (4, 6.0, 2.0)] {
+            let inner = block([10.0; 3], [70.0, 50.0, 30.0]);
+            let (part, level) = if boss {
+                let plate = block([0.0; 3], [80.0, 60.0, 10.0]);
+                (union(&plate, &inner), 30.0)
+            } else {
+                (cut(&block([0.0; 3], [80.0, 60.0, 30.0]), &inner), 10.0)
+            };
+            let one = fillet(&part, &corners[..n], upright);
+            let picks = [
+                p(40.0, 10.0, level),
+                p(40.0, 50.0, level),
+                p(10.0, 30.0, level),
+                p(70.0, 30.0, level),
+            ];
+            let input = with_chains(&one, &picks, later);
+            let more = added(later, 200.0, 4.0);
+            let want = 96_000.0 + if boss { -more } else { more };
+            let what = format!("boss {boss}, {n} uprights of {upright}, later {later}");
+            uprights_off(&what, &input, (upright, n), (faces(&part) + 4, want));
+        }
+    }
+}
+
+/// `b` with the edges nearest `picks`, and those that run on from them smoothly, rounded at `r`.
+fn with_chains(b: &Brep, picks: &[Point3], r: f64) -> Brep {
+    let mut edges = Vec::new();
+    for q in picks {
+        edges.extend(chain(b, &[*q]));
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    blend_turn(b, &[round_ask(edges, r)], TurnChoice::Mitre)
+        .unwrap()
+        .done
+        .body
+}
+
+/// Two walls in a T on a plate, a round in each corner between them and later rounds along the floor on both
+/// sides of the one wall: two later rounds of one radius, off and back on together.
+#[test]
+fn uprights_on_both_sides_of_a_wall_come_off_in_one_step() {
+    for [x, y, t, w, h, upright, floor] in [
+        [100.0, 80.0, 3.0, 2.0, 20.0, 6.0, 3.0],
+        [120.0, 90.0, 4.0, 3.0, 25.0, 8.0, 2.5],
+    ] {
+        let half = w / 2.0;
+        let plate = block([-x / 2.0, -y / 2.0, -t], [x / 2.0, y / 2.0, 0.0]);
+        let long = block([-x / 2.0, -w, 0.0], [x / 2.0, 0.0, h]);
+        let part = union(
+            &union(&plate, &long),
+            &block([-half, 0.0, 0.0], [half, y / 2.0, h]),
+        );
+        let corners = [p(half, 0.0, h / 2.0), p(-half, 0.0, h / 2.0)];
+        let one = fillet(&part, &corners, upright);
+        let input = with_chains(
+            &one,
+            &[p(half, y / 4.0, 0.0), p(-half, y / 4.0, 0.0)],
+            floor,
+        );
+        let want = x * y * t + x * w * h + w * (y / 2.0) * h + added(floor, x - w + y, 2.0);
+        let what = format!("uprights {upright}, floor {floor}");
+        uprights_off(&what, &input, (upright, 2), (faces(&part) + 4, want));
+    }
+}
+
+/// A boss whose sharp corner stands 1 from the plate's cut-off corner, its foot rounded by 2: with the upright
+/// rounded by 6 the foot's round keeps to the plate, on the sharp corner it does not. It is the round the sharp
+/// boss takes, or the delete is refused; the later round is never left short.
+#[test]
+fn a_later_round_that_does_not_fit_on_the_sharp_corner_is_not_cut_short() {
+    let boss = block([10.0; 3], [50.0, 40.0, 30.0]);
+    // the plate's corner at (5, 5) is chamfered, the cut 1 from the boss's corner
+    let plate = block([5.0, 5.0, 0.0], [60.0, 50.0, 12.0]);
+    let lip = chamfer(&plate, &[p(5.0, 5.0, 6.0)], 10.0 - 2.0_f64.sqrt()).unwrap();
+    let part = union(&lip, &boss);
+    let sharp = |b: &Brep| {
+        let edges = chain(b, &[p(30.0, 10.0, 12.0)]);
+        let more = chain(b, &[p(10.0, 25.0, 12.0)]);
+        let mut all: Vec<_> = edges.into_iter().chain(more).collect();
+        all.sort_unstable();
+        all.dedup();
+        blend_turn(b, &[round_ask(all, 2.0)], TurnChoice::Mitre).map(|m| m.done.body)
+    };
+    let input = sharp(&fillet(&part, &[p(10.0, 10.0, 20.0)], 6.0)).unwrap();
+    let h = 6.0 * (1.0 - 0.5_f64.sqrt());
+    let upright = face_near(&input, p(10.0 + h, 10.0 + h, 20.0));
+    let made = with_cx(|cx| delete_faces_past_later_round(&input, &[upright], cx));
+    match (made, sharp(&part)) {
+        (Ok(made), Ok(never)) => {
+            let (got, want) = (vol(&made.body), vol(&never));
+            assert!((got - want).abs() < 1e-8 * want, "{got} for {want}");
+        }
+        (Ok(made), Err(e)) => panic!("built {} where no round fits: {e:?}", vol(&made.body)),
+        (Err(e), _) => assert!(
+            matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+            "{e:?}"
+        ),
+    }
+}
+
+/// A pocket 60 x 40 x 20 with three uprights rounded by 6 and one by 4, then its floor by 2 all round. The three come
+/// off and the one stays, or all four go, and the order of the picks makes no difference.
+#[test]
+fn uprights_come_off_beside_one_of_another_radius_in_any_order() {
+    let block_with = block([0.0; 3], [80.0, 60.0, 30.0]);
+    let part = cut(&block_with, &block([10.0; 3], [70.0, 50.0, 30.0]));
+    let corners = [
+        p(10.0, 10.0, 20.0),
+        p(70.0, 50.0, 20.0),
+        p(10.0, 50.0, 20.0),
+    ];
+    let most = fillet(&part, &corners, 6.0);
+    let all = fillet(&most, &[p(70.0, 10.0, 20.0)], 4.0);
+    let floor = [
+        p(40.0, 10.0, 10.0),
+        p(40.0, 50.0, 10.0),
+        p(10.0, 30.0, 10.0),
+        p(70.0, 30.0, 10.0),
+    ];
+    let input = with_chains(&all, &floor, 2.0);
+    let (large, small) = (uprights(&input, 6.0), uprights(&input, 4.0));
+    assert_eq!((large.len(), small.len()), (3, 1));
+
+    let sharp = 96_000.0 + added(2.0, 200.0, 4.0);
+    // the round that stays fills `(1 - pi/4) (4 - d)^2` of its corner where the floor's round stands `d` off the wall
+    let corner = 1.0 - core::f64::consts::PI / 4.0;
+    let (once, twice) = (added(2.0, 1.0, 0.0), -added(2.0, 0.0, 1.0));
+    let stays = corner * (16.0 * 20.0 - 8.0 * once + twice);
+    for turn in 0..3 {
+        let mut picks = large.clone();
+        picks.rotate_left(turn);
+        // (its own face and the floor round's piece of a ring at its foot)
+        let want = (faces(&part) + 6, sharp + stays);
+        off(&format!("three, from {turn}"), &input, &picks, want);
+        picks.reverse();
+        off(&format!("three back, from {turn}"), &input, &picks, want);
+        picks.insert(turn, small[0]);
+        off(
+            &format!("four, {turn}"),
+            &input,
+            &picks,
+            (faces(&part) + 4, sharp),
+        );
+    }
+}
