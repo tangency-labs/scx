@@ -181029,3 +181029,12 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 **Pin.** Builds it.
 
 **Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds). Spline copies with geometry promotion off, refused with the top open too.
+
+## A leaning chain an arc carries back, asked against the pieces beside it, as built (12-31, issue #3921)
+
+- **Was:** an open sweep's chain that leans to the path, along an arc that carries it back across its own plane in part or whole, passed when the arc's own walls keep clear of each other (`walls::unfolded`). Nothing asked the walls of the line or arc beside it, and the sheet could run through itself with no message.
+- **Now:** only such an arc's finished walls (`walls::carried_back_at`) are asked against those of the pieces before and after it, with the leads and the filled gap at a corner between (`crossing::turned_back`). Two that are proved to cross are refused by name, with the place: `Refusal::TurnsBack`.
+- **Not decided:** the sheet is built as before and owes `CrossingUndecided`. Two walls that lie flat against each other at a point of their joint end so, whether they go on past it or fold back onto each other.
+- **Not asked:** pieces farther off, and the faces that fill the gap at one corner against each other.
+- sampled: `CrossingUndecided`, in every mode. retries: none. slow-downs: a leaning chain is read once more along its path, a unit for each segment at each piece; only where an arc carries it back are pairs of walls asked, each up to `PAIR_WORK`, from the sweep's own budget. Spent, the sweep ends with `Unsupported::CrossingWork`.
+- Tests: scx-make `sweep_leaning_chain.rs`.

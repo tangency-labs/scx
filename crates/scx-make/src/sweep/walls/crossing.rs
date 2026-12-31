@@ -33,6 +33,15 @@
 //!   grows with the pairs: a stretch's neighbours are looked up one stretch at a time, and the
 //!   walls are asked [`ASKED_AT_ONCE`] pairs at a time.
 //!
+//! **A leaning chain an arc carries back** ([`turned_back`], issue 3921). A sheet's pieces are not
+//! asked, but for one case. An arc that carries a leaning chain back across its plane, in part or
+//! whole, sweeps walls that keep clear of each other (`walls::unfolded`), and still can run into
+//! the walls of the piece before or after it. Those pieces ([`super::carried_back_at`]) are asked
+//! against the two beside them, with what stands at a corner between. A proved crossing is refused
+//! ([`Refusal::TurnsBack`]). One not decided is built, as it was before anything was asked, and the
+//! sheet owes it ([`Owed::CrossingUndecided`](scx_num::cert::Owed::CrossingUndecided)). Pieces farther
+//! off stay unasked.
+//!
 //! It reads the finished walls, so it holds for each way a run's walls are made: a corner's
 //! mitre, a vertex turned in place on an axis, a run cut back to its mitre planes (`cornered`).
 //!
@@ -44,13 +53,16 @@
 //! the union, by the pieces and the place, until the Boolean is mended; any other section is
 //! left to it.
 
+use std::collections::BTreeMap;
+
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::{line_line_closest_point, segment_point_distance};
-use scx_brep::Brep;
 use scx_brep::op::Cx;
+use scx_brep::{Brep, Face};
 use scx_check::{CheckError, Finding, Undecided};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent3d::Extent3d;
+use scx_surface::Surface;
 
 use super::super::SweepFaces;
 use super::{
@@ -202,6 +214,71 @@ pub(in crate::sweep) fn clear(
             Asked::Meet(met) => Swept::Meet(met),
         },
     )
+}
+
+/// Whether the walls of the arc pieces `back`, each carrying a leaning chain back, keep clear of the
+/// walls of the pieces beside them in the finished sheet `made`, `closed` where the path's last
+/// piece is beside its first. The leads and the filled gap at a corner between two pieces are asked
+/// with the piece beside. `false` where none is found to cross and some are not decided.
+///
+/// # Errors
+///
+/// [`Refusal::TurnsBack`] for the first two proved to cross;
+/// [`Unsupported::CrossingWork`] when `asks` is spent; [`MakeError::Stopped`].
+pub(in crate::sweep) fn turned_back(
+    made: &Made<SweepFaces>,
+    back: &[usize],
+    closed: bool,
+    asks: &mut Asks<'_>,
+    stop: &Stop,
+) -> Result<bool, MakeError> {
+    let faces = &made.faces;
+    let n = faces.walls.len();
+    let mut decided = true;
+    for &piece in back {
+        // the piece beside, and the corner between by the piece that leaves it
+        let before = match piece.checked_sub(1) {
+            Some(b) => Some((b, piece)),
+            None => (closed && n > 1).then(|| (n - 1, piece)),
+        };
+        let after = match piece + 1 {
+            a if a < n => Some((a, a)),
+            _ => (closed && n > 1).then_some((0, 0)),
+        };
+        let own = wall_faces(faces.walls.get(piece));
+        for (beside, corner) in [before, after].into_iter().flatten() {
+            let mut other = wall_faces(faces.walls.get(beside));
+            for c in faces.corners.iter().filter(|c| c.piece == corner) {
+                other.extend(c.leads.iter().flatten().flatten());
+                other.extend(&c.mitre);
+            }
+            let asked = Back::neighbours(&made.body, (piece, beside), (&own, &other), asks, stop)?;
+            if let Asked::Meet(Met { at, .. }) = asked {
+                let Some(at) = at else {
+                    decided = false;
+                    continue;
+                };
+                return Err(MakeError::Refused(Refusal::TurnsBack { piece, beside, at }));
+            }
+        }
+    }
+    Ok(decided)
+}
+
+/// A box holding a wall and its rim: the face's own and, for a flat wall, its edges' too, each grown
+/// by what it is off. A flat face lies in the hull of its rim, and its own box is read over its uv box,
+/// which reaches far past a wall that runs askew to its plane's axes.
+fn wall_box(wall: Face<'_>) -> Option<Extent3d> {
+    let own = wall.bounding_box()?;
+    if !matches!(wall.surface(), Surface::Plane(_)) {
+        return Some(own);
+    }
+    let rim = wall
+        .uses()
+        .map(|u| u.edge().bounding_box())
+        .reduce(|a, b| Some(a?.union(b?)))
+        .flatten();
+    rim.and_then(|rim| own.intersect(rim)).or(Some(own))
 }
 
 /// The faces of a piece's walls.
@@ -933,7 +1010,19 @@ impl<'s> Back<'s> {
     ) -> Result<Asked, MakeError> {
         let mut pairs = Pairs::of(of_a, of_b);
         let mut doubt = false;
-        while let Some(asked) = pairs.next(asks, stop)? {
+        // perf: of two long chains nearly every pair is far apart. Two whose boxes are apart don't
+        // cross; a pair with a wall that has no box is asked.
+        let mut boxes = BTreeMap::new();
+        for &f in of_a.iter().chain(of_b) {
+            stop.check()?;
+            boxes.insert(f, body.face(f).and_then(wall_box));
+        }
+        let near = |a: &FaceId, b: &FaceId| match (boxes.get(a), boxes.get(b)) {
+            (Some(Some(a)), Some(Some(b))) => !a.are_disjoint(b, 0.0),
+            _ => true,
+        };
+        while let Some(mut asked) = pairs.next(asks, stop)? {
+            asked.retain(|(a, b)| near(a, b));
             let (found, decided) = asked_of(body, &asked, asks, stop)?;
             doubt |= !decided;
             if let Some(at) = found.into_iter().find_map(|f| match f {
@@ -1109,6 +1198,7 @@ mod tests {
     use scx_brep::op::{NoTrace, Proofs, Scratch, Settings};
     use scx_check::{Scope, check};
     use scx_mass::{RelAccuracy, volume};
+    use scx_planar::Polycurve;
 
     use super::*;
     use crate::sweep::{cornered, ends};
@@ -1409,5 +1499,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A sound sheet whose arc carries its leaning chain back is not refused where a pair of walls may
+    /// take no work, and told as undecided; with its share it is decided.
+    #[test]
+    fn a_leaning_chain_carried_back_is_told_undecided() {
+        let doc = Document::default();
+        let slope = Segment::line(Point2::new(15.0, 0.0), Point2::new(18.0, 1.0));
+        let chain = Polycurve::new(vec![slope], doc.resolution()).unwrap();
+        let plane = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let joint = Point3::new(0.0, 10.0, 0.0);
+        let pieces = [
+            Piece::Line {
+                from: Point3::ORIGIN,
+                to: joint,
+            },
+            Piece::Arc {
+                centre: Point3::new(10.0, 10.0, 0.0),
+                axis: -UnitVec3::Z,
+                start: joint,
+                angle: core::f64::consts::FRAC_PI_4,
+            },
+        ];
+        let path = Path::new(&pieces, doc.resolution()).unwrap();
+        let frame = crate::PathFrame::Shaped(crate::Shape::PLAIN);
+        let mut own = scx_brep::op::PlainCx::new();
+        let made = crate::sweep_open(&chain, &plane, &path, &frame, &mut own.cx(&doc)).unwrap();
+        let ask = |pair| {
+            let mut budget = Budget::unlimited();
+            let mut asks = Asks {
+                budget: &mut budget,
+                pair,
+            };
+            turned_back(&made, &[1], false, &mut asks, &Stop::new())
+        };
+        assert!(!ask(0).unwrap());
+        assert!(ask(PAIR_WORK).unwrap());
     }
 }

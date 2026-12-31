@@ -327,6 +327,19 @@ pub enum Refusal {
         /// The later path piece.
         second: usize,
     },
+    /// An open sweep's chain leans to the path, and the arc `piece` carries it back into what the
+    /// piece `beside` it sweeps (issue 3921): the walls of the two cross at `at`. An arc carries a
+    /// point of a leaning chain back once it is far enough to the side, never farther out than the
+    /// arc's radius: a larger radius moves that place out past the chain, and a chain nearer to the
+    /// path lies before it.
+    TurnsBack {
+        /// The arc.
+        piece: usize,
+        /// The piece before or after it.
+        beside: usize,
+        /// A point where their walls are proved to cross.
+        at: Point3,
+    },
     /// A sweep's closed path carries the profile back turned: the transported profile is
     /// `off` mm from where it started (more than the resolution), so its ends do not meet
     /// without a twist law.
@@ -689,6 +702,9 @@ impl MakeError {
                 | Refusal::CoilsMeet { piece: p, .. } => *p = piece(*p),
                 Refusal::PiecesMeet { first, second, .. }
                 | Refusal::PiecesUndecided { first, second } => pair(first, second),
+                Refusal::TurnsBack {
+                    piece: p, beside, ..
+                } => (*p, *beside) = (piece(*p), piece(*beside)),
                 Refusal::MitreCrossing { corner: k, .. } => *k = corner(*k),
                 Refusal::MeetsItself { first, second } => {
                     let (a, b) = (fraction(*first), fraction(*second));
@@ -888,6 +904,7 @@ impl MakeError {
             Self::Refused(Refusal::MeetsItself { .. }) => "meets_itself",
             Self::Refused(Refusal::PiecesMeet { .. }) => "pieces_meet",
             Self::Refused(Refusal::PiecesUndecided { .. }) => "pieces_undecided",
+            Self::Refused(Refusal::TurnsBack { .. }) => "turns_back",
             Self::Refused(Refusal::WedgeTop { .. }) => "wedge_top",
             Self::Unsupported(Unsupported::HelixPiece { .. }) => "helix_piece",
             Self::Unsupported(Unsupported::CornerOnArc { .. }) => "corner_on_arc",
@@ -1144,6 +1161,13 @@ impl fmt::Display for MakeError {
                 "whether the sweep of path piece {second} runs into that of path piece {first} is \
                  not decided, and the two cannot be united"
             ),
+            Self::Refused(Refusal::TurnsBack { piece, beside, at }) => write!(
+                f,
+                "the chain leans to the path, and the arc of path piece {piece} carries it back into \
+                 the sweep of path piece {beside} at ({}, {}, {}): give the arc a larger \
+                 radius or move the chain nearer to the path",
+                at.x, at.y, at.z
+            ),
             Self::Refused(Refusal::ClosedTurned { off }) => write!(
                 f,
                 "the closed path brings the profile back {off} mm from itself: its ends need a twist to meet"
@@ -1372,7 +1396,9 @@ impl scx_brep::Located for MakeError {
             Self::SplineBody(c0) => c0.loci(),
             Self::Loft(c0) => c0.loci(),
             Self::Refused(Refusal::CircleHull(c0)) => c0.loci(),
-            Self::Refused(Refusal::PiecesMeet { at, .. }) => vec![scx_brep::Locus::Point(*at)],
+            Self::Refused(Refusal::PiecesMeet { at, .. } | Refusal::TurnsBack { at, .. }) => {
+                vec![scx_brep::Locus::Point(*at)]
+            }
             Self::Refused(..)
             | Self::Full(..)
             | Self::Stopped(..)
