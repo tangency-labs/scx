@@ -96,3 +96,21 @@ fn a_pin_beside_one_in_the_lower_band_alone_stands() {
         stands(&union(&at(10.0, 10.5), &at(20.0, 11.5)), r);
     }
 }
+
+/// A boss 0.03 high with a bore in its top, which the lower round's fill covers in part: put back by its
+/// column the bore would be filled up to the round. It is refused until the bore goes on up through.
+#[test]
+fn a_bore_the_fill_covers_is_never_filled() {
+    let along = [0.0, 1.0, 0.0];
+    let pin = cylinder([15.0, 9.97, 11.3], along, 0.4, 6.0);
+    let bore = cylinder([15.0, 5.0, 11.3], along, 0.15, 4.99);
+    let part = cut(&union(&step(), &pin), &bore);
+    let bare = rounded(&step(), [TOP, FOOT], 1.5, Proofs::Prove).unwrap();
+    let want = vol(&cut(&union(&bare, &pin), &bore));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        if let Ok(made) = rounded(&part, [FOOT, TOP], 1.5, proofs) {
+            let got = vol(&made);
+            assert!((got - want).abs() < 1e-6, "{proofs:?}: {got} for {want}");
+        }
+    }
+}

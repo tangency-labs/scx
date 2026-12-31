@@ -1256,7 +1256,9 @@ pub(crate) fn ahead(
                     let opens = feature.through.is_some();
                     // and a boss there goes down to the convex round by its column: put back as it
                     // stands, it would hang over what that round takes away (#3707)
-                    let founded = !concave && feature.column.is_some();
+                    let founded = !concave
+                        && feature.column.is_some()
+                        && !mouth_under_fill(body, &feature, asks);
                     if opens || founded {
                         // the boss as it stands goes with its own bores, whose faces are its
                         let stays = |k: &Feature| {
@@ -4576,6 +4578,44 @@ fn principal_axes(u: Vec2, v: Vec2) -> Option<(Vec2, f64)> {
         Vec2::new(0.0, 1.0)
     };
     Some((e * (l1.sqrt() / e.length()), l2.sqrt()))
+}
+
+/// Whether a mouth in the boss's own faces, a bore's in its top or in its side, is so near the face it
+/// stands on that a concave round of `asks` can cover it. Its column would go back without the way out
+/// of that bore: such a boss is not kept by it. A ball in the corner of two planes touches the second at
+/// `r (1 - m . n)` over the first, by their normals, and fills nothing higher; beside a curved face twice
+/// the radius is above any fill.
+fn mouth_under_fill(body: &Brep, boss: &Feature, asks: &[BlendAsk]) -> bool {
+    let Some(column) = &boss.column else {
+        return false;
+    };
+    let (origin, up) = (column.frame.origin(), Vec3::from(column.frame.z()));
+    let beside = |a: &BlendAsk| {
+        let faces = a.edges.iter().filter_map(|&e| {
+            let faces: Vec<FaceId> = body.edge(e)?.fins().map(|x| x.face).collect();
+            faces.contains(&boss.support).then_some(faces)
+        });
+        let others = faces.flatten().filter(|&f| f != boss.support);
+        let lean = others.map(|f| match body.face(f).map(scx_brep::Face::surface) {
+            Some(Surface::Plane(p)) => 1.0 + Vec3::from(p.frame().z()).dot(up).abs(),
+            _ => 2.0,
+        });
+        lean.fold(0.0, f64::max)
+    };
+    let high = asks.iter().map(|a| match a.size {
+        Size::Chamfer(Chamfer::DistanceAngle { .. }) => f64::INFINITY,
+        _ => beside(a) * a.size.scale().mm(),
+    });
+    let high = high.fold(0.0, f64::max) + body.resolution().zone().mm();
+    boss.faces.iter().filter_map(|&f| body.face(f)).any(|face| {
+        let inner = |record: &scx_brep::LoopRecord| record.is_outer(face.surface()) == Some(false);
+        (face.loops().zip(&face.record().loops))
+            .filter(|(_, record)| inner(record))
+            .any(|(l, _)| {
+                loop_box(l)
+                    .is_none_or(|b| b.corners().iter().any(|p| (*p - origin).dot(up) <= high))
+            })
+    })
 }
 
 /// The cuts in the flat faces of a boss on `support` other than its `walls` (its top, its steps),
