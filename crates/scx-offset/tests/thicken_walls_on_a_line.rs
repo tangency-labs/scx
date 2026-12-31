@@ -15,11 +15,13 @@ use scx_num::fmath::{atan2, cos, sin, tan};
 use scx_num::vector3d::Point3;
 use scx_offset::{OffsetError, OffsetUnsupported, SharedWhy, SheetWhy, Thicken};
 use scx_planar::Region;
+use scx_surface::Surface;
 
 use crate::blunt_end::with;
 use crate::sc_b11::{frame, mm, polygon, solid_shells, vol, with_cx};
 use crate::thicken_mixed::flat;
 use crate::thicken_shared_edge::{BOTH, arc, both, made, rect, stitched};
+use crate::touching_hollows::splined;
 
 type P = [f64; 2];
 
@@ -674,6 +676,56 @@ fn an_odd_number_of_walls_stand_on_their_line() {
                     let got = vol(b);
                     assert!((got - right).abs() < 1e-7, "{name}: {got} for {right}");
                 }
+            }
+        }
+    }
+}
+
+/// The three walls of the issue (scx#1410), 40 x 20, as spline copies of their planes: the volume of
+/// the flat ones, 2400 - 5 √3 for 1 thick, in every order.
+#[test]
+fn three_walls_as_spline_copies_have_the_flat_ones_volume() {
+    let walls: [Wall; 3] = [(0.0, 40.0), (120.0, 40.0), (240.0, 40.0)];
+    let right = 20.0 * joined(&walls.map(|w| stands(w, 0.5)), None);
+    let by_hand = 2400.0 - 5.0 * 3f64.sqrt();
+    assert!((right - by_hand).abs() < 1e-9, "{right} {by_hand}");
+    for order in orders(3) {
+        let flat = sheet(&walls, &order, 20.0);
+        let copies: Vec<Brep> = order
+            .iter()
+            .map(|&i| splined(&standing(walls[i], 20.0)))
+            .collect();
+        let copies = stitched(&copies);
+        assert!(
+            copies
+                .faces()
+                .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        );
+        for (name, sheet) in [("flat", &flat), ("copies", &copies)] {
+            let found = wrong(&format!("{name} {order:?}"), sheet, both(0.5), right, 1);
+            assert!(found.is_empty(), "{found:#?}");
+        }
+    }
+}
+
+/// Two neighbours just under a half turn apart stand on the line, just over they are a bend: down to
+/// 0.6 degrees either way.
+#[test]
+fn neighbours_just_under_and_just_over_a_half_turn() {
+    for off in [5.0, 1.0, 0.6] {
+        for (far, bend) in [(180.0 - off, false), (180.0 + off, true)] {
+            // the first and the last are `far` apart, the second is on the other side
+            let walls: [Wall; 3] = [(0.0, 12.0), (180.0 - far / 2.0, 15.0), (360.0 - far, 13.0)];
+            let figures: Vec<[Vec<P>; 2]> = if bend {
+                vec![mitred(&walls, [2, 0], [-0.5, 0.5]), stands(walls[1], 0.5)]
+            } else {
+                walls.map(|w| stands(w, 0.5)).to_vec()
+            };
+            let right = 8.0 * joined(&figures, None);
+            for order in orders(3) {
+                let sheet = sheet(&walls, &order, 8.0);
+                let found = wrong(&format!("{far} {order:?}"), &sheet, both(0.5), right, 1);
+                assert!(found.is_empty(), "{found:#?}");
             }
         }
     }
