@@ -25,7 +25,9 @@ use scx_curve::{
     OnChart, Parabola, Parabola2, ParamShift,
 };
 use scx_num::Length;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, FrameAxis, FrameError, Sense};
@@ -1681,6 +1683,29 @@ fn a_nets_canal_survives_its_record_proved_again_on_read() {
             .canal()
             .is_none()
     );
+}
+
+/// The proof is paid from the reader's budget and ended by its stop. The read ends with it then: the
+/// net isn't handed on without its canal, as one that is off it would be.
+#[test]
+fn a_nets_canal_is_proved_again_within_the_readers_budget() {
+    let net = canal_net();
+    let bytes = bin(&net);
+    let read = |limit: u64, stop: &Stop| {
+        let mut r = Reader::new(&bytes).within(Budget::new(limit), stop);
+        let back = NurbsSurface::<3>::take(&mut r);
+        (back, r.work().0.used())
+    };
+    let (go, set) = (Stop::new(), Stop::new());
+    set.set();
+    let (back, used) = read(u64::MAX, &go);
+    assert_eq!(back.unwrap().canal(), net.canal());
+    assert!(used > 0);
+    assert_eq!(read(used, &go).0.unwrap().canal(), net.canal());
+    let e = read(used - 1, &go).0.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
+    let e = read(u64::MAX, &set).0.unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
 }
 
 #[test]

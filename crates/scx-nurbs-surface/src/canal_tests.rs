@@ -3,6 +3,8 @@
 //! about its centre circle, and moved to `r'` it is the torus of tube `r'`, point by point at
 //! the same parameters (the pin's `canal_of_radius`, row PF4452).
 
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
@@ -128,6 +130,30 @@ fn a_torus_is_proved_on_its_canal_and_its_offset_is_the_moved_canal() {
     }
     // the moved net is a new surface: no canal of its own
     assert!(out.canal().is_none());
+}
+
+/// The proof within a budget is the proof without one; one unit short of it, or once stopped, it
+/// tells nothing of the net.
+#[test]
+fn a_canal_is_proved_within_the_budget() {
+    let (net, spine) = torus(3.0);
+    let prove = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let net = net.clone();
+        let made = net.with_proved_canal_within(spine.clone(), ALONG_V, 3.0, &mut budget, stop);
+        (made, budget.used())
+    };
+    let (go, set) = (Stop::new(), Stop::new());
+    set.set();
+    let (made, used) = prove(u64::MAX, &go);
+    let want = (net.clone().with_proved_canal(spine.clone(), ALONG_V, 3.0)).unwrap();
+    assert_eq!(made.unwrap().canal(), want.canal());
+    // sixteen patches of degree 2 by 2 over a spine of degree 2
+    assert_eq!(used, 16 * 9 * 5);
+    assert!(prove(used, &go).0.is_ok());
+    let kind = |made: Result<NurbsSurface<3>, CanalError>| made.unwrap_err().kind();
+    assert_eq!(kind(prove(used - 1, &go).0), ErrorKind::Exhausted);
+    assert_eq!(kind(prove(u64::MAX, &set).0), ErrorKind::Cancelled);
 }
 
 #[test]

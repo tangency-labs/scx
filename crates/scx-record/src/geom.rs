@@ -48,7 +48,9 @@ use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin, SpineMap};
+use scx_nurbs_surface::{
+    CanalError, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, SideOrigin, SpineMap,
+};
 use scx_surface::{
     Cone, Cylinder, Definition, Motion, Plane, Sphere, Surface, SurfaceError, Torus,
 };
@@ -692,14 +694,19 @@ impl Record for NurbsSurface<3> {
         };
         // Nor a canal: the net is proved on it again. A canal the net is not proved on is
         // dropped and the net kept, as an import keeps a net its proof refuses: the record's
-        // net is read whole, only its claim is not taken (unreadable bytes are refused above).
-        Ok(match canal {
-            Some((spine, map, radius)) => net
-                .clone()
-                .with_proved_canal(spine, map, radius)
-                .unwrap_or(net),
-            None => net,
-        })
+        // net is read whole, only its claim is not taken (unreadable bytes are refused above). A
+        // proof the reader's budget or stop ended says nothing of the net: the read ends with it.
+        let Some((spine, map, radius)) = canal else {
+            return Ok(net);
+        };
+        let (budget, stop) = r.work();
+        let proved = (net.clone()).with_proved_canal_within(spine, map, radius, budget, stop);
+        match proved {
+            Err(CanalError::Surface(
+                e @ (NurbsSurfaceError::Exhausted(_) | NurbsSurfaceError::Stopped(_)),
+            )) => Err(fail(e)),
+            proved => Ok(proved.unwrap_or(net)),
+        }
     }
 }
 

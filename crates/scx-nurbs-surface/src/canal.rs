@@ -18,6 +18,7 @@
 use core::fmt;
 
 use scx_algo::bernstein::binomial;
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_nurbs::bezier::{bezier_spans, split};
@@ -217,11 +218,12 @@ fn spine_piece(segs: &[Bez], spine_breaks: &[f64], map: SpineMap, w0: f64, w1: f
     let span_tol = |s: f64| 8.0 * f64::EPSILON * (map.a.abs() + (map.b * s).abs() + s.abs());
     let (s0, s1) = (map.a + map.b * w0, map.a + map.b * w1);
     let mid = 0.5 * (s0 + s1);
-    let m = spine_breaks.windows(2).position(|w| match w {
-        [ka, kb] => *ka <= mid && mid <= *kb,
-        _ => false,
-    })?;
+    // the first of the pieces that holds `mid`: the breakpoints rise
+    let m = spine_breaks.partition_point(|k| *k < mid).saturating_sub(1);
     let (&ka, &kb, seg) = (spine_breaks.get(m)?, spine_breaks.get(m + 1)?, segs.get(m)?);
+    if !(ka <= mid && mid <= kb) {
+        return None;
+    }
     let local = |s: f64| -> Option<f64> {
         let t = (s - ka) / (kb - ka);
         let slack = span_tol(s) / (kb - ka);
@@ -308,12 +310,14 @@ impl Poly2 {
 /// computing it, `gamma_K` times the size of its terms in the absolute points. A patch whose
 /// span runs over a joint of the spine's pieces, or off the spine, is not on it. On the
 /// canal, the bound in radius the accepted residual gives: `|f| <= m` with `W V >= n` makes
-/// `|d^2 - r^2| <= m / n^2`, so `|d - r| <= m / (n^2 r)`.
+/// `|d^2 - r^2| <= m / n^2`, so `|d - r| <= m / (n^2 r)`. `pay` is asked for each patch's
+/// residual before it is made, a unit a coefficient, and its error ends the proof.
 fn lies_on_canal(
     net: &NurbsSurface<3>,
     spine: &NurbsCurve<3>,
     map: SpineMap,
     radius: f64,
+    mut pay: impl FnMut(usize) -> Result<(), CanalError>,
 ) -> Result<f64, CanalError> {
     let o = *spine.points().first().ok_or(CanalError::NotPaired)?;
     let segs = pieces_about(bezier_spans(spine).ok_or(CanalError::NotPaired)?, o);
@@ -345,6 +349,7 @@ fn lies_on_canal(
         };
         let (y, v) = ([turn(0), turn(1), turn(2)], turn(3));
         let (p, q) = patch.degrees;
+        pay((2 * (p + v.p) + 1) * (2 * (q + v.q) + 1))?;
         let comp = |k: usize| -> Poly2 {
             let c = patch
                 .net
@@ -407,15 +412,54 @@ impl NurbsSurface<3> {
     /// [`CanalError::NotPaired`] where a patch of the net is not over one piece of the spine;
     /// [`CanalError::Off`] where the net is off the canal.
     pub fn with_proved_canal(
-        mut self,
+        self,
         spine: NurbsCurve<3>,
         map: SpineMap,
         radius: f64,
     ) -> Result<Self, CanalError> {
+        self.proved_on_canal(spine, map, radius, |_| Ok(()))
+    }
+
+    /// [`Self::with_proved_canal`] within `budget`, a unit a coefficient of the residual of each
+    /// patch, and ended by `stop`: the same net where both suffice.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::with_proved_canal`], and [`CanalError::Surface`] with
+    /// [`NurbsSurfaceError::Exhausted`] when `budget` runs out and
+    /// [`NurbsSurfaceError::Stopped`] when `stop` is set: whether the net lies on the canal is
+    /// then not told.
+    pub fn with_proved_canal_within(
+        self,
+        spine: NurbsCurve<3>,
+        map: SpineMap,
+        radius: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, CanalError> {
+        self.proved_on_canal(spine, map, radius, |n| {
+            stop.check()
+                .map_err(NurbsSurfaceError::Stopped)
+                .and_then(|()| {
+                    budget
+                        .charge(n as u64)
+                        .map_err(NurbsSurfaceError::Exhausted)
+                })
+                .map_err(CanalError::Surface)
+        })
+    }
+
+    fn proved_on_canal(
+        mut self,
+        spine: NurbsCurve<3>,
+        map: SpineMap,
+        radius: f64,
+        pay: impl FnMut(usize) -> Result<(), CanalError>,
+    ) -> Result<Self, CanalError> {
         if !(radius.is_finite() && radius > 0.0) {
             return Err(CanalError::Radius);
         }
-        let bound = lies_on_canal(&self, &spine, map, radius)?;
+        let bound = lies_on_canal(&self, &spine, map, radius, pay)?;
         self.set_canal(Canal {
             spine,
             map,
