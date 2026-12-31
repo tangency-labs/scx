@@ -27,9 +27,10 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
+use scx_stitch::{Want, stitch};
 use scx_surfacing::ruled::{
-    MeasuredFold, Ruled, RuledStrip, Rulings, StripError, StripRefusal, far_handles, fold_measured,
-    ruled_strip,
+    Corners, MeasuredFold, Ruled, RuledStrip, Rulings, StripError, StripRefusal, StripUnsupported,
+    far_handles, fold_measured, ruled_strip,
 };
 use scx_testkit::bodies::made::{block, cylinder};
 
@@ -978,5 +979,132 @@ fn a_strip_up_through_itself_is_refused_on_any_number_of_spans() {
         let s = up(1.9).unwrap();
         assert_eq!(s.free, [false], "{spans}");
         assert!(!owes(&s, "RuledStripClear"), "{spans}");
+    }
+}
+
+/// A wall over the cubic (-2, 0), (-12, 20), (12, 20), (2, 0), its mouth 4 wide, and a strip off its
+/// top edge that leans in, 30 degrees up from level. The ruling at either end of the edge comes toward
+/// the plane between them by cos 30 * 2 / sqrt 5 of its length, so from sqrt 5 / cos 30 = 2.582 on
+/// the strip runs through itself. All of it faces much the same way, up. To the outside it is clear.
+#[test]
+fn a_strip_whose_two_ends_run_into_each_other_is_refused() {
+    let limit = 5.0_f64.sqrt() / 30.0_f64.to_radians().cos();
+    for size in [1.0, 10.0] {
+        let ends = [[-2.0, 0.0], [-12.0, 20.0], [12.0, 20.0], [2.0, 0.0]];
+        let one = plane_curve(
+            &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            &ends.map(|p| p.map(|x| x * size)),
+        );
+        let mut many = one.clone();
+        for k in 1..64 {
+            many = many.insert_knot(f64::from(k) / 64.0, 1).unwrap();
+        }
+        for foot in [one, many] {
+            let (b, face, top) = wall(&foot, 25.0 * size);
+            let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
+            let made = |part: f64, flip: bool| {
+                let r = RuledStrip {
+                    flip,
+                    ..strip(part * limit * size, leaned(30.0), face)
+                };
+                with_cx(|cx| ruled_strip(&b, &[edge], &r, cx))
+            };
+            let case = format!("size {size}, {} points", foot.points().len());
+            for part in [0.4, 0.8, 0.995] {
+                let s = made(part, false).unwrap();
+                assert!(owes(&s, "RuledStripClear"), "{case}, {part}");
+            }
+            for part in [1.003, 1.05, 1.2, 1.5] {
+                let e = made(part, false).unwrap_err();
+                let StripError::Refused(StripRefusal::CrossesItself { strip: 0, at }) = e else {
+                    panic!("{case}, {part}: {e}")
+                };
+                assert!(at.x.abs() < 1e-4 * size, "{case}, {part}: {at:?}");
+            }
+            for part in [0.4, 1.05, 1.5, 3.0] {
+                assert!(made(part, true).is_ok(), "{case}, {part} outward");
+            }
+        }
+    }
+}
+
+/// The same wall with its mouth closed by a flat one. A strip off both that leans in has to be cut back
+/// at the two corners, which is not made for a curved strip at any width. From 2.582 on the refusal is
+/// that the curved one runs through itself: it is asked at its full width, before a corner takes any of
+/// it away, though cut back at 116.57 degrees it would be clear up to 3.737. Leaning out both are made.
+#[test]
+fn a_curved_strip_to_be_cut_back_at_a_corner_is_refused_at_any_width() {
+    let foot = plane_curve(
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        &[[-2.0, 0.0], [-12.0, 20.0], [12.0, 20.0], [2.0, 0.0]],
+    );
+    let mouth = plane_curve(&[0.0, 0.0, 1.0, 1.0], &[[2.0, 0.0], [-2.0, 0.0]]);
+    let [(round, _, top), (flat, _, line)] = [&foot, &mouth].map(|c| wall(c, 25.0));
+    let both = with_cx(|cx| stitch(&[&round, &flat], Want::Sheets, cx))
+        .unwrap()
+        .done
+        .body;
+    assert_eq!((both.faces().len(), both.edges().len()), (2, 6));
+    let rim = [&top, &line].map(|c| edge_on(&both, jet(c, 0.5).0).0);
+    for corners in [Corners::Mitre, Corners::Round] {
+        let made = |width: f64, flip: bool| {
+            let r = RuledStrip {
+                flip,
+                corners,
+                ..RuledStrip::new(width, leaned(30.0))
+            };
+            with_cx(|cx| ruled_strip(&both, &rim, &r, cx))
+        };
+        for width in [0.5, 2.5] {
+            let e = made(width, false).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    StripError::Unsupported(StripUnsupported::CutBackCurved(_))
+                ),
+                "{corners:?} {width}: {e}"
+            );
+        }
+        for width in [3.0, 3.5, 4.0] {
+            let e = made(width, false).unwrap_err();
+            assert!(
+                matches!(e, StripError::Refused(StripRefusal::CrossesItself { .. })),
+                "{corners:?} {width}: {e}"
+            );
+        }
+        if corners == Corners::Round {
+            for width in [0.5, 3.0, 4.0] {
+                assert!(made(width, true).is_ok(), "{width} outward");
+            }
+        }
+    }
+}
+
+/// A ramp of one turn and a quarter that climbs 1 a turn, with a strip 3 wide off its edge: seen from
+/// above the strip lies over itself, 1 apart, and it meets itself nowhere.
+#[test]
+fn a_strip_that_climbs_over_itself_is_built() {
+    let points: Vec<[f64; 3]> = (0..=30)
+        .map(|k| {
+            let (sin, cos) = (f64::from(k) * 15.0).to_radians().sin_cos();
+            [10.0 * cos, 10.0 * sin, f64::from(k) / 24.0]
+        })
+        .collect();
+    let knots = [
+        vec![0.0; 3],
+        (0..=28).map(f64::from).collect(),
+        vec![28.0; 3],
+    ]
+    .concat();
+    let foot = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+    let (b, face, top) = wall(&foot, 0.5);
+    let (edge, ..) = edge_on(&b, jet(&top, 0.5).0);
+    for flip in [false, true] {
+        let r = RuledStrip {
+            flip,
+            ..strip(3.0, leaned(0.0), face)
+        };
+        let s = with_cx(|cx| ruled_strip(&b, &[edge], &r, cx)).unwrap();
+        assert_eq!(s.done.body.faces().len(), 1, "{flip}");
     }
 }

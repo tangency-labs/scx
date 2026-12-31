@@ -10,7 +10,10 @@
 //! neither side, and what is left is traced into regions, material on the left, by the
 //! arrangement [`boolean`](crate::boolean) uses. Events at one height within the
 //! resolution are all taken at once. Each region's segments name the pieces they lie on,
-//! so a builder carries every wall on above the event on the surface it had below.
+//! so a builder carries every wall on above the event on the surface it had below. Where
+//! walls meet in one point (a round hole reaching the side, or another hole) the region is
+//! pinched there ([`Region::pinches`]), and its offset opens or closes at the pinch as the
+//! draft goes on ([`offset`](super::offset)).
 //!
 //! The pin has no counterpart: its taper meets a wall collision with ruled surfaces of the
 //! untrimmed offsets, merged and united (`surface_intersection_method`); here the section
@@ -72,7 +75,7 @@ pub enum PastError {
     /// The offset cannot be taken at the event ([`OffsetError::GeneralCurve`]).
     Offset(OffsetError),
     /// The pieces at the event make no regions: a meet the arrangement cannot settle, or a
-    /// loop pinched at a point (a hole touching the outer loop), which no region holds.
+    /// touch whose loops cannot be told apart beside it ([`Region::with_pinches`]).
     Arrangement(RegionBooleanError),
 }
 

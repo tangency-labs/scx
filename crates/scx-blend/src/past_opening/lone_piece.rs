@@ -10,7 +10,10 @@
 //!
 //! - a cylinder: through the axis, normal `e - (a.e) a`;
 //! - a cone of half angle `h` and apex `O`: through `O`, normal `cos^2(h) e - (a.e) a`, where
-//!   `cos^2(h) > (a.e)^2` (else a line along the edge meets the cone once, or runs along it).
+//!   `cos^2(h) > (a.e)^2`.
+//!
+//! Where `cos^2(h) < (a.e)^2` every line along the edge meets the cone once: none passes beside it,
+//! and the ordinary blend ends on it, as far as the wall reaches ([`Beyond::ends_on_cone`]).
 //!
 //! So the end grows without a jump from the size at which the blend first passes the opening,
 //! and does not depend on where the wall's seam lies.
@@ -54,8 +57,8 @@ use scx_surface::blend::Section;
 
 use super::{
     Column, Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike,
-    built, columns, constant, end_onward, faces_at, faces_of, free_ends, opened_at, pay,
-    plan_over_at, slot::Slot, support,
+    built, columns, constant, end_onward, faces_at, faces_of, free_ends, one_surface, opened_at,
+    pay, plan_over_at, slot::Slot, support,
 };
 use crate::carry_on::{failed, stopped, stops};
 use crate::insert::{Blended, InsertError, NoItems};
@@ -72,8 +75,9 @@ pub(crate) mod level;
 pub enum BesideWhy {
     /// The opening's two ends on the edge lie on different walls.
     TwoWalls,
-    /// The wall's axis is so near the edge's direction that a line along the edge does not
-    /// cross the wall twice.
+    /// The wall runs along the edge: a line along the edge neither crosses it twice nor meets it
+    /// once for sure, or an edge of the end leaves so nearly along the picked one that the blend
+    /// would take it for the same edge going on, and stop square before it.
     AlongTheEdge,
     /// The flat end would lie past the piece beyond the opening, or before the picked one.
     PastThePart,
@@ -210,6 +214,12 @@ pub(super) struct Notch {
 }
 
 impl Notch {
+    /// The plane the pick ends at: a point, the unit normal on past the pick, and how near is near.
+    pub(super) fn until(&self) -> Option<(Point3, Vec3, f64)> {
+        let (on, normal) = self.end;
+        Some((on, normal.normalized()?.into(), self.near))
+    }
+
     /// The new faces of `cut`, the filled part less the notch, off the end's plane: a blend
     /// that comes to one is not the undrilled edge's.
     pub(super) fn others(&self, new: &[FaceId], cut: &Brep) -> Vec<FaceId> {
@@ -1133,6 +1143,17 @@ fn read_ends(
             continue;
         }
         let Some((plane, touching)) = halved(&q, onward) else {
+            // a cone every line of the blend meets once: the ordinary blend ends on it
+            if !crate::plan::runs_on_beside(body, e, v) {
+                match opening.ends_on_cone(body, &q, (size, bend), budget, cx)? {
+                    Some(fits) if fits >= reach => continue,
+                    Some(fits) if fits > 0.0 => {
+                        let fits = Length::from_mm(fits);
+                        return Err(refuse(BesideWhy::WallEnds { fits }));
+                    }
+                    _ => {}
+                }
+            }
             return Err(refuse(BesideWhy::AlongTheEdge));
         };
         // a line that only touches the wall ends on it, and leaves no flat
@@ -1666,6 +1687,136 @@ impl Beyond {
         Ok(off)
     }
 
+    /// The largest size, up to `reach`, of a blend every line of which ends on the wall, a cone `q`
+    /// about a direction within its half angle of the edge's: `reach` itself where the blend asked
+    /// does. `None` where a line may meet the cone twice or never, or the wall's border is not told.
+    ///
+    /// Each line meets the half of the cone the wall is on once. Those that meet it short of a circle
+    /// about its axis, or short of a plane that lies ahead or along the edge, fill a convex part of the
+    /// section's plane: they are all the blend's lines where the section's corners are such lines.
+    /// Past the wall's narrow end, its tip or a bore it goes over into, the lines fill a round spot
+    /// about the axis: the section stays on the edge's side of it.
+    fn ends_on_cone(
+        &self,
+        body: &Brep,
+        q: &Quadric,
+        ((feet, reach), bend): ((Feet, f64), Bend),
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<f64>, InsertError> {
+        let Quadric::Cone {
+            origin,
+            axis,
+            radius,
+            tan,
+        } = *q
+        else {
+            return Ok(None);
+        };
+        // from the apex to the wall
+        let (apex, way) = (origin - axis * (radius / tan), axis * tan.signum());
+        let along = way.dot(self.onward);
+        let cos2 = 1.0 / (1.0 + tan * tan);
+        let once = along * along - cos2;
+        if tan == 0.0 || along <= 0.0 || once <= FIND {
+            return Ok(None);
+        }
+        // where the line `c` from the edge meets the cone, from the apex
+        let meet = |c: Vec3| {
+            let from = self.at + c - apex;
+            let h = from.dot(way);
+            let half = along * h - cos2 * from.dot(self.onward);
+            let rest = h * h - cos2 * from.dot(from);
+            let root = (half * half - once * rest).max(0.0).sqrt();
+            let to = if half > 0.0 {
+                -rest / (half + root)
+            } else {
+                (root - half) / once
+            };
+            from + self.onward * to
+        };
+        // where the wall gives way to another face: the heights over the apex on either side of the
+        // edge's end, and the planes ahead, each with its normal away from that end
+        let end = self.at - apex;
+        let here = end.dot(way);
+        let (mut narrow, mut wide) = (0.0_f64, f64::INFINITY);
+        let mut ahead: Vec<(Vec3, f64)> = Vec::new();
+        let Some(wall) = body.face(self.wall) else {
+            return Ok(None);
+        };
+        // perf: at a cone along the edge only: each edge of the wall once, its poles for its box
+        for u in wall.uses() {
+            let rim = u.edge();
+            pay(1, budget, cx)?;
+            for f in faces_of(body, rim.id()) {
+                let side = |s: &FaceId| *s == f || one_surface(body, *s, f);
+                if f == self.wall || self.sides.iter().any(side) {
+                    continue;
+                }
+                let height = rim_height(body, rim.id(), f, (apex, way), self.near);
+                let [low, high] = if let Some(h) = height {
+                    [h; 2]
+                } else {
+                    if let Some(Quadric::Plane { origin, normal }) = Quadric::of(body, f) {
+                        let over = (origin - apex).dot(normal) - end.dot(normal);
+                        let n = normal * over.signum();
+                        if over.abs() > self.near && n.dot(self.onward) >= -FIND {
+                            ahead.push((n, end.dot(n) + over.abs()));
+                            continue;
+                        }
+                    }
+                    if let scx_brep::EdgeShape::Curve {
+                        curve: Curve::Nurbs(n),
+                        ..
+                    } = rim.shape()
+                    {
+                        pay(n.points().len() as u64, budget, cx)?;
+                    }
+                    let Some(ext) = rim.bounding_box() else {
+                        return Ok(None);
+                    };
+                    let hs = ext.corners().map(|p| (p - apex).dot(way));
+                    [
+                        hs.iter().copied().fold(f64::INFINITY, f64::min),
+                        hs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                    ]
+                };
+                if low > here {
+                    wide = wide.min(low);
+                } else if high < here {
+                    narrow = narrow.max(high);
+                } else {
+                    return Ok(None);
+                }
+            }
+        }
+        // the narrow end's middle, square to the edge
+        let inner = way * narrow - end;
+        let inner = inner - self.onward * inner.dot(self.onward);
+        let Some(toward) = inner.normalized().map(Vec3::from) else {
+            return Ok(None);
+        };
+        let clear = inner.length() - narrow * tan.abs() - self.near;
+        // each corner against the planes ahead, at the size asked for and at every halving
+        pay((HALVINGS + 1) * (1 + ahead.len() as u64), budget, cx)?;
+        let size = largest(reach, |reach| {
+            about(&self.section, self.onward, (feet, reach), bend).is_some_and(|corners| {
+                corners.iter().all(|c| {
+                    let p = meet(*c);
+                    // a stop ends a long list; it is the answer below
+                    let mut planes = ahead.chunks(256);
+                    p.dot(way) < wide - self.near
+                        && planes.all(|some| {
+                            !cx.stop.is_set() && some.iter().all(|(n, d)| p.dot(*n) < d - self.near)
+                        })
+                        && c.dot(toward) < clear
+                })
+            })
+        });
+        pay(0, budget, cx)?;
+        Ok(Some(size))
+    }
+
     /// How the line along the edge through `on` meets `face` within the run.
     fn meets(
         &self,
@@ -1942,15 +2093,7 @@ impl LoneEnd {
             };
             let Some(deeper) = deeper else {
                 // a floor, or a wall the plane does not halve
-                let (mut lo, mut hi) = (0.0, reach);
-                for _ in 0..40 {
-                    let mid = 0.5 * (lo + hi);
-                    if stays(mid, 0.0) {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                }
+                let lo = largest(reach, |reach| stays(reach, 0.0));
                 // down to what is typed, past what the halving leaves
                 let typed = ((lo + 1e-9) * 1e6).floor() / 1e6;
                 return Ok(Err(BesideWhy::WallEnds {
@@ -2324,6 +2467,27 @@ impl LoneEnd {
         };
         Ok(Some(Filling { plan, kept, inner }))
     }
+}
+
+/// The halvings of [`largest`].
+const HALVINGS: u64 = 40;
+
+/// The largest size up to `reach` for which `fits` holds, as it does below each size it holds for:
+/// `reach` itself where it does there, zero where it holds for none.
+fn largest(reach: f64, fits: impl Fn(f64) -> bool) -> f64 {
+    if fits(reach) {
+        return reach;
+    }
+    let (mut lo, mut hi) = (0.0, reach);
+    for _ in 0..HALVINGS {
+        let mid = 0.5 * (lo + hi);
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
 }
 
 /// The height along `axis` of the edge `e` between a wall about it and the face `f`, where the
@@ -2702,13 +2866,13 @@ fn own_pieces(
 /// # Errors
 ///
 /// A spent budget, a stop, and edge ids that have run out.
-fn rename(
+pub(super) fn rename(
     done: &mut Done<NoItems>,
     edges: &[EdgeId],
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    pay_to_compose((&done.body, &done.changes), edges, budget, cx)?;
+    pay_to_compose((&done.body, &done.changes), (edges, &[]), budget, cx)?;
     let Some((named, changes)) = named_anew(&done.body, edges, budget, cx)? else {
         return Ok(false);
     };
@@ -2826,16 +2990,16 @@ fn held<I: Tracked>(k: &EntityChanges<I>, id: I) -> u64 {
     made.or_else(merged).unwrap_or(1) as u64
 }
 
-/// Pays for composing `changes`, which left `body`, with an edit of it that gives `edges` new names
-/// ([`Changes::then`]), before it begins: each entry of every kind and what it holds, and for each piece told
+/// Pays for composing `changes`, which left `body`, with an edit of it that gives `edges` and `faces` new
+/// names ([`Changes::then`]), before it begins: each entry of every kind and what it holds, and for each piece told
 /// of the edge or face it was cut from what sets its place among the pieces.
 ///
 /// # Errors
 ///
 /// A spent budget and a stop.
-fn pay_to_compose(
+pub(super) fn pay_to_compose(
     (body, changes): (&Brep, &Changes),
-    edges: &[EdgeId],
+    (edges, faces): (&[EdgeId], &[FaceId]),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
@@ -2856,7 +3020,7 @@ fn pay_to_compose(
         body.face(f)
             .map_or(Ok(1), |f| rim(f, Some(changes), budget, cx))
     };
-    pay_for_kind(&changes.faces, &[], face, budget, cx)
+    pay_for_kind(&changes.faces, faces, face, budget, cx)
 }
 
 /// [`pay_to_compose`] for one kind, whose `place` pays for finding what the place of one costs and gives it;
@@ -2960,18 +3124,35 @@ fn on_quadrics(
     // piece ends on its wall
     // perf: PF7443: per such slot, a prism, its cuts and two Booleans before the blend
     let mut run_on: Vec<(PastOpening, Column)> = Vec::with_capacity(slots.len());
+    let mut left = None;
     for s in slots {
-        let Some(plan) = s.plan(body) else {
+        let (mut read, mut made, mut failed) = (Some(s), false, false);
+        while let Some(r) = read {
+            let got = match r.plan(body) {
+                Some(plan) => match columns(body, core::slice::from_ref(&plan), true, meter, cx)? {
+                    Columns::Made(c) => {
+                        run_on.extend(c.into_iter().map(|c| (plan.clone(), c)));
+                        made = true;
+                        break;
+                    }
+                    got => got,
+                },
+                None => Columns::Failed,
+            };
+            // what the first reading gives holds, unless one along another edge is made: that one may
+            // hold nothing of the part
+            failed |= matches!(got, Columns::Failed) && core::ptr::eq(r, s);
+            read = r.other();
+        }
+        if !made && failed {
             return Ok(Err((s.edge, s.wall, BesideWhy::NotBuilt)));
-        };
-        match columns(body, core::slice::from_ref(&plan), true, meter, cx)? {
-            Columns::Made(c) => run_on.extend(c.into_iter().map(|c| (plan.clone(), c))),
+        }
+        if !made && s.over {
             // over a window's ceiling the ordinary blend would leave out what it cuts off there
-            Columns::Inapplicable if s.over => {
+            if !s.round {
                 return Ok(Err((s.edge, s.wall, BesideWhy::NotClear)));
             }
-            Columns::Inapplicable => {}
-            Columns::Failed => return Ok(Err((s.edge, s.wall, BesideWhy::NotBuilt))),
+            left = left.or(Some((s.edge, s.wall)));
         }
     }
     let lone = ends.first().map(|l| (l.edge, l.wall));
@@ -2979,6 +3160,10 @@ fn on_quadrics(
     let Some((edge, wall)) = lone.or_else(|| slot.map(|s| (s.edge, s.wall))) else {
         return Ok(Ok(None));
     };
+    // round a circle the ordinary blend is asked first, but it is not asked here
+    if let Some((edge, wall)) = left {
+        return Ok(Err((edge, wall, BesideWhy::NotClear)));
+    }
     let mut asked: BTreeMap<EdgeId, &BlendAsk> = BTreeMap::new();
     for a in asks {
         for e in &a.edges {
@@ -3978,8 +4163,9 @@ mod tests {
             c
         };
         for n in [8, 64, 256] {
-            let price =
-                |c: &Changes| paid(|budget, cx| pay_to_compose((&body, c), &[e], budget, cx)).1;
+            let price = |c: &Changes| {
+                paid(|budget, cx| pay_to_compose((&body, c), (&[e], &[]), budget, cx)).1
+            };
             let plain = price(&history(n, None));
             // a merge that keeps its name has no place to find
             assert_eq!(price(&history(n, Some(far))), plain + 1, "{n}");

@@ -248,6 +248,52 @@ impl Part {
     }
 }
 
+/// Usually the id itself indexes the part. After edits leave more holes
+/// than faces, store the live ids in body order and search that much
+/// smaller table instead. Keep the keys with each round: a sibling edit
+/// can put the same face at a different rank.
+#[derive(Debug, Default)]
+struct FaceParts {
+    ids: Vec<usize>,
+    slots: Vec<Option<Part>>,
+}
+
+impl FaceParts {
+    fn reset(&mut self, body: &Brep) {
+        self.clear();
+        let live = body.faces().len();
+        let count = if body.face_slots().saturating_sub(live) > live {
+            self.ids.extend(body.faces().map(|f| f.id().index()));
+            live
+        } else {
+            body.face_slots()
+        };
+        self.slots.resize_with(count, || None);
+    }
+
+    fn clear(&mut self) {
+        self.ids.clear();
+        self.slots.clear();
+    }
+
+    fn rank(&self, id: usize) -> Option<usize> {
+        if self.ids.is_empty() {
+            Some(id)
+        } else {
+            self.ids.binary_search(&id).ok()
+        }
+    }
+
+    fn get(&self, id: usize) -> Option<&Option<Part>> {
+        self.slots.get(self.rank(id)?)
+    }
+
+    fn get_mut(&mut self, id: usize) -> Option<&mut Option<Part>> {
+        let rank = self.rank(id)?;
+        self.slots.get_mut(rank)
+    }
+}
+
 /// The faces' parts of the round being meshed, and the last round's kept for it.
 #[derive(Debug, Default)]
 pub(crate) struct Parts {
@@ -255,7 +301,7 @@ pub(crate) struct Parts {
     made: Vec<Made>,
     /// The last round's, by face slot: each face none of whose edges was cut, renumbered onto
     /// this round's wireframe.
-    kept: Vec<Option<Part>>,
+    kept: FaceParts,
 }
 
 impl Parts {
@@ -349,8 +395,7 @@ impl Parts {
                 }
             }
         }
-        self.kept.clear();
-        self.kept.resize_with(body.face_slots(), || None);
+        self.kept.reset(body);
         let made = core::mem::take(&mut self.made);
         #[cfg(test)]
         if watched(|whole, _| *whole) == Some(true) {

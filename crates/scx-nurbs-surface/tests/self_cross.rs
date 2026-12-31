@@ -142,6 +142,85 @@ fn a_short_budget_is_said_to_have_run_out() {
     }
 }
 
+/// A strip that leans in over a cubic edge, its two ends `past` through the plane `x = 0` between
+/// them at the far edge. All of it faces up.
+fn mouth(past: f64) -> NurbsSurface<3> {
+    let points = [[-2.0, 0.0], [-12.0, 20.0], [12.0, 20.0], [2.0, 0.0]]
+        .into_iter()
+        .zip([[past, 1.0], [-8.0, 16.0], [8.0, 16.0], [-past, 1.0]])
+        .flat_map(|([x, y], [far, up])| [[x, y, 0.0], [far, up, 0.5]])
+        .collect();
+    let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    NurbsSurface::new(u, v, Net::new(4, 2, points).unwrap(), None).unwrap()
+}
+
+/// Two ends that meet round a turn, with no fold between them, are looked for by the search of any
+/// number of spans alone. The two end lines meet a part `2 / (2 + past)` of the way across, and the
+/// sheets cross from there to the far edge. The search pays for all it does.
+#[test]
+fn two_ends_that_meet_round_a_turn_are_found() {
+    let anywhere = |s: &NurbsSurface<3>, budget: &mut Budget| {
+        s.crosses_itself_anywhere(ZONE, budget, &Stop::new())
+    };
+    for past in [0.01, 0.1, 1.0] {
+        let s = mouth(past);
+        assert_eq!(asked(&s), None, "{past}");
+        let mut all = Budget::unlimited();
+        let found = anywhere(&s, &mut all).unwrap().unwrap();
+        for [u, v] in found.at {
+            let [x, ..] = s.point([u, v], [Approach::Above; 2]).unwrap();
+            assert!(x.abs() < 1e-6, "{past}: {x}");
+            assert!(v > 2.0 / (2.0 + past), "{past}: {v}");
+        }
+        let used = all.used();
+        assert_eq!(anywhere(&s, &mut Budget::new(used)), Ok(Some(found)));
+        for limit in 0..used {
+            assert_eq!(
+                anywhere(&s, &mut Budget::new(limit)),
+                Err(NurbsSurfaceError::Exhausted(Exhausted { limit })),
+                "{past}, {limit} of {used}"
+            );
+        }
+    }
+    for past in [-1.0, -0.1, -1.0e-5, 0.0] {
+        let found = anywhere(&mouth(past), &mut Budget::unlimited());
+        assert_eq!(found, Ok(None), "{past}");
+    }
+}
+
+/// A ruled sheet folded over itself, its two parts through each other by little more than two zones,
+/// 0.6 % of its length from one end. It is proved at each size, and by both searches in the same place.
+#[test]
+fn a_crossing_beside_a_border_is_proved() {
+    let points = [
+        [0.70, -0.50, 0.04],
+        [0.68, -0.10, 1.04],
+        [-0.93, 0.31, 0.07],
+        [-0.73, 0.03, 1.07],
+        [0.35, -0.58, -0.09],
+        [0.26, -0.65, 0.91],
+        [0.27, -0.36, 0.06],
+        [0.19, -0.73, 1.06],
+    ];
+    for size in [1.0, 1.12, 1.15] {
+        let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = points.map(|p| p.map(|x| x * size)).to_vec();
+        let s = NurbsSurface::new(u, v, Net::new(4, 2, net).unwrap(), None).unwrap();
+        let found = asked(&s).unwrap();
+        assert!(found.by > 2.0 * ZONE, "{size}: {found:?}");
+        let [p, q] = found
+            .at
+            .map(|at| s.point(at, [Approach::Above; 2]).unwrap());
+        for (x, y) in p.iter().zip(&q) {
+            assert!((x - y).abs() < 1.0e-7, "{size}: {found:?}");
+        }
+        let anywhere = s.crosses_itself_anywhere(ZONE, &mut Budget::unlimited(), &Stop::new());
+        assert_eq!(anywhere, Ok(Some(found)), "{size}");
+    }
+}
+
 #[test]
 fn a_set_stop_ends_the_search_even_where_there_is_none() {
     let stop = Stop::new();

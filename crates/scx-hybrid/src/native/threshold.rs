@@ -20,11 +20,13 @@ impl BrepSolid {
     /// import and placement uncertainty separately.
     ///
     /// A face box wholly inside the ball proves contact or overlap. When
-    /// all boxes miss the ball, an outside centre proves separation. An
+    /// every face misses the ball, an outside centre proves separation.
+    /// If a cylinder or sphere box overlaps, test its support and rim. An
     /// inside centre always gives `Within`. An unproved trim domain or
     /// missing boxes leave the answer undecided.
     ///
-    /// Charge one unit to enter and one per visited node or box. When
+    /// Charge one unit to enter, one per visited node or box and one
+    /// per edge use checked on a round face. When
     /// needed, charge one more and the cost of a point classification.
     /// A recognised primitive uses its own point bounds after entry.
     ///
@@ -74,11 +76,11 @@ impl BrepSolid {
 
         let mut test = Ball::new(p, r);
         if let Some(index) = &self.index {
-            index.test_ball(boxes, &mut test, budget, stop)?;
+            index.test_ball(self, boxes, &mut test, budget, stop)?;
         } else {
-            for b in boxes {
+            for (i, b) in boxes.iter().enumerate() {
                 scx_field::charge(budget, stop, 1)?;
-                if test.keep(b) && test.visit(b) {
+                if test.keep(b) && test.visit(b, |p, r| self.round_clear(i, p, r, budget, stop))? {
                     break;
                 }
             }
@@ -105,10 +107,54 @@ impl BrepSolid {
         stop.check().map_err(|_| Error::Cancelled)?;
         Ok(answer)
     }
+
+    // A trim can only remove points from the support. The stored 3D
+    // edges and vertices can stand off it, so exclude them separately.
+    pub(super) fn round_clear(
+        &self,
+        i: usize,
+        p: Point3,
+        r: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Error> {
+        use scx_surface::Surface;
+        let id = *self.faces.get(i).ok_or(Error::Defect)?;
+        let face = self.body.face(id).ok_or(Error::Defect)?;
+        let gap = match face.surface() {
+            Surface::Cylinder(wall) => {
+                let Ok(c) = super::cylinder_face(&self.body, id) else {
+                    return Ok(false);
+                };
+                super::support::cylinder(c, wall.frame(), p)
+            }
+            Surface::Sphere(s) => super::support::sphere(s, p),
+            _ => return Ok(false),
+        };
+        if !gap.is_finite() || gap.mig() <= r {
+            return Ok(false);
+        }
+        for u in face.uses() {
+            scx_field::charge(budget, stop, 1)?;
+            let edge = u.edge();
+            for b in [
+                edge.bounding_box(),
+                edge.start().bounding_box(),
+                edge.end().bounding_box(),
+            ] {
+                if !b.is_some_and(|b| super::index::gap(&b, p) > r) {
+                    return Ok(false);
+                }
+            }
+        }
+        let rim = face.rim_accuracy().map_or(0., |a| a.length().mm());
+        let margin = (rim + self.body.resolution().zone().mm()).next_up();
+        Ok(gap.mig() > (r + margin).next_up())
+    }
 }
 
-// Before classification Farther means only that the visited boxes all
-// miss the ball. Equality of the lower bound never proves separation.
+// Before classification Farther means only that the boundary misses
+// the ball. Equality of the lower bound never proves separation.
 pub(super) struct Ball {
     p: Point3,
     radius: f64,
@@ -131,7 +177,11 @@ impl Ball {
     // The caller has checked the single-axis gaps.
     // A nonempty face contributes a boundary point. The whole box
     // fitting inside the ball proves Within regardless of its sign.
-    pub(super) fn visit(&mut self, b: &Extent3d) -> bool {
+    pub(super) fn visit(
+        &mut self,
+        b: &Extent3d,
+        clear: impl FnOnce(Point3, f64) -> Result<bool, Error>,
+    ) -> Result<bool, Error> {
         let r = self.radius;
         let p = self.p;
         let near = |x: f64, lo: f64, hi: f64| (x - lo).max(hi - x) <= r;
@@ -141,12 +191,12 @@ impl Ball {
             && b.radius_upper(p) <= r
         {
             self.result = Threshold::Within;
-            return true;
+            return Ok(true);
         }
-        if self.result == Threshold::Farther && super::index::gap(b, self.p) <= self.radius {
+        if self.result == Threshold::Farther && super::index::gap(b, p) <= r && !clear(p, r)? {
             self.result = Threshold::Undecided;
         }
-        false
+        Ok(false)
     }
 }
 
@@ -161,7 +211,7 @@ mod tests {
             let p = Point3::new(shift + 3., shift + 4., shift);
             for radius in [4.9, 5., 5.1] {
                 let mut ball = Ball::new(p, radius);
-                ball.visit(&b);
+                ball.visit(&b, |_, _| Ok(false))?;
                 if radius < 5. {
                     assert_eq!(ball.result, Threshold::Farther);
                 } else {
@@ -177,10 +227,10 @@ mod tests {
         let p = Point3::new(0., 0., 0.);
         let mut ball = Ball::new(p, 1.);
         let open = Extent3d::from_corners(p, Point3::new(3., 0., 0.)).ok_or(Error::Defect)?;
-        assert!(!ball.visit(&open));
+        assert!(!ball.visit(&open, |_, _| Ok(false))?);
         assert_eq!(ball.result, Threshold::Undecided);
         let close = Extent3d::from_point(Point3::new(0.5, 0., 0.)).ok_or(Error::Defect)?;
-        assert!(ball.visit(&close));
+        assert!(ball.visit(&close, |_, _| Ok(false))?);
         assert_eq!(ball.result, Threshold::Within);
         Ok(())
     }

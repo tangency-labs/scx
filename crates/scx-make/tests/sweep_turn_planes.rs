@@ -236,7 +236,7 @@ fn a_box_whose_front_is_in_two_parts_is_the_slice_truth() {
         [11.0, 0.0, -1.0],
         cube,
         [-0.05, 0.15, 1.0],
-        &[30.0, 330.0],
+        &[30.0, 90.0, 330.0],
         2,
     );
     box_turned(

@@ -103,6 +103,15 @@ space may stand round a number. A bad entry leaves the other local links, value 
 verdict intact. Readings that share an item each get its list: past the limit on
 these copies, a reading has none and says so (`ResourceError::Limit`).
 
+`Results::devices` has each of these devices once, by its `DeviceId`: the kind, name,
+manufacturer, model and serial number, and its calibration records in file order. For
+gauge 41 with serial number `G-001`, look up `results.devices[&DeviceId(41)]`. The number 41
+means that gauge in this document only. A record whose date is missing or cannot be read
+keeps its place, and `Calibration::issues` says why. No record is chosen for a reading,
+and no dates are compared. A device whose number any second QIF element has is not in the
+table. Text beside the elements of a calibration list ends the read, as elsewhere in the
+device table.
+
 These reasons are given for links that a reading or its item asks for. A wrong or
 repeated number in a table that no link asks for, and a list's `n`, are not checked.
 Malformed XML, text beside elements and the reader's limits still end the read. The
@@ -134,11 +143,15 @@ and distinct from `StudyInputs::Omitted`. A number can be missing, belong to the
 wrong kind of element or be ambiguous because a second QIF element has it, as for
 devices.
 
-An `Id` with `xId`, a list of persistent identifiers or a file reference stays
-unresolved. An `Id` into a document that `ExternalQIFReferences` does not list is
-`StudyInput::UnlistedDocument`, and for a `StudyId` it is
-`StudyPlanReference::UnlistedDocument`. No other document is opened. The reader performs no
-statistical evaluation.
+For `<Id xId="90">82</Id>`, the entry is `StudyInput::External { document: 82, id: 90 }`.
+Look up `results.external_documents.get(&82)` for that document's `QPId`. Report 90
+in the current file is a separate input. The same table gives the document of an
+external `StudyId`. A number missing from `ExternalQIFReferences` gives
+`StudyInput::UnlistedDocument` or `StudyPlanReference::UnlistedDocument`. Two declarations
+with the same number end the read with `qif_repeated_id`.
+
+The reader opens no other document and performs no statistical evaluation.
+External targets, lists of persistent identifiers and file references stay unresolved.
 
 A fault in a field or a link of a plan or study never costs the readings. One without a
 valid number is named in `Results::skipped`, and so is a count or status that is

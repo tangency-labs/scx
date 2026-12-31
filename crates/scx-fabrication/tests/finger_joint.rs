@@ -21,8 +21,8 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_fabrication::{
-    Dogbone, FingerError, FingerJoint, Jointed, ParamError, Stage, Style, decode, encode,
-    finger_joint,
+    Dogbone, FingerCause, FingerError, FingerJoint, Jointed, ParamError, Plate, Stage, Style,
+    decode, encode, finger_joint,
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -30,7 +30,7 @@ use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::block;
+use scx_testkit::bodies::made::{block, cut_sphere, cylinder, sphere};
 
 fn plate(o: [f64; 3], size: [f64; 3]) -> Brep {
     let at = Frame::new(
@@ -247,6 +247,91 @@ fn parallel_and_apart_plates_are_refused() {
     refused(&a, &over, &params(2), Stage::Params, "parallel");
     let away = plate([0.0, 30.0, 20.0], [100.0, 10.0, 50.0]);
     refused(&a, &away, &params(2), Stage::Select, "apart");
+}
+
+/// `body` less a round hole of radius 2 along z through all of it, its axis at `(x, y)`.
+fn drilled(body: &Brep, [x, y]: [f64; 2]) -> Brep {
+    let at = Frame::new(Point3::new(x, y, -5.0), Vec3::Z, Vec3::X).unwrap();
+    let [r, length] = [2.0, 60.0].map(Length::from_mm);
+    let drill = cylinder(&at, r, length, &Document::default()).unwrap().body;
+    run(|cx| boolean(body, &drill, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// A plate's axis is the direction with the most flat area both ways. Where another direction has as much, the plate
+/// has none, whichever of the two it is; a little less is enough to tell them apart.
+#[test]
+fn a_plate_as_thick_as_it_is_wide_has_no_axis() {
+    let upright = plate([0.0, 10.0, 0.0], [20.0, 10.0, 50.0]);
+    // within a millionth of a millimetre of a cube
+    for thick in [20.0, 20.0 - 1e-6] {
+        let cube = plate([0.0; 3], [20.0, 20.0, thick]);
+        for (first, second, which) in [
+            (&cube, &upright, Plate::First),
+            (&upright, &cube, Plate::Second),
+        ] {
+            refused(first, second, &params(1), Stage::Params, "axis");
+            let err = run(|cx| finger_joint(first, second, &params(1), cx));
+            let cause = err.err().unwrap().cause;
+            assert!(
+                matches!(cause, FingerCause::Axis(p) if p == which),
+                "{cause}"
+            );
+        }
+    }
+    let thick = 19.999;
+    let near = plate([0.0; 3], [20.0, 20.0, thick]);
+    let j = twice(&near, &upright, &params(1)).unwrap();
+    let notch = 20.0 / 3.0 * 10.0 * thick;
+    near_volumes(&j, [400.0 * thick - notch, 10_000.0 - 2.0 * notch]);
+    // no flat face at all
+    let ball = sphere(&Frame::WORLD, Length::from_mm(10.0), &Document::default());
+    let ball = ball.unwrap().body;
+    // one, and nothing opposite
+    let [r, cut] = [10.0, 5.0].map(Length::from_mm);
+    let cap = cut_sphere(&Frame::WORLD, r, cut, &Document::default());
+    for body in [&ball, &cap.unwrap().body] {
+        refused(body, &upright, &params(1), Stage::Params, "axis");
+        refused(&upright, body, &params(1), Stage::Params, "axis");
+    }
+}
+
+fn near_volumes(j: &Jointed, [first, second]: [f64; 2]) {
+    near(volume(j.first.body.body()), first, "first");
+    near(volume(j.second.body.body()), second, "second");
+}
+
+/// The fingers are laid out from the overlap's corners, so a round face in it is refused, wherever in it that is and
+/// whichever plate has it. Beside the overlap a round hole changes nothing.
+#[test]
+fn a_round_face_in_the_overlap_is_refused_and_one_beside_it_is_not() {
+    let hole = 4.0 * core::f64::consts::PI * 10.0;
+    for at in [[50.0, 35.0], [20.0, 35.0], [50.0, 29.0]] {
+        let err = twice(&drilled(&a(), at), &b(), &params(1)).err().unwrap();
+        assert_eq!((err.stage, err.cause.name()), (Stage::Select, "curved"));
+        assert_eq!(err.kind(), ErrorKind::Unsupported);
+        let err = twice(&b(), &drilled(&a(), at), &params(1)).err().unwrap();
+        assert_eq!((err.stage, err.cause.name()), (Stage::Select, "curved"));
+    }
+    let j = twice(&drilled(&a(), [50.0, 20.0]), &b(), &params(1)).unwrap();
+    let notch = 100.0 / 3.0 * NOTCH_SECTION;
+    near_volumes(&j, [A - hole - notch, B - 2.0 * notch]);
+}
+
+/// A finger no wider than the resolution is refused, however large the plates are.
+#[test]
+fn an_overlap_too_short_for_its_fingers_is_refused() {
+    let zone = Document::default().resolution().zone().mm();
+    let by = |length: f64| plate([length - 100.0, 30.0, 0.0], [100.0, 10.0, 50.0]);
+    // 2 * 64 + 1 fingers
+    refused(&a(), &by(100.0 * zone), &params(64), Stage::Select, "short");
+    let most = 129.0 * zone * (1.0 - 1e-6);
+    refused(&a(), &by(most), &params(64), Stage::Select, "short");
+    let long = 200.0 * zone;
+    let j = twice(&a(), &by(long), &params(2)).unwrap();
+    let finger = long / 5.0 * NOTCH_SECTION;
+    near_volumes(&j, [A - 2.0 * finger, B - 3.0 * finger]);
 }
 
 #[test]

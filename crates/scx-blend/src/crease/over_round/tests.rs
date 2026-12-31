@@ -154,6 +154,7 @@ fn tip_round(body: &Brep, cap: FaceId, (chain, e): (usize, EdgeId), r: f64) -> R
         arcs: Vec::new(),
         across: Vec::new(),
         beside: Vec::new(),
+        landed: <[_; 2]>::default(),
     }
 }
 

@@ -1224,7 +1224,7 @@ fn one_go(
                 faces: asks.iter().map(|a| a.0).collect(),
                 cause: None,
             });
-            let done = resolve(body, &with, changes, &mut budget, cx)?;
+            let done = resolve(body, &with, changes, false, &mut budget, cx)?;
             let sent: Vec<(FaceId, f64)> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
             if crate::direct::along::loose(body, &sent, &done.body) {
                 let faces = asks.iter().map(|a| a.0).collect();
@@ -1397,12 +1397,13 @@ fn gated(
             faces: vec![shelf.end],
             cause: None,
         });
-        return resolve(body, asks, changes, &mut budget, cx).map(Gated::unpassed);
+        return resolve(body, asks, changes, false, &mut budget, cx).map(Gated::unpassed);
     }
+    let out = matches!(offsetting, Offsetting::Body { inset: false, .. });
     let done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => {
-            return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed);
+            return resolve(body, asks, refused, out, &mut budget, cx).map(Gated::unpassed);
         }
     };
     // A separate piece or a hollow that a curved face grows over or into goes with the space it
@@ -1457,7 +1458,7 @@ fn gated(
             Err(e) => e,
         }
     };
-    resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed)
+    resolve(body, asks, refused, out, &mut budget, cx).map(Gated::unpassed)
 }
 
 /// Runs `op` on what `budget` has left, and charges `budget` what it spent, once: what its meter
@@ -1970,6 +1971,11 @@ fn replaced_on_nets(
             }
         }
     }
+    let nets_of_rounds = with.iter().filter(|(f, _)| round_exacts.contains_key(f));
+    rails.extend(moved_round::joins(
+        body,
+        nets_of_rounds.map(|(f, s)| (*f, s)),
+    ));
     // A thread's end round asked with its land and not its cap stays on the cap (row
     // `PF4279`, `crate::round_end`): its offset moved along its axis, its edges with the cap
     // and the land given. Decided from the source body before any face was offset; a net
@@ -2369,10 +2375,14 @@ fn moved_past(e: &LocalError) -> bool {
 /// body is all planes (module docs, step 5); any other refusal stands. A local operation that
 /// was stopped, ran out or failed on a defect of its own refused nothing: its error is the answer
 /// ([`moved_past`], row PF9764).
+///
+/// `out`: the asks wall a body outward ([`Offsetting::Body`]). Then what closes on the way is looked for
+/// also where a face stands ([`crate::planar::in_stages`]).
 pub(crate) fn resolve(
     body: &Brep,
     asks: &[(FaceId, Length)],
     refused: OffsetError,
+    out: bool,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
@@ -2382,7 +2392,7 @@ pub(crate) fn resolve(
     if !resolvable {
         return Err(refused);
     }
-    let every = crate::planar::grows(body, asks);
+    let every = crate::planar::in_stages(body, asks, out, budget, cx.stop)?;
     match planar_offset(body, asks, every.then_some(BETWEEN), budget, cx) {
         Ok(None) => Err(refused),
         // Refused as the winding path's own refusals are, below.
@@ -2419,7 +2429,7 @@ pub(crate) fn wound(
         cause: None,
     });
     let mut budget = cx.budget();
-    let done = resolve(body, asks, changes, &mut budget, cx)?;
+    let done = resolve(body, asks, changes, false, &mut budget, cx)?;
     let picked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
     scx_local::without_cut_open(body, &picked, done, cx).map_err(OffsetError::of_move)
 }
@@ -4170,7 +4180,7 @@ mod tests {
         let asks = [(face, Length::from_mm(1.0))];
         let mut ask = |e: LocalError| {
             let budget = &mut Budget::unlimited();
-            resolve(&body, &asks, OffsetError::Local(e), budget, cx)
+            resolve(&body, &asks, OffsetError::Local(e), false, budget, cx)
         };
         let refused = LocalError::Refused(LocalRefusal::NoFace(face));
         assert!(ask(refused).is_ok());

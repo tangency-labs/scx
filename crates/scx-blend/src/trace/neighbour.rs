@@ -375,6 +375,7 @@ pub(super) fn on_neighbour(
             far_edge: [None; 2],
             after_exit: tracer.after_exit,
             creased: tracer.creased,
+            scanned: tracer.scanned,
         };
         let reading = Reading {
             faces,

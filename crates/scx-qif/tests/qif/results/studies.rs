@@ -2,7 +2,10 @@
 //! The reports and plan of a simple statistical study (issues 2534, 2549 and 2561).
 
 use super::{MM, OWN, STANDARD, all, characteristics, item, measured, read, results};
-use scx_qif::read::{Results, Skipped, Status, StudyInput, StudyInputs, StudyPlanReference};
+use scx_qif::Uuid;
+use scx_qif::read::{
+    Malformed, ReadError, Results, Skipped, Status, StudyInput, StudyInputs, StudyPlanReference,
+};
 
 const BOTH: &str = r#"<ResultsIds n="2"><Id>91</Id><Id>90</Id></ResultsIds>"#;
 
@@ -144,37 +147,106 @@ fn no_list_empty_list_and_wrong_length_are_distinct() {
     }
 }
 
-/// The document `xml` with another one, 81, among those it refers to.
-fn listed(xml: &str) -> String {
-    let other = format!(
-        r#"</QPId><ExternalQIFReferences n="1"><ExternalQIFDocument id="81">
-        <QPId>{}</QPId></ExternalQIFDocument></ExternalQIFReferences>"#,
-        super::PLAN
-    );
-    xml.replacen("</QPId>", &other, 1)
+fn listed(xml: &str, documents: &[(&str, &str)]) -> String {
+    use std::fmt::Write;
+    let mut list = format!(r#"</QPId><ExternalQIFReferences n="{}">"#, documents.len());
+    for (number, qpid) in documents {
+        write!(
+            list,
+            r#"<ExternalQIFDocument id="{number}"><QPId>{qpid}</QPId></ExternalQIFDocument>"#
+        )
+        .unwrap();
+    }
+    list.push_str("</ExternalQIFReferences>");
+    xml.replacen("</QPId>", &list, 1)
 }
+
+const A: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+const B: &str = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
 
 #[test]
 fn external_sources_never_select_a_local_report() {
-    let list = r#"<ResultsIds n="2"><Id xId="90">81</Id><Id>90</Id></ResultsIds>"#;
+    use StudyInput::{External, ResultSet, UnlistedDocument};
+    let list =
+        r#"<ResultsIds n="3"><Id xId="90">82</Id><Id>90</Id><Id xId="90">81</Id></ResultsIds>"#;
     let xml = document(&[report(90, "91", "0.060")], &[study(120, list, "2")]);
+    let check = |documents: &[(&str, &str)], first: &str, last: Option<&str>| {
+        let r = results(listed(&xml, documents).as_bytes()).unwrap();
+        let [s] = &r.studies[..] else { panic!("{r:?}") };
+        assert_eq!(s.id, 120);
+        assert_eq!(s.status, Some(Status::Pass));
+        assert_eq!(s.number_of_samples, Some(2));
+        assert!(!s.inputs.is_complete());
+        let end = if last.is_some() {
+            External {
+                document: 81,
+                id: 90,
+            }
+        } else {
+            UnlistedDocument(81)
+        };
+        assert_eq!(
+            entries(&s.inputs),
+            [
+                External {
+                    document: 82,
+                    id: 90
+                },
+                ResultSet(90),
+                end
+            ]
+        );
+        assert_eq!(r.external_documents[&82].as_str(), first);
+        assert_eq!(r.external_documents.get(&81).map(Uuid::as_str), last);
+        assert_eq!(r.sets[0].id, 90);
+        assert_eq!(r.sets[0].measurements[0].value, Some(0.060));
+    };
+    check(&[("81", A), ("82", B)], B, Some(A));
+    check(&[("82", B), ("81", A)], B, Some(A));
+    check(&[("81", B), ("82", A)], A, Some(B));
+    check(&[("82", B)], B, None);
+    check(&[("&#9;81 ", A), ("82", B)], B, Some(A));
+    check(&[("&#160;81", A), ("82", B)], B, None);
+}
+
+#[test]
+fn an_external_report_needs_no_local_results_section() {
+    let list = r#"<ResultsIds n="1"><Id xId="90">81</Id></ResultsIds>"#;
+    let xml = document(&[], &[study(120, list, "2")]);
     let unlisted = results(xml.as_bytes()).unwrap();
+    assert!(unlisted.external_documents.is_empty());
     assert_eq!(
         entries(&unlisted.studies[0].inputs),
-        [StudyInput::UnlistedDocument(81), StudyInput::ResultSet(90)]
+        [StudyInput::UnlistedDocument(81)]
     );
-    let r = results(listed(&xml).as_bytes()).unwrap();
-    assert_eq!(
-        entries(&r.studies[0].inputs),
-        [
-            StudyInput::External {
-                document: 81,
-                id: 90
-            },
-            StudyInput::ResultSet(90)
-        ]
-    );
+    let r = results(listed(&xml, &[("81", A)]).as_bytes()).unwrap();
+    assert!(r.sets.is_empty());
+    let [StudyInput::External { document, id }] = entries(&r.studies[0].inputs) else {
+        panic!("{r:?}")
+    };
+    assert_eq!((*document, *id), (81, 90));
+    assert_eq!(r.external_documents[document].as_str(), A);
     assert!(!r.studies[0].inputs.is_complete());
+}
+
+#[test]
+fn two_external_documents_cannot_claim_the_same_local_number() {
+    let list = r#"<ResultsIds n="1"><Id xId="90">81</Id></ResultsIds>"#;
+    let xml = document(&[report(90, "91", "0.060")], &[study(120, list, "2")]);
+    for (first, second) in [(A, B), (B, A), (A, A)] {
+        let repeated = listed(&xml, &[("81", first), ("81", second)]);
+        assert!(matches!(
+            results(repeated.as_bytes()),
+            Err(ReadError::Malformed {
+                what: Malformed::RepeatedId,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn other_source_choices_do_not_select_local_reports() {
     for (source, expected) in [
         ("<ResultsQPIds/><ResultsQPIds/>", StudyInputs::ResultsQPIds),
         ("<ResultsFiles/>", StudyInputs::ResultsFiles),
@@ -407,8 +479,9 @@ fn an_external_plan_does_not_select_the_local_one_with_the_same_number() {
         &results(unlisted.as_bytes()).unwrap(),
         StudyPlanReference::UnlistedDocument(81),
     );
-    let xml = listed(&unlisted);
+    let xml = listed(&unlisted, &[("81", super::PLAN)]);
     let r = read("study-plan-external", xml);
+    assert_eq!(r.external_documents[&81].as_str(), super::PLAN);
     check_report(
         &r,
         StudyPlanReference::External {

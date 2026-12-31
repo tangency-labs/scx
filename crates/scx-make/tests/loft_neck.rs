@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Lofts whose wall runs through its own axis between the sections (PF7644): squares or circles
 //! on one axis with a narrow one near the first. The skin's width is one cubic in the
-//! parameter up the loft. Where it goes through 0 and back it is refused by name. Where it comes
+//! parameter up the loft. Where it goes through 0 and back the wall is made again, or as a sheet
+//! refused by name. Where it comes
 //! down to 0 to the last digit nothing tells whether the wall touches itself, and it is built and
 //! owes its neck. One that stays wider than that, however little, is a loft like another. Where the
 //! sections are turned half round to each other the body is two lobes that share one vertex, with a
@@ -12,7 +13,7 @@
 use core::f64::consts::{PI, SQRT_2};
 
 use scx_brep::op::{Outcome as _, PlainCx, Scratch, WarningKind};
-use scx_brep::{Brep, Document, Entity, FaceId};
+use scx_brep::{Brep, Document, Entity, FaceId, Located, Locus};
 use scx_check::{Finding, Scope, Undecided, check};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
@@ -184,25 +185,73 @@ fn a_square_waist_that_stays_open_is_built() {
     }
 }
 
+/// Spaced as the last, these would run through the axis and back. Their walls are made again, turned
+/// or not (`loft_stack::a_wall_that_would_run_back_is_made_again` holds one's volume).
 #[test]
-fn a_square_waist_that_runs_through_its_axis_is_refused() {
-    for middle in [10.0, 8.0, 4.0] {
+fn a_square_waist_that_would_run_through_its_axis_is_made_again() {
+    for (middle, holds) in [
+        (10.0, 14_328.887_619_048),
+        (8.0, 12_841.969_523_810),
+        (4.0, 10_472.819_047_619),
+    ] {
         let w = [40.0, middle, 36.0];
         assert!(narrowest(w) < -0.5, "{}", narrowest(w));
         for angle in [0.0, 0.3] {
-            let got = squares(w, angle).err();
-            assert!(
-                matches!(
-                    got,
-                    Some(LoftRefusal::WallsCross {
-                        how: Crossed::Centre,
-                        ..
-                    })
-                ),
-                "{middle} {got:?}"
-            );
+            let body = squares(w, angle).unwrap();
+            let got = volume_of(&body);
+            assert!((got - holds).abs() < 1e-8 * holds, "{middle} {got}");
+            let doc = Document::default();
+            let found = check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert!(found.is_clean(), "{found:?}");
         }
     }
+}
+
+/// The same waist above a point: how wide the square is where it is turned over is read from the
+/// last section, the first having no width. The place is told as one, too.
+#[test]
+fn a_waist_above_a_point_says_how_wide_it_is_turned_over() {
+    let side = |a: Point3, b: Point3| {
+        let on = Extent1d::new(0.0, 1.0).unwrap();
+        PatchSide::new(Curve::Line(Line::new(a, b - a).unwrap()), on)
+    };
+    let ring = |z: f64, w: f64| {
+        let h = 0.5 * w;
+        let p = [[-h, -h], [h, -h], [h, h], [-h, h]].map(|[x, y]| Point3::new(x, y, z));
+        (0..4)
+            .map(|i| side(p[i], p[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let depth = |sections: &[Vec<PatchSide>]| {
+        let doc = Document::default();
+        let e = loft_capped(sections, 3, &mut PlainCx::new().cx(&doc)).map(|m| m.body);
+        let e = e.unwrap_err();
+        let MakeError::Loft(LoftError::Refused(LoftRefusal::WallsCross {
+            how: Crossed::Centre,
+            place,
+            by,
+            ..
+        })) = e
+        else {
+            panic!("{e:?}");
+        };
+        assert_eq!(e.loci(), [Locus::Point(place)]);
+        assert!(fmath::hypot(place.x, place.y) < 1e-6, "{place:?}");
+        by
+    };
+    // A point is a section 1e-7 wide.
+    let tip = |z: f64| ring(z, 1e-7);
+    let mut sections = [
+        tip(-20.0),
+        ring(0.0, 40.0),
+        ring(2.0, 4.0),
+        ring(40.0, 36.0),
+    ];
+    let by = depth(&sections);
+    // The same solid from the top down, measured from its wide end.
+    sections.reverse();
+    let want = depth(&sections);
+    assert!(by > 1.0 && (by - want).abs() < 1e-6 * want, "{by} {want}");
 }
 
 /// The width that comes down to 0 to the last digit, and goes up again on the same side: whether it
@@ -255,32 +304,20 @@ fn circle(z: f64, r: f64) -> Section {
     Section::new(level(z), vec![c])
 }
 
-/// Every slice of a round wall is a circle, on which side of its centre no area tells: solidcore
-/// builds these. A wall alone is the same wall.
+/// Every slice of a round wall is a circle, on which side of its centre no area tells. The wall made
+/// again stays on one side of it (`loft_stack::a_wall_that_would_run_back_is_made_again` holds the
+/// volume), with its caps or without.
 #[test]
-fn a_round_waist_that_runs_through_its_axis_is_refused() {
-    let of = |r: f64| [circle(0.0, 20.0), circle(2.0, r), circle(40.0, 18.0)];
-    for r in [2.0, 4.0] {
+fn a_round_waist_that_would_run_through_its_axis_is_made_again() {
+    for r in [2.0, 4.0, 12.0] {
+        let of = [circle(0.0, 20.0), circle(2.0, r), circle(40.0, 18.0)];
         let doc = Document::default();
-        let sheet = loft_uncapped(&of(r), &Loft::new(), &mut PlainCx::new().cx(&doc));
-        let Err(MakeError::Loft(LoftError::Refused(sheet))) = sheet else {
-            unreachable!("{r}")
-        };
-        for got in [made(&of(r)).unwrap_err(), sheet] {
-            let crosses = matches!(
-                got,
-                LoftRefusal::WallsCross {
-                    how: Crossed::Centre,
-                    ..
-                }
-            );
-            assert!(crosses, "{r} {got:?}");
+        let open = loft_uncapped(&of, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap();
+        for body in [&made(&of).unwrap(), &open.body] {
+            let found = check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert!(found.is_clean(), "{r} {found:?}");
         }
     }
-    let body = made(&of(12.0)).unwrap();
-    let doc = Document::default();
-    let found = check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-    assert!(found.is_clean(), "{found:?}");
 }
 
 /// A circle that a connector matches half a turn round: the scale of the slices goes from 1 to
@@ -652,10 +689,11 @@ fn crosses_its_centre<R>(made: &Result<Made<R>, MakeError>) -> bool {
     )
 }
 
-/// The same lofts curve by curve (PF7906): capped, as a hole, and as a sheet, round and square. A
-/// waist that stays open is built, of the same volume as [`loft`]'s.
+/// The same lofts curve by curve (PF7906), round and square: refused as a sheet; capped, and as a
+/// hole through a cylinder, the wall is made again, the hole's the same as the solid's. A waist that
+/// stays open is built, of the same volume as [`loft`]'s.
 #[test]
-fn a_waist_through_its_axis_is_refused_curve_by_curve_too() {
+fn a_waist_through_its_axis_curve_by_curve_is_the_loft_s_too() {
     type Of = fn(f64, f64, bool) -> Vec<PatchSide>;
     let doc = Document::default();
     for (of, round) in [(ring as Of, true), (rectangle, false)] {
@@ -668,8 +706,8 @@ fn a_waist_through_its_axis_is_refused_curve_by_curve_too() {
                 ]
             };
             let through = waist(0.5);
-            let capped = loft_capped(&through, 3, &mut PlainCx::new().cx(&doc));
-            assert!(crosses_its_centre(&capped), "{round} {nurbs}");
+            let capped = loft_capped(&through, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+            let waist_holds = volume_of(&capped.body);
             let free = [Leave::default(); 2];
             let sheet = loft_sheet(&through, 3, free, &mut PlainCx::new().cx(&doc));
             assert!(crosses_its_centre(&sheet), "{round} {nurbs}");
@@ -679,7 +717,12 @@ fn a_waist_through_its_axis_is_refused_curve_by_curve_too() {
                 .map(|(hole, z)| vec![ring(z, 50.0, nurbs), hole])
                 .collect();
             let holed = loft_capped_loops(&holed, 3, &mut PlainCx::new().cx(&doc));
-            assert!(crosses_its_centre(&holed), "{round} {nurbs}");
+            let left = volume_of(&holed.unwrap().body);
+            let whole = 2500.0 * 40.0 * PI;
+            assert!(
+                (left + waist_holds - whole).abs() < 1e-9 * whole,
+                "{round} {nurbs}: {left} {waist_holds}"
+            );
 
             let open = loft_capped(&waist(12.0), 3, &mut PlainCx::new().cx(&doc)).unwrap();
             if round {

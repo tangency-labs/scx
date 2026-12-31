@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::Size as AskSize;
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, Use};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Use};
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -244,6 +244,38 @@ impl<'b> Rails<'b> {
                 .ok_or_else(none)
         };
         Ok([normal(f, g)?, normal(g, f)?])
+    }
+
+    /// Whether `f` and `g` meet at an angle in the middle of every edge they share: the cosine of their
+    /// normals there, each read on its own use, is under `along`. A round around a wall in two halves
+    /// is two pieces that share two edges, so the edge must be the same for both.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::of`]'s, with a unit for each use; [`BlendWhy::NoSection`] where they share no edge or
+    /// one has no normal there.
+    fn apart(
+        &mut self,
+        body: &'b Brep,
+        [f, g]: [FaceId; 2],
+        along: f64,
+        balance: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<bool, OffsetError> {
+        let mut normals = |on: FaceId, other: FaceId| {
+            let none = || unsupported(on, BlendWhy::NoSection);
+            let face = body.face(on).ok_or_else(none)?;
+            let mut at: BTreeMap<EdgeId, Vec3> = BTreeMap::new();
+            for u in self.of(face, other, balance, cx)?.to_vec() {
+                corner_turns::pay(balance, cx)?;
+                at.insert(u.edge().id(), normal_at_middle(face, u).ok_or_else(none)?);
+            }
+            if at.is_empty() { Err(none()) } else { Ok(at) }
+        };
+        let (of_f, of_g) = (normals(f, g)?, normals(g, f)?);
+        Ok(of_f
+            .iter()
+            .all(|(e, m)| of_g.get(e).is_some_and(|n| m.dot(*n).abs() < along)))
     }
 }
 
@@ -516,11 +548,8 @@ fn mitred<'b>(
             if !one_shared(s, o) {
                 return Ok(false);
             }
-            if !turned {
-                let [a, b] = rails.normals(body, [*f, *g], balance, cx)?;
-                if a.dot(b).abs() >= along {
-                    return Ok(false);
-                }
+            if !turned && !rails.apart(body, [*f, *g], along, balance, cx)? {
+                return Ok(false);
             }
         }
     }

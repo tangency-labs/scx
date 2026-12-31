@@ -49,6 +49,8 @@
 
 mod beyond;
 pub mod blend;
+mod closed_sheet;
+mod closing;
 mod corner_stop;
 mod crevice;
 mod crossing;
@@ -99,6 +101,8 @@ mod web_tip;
 mod wedge;
 
 pub use beyond::{BEYOND_PIECES, beyond_surface, covers, outward_normal};
+pub use closed_sheet::with_sheet_filled;
+pub use closing::{Closing, ClosingError, WhyOpen, closing_faces};
 pub use crevice::{Halted, part_loops, split_lobes};
 pub use crossing::{
     Cavity, Resolved, cut_past_opening, resolve_crossing_loops,
@@ -139,7 +143,7 @@ pub use grown::{LumpBound, emptied_rounds, fallen_lump, open_direction, stands, 
 pub use junction::{remove_crossing_pair, remove_round_junction};
 pub use least_gap::LeastGap;
 pub use left_standing::{Goes, say_left_standing};
-pub use loops::{flat_face, loops_bound, nurbs_spans};
+pub use loops::{flat_face, nurbs_spans};
 pub use motion::{
     AtPlate, Motion, MoveRefusal, MoveUnsupported, Moved, TANGENT_ANGLE, clip_end, move_faces,
     move_faces_alone, move_faces_through, move_faces_unread, move_faces_with, replace_faces_unread,
@@ -147,6 +151,7 @@ pub use motion::{
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use nets_back::NetsRead;
 pub use notched_bevel::{Notched, Unbevelled, pay, went, without_notched_bevels};
+pub use part::{touches_apart, touching_edges};
 pub use project_trim::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,
     project_and_trim,
@@ -166,6 +171,8 @@ pub use swept::{
     leaves_a_stub, moved_through, none_left_behind, none_lost_beside, resolution_along,
     walls_turned,
 };
-pub use touch_edges::{TouchSide, TouchSplit, join_touching_edges, split_touching_edge};
+pub use touch_edges::{
+    TouchSide, TouchSplit, join_touching_edges, split_touching_edge, split_touching_edge_keeping,
+};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
 pub use web_tip::without_web_tips;

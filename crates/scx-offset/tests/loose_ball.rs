@@ -625,8 +625,8 @@ fn a_cone_thickens_at_its_tip() {
 }
 
 /// The cone's whole turn thickened by a layer each way, not the same: the two together. A layer
-/// at or under the zone (1e-5) with a strip no region holds is refused by the tip, never left
-/// out; none at all is no layer.
+/// under the zone (1e-5) with a strip no region holds is refused by the tip, never left out, and
+/// one of just the zone stays inside; none at all is no layer.
 #[test]
 fn a_cone_thickens_by_unequal_layers() {
     let c = 3.0_f64.sqrt() / 2.0;
@@ -665,8 +665,8 @@ fn a_cone_thickens_by_unequal_layers() {
                 inside: mm(inside),
             };
             let faces = if out > 0.0 { 4 } else { 3 };
-            // the cap's own arc is too short for a region up to a little over the zone
-            let want = if b > 0.0 && b <= 1e-5 || out == 1.1e-5 {
+            // outside, the cap's own arc is too short for a region up to a little over the zone
+            let want = if b > 0.0 && b < 1e-5 || out == 1e-5 || out == 1.1e-5 {
                 Want::Refused("Corner")
             } else {
                 Want::Solid(outer(out) + inner(inside), faces)

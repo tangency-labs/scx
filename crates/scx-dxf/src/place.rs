@@ -171,7 +171,7 @@ pub enum RefusalCause {
     Cycle,
     /// The image of a circle, arc or ellipse is not an ellipse arc.
     Ellipse(EllipseArcError),
-    /// A coordinate of the image is not finite.
+    /// A coordinate of the image or the angle left out of a turn is not finite.
     NotFinite,
     /// The image of a spline is not a curve (the curve layer's name for why).
     Spline(&'static str),
@@ -513,7 +513,8 @@ impl Drawing {
     /// - A block's entities are in the space, model or paper, of the insert that stands in the
     ///   drawing, through nested inserts; an entity's own flag inside a block says nothing.
     /// - An insert that names no block, an external reference, a cycle, or a placement with no
-    ///   ellipse-arc image is returned in [`Expanded::refused`]; the rest is expanded.
+    ///   ellipse-arc image is returned in [`Expanded::refused`]; the rest is expanded. An entity
+    ///   with a non-finite [`OpenTurn::left_out`] is refused as [`RefusalCause::NotFinite`].
     /// - The work is on the budget: one unit per entity visited, per array cell, per path
     ///   segment or spline point placed, and per step of a cycle check.
     ///
@@ -694,6 +695,15 @@ fn place_entity(
     out: &mut Expanded,
     budget: &mut Budget,
 ) -> Result<(), DxfError> {
+    let refused = |cause| Refused {
+        line: e.line,
+        cause,
+        block: within.cloned(),
+    };
+    if e.open_turn.is_some_and(|turn| !turn.left_out.is_finite()) {
+        out.refused.push(refused(RefusalCause::NotFinite));
+        return Ok(());
+    }
     if root {
         out.entities.push(e.clone());
         return Ok(());
@@ -707,11 +717,6 @@ fn place_entity(
         .charge(size)
         .map_err(|_| DxfError::at(0, DxfCause::Exhausted))?;
     let mut placed = Vec::new();
-    let refused = |cause| Refused {
-        line: e.line,
-        cause,
-        block: within.cloned(),
-    };
     match place_geometry(&e.geometry, e.open_turn.as_ref(), &place.xf, &mut placed) {
         Err(cause) => out.refused.push(refused(cause)),
         Ok(()) if !placed.iter().all(geometry_finite) => {

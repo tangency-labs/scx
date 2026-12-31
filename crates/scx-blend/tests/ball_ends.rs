@@ -88,9 +88,28 @@ fn round_as(
     blend_with(b, &[ask], &options, &mut cx)
 }
 
-/// `edges` of `b` rounded `r` leave `want` in volume, of `faces` faces, in both modes.
-fn is(case: &str, b: &Brep, edges: &[EdgeId], r: f64, (want, faces): (f64, usize)) {
-    for proofs in [Proofs::Sample, Proofs::Prove] {
+/// `edges` of `b` rounded `r` leave `want` in volume, of `faces` faces, in both modes, and each
+/// edge is a chain of its own.
+fn is(case: &str, b: &Brep, edges: &[EdgeId], r: f64, want: (f64, usize)) {
+    for done in leaves(case, b, edges, r, want) {
+        for (i, e) in edges.iter().enumerate() {
+            let mine = done.made.iter().filter(|m| m.edge() == *e);
+            for m in mine {
+                assert_eq!((m.ask(), m.chain()), (0, i), "{case}");
+            }
+        }
+    }
+}
+
+/// `edges` of `b` rounded `r` leave `want` in volume, of `faces` faces, in both modes: the bodies.
+fn leaves(
+    case: &str,
+    b: &Brep,
+    edges: &[EdgeId],
+    r: f64,
+    (want, faces): (f64, usize),
+) -> [Blended; 2] {
+    [Proofs::Sample, Proofs::Prove].map(|proofs| {
         let done = round(b, edges, r, proofs).unwrap_or_else(|e| panic!("{case}: {e}"));
         let out = &done.done.body;
         assert!(
@@ -113,19 +132,13 @@ fn is(case: &str, b: &Brep, edges: &[EdgeId], r: f64, (want, faces): (f64, usize
             !done.made.is_empty() || done.done.report.warnings.iter().any(gone),
             "{case}: no face named"
         );
-        for (i, e) in edges.iter().enumerate() {
-            let mine = done.made.iter().filter(|m| m.edge() == *e);
-            for m in mine {
-                assert_eq!((m.ask(), m.chain()), (0, i), "{case}");
-                let on = out.face(m.face()).unwrap().surface();
-                assert!(!matches!(on, Surface::Plane(_)), "{case}: {e:?}");
-            }
+        for m in &done.made {
+            assert!(edges.contains(&m.edge()), "{case}");
+            let on = out.face(m.face()).unwrap().surface();
+            assert!(!matches!(on, Surface::Plane(_)), "{case}: {:?}", m.edge());
         }
-        assert!(
-            done.made.iter().all(|m| edges.contains(&m.edge())),
-            "{case}"
-        );
-    }
+        done
+    })
 }
 
 /// Three edges at one corner rounded by the length one, two or all three of them have.
@@ -404,5 +417,67 @@ fn a_corner_with_one_edge_used_up() {
         let past = round(&b, &edges, 20.0 + 1e-6, Proofs::Sample).unwrap();
         // the volume falls by less than 1000 a length of radius
         assert!((vol(&past.done.body) - 17_613.568_165_555_77).abs() < 1e-3);
+    }
+}
+
+/// The uprights of a block whose top and bottom edges are rounded already, by unlike radii, rounded
+/// by the larger of the two, each with the two mitre edges it runs on into: a ball at the larger
+/// rim, a ring at the smaller one.
+///
+/// **Truth.** At a height where a rim has moved the walls in by `d` the outline's corner is a round
+/// of `t - d`, which takes `(1 - pi / 4) (t - d)^2`. Over the height that is `t^2 (h - t - b)`
+/// between the rims, `2 t^3 / 3` at the rim of `t` and
+/// `b (t - b)^2 + (t - b) pi b^2 / 2 + 2 b^3 / 3` at the rim of `b`, each times `1 - pi / 4`. A rim
+/// of `r` takes `(1 - pi / 4) r^2` along the outline, 100 long, less `4 r^3 (5 / 3 - pi / 2)` at its
+/// four corners.
+#[test]
+fn uprights_between_two_unlike_rims() {
+    let [l, w, h] = [30.0, 20.0, 12.0];
+    let quarter = 1.0 - PI / 4.0;
+    for f in places() {
+        for (t, b) in [(5.0, 2.5), (4.0, 2.0)] {
+            let mut body = part(&f, [l, w, h], "").0;
+            for (rim, r) in [("xXyYZ", t), ("xXyYz", b)] {
+                let level = |e: &EdgeId| {
+                    let e = body.edge(*e).unwrap();
+                    (e.end().point() - e.start().point()).dot(*f.z()).abs() < 1e-6
+                };
+                let mut edges = between(&body, &f, [l, w, h], rim);
+                edges.retain(level);
+                assert_eq!(edges.len(), 4);
+                body = round(&body, &edges, r, Proofs::Sample).unwrap().done.body;
+            }
+            let rim = |r: f64| quarter * r * r * 100.0 - 4.0 * r * r * r * (5.0 / 3.0 - PI / 2.0);
+            let ring = b * (t - b) * (t - b) + (t - b) * PI * b * b / 2.0 + 2.0 * b * b * b / 3.0;
+            let upright = quarter * (t * t * (h - t - b) + 2.0 * t * t * t / 3.0 + ring);
+            // the edges that stay at one corner, on the plane that halves it: the upright and two mitres
+            let at_corner = |[right, back]: [bool; 2]| {
+                let [cx, cy] = [if right { l } else { 0.0 }, if back { w } else { 0.0 }];
+                let halved = |v: scx_brep::Vertex<'_>| {
+                    let d = v.point() - f.origin();
+                    let [x, y] = [(d.dot(*f.x()) - cx).abs(), (d.dot(*f.y()) - cy).abs()];
+                    (x - y).abs() < 1e-6 && x < 6.0
+                };
+                body.edges()
+                    .filter(|e| halved(e.start()) && halved(e.end()))
+                    .map(scx_brep::Edge::id)
+                    .collect::<Vec<_>>()
+            };
+            let all = [[false; 2], [true, false], [true; 2], [false, true]];
+            for (corners, faces) in [(1, 17), (4, 26)] {
+                let edges: Vec<EdgeId> =
+                    all.into_iter().take(corners).flat_map(at_corner).collect();
+                assert_eq!(edges.len(), 3 * corners);
+                let taken = if corners == 1 { upright } else { 4.0 * upright };
+                let want = l * w * h - rim(t) - rim(b) - taken;
+                leaves(
+                    &format!("{t} {b} {corners}"),
+                    &body,
+                    &edges,
+                    t,
+                    (want, faces),
+                );
+            }
+        }
     }
 }

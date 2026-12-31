@@ -95,6 +95,9 @@ pub struct BlendSurface {
     across: Option<Extent1d>,
     net: Arc<NurbsSurface<3>>,
     bound: f64,
+    /// What [`Self::gap_estimate`] reads for an unproven net, in the base net's lengths. Read once,
+    /// where the face is made: it walks the net's spans.
+    sampled: f64,
 }
 
 impl From<BlendNet> for BlendSurface {
@@ -120,6 +123,9 @@ impl BlendSurface {
             flip: [false, false],
             net: Arc::new(base.net().clone()),
             bound: base.bound().unwrap_or(f64::INFINITY),
+            sampled: (base.sampled().map(|s| 2.0 * s))
+                .or_else(|| base.deferred().map(|(estimate, _)| estimate))
+                .unwrap_or(f64::INFINITY),
             across: None,
             base,
         }
@@ -468,6 +474,19 @@ impl BlendSurface {
     #[must_use]
     pub const fn bound(&self) -> f64 {
         self.bound
+    }
+
+    /// An **estimate** of how far the net stands from the blend's surface at the same `uv`, for a
+    /// choice of method and never as a bound: [`Self::bound`] where that is finite, else, for a net
+    /// fitted by samples, its largest sampled distance ([`BlendNet::sampled`]) at the placement's
+    /// scale and doubled, as the pin doubles its own (`SAMPLED_SAFETY`,
+    /// [`BlendNet::deferred`]'s has it already). Infinite where there is neither.
+    #[must_use]
+    pub(crate) fn gap_estimate(&self) -> f64 {
+        if self.bound.is_finite() {
+            return self.bound;
+        }
+        self.scale().map_or(f64::INFINITY, |by| self.sampled * by)
     }
 
     /// What the placement scales every length of the blend by: `1` for one that keeps sizes

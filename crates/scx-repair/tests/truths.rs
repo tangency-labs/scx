@@ -831,8 +831,9 @@ fn a_riser_with_one_tight_end_heals_with_the_other() {
 /// The hair step of `step` with a blind pocket through its left face, inside the step's
 /// slab (the pin's second half of the #26135 test): the pocket's corners and edges at
 /// `1e-5`, the riser's corners at `2 step`, their edges at `0.9 step`. The pocket's top lies
-/// within the reach of the back top's left edge, so the full check finds the faces crossing
-/// and the edges overlapping before any heal.
+/// within the reach of the back top's left edge, so the full check finds the edges overlapping
+/// before any heal. The top and the pocket's two level faces stand 2e-4 and 3.5e-4 apart, on planes that record
+/// nothing: they do not cross (PF10945).
 fn pocket_step(step: f64) -> Spec {
     let mut s = hair_step(step);
     for q in [
@@ -899,7 +900,7 @@ fn a_riser_beside_a_pocket_heals_with_no_new_full_finding() {
     let before = full(&b);
     assert!(before.undecided.is_empty(), "{:?}", before.undecided);
     let was: BTreeSet<String> = before.list.iter().map(finding_key).collect();
-    assert_eq!(was.len(), 6, "{was:?}");
+    assert_eq!(was.len(), 4, "{was:?}");
     let done = healed(&b);
     let pocket = 5.0 * 2.0 * (10.0006 - 10.00045);
     healed_to(
@@ -913,7 +914,8 @@ fn a_riser_beside_a_pocket_heals_with_no_new_full_finding() {
     assert!(after.undecided.is_empty(), "{:?}", after.undecided);
     let now: BTreeSet<String> = after.list.iter().map(finding_key).collect();
     assert!(now.is_subset(&was), "{now:?} {was:?}");
-    assert_eq!(now.len(), 4, "{now:?}");
+    // The two edges over the pocket's opening; the riser's two vertex pairs are healed.
+    assert_eq!(now.len(), 2, "{now:?}");
 }
 
 /// Pin `standalone_collapse_short_edge_does_not_leave_unchecked_two_edge_face` (#26135): a

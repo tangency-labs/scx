@@ -39,7 +39,6 @@ use std::collections::BTreeSet;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
-use scx_local::LocalError;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
@@ -365,7 +364,8 @@ pub(crate) fn shell_without_consumed(
         return Ok(None);
     }
     let kept = |e: OffsetError| match e {
-        OffsetError::Stopped | OffsetError::Exhausted => Err(e),
+        OffsetError::Stopped => Err(e),
+        e if e.out_of_work() => Err(OffsetError::of_spent(e.kind()).unwrap_or(e)),
         _ => Ok(None),
     };
     let mut source: Option<Brep> = None;
@@ -377,8 +377,7 @@ pub(crate) fn shell_without_consumed(
         };
         let cut = match scx_local::delete_picks_alone(on, &faces, cx) {
             Ok(d) => d,
-            Err(LocalError::Stopped) => return Err(OffsetError::Stopped),
-            Err(_) => return Ok(None),
+            Err(e) => return OffsetError::of_spent(e.kind()).map_or(Ok(None), Err),
         };
         before = before.then(cut.report.kind());
         source = Some(cut.body);

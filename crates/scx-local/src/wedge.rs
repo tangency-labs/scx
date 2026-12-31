@@ -338,8 +338,9 @@ pub(crate) fn heal_by_wedge(
         return Ok(None);
     };
     let ring_list: Vec<&Vec<usize>> = rings.iter().map(|(_, r)| r).collect();
-    let made = scx_make::polyhedron(&pts, &ring_list, cx);
-    let Some(made) = crate::plug::made(made, cx)? else {
+    let since = cx.scratch.unreported();
+    let made = crate::plug::made(cx, |cx| scx_make::polyhedron(&pts, &ring_list, cx));
+    let Some(made) = made? else {
         return Ok(None);
     };
     // The wedge's faces lie on the neighbours' planes: their pieces are those neighbours.
@@ -362,7 +363,9 @@ pub(crate) fn heal_by_wedge(
     };
     let mut changes = done.changes;
     tool_faces_as(&mut changes, |g| side_face.get(&g).copied().flatten());
-    Ok(Some(Done::new(done.body, changes, done.report.kind())))
+    let mut report = done.report.kind();
+    report.work += cx.scratch.take_unreported(since);
+    Ok(Some(Done::new(done.body, changes, report)))
 }
 
 /// A Boolean's changes against a tool (operand 1) read as an edit of the body: a tool face

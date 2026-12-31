@@ -210,3 +210,48 @@ fn the_spellings_are_plain() {
         assert_eq!(&bytes[4..6], &scx_record::FORMAT_VERSION.to_le_bytes());
     }
 }
+
+#[test]
+fn a_rational_trim_round_trips_after_a_rounded_change_of_scale() {
+    use scx_brep::UseGeom;
+    use scx_curve::Curve2;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::Surface;
+    use std::sync::Arc;
+    let outline = [[0.9, 0.1], [2.5, 0.1], [2.5, 2.1], [0.9, 2.1]];
+    let mut d = scx_testkit::bodies::bowed_prism(&outline, 2., (0.1, [0., 2.]), &doc()).unwrap();
+    let caps: Vec<_> = d
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .map(|f| f.id())
+        .collect();
+    assert_eq!(caps.len(), 2);
+    for id in caps {
+        for u in &mut d.face_mut(id).unwrap().loops[0].uses {
+            let UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                panic!()
+            };
+            let (lo, hi) = (interval.min(), interval.max());
+            let ends = [lo, hi].map(|t| curve.point(t).to_array());
+            *curve = Curve2::Nurbs(Arc::new(
+                NurbsCurve::new(
+                    KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap(),
+                    ends.to_vec(),
+                    Some(vec![0.3; 2]),
+                )
+                .unwrap(),
+            ));
+        }
+    }
+    let solid = d.finish(&doc()).unwrap().0;
+    round_trip(&solid, "rational caps");
+    // (0.9 * 0.3) * 1.25 and (0.9 * 1.25) * 0.3 round differently.
+    let mut d = solid.edit();
+    d.transform(
+        &Affine::uniform_scaling(Point3::ORIGIN, 1.25).unwrap(),
+        &doc(),
+    )
+    .unwrap();
+    let scaled = d.finish(&doc()).unwrap().0;
+    round_trip(&scaled, "scaled rational caps");
+}

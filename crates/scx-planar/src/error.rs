@@ -51,7 +51,8 @@ pub struct SegmentRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Degenerate {
-    /// Its ends are not proved more than the resolution apart.
+    /// A line shorter than the resolution, or a curve whose ends are not proved
+    /// more than the resolution apart.
     Short,
     /// An arc whose radius is not proved more than the resolution.
     Radius,
@@ -284,7 +285,7 @@ impl fmt::Display for PlanarError {
             ),
             Self::Degenerate { at, why } => {
                 let why = match why {
-                    Degenerate::Short => "is not longer than the resolution",
+                    Degenerate::Short => "is too short at the resolution",
                     Degenerate::Radius => "has a radius not above the resolution",
                     Degenerate::EndOffCircle => "has its ends on different circles",
                     Degenerate::Turns => "is not proved to turn less than a half turn",

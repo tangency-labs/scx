@@ -20,6 +20,14 @@
 //! the surface's lower bound past `re`. What neither decides is [`Undecided::EdgeOffFace`]:
 //! no trim-restricted gap is built (74 §28 argues why the check does not need one).
 //!
+//! **A spline edge on a spline wall** is first compared with its image over whole knot cells
+//! ([`compose`]), where its trim is a parameter line, or a slanted straight line across cells
+//! of a bounded degree. Both are written as homogeneous polynomials in one parameter and
+//! subtracted before they are bounded, so weights of another scale or knots of their own cost
+//! nothing. It takes at most a sixteenth of the question's work and leaves the search at least
+//! 32,768 units; a bound within the limit is a proof, and where it gives none the search
+//! answers as before. It never makes a finding.
+//!
 //! **A recorded certificate** (04 SP2, 74 §35): under [`Scope::Import`] and
 //! [`Scope::Stitched`], a gap the body records with a [`Cert`](scx_num::cert::Cert) of the question's claim whose
 //! bound is within the question's allowance is taken as decided, not proved again: a use's
@@ -61,12 +69,16 @@
 //! **Budget** (74 R6): each edge in id order gets an equal share of what is left; what it
 //! does not spend passes on. An edge whose share runs out lists what it reached.
 
+pub(crate) mod compose;
+
 use core::cell::OnceCell;
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof};
+use scx_brep::{
+    Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof, Vertex,
+};
 use scx_curve::{ChartKind, Circle, Curve, Curve2, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, Licence, Owed, Recorded};
@@ -370,6 +382,10 @@ pub(crate) fn trim_within(
     };
     let mut own = Budget::new(LIFT_WORK.min(budget.remaining()));
     let surface = u.face().surface();
+    if compose::upper(u, limit, &mut own, stop).is_some() {
+        budget.record(own.used());
+        return Ok(true);
+    }
     let found = scx_surface::pcurve_edge_gap(surface, pc, curve, interval, aim, &mut own, stop);
     budget.record(own.used().max(1));
     match found {
@@ -569,6 +585,9 @@ fn lift_bracket(
     stop: &Stop,
 ) -> Option<Result<Bracket, GapError>> {
     let surface = u.face().surface();
+    if let Some(b) = compose::upper(u, width, budget, stop).and_then(|gap| Bracket::new(0.0, gap)) {
+        return Some(Ok(b));
+    }
     Some(match u.edge().shape() {
         EdgeShape::Curve { curve, interval } => {
             let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
@@ -632,8 +651,9 @@ pub(crate) fn run(
     } else {
         DeferredRecords::Prove
     };
+    let whole = Whole::new(body);
     each_edge(
-        edges, res, scope, &by_edge, deferred, open, budget, stop, &mut out,
+        edges, &whole, scope, &by_edge, deferred, open, budget, stop, &mut out,
     )?;
     Ok(out)
 }
@@ -651,7 +671,7 @@ pub(crate) fn run_on(
     let none = BTreeMap::new();
     each_edge(
         edges,
-        body.resolution(),
+        &Whole::new(body),
         Scope::Full,
         &none,
         DeferredRecords::Prove,
@@ -663,11 +683,37 @@ pub(crate) fn run_on(
     Ok(out)
 }
 
+/// The body the edges are of, for what one of them asks of the whole.
+struct Whole<'a> {
+    body: &'a Brep,
+    /// [`Self::farthest`]'s answer.
+    farthest: OnceCell<[f64; 3]>,
+}
+
+impl<'a> Whole<'a> {
+    const fn new(body: &'a Brep) -> Self {
+        let farthest = OnceCell::new();
+        Self { body, farthest }
+    }
+
+    /// The largest coordinate of the body's vertices on each axis: a unit a vertex, once a check, and
+    /// only for an edge whose ends come within two zones of each other. `None` where the budget doesn't
+    /// reach.
+    fn farthest(&self, budget: &mut Budget) -> Option<[f64; 3]> {
+        if let Some(&at) = self.farthest.get() {
+            return Some(at);
+        }
+        budget.charge(self.body.vertices().len() as u64).ok()?;
+        let points = self.body.vertices().map(Vertex::point);
+        Some(*self.farthest.get_or_init(|| scx_brep::farthest(points)))
+    }
+}
+
 /// `edges`' questions in order, each getting an equal share of what is left of `budget`.
 #[allow(clippy::too_many_arguments)]
 fn each_edge(
     edges: Vec<Edge<'_>>,
-    res: Resolution,
+    whole: &Whole<'_>,
     scope: Scope,
     by_edge: &BTreeMap<EdgeId, Vec<&UseProof>>,
     deferred: DeferredRecords,
@@ -683,7 +729,7 @@ fn each_edge(
         let mut sub = Budget::new(share);
         let proofs = by_edge.get(&edge.id()).map_or(&[][..], Vec::as_slice);
         edge_gaps(
-            edge, res, scope, proofs, deferred, open, &mut sub, stop, out,
+            edge, whole, scope, proofs, deferred, open, &mut sub, stop, out,
         )?;
         // A share is at most what is left, so this charge fits.
         budget.record(sub.used().min(share));
@@ -695,45 +741,54 @@ fn each_edge(
 /// vertex's past twice that (the pin's Test #82 with `GROWTH_PAST_RATIO`; from once to twice
 /// it the vertex is held by its clearance, [`crate::tube`]); and an edge's past the zone but
 /// short of the limit whose curve ends off its vertex past the zone, [`Finding::LooseEdge`]
-/// (`PF3406`, [`bridged`]: the pin has no such test, its tolerances being raised freely).
+/// (`PF3406`, [`end_bridged`]: the pin has no such test, its tolerances being raised freely).
 fn wide(body: &Brep, res: Resolution, out: &mut Found) {
+    out.list
+        .extend(body.vertices().filter_map(|v| wide_vertex(v, res)));
+    out.list
+        .extend(body.edges().filter_map(|e| wide_edge(e, res)));
+}
+
+/// [`wide`]'s finding on the vertex `v`, if it has one.
+pub(crate) fn wide_vertex(v: Vertex<'_>, res: Resolution) -> Option<Finding> {
+    let past = crate::tube::PAST_RATIO * crate::tube::limit(res);
+    let accuracy = v.accuracy().map(|r| r.acc.length())?;
+    (accuracy.mm() > past).then(|| Finding::WideVertex {
+        vertex: v.id(),
+        accuracy,
+        limit: Length::from_mm(past),
+    })
+}
+
+/// [`wide`]'s finding on the edge `e`, if it has one.
+pub(crate) fn wide_edge(e: Edge<'_>, res: Resolution) -> Option<Finding> {
     let limit = crate::tube::limit(res);
-    let over = |r: Option<&Recorded>| {
-        r.map(|r| r.acc.length())
-            .filter(|acc| acc.mm().partial_cmp(&limit) != Some(Ordering::Less))
-    };
-    let past = crate::tube::PAST_RATIO * limit;
-    for v in body.vertices() {
-        if let Some(accuracy) = v.accuracy().map(|r| r.acc.length())
-            && accuracy.mm() > past
-        {
-            out.list.push(Finding::WideVertex {
-                vertex: v.id(),
-                accuracy,
-                limit: Length::from_mm(past),
-            });
-        }
-    }
     let zone = res.zone();
-    for e in body.edges() {
-        if let Some(accuracy) = over(e.accuracy()) {
-            out.list.push(Finding::WideEdge {
-                edge: e.id(),
-                accuracy,
-                limit: Length::from_mm(limit),
-            });
-        } else if let Some(accuracy) = e
-            .accuracy()
-            .map(|r| r.acc.length())
-            .filter(|acc| acc.mm() > zone.mm() && constructed(e) && bridged(e, zone.mm()))
-        {
-            out.list.push(Finding::LooseEdge {
-                edge: e.id(),
-                accuracy,
-                zone,
-            });
-        }
+    let accuracy = e.accuracy().map(|r| r.acc.length())?;
+    if accuracy.mm().partial_cmp(&limit) != Some(Ordering::Less) {
+        return Some(Finding::WideEdge {
+            edge: e.id(),
+            accuracy,
+            limit: Length::from_mm(limit),
+        });
     }
+    [EdgeEnd::Start, EdgeEnd::End]
+        .into_iter()
+        .any(|end| end_loose(e, end, zone.mm()))
+        .then(|| Finding::LooseEdge {
+            edge: e.id(),
+            accuracy,
+            zone,
+        })
+}
+
+/// Whether the record of `e`, its construction's and past the zone, is all that reaches from its curve to its
+/// vertex at `end` ([`end_bridged`]): the fault [`Finding::LooseEdge`] names, asked of the one end, also of an
+/// edge whose finding is another ([`Finding::WideEdge`] goes first).
+pub(crate) fn end_loose(e: Edge<'_>, end: EdgeEnd, zone: f64) -> bool {
+    e.accuracy().is_some_and(|r| r.acc.length().mm() > zone)
+        && constructed(e)
+        && end_bridged(e, end, zone)
 }
 
 /// Whether `e`'s record is its construction's, not an importer's statement: a `Stated`
@@ -745,27 +800,34 @@ fn constructed(e: Edge<'_>) -> bool {
         .is_some_and(|r| !matches!(r.basis, Basis::Stated))
 }
 
-/// Whether an end of the curve edge `e` stands off its vertex past the zone and the
+/// One end of an edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EdgeEnd {
+    Start,
+    End,
+}
+
+/// Whether the curve edge `e` stands off its vertex at `end` past the zone and the
 /// vertex's own record (with the rounding of the two points): a gap only the edge's own
 /// record reaches across (`PF3406`). An edge whose recorded accuracy is past the zone is
 /// legitimate where the record is its construction's bound (a blend traced to its
 /// tolerance, a section through nets, 09 §3); where its curve does not run to its vertex,
 /// the record is a raise covering that gap, which a constructed edge may not make (09 §6).
-/// Two curve points per edge past the zone.
-fn bridged(e: Edge<'_>, zone: f64) -> bool {
+/// One curve point.
+fn end_bridged(e: Edge<'_>, end: EdgeEnd, zone: f64) -> bool {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return false;
     };
-    [(e.start(), interval.min()), (e.end(), interval.max())]
-        .into_iter()
-        .any(|(v, t)| {
-            let p = v.point();
-            let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
-            let reach = zone
-                + v.accuracy().map_or(0.0, |r| r.acc.length().mm())
-                + scx_num::certified::gamma(64) * size;
-            p.distance(curve.point(t)) > reach
-        })
+    let (v, t) = match end {
+        EdgeEnd::Start => (e.start(), interval.min()),
+        EdgeEnd::End => (e.end(), interval.max()),
+    };
+    let p = v.point();
+    let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let reach = zone
+        + v.accuracy().map_or(0.0, |r| r.acc.length().mm())
+        + scx_num::certified::gamma(64) * size;
+    p.distance(curve.point(t)) > reach
 }
 
 /// How a bracket stands against its allowance.
@@ -945,7 +1007,7 @@ const fn decide(allowance: f64) -> Aim {
 #[allow(clippy::too_many_arguments)]
 fn edge_gaps(
     edge: Edge<'_>,
-    res: Resolution,
+    whole: &Whole<'_>,
     scope: Scope,
     proofs: &[&UseProof],
     deferred: DeferredRecords,
@@ -955,6 +1017,7 @@ fn edge_gaps(
     out: &mut Found,
 ) -> Result<(), CheckError> {
     let id = edge.id();
+    let res = whole.body.resolution();
     let re = reach(edge.accuracy(), res);
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         let v = edge.start();
@@ -1125,7 +1188,28 @@ fn edge_gaps(
             }),
         }
     }
-    degenerate(id, curve, interval, re, budget, out);
+    // An edge exactly the resolution long is one: the least length allows for its rounding (PF10945).
+    let start = curve.point(interval.min());
+    let chord = curve.point(interval.max()) - start;
+    let far = |t: f64| curve.point(t).distance(start) > 2.0 * re;
+    let least = if far(interval.max()) || far(interval.mid()) {
+        re
+    } else if let Some(at) = whole.farthest(budget) {
+        let ends = [edge.start(), edge.end()].map(Vertex::accuracy);
+        let known = scx_brep::ends_rounding(ends, res);
+        scx_brep::shortest_edge(res, re, chord, at, known)
+    } else {
+        if let Some(extent) = Bracket::new(0.0, f64::INFINITY) {
+            out.undecided.push(Undecided::DegenerateEdge {
+                edge: id,
+                extent,
+                allowed: Length::from_mm(re),
+                why: Why::Exhausted,
+            });
+        }
+        return Ok(());
+    };
+    degenerate(id, curve, interval, least, budget, out);
     Ok(())
 }
 
@@ -1298,6 +1382,9 @@ fn use_gap(
         }
     };
     let first = rb.min(re);
+    if let Some(b) = compose::upper(u, first, budget, stop).and_then(|gap| Bracket::new(0.0, gap)) {
+        return Ok(Verdict::Clean(b));
+    }
     let v = verdict(run(first, budget), rb)?;
     if first < rb
         && let Verdict::Open(..) = v
@@ -1499,7 +1586,7 @@ fn lift_gap(
     }
 }
 
-/// A curve edge no wider than its reach (74 Q5). Its diameter is bounded below by points and
+/// A curve edge no wider than `re`, the least it may be ([`scx_brep::shortest_edge`]; 74 Q5). Its diameter is bounded below by points and
 /// above by the farthest pair of piece boxes; a lower bound past the reach (every real edge)
 /// ends it at once.
 fn degenerate(

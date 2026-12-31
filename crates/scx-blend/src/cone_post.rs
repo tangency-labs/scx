@@ -1,17 +1,20 @@
 // Written for solidcorex. Apache-2.0.
-//! The concave round between a post and a pointed pin (#1103). The axes intersect at
+//! The concave round between a wall and a pointed pin (#1103). On a post the axes intersect at
 //! right angles. At angle t about the pin the ball centre has axial and radial
 //! coordinates x and q. It touches the post when x² + q² sin²(t) = (R+r)².
 //! The pin's offset changes from cone to rim at (h-r sin b, a+r cos b), with b
 //! the cone's half angle. Substitution gives all changes of contact directly.
 //! Trace each run on its own support, sharing the section at each change. The
 //! untouched parts of the cone are the lunes between its rail and the rim.
+//! On a plane the roll can go further, onto the shaft. Its rail then cuts the
+//! shaft too. Both imprints use the original surfaces, including their seams.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use scx_boolean::{BooleanError, Cut, imprint_curves};
+use scx_base::union_find::Sets;
+use scx_boolean::{BooleanError, Cut, Imprinted, imprint_curves};
 use scx_brep::op::{Cx, Done, Event, Report, carried, settle};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::{Circle, Curve, Curve2, Line2};
@@ -26,7 +29,7 @@ use scx_stitch::{StitchError, Want};
 use scx_surface::blend::{Blend, Section, Side, Size, Support};
 use scx_surface::{PcurveAim, PcurveFit, PcurveFitError, Surface, fit_pcurve};
 
-use crate::groove_net::{RimNet, Rolling, Track};
+use crate::groove_net::{Contact, RimNet, Rolling, Track, Wall};
 use crate::insert::use_bound;
 use crate::past_opening::faces_of;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_sheet};
@@ -34,10 +37,18 @@ use crate::{
     BlendAsk, BlendOptions, Blended, EdgeRoll, InsertError, MadeBlend, MadeFace, Overflow, RollWhy,
 };
 
+/// How much of the goal for a net the round's own may stand off.
+const NET_SHARE: f64 = 0.1;
+
+enum Path {
+    Post { track: Track, change: f64 },
+    Plane(Wall),
+}
+
 struct Pin {
     origin: Point3,
-    track: Track,
-    change: f64,
+    path: Path,
+    shaft: FaceId,
     edge: EdgeId,
     ring: Vec<EdgeId>,
     cone: FaceId,
@@ -67,7 +78,10 @@ fn walls(body: &Brep, ask: &BlendAsk) -> Option<(EdgeId, [FaceId; 2], f64)> {
         (g, f)
     };
     (matches!(body.face(cone)?.surface(), Surface::Cone(_))
-        && matches!(body.face(post)?.surface(), Surface::Cylinder(_)))
+        && matches!(
+            body.face(post)?.surface(),
+            Surface::Cylinder(_) | Surface::Plane(_)
+        ))
     .then_some((edge, [cone, post], r))
 }
 
@@ -150,7 +164,8 @@ fn rims(
     Ok((picked == ring).then(|| (ring.into_iter().collect(), rim, shaft)))
 }
 
-/// The pin's sizes, where the three walls are one post and one pin square to it on its axis.
+/// The cone and shaft must be one outward, coaxial pin with a complete rim.
+/// Only the cylindrical post requires square, intersecting axes.
 fn measured(
     body: &Brep,
     (edge, [cone, post], r): (EdgeId, [FaceId; 2], f64),
@@ -159,9 +174,7 @@ fn measured(
     let Surface::Cone(tip) = body.face(cone)?.surface() else {
         return None;
     };
-    let Surface::Cylinder(wall) = body.face(post)?.surface() else {
-        return None;
-    };
+    let wall = body.face(post)?.surface();
     let Surface::Cylinder(pin) = body.face(shaft)?.surface() else {
         return None;
     };
@@ -169,7 +182,7 @@ fn measured(
         crate::chain::solid_on(body, f, Side::Back) == (sense == Sense::Forward)
             && crate::chain::solid_on(body, f, Side::Front) != (sense == Sense::Forward)
     };
-    if !outside(cone, tip.sense()) || !outside(post, wall.sense()) || !outside(shaft, pin.sense()) {
+    if !outside(cone, tip.sense()) || !outside(shaft, pin.sense()) {
         return None;
     }
 
@@ -182,6 +195,94 @@ fn measured(
     };
     let end = c.frame().origin();
     let x = Vec3::from(tip.frame().z()) * tip.slope_along_z().signum();
+    if let Surface::Plane(plane) = wall {
+        let outward = crate::chain::solid_on(body, post, Side::Back);
+        if outward == crate::chain::solid_on(body, post, Side::Front) {
+            return None;
+        }
+        let zone = body.resolution().zone().mm();
+        let n = Vec3::from(plane.frame().z());
+        // Square to the pin as every closed form about its axis reads it: then exactly so, or
+        // the rounding of a turned body would lean it.
+        let square = crate::meridian::coaxial(body.face(post)?.surface(), end, x, zone);
+        let own = if outward { n } else { -n };
+        let normal = if square { x * own.dot(x).signum() } else { own };
+        let k = normal.dot(x);
+        let skew = x.cross(normal);
+        // along the axis where the wall is square to it, however far off its origin lies
+        let gap =
+            (end - plane.frame().origin()).dot(own) / if square { own.dot(normal) } else { 1.0 };
+        let a = c.radius().mm();
+        let apex = tip.pole().point;
+        let height = (end - apex).dot(x);
+        // the places are stored about the document's origin, and rounded there
+        let far = (end - Point3::ORIGIN).length();
+        let tol = (a + height + gap + far) * 256.0 * f64::EPSILON;
+        let half = tip.half_angle().abs();
+        let (sin, cos) = fmath::sin_cos(half);
+        // The plane cuts the cone all round. The complete rim is outside it,
+        // and the plane offset crosses the pin offset strictly monotonically
+        // in each meridian (including along the arc between the two lines).
+        if !(k > 0.0
+            && k * cos > skew.length() * sin
+            && gap - a * skew.length() > zone
+            && height * k - gap > zone
+            && tol < zone * 0.001
+            && (end - apex).cross(x).length() <= tol
+            && (end - pin.frame().origin()).cross(x).length() <= tol
+            && Vec3::from(pin.frame().z()).cross(x).length() * a <= tol
+            && Vec3::from(c.frame().z()).cross(x).length() * a <= tol
+            && (pin.radius().mm() - a).abs() <= tol
+            && (height * tip.slope().abs() - a).abs() <= tol
+            && (interval.length() - TAU).abs() * a <= tol)
+        {
+            return None;
+        }
+        let start = if square {
+            // The ordinary circular construction owns the cone and the rim, up to where the
+            // ball's direction there comes as close to the shaft's normal as it tells apart.
+            if r * (1.0 + 1e-8) < gap {
+                return None;
+            }
+            Vec3::from(c.frame().x())
+        } else {
+            x.cross(skew).normalized()?.as_vec()
+        };
+        let frame = Frame::new(end, -x, start)?;
+        let circle = Circle::new(frame, c.radius(), Sense::Forward).ok()?;
+        let track = Wall {
+            axes: [x, frame.y().as_vec(), frame.x().as_vec()],
+            normal,
+            gap,
+            a,
+            half,
+            r,
+            contact: Contact::Rim,
+            res: zone,
+        };
+        // Leave an ordinary round to the usual plan: all of it on the cone, or past the rim by
+        // less than the resolution.
+        if track.past_rim() < zone {
+            return None;
+        }
+        return Some(Pin {
+            origin: end,
+            path: Path::Plane(track),
+            shaft,
+            edge,
+            ring,
+            cone,
+            post,
+            rim,
+            circle,
+        });
+    }
+    let Surface::Cylinder(wall) = wall else {
+        return None;
+    };
+    if !outside(post, wall.sense()) {
+        return None;
+    }
     let z = Vec3::from(wall.frame().z());
     let y = z.cross(x);
     let base = wall.frame().origin();
@@ -235,8 +336,8 @@ fn measured(
     };
     Some(Pin {
         origin,
-        track,
-        change,
+        path: Path::Post { track, change },
+        shaft,
         edge,
         ring,
         cone,
@@ -259,15 +360,35 @@ impl Pin {
     }
 
     /// The top and bottom sections are shared even when the whole rim is reached.
-    fn runs(&self, budget: &mut Budget, cx: &Cx<'_>) -> Result<Vec<(bool, RimNet)>, InsertError> {
+    fn runs(
+        &self,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Vec<(Contact, RimNet)>, InsertError> {
         let mut out = Vec::new();
-        let within = cx.doc.resolution().net_goal().mm() * 0.1;
+        let within = cx.doc.resolution().net_goal().mm() * NET_SHARE;
+        let (track, change) = match self.path {
+            Path::Plane(wall) => {
+                for (contact, lo, hi) in wall.runs() {
+                    let run = Extent1d::new(lo, hi).ok_or_else(|| self.refused())?;
+                    let net = Wall { contact, ..wall }
+                        .net(self.origin, run, within, budget, cx.stop)?
+                        .ok_or_else(|| self.refused())?;
+                    out.push((contact, net));
+                }
+                if out.is_empty() {
+                    return Err(self.refused());
+                }
+                return Ok(out);
+            }
+            Path::Post { track, change } => (track, change),
+        };
         for start in [0.0, PI] {
             let end = start + PI;
-            let cuts = if self.change >= PI * 0.5 {
+            let cuts = if change >= PI * 0.5 {
                 vec![start, end]
             } else {
-                vec![start, start + self.change, end - self.change, end]
+                vec![start, start + change, end - change, end]
             };
             for (i, pair) in cuts.windows(2).enumerate() {
                 let rim = i != 1;
@@ -275,10 +396,10 @@ impl Pin {
                     return Err(self.refused());
                 };
                 let run = Extent1d::new(lo, hi).ok_or_else(|| self.refused())?;
-                let net = Track { rim, ..self.track }
+                let net = Track { rim, ..track }
                     .net(self.origin, run, within, budget, cx.stop)?
                     .ok_or_else(|| self.refused())?;
-                out.push((rim, net));
+                out.push((if rim { Contact::Rim } else { Contact::Cone }, net));
             }
         }
         Ok(out)
@@ -294,6 +415,7 @@ struct Band {
     faces: Vec<RegionFace>,
     rolls: Vec<Option<MadeBlend>>,
     cuts: Vec<Cut>,
+    shaft_cuts: Vec<Cut>,
 }
 
 impl Band {
@@ -352,17 +474,24 @@ impl Pin {
         };
         let mut band = Band::default();
         let runs = self.runs(budget, cx)?;
-        for (i, (_, net)) in runs.iter().enumerate() {
+        for (i, (contact, net)) in runs.iter().enumerate() {
             let rib = Curve::Nurbs(net.ends[0].clone());
             let over = net.ends[0].domain();
             band.vertices.extend([
                 rib.point(over.min()),
-                self.circle.point(net.rail.domain().min()),
+                if *contact == Contact::Shaft {
+                    rib.point(over.max())
+                } else {
+                    self.circle.point(net.rail.domain().min())
+                },
             ]);
             band.edge(rib, over, [2 * i, 2 * i + 1]);
         }
-        let size = Size::Constant(Length::from_mm(self.track.r));
-        for (i, (rim, net)) in runs.iter().enumerate() {
+        let size = Size::Constant(Length::from_mm(match self.path {
+            Path::Post { track, .. } => track.r,
+            Path::Plane(wall) => wall.r,
+        }));
+        for (i, (contact, net)) in runs.iter().enumerate() {
             let j = (i + 1) % runs.len();
             let run = net.rail.domain();
             let rail = Curve::Nurbs(net.rail.clone());
@@ -373,9 +502,18 @@ impl Pin {
             band.cuts.push(Cut::over(rail.clone(), run));
             let low = band.edge(rail, run, [2 * i, 2 * j]);
             let ends = [2 * i + 1, 2 * j + 1];
-            let arc = band.edge(Curve::Circle(self.circle), run, ends);
             let spine = original(self.edge)?;
-            let (high, roll) = if *rim {
+            let (high, roll) = if *contact == Contact::Shaft {
+                let crest = Curve::Nurbs(net.crest.clone());
+                let fit = self.fit(&crest, face(self.shaft)?, run, budget, cx)?;
+                let shaft = support(self.shaft, fit.curve())?;
+                band.shaft_cuts.push(Cut::over(crest.clone(), run));
+                let high = band.edge(crest, run, ends);
+                let blend = Blend::new([post, shaft], spine, size.clone(), Section::Circle)
+                    .map_err(|_| bad())?;
+                (high, MadeBlend::Rolled(blend))
+            } else if *contact == Contact::Rim {
+                let arc = band.edge(Curve::Circle(self.circle), run, ends);
                 (
                     arc,
                     MadeBlend::OnEdge(EdgeRoll {
@@ -389,6 +527,7 @@ impl Pin {
                     }),
                 )
             } else {
+                let arc = band.edge(Curve::Circle(self.circle), run, ends);
                 let cone = face(self.cone)?;
                 let crest = Curve::Nurbs(net.crest.clone());
                 let fit = self.fit(&crest, cone, run, budget, cx)?;
@@ -452,7 +591,11 @@ impl Pin {
                         Sense::Reversed,
                         Point2::new(0.0, 1.0),
                         Vec2::X,
-                        if *rim { net.gap } else { 0.0 },
+                        if *contact == Contact::Rim {
+                            net.gap
+                        } else {
+                            0.0
+                        },
                     )?,
                     line(
                         i,
@@ -468,6 +611,93 @@ impl Pin {
         Ok(band)
     }
 
+    fn imprint(
+        &self,
+        body: &Brep,
+        on: FaceId,
+        cuts: &[Cut],
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Imprinted, InsertError> {
+        let before = budget.used();
+        let cut = cx
+            .metered(budget, |cx| imprint_curves(body, on, cuts, cx))
+            .map_err(|e| match e {
+                BooleanError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
+                BooleanError::Cancelled => InsertError::Stopped,
+                _ => self.refused(),
+            })?;
+        budget.charge(cut.done.report.work.saturating_sub(budget.used() - before))?;
+        Ok(cut)
+    }
+
+    /// The shaft rail runs all round or from the rim back to it. In either
+    /// case there must be two sides. A partial cut across the cylinder's seam
+    /// can leave the strip by the rim in separate faces, one on each lip.
+    fn shaft_strip(
+        &self,
+        cut: &Imprinted,
+        wall: Wall,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<FaceId>, InsertError> {
+        let bad = || self.refused();
+        let mut sides = Sets::default();
+        let mut beside = BTreeMap::new();
+        for region in &cut.regions {
+            stop.check()?;
+            budget.charge(1)?;
+            let face = cut.done.body.face(region.face).ok_or_else(bad)?;
+            for u in face.uses() {
+                stop.check()?;
+                budget.charge(1)?;
+                // An old edge used twice by this one shaft was a seam. The
+                // imprint keeps its id on one piece and derives the others
+                // from the edge. A new rail derives from the face instead.
+                let edge = u.edge().id();
+                let from = cut.done.changes.edges.origins(edge);
+                if from.is_none_or(|o| matches!(o.as_slice(), [Origin::Edge(_)]))
+                    && let Some(other) = beside.insert(edge, region.face)
+                {
+                    sides.join(other, region.face);
+                }
+            }
+        }
+
+        let (mut strip, mut rest) = (None, None);
+        let mut gone = Vec::new();
+        for region in &cut.regions {
+            stop.check()?;
+            budget.charge(1)?;
+            // At a shaft foot P the ball centre P + r radial lies on
+            // the offset plane. Only the side towards the rim is removed.
+            // The rail stands off the exact foot by the net's gap, so a place
+            // farther than that from the offset plane is on a side for certain.
+            let v = region.inside - self.origin;
+            let axis = wall.axes[0];
+            let radial = (v - axis * v.dot(axis)).normalized().ok_or_else(bad)?;
+            let off = wall.gap + (v + radial.as_vec() * wall.r).dot(wall.normal) - wall.r;
+            let rail = cut.done.body.resolution().net_goal().mm() * NET_SHARE;
+            if !off.is_finite() || off.abs() <= 2.0 * rail {
+                return Err(bad());
+            }
+            let side = if off < 0.0 {
+                gone.push(region.face);
+                &mut strip
+            } else {
+                &mut rest
+            };
+            let root = sides.root(region.face);
+            if side.replace(root).is_some_and(|other| other != root) {
+                return Err(bad());
+            }
+        }
+        if strip.is_none() || rest.is_none() || strip == rest {
+            return Err(bad());
+        }
+        Ok(gone)
+    }
+
     fn build(
         &self,
         body: &Brep,
@@ -479,19 +709,19 @@ impl Pin {
         let bad = || self.refused();
         let (sheet, ids) =
             open_sheet(&band.vertices, band.edges, band.faces, *cx.doc).map_err(|_| bad())?;
-        let before = budget.used();
-        let imprint = cx
-            .metered(budget, |cx| imprint_curves(body, self.post, &band.cuts, cx))
-            .map_err(|e| match e {
-                BooleanError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
-                BooleanError::Cancelled => InsertError::Stopped,
-                _ => bad(),
-            })?
-            .done;
-        budget.charge(imprint.report.work.saturating_sub(budget.used() - before))?;
+        let mut imprint = self.imprint(body, self.post, &band.cuts, budget, cx)?.done;
+        let mut gone = vec![self.cone];
+        if !band.shaft_cuts.is_empty() {
+            let Path::Plane(wall) = self.path else {
+                return Err(bad());
+            };
+            let cut = self.imprint(&imprint.body, self.shaft, &band.shaft_cuts, budget, cx)?;
+            gone.extend(self.shaft_strip(&cut, wall, budget, cx.stop)?);
+            pay_pass(&cut.done.body, budget, cx.stop)?;
+            imprint = imprint.then(cut.done);
+        }
         // The annulus between the two loops is precisely the part touching
         // the old junction, also when a seam cuts it into two pieces.
-        let mut gone = vec![self.cone];
         for &e in &self.ring {
             cx.stop.check()?;
             let beside = faces_of(&imprint.body, e);
@@ -548,6 +778,7 @@ impl Pin {
             };
             origins.insert(id, Origin::Edge(self.edge));
             made.push(MadeFace {
+                wedge: None,
                 face,
                 edge: self.edge,
                 chain: 0,

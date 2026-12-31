@@ -29,8 +29,8 @@
 use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Event, Report};
-use scx_brep::{Brep, Changes, FaceSide, RegionId};
-use scx_num::budget::{Budget, Stop};
+use scx_brep::{Brep, Changes, RegionId};
+use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 
@@ -46,42 +46,6 @@ use crate::thicken::{Thicken, Thickened};
 /// and before its cavities are taken out.
 const HOLLOW: &str = "closed sheet: hollow";
 const ROOMS: &str = "closed sheet: rooms";
-
-/// The region a closed sheet in one piece encloses: every face lies between one shell of the outside
-/// and one shell of another empty region. `None` for any other body, most at their first face. A unit
-/// of `budget` for each face read, and the stop polled.
-///
-/// # Errors
-///
-/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
-pub(crate) fn enclosed_region(
-    body: &Brep,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<RegionId>, OffsetError> {
-    let mut one = None;
-    for f in body.faces() {
-        read(budget, 1, stop)?;
-        let [front, back] = [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s));
-        let (out, within) = match [front, back].map(|s| s.region().is_outside()) {
-            [true, false] => (front, back),
-            [false, true] => (back, front),
-            _ => return Ok(None),
-        };
-        let sides = (out.id(), within.id(), within.region().id());
-        if *one.get_or_insert(sides) != sides {
-            return Ok(None);
-        }
-    }
-    let Some((_, _, region)) = one else {
-        return Ok(None);
-    };
-    // (the region has no other shell: a sheet within this one would be left out of the solid)
-    read(budget, body.shells().len(), stop)?;
-    let whole = body.regions().len() == 2
-        && (body.region(region)).is_some_and(|r| !r.is_solid() && r.shells().count() == 1);
-    Ok(whole.then_some(region))
-}
 
 /// What the steps of one thicken draw on.
 struct Balance<'a> {
@@ -115,7 +79,7 @@ impl Balance<'_> {
     }
 }
 
-/// `sheet`, which encloses `region` ([`enclosed_region`]), thickened as `how` says, on `budget`;
+/// `sheet`, which encloses `region` ([`Brep::enclosed_region`]), thickened as `how` says, on `budget`;
 /// `noted` gains the work of the steps that told the scratch of it.
 ///
 /// # Errors

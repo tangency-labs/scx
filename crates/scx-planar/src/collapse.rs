@@ -2,7 +2,7 @@
 //! Reading a loop whose boundary holds a segment no longer than the resolution (the pin's
 //! `prism::sheet` `short_seg` and `short_runs`, SolidCraft #24489).
 //!
-//! A [`Region`] keeps its rule: no segment is no longer than the resolution
+//! A [`Region`] refuses a line shorter than the resolution
 //! ([`Degenerate::Short`](crate::Degenerate)). The pin's loose profile keeps such a segment: a
 //! sheet whose strip is no wider than the tolerance has one across the strip's end. A reader
 //! of such a profile ([`Region::new_collapsing`]) merges its two ends instead: the segment
@@ -30,13 +30,13 @@ use crate::winding::arc_sweep;
 use crate::{PlanarError, Region, Segment};
 
 /// Whether every point of `s` lies within `near` of its start, by a bound that holds for the
-/// whole segment.
+/// whole segment. A straight side exactly `near` long stays, as in [`Region::new`].
 #[must_use]
 pub fn is_short(s: &Segment, near: f64) -> bool {
     let start = s.start();
     let within = |q: Point2| q.distance(start) <= near;
     match *s {
-        Segment::Line { end, .. } => within(end),
+        Segment::Line { end, .. } => crate::cert::shorter(start, end, near),
         Segment::Arc {
             centre,
             start,
@@ -79,7 +79,7 @@ struct Kept {
     sliver: bool,
 }
 
-/// `loop_`'s segments less those no longer than `near` (the chains of them whole), and less the
+/// `loop_`'s segments less those [`is_short`] finds (the chains of them whole), and less the
 /// sliver such a removal leaves: where the two lines either side of what was removed run back
 /// along each other within `near`, the shorter is gone and the longer is cut where the shorter
 /// began (a strip no wider than `near` and its short end are both within the resolution, and
@@ -555,7 +555,7 @@ fn sliver(a: &Segment, b: &Segment, near: f64) -> Option<Sliver> {
 }
 
 impl Region {
-    /// [`Region::new`] over loops whose segments no longer than the resolution are merged
+    /// [`Region::new`] over loops whose short segments ([`is_short`]) are merged
     /// away first ([`without_short`] at `res.zone()`; module docs): the reader of a sheet.
     ///
     /// # Errors

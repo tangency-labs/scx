@@ -1339,7 +1339,8 @@ fn one_wall(end: Face<'_>, tick: &mut dyn FnMut() -> Option<()>) -> Option<f64> 
 
 /// Look for a sloping face at the joint. At the far limit the slope
 /// itself borders the end, at the other tip of one of those spans.
-/// A bevel elsewhere on the rim must keep its own construction.
+/// A bevel elsewhere on the rim must keep its own construction, and
+/// so must one beside a level face that is split in two there.
 ///
 /// Where an edge at the joint or the tip rises from the end by no more
 /// than the resolution, its other corner is within reach of the tool's
@@ -1389,6 +1390,17 @@ fn split_shelf(
             continue;
         }
         let joint = rim.end().id();
+        // One level face in two pieces, not a rim that a shelf cut: the two look the same way and share
+        // an edge there. The wall beyond either piece is then any slanted wall beside the end, which
+        // the end runs on along.
+        let mut one_face = false;
+        if n.dot(outward_plane(next)?.1) > 0. {
+            for edge in wall.uses() {
+                tick()?;
+                one_face |= edge.edge().ends().contains(&joint)
+                    && other(edge).is_some_and(|f| f.id() == next.id());
+            }
+        }
         for (part, tip) in [(wall, rim.start().id()), (next, rim.next().end().id())] {
             for edge in part.uses() {
                 tick()?;
@@ -1454,7 +1466,7 @@ fn split_shelf(
                     }
                     at_joint = Some(ahead && at_joint != Some(false));
                 }
-                if ends.contains(&tip) {
+                if ends.contains(&tip) && !one_face {
                     tips.insert(slant.id());
                 }
             }

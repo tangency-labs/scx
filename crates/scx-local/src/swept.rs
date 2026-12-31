@@ -383,8 +383,8 @@ fn space(
         return Ok(None);
     };
     let span = Span::new(Length::from_mm(far.min(0.0)), Length::from_mm(far.max(0.0)));
-    let made = scx_make::extrude(&region, p.frame(), span, cx);
-    let Some(made) = crate::plug::made(made, cx)? else {
+    let made = crate::plug::made(cx, |cx| scx_make::extrude(&region, p.frame(), span, cx));
+    let Some(made) = made? else {
         return Ok(None);
     };
     let cap = if far > 0.0 {

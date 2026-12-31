@@ -1699,6 +1699,29 @@ fn a_smooth_round_on_a_straight_spine_is_certified() {
     }
 }
 
+/// On a rim, whose walls are straight across it, the section held in between them is the one scx up to
+/// 0.6.0 had, to the bit, and is certified in the same spans with the same bounds: an enclosure of
+/// what is kept there would only be as narrow as its span.
+#[test]
+fn a_smooth_round_on_a_rim_is_certified_as_a_saved_one() {
+    use super::super::SavedFullness;
+    for (order, tol) in [(SmoothOrder::G2, 1e-5), (SmoothOrder::G4, 1e-3)] {
+        for (now, saved) in [
+            (Fullness::EqualArea, SavedFullness::EqualArea),
+            (Fullness::Unimodal, SavedFullness::Unimodal),
+        ] {
+            let [now, saved] = [now, Fullness::Saved(saved)].map(|fullness| {
+                let b = with_section(&rim(), Section::Smooth { order, fullness });
+                (net(&b, run(0.0, core::f64::consts::TAU), tol), b)
+            });
+            assert_eq!(now.0.undecided(), None, "{order:?}");
+            assert!(now.0.net() == saved.0.net(), "{order:?}");
+            assert_eq!(now.0.spans(), saved.0.spans(), "{order:?}");
+            assert!(now.1 == saved.1, "one surface");
+        }
+    }
+}
+
 fn lead_in(order: SmoothOrder, length: f64) -> Section {
     Section::Smooth {
         order,

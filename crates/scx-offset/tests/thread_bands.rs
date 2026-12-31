@@ -13,7 +13,7 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope, check};
 use scx_make::{Screw, ScrewAxis, screw};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_offset::{Join, shell};
@@ -229,6 +229,13 @@ fn a_band_refused_or_out_of_budget_is_the_shell_s_own_answer() {
         start: 37.0,
     };
     let bodies = [thread.body(), with_pin(thread)];
+    // over three turns a band's Boolean asks for more than its local edit
+    let long = Thread {
+        turns: 3.0,
+        start: 35.0,
+        ..thread
+    };
+    let long = [long.body(), with_pin(long)];
     let refused = |body: &Brep, w: f64, limit: Option<u64>| {
         let doc = Document::default();
         let settings = Settings::new().with_proofs(Proofs::Sample);
@@ -242,15 +249,41 @@ fn a_band_refused_or_out_of_budget_is_the_shell_s_own_answer() {
     let [alone, pinned] = bodies.each_ref().map(|b| refused(b, 3.0, None));
     assert_eq!(alone, pinned);
     assert_eq!(alone.unwrap_err().0, ErrorKind::Unsupported);
+    // The shell ends where all its steps together pass the budget (row `PF11994`): 654,644 units here.
+    for body in &bodies {
+        let got = refused(body, 0.5, Some(200_000)).unwrap_err();
+        assert_eq!(got, (ErrorKind::Exhausted, "offset_exhausted"));
+        assert_eq!(refused(body, 0.5, Some(700_000)), Ok(()));
+    }
     // the budget of the reading, of a band's local edit and of its Boolean
-    for (w, limit, name) in [
-        (0.5, 1_000, "offset_exhausted"),
-        (3.0, 400_000, "offset_local"),
-        (0.5, 200_000, "exhausted"),
+    for (bodies, w, limit, name) in [
+        (&bodies, 0.5, 1_000, "offset_exhausted"),
+        (&bodies, 3.0, 400_000, "offset_local"),
+        (&long, 0.5, 225_000, "exhausted"),
     ] {
-        for body in &bodies {
+        for body in bodies {
             let got = refused(body, w, Some(limit)).unwrap_err();
             assert_eq!(got, (ErrorKind::Exhausted, name), "wall {w}, {limit}");
         }
+    }
+}
+
+/// Each step of the shell gets by on a grant far below what one of an application's calls has: beside
+/// dense nets a rim is paid what it reads (row `PF12845`).
+#[test]
+fn a_thread_shells_within_a_small_grant() {
+    for (turns, grant) in [(3.0, 3_000_000), (6.0, 5_000_000)] {
+        let thread = Thread {
+            pitch: 1.0,
+            turns,
+            start: 90.0,
+        };
+        let body = thread.body();
+        let made = with(Proofs::Sample, |cx| {
+            let grant = &mut Budget::new(grant);
+            cx.metered(grant, |cx| shell(&body, &[], mm(-0.5), Join::Extend, cx))
+        });
+        let got = vol(&body) - vol(&made.unwrap().body);
+        assert!((got - thread.void(0.5)).abs() < 1e-4, "{thread:?}: {got}");
     }
 }

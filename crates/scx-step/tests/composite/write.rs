@@ -91,7 +91,7 @@ pub(super) fn four(sheets: &[Brep]) -> Composite<'_> {
         })
         .collect();
     Composite {
-        no_splice_areas: Vec::new(),
+        instructions: Vec::new(),
         materials: vec![Stock {
             id: "M1",
             name: "carbon tape",
@@ -512,7 +512,7 @@ fn a_composite_assembly_with_everything() {
         table(0, TableKind::Thickness, name, q)
     };
     let mut c = Composite {
-        no_splice_areas: Vec::new(),
+        instructions: Vec::new(),
         materials: vec![
             Stock {
                 name: "tape",
@@ -1086,7 +1086,7 @@ fn again(ex: &Exchange) -> Exchange {
     // The assembly's part, and the skin.
     let part_of = |table: u64| usize::from(c.table(table).unwrap().kind == TableKind::Ply);
     let made = Composite {
-        no_splice_areas: Vec::new(),
+        instructions: Vec::new(),
         materials: c
             .materials
             .iter()
@@ -1359,7 +1359,7 @@ fn every_ply_in_every_table_comes_back_or_is_left_out() {
                         plies.push(ply(piece, "piece"));
                     }
                     let c = Composite {
-                        no_splice_areas: Vec::new(),
+                        instructions: Vec::new(),
                         materials: vec![Stock {
                             id: "M",
                             name: "tape",

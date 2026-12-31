@@ -22,7 +22,8 @@ use core::fmt;
 use scx_num::fmath;
 
 use crate::error::{Broken, Quantity as Number, Result, Sought, ThreadError};
-use crate::num::{Decimal, Rounding, inch_decimal_label, inch_fraction_label};
+use crate::num::{Decimal, Rounding, inch_decimal_label, inch_fraction_label, py_max};
+use crate::text::single_spaced;
 use crate::types::{Inches, Limits, Provenance, Side, checked_in_range};
 
 #[cfg(test)]
@@ -1041,7 +1042,7 @@ impl Thread {
         let missing = ThreadError::NotFound {
             what: Sought::UnifiedDesignation,
         };
-        let wanted = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let wanted = single_spaced(text);
         let (body, symbol) = wanted.rsplit_once(' ').ok_or(missing)?;
         // The size and the threads per inch are split at each hyphen that can end the size (`1-1/8-7`
         // splits at the second); the thread they name is the one whose designation is `wanted`.
@@ -1236,7 +1237,7 @@ pub fn find(diameter: Inches, tpi: f64) -> Result<Thread> {
 }
 
 /// Checks a diameter and threads per inch and gives the pitch.
-fn checked_thread(diameter_in: f64, tpi: f64) -> Result<f64> {
+pub(crate) fn checked_thread(diameter_in: f64, tpi: f64) -> Result<f64> {
     checked_in_range(Number::Diameter, diameter_in, 0.0, MAX_DIAMETER_IN)?;
     checked_in_range(Number::ThreadsPerInch, tpi, 0.0, MAX_TPI)?;
     let p = 1.0 / tpi;
@@ -1450,29 +1451,36 @@ pub fn engagement(diameter: Inches, tpi: f64, series: Series) -> Result<Engageme
 /// the same float expression in the same order).
 fn minor_tolerance_internal(d: f64, tpi: f64, class: Class) -> f64 {
     let p = 1.0 / tpi;
-    let small = 0.05 * fmath::powf(p, 2.0 / 3.0) + 0.03 * p / d - 0.002;
-    // Python's max(a, b) and min(a, b) keep the first argument unless the second is strictly beyond it.
-    let max = |a: f64, b: f64| if b > a { b } else { a };
-    let min = |a: f64, b: f64| if b < a { b } else { a };
     match class {
         Class::B1 | Class::B2 => {
             if d < 0.25 {
-                max(min(small, 0.394 * p), 0.25 * p - 0.4 * p * p)
+                py_max(fine_minor_tolerance(d, p), 0.25 * p - 0.4 * p * p)
             } else if tpi < 4.0 {
                 0.15 * p
             } else {
                 0.25 * p - 0.4 * p * p
             }
         }
-        _ => {
-            let low = if tpi >= 13.0 {
-                0.23 * p - 1.5 * p * p
-            } else {
-                0.120 * p
-            };
-            max(min(small, 0.394 * p), low)
-        }
+        _ => minor_tolerance_3b(d, tpi),
     }
+}
+
+/// [`minor_tolerance_internal`] of class 3B. The holes for inserts take it for class 2B too, below 1/4 in.
+pub(crate) fn minor_tolerance_3b(d: f64, tpi: f64) -> f64 {
+    let p = 1.0 / tpi;
+    let low = if tpi >= 13.0 {
+        0.23 * p - 1.5 * p * p
+    } else {
+        0.120 * p
+    };
+    py_max(fine_minor_tolerance(d, p), low)
+}
+
+/// The rule for small sizes, at most `0.394 p`.
+fn fine_minor_tolerance(d: f64, p: f64) -> f64 {
+    let small = 0.05 * fmath::powf(p, 2.0 / 3.0) + 0.03 * p / d - 0.002;
+    // as Python's min(small, 0.394 * p), which keeps the first unless the second is beyond it
+    if 0.394 * p < small { 0.394 * p } else { small }
 }
 
 /// The values of one class as exact decimals (`h28_unified.construction`, for one class).

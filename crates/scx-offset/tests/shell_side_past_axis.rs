@@ -134,9 +134,10 @@ fn a_side_past_the_axis_at_its_rims_leaves_no_crossing_in_the_cavity() {
                 let tol = 1e-8 * whole;
                 let closed = whole - within(wall, half - wall);
                 holds(&make(&[]), 6, closed, tol, &at);
-                // open below, the cavity runs on to the floor, or to the axis short of it
-                let open = whole - 0.5 * (within(wall, half - wall) + within(wall, half));
-                holds(&make(&ends[..1]), 5, open, tol, &format!("{at}, open"));
+                // the side meets the axis short of the floor, so a floor picked to open is covered
+                // and keeps its whole wall (PF11994)
+                assert!((RADIUS - wall) * (RADIUS - wall) < PAST * PAST + half * half);
+                holds(&make(&ends[..1]), 6, closed, tol, &format!("{at}, open"));
             }
         }
     }

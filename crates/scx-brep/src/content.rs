@@ -673,6 +673,11 @@ pub(crate) fn same_surface(a: &Surface, b: &Surface) -> bool {
     core::ptr::eq(a, b) || same_words(a, b, surface)
 }
 
+/// [`same_surface`] for a caller that pays, as [`same_face_by`].
+fn same_surface_by<E>(a: &Surface, b: &Surface, pay: &mut Pay<'_, E>) -> Result<bool, E> {
+    Ok(core::ptr::eq(a, b) || same_words_by(a, b, surface, pay)?)
+}
+
 /// Whether two uses have the same content (module doc), as a face's content holds each.
 pub(crate) fn same_use(a: &EdgeUse, b: &EdgeUse) -> bool {
     core::ptr::eq(a, b) || same_words(a, b, edge_use)
@@ -974,6 +979,20 @@ impl Face<'_, Finished> {
     pub fn same_surface(self, other: Face<'_, Finished>) -> bool {
         same_surface(&self.rec.surface, &other.rec.surface)
     }
+
+    /// [`Face::same_surface`], paid for by what the surfaces store: `pay` is told how many units are read
+    /// next, eight stored numbers a unit, at most 1,024 units at a time.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the reading.
+    pub fn same_surface_by<E>(
+        self,
+        other: Face<'_, Finished>,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        same_surface_by(&self.rec.surface, &other.rec.surface, &mut pay)
+    }
 }
 
 impl Edge<'_, Finished> {
@@ -989,6 +1008,25 @@ impl Edge<'_, Finished> {
     #[must_use]
     pub fn same_content(self, other: Edge<'_, Finished>) -> bool {
         same_edge(self.geom, other.geom)
+    }
+
+    /// Whether `other` runs on the same curve to the bit, over whatever stretch of it; `false` for a
+    /// collapsed edge. Paid for as [`Face::same_surface_by`].
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the reading.
+    pub fn same_curve_by<E>(
+        self,
+        other: Edge<'_, Finished>,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let (EdgeShape::Curve { curve: a, .. }, EdgeShape::Curve { curve: b, .. }) =
+            (&self.geom.shape, &other.geom.shape)
+        else {
+            return Ok(false);
+        };
+        Ok(core::ptr::eq(a, b) || same_words_by(a, b, curve, &mut pay)?)
     }
 }
 

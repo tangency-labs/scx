@@ -119,6 +119,7 @@ pub fn face(surface: &Surface, bound: &Bound, cx: &mut Cx<'_>) -> Result<Made<Fa
                     faces: face,
                 });
             }
+            r.stands_unrounded()?;
             in_region(surface, &shape, r, *doc)
         }
     }

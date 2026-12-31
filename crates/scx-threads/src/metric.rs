@@ -45,6 +45,7 @@ use scx_num::units::Length;
 
 use crate::error::{Broken, Quantity, Result, Sought, ThreadError};
 use crate::num::{hundredths, py_round};
+use crate::text::{single_spaced, without_spaces};
 use crate::types::{Limits, Microns, Provenance, Side, checked_basic_in_order, checked_in_range};
 
 pub mod iso965;
@@ -139,7 +140,7 @@ impl Series {
 
     /// The series by its name (case and spacing are ignored: `m coarse`, `MJ  screw`).
     pub fn from_name(name: &str) -> Option<Series> {
-        let wanted = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let wanted = single_spaced(name);
         Series::ALL
             .into_iter()
             .find(|s| s.name().eq_ignore_ascii_case(&wanted))
@@ -669,11 +670,7 @@ impl Thread {
         let missing = || ThreadError::NotFound {
             what: Sought::MetricDesignation,
         };
-        let t: String = text
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-            .to_ascii_uppercase();
+        let t = without_spaces(text).to_ascii_uppercase();
         let (profile, rest) = if let Some(r) = t.strip_prefix("MJ") {
             (Profile::Mj, r)
         } else if let Some(r) = t.strip_prefix('M') {

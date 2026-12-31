@@ -593,6 +593,26 @@ fn hostile_connector_points_are_refused_by_name() {
     assert_eq!(named, [0]);
 }
 
+/// A connector on no segment of its section is off it in a section that is turned round, too, by
+/// whatever number.
+#[test]
+fn a_connector_past_the_last_segment_of_a_turned_section_is_refused_by_name() {
+    let mut back = square(20.0);
+    back.reverse();
+    for s in &mut back {
+        *s = Segment::line(s.end(), s.start());
+    }
+    let turned = [plain(0.0, square(20.0)), plain(40.0, back)];
+    for segment in [4, 5, 99, usize::MAX - 1, usize::MAX] {
+        let why = LoftRefusal::ConnectorOffSection {
+            connector: 0,
+            section: 1,
+        };
+        let points = vec![on(0, 0.5), on(segment, 0.5)];
+        assert_eq!(refused(&turned, &[points]), why, "{segment}");
+    }
+}
+
 /// Two open sections, two lines and one, with a connector inside both: a strip of one wall and one
 /// of two, the second section's line cut in half for it.
 #[test]

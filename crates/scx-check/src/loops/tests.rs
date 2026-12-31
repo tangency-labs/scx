@@ -4,6 +4,7 @@
 
 #![allow(
     clippy::indexing_slicing,
+    clippy::panic,
     clippy::unwrap_used,
     clippy::unreadable_literal
 )]
@@ -15,11 +16,18 @@ use scx_brep::{Draft, VertexRecord};
 use scx_curve::{Line, Line2};
 use scx_num::fmath;
 use scx_num::frame::Frame as Placed;
+use scx_num::units::Resolution;
 use scx_num::vector2d::Vec2;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Plane;
 
 use super::*;
+
+/// The limit of two edges of reach `same`, in a body of size 1.
+fn limit(same: f64) -> Limit<'static> {
+    let far = Box::leak(Box::new(Extent::known([1.0; 3])));
+    Limit::new(same, Resolution::default(), far)
+}
 
 const CUBIC: [[f64; 3]; 49] = [
     [-23.583494549520516, -18.522825108202344, 20.76275230723294],
@@ -124,6 +132,19 @@ type Part<'a> = (&'a Curve, f64, f64);
 /// Whether a run of one edge along the other is proved, their ends joined as `joint` says and
 /// each reaching `same`.
 fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool {
+    lies(a, b, joint, same, |lies, _, _| {
+        matches!(lies, Lies::Along(_))
+    })
+}
+
+/// [`overlaps`], for whoever reads the answer, the pair and the second edge.
+fn lies<T>(
+    a: Part<'_>,
+    b: Part<'_>,
+    joint: [[bool; 2]; 2],
+    same: f64,
+    read: impl FnOnce(Lies, &Pair<'_, '_>, &Bound<'_>) -> T,
+) -> T {
     let mut d = Draft::new();
     let v = d
         .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
@@ -143,6 +164,7 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool 
         stated: same,
         smooth: false,
         stops: [false; 2],
+        known: 0.0,
     };
     let surface = Surface::Plane(Plane::new(Placed::WORLD));
     let (a, b) = (bound(a), bound(b));
@@ -154,13 +176,473 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool 
         joint,
         allowed: 2.0 * same,
         same,
+        limit: limit(same),
         end: 2.0 * same,
         slack: None,
     };
     let lies = pair
         .overlap(&mut Budget::new(1 << 24), &Stop::new())
         .unwrap();
-    matches!(lies, Lies::Along(_))
+    read(lies, &pair, &b)
+}
+
+/// A polyline of degree 1 through `points`, over `[0, 1]`.
+fn polyline(points: Vec<[f64; 3]>) -> Curve {
+    let n = u32::try_from(points.len() - 1).unwrap();
+    let mut knots = vec![0.0];
+    knots.extend((0..=n).map(|k| f64::from(k) / f64::from(n)));
+    knots.push(1.0);
+    let knots = KnotVector::new(1, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// Two straight edges with no closed form, side by side: one along the other under the resolution, off it from there
+/// on, where the search proves it, and in the rounding under it, where the bracket holds the limit, neither: never
+/// let go as no run.
+#[test]
+fn a_bracket_across_the_limit_keeps_the_run_open() {
+    let straight = |y: f64| polyline((0..=3).map(|k| [f64::from(k) / 3.0, y, 0.0]).collect());
+    let low = straight(0.0);
+    for (gap, want) in [
+        (0.9, "along"),
+        (1.0 - 1e-9, "open"),
+        (1.0, "off"),
+        (1.1, "off"),
+    ] {
+        let high = straight(gap * 1e-5);
+        for (a, b) in [(&low, &high), (&high, &low)] {
+            let got = lies((a, 0.0, 1.0), (b, 0.0, 1.0), FREE, 1e-5, |l, pair, _| {
+                assert_eq!(matches!(l, Lies::Off), want == "off", "{gap}");
+                let mut budget = Budget::new(1 << 24);
+                match pair.run_along(pair.a, pair.b, 0.0, 1.0, &mut budget, &Stop::new()) {
+                    Ok(Some((_, _, None))) => "along",
+                    Ok(Some((_, _, Some(_)))) => "open",
+                    Ok(None) => "off",
+                    Err(e) => panic!("{e:?}"),
+                }
+            });
+            assert_eq!(got, want, "{gap}");
+        }
+    }
+}
+
+/// A place whose foot is found on the flat of the other edge, well past the resolution, while a tooth beside it,
+/// between two samples, comes within half of it: not proved two by that foot.
+#[test]
+fn a_foot_beside_the_nearest_tooth_proves_nothing() {
+    let near = 0.5e-5;
+    // a tooth narrower than the samples stand apart, on an edge 1.5 resolutions off
+    let teeth = (0..=320)
+        .map(|k| {
+            let y = if k == 170 { near } else { 1.5e-5 };
+            [f64::from(k) / 320.0 * 1e-4, y, 0.0]
+        })
+        .collect();
+    let (other, line) = (polyline(teeth), polyline(vec![[0.0; 3], [1.0, 0.0, 0.0]]));
+    let p = Point3::new(168.0 / 320.0 * 1e-4, 0.0, 0.0);
+    let one = (&line, 0.0, 1.0);
+    lies(one, (&other, 0.0, 1.0), FREE, 1e-5, |_, pair, b| {
+        let foot = b.curve.point(b.foot(p)).distance(p);
+        assert!(foot > 1e-5, "{foot:e}");
+        let got = pair.stands(p, b, &mut Budget::new(1 << 24), &Stop::new());
+        assert!(
+            matches!(got, Ok(Sought::At(t)) if (t - 170.0 / 320.0).abs() < 1.0 / 320.0),
+            "{got:?}"
+        );
+    });
+}
+
+/// Two rounding bars, 80 km out along x: the foot found, 1.0013e-5 off and leaning along x, may be told by 6e-7 less
+/// than the resolution, and every place of the edge reaches farther than that along it; the nearest, 9.995e-6 off
+/// straight along y, may not, and is one with the place. Either way round.
+#[test]
+fn a_far_foot_s_own_rounding_does_not_clear_a_nearer_place() {
+    let far = Extent::known([8e7, 1.0, 1.0]);
+    let mut points: Vec<[f64; 3]> = (0..=64)
+        .map(|k| {
+            let k = f64::from(k);
+            let (x, z) = if k < 34.0 {
+                (6e-7, k - 32.0)
+            } else {
+                (0.0, 34.0 - k)
+            };
+            [x, 9.995e-6, z * 1e-4]
+        })
+        .collect();
+    let line = polyline(vec![[0.0; 3], [1.0, 0.0, 0.0]]);
+    for _ in 0..2 {
+        let other = polyline(points.clone());
+        lies(
+            (&line, 0.0, 1.0),
+            (&other, 0.0, 1.0),
+            FREE,
+            1e-5,
+            |_, pair, b| {
+                let limit = Limit::new(1e-5, Resolution::default(), &far);
+                let pair = Pair { limit, ..*pair };
+                let p = Point3::ORIGIN;
+                assert!(b.curve.point(b.foot(p)).distance(p) > 1e-5);
+                let got = pair.stands(p, b, &mut Budget::new(1 << 24), &Stop::new());
+                let Ok(Sought::At(t)) = got else {
+                    panic!("{got:?}");
+                };
+                assert!(b.curve.point(t).distance(p) < 1e-5, "{t}");
+            },
+        );
+        points.reverse();
+    }
+}
+
+/// An edge that runs a millimetre along the other, half a resolution off, from a tooth no sample meets: its end's
+/// foot is found on a flat three resolutions off, and is no proof that the end stands clear. Where the rounding
+/// leaves the tooth untold, the pair is.
+#[test]
+fn an_end_whose_foot_is_far_keeps_its_run() {
+    let x = 168.0 / 320.0 * 1e-4;
+    let points = (0..=320)
+        .map(|k| match k {
+            0..=169 => [f64::from(k) / 320.0 * 1e-4, 3e-5, 0.0],
+            170 => [170.0 / 320.0 * 1e-4, 0.5e-5, 0.0],
+            _ => [x + 1.0, 0.5e-5 + 0.1 * f64::from(k - 171), 0.0],
+        })
+        .collect();
+    let along = polyline(points);
+    let edge = polyline(vec![[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0]]);
+    let (one, two) = ((&edge, 0.0, 1.0), (&along, 0.0, 1.0));
+    lies(one, two, FREE, 1e-5, |got, pair, b| {
+        let p = Point3::new(x, 0.0, 0.0);
+        assert!(b.curve.point(b.foot(p)).distance(p) > 2e-5);
+        assert!(!matches!(got, Lies::Off));
+        let far = Extent::known([1e10, 1e10, 1.0]);
+        let limit = Limit::new(1e-5, Resolution::default(), &far);
+        let pair = Pair { limit, ..*pair };
+        let got = pair.overlap(&mut Budget::new(1 << 24), &Stop::new());
+        assert!(matches!(got, Ok(Lies::Open(_, Why::Precision))));
+    });
+}
+
+/// Two edges that part, 80 km out along x, their ends 0.9995 of the resolution apart across the frame: how far they
+/// stand is a distance and not how far they reach along the frame's axis, so the frame's own rounding tells
+/// nothing. A place of the other edge a little past the window is nearer, and one with the end by its own rounding.
+/// A hundredth past the resolution they part.
+#[test]
+fn a_distance_across_a_frame_is_not_read_at_the_frame_s_rounding() {
+    let far = Extent::known([8e7, 1.0, 1.0]);
+    let (m, k) = (0.06_f64, 0.065);
+    for (off, parts) in [(0.9995, false), (1.01, true)] {
+        let h = (1.0 + m * m).sqrt();
+        let d = off * 1e-5 * h;
+        let l = 2.0 * d / (3.0 * k - m);
+        // the frame lies turned in the body, so that its normal leans along x
+        let at = |x: f64, y: f64| [(x + m * y) / h, (y - m * x) / h, 0.0];
+        let line = polyline(vec![[0.0; 3], at(l, k * l)]);
+        let x = l + 1e-6;
+        let bend = (k + m) / (2.0 * l);
+        let points = vec![
+            [0.0; 3],
+            at(0.5 * x, -0.5 * k * x),
+            at(x, (bend * x - k) * x),
+        ];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let bent = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        for (a, b) in [(&line, &bent), (&bent, &line)] {
+            lies((a, 0.0, 1.0), (b, 0.0, 1.0), FREE, 1e-5, |_, pair, _| {
+                let limit = Limit::new(1e-5, Resolution::default(), &far);
+                // The frame takes the face's normal at a place of the first edge, one all over a plane.
+                let along =
+                    Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+                let a = Bound {
+                    spans: Rc::clone(&pair.a.spans),
+                    uv: vec![(0, &along)],
+                    next: [Vec::new(), Vec::new()],
+                    ..*pair.a
+                };
+                let pair = Pair {
+                    a: &a,
+                    limit,
+                    ..*pair
+                };
+                let strand = |e| Strand {
+                    e,
+                    at: 0.0,
+                    up: true,
+                };
+                let mut budget = Budget::new(1 << 24);
+                let got = pair.part(strand(pair.a), strand(pair.b), 1.0, 1.0, &mut budget);
+                assert_eq!(got == Some(true), parts, "{off}: {got:?}");
+            });
+        }
+    }
+}
+
+/// Two flat strands from one place, one a line so far out that its end is told to 5e-7 only, the other bent away from
+/// it and ending past it: at every `x` both have they are 9.998e-6 apart at most, and the resolution only on past the
+/// line's end. They do not part there, whichever is asked first; 1.1e-5 apart at the end they do.
+#[test]
+fn a_gap_that_passes_the_resolution_past_the_nearer_end_does_not_part() {
+    let (out, k) = (2_147_483_648.0, 1.0 / 1_073_741_824.0);
+    let h = 1025.0 / 2_097_152.0;
+    let (l, x) = (3.0 * h, 3.0 * h + 0.00005);
+    let line = Line::new(
+        Point3::new(-3.0 * out, -3.0 * out * k, 0.0),
+        Vec3::new(3.0, 3.0 * k, 0.0),
+    );
+    let line = Curve::Line(line.unwrap());
+    let far = Extent::known([3.0 * out, 3.0 * out * k, 1.0]);
+    let along = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    for (off, parts) in [(0.9998, false), (1.1, true)] {
+        let c = (off * 1e-5 - 2.0 * k * l) / (l * l);
+        let points = vec![
+            [0.0; 3],
+            [0.5 * x, -0.5 * k * x, 0.0],
+            [x, (-c * x - k) * x, 0.0],
+        ];
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let bent = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let (one, two) = ((&line, out, out + h), (&bent, 0.0, 1.0));
+        for (a, b) in [(one, two), (two, one)] {
+            lies(a, b, FREE, 1e-5, |_, pair, _| {
+                let limit = Limit::new(1e-5, Resolution::default(), &far);
+                let (a, b) = (flat(pair.a, &along), flat(pair.b, &along));
+                let pair = Pair {
+                    a: &a,
+                    b: &b,
+                    limit,
+                    ..*pair
+                };
+                let strand = |e| Strand {
+                    e,
+                    at: Bound::end(e, 0),
+                    up: true,
+                };
+                let (p, q) = (strand(pair.a), strand(pair.b));
+                let budget = || Budget::new(1 << 24);
+                // As far along either as the line goes, the way `onward` looks for it.
+                let (mut to, end) = (p.stop(), q.stop());
+                let over = q.e.foot_in(p.e.curve.point(to), [q.at, end]);
+                if over.to_bits() == end.to_bits() {
+                    to = p.e.foot_in(q.e.curve.point(end), [p.at, to]);
+                }
+                let got = pair.part(p, q, to, over, &mut budget());
+                assert_eq!(got == Some(true), parts, "{off}: {got:?}");
+                let got = matches!(pair.onward(p, q, &mut budget()), Onward::Parts);
+                assert_eq!(got, parts, "{off}, onward");
+            });
+        }
+    }
+}
+
+/// `e` as an edge of a plane, smooth: `along` stands for its curve in the face, where a frame takes the normal.
+fn flat<'a>(e: &Bound<'a>, along: &'a Curve2) -> Bound<'a> {
+    Bound {
+        spans: Rc::clone(&e.spans),
+        uv: vec![(0, along)],
+        next: [Vec::new(), Vec::new()],
+        bx: Curve::enclose_over(e.curve, e.lo, e.hi),
+        smooth: true,
+        ..*e
+    }
+}
+
+/// The two arcs of a lens, read on from beside its middle to where it is thickest: at the resolution, stored to a
+/// rounding, they part there, and a hair thinner they are not told to.
+#[test]
+fn the_arcs_of_a_lens_exactly_the_resolution_thick_part_in_its_middle() {
+    let far = Extent::known([31.0, 0.01, 10.0]);
+    let round = |x: f64, out: f64| {
+        let f = scx_num::frame::Frame::new(
+            Point3::new(x, 0.0, -10.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(out, 0.0, 0.0),
+        )
+        .unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(5.0), Sense::Forward).unwrap())
+    };
+    for (deep, parts) in [(1e-5, true), (1e-5 * (1.0 - 1e-6), false)] {
+        let (one, two) = (round(26.0, 1.0), round(36.0 - deep, -1.0));
+        // Both start at y 0.005 and run to y -0.005: down along the first, up along the second.
+        let (a, b) = ((&one, -1e-3, 1e-3), (&two, -1e-3, 1e-3));
+        lies(a, b, FREE, 1e-5, |_, pair, _| {
+            let limit = Limit::new(1e-5, Resolution::default(), &far);
+            let along =
+                Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+            let (a, b) = (flat(pair.a, &along), flat(pair.b, &along));
+            let pair = Pair {
+                a: &a,
+                b: &b,
+                limit,
+                ..*pair
+            };
+            let p = Strand {
+                e: &a,
+                at: 1e-3,
+                up: false,
+            };
+            let q = Strand {
+                e: &b,
+                at: -1e-3,
+                up: true,
+            };
+            let got = pair.onward(p, q, &mut Budget::new(1 << 24));
+            assert_eq!(matches!(got, Onward::Parts), parts, "{deep}");
+        });
+    }
+}
+
+/// An end not told on or off the other edge keeps why: where the budget does not reach its foot, and where the
+/// rounding leaves it untold and it is the one end that may lie there.
+#[test]
+fn an_end_in_doubt_is_no_end_off() {
+    let line = polyline(vec![[0.0; 3], [1.0, 0.0, 0.0]]);
+    let beside = polyline(vec![[0.0, 0.5e-5, 0.0], [1.0, 0.5e-5, 0.0]]);
+    let (one, two) = ((&line, 0.0, 1.0), (&beside, 0.0, 1.0));
+    lies(one, two, FREE, 1e-5, |got, pair, _| {
+        assert!(!matches!(got, Lies::Off));
+        for grant in 0..64 {
+            let got = pair.overlap(&mut Budget::new(grant), &Stop::new());
+            assert!(!matches!(got, Ok(Lies::Off)), "{grant}");
+            if grant < 2 {
+                assert!(matches!(got, Ok(Lies::Open(_, Why::Exhausted))), "{grant}");
+            }
+        }
+    });
+    let upright = polyline(vec![[0.5, 0.9e-5, 0.0], [0.5, 1.0, 0.0]]);
+    for (a, b) in [(&upright, &line), (&line, &upright)] {
+        lies((a, 0.0, 1.0), (b, 0.0, 1.0), FREE, 1e-5, |got, pair, _| {
+            assert!(matches!(got, Lies::Off));
+            let far = Extent::known([1e10, 1e10, 1.0]);
+            let limit = Limit::new(1e-5, Resolution::default(), &far);
+            let pair = Pair { limit, ..*pair };
+            let got = pair.overlap(&mut Budget::new(1 << 24), &Stop::new());
+            assert!(matches!(got, Ok(Lies::Open(_, Why::Precision))));
+        });
+    }
+}
+
+/// An end in doubt whose edge starts on the other's end can only be the end of a run of that whole edge: none where
+/// the edge is too short for one, and none where it goes well off on the way.
+#[test]
+fn an_end_in_doubt_makes_no_run_of_an_edge_proved_none() {
+    let line = polyline(vec![[0.0; 3], [1.0, 0.0, 0.0]]);
+    let short = vec![[0.0; 3], [5e-5, 0.9e-5, 0.0]];
+    let round = vec![[0.0; 3], [0.25, 0.1, 0.0], [0.5, 0.9e-5, 0.0]];
+    let along = vec![[0.0; 3], [0.5, 0.9e-5, 0.0]];
+    for (points, none) in [(short, true), (round, true), (along, false)] {
+        let edge = polyline(points);
+        let joint = [[true, false], [false, false]];
+        lies(
+            (&edge, 0.0, 1.0),
+            (&line, 0.0, 1.0),
+            joint,
+            1e-5,
+            |_, pair, _| {
+                let far = Extent::known([1e10, 1e10, 1.0]);
+                let limit = Limit::new(1e-5, Resolution::default(), &far);
+                let pair = Pair { limit, ..*pair };
+                let got = pair.overlap(&mut Budget::new(1 << 24), &Stop::new());
+                assert_eq!(matches!(got, Ok(Lies::Off)), none);
+            },
+        );
+    }
+}
+
+/// An edge whose distance cannot be enclosed, here one without an end, is not said to stand off.
+#[test]
+fn a_run_past_what_can_be_enclosed_is_open() {
+    let line = polyline(vec![[0.0; 3], [1.0, 0.0, 0.0]]);
+    let endless = Line::new(Point3::new(0.0, 0.5e-5, 0.0), Vec3::X);
+    let endless = Curve::Line(endless.unwrap());
+    let (one, two) = ((&line, 0.0, 1.0), (&endless, 0.0, f64::INFINITY));
+    lies(one, two, FREE, 1e-5, |_, pair, _| {
+        let mut budget = Budget::new(1 << 24);
+        let got = pair.run_along(pair.a, pair.b, 0.0, 1.0, &mut budget, &Stop::new());
+        let why = got.unwrap().map(|(_, _, why)| why);
+        assert!(matches!(why, Some(Some(Why::Enclosure))), "{why:?}");
+    });
+}
+
+/// A closed edge's nearest place just before its end, where the steps begin at its start and are held there.
+#[test]
+fn a_foot_beside_the_end_of_a_closed_edge_is_found() {
+    let square = polyline(vec![
+        [0.0; 3],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0; 3],
+    ]);
+    let line = polyline(vec![[0.0; 3], [1.0, 0.0, 0.0]]);
+    lies(
+        (&line, 0.0, 1.0),
+        (&square, 0.0, 1.0),
+        FREE,
+        1e-5,
+        |_, _, b| {
+            for (p, at) in [([-1e-5, 0.02, 0.0], 0.995), ([0.02, -1e-5, 0.0], 0.005)] {
+                let foot = b.foot(Point3::new(p[0], p[1], p[2]));
+                assert!((foot - at).abs() < 1e-12, "{p:?}: {foot}");
+            }
+        },
+    );
+}
+
+/// Two metres out x is stored to 2e-13 and z, about 1, to 1e-16: an edge 1e-5 over a place stands off it by z alone,
+/// whichever way it runs in the plane, and one 1e-10 nearer does not.
+#[test]
+fn an_edge_two_metres_out_stands_off_along_z() {
+    let far = Extent::known([2005.0, 5.0, 2.0]);
+    let line = polyline(vec![[0.0; 3], [1.0, 0.0, 0.0]]);
+    let p = Point3::new(2000.0 + 1.0 / 3.0, 3.5 + 1.0 / 6.0, 1.0);
+    for (off, two) in [(1e-5 + 6e-12, true), (1e-5, true), (1e-5 - 1e-10, false)] {
+        let ends = [[1999.0, 3.0, 1.0 + off], [2001.0, 4.0, 1.0 + off]];
+        let over = polyline(ends.to_vec());
+        let one = (&line, 0.0, 1.0);
+        lies(one, (&over, 0.0, 1.0), FREE, 1e-5, |_, pair, b| {
+            let limit = Limit::new(1e-5, Resolution::default(), &far);
+            let pair = Pair { limit, ..*pair };
+            let got = pair.stands(p, b, &mut Budget::new(1 << 12), &Stop::new());
+            assert_eq!(got.unwrap() == Sought::Off, two, "{off:e}");
+        });
+    }
+}
+
+/// Row `PF10945`: a place straight over an arc's end or its middle, exactly the resolution off along the arc's axis,
+/// is two with it, and one nearer is not. The arc leaves the short way between them square, so which side it turns to
+/// there is lost in the rounding of a turned frame.
+#[test]
+fn a_place_straight_over_an_arc_stands_the_resolution_off() {
+    for k in 0..12 {
+        let (sin, cos) = fmath::sin_cos(0.7 + 0.3 * f64::from(k));
+        let (sin2, cos2) = fmath::sin_cos(0.4 - 0.21 * f64::from(k));
+        let z = Vec3::new(sin * cos2, sin * sin2, cos);
+        let x = Vec3::new(cos * cos2, cos * sin2, -sin);
+        let o = Point3::new(8.0, 7.0, 3.0);
+        let ring = Circle::new(
+            Placed::new(o, z, x).unwrap(),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        );
+        let ring = Curve::Circle(ring.unwrap());
+        for t in [0.0, 0.8, 1.5] {
+            for (off, two) in [(1e-5, true), (1.1e-5, true), (9.999e-6, false)] {
+                let p = ring.point(t) + z * off;
+                let far = Extent::known([20.0; 3]);
+                let limit = Limit::new(1e-5, Resolution::default(), &far);
+                let over = Extent1d::new(0.0, 1.5).unwrap();
+                let off_it = Off {
+                    lo: 0.0,
+                    across: None,
+                };
+                let mut budget = Budget::new(1 << 12);
+                let got = seek(p, &ring, &over, off_it, limit, &mut budget, &Stop::new()).unwrap();
+                assert_eq!(got == Sought::Off, two, "{k} {t} {off:e}: {got:?}");
+                assert!(
+                    two || matches!(got, Sought::At(_)),
+                    "{k} {t} {off:e}: {got:?}"
+                );
+            }
+        }
+    }
 }
 
 const FREE: [[bool; 2]; 2] = [[false; 2]; 2];
@@ -214,6 +696,7 @@ fn a_run_goes_to_the_end_of_a_whole_circle_that_it_leaves_for() {
         stated: 1e-5,
         smooth: true,
         stops: [false; 2],
+        known: 0.0,
     };
     let whole = bound(&ring, 0.0, TAU, [v, v]);
     for long in [0.01, 0.19, 0.3, 3.0, TAU - 0.3, TAU - 0.01] {
@@ -392,6 +875,7 @@ fn departing_over(
         stated,
         smooth: all(curve, 0.0, long).corners().is_empty(),
         stops: [false; 2],
+        known: 0.0,
     };
     let (a, b) = (
         bound(
@@ -414,6 +898,7 @@ fn departing_over(
         joint: START,
         allowed: 2e-5,
         same: 1e-5,
+        limit: limit(1e-5),
         end: 4e-5,
         slack,
     };
@@ -533,6 +1018,7 @@ fn in_the_normal_plane(a: Curve, b: Curve, long: f64) -> Told {
         stated: 1e-5,
         smooth: all(curve, 0.0, long).corners().is_empty(),
         stops: [false; 2],
+        known: 0.0,
     };
     let (a, b) = (bound(Box::leak(Box::new(a))), bound(Box::leak(Box::new(b))));
     let surface = Surface::Plane(Plane::new(Placed::WORLD));
@@ -544,6 +1030,7 @@ fn in_the_normal_plane(a: Curve, b: Curve, long: f64) -> Told {
         joint: START,
         allowed: 2e-5,
         same: 1e-5,
+        limit: limit(1e-5),
         end: 4e-5,
         slack: Some(2e-5),
     };
@@ -630,6 +1117,7 @@ fn edges_crossing_along_the_normal_are_not_cleared() {
         stated: 1e-5,
         smooth: true,
         stops: [false; 2],
+        known: 0.0,
     };
     let (a, b) = (
         bound(e, v, Box::leak(Box::new(a))),
@@ -644,6 +1132,7 @@ fn edges_crossing_along_the_normal_are_not_cleared() {
         joint: FREE,
         allowed: 2e-5,
         same: 1e-5,
+        limit: limit(1e-5),
         end: 2e-5,
         slack: Some(2e-5),
     };
@@ -747,6 +1236,7 @@ fn on_a_plane(a: Curve, b: Curve, up: Vec3) -> Told {
         stated: 1e-5,
         smooth: all(curve, 0.0, 1.0).corners().is_empty(),
         stops: [false; 2],
+        known: 0.0,
     };
     let (a, b) = (
         bound(e, v, Box::leak(Box::new(a))),
@@ -763,6 +1253,7 @@ fn on_a_plane(a: Curve, b: Curve, up: Vec3) -> Told {
         joint: FREE,
         allowed: 2e-5,
         same: 1e-5,
+        limit: limit(1e-5),
         end: 2e-5,
         slack: Some(2e-5),
     };
@@ -840,6 +1331,7 @@ fn two_circles(circles: [Round; 2]) -> Told {
             stated: 1e-5,
             smooth: all(curve, 0.0, turn).corners().is_empty(),
             stops: [false; 2],
+            known: 0.0,
         });
     }
     let [a, b] = <[Bound<'_>; 2]>::try_from(bounds).ok().unwrap();
@@ -854,6 +1346,7 @@ fn two_circles(circles: [Round; 2]) -> Told {
             joint: FREE,
             allowed: 2e-5,
             same: 1e-5,
+            limit: limit(1e-5),
             end: 2e-5,
             slack: Some(2e-5),
         };
@@ -1230,4 +1723,399 @@ fn an_arc_far_out_along_its_parameter_is_left_to_the_search() {
     ]
     .map(|lo| crosses_no_deeper((&a, [lo, lo + 0.1]), &b, 2e-5));
     assert_eq!(told, [true, true, false]);
+}
+
+/// A regular bilinear strip S(u,h)=(u, h(1-u+u cos theta), hu sin theta), h=2v-1.
+/// Two trims have h=0 and h linear from start to width. With start = -0.98 width
+/// they cross exactly once at u=49/99. Near a half turn an endpoint gap nearly
+/// disappears in the search plane, or that plane shows a spurious second crossing.
+fn twisted_strip(theta: f64, start: f64, width: f64, mask: u8, split: bool) -> Brep {
+    use scx_brep::{EdgeGeom, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord};
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let k = |n: usize| KnotVector::new(n, [vec![0.; n + 1], vec![1.; n + 1]].concat()).unwrap();
+    let (s, c) = fmath::sin_cos(theta);
+    let mut d = Draft::new();
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let net = Net::new(
+        2,
+        2,
+        vec![[0., -1., 0.], [0., 1., 0.], [1., -c, -s], [1., c, s]],
+    )
+    .unwrap();
+    let surface = Surface::Nurbs(NurbsSurface::new(k(1), k(1), net, None).unwrap().into());
+    let uv = [(0., 0.), (1., 0.), (1., width), (0., start)];
+    let at = |(u, h): (f64, f64)| Point3::new(u, h * (1. - u + u * c), h * u * s);
+    let v = uv.map(|q| d.add_vertex(VertexRecord::new(at(q))).unwrap());
+    let unit = Extent1d::new(0., 1.).unwrap();
+    let mut uses = vec![];
+    let mut long_edges = vec![];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        let long = i == 0 || i == 2;
+        let reverse = i == 0 && mask & 1 != 0 || i == 2 && mask & 2 != 0;
+        let (i, j) = if reverse { (j, i) } else { (i, j) };
+        let a = at(uv[i]);
+        let b = at(uv[j]);
+        let h = at(((uv[i].0 + uv[j].0) * 0.5, (uv[i].1 + uv[j].1) * 0.5));
+        let pole = h + (h - a.midpoint(b));
+        let curve = if i.min(j) == 2 {
+            // The lift is quadratic. Recover its middle pole from the midpoint.
+            Curve::Nurbs(
+                NurbsCurve::new(
+                    k(2),
+                    vec![a.to_array(), pole.to_array(), b.to_array()],
+                    None,
+                )
+                .unwrap()
+                .into(),
+            )
+        } else {
+            Curve::Line(Line::new(a, b - a).unwrap())
+        };
+        let e = d
+            .add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve,
+                    interval: unit,
+                },
+                [v[i], v[j]],
+            ))
+            .unwrap();
+        let p = |(u, h): (f64, f64)| Point2::new(u, 0.5 + 0.5 * h);
+        let pc = Curve2::Line(Line2::new(p(uv[i]), p(uv[j]) - p(uv[i])).unwrap());
+        if long {
+            long_edges.push(e);
+        }
+        uses.push(EdgeUse::new(
+            e,
+            if reverse {
+                Sense::Reversed
+            } else {
+                Sense::Forward
+            },
+            UseGeom::Pcurve {
+                curve: pc,
+                interval: unit,
+            },
+        ));
+    }
+    d.add_face(FaceRecord::new(
+        surface,
+        [shell; 2],
+        vec![LoopRecord::new(uses)],
+    ))
+    .unwrap();
+    if split {
+        for id in long_edges {
+            d.split_edge(id, 0.25).unwrap();
+        }
+    }
+
+    d.finish(&scx_brep::Document::default())
+        .map_err(|e| e.cause)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn a_twisted_strip_cannot_hide_a_crossing_in_projection() {
+    let doc = scx_brep::Document::default();
+    let mut cx = scx_brep::op::PlainCx::new();
+    for theta in [0., 1.56, 2.1, 2.6, 3., 3.05, -2.6, -3.] {
+        for width in [1e-4, 2e-4, 1e-3, 2e-3] {
+            for mask in 0..4 {
+                for split in [false, true] {
+                    let check = |start, cx: &mut scx_brep::op::PlainCx| {
+                        let b = twisted_strip(theta, start, width, mask, split);
+                        crate::check(&b, &mut cx.cx(&doc), crate::Scope::Full).unwrap()
+                    };
+                    let r = check(-0.98 * width, &mut cx);
+                    assert!(
+                        r.list
+                            .iter()
+                            .any(|f| matches!(f, Finding::LoopsCross { .. }))
+                            || r.undecided
+                                .iter()
+                                .any(|f| matches!(f, Undecided::LoopsCross { .. })),
+                        "missed crossing at {theta} {width} {mask} {split}"
+                    );
+                    if width >= 1e-3 {
+                        let good = check(0.98 * width, &mut cx);
+                        assert!(
+                            good.is_proved(),
+                            "valid strip at {theta} {width} {mask} {split}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn circles_cross_even_with_both_seams_just_beside_the_crossing() {
+    let dir = |[x, y]: [f64; 2], d: f64| {
+        let (s, c) = fmath::sin_cos(d / 5.0);
+        [(x * c - y * s) / 5.0, (x * s + y * c) / 5.0]
+    };
+    for da in [-1e-2, -1e-3, -1e-4, 1e-4, 1e-3, 1e-2] {
+        for db in [-1e-2, -1e-3, -1e-4, 1e-4, 1e-3, 1e-2] {
+            let (found, open) = two_circles([
+                ([0.0, 0.0], 5.0, dir([3.0, 4.0], da)),
+                ([6.0, 0.0], 5.0, dir([-3.0, -4.0], db)),
+            ]);
+            assert!(found.len() == 2 && open.is_none(), "{da} {db} {found:?}");
+        }
+    }
+}
+
+#[test]
+fn a_twisted_run_requires_measurable_departure_in_either_direction() {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let mut draft = Draft::new();
+    let v = draft.add_vertex(VertexRecord::new(Point3::ORIGIN)).unwrap();
+    let e = draft.add_edge_pending([v, v]).unwrap();
+    let k = |n: usize| KnotVector::new(n, [vec![0.; n + 1], vec![1.; n + 1]].concat()).unwrap();
+    for far in [0., 700000.] {
+        for theta in [
+            0f64,
+            0.2,
+            0.8,
+            1.3,
+            core::f64::consts::FRAC_PI_2,
+            1.72,
+            2.1,
+            2.6,
+            3.0,
+        ] {
+            let (s, c) = fmath::sin_cos(theta);
+            let p = |x: f64, y: f64, z: f64| [x + far, y - far, z + far];
+            let poles = vec![p(0., -1., 0.), p(0., 1., 0.), p(1., -c, -s), p(1., c, s)];
+            let surface = Surface::Nurbs(
+                NurbsSurface::new(k(1), k(1), Net::new(2, 2, poles).unwrap(), None)
+                    .unwrap()
+                    .into(),
+            );
+
+            // h in Bernstein form on this strip. A degree n-1 parameter
+            // curve lifts exactly to degree n by multiplying h by u and 1-u.
+            for value in [
+                &[0., 0.][..],
+                &[0., 1e-6],
+                &[0., 1e-11],
+                &[0.001, -0.003, 0.001],
+            ] {
+                for ra in [false, true] {
+                    for rb in [false, true] {
+                        let curve = |h: &[f64], rev: bool| {
+                            let n = h.len();
+                            let mut poles = Vec::new();
+                            for i in 0..=n {
+                                let a = i as f64 / n as f64;
+                                let left = (1. - a) * h[i.min(n - 1)];
+                                let right = a * h[i.saturating_sub(1)];
+                                poles.push(p(a, left + c * right, s * right));
+                            }
+                            let mut params: Vec<_> = h
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &v)| [i as f64 / (n - 1) as f64, 0.5 + 0.5 * v])
+                                .collect();
+                            if rev {
+                                poles.reverse();
+                                params.reverse();
+                            }
+                            (
+                                Curve::Nurbs(NurbsCurve::new(k(n), poles, None).unwrap().into()),
+                                Curve2::Nurbs(
+                                    NurbsCurve::new(k(n - 1), params, None).unwrap().into(),
+                                ),
+                            )
+                        };
+                        let (qa, ua) = curve(&[0., 0.], ra);
+                        let (qb, ub) = curve(value, rb);
+                        let bound = |curve, uv| Bound {
+                            id: e,
+                            curve,
+                            spans: Rc::new(all(curve, 0., 1.)),
+                            uv: vec![(0, uv)],
+                            lo: 0.,
+                            hi: 1.,
+                            ends: [v, v],
+                            next: [Vec::new(), Vec::new()],
+                            bx: Curve::enclose_over(curve, 0., 1.),
+                            reach: 1e-5,
+                            known: 0.0,
+                            stated: 1e-5,
+                            smooth: true,
+                            stops: [false; 2],
+                        };
+                        let (a, b) = (bound(&qa, &ua), bound(&qb, &ub));
+                        for (aa, bb) in [(&a, &b), (&b, &a)] {
+                            let pair = Pair {
+                                surface: &surface,
+                                edges: &[],
+                                a: aa,
+                                b: bb,
+                                joint: FREE,
+                                allowed: 2e-5,
+                                same: 1e-5,
+                                end: 2e-5,
+                                limit: limit(1e-5),
+                                slack: Some(2e-5),
+                            };
+                            let range = [0., 1.];
+                            let paired = if ra == rb { range } else { [1., 0.] };
+
+                            if value.len() == 3 {
+                                // h changes sign twice. Neither crossing may be
+                                // dropped just because of a spurious shallow dip.
+                                let (hits, open) = pair
+                                    .search(&(aa.whole(), bb.whole()), &mut Budget::new(1 << 24));
+                                assert!(
+                                    !hits.is_empty() || open.is_some(),
+                                    "double crossing {theta} {far}"
+                                );
+                            } else {
+                                let opens = matches!(
+                                    pair.changes(
+                                        aa,
+                                        bb,
+                                        range,
+                                        paired,
+                                        true,
+                                        &mut Budget::unlimited()
+                                    ),
+                                    Change::Opens
+                                );
+                                if value[1] == 1e-6 {
+                                    assert!(opens, "missed opening {theta} {far}");
+                                } else if value[1] == 0. || far > 0. {
+                                    // A displacement of 1e-11 at this translation does
+                                    // not survive storage in the 3D control points.
+                                    assert!(!opens, "spurious opening {theta} {far}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn slope_proves_drift_only_on_the_inner_common_run() {
+    let a = [Ivl::new(-1., 1.), Ivl::new(0., 2.)];
+    let b = [Ivl::new(3., 5.), Ivl::new(4., 6.)];
+    // Both graphs cover [2,3]. Using the outer overlap [0,5] instead
+    // would claim five times the guaranteed change.
+    let by = drift(a, b, Ivl::new(-3., -2.));
+    assert!(by > 1.99 && by <= 2.);
+    assert_eq!(drift(a, b, Ivl::new(-1., 2.)), 0.);
+    assert_eq!(drift(a, [Ivl::new(1.5, 3.); 2], Ivl::from(2.)), 0.);
+}
+/// Both arms have z = x² over [-0.01, 0.01]. One has y = 0, the
+/// other y = x² - 1e-5. A height range for each separately exceeds
+/// the allowance. The height difference at a common x vanishes.
+#[test]
+fn the_dip_follows_both_arms_on_a_curved_sheet() {
+    let frame = Frame {
+        o: Point3::ORIGIN,
+        t: Vec3::X,
+        n: Vec3::Y,
+        up: Vec3::Z,
+    };
+    let curve = |m: f64, offset: f64| {
+        let p = |x, z| [x, m * (z - 1e-5), z + offset];
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+                vec![p(-0.01, 1e-4), p(0., -1e-4), p(0.01, 1e-4)],
+                None,
+            )
+            .unwrap(),
+        ))
+    };
+    let mut draft = Draft::new();
+    let v = draft.add_vertex(VertexRecord::new(Point3::ORIGIN)).unwrap();
+    let e = draft.add_edge_pending([v, v]).unwrap();
+    let bound = |curve| Bound {
+        id: e,
+        curve,
+        spans: Rc::new(all(curve, 0., 1.)),
+        uv: Vec::new(),
+        lo: 0.,
+        hi: 1.,
+        ends: [v, v],
+        next: [Vec::new(), Vec::new()],
+        bx: Curve::enclose_over(curve, 0., 1.),
+        reach: 1e-5,
+        known: 0.0,
+        stated: 1e-5,
+        smooth: true,
+        stops: [false; 2],
+    };
+    let first = curve(0., 0.);
+    let second = curve(1., 0.);
+    let raised = curve(1., 3e-5);
+    for (other, sheet, clear) in [
+        (&second, true, true),
+        (&second, false, false),
+        (&raised, true, false),
+    ] {
+        let a = bound(&first);
+        let b = bound(other);
+        for (u, v) in [(&a, &b), (&b, &a)] {
+            let x = Graph::new(u, 0., 1., [false; 2], frame).unwrap();
+            let y = Graph::new(v, 0., 1., [false; 2], frame).unwrap();
+            let window = Window::new(&x, &y).unwrap();
+            assert!((x.z - y.z).mag() > 2e-5);
+            assert_eq!(
+                matches!(
+                    look(&window, &x, &y, 2e-5, 2e-5, [u, v], || sheet),
+                    Look::Clear
+                ),
+                clear
+            );
+        }
+    }
+}
+
+#[test]
+fn the_sheet_proof_pays_for_the_knot_cells_it_reads() {
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let axis = |n: u32| {
+        let knots = [0.]
+            .into_iter()
+            .chain((0..=n).map(f64::from))
+            .chain([f64::from(n)]);
+        KnotVector::new(1, knots.collect()).unwrap()
+    };
+    let poles = (0..=16)
+        .flat_map(|x| (0..=8).map(move |y| [f64::from(x), f64::from(y), 0.]))
+        .collect();
+    let net = Net::new(17, 9, poles).unwrap();
+    let surface = Surface::Nurbs(
+        NurbsSurface::new(axis(16), axis(8), net, None)
+            .unwrap()
+            .into(),
+    );
+    let f = Frame {
+        o: Point3::ORIGIN,
+        t: Vec3::X,
+        n: Vec3::Y,
+        up: Vec3::Z,
+    };
+    // Read part of one cell, part of six, and the whole wall.
+    for (x, y, work) in [(0.75, 0.5, 1), (2.5, 1.5, 6), (16., 8., 128)] {
+        let uv = Extent2d::from_bounds(0.25, 0.25, x, y).unwrap();
+        let mut short = Budget::new(work - 1);
+        assert!(!one_sheet(&surface, uv, &f, &mut short));
+        assert!(short.used() > short.limit());
+        let mut exact = Budget::new(work);
+        assert!(one_sheet(&surface, uv, &f, &mut exact));
+        assert_eq!(exact.used(), work);
+    }
 }

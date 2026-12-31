@@ -4499,6 +4499,7 @@ pub(crate) fn cut_out(
         .iter()
         .filter(|(face, _)| rounds.contains(face))
         .map(|(face, _)| MadeFace {
+            wedge: None,
             face: *face,
             edge: e,
             chain: 0,
@@ -4591,6 +4592,7 @@ pub(crate) fn roll_past(
         .iter()
         .filter(|(face, _)| rounds.contains(face))
         .map(|(face, _)| MadeFace {
+            wedge: None,
             face: *face,
             edge: e,
             chain: 0,

@@ -328,23 +328,7 @@ pub(crate) fn rings(
         rounds.push(r);
     }
     let tools = tools_of(&rounds, (regions, Vec::new()), Vec::new(), tol, budget, cx)?;
-    let ready = Ready {
-        overflow,
-        rounds,
-        tools,
-        cuts_of: Vec::new(),
-        cliffs_of: Vec::new(),
-        besides_of: Vec::new(),
-        touches_of: Vec::new(),
-        net_ends: Vec::new(),
-        ledges_of: Vec::new(),
-        flats: Flats::default(),
-        tol,
-        fill: false,
-        walls_of: Vec::new(),
-        tips: Vec::new(),
-        pairs: BTreeMap::new(),
-    };
+    let ready = Ready::plain(overflow, rounds, tools, tol);
     // where circles touch, the Boolean's refusal is named for the touch: the body is the rounds
     // cut where they meet, and it is their crossing there that is not made (row PF6453: small
     // rounds, whose tubes run almost side by side). A defect stays one
@@ -1662,6 +1646,7 @@ fn runs_of(c: Circle1) -> Option<Vec<RunOf>> {
             ask: arcs.first()?.picked?.1,
             arcs: carried(&arcs),
             across: Vec::new(),
+            landed: <[_; 2]>::default(),
             blend: None,
             taper: None,
             ..turned_to(r, turn, from)

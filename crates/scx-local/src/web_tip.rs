@@ -805,8 +805,11 @@ fn block(cut: &Cut, rail: Vec3, cx: &mut Cx<'_>) -> Result<Option<(Brep, FaceId)
         return Ok(None);
     };
     let span = Span::new(Length::from_mm(0.0), Length::from_mm(top + room));
-    let made = scx_make::extrude(&region, &frame, span, cx);
-    Ok(crate::plug::made(made, cx)?.map(|m| (m.body, m.faces.start)))
+    let since = cx.scratch.unreported();
+    let made = crate::plug::made(cx, |cx| scx_make::extrude(&region, &frame, span, cx))?;
+    // The caller meters what its block charges, this look with it.
+    cx.scratch.take_unreported(since);
+    Ok(made.map(|m| (m.body, m.faces.start)))
 }
 
 /// `done`, a local edit of `body`, with every web's tip that it brought out over the face its walls

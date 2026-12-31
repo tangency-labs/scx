@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Inward shells, the top open, of drafted prisms with rounded corners (rows `PF12068`,
-//! `PF12069`, `PF12072`): a wall tangent to its corner's cone at any draft, a corner that the wall
+//! `PF12069`, `PF12072`), and of a plate under such a boss (row `PF12073`, #2993): a wall tangent to its corner's cone at any draft, a corner that the wall
 //! uses up on the way or whole, and a wall exactly as thick as the corner's radius. Every volume is
-//! held to its integral over the height, whose sections are polygons with rounded or sharp corners.
+//! held to its integral over the height, whose sections are polygons with rounded or sharp corners;
+//! the boss, whose foot and top are rounded, to the volumes its issue gives.
 
 #![allow(
     clippy::unwrap_used,
@@ -32,6 +33,8 @@ use scx_planar::{Corner, Region, Segment};
 use scx_surface::Surface;
 use scx_taper::{Span, Taper, extrude};
 
+use crate::sc_b11;
+
 const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
 fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -52,6 +55,23 @@ impl Outline {
         let (x, y) = (0.5 * a, 0.5 * b);
         let corners = vec![[-x, -y], [x, -y], [x, y], [-x, y]];
         Self { corners, r }
+    }
+
+    /// The outline moved by `(x, y)`.
+    fn at(mut self, x: f64, y: f64) -> Self {
+        for c in &mut self.corners {
+            *c = [c[0] + x, c[1] + y];
+        }
+        self
+    }
+
+    /// The outline turned by `degrees` about the origin.
+    fn turned(mut self, degrees: f64) -> Self {
+        let (sn, cs) = fmath::sin_cos(degrees * (PI / 180.0));
+        for c in &mut self.corners {
+            *c = [cs * c[0] - sn * c[1], sn * c[0] + cs * c[1]];
+        }
+        self
     }
 
     /// Its base `a` along x, `b` high.
@@ -202,11 +222,13 @@ impl Outline {
 fn a_drafted_rounded_box_is_shelled_at_every_draft() {
     let outline = Outline::rectangle(30.0, 22.0, 4.0);
     for degrees in [
-        1.0, 1.5, 2.0, 2.5, 3.0, 5.0, 5.1, 7.0, 9.0, 10.0, 13.0, 15.0, 18.0, 21.0,
+        1.0, 1.5, 2.0, 2.5, 3.0, 4.9, 5.0, 5.1, 7.0, 8.9, 9.0, 9.1, 10.0, 13.0, 15.0, 18.0, 21.0,
     ] {
         outline.holds([9.0, degrees, 1.0], 19);
     }
-    for degrees in [-1.0, -1.5, -2.0, -2.5, -3.0, -5.0, -5.1, -7.0, -9.0, -10.0] {
+    for degrees in [
+        -1.0, -1.5, -2.0, -2.5, -3.0, -4.9, -5.0, -5.1, -7.0, -8.9, -9.0, -9.1, -10.0,
+    ] {
         outline.holds([9.0, degrees, 1.0], 19);
     }
 }
@@ -221,6 +243,25 @@ fn a_corner_that_runs_out_inside_the_wall_ends_in_a_point() {
     Outline::triangle(40.0, 30.0, 3.0).holds([12.0, -5.0, 2.5], 15);
 }
 
+/// What is read of a drafted box to see whether the wall uses its corners up is paid for with the shell, also
+/// where it does not and the shell is made by another way.
+#[test]
+fn a_corner_looked_at_for_nothing_is_paid_for_with_the_shell() {
+    for (outline, degrees) in [
+        (Outline::rectangle(30.0, 22.0, 4.0), 5.0),
+        (Outline::rectangle(28.0, 18.0, 3.0), -10.0),
+    ] {
+        let doc = Document::default();
+        let mut p = scx_brep::op::PlainCx::new();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let span = Span::new(Length::ZERO, Length::from_mm(12.0));
+        let taper = Taper::new(-degrees * (PI / 180.0), Corner::Extend);
+        let made = extrude(&outline.region(), &frame, span, taper, &mut p.cx(&doc)).unwrap();
+        crate::shell_covered_pick::told_whole(&made.body, &made.faces.ends);
+        crate::shell_covered_pick::only_paid_in_full(&made.body, &made.faces.ends);
+    }
+}
+
 /// Leaning out, the corner is used up at the floor and comes back above it.
 #[test]
 fn a_corner_that_begins_above_the_floor_begins_in_a_point() {
@@ -233,6 +274,46 @@ fn a_corner_used_up_all_the_way_up_is_sharp_inside() {
     let outline = Outline::rectangle(28.0, 18.0, 3.0);
     outline.holds([12.0, -5.0, 4.0], 15);
     outline.holds([12.0, 5.0, 5.0], 15);
+}
+
+/// The tapers and volumes of issue #3069, a corner of the outline's frame at the origin: a wall's
+/// touch with its corner's cone was lost there, and which angles were hit hung on the place.
+#[test]
+fn a_tapered_box_beside_the_origin_is_shelled_at_the_reported_angles() {
+    for ([a, b, r, h], degrees, want) in [
+        ([20.0, 14.0, 3.0, 12.0], -9.0, 859.821_015),
+        ([20.0, 14.0, 3.0, 12.0], 5.0, 973.649_791),
+        ([20.0, 14.0, 3.0, 12.0], 9.0, 1_013.856_997),
+        ([20.0, 14.0, 3.0, 12.0], 13.0, 1_059.161_223),
+        ([60.0, 40.0, 6.0, 20.0], -13.0, 5_686.469_788),
+        ([60.0, 40.0, 6.0, 20.0], 13.0, 6_324.274_151),
+        ([80.0, 50.0, 5.0, 20.0], -5.0, 8_592.466_709),
+        ([80.0, 50.0, 5.0, 20.0], 5.0, 8_834.633_856),
+        ([80.0, 50.0, 5.0, 20.0], 5.1, 8_837.806_951),
+        ([80.0, 50.0, 5.0, 20.0], 9.0, 8_974.744_871),
+    ] {
+        let outline = Outline::rectangle(a, b, r).at(0.5 * a, 0.5 * b);
+        let integral = outline.shell_volume(h, degrees, 1.0);
+        assert!((integral - want).abs() < 1e-6, "{degrees}: {integral}");
+        outline.holds([h, degrees, 1.0], 19);
+    }
+}
+
+/// Every tenth of a degree of taper from 0.1 to 30, both ways, at two places of the outline
+/// (#3069): beside the origin as drawn, and turned and moved.
+#[test]
+fn a_taper_is_walked_from_a_tenth_to_thirty_degrees_at_two_places() {
+    let near = Outline::rectangle(20.0, 14.0, 3.0).at(10.0, 7.0);
+    let away = Outline::rectangle(20.0, 14.0, 3.0)
+        .turned(35.128)
+        .at(17.3, -41.9);
+    for tenths in 1..=300_i32 {
+        let degrees = f64::from(tenths) / 10.0;
+        for outline in [&near, &away] {
+            outline.holds([4.0, degrees, 1.0], 19);
+            outline.holds([4.0, -degrees, 1.0], 19);
+        }
+    }
 }
 
 /// A wall as thick as the corner's radius uses the corner up exactly, however sharp the corner: the
@@ -373,4 +454,74 @@ fn a_short_grant_ends_the_drafted_cavity_wherever_it_runs_out() {
     stop.set();
     let e = run(u64::MAX, &stop).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+}
+
+/// A plate 60 by 50, 10 thick, and on it a boss 10 high on `outline`, its walls leaning out by
+/// `degrees`; the boss' foot rounded by 1.2 and its top by 1.
+fn plate_with_boss(outline: &Region, side: f64, degrees: f64) -> Brep {
+    let boss = with_cx(Proofs::Prove, |cx| {
+        let frame = Frame::new(Point3::new(0.0, 0.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+        let span = Span::new(Length::ZERO, Length::from_mm(10.0));
+        let taper = Taper::new(-degrees * (PI / 180.0), Corner::Extend);
+        extrude(outline, &frame, span, taper, cx).unwrap().body
+    });
+    let plate = sc_b11::block([-30.0, -25.0, 0.0], [60.0, 50.0, 10.0]);
+    let whole = sc_b11::union(&plate, &boss);
+    let whole = sc_b11::fillet(&whole, &[[0.0, -side, 10.0]], 1.2);
+    let top = side + 10.0 * fmath::tan(degrees * (PI / 180.0));
+    sc_b11::fillet(&whole, &[[0.0, -top, 20.0]], 1.0)
+}
+
+/// The volume of [`plate_with_boss`] shelled 0.8, open below, and a clean solid.
+fn boss_shell_volume(outline: &Region, side: f64, degrees: f64, proofs: Proofs) -> f64 {
+    let case = format!("{degrees} degrees, {proofs:?}");
+    let body = plate_with_boss(outline, side, degrees);
+    let open = sc_b11::face_at(&body, [0.0, 0.0, 0.0]);
+    let made = with_cx(proofs, |cx| {
+        let wall = Length::from_mm(-0.8);
+        shell(&body, &[open], wall, Join::Extend, cx).map(|d| d.body)
+    });
+    let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+    sc_b11::sound(&case, &made);
+    sc_b11::vol(&made)
+}
+
+/// The shell under a tapered boss builds at the angles where its cones were refused, and at every
+/// angle beside them (row `PF12073`, #2993, by `PF12068`'s cure).
+#[test]
+fn a_plate_is_shelled_under_a_boss_at_every_draft() {
+    let boss = Outline::rectangle(24.0, 18.0, 4.0).region();
+    let (left, right, r) = (Point2::new(-8.0, 0.0), Point2::new(8.0, 0.0), 7.0);
+    let at = |c: Point2, y: f64| Point2::new(c.x, y);
+    let sides = vec![
+        Segment::line(at(left, -r), at(right, -r)),
+        Segment::arc(right, at(right, -r), at(right, r), Sense::Forward),
+        Segment::line(at(right, r), at(left, r)),
+        Segment::arc(left, at(left, r), at(left, -r), Sense::Forward),
+    ];
+    let slot = Region::new(sides, Vec::new(), Document::default().resolution()).unwrap();
+    for (outline, side, degrees, want) in [
+        (&boss, 9.0, 5.0, 4599.8699),
+        (&boss, 9.0, -5.0, 4479.6907),
+        (&boss, 9.0, 9.0, 4654.9149),
+        (&slot, 7.0, 5.0, 4590.8881),
+        (&slot, 7.0, -5.0, 4471.9641),
+    ] {
+        for proofs in MODES {
+            let got = boss_shell_volume(outline, side, degrees, proofs);
+            assert!((got - want).abs() < 1e-4, "{degrees}: {got} for {want}");
+        }
+    }
+    // the more it leans out, the more it holds
+    for (outline, side) in [(&boss, 9.0), (&slot, 7.0)] {
+        let mut last = 0.0;
+        for degrees in [
+            -15.0, -11.0, -9.1, -9.0, -8.9, -5.1, -5.0, -4.9, -1.0, 1.0, 4.9, 5.0, 5.1, 8.9, 9.0,
+            9.1, 11.0, 15.0,
+        ] {
+            let got = boss_shell_volume(outline, side, degrees, Proofs::Sample);
+            assert!(got > last, "{degrees}: {got} after {last}");
+            last = got;
+        }
+    }
 }

@@ -40,6 +40,17 @@
 //! vertex, a body that failed its check). A strip wider than the zone that goes so, or one a band's
 //! foot moves more than the zone to close, is warned of and recorded ([`Lost`], row `PF8426`).
 //!
+//! **A side that closes** (issue #3231). A face keeps some of itself where only some of its sides are
+//! blended, but the blends of three in a row may close the middle one: at half the width of a rib
+//! those of its long edges meet over the end edge's in one point. Below that size the end edge's
+//! blend has a rail on the face, past it the long edges' meet in a ridge the end edge's cuts, and
+//! at the size itself its rail is a point no trace has. A rail strictly shorter than the zone, or that
+//! much past closed, is taken for that point; one of a zone or more stays. The size is the same
+//! programme's, of the three lines alone, and the blends are built as at a face's limit, each alone
+//! and the bodies intersected ([`sides_closed`]). An end no other blend meets stays as its
+//! blend alone has it: a chamfer's always, a round's where its band runs out over the sides there
+//! ([`runs_out`]). Where any of that cannot be read the blends go on as before.
+//!
 //! **Beside a cylinder** (row `PF8426`) a straight edge is one of its rulings, so a band's foot is
 //! a line on the face as between planes, but it does not move in proportion to the radius: inside
 //! a wall of radius 24 square to the top a round of `r` stands `d` in, `r = d - d^2 / 48`. The foot
@@ -416,7 +427,9 @@ pub(crate) fn taken_whole(
     let mut least: Option<(f64, EdgeId)> = None;
     // that size before its margin
     let mut bound = 0.0;
-    for f in faces {
+    // whether `limit` is of sides that close with others of their face left sharp
+    let mut open = false;
+    for &f in &faces {
         budget.charge(1)?;
         let Some(face) = body.face(f) else { continue };
         let Surface::Plane(plane) = face.surface() else {
@@ -670,6 +683,11 @@ pub(crate) fn taken_whole(
     if short.is_none() {
         arched.clear();
     }
+    // no face goes whole by the blends of all its sides: one that the blends of some of them close
+    if ruled && mitres && !taken && !past && limit.is_empty() && short.is_none() {
+        limit = sides_closed(body, &faces, &sized, near.0, &mut budget, cx.stop)?;
+        open = !limit.is_empty();
+    }
     if ruled
         && mitres
         && !limit.is_empty()
@@ -685,7 +703,11 @@ pub(crate) fn taken_whole(
             });
         }
         // one ask of two rings that would take two sizes: neither is what was asked
-        taken = true;
+        taken = !open;
+    }
+    if open {
+        // not one build of blends each alone: the blends answer
+        limit.clear();
     }
     // the faces' own limits first: a plate's thickness says nothing of a top passed or closed
     if !taken && !past && limit.is_empty() {
@@ -902,19 +924,44 @@ struct Stop3 {
 
 impl Straight {
     fn of(body: &Brep, e: EdgeId) -> Option<Self> {
-        let edge = body.edge(e)?;
+        match Self::read(body, e, || Ok::<_, Infallible>(())) {
+            Ok(read) => read,
+            Err(never) => match never {},
+        }
+    }
+
+    /// [`Self::of`], each pole of a spline paid for before it is read.
+    fn paid(
+        body: &Brep,
+        e: EdgeId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, InsertError> {
+        Self::read(body, e, || pay(budget, stop))
+    }
+
+    /// [`Self::of`], with `each` asked as [`Curve::line_within_paid`] does.
+    fn read<E>(
+        body: &Brep,
+        e: EdgeId,
+        each: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Self>, E> {
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
-            return None;
+            return Ok(None);
         };
         let accuracy = crate::chain::accuracy(body, edge);
-        line_of(curve, *interval, accuracy)?;
+        if curve.line_within_paid(*interval, accuracy, each)?.is_none() {
+            return Ok(None);
+        }
         let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
-        let along = (ends[1] - ends[0]).normalized()?.into();
-        Some(Self {
+        Ok((ends[1] - ends[0]).normalized().map(|along| Self {
             ends,
-            along,
+            along: along.into(),
             accuracy,
-        })
+        }))
     }
 
     fn middle(&self) -> Point3 {
@@ -1762,8 +1809,10 @@ fn mitred(
             // a chamfer between planes takes what lies past its own plane, so any that meet at a
             // corner of three convex edges are cut each alone, all three asked too, and one asked
             // alone at its end stands there as it does by itself
+            // (a round's end that no other blend meets stands as it does by itself too, where its
+            // band runs out over the sides beside it: [`runs_out`])
             let met = at.intersection(&asked).count();
-            if cuts && met == 1 {
+            if met == 1 && (cuts || runs_out(body, e, v, &first.size, budget, stop)?) {
                 continue;
             }
             if at.len() != 3 || !(met == 2 || (cuts && met == 3)) {
@@ -1781,6 +1830,225 @@ fn mitred(
         }
     }
     Ok(Some(own))
+}
+
+/// Pays for one more thing read, unless the call is stopped.
+fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    stop.check()?;
+    budget.charge(1)?;
+    Ok(())
+}
+
+/// Whether the band of the blend of `size` on the convex edge `e` between planes runs out at `v` as
+/// that blend alone has it: on both faces the side next to `e` there is straight and goes at least as
+/// far across as the band does, or turns away from it, as a wall the blend runs into does. Past the far
+/// end of a shorter side, a corner cut off beside the edge, a blend alone may stop where its surface
+/// goes on.
+fn runs_out(
+    body: &Brep,
+    e: EdgeId,
+    v: scx_brep::Vertex<'_>,
+    size: &Size,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let Some(pick) = Straight::paid(body, e, budget, stop)? else {
+        return Ok(false);
+    };
+    let Some(sides) = pick.sides(body, e) else {
+        return Ok(false);
+    };
+    let out = sides.map(|(f, _)| crate::runout::outward(body, f));
+    let [Some(n), Some(m)] = out else {
+        return Ok(false);
+    };
+    let over = match size {
+        Size::Chamfer(_) => size.scale().mm(),
+        // a ball touches both planes this far from their edge
+        _ => size.scale().mm() * n.cross(m).length() / (1.0 + n.dot(m)),
+    };
+    for (f, inward) in sides {
+        let mut next = None;
+        for x in v.edges().filter(|x| x.id() != e) {
+            pay(budget, stop)?;
+            if x.fins().any(|g| g.face == f) && next.replace(x.id()).is_some() {
+                return Ok(false);
+            }
+        }
+        let side = match next {
+            Some(x) => Straight::paid(body, x, budget, stop)?,
+            None => None,
+        };
+        let Some(side) = side else {
+            return Ok(false);
+        };
+        let across = side
+            .ends
+            .iter()
+            .map(|p| (*p - v.point()).dot(inward))
+            .fold(0.0, |far: f64, a| if a.abs() > far.abs() { a } else { far });
+        let near = pick.accuracy.max(side.accuracy);
+        if across >= -near && across < over - near {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The sides of the plane `faces` that the blends of the two sides beside them close (module docs:
+/// **A side that closes**), each with its neighbours and the size it closes at: those whose rail,
+/// at the size asked, is strictly shorter than `zone` either way.
+fn sides_closed(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    sized: &BTreeMap<EdgeId, &BlendAsk>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<EdgeId, f64>, InsertError> {
+    let mut limit: BTreeMap<EdgeId, f64> = BTreeMap::new();
+    for &f in faces {
+        let Some(face) = body.face(f) else { continue };
+        let Surface::Plane(plane) = face.surface() else {
+            continue;
+        };
+        let axes = [*plane.frame().x(), *plane.frame().y()];
+        for l in face.loops() {
+            let mut uses = Vec::new();
+            for u in l.uses() {
+                pay(budget, stop)?;
+                uses.push(u);
+            }
+            if uses.len() < 4 {
+                continue;
+            }
+            for (i, u) in uses.iter().enumerate() {
+                pay(budget, stop)?;
+                let at = |k: usize| uses.get((i + k) % uses.len());
+                let (Some(v), Some(w)) = (at(1), at(2)) else {
+                    continue;
+                };
+                let edges = [u, v, w].map(|u| u.edge().id());
+                let asked = edges.map(|e| sized.get(&e).copied());
+                let [Some(a), Some(b), Some(c)] = asked else {
+                    continue;
+                };
+                let ends = [
+                    u.start().point(),
+                    v.start().point(),
+                    w.start().point(),
+                    w.end().point(),
+                ];
+                let ground = Ground { at: ends[1], axes };
+                let mouth = ends.map(|p| ground.local(p));
+                if !convex(&mouth) {
+                    continue;
+                }
+                let Some(best) = closes_at(
+                    body,
+                    f,
+                    (edges, [a, b, c]),
+                    (ground, mouth),
+                    zone,
+                    budget,
+                    stop,
+                )?
+                else {
+                    continue;
+                };
+                for e in edges {
+                    let least = limit.entry(e).or_insert(best);
+                    *least = least.min(best);
+                }
+            }
+        }
+    }
+    Ok(limit)
+}
+
+/// The size at which the rail of the middle one of three sides of face `f` closes between the rails
+/// of the two beside it, where at the size asked it is strictly shorter than `zone`, or that much past closed.
+/// `mouth`: the ends of the three sides in turn, a convex outline that the way from the last to the
+/// first closes. `None` too where that size's rails meet past that way.
+fn closes_at(
+    body: &Brep,
+    f: FaceId,
+    (edges, asked): ([EdgeId; 3], [&BlendAsk; 3]),
+    (ground, mouth): (Ground, [[f64; 2]; 4]),
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    let chamfers = asked.map(|a| matches!(a.size, Size::Chamfer(_)));
+    if chamfers.iter().any(|c| *c != chamfers[0]) {
+        return Ok(None);
+    }
+    let middle = mouth
+        .iter()
+        .fold([0.0, 0.0], |[x, y], p| [x + p[0] / 4.0, y + p[1] / 4.0]);
+    let top = Top {
+        ground,
+        corners: &mouth,
+        middle,
+    };
+    let mut lines = [[0.0_f64; 4]; 3];
+    let mut feet = [0.0_f64; 3];
+    for (((e, ask), line), in_by) in edges.into_iter().zip(asked).zip(&mut lines).zip(&mut feet) {
+        let Some(edge) = body.edge(e) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(None);
+        };
+        let accuracy = crate::chain::accuracy(body, edge);
+        if !between_planes(body, e) {
+            return Ok(None);
+        }
+        let straight = curve.line_within_paid(*interval, accuracy, || pay(budget, stop))?;
+        if straight.is_none() {
+            return Ok(None);
+        }
+        let Some((ball, _)) = roll_of(body, e, ask, budget, stop)? else {
+            return Ok(None);
+        };
+        let span = Span::of(curve, *interval, accuracy);
+        let met = ball.faces.iter().position(|&g| g == f);
+        let met = met
+            .and_then(|k| Meet::of(&ball, k))
+            .and_then(|m| m.met(&top, &span, chamfers[0]));
+        let Some((Met { laid, .. }, slope)) = met.and_then(|m| Some((m, m.foot.slope()?))) else {
+            return Ok(None);
+        };
+        let [ax, ay, b] = laid.line;
+        *line = [ax, ay, b, slope];
+        *in_by = ask.size.scale().mm() / slope;
+    }
+    let Some((best, at)) = deepest(&lines) else {
+        return Ok(None);
+    };
+    let [first, own, last] = lines;
+    let [from, across, to] = feet;
+    // the middle rail runs along its own side, from the first's rail to the last's
+    let run = [own[1], -own[0]];
+    let on = [-own[0] * (own[2] - across), -own[1] * (own[2] - across)];
+    let crossed = |[ax, ay, b, _]: [f64; 4], foot: f64| {
+        let rate = ax * run[0] + ay * run[1];
+        (rate.abs() > SLACK).then(|| -(ax * on[0] + ay * on[1] + b - foot) / rate)
+    };
+    let (Some(s), Some(t)) = (crossed(first, from), crossed(last, to)) else {
+        return Ok(None);
+    };
+    if !((s - t).abs() < zone) {
+        return Ok(None);
+    }
+    // they meet before the way across from the last side's end to the first's start
+    let [p, _, _, q] = mouth;
+    let way = [p[0] - q[0], p[1] - q[1]];
+    let side = |x: f64, y: f64| way[0] * (y - q[1]) - way[1] * (x - q[0]);
+    let inside = side(middle[0], middle[1]).signum();
+    let length = fmath::hypot(way[0], way[1]);
+    let before = at.iter().all(|x| side(x.x, x.y) * inside > zone * length);
+    Ok(before.then_some(best))
 }
 
 /// The ball asked edge `e` rolls under `ask` (the pin's `rolls_a_ball`): a round's, or a
@@ -3258,5 +3526,123 @@ mod tests {
         let told = ask(&mut budget, &halt);
         assert!(matches!(told, Err(InsertError::Stopped)), "{told:?}");
         assert_eq!(budget.used(), 1);
+    }
+
+    /// A rib 20 x 2.4 x 10 about its top edges, that across x = 0 stored as a spline of degree one and `poles`
+    /// poles, or as it is drawn: the rib, and the edges along y = 0, across x = 0 and along y = 2.4.
+    fn rib(poles: Option<u32>) -> (Brep, [EdgeId; 3]) {
+        use scx_brep::Document;
+        use scx_num::frame::Frame;
+        use scx_planar::{Region, Segment};
+        use scx_testkit::bodies::made;
+
+        let doc = Document::default();
+        let at = [[0.0, 0.0], [20.0, 0.0], [20.0, 2.4], [0.0, 2.4]].map(|[x, y]| Point2::new(x, y));
+        let sides = at.iter().zip(at.iter().cycle().skip(1));
+        let sides = sides.map(|(a, b)| Segment::line(*a, *b)).collect();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let span = made::Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+        let body = made::extrude(&region, &Frame::WORLD, span, &doc);
+        let body = body.unwrap().body;
+        let on = |b: &Brep, [x, y]: [f64; 2]| {
+            let q = Point3::new(x, y, 10.0);
+            let near = |e: &scx_brep::Edge<'_>| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - q).length() < 1e-9
+                }
+                EdgeShape::Collapsed => false,
+            };
+            b.edges().find(near).unwrap().id()
+        };
+        let across = on(&body, [0.0, 1.2]);
+        let body = match poles {
+            None => body,
+            Some(n) => {
+                let edge = body.edge(across).unwrap();
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    unreachable!("a straight edge")
+                };
+                let (from, to) = (interval.min(), interval.max());
+                let t = |i: u32| from + (to - from) * f64::from(i) / f64::from(n - 1);
+                let mut knots = vec![from];
+                knots.extend((0..n).map(t));
+                knots.push(to);
+                let points = (0..n).map(|i| curve.point(t(i)));
+                let points = points.map(|p| [p.x, p.y, p.z]).collect();
+                let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+                let net = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+                let mut draft = body.edit();
+                draft.edge_mut(across).unwrap().shape = EdgeShape::Curve {
+                    curve: Curve::Nurbs(Arc::new(net)),
+                    interval: *interval,
+                };
+                draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+            }
+        };
+        let edges = [[10.0, 0.0], [0.0, 1.2], [10.0, 2.4]].map(|q| on(&body, q));
+        (body, edges)
+    }
+
+    /// `ask` of the rib with its side across a spline: the line's `answer`, each pole paid for; on less the
+    /// budget runs out by name, and a stop is a stop.
+    fn paid_by_the_pole<T: PartialEq + core::fmt::Debug>(
+        ask: impl Fn(&Brep, [EdgeId; 3], &mut Budget, &Stop) -> Result<T, InsertError>,
+    ) -> T {
+        let run = |poles, limit, stopped: bool| {
+            let (body, edges) = rib(poles);
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let made = ask(&body, edges, &mut budget, &stop);
+            (made, budget.used())
+        };
+        let (line, short) = run(None, u64::MAX, false);
+        let line = line.unwrap();
+        for poles in [8, 256, 32_769] {
+            let (made, all) = run(Some(poles), u64::MAX, false);
+            assert_eq!(made.unwrap(), line, "{poles}");
+            assert!(all >= short + u64::from(poles), "{poles}: {short}, {all}");
+            for limit in [0, 1, short - 1, short, all / 2, all - 1] {
+                let (made, _) = run(Some(poles), limit, false);
+                let spent = matches!(made, Err(InsertError::Exhausted(_)));
+                assert!(spent, "{poles}: {limit} of {all}: {made:?}");
+            }
+            let (made, used) = run(Some(poles), u64::MAX, true);
+            assert!(matches!(made, Err(InsertError::Stopped)), "{made:?}");
+            assert_eq!(used, 0, "{poles}");
+        }
+        line
+    }
+
+    /// The side next to a round's open end is read pole by pole, though nobody picked it.
+    #[test]
+    fn a_long_side_beside_an_open_end_is_paid_for() {
+        let runs = paid_by_the_pole(|body, [pick, _, _], budget, stop| {
+            let edge = body.edge(pick).unwrap();
+            let mut ends = [edge.start(), edge.end()].into_iter();
+            let v = ends.find(|v| v.point().x.abs() < 1e-9).unwrap();
+            let size = Size::Radius(Length::from_mm(1.2));
+            runs_out(body, pick, v, &size, budget, stop)
+        });
+        assert!(runs);
+    }
+
+    /// So are the three sides whose blends may close the middle one, at half the rib's width.
+    #[test]
+    fn a_long_side_that_closes_is_paid_for() {
+        let closed = paid_by_the_pole(|body, edges, budget, stop| {
+            let ask = BlendAsk {
+                edges: edges.to_vec(),
+                size: Size::Radius(Length::from_mm(1.2)),
+                section: Section::Circle,
+            };
+            let sized: BTreeMap<_, _> = edges.iter().map(|e| (*e, &ask)).collect();
+            let of = |e: EdgeId| body.edge_faces(e).into_iter().collect::<BTreeSet<_>>();
+            let top = &of(edges[0]) & &of(edges[1]);
+            let limit = sides_closed(body, &top, &sized, 1e-5, budget, stop)?;
+            Ok(edges.map(|e| limit.get(&e).is_some_and(|x| (x - 1.2).abs() < 1e-9)))
+        });
+        assert_eq!(closed, [true; 3]);
     }
 }

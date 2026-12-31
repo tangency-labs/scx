@@ -867,7 +867,8 @@ fn a_net_round_carried_past_its_own_radius_stays_a_quarter_round() {
 }
 
 /// The top of a ring rounded over whole, between two walls that do not meet: no edge's round. It moves as
-/// a face, out past both walls, with a wall in pieces as with it whole.
+/// a face, and as a half ball on a rod does (#1561): both walls run on up to it and nothing hangs over, with
+/// a wall in pieces as with it whole, and with the round as a net. A flat bar with a full round does the same.
 #[test]
 fn a_full_round_between_walls_in_pieces_moves_as_a_face() {
     let up = [0.0, 0.0, 1.0];
@@ -877,14 +878,14 @@ fn a_full_round_between_walls_in_pieces_moves_as_a_face() {
     );
     let ring = union(&ring, &torus([0.0, 0.0, 15.0], 16.0, 4.0));
     let top = [16.0 * 0.6, 16.0 * 0.8, 19.0];
-    // across: the walls 8 apart up to where they meet the circle of `r` about their middle at z 15, and
-    // the circle over that; its middle goes round at 16
-    let want = |r: f64| {
-        let below = (r * r - 16.0).sqrt();
-        let half = fmath::acos(below / r);
-        let section = 8.0 * (15.0 - below) + r * r * (PI - half) + below * 4.0;
-        2.0 * PI * 16.0 * section
+    // across: the walls 8 apart up to where they meet the circle of `r` about their middle at z 15 again,
+    // over it, and the circle's cap on that
+    let section = |r: f64| {
+        let over = (r * r - 16.0).sqrt();
+        8.0 * (15.0 + over) + r * r * fmath::acos(over / r) - over * 4.0
     };
+    // the middle goes round at 16
+    let want = |r: f64| 2.0 * PI * 16.0 * section(r);
     let outer = split(
         &ring,
         [20.0 * 0.6, 20.0 * 0.8, 8.0],
@@ -905,8 +906,38 @@ fn a_full_round_between_walls_in_pieces_moves_as_a_face() {
             for (kind, b) in [("", b), (" on a net", &on_net)] {
                 let name = format!("{what}{kind} by {d}");
                 bad.extend(built(&name, b, &[(round, d)], want(4.0 + d), true));
+                let how = scx_local::Motion::Offset(mm(d));
+                let moved = with_cx(|cx| scx_local::move_faces(b, &[round], how, cx));
+                match moved {
+                    // the plain move fits the net anew, within 1e-6
+                    Ok(m) => {
+                        let c = with_cx(|cx| scx_check::check(&m.body, cx, Scope::Full).unwrap());
+                        let got = vol(&m.body);
+                        if !c.is_clean() || rel(got, want(4.0 + d)) > 1e-7 {
+                            bad.push(format!("{name}, moved: {got}, {c:?}"));
+                        }
+                    }
+                    // the made round is refused by name
+                    Err(e) if kind.is_empty() && format!("{e:?}").contains("TouchesBlend") => {}
+                    Err(e) => bad.push(format!("{name}: {e:?}")),
+                }
             }
         }
+    }
+    let bar = union(
+        &block([0.0; 3], [40.0, 8.0, 15.0]),
+        &cylinder([0.0, 4.0, 15.0], [1.0, 0.0, 0.0], 4.0, 40.0),
+    );
+    for d in [0.5, 1.0, 2.0] {
+        let round = face_at(&bar, [17.0, 4.0, 19.0]);
+        let want = 40.0 * section(4.0 + d);
+        bad.extend(built(
+            &format!("bar by {d}"),
+            &bar,
+            &[(round, d)],
+            want,
+            true,
+        ));
     }
     none(&bad);
 }

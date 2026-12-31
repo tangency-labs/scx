@@ -62,6 +62,7 @@ use crate::past_rim::Places;
 use crate::reading::Readings;
 use crate::sampled;
 use crate::together::together;
+use crate::touch_place;
 
 /// `b` within `s`'s domain where an end of it is bounded; a periodic or unbounded direction
 /// as it is (`grown_by` grows a repeating one to one period at most). `None` where nothing
@@ -1286,6 +1287,7 @@ pub(crate) struct Touched(
     OwnCrossings,
     Clear,
     SeamMemo,
+    crate::fitted_touch::TouchMemo,
 );
 
 /// Each plane pair's rims ([`crate::geom::rims`]) once read, by the pair's face of `a` and of
@@ -1345,6 +1347,11 @@ impl Touched {
             Side::A => rims,
             Side::B => rims.swapped(),
         }
+    }
+
+    /// The lines the pairs read for a fitted rim touch along ([`crate::fitted_touch`]).
+    pub(crate) const fn touch_lines(&self) -> &crate::fitted_touch::TouchMemo {
+        &self.5
     }
 
     /// Where the surfaces of `faces`, of `a` and of `b`, go on over their seams ([`OverSeams`]).
@@ -1558,6 +1565,12 @@ pub(crate) fn interferences(
     let rails = given.rails(ops, sampling.proofs, budget, stop)?;
     let mut found = Found::default();
     let mut readings = Readings::promoting(sampling.promotes);
+    for (held, faces) in crate::flat_dip::seams(ops, &touched, pairs, &mut readings, budget, stop)?
+    {
+        budget.charge(1)?;
+        stop.check()?;
+        touched.2.hold(held, faces);
+    }
     for (side, v, f) in net_corners(ops, pairs, &mut readings, budget, stop)? {
         touched.2.part(side, v, f);
     }
@@ -5460,6 +5473,55 @@ fn on_face(
             })
         }));
     }
+    // PF12536: a rim whose wall runs along the plane and crosses it in lines meets it on those lines, though it
+    // stands past the plane between them by no more than the reach ([`crate::flat_dip`]).
+    // perf: the rim is read once; each touch of it passes its zeros, and each crossing given the hits read.
+    let touch = |h: &CurveSurfaceHit| {
+        matches!(
+            h,
+            CurveSurfaceHit::Point {
+                contact: HitContact::Tangent,
+                ..
+            }
+        )
+    };
+    let own = &mut Readings::default();
+    if let Surface::Plane(p) = fc.surface()
+        && hits.iter().any(touch)
+        && let Some(rim) = crate::flat_dip::Rim::of(ops, (side, ed), fc, own, budget, stop)?
+    {
+        let (mut met, mut kept) = (Vec::new(), Vec::with_capacity(hits.len()));
+        for h in hits {
+            let places = match h {
+                CurveSurfaceHit::Point {
+                    t,
+                    contact: HitContact::Tangent,
+                    ..
+                } => rim.crossings(t, reach, own, budget, stop)?,
+                _ => None,
+            };
+            match places {
+                Some(ts) => met.extend(ts.into_iter().filter(|x| x.crosses).map(|x| x.t)),
+                None => kept.push(h),
+            }
+        }
+        hits = kept;
+        // a crossing read already is that line's, kept as it is
+        for t in met {
+            budget.charge(hits.len() as u64)?;
+            stop.check()?;
+            let at = curve.point(t);
+            let read = |h: &CurveSurfaceHit| matches!(h, CurveSurfaceHit::Point { point, .. } if point.distance(at) <= reach);
+            if !hits.iter().any(read) {
+                hits.push(CurveSurfaceHit::Point {
+                    t,
+                    uv: p.invert(at, Some(&over)).foot().at,
+                    point: at,
+                    contact: HitContact::Crossing,
+                });
+            }
+        }
+    }
     // PF2234: a line edge proved to cross a sphere twice, its crossings farther apart than the
     // reach (the closed-form roots), is inside the ball between them. The intersector reads a
     // dip shallower than the reach as one touch at the nearest approach; the edge meets the
@@ -6178,21 +6240,41 @@ fn on_face(
                         }
                     }
                     Near::Edges(near) => {
-                        contacts.extend(near.into_iter().map(|(edge, t2, foot, r, owed)| {
-                            Contact::of(
-                                side,
-                                mine,
-                                Member {
-                                    on: On::Edge { edge, t: t2 },
-                                    point: foot,
-                                },
-                                r,
-                                tangent,
-                            )
-                            .owing(owed, fside, edge)
-                            .owing(touch, side, e)
-                            .off_end_where(off_end, side)
-                        }));
+                        for (edge, t2, foot, r, owed) in near {
+                            let (mut mine, mut theirs) = (mine, (t2, foot));
+                            // PF12649: the edge's own meeting with the rim places the touch.
+                            if tangent
+                                && end.is_none()
+                                && let Some(rim) = ops.of(fside).edge(edge)
+                                && let Some(m) =
+                                    touch_place::meeting((ed, t), fc, (rim, t2), r, budget, stop)?
+                            {
+                                mine = Member {
+                                    on: On::Edge {
+                                        edge: e,
+                                        t: m.mine.0,
+                                    },
+                                    point: m.mine.1,
+                                };
+                                theirs = m.theirs;
+                            }
+                            let (t2, foot) = theirs;
+                            contacts.push(
+                                Contact::of(
+                                    side,
+                                    mine,
+                                    Member {
+                                        on: On::Edge { edge, t: t2 },
+                                        point: foot,
+                                    },
+                                    r,
+                                    tangent,
+                                )
+                                .owing(owed, fside, edge)
+                                .owing(touch, side, e)
+                                .off_end_where(off_end, side),
+                            );
+                        }
                     }
                     Near::Clear if s == UvSide::Inside => {
                         // PF6294: a crossing inside the edge with a definition read through its

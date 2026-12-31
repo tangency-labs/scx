@@ -1401,7 +1401,7 @@ fn farthest(
 }
 
 pub(super) mod pair;
-pub(super) use pair::pair;
+pub(super) use pair::{pair, profile_poles};
 
 #[cfg(test)]
 mod tests;

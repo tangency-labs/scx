@@ -26,6 +26,7 @@ use core::fmt;
 use scx_num::units::Length;
 
 use crate::error::{Quantity, Result, Sought, ThreadError};
+use crate::text::{up_to_three_digits, without_spaces};
 use crate::trapezoidal::{self, Pitch};
 use crate::types::checked_in_range;
 pub use crate::types::{Basis, Standing};
@@ -168,25 +169,15 @@ impl Thread {
         let missing = || ThreadError::NotFound {
             what: Sought::SquareDesignation,
         };
-        let squeezed: String = text
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-            .to_lowercase();
+        let squeezed = without_spaces(text).to_lowercase();
         let rest = squeezed.strip_prefix("sq").ok_or_else(missing)?;
         let (d, p) = match rest.split_once(['x', '×']) {
             Some((d, p)) => (d, Some(p)),
             None => (rest, None),
         };
-        let number = |s: &str| -> Option<u16> {
-            if s.is_empty() || s.len() > 3 || !s.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            s.parse().ok()
-        };
-        let t = Thread::new(number(d).ok_or_else(missing)?).ok_or_else(missing)?;
+        let t = Thread::new(up_to_three_digits(d).ok_or_else(missing)?).ok_or_else(missing)?;
         if let Some(p) = p {
-            let p = number(p).ok_or_else(missing)?;
+            let p = up_to_three_digits(p).ok_or_else(missing)?;
             if u32::from(p) * 1000 != t.pitch.um() {
                 return Err(missing());
             }

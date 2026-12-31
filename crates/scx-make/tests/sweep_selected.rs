@@ -2070,6 +2070,31 @@ fn top_circle(b: &Brep) -> EdgeId {
         .id()
 }
 
+/// The ring that an edge 0.01 long leaves 5 off its axis is `sqrt(25 + 1e-4) - 5` wide, 1e-11 less than the
+/// resolution. Owed: the full check cannot tell that width from the resolution yet. It says so, and finds nothing.
+/// Not where the ring is `far` out: there the corners are rounded by more than that 1e-11, and it may be wider.
+fn assert_ring_open(b: &Brep, far: bool, what: &str) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(b, &mut cx, scx_check::Scope::Full).unwrap();
+    let ring = |u: &scx_check::Undecided| {
+        matches!(
+            u,
+            scx_check::Undecided::LoopsCross {
+                why: scx_check::Why::Precision,
+                ..
+            }
+        )
+    };
+    assert!(
+        found.list.is_empty() && found.undecided.iter().all(ring),
+        "{what}: {found:?}"
+    );
+    assert!(far || !found.undecided.is_empty(), "{what}: {found:?}");
+    assert_eq!(found.class, scx_check::Class::Mixed, "{what}");
+}
+
 /// The full check finds nothing and leaves nothing undecided (row PF1620: a revolution
 /// face's rims are certified on its definition and its crossings asked of its net). The body
 /// is the solid and the swept sheet, so its class is mixed.
@@ -2767,7 +2792,11 @@ fn a_short_edge_far_out_turns_as_it_does_at_the_origin() {
                     let out = turned_flat(&b, e, 10.0, about(at), angle)
                         .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                     assert_eq!(out.faces().len(), b.faces().len() + 1, "{what}");
-                    assert_checked_clean(&out);
+                    if len == 0.01 {
+                        assert_ring_open(&out, f > 0.0, &what);
+                    } else {
+                        assert_checked_clean(&out);
+                    }
                 }
                 for angle in [0.3, -0.3] {
                     let got = unsupported(turned_flat(&b, e, 10.0, about(0.5 * len), angle));

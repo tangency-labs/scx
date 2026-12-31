@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5).
 
-**Layer:** 11 · **Path:** `scx_taper` · **Depends on:** [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 17 (17 with a doc comment)
+**Layer:** 11 · **Path:** `scx_taper` · **Depends on:** [`scx-base`](scx-base.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 17 (17 with a doc comment)
 
 ### Entry-point functions
 

@@ -716,8 +716,9 @@ fn law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name() {
             SetbackWhy::SizeNotRadius,
         ),
     ];
-    // a chord width's corner still goes to the vertex blend by name, whose fill takes it
-    // since row BL14g (setback_insert.rs bounds it)
+    // a chord width's corner goes to the vertex blend by name where it is planned as a width;
+    // the blend reads it as its radius first where the faces' angle holds along each edge (row
+    // PF12367), and three equal radii meet in a ball
     let asks = [width(vec![x, y, z])];
     let plan = planned(&body, &asks);
     assert_eq!(
@@ -728,7 +729,10 @@ fn law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name() {
             fallback: None,
         }
     );
-    assert_eq!(run(&body, &asks).unwrap().fills().len(), 1);
+    let (got, ball) = (run(&body, &asks), run(&body, &[ask(vec![x, y, z], 1.0)]));
+    let (got, ball) = (got.unwrap(), ball.unwrap());
+    assert!(got.fills().is_empty());
+    close(vol(&got.done.body), vol(&ball.done.body));
     for (asks, why) in cases {
         let plan = planned(&body, &asks);
         let corner = three(&plan);

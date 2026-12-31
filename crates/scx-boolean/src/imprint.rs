@@ -74,6 +74,7 @@ use scx_surface::{
     Aim, Bracket, GapError, Plane, Short, Surface, curve_surface_gap, curve_surface_gap_then,
 };
 
+use self::creased::{Creases, Seen, Stand};
 use self::fitted_off::{Allowed, Stands};
 use crate::ball_ring::{SeamAtPlane, dip_clears, seam_at_plane, seam_surface};
 use crate::boolean::Interference;
@@ -111,6 +112,8 @@ pub(crate) struct Imprint {
     pub(crate) draft: Draft,
     /// Each operand face's pieces in the draft, by side and face, ascending.
     pub(crate) pieces: BTreeMap<(Side, FaceId), Vec<FaceId>>,
+    /// The faces of `b` that were cut, inside or along an edge.
+    pub(crate) cut_b: BTreeSet<FaceId>,
     /// The new edges where the operands cross: the sections and the lying pieces inside a
     /// face, ascending. BO4's classification starts from them.
     pub(crate) cuts: Vec<EdgeId>,
@@ -697,6 +700,7 @@ pub(crate) fn imprint(
         opened: ff.opened.clone(),
         draft: b.draft,
         pieces: b.pieces,
+        cut_b: b.cut_b,
         cuts,
         sections: b.sections,
         points: b.at,
@@ -877,6 +881,8 @@ struct Build<'a> {
     edges: BTreeMap<(Side, EdgeId), Vec<Piece>>,
     /// The cuts of each operand face: draft edges inside it.
     cut: BTreeMap<(Side, FaceId), Vec<EdgeId>>,
+    /// The faces of `b` that were cut ([`Imprint::cut_b`]).
+    cut_b: BTreeSet<FaceId>,
     /// Every cut.
     cuts: Vec<EdgeId>,
     /// Each section's edge, in order.
@@ -934,6 +940,7 @@ impl<'a> Build<'a> {
             bv: BTreeMap::new(),
             edges: BTreeMap::new(),
             cut: BTreeMap::new(),
+            cut_b: BTreeSet::new(),
             cuts: Vec::new(),
             sections: Vec::new(),
             lying: Vec::new(),
@@ -3382,6 +3389,7 @@ impl Build<'_> {
         // The face's uses in the draft, per loop.
         let mut loops: Vec<Vec<(Piece, Sense, &EdgeUse)>> = Vec::with_capacity(rec.loops.len());
         let mut changed = side == Side::B;
+        let mut cut = !cuts.is_empty();
         let mut shared = false;
         // With no cut, each draft vertex a use's piece starts at, the operand edge, and
         // whether the piece starts inside its edge (a cut point). Pieces of two edges starting
@@ -3404,6 +3412,7 @@ impl Build<'_> {
                         }
                     }
                 }
+                cut |= ps.len() > 1;
                 changed |= ps.len() > 1 || ps.iter().any(|(p, _)| p.edge != u.edge);
                 shared |= ps.iter().any(|(p, _)| p.shared);
                 out.extend(ps.into_iter().map(|(p, s)| (p, s, u)));
@@ -3414,6 +3423,9 @@ impl Build<'_> {
         if cuts.is_empty() && !changed {
             self.pieces.insert((side, f), vec![f]);
             return Ok(());
+        }
+        if cut && side == Side::B {
+            self.cut_b.insert(f);
         }
         budget.charge(1)?;
         // The pcurves the writer takes in place of a fit: the sections' traced ones, and on a
@@ -3568,6 +3580,13 @@ impl Build<'_> {
             carry_debts(&was, made);
         }
         let surface = view.surface().clone();
+        // A piece of `b`'s face keeps the box that face was made over, as the draft's finish keeps it
+        // for `a`'s (row PF12617): a pipe's bend united into a plate keeps its whole tube. A cut face
+        // that keeps none is read once its pieces are selected ([`Imprint::cut_b`]).
+        let made = match side {
+            Side::A => None,
+            Side::B => rec.made_box(),
+        };
         let mut ids = Vec::with_capacity(written.len());
         for (lr, keeps) in written {
             let id = if side == Side::A && keeps {
@@ -3578,7 +3597,7 @@ impl Build<'_> {
             } else {
                 let id = self
                     .draft
-                    .add_face(FaceRecord::new(surface.clone(), sides, lr))
+                    .add_face(FaceRecord::new(surface.clone(), sides, lr).made_on(made))
                     .map_err(draft_defect)?;
                 let from = match side {
                     Side::A => Origin::Face(f),
@@ -4047,7 +4066,7 @@ impl Build<'_> {
         for (i, h) in halves.iter().enumerate() {
             out.entry(h.from).or_default().push(i);
         }
-        let mut foot = |q: Point3| -> Result<Point2, BooleanError> {
+        let foot = |q: Point3, budget: &mut Budget| -> Result<Point2, BooleanError> {
             budget.charge(1)?;
             Ok(surface
                 .invert(q, None, None, budget, stop)
@@ -4059,6 +4078,9 @@ impl Build<'_> {
         };
         // Each vertex's view: the surface's normal there, else (a pole of the face, a point
         // where the surface has no normal) the order of its half-edges in uv.
+        // On a crease of the surface, the direction every side of it faces ([`Creases`]).
+        let mut creases = Creases::of(surface);
+        let zone = self.doc.resolution().zone().mm();
         let mut normals: BTreeMap<VertexId, Vec3> = BTreeMap::new();
         let mut fans: BTreeMap<VertexId, Fan> = BTreeMap::new();
         for (&v, leaving) in &out {
@@ -4067,7 +4089,7 @@ impl Build<'_> {
                 .vertex(v)
                 .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
                 .point();
-            let at = foot(p)?;
+            let at = foot(p, budget)?;
             // At a pole of the face, only a normal proved over the whole pole line (a
             // sphere's) orders the half-edges: the foot of a cone's apex has the normal along
             // one generator.
@@ -4075,16 +4097,23 @@ impl Build<'_> {
             let n = if pole {
                 pole_normal(surface, p)
             } else {
-                surface
-                    .normal(at, [Approach::Above; 2])
-                    .map(UnitVec3::as_vec)
+                match creases.seen(&Stand { p, at, zone }, &mut |units| {
+                    stop.check()?;
+                    Ok(budget.charge(units)?)
+                })? {
+                    Seen::Smooth => surface
+                        .normal(at, [Approach::Above; 2])
+                        .map(UnitVec3::as_vec),
+                    Seen::Along(n) => Some(n),
+                    Seen::Untold => None,
+                }
             };
             if let Some(n) = n {
                 normals.insert(v, n);
                 continue;
             }
             let first = leaving.first().and_then(|&h| halves.get(h));
-            let off = first.map(|h| foot(p + h.out_chord)).transpose()?;
+            let off = first.map(|h| foot(p + h.out_chord, budget)).transpose()?;
             fans.insert(v, Fan::new(surface, p, at, pole, off));
         }
         // Each half-edge's place in the fan at either end it has one: along its tangent and
@@ -4099,12 +4128,11 @@ impl Build<'_> {
                 let (Some(fan), Some(slot)) = (fans.get(&end), slot) else {
                     continue;
                 };
-                let tan = fan.place(foot(fan.point + dir * chord.length())?);
-                *slot = Some([tan, fan.place(foot(fan.point + chord)?)]);
+                let tan = fan.place(foot(fan.point + dir * chord.length(), budget)?);
+                *slot = Some([tan, fan.place(foot(fan.point + chord, budget)?)]);
             }
         }
         // The cycles.
-        let zone = self.doc.resolution().zone().mm();
         let plane = matches!(surface, Surface::Plane(_));
         // A plane's normal, the same everywhere: a line on the face then bounds the plane
         // through it square to the face ([`Build::lens_apart`]).
@@ -4181,9 +4209,11 @@ impl Build<'_> {
     /// their own end points stand apart by more than the zone across each one's direction at
     /// both vertices (across, not only along), each on one side of the other at both (about
     /// each vertex's normal), and
-    /// their curves are proved to share no point ([`Curve::proved_disjoint`]). Each then keeps
-    /// to that side of the other all along the lens, so the side their end points stand on at
-    /// either vertex is the side they lie on beyond it: one order at both ends. A merge that
+    /// their curves are proved farther apart than the edges' reach ([`Curve::proved_apart`]). Each
+    /// then keeps to that side of the other all along the lens, so the side their end points stand
+    /// on at either vertex is the side they lie on beyond it: one order at both ends. Curves that
+    /// only share no point keep no side: an edge lies off its face by up to its reach, and there
+    /// one passes over the other without meeting it. A merge that
     /// joined two curves apart by more than the zone at both ends leaves such a pair
     /// (`TvcMountC`'s face 60: a section `3e-5` to `4.3e-5` beside a NURBS edge between the
     /// edge's two vertices, its direction a hair across the edge's at one end and not at the
@@ -4286,13 +4316,16 @@ impl Build<'_> {
                         continue;
                     };
                     // A proof that fails otherwise proves nothing: no lens.
-                    let disjoint = match cp.proved_disjoint(*tp, cq, *tq, stop) {
+                    let held = |e| self.draft.edge(e).and_then(|e| recorded(e.accuracy()));
+                    let reach = self.ops.coincidence(held(p.edge), held(q.edge));
+                    let reach = Length::from_mm(reach);
+                    let apart = match cp.proved_apart(*tp, cq, *tq, reach, stop) {
                         Ok(d) => d,
                         Err(CurveError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
                         Err(CurveError::Stopped) => return Err(BooleanError::Cancelled),
                         Err(_) => false,
                     };
-                    if disjoint {
+                    if apart {
                         let (x, y) = (p.edge, q.edge);
                         out.insert(if x < y { [x, y] } else { [y, x] });
                     }
@@ -6206,7 +6239,9 @@ impl ChordFrame {
     }
 }
 
+mod creased;
 mod doubled;
+pub(crate) use doubled::near;
 mod ends_off;
 mod fitted_off;
 mod paired;

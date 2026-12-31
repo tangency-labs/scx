@@ -196,7 +196,7 @@ impl FaceRecord {
 
     /// A cache hit must fail at the same unit as a cold search, even
     /// when the remaining grant covers only part of the recorded work.
-    fn extent_within(
+    pub(crate) fn extent_within(
         &self,
         budget: &mut Budget,
         stop: &Stop,
@@ -343,6 +343,10 @@ impl UseGeom {
             ParamAxis::V => y,
         };
         let side = |s: i32| if above { s >= 0 } else { s <= 0 };
+        // The sign of a difference of two finite stored coordinates
+        // is exactly their order. Only computed coordinates such as
+        // affine evaluations or a weighted knot need expansions.
+        let ordered = |x: f64| if above { x >= knot } else { x <= knot };
         let near = |x: &Expansion| side(x.sub(&Expansion::of(knot)).sign());
         let (curve, over) = match self {
             Self::Point(p) => return Ok(near(&Expansion::of(along(p.x, p.y)))),
@@ -368,13 +372,14 @@ impl UseGeom {
                     } =>
             {
                 return match c.weighted_points().zip(c.weights()) {
-                    None => all_by(c.points(), charge, |p| {
-                        near(&Expansion::of(along(p[0], p[1])))
-                    }),
+                    None => all_by(c.points(), charge, |p| ordered(along(p[0], p[1]))),
                     Some((q, w)) => {
                         for (q, w) in q.chunks(READ_AT_ONCE).zip(w.chunks(READ_AT_ONCE)) {
                             charge(q.len() as u64)?;
                             if !q.iter().zip(w).all(|(q, w)| {
+                                if *w == 1.0 {
+                                    return ordered(along(q[0], q[1]));
+                                }
                                 let on = Expansion::of(knot).mul(&Expansion::of(*w));
                                 side(Expansion::of(along(q[0], q[1])).sub(&on).sign())
                             }) {
@@ -1037,7 +1042,7 @@ impl<S: Stage> Face<'_, S> {
         p: Point2,
         mut charge: impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Option<UvSide>, E> {
-        Boundary::of(self.rec).side_by(self.rec, p, &mut charge)
+        Boundary::of(self.rec).side_by(self.rec, p, None, &mut charge)
     }
 }
 
@@ -1064,7 +1069,7 @@ impl<'a, S: Stage> Face<'a, S> {
         cell: Extent2d,
         mut charge: impl FnMut(u64) -> Result<(), E>,
     ) -> Result<Option<UvSide>, E> {
-        Boundary::of(self.rec).side_cell_by(self.rec, cell, &mut charge)
+        Boundary::of(self.rec).side_cell_by(self.rec, cell, None, &mut charge)
     }
 
     /// [`Face::side_of_cell`] (and [`Face::contains_uv`]) for many cells and points, the
@@ -1099,6 +1104,36 @@ impl CellSides<'_> {
     /// asked near one stretch of the boundary halve the same pieces down the same ranges.
     pub fn side_of_point(&mut self, p: Point2) -> Option<UvSide> {
         Boundary::of(self.rec).side_kept(self.rec, p, Some(&mut self.kept))
+    }
+
+    /// [`CellSides::side_of`] for a caller that pays for it or may stop it: `charge` is told before each
+    /// step of the look what it comes to, and the answer is the same. An enclosure kept from an earlier
+    /// query is charged like a new one.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn side_of_by<E>(
+        &mut self,
+        cell: Extent2d,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        let kept = Some(&mut self.kept);
+        Boundary::of(self.rec).side_cell_by(self.rec, cell, kept, &mut charge)
+    }
+
+    /// [`CellSides::side_of_point`], paid for as [`CellSides::side_of_by`] is.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn side_of_point_by<E>(
+        &mut self,
+        p: Point2,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        let kept = Some(&mut self.kept);
+        Boundary::of(self.rec).side_by(self.rec, p, kept, &mut charge)
     }
 
     /// Whether these are the queries of `face` (the same face record).
@@ -1569,6 +1604,34 @@ mod tests {
         let geom = pcurve(crowded, Some(1.0));
         for (budget, stop) in [(u64::MAX, None), (1000, None), (u64::MAX, Some(2))] {
             assert_eq!(read(&geom, budget, stop), (Ok(false), 0, 0));
+        }
+    }
+
+    #[test]
+    fn a_trim_on_a_knot_and_one_float_to_either_side() {
+        for k in [1.25_f64, -3.5] {
+            for x in [k.next_down(), k, k.next_up()] {
+                for weights in [None, Some(vec![1.; 3])] {
+                    for axis in [ParamAxis::U, ParamAxis::V] {
+                        let points = [0., 0.5, 1.].map(|y| match axis {
+                            ParamAxis::U => [x, y],
+                            ParamAxis::V => [y, x],
+                        });
+                        let c = scx_nurbs::NurbsCurve::new(
+                            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+                            points.to_vec(),
+                            weights.clone(),
+                        )
+                        .unwrap();
+                        let geom = UseGeom::Pcurve {
+                            curve: Curve2::Nurbs(std::sync::Arc::new(c)),
+                            interval: Extent1d::new(0., 1.).unwrap(),
+                        };
+                        assert_eq!(geom.stays(axis, k, true), x >= k);
+                        assert_eq!(geom.stays(axis, k, false), x <= k);
+                    }
+                }
+            }
         }
     }
 

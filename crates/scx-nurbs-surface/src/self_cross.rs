@@ -3,12 +3,15 @@
 //!
 //! **The search** is by samples (`find`): a mesh of the surface, finer where it turns, and the
 //! pairs of its cells that cross. Blocks of cells are passed over where their boxes are apart, or
-//! where they lie side by side and all face one way. A crossing smaller than a cell of the mesh may
-//! be missed, so finding none is no claim that there is none. The mesh, the pairs of blocks read,
-//! the pairs tried and the pieces enclosed for them are all limited by constants; a surface that
-//! reaches a limit gets the same answer as one where nothing is found. One with too many spans for
-//! the mesh is known by its knots, before anything is read ([`NurbsSurface::crosses_itself_anywhere`]
-//! searches it on fewer lines). Everything else is charged to the
+//! where they lie side by side and all face one way. Such a pair may still meet round a turn, as the
+//! two ends of a flat ring cut open that is more than a full turn: only
+//! [`NurbsSurface::crosses_itself_anywhere`] looks for that, and passes over blocks side by side
+//! where no way along `u` in them is with or against one along `v`. A crossing smaller than a cell
+//! of the mesh may be missed, so finding none is no claim that there is none. The mesh, the pairs
+//! of blocks read, the pairs tried and the pieces enclosed for them are all limited by constants; a
+//! surface that reaches a limit gets the same answer as one where nothing is found. One with too
+//! many spans for the mesh is known by its knots, before anything is read
+//! ([`NurbsSurface::crosses_itself_anywhere`] searches it on fewer lines). Everything else is charged to the
 //! caller's budget as it is done, and running out of that is an error, as a stop is.
 //!
 //! **A crossing** is what is proved at a pair (`cross::proved`): one sheet passes through a patch
@@ -135,7 +138,8 @@ impl NurbsSurface<3> {
     /// [`NurbsSurface::crosses_itself`] over all of a surface of any number of spans: where it has
     /// too many for the mesh, the mesh begins with lines spread evenly over the domain, not one on
     /// each knot line, and is finer where the surface turns as ever. The mesh covers the domain, and
-    /// may have no line in a span.
+    /// may have no line in a span. It also finds a surface that comes back through itself round a turn
+    /// with all of it facing one way.
     ///
     /// # Errors
     ///
@@ -185,9 +189,8 @@ impl NurbsSurface<3> {
         };
         let mut best: Option<Crossing> = None;
         let mut proved = 0;
-        for pair in find::pairs(&sheet, work)? {
-            let [a, b] = pair.cells;
-            if let Some(found) = settled(cross::proved(&sheet, a, b, work))? {
+        for pair in find::pairs(&sheet, any, work)? {
+            if let Some(found) = settled(cross::proved(&sheet, pair.cells, pair.turned, work))? {
                 proved += 1;
                 if best.is_none_or(|b| b.by < found.by) {
                     best = Some(found);
@@ -214,39 +217,60 @@ mod tests {
     /// it before anything more is charged.
     #[test]
     fn a_stop_during_the_search_ends_it_there() {
+        let strip = |degree: usize, u: Vec<f64>, points: Vec<[f64; 3]>| {
+            NurbsSurface::new(
+                KnotVector::new(degree, u).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(points.len() / 2, 2, points).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
         // A flat strip that goes out, round and back through itself.
-        let points = [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [2.0, 3.0], [2.0, -2.0]]
+        let back = [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [2.0, 3.0], [2.0, -2.0]]
             .into_iter()
             .flat_map(|[x, z]| [[x, 0.0, z], [x, 1.0, z]])
             .collect();
-        let s = NurbsSurface::new(
-            KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
-            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-            Net::new(5, 2, points).unwrap(),
-            None,
-        )
-        .unwrap();
-        let run = |stopped_at: u64| {
-            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let mut work = Work {
-                budget: &mut budget,
-                stop: &stop,
-                steps: 0,
-                pieces: PIECES,
-                stopped_at,
+        // One that all faces up, its two ends through each other round a turn.
+        let round = [
+            [[-2.0, 0.0], [1.0, 1.0]],
+            [[-12.0, 20.0], [-8.0, 16.0]],
+            [[12.0, 20.0], [8.0, 16.0]],
+            [[2.0, 0.0], [-1.0, 1.0]],
+        ]
+        .into_iter()
+        .flat_map(|[[x, y], [far, up]]| [[x, y, 0.0], [far, up, 0.5]])
+        .collect();
+        let made = [
+            (
+                strip(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0], back),
+                false,
+            ),
+            (strip(3, [[0.0; 4], [1.0; 4]].concat(), round), true),
+        ];
+        for (s, any) in made {
+            let run = |stopped_at: u64| {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let mut work = Work {
+                    budget: &mut budget,
+                    stop: &stop,
+                    steps: 0,
+                    pieces: PIECES,
+                    stopped_at,
+                };
+                let found = s.searched(1.0e-5, any, &mut work);
+                (found, budget.used())
             };
-            let found = s.searched(1.0e-5, false, &mut work);
-            (found, budget.used())
-        };
-        let (found, used) = run(u64::MAX);
-        assert!(found.unwrap().is_some());
-        // The most charged at once is a line of the mesh.
-        let line = 4;
-        assert!(used > 20, "{used}");
-        for at in 0..used - line {
-            let (found, charged) = run(at);
-            assert_eq!(found, Err(NurbsSurfaceError::Stopped(Stopped)), "{at}");
-            assert!((at..at + line).contains(&charged), "{at}: {charged}");
+            let (found, used) = run(u64::MAX);
+            assert!(found.unwrap().is_some(), "{any}");
+            // The most charged at once is a line of the mesh.
+            let line = 4;
+            assert!(used > 20, "{any}: {used}");
+            for at in 0..used - line {
+                let (found, charged) = run(at);
+                assert_eq!(found, Err(NurbsSurfaceError::Stopped(Stopped)), "{at}");
+                assert!((at..at + line).contains(&charged), "{at}: {charged}");
+            }
         }
     }
 }

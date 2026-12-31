@@ -12,10 +12,10 @@ include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # scx-algo: the Bernstein forms of `bernstein_over` (CN3).
 [dependencies]
-scx-algo = { path = "../scx-algo", version = "=0.6.0" }
-scx-base = { path = "../scx-base", version = "=0.6.0" }
-scx-num = { path = "../scx-num", version = "=0.6.0" }
-scx-nurbs = { path = "../scx-nurbs", version = "=0.6.0" }
+scx-algo = { path = "../scx-algo", version = "=0.9.0" }
+scx-base = { path = "../scx-base", version = "=0.9.0" }
+scx-num = { path = "../scx-num", version = "=0.9.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.9.0" }
 
 # The exact references the unit tests check against (layers.txt [testkit]).
 [dev-dependencies]

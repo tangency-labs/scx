@@ -97,6 +97,7 @@ pub fn loft_connectors(
         within: 0.0,
         piecewise: false,
         uncapped: false,
+        again: false,
         rules: how.rules,
     };
     let zone = cx.doc.resolution().zone().mm();
@@ -191,7 +192,10 @@ pub(super) fn spots<'a>(
             let spot = |c: &Vec<SectionPoint>| {
                 let p = c.get(k).filter(|p| (0.0..=1.0).contains(&p.fraction))?;
                 let (piece, fraction) = if turned {
-                    (pieces.len().checked_sub(p.segment + 1)?, 1.0 - p.fraction)
+                    (
+                        pieces.len().checked_sub(1)?.checked_sub(p.segment)?,
+                        1.0 - p.fraction,
+                    )
                 } else {
                     (p.segment, p.fraction)
                 };

@@ -3,9 +3,12 @@
 //! [`Changes::join_all`], any number through a merge, [`Changes::of_operand`], a
 //! history's source (research 90 N6), and [`Changes::reunite`], two edits of one body.
 
-use super::then::{First, fate, free, unpaid};
+use std::collections::BTreeMap;
+
+use super::then::{First, fate, fate_by, free, unpaid};
 use super::{Changes, Coincidence, EntityChanges, Merge, Operand, Origin, Origins, Tracked};
 use crate::brep::Brep;
+use crate::content::{Pay, in_blocks};
 use crate::id::Entity;
 
 impl Changes {
@@ -107,58 +110,101 @@ impl Changes {
     /// An entity this edit removed and `other` kept comes back with a new id: it is in
     /// `removed`, and an origin of what it came back as ([`EntityChanges::kept`] gives it).
     #[must_use]
-    pub fn reunite(self, other: &Self, mut boolean: Self, body: &Brep) -> Self {
-        const OTHER: Operand = Operand::from_raw(1);
-        /// `k`'s coincidences from the other edit's result, as origins of what they lie on.
-        fn onto_lineage<I: Tracked>(k: &mut EntityChanges<I>) {
-            let to = fate(k);
-            let (theirs, rest): (Vec<_>, Vec<_>) = core::mem::take(&mut k.coincident)
-                .into_iter()
-                .partition(|c| c.operand == OTHER);
-            k.coincident = rest;
-            for c in theirs {
-                let Some(onto) = to.get(&c.onto).copied().unwrap_or(Some(c.onto)) else {
-                    continue;
-                };
-                let origin = Origin::Operand(OTHER, c.entity.into());
-                if let Ok(at) = k.created.binary_search_by(|(y, _)| y.cmp(&onto)) {
-                    if let Some((_, o)) = k.created.get_mut(at) {
-                        *o = Origins::normal(o.iter().copied().chain([origin]).collect());
-                    }
-                    continue;
-                }
-                match k.merged.binary_search_by(|m| m.survivor.cmp(&onto)) {
-                    Ok(at) => {
-                        if let Some(m) = k.merged.get_mut(at) {
-                            m.taken.push(origin);
-                        }
-                    }
-                    Err(at) => k.merged.insert(
-                        at,
-                        Merge {
-                            survivor: onto,
-                            absorbed: Vec::new(),
-                            taken: vec![origin],
-                        },
-                    ),
-                }
-            }
-        }
-        onto_lineage(&mut boolean.faces);
-        onto_lineage(&mut boolean.edges);
-        onto_lineage(&mut boolean.vertices);
-        let (one, two) = (First::of(&self), First::of(other));
-        unpaid(self.composed(
+    pub fn reunite(self, other: &Self, boolean: Self, body: &Brep) -> Self {
+        unpaid(self.reunite_shared(other, boolean, body, &mut free))
+    }
+
+    /// [`Changes::reunite`] for a caller with a budget and a stop: `pay` is told of each piece of the work
+    /// before it is done, as in [`Changes::then_by`].
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives; this history and `boolean` are used up then.
+    pub fn reunite_by<E>(
+        self,
+        other: &Self,
+        boolean: Self,
+        body: &Brep,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        self.reunite_shared(other, boolean, body, &mut pay)
+    }
+
+    fn reunite_shared<E>(
+        self,
+        other: &Self,
+        mut boolean: Self,
+        body: &Brep,
+        pay: &mut Pay<'_, E>,
+    ) -> Result<Self, E> {
+        onto_lineage(&mut boolean.faces, pay)?;
+        onto_lineage(&mut boolean.edges, pay)?;
+        onto_lineage(&mut boolean.vertices, pay)?;
+        let (one, two) = (First::of_by(&self, pay)?, First::of_by(other, pay)?);
+        self.composed(
             boolean,
             body,
             &|o, pay| match o {
-                Origin::Operand(OTHER, e) => Ok(two.own(e)),
+                Origin::Operand(OTHER, e) => two.own_by(e, pay),
                 o => one.resolve(o, &|k| k, pay),
             },
             &|k| k,
-            &mut free,
-        ))
+            pay,
+        )
     }
+}
+
+/// The operand of [`Changes::reunite`]'s Boolean that is the other edit's result.
+const OTHER: Operand = Operand::from_raw(1);
+
+/// `k`'s coincidences from the other edit's result, as origins of what they lie on, each entry and each list
+/// it is added to paid for before it is read.
+fn onto_lineage<I: Tracked, E>(k: &mut EntityChanges<I>, pay: &mut Pay<'_, E>) -> Result<(), E> {
+    if k.coincident.is_empty() {
+        return Ok(());
+    }
+    let to = fate_by(k, pay)?;
+    in_blocks(k.coincident.len(), pay)?;
+    let (theirs, rest): (Vec<_>, Vec<_>) = core::mem::take(&mut k.coincident)
+        .into_iter()
+        .partition(|c| c.operand == OTHER);
+    k.coincident = rest;
+    // what comes onto each, so that a list is copied once however many do
+    let mut onto: BTreeMap<I, Vec<Origin>> = BTreeMap::new();
+    for c in theirs {
+        pay(1)?;
+        if let Some(y) = to.get(&c.onto).copied().unwrap_or(Some(c.onto)) {
+            let origin = Origin::Operand(OTHER, c.entity.into());
+            onto.entry(y).or_default().push(origin);
+        }
+    }
+    let mut new: Vec<Merge<I>> = Vec::new();
+    for (y, taken) in onto {
+        pay(1)?;
+        if let Ok(at) = k.created.binary_search_by(|(x, _)| x.cmp(&y)) {
+            if let Some((_, o)) = k.created.get_mut(at) {
+                in_blocks(o.as_slice().len() + taken.len(), pay)?;
+                *o = Origins::normal(o.iter().copied().chain(taken).collect());
+            }
+        } else if let Ok(at) = k.merged.binary_search_by(|m| m.survivor.cmp(&y)) {
+            in_blocks(taken.len(), pay)?;
+            if let Some(m) = k.merged.get_mut(at) {
+                m.taken.extend(taken);
+            }
+        } else {
+            new.push(Merge {
+                survivor: y,
+                absorbed: Vec::new(),
+                taken,
+            });
+        }
+    }
+    if !new.is_empty() {
+        in_blocks(k.merged.len() + new.len(), pay)?;
+        k.merged.extend(new);
+        k.merged.sort_by_key(|m| m.survivor);
+    }
+    Ok(())
 }
 
 /// `boolean`'s origins in its tools (operands 1 to `tools`) read through `through`, and its

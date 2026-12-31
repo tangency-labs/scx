@@ -449,6 +449,21 @@ impl Wall {
     }
 }
 
+/// `n` as an extrusion proved within `res`, each way it is one, with its profile's period.
+fn ways(n: &NurbsSurface<3>, res: f64) -> Vec<(Swept, Option<f64>)> {
+    let axes = [(ParamAxis::U, ParamAxis::V), (ParamAxis::V, ParamAxis::U)];
+    axes.into_iter()
+        .filter(|&(axis, _)| n.period(axis).is_none())
+        .filter_map(|(axis, across)| Some((Swept::along(n, axis, res)?, n.period(across))))
+        .collect()
+}
+
+/// The most poles of a profile [`pair`] reads `n` by; `None` where it is no extrusion.
+pub(in super::super) fn profile_poles(n: &NurbsSurface<3>, res: f64) -> Option<usize> {
+    let poles = |(s, _): &(Swept, Option<f64>)| s.profile.points().len();
+    ways(n, res).iter().map(poles).max()
+}
+
 /// The two nets' meeting (module docs), `None` where the pair falls through.
 pub(in super::super) fn pair(
     a: &NurbsSurface<3>,
@@ -458,16 +473,9 @@ pub(in super::super) fn pair(
     tol: f64,
     res: f64,
 ) -> Option<Intersection> {
-    let ways = |n: &NurbsSurface<3>| -> Vec<(Swept, Option<f64>)> {
-        let axes = [(ParamAxis::U, ParamAxis::V), (ParamAxis::V, ParamAxis::U)];
-        axes.into_iter()
-            .filter(|&(axis, _)| n.period(axis).is_none())
-            .filter_map(|(axis, across)| Some((Swept::along(n, axis, res)?, n.period(across))))
-            .collect()
-    };
-    let (first, mut second) = (ways(a), Vec::new());
+    let (first, mut second) = (ways(a, res), Vec::new());
     if !first.is_empty() {
-        second = ways(b);
+        second = ways(b, res);
     }
     // a flat net may be swept along either axis
     let (x, y) = first.iter().find_map(|x| {

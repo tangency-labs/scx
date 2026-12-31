@@ -18,6 +18,7 @@ use super::drawn::{DrawnCause, Piece};
 use super::mesh::MeshCause;
 use super::nets::{NetPlace, NewItem, Unnamed};
 use super::scan::ScanCause;
+use crate::composite::UnreadKind;
 use crate::pmi::{Contradiction, Item, On, Record, ToleranceKind, Unit};
 
 /// A curve or surface kind that has no form in the file.
@@ -604,21 +605,26 @@ impl std::error::Error for AttributeCause {}
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum CompositeCause {
-    /// The no-splice area does not name exactly one shape of a ply that is written. Its ply may
-    /// have been left out with its table, which is then listed too.
-    NoSplicePly {
-        /// The area.
-        area: usize,
+    /// The instruction does not name exactly one shape of a ply that is written. Its ply may have
+    /// been left out with its table, which is then listed too.
+    InstructionPly {
+        /// The instruction.
+        instruction: usize,
     },
-    /// The no-splice area has no writable outline.
-    NoSpliceOutline {
-        /// The area.
-        area: usize,
+    /// The instruction for an area has no writable outline, or that for a line no writable curve.
+    InstructionOutline {
+        /// The instruction.
+        instruction: usize,
     },
-    /// The no-splice area has no writable frame.
-    NoSpliceFrame {
-        /// The area.
-        area: usize,
+    /// The instruction for an area has no writable frame.
+    InstructionFrame {
+        /// The instruction.
+        instruction: usize,
+    },
+    /// The instruction for a point has no writable point.
+    InstructionPoint {
+        /// The instruction.
+        instruction: usize,
     },
     /// The edition of AP242 asked for does not hold layers as the practice has them
     /// ([`EditionChoice::Named`](super::EditionChoice::Named)).
@@ -733,9 +739,10 @@ impl CompositeCause {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
-            Self::NoSplicePly { .. } => crate::composite::UnreadKind::NoSplicePly.name(),
-            Self::NoSpliceOutline { .. } => crate::composite::UnreadKind::NoSpliceOutline.name(),
-            Self::NoSpliceFrame { .. } => crate::composite::UnreadKind::NoSpliceFrame.name(),
+            Self::InstructionPly { .. } => UnreadKind::InstructionPly.name(),
+            Self::InstructionOutline { .. } => UnreadKind::InstructionOutline.name(),
+            Self::InstructionFrame { .. } => UnreadKind::InstructionFrame.name(),
+            Self::InstructionPoint { .. } => UnreadKind::InstructionPoint.name(),
             Self::Edition { .. } => "step_composite_edition",
             Self::BadReference { .. } => "step_composite_bad_reference",
             Self::BadTable { .. } => "step_composite_bad_table",
@@ -761,15 +768,21 @@ impl fmt::Display for CompositeCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Edition { first } => write!(f, "it needs edition {} of AP242", first.number()),
-            Self::NoSplicePly { area } => write!(
+            Self::InstructionPly { instruction } => write!(
                 f,
-                "no-splice area {area} does not name one shape of one ply in the file"
+                "instruction {instruction} does not name one shape of one ply in the file"
             ),
-            Self::NoSpliceOutline { area } => {
-                write!(f, "no-splice area {area} has no writable outline")
+            Self::InstructionOutline { instruction } => {
+                write!(
+                    f,
+                    "instruction {instruction} has no writable outline or curve"
+                )
             }
-            Self::NoSpliceFrame { area } => {
-                write!(f, "no-splice area {area} has no writable frame")
+            Self::InstructionFrame { instruction } => {
+                write!(f, "instruction {instruction} has no writable frame")
+            }
+            Self::InstructionPoint { instruction } => {
+                write!(f, "instruction {instruction} has no writable point")
             }
             Self::LaminateLeftOut { table } => {
                 write!(f, "table {table}, of a laminate in it, was left out")
@@ -1224,6 +1237,15 @@ pub enum WriteError {
         /// Why.
         cause: ScanCause,
     },
+    /// A scan of several clouds, one of which does not write.
+    ScanCloud {
+        /// The scan, as in [`Self::Scan`].
+        scan: usize,
+        /// The cloud, by its index in [its other clouds](crate::write::Scan::more_clouds).
+        cloud: usize,
+        /// Why.
+        cause: ScanCause,
+    },
     /// A mesh ([`WriteOptions::meshes`](crate::write::WriteOptions::meshes)) that does not
     /// write; nothing of the file is written.
     Mesh {
@@ -1368,7 +1390,7 @@ impl WriteError {
             Self::Exchange(e) | Self::Construction { error: e, .. } => e.kind(),
             Self::Mesh { cause, .. } => cause.kind(),
             Self::Cubic(cause) => cause.kind(),
-            Self::Scan { cause, .. } => cause.kind(),
+            Self::Scan { cause, .. } | Self::ScanCloud { cause, .. } => cause.kind(),
             Self::Cancelled => ErrorKind::Cancelled,
         }
     }
@@ -1393,7 +1415,7 @@ impl WriteError {
             Self::Exchange(e) => e.name(),
             Self::Mesh { cause, .. } => cause.name(),
             Self::Cubic(cause) => cause.name(),
-            Self::Scan { cause, .. } => cause.name(),
+            Self::Scan { cause, .. } | Self::ScanCloud { cause, .. } => cause.name(),
             Self::Attribute { cause, .. } => cause.name(),
             Self::Cancelled => "step_write_cancelled",
             Self::Pmi { cause, .. } => cause.name(),
@@ -1528,6 +1550,9 @@ impl fmt::Display for WriteError {
             Self::Exchange(_) => f.write_str("the exchange structure refused an instance"),
             Self::Cubic(_) => f.write_str("the cubic face does not write"),
             Self::Scan { scan, .. } => write!(f, "scan {scan} does not write"),
+            Self::ScanCloud { scan, cloud, .. } => {
+                write!(f, "other cloud {cloud} of scan {scan} does not write")
+            }
             Self::Mesh { mesh, .. } => write!(f, "mesh {mesh} does not write"),
             Self::Attribute { part, name, .. } => {
                 write!(f, "attribute `{name}` of part {part} does not write")
@@ -1580,7 +1605,7 @@ impl std::error::Error for WriteError {
             Self::Pmi { cause, .. } => Some(cause),
             Self::Mesh { cause, .. } => Some(cause),
             Self::Cubic(cause) => Some(cause),
-            Self::Scan { cause, .. } => Some(cause),
+            Self::Scan { cause, .. } | Self::ScanCloud { cause, .. } => Some(cause),
             Self::Id { cause, .. } => Some(cause),
             Self::Net { cause, .. } => Some(cause),
             Self::Composite { cause } => Some(cause),
@@ -1686,9 +1711,10 @@ impl scx_brep::Located for CompositeCause {
             Self::Body { cause, .. } => cause.loci(),
             Self::Edition { .. }
             | Self::BadReference { .. }
-            | Self::NoSplicePly { .. }
-            | Self::NoSpliceOutline { .. }
-            | Self::NoSpliceFrame { .. }
+            | Self::InstructionPly { .. }
+            | Self::InstructionOutline { .. }
+            | Self::InstructionFrame { .. }
+            | Self::InstructionPoint { .. }
             | Self::BadTable { .. }
             | Self::Mismatch { .. }
             | Self::Zone { .. }
@@ -1758,6 +1784,7 @@ impl scx_brep::Located for WriteError {
             | Self::ConstructionLimit { .. }
             | Self::Cubic(_)
             | Self::Scan { .. }
+            | Self::ScanCloud { .. }
             | Self::OccurrenceStyle { .. }
             | Self::BadReference { .. }
             | Self::ChildDensity { .. }

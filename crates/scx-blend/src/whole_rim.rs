@@ -1148,19 +1148,50 @@ pub(crate) fn ring(
     if !carried {
         return Err(found.refuse(KeepError::Loose));
     }
-    // what the body left out before is on the post's list: the join adds its operands' lists
-    let mut rest = rest.edit();
-    rest.retain_removed(|_| false);
-    let (rest, _) = rest
-        .finish(cx.doc)
-        .map_err(crate::pole_fault::unfinished(cx.doc.resolution()))?;
+    // the lists are read on the step's budget, and what follows runs on what that left
+    let mut budget = cx.budget();
+    let parts = body.removed_once(
+        [post, rest],
+        cx.doc,
+        &mut |n| crate::touch_strip::pay(n, &mut budget, cx.stop),
+        |e| crate::pole_fault::unfinished(cx.doc.resolution())(e),
+    );
+    let spent = budget.used();
+    cx.scratch.note_charged(spent);
+    let made = parts.and_then(|parts| {
+        cx.metered(&mut budget, |cx| {
+            ring_beside(&parts, apart, asks, found, opts, cx)
+        })
+    });
+    if made.is_err() {
+        cx.scratch.note_unreported(spent);
+    }
+    let mut made = made?;
+    made.done.report.work = made.done.report.work.saturating_add(spent);
+    Ok(made)
+}
+
+/// [`ring`] of the picked post's part, which `apart` leads to from the body, with the part of the
+/// others joined to it.
+///
+/// # Errors
+///
+/// Those of [`ring_alone`], and [`InsertError::WholeRim`] where the others are not joined back.
+fn ring_beside(
+    [post, rest]: &[Brep; 2],
+    apart: Changes,
+    asks: &[BlendAsk],
+    found: &WholeRim,
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let Blended {
         done,
         mut made,
         mut corners,
         ends: _,
-    } = ring_alone(&post, asks, found, opts, cx)?;
-    let joined = boolean(&done.body, &rest, BooleanOp::Union, cx)
+    } = ring_alone(post, asks, found, opts, cx)?;
+    let joined = boolean(&done.body, rest, BooleanOp::Union, cx)
         .map_err(|e| found.refuse(KeepError::Boolean(e)))?;
     let work = done.report.work + joined.report.work;
     // the join's changes of the post alone: a face of the others is no piece of a made one
@@ -1303,6 +1334,7 @@ fn ring_alone(
         let edge = *stands_for.first().ok_or(InsertError::Full)?;
         for (face, blend) in band.into_iter().filter_map(|f| Some((f, blend.clone()?))) {
             made.push(MadeFace {
+                wedge: None,
                 face,
                 edge,
                 chain,

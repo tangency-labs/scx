@@ -13,8 +13,12 @@
 //! along it, asked one constant size, ends alone on one plane the part's pocket goes on past, and an edge of
 //! that face where it goes on, not one at the vertex, crosses the section strictly between its feet; or a
 //! foot passes the end of the end face along its side and the side goes on: there the other piece was
-//! blended first and wider, and the ordinary end has no face to stop that foot on. A convex edge's end is
-//! the ordinary blend's, which runs past such a face by the end's plane.
+//! blended first and wider, and the ordinary end has no face to stop that foot on. The face past that edge
+//! then runs along the pick over its whole surface, as the other piece's blend does ([`Onto::read`]). One on
+//! the end's own plane is more of the end, and its edges are asked in turn. One that stands across, or is no
+//! plane or cylinder, may be the end wall going on past a bend, on which the blend ends too, and not on the
+//! plane carried on: such an end is the ordinary blend's (row `PF12871`). A convex edge's end is the ordinary
+//! blend's, which runs past such a face by the end's plane.
 //!
 //! **How it is built** ([`super::beside_openings`]): a block standing on the plane is joined to the part,
 //! which makes the end face whole about the section; the blend ends on it; what the block gave is cut away.
@@ -396,13 +400,11 @@ fn end(
     // that runs back along the pick, over whose end the blend runs: the ordinary blend's
     let mut past = Vec::with_capacity(rim.len());
     for x in rim {
-        match character(body, x.id(), size.1, budget, cx.stop) {
-            Ok(Character::Sharp(b)) if b == bend => {}
-            Err(e) if stops(e.kind()) => return Err(InsertError::Plan(e)),
-            Ok(_) | Err(_) => past.push(x),
+        if goes_on(body, x, (size.1, bend), budget, cx)? {
+            past.push(x);
         }
     }
-    let rim = past;
+    let mut rim = past;
     if rim.is_empty() {
         return Ok(Read::Whole);
     }
@@ -420,7 +422,25 @@ fn end(
         return Ok(Read::Unread);
     };
     let mut crossed = false;
-    for x in rim {
+    let on_past = Onto {
+        onward,
+        normal,
+        reach,
+        fine,
+    };
+    // the end face and the pieces found to carry its plane on, whose own edges are then asked too
+    let (mut level, mut asked) = (BTreeSet::new(), BTreeSet::new());
+    for f in walls {
+        pay(1, budget, cx)?;
+        level.insert(*f);
+    }
+    let mut next = 0;
+    while let Some(&x) = rim.get(next) {
+        next += 1;
+        pay(1, budget, cx)?;
+        if !asked.insert(x.id()) {
+            continue;
+        }
         let EdgeShape::Curve { curve, interval } = x.shape() else {
             continue;
         };
@@ -431,14 +451,42 @@ fn end(
             Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
             Err(_) => return Ok(Read::Unread),
         };
-        crossed |= hits.iter().any(|h| match h {
-            CurveSurfaceHit::Point { point, .. } => cut.between_feet(*point, fine),
-            CurveSurfaceHit::Overlap { .. } => false,
+        let within = hits.iter().find_map(|h| match h {
+            CurveSurfaceHit::Point { point, .. } => {
+                cut.between_feet(*point, fine).then_some(*point)
+            }
+            CurveSurfaceHit::Overlap { .. } => None,
         });
+        let Some(within) = within else {
+            continue;
+        };
+        for f in x.fins().map(|u| u.face) {
+            pay(1, budget, cx)?;
+            if level.contains(&f) {
+                continue;
+            }
+            match on_past.read(body, f, within, forms, budget, cx)? {
+                Past::Along => crossed = true,
+                Past::Across => return Ok(Read::Unread),
+                Past::Level => {
+                    level.insert(f);
+                    let uses = body.face(f).into_iter().flat_map(Face::loops);
+                    for x in uses.flat_map(scx_brep::Loop::uses).map(scx_brep::Use::edge) {
+                        passed.by(1 + box_reads(x), budget, cx)?;
+                        let bx = x.curve_box();
+                        if !x.ends().contains(&v)
+                            && bx.is_none_or(|b| b.min_distance_squared(&hull) <= fine * fine)
+                            && goes_on(body, x, (size.1, bend), budget, cx)?
+                        {
+                            rim.push(x);
+                        }
+                    }
+                }
+            }
+        }
     }
     if !crossed {
-        let at = (v, faces, walls);
-        crossed = passes(body, at, &cut, across, (normal, fine), budget, cx)?;
+        crossed = passes(body, (v, faces, level), &cut, &on_past, forms, budget, cx)?;
     }
     if !crossed {
         return Ok(Read::Unread);
@@ -471,51 +519,180 @@ fn end(
     })))
 }
 
-/// Whether a foot of the section on the end face's plane lies past the end of the end face's own straight
-/// edge along that side, and on the side still: it goes on past the plane there, where the piece of the
-/// corner over the step was blended wider than this one is.
-fn passes(
+/// Whether the pocket may go on past the edge `x` of an end face: not where the edge bends as the pick
+/// does, under a wall that runs back along it.
+fn goes_on(
     body: &Brep,
-    (v, faces, walls): (VertexId, [FaceId; 2], &[FaceId]),
-    cut: &Cut,
-    across: f64,
-    (normal, fine): (Vec3, f64),
+    x: Edge<'_>,
+    (size, bend): (f64, Bend),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let mut end_faces = BTreeSet::new();
-    for f in walls {
-        pay(1, budget, cx)?;
-        end_faces.insert(*f);
+    match character(body, x.id(), size, budget, cx.stop) {
+        Ok(Character::Sharp(b)) if b == bend => Ok(false),
+        Err(e) if stops(e.kind()) => Err(InsertError::Plan(e)),
+        Ok(_) | Err(_) => Ok(true),
     }
-    for (side, foot) in faces.into_iter().zip(cut.feet) {
-        let on = cut.at + foot - cut.onward * (foot.dot(normal) / across);
-        for x in body.vertex(v).into_iter().flat_map(Vertex::edges) {
-            pay(1 + x.fins().len() as u64, budget, cx)?;
-            let EdgeShape::Curve { curve, interval } = x.shape() else {
-                continue;
-            };
-            if !x.fins().any(|u| u.face == side)
-                || !x.fins().any(|u| end_faces.contains(&u.face))
-                || line_of(curve, *interval, budget, cx)?.is_none()
+}
+
+/// How a face past an edge of the end face lies to the end.
+enum Past {
+    /// Along the pick, as the blend of the other piece of a stepped corner: the end is a step's.
+    Along,
+    /// On the end's own plane: a further piece of the end, which says nothing of what lies past it.
+    Level,
+    /// Neither, or not read: a wall that goes on past a bend.
+    Across,
+}
+
+/// The end a face past it is held against: the picked edge's direction, the plane's normal, the section's
+/// reach, and the length within which two places are one.
+struct Onto {
+    onward: Vec3,
+    normal: Vec3,
+    reach: f64,
+    fine: f64,
+}
+
+impl Onto {
+    /// How the face `f` lies, which leaves the end at `at`. Read from the kind of its whole surface, never
+    /// from its normal at one point: a cylinder tangent to the end's plane has that plane's normal at the
+    /// edge and leaves it further on. So a plane that holds the pick's direction, or a cylinder about it,
+    /// is along; a plane that is the end's is level; each to within `fine` over the reach.
+    fn read(
+        &self,
+        body: &Brep,
+        f: FaceId,
+        at: Point3,
+        forms: &mut Forms,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Past, InsertError> {
+        pay(1, budget, cx)?;
+        let held = |off: f64| off * self.reach <= self.fine;
+        Ok(match forms.quadric(body, f, budget, cx)? {
+            Some(Quadric::Plane { origin, normal }) => {
+                if held(normal.dot(self.onward).abs()) {
+                    Past::Along
+                } else if held(normal.cross(self.normal).length())
+                    && (at - origin).dot(normal).abs() <= self.fine
+                {
+                    Past::Level
+                } else {
+                    Past::Across
+                }
+            }
+            Some(Quadric::Cone { axis, tan, .. })
+                if held(axis.cross(self.onward).length() + tan.abs()) =>
             {
-                continue;
+                Past::Along
             }
-            let far = x.ends().into_iter().find(|w| *w != v);
-            let Some(far) = far.and_then(|w| body.vertex(w)) else {
-                continue;
-            };
-            if on.distance(cut.at) <= far.point().distance(cut.at) + fine {
-                continue;
+            _ => Past::Across,
+        })
+    }
+}
+
+/// Whether a foot of the section on the end face's plane lies past the end of the end face's own straight
+/// edge along that side, and on the side still: it goes on past the plane there, where the piece of the
+/// corner over the step was blended wider than this one is. At least one face past that end runs along the
+/// pick, and none stands across ([`Onto::read`]). Where a further piece of the end's plane begins there, its
+/// own edge along the side is asked next. `level` is the end face and such pieces found before.
+fn passes(
+    body: &Brep,
+    (v, faces, mut level): (VertexId, [FaceId; 2], BTreeSet<FaceId>),
+    cut: &Cut,
+    past: &Onto,
+    forms: &mut Forms,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let across = past.normal.dot(past.onward);
+    for (side, foot) in faces.into_iter().zip(cut.feet) {
+        let on = cut.at + foot - cut.onward * (foot.dot(past.normal) / across);
+        let (mut from, mut seen) = (v, BTreeSet::from([v]));
+        while let Some(far) = beyond(
+            body,
+            (from, side),
+            &level,
+            (cut.at, on, past.fine),
+            budget,
+            cx,
+        )? {
+            // the side ends before the foot, or its edges come round
+            if !seen.insert(far.id()) || !holds(body, side, on, budget, cx)? {
+                break;
             }
-            match scx_bodyq::face_contains_paid(body, side, on, budget, cx.stop) {
-                Ok(true) => return Ok(true),
-                Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-                Ok(false) | Err(_) => {}
+            let (mut along, mut more) = (false, false);
+            for f in far.edges().flat_map(Edge::fins).map(|u| u.face) {
+                pay(1, budget, cx)?;
+                if f == side || level.contains(&f) {
+                    continue;
+                }
+                match past.read(body, f, far.point(), forms, budget, cx)? {
+                    Past::Along => along = true,
+                    Past::Level => more = level.insert(f) || more,
+                    Past::Across => return Ok(false),
+                }
             }
+            if along {
+                return Ok(true);
+            }
+            if !more {
+                break;
+            }
+            from = far.id();
         }
     }
     Ok(false)
+}
+
+/// The far end of the straight edge at `from` between the face `side` and one of `level`, where the point
+/// `on` lies past it, farther from `at`.
+fn beyond<'b>(
+    body: &'b Brep,
+    (from, side): (VertexId, FaceId),
+    level: &BTreeSet<FaceId>,
+    (at, on, fine): (Point3, Point3, f64),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vertex<'b>>, InsertError> {
+    let here = body.vertex(from).map(|w| w.point().distance(at));
+    for x in body.vertex(from).into_iter().flat_map(Vertex::edges) {
+        pay(1 + x.fins().len() as u64, budget, cx)?;
+        let EdgeShape::Curve { curve, interval } = x.shape() else {
+            continue;
+        };
+        if !x.fins().any(|u| u.face == side)
+            || !x.fins().any(|u| level.contains(&u.face))
+            || line_of(curve, *interval, budget, cx)?.is_none()
+        {
+            continue;
+        }
+        let far = x.ends().into_iter().find(|w| *w != from);
+        let Some(far) = far.and_then(|w| body.vertex(w)) else {
+            continue;
+        };
+        let out = far.point().distance(at);
+        if here.is_some_and(|h| out > h) && on.distance(at) > out + fine {
+            return Ok(Some(far));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the face `side` holds the point `on`; a point not told is not held.
+fn holds(
+    body: &Brep,
+    side: FaceId,
+    on: Point3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    match scx_bodyq::face_contains_paid(body, side, on, budget, cx.stop) {
+        Ok(held) => Ok(held),
+        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
+        Err(_) => Ok(false),
+    }
 }
 
 /// The blend's face carried on, and where on it the blend lies.

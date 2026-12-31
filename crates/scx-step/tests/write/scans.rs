@@ -7,7 +7,8 @@ use scx_p21::protocol::{
 };
 use scx_step::tessellated::{Counted, MeshKind, TessellatedError};
 use scx_step::write::{
-    Element, FileNames, Need, Scan, ScanCause, ScanChannel, Scanner, plan, plan_files, write_files,
+    Cloud, Element, FileNames, Need, Scan, ScanCause, ScanChannel, Scanner, plan, plan_files,
+    write_files,
 };
 
 use super::*;
@@ -1000,4 +1001,277 @@ fn edition_one_reports_the_whole_measured_scan_or_refuses_it() {
     ] {
         assert_eq!(err, WriteError::Scan { scan: 0, cause });
     }
+}
+
+/// One acquisition of the devices 7 and 8 in two clouds, the second with every channel.
+const HALL: &str = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\n\
+FILE_NAME('','',(''),(''),'','','');\n\
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 3 1 4 }'));\n\
+ENDSEC;\nDATA;\n\
+#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+#2=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#1))\
+REPRESENTATION_CONTEXT('',''));\n\
+#10=SCAN_DATA_SHAPE_REPRESENTATION('',(#20),#2);\n\
+#20=SCAN_3D_MODEL('hall',(#30,#40),(#50,#51));\n\
+#30=SCANNER_BASIC_PROPERTIES('left','device 7',#31,0.125);\n\
+#31=AXIS2_PLACEMENT_3D('',#32,#33,#34);\n\
+#32=CARTESIAN_POINT('',(1.,2.,3.));\n\
+#33=DIRECTION('',(1.,0.,0.));\n\
+#34=DIRECTION('',(0.,0.,1.));\n\
+#40=SCANNER_BASIC_PROPERTIES('right','device 8',#41,$);\n\
+#41=AXIS2_PLACEMENT_3D('',#42,$,$);\n\
+#42=CARTESIAN_POINT('',(-4.,0.,9.));\n\
+#50=POINT_CLOUD_DATASET('near',((0.,0.,0.),(3.,0.,0.),(0.,4.,0.)));\n\
+#51=(GEOMETRIC_REPRESENTATION_ITEM()POINT_CLOUD_DATASET(((7.,8.,9.),(-1.,0.5,2.)))\
+POINT_CLOUD_DATASET_WITH_COLOURS(((0,0,0),(255,7,3)))\
+POINT_CLOUD_DATASET_WITH_INTENSITIES((0.25,-2.))\
+POINT_CLOUD_DATASET_WITH_NORMALS(((0.,0.,1.),(0.,1.,0.)))\
+REPRESENTATION_ITEM('far')SCANNED_DATA_ITEM());\n\
+ENDSEC;\nEND-ISO-10303-21;\n";
+
+/// What the reader gives of a scan: its devices, and each cloud's samples and channels.
+type Read = (
+    Vec<(String, String, [f64; 3], Vec3, Vec3, Option<f64>)>,
+    Vec<(Vec<Point3>, Vec<Vec3>, Vec<[u8; 3]>, Vec<f64>)>,
+);
+
+/// The only scan of `text`, and that its file has one, of `devices` and `clouds`.
+fn only_scan(text: &str, devices: usize, clouds: usize) -> Read {
+    let ex = parse(text).unwrap().exchange;
+    let count = |kind| ex.instances().filter(|(_, e)| e.has(kind)).count();
+    assert_eq!(count("SCAN_3D_MODEL"), 1);
+    assert_eq!(count("SCANNER_BASIC_PROPERTIES"), devices);
+    assert_eq!(count("POINT_CLOUD_DATASET"), clouds);
+    let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+    let [scan] = &imp.meshes[..] else {
+        panic!("{:?}", imp.meshes)
+    };
+    assert_eq!((scan.name.as_str(), &scan.kind), ("hall", &MeshKind::Scan));
+    let mesh = scan.mesh.as_ref().unwrap();
+    let scanners = scan.scanners.iter().map(|d| {
+        let at = &d.location;
+        (
+            d.name.clone(),
+            d.identification.clone(),
+            at.origin().to_array(),
+            *at.z(),
+            *at.x(),
+            d.uncertainty,
+        )
+    });
+    let samples = mesh.points.iter().map(|c| {
+        assert_eq!(c.within, scan.entity);
+        (
+            c.points
+                .iter()
+                .map(|&i| mesh.positions[i as usize])
+                .collect(),
+            c.normals.clone(),
+            c.colours.clone(),
+            c.intensities.clone(),
+        )
+    });
+    (scanners.collect(), samples.collect())
+}
+
+/// [`HALL`] as it is read, to be written in `part`.
+fn hall(part: usize) -> Scan {
+    fn given<T>(list: Vec<T>) -> Option<Vec<T>> {
+        (!list.is_empty()).then_some(list)
+    }
+    let (devices, clouds) = only_scan(HALL, 2, 2);
+    let mut devices = devices.into_iter().map(|(name, id, o, z, x, u)| {
+        let mut device = Scanner::new(name, id, frame(o, z.to_array(), x.to_array()));
+        device.uncertainty = u;
+        device
+    });
+    let [(near, ..), (far, normals, colours, intensities)] = clouds.try_into().unwrap();
+    let mut scan = Scan::new("hall", part, near);
+    scan.scanner = devices.next();
+    scan.more_scanners = devices.collect();
+    let mut cloud = Cloud::new("far", far);
+    cloud.normals = given(normals);
+    cloud.colours = given(colours);
+    cloud.intensities = given(intensities);
+    scan.more_clouds = vec![cloud];
+    scan
+}
+
+/// Issue 932: read, written and read again, a scan has the same two devices and the same two
+/// clouds and is still one scan, beside a solid and alone, in one file and in several.
+#[test]
+fn a_scan_of_two_devices_and_two_clouds_comes_back_whole() {
+    let given = only_scan(HALL, 2, 2);
+    let ids: Vec<_> = given.0.iter().map(|d| d.1.as_str()).collect();
+    assert_eq!(ids, ["device 7", "device 8"]);
+    assert_eq!(given.0[0].2, [1., 2., 3.]);
+    assert_eq!(given.0[1].2, [-4., 0., 9.]);
+    assert_eq!((given.0[0].5, given.0[1].5), (Some(0.125), None));
+    assert_eq!(given.1[0].0, points());
+    assert!(given.1[0].1.is_empty() && given.1[0].2.is_empty() && given.1[0].3.is_empty());
+    assert_eq!(given.1[1].1, [Vec3::Z, Vec3::Y]);
+    assert_eq!(given.1[1].2, [[0, 0, 0], [255, 7, 3]]);
+    assert_eq!(given.1[1].3, [0.25, -2.]);
+
+    let body = block([0.; 3], [2., 3., 5.]);
+    let turned = frame([30., 0., 0.], [0., 0., 1.], [0., 1., 0.]);
+    // Three points, and two with three channels.
+    let entries = 3 + 2 * 4;
+    for edition in [Second, Third, Fourth] {
+        let parts = assembly(&body, &[at([20., 0., 0.]), turned]);
+        let opts = WriteOptions::default()
+            .with_scans([hall(1)], entries)
+            .in_edition(edition);
+        let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        assert!(w.omitted.is_empty());
+        let [(0, item)] = w.scans[..] else {
+            panic!("{:?}", w.scans)
+        };
+        let text = w.into_parts().0.text;
+        assert_eq!(only_scan(&text, 2, 2), given, "{edition:?}");
+        let ex = parse(&text).unwrap().exchange;
+        assert!(get(&ex, item).has("SCAN_3D_MODEL"));
+        // The names of the clouds, in their order.
+        let clouds = get(&ex, item).params()[2].as_list().unwrap();
+        let names: Vec<_> = clouds
+            .iter()
+            .map(|p| {
+                let e = get(&ex, rid(p));
+                let named = e
+                    .record("REPRESENTATION_ITEM")
+                    .unwrap_or_else(|| e.params());
+                named[0].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(names, ["hall", "far"]);
+        let (_, imp) = read_back(&text);
+        only_box(&imp);
+        let placed = imp.read.products.placements_of_mesh(item).count();
+        assert_eq!(placed, 2);
+
+        // The scan is in the structure file, or beside the body in the file of its part.
+        let names = FileNames::of_parts("assembly.stp", &parts);
+        for part in [1, 2] {
+            let mut opts = opts.clone();
+            opts.scans = vec![hall(part)];
+            let split = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+            let [design] = split.parts.try_into().unwrap();
+            let file = [split.structure, design.written]
+                .into_iter()
+                .nth(part - 1)
+                .unwrap();
+            assert!(matches!(file.scans[..], [(0, _)]));
+            assert_eq!(only_scan(&file.into_parts().0.text, 2, 2), given);
+        }
+    }
+}
+
+/// All clouds of a scan count toward the one limit, whichever file it is in.
+#[test]
+fn the_limit_counts_every_cloud_of_a_scan() {
+    let parts = [Part::default()];
+    let names = FileNames::of_parts("survey.stp", &parts);
+    let mut second = hall(0);
+    second.more_clouds.push(Cloud::new("last", points()));
+    // 11 entries, then 14.
+    let mut opts = WriteOptions::default().with_scans([hall(0), second], 25);
+    let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+    assert_eq!(w.scans.len(), 2);
+    for (limit, cloud, count, left) in [(24, 1, 3, 2), (21, 0, 8, 7), (10, 0, 8, 7)] {
+        opts.max_scan_points = limit;
+        let cause = ScanCause::TooMany { count, left };
+        let scan = usize::from(limit > 11);
+        let want = WriteError::ScanCloud { scan, cloud, cause };
+        for err in [
+            run(|cx| plan(&parts, 0, &opts, cx)).unwrap_err(),
+            run(|cx| write(&parts, 0, &opts, cx)).unwrap_err(),
+            run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap_err(),
+        ] {
+            assert_eq!(err, want, "{limit}");
+        }
+        assert_eq!(want.name(), "step_write_scan_too_many");
+    }
+}
+
+/// A fault in one of the other clouds names it, and one in any device is the scan's.
+#[test]
+fn a_fault_beyond_the_first_cloud_and_device_is_found() {
+    let parts = [Part::default()];
+    let names = FileNames::of_parts("survey.stp", &parts);
+    let refused = |change: &dyn Fn(&mut Scan)| {
+        let mut scan = hall(0);
+        scan.more_clouds.push(Cloud::new("last", points()));
+        change(&mut scan);
+        let ok = Scan::new("ok", 0, points());
+        let opts = WriteOptions::default().with_scans([ok, scan], 100);
+        let err = run(|cx| write(&parts, 0, &opts, cx)).unwrap_err();
+        assert_eq!(
+            run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap_err(),
+            err
+        );
+        err
+    };
+    let in_last = |cause| WriteError::ScanCloud {
+        scan: 1,
+        cloud: 1,
+        cause,
+    };
+    assert_eq!(
+        refused(&|s| s.more_clouds[1].points.clear()),
+        in_last(ScanCause::Empty)
+    );
+    assert_eq!(
+        refused(&|s| s.more_clouds[1].points[2].y = f64::NAN),
+        in_last(ScanCause::Coordinate { point: 2 })
+    );
+    assert_eq!(
+        refused(&|s| s.more_clouds[1].colours = Some(vec![[0; 3]])),
+        in_last(ScanCause::ChannelLength {
+            channel: ScanChannel::Colours,
+            count: 1,
+            points: 3,
+        })
+    );
+    assert_eq!(
+        refused(&|s| s.more_clouds[1].intensities = Some(vec![0., f64::INFINITY, 0.])),
+        in_last(ScanCause::ChannelValue {
+            channel: ScanChannel::Intensities,
+            point: 1,
+        })
+    );
+    let of_scan = |cause| WriteError::Scan { scan: 1, cause };
+    for u in [0., -1., f64::INFINITY, f64::NAN] {
+        assert_eq!(
+            refused(&|s| s.more_scanners[0].uncertainty = Some(u)),
+            of_scan(ScanCause::ScannerUncertainty)
+        );
+    }
+    let none = refused(&|s| {
+        s.scanner = None;
+        s.more_scanners.clear();
+    });
+    assert_eq!(none, of_scan(ScanCause::NoScanner));
+    assert_eq!(none.name(), "step_write_scan_no_scanner");
+}
+
+/// Several devices on one cloud are one scan too, also where only the list names them.
+#[test]
+fn several_devices_may_share_one_cloud() {
+    let parts = [Part::default()];
+    let mut scan = hall(0);
+    scan.more_clouds.clear();
+    let mut listed = scan.clone();
+    listed
+        .more_scanners
+        .insert(0, listed.scanner.take().unwrap());
+    let texts = [scan, listed].map(|scan| {
+        let opts = WriteOptions::default().with_scans([scan], 3);
+        let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        w.into_parts().0.text
+    });
+    assert_eq!(texts[0], texts[1]);
+    let (devices, clouds) = only_scan(&texts[0], 2, 1);
+    let ids: Vec<_> = devices.iter().map(|d| d.1.as_str()).collect();
+    assert_eq!(ids, ["device 7", "device 8"]);
+    assert_eq!(clouds.len(), 1);
 }

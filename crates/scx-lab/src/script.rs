@@ -58,7 +58,8 @@
 //!   junction circles). Each edge is read at its ends and seven parameters between, and all
 //!   nine readings must pass; a crossing between two readings is not seen, so the case must
 //!   keep its edges separated by the plane;
-//! - `edges_at([[x, y, z], ...])`: the edges of the blended body at the points, and
+//! - `edges_at([[x, y, z], ...])`: the edges of the blended body at the points,
+//!   `outline_at([[x, y, z], ...])`: those of the outer boundary of the faces at the points, and
 //!   `shell(body, [[x, y, z], ...], wall)`, `body` hollowed with the faces at the points open,
 //!   and `draft(body, [[x, y, z], ...], frame, deg)`, the faces at the points drafted about the
 //!   frame's `x, y` plane ([`crate::hollow`], PF7686);
@@ -1731,6 +1732,13 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
             return fail("edges_at: no point".to_string());
         }
         Ok(Joint(Edges::At { points }))
+    });
+    e.register_fn("outline_at", |points: Array| -> Fallible<Joint> {
+        let points = crate::hollow::points_of(&points, "outline_at point")?;
+        if points.is_empty() {
+            return fail("outline_at: no point".to_string());
+        }
+        Ok(Joint(Edges::Outline { points }))
     });
     let s = Rc::clone(state);
     e.register_fn(

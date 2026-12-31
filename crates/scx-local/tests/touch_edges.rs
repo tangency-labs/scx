@@ -16,15 +16,17 @@ use crate::common;
 use common::{doc, mm, with_cx};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_brep::{Brep, EdgeId, EdgeShape, Fin};
 use scx_check::{Class, Scope};
 use scx_local::{
     FanRefusal, LocalError, LocalRefusal, TouchSide, join_touching_edges, split_touching_edge,
+    split_touching_edge_keeping,
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
+use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, Vec3};
 
 fn block(lo: [f64; 3], size: [f64; 3]) -> Brep {
@@ -288,6 +290,43 @@ fn cuts_about_the_zone_apart_leave_no_short_edge_far_from_the_origin() {
         let found = with_cx(|cx| scx_check::check(&back, cx, Scope::Full)).unwrap();
         assert!(found.list.is_empty(), "{d} at {z}: {found:?}");
     }
+}
+
+/// The pair of the use named keeps the edge, whichever of the pair is named. A use that is not on the edge,
+/// of another face or of one of its own the other way, is declined and not taken for none named.
+#[test]
+fn the_pair_of_the_use_named_keeps_the_edge() {
+    let body = blocks();
+    let line = on_line(&body)[0];
+    let on: Vec<Fin> = body.edge(line).unwrap().fins().collect();
+    let split = |kept| {
+        with_cx(|cx| split_touching_edge_keeping(&body, line, TouchSide::Material, kept, cx))
+            .unwrap()
+    };
+    let held = |b: &Brep, e: EdgeId| b.edge(e).unwrap().fins().collect::<Vec<Fin>>();
+    let mut pairs = Vec::new();
+    for &kept in &on {
+        let made = split(kept).unwrap();
+        assert_eq!(made.edges[0], line);
+        let [own, other] = [0, 1].map(|i| held(&made.done.body, made.edges[i]));
+        assert!(own.contains(&kept) && own.len() == 2 && other.len() == 2);
+        assert!(own.iter().all(|f| !other.contains(f)));
+        let mut own: Vec<_> = own.iter().map(|f| f.face).collect();
+        own.sort_unstable();
+        pairs.push(own);
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    assert_eq!(pairs.len(), 2, "each block's pair kept it in its turn");
+    let senses = [Sense::Forward, Sense::Reversed];
+    let all = (body.faces().map(scx_brep::Face::id))
+        .flat_map(|face| senses.map(|sense| Fin { face, sense }));
+    let absent: Vec<Fin> = all.filter(|f| !on.contains(f)).collect();
+    assert_eq!(absent.len(), 2 * 12 - 4);
+    assert!(absent.into_iter().all(|kept| split(kept).is_none()));
+    // with none named it splits as before
+    let made = with_cx(|cx| split_touching_edge(&body, line, TouchSide::Material, cx));
+    assert_eq!(made.unwrap().unwrap().edges[0], line);
 }
 
 /// `f` on a grant of `limit` units, with what its scratch was charged.
