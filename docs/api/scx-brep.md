@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 873 (873 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 874 (874 with a doc comment)
 
 ### Entry-point functions
 
@@ -475,6 +475,7 @@
 | `JoinedRegions::across` | `fn across(body: &Brep, removed: &BTreeSet<FaceId>) -> Self` | [open.rs](../../crates/scx-brep/src/draft/open.rs) | The regions of `body` joined across `removed`, and its voids joined (`Voids::Joined`): for a draft of it that removed them in its own way (`Draft::reshell`). |
 | `scx_brep::KeptIndex` | `struct KeptIndex<I>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Where the entities of one kind went in an edit (`EntityChanges::kept_index`). |
 | `KeptIndex::of` | `fn of(&self, id: I) -> impl Iterator<Item = I> + '_` | [changes.rs](../../crates/scx-brep/src/changes.rs) | What `EntityChanges::kept` gives for `id`, in its order. |
+| `KeptIndex::of_operand` | `fn of_operand(&self, operand: Operand, id: I) -> impl Iterator<Item = I> + '_` | [changes.rs](../../crates/scx-brep/src/changes.rs) | What `EntityChanges::from_operand` gives for `id` of the operand `operand`, each once. |
 | `scx_brep::KeptUses` | `struct KeptUses` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | The uses `Draft::exact_loops_kept` resolved on one face, by edge and whether forward, and the proofs it resolves them under. |
 | `KeptUses::new` | `fn new() -> Self` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | None kept, resolved under `Proofs::Prove`. |
 | `KeptUses::under` | `fn under(proofs: Proofs) -> Self` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | None kept, resolved under `proofs`: a near form's gap (`Standing::Near`, whose distance the writer measures) takes the pin's sampled measure where `proofs` samples and it is well within the reach (bound site `PcurveEdgeGap`, as `Draft::fitted_loops` measures under its proofs); every other use is resolved as `KeptUses::new`'s. |

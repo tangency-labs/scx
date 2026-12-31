@@ -2508,9 +2508,13 @@ pub fn merged_straight(
     let joins = crate::pieces::joins_of_region(profile, joins);
     let merged = merged::merged(profile, &joins, own, most)
         .map_err(|e| crate::pieces::error_of_region(e, profile))?;
-    Ok(merged.map(|m| Straightened {
-        region: m.region,
-        joins: m.joins,
+    Ok(merged.map(|m| {
+        let given = crate::pieces::given_of_merged(profile, &m.region, &m.from);
+        Straightened {
+            region: m.region,
+            joins: m.joins,
+            given,
+        }
     }))
 }
 
@@ -2645,6 +2649,10 @@ pub struct Straightened {
     pub region: Region,
     /// Its joins, by loop: each merged line's as its run's first segment's.
     pub joins: Vec<Vec<bool>>,
+    /// For each segment of each loop, outer then holes, in the order `region` holds them, the
+    /// segments it is made of, numbered as given to the profile merged
+    /// ([`scx_planar::Loop::sources`]).
+    pub given: Vec<Vec<Vec<usize>>>,
 }
 
 /// [`sweep_joined`] of a profile whose straight runs are merged (module `merged`).

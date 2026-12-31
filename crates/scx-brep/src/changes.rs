@@ -523,6 +523,12 @@ impl<I: Tracked> KeptIndex<I> {
         let others = to.iter().copied().filter(move |&g| Some(g) != live);
         live.into_iter().chain(others)
     }
+
+    /// What [`EntityChanges::from_operand`] gives for `id` of the operand `operand`, each once.
+    pub fn of_operand(&self, operand: Operand, id: I) -> impl Iterator<Item = I> + '_ {
+        let to = self.to.get(&Origin::Operand(operand, id.into()));
+        to.map_or(&[][..], Vec::as_slice).iter().copied()
+    }
 }
 
 /// What an edit changed, by kind.

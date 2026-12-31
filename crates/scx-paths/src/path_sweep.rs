@@ -171,6 +171,7 @@
 //! | `sweep_whole_sides`, `sweep_sheet_point_path_whole_curves` (`smlib_sweeps::sweep`'s `curves`, `join_profile_pieces`: one B-spline per run) | [`sweep_point_path_joined`], [`sweep_point_path_open_joined`]: the joined runs above |
 //! | guide rails (`smlib_sweeps::sweep_controlled`, `sweep_path::controlled_stations`) | the rails route above, Sampled [`Owed::PathSkin`]; at a corner, the rails cut there (`run_rails`, `cornered_controlled`) |
 
+mod named;
 mod sampled;
 #[cfg(test)]
 mod tests;
@@ -180,6 +181,7 @@ use core::ops::Range;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use self::named::{Given, Parts};
 use crate::bend::Reach;
 use crate::fold::{Fold, SweepFold};
 use crate::turned_back::Standing;
@@ -190,15 +192,15 @@ use scx_curve::{
     Circle, Curve, CurveError, EndSupport, Line, PropertyError, ShapeCheck, ShapeVerdict,
 };
 use scx_make::loft::{
-    Leave, Loft, LoftEnd, LoftError, LoftFaces, LoftRules, Motion, Section, StationEnds, loft,
-    loft_sheet, loft_sheet_round, loft_sheet_with_corners, sweep_stations,
+    Leave, Loft, LoftEnd, LoftError, LoftFaces, LoftRules, Motion, Section, StationEnds,
+    StationFaces, loft, loft_sheet, loft_sheet_round, loft_sheet_with_corners, sweep_stations,
 };
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
     PathFrame, Placement, Rail, RailFit, RailGuide, RailKnot, Rails, Refusal, SectionMotion, Shape,
-    Station, Stop, Unsupported, chain_extent_along, chain_reach, corner_turn, halves_chain,
-    is_smooth_joint, placement_at, placement_at_corner, profile_extent_along, profile_reach,
-    sheet_joined,
+    Station, Stop, SweepFaces, Unsupported, chain_extent_along, chain_reach, corner_turn,
+    halves_chain, is_smooth_joint, placement_at, placement_at_corner, profile_extent_along,
+    profile_reach, sheet_joined,
 };
 use scx_num::budget::Budget;
 use scx_num::cert::{Basis, DecisionSite, Owed};
@@ -216,7 +218,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{
     CurvedFold, NurbsSurface, NurbsSurfaceError, ParamAxis, PlanarFold, TrimSide,
 };
-use scx_planar::{PlanarError, Polycurve, Region, Segment};
+use scx_planar::{PlanarError, Polycurve, Region, Segment, SourceMap};
 use scx_stitch::{StitchError, Want, stitch};
 use scx_surface::Surface;
 use scx_surface::frames::{CurveStation, frame_rotation, reflect, spread_closing};
@@ -377,6 +379,24 @@ pub struct PathSwept {
     /// union), carried on so it reaches the caller ([`scx_make::Record`], row PF3350); empty
     /// along the skinned routes.
     pub warnings: Vec<Warning>,
+    /// The body's faces by the profile's segments and the path's pieces, every one named:
+    /// [`SweepFaces::walls`] is `[piece][loop][segment]`, a segment's number the one it was given
+    /// to [`Region::new`] or [`Polycurve::new`] with, an open chain's as its one loop.
+    ///
+    /// The pieces are those of the path in order: each line of a [`PathPiece::Polyline`] (two
+    /// points at one place make none), each piece of a [`PathPiece::Exact`], each segment of a
+    /// [`PathPiece::Segs`], and a drawn [`PathPiece::Spline`] as one.
+    ///
+    /// Every piece has its entry on every route, and a wall that runs over several pieces is named
+    /// by each of them, so whoever counts faces takes each one once:
+    ///
+    /// - Where the exact sweep built the body this is its own record. Where that has one entry for
+    ///   the whole path (a twist, an end scale, rails or a helix), the entry is repeated here for
+    ///   each piece.
+    /// - Where the walls are skinned each piece names the walls over it, with a law or without. One
+    ///   cut across inside a piece names its faces along the path. A segment nothing is left of is
+    ///   [`Wall::Buried`](scx_make::Wall).
+    pub faces: SweepFaces,
 }
 
 impl scx_make::Record for PathSwept {
@@ -640,6 +660,17 @@ impl<'a> Carried<'a> {
             Carried::Chain(c) => chain_extent_along(c, d),
         }
     }
+
+    /// Its loops' maps to the segments given, the outer one first.
+    fn sources(self) -> Vec<&'a SourceMap> {
+        match self {
+            Carried::Region(r) => core::iter::once(r.outer())
+                .chain(r.holes())
+                .map(scx_planar::Loop::sources)
+                .collect(),
+            Carried::Chain(c) => vec![c.sources()],
+        }
+    }
 }
 
 /// [`sweep_point_path`] and [`sweep_point_path_open`]: `profile`'s body, `joins` its runs as
@@ -668,7 +699,7 @@ fn swept(
         let stop = cx.stop;
         entered(path, sides, &mut |n| paid(n, budget, stop))?;
     }
-    let segs = path.segs()?;
+    let (segs, numbers) = path.numbered_segs()?;
     if segs.is_empty() || segs.len() > MAX_PATH_SEGMENTS {
         return Err(PathSweepCause::Segments(segs.len()));
     }
@@ -807,17 +838,23 @@ fn swept(
         else {
             return Err(PathSweepCause::Station);
         };
+        let mut faces = made.faces;
+        let pieces = numbers.last().map_or(0, |n| n + 1);
+        if let [whole] = faces.walls.as_slice() {
+            faces.walls = vec![whole.clone(); pieces];
+        }
         return Ok(Made {
             body: made.body,
             faces: PathSwept {
-                basis: made.faces.basis,
+                basis: faces.basis,
                 stations: 0,
                 placed: [a, b, c],
                 middle: 0.5,
                 folds: Vec::new(),
                 retried: None,
                 untold: 0,
-                warnings: made.faces.warnings,
+                warnings: faces.warnings.clone(),
+                faces,
             },
         });
     }
@@ -850,15 +887,15 @@ fn swept(
     // first (PF2632), as are the pieces of one line or circle (PF7381); a chain's are not (the
     // pin's sheet sweep joins free-form pieces only).
     let merged;
+    let mut given = Given::new(&profile.sources());
     let (profile, mut kept) = match profile {
         Carried::Region(region) => {
             match scx_make::merged_straight(region, joins, true, || enlarged(&segs, frame, res))? {
                 Some(m) => {
                     merged = m;
-                    (
-                        Carried::Region(&merged.region),
-                        scx_make::skin_runs(&merged.region, &merged.joins),
-                    )
+                    let region = Carried::Region(&merged.region);
+                    given.merged(&merged.given, &region.sources());
+                    (region, scx_make::skin_runs(&merged.region, &merged.joins))
                 }
                 None => (profile, scx_make::skin_runs(region, joins)),
             }
@@ -1132,12 +1169,14 @@ fn swept(
     };
     let profile = match profile {
         Carried::Region(region) if stretch => {
+            given.halved(&profile.loops());
             // the halves are one curve of every section: one closed wall, its seam at the
             // circle's, as the pin skins the full arc (PF7366)
             (halved_region, _) = scx_make::halves(region, res).map_err(PathSweepCause::Cap)?;
             Carried::Region(&halved_region)
         }
         Carried::Chain(chain) if stretch => {
+            given.halved(&profile.loops());
             (halved_chain, _) = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
             Carried::Chain(&halved_chain)
         }
@@ -1218,10 +1257,12 @@ fn swept(
     };
     let profile = match profile {
         Carried::Region(region) if ovals => {
+            given.halved(&profile.loops());
             (oval_region, _) = scx_make::halves(region, res).map_err(PathSweepCause::Cap)?;
             Carried::Region(&oval_region)
         }
         Carried::Chain(chain) if ovals => {
+            given.halved(&profile.loops());
             (oval_chain, _) = halves_chain(chain, res).map_err(PathSweepCause::Cap)?;
             Carried::Chain(&oval_chain)
         }
@@ -1296,7 +1337,7 @@ fn swept(
         smooth = false;
     }
     let stations = runs.iter().map(Vec::len).sum::<usize>() - (runs.len() - 1);
-    let body = match profile {
+    let (body, parts) = match profile {
         Carried::Region(region) => {
             if let ([run], true) = (runs.as_slice(), shifted) {
                 joined(region, run, &kept, cx, budget)?
@@ -1328,7 +1369,7 @@ fn swept(
             }
         }
         Carried::Chain(chain) => {
-            let made = sheets(
+            let (made, parts) = sheets(
                 chain.segments(),
                 &runs,
                 kept_at(&kept, 0),
@@ -1340,9 +1381,10 @@ fn swept(
             // `chain`, `plane` and `start` are those the stations were laid from, and round a
             // closed path the plane is square to the start's tangent, so every point of the
             // chain sets out along it
-            cx.metered(budget, |cx| {
+            let made = cx.metered(budget, |cx| {
                 scx_make::closed_walls_face_out(made, chain, plane, (start.1.as_vec(), 0.0), cx)
-            })?
+            })?;
+            (made, parts)
         }
     };
     // the walls' proof above is the motion's; the fit is read too, by the same rule at every
@@ -1369,6 +1411,10 @@ fn swept(
             .into());
         }
     }
+    let basis = Some(Basis::Sampled {
+        owed: Owed::PathSkin,
+    });
+    let faces = parts.record(&given, &walk.taken(&numbers), basis, budget, cx.stop)?;
     // a step's work is added up once it is done, so what the last took past the grant is asked here
     budget
         .charge(0)
@@ -1376,9 +1422,7 @@ fn swept(
     Ok(Made {
         body,
         faces: PathSwept {
-            basis: Some(Basis::Sampled {
-                owed: Owed::PathSkin,
-            }),
+            basis,
             stations,
             placed,
             middle,
@@ -1386,6 +1430,7 @@ fn swept(
             retried,
             untold,
             warnings: Vec::new(),
+            faces,
         },
     })
 }
@@ -1542,32 +1587,69 @@ fn lofted(
     (creases, folds, motions): (&[usize], &[Range<usize>], &[Motion]),
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Brep, PathSweepCause> {
-    let mut tube = |segments: &[Segment],
-                    joins: Option<&[bool]>,
-                    cx: &mut Cx<'_>|
-     -> Result<Brep, PathSweepCause> {
+) -> Result<(Brep, Parts), PathSweepCause> {
+    let at = bands(run, creases)?;
+    let tube = |l: usize,
+                segments: &[Segment],
+                joins: Option<&[bool]>,
+                cx: &mut Cx<'_>,
+                budget: &mut Budget|
+     -> Result<(Brep, Parts), PathSweepCause> {
         let sections = sections(segments, run, joins, &mut |_| Ok(()))?;
         // each loop's loft has the motions for its own
         paid(motions.len(), budget, cx.stop)?;
-        Ok(cx
-            .metered(budget, |cx| {
-                let how = Loft::new(LoftRules::as_saved())
-                    .with_corners(creases.to_vec())
-                    .with_folds(folds.to_vec())
-                    .with_motions(motions.to_vec());
-                loft(&sections, &how, cx)
-            })?
-            .body)
+        let made = cx.metered(budget, |cx| {
+            let how = Loft::new(LoftRules::as_saved())
+                .with_corners(creases.to_vec())
+                .with_folds(folds.to_vec())
+                .with_motions(motions.to_vec());
+            loft(&sections, &how, cx)
+        })?;
+        let mut parts = Parts::lofted(l, &made.faces, &at);
+        parts.start.extend(made.faces.start);
+        parts.end.extend(made.faces.end);
+        Ok((made.body, parts))
     };
-    let mut body = tube(region.outer().segments(), kept_at(kept, 0), cx)?;
+    let mut made = tube(0, region.outer().segments(), kept_at(kept, 0), cx, budget)?;
     for (h, hole) in region.holes().iter().enumerate() {
-        let tool = tube(hole.segments(), kept_at(kept, h + 1), cx)?;
-        body = boolean(&body, &tool, BooleanOp::Subtract, cx)
-            .map_err(PathSweepCause::Boolean)?
-            .body;
+        let tool = tube(h + 1, hole.segments(), kept_at(kept, h + 1), cx, budget)?;
+        made = bored(made, tool, cx, budget)?;
     }
-    Ok(body)
+    Ok(made)
+}
+
+/// The tube `body` with a hole's, `tool`, taken from it.
+fn bored(
+    (body, parts): (Brep, Parts),
+    (tool, mut hole): (Brep, Parts),
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<(Brep, Parts), PathSweepCause> {
+    // the tool's own caps make none of the body's
+    hole.start.clear();
+    hole.end.clear();
+    let done = boolean(&body, &tool, BooleanOp::Subtract, cx).map_err(PathSweepCause::Boolean)?;
+    let parts = Parts::combined(vec![parts, hole], &done.changes, budget, cx.stop)?;
+    Ok((done.body, parts))
+}
+
+/// The fractions of the path `run` starts at, is cut at (its sections `cut`) and ends at. A run round
+/// to the start of a closed path ends on the first section itself ([`close`]), a whole path on.
+fn bands(run: &[Placed], cut: &[usize]) -> Result<Vec<f64>, PathSweepCause> {
+    let (Some(first), Some(last)) = (run.first(), run.last()) else {
+        return Err(PathSweepCause::Station);
+    };
+    let mut at = vec![first.u];
+    for &k in cut {
+        at.push(run.get(k).ok_or(PathSweepCause::Station)?.u);
+    }
+    let before = at.last().copied().unwrap_or(first.u);
+    at.push(if last.u > before {
+        last.u
+    } else {
+        last.u + 1.0
+    });
+    Ok(at)
 }
 
 /// Pays for reading `path` and a profile of `sides` sides: a unit, the sides and the pieces, which are
@@ -1632,7 +1714,7 @@ fn ended(
     (creases, folds, motions): (&[usize], &[Range<usize>], &[Motion]),
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Brep, PathSweepCause> {
+) -> Result<(Brep, Parts), PathSweepCause> {
     let (segments, joins) = (region.outer().segments(), kept_at(kept, 0));
     let zone = cx.doc.resolution().zone().mm();
     let stop = cx.stop;
@@ -1654,6 +1736,19 @@ fn ended(
         .shrinks(1)
         .then(|| crease(creases.last()).unwrap_or(to).max(to));
     let mut walls = Vec::new();
+    let mut parts: Vec<Parts> = Vec::new();
+    // the faces of the loft `made` over the sections `at`, its caps where they end the path
+    let named = |made: &LoftFaces, at: &[f64], ends: [usize; 2]| {
+        let mut parts = Parts::lofted(0, made, at);
+        for (k, cap) in ends.into_iter().zip([made.start, made.end]) {
+            match k {
+                0 => parts.start.extend(cap),
+                k if k == last => parts.end.extend(cap),
+                _ => {}
+            }
+        }
+        parts
+    };
     // a cap stays where the whole section ends the path
     let capped = |k: usize| k == 0 || k == last;
     for (base, end) in [(head, 0), (tail, last)] {
@@ -1683,6 +1778,11 @@ fn ended(
             // Sampled: Owed::WallsFold, where the search does not settle it.
             None => cx.scratch.owe(Owed::WallsFold, None),
         }
+        let ends = [base.min(end), base.max(end)].map(|k| run.get(k).map(|p| p.u));
+        let [Some(from), Some(to)] = ends else {
+            return Err(PathSweepCause::Station);
+        };
+        parts.push(named(&made.faces, &[from, to], [base, end]));
         walls.push((made, [!capped(base), false]));
     }
     let mut breaks = vec![head.unwrap_or(0), from, to, tail.unwrap_or(last)];
@@ -1701,22 +1801,27 @@ fn ended(
             &[]
         };
         paid(motions.len(), budget, cx.stop)?;
+        let cuts: Vec<usize> = cuts.map(|k| k - a).collect();
+        let at = bands(part, &cuts)?;
         let how = Loft::new(LoftRules::as_saved())
-            .with_corners(cuts.map(|k| k - a).collect())
+            .with_corners(cuts)
             .with_folds(folds.map(|f| f.start - a..f.end - a).collect())
             .with_motions(motions.to_vec());
         let made = cx.metered(budget, |cx| loft(&sections, &how, cx))?;
+        parts.push(named(&made.faces, &at, [a, b]));
         walls.push((made, [a, b].map(|k| !capped(k))));
     }
     if let [(made, [false, false])] = walls.as_slice() {
-        return Ok(made.body.clone());
+        let one = parts.pop().ok_or(PathSweepCause::Station)?;
+        return Ok((made.body.clone(), one));
     }
     let walls = opened(&walls, *cx.doc, &mut |n| paid(n, budget, stop))?;
     let refs: Vec<&Brep> = walls.iter().collect();
     let stitched = cx
         .metered(budget, |cx| stitch(&refs, Want::Solid, cx))
         .map_err(PathSweepCause::Stitch)?;
-    Ok(stitched.done.body)
+    let parts = Parts::combined(parts, &stitched.done.changes, budget, cx.stop)?;
+    Ok((stitched.done.body, parts))
 }
 
 /// Whether a spline wall of `body` is proved to lie on itself within `zone`, asked as the full check
@@ -1802,7 +1907,8 @@ fn joined(
     kept: &[Option<Vec<bool>>],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Brep, PathSweepCause> {
+) -> Result<(Brep, Parts), PathSweepCause> {
+    let at = bands(run, &[])?;
     let zone = cx.doc.resolution().zone().mm();
     let maps = run.iter().map(Placed::map).collect::<Result<Vec<_>, _>>()?;
     // the profile in its own plane: the world's x, y plane, which each station's map places
@@ -1813,25 +1919,28 @@ fn joined(
         u: 0.0,
         along: Vec3::Z,
     };
-    let mut tube = |segments: &[Segment],
-                    joins: Option<&[bool]>,
-                    cx: &mut Cx<'_>|
-     -> Result<Brep, PathSweepCause> {
+    let tube = |l: usize,
+                segments: &[Segment],
+                joins: Option<&[bool]>,
+                cx: &mut Cx<'_>,
+                budget: &mut Budget|
+     -> Result<(Brep, Parts), PathSweepCause> {
         let profile = sides(&flat, &loop_sides(segments, joins, zone)?)?;
-        Ok(cx
-            .metered(budget, |cx| {
-                sweep_stations(&profile, &maps, StationEnds::Joined, cx)
-            })?
-            .body)
+        let made = cx.metered(budget, |cx| {
+            sweep_stations(&profile, &maps, StationEnds::Joined, cx)
+        })?;
+        let StationFaces::Joined(sheet) = &made.faces else {
+            return Err(PathSweepCause::Station);
+        };
+        let runs = side_runs(segments.len(), joins);
+        Ok((made.body, Parts::sheet(l, sheet, &runs, &at)))
     };
-    let mut body = tube(region.outer().segments(), kept_at(kept, 0), cx)?;
+    let mut made = tube(0, region.outer().segments(), kept_at(kept, 0), cx, budget)?;
     for (h, hole) in region.holes().iter().enumerate() {
-        let tool = tube(hole.segments(), kept_at(kept, h + 1), cx)?;
-        body = boolean(&body, &tool, BooleanOp::Subtract, cx)
-            .map_err(PathSweepCause::Boolean)?
-            .body;
+        let tool = tube(h + 1, hole.segments(), kept_at(kept, h + 1), cx, budget)?;
+        made = bored(made, tool, cx, budget)?;
     }
-    Ok(body)
+    Ok(made)
 }
 
 /// A closed path, or one with corners (module docs): each loop's sheet lofted along each run,
@@ -1850,11 +1959,13 @@ fn stitched(
     smooth: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Brep, PathSweepCause> {
+) -> Result<(Brep, Parts), PathSweepCause> {
     let zone = cx.doc.resolution().zone().mm();
     let mut sheets = Vec::with_capacity(loops.len() * runs.len() + 2);
+    let mut parts = Vec::with_capacity(sheets.capacity());
     for (l, segments) in loops.iter().enumerate() {
         let flat = loop_sides(segments, kept_at(kept, l), zone)?;
+        let sides_of = side_runs(segments.len(), kept_at(kept, l));
         for (i, run) in runs.iter().enumerate() {
             let sections = run
                 .iter()
@@ -1870,6 +1981,8 @@ fn stitched(
                     loft_sheet_with_corners(&sections, cut, cx)
                 }
             })?;
+            let at = bands(run, if smooth { &[] } else { cut })?;
+            parts.push(Parts::sheet(l, &sheet.faces, &sides_of, &at));
             sheets.push(sheet.body);
         }
     }
@@ -1878,16 +1991,22 @@ fn stitched(
             runs.first().and_then(|r| r.first()),
             runs.last().and_then(|r| r.last()),
         ];
-        for end in ends {
+        for (end, at_end) in ends.into_iter().zip([false, true]) {
             let end = end.ok_or(PathSweepCause::Station)?;
-            sheets.push(cap(region, kept, end, cx)?);
+            let cap = cap(region, kept, end, cx)?;
+            parts.push(Parts::cap(
+                cap.faces().map(scx_brep::Face::id).collect(),
+                at_end,
+            ));
+            sheets.push(cap);
         }
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
     let stitched = cx
         .metered(budget, |cx| stitch(&refs, Want::Solid, cx))
         .map_err(PathSweepCause::Stitch)?;
-    Ok(stitched.done.body)
+    let parts = Parts::combined(parts, &stitched.done.changes, budget, cx.stop)?;
+    Ok((stitched.done.body, parts))
 }
 
 /// A chain's sheet (module docs): its sheet lofted along each run, the runs of a path with
@@ -1904,9 +2023,11 @@ fn sheets(
     smooth: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Brep, PathSweepCause> {
+) -> Result<(Brep, Parts), PathSweepCause> {
     let flat = loop_sides(segments, kept, cx.doc.resolution().zone().mm())?;
+    let sides_of = side_runs(segments.len(), kept);
     let mut sheets = Vec::with_capacity(runs.len());
+    let mut parts = Vec::with_capacity(runs.len());
     for (i, run) in runs.iter().enumerate() {
         let sections = run
             .iter()
@@ -1922,12 +2043,14 @@ fn sheets(
                 loft_sheet_with_corners(&sections, cut, cx)
             }
         })?;
+        let at = bands(run, if smooth { &[] } else { cut })?;
+        parts.push(Parts::sheet(0, &sheet.faces, &sides_of, &at));
         sheets.push(sheet.body);
     }
     if sheets.len() == 1
-        && let Some(one) = sheets.pop()
+        && let (Some(one), Some(parts)) = (sheets.pop(), parts.pop())
     {
-        return Ok(one);
+        return Ok((one, parts));
     }
     // perf: the free-form corner case (research 88, kc-make5 slice 2) costs 318.4M per op
     // against the app's 139.9M (2.3x): the skin through the stations and this stitch, which the
@@ -1942,7 +2065,8 @@ fn sheets(
         })
         .into());
     }
-    Ok(stitched.done.body)
+    let parts = Parts::combined(parts, &stitched.done.changes, budget, cx.stop)?;
+    Ok((stitched.done.body, parts))
 }
 
 /// The planar face closing an open cornered path's end: the region carried onto its (square)
@@ -3158,6 +3282,21 @@ impl<'a> Walk<'a> {
             })
             .take(self.lengths.len().saturating_sub(1))
             .collect()
+    }
+
+    /// The fractions each piece of the path takes, `numbers` the piece each segment is of.
+    fn taken(&self, numbers: &[usize]) -> Vec<[f64; 2]> {
+        let ends: Vec<f64> = self.joints().into_iter().chain([1.0]).collect();
+        let mut taken: Vec<[f64; 2]> = Vec::with_capacity(numbers.len());
+        let mut from = 0.0;
+        for (&number, &to) in numbers.iter().zip(&ends) {
+            match taken.get_mut(number) {
+                Some(piece) => piece[1] = to,
+                None => taken.push([from, to]),
+            }
+            from = to;
+        }
+        taken
     }
 
     /// The path's helices, each with the fractions where it starts and ends (the joints'),
@@ -5167,6 +5306,21 @@ enum Side {
     Form(NurbsCurve<3>),
 }
 
+/// Which of a loop's `n` segments each curve of [`loop_sides`] runs over, in its order.
+fn side_runs(n: usize, kept: Option<&[bool]>) -> Vec<Vec<usize>> {
+    let joined = |i: usize| kept.and_then(|k| k.get(i)).copied().unwrap_or(false);
+    let start = (0..n).find(|&i| !joined(i)).unwrap_or(0);
+    let mut runs: Vec<Vec<usize>> = Vec::with_capacity(n);
+    for j in 0..n {
+        let i = (start + j) % n;
+        match runs.last_mut() {
+            Some(run) if j > 0 && joined(i) => run.push(i),
+            _ => runs.push(vec![i]),
+        }
+    }
+    runs
+}
+
 /// The curves of a loop of `segments` in the profile's plane: each line, arc or circle as it
 /// is, each free-form segment and each run `kept` joins ([`scx_make::skin_runs`]; segment `i`
 /// goes on the curve of `i - 1`, a closed loop's first on its last) as its one B-spline,
@@ -5177,17 +5331,10 @@ fn loop_sides(
     kept: Option<&[bool]>,
     zone: f64,
 ) -> Result<Vec<Side>, PathSweepCause> {
-    let n = segments.len();
-    let joined = |i: usize| kept.and_then(|k| k.get(i)).copied().unwrap_or(false);
-    let start = (0..n).find(|&i| !joined(i)).unwrap_or(0);
-    let mut groups: Vec<Vec<Segment>> = Vec::with_capacity(n);
-    for j in 0..n {
-        let i = (start + j) % n;
-        let s = *segments.get(i).ok_or(PathSweepCause::Segment)?;
-        match groups.last_mut() {
-            Some(run) if j > 0 && joined(i) => run.push(s),
-            _ => groups.push(vec![s]),
-        }
+    let mut groups: Vec<Vec<Segment>> = Vec::with_capacity(segments.len());
+    for run in side_runs(segments.len(), kept) {
+        let of = run.iter().map(|&i| segments.get(i).copied());
+        groups.push(of.collect::<Option<_>>().ok_or(PathSweepCause::Segment)?);
     }
     groups
         .into_iter()
