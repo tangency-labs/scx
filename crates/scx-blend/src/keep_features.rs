@@ -4633,16 +4633,23 @@ fn mouth_under_fill(body: &Brep, boss: &Feature, asks: &[BlendAsk]) -> bool {
     let plain = |f: FaceId| walls.contains(&f) || cap == Some(f);
     // what lies in the outline of the foot has the boss's own material around it: a bore's floor
     let within = |e: &scx_brep::Edge<'_>| {
-        let [a, b] = e.ends().map(|v| body.vertex(v).map(|v| v.point()));
-        let mid = match e.shape() {
-            EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
-            EdgeShape::Collapsed => a,
+        let inside = |p: Point3| {
+            let p = column.frame.to_local(p);
+            let turns = scx_planar::loop_winding(&column.segs, Point2::new(p.x, p.y));
+            turns.is_some_and(|turns| turns != 0)
         };
-        [a, b, mid].into_iter().all(|p| {
-            let p = p.map(|p| column.frame.to_local(p));
-            p.and_then(|p| scx_planar::loop_winding(&column.segs, Point2::new(p.x, p.y)))
-                .is_some_and(|turns| turns != 0)
-        })
+        match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let at = |s: f64| interval.min() + s * (interval.max() - interval.min());
+                [0.0, 0.25, 0.5, 0.75, 1.0]
+                    .into_iter()
+                    .all(|s| inside(curve.point(at(s))))
+            }
+            EdgeShape::Collapsed => {
+                let [a, _] = e.ends();
+                body.vertex(a).is_some_and(|v| inside(v.point()))
+            }
+        }
     };
     let others = boss.faces.iter().filter(|&&f| !plain(f));
     others.filter_map(|&f| body.face(f)).any(|face| {
