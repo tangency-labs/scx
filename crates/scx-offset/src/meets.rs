@@ -1119,12 +1119,15 @@ pub(crate) fn meet_surface(
             };
             // A net its certificate proves a plane, cylinder, cone, sphere or torus over its
             // box continues as itself, whatever is asked (row PF1512, the pin's
-            // `analytic_extended_sides`): decided once, before anything is extended.
+            // `analytic_extended_sides`): decided once, before anything is extended. A flat net
+            // continued Ruled goes on along its end tangents, which lie in its plane, so asked
+            // Ruled it stays on the plane as asked: its own polynomial past the box turns back
+            // where the net runs at an uneven speed, and has no normal there.
             let acc = Accuracy::new(Length::from_mm(zone)).ok_or(OffsetSurfaceError::NoBox)?;
             let analytic = !ruled_torus
-                && scx_surface::continuation_for(s, fb, ContinueAs::Ruled, acc, budget, stop)
+                && scx_surface::recognize(s, &fb, acc, budget, stop)
                     .map_err(surface_error)?
-                    == ContinueAs::Natural;
+                    .is_some_and(|form| !(ruled && matches!(form.surface, Surface::Plane(_))));
             let (base, to, owed) = if analytic {
                 // Natural past every side, by the margins the other routes take there: the
                 // pin's one margin with the Ruled join, each side's own past the meets else.

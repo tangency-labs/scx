@@ -346,6 +346,7 @@ mod shell_short_wall;
 mod shell_side_past_axis;
 mod shell_slot_loft;
 mod shell_smooth_vertex;
+mod shell_split_hex_bar;
 mod shell_spurs;
 mod shell_step_corners;
 mod shell_step_curved_sides;

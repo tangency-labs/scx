@@ -659,6 +659,10 @@ pub(crate) fn offset_faces_opened(
     // An inward offset (every distance below zero) is the pin's inset.
     let inset = asks.iter().all(|&(_, d)| d.mm() < 0.0);
     let read = flanks_apart(body, asks, cx)?;
+    // A body of flat faces, some on nets, is offset on its planes.
+    let (planes, more) =
+        crate::flat_nets::read(body, asks, cx).inspect_err(|_| cx.scratch.note_unreported(read))?;
+    let (body, read) = (planes.as_ref().unwrap_or(body), read + more);
     let mut made = offset_faces_as(
         body,
         &OwnSurfaces::new(),
