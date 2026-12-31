@@ -162,6 +162,8 @@ use crate::tables::{Along, Stood, surfaces_at};
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum TransformError {
+    /// The caller stopped it ([`Draft::transform_until`]).
+    Stopped,
     /// The map has an entry that is not finite.
     MapNotFinite,
     /// The map is not proved regular: it may flatten a direction.
@@ -237,6 +239,7 @@ impl TransformError {
             Self::Curve { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
             Self::PcurveKind { .. } => ErrorKind::Unsupported,
+            Self::Stopped => ErrorKind::Cancelled,
             Self::MapNotFinite
             | Self::MapSingular
             | Self::Pending { .. }
@@ -251,6 +254,7 @@ impl TransformError {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
+            Self::Stopped => "stopped",
             Self::MapNotFinite => "map_not_finite",
             Self::MapSingular => "map_singular",
             Self::Pending { .. } => "edge_pending",
@@ -267,6 +271,7 @@ impl TransformError {
 impl fmt::Display for TransformError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Stopped => f.write_str("transform: the caller stopped it"),
             Self::MapNotFinite => f.write_str("transform: the map is not finite"),
             Self::MapSingular => f.write_str("transform: the map is not proved regular"),
             Self::Pending { edge } => write!(f, "transform: edge {edge} has no curve yet"),
@@ -1197,7 +1202,18 @@ impl Draft {
     /// a procedural revolution under a map that is not a similarity (`map_not_similar`,
     /// unsupported).
     pub fn transform(&mut self, a: &Affine, doc: &Document) -> Result<()> {
-        self.transform_records(a, *doc, None)
+        self.transform_records(a, *doc, None, None)
+    }
+
+    /// [`Self::transform`], asking `stop` before each vertex, edge and face: the move of a large
+    /// body can be stopped while it is made.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::transform`], and [`TransformError::Stopped`] once `stop` is set. The draft is
+    /// unchanged then too.
+    pub fn transform_until(&mut self, a: &Affine, doc: &Document, stop: &Stop) -> Result<()> {
+        self.transform_records(a, *doc, None, Some(stop))
     }
 
     /// Translate the given faces and their bounding edges and vertices once.
@@ -1227,7 +1243,7 @@ impl Draft {
                 }
             }
         }
-        self.transform_records(&Affine::translation(delta), *doc, Some(&selected))
+        self.transform_records(&Affine::translation(delta), *doc, Some(&selected), None)
     }
 
     // Certificates read ALL incident edges, even across a moving
@@ -1268,7 +1284,13 @@ impl Draft {
         a: &Affine,
         doc: Document,
         patch: Option<&Patch>,
+        stop: Option<&Stop>,
     ) -> Result<()> {
+        let go_on = || match stop {
+            Some(stop) if stop.is_set() => Err(TransformError::Stopped),
+            _ => Ok(()),
+        };
+        go_on()?;
         if *a == Affine::IDENTITY {
             return Ok(());
         }
@@ -1313,6 +1335,7 @@ impl Draft {
         // Make every new record first: nothing is written unless all are made.
         let mut edges = records(&self.t.edges, patch.map(|p| &p.edges))
             .map(|(id, g)| {
+                go_on()?;
                 let overflow = || TransformError::Overflow { entity: id.into() };
                 let (shape, shift, moved, ends_moved) = match &g.shape {
                     EdgeShape::Curve { curve, interval } => {
@@ -1388,6 +1411,7 @@ impl Draft {
         let mut open = Vec::new();
         let mut vertices = records(&self.t.vertices, patch.map(|p| &p.vertices))
             .map(|(id, v)| {
+                go_on()?;
                 let overflow = || TransformError::Overflow { entity: id.into() };
                 let point = a.apply(v.point);
                 if !point.is_finite() {
@@ -1424,6 +1448,7 @@ impl Draft {
         let mut seen = BTreeMap::<EdgeId, Vec<(f64, Reach)>>::new();
         let faces = records(&self.t.faces, patch.map(|p| &p.faces))
             .map(|(id, f)| {
+                go_on()?;
                 // A surface of revolution under a map that is not a similarity: its exact
                 // NURBS image over the box of its uses, in the same uv (module docs, Refit).
                 let (surface, uv, refit) = match f.surface.transformed(a) {
@@ -2450,7 +2475,10 @@ impl crate::Located for TransformError {
             | Self::PcurveKind { face, edge }
             | Self::MissingEdge { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::Overflow { entity } => entity.loci(),
-            Self::MapNotFinite | Self::MapSingular | Self::RemovedOverflow { .. } => Vec::new(),
+            Self::Stopped
+            | Self::MapNotFinite
+            | Self::MapSingular
+            | Self::RemovedOverflow { .. } => Vec::new(),
         }
     }
 }

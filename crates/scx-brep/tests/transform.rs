@@ -17,6 +17,7 @@ use scx_brep::{
     TransformError, UseGeom, Vertex, VertexId, VertexRecord, carry,
 };
 use scx_curve::{Curve, Curve2, Line2};
+use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -777,6 +778,27 @@ fn a_map_not_regular_or_not_finite_is_refused() {
     assert_eq!(d.transform(&flat, &doc()), Err(TransformError::MapSingular));
     assert_eq!(d.transform(&nan, &doc()), Err(TransformError::MapNotFinite));
     assert_eq!(TransformError::MapSingular.kind(), ErrorKind::Refused);
+    assert!(d.finish(&doc()).unwrap().1.is_empty());
+}
+
+/// A stop that is set ends the move and leaves the draft as it was; one that is not changes nothing.
+#[test]
+fn a_stopped_move_leaves_the_draft_as_it_was() {
+    let b = body(Kind::Cylinder, 4, 2);
+    let by = Affine::translation(Vec3::new(3.0, -2.0, 5.0));
+    let stop = Stop::new();
+    let (mut plain, mut asked) = (b.edit(), b.edit());
+    plain.transform(&by, &doc()).unwrap();
+    asked.transform_until(&by, &doc(), &stop).unwrap();
+    let points = |b: &Brep| b.vertices().map(Vertex::point).collect::<Vec<_>>();
+    let asked = asked.finish(&doc()).unwrap().0;
+    assert_eq!(points(&plain.finish(&doc()).unwrap().0), points(&asked));
+
+    stop.set();
+    let mut d = b.edit();
+    let why = d.transform_until(&by, &doc(), &stop).unwrap_err();
+    assert_eq!(why, TransformError::Stopped);
+    assert_eq!(why.kind(), ErrorKind::Cancelled);
     assert!(d.finish(&doc()).unwrap().1.is_empty());
 }
 
