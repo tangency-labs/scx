@@ -168,10 +168,18 @@ pub(crate) fn check_wedges<E>(
                 } else {
                     (b.out, a.out)
                 };
-                // Past the circle the order is told by where the sides go on: that they do not cross
-                // before is asked of the pieces inside it.
-                let once = |s: &Segment| b.ends.iter().all(|t| crate::run::meet_once(s, t, p));
-                if (a.short || b.short) && !a.ends.iter().all(once) {
+                // Nearer the pinch than its reach the contact test takes a second meeting for the joint,
+                // and the order past the circle does not see it: it is asked of the pieces themselves.
+                // Of the kinds with no proof only where a side was followed past its piece.
+                let followed = a.short || b.short;
+                let once = |s: &Segment| {
+                    let alone = |t: &Segment| {
+                        (!followed && !(crate::run::known(s) && crate::run::known(t)))
+                            || crate::run::meet_once(s, t, p)
+                    };
+                    b.ends.iter().all(alone)
+                };
+                if !a.ends.iter().all(once) {
                     return Err(PlanarError::Touching {
                         a: pair.0,
                         b: pair.1,

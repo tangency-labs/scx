@@ -908,3 +908,77 @@ fn a_wider_piece_beside_a_touch_far_out_is_no_one_circle() {
     let got = drawn(vec![lower, circle(25.0, 25.0, 5.0, 0.3)]);
     holds(got, &[p(25.0, 20.0)], 4000.0 - 50.0 * PI, "one circle");
 }
+
+/// A side with a bend 0.1 past the touch, under a circle in two arcs whose joint is `q` along it from
+/// the touch: once the joint is at the touch no side has to be followed past its piece, and a bend up
+/// still takes the side into the circle a second time, 1.6e-5 deep for the first.
+#[test]
+fn a_bend_beside_a_shifted_joint_crosses() {
+    let outline = poly(&[(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)]);
+    for q in [1e-6, -1e-6] {
+        for m in [1.0, -1.0] {
+            let with = |h: f64| {
+                let below = poly(&[
+                    (-10.0 * m, -5.0),
+                    (10.0 * m, -5.0),
+                    (10.0 * m, 0.0),
+                    (0.1 * m, h),
+                    (0.0, 0.0),
+                    (-10.0 * m, 0.0),
+                ]);
+                let near = -PI / 2.0 + q / 5.0;
+                let on = p(5.0 * fmath::cos(near), 5.0 + 5.0 * fmath::sin(near));
+                let (c, top) = (p(0.0, 5.0), p(0.0, 10.0));
+                let round = vec![
+                    Segment::arc(c, on, top, Sense::Forward),
+                    Segment::arc(c, top, on, Sense::Forward),
+                ];
+                [
+                    vec![below.clone(), round.clone()],
+                    vec![round.clone(), below.clone()],
+                    vec![back(&below), back(&round)],
+                    vec![back(&round), below],
+                ]
+                .map(|h| Region::drawn(outline.clone(), h, Resolution::default()))
+            };
+            for h in [0.00025, 1e-6] {
+                for got in with(h) {
+                    let refused = matches!(
+                        got,
+                        Err(PlanarError::Touching { .. } | PlanarError::Crossing { .. })
+                    );
+                    assert!(refused, "{q} {m} {h}: {got:?}");
+                }
+            }
+            for h in [0.0, -1e-6] {
+                let area = 1500.0 - 5.0 * h - 25.0 * PI;
+                for got in with(h) {
+                    holds_near(got, &[p(0.0, 0.0)], area, 1e-9, &format!("{q} {m} {h}"));
+                }
+            }
+        }
+    }
+}
+
+/// Two holes with an arc of one circle each, that go opposite ways from the point they share: they
+/// meet there alone, also where the two centres are bits apart.
+#[test]
+fn arcs_of_one_circle_go_on_from_a_touch() {
+    let outline = poly(&[(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)]);
+    let at = p(5.0, 0.0);
+    for c in [p(0.0, 0.0), p(1e-15, 0.0), p(0.0, 1e-15), p(1e-15, 1e-15)] {
+        let inside = vec![
+            Segment::arc(p(0.0, 0.0), at, p(0.0, 5.0), Sense::Forward),
+            Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
+            Segment::line(p(0.0, 0.0), at),
+        ];
+        let beside = vec![
+            Segment::arc(c, at, p(0.0, -5.0), Sense::Reversed),
+            Segment::line(p(0.0, -5.0), p(6.0, -6.0)),
+            Segment::line(p(6.0, -6.0), p(6.0, -1.0)),
+            Segment::line(p(6.0, -1.0), at),
+        ];
+        let got = Region::drawn(outline.clone(), vec![inside, beside], Resolution::default());
+        holds(got, &[at], 1567.5, &format!("{c:?}"));
+    }
+}

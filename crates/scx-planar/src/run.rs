@@ -206,11 +206,25 @@ pub(crate) fn clear(a: &Shape, b: &Shape) -> bool {
     known(a) && known(b) && contact(a, b, &[], &Zone::sharp(0.0)) == Contact::Apart
 }
 
-/// Whether two pieces that end at `p` meet there alone: the other point that the two lines or circles
+/// Whether [`meet_once`] can tell of `s`: a line, an arc or a circle.
+pub(crate) const fn known(s: &Segment) -> bool {
+    matches!(
+        s,
+        Segment::Line { .. } | Segment::Arc { .. } | Segment::Circle { .. }
+    )
+}
+
+/// Whether two pieces that end at `p` meet there alone, or at another end they share, a pinch of its
+/// own: the other point that the two lines or circles
 /// through `p` have in common is proved off one of the pieces, or so near `p` that what they shut in
 /// between is no deeper than the rounding of the smaller circle, as a touch may be. Two lines meet
-/// once. `false` for the other curves.
+/// once, and of two arcs of one circle the wedges tell. `false` for the other curves.
 pub(crate) fn meet_once(a: &Segment, b: &Segment, p: Point2) -> bool {
+    // Two lines or circles have no third point in common.
+    let other = |s: &Segment| if s.start() == p { s.end() } else { s.start() };
+    if known(a) && known(b) && other(a) != p && other(a) == other(b) {
+        return true;
+    }
     let ip = IP::exact(p);
     // the centre, or the direction of a line
     let centre = |s: &Segment| match *s {
@@ -229,6 +243,7 @@ pub(crate) fn meet_once(a: &Segment, b: &Segment, p: Point2) -> bool {
             let along = (w.dot(d) * Iv::exact(-2.0)).div(d.norm2());
             (d.scale(along), [Some(w), None])
         }
+        (_, _, Some(c), Some(e)) if c == e => return true,
         (_, _, Some(c), Some(e)) => {
             // `p` mirrored in the line of the centres
             let (w, v) = (ip.sub(IP::exact(c)), IP::exact(e).sub(IP::exact(c)));
