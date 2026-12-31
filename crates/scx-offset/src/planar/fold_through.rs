@@ -122,12 +122,13 @@ struct Path {
     /// The face past the fold, and the fold's edges.
     first: FaceId,
     fold: [EdgeId; 2],
+    walls: [FaceId; 2],
     /// Whether the shape is solid, and not a pocket.
     out: bool,
 }
 
-/// Whether the corner comes past a valley of the roof on `path`, or its way isn't told: along an edge, or over a face
-/// that stands along the walls' own edge.
+/// Whether the corner comes past a valley of the roof on `path`, or its way isn't told: along an edge, through a
+/// vertex, over a face that stands or leans back under the roof, or by an edge whose ends move with a face of the roof.
 fn comes_to_a_valley(
     body: &Brep,
     planes: &BTreeMap<FaceId, In>,
@@ -140,12 +141,13 @@ fn comes_to_a_valley(
     let moved = |i: &In| (i.n, i.h + i.d);
     let mut seen: BTreeSet<EdgeId> = path.fold.into();
     let (mut on, mut at) = (path.first, 0.0_f64);
+    let mut up = None;
     loop {
         let (Some(face), Some(me)) = (body.face(on), planes.get(&on)) else {
             return Ok(true);
         };
         let rise = path.post.dot(me.n);
-        if rise.abs() <= FLAT {
+        if rise.abs() <= FLAT || *up.get_or_insert(rise > 0.0) != (rise > 0.0) {
             return Ok(true);
         }
         // the way the corner goes on this face
@@ -153,19 +155,39 @@ fn comes_to_a_valley(
         let mut next: Option<(f64, EdgeId, FaceId, bool)> = None;
         for edge in face.uses().map(scx_brep::Use::edge) {
             budget.charge(1).map_err(exhausted)?;
-            let [p, q] = [edge.start(), edge.end()].map(|v| across.dot(v.point().to_vec()) - cut.1);
-            if seen.contains(&edge.id()) || p.min(q) > tol || p.max(q) < -tol {
+            if seen.contains(&edge.id()) {
                 continue;
             }
             let other = edge.fins().map(|x| x.face).find(|f| *f != on);
             let Some(other) = other.and_then(|f| planes.get(&f)) else {
                 return Ok(true);
             };
+            let [p, q] = [edge.start(), edge.end()].map(|v| across.dot(v.point().to_vec()) - cut.1);
+            let (lo, hi) = (p.min(q), p.max(q));
+            let clear = lo > tol || hi < -tol;
             let Some(meet) = meet3(cut, moved(me), moved(other)) else {
+                if clear {
+                    continue;
+                }
                 return Ok(true);
             };
             let place = path.way.dot(meet - path.from);
             if place < at - tol || place > path.reach - tol {
+                continue;
+            }
+            // The ends are read where they were: one on a face of the roof that moves may come to the path's other side.
+            let crosses = lo < -tol && hi > tol;
+            let mut goes = false;
+            for x in [edge.start(), edge.end()].iter().flat_map(|v| v.edges()) {
+                budget.charge(1).map_err(exhausted)?;
+                goes |= x.fins().any(|x| {
+                    !path.walls.contains(&x.face) && planes.get(&x.face).is_none_or(|i| i.d != 0.0)
+                });
+            }
+            if goes || !crosses && !clear {
+                return Ok(true);
+            }
+            if clear {
                 continue;
             }
             let bend = other.n.dot(along);
@@ -307,6 +329,7 @@ fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<(Corn
             reach,
             first: far.id,
             fold: [f0.id, f1.id],
+            walls: [w0.id, w1.id],
             out,
         })
     };

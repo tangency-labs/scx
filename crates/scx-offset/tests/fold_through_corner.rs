@@ -431,6 +431,88 @@ fn a_wall_moved_in_past_a_second_fold() {
     }
 }
 
+/// The space over the plane z = a x + b y + c.
+fn over([a, b, c]: [f64; 3]) -> Brep {
+    let on = frame([10.0, 0.0, 10.0 * a + c], [-a, -b, 1.0], [1.0, 0.0, a]);
+    let square = [
+        [-250.0, -250.0],
+        [250.0, -250.0],
+        [250.0, 250.0],
+        [-250.0, 250.0],
+    ];
+    extrude_in(&on, polygon(&square), Vec::new(), 0.0, 400.0)
+}
+
+/// Past the ridge through the corner a second ridge along y = 3 and a valley along x + y = 23 meet in a vertex: on the
+/// way of the corner as the wall y = 0 moves in, or beside it. A face of the roof that moves as well may bring the vertex
+/// to the way's other side. By 1 the wall stays before all that.
+#[test]
+fn a_wall_moved_in_toward_a_vertex_of_the_roof() {
+    let it = ell(0.5, 0.0);
+    let all = extrude_xy(polygon(&it.plan), 0.0, 160.0);
+    for beside in [0.0, 0.5, -0.5] {
+        // the sloping roof is z = 70 - (x + y) / 2; past the ridge it falls by 0.4 more, past the valley it rises by 0.1
+        let ridge = [-0.5, -0.9, 71.2];
+        let valley = [0.1, 0.1, 56.2 - 0.6 * beside];
+        let low = cut(&it.body(), &over(ridge));
+        let high = cut(&all, &over(valley));
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let one = boolean(&low, &high, BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let hole = cut(&block([-30.0, -50.0, -30.0], [100.0, 100.0, 210.0]), &one);
+        let bodies = [one, hole];
+        let (wall, rising) = ([10.0, 0.0, 30.0], [30.0, 10.0, 60.2 - 0.6 * beside]);
+        let told = format!("vertex {beside} beside");
+        let more = it.plan_moved([0, 1], [0.0, 1.0]).volume() - it.volume();
+        none(&tried(
+            &told,
+            &bodies,
+            &[(wall, -1.0)],
+            more,
+            Due::Right,
+            1e-9,
+        ));
+        none(&tried(
+            &told,
+            &bodies,
+            &[(wall, -5.0)],
+            0.0,
+            Due::Open,
+            1e-9,
+        ));
+        for by in [-0.5, 0.5] {
+            let asks = [(wall, -5.0), (rising, by)];
+            let told = format!("{told}, the rising roof by {by}");
+            none(&tried(&told, &bodies, &asks, 0.0, Due::Open, 1e-9));
+        }
+    }
+}
+
+/// The wall y = 0 moved in past the roof's far edge, where the face under it leans back: refused.
+#[test]
+fn a_wall_moved_in_past_a_face_that_leans_back() {
+    let it = ell(0.5, 0.0);
+    // y = 10 at the bottom, and 0.05 more for each unit up
+    let lean = cut(&it.body(), &{
+        let side = [[10.0, 0.0], [40.0, 0.0], [40.0, 160.0], [18.0, 160.0]];
+        let on = frame([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        extrude_in(&on, polygon(&side), Vec::new(), -10.0, 60.0)
+    });
+    let hole = cut(&block([-30.0, -50.0, -30.0], [100.0, 100.0, 210.0]), &lean);
+    let asks = [([10.0, 0.0, 30.0], -25.0)];
+    none(&tried(
+        "leans back",
+        &[lean, hole],
+        &asks,
+        0.0,
+        Due::Open,
+        1e-9,
+    ));
+}
+
 /// The flat roof has a corner of four faces as well, over the block with the ramp: its neighbours there lie on one
 /// plane. As the roof rises or sinks the one corner runs along the ramp and the other parts round the fold.
 #[test]
