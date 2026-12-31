@@ -22,20 +22,23 @@
 //! wall that goes on has the square end of an open rim. So the solid has the mitre as far as both walls
 //! go and a square end above.
 //!
-//! **A sharp bend**, of less than a right angle: inside it the square end reaches through the other wall,
-//! by up to `h / tan` of the angle along its own. Where the thickness is the same to both sides that
-//! is in the other wall's further half. Else the parts are made without a strip of the wall beside the
-//! edge, twice that wide, which the bend has too ([`notched`]).
-//!
-//! A part of one face that ends at the bend and has no neighbour is all in the bend, and is left out.
+//! **Not the same to both sides** ([`Strips`]). The bend's own solid is made of a strip of each wall beside the
+//! edge, so that the square ends it has farther off lie in the walls' own: whole, its walls would end
+//! square where they have further bends, and reach through the walls there. Inside a sharp bend, of less
+//! than a right angle, a side's square end would reach through the other wall, by up to `h / tan` of the
+//! angle along its own; so the sides are made without a strip twice that wide, which the bend has too
+//! ([`notched`]). With the same thickness to both sides all these ends are in the other wall's further half,
+//! and the walls are taken whole.
 //!
 //! **Once.** All the uneven bends are taken apart at once, and a part is thickened by a route that does
 //! not come back here ([`UnevenBends::Refused`]). A cut that leaves such a bend, its rim within a rounding
 //! of [`SMOOTH_ANGLE`] from the edge's line, ends in the refusal.
 //!
 //! **Not built**, with the ordinary refusal ([`SheetWhy::Corner`]): two sides of a bend that hang
-//! together another way (a ring of walls with one such bend), a wall that ends nearer
-//! the edge than the other's square end reaches along it, more than the two rims at the bend's end, and whatever a part
+//! together another way (a ring of walls with one such bend), a wall that ends
+//! or has a hole nearer the edge than the bend's solid needs, a rim that turns away on a curve that is not
+//! square to the edge; with a wall not the same to both sides also a bend with a curved face, and a sharp one
+//! whose rim turns away at a slant; more than the two rims at the bend's end, and whatever a part
 //! or the union refuses.
 
 use std::collections::btree_map::Entry;
@@ -45,6 +48,7 @@ use scx_base::union_find;
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, UseGeom, Vertex, VertexId, Voids};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -63,6 +67,10 @@ fn defect() -> OffsetError {
     OffsetError::Defect(OffsetDefect::Geometry)
 }
 
+/// How far a rim may leave the plane square to a bend's edge, in mm or as the cosine of its angle with the
+/// edge, and count as square to it: well below the resolution.
+const SQUARE: f64 = 1e-9;
+
 /// An edge of two faces at an end of which the one's rim runs on and the other's turns away.
 struct Uneven {
     edge: EdgeId,
@@ -71,9 +79,12 @@ struct Uneven {
     cuts: Vec<(FaceId, Plane)>,
     /// An end of the edge, and the edge's direction there.
     line: (Point3, Vec3),
-    /// A sharp bend's cotangent, and in each of `faces` the way into it from the edge, with a point of
-    /// the edge; `None` for one of a right angle or more.
-    sharp: Option<(f64, Point3, [Vec3; 2])>,
+    /// The way into each of `faces` from the edge, square to it.
+    into: [Vec3; 2],
+    /// The cotangent of the angle between them: above 0 in a sharp bend.
+    cot: f64,
+    /// Whether the rim that turns away leaves square to the edge, at every end of one.
+    square: bool,
 }
 
 /// The thicken of a sheet the ordinary one refused at the vertex `at`; `None` where that is not the end
@@ -117,11 +128,28 @@ fn built(
     let how = side_of(body, &faces, how, budget, cx.stop)?;
     let [out, inside] = how.parts();
     let reach = out.max(inside);
+    let alike = matches!(how, Thicken::Both { .. }) && out == inside;
+    let mut wide = Vec::new();
     for bend in &bends {
-        if short(body, bend, reach, budget, cx.stop)? {
+        let of = if alike {
+            None
+        } else {
+            Some(Strips::of(body, bend, reach))
+        };
+        let of = match of {
+            Some(None) => return Ok(None),
+            Some(of) => of,
+            None => None,
+        };
+        let least = of
+            .as_ref()
+            .map_or_else(|| square_ends(bend, reach), |s| s.least);
+        if short(body, bend, least, budget, cx.stop)? {
             return Ok(None);
         }
+        wide.push(of);
     }
+    let bends: Vec<(Uneven, Option<Strips>)> = bends.into_iter().zip(wide).collect();
     let mark = cx.scratch.owed_mark();
     let mut made: Option<Done<Thickened>> = None;
     for bend in &bends {
@@ -132,20 +160,7 @@ fn built(
         });
     }
     let mut made = made.ok_or_else(defect)?;
-    let within = |p: &Part| {
-        let mut faces = p.faces.iter();
-        let (Some(f), None) = (faces.next(), faces.next()) else {
-            return false;
-        };
-        let at = |b: &&Uneven| b.faces.contains(f);
-        // cut, it is not whole in the bend
-        bends.iter().any(|b| at(&b))
-            && !bends
-                .iter()
-                .filter(at)
-                .any(|b| b.cuts.iter().any(|c| c.0 == *f))
-    };
-    for side in sides.iter().filter(|p| !within(p)) {
+    for side in &sides {
         let next = notched(body, side, &bends, (how, join), budget, nested, cx)?;
         made = joined(made, next, budget, nested, cx)?;
     }
@@ -155,10 +170,67 @@ fn built(
     Ok(Some(made))
 }
 
-/// The two faces of `bend`, cut to end alike, thickened: an edit of the sheet.
+/// How wide the strips beside a bend's edge are where the wall isn't the same to both sides.
+struct Strips {
+    /// The strip the bend's own solid is made of: past its mitre and past `left_out`. Its square ends
+    /// are inside the walls' own solids, however the walls end farther off.
+    kept: f64,
+    /// The strip a side is made without in a sharp bend, twice as wide as the other side's square end
+    /// reaches. `None` in one of a right angle or more.
+    left_out: Option<f64>,
+    /// How far from the edge the walls must go.
+    least: f64,
+}
+
+impl Strips {
+    /// `None` where the bend is not built with such a wall: a face of it is no plane, so that the angle
+    /// between the walls is not one, or it is sharp and the rim that turns away is not square to the edge,
+    /// where the strip left out would leave a gap above that rim.
+    fn of(body: &Brep, bend: &Uneven, reach: f64) -> Option<Self> {
+        let flat = |&f: &FaceId| {
+            body.face(f)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        };
+        let sharp = bend.cot > SMOOTH_ANGLE;
+        if !bend.faces.iter().all(flat) || (sharp && !bend.square) {
+            return None;
+        }
+        // the mitre is `reach` times the half angle's cotangent off, inside; never less than twice
+        // the angle's own, and more than that by its tangent
+        let half = bend.cot + (1.0 + bend.cot * bend.cot).sqrt();
+        let mitre = reach * half.max(1.0);
+        Some(Self {
+            kept: 1.25 * mitre,
+            left_out: sharp.then(|| square_ends(bend, reach)),
+            least: 1.5 * mitre,
+        })
+    }
+}
+
+/// Twice as far as the square end of one wall reaches along the other, `reach` the thicker side, and
+/// no sliver.
+fn square_ends(bend: &Uneven, reach: f64) -> f64 {
+    reach * (2.0 * bend.cot).max(1.0)
+}
+
+/// The plane `wide` off the edge of `bend` in its face `f`, square to the face.
+fn beside(body: &Brep, bend: &Uneven, f: FaceId, wide: f64) -> Result<Plane, OffsetError> {
+    let into = (bend.faces.iter().zip(bend.into))
+        .find_map(|(&g, into)| (g == f).then_some(into))
+        .ok_or_else(defect)?;
+    let Surface::Plane(wall) = body.face(f).ok_or_else(defect)?.surface() else {
+        return Err(defect());
+    };
+    let at = bend.line.0 + into * wide;
+    let frame = Frame::new(at, into, wall.frame().z().as_vec()).ok_or_else(defect)?;
+    Ok(Plane::new(frame))
+}
+
+/// The two faces of `bend`, cut to end alike, and to their strips beside the edge where there are
+/// such, thickened: an edit of the sheet.
 fn mitred(
     body: &Brep,
-    bend: &Uneven,
+    (bend, strips): &(Uneven, Option<Strips>),
     (how, join): (Thicken, Join),
     budget: &mut Budget,
     nested: &mut u64,
@@ -169,10 +241,11 @@ fn mitred(
     let sheet = copied(body, &pair, budget, cx)?;
     let mut left = Cut::new(sheet);
     for f in bend.faces {
-        let planes: Vec<Plane> = (bend.cuts.iter())
-            .filter(|(g, _)| *g == f)
-            .map(|&(_, p)| p)
-            .collect();
+        let mut planes = Vec::new();
+        if let Some(strips) = strips {
+            planes.push(beside(body, bend, f, strips.kept)?);
+        }
+        planes.extend(bend.cuts.iter().filter(|(g, _)| *g == f).map(|&(_, p)| p));
         left.cut(f, &planes, bend.edge, true, budget, nested, cx)?;
     }
     left.thickened(how, join, budget, nested, cx)
@@ -182,32 +255,22 @@ fn mitred(
 fn notched(
     body: &Brep,
     side: &Part,
-    bends: &[Uneven],
+    bends: &[(Uneven, Option<Strips>)],
     (how, join): (Thicken, Join),
     budget: &mut Budget,
     nested: &mut u64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Thickened>, OffsetError> {
     let mut left = Cut::new(copied(body, side, budget, cx)?);
-    let [out, inside] = how.parts();
-    let alike = matches!(how, Thicken::Both { .. }) && out == inside;
-    for bend in bends.iter().filter(|_| !alike) {
-        let Some((cot, at, into)) = bend.sharp else {
+    for (bend, strips) in bends {
+        let Some(wide) = strips.as_ref().and_then(|s| s.left_out) else {
             continue;
         };
-        for (f, into) in bend.faces.into_iter().zip(into) {
+        for f in bend.faces {
             if !side.faces.contains(&f) {
                 continue;
             }
-            // twice as far as the square end reaches, and no sliver
-            let reach = out.max(inside);
-            let wide = reach * (2.0 * cot).max(1.0);
-            let normal = body.face(f).ok_or_else(defect)?.surface();
-            let Surface::Plane(wall) = normal else {
-                return Err(defect());
-            };
-            let beside = Frame::new(at + into * wide, into, wall.frame().z().as_vec());
-            let mut planes = vec![Plane::new(beside.ok_or_else(defect)?)];
+            let mut planes = vec![beside(body, bend, f, wide)?];
             planes.extend(bend.cuts.iter().filter(|(g, _)| *g == f).map(|&(_, p)| p));
             left.cut(f, &planes, bend.edge, false, budget, nested, cx)?;
         }
@@ -319,24 +382,50 @@ impl Cut {
     }
 }
 
-/// Whether a wall of `bend` ends nearer its edge than the square end of the other reaches along it,
-/// `reach` the thicker side: that end would stand out past the wall. Read at the walls' corners.
+/// Whether a wall of `bend` ends, or has a hole, nearer its edge than `least`: the square end of the
+/// other would stand out past it. A rim that comes to the edge is read at its other end, any other by
+/// its box.
 fn short(
     body: &Brep,
     bend: &Uneven,
-    reach: f64,
+    least: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, OffsetError> {
     pay(body.edge_slots(), budget, stop)?;
     let (at, on) = bend.line;
-    let least = reach * bend.sharp.map_or(1.0, |(cot, ..)| (2.0 * cot).max(1.0));
     let zone = body.resolution().zone().mm();
-    let mine = (body.edges()).filter(|e| e.fins().any(|f| bend.faces.contains(&f.face)));
-    Ok(mine.flat_map(|e| [e.start(), e.end()]).any(|v| {
-        let off = (v.point() - at).cross(on).length();
-        off > zone && off < least
-    }))
+    let off = |p: Point3| (p - at).cross(on).length();
+    for e in body.edges() {
+        if e.id() == bend.edge || !e.fins().any(|f| bend.faces.contains(&f.face)) {
+            continue;
+        }
+        let ends = [e.start(), e.end()].map(|v| off(v.point()));
+        if ends.iter().any(|&d| d > zone && d < least) {
+            return Ok(true);
+        }
+        if ends.iter().any(|&d| d <= zone) || is_line(e) {
+            continue;
+        }
+        let Some(b) = e.bounding_box() else {
+            return Ok(true);
+        };
+        let half = (b.max() - b.min()) / 2.0;
+        if off(b.min() + half) - half.length() < least {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_line(e: Edge<'_>) -> bool {
+    matches!(
+        e.shape(),
+        EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        }
+    )
 }
 
 /// The faces at the edge `e` of `sheet`.
@@ -354,7 +443,11 @@ fn bends(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Uneven>, O
             continue;
         };
         match found.entry(bend.edge) {
-            Entry::Occupied(mut other) => other.get_mut().cuts.append(&mut bend.cuts),
+            Entry::Occupied(mut other) => {
+                let other = other.get_mut();
+                other.cuts.append(&mut bend.cuts);
+                other.square &= bend.square;
+            }
             Entry::Vacant(none) => {
                 none.insert(bend);
             }
@@ -424,6 +517,17 @@ fn ended_at(
         return None;
     }
     let along = rim.dot(on);
+    // The other wall is cut along a line: a rim that is none is the same only where all of it is
+    // square to the edge.
+    if !is_line(ends.0) {
+        let b = ends.0.curve_box()?;
+        let half = (b.max() - b.min()) / 2.0;
+        let spread = (on.x * half.x).abs() + (on.y * half.y).abs() + (on.z * half.z).abs();
+        let mid = (b.min() + half - v.point()).dot(on).abs();
+        if spread + mid > SQUARE {
+            return None;
+        }
+    }
     let turned = on * along + into * rim.cross(on).length();
     let needed = match seam {
         None if goes.1 == wall => true,
@@ -453,17 +557,15 @@ fn ended_at(
         cuts.push((wall, Plane::new(frame)));
     }
     let cot = into.dot(beside) / into.cross(beside).length();
-    // a hair under a right angle its square end reaches no farther than the resolution
-    let sharp = (cot > SMOOTH_ANGLE).then(|| {
-        let of = |f: FaceId| if f == wall { into } else { beside };
-        (cot, v.point(), faces.map(of))
-    });
+    let of = |f: FaceId| if f == wall { into } else { beside };
     Some(Uneven {
         edge: e.id(),
         faces,
         cuts,
         line: (v.point(), on),
-        sharp,
+        into: faces.map(of),
+        cot,
+        square: along.abs() <= SQUARE,
     })
 }
 

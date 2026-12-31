@@ -305,17 +305,17 @@ pub(crate) fn thicken_part(
     let mut nested = 0;
     let mut made = metered_thicken(sheet_body, how, &mut budget, &mut nested, cx);
     // Three or more faces on an edge, found by the walk every sheet takes ([`one_way`]): the
-    // sheet is thickened part by part and joined.
+    // sheet is thickened part by part and joined. Else, one wall of a bend may end where the other
+    // goes on: the bend and its two sides are thickened each on its own and joined, and what that does
+    // not build keeps the refusal. The parts round a shared edge have each tried that themselves.
     if let Err(e) = &made
         && many_faced(sheet_body, e)
     {
         let as_said = (how, join, uneven);
         made = crate::shared_edge::thickened(sheet_body, as_said, &mut budget, &mut nested, cx);
-    }
-    // One wall of a bend ends where the other goes on: the bend and its two sides are thickened
-    // each on its own and joined. What that does not build keeps the refusal.
-    if let Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Corner { vertex }))) =
-        made
+    } else if let Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Corner {
+        vertex,
+    }))) = made
         && uneven == UnevenBends::Apart
     {
         let at = (vertex, how, join);

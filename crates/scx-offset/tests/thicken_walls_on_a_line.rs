@@ -13,11 +13,14 @@ use scx_brep::Brep;
 use scx_check::{Class, Scope, check};
 use scx_num::error::ErrorKind;
 use scx_num::fmath::{atan2, cos, sin, tan};
-use scx_num::vector3d::Point3;
+use scx_num::frame::Sense;
+use scx_num::math::Affine;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_offset::{OffsetError, OffsetUnsupported, SharedWhy, SheetWhy, Thicken};
-use scx_planar::Region;
+use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
 use crate::blunt_end::with;
@@ -1014,7 +1017,7 @@ fn a_ring_with_one_uneven_bend_is_refused_at_its_corner() {
 }
 
 /// The lower wall is shorter than the higher one is thick: its end would be inside the higher one's, or
-/// that one's square end stand out past it. Refused at the bend's end; twice as long it is built.
+/// that one's square end stand out past it. Refused at the bend's end; 3 long it is built.
 #[test]
 fn a_wall_shorter_than_the_other_is_thick_is_refused_at_the_corner() {
     for deg in [60.0, 90.0, 130.0] {
@@ -1030,7 +1033,7 @@ fn a_wall_shorter_than_the_other_is_thick_is_refused_at_the_corner() {
                     )))
                 );
                 assert!(corner, "{deg} {how:?}: {:?}", short.map(|m| vol(&m.body)));
-                made(&sheet(2.0), how, proofs).unwrap_or_else(|e| panic!("{deg} {how:?}: {e:?}"));
+                made(&sheet(3.0), how, proofs).unwrap_or_else(|e| panic!("{deg} {how:?}: {e:?}"));
             }
         }
     }
@@ -1114,7 +1117,13 @@ fn a_rim_at_the_limit_of_running_on_ends() {
             }
         }
     }
-    println!("{seen:?}");
+    for (name, off, got) in seen {
+        // clear of the limit it is an uneven bend with a slanted rim, or no such bend
+        if off.abs() >= 1e-9 {
+            let built = (name == "ends") == (off > 0.0);
+            assert_eq!(got == "built", built, "{name} {off}");
+        }
+    }
 }
 
 /// One bent face that comes back to its own edge like a drop, and a wall standing on that edge: the face is
@@ -1144,4 +1153,256 @@ fn a_drop_with_a_wall_on_its_edge_is_refused_by_name() {
             }
         }
     }
+}
+
+/// An upright wall over `outline` (off the z axis, and up), at `deg`.
+fn cut_wall(deg: f64, outline: &[P], holes: Vec<Vec<Segment>>) -> Brep {
+    let [x, y] = dir(deg);
+    with_cx(|cx| {
+        let r = Region::new(polygon(outline), holes, cx.doc.resolution()).unwrap();
+        let on = frame([0.0; 3], [y, -x, 0.0], [x, y, 0.0]);
+        scx_make::sheet(&[r], &on, cx).unwrap().body
+    })
+}
+
+/// Whether `sheet` is refused at a corner, with proofs and without.
+fn cornered(sheet: &Brep, how: Thicken) -> bool {
+    BOTH.iter().all(|&proofs| {
+        matches!(
+            made(sheet, how, proofs),
+            Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(
+                SheetWhy::Corner { .. }
+            )))
+        )
+    })
+}
+
+/// `sheet` to both sides alike and to one, by 1 in all, against the volume `want` gives for a wall
+/// between two distances from the sheet, inside the bend positive.
+fn both_ways(name: &str, sheet: &Brep, want: impl Fn([f64; 2]) -> f64) -> Vec<String> {
+    let mut found = wrong(name, sheet, both(0.5), want([-0.5, 0.5]), 1);
+    let [inside, outside] = [want([0.0, 1.0]), want([-1.0, 0.0])];
+    let read = |out: f64, inner: f64| {
+        let mut found = wrong(name, sheet, Thicken::Out(mm(1.0)), out, 1);
+        found.extend(wrong(name, sheet, Thicken::In(mm(1.0)), inner, 1));
+        found
+    };
+    let (one, other) = (read(inside, outside), read(outside, inside));
+    if !one.is_empty() && !other.is_empty() {
+        found.extend(one);
+        found.extend(other);
+    }
+    found
+}
+
+/// The volume of the walls [`gusset`] makes: at each height the higher wall with its square end, and
+/// the bend with its mitre as far off the line as the falling top is there.
+fn gusset_volume(deg: f64, long: f64, [lo, hi]: [f64; 2]) -> f64 {
+    let walls: [Wall; 2] = [(0.0, 20.0), (deg, 40.0)];
+    let slab = |deg: f64, from: f64, to: f64, [lo, hi]: [f64; 2], turn: f64| -> Vec<P> {
+        let (d, n) = (dir(deg), dir(deg + 90.0 * turn));
+        let at = |s: f64, t: f64| [d[0] * s + n[0] * t, d[1] * s + n[1] * t];
+        let mut p = vec![at(from, lo), at(to, lo), at(to, hi), at(from, hi)];
+        if area(&p) < 0.0 {
+            p.reverse();
+        }
+        p
+    };
+    let at = |z: f64| {
+        let far = long * (1.0 - z / 6.0);
+        let mut pieces: Vec<Vec<P>> = Vec::new();
+        if z < 10.0 {
+            pieces.push(slab(0.0, 0.0, 20.0, [lo, hi], 1.0));
+        }
+        let whole = mitred(&walls, [0, 1], [lo, hi]);
+        let mut near = |k: usize, deg: f64, turn: f64| {
+            let p = shared(&whole[k], &slab(deg, -9.0, far, [lo - 1.0, hi + 1.0], turn));
+            if p.len() > 2 && area(&p).abs() > 1e-14 {
+                pieces.push(p);
+            }
+        };
+        near(0, 0.0, 1.0);
+        near(1, deg, -1.0);
+        union_area(&pieces)
+    };
+    simpson(&at, [0.0, 12.0], 1e-10)
+}
+
+/// The integral of `f`, halved where Simpson's rule on the halves differs by more than `within`.
+fn simpson(f: &impl Fn(f64) -> f64, [a, b]: [f64; 2], within: f64) -> f64 {
+    let rule = |a: f64, b: f64| (b - a) / 6.0 * (f(a) + 4.0 * f((a + b) / 2.0) + f(b));
+    let m = (a + b) / 2.0;
+    let halves = rule(a, m) + rule(m, b);
+    // not on the first few: a corner may lie so that they agree by chance
+    if b - a < 1e-9 || (b - a < 0.1 && (halves - rule(a, b)).abs() <= within * (b - a)) {
+        halves
+    } else {
+        simpson(f, [a, m], within) + simpson(f, [m, b], within)
+    }
+}
+
+/// The area of the union of convex figures, by what every choice of them shares.
+fn union_area(p: &[Vec<P>]) -> f64 {
+    let mut sum = 0.0;
+    for of in 1_u32..(1 << p.len()) {
+        let mut some = (0..p.len()).filter(|k| of >> k & 1 == 1);
+        let mut left = p[some.next().unwrap()].clone();
+        for k in some {
+            left = if left.len() > 2 {
+                shared(&left, &p[k])
+            } else {
+                vec![]
+            };
+        }
+        if left.len() > 2 {
+            let sign = if of.count_ones() % 2 == 1 { 1.0 } else { -1.0 };
+            sum += sign * area(&left);
+        }
+    }
+    sum
+}
+
+/// The lower wall is a triangle, 6 high at the bend and nothing `long` off it.
+fn gusset(deg: f64, long: f64) -> Brep {
+    let fall = cut_wall(deg, &[[0.0, 0.0], [long, 0.0], [0.0, 6.0]], vec![]);
+    stitched(&[standing((0.0, 20.0), 10.0), fall])
+}
+
+/// A lower wall whose top falls from the bend to nothing. At a right angle by hand: inside, 200 + 18 less
+/// the 5.5 they share; outside, 200 + 18 and twice 3 + 1/6 at the mitre.
+#[test]
+fn a_gusset_beside_a_higher_wall() {
+    let right = |w| gusset_volume(90.0, 6.0, w);
+    assert!((right([0.0, 1.0]) - 212.5).abs() < 1e-8);
+    assert!((right([-1.0, 0.0]) - (218.0 + 19.0 / 3.0)).abs() < 1e-8);
+    let mut found = Vec::new();
+    for deg in [90.0, 130.0] {
+        let read = both_ways(&format!("{deg}"), &gusset(deg, 6.0), |w| {
+            match (deg == 90.0, w) {
+                (true, [0.0, _]) => 212.5,
+                (true, [_, 0.0]) => 218.0 + 19.0 / 3.0,
+                _ => gusset_volume(deg, 6.0, w),
+            }
+        });
+        found.extend(read);
+    }
+    // sharp: both sides alike are built, one side would leave a gap over the falling top
+    let sharp = gusset(60.0, 6.0);
+    let want = gusset_volume(60.0, 6.0, [-0.5, 0.5]);
+    found.extend(wrong("60", &sharp, both(0.5), want, 1));
+    for how in [Thicken::Out(mm(1.0)), Thicken::In(mm(1.0))] {
+        assert!(cornered(&sharp, how), "{how:?}");
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A top that falls 4 for each 1 off the bend. Outside, the mitre rises above the bend's end by 4 times the
+/// thickness, as that of two such tops alike does.
+#[test]
+fn a_steep_gusset_has_the_mitre_of_two_alike() {
+    let sheet = gusset(90.0, 1.5);
+    let wants = [([0.0, 0.5], 101.0), ([-0.5, 0.0], 100.0 + 2.25 + 5.0 / 3.0)];
+    for (w, by_hand) in wants {
+        assert!(
+            (gusset_volume(90.0, 1.5, w) - by_hand).abs() < 1e-8,
+            "{w:?}"
+        );
+    }
+    let [inside, outside] = wants.map(|w| w.1);
+    let ways = [Thicken::Out(mm(0.5)), Thicken::In(mm(0.5))];
+    let read = |right: [f64; 2]| -> Vec<String> {
+        let each = ways.iter().zip(right);
+        each.flat_map(|(&how, right)| wrong("steep", &sheet, how, right, 1))
+            .collect()
+    };
+    let (one, other) = (read([inside, outside]), read([outside, inside]));
+    assert!(one.is_empty() || other.is_empty(), "{one:#?} {other:#?}");
+    // a wall 7 high, so that what rises past it shows, and the bend of two tops alike
+    let fall = |deg| cut_wall(deg, &[[0.0, 0.0], [1.5, 0.0], [0.0, 6.0]], vec![]);
+    let lower = stitched(&[standing((0.0, 20.0), 7.0), fall(90.0)]);
+    let alike = stitched(&[fall(0.0), fall(90.0)]);
+    let mut tops = ways.map(|how| {
+        [&lower, &alike].map(|sheet| {
+            let made = made(sheet, how, BOTH[0]).unwrap_or_else(|e| panic!("{how:?}: {e:?}"));
+            made.body.bounding_box().unwrap().z_max()
+        })
+    });
+    tops.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    for (got, want) in tops.as_flattened().iter().zip([7.0, 6.0, 8.0, 8.0]) {
+        assert!((got - want).abs() < 1e-4, "{tops:?}");
+    }
+}
+
+/// The lower wall bends on by 60 degrees at its far end (clear-3's case): the bend's own solid must not reach
+/// through the third wall there. Inside by hand: 6 (45 - 1 - cot 30) + 80.
+#[test]
+fn a_lower_wall_that_bends_on_sharply() {
+    let third = rect([0.0, 15.0, 0.0], [75f64.sqrt(), -5.0, 0.0], [0.0, 0.0, 6.0]);
+    let sheet = stitched(&[
+        standing((0.0, 20.0), 10.0),
+        standing((90.0, 15.0), 6.0),
+        third,
+    ]);
+    let found = both_ways("on", &sheet, |[lo, hi]| {
+        // a mitre takes `t^2` times the half angle's cotangent off the walls inside and adds it
+        // outside: 1 at the first bend and the root of 3 at the second
+        let mitres = (hi * hi - lo * lo) * (1.0 + 3f64.sqrt());
+        6.0 * (45.0 * (hi - lo) - mitres) + 80.0 * (hi - lo)
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A curved lower wall: with the same wall to both sides it is built, else refused, as the higher wall's
+/// square end would stand out behind it.
+#[test]
+fn a_curved_lower_wall_is_built_to_both_sides_alike() {
+    let curved = arc(
+        [10.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0],
+        [-1.0, 0.0, 0.0],
+        10.0,
+        [0.0, FRAC_PI_2],
+        6.0,
+    );
+    let curved = with_cx(|cx| {
+        let mut d = curved.edit();
+        d.transform(&Affine::translation(Vec3::new(0.0, 0.0, 6.0)), cx.doc)
+            .unwrap();
+        d.finish(cx.doc).unwrap().0
+    });
+    let sheet = stitched(&[standing((0.0, 20.0), 10.0), curved]);
+    assert_eq!(sheet.edges().filter(|e| e.fins().len() == 2).count(), 1);
+    for how in [Thicken::Out(mm(1.0)), Thicken::In(mm(1.0))] {
+        assert!(cornered(&sheet, how), "{how:?}");
+    }
+    // The walls' lengths by their thickness, less what the two share inside (the curved one's side is a
+    // circle of 9.5 there) and with the mitre's corner outside (one of 10.5).
+    let inside = simpson(&|y| 10.0 - (90.25 - y * y).sqrt(), [0.0, 0.5], 1e-12);
+    let corner = simpson(&|y| (110.25 - y * y).sqrt() - 10.0, [0.0, 0.5], 1e-12);
+    let right = 6.0 * (20.0 + 10.0 * FRAC_PI_2 - inside + corner) + 80.0;
+    let found = wrong("curved", &sheet, both(0.5), right, 1);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A round hole of radius 1 in the lower wall, its middle `off` the bend: nearer than the wall is thick it is
+/// refused, farther off it is a hole.
+#[test]
+fn a_hole_beside_an_uneven_bend() {
+    let sheet = |off: f64, high: f64| {
+        let hole = vec![Segment::circle(Point2::new(off, 3.0), 1.0, Sense::Forward)];
+        let outline = [[0.0, 0.0], [15.0, 0.0], [15.0, 6.0], [0.0, 6.0]];
+        stitched(&[
+            standing((0.0, 20.0), high),
+            cut_wall(90.0, &outline, vec![hole]),
+        ])
+    };
+    let ways = [Thicken::Out(mm(1.0)), Thicken::In(mm(1.0)), both(1.0)];
+    for how in ways {
+        assert!(cornered(&sheet(1.5, 10.0), how), "{how:?}");
+    }
+    let found = both_ways("hole", &sheet(6.0, 10.0), |[lo, hi]| {
+        let walls: [Wall; 2] = [(0.0, 20.0), (90.0, 15.0)];
+        6.0 * section(&walls, &[[0, 1]], [lo, hi]) + (80.0 - core::f64::consts::PI) * (hi - lo)
+    });
+    assert!(found.is_empty(), "{found:#?}");
 }
