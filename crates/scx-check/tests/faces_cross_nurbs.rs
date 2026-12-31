@@ -767,3 +767,23 @@ fn a_shared_vertex_holds_only_its_part_of_a_shallow_ruling() {
         }
     }
 }
+
+// Synthetic pairs of bicubic panels with a common parabolic trace.
+// Trim each panel back and sew a unit bevel or a unit round between
+// the two. The third shell reverses the side and increases the twist.
+// Keep the fitted nets and their actual trims so that a change in the
+// blend builder cannot silently change the pairs the checker sees.
+#[test]
+fn projected_joints_on_three_open_spline_shells() {
+    let doc = Document::default();
+    for data in [
+        include_bytes!("data/projected_bevel.scxr").as_slice(),
+        include_bytes!("data/projected_round.scxr").as_slice(),
+        include_bytes!("data/projected_twist.scxr").as_slice(),
+    ] {
+        let b = scx_record::decode(data, &doc, scx_record::Limits::default()).unwrap();
+        assert_eq!(b.faces().len(), 3);
+        let result = found(&b, Scope::Full);
+        assert!(result.is_proved(), "{result:?}");
+    }
+}
