@@ -1120,9 +1120,10 @@ fn a_rim_at_the_limit_of_running_on_ends() {
         }
     }
     for (name, off, got) in seen {
-        // clear of the limit it is an uneven bend with a slanted rim, or no such bend
+        // clear of the limit it is an uneven bend with a slanted rim, or no such bend: then the wall that
+        // goes on is a bend with a sloped top, and one that ends up to the line's own direction is none
         if off.abs() >= 1e-9 {
-            let built = (name == "ends") == (off > 0.0);
+            let built = name == "goes on" || off > 0.0;
             assert_eq!(got == "built", built, "{name} {off}");
         }
     }
@@ -1431,8 +1432,8 @@ fn on_into(deg: f64, third: &[P]) -> [Brep; 3] {
 
 /// The lower wall bends on into a third one whose top falls from 6 to nothing at 6 off. By hand, with `c`
 /// the cotangent of half the second bend's angle: each bend has or lacks 6 times the thickness squared
-/// times its cotangent, and the falling top adds `c^2 / 6`. To both sides such a crease is refused, as
-/// without the higher wall.
+/// times its cotangent, and the falling top adds `c^2 / 6`. To both sides alike the bends cancel and the
+/// falling top adds `c^2 / 24`, with the higher wall and without.
 #[test]
 fn a_lower_wall_that_bends_on_into_a_falling_one() {
     for (deg, c) in [(90.0, 1.0), (60.0, 3f64.sqrt())] {
@@ -1442,8 +1443,15 @@ fn a_lower_wall_that_bends_on_into_a_falling_one() {
         let [inside, outside] = [-1.0, 1.0].map(|s| 308.0 + s * 6.0 * (1.0 + c) + c * c / 6.0);
         let found = one_sided("three", &sheet, [inside, outside]);
         assert!(found.is_empty(), "{deg}: {found:#?}");
-        assert!(cornered(&stitched(&walls[1..]), both(0.5)), "{deg}");
-        assert!(cornered(&sheet, both(0.5)), "{deg}");
+        let mut found = wrong(
+            "two",
+            &stitched(&walls[1..]),
+            both(0.5),
+            108.0 + c * c / 24.0,
+            1,
+        );
+        found.extend(wrong("three", &sheet, both(0.5), 308.0 + c * c / 24.0, 1));
+        assert!(found.is_empty(), "{deg}: {found:#?}");
     }
 }
 
