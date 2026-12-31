@@ -2458,7 +2458,6 @@ impl LoneEnd {
             walls: vec![on],
             both,
             caps: caps.into_iter().map(|h| (at(h), axis)).collect(),
-            keeps: false,
             rest: inner.clone(),
             gives: kept
                 .into_iter()
@@ -3109,6 +3108,22 @@ fn seen(cx: &Cx<'_>, what: &'static str) {
 #[cfg(not(test))]
 const fn seen(_: &Cx<'_>, _: &'static str) {}
 
+/// The column of a slot's `plan`, what stands in it at a convex edge filled round.
+fn filled_round(
+    body: &Brep,
+    plan: &PastOpening,
+    meter: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Columns, InsertError> {
+    super::columns_as(
+        body,
+        core::slice::from_ref(plan),
+        super::Apart::Round,
+        meter,
+        cx,
+    )
+}
+
 /// The `slots` but those at the places `cut`, whose pieces each end on their wall: what stands in them
 /// is in the blend's way.
 fn without(slots: &[Slot], cut: &BTreeSet<usize>) -> Vec<Slot> {
@@ -3138,7 +3153,7 @@ fn on_quadrics(
         let (mut read, mut made, mut failed) = (Some(s), false, false);
         while let Some(r) = read {
             let got = match r.plan(body) {
-                Some(plan) => match columns(body, core::slice::from_ref(&plan), true, meter, cx)? {
+                Some(plan) => match filled_round(body, &plan, meter, cx)? {
                     Columns::Made(columns) => {
                         // what stands in the blend's way leaves each piece to its wall
                         let mut cut = false;

@@ -1378,7 +1378,6 @@ fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Optio
         walls: vec![p.face],
         both: true,
         caps: Vec::new(),
-        keeps: false,
         rest: Vec::new(),
         gives: Vec::new(),
     })

@@ -2911,7 +2911,6 @@ impl Slot {
             tolerance: self.fine,
             walls: self.chain.clone(),
             both: self.bend == Bend::Convex,
-            keeps: self.bend == Bend::Convex,
             caps: self.caps.iter().map(|h| (o + run * *h, run)).collect(),
             rest: Vec::new(),
             gives: Vec::new(),
