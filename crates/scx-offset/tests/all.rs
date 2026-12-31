@@ -390,6 +390,7 @@ mod twisted_joins;
 mod used_up;
 mod wall_on_a_slope;
 mod wall_over_a_rim_round;
+mod wall_past_a_valley;
 mod wall_shows_past_a_fold;
 mod walls_meet;
 mod walls_touch_hole;
