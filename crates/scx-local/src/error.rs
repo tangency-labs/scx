@@ -1142,7 +1142,7 @@ impl fmt::Display for ExtendUnsupported {
             Self::RunBackUndecided(_) => "whether the extension runs back through the face it extends is not proved either way",
             Self::NotExact(_) => "the length across the NURBS face's side is not measured to the stop",
             Self::Offset(_) => "a curved edge on a plane has no offset proved within a tenth of the tolerance",
-            Self::Unchecked(_) => "a planar face has an edge other than a line, an arc, an ellipse arc or a polynomial cubic, so its loops are not checked",
+            Self::Unchecked(_) => "the extended face's outline can't be checked for crossings: it has an edge of a kind the check does not read, or the check does not decide",
             Self::TangentPastCorner(_) => "a side running on past a corner meets the face beside it tangent: that face would grow with it, past an edge between two faces",
             Self::Along(_) => "a side running on past a corner would run along an edge of a face next to it",
             Self::CornerSecondPick(_) => "the extended faces can't meet at their corner: a face with another picked edge would have to move on to meet its neighbour at a corner (it grows once, by one distance, past all its picked edges)",

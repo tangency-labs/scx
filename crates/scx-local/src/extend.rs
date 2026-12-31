@@ -390,9 +390,11 @@ pub enum ExtendUnsupported {
     /// The vertex has more than one seam, a closed neighbour, or an arrangement of edges
     /// this build does not follow.
     Vertex(VertexId),
-    /// The plane face has an edge other than a line, an arc, an ellipse arc, a polynomial
-    /// NURBS curve of degree at most 3 or a rational quadratic one proved a circle's arc, so
-    /// its loops are not checked for crossings.
+    /// The face's loops are not checked for crossings: a plane face with an edge other than a
+    /// line, an arc, an ellipse arc, a polynomial NURBS curve of degree at most 3 or a rational
+    /// quadratic one proved a circle's arc; a curved face with a neighbour cut back at an inner
+    /// corner and an edge that is neither straight nor such a polynomial curve in its uv; or one
+    /// the check does not decide.
     Unchecked(FaceId),
     /// A side that would run on free past a corner meets the face beside it tangent: that face
     /// would have to grow with it, past an edge it shares with another face (the pin's

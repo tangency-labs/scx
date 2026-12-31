@@ -503,16 +503,7 @@ fn an_edge_at_an_inner_corner_does_not_run_into_another_face() {
         .unwrap()
         .body;
     for (arm, other, area) in [(8.0, &end, 118.0), (8.5, &end, 117.0), (8.0, &tip, 119.0)] {
-        let both = with_cx(|cx| {
-            scx_stitch::stitch(
-                &[&plate(polygon(&hook(arm)), vec![]), other],
-                scx_stitch::Want::Sheets,
-                cx,
-            )
-        })
-        .unwrap()
-        .done
-        .body;
+        let both = stitched(&plate(polygon(&hook(arm)), vec![]), other);
         assert_eq!(both.faces().count(), 2);
         let grown = edge_through(&both, at);
         let mine = both.edge(grown).unwrap().fins().next().unwrap().face;
@@ -526,6 +517,30 @@ fn an_edge_at_an_inner_corner_does_not_run_into_another_face() {
             );
         }
     }
+}
+
+/// Issue #4016: a wall stands on the L's side x = 4, its sheet a NURBS trimmed within: each face is
+/// grown alone. Alone the L's side looks like a free edge, but the wall holds it: it is not cut back,
+/// and the edge beside it is refused as before, by itself and with the wall's end picked too.
+#[test]
+fn an_edge_at_an_inner_corner_does_not_cut_back_a_side_another_face_stands_on() {
+    let far = [[-1.0, -1.0], [-1.0, 5.0], [14.0, -1.0], [14.0, 5.0]].map(|[y, z]| [4.0, y, z]);
+    let net = bilinear_patch(far.to_vec());
+    let net = net.faces().next().unwrap().surface().clone();
+    let on = |y: f64, z: f64| [(y + 1.0) / 15.0, (z + 1.0) / 6.0];
+    let wall = polygon(&[on(5.0, 0.0), on(12.0, 0.0), on(12.0, 3.0), on(5.0, 3.0)]);
+    let wall = Region::new(wall, vec![], doc().resolution()).unwrap();
+    let wall = face(&net, &Bound::Region(wall), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let both = stitched(&plate(polygon(&EL), vec![]), &wall);
+    assert_eq!(both.edges().filter(|e| e.fins().len() == 2).count(), 1);
+    let side = edge_through(&both, [4.0, 8.0, 0.0]);
+    let [floor, end] = [[8.0, 5.0, 0.0], [4.0, 5.0, 1.5]].map(|p| edge_through(&both, p));
+    let got = run(&both, &[floor], 1.0, Continuation::Natural).unwrap_err();
+    assert_eq!(refusal(got), ExtendRefusal::PickAcross(end));
+    let got = run(&both, &[floor, end], 1.0, Continuation::Natural).unwrap_err();
+    assert_eq!(refusal(got), ExtendRefusal::NeverMeets(side));
 }
 
 /// The outline `pts` on a cylinder of radius 10, unrolled: x round it, y along it.
@@ -551,7 +566,7 @@ fn on_rolled(s: f64, z: f64) -> [f64; 3] {
 }
 
 /// Issue #4016: the hook on a cylinder, clear of its seam and lying across it: read as one outline
-/// either way. By 1 it builds, by 3 the edge would run through the arm.
+/// either way. By 1 it builds, by 2 the edge would lie along the arm's end, by 3 run through it.
 #[test]
 fn an_edge_at_an_inner_corner_on_a_cylinder_s_seam_does_not_run_through_the_outline() {
     for from in [1.0, -3.0, -8.0, -11.0] {
@@ -559,11 +574,10 @@ fn an_edge_at_an_inner_corner_on_a_cylinder_s_seam_does_not_run_through_the_outl
         let id = hook.faces().next().unwrap().id();
         let at = on_rolled(from + 8.0, 5.0);
         grows_to(&hook, at, 1.0, 118.0);
-        assert_eq!(
-            refused(&hook, at, 3.0),
-            ExtendRefusal::Crosses(id),
-            "{from}"
-        );
+        for by in [2.0, 3.0] {
+            let got = refused(&hook, at, by);
+            assert_eq!(got, ExtendRefusal::Crosses(id), "{from} {by}");
+        }
     }
 }
 
