@@ -7718,6 +7718,35 @@ fn low_steps(
             Err(_) => {}
         }
     }
+    // a boss on a riser that the top's round reaches is taken off for both turns
+    // perf: where a riser holds a loop beside its outline, a reading of those loops
+    let walls = steps.walls_with_loops(body);
+    // not in a pass of a blend that has made or cut something already: the blend without the boss is
+    // not told of that
+    let first = earlier.faces.is_empty() && earlier.ends.is_empty() && earlier.cut.is_empty();
+    if first && opts.wall_foot == WallFoot::Stop && !walls.is_empty() {
+        let mut left = cx.budget();
+        let kept = crate::keep_features::on_low_walls(body, asks, &walls, &mut left, cx);
+        let read = left.used();
+        cx.scratch.note_charged(read);
+        let kept = kept?;
+        return on_the_rest(left, read, cx, |cx| match kept {
+            Some(kept) => crate::keep_features::blend_kept(body, asks, &kept, opts, cx),
+            None => low_step_turns(body, asks, opts, steps, earlier, cx),
+        });
+    }
+    low_step_turns(body, asks, opts, steps, earlier, cx)
+}
+
+/// [`crate::low_step::build`], each turn a blend of its own.
+fn low_step_turns(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    steps: &crate::low_step::Steps,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     crate::low_step::build(body, asks, opts, steps, cx, |body, asks, opts, cx| {
         blend_asked(body, asks, opts, earlier, cx)
     })

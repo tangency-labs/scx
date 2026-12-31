@@ -43,6 +43,11 @@
 //! **Built** in two turns ([`Steps::turns`]): every other pick, then the feet with the concave
 //! picks that run on from them, each turn with the turn rules of its own picks ([`rules_on`]).
 //! Nothing is tried a second way: a turn's refusal is the answer.
+//!
+//! **A boss on the riser** that the top's round reaches is taken off before the first turn and put back
+//! after the second, on the column under its footprint ([`crate::keep_features`]). Put back between the
+//! two, it would stand in the round the foot's rolls on. One the top's round does not reach stays for
+//! the foot's turn.
 
 use core::f64::consts::TAU;
 use std::collections::BTreeSet;
@@ -62,7 +67,7 @@ use crate::carry_on::concave_edge;
 use crate::flat::{Halt, trims_paid};
 use crate::flat_corner::two_faces;
 use crate::insert::{pieces_of, reported};
-use crate::keep_features::carry_made;
+use crate::keep_features::{LowWall, carry_made};
 use crate::on_edge::walk;
 use crate::{BlendAsk, BlendOptions, Blended, EdgeTurn, InsertError, MadeFace, Size};
 
@@ -163,6 +168,8 @@ struct Step {
     riser: FaceId,
     /// The lower face.
     floor: FaceId,
+    /// From the top's edge down the riser to where its round touches it.
+    reach: Vec3,
 }
 
 /// Where the law puts the foot's round on the lower flat.
@@ -466,6 +473,7 @@ fn steps_of(
                 foot,
                 riser,
                 floor,
+                reach: -u * t,
             };
             if t + f <= height + tol {
                 continue;
@@ -751,6 +759,24 @@ impl Steps {
     /// Whether the request is built in one turn: no step by the law, no foot on a ledge beside other picks.
     pub(crate) fn is_empty(&self) -> bool {
         self.pairs.is_empty() && self.ledges.is_empty()
+    }
+
+    /// The pairs' risers that have a loop beside their outline, where a boss may stand.
+    pub(crate) fn walls_with_loops(&self, body: &Brep) -> Vec<LowWall> {
+        let more = |f: FaceId| body.face(f).is_some_and(|f| f.loops().nth(1).is_some());
+        let mut walls = Vec::new();
+        for step in self.pairs.iter().filter(|s| more(s.riser)) {
+            let Some(top) = body.edge(step.top.edge) else {
+                continue;
+            };
+            walls.push(LowWall {
+                face: step.riser,
+                top: [top.start().point(), top.end().point()],
+                reach: step.reach,
+                size: step.top.r,
+            });
+        }
+        walls
     }
 
     /// What the look for them read.
