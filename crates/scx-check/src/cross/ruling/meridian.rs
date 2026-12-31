@@ -669,3 +669,21 @@ mod tests {
         }
     }
 }
+
+// A 45 degree toroidal sector and a tangent straight extension.
+// The extension carries the meridian along fifty degree-seven spans.
+#[test]
+fn tangent_sector_on_a_closed_solid() {
+    let doc = scx_brep::Document::default();
+    let body = scx_record::decode(
+        include_bytes!("../../../tests/data/tangent_sector.scxr"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(body.faces().len(), 7);
+    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1);
+    let mut plain = scx_brep::op::PlainCx::new();
+    let result = crate::check(&body, &mut plain.cx(&doc), crate::Scope::Full).unwrap();
+    assert!(result.is_proved(), "{result:?}");
+}
