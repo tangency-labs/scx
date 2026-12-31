@@ -301,6 +301,16 @@ pub fn with_analytics_repaired(
     Ok(made.map(|b| (b, repairs)))
 }
 
+/// Refuses a `body` of another resolution than `doc`'s, whatever faces it has.
+fn of_document(body: &Brep, doc: Document) -> Result<(), BooleanError> {
+    if body.resolution() == doc.resolution() {
+        return Ok(());
+    }
+    let operand = scx_brep::Operand::from_raw(0);
+    let refusal = crate::BooleanRefusal::OtherDocument { operand };
+    Err(BooleanError::Refused(refusal))
+}
+
 /// [`with_analytics`], with `repairs` as [`write`] takes them.
 fn written(
     body: &Brep,
@@ -310,13 +320,7 @@ fn written(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Brep>, BooleanError> {
-    if body.resolution() != doc.resolution() {
-        return Err(BooleanError::Refused(
-            crate::BooleanRefusal::OtherDocument {
-                operand: scx_brep::Operand::from_raw(0),
-            },
-        ));
-    }
+    of_document(body, doc)?;
     // Only a body with a NURBS face of a kind's structure is read again (`structure`): any
     // other is the body itself, at the cost of one pass over its faces.
     if !body
@@ -395,6 +399,7 @@ pub fn with_flat_nets(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Brep>, BooleanError> {
+    of_document(body, *doc)?;
     let Some(acc) = Accuracy::new(doc.resolution().approx()) else {
         return Ok(None);
     };
@@ -446,6 +451,7 @@ pub fn with_nets(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Brep>, BooleanError> {
+    of_document(body, *doc)?;
     let mut draft = body.edit();
     for (f, net) in nets {
         stop.check()?;

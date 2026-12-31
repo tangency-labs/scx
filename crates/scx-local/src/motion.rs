@@ -283,9 +283,10 @@ pub enum MoveRefusal {
         /// The faces moved. After an end that went round two faces beside it, those two in the order come to.
         faces: Vec<FaceId>,
     },
-    /// A moved face, or one beside it, is a net, the move passes other faces, and the nets the faces have to
-    /// keep (all with geometry promotion off, [`Cx::promotes`]) do not go back on the body made: the space
-    /// it sweeps is made only of analytic faces, and the plain move would leave a wrong body.
+    /// A moved face, or one beside it, is a net, the move passes other faces, and a net that a face has to
+    /// keep does not go back on the body made: the space it sweeps is made only of analytic faces, and the
+    /// plain move would leave a wrong body. With geometry promotion off ([`Cx::promotes`]) every net is
+    /// kept, and with it on a flat one that a Boolean does not read as a plane.
     PassesAsNet {
         /// The faces moved.
         faces: Vec<FaceId>,

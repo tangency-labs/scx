@@ -734,8 +734,8 @@ impl fmt::Display for MoveRefusal {
             Self::NoSolid { .. } => f.write_str("the move leaves no solid"),
             Self::Touches { .. } => f.write_str("the move would leave the body touching itself"),
             Self::PassesAsNet { .. } => f.write_str(
-                "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and reading \
-                 such a face as the analytic surface it is is turned off",
+                "the moved face, or one beside it, is a NURBS surface, the move passes other faces, and a face \
+                 of the body it makes can't be put back on the NURBS surface it came from",
             ),
             Self::PassesThrough { .. } => {
                 f.write_str("the move would take a face through another face of the body")
@@ -1348,6 +1348,16 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Exhausted);
         let e = LocalError::extension(face, SurfaceError::Stopped);
         assert_eq!(e, LocalError::Stopped);
+    }
+
+    /// The refusal of a net that does not go back comes with geometry promotion on too, so it speaks of the
+    /// net and not of a setting.
+    #[test]
+    fn a_net_that_does_not_go_back_is_named_as_the_reason() {
+        let faces = vec![FaceId::from_raw(4)];
+        let says = MoveRefusal::PassesAsNet { faces }.to_string();
+        let of_the_net = says.contains("can't be put back on the NURBS surface it came from");
+        assert!(of_the_net && !says.contains("turned off"), "{says}");
     }
 
     /// A maker's stop and a full table keep their kinds in a local defect; its own fault is one.

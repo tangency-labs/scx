@@ -1738,9 +1738,12 @@ fn bare(
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
     // Between nets a face is seen to close on the planes they are.
+    let prior = budget.used();
     if closes.is_none()
-        && let Some(made) = cx.metered(&mut budget, |cx| pull::closed(body, faces, request, cx))?
+        && let Some(mut made) =
+            cx.metered(&mut budget, |cx| pull::closed(body, faces, request, cx))?
     {
+        made.report = made.report.plus_work(prior);
         return Ok(made);
     }
     // Only some of the selected faces may have reached their ridges.
