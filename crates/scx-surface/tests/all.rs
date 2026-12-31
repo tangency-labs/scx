@@ -18,6 +18,7 @@ mod closed_nets;
 mod curves_on_surfaces;
 mod drop_fit;
 mod drop_truth;
+mod edge_from_side;
 mod eval_tp;
 mod extend;
 mod extrusion_hits;

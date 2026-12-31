@@ -30,11 +30,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-fn mm(x: f64) -> Length {
+pub(crate) fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
-fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+pub(crate) fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (
         Settings::new().with_proofs(proofs),
@@ -44,7 +44,7 @@ fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
-fn vol(b: &Brep) -> f64 {
+pub(crate) fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-12).unwrap(),
@@ -1258,7 +1258,8 @@ enum Stops {
     NotPlane,
     TooLarge,
     ClosesToPoint,
-    Touching,
+    /// Nothing does: rims that touch are rounded on the nets as they are (issue 1086).
+    Never,
 }
 
 /// The faces of `b` as nets, its edges as they are.
@@ -1283,7 +1284,8 @@ fn promoting(b: &Brep, ask: BlendAsk, proofs: Proofs, on: bool) -> Result<Blende
 /// With it on, a ball's net is its ball and a cube face's its plane, read so once by certificate,
 /// and the body is the one built from the analytic faces, past the edges' end, at the touch and
 /// below it. With it off a net is a net: the ring route does not take the plan, and the ordinary
-/// route's refusal stands, one of its own and none of the ring route's.
+/// route's refusal stands, one of its own and none of the ring route's; but at the touch the
+/// rounds meet as they do on the ball (issue 1086).
 #[test]
 fn blends_on_nets_meet_as_on_the_ball_they_are_where_promoted() {
     for (ask, r, s, truth, [faces, lines, corners], stops) in [
@@ -1333,7 +1335,7 @@ fn blends_on_nets_meet_as_on_the_ball_they_are_where_promoted() {
             1.0,
             7_712.815_612_454,
             [20, 48, 30],
-            Stops::Touching,
+            Stops::Never,
         ),
         (
             round,
@@ -1341,7 +1343,7 @@ fn blends_on_nets_meet_as_on_the_ball_they_are_where_promoted() {
             0.25,
             7_720.063_541_951,
             [20, 48, 30],
-            Stops::Touching,
+            Stops::Never,
         ),
         (
             round,
@@ -1388,7 +1390,11 @@ fn blends_on_nets_meet_as_on_the_ball_they_are_where_promoted() {
             "{what}:\n{}",
             listed(out)
         );
-        let off = match promoting(&b, ask(edges, s), Proofs::Sample, false) {
+        let off = match promoting(&b, ask(edges.clone(), s), Proofs::Sample, false) {
+            Ok(got) if stops == Stops::Never => {
+                holds(&got, truth, 1e-4, &edges, &format!("{what}, not promoted"));
+                Stops::Never
+            }
             Err(InsertError::CornerSolve { .. }) => Stops::CornerSolve,
             Err(InsertError::Unrolled {
                 why: RollWhy::NotPlane { .. },
@@ -1396,7 +1402,6 @@ fn blends_on_nets_meet_as_on_the_ball_they_are_where_promoted() {
             }) => Stops::NotPlane,
             Err(InsertError::TooLarge { .. }) => Stops::TooLarge,
             Err(InsertError::FaceClosesToPoint { .. }) => Stops::ClosesToPoint,
-            Err(InsertError::Touching { .. }) => Stops::Touching,
             other => panic!("{what}: {:?}", other.map(|g| listed(&g.done.body))),
         };
         assert_eq!(off, stops, "{what}, not promoted");

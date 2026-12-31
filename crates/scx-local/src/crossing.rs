@@ -73,6 +73,7 @@
 //! [`resolve_plane_loops_crossing_themselves`]'s (the pin's `classify_one_loop`), run on the
 //! offset's faces once their loops are written.
 
+use core::convert::Infallible;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
@@ -99,10 +100,12 @@ use scx_surface::{Plane, Surface};
 
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
+use crate::least_gap::LeastGap;
 use crate::loops::{
-    draft_plane_loops, loops_bound_until, place_error, plane_point, plane_use_pieces, use_segment,
+    draft_plane_loops, face_region, place_error, plane_frame, plane_point, plane_use_pieces,
+    use_segment,
 };
-use crate::replace::{NewCurve, Work};
+use crate::replace::{NewCurve, ReplaceRefusal, Work};
 
 mod chain;
 mod itself;
@@ -188,9 +191,10 @@ fn resolved_within(
     loop {
         let now = made.as_ref().map_or(body, |d| &d.body);
         let mut next = None;
+        let mut gaps = LeastGap::new(now);
         for &f in faces {
             if !seen.contains(&f)
-                && (cut.contains(&f) || loops_cross_within(now, f, budget, cx.stop)?)
+                && (cut.contains(&f) || loops_cross_within(&mut gaps, now, f, budget, cx.stop)?)
             {
                 next = Some(f);
                 break;
@@ -238,6 +242,7 @@ pub(crate) fn pay_uses(face: Face<'_>, budget: &mut Budget, stop: &Stop) -> Resu
 
 /// [`loops_cross`], paid for.
 fn loops_cross_within(
+    gaps: &mut LeastGap<'_>,
     body: &Brep,
     f: FaceId,
     budget: &mut Budget,
@@ -246,16 +251,20 @@ fn loops_cross_within(
     let Some(face) = body.face(f).filter(|x| x.loops().len() >= 2) else {
         return Ok(false);
     };
-    let Surface::Plane(plane) = face.surface() else {
+    if !matches!(face.surface(), Surface::Plane(_)) {
         return Ok(false);
-    };
+    }
     pay_uses(face, budget, stop)?;
     let Some(l) = plane_use_pieces(face, None) else {
         return Ok(false);
     };
     let flat = l.into_iter().map(|lp| lp.into_iter().flatten().collect());
-    segments_cross(flat.collect(), plane.frame(), body.resolution(), |n| {
-        pay(budget, stop, n)
+    segments_cross(flat.collect(), |mut loops| {
+        if loops.is_empty() {
+            return Ok(Ok(()));
+        }
+        let outer = loops.remove(0);
+        gaps.bounds_by(face, (outer, loops), |n| pay(budget, stop, n))
     })
 }
 
@@ -264,7 +273,8 @@ fn loops_cross_within(
 // [`resolve_face`] pays their edges' meetings even where the face is refused after (SD211: a
 // leaning hole widened through both of a block's sides refuses at 2.56x main).
 pub(crate) fn loops_cross(body: &Brep, f: FaceId) -> bool {
-    loops_cross_within(body, f, &mut Budget::unlimited(), &Stop::new()).unwrap_or(false)
+    let mut gaps = LeastGap::new(body);
+    loops_cross_within(&mut gaps, body, f, &mut Budget::unlimited(), &Stop::new()).unwrap_or(false)
 }
 
 /// Whether plane face `face` of a draft has loops that bound no region of its plane between
@@ -278,13 +288,23 @@ pub(crate) fn draft_loops_bound_nothing(face: Face<'_, Drafting<'_>>, res: Resol
         && draft_plane_loops(face).is_some_and(|loops| {
             let mut rest = loops.clone();
             let outer = rest.remove(0);
-            match Region::new(outer, rest, res) {
+            let region = match plane_frame(face) {
+                Some(frame) => face_region(frame, outer, rest, res),
+                None => Region::new(outer, rest, res),
+            };
+            match region {
                 Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => true,
                 Err(PlanarError::Touching { a, b }) if a.in_loop != b.in_loop => true,
                 Err(_) => match face.surface() {
                     Surface::Plane(p) => {
-                        let free = |_| Ok::<(), core::convert::Infallible>(());
-                        match segments_cross(loops, p.frame(), res, free) {
+                        // A draft's vertices may still move: the loops' own places alone.
+                        let read = segments_cross(loops, |loops| {
+                            let none =
+                                |_: &mut dyn FnMut(u64) -> Result<(), Infallible>| Ok([0.0; 3]);
+                            scx_planar::loops_hold(loops, res, p.frame(), none, |_| Ok(()))
+                                .map(|read| read.map(drop))
+                        });
+                        match read {
                             Ok(cross) => cross,
                             Err(never) => match never {},
                         }
@@ -355,6 +375,40 @@ pub(crate) fn draft_loop_crosses(
     Ok(!self_crossings(face, at, res, budget, stop, true)?.is_empty())
 }
 
+/// What [`draft_loops_cross`] reads of a face's edges.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Crossed {
+    /// Two of them cross: the refusal.
+    Shown(ReplaceRefusal),
+    /// An edge has no curve yet, or a pair's meetings were not found, and no other pair crosses.
+    Unread,
+    /// No crossing found. Two edges that lie along each other, or meet at a small angle or beside
+    /// their ends, are not told: no proof that the face is clear.
+    NotSeen,
+}
+
+/// Whether any two edges of `face`, on whatever surface, cross, found as
+/// [`draft_loop_crosses_itself`] does: one loop crossing itself, or two each other.
+///
+/// # Errors
+///
+/// As [`draft_loop_crosses_itself`].
+pub(crate) fn draft_loops_cross(
+    face: Face<'_, Drafting<'_>>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Crossed, LocalError> {
+    let read = crossings_of(face.loops(), res, budget, stop, true)?;
+    let face = face.id();
+    Ok(match read.found.first() {
+        Some(_) if read.one_loop => Crossed::Shown(ReplaceRefusal::LoopCrossesItself { face }),
+        Some(_) => Crossed::Shown(ReplaceRefusal::LoopsCross { face }),
+        None if read.unread => Crossed::Unread,
+        None => Crossed::NotSeen,
+    })
+}
+
 /// How many times two edges of curved face `face`'s first loop cross, as
 /// [`draft_loop_crosses_itself`] finds them, every crossing counted.
 ///
@@ -373,14 +427,30 @@ pub(crate) fn draft_loop_crossings(
     Ok(self_crossings(face, 0, res, budget, stop, false)?.len())
 }
 
-/// An edge of the loop: its curve over its interval, its ends each with the recorded
-/// accuracy of its vertex, and its own recorded accuracy.
-type Held<'c> = (EdgeId, &'c Curve, Extent1d, [(Point3, f64); 2], f64);
+/// An edge of the loops read: its curve over its interval, its ends each with the recorded
+/// accuracy of its vertex, its own recorded accuracy, and the first and last loop that use it.
+struct Held<'c> {
+    id: EdgeId,
+    curve: &'c Curve,
+    interval: Extent1d,
+    ends: [(Point3, f64); 2],
+    acc: f64,
+    loops: [usize; 2],
+}
+
+/// What [`crossings_of`] finds.
+struct Crossings {
+    found: Vec<Crossing>,
+    /// Whether one loop uses both edges of the first.
+    one_loop: bool,
+    /// An edge has no curve yet, or the meetings of a pair were not found.
+    unread: bool,
+}
 
 /// Where two edges of face `face`'s loop at place `at` cross, as
 /// [`draft_loop_crosses_itself`] finds them: each crossing's point (on the first edge's curve)
-/// and both edges with their parameters there; only the first found when `first`. Empty for
-/// one with an edge whose curve is not yet written.
+/// and both edges with their parameters there; only the first found when `first`. An edge
+/// whose curve is not yet written is passed over.
 ///
 /// # Errors
 ///
@@ -393,80 +463,133 @@ fn self_crossings(
     stop: &Stop,
     first: bool,
 ) -> Result<Vec<Crossing>, LocalError> {
+    let own = face.loops().skip(at).take(1);
+    Ok(crossings_of(own, res, budget, stop, first)?.found)
+}
+
+/// [`self_crossings`] of the edges of all of `loops` together. Pays a unit a loop, a use and a pair,
+/// and two for the ends of an edge, before each is read, `stop` asked each time; the meetings
+/// charge the same `budget`.
+///
+/// # Errors
+///
+/// As [`draft_loop_crosses_itself`].
+fn crossings_of<'a, 'd: 'a>(
+    loops: impl Iterator<Item = scx_brep::Loop<'a, Drafting<'d>>>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+    first: bool,
+) -> Result<Crossings, LocalError> {
     let mut out = Vec::new();
-    let Some(lp) = face.loops().nth(at) else {
-        return Ok(out);
-    };
+    let (mut unread, mut one_loop) = (false, false);
     let tol = res.approx().mm();
     let mut edges: Vec<Held<'_>> = Vec::new();
-    for u in lp.uses() {
-        let Some(e) = u.edge() else {
-            return Ok(out);
-        };
-        if edges.iter().any(|(seen, ..)| *seen == e.id()) {
-            continue;
+    let mut held: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for (l, lp) in loops.enumerate() {
+        pay(budget, stop, 1)?;
+        for u in lp.uses() {
+            pay(budget, stop, 1)?;
+            let Some(e) = u.edge() else {
+                unread = true;
+                continue;
+            };
+            if let Some(seen) = held.get(&e.id()).and_then(|&i| edges.get_mut(i)) {
+                seen.loops[1] = l;
+                continue;
+            }
+            let (curve, interval) = match e.shape() {
+                Some(EdgeShape::Curve { curve, interval }) => (curve, interval),
+                Some(EdgeShape::Collapsed) => continue,
+                None => {
+                    unread = true;
+                    continue;
+                }
+            };
+            pay(budget, stop, 2)?;
+            // A vertex's recorded accuracy says where the body's point there lies: within that
+            // of the vertex, as at a crossing node of a traced section, where two surfaces are
+            // tangent and the section is bounded only by its reach from the node (`NodeRun`,
+            // PF2491). A meeting of two of its edges inside that ball is that vertex, not a
+            // crossing of the loop away from it: where the faces of a traced edge are tangent at
+            // the vertex, the edge's place beside it moves by the surfaces' error over the sine of
+            // their angle, which no tolerance at the vertex bounds (PF2637: flare2's 2 thick shell,
+            // whose intersection edge meets a line edge 3.6e-4 and 3.2e-3 from a vertex recorded
+            // to 7.5e-3). The pin reads only the edges' tolerances here; the vertex's is the bound
+            // the pin grows there too.
+            let [held_min, held_max] = [e.start(), e.end()].map(|v| {
+                v.and_then(scx_brep::Vertex::accuracy)
+                    .map_or(0.0, |r| r.acc.length().mm())
+            });
+            let ends = [
+                (curve.point(interval.min()), held_min),
+                (curve.point(interval.max()), held_max),
+            ];
+            let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+            held.insert(e.id(), edges.len());
+            edges.push(Held {
+                id: e.id(),
+                curve,
+                interval: *interval,
+                ends,
+                acc,
+                loops: [l, l],
+            });
         }
-        let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
-            continue;
-        };
-        // A vertex's recorded accuracy says where the body's point there lies: within that
-        // of the vertex, as at a crossing node of a traced section, where two surfaces are
-        // tangent and the section is bounded only by its reach from the node (`NodeRun`,
-        // PF2491). A meeting of two of its edges inside that ball is that vertex, not a
-        // crossing of the loop away from it: where the faces of a traced edge are tangent at
-        // the vertex, the edge's place beside it moves by the surfaces' error over the sine of
-        // their angle, which no tolerance at the vertex bounds (PF2637: flare2's 2 thick shell,
-        // whose intersection edge meets a line edge 3.6e-4 and 3.2e-3 from a vertex recorded
-        // to 7.5e-3). The pin reads only the edges' tolerances here; the vertex's is the bound
-        // the pin grows there too.
-        let [held_min, held_max] = [e.start(), e.end()].map(|v| {
-            v.and_then(scx_brep::Vertex::accuracy)
-                .map_or(0.0, |r| r.acc.length().mm())
-        });
-        let ends = [
-            (curve.point(interval.min()), held_min),
-            (curve.point(interval.max()), held_max),
-        ];
-        let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
-        edges.push((e.id(), curve, *interval, ends, acc));
     }
     let sine = fmath::sin(PARALLEL_ANGLE_RAD);
-    for (i, (ea, ca, ia, ends_a, acc_a)) in edges.iter().enumerate() {
-        for (eb, cb, ib, ends_b, acc_b) in edges.iter().skip(i + 1) {
-            let found = match ca.meetings(*ia, cb, *ib, tol, budget, stop) {
+    for (i, a) in edges.iter().enumerate() {
+        for b in edges.iter().skip(i + 1) {
+            pay(budget, stop, 1)?;
+            let met = a
+                .curve
+                .meetings(a.interval, b.curve, b.interval, tol, budget, stop);
+            let met = match met {
                 Ok(m) => m,
                 Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => return Err(e.into()),
-                Err(_) => continue,
+                Err(_) => {
+                    unread = true;
+                    continue;
+                }
             };
-            let near = 10.0 * tol.max(*acc_a).max(*acc_b);
-            for m in &found.meets {
+            let near = 10.0 * tol.max(a.acc).max(b.acc);
+            for m in &met.meets {
                 let Meeting::Point { t: [ta, tb], .. } = *m else {
                     continue;
                 };
-                let p = ca.point(ta);
-                if ends_a
+                let p = a.curve.point(ta);
+                if a.ends
                     .iter()
-                    .chain(ends_b)
+                    .chain(&b.ends)
                     .any(|(end, held)| p.distance(*end) <= near.max(*held))
                 {
                     continue;
                 }
-                let [da] = ca.jet::<1>(ta, Approach::Above).d;
-                let [db] = cb.jet::<1>(tb, Approach::Above).d;
+                let [da] = a.curve.jet::<1>(ta, Approach::Above).d;
+                let [db] = b.curve.jet::<1>(tb, Approach::Above).d;
                 let lengths = da.length() * db.length();
                 if lengths > 0.0 && da.cross(db).length() > sine * lengths {
+                    one_loop |= out.is_empty() && a.loops.iter().any(|l| b.loops.contains(l));
                     out.push(Crossing {
                         at: p,
-                        cuts: [(*ea, ta), (*eb, tb)],
+                        cuts: [(a.id, ta), (b.id, tb)],
                     });
                     if first {
-                        return Ok(out);
+                        return Ok(Crossings {
+                            found: out,
+                            one_loop,
+                            unread,
+                        });
                     }
                 }
             }
         }
     }
-    Ok(out)
+    Ok(Crossings {
+        found: out,
+        one_loop,
+        unread,
+    })
 }
 
 /// Whether a face's loops, as plane segments outer first, are proved to cross one another.
@@ -477,9 +600,7 @@ fn self_crossings(
 /// loops only touch as it is.
 fn segments_cross<E>(
     loops: Vec<Vec<Segment>>,
-    fr: &Frame,
-    res: Resolution,
-    go_on: impl FnMut(u64) -> Result<(), E>,
+    bound: impl FnOnce(Vec<Vec<Segment>>) -> Result<Result<(), PlanarError>, E>,
 ) -> Result<bool, E> {
     // Which segments are general, by loop (outer first).
     let general: Vec<Vec<bool>> = loops
@@ -504,7 +625,7 @@ fn segments_cross<E>(
             .and_then(|g| g.get(r.segment))
             .is_some_and(|&g| g)
     };
-    Ok(match loops_bound_until(loops, fr, res, go_on)? {
+    Ok(match bound(loops)? {
         Err(PlanarError::Crossing { a, b }) => a.in_loop != b.in_loop,
         Err(PlanarError::Touching { a, b }) => {
             a.in_loop != b.in_loop && (is_general(&a) || is_general(&b))
@@ -794,7 +915,7 @@ fn resolve_face(
         ss.push(s);
     }
     for (ss, (_, os)) in segs_of.into_iter().zip(&outers) {
-        if Region::new(os.clone(), ss, res).is_err() {
+        if face_region(&fr, os.clone(), ss, res).is_err() {
             return Ok(None);
         }
     }
@@ -863,6 +984,7 @@ fn resolve_face(
                     budget,
                     stop,
                     calls: 0,
+                    off_trims: BTreeMap::new(),
                     balls: BTreeMap::new(),
                     largest: None,
                     carry: None,
@@ -885,6 +1007,9 @@ fn resolve_face(
                     riding: BTreeMap::new(),
                     rounds: BTreeMap::new(),
                     noded: Vec::new(),
+                    unplaced: None,
+                    doubted: BTreeSet::new(),
+                    barred: crate::replace::same_sense::Barred::default(),
                     turns: BTreeMap::new(),
                     node_runs: Vec::new(),
                     cone_pairs: crate::replace::cone_pair::ConePairs::default(),
@@ -2220,6 +2345,7 @@ fn rerouted(
 
 #[cfg(test)]
 mod tests {
+    use scx_brep::{Document, RegionId, ShellRecord, VertexRecord};
     use scx_curve::Circle;
     use scx_num::units::Length;
     use scx_num::vector3d::Vec3;
@@ -2280,5 +2406,126 @@ mod tests {
         for p in meets {
             assert!((p.x - 5.0).abs() < 1e-12, "meet {p:?} is not on x = 5");
         }
+    }
+
+    /// A sheet on `z = 0` bounded by the polygons `rings`, the first outside; its face.
+    fn sheet(rings: &[Vec<[f64; 2]>]) -> (Draft, FaceId) {
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let mut loops = Vec::new();
+        for ring in rings {
+            let at: Vec<_> = ring.iter().map(|p| Point3::new(p[0], p[1], 0.0)).collect();
+            let corners = at
+                .iter()
+                .map(|p| d.add_vertex(VertexRecord::new(*p)).unwrap());
+            let v: Vec<_> = corners.collect();
+            let uses = (0..at.len()).map(|i| {
+                let j = (i + 1) % at.len();
+                let curve = scx_curve::Line::new(at[i], at[j] - at[i]).unwrap();
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Line(curve),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                let e = d.add_edge(EdgeGeom::new(shape, [v[i], v[j]])).unwrap();
+                (e, Sense::Forward)
+            });
+            loops.push(uses.collect::<Vec<_>>());
+        }
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let loops = d.exact_loops(&plane, &loops, &Document::default()).unwrap();
+        let face = d.add_face(FaceRecord::new(plane, [shell, shell], loops));
+        (d, face.unwrap())
+    }
+
+    fn square(x: f64, y: f64, side: f64) -> Vec<[f64; 2]> {
+        vec![[x, y], [x, y + side], [x + side, y + side], [x + side, y]]
+    }
+
+    fn read(d: &Draft, f: FaceId, budget: &mut Budget) -> Result<Crossed, LocalError> {
+        let res = Document::default().resolution();
+        draft_loops_cross(d.face(f).unwrap(), res, budget, &Stop::new())
+    }
+
+    /// Four holes in a square, the last two over each other or apart; and an outline that crosses
+    /// itself. The two that cross are the last pair of loops read.
+    #[test]
+    fn a_crossing_between_the_last_two_holes_is_found_and_a_miss_is_none() {
+        let around = vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
+        for (last, crosses) in [(15.0, true), (17.0, false)] {
+            let holes = [(2.0, 2.0), (2.0, 14.0), (14.0, 14.0), (last, last)];
+            let mut rings = vec![around.clone()];
+            rings.extend(holes.map(|(x, y)| square(x, y, 2.0)));
+            let (d, face) = sheet(&rings);
+            let mut all = Budget::unlimited();
+            let want = if crosses {
+                Crossed::Shown(ReplaceRefusal::LoopsCross { face })
+            } else {
+                Crossed::NotSeen
+            };
+            assert_eq!(read(&d, face, &mut all).unwrap(), want);
+            // any smaller grant ends the work within it, and says so
+            for grant in 0..all.used() {
+                let mut short = Budget::new(grant);
+                let spent = read(&d, face, &mut short);
+                assert!(
+                    matches!(
+                        spent,
+                        Err(LocalError::Defect(LocalDefect::Curve(
+                            CurveError::Exhausted(_)
+                        )))
+                    ),
+                    "{grant}: {spent:?}"
+                );
+            }
+        }
+        let (d, face) = sheet(&[vec![[0.0, 0.0], [4.0, 4.0], [4.0, 0.0], [0.0, 3.0]]]);
+        let want = Crossed::Shown(ReplaceRefusal::LoopCrossesItself { face });
+        assert_eq!(read(&d, face, &mut Budget::unlimited()).unwrap(), want);
+    }
+
+    /// An edge with no curve yet is told apart from no crossing.
+    #[test]
+    fn an_edge_not_written_is_not_read_as_clear() {
+        let (mut d, _) = sheet(&[square(0.0, 0.0, 2.0)]);
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let v = d.add_vertex(VertexRecord::new(Point3::ORIGIN)).unwrap();
+        let e = d.add_edge_pending([v, v]).unwrap();
+        let lp = LoopRecord::new(vec![EdgeUse::new(
+            e,
+            Sense::Forward,
+            UseGeom::Point(Point2::new(0.0, 0.0)),
+        )]);
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let face = d.add_face(FaceRecord::new(plane, [shell, shell], vec![lp]));
+        let got = read(&d, face.unwrap(), &mut Budget::unlimited()).unwrap();
+        assert_eq!(got, Crossed::Unread);
+    }
+
+    /// The edges are collected for a few units each, however many there are, and a stop asked
+    /// between two loops ends it there.
+    #[test]
+    fn the_edges_are_paid_for_one_by_one_and_a_stop_ends_their_collection() {
+        let n = 4096_u32;
+        let turn = |i: u32| std::f64::consts::TAU * f64::from(i) / f64::from(n);
+        let round = (0..n).map(|i| [90.0 * fmath::cos(turn(i)), 90.0 * fmath::sin(turn(i))]);
+        let (d, face) = sheet(&[round.collect(), square(0.0, 0.0, 2.0)]);
+        let collected = u64::from(n) * 3 + 1 + 4 * 3 + 1;
+        let mut short = Budget::new(collected);
+        assert!(read(&d, face, &mut short).is_err());
+        // the first pair is the one refused
+        assert_eq!(short.used(), collected + 1);
+
+        let (mut all, stop) = (Budget::unlimited(), Stop::new());
+        let face = d.face(face).unwrap();
+        let loops = face.loops().enumerate().map(|(i, lp)| {
+            if i == 1 {
+                stop.set();
+            }
+            lp
+        });
+        let res = Document::default().resolution();
+        let stopped = crossings_of(loops, res, &mut all, &stop, true);
+        assert!(matches!(stopped, Err(LocalError::Stopped)));
+        assert_eq!(all.used(), u64::from(n) * 3 + 1);
     }
 }

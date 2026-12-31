@@ -58,7 +58,7 @@ pub(crate) fn cut(
     let mut at = Vec::new();
     for (i, ask) in asks.iter().enumerate() {
         let reach = match ask.size {
-            Size::Radius(r) | Size::ChordWidth(r) => r,
+            Size::Radius(r) | Size::Touches(r) | Size::ChordWidth(r) => r,
             Size::Chamfer(Chamfer::Equal(d)) => d,
             Size::Chamfer(
                 Chamfer::Distances { first, second, .. } | Chamfer::Offsets { first, second, .. },
@@ -196,7 +196,8 @@ fn turns(
     let tolerance = body.resolution().approx();
     let traced = Chain::new(body, &[e]).and_then(|chain| {
         let (size, section) = (&ask.size, ask.section);
-        crate::trace::trace(body, &chain, size, section, tolerance, budget, stop)
+        let rims = crate::closed::Rims::new(body);
+        crate::trace::trace_on_rims(body, &chain, size, section, tolerance, &rims, budget, stop)
     });
     let traced = match traced {
         Ok(traced) => traced,

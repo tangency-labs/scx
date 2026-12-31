@@ -29,6 +29,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_p21::part42::geom as file;
 use scx_p21::part42::read::Reader;
 use scx_p21::{Exchange, P21Error};
 use scx_stitch::open_edges;
@@ -92,6 +93,8 @@ struct Reading<'a> {
     /// the faces are read ([`Reading::curve_from_faces`]).
     owed: Vec<Owed>,
     reader: Reader<'a>,
+    /// What the reader was given of the locally refined curves and surfaces.
+    locals: geom::refined::Locals,
     asm: Assembler<'a>,
     /// The vertices made one and the edges collapsed ([`Reading::joins`]).
     joins: Joins,
@@ -669,6 +672,7 @@ fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
     let e = match *why {
         BuildError::Pending { entity, .. } | BuildError::Geometry { entity, .. } => entity,
         BuildError::LocalSpline { face, .. }
+        | BuildError::LocalCurve { user: face, .. }
         | BuildError::Pcurve { face, .. }
         | BuildError::PastPatch { face, .. }
         | BuildError::EitherHalf { face, .. }
@@ -1034,13 +1038,15 @@ fn corners(
     stop: &Stop,
 ) -> Option<Extent3d> {
     let mut reader = Reader::new(ex, body.context.units);
+    let mut locals = geom::refined::Locals::default();
     let at = |reader: &mut Reader<'_>, v: u64| -> Option<Point3> {
         let p = ex.get(v)?.record("VERTEX_POINT")?.get(1)?.as_ref_id()?;
         let q = reader.point(p).ok()?;
         Some(Point3::new(q[0], q[1], q[2]))
     };
-    let curve = |reader: &mut Reader<'_>, edge: u64| -> Option<Curve> {
+    let mut curve = |reader: &mut Reader<'_>, edge: u64, budget: &mut Budget| -> Option<Curve> {
         let g = ex.get(edge)?.record("EDGE_CURVE")?.get(3)?.as_ref_id()?;
+        locals.offer(ex, reader, g, budget, stop).ok()?;
         let read = reader.curve(g).ok()?;
         geom::edge_curve(&read).ok().map(|(c, _)| c)
     };
@@ -1050,7 +1056,7 @@ fn corners(
         if ends.iter().all(|v| placed.contains(v)) {
             continue;
         }
-        let Some(c) = curve(&mut reader, edge) else {
+        let Some(c) = curve(&mut reader, edge, budget) else {
             continue;
         };
         for v in ends {
@@ -1122,6 +1128,7 @@ fn run_under(
             curveless: None,
             owed: Vec::new(),
             reader: Reader::new(ex, body.context.units),
+            locals: geom::refined::Locals::default(),
             asm: {
                 let asm = Assembler::new(
                     cx.doc,
@@ -1152,7 +1159,7 @@ fn run_under(
             entity: body.entity,
             waits: Waits::OtherSurface,
         })?;
-        let mut hull = b.hull(body, cx.stop)?;
+        let mut hull = b.hull(body, work, cx.stop)?;
         for (k, shell) in body.shells.iter().enumerate() {
             let kept: Vec<_> = shell
                 .faces
@@ -1285,6 +1292,37 @@ pub fn import(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> core::result::Result<Import, StepError> {
+    import_on(ex, opts, cx, None)
+}
+
+/// As [`import`], with independent bodies built by the caller's executor.
+/// Each gets its own scratch space and the same settings, budget per body,
+/// document and cancellation token. The results are collected in file order, and
+/// what each scratch counted is added to the caller's: the work charged, the work
+/// no report carries and the step budgets that ran out.
+///
+/// Already running builds poll the stop independently, so a stop on the way can
+/// leave a later body built beside an earlier one that is
+/// [`BuildError::Cancelled`].
+///
+/// # Errors
+///
+/// As [`import`]. A failed body is reported in the corresponding unbuilt list.
+pub fn import_with_executor(
+    ex: &Exchange,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+    executor: &dyn crate::Executor,
+) -> core::result::Result<Import, StepError> {
+    import_on(ex, opts, cx, Some(executor))
+}
+
+fn import_on(
+    ex: &Exchange,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+    executor: Option<&dyn crate::Executor>,
+) -> core::result::Result<Import, StepError> {
     let (presentation, used) = crate::presentation::read(ex);
     let Whole {
         mut read,
@@ -1295,22 +1333,55 @@ pub fn import(
     let mut raised = Vec::new();
     let mut all = |bodies: &[ImportedBody]| {
         let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
-        for body in bodies {
-            // Once the stop is set no further body is built: each is cancelled.
-            let made = if cx.stop.is_set() {
+        let mut collect = |body: &ImportedBody, made: Result<Built>| match made {
+            Ok(b) => {
+                raised.extend(b.raised.iter().copied());
+                built.push(b);
+            }
+            Err(why) => unbuilt.push(Unbuilt {
+                entity: body.entity,
+                why,
+            }),
+        };
+        let build_one = |body: &ImportedBody, ctx: &mut Cx<'_>| {
+            if ctx.stop.is_set() {
                 Err(BuildError::Cancelled)
             } else {
-                build_body(ex, body, opts, cx)
+                build_body(ex, body, opts, ctx)
+            }
+        };
+        if let Some(pool) = executor.filter(|_| bodies.len() > 1 && !cx.stop.is_set()) {
+            // perf: no shared mutable assembler or caches. Each slot is
+            // consumed exactly once, including with a partial executor.
+            let limits = cx.scratch.limits();
+            let make = |body: &ImportedBody| {
+                let mut scratch = scx_brep::op::Scratch::with_limits(limits);
+                let mut local = Cx::new(cx.doc, cx.settings, &mut scratch, cx.stop, cx.trace);
+                let made = build_one(body, &mut local);
+                (
+                    made,
+                    scratch.charged(),
+                    scratch.unreported(),
+                    scratch.overruns(),
+                )
             };
-            match made {
-                Ok(b) => {
-                    raised.extend(b.raised.iter().copied());
-                    built.push(b);
+            let slots: Vec<_> = bodies.iter().map(|_| std::sync::OnceLock::new()).collect();
+            pool.scope(bodies.len(), &|i| {
+                if let Some((slot, body)) = slots.get(i).zip(bodies.get(i)) {
+                    slot.get_or_init(|| make(body));
                 }
-                Err(why) => unbuilt.push(Unbuilt {
-                    entity: body.entity,
-                    why,
-                }),
+            });
+            for (slot, body) in slots.into_iter().zip(bodies) {
+                let (made, charged, unreported, overruns) =
+                    slot.into_inner().unwrap_or_else(|| make(body));
+                cx.scratch.note_charged(charged);
+                cx.scratch.note_unreported(unreported);
+                cx.scratch.note_overruns(overruns);
+                collect(body, made);
+            }
+        } else {
+            for body in bodies {
+                collect(body, build_one(body, cx));
             }
         }
         (built, unbuilt)
@@ -1666,7 +1737,7 @@ impl Reading<'_> {
                 });
             }
         }
-        self.pole_joints(body);
+        self.pole_joints(body, budget, stop);
         let faces = slivers::file_faces(self.ex, body);
         // Asked of the file as it is, so that no sliver's answer hangs on another's.
         let wrong = self.left_by_loops(body);
@@ -1688,11 +1759,11 @@ impl Reading<'_> {
     /// ([`collapsed_sides`]). Decided by the file's numbers alone, no tolerance: the surface
     /// says the side is one point, so the loop is closed there, and the pcurve writer gives
     /// the joint the side's collapsed edge.
-    fn pole_joints(&mut self, body: &ImportedBody) {
+    fn pole_joints(&mut self, body: &ImportedBody, budget: &mut Budget, stop: &Stop) {
         // A loop passed once on a surface has nothing left to join there.
         let mut passed = BTreeSet::new();
         for plan in body.shells.iter().flat_map(|s| &s.faces) {
-            let Ok(read) = self.reader.surface(plan.surface) else {
+            let Some(read) = self.surface(plan.surface, budget, stop) else {
                 continue;
             };
             let poles = collapsed_sides(geom::untrimmed(&read).0);
@@ -1726,7 +1797,12 @@ impl Reading<'_> {
     /// which bounds nothing, and where a face is on a surface whose points do not hold it (any but
     /// a plane or a B-spline of positive weights): a plane is then read as it was. Each surface is
     /// read once, however many faces lie on it, and the reader keeps it for them.
-    fn hull(&mut self, body: &ImportedBody, stop: &Stop) -> Result<Option<geom::Hull>> {
+    fn hull(
+        &mut self,
+        body: &ImportedBody,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<geom::Hull>> {
         if body.kind != SolidOrSheet::Solid {
             return Ok(None);
         }
@@ -1738,11 +1814,11 @@ impl Reading<'_> {
             }
             stop.check().map_err(|_| BuildError::Cancelled)?;
             kept.insert(face.entity);
-            // A surface that cannot be read refuses its face, and so the body, when it is made; or it
-            // is a locally refined patch, read with its face.
+            // A surface that cannot be read refuses its face, and so the body, when it is made.
             if hull.lacks(face.surface) {
-                let Ok(s) = self.reader.surface(face.surface) else {
-                    hull.unread();
+                let (ex, id) = (self.ex, face.surface);
+                self.locals.offer(ex, &mut self.reader, id, budget, stop)?;
+                let Ok(s) = self.reader.surface(id) else {
                     continue;
                 };
                 if !hull
@@ -1778,6 +1854,34 @@ impl Reading<'_> {
             .fold(f64::INFINITY, f64::min)
     }
 
+    /// The curve `id`, for one that looks at it before its edge is made; `None` where it cannot be read.
+    fn curve(
+        &mut self,
+        id: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<std::sync::Arc<file::Curve>> {
+        let given = self
+            .locals
+            .offer(self.ex, &mut self.reader, id, budget, stop);
+        given.ok()?;
+        self.reader.curve(id).ok()
+    }
+
+    /// [`Self::curve`] of the surface `id`.
+    fn surface(
+        &mut self,
+        id: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<std::sync::Arc<file::Surface>> {
+        let given = self
+            .locals
+            .offer(self.ex, &mut self.reader, id, budget, stop);
+        given.ok()?;
+        self.reader.surface(id).ok()
+    }
+
     /// Where `VERTEX_POINT` `v` is written; `None` where it cannot be read here.
     fn vertex_at(&self, v: u64) -> Option<Point3> {
         let at = self
@@ -1804,7 +1908,7 @@ impl Reading<'_> {
     ) -> Option<bool> {
         let p = self.ex.get(edge)?.record("EDGE_CURVE")?;
         let g = p.get(3)?.as_ref_id()?;
-        let read = self.reader.curve(g).ok()?;
+        let read = self.curve(g, budget, stop)?;
         let (curve, _) = geom::edge_curve(&read).ok()?;
         let near = self.asm.allowance();
         let run = geom::trims::run(&read, &curve, ends, same, near, budget, stop);
@@ -1892,7 +1996,10 @@ impl Reading<'_> {
         closed: bool,
         rec: &mut geom::Recognize<'_>,
     ) -> Result<(Curve, geom::trims::Run)> {
-        let read = self.reader.curve(g).map_err(|x| x.within(id))?;
+        let (read, given) = self.locals.on_edge(self.ex, &mut self.reader, id, g, rec)?;
+        if let Some(note) = given.note {
+            self.asm.note(note);
+        }
         // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
         // vertices, so the line's parameter need not be the file's.
         let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
@@ -2039,11 +2146,13 @@ impl Reading<'_> {
         if bounds.len() > MAX_BOUNDS {
             return Err(uses::too_many_bounds(id, bounds.len()));
         }
-        let (trimmed, loss) = geom::refined::on_face(self.ex, &mut self.reader, id, surface, rec)?;
-        if let Some(note) = loss {
+        let (trimmed, given) = self
+            .locals
+            .on_face(self.ex, &mut self.reader, id, surface, rec)?;
+        if let Some(note) = given.note {
             self.asm.note(note);
         }
-        let rounding = geom::refined::rounding(loss);
+        let rounding = given.moved;
         // A face on a trimmed surface is on its basis, its normal turned by the senses.
         let (read, turned) = geom::untrimmed(&trimmed);
         let mut loops = Vec::with_capacity(bounds.len());

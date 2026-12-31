@@ -55,14 +55,14 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
-use crate::cert::{IP, Iv};
-use crate::contact::{Contact, Shape, point_apart};
+use crate::cert::IP;
+use crate::contact::{Contact, Shape, Zone, point_apart};
 use crate::cross::CrossError;
 use crate::error::LoopId;
 use crate::loop_corner::circles_cross;
 use crate::loop_crossing::{LoopCrossing, loop_crossing};
 use crate::nurbs_segments::{NurbsSegmentsError, nurbs_segments};
-use crate::region::{Pending, check_numbers, contacts_until};
+use crate::region::{Pending, Walls, check_numbers, contacts_until};
 use crate::segment::Segment;
 use crate::sketch_geom::Circle;
 
@@ -346,7 +346,13 @@ fn folded(
             .map_err(LoopOffsetError::Exhausted)?;
         stop.check().map_err(|_| LoopOffsetError::Stopped)
     };
-    let near = contacts_until(core::slice::from_ref(&whole), zone, &[], || spend(1))?;
+    let near = contacts_until(
+        core::slice::from_ref(&whole),
+        zone,
+        Walls::Closed,
+        &[],
+        || spend(1),
+    )?;
     let flat = &whole.segments;
     let mut closed = flat.clone();
     for (s, next) in flat.iter().zip(flat.iter().cycle().skip(1)) {
@@ -361,10 +367,10 @@ fn folded(
     let (area, rounding) = crate::winding::signed_area(&closed);
     let wrong =
         |w: i64| w.abs() > 1 || (w == 1 && area < -rounding) || (w == -1 && area > rounding);
-    let zone_iv = Iv::exact(zone);
+    let sharp = Zone::sharp(zone);
     let clear = |q: Point2| {
         let at = IP::exact(q);
-        let apart = |s: &Segment| point_apart(at, &Shape::new(s), zone_iv) == Verdict::Yes;
+        let apart = |s: &Segment| point_apart(at, &Shape::new(s), &sharp) == Verdict::Yes;
         closed.iter().all(apart)
     };
     let beside = zone * (1.0 + 1.0 / 1024.0);

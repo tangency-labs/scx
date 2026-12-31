@@ -674,6 +674,14 @@ pub enum ShellWhy {
         /// The piece.
         face: FaceId,
     },
+    /// The hollow would touch itself along a line: a wall put outside a body that touches itself along
+    /// this edge, as a plate whose round holes touch does (row `PF12294`). The body is the hollow there,
+    /// touch and all, and the walls either side of the line could not be made. A closed wall round it
+    /// may still build.
+    HollowTouches {
+        /// The body's edge it touches itself along.
+        edge: EdgeId,
+    },
 }
 
 /// Why the walls of three or more faces that meet in one edge are not joined there
@@ -682,8 +690,11 @@ pub enum ShellWhy {
 #[non_exhaustive]
 pub enum SharedWhy {
     /// No two of the faces run on smoothly into each other through the edge, so none of them is
-    /// the floor the others stand on.
+    /// the floor the others stand on, and their number is odd, so they do not pair into bends either.
     NoneRunsOn,
+    /// No two of an even number of faces run on, and the two ways to pair neighbours into bends have
+    /// the same sum of angles, within half a degree: neither is taken.
+    PairsAlike,
     /// Which faces run on into each other is not clear: one has more than one possible
     /// continuation, or the proof leaves a pair open.
     Unclear,
@@ -700,7 +711,10 @@ impl SharedWhy {
     pub const fn words(&self) -> &'static str {
         match self {
             Self::NoneRunsOn => {
-                "three or more faces meet in an edge and no two of them run on through it"
+                "an odd number of faces meet in an edge and no two of them run on through it"
+            }
+            Self::PairsAlike => {
+                "faces that meet in an edge pair into bends in two ways, and the angles of both add up to the same"
             }
             Self::Unclear => {
                 "three or more faces meet in an edge and it is not clear which of them run on through it"
@@ -837,6 +851,9 @@ impl fmt::Display for OffsetUnsupported {
             Self::Apex { .. } => "a cone's apex under a round join is not built",
             Self::Shell(ShellWhy::SplitBall { .. }) => {
                 "the open pieces of a ball could not be put on one ball"
+            }
+            Self::Shell(ShellWhy::HollowTouches { .. }) => {
+                "the hollow would touch itself along a line, because the body does"
             }
             Self::Shell(_) => "this shell is not built yet",
             Self::Sheet(SheetWhy::Shared { why, .. }) => why.words(),
@@ -1197,6 +1214,19 @@ impl OffsetError {
             && matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
     }
 
+    /// Whether the grant ran out in it: [`Self::spent`], or faces left undecided because the caller's budget ended, not the
+    /// search's own limit. A route that declines on it would have a refusal stand that nothing shows.
+    pub(crate) const fn out_of_work(&self) -> bool {
+        self.spent()
+            || matches!(
+                self,
+                Self::FacesUndecided {
+                    why: Why::Exhausted,
+                    ..
+                }
+            )
+    }
+
     /// Whether this says of the input that it is not to be made this way: a named refusal, or a search
     /// that left faces undecided. Then another construction may be tried. After a stop, a spent budget
     /// or a defect none may.
@@ -1344,6 +1374,11 @@ impl OffsetError {
             )) => Self::NoSolid,
             e => Self::Local(e),
         }
+    }
+
+    /// [`Self::of_move`] of a step's error: a stop is this operation's stop, and a budget spent its own.
+    pub(crate) fn of_step(e: LocalError) -> Self {
+        Self::of_spent(e.kind()).unwrap_or_else(|| Self::of_move(e))
     }
 }
 
@@ -1675,6 +1710,7 @@ impl scx_brep::Located for ShellWhy {
             | Self::WallInCap { face }
             | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
+            Self::HollowTouches { edge } => edge.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),
         }
     }

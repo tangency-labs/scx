@@ -11,11 +11,12 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Mm, Outcome, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, Event, Mm, Outcome, Scratch, Settings, Trace, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::Motion;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -599,7 +600,7 @@ fn both_ways(b: &Brep, asks: &[(FaceId, f64)]) -> Vec<(String, Result<f64, Offse
 
 /// Two risers that meet use up the ridge between them, and the low tops beside it are one face
 /// before they go down: it goes down once. So it does where the ridge is thinner than 1e-5. One of
-/// exactly 1e-5 stays: that body is not made yet, and is refused rather than made without it.
+/// exactly 1e-5 stays.
 #[test]
 fn two_tops_that_become_one_go_down_once() {
     let b = two_risers([0.1, 0.1], true);
@@ -626,19 +627,14 @@ fn two_tops_that_become_one_go_down_once() {
         }
     }
     let least = to_leave(1e-5);
+    let w = q * 1e-5;
+    let want = 2400. * 13. + 3200. + 440. * w + fill(w);
     for (how, made) in both_ways(
         &b,
         &[(ra, least), (rb, least), (lows[0], 7.), (lows[1], 7.)],
     ) {
-        assert!(
-            matches!(
-                made,
-                Err(OffsetError::Unsupported(
-                    OffsetUnsupported::TopologyChanges { .. }
-                ))
-            ),
-            "{how}: {made:?}"
-        );
+        let v = made.unwrap_or_else(|e| panic!("{how}: {e:?}"));
+        assert!((v - want).abs() < 1e-7, "{how}: {v} for {want}");
     }
 }
 
@@ -718,11 +714,67 @@ fn a_short_grant_ends_the_move_of_a_slanted_riser() {
     for part in 0..16 {
         if let Err(e) = within(Settings::new().with_budget(whole * part / 16)) {
             let kind = e.kind();
-            assert_eq!(kind, scx_num::error::ErrorKind::Exhausted, "{part}: {e:?}");
+            assert_eq!(kind, ErrorKind::Exhausted, "{part}: {e:?}");
             short += 1;
         }
     }
     assert!(short > 1, "{short}");
+}
+
+/// Two slanted risers in by 1 and the low top down by 7: the risers go first, the top after them. A
+/// Boolean that runs out in either step has no report, and what it did is told beside what the move
+/// had spent before it: past the grant by no more than the charge it ran out on, here one unit or
+/// two. A stop as the second step begins ends the move, and what the first did is told.
+#[test]
+fn a_move_in_two_steps_that_fails_tells_all_it_did() {
+    let b = two_risers([0.1, -0.1], false);
+    let asks: Vec<_> = b
+        .faces()
+        .filter(|f| f.uses().all(|u| u.start().point().z >= 20. - 1e-9))
+        .filter(|f| f.uses().any(|u| u.start().point().z < 20. + 1e-9))
+        .map(|f| {
+            let low = f.uses().all(|u| u.start().point().z < 20. + 1e-9);
+            (f.id(), mm(if low { -7. } else { -1. }))
+        })
+        .collect();
+    assert_eq!(asks.len(), 3);
+    let run = |grant: u64, stop: &Stop, trace: &dyn Trace| {
+        let (doc, mut scratch) = (Document::default(), Scratch::new());
+        let settings = Settings::new().with_budget(grant);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, trace);
+        let made = offset_faces(&b, &asks, Join::Extend, &mut cx).map(|d| d.report.work);
+        (made, scratch.unreported(), scratch.charged())
+    };
+    let none = &scx_brep::op::NoTrace;
+    let (whole, told, _) = run(u64::MAX, &Stop::new(), none);
+    let whole = whole.unwrap();
+    assert_eq!(told, 0);
+    for grant in [4000, 5000, 6000] {
+        assert!(grant < whole, "{whole}");
+        let (made, told, charged) = run(grant, &Stop::new(), none);
+        assert!(
+            matches!(&made, Err(OffsetError::Boolean(e)) if e.kind() == ErrorKind::Exhausted),
+            "{grant}: {made:?}"
+        );
+        assert_eq!(told, charged, "{grant}");
+        assert!((grant + 1..=grant + 2).contains(&told), "{grant}: {told}");
+    }
+    let stop = Stop::new();
+    let (made, told, charged) = run(u64::MAX, &stop, &StopAt(&stop, "pull: the rest"));
+    assert!(matches!(made, Err(OffsetError::Stopped)), "{made:?}");
+    assert!(told > 0 && told < whole, "{told}");
+    assert_eq!(told, charged);
+}
+
+/// Sets the stop when a phase begins.
+struct StopAt<'a>(&'a Stop, &'static str);
+
+impl Trace for StopAt<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase(self.1) {
+            self.0.set();
+        }
+    }
 }
 
 #[test]

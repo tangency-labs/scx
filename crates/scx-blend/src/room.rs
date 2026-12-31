@@ -124,7 +124,8 @@ use crate::{InsertError, MadeBlend, MadeCorner, MadeFace, PlanError, TraceError}
 
 mod rings;
 mod wall;
-use rings::{Meter, Passed, inside_out};
+pub(crate) use rings::Meter;
+use rings::{Passed, inside_out};
 use wall::Wall;
 
 /// The new face that breaks through.
@@ -602,16 +603,18 @@ fn swallowed(
     };
     let by_blend = bounded(blended.iter().map(|l| l.record().clone()).collect());
     let rec = face.record();
-    let uses_of = |e: EdgeId| {
-        let uses = rec.loops.iter().flat_map(|l| &l.uses);
-        uses.filter(|u| u.edge == e).count()
-    };
+    // Count once, including all uses of slit and seam edges. Reading every
+    // loop again for each probe makes a partially selected plate quadratic.
+    let mut counts = BTreeMap::<EdgeId, usize>::new();
+    for u in rec.loops.iter().flat_map(|l| &l.uses) {
+        *counts.entry(u.edge).or_default() += 1;
+    }
+    let uses_of = |e: EdgeId| counts.get(&e).copied().unwrap_or_default();
     let seam = |e: EdgeId| uses_of(e) == 2 && !scx_brep::seam::is_slit(&rec.surface, &rec.loops, e);
     for l in &rest {
         // loops that bound a region only with another (two rings of a tube with no seam) are
         // asked with every loop but this one
-        let others = face.loops().filter(|o| o.index() != l.index());
-        let with_others = bounded(others.map(|o| o.record().clone()).collect());
+        let mut with_others = None;
         for (i, u) in l.uses().filter(|u| !seam(u.edge().id())).enumerate() {
             let once = uses_of(u.edge().id()) == 1;
             let told = once && matches!(u.edge().shape(), EdgeShape::Curve { .. });
@@ -625,9 +628,15 @@ fn swallowed(
             let ats = (i == 0).then_some(start).into_iter().chain(middle);
             for at in ats {
                 let at = held(face.surface(), at, zone);
-                let side = by_blend
-                    .contains_uv(at)
-                    .or_else(|| with_others.contains_uv(at));
+                let side = by_blend.contains_uv(at).or_else(|| {
+                    // Only an undecided place needs the remaining loops.
+                    // Keep the original loop order for the winding test.
+                    let all = with_others.get_or_insert_with(|| {
+                        let others = face.loops().filter(|o| o.index() != l.index());
+                        bounded(others.map(|o| o.record().clone()).collect())
+                    });
+                    all.contains_uv(at)
+                });
                 if side == Some(UvSide::Outside)
                     && !beside(face.surface().point(at), &blended, new, zone, budget, stop)?
                 {
@@ -1215,7 +1224,7 @@ type Crossings = (Vec<Finding>, Vec<((FaceId, FaceId), bool)>);
 
 /// The pair `u` leaves undecided, and whether for the budget it was asked with
 /// ([`Why::Exhausted`]: a larger one grants it more).
-fn left_open(u: &Undecided) -> Option<((FaceId, FaceId), bool)> {
+pub(crate) fn left_open(u: &Undecided) -> Option<((FaceId, FaceId), bool)> {
     match *u {
         Undecided::FacesCross { a, b, why, .. } | Undecided::ShellsTouch { a, b, why, .. } => {
             Some(((a, b), why == Why::Exhausted))

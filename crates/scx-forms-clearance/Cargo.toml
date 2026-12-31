@@ -1,23 +1,25 @@
 # Written for solidcorex.
 [package]
 name = "scx-forms-clearance"
-description = "solidcorex: proving a Forms limit surface clear of a body (Forms Pull): the body's faces as a tree of certified pieces, planes between hulls and the round faces' closed-form hulls"
+description = "Proves that the smooth surface of a Forms control cage stays clear of a body, or how far to raise its control points until it does"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
-publish.workspace = true
+publish = ["crates-io"]
+repository = "https://github.com/tangency-labs/scx"
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE"]
 
 # Above scx-forms and scx-bodyq (PF5753): scx-bodyq stays free of forms knowledge and
 # scx-forms free of the Brep.
 [dependencies]
-scx-bodyq = { path = "../scx-bodyq" }
-scx-brep = { path = "../scx-brep" }
-scx-forms-model = { path = "../scx-forms-model" }
-scx-num = { path = "../scx-num" }
-scx-nurbs = { path = "../scx-nurbs" }
-scx-nurbs-surface = { path = "../scx-nurbs-surface" }
-scx-surface = { path = "../scx-surface" }
+scx-bodyq = { path = "../scx-bodyq", version = "=0.8.0" }
+scx-brep = { path = "../scx-brep", version = "=0.8.0" }
+scx-forms-model = { path = "../scx-forms-model", version = "=0.8.0" }
+scx-num = { path = "../scx-num", version = "=0.8.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.8.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.8.0" }
+scx-surface = { path = "../scx-surface", version = "=0.8.0" }
 
 [dev-dependencies]
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }

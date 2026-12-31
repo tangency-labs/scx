@@ -66,6 +66,7 @@ mod sheet_blend;
 mod sheet_side;
 mod sphere;
 mod spline_body;
+mod stands;
 mod straight_runs;
 mod sweep;
 mod sweep_drum;
@@ -140,20 +141,21 @@ pub use sewn::{
     FACES as SEW_FACES, MAX_CHAIN_DEGREE, MAX_CHAIN_POINTS, MAX_EDGE_USES, SewEdge, SewFace,
     SewFault, SewSurface, SewUnsupported, SewnFaces, sew, sew_touching,
 };
-pub use sheet::{SheetFaces, sheet, sheet_joined};
+pub use sheet::{SheetFaces, sheet, sheet_joined, sheet_with_lines};
 pub use sheet_blend::{
-    BlendSide, ChainLine, ChainPoint, Contact, CornerLeave, EdgeBlend, Fillet, FilletCrossing,
-    FilletSheets, Leave, Round, Seam, SeamGap, SectionBlendDefinition, SheetBlendError,
-    SheetBlendRefusal, SheetBlendUnsupported, SheetSide, blend_edges, fillet_crossing,
-    fillet_sheets, open_section_turns, point_frames, section_frames, section_frames_across,
-    section_frames_outward, section_positions,
+    BlendSide, ChainLine, ChainPoint, ChainWay, Contact, CornerLeave, EdgeBlend, Fillet,
+    FilletCrossing, FilletSheets, Leave, Round, Seam, SeamGap, SectionBlendDefinition,
+    SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, SheetSide, blend_edges,
+    fillet_crossing, fillet_sheets, open_section_turns, point_frames, rings_run_against,
+    section_frames, section_frames_across, section_frames_outward, section_positions,
 };
-pub use sheet_side::{SideError, face_by_profile, turned_about_y};
+pub use sheet_side::{SideError, closed_walls_face_out, face_by_profile, turned_about_y};
 pub use sphere::{SphereFaces, sphere};
 pub use spline_body::{
     BodyKind, CavityCause, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace,
     SplinePcurve, spline_body,
 };
+pub use stands::stands_at;
 pub use straight_runs::{StraightRuns, straight_runs};
 pub use sweep::skin::{
     LoopJoins, MapFault, chain_skin_runs, halves, halves_chain, joined_in_sections, mapped,

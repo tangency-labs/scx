@@ -77,6 +77,8 @@ enum Part {
 pub(super) struct Voids<'a> {
     ex: &'a Exchange,
     reader: Reader<'a>,
+    /// What the reader was given of the locally refined curves.
+    locals: geom::refined::Locals,
     /// The body's allowance: how far a point may be off a plane, or past the outer shell's
     /// box, and still be within it (the pin's tolerance of the file).
     tol: f64,
@@ -152,6 +154,7 @@ impl<'a> Voids<'a> {
         Self {
             ex,
             reader: Reader::new(ex, body.context.units),
+            locals: geom::refined::Locals::default(),
             tol,
             planes: BTreeMap::new(),
             outlines: BTreeMap::new(),
@@ -654,6 +657,8 @@ impl<'a> Voids<'a> {
         let from = self.pay(id)?;
         #[cfg(test)]
         self.seen.curves.push(id);
+        self.locals
+            .offer(self.ex, &mut self.reader, id, self.work, self.stop)?;
         let read = self.reader.curve(id).ok();
         if read.is_some() {
             // Of a curve that does not read, what met the nesting limit the reader reads again for the

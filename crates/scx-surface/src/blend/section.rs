@@ -10,7 +10,8 @@
 //! - [`Section::Smooth`]: the Gⁿ section of the pin's generator (`super::section::form`), of
 //!   degree `3n + 1`, from the feet's jets to order `n` (`super::section::feet`), so that it
 //!   meets each support with contact of order `n + 1`. Its weight is the equal-area root
-//!   (`super::section::area`), proved, or the one giving the middle radius asked for.
+//!   (`super::section::area`), proved, or the one giving the middle radius asked for, or a
+//!   lead-in's closed form (`super::section::lead_in`).
 //!
 //! The weight is solved per (order, half angle) with no table and no cache in the
 //! definition; a [`SectionMemo`] the caller owns keeps one call's answers (R15).
@@ -26,12 +27,15 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
-use super::{Blend, FeetNear, Fullness, Section, SectionError, SmoothOrder, Station};
+use super::{
+    Blend, FeetNear, Fullness, SavedFullness, Section, SectionError, SmoothOrder, Station,
+};
 
 mod area;
 mod cells;
 mod feet;
 pub(super) mod form;
+pub(super) mod lead_in;
 pub(crate) mod tay;
 #[cfg(test)]
 mod tests;
@@ -59,7 +63,8 @@ impl SectionCurve {
         self.weight
     }
 
-    /// For an equal-area section, the interval proved to hold the exact equal-area weight
+    /// For a section whose weight follows from its wedge ([`Fullness::EqualArea`],
+    /// [`Fullness::Unimodal`], [`Fullness::LeadIn`]), the interval proved to hold the exact weight
     /// (R16); [`SectionCurve::weight`] lies in it.
     #[must_use]
     pub const fn proved_weight(&self) -> Option<Ivl> {
@@ -110,8 +115,11 @@ impl SectionMemo {
         x: [Ivl; cells::SERIES],
     ) -> Option<[Ivl; cells::SERIES]> {
         match fullness {
-            Fullness::Unimodal => return unimodal::weight_series(n, x),
-            Fullness::EqualArea => {}
+            Fullness::Unimodal | Fullness::Saved(SavedFullness::Unimodal) => {
+                return unimodal::weight_series(n, x);
+            }
+            Fullness::LeadIn(l) => return lead_in::weight_series(l.get(), x),
+            Fullness::EqualArea | Fullness::Saved(SavedFullness::EqualArea) => {}
             Fullness::MiddleRadius(_) => return None,
         }
         let u = tay::half_angle(&tay::Tay { c: x });
@@ -157,6 +165,17 @@ impl SectionMemo {
         let w = area::equal_area_weight(n, u)?;
         self.roots.insert(key, (w.w, w.proved));
         Ok((w.w, w.proved))
+    }
+}
+
+/// How a Gⁿ section of `fullness` crosses between its supports.
+pub(crate) fn crossing_of(fullness: Fullness) -> form::Crossing {
+    match fullness {
+        Fullness::LeadIn(l) => lead_in::crossing(l.get()),
+        Fullness::EqualArea
+        | Fullness::Unimodal
+        | Fullness::MiddleRadius(_)
+        | Fullness::Saved(_) => form::Crossing::Plain,
     }
 }
 
@@ -327,13 +346,14 @@ fn circle(wedge: &Wedge) -> Result<NurbsCurve<3>, SectionError> {
     curve(2, knots, &points, Some(vec![1.0, h1, 1.0, h2, 1.0]))
 }
 
-/// The Gⁿ section of order `n` at weight `w` from the feet's jets.
+/// The Gⁿ section of order `n` and `crossing` at weight `w` from the feet's jets.
 fn smooth_curve(
     n: usize,
+    crossing: form::Crossing,
     w: f64,
     jets: &[[Vec3; feet::JETS]; 2],
 ) -> Result<NurbsCurve<3>, SectionError> {
-    let form = form::form(n, w);
+    let form = form::form_in(n, crossing, w);
     let [c1, c2] = jets;
     let [g1, g2] = &form.g;
     let points: Vec<Vec3> = form
@@ -369,19 +389,83 @@ const MIDDLE_BOTTOM: f64 = -1.0e6;
 /// The middle radius solve's steps at most.
 const MIDDLE_STEPS: usize = 200;
 
-/// The jets of order `n` at each foot taken along that foot's unit normal only (row BL56).
+/// The order-`n` jet at each foot, less what of it runs along the support and does not help (row
+/// `BL56`, issue #3382).
 ///
-/// The form's end controls are the feet's jets up to order `n`. The jets below `n` fix the
-/// contact of order `n` and are kept whole. The order-`n` jet's part along the support
-/// carries the feet's own order-`n` travel, which the wedge's frame does not see. Kept, it
-/// bends the section at the foot away from the support's normal section (Meusnier), so the
-/// pin keeps only the normal part `m (m · c_n)`. Between planes `c_n` is zero for `n >= 2`,
-/// so nothing changes there.
-pub(super) fn onto_normal(n: usize, jets: &mut [[Vec3; feet::JETS]; 2], normals: [Vec3; 2]) {
+/// The form's end controls are the feet's jets up to order `n`. The jets below `n` are kept whole. Of
+/// the order-`n` one the part along the foot's unit normal `m` gives the section its contact of order
+/// `n`, and is kept as it is. The part across the section's plane, along `m_1 x m_2`, would turn the
+/// section at the foot out of the support's normal section (Meusnier), and is dropped: it lies in both
+/// supports' tangent planes. The part in the plane and along the support changes no curvature at the
+/// foot, only how fast the section leaves it, and is kept by [`share`]: where a wall bends towards the
+/// ball it slows the section down on its way to the corner, and without it the section runs out
+/// through the walls; where the walls bend away it would speed the section up, and is dropped. The
+/// pin drops it everywhere, as scx did up to 0.6.0: a section of such a record (`Fullness::Saved`) and a
+/// lead-in do (`holds` is `false`). Between straight walls `c_n` is zero for `n >= 2`, so nothing
+/// changes there.
+fn held_in(n: usize, holds: bool, jets: &mut [[Vec3; feet::JETS]; 2], normals: [Vec3; 2]) {
+    let across = normals[0].cross(normals[1]);
     for (c, m) in jets.iter_mut().zip(normals) {
+        // along the support in the section's plane, as long as `across`
+        let along = m.cross(across);
+        let first = c.get(1).map_or(0.0, |c| along.dot(*c));
         if let Some(top) = c.get_mut(n) {
+            let own = along.dot(*top);
+            let kept = if holds {
+                share(slowing(n, own / first))
+            } else {
+                0.0
+            };
             *top = m * m.dot(*top);
+            if kept > 0.0 {
+                *top += along * (kept * own / along.dot(along));
+            }
         }
+    }
+}
+
+/// Whether the section of `fullness` of `blend` keeps what of the feet's jets along the supports slows
+/// it down ([`held_in`]). Not where both supports are straight across it: there is none, and an
+/// enclosure of it is only as narrow as its span, which a certificate would halve for nothing.
+pub(super) fn holds(blend: &Blend, fullness: Fullness) -> bool {
+    fullness.held_in() && !super::exact::straight_across(blend)
+}
+
+/// `ratio`, the order-`n` jet's part along the support over the first's, signed so that it is above
+/// zero where it slows the section down on its way from the foot: the jet of order `k` enters it times
+/// `(-p)^k`.
+pub(in crate::blend) fn slowing<R: scx_num::ring::Ring>(n: usize, ratio: R) -> R {
+    if n.is_multiple_of(2) {
+        ratio
+    } else {
+        R::lift(0.0) - ratio
+    }
+}
+
+/// Where [`share`] comes to 1. A bar 24 times as thick as the ball gives 1/64; below 1/256 a section
+/// without the part leaves the walls by less than a hundred-millionth of the ball's radius.
+pub(in crate::blend) const WHOLE_AT: f64 = 1.0 / 256.0;
+
+/// The coefficients of [`share`] from the fifth power to the ninth.
+pub(in crate::blend) const SHARE: [f64; 5] = [126.0, -420.0, 540.0, -315.0, 70.0];
+
+/// The argument of [`share`]'s polynomial, 1 at [`WHOLE_AT`], up to which it is under the rounding of 1.
+pub(in crate::blend) const RESTS: f64 = 1.0 / 8192.0;
+
+/// How much of an order-`n` jet's part along the support is kept, by its [`slowing`]: none up to 0, all
+/// from [`WHOLE_AT`] on, and between them the polynomial of degree 9 that joins the two with four
+/// continuous derivatives, so that a wall that turns from hollow to round leaves no crease in the
+/// surface. A share under the rounding of 1 is none.
+fn share(slowing: f64) -> f64 {
+    let x = slowing / WHOLE_AT;
+    if !(x > RESTS) {
+        0.0
+    } else if x >= 1.0 {
+        1.0
+    } else {
+        let [a, b, c, d, e] = SHARE;
+        let x5 = x * x * x * x * x;
+        x5 * (a + x * (b + x * (c + x * (d + x * e))))
     }
 }
 
@@ -400,9 +484,10 @@ fn smooth(
     }
     let (mut jets, normals) = feet::feet_jets(blend, station)
         .map_err(|feet::NoJets(s)| SectionError::NoJet { support: s })?;
-    onto_normal(n, &mut jets, normals);
+    held_in(n, holds(blend, fullness), &mut jets, normals);
+    let crossing = crossing_of(fullness);
     match fullness {
-        Fullness::EqualArea => {
+        Fullness::EqualArea | Fullness::Saved(SavedFullness::EqualArea) => {
             let u = 0.5 * acos_clamped(x);
             let (w, proved) = memo.weight(n, u).map_err(|f| match f {
                 area::WeightFailure::NoWedge => SectionError::NoWedge { cos: x },
@@ -412,12 +497,12 @@ fn smooth(
                 },
             })?;
             Ok(SectionCurve {
-                curve: smooth_curve(n, w, &jets)?,
+                curve: smooth_curve(n, crossing, w, &jets)?,
                 weight: Some(w),
                 proved: Some(proved),
             })
         }
-        Fullness::Unimodal => {
+        Fullness::Unimodal | Fullness::Saved(SavedFullness::Unimodal) => {
             let (w, proved) = unimodal::unimodal_weight(n, x).map_err(|f| match f {
                 area::WeightFailure::NoWedge => SectionError::NoWedge { cos: x },
                 area::WeightFailure::Undecided => SectionError::WeightUndecided {
@@ -426,7 +511,21 @@ fn smooth(
                 },
             })?;
             Ok(SectionCurve {
-                curve: smooth_curve(n, w, &jets)?,
+                curve: smooth_curve(n, crossing, w, &jets)?,
+                weight: Some(w),
+                proved: Some(proved),
+            })
+        }
+        Fullness::LeadIn(l) => {
+            let (w, proved) = lead_in::lead_in_weight(l.get(), x).map_err(|f| match f {
+                area::WeightFailure::NoWedge => SectionError::NoWedge { cos: x },
+                area::WeightFailure::Undecided => SectionError::WeightUndecided {
+                    order,
+                    half_angle: 0.5 * acos_clamped(x),
+                },
+            })?;
+            Ok(SectionCurve {
+                curve: smooth_curve(n, crossing, w, &jets)?,
                 weight: Some(w),
                 proved: Some(proved),
             })
@@ -434,7 +533,7 @@ fn smooth(
         Fullness::MiddleRadius(radius) => {
             let w = middle_weight(n, radius, &jets)?;
             Ok(SectionCurve {
-                curve: smooth_curve(n, w, &jets)?,
+                curve: smooth_curve(n, crossing, w, &jets)?,
                 weight: Some(w),
                 proved: None,
             })
@@ -458,7 +557,8 @@ fn middle_weight(
     }
     // the radius less the one asked for, at w
     let gap = |w: f64| -> Result<f64, SectionError> {
-        let r = middle_radius(&smooth_curve(n, w, jets)?).ok_or(unreachable)?;
+        let curve = smooth_curve(n, form::Crossing::Plain, w, jets)?;
+        let r = middle_radius(&curve).ok_or(unreachable)?;
         Ok(r - want)
     };
     let mut hi = MIDDLE_TOP;

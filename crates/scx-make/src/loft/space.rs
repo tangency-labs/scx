@@ -72,11 +72,10 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::fit::Param;
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
-use scx_nurbs_surface::fit::{Edge, grid_parameters};
+use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
-use scx_nurbs_surface::{Net, ParamAxis};
 
 use scx_brep::FaceId;
 use scx_nurbs_surface::NurbsSurface;
@@ -95,9 +94,10 @@ use super::rails::{
     loft_side, may_straddle, met_on, one_way, owe_choices, section_normals, slab_between,
 };
 use super::rolled::Rolled;
+use super::rules::LoftRules;
 use super::runs::{Unified, unify_column};
 use super::sheet::ring_area;
-use super::slab::At;
+use super::slab::{At, chord_lengths};
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
 use crate::Made;
@@ -145,29 +145,56 @@ pub fn loft_rails_space(
     ends: SpaceEnds,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SpaceLoft>, MakeError> {
+    loft_rails_space_by(sections, rails, fit, tolerance, ends, LoftRules::new(), cx)
+}
+
+/// [`loft_rails_space`] by `rules`: [`LoftRules::weighted_spacing`] spaces its wires and
+/// [`LoftRules::leaning_stations`] is for three rails or more.
+///
+/// # Errors
+///
+/// As [`loft_rails_space`].
+#[allow(clippy::too_many_arguments)] // the loft's inputs, the rails' and the run's
+pub fn loft_rails_space_by(
+    sections: &[CurveSection],
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+    tolerance: Accuracy,
+    ends: SpaceEnds,
+    rules: LoftRules,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SpaceLoft>, MakeError> {
     let mut budget = cx.budget();
     let doc = *cx.doc;
-    let made = held(sections, rails, fit, tolerance, ends, cx, &mut budget).and_then(
-        |(done, shape, choices, warnings)| {
-            let mut made = if let Shape::Closed(caps) = shape {
-                tube(done, caps, cx)?
-            } else {
-                let Made { body, faces } = sheet(done, doc)?;
-                Made {
-                    body,
-                    faces: SpaceLoft {
-                        skin: SpaceSkin::Sheet(faces.face),
-                        certificate: faces.certificate,
-                        warnings: Vec::new(),
-                    },
-                }
-            };
-            made.faces.warnings = warnings;
-            // the choices its stations were built on are the finished sheet's or tube's debt
-            owe_choices(&choices, &mut made.body, cx);
-            Ok(made)
-        },
-    );
+    let made = held(
+        sections,
+        rails,
+        fit,
+        tolerance,
+        ends,
+        rules,
+        cx,
+        &mut budget,
+    )
+    .and_then(|(done, shape, choices, warnings)| {
+        let mut made = if let Shape::Closed(caps) = shape {
+            tube(done, caps, cx)?
+        } else {
+            let Made { body, faces } = sheet(done, doc)?;
+            Made {
+                body,
+                faces: SpaceLoft {
+                    skin: SpaceSkin::Sheet(faces.face),
+                    certificate: faces.certificate,
+                    warnings: Vec::new(),
+                },
+            }
+        };
+        made.faces.warnings = warnings;
+        // the choices its stations were built on are the finished sheet's or tube's debt
+        owe_choices(&choices, &mut made.body, cx);
+        Ok(made)
+    });
     cx.scratch.note_charged(budget.used());
     made
 }
@@ -341,6 +368,7 @@ fn held(
     fit: RailFit,
     tolerance: Accuracy,
     ends: SpaceEnds,
+    rules: LoftRules,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<(Rounds, Shape, Vec<Owed>, Vec<Warning>), MakeError> {
@@ -413,7 +441,7 @@ fn held(
     if rails.len() >= 3 {
         compatible = refine(&compatible, WARP_SPANS.max(rails.len()))?;
     }
-    let v = parameters(&compatible)?;
+    let v = chord_lengths(&compatible, false, rules, stop)?;
     let skin_of = |wires: &CompatibleCurves<3>,
                    v: &[f64],
                    corners: &[usize]|
@@ -426,6 +454,7 @@ fn held(
                 wires,
                 v,
                 corners,
+                rules,
                 res,
             );
         }
@@ -584,7 +613,11 @@ fn held(
         }
     }
     // Equal neighbours keep their shape between them ([`held`](super::held)).
-    let keeps = HeldSections::of(&compatible, &v, &shares, budget, stop)?;
+    let keeps = if rules.weighted_spacing {
+        None // they are held by the spacing along the rails
+    } else {
+        HeldSections::of(&compatible, &v, &shares, budget, stop)?
+    };
     if let Some(keeps) = &keeps {
         plain = keeps.plain(&compatible, &v, budget, stop)?.surface;
     }
@@ -596,7 +629,7 @@ fn held(
         _ => Vec::new(),
     };
     let lay = |curves: &CompatibleCurves<3>, _: &Rolled| -> Result<At, LoftError> {
-        let v = parameters(curves)?;
+        let v = chord_lengths(curves, false, rules, stop)?;
         let skin = skin_of(curves, &v, &[])?;
         Ok((v, skin, None))
     };
@@ -618,6 +651,7 @@ fn held(
             within: reach.within,
             held,
             free: true,
+            rules,
         },
         &compatible,
         &lay,
@@ -659,7 +693,18 @@ fn held(
         }
         skin_of(wires, v, corners)
     };
-    let mut done = rounds(start, 1.0, &guides, tolerance, &skin, around, budget, stop)?;
+    let spacing = |wires: &CompatibleCurves<3>| chord_lengths(wires, false, rules, stop);
+    let mut done = rounds(
+        start,
+        1.0,
+        &guides,
+        tolerance,
+        &skin,
+        around,
+        rules.weighted_spacing.then_some(&spacing),
+        budget,
+        stop,
+    )?;
     if moved > 0.0 {
         done.skinned.through = (done.skinned.through + moved).next_up();
     }
@@ -1296,18 +1341,6 @@ pub struct SegmentsNearest {
     pub along: f64,
     /// The distance between the two nearest points.
     pub distance: f64,
-}
-
-/// The parameters the skin through `curves` has them at: their chord lengths.
-fn parameters(curves: &CompatibleCurves<3>) -> Result<Vec<f64>, LoftError> {
-    let net = Net::new(
-        curves.count(),
-        curves.knot_vector().point_count(),
-        curves.points().to_vec(),
-    )?;
-    Ok(grid_parameters(&net, Param::ChordLength)
-        .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
-        .0)
 }
 
 /// The nearest points of the segments `p0 p1` and `q0 q1`: the share along the first, and

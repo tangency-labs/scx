@@ -120,7 +120,8 @@ fn barrel_shell_opens_either_or_both_caps_and_refuses_a_vanished_cavity() {
 /// cavity is the lemon between the two crossings, `z = 13.4 -+ sqrt(44)`, capped by the top
 /// moved down to 14.8: sealed off from the open floor, a void inside the barrel. The pin builds
 /// it (5 faces, 5 edges, 4 vertices; volume 13610.976066038207); the closed form is the barrel
-/// less the lemon below 14.8. A wall of 11 is the same shape, the lemon of radius 13 from
+/// less the lemon below 14.8. The floor is covered, so here it keeps its own wall (row PF11994): the lemon is cut at 12
+/// too, as with nothing picked. A wall of 11 is the same shape, the lemon of radius 13 from
 /// `13.4 - sqrt(69)` up to 15.8: the side is 7.28 from the axis at the floor, so the cavity
 /// does not reach it. The pin refuses 11 (`LoopGapUncertified`, its loop check, not the shape;
 /// SolidCraft's test took that refusal as a vanished cavity): scx builds it.
@@ -133,18 +134,19 @@ fn walls_of_11_and_12_seal_the_lemon_cavity_off_the_open_floor() {
         // the outer skin and the void's
         assert_eq!(solid_shells(&r), 2, "{t}");
         let inner = RADIUS - t;
-        let lemon_low = HALF_HEIGHT - (inner * inner - CENTRE * CENTRE).sqrt();
+        // the lemon's lower tip is under the floor's own wall
+        let low = t.max(HALF_HEIGHT - (inner * inner - CENTRE * CENTRE).sqrt());
         let top = 2.0 * HALF_HEIGHT - t;
         let want = integral(RADIUS, 2.0 * HALF_HEIGHT)
             - integral(RADIUS, 0.0)
-            - (integral(inner, top) - integral(inner, lemon_low));
+            - (integral(inner, top) - integral(inner, low));
         near("barrel shell", vol(&r), want, 1e-6);
         // the void's radius at mid height
         let mid = CENTRE + inner;
         assert!(inside(&r, [0.0, 0.0, 1.0]), "{t}: the floor stays");
         assert!(
-            inside(&r, [0.0, 0.0, lemon_low - 0.5]),
-            "{t}: solid below the pole"
+            inside(&r, [0.0, 0.0, low - 0.5]),
+            "{t}: solid below the cavity"
         );
         assert!(!inside(&r, [0.0, 0.0, HALF_HEIGHT]), "{t}: the void");
         assert!(
@@ -156,5 +158,30 @@ fn walls_of_11_and_12_seal_the_lemon_cavity_off_the_open_floor() {
             inside(&r, [0.0, 0.0, top + 0.7]),
             "{t}: solid above the cavity's top"
         );
+    }
+}
+
+/// The same walls with nothing open, and 11.9 just below the 11.9462 from which the side's offset
+/// passes the axis at the rims (row PF12326): the hollow lies between the moved caps, clear of the
+/// axis at 11 and 12 alike.
+#[test]
+fn walls_of_11_and_12_with_nothing_open_leave_no_crossing_on_the_cavity() {
+    let b = barrel();
+    let whole = integral(RADIUS, 2.0 * HALF_HEIGHT) - integral(RADIUS, 0.0);
+    for (t, known) in [
+        (11.0, Some(13_544.538_586)),
+        (11.9, None),
+        (12.0, Some(13_639.451_390)),
+    ] {
+        let r = shelled(&b, &[], t).unwrap();
+        sound("closed barrel", &r);
+        assert_eq!((r.faces().len(), solid_shells(&r)), (6, 2), "{t}");
+        let inner = RADIUS - t;
+        let want = whole - (integral(inner, 2.0 * HALF_HEIGHT - t) - integral(inner, t));
+        assert!(
+            known.is_none_or(|k: f64| (k - want).abs() < 1e-5),
+            "{t}: {want}"
+        );
+        near("closed barrel", vol(&r), want, 1e-9);
     }
 }

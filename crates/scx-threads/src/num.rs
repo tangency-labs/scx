@@ -157,6 +157,11 @@ fn decimal_text(negative: bool, digits: u128, places: u32) -> String {
     out
 }
 
+/// Python's `max(a, b)`: `a` unless `b` is strictly larger, so also where one is no number.
+pub(crate) fn py_max(a: f64, b: f64) -> f64 {
+    if b > a { b } else { a }
+}
+
 /// Python's `round(x, ndigits)` on a float.
 ///
 /// Python rounds the exact binary value of `x` to `ndigits` decimals, a tie going to the even digit (a tie can

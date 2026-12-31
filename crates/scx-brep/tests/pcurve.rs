@@ -4805,3 +4805,258 @@ fn a_boost_line_moves_its_turn_and_not_its_own_parameter() {
         assert_eq!(moved_on(&s, &own, over, m, Some(proved(1e-9))), None);
     }
 }
+
+/// A hole a cut left as it was is drawn a turn on beside a new outline, and is never written again: what
+/// its uses record covers what the move's rounding did to their points. One side is a line whose origin is
+/// `2^50` from the hole, which one turn moves by 6.25 for `2 pi`; the others lose a rounding (#2478).
+#[test]
+fn a_kept_loop_records_what_its_move_lost() {
+    use scx_brep::pcurve::{ExactLoop, placed};
+    let h = fmath::powi(2.0, 50);
+    let post = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+    let s = Surface::Cylinder(post);
+    let mut d = Draft::new();
+    let at = [Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)].map(|p| vertex(&mut d, p));
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let e = edge(&mut d, line, span(0.0, 1.0), at);
+    let used = |o: [f64; 2], way: [f64; 2], over: Extent1d, bound: Option<Recorded>| {
+        let to = Vec2::new(way[0], way[1]);
+        let curve = Curve2::Line(Line2::new(Point2::new(o[0], o[1]), to).unwrap());
+        let geom = UseGeom::Pcurve {
+            curve,
+            interval: over,
+        };
+        let mut u = EdgeUse::new(e, Sense::Forward, geom);
+        u.bound = bound.map(Arc::new);
+        u
+    };
+    // a square from (x, 0.5) to (x + 1, 1.5), its first side's line from `from` before its start
+    let square = |x: f64, from: f64, bound: Option<Recorded>| {
+        let unit = span(0.0, 1.0);
+        LoopRecord::new(vec![
+            used([x - from, 0.5], [1.0, 0.0], span(from, from + 1.0), bound),
+            used([x + 1.0, 0.5], [0.0, 1.0], unit, bound),
+            used([x + 1.0, 1.5], [-1.0, 0.0], unit, bound),
+            used([x, 1.5], [0.0, -1.0], unit, bound),
+        ])
+    };
+    let on = |u: &EdgeUse, t: f64| match &u.geom {
+        UseGeom::Pcurve { curve, interval } => {
+            s.point(curve.point(interval.min() + t * (interval.max() - interval.min())))
+        }
+        UseGeom::Point(_) => panic!("a pcurve"),
+    };
+    for bound in [Some(proved(2.4e-14)), None] {
+        let hole = square(0.5, -h, bound);
+        let outline = |x: f64| ExactLoop::kept(&s, square(x, 0.0, None)).unwrap();
+        // beside it already: as it is
+        let kept = ExactLoop::kept(&s, hole.clone()).unwrap();
+        assert_eq!(
+            placed(&s, vec![outline(0.0), kept.clone()]).unwrap()[1],
+            hole
+        );
+        let moved = placed(&s, vec![outline(TAU), kept]).unwrap().remove(1);
+        for (i, (was, now)) in hole.uses.iter().zip(&moved.uses).enumerate() {
+            let far = (0..=16)
+                .map(|k| f64::from(k) / 16.0)
+                .map(|t| on(was, t).distance(on(now, t)))
+                .fold(0.0, f64::max);
+            assert_eq!(far > 0.02, i == 0, "side {i}: {far:e}");
+            let had = bound.map_or(0.0, |r| r.acc.length().mm());
+            match now.bound.as_deref() {
+                Some(r) => assert!(r.acc.length().mm() >= far.max(had), "side {i}: {r:?}"),
+                None => assert!(bound.is_none() && far < 1e-14, "side {i}: {far:e}"),
+            }
+        }
+    }
+}
+
+/// The use of a square of half a unit that runs clockwise as a hole does, from `(u, 0.25)`: along +u from
+/// a line `from` before it, then up and back. Each records `bound`.
+fn half_square(u: f64, from: f64, bound: Option<Recorded>) -> LoopRecord {
+    let mut d = Draft::new();
+    let at = [Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)].map(|p| vertex(&mut d, p));
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let e = edge(&mut d, line, span(0.0, 1.0), at);
+    let right = u + 0.5;
+    let sides = [
+        ([u - from, 0.75], [1.0, 0.0], span(from, from + (right - u))),
+        ([right, 0.75], [0.0, -1.0], span(0.0, 0.5)),
+        ([right, 0.25], [-1.0, 0.0], span(0.0, right - u)),
+        ([u, 0.25], [0.0, 1.0], span(0.0, 0.5)),
+    ];
+    let used = |(o, way, interval): ([f64; 2], [f64; 2], Extent1d)| {
+        let to = Vec2::new(way[0], way[1]);
+        let curve = Curve2::Line(Line2::new(Point2::new(o[0], o[1]), to).unwrap());
+        let geom = UseGeom::Pcurve { curve, interval };
+        let mut u = EdgeUse::new(e, Sense::Forward, geom);
+        u.bound = bound.map(Arc::new);
+        u
+    };
+    LoopRecord::new(sides.map(used).to_vec())
+}
+
+/// The farthest each use of `hole` moves where it is kept beside an outline one turn on, and what it
+/// records then; `None` where it is declined, by its own call and by [`placed`] alike.
+fn kept_a_turn_on(s: &Surface, hole: &LoopRecord) -> Option<Vec<(f64, Option<Recorded>)>> {
+    use scx_brep::pcurve::{ExactLoop, PcurveWriteError, placed};
+    let turn = s.domain().u.period().unwrap();
+    let first = {
+        let mut on = hole.clone();
+        for u in &mut on.uses {
+            u.geom = scx_brep::pcurve::moved_by_periods(s, &u.geom, [1.0, 0.0]).unwrap();
+        }
+        ExactLoop::kept(s, on).unwrap()
+    };
+    let kept = ExactLoop::kept(s, hole.clone()).unwrap();
+    let whole = placed(s, vec![first.clone(), kept.clone()]);
+    let moved = match kept.clone().beside(s, &first) {
+        Ok(l) => {
+            assert_eq!(whole.unwrap()[1], *l.record());
+            // it lies there now, and is moved no more
+            assert_eq!(placed(s, vec![first, l.clone()]).unwrap()[1], *l.record());
+            l.into_record()
+        }
+        Err(l) => {
+            assert_eq!(l, kept, "declined and changed");
+            assert!(matches!(whole, Err(PcurveWriteError::NeedsFit { .. })));
+            return None;
+        }
+    };
+    let on = |u: &EdgeUse, t: f64| match &u.geom {
+        UseGeom::Pcurve { curve, interval } => {
+            let p = curve.point(interval.min() + t * (interval.max() - interval.min()));
+            (p, s.point(p))
+        }
+        UseGeom::Point(_) => panic!("a pcurve"),
+    };
+    let uses = hole.uses.iter().zip(&moved.uses);
+    Some(
+        uses.map(|(was, now)| {
+            let far = (0..=16).map(|k| f64::from(k) / 16.0).map(|t| {
+                let ((p, at), (q, to)) = (on(was, t), on(now, t));
+                assert!(((q.x - p.x) / turn - 1.0).abs() < 0.5);
+                at.distance(to)
+            });
+            (far.fold(0.0, f64::max), now.bound.as_deref().copied())
+        })
+        .collect(),
+    )
+}
+
+/// A cylinder's offset has no enclosure of its partials: a hole kept there is not moved, however far its
+/// line's origin lies from it, as no bound is proved of the move (#2520's review: 0.04 mm for an origin
+/// `2^50` out, still recorded as certified within 2.4e-14).
+#[test]
+fn a_kept_loop_with_no_proof_of_its_move_is_declined() {
+    let post = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, TAU, 2.0).unwrap();
+    let post = Surface::Cylinder(post);
+    let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+    let offset = Offset::new(post.clone(), mm(0.25), over, 1e-4, budget, &stop).unwrap();
+    let s = Surface::Procedural(Arc::new(Procedural::new(offset).unwrap()));
+    for bound in [Some(proved(2.4e-14)), None] {
+        for power in [0, 27, 38, 50] {
+            let from = if power == 0 {
+                0.0
+            } else {
+                -fmath::powi(2.0, power)
+            };
+            let hole = half_square(0.5, from, bound);
+            assert_eq!(kept_a_turn_on(&s, &hole), None, "2^{power}");
+            // on the cylinder itself the move is proved
+            for (far, r) in kept_a_turn_on(&post, &hole).unwrap() {
+                let told = r.map_or(1e-14, |r| r.acc.length().mm());
+                assert!(told >= far, "2^{power}: {told:e}, not {far:e}");
+            }
+        }
+    }
+}
+
+/// A hole put beside one outline and then given with another is asked again: it lies nearest the one it
+/// is given with, also a turn back, and its record covers both moves (#2520's review: it stayed a whole
+/// turn off).
+#[test]
+fn a_kept_loop_put_beside_one_outline_is_moved_on_beside_another() {
+    use scx_brep::pcurve::{ExactLoop, placed};
+    let post = Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+    let s = Surface::Cylinder(post);
+    let at = |u: f64| ExactLoop::kept(&s, half_square(u, 0.0, None)).unwrap();
+    let start = |l: &LoopRecord| match &l.uses[0].geom {
+        UseGeom::Pcurve { curve, interval } => curve.point(interval.min()).x,
+        UseGeom::Point(_) => panic!("a pcurve"),
+    };
+    let had = 2.4e-14;
+    let hole = ExactLoop::kept(&s, half_square(0.5, 0.0, Some(proved(had)))).unwrap();
+    let on = hole.beside(&s, &at(0.5 + TAU)).unwrap();
+    assert!((start(on.record()) - 0.5 - TAU).abs() < 1e-14);
+    for (u, turns) in [
+        (0.5, 0.0),
+        (1.5, 0.0),
+        (0.5 + TAU, 1.0),
+        (0.5 + 3.0 * TAU, 3.0),
+    ] {
+        let again = on.clone().beside(&s, &at(u)).unwrap().into_record();
+        assert_eq!(placed(&s, vec![at(u), on.clone()]).unwrap()[1], again);
+        assert!((start(&again) - 0.5 - turns * TAU).abs() < 1e-13, "{u}");
+        if turns == 1.0 {
+            assert_eq!(again, *on.record());
+        }
+        for (first, last) in on.record().uses.iter().zip(&again.uses) {
+            let [first, last] =
+                [first, last].map(|u| u.bound.as_deref().unwrap().acc.length().mm());
+            assert!(first >= had && last >= first, "{u}: {first:e}, {last:e}");
+        }
+    }
+}
+
+/// A net closed to 3e-6 steps there at its cut, which its partials do not show. A hole whose side ends one
+/// number short of the cut stands on it a turn on, and so 3e-6 off: its record covers that, also where it
+/// had none (#2520's review: certified within 3.5e-14). Starting one number on it moves by nothing, and
+/// where the net's ends are the same there is no step.
+#[test]
+fn a_kept_loop_records_the_step_at_a_net_s_cut() {
+    let tube = |gap: f64| {
+        let rows = [
+            [0.25, 0.0],
+            [0.0, 0.25],
+            [-0.25, 0.0],
+            [0.0, -0.25],
+            [0.25, -gap],
+        ];
+        let pts = (rows.iter())
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 4096.0]])
+            .collect();
+        let knots = vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+        let up = vec![0.0, 0.0, 1.0, 1.0];
+        let [ku, kv] = [knots, up].map(|k| KnotVector::new(1, k).unwrap());
+        let net = NurbsSurface::new(ku, kv, Net::new(5, 2, pts).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(net.with_period(ParamAxis::U).unwrap()))
+    };
+    for (gap, u, steps) in [
+        (3e-6, 3.5_f64.next_down(), true),
+        (3e-6, 3.5, false),
+        (3e-6, 1.25, false),
+        (0.0, 3.5_f64.next_down(), false),
+    ] {
+        for bound in [Some(proved(2.4e-14)), None] {
+            let told = kept_a_turn_on(&tube(gap), &half_square(u, 0.0, bound)).unwrap();
+            for (i, (far, r)) in told.into_iter().enumerate() {
+                let r = r.map_or(0.0, |r| r.acc.length().mm());
+                // the points' own rounding, 4096 up, aside
+                assert!(r >= far - 1e-12, "{gap:e} {u} {i}: {r:e}, not {far:e}");
+                assert!(
+                    r < if steps || u >= 3.5 && gap > 0.0 {
+                        3.1e-6
+                    } else {
+                        1e-10
+                    },
+                    "{r:e}"
+                );
+                if steps && i == 1 {
+                    assert!(far > 2.9e-6, "{far:e}");
+                }
+            }
+        }
+    }
+}

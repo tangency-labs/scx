@@ -1,11 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! The read of the tables: first every table's chain, then what its entries are.
 
-mod no_splice;
+mod instruction;
 #[cfg(test)]
 mod tests;
 
-pub use no_splice::{AreaLocation, NoSpliceArea};
+pub use instruction::{Document, DocumentLink, Instruction, InstructionLocation, Located};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -35,7 +35,7 @@ use crate::material::{self, Target};
 /// names none, as for [`read`](crate::read); without them the geometry in such a context is
 /// [`Composites::unread`].
 ///
-/// A file with neither tables nor no-splice areas costs one walk of its instances.
+/// A file with neither tables nor instructions costs one walk of its instances.
 #[must_use]
 pub fn read(ex: &Exchange, opts: &ReadOptions) -> Composites {
     if !any_composite(ex, true) {
@@ -230,7 +230,7 @@ impl<'a> Reading<'a> {
             self.table(id, kind, chain);
         }
         self.pieces(&chained);
-        self.no_splice_areas();
+        self.instructions();
     }
 
     /// What the walk took or said, with the tables and the shapes [`finish`](Self::finish) says.

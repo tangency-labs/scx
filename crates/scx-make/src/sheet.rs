@@ -16,12 +16,12 @@ use scx_num::budget::Stop;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_nurbs::NurbsCurve;
-use scx_planar::{LoopId, Region, Segment};
+use scx_planar::{InnerLine, LineEnd, LinedStep, LinesFault, LoopId, Region, Segment};
 use scx_surface::{Plane, Surface};
 
 use crate::Made;
 use crate::assembly::Assembly;
-use crate::error::{Defect, MakeError};
+use crate::error::{Defect, MakeError, Refusal};
 use crate::extrude::{Place, given, joins_in_loop, loops_of, rim};
 use crate::prism::check;
 use crate::sweep::skin::{LoopJoins, run_form};
@@ -56,6 +56,111 @@ pub fn sheet(
     sheet_joined(regions, &[], frame, cx)
 }
 
+/// The sheet of `region`, placed in `frame`'s `x, y` plane, with the straight `lines` drawn on it as
+/// edges that its one face uses twice, once each way: the face lies on both sides of them
+/// ([`Region::walks_along`]). [`scx_planar::outline_region`] gives the region and the lines of an
+/// outline that runs over a line twice, as a plate's does whose notch is closed onto the line
+/// halfway across it.
+///
+/// Such an edge is there for another sheet to be joined along it: sewn to a rib that stands on the
+/// plate, the three sides that meet there share it. Left alone it divides nothing, and
+/// `scx_check`'s full check names it (`Finding::Slit`): that is the one finding on a sheet with
+/// lines, and it is gone once each line has its rib. With no lines it is [`sheet`]'s body.
+///
+/// # Errors
+///
+/// As [`sheet`], and [`Refusal::Lines`](crate::Refusal::Lines) for lines the region does not hold
+/// or that cut it in two, more of them than [`scx_planar::MAX_LINE_PAIRS`] allows, or that the budget
+/// of `cx` ran out over ([`MakeError::kind`] tells that one apart). A set stop ends it while they are
+/// held against each other too.
+pub fn sheet_with_lines(
+    region: &Region,
+    lines: &[InnerLine],
+    frame: &Frame,
+    cx: &mut Cx<'_>,
+) -> Result<Made<SheetFaces>, MakeError> {
+    let doc = cx.doc;
+    cx.stop.check()?;
+    check(core::slice::from_ref(region), doc.resolution())?;
+    region.unpinched()?;
+    // what it costs stands in the scratch, for a caller that meters several calls
+    let drawn = cx.counted(|cx| {
+        let mut budget = cx.budget();
+        let drawn = region.walks_along(lines, &mut budget, cx.stop);
+        (drawn, budget.used())
+    });
+    let drawn = drawn.map_err(|e| match e {
+        LinesFault::Stopped(e) => MakeError::Stopped(e),
+        e => MakeError::Refused(Refusal::Lines(e)),
+    })?;
+    let lost = || MakeError::Defect(Defect::Interval);
+    let place = Place::of(frame);
+    let plane = Frame::new(place.at(Point2::new(0.0, 0.0), 0.0), *frame.z(), *frame.x())
+        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let mut asm = Assembly::sheets(doc);
+    // per loop: its id, whether it was turned, its segments and the vertex each starts at
+    let mut loops = Vec::with_capacity(1 + region.holes().len());
+    for (l, turned, id) in loops_of(region) {
+        let mut vertices = Vec::with_capacity(l.segments().len());
+        for s in l.segments() {
+            cx.stop.check()?;
+            vertices.push(asm.vertex(place.at(s.start(), 0.0))?);
+        }
+        loops.push((id, turned, l.segments(), vertices));
+    }
+    let mut inside = Vec::with_capacity(drawn.places.len());
+    for &p in &drawn.places {
+        inside.push(asm.vertex(place.at(p, 0.0))?);
+    }
+    // the outer loop is the first and the holes follow in order
+    let of = |id: LoopId| {
+        let k = match id {
+            LoopId::Outer => 0,
+            LoopId::Hole(h) => 1 + h,
+        };
+        loops.get(k).filter(|l| l.0 == id)
+    };
+    let vertex = |end: LineEnd| match end {
+        LineEnd::Inside(k) => inside.get(k).copied(),
+        LineEnd::Joint(at) => of(at.in_loop)?.3.get(at.segment).copied(),
+    };
+    let mut edges = Vec::with_capacity(lines.len());
+    for &[a, b] in &drawn.ends {
+        let (a, b) = (vertex(a).ok_or_else(lost)?, vertex(b).ok_or_else(lost)?);
+        edges.push(asm.line_along(a, b)?);
+    }
+    let mut walks = Vec::with_capacity(drawn.walks.len());
+    for walk in &drawn.walks {
+        let mut uses: Vec<(EdgeId, Sense)> = Vec::with_capacity(walk.len());
+        for step in walk {
+            cx.stop.check()?;
+            uses.push(match *step {
+                LinedStep::Line { line, back } => {
+                    let (edge, sense) = *edges.get(line).ok_or_else(lost)?;
+                    (edge, if back { sense.reversed() } else { sense })
+                }
+                LinedStep::Segment(at) => {
+                    let (id, turned, segments, vertices) = of(at.in_loop).ok_or_else(lost)?;
+                    let (n, i) = (segments.len(), at.segment);
+                    let s = segments.get(i).ok_or_else(lost)?;
+                    let ends = [i, (i + 1) % n].map(|k| vertices.get(k).copied());
+                    let [Some(from), Some(to)] = ends else {
+                        return Err(lost());
+                    };
+                    let given = given(*id, *turned, n, i);
+                    rim(&mut asm, &place, s, 0.0, [from, to], given, *turned)?
+                }
+            });
+        }
+        walks.push(uses);
+    }
+    let face = asm.sheet_face(Surface::Plane(Plane::new(plane)), &walks)?;
+    Ok(Made {
+        body: asm.finish()?,
+        faces: SheetFaces { faces: vec![face] },
+    })
+}
+
 /// [`sheet`] with the runs of each region's loops that are one curve as one edge each:
 /// `joins[r][l][i]` where segment `i` of loop `l` (outer, then holes) of region `r`, as given,
 /// goes on the curve of the one before it. The edge is the run's one B-spline ([`run_form`]),
@@ -79,6 +184,7 @@ pub fn sheet_joined(
     for region in regions {
         region.unpinched()?;
     }
+    crate::stands::stands_flat(regions, frame, cx)?;
     let place = Place::of(frame);
     let zone = doc.resolution().zone().mm();
     let plane = Frame::new(place.at(Point2::new(0.0, 0.0), 0.0), *frame.z(), *frame.x())

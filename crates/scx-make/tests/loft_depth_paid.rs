@@ -1,0 +1,168 @@
+// Written for solidcorex. Apache-2.0.
+//! The work of saying where the walls of a loft cross, and how deep, is paid for: with less than it
+//! takes the loft ends as out of budget, never with another answer.
+//!
+//! **Truth.** The shapes are refused for what they are: a flat side that runs back over itself between
+//! two level sections, by the 1 mm worked out in `loft_crossing_depth`, and three squares whose middle
+//! is so small that the parabola through the three widths, 40, 8 and 36, goes below 0. The strip is
+//! 10 x 5, one column of it a corner drawn twice.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use scx_brep::Document;
+use scx_brep::op::PlainCx;
+use scx_curve::Curve;
+use scx_make::loft::{Leaves, Loft, Section, loft, loft_sheet};
+use scx_make::{MakeError, PatchSide};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Frame;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_planar::Segment;
+
+fn level(z: f64, sides: Vec<Segment>) -> Section {
+    let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    Section::new(frame, sides)
+}
+
+/// The section at `z` whose lower side is a cubic to (10, `y`) that runs back over 1 mm of x.
+fn curled(z: f64, y: f64) -> Section {
+    // 2 e sqrt(1.5 e / (120 + 18 e)) = 1 for the control points at 10 + e and -e.
+    let e = 3.080_859_460_4;
+    let p = Point2::new;
+    level(
+        z,
+        vec![
+            Segment::Cubic {
+                start: p(0.0, 0.0),
+                c1: p(10.0 + e, 0.0),
+                c2: p(-e, y),
+                end: p(10.0, y),
+            },
+            Segment::line(p(10.0, y), p(30.0, y)),
+            Segment::line(p(30.0, y), p(30.0, 30.0)),
+            Segment::line(p(30.0, 30.0), p(0.0, 30.0)),
+            Segment::line(p(0.0, 30.0), p(0.0, 0.0)),
+        ],
+    )
+}
+
+fn square(z: f64, width: f64) -> Section {
+    let h = 0.5 * width;
+    let corners = [[-h, -h], [h, -h], [h, h], [-h, h]].map(|[x, y]| Point2::new(x, y));
+    let next = corners.iter().cycle().skip(1);
+    let sides = corners.iter().zip(next).map(|(&a, &b)| Segment::line(a, b));
+    level(z, sides.collect())
+}
+
+fn line(a: [f64; 3], b: [f64; 3]) -> PatchSide {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let curve = NurbsCurve::new(knots, vec![a, b], None).unwrap();
+    PatchSide::new(
+        Curve::Nurbs(Arc::new(curve)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )
+}
+
+/// What `made` says with a budget, as text, and the work it charged.
+fn said(
+    made: &dyn Fn(&mut PlainCx) -> Result<usize, MakeError>,
+    limit: Option<u64>,
+) -> (Result<usize, MakeError>, u64) {
+    let mut plain = limit.map_or_else(PlainCx::new, PlainCx::with_budget);
+    let got = made(&mut plain);
+    (got, plain.charged())
+}
+
+/// With every grant `made` ends as out of budget or gives the answer it gives with the full one, and
+/// more work never takes the answer away again. Gives the least grant that is enough.
+#[track_caller]
+fn paid(what: &str, made: &dyn Fn(&mut PlainCx) -> Result<usize, MakeError>) -> u64 {
+    let (whole, charged) = said(made, None);
+    if let Err(e) = &whole {
+        assert_ne!(e.kind(), ErrorKind::Exhausted, "{what}: {e}");
+    }
+    let enough = |limit: u64| {
+        let (got, _) = said(made, Some(limit));
+        match &got {
+            Err(e) if e.kind() == ErrorKind::Exhausted => false,
+            _ => {
+                assert_eq!(got, whole, "{what}: with {limit}");
+                true
+            }
+        }
+    };
+    assert!(enough(charged), "{what}: {charged} charged is not enough");
+    let (mut short, mut least) = (0, charged);
+    assert!(!enough(short), "{what}: nothing is charged");
+    while least - short > 1 {
+        let mid = u64::midpoint(short, least);
+        if enough(mid) {
+            least = mid;
+        } else {
+            short = mid;
+        }
+    }
+    for part in 0..32 {
+        assert!(!enough(least * part / 32), "{what}: {part} parts of 32");
+    }
+    least
+}
+
+#[test]
+fn the_place_and_the_depth_of_a_fold_are_paid_for() {
+    let doc = Document::default();
+    let run = |sections: &[Section], cx: &mut PlainCx| {
+        loft(sections, &Loft::new(), &mut cx.cx(&doc)).map(|m| m.body.faces().count())
+    };
+    let folded = [curled(0.0, -3.0), curled(10.0, 6.0)];
+    let (got, _) = said(&|cx| run(&folded, cx), None);
+    let text = got.unwrap_err().to_string();
+    assert!(text.contains("fold through themselves"), "{text}");
+    // The 5 sides are walls of their own, sampled at 33 places each, two curves a place. The halving
+    // towards the fold's two ends and the reading of its depth come on top of that.
+    let least = paid("a fold", &|cx| run(&folded, cx));
+    assert!(least > 5 * 2 * 33 + 2 * 2 * 40, "{least}");
+    // A loft that does not fold pays for its samples.
+    let plain = [square(0.0, 20.0), square(10.0, 14.0)];
+    assert!(paid("two squares", &|cx| run(&plain, cx)) >= 2 * 33 * 4);
+}
+
+#[test]
+fn the_depth_of_a_wall_through_its_centre_is_paid_for() {
+    let doc = Document::default();
+    let waist = [square(0.0, 40.0), square(2.0, 8.0), square(40.0, 36.0)];
+    let run = |cx: &mut PlainCx| {
+        loft(&waist, &Loft::new(), &mut cx.cx(&doc)).map(|m| m.body.faces().count())
+    };
+    let text = said(&run, None).0.unwrap_err().to_string();
+    assert!(text.contains("through its own centre"), "{text}");
+    // 64 places round the first section, two points each, and the places across.
+    assert!(paid("a waist", &run) > 2 * 64);
+}
+
+#[test]
+fn a_column_of_no_width_is_looked_for_within_the_budget() {
+    let doc = Document::default();
+    let strip = |y: f64| {
+        let corner = [5.0, y, 0.0];
+        vec![
+            line([0.0, y, 0.0], corner),
+            line(corner, corner),
+            line(corner, [10.0, y, 0.0]),
+        ]
+    };
+    let sections = [strip(0.0), strip(5.0)];
+    let run = |cx: &mut PlainCx| {
+        loft_sheet(&sections, 1, Leaves::default(), &mut cx.cx(&doc))
+            .map(|m| m.body.faces().count())
+    };
+    assert!(said(&run, None).0.is_ok());
+    // Each curve's ends, but only the first section's of a column that has a width there, and the
+    // two points of each form of the corner.
+    assert!(paid("a strip", &run) > 1 + 2 * (1 + 2));
+}

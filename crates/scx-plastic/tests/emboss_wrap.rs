@@ -32,7 +32,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
@@ -62,6 +62,10 @@ fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
 }
 
 fn polygon(points: &[[f64; 2]]) -> Region {
+    polygon_at(points, doc().resolution())
+}
+
+fn polygon_at(points: &[[f64; 2]], res: Resolution) -> Region {
     let n = points.len();
     let segs = (0..n)
         .map(|i| {
@@ -69,7 +73,7 @@ fn polygon(points: &[[f64; 2]]) -> Region {
             Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
         })
         .collect();
-    Region::new(segs, Vec::new(), doc().resolution()).unwrap()
+    Region::new(segs, Vec::new(), res).unwrap()
 }
 
 fn disc(c: [f64; 2], radius: f64) -> Region {
@@ -642,11 +646,357 @@ fn profiles_on_two_turns_of_a_wall_are_not_off_it() {
             }
         }
     }
+    // nor are two less than a turn apart taken by one wrap, the side cut off between them
+    let near = [0.1, 1.0].map(|at| turned([-2.0, 5.0], [2.0, 7.0], at));
+    let got = wrap(&body, &near, sketch(true), 1.0).unwrap_err();
+    assert_eq!(got, EmbossCause::OtherTurn { profile: 2 });
     // on one turn, both are built
     let v0 = volume(&body);
     let both = [badge(), turned([-2.0, 12.0], [2.0, 14.0], 0.0)];
     let out = wrap(&body, &both, sketch(true), 1.0).unwrap();
     close(volume(&out) - v0, wrapped(28.0, R, R + 1.0), 1e-7, "both");
+}
+
+/// The rod with its seam `degrees` round from the sketch's line of contact.
+fn seamed(degrees: f64) -> Brep {
+    let (s, c) = fmath::sin_cos(degrees.to_radians());
+    let at = frame([0.0; 3], [0.0, 0.0, 1.0], [-s, c, 0.0]);
+    cylinder(&at, Length::from_mm(R), Length::from_mm(H), &doc())
+        .unwrap()
+        .body
+}
+
+/// So does one drawn round a wall that is a rectangle in angle and height, whole or half, outside or in a
+/// bore, wherever its seam is; and round the upper of two walls that differ in height alone.
+#[test]
+fn a_profile_any_number_of_turns_round_a_plain_wall_lands_on_it() {
+    let half = cut_box(&rod(), [-20.0, -20.0, -1.0], [20.0, 0.0, H + 1.0]);
+    let places = [0.0, 0.2, 0.4, -0.2, -0.4];
+    for (name, body, outward, at) in [
+        ("seam at -90", seamed(-90.0), true, &places[..]),
+        ("seam at 30", seamed(30.0), true, &places),
+        ("seam at 180", seamed(180.0), true, &places),
+        ("half", half, true, &[0.0, 0.1, -0.1]),
+        ("bore", sleeve(), false, &places),
+        ("upper of two", grooved(), true, &places),
+    ] {
+        let v0 = volume(&body);
+        let up = |turns| turned([-2.0, 22.0], [2.0, 27.0], turns);
+        for place in at {
+            for whole in [0.0, 1.0, -1.0, 3.0, -10.0] {
+                let one = [up(place + whole)];
+                for depth in [1.0, -1.0] {
+                    let what = format!("{name}, {place} + {whole} turns, depth {depth}");
+                    let out = wrap(&body, &one, sketch(outward), depth)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let rr = if outward { R + depth } else { R - depth };
+                    close((volume(&out) - v0).abs(), wrapped(20.0, R, rr), 1e-7, &what);
+                    if outward && depth > 0.0 {
+                        assert_cap(&out, *place, [22.0, 27.0], &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A profile all but as wide as the wall is long round, and a round one, are moved by whole turns as well.
+#[test]
+fn a_wide_and_a_round_profile_are_wrapped_on_every_turn() {
+    let body = seamed(180.0);
+    let v0 = volume(&body);
+    let half = 0.5 * TAU * R - 0.01;
+    for whole in [0.0, 1.0, -2.0] {
+        let wide = turned([-half, 5.0], [half, 7.0], whole);
+        let round = disc([whole * TAU * R + 3.0, 8.0], 2.0);
+        for (region, area, corners) in [
+            (wide, 4.0 * half, (&[-half, half][..], &[5.0, 7.0][..])),
+            // where its circle starts
+            (round, 4.0 * PI, (&[5.0], &[8.0])),
+        ] {
+            let what = format!("{whole} turns, area {area}");
+            let out = wrap(&body, &[region], sketch(true), 1.0)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            close(volume(&out) - v0, wrapped(area, R, R + 1.0), 1e-6, &what);
+            assert_corners(&out, 0.0, corners.0, corners.1, &what);
+        }
+    }
+}
+
+/// A profile more than half a turn long has one turn to lie on, that of the wall's middle, on a rod whose
+/// seam stands 0.6131 rad from the line of contact and on three quarters of one. One exactly half a turn from
+/// that middle has two nearest turns and is on neither; one of a whole turn or longer fits on none.
+#[test]
+fn a_long_profile_is_wrapped_on_the_one_turn_it_fits() {
+    let seam = 0.6131_f64;
+    let whole_wall = seamed(seam.to_degrees());
+    // from half a turn one way round to a quarter the other
+    let part = cut_box(&seamed(180.0), [-20.0, -20.0, -1.0], [0.0, 0.0, H + 1.0]);
+    let long = |middle: f64, long: f64| {
+        let half = 0.5 * long * TAU * R;
+        turned([-half, 5.0], [half, 7.0], middle)
+    };
+    for (body, middle, fit, not) in [
+        (whole_wall, seam / TAU - 0.5, [0.6, 0.99], [1.0, 1.5]),
+        (part, -0.125, [0.6, 0.74], [0.76, 1.5]),
+    ] {
+        let v0 = volume(&body);
+        for turn in [0.0, 1.0, -1.0, 3.0] {
+            for turns in fit {
+                let what = format!("{turns} long at {middle} + {turn}");
+                let out = wrap(&body, &[long(middle + turn, turns)], sketch(true), 1.0)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let want = wrapped(2.0 * turns * TAU * R, R, R + 1.0);
+                close(volume(&out) - v0, want, 1e-6, &what);
+            }
+            let opposite = long(middle + 0.5 + turn, 0.1);
+            for off in [
+                long(middle + turn, not[0]),
+                long(middle + turn, not[1]),
+                opposite,
+            ] {
+                let got = wrap(&body, &[off], sketch(true), 1.0).err();
+                let crosses = Some(EmbossCause::CrossesEdge { profile: 1 });
+                assert_eq!(got, crosses, "{not:?} at {middle} + {turn}");
+            }
+        }
+    }
+}
+
+/// A profile over the seam of a whole wall or past the side of a half one is refused on every turn. Two that
+/// lie on the wall on different turns are more than one wrap takes, whichever comes first.
+#[test]
+fn a_plain_wall_keeps_its_seam_and_its_sides_on_every_turn() {
+    let half = cut_box(&rod(), [-20.0, -20.0, -1.0], [20.0, 0.0, H + 1.0]);
+    let crosses = Some(EmbossCause::CrossesEdge { profile: 1 });
+    for (body, edge) in [(rod(), -0.25), (half, 0.25)] {
+        for whole in [0.0, 1.0, -2.0] {
+            let over = [turned([-2.0, 5.0], [2.0, 10.0], edge + whole)];
+            let got = wrap(&body, &over, sketch(true), 1.0).err();
+            assert_eq!(got, crosses, "{edge} + {whole}");
+        }
+        for turns in [1.0, -1.0, 10.0] {
+            let above = turned([-2.0, 12.0], [2.0, 14.0], turns);
+            for two in [[badge(), above.clone()], [above, badge()]] {
+                let got = wrap(&body, &two, sketch(true), 1.0).err();
+                assert_eq!(got, Some(EmbossCause::OtherTurn { profile: 2 }), "{turns}");
+            }
+        }
+        // on one turn, both are built
+        let v0 = volume(&body);
+        let both = [[-2.0, 5.0], [-2.0, 12.0]].map(|lo| turned(lo, [2.0, lo[1] + 2.0], -1.0));
+        let out = wrap(&body, &both, sketch(true), 1.0).unwrap();
+        close(volume(&out) - v0, wrapped(16.0, R, R + 1.0), 1e-7, "both");
+    }
+    // half a rod is a partial wall, which takes one turn of a sketch, though these two are less than one apart
+    let half = cut_box(&rod(), [-20.0, -20.0, -1.0], [20.0, 0.0, H + 1.0]);
+    for (one, other) in [(0.1, 0.9), (-0.1, -0.9)] {
+        let two = [(one, 5.0), (other, 12.0)].map(|(at, z)| turned([-2.0, z], [2.0, z + 2.0], at));
+        let got = wrap(&half, &two, sketch(true), 1.0).err();
+        assert_eq!(
+            got,
+            Some(EmbossCause::OtherTurn { profile: 2 }),
+            "{one} {other}"
+        );
+    }
+}
+
+/// Two profiles either side of the seam lie side by side, though the wall is cut open between them: they are
+/// built wherever the seam is, as long as the two are less than a turn apart.
+#[test]
+fn profiles_either_side_of_the_seam_are_built_wherever_it_is() {
+    for seam in [-90.0, 180.0, 30.0, 95.0] {
+        let body = seamed(seam);
+        let v0 = volume(&body);
+        for (one, other) in [(-0.2, -0.3), (0.2, 0.3), (0.45, -0.4), (0.05, 0.12)] {
+            for whole in [0.0, 1.0] {
+                let what = format!("seam at {seam}, {one} and {other} + {whole} turns");
+                let two = [(one, 5.0), (other, 12.0)]
+                    .map(|(at, z)| turned([-2.0, z], [2.0, z + 2.0], at + whole));
+                let out = wrap(&body, &two, sketch(true), 1.0)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                close(volume(&out) - v0, wrapped(16.0, R, R + 1.0), 1e-7, &what);
+                for (at, z) in [(one, 5.0), (other, 12.0)] {
+                    assert_cap(&out, at, [z, z + 2.0], &what);
+                }
+            }
+        }
+    }
+}
+
+/// The raised patch of a 4 wide profile at `turns` round the wall from the line of contact, between the
+/// heights `z`, has its four corners there.
+fn assert_cap(out: &Brep, turns: f64, z: [f64; 2], what: &str) {
+    let at = turns * TAU * R;
+    assert_corners(out, 0.0, &[at - 2.0, at + 2.0], &z, what);
+}
+
+/// On the rod about `(axis, 0)`, raised by 1, there is a corner at each arc length of `round` from the line of
+/// contact and each height of `up`.
+fn assert_corners(out: &Brep, axis: f64, round: &[f64], up: &[f64], what: &str) {
+    for x in round {
+        // the sketch's x runs from +y towards -x
+        let (s, c) = fmath::sin_cos(x / R);
+        for &z in up {
+            let want = Point3::new(axis - s * (R + 1.0), c * (R + 1.0), z);
+            let there = out.vertices().any(|v| (v.point() - want).length() < 1e-6);
+            assert!(there, "{what}: no corner at {want:?}");
+        }
+    }
+}
+
+/// Two rods side by side in one body, the second's axis at `(x, y)`: a profile drawn beside one of them stays
+/// with it, however the other lies further round; and one that reaches neither is not taken round to either.
+#[test]
+fn a_profile_beside_one_rod_is_not_taken_round_to_another() {
+    let short_rod_at = |x: f64| {
+        let at = frame([x, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let size = [R, 20.0].map(Length::from_mm);
+        cylinder(&at, size[0], size[1], &doc()).unwrap().body
+    };
+    let two = |x: f64, y: f64, h: f64| {
+        let at = frame([x, y, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let other = cylinder(&at, Length::from_mm(R), Length::from_mm(h), &doc()).unwrap();
+        with_cx(|cx| boolean(&short_rod(R), &other.body, BooleanOp::Union, cx))
+            .unwrap()
+            .body
+    };
+    // the sketch's x runs along -x
+    let on = |x: f64, z: f64| turned([-x - 2.0, z], [-x + 2.0, z + 5.0], 0.0);
+    let find = |body: &Brep, region: Region| {
+        let e = CylinderEmboss {
+            regions: &[region],
+            plane: sketch(true),
+            at: None,
+            depth: 1.0,
+        };
+        with_cx(|cx| infer_cylinder_emboss(body, &e, cx)).map(|found| found.map(|(_, at)| at))
+    };
+    for apart in [30.0, 60.0, 100.0, -30.0, -100.0] {
+        let body = two(apart, 0.0, 20.0);
+        let v0 = volume(&body);
+        for x in [0.0, apart] {
+            let what = format!("{apart} apart, beside {x}");
+            // the arc length at which it is drawn on the other rod, whose wall goes from -15.7 to 47.1
+            let other = if x == 0.0 { apart } else { -apart };
+            if other == 30.0 {
+                let got = wrap(&body, &[on(x, 5.0)], sketch(true), 1.0).err();
+                assert_eq!(got, Some(EmbossCause::AmbiguousWall), "{what}");
+                continue;
+            }
+            let out = wrap(&body, &[on(x, 5.0)], sketch(true), 1.0)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            close(volume(&out) - v0, wrapped(20.0, R, R + 1.0), 1e-7, &what);
+            assert_corners(&out, x, &[-2.0, 2.0], &[5.0, 10.0], &what);
+            let at = find(&body, on(x, 5.0)).unwrap().unwrap();
+            assert!((at.x - x).abs() < 3.0, "{what}: {at:?}");
+        }
+    }
+    // half a turn either way round the one it is drawn beside, wherever that one's seam is
+    let other = short_rod_at(100.0);
+    for seam in [-90.0, 180.0, 30.0] {
+        let body = with_cx(|cx| boolean(&seamed(seam), &other, BooleanOp::Union, cx))
+            .unwrap()
+            .body;
+        let v0 = volume(&body);
+        for turns in [0.4, -0.4] {
+            let what = format!("seam at {seam}, {turns} turns");
+            let region = || turned([-2.0, 5.0], [2.0, 10.0], turns);
+            let out = wrap(&body, &[region()], sketch(true), 1.0)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            close(volume(&out) - v0, wrapped(20.0, R, R + 1.0), 1e-7, &what);
+            assert_cap(&out, turns, [5.0, 10.0], &what);
+            let at = find(&body, region()).unwrap().unwrap();
+            assert!(at.x.hypot(at.y) < R + 1.0, "{what}: {at:?}");
+        }
+    }
+    // above the first rod, and as high as the second
+    let body = two(100.0, 0.0, 40.0);
+    let got = wrap(&body, &[on(0.0, 25.0)], sketch(true), 1.0).err();
+    assert_eq!(got, Some(EmbossCause::NoWall));
+    // the second on the sketch's other side, which it faces
+    let body = two(-30.0, 20.0, 20.0);
+    let at = find(&body, on(0.0, 5.0)).unwrap().unwrap();
+    assert!(at.x.abs() < 3.0, "{at:?}");
+}
+
+/// How far round a profile may be drawn ends where its place is too large a number to be read to the
+/// tolerance: ten million turns at 1e-5, not at 1e-6.
+#[test]
+fn a_profile_too_many_turns_round_for_the_tolerance_is_not_placed() {
+    for (res, turns, placed) in [(1e-5, 1e7, true), (1e-6, 1e6, true), (1e-6, 1e7, false)] {
+        let d = Document::with_resolution(Resolution::new(Length::from_mm(res)).unwrap());
+        let world = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let size = [R, 20.0].map(Length::from_mm);
+        let body = cylinder(&world, size[0], size[1], &d).unwrap().body;
+        let [a, b] = [-2.0, 2.0].map(|x| x + turns * TAU * R);
+        let corners = [[a, 5.0], [b, 5.0], [b, 10.0], [a, 10.0]];
+        let far = polygon_at(&corners, d.resolution());
+        let e = CylinderEmboss {
+            regions: &[far],
+            plane: sketch(true),
+            at: None,
+            depth: 1.0,
+        };
+        let settings = Settings::default();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let what = format!("{turns} turns at {res}");
+        match emboss_cylinder(&body, &e, &mut cx) {
+            Ok(out) if placed => {
+                let raised = volume(out.body.body()) - volume(&body);
+                close(raised, wrapped(20.0, R, R + 1.0), 1e-6, &what);
+            }
+            Err(FeatureError::Op { cause, .. }) if !placed => {
+                let (profile, at) = (1, None);
+                assert_eq!(cause, EmbossCause::Unsettled { profile, at }, "{what}");
+            }
+            other => panic!("{what}: {:?}", other.err()),
+        }
+    }
+}
+
+/// The search looks half a turn either way from the line of contact, and further where the wall goes on from
+/// there without its seam: here to three quarters of a turn one way.
+#[test]
+fn the_search_goes_half_a_turn_either_way_and_as_far_as_the_wall() {
+    let body = short_rod(R);
+    for (turns, found) in [
+        (0.5, true),
+        (0.6, true),
+        (0.8, false),
+        (-0.5, true),
+        (-0.6, false),
+    ] {
+        let e = CylinderEmboss {
+            regions: &[turned([-2.0, 5.0], [2.0, 10.0], turns)],
+            plane: sketch(true),
+            at: None,
+            depth: 1.0,
+        };
+        let got = with_cx(|cx| infer_cylinder_emboss(&body, &e, cx));
+        assert_eq!(matches!(got, Ok(Some(_))), found, "{turns}: {got:?}");
+        assert!(got.is_ok(), "{turns}: {got:?}");
+    }
+}
+
+/// A sketch that looks into the wall it touches is said to, whichever way round its profile is drawn.
+#[test]
+fn a_sketch_facing_a_wall_is_told_either_way_round() {
+    let body = short_rod(R);
+    for turns in [0.0, 0.1, -0.1, 0.4, -0.4, 0.5, -0.5] {
+        let e = CylinderEmboss {
+            regions: &[turned([-2.0, 5.0], [2.0, 10.0], turns)],
+            plane: sketch(false),
+            at: None,
+            depth: 1.0,
+        };
+        let got = with_cx(|cx| infer_cylinder_emboss(&body, &e, cx));
+        let Err(FeatureError::Op { cause, .. }) = got else {
+            panic!("{turns}: {got:?}");
+        };
+        assert_eq!(cause, EmbossCause::Facing, "{turns}");
+    }
 }
 
 /// Each profile off the wall is named, whichever comes first and beside one that is on it; on the turn it
@@ -1713,8 +2063,9 @@ fn a_pick_does_not_rule_out_a_wall_it_cannot_read() {
 /// The point the search gives lies on the wall it names, in the middle of the profile's lower
 /// side, and taken as the pick it builds the same body as no pick: for a profile drawn round a
 /// slanted flat's wall, a slotted one, a rectangular one and a whole one. Each body has the
-/// places, in turns from the line of contact, where the search finds the wall; at the others it
-/// finds none.
+/// places, in turns from the line of contact, where the search finds the wall, and those further
+/// round than the half turn it looks where the profile is built all the same; at the others it is
+/// neither.
 #[test]
 fn an_inferred_pick_is_on_the_wall_and_names_it() {
     let half = cut_box(&short_rod(R), [-20.0, -20.0, -1.0], [20.0, 0.0, 21.0]);
@@ -1723,12 +2074,23 @@ fn an_inferred_pick_is_on_the_wall_and_names_it() {
             "slanted",
             slanted_flat(),
             &[0.0, 0.1, 0.25, 0.4, 0.5, -0.5][..],
+            &[1.0, -1.5, 2.1][..],
         ),
-        ("slotted", two_slotted_walls(), &[0.0, 0.5, -0.5]),
-        ("half", half, &[0.0, 0.1, -0.1]),
-        ("whole", short_rod(R), &[0.0, 0.1, 0.25, 0.4, 0.5, -0.1]),
+        (
+            "slotted",
+            two_slotted_walls(),
+            &[0.0, 0.5, -0.5],
+            &[1.0, -1.5],
+        ),
+        ("half", half, &[0.0, 0.1, -0.1], &[1.0, 2.1]),
+        (
+            "whole",
+            short_rod(R),
+            &[0.0, 0.1, 0.25, 0.4, 0.5, -0.1, -0.4, -0.5],
+            &[1.0, -1.5, 2.1],
+        ),
     ];
-    for (name, b, on) in &bodies {
+    for (name, b, on, further) in &bodies {
         for turns in [0.0, 0.1, 0.25, 0.4, 0.5, -0.1, -0.4, -0.5, 1.0, -1.5, 2.1] {
             let one = [turned([-2.0, 5.0], [2.0, 10.0], turns)];
             let what = format!("{name}, {turns} turns");
@@ -1741,10 +2103,8 @@ fn an_inferred_pick_is_on_the_wall_and_names_it() {
             let found = with_cx(|cx| infer_cylinder_emboss(b, &e, cx));
             if !on.contains(&turns) {
                 assert!(!matches!(found, Ok(Some(_))), "{what}: {found:?}");
-                // built there all the same only whole turns round a wall that is no rectangle: the
-                // search looks no further round than half a turn
                 let built = with_cx(|cx| emboss_cylinder(b, &e, cx)).is_ok();
-                assert_eq!(built, *name == "slanted" && turns.abs() > 0.5, "{what}");
+                assert_eq!(built, further.contains(&turns), "{what}");
                 continue;
             }
             let (face, at) = found.unwrap().unwrap_or_else(|| panic!("{what}: no wall"));

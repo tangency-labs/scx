@@ -24,7 +24,7 @@ use super::area::{
 use super::cells::{AreaCells, integral, weight_series};
 use super::tay::{Tay, half_angle, invert, target, target_enclosed, tay_sin_cos, tay_sqrt};
 use super::*;
-use crate::blend::{Rho, Side, Size, Support};
+use crate::blend::{LeadIn, Rho, Side, Size, Support};
 use crate::{Cylinder, Plane, Surface};
 
 const PI: f64 = core::f64::consts::PI;
@@ -1036,4 +1036,219 @@ fn gauss_rule_intervals_hold_the_exact_rule() {
             );
         }
     }
+}
+
+// ---- lead-ins ------------------------------------------------------------------------------
+
+/// Lead-ins at both ends of their range, the usual one, and one short enough to cross softly.
+const LEAD_INS: [f64; 4] = [0.2, 0.5, 1.0, 3.0];
+
+fn lead_in(order: SmoothOrder, length: f64) -> Section {
+    Section::Smooth {
+        order,
+        fullness: Fullness::LeadIn(LeadIn::new(length).unwrap()),
+    }
+}
+
+fn wedge_of(degrees: f64) -> Wedge {
+    let a = degrees.to_radians();
+    Wedge {
+        cos: cos(a),
+        sin: sin(a),
+    }
+}
+
+/// The section of a lead-in touching a circle of radius `touched` in the wedge `w`.
+fn lead_in_section(w: Wedge, order: SmoothOrder, length: f64, touched: f64) -> SectionCurve {
+    let size = LeadIn::new(length).unwrap().ball(mm(touched)).mm();
+    let (b, s) = w.station(size, lead_in(order, length), 0.0);
+    b.section_at(&s, &mut SectionMemo::new()).unwrap()
+}
+
+/// The curvature of `c` at `u`.
+fn curvature(c: &NurbsCurve<3>, u: f64) -> f64 {
+    let [_, d1, d2] = jet2(c, u);
+    let (k, s) = (d1.cross(d2), d1.length());
+    k.length() / (s * s * s)
+}
+
+/// Between two planes at an angle `a` a lead-in `L` touching a circle of radius `r` starts
+/// `(1 + 0.91 L) r cot(a/2)` from the edge on each plane, and its middle is the circle's, on the
+/// bisector `r / sin(a/2) - r` from the edge: at every angle, length and order.
+#[test]
+fn a_lead_in_starts_where_its_length_says_and_touches_its_circle() {
+    let r = 1.5;
+    for degrees in [30.0_f64, 60.0, 75.0, 90.0, 120.0, 135.0, 150.0, 170.0] {
+        let w = wedge_of(degrees);
+        let half = 0.5 * degrees.to_radians();
+        let along = [Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, w.cos, w.sin)];
+        let bisector = Vec3::new(0.0, cos(half), sin(half));
+        for length in LEAD_INS {
+            let start = (1.0 + 0.91 * length) * r * cos(half) / sin(half);
+            let middle = r / sin(half) - r;
+            for order in ORDERS {
+                let c = lead_in_section(w, order, length, r);
+                let near = |u: f64, p: Vec3| {
+                    let gap = (at(c.curve(), u) - Point3::ORIGIN - p).length();
+                    assert!(
+                        gap <= 1e-12 * start.max(1.0),
+                        "{degrees} {length} {order:?} at {u}: {gap}"
+                    );
+                };
+                near(0.0, along[0] * start);
+                near(1.0, along[1] * start);
+                near(0.5, bisector * middle);
+                let (weight, proved) = (c.weight().unwrap(), c.proved_weight().unwrap());
+                assert!(proved.lo <= weight && weight <= proved.hi && weight < 1.0);
+                assert!(proved.hi - proved.lo <= 1e-13 * weight.abs().max(1.0));
+            }
+        }
+    }
+}
+
+/// The curvature of a second-order lead-in leaves both planes at zero and climbs to one peak, in
+/// the middle, on edges up to a right angle. On a square edge the peak is 1.178 / r for the usual
+/// length and 1.078 / r for half of it. On an edge of 150 degrees there are two faint peaks: the
+/// middle's curvature is 0.966 of theirs for the usual length and 0.888 for half of it. The four
+/// numbers were worked out apart from this code, from the closed form in the plane.
+#[test]
+fn a_lead_in_climbs_to_one_peak_up_to_a_right_angle() {
+    let steps = 400;
+    let read = |degrees: f64, length: f64| -> Vec<f64> {
+        let c = lead_in_section(wedge_of(degrees), SmoothOrder::G2, length, 1.0);
+        (0..=steps)
+            .map(|i| curvature(c.curve(), f64::from(i) / f64::from(steps)))
+            .collect()
+    };
+    let middle = steps as usize / 2;
+    for degrees in [30.0, 60.0, 90.0] {
+        for length in [0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.5, 2.0, 3.0] {
+            let k = read(degrees, length);
+            assert!(k[0] < 1e-9 && k[2 * middle] < 1e-9, "{degrees} {length}");
+            for pair in k[..=middle].windows(2) {
+                assert!(
+                    pair[1] >= pair[0] * (1.0 - 1e-9),
+                    "{degrees} {length}: {pair:?}"
+                );
+            }
+        }
+    }
+    for (length, want) in [(1.0, 1.178_331_274_9), (0.5, 1.077_707_569_7)] {
+        let k = read(90.0, length)[middle];
+        assert!((k - want).abs() < 1e-9, "{length}: {k}");
+    }
+    for (length, want) in [(1.0, 0.966_398_31), (0.5, 0.887_897_65)] {
+        let k = read(150.0, length);
+        let most = k.iter().copied().fold(0.0_f64, f64::max);
+        let got = k[middle] / most;
+        assert!((got - want).abs() < 1e-4, "{length}: {got}");
+    }
+}
+
+/// The area a second-order lead-in leaves out of a square corner, over the square of the circle's
+/// radius: worked out apart from this code, by quadrature of the closed form.
+#[test]
+fn a_lead_in_takes_its_own_area_off_a_square_corner() {
+    for (length, want) in [
+        (1.0, 0.233_181_799_949_913),
+        (0.5, 0.223_674_334_317),
+        (0.3, 0.220_487_441_498),
+    ] {
+        for r in [0.5, 1.0, 4.0] {
+            let c = lead_in_section(SQUARE, SmoothOrder::G2, length, r);
+            let got = corner_area(c.curve()) / (r * r);
+            assert!((got - want).abs() < 1e-11, "{length} {r}: {got}");
+        }
+    }
+}
+
+/// A lead-in meets its supports as the other sections of its order do, however it crosses between
+/// them: with contact of order `n + 1` at least off a cylinder, `n + 2` between two planes, and
+/// bent at each foot as the support is.
+#[test]
+fn a_lead_in_meets_its_supports_to_its_order() {
+    for order in ORDERS {
+        let n = n_of(order) as f64;
+        for length in LEAD_INS {
+            let (b, s, big) = plane_and_cylinder(lead_in(order, length));
+            let c = b.section_at(&s, &mut SectionMemo::new()).unwrap();
+            let curve = c.curve();
+            let k = curvature(curve, 1.0);
+            assert!(
+                (k - 1.0 / big).abs() < 1e-9,
+                "{order:?} {length} cylinder: {k}"
+            );
+            let k = curvature(curve, 0.0);
+            assert!(k < 1e-9, "{order:?} {length} floor: {k}");
+            let got = contact_order(|h| off_cylinder(at(curve, 1.0 - h), big), 0.01);
+            assert!(got > n + 0.8, "{order:?} {length} cylinder: {got}");
+            let c = lead_in_section(SQUARE, order, length, 1.5);
+            let got = contact_order(|h| at(c.curve(), h).z.abs(), 0.02);
+            assert!(
+                (got - (n + 2.0)).abs() < 0.1,
+                "{order:?} {length} plane: {got}"
+            );
+        }
+    }
+}
+
+/// The weight's series along a spine encloses the weight at each point of its span and its first
+/// two derivatives, taken by differences of the closed form.
+#[test]
+fn a_lead_ins_weight_series_encloses_its_derivatives() {
+    // x(s) = 0.1 + 0.3 s - 0.05 s^2 on s in [-0.01, 0.01]
+    let s = Ivl::new(-0.01, 0.01);
+    let x = [
+        Ivl::from(0.1) + Ivl::from(0.3) * s - Ivl::from(0.05) * s * s,
+        Ivl::from(0.3) - Ivl::from(0.1) * s,
+        Ivl::from(-0.05),
+        Ivl::from(0.0),
+        Ivl::from(0.0),
+    ];
+    for length in LEAD_INS {
+        let ws = lead_in::weight_series(length, x).unwrap();
+        let at = |s: f64| {
+            let (w, _) = lead_in::lead_in_weight(length, 0.1 + 0.3 * s - 0.05 * s * s).unwrap();
+            w
+        };
+        let h = 1e-4;
+        let slope = (at(h) - at(-h)) / (2.0 * h);
+        let bend = (at(h) - 2.0 * at(0.0) + at(-h)) / (2.0 * h * h);
+        for (got, want) in ws.iter().zip([at(0.0), slope, bend]) {
+            assert!(
+                got.lo <= want && want <= got.hi,
+                "{length}: {want} in {got:?}"
+            );
+            assert!(got.hi - got.lo < 0.2, "{length}: {got:?}");
+        }
+    }
+    for x0 in [-1.0, 1.0, f64::NAN] {
+        let flat = [x0, 0.0, 0.0, 0.0, 0.0].map(Ivl::from);
+        assert!(lead_in::weight_series(1.0, flat).is_none(), "{x0}");
+        assert!(lead_in::lead_in_weight(1.0, x0).is_err(), "{x0}");
+    }
+}
+
+/// A lead-in's length is 0.2 to 3, both ends with it; any other is refused by name.
+#[test]
+fn a_lead_in_outside_its_range_is_refused_by_name() {
+    for length in [0.2, 0.2_f64.next_up(), 1.0, 3.0] {
+        assert_eq!(LeadIn::new(length).unwrap().get(), length);
+    }
+    for length in [
+        0.2_f64.next_down(),
+        3.0_f64.next_up(),
+        0.0,
+        -1.0,
+        f64::NAN,
+        f64::INFINITY,
+    ] {
+        let e = LeadIn::new(length).unwrap_err();
+        assert_eq!(e.name(), "section_lead_in_out_of_range");
+        assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
+        assert!(e.to_string().ends_with("is not between 0.2 and 3"), "{e}");
+    }
+    let l = LeadIn::USUAL;
+    assert!((l.ball(mm(2.0)).mm() - 3.82).abs() < 1e-14);
+    assert!((l.touched(mm(3.82)).mm() - 2.0).abs() < 1e-14);
 }

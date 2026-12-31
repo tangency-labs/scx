@@ -65,6 +65,30 @@ pub(super) fn smooth_neighbours(
     Ok(out)
 }
 
+/// Whether `seam`, an edge of `face`, is a smooth one of those [`smooth_neighbours`] reads: another
+/// face than `edge`'s two lies across it. A face can lie across several (a circle in arcs), of
+/// which that list has the first alone.
+pub(super) fn is_smooth_seam(
+    tracer: &Tracer<'_>,
+    [face, other]: [FaceId; 2],
+    seam: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let Some(edge) = tracer.body.edge(seam).filter(|_| !tracer.edge.covers(seam)) else {
+        return Ok(false);
+    };
+    let across = edge.fins().map(|fin| fin.face).find(|g| *g != face);
+    if across.is_none_or(|n| n == other) {
+        return Ok(false);
+    }
+    match crate::sides(tracer.body, seam, tracer.scale, budget, stop) {
+        Err(TraceError::Smooth { .. }) => Ok(true),
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
+        _ => Ok(false),
+    }
+}
+
 /// The smooth seams between `face` and `onto`, `known` (one of them) first: a hole or a notch
 /// through the joint of two faces cuts it into several edges.
 pub(super) fn smooth_seams(

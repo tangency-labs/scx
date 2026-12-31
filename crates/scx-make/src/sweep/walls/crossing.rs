@@ -1386,8 +1386,10 @@ mod tests {
                             budget: &mut budget,
                             pair: work,
                         };
-                        let cut = cornered::takes_region(&section, &plane, &path, doc.resolution())
-                            .unwrap();
+                        let res = doc.resolution();
+                        let free = &mut |_| Ok(());
+                        let cut =
+                            cornered::takes_region(&section, &plane, &path, res, free).unwrap();
                         let made =
                             ends::legs(&section, &[], &plane, (&path, cut), &mut asks, &mut cx);
                         let body = made.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;

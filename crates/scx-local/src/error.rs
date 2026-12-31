@@ -1170,6 +1170,10 @@ impl fmt::Display for GapCause {
                 f,
                 "the new surfaces of edge {edge}'s faces meet for it only at another of their crossings"
             ),
+            Self::NearTouch { vertex } => write!(
+                f,
+                "the new surfaces round vertex {vertex} nearly touch, and which of their crossings is its own is not told"
+            ),
             Self::NoPoint { vertex } => {
                 write!(
                     f,

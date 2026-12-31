@@ -117,6 +117,12 @@ pub enum Element {
         /// Which of those handed in.
         at: NetPlace,
     },
+    /// An instruction for a region of a composite ply
+    /// ([`Composite::instructions`](super::composite::Composite::instructions)).
+    Instruction {
+        /// Its index in the supplied list of instructions.
+        instruction: usize,
+    },
     /// A laminate table of the composite parts, with its layers
     /// ([`Composite::tables`](super::composite::Composite::tables)).
     Table {

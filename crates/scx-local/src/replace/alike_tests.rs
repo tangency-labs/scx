@@ -6,10 +6,11 @@
 use super::*;
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{cos, sin};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_planar::Segment;
+use scx_planar::{Region, Segment};
 use scx_surface::Cylinder;
 
 /// The flat net over `x` in `[x0, x0 + 1]` and `y` in `[0, 1]` at height `z`, facing up.
@@ -332,4 +333,83 @@ fn a_point_where_the_new_surface_stands_square_does_not_decide() {
     assert_eq!(alike(&rod, &plane, [top, side]), Some(true));
     let (turned, _) = plane.reversed(ParamAxis::U);
     assert_eq!(alike(&rod, &turned, [side, top]), Some(false));
+}
+
+/// A cone's net whose apex row is a ring of 1e-9, as a rounding leaves a pole far from the origin:
+/// the points over it have their feet there, where the normal is noise. They say nothing, whichever
+/// way it points; a point beside the wall does.
+#[test]
+fn a_foot_at_a_pole_does_not_decide() {
+    let k = |n: usize| {
+        let ends = [
+            vec![0.0; 2],
+            (1..n - 1).map(|i| i as f64).collect(),
+            vec![(n - 1) as f64; 2],
+        ];
+        KnotVector::new(1, ends.concat()).unwrap()
+    };
+    // eight flat sides, the apex ring turned by half a turn against the rim as the noise may be
+    let ring = |r: f64, z: f64| {
+        (0..=8).map(move |i| {
+            let t = f64::from(i) * core::f64::consts::FRAC_PI_4;
+            [r * cos(t), r * sin(t), z]
+        })
+    };
+    let cone = |tip: f64| {
+        let points = ring(tip, 1.0).chain(ring(1.0, 0.0)).collect();
+        let net = Net::new(2, 9, points).unwrap();
+        Surface::from(NurbsSurface::new(k(2), k(9), net, None).unwrap())
+    };
+    let old = cone(0.5);
+    let zone = Resolution::DEFAULT.zone();
+    for tip in [1e-9, -1e-9] {
+        let new = cone(tip);
+        let reads_pole = |p: Point3, units: u64| {
+            let inv = new.invert(p, None, None, &mut Budget::unlimited(), &Stop::new());
+            let (inv, mut budget) = (inv.unwrap(), Budget::new(units));
+            let foot = inv.foot();
+            at_pole(&new, foot.at, foot.point, zone, &mut budget, &Stop::new())
+        };
+        // the apex's nine lines are paid for, two points each, and only where the foot is near it
+        let above = Point3::new(0.0, 0.0, 1.5);
+        assert!(reads_pole(above, 18).unwrap(), "{tip}");
+        let short = reads_pole(above, 17).unwrap_err();
+        assert_eq!(short.kind(), ErrorKind::Exhausted, "{tip}");
+        assert!(!reads_pole(Point3::new(0.9, 0.4, 0.5), 0).unwrap(), "{tip}");
+        let on = Point3::from_array([0.75 * cos(0.3), 0.75 * sin(0.3), 0.5]);
+        assert_eq!(alike(&old, &new, [on]), Some(true), "{tip}");
+    }
+}
+
+/// A side whose control points lie too far apart for their distance to be a number is not told to be
+/// one point or none: a foot on it does not decide, though the normal there is a number.
+#[test]
+fn a_foot_on_a_side_that_cannot_be_read_does_not_decide() {
+    let k = |n: usize| {
+        let inner = (1..n - 1).map(|i| i as f64);
+        let mut knots = vec![0.0; 2];
+        knots.extend(inner);
+        knots.extend(vec![(n - 1) as f64; 2]);
+        KnotVector::new(1, knots).unwrap()
+    };
+    let strip = |far: f64| {
+        let points = [0.0, 1.0, far].map(|x| [[x, 0.0, 0.0], [x, 1.0, 0.0]]);
+        let net = Net::new(3, 2, points.concat()).unwrap();
+        NurbsSurface::new(k(3), k(2), net, None).unwrap()
+    };
+    let zone = Resolution::DEFAULT.zone();
+    let (uv, foot) = (Point2::new(0.5, 0.0), Point3::new(0.5, 0.0, 0.0));
+    for (far, unread) in [(2.0, false), (1e200, true)] {
+        let net = strip(far);
+        let told = net.boundary_collapsed(Boundary::VMin, zone.mm());
+        assert_eq!(told.is_err(), unread, "{far}");
+        let s = Surface::from(net);
+        assert!(s.normal(uv, SIDES).is_some(), "{far}");
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let pole = at_pole(&s, uv, foot, zone, &mut budget, &stop).unwrap();
+        assert_eq!(pole, unread, "{far}");
+        stop.set();
+        let stopped = at_pole(&s, uv, foot, zone, &mut budget, &stop);
+        assert!(matches!(stopped, Err(LocalError::Stopped)), "{far}");
+    }
 }

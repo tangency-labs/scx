@@ -201,6 +201,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", ends: AsBefore, end_at: []"),
     ("opts", ", max_scan_points: None"),
     ("opts", ", tessellated_edges: WiresAndSets"),
+    ("opts", ", net_goal: Approx"),
 ];
 
 /// How a case's replay landed.

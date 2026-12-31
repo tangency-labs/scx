@@ -40,7 +40,8 @@
 //! a join onto the next strip rolled off). Its round is the chain's traced face; a face beyond
 //! whose offset by the ball is not proved unfolded over the whole face (a convex ball larger
 //! than the cylinder it would roll inside) is not rolled onto, and the ball off its strip is
-//! refused as [`RollWhy::Folds`] (the pin refuses the size as without the roll-over).
+//! refused as [`RollWhy::Folds`] (the pin refuses the size as without the roll-over). One larger
+//! than any that touches both faces is refused as [`RollWhy::Outgrown`], with an upper bound of the radius.
 //!
 //! **Checks.** Every refusal is decided before the draft is written, by name
 //! ([`RollWhy`]): each region the roll changes (on the kept face, the face across and each
@@ -297,9 +298,10 @@ impl SeamsHeld {
     pub(crate) const fn by(overflow: &Overflow) -> Self {
         match *overflow {
             // a circle's own two are read when a plan is inserted, never in one
-            Overflow::Unsettled { .. } | Overflow::UsesUp { .. } | Overflow::Touches { .. } => {
-                Self::Unsettled
-            }
+            Overflow::Unsettled { .. }
+            | Overflow::UsesUp { .. }
+            | Overflow::Touches { .. }
+            | Overflow::Cusp { .. } => Self::Unsettled,
             Overflow::Leaves { leave, .. } => Self::Meets {
                 face: leave.onto(),
                 at: Some(leave.point()),
@@ -381,6 +383,13 @@ pub enum RollWhy {
     /// `PF6951`): built on, the blend could cut the wall from below.
     WallFoot {
         /// The wall's foot.
+        edge: EdgeId,
+    },
+    /// The blend is wider than the face between its edge and `edge`, where the round at a wall's
+    /// foot begins, and it turns into another asked edge (row `PF12542`): rolled on over the foot
+    /// it is not built together with the corner. A blend no wider than that face builds.
+    PastFoot {
+        /// The edge where the round at the wall's foot begins.
         edge: EdgeId,
     },
     /// The rounds of a closed ring of edges about `face`, a net, leave it across its rim (row
@@ -469,6 +478,13 @@ pub enum RollWhy {
         /// The vertex.
         vertex: VertexId,
     },
+    /// Whether a rail of a round ends on the end face at the vertex is not read: the nearest point
+    /// of an edge there is not found, no other edge holds the rail's end, and nothing else shows where
+    /// the rail goes. An edge not read is by itself no ground to run the round on.
+    EndUnread {
+        /// The vertex.
+        vertex: VertexId,
+    },
     /// The edge is too short for its round's two end planes: they cross within its section
     /// (row `BL36c`).
     Short {
@@ -489,6 +505,16 @@ pub enum RollWhy {
     Folds {
         /// The face beyond.
         face: FaceId,
+    },
+    /// The ball, off its face past a smooth edge, is larger than any that touches both `face`
+    /// beyond and the flat face its other side stays on. `most` is an upper bound for this pair, in
+    /// mm: half the depth between the two where they are level with each other. That a ball of that
+    /// size touches both, or builds, is not shown. A refusal of the asked size, not a step to come.
+    Outgrown {
+        /// The face beyond.
+        face: FaceId,
+        /// The upper bound of the radius, in mm.
+        most: f64,
     },
     /// Taking the blend's region away leaves more separate solids than the body had: what
     /// stood only on the part cut off (a boss on the corner of an end face) would be left
@@ -555,8 +581,9 @@ pub enum RollWhy {
         edge: EdgeId,
     },
     /// The rounds of two circles that touch at `vertex` meet in a sharp line there, and the
-    /// Boolean does not cross them (row `PF6453`; the line is owed, row `PF6404`). Never the
-    /// ball rolled over the touch in its place (decision D97).
+    /// Boolean does not cross them (row `PF6453`; the line is owed, row `PF6404`), or a corner
+    /// other than that line is asked for there. Never the ball rolled over the touch in its place
+    /// (decision D97).
     TouchUncut {
         /// Where the circles touch.
         vertex: VertexId,
@@ -580,6 +607,7 @@ impl RollWhy {
     pub(crate) fn on(mut self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
         if let Self::FarEdge { edge, .. }
         | Self::WallFoot { edge, .. }
+        | Self::PastFoot { edge }
         | Self::NotLine { edge, .. }
         | Self::Short { edge, .. }
         | Self::Rollover { edge, .. }
@@ -606,6 +634,7 @@ impl RollWhy {
         matches!(
             self,
             Self::Folds { .. }
+                | Self::Outgrown { .. }
                 | Self::Loose { .. }
                 | Self::StripBelowResolution { .. }
                 | Self::KeepsNothing { .. }
@@ -717,9 +746,19 @@ impl fmt::Display for RollWhy {
             Self::Cap { .. } => {
                 write!(f, "a rail does not end on the end face at the vertex")
             }
+            Self::EndUnread { .. } => write!(
+                f,
+                "whether a rail ends on the end face at the vertex could not be read off its edges"
+            ),
             Self::WallFoot { .. } => write!(
                 f,
                 "whether the blend runs in under the wall standing at the edge is not decided"
+            ),
+            Self::PastFoot { .. } => write!(
+                f,
+                "the blend is wider than the face between its edge and the rounded foot of the wall \
+                 beside it, and rolled on over that foot it is not built together with a corner of \
+                 the request"
             ),
             Self::NarrowEnd { .. } => write!(
                 f,
@@ -730,6 +769,12 @@ impl fmt::Display for RollWhy {
             Self::Folds { .. } => write!(
                 f,
                 "the face beyond the smooth edge does not carry the ball: its offset folds"
+            ),
+            Self::Outgrown { most, .. } => write!(
+                f,
+                "the round is too large for the part: a ball that touches both of its faces there \
+                 has a radius no larger than {most:.6} mm (approximate, to six decimals), a bound \
+                 for this pair of faces and not a size that is known to build"
             ),
             Self::Rollover { .. } => {
                 write!(
@@ -769,7 +814,7 @@ impl fmt::Display for RollWhy {
             Self::TouchUncut { .. } => write!(
                 f,
                 "the rounds of two circles that touch at a point are to meet in a sharp line \
-                 there, and their crossing is not made at this size"
+                 there, and their crossing is not made at this size or with the corner asked for"
             ),
             Self::LensUnresolved { .. } => write!(
                 f,
@@ -1763,6 +1808,12 @@ pub fn plan_overflow(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<OverflowPlan, InsertError> {
+    if let Some(read) =
+        crate::touching::read(asks, budget, stop).map_err(crate::insert::asks_unread)?
+    {
+        return plan_overflow(body, plan, &read.asks, tol, res, budget, stop)
+            .map_err(|e| read.refused(e));
+    }
     let mut rolls = Vec::new();
     let mut slivers = Vec::new();
     for o in plan.overflows() {
@@ -1783,7 +1834,8 @@ pub fn plan_overflow(
             | Overflow::End { .. }
             | Overflow::Crosses { .. }
             | Overflow::UsesUp { .. }
-            | Overflow::Touches { .. } => {
+            | Overflow::Touches { .. }
+            | Overflow::Cusp { .. } => {
                 return Err(refuse(RollWhy::Partway));
             }
             Overflow::Off { chain, edge, face } => {
@@ -1919,6 +1971,10 @@ pub fn plan_overflow(
         let strip = match at.strip(Some(r.far), budget, stop)? {
             Ok(x) if x.far == r.far && x.onto == r.onto => x,
             Ok(_) => return Err(refuse(RollWhy::NotStrip { face: r.off })),
+            // at a turn into another asked edge the strip is not read: what ends it is named
+            Err(RollWhy::Crowded { .. }) if rounded_foot(body, r.onto) => {
+                return Err(refuse(RollWhy::PastFoot { edge: r.far }));
+            }
             Err(why) => return Err(refuse(why)),
         };
         // an open end (row PF1871) has no side edge, far vertex or trim: the end face keeps
@@ -1995,6 +2051,11 @@ fn owners(
         first.entry(e).or_insert(chain);
     }
     Ok(first)
+}
+
+/// Whether the face `f` is hollow, a cylinder with its material outside: the round at a wall's foot.
+fn rounded_foot(body: &Brep, f: FaceId) -> bool {
+    scx_bodyq::cylinder_face(body, f).is_ok_and(|c| !c.material_toward_axis)
 }
 
 /// The edge of the face `onto` at the vertex `v` other than those `gone`, if there is one; more are
@@ -3887,6 +3948,7 @@ impl scx_brep::Located for RollWhy {
             | Self::Blocked { face }
             | Self::Level { face }
             | Self::Folds { face }
+            | Self::Outgrown { face, .. }
             | Self::OffFace { face } => face.loci(),
             Self::ConeWall { face, cause } => [face.loci(), cause.loci()].concat(),
             Self::RunsOff { face, onto, .. } => {
@@ -3895,6 +3957,7 @@ impl scx_brep::Located for RollWhy {
             Self::NotLine { edge }
             | Self::FarEdge { edge }
             | Self::WallFoot { edge }
+            | Self::PastFoot { edge }
             | Self::Short { edge }
             | Self::RunsInto { edge }
             | Self::PastAxis { edge }
@@ -3908,6 +3971,7 @@ impl scx_brep::Located for RollWhy {
             | Self::Corner { vertex }
             | Self::NotMirror { vertex }
             | Self::Cap { vertex }
+            | Self::EndUnread { vertex }
             | Self::TouchUncut { vertex } => vertex.loci(),
             Self::StripBelowResolution { edge, strip, .. } => [edge.loci(), strip.loci()].concat(),
             Self::Partway

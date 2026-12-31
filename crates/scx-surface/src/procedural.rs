@@ -1310,6 +1310,19 @@ impl Revolution {
         self.profile.nurbs()
     }
 
+    /// The most control points [`Self::generator_nurbs`] has, without making it: for a caller that
+    /// pays for them first.
+    #[must_use]
+    pub fn generator_points(&self) -> usize {
+        match &self.profile.shape {
+            Shape::Closed(Closed::Line { .. }) => 2,
+            // a turn at most, in quarters
+            Shape::Closed(Closed::Conic { .. }) => 9,
+            Shape::Nurbs(n) => n.points().len(),
+            Shape::Meridian(m) => m.fit().points().len(),
+        }
+    }
+
     /// The generator over its range in the coordinates `f . (p - origin)`, one for each `f` of
     /// `frame`: its degree, its knots, and its control points `(w x, w y, w z, w)`, all enclosed.
     ///
@@ -3270,7 +3283,8 @@ impl Procedural {
     /// How many stored numbers (knots, control points, stations, path pieces, volume maps) one
     /// evaluation of the definition over a box may read, its bases' included, at least 1. Read,
     /// not counted: no list and no base is visited.
-    pub(crate) const fn reads(&self) -> usize {
+    #[must_use]
+    pub const fn reads(&self) -> usize {
         self.reads
     }
 

@@ -24,7 +24,10 @@
 //!    [`Owed::VolumeSign`] (PF3500) reads the side as the pin's stitch does, by its ray
 //!    fire ([`scx_bodyq::outside_of_shell`]): no thin test, recorded `Basis::Decided` on
 //!    each unit's least face.
-//! 4. **Nesting.** A unit whose box holds every vertex of another may hold it: a point of the inner
+//! 4. **Apart.** Units come loose of each other, so two may run through each other: made solid
+//!    they would count the overlap twice. That is [`SolidFault::Crossing`]; two that only stand
+//!    against each other are two solids ([`crossed`], issue 1059).
+//! 5. **Nesting.** A unit whose box holds every vertex of another may hold it: a point of the inner
 //!    unit is classified ([`scx_bodyq::classify_point`]) against a body of the outer unit alone, made
 //!    solid on its outward side. Each unit's parent is its deepest container. Units at
 //!    even depth bound solids; at odd depth, cavities (a void region, its outer side a
@@ -36,7 +39,7 @@
 //! The trial body is the answer when no sign is negative and nothing nests, so the common
 //! case finishes once; otherwise the stitched draft is labelled again and finished.
 //!
-//! Closed sheets beside a solid, joined to none, are oriented by the same four steps, and placed
+//! Closed sheets beside a solid, joined to none, are oriented by the same steps, and placed
 //! against the solids besides ([`beside`], row PF11389).
 //!
 //! A result left as sheets is oriented too, without regions ([`Build::face_one_way`], row
@@ -50,6 +53,7 @@ mod crossed;
 mod fill;
 mod loose;
 mod skin;
+mod standing;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -364,10 +368,17 @@ impl Build<'_> {
             }
             boxes.push(bx.ok_or_else(lost)?);
         }
+        let lies = self.kept_apart(body, (units, &boxes), &plan, cx, budget)?;
+        for &(i, _) in &lies.open {
+            budget.charge(1)?;
+            let at = units.get(i).and_then(|u| u.faces.first());
+            cx.scratch
+                .owe(Owed::SetsTouch, at.map(|&(f, _)| Entity::Face(f)));
+        }
         let mut holds: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, j) in BoxTree::new(&boxes).self_pairs(0.0) {
             budget.charge(1)?;
-            if plan.base.get(i) != plan.base.get(j) {
+            if plan.base.get(i) != plan.base.get(j) || lies.apart.contains(&(i.min(j), i.max(j))) {
                 continue;
             }
             let (Some(bi), Some(bj)) = (boxes.get(i), boxes.get(j)) else {
@@ -390,6 +401,14 @@ impl Build<'_> {
                 }
             }
         }
+        // Two whose insides overlap are one in the other, or nothing tells what they are.
+        for &(i, j) in &lies.nested {
+            budget.charge(1)?;
+            let holds = |o: usize, k: usize| within.get(k).is_some_and(|w| w.contains(&o));
+            if plan.base.get(i) == plan.base.get(j) && !holds(i, j) && !holds(j, i) {
+                return Err(self.touching(units, j)?);
+            }
+        }
         // A unit's containers nest (closed surfaces that do not cross), so the parent is
         // the container held by the most others.
         for (k, outers) in within.iter().enumerate() {
@@ -399,12 +418,7 @@ impl Build<'_> {
                 .copied()
                 .find(|&o| within.get(o).is_some_and(|w| w.len() + 1 == depth));
             if depth > 0 && parent.is_none() {
-                let (operand, face) = self.first_face(units, k)?;
-                return Err(StitchError::Unsupported(StitchUnsupported::Nesting {
-                    operand,
-                    at: Entity::Face(face),
-                    why: NestingPending::Touching,
-                }));
+                return Err(self.touching(units, k)?);
             }
             *plan.depth.get_mut(k).ok_or_else(lost)? = depth;
             *plan.parent.get_mut(k).ok_or_else(lost)? = parent;
@@ -415,7 +429,8 @@ impl Build<'_> {
     /// Whether unit `k` lies inside unit `outer`, by a vertex of `k` classified against
     /// `alone` (unit `outer` alone, `region` its solid). A vertex on `outer`, or whose record
     /// reaches it, gives way to the next. One point stands for the unit only as the two units'
-    /// faces do not cross: a space to fill asks that first ([`skin`]), sheets alone do not.
+    /// faces do not cross, which is asked first: of a space to fill by [`skin`], of sheets alone
+    /// by [`crossed`].
     fn held(
         &self,
         alone: &Brep,
@@ -447,8 +462,13 @@ impl Build<'_> {
                 }
             }
         }
+        Err(self.touching(units, k)?)
+    }
+
+    /// Unit `k` touches another, and whether it lies in it is not told.
+    fn touching(&self, units: &[Unit], k: usize) -> Result<StitchError, StitchError> {
         let (operand, face) = self.first_face(units, k)?;
-        Err(StitchError::Unsupported(StitchUnsupported::Nesting {
+        Ok(StitchError::Unsupported(StitchUnsupported::Nesting {
             operand,
             at: Entity::Face(face),
             why: NestingPending::Touching,
@@ -488,7 +508,9 @@ impl Build<'_> {
         if turn.is_empty() {
             return Ok(());
         }
-        self.draft.turn_over(&doc, &turn).map_err(|e| match e {
+        // (it has nothing to say here: each face listed has both its sides in one shell)
+        let turned = self.draft.turn_over(&doc, &turn).map(|_| ());
+        turned.map_err(|e| match e {
             ReverseError::Pcurve(
                 TransformError::Pcurve { face, .. }
                 | TransformError::PcurveKind { face, .. }
@@ -770,15 +792,19 @@ fn pay_face(rec: &FaceRecord, budget: &mut Budget, stop: &Stop) -> Result<(), St
     ask_face(rec, &mut |n| pay(n, budget, stop))
 }
 
+/// The points of a surface's own net; none of any other surface.
+fn poles(s: &Surface) -> usize {
+    match s {
+        Surface::Nurbs(n) => n.points().points().len(),
+        _ => 0,
+    }
+}
+
 fn ask_face(
     rec: &FaceRecord,
     ask: &mut dyn FnMut(usize) -> Result<(), StitchError>,
 ) -> Result<(), StitchError> {
-    let net = match &rec.surface {
-        Surface::Nurbs(n) => n.points().points().len(),
-        _ => 0,
-    };
-    ask(net.saturating_add(1))?;
+    ask(poles(&rec.surface).saturating_add(1))?;
     for l in &rec.loops {
         ask(l.uses.len().saturating_add(1))?;
         for u in &l.uses {

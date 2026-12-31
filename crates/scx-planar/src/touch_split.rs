@@ -99,7 +99,7 @@ pub(crate) fn touch_params(seg: &Segment, others: &[Segment], zone: f64) -> Vec<
         // perf: a parameter search only for a general piece whose box comes within the zone
         // of a line, an arc or a circle; drawings without such a pair do none of it. A built
         // mid-curve touch costs 1.60x the pin (SD210).
-        for t in stationary(seg, &par, o, kind, zone) {
+        for t in stationary(seg, &par, o, kind, zone, &mut { MAX_PIECES }) {
             let q = seg.point_at(t);
             if let Some((gap, scale)) = crate::pinch::closed_gap(q, o) {
                 let mag = q.x.abs().max(q.y.abs());
@@ -114,10 +114,32 @@ pub(crate) fn touch_params(seg: &Segment, others: &[Segment], zone: f64) -> Vec<
     out
 }
 
+/// The parameters of `seg`, a general piece, where its gap to the curve `o` is a piece of is
+/// stationary, on the stretches not proved farther than `zone` from it. Empty where `o` is
+/// general too. Each stretch looked at is taken from `left`, and none is once that is used up.
+pub(crate) fn beside(seg: &Segment, o: &Segment, zone: f64, left: &mut usize) -> Vec<f64> {
+    let Some(kind) = Other::of(o) else {
+        return Vec::new();
+    };
+    let most = MAX_PIECES.min(*left);
+    let mut pieces = most;
+    let mut at = stationary(seg, &Param::of(seg), o, kind, zone, &mut pieces);
+    *left -= most - pieces;
+    at.sort_by(f64::total_cmp);
+    at
+}
+
 /// The stationary points of the gap of `seg` to the carrier of `o` (its line or circle) in
 /// `(0, 1)` on pieces not proved farther than `zone` from it, each where the float rate
-/// changes sign across a piece, narrowed by bisection on that sign.
-fn stationary(seg: &Segment, par: &Param, o: &Segment, kind: Other, zone: f64) -> Vec<f64> {
+/// changes sign across a piece, narrowed by bisection on that sign. Each piece looked at is taken from `left`; the search stops where that is used up.
+fn stationary(
+    seg: &Segment,
+    par: &Param,
+    o: &Segment,
+    kind: Other,
+    zone: f64,
+    left: &mut usize,
+) -> Vec<f64> {
     let rate = |s: f64| {
         let d = seg.derivative_at(s);
         kind.rate(seg.point_at(s), (d.x, d.y))
@@ -142,12 +164,11 @@ fn stationary(seg: &Segment, par: &Param, o: &Segment, kind: Other, zone: f64) -
     };
     let mut found = Vec::new();
     let mut stack = vec![(0.0_f64, 1.0_f64)];
-    let mut count = 0usize;
     while let Some((s0, s1)) = stack.pop() {
-        count += 1;
-        if count > MAX_PIECES {
+        let Some(rest) = left.checked_sub(1) else {
             break;
-        }
+        };
+        *left = rest;
         let b = par.enclose(s0, s1);
         if far(&b) {
             continue;

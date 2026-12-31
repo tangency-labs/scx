@@ -155,11 +155,18 @@ fn unwalked_cap(
     // tangent along a support's side edge to the plane square to the edge, the round's
     // ledge on that plane (row PF6133); else the cut by the end face
     if c.others().len() <= 2 {
-        let curved = plain_end(body, e, c.others())
-            .and_then(|(end, _)| body.face(end))
-            .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)));
-        return if curved {
-            Ok(on_tangent_plane(plan, v, e).map(|cap| cap.map(|cap| (cap, None))))
+        let curved = plain_end(body, e, c.others()).filter(|&(end, _)| {
+            body.face(end)
+                .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)))
+        });
+        return if let Some(at) = curved {
+            match on_tangent_plane(plan, v, e) {
+                Ok(None) => {
+                    let cap = gap_cap(body, plan, (v, e), at, meter)?;
+                    Ok(Ok(cap.map(|cap| (cap, None))))
+                }
+                done => Ok(done.map(|cap| cap.map(|cap| (cap, None)))),
+            }
         } else {
             Ok(Ok(
                 on_step(body, plan, (v, e), c.others(), meter)?.map(|cap| (cap, None))
@@ -1660,6 +1667,193 @@ fn plain_end(body: &Brep, e: EdgeId, others: &[EdgeId]) -> Option<(FaceId, [Face
     Some((end, supports))
 }
 
+/// The largest sine between two faces' normals where one may touch the other ([`gap_at`]).
+pub(crate) const TOUCH: f64 = 5e-3;
+
+/// How much of the resolution may lie between two faces that touch, by the gap as [`gap_at`] estimates it.
+/// It cuts off that estimate, the mean of two places a resolution to either side, which holds a term of the
+/// nose's own bend: a small nose set off by just this much may be refused. From about 4e-6 on
+/// at the default resolution the check doesn't settle whether a round and the nose cross.
+const NEAR: f64 = 0.2;
+
+/// The cap at the tip of a gap that closes to nothing ([`gap_cap`]) where the blend of `e` ends
+/// alone at `v` on the one end face of a plain end, for the ends that aren't [`free_cap`]'s: one a
+/// rail runs out at ([`corner::missed_side_cap`]).
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn in_gap(
+    body: &Brep,
+    plan: &Plan,
+    (v, e): (VertexId, EdgeId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Cap>, Halt> {
+    let Some(c) = plan.corner(v).filter(|c| c.blended() == [e]) else {
+        return Ok(None);
+    };
+    match plain_end(body, e, c.others()) {
+        Some(at) => gap_cap(body, plan, (v, e), at, &mut Meter { budget, stop }),
+        None => Ok(None),
+    }
+}
+
+/// Whether the end face `end` and the support across the side edge `side` close a gap to nothing at
+/// the end `v` of `e`: they touch there, one facing the other, and air lies between them.
+///
+/// They touch where at most [`NEAR`] of the resolution lies between them at the vertex, and as little
+/// where they come nearest: a nose set that far off its wall, or into it, leaves no slot and no wall
+/// of its own (solidcore ends the blend flat there too, up to 1e-6). A round's side runs out along the
+/// wall, so that beside a nose set into the wall it crosses the nose at a graze, some way short of the
+/// vertex: there the nose may stand in the wall by no more than the two draw apart over half the
+/// resolution, as they bend, and any farther in the end is read as before.
+///
+/// The gap is read as a parabola along `e` about the vertex, from its width and its slope a
+/// resolution to either side, and it must open both ways from where it is narrowest: two walls that
+/// lean to each other do not. These reads are samples and choose the end alone: the cap is still
+/// proved. A nose set farther in crosses its wall, and one farther off leaves a slot, and both end as
+/// before. Air lies between the two where `side` is a concave edge, read to second order
+/// ([`crate::chain::sides`]); it is convex where the material closes to nothing instead
+/// (a knife edge). `false` where any of this does not read.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn gap_at(
+    body: &Brep,
+    plan: &Plan,
+    (v, e): (VertexId, EdgeId),
+    (end, side): (FaceId, EdgeId),
+    meter: &mut Meter<'_>,
+) -> Result<bool, Halt> {
+    let (Some(edge), Some(vertex), Some(out)) = (body.edge(e), body.vertex(v), leaving(body, e, v))
+    else {
+        return Ok(false);
+    };
+    let Some(support) = body
+        .edge(side)
+        .and_then(|x| x.fins().map(|x| x.face).find(|&f| f != end))
+    else {
+        return Ok(false);
+    };
+    let zone = body.resolution().zone().mm();
+    // the gap's slope along `e` and its width, a resolution to either side of the vertex
+    let (mut slopes, mut gaps) = ([0.0; 2], [0.0; 2]);
+    for ((slope, gap), by) in slopes.iter_mut().zip(&mut gaps).zip([-zone, zone]) {
+        let q = vertex.point() + out * by;
+        let (Some((n, a)), Some((m, b))) = (
+            outward_near(body, end, q, meter)?,
+            outward_near(body, support, q, meter)?,
+        ) else {
+            return Ok(false);
+        };
+        if n.dot(m) >= 0.0 || n.cross(m).length() > TOUCH {
+            return Ok(false);
+        }
+        *slope = (n + m).dot(out);
+        *gap = (b - a).dot(n);
+    }
+    let bend = (slopes[1] - slopes[0]) / (2.0 * zone);
+    if !(bend > 0.0) {
+        return Ok(false);
+    }
+    let (slope, here) = (0.5 * (slopes[0] + slopes[1]), 0.5 * (gaps[0] + gaps[1]));
+    let nearest = here - slope * slope / (2.0 * bend);
+    let near = NEAR * zone;
+    let into = if plan.chamfered(e) {
+        near
+    } else {
+        0.125 * bend * zone * zone
+    };
+    if !(here.abs() <= near && nearest <= near && nearest >= -into) {
+        return Ok(false);
+    }
+    let size = (edge.end().point() - edge.start().point()).length();
+    match crate::plan::character(body, side, size, meter.budget, meter.stop) {
+        Ok(c) => Ok(c == crate::plan::Character::Sharp(Bend::Concave)),
+        Err(PlanError::Exhausted(x)) => Err(Halt::Exhausted(x)),
+        Err(PlanError::Stopped) => Err(Halt::Stopped),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The outward normal of face `f` at the foot of `q` on its surface, and that foot; `None` where it
+/// does not read.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn outward_near(
+    body: &Brep,
+    f: FaceId,
+    q: Point3,
+    meter: &mut Meter<'_>,
+) -> Result<Option<(Vec3, Point3)>, Halt> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    let s = face.surface();
+    let foot = match s.invert(q, None, None, meter.budget, meter.stop) {
+        Ok(found) => found.into_foot(),
+        Err(SurfaceError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let solid_front = face.shell(FaceSide::Front).region().is_solid();
+    Ok(s.normal(foot.at, [Approach::Above; 2]).map(|n| {
+        let n = n.as_vec();
+        (if solid_front { -n } else { n }, s.point(foot.at))
+    }))
+}
+
+/// The cap of the convex blend of `e` at its plain end `v` in the tip of a gap that closes to
+/// nothing: the curved end face `end` touches a support there ([`gap_at`]; a round nose that
+/// touches the wall the edge runs along, scx issue 2833). The end face leaves the vertex along the
+/// edge, so its surface doesn't cross the blend beside the vertex and can't cut it. The material
+/// runs on past the vertex, and the cap square to the edge is its boundary. `None` where the end is
+/// no such tip or the cap is not proved ([`proved_by`], the module's docs): the cut by the end face,
+/// as before.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn gap_cap(
+    body: &Brep,
+    plan: &Plan,
+    (v, e): (VertexId, EdgeId),
+    (end, supports): (FaceId, [FaceId; 2]),
+    meter: &mut Meter<'_>,
+) -> Result<Option<Cap>, Halt> {
+    let curved = body
+        .face(end)
+        .is_some_and(|f| !matches!(f.surface(), Surface::Plane(_)));
+    if !curved || corner::bend_of(plan, e) != Some(Bend::Convex) {
+        return Ok(None);
+    }
+    let sides: Vec<EdgeId> = body.vertex(v).map_or_else(Vec::new, |x| {
+        x.edges()
+            .filter(|x| {
+                let on = |f: FaceId| x.fins().any(|g| g.face == f);
+                on(end) && supports.iter().any(|&s| on(s))
+            })
+            .map(scx_brep::Edge::id)
+            .collect()
+    });
+    let mut gap = false;
+    for side in sides {
+        gap |= gap_at(body, plan, (v, e), (end, side), meter)?;
+    }
+    if !gap {
+        return Ok(None);
+    }
+    let cap = corner::cap_by(body, plan, v, e, corner::Next::One, corner::CapOn::Gap);
+    Ok(match cap.filter(|cap| sections_straight(body, cap)) {
+        Some(cap) if proved_by(body, e, &cap, true, meter)? => Some(cap),
+        _ => None,
+    })
+}
+
 /// [`plain_end`], or that end with one support split along an edge that ends at the vertex, the
 /// face past it (its continuation) carrying the support on smoothly there and meeting the end
 /// face in its place (row `PF7373`): a block's end and a log's end disc in one plane, left two
@@ -2445,6 +2639,22 @@ fn class_along(
         return Ok((Ledge::Open(end), None));
     };
     let n = n.as_vec();
+    // a plane along the edge closes nothing: `F` touches a support there ([`gap_cap`])
+    if n.dot(out).abs() <= TOUCH
+        && gap_at(
+            body,
+            plan,
+            (v, e),
+            (end, junction),
+            &mut Meter { budget, stop },
+        )
+        .map_err(|h| match h {
+            Halt::Exhausted(x) => SurfaceError::Exhausted(x),
+            Halt::Stopped => SurfaceError::Stopped,
+        })?
+    {
+        return Ok((Ledge::Not, None));
+    }
     if carried
         && !(level
             && n.cross(out).length() <= corner::FLUSH
@@ -7675,6 +7885,94 @@ mod tests {
             None,
             0.0
         ));
+    }
+
+    /// A cone from the vertex meets the cap's plane in two lines from there, on the side its face is on. It
+    /// is clear where neither runs into the corner between the spokes, which lie at 0 degrees (x) and
+    /// 90 (z).
+    #[test]
+    fn a_cone_from_the_vertex_is_clear_where_its_lines_leave_the_corner() {
+        let t = tri();
+        // the cone's axis is its frame's z, or in the other sense the opposite; `degrees` below 0 has
+        // the face on the other side of the vertex
+        let cone = |axis: [f64; 3], degrees: f64, off: Vec3, sense: Sense| {
+            let axis = Vec3::from(Vec3::from(axis).normalized().expect("axis"));
+            let half = degrees.to_radians();
+            let at = t.o + off + axis * (1.0 / fmath::tan(half));
+            let x = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Z };
+            let frame = scx_num::frame::Frame::new(at, axis * sense.sign(), x).expect("frame");
+            let radius = scx_num::units::Length::from_mm(1.0);
+            Surface::Cone(scx_surface::Cone::new(frame, radius, half, sense).expect("cone"))
+        };
+        let near = Extent2d::from_bounds(0.0, -0.1, 1.0, 0.1);
+        let none = Vec3::new(0.0, 0.0, 0.0);
+        for (axis, degrees, clear) in [
+            // about x: lines at 30 and -30, or at 150 and 210
+            ([1.0, 0.0, 0.0], 30.0, false),
+            ([1.0, 0.0, 0.0], -30.0, true),
+            // about the corner's middle: both lines in it, along the spokes, and round it
+            ([1.0, 0.0, 1.0], 30.0, false),
+            ([1.0, 0.0, 1.0], -30.0, true),
+            ([1.0, 0.0, 1.0], 44.0, false),
+            ([1.0, 0.0, 1.0], 45.0, true),
+            ([1.0, 0.0, 1.0], 46.0, true),
+            // the one line in it, or the other: at 15 and -105, at 195 and 75
+            ([1.0, 0.0, -1.0], 60.0, false),
+            ([-1.0, 0.0, 1.0], 60.0, false),
+            ([1.0, 0.0, -1.0], 40.0, true),
+            // the plane is square to the axis, or passes the cone by
+            ([0.0, 1.0, 0.0], 30.0, true),
+            ([1.0, 2.0, 1.0], 30.0, true),
+            // leaning 54.7 degrees off the plane: a wider cone meets it in two lines about the middle
+            ([1.0, 2.0, 1.0], 56.0, false),
+            ([1.0, 2.0, 1.0], -56.0, true),
+            ([1.0, 2.0, 1.0], 80.0, true),
+            // the plane touches the cone along the one line at 45, or at -45
+            ([1.0, std::f64::consts::SQRT_2, 1.0], 45.0, false),
+            ([1.0, std::f64::consts::SQRT_2, -1.0], 45.0, true),
+        ] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let s = cone(axis, degrees, none, sense);
+                let told = t.clear_of(&s, near, 0.0);
+                assert_eq!(told, clear, "{axis:?} {degrees} {sense:?}");
+            }
+        }
+        // not proved where it is not told which side its face is on, or where the apex is not the vertex:
+        // the last one's lines run through the cap
+        let at =
+            |x: f64, z: f64| cone([1.0, 0.0, 0.0], -30.0, Vec3::new(x, 0.0, z), Sense::Forward);
+        assert!(!t.clear_of(&at(0.0, 0.0), None, 0.0));
+        for (x, z, clear) in [(-0.5e-6, 0.0, true), (-2e-6, 0.0, false), (1.0, 0.5, false)] {
+            assert_eq!(t.clear_of(&at(x, z), near, 0.0), clear, "{x} {z}");
+        }
+    }
+
+    /// A sphere is clear off the cap's plane, and where it touches the plane beside the cap. One that
+    /// cuts the plane by more than the tolerance is not proved clear: here its circle runs into the cap.
+    #[test]
+    fn a_sphere_is_clear_off_the_plane_or_where_it_touches_it_beside_the_cap() {
+        let t = tri();
+        let clear = |x: f64, y: f64, z: f64| {
+            let at = Point3::new(x, y, z);
+            let frame = scx_num::frame::Frame::new(at, Vec3::Z, Vec3::X).expect("frame");
+            let radius = scx_num::units::Length::from_mm(5.0);
+            let s = scx_surface::Sphere::new(frame, radius, Sense::Forward).expect("sphere");
+            t.clear_of(&Surface::Sphere(s), None, 0.0)
+        };
+        for side in [1.0, -1.0] {
+            assert!(clear(0.5, side * 9.0, 0.5) && clear(0.5, side * (5.0 + 2e-6), 0.5));
+            assert!(!clear(4.5, side * 3.0, 0.5));
+            assert!(!clear(-0.001, side * (5.0 - 2e-6), 0.5));
+            for near in [-0.5e-6, 0.0, 0.5e-6] {
+                let y = side * (5.0 + near);
+                assert!(!clear(0.5, y, 0.5), "in the cap, {near}");
+                assert!(
+                    clear(1.0, y, 0.0) && clear(1.0, y, 1.0),
+                    "on a side, {near}"
+                );
+                assert!(clear(-1.0, y, -1.0) && clear(3.0, y, 3.0), "beside, {near}");
+            }
+        }
     }
 
     #[test]

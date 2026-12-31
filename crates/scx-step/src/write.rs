@@ -44,7 +44,8 @@
 //! - **Scans.** [Point clouds](WriteOptions::with_scans) follow their part's
 //!   placements. Coordinates and normal directions stay local. Normals, colours and
 //!   intensities can travel together or separately in AP242 edition 2 or later.
-//!   An optional [scanner](Scanner) records the acquisition frame separately.
+//!   An optional [scanner](Scanner) records the acquisition frame separately. A scan may have
+//!   several of them, and several [clouds](Cloud).
 //! - **Composite parts.** [`write_composite`] takes the layers of the parts beside them: laminate
 //!   tables, plies, cores, materials and fibre directions ([`composite`]).
 //!
@@ -90,6 +91,7 @@ mod scan;
 mod style;
 mod sweep;
 mod topology;
+mod tree;
 mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,10 +132,11 @@ pub use mesh::{
 pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
 pub use primitive::PrimitiveCause;
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
-pub use scan::{Scan, ScanCause, ScanChannel, Scanner};
+pub use scan::{Cloud, Scan, ScanCause, ScanChannel, Scanner};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
 pub use sweep::{Sweep, SweepCause};
 pub use topology::{Layout, Piece, Uncut, layout, sheet};
+pub use tree::{Tree, TreeCause};
 pub use validation::Validation;
 pub use validation::items::ItemValidation;
 pub use validation::meshes::MeshValidation;
@@ -221,6 +224,9 @@ pub struct WriteOptions {
     /// Sweeps requested by part and body index ([`Self::with_sweep`]). Empty by default.
     /// If both maps name the same body the primitive takes precedence.
     pub sweeps: BTreeMap<(usize, usize), Sweep>,
+    /// Trees of operations and copies requested by part and body index ([`Self::with_tree`]).
+    /// Empty by default. One of the maps above that names the same body takes precedence.
+    pub trees: BTreeMap<(usize, usize), Tree>,
     /// Surface looks on individual paths from the root, in addition to the parts' own
     /// colours. An invalid or conflicting assignment follows [`Self::unwritable`].
     pub occurrence_styles: Vec<OccurrenceStyle>,
@@ -283,6 +289,7 @@ impl Default for WriteOptions {
             face_names: Vec::new(),
             primitives: BTreeMap::new(),
             sweeps: BTreeMap::new(),
+            trees: BTreeMap::new(),
             occurrence_styles: Vec::new(),
             meshes: Vec::new(),
             scans: Vec::new(),
@@ -307,20 +314,45 @@ impl WriteOptions {
     #[must_use]
     pub fn with_primitive(mut self, part: usize, body: usize, solid: Solid) -> Self {
         self.sweeps.remove(&(part, body));
+        self.trees.remove(&(part, body));
         self.primitives.insert((part, body), solid);
         self
     }
 
     /// Ask for one `EXTRUDED_FACE_SOLID` or `REVOLVED_FACE_SOLID` in the part's frame,
-    /// replacing any previous sweep or primitive request for this body. The writer resolves
+    /// replacing any previous request of the kind for this body. The writer resolves
     /// the profile in the source file and rebuilds the proposed records in mm and radians.
     /// Unless the entire boundary agrees and no other records need it, the ordinary body
     /// is written and [`Omitted::Sweep`] says why, even under [`OnUnwritable::Refuse`].
+    ///
+    /// The profile is written with its points in space, so where its plane is turned against the
+    /// part's axes they are rounded. Then the boundary agrees where all of it has the same topology and
+    /// each of the points that fix its curves and surfaces (the ends of a line, the corners of the square
+    /// about a circle, the poles of a spline) is no farther off than the last digits of the written
+    /// numbers can move that point. Between them it is off by no more than the greatest of these, which
+    /// can be more than the digits of a point there are worth. Nowhere is it off by more than the
+    /// document's resolution.
+    ///
     /// Use only with readers known to take swept faces.
     #[must_use]
     pub fn with_sweep(mut self, part: usize, body: usize, sweep: Sweep) -> Self {
         self.primitives.remove(&(part, body));
+        self.trees.remove(&(part, body));
         self.sweeps.insert((part, body), sweep);
+        self
+    }
+
+    /// Ask for the operations a body is made by as one `CSG_SOLID`, or for the copy it is as one
+    /// `SOLID_REPLICA`, in the part's frame, replacing any previous request of the kind for this
+    /// body. The writer writes each node of the tree in mm and radians and rebuilds the whole.
+    /// Unless the entire boundary agrees and no other records need it, the ordinary body is written
+    /// and [`Omitted::Tree`] says why, even under [`OnUnwritable::Refuse`]. The rebuild does all
+    /// operations again, on the budget of the body. Use only with readers known to take them.
+    #[must_use]
+    pub fn with_tree(mut self, part: usize, body: usize, tree: Tree) -> Self {
+        self.primitives.remove(&(part, body));
+        self.sweeps.remove(&(part, body));
+        self.trees.insert((part, body), tree);
         self
     }
 
@@ -381,8 +413,8 @@ impl WriteOptions {
     }
 
     /// Add `scans` and set the budget for all scans together to `max_points`.
-    /// Count one for each point and one for each normal, RGB triple and intensity.
-    /// For example, three points with normals and colours cost nine. A shared scan
+    /// Count one for each point and one for each normal, RGB triple and intensity, in every
+    /// cloud of a scan. For example, three points with normals and colours cost nine. A shared scan
     /// counts once, however many times its part is placed, also across split files.
     /// Edition 1 leaves each out with a report. It refuses the write in strict mode
     /// or if no other geometry would remain.
@@ -685,8 +717,8 @@ pub struct Written {
     pub mesh_validation: Vec<MeshValidation>,
     /// What was left out and which written records depart from schema rules, each with the
     /// index of its part and why. The user attributes of all parts come first, then the
-    /// primitive and sweep requests for no body there is. Then, for a part, its other requests
-    /// ([`Omitted::Primitive`], [`Omitted::Sweep`]), its scans and meshes ([`Omitted::Scan`], [`Omitted::Mesh`]),
+    /// primitive, sweep and tree requests for no body there is. Then, for a part, its other requests
+    /// ([`Omitted::Primitive`], [`Omitted::Sweep`], [`Omitted::Tree`]), its scans and meshes ([`Omitted::Scan`], [`Omitted::Mesh`]),
     /// then that none of its PMI is ([`Omitted::WholePmi`]), then each
     /// record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, the records in the file that do
@@ -757,6 +789,13 @@ pub enum Omitted {
         body: usize,
         /// Why the sweep could not replace the faces.
         cause: SweepCause,
+    },
+    /// A tree of operations or a copy left out of the file ([`WriteOptions::with_tree`]).
+    Tree {
+        /// Its index in the part.
+        body: usize,
+        /// Why it could not replace the faces.
+        cause: TreeCause,
     },
     /// A primitive that is not in the file ([`WriteOptions::with_primitive`]): the body is
     /// written by its faces.
@@ -837,7 +876,8 @@ pub enum Omitted {
     Unnamed(Unnamed),
     /// Layers of a composite part ([`write_composite`]) that do not write, or that the edition
     /// named for the file does not hold. A table left out takes with it the plies, materials and
-    /// rosettes that no table in the file has. A record of no one part has the root's index.
+    /// rosettes that no table in the file has. An instruction is listed separately for
+    /// each missing link. A record of no one part has the root's index.
     Composite {
         /// The record.
         record: composite::Record,
@@ -1365,9 +1405,11 @@ pub fn write(
 
 /// [`write`], with the layers `laminates` some of the parts are made of ([`composite`]). They
 /// need edition 4: by default the file is in that one, and one named before it is written
-/// without them, each table listed ([`Omitted::Composite`]). A table that would not read back as
-/// it is given is left out too, or refuses the file with [`OnUnwritable::Refuse`]. A part used
-/// as a layer is written, though nothing places it. How many layers one read follows
+/// without them, each table and instruction listed ([`Omitted::Composite`]). An instruction
+/// missing its ply or its place can be left out without losing the table. A table that
+/// would not read back as given is left out whole. Either omission refuses the file with
+/// [`OnUnwritable::Refuse`]. A part used as a layer is written, though nothing places it.
+/// How many layers one read follows
 /// ([`MAX_LINKS`](crate::composite::MAX_LINKS)) is the reader's own limit, for which no table is
 /// left out. With no layers this is [`write`].
 ///
@@ -1542,6 +1584,7 @@ fn instances(
     // before anything is asked of the parts.
     let mut laid = composite::Held::check(laminates, parts.len());
     let mut reach = laid.reached(laminates, parts, &placed)?;
+    laid.check_instructions(laminates);
     if laid.within(opts.edition) {
         reach = placed;
     }
@@ -1635,6 +1678,11 @@ fn instances(
                 cause: SweepCause::NotABody,
             },
         ))
+    })?;
+    omitted.extend(none);
+    let none: Vec<_> = primitive::gather(opts.trees.keys(), &stopped, |key @ &(part, body)| {
+        let cause = TreeCause::NotABody;
+        missing(key).then_some((part, Omitted::Tree { body, cause }))
     })?;
     omitted.extend(none);
     // The records and the edition before the first instance: the second states the protocol's
@@ -1819,7 +1867,7 @@ fn instances(
         .collect();
     // The bodies whose faces a name or a mesh stands on, gathered once for all the requests.
     let mut by_faces: BTreeSet<(usize, usize)> = BTreeSet::new();
-    if !opts.primitives.is_empty() || !opts.sweeps.is_empty() {
+    if !(opts.primitives.is_empty() && opts.sweeps.is_empty() && opts.trees.is_empty()) {
         let names = opts.face_names.iter().map(|n| (n.part, Some(n.body)));
         let meshes = opts.meshes.iter().map(|m| (m.part, m.body));
         by_faces = primitive::gather(names.chain(meshes), &|| cx.stop.is_set(), |(p, b)| {
@@ -1967,6 +2015,11 @@ fn instances(
                             || opts.item_validation.edges))
             };
             let sweep = opts.sweeps.get(&(pi, bi));
+            let tree = opts.trees.get(&(pi, bi));
+            if tree.is_some() && (sweep.is_some() || opts.primitives.contains_key(&(pi, bi))) {
+                let cause = TreeCause::AnotherRequested;
+                out.omitted.push((pi, Omitted::Tree { body: bi, cause }));
+            }
             let constructed = if let Some(solid) = opts.primitives.get(&(pi, bi)) {
                 if sweep.is_some() {
                     out.omitted.push((
@@ -1990,6 +2043,14 @@ fn instances(
                     Ok(id) => Some(id),
                     Err(cause) => {
                         out.omitted.push((pi, Omitted::Sweep { body: bi, cause }));
+                        None
+                    }
+                }
+            } else if let Some(request) = tree {
+                match tree::checked(&mut w, b, request, uncertainty, needs_boundary(), cx)? {
+                    Ok(id) => Some(id),
+                    Err(cause) => {
+                        out.omitted.push((pi, Omitted::Tree { body: bi, cause }));
                         None
                     }
                 }
@@ -2643,7 +2704,10 @@ fn instances(
         Element::Net { at } => !nets.holds(at),
         // A check is asked for only where the record is in the file. An identifier that is left
         // out asked for no edition, or for one the file is not in.
-        Element::Check { .. } | Element::Id { .. } | Element::Scan { .. } => false,
+        Element::Check { .. }
+        | Element::Id { .. }
+        | Element::Scan { .. }
+        | Element::Instruction { .. } => false,
     });
     Ok((out, w))
 }

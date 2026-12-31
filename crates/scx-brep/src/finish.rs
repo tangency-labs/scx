@@ -435,7 +435,8 @@ pub enum GeometryCause {
         /// The bound: the edge's reach plus the vertex's.
         allowed: Length,
     },
-    /// An edge no longer than its own accuracy (the pin's Edge 7).
+    /// An edge shorter than the resolution, or than what it records of itself where that is more (the pin's
+    /// Edge 7).
     EdgeTooShort {
         /// The edge.
         edge: EdgeId,

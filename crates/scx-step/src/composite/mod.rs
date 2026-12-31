@@ -5,8 +5,9 @@
 //! 3.1.3; ISO 10303-242 edition 4, whose entities are also in edition 3). [`read`] takes them
 //! from the parsed [`Exchange`](scx_p21::Exchange), [`validation`] compares the counts and sums
 //! the file states, and [`crate::write::write_composite`] writes the same data. Nothing is draped
-//! or calculated from them. Edition 4 no-splice areas are read only. See [`NoSpliceArea`]
-//! for the shape links that identify a ply and locate the area (section 4.3, figure 34).
+//! or calculated from them. For the instructions of edition 4 for a region of a ply, such as a
+//! no-splice area, a guide curve or a strategy point, see [`Instruction`] and
+//! [`crate::write::composite::Instruction`] (section 4).
 //!
 //! A table is a `PLY_LAMINATE_TABLE`, `COMPOSITE_ASSEMBLY_TABLE`, `THICKNESS_LAMINATE_TABLE` or
 //! `PERCENTAGE_LAMINATE_TABLE`, a kind of product definition that the part is made from
@@ -33,6 +34,7 @@
 //! is meant, neither is taken, and that is in the list too.
 
 mod graph;
+mod instruction;
 mod orientation;
 mod parts;
 mod read;
@@ -48,9 +50,11 @@ use scx_num::vector3d::Vec3;
 use scx_p21::P21Error;
 
 pub(crate) use graph::no_material;
+pub(crate) use instruction::SPECIFICATION;
+pub use instruction::{InstructionKind, Region};
 pub use orientation::{Basis, Orientation, OrientationKind, Rosette};
 pub(crate) use parts::{consumed, layer_representations, without_layers};
-pub use read::{AreaLocation, NoSpliceArea, read};
+pub use read::{Document, DocumentLink, Instruction, InstructionLocation, Located, read};
 pub(crate) use shape::Consumed;
 pub use shape::{BaseSurface, Outline, Segment, Shape, ShapeKind};
 
@@ -70,8 +74,10 @@ pub struct Composites {
     /// Every ply, core and nested laminate the tables name, once each however often it is used:
     /// a [`Sequence`] names them by index.
     pub plies: Vec<Ply>,
-    /// The file's no-splice areas, including those with broken references, in entity order.
-    pub no_splice_areas: Vec<NoSpliceArea>,
+    /// The file's instructions for a region of a ply, including those with broken references, in
+    /// entity order. A kind that is not read is in `unread` with its name
+    /// ([`UnreadKind::Instruction`]).
+    pub instructions: Vec<Instruction>,
     /// The basis directions the ply angles are measured from, once each.
     pub rosettes: Vec<Rosette>,
     /// The stock materials the plies are made from, once each.
@@ -316,12 +322,22 @@ pub struct Unread {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum UnreadKind {
-    /// A no-splice area's target does not identify a single ply in the laminate.
-    NoSplicePly,
-    /// The location of a no-splice area does not give one readable outline.
-    NoSpliceOutline,
-    /// The location of a no-splice area does not give one readable spatial frame.
-    NoSpliceFrame,
+    /// An instruction for a region of a ply, or what specifies one, that is not read (its entity
+    /// name): a kind with more to say than [`InstructionKind`] holds, one of two kinds at once, or
+    /// a specification that no instruction names.
+    Instruction(&'static str),
+    /// An instruction's target does not identify a single ply in the laminate.
+    InstructionPly,
+    /// The location of an area does not give one readable outline, or that of a line one readable
+    /// curve. [`Instruction::located`] says whether a location is given at all.
+    InstructionOutline,
+    /// The location of an area does not give one readable spatial frame.
+    InstructionFrame,
+    /// The location of a point instruction does not give one readable point.
+    InstructionPoint,
+    /// A relationship of an instruction leads to no definition, or to a document without its
+    /// records.
+    InstructionDocument,
     /// A table under its name before the second edition of AP209 (the practice's table 1).
     OldTable(&'static str),
     /// A `SMEARED_MATERIAL_DEFINITION`: a zone's layers as one material.
@@ -398,9 +414,12 @@ impl UnreadKind {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::OldTable(_) => "composite_old_table",
-            Self::NoSplicePly => "composite_no_splice_ply",
-            Self::NoSpliceOutline => "composite_no_splice_outline",
-            Self::NoSpliceFrame => "composite_no_splice_frame",
+            Self::Instruction(_) => "composite_instruction",
+            Self::InstructionPly => "composite_instruction_ply",
+            Self::InstructionOutline => "composite_instruction_outline",
+            Self::InstructionFrame => "composite_instruction_frame",
+            Self::InstructionPoint => "composite_instruction_point",
+            Self::InstructionDocument => "composite_instruction_document",
             Self::Smeared => "composite_smeared",
             Self::PointArray => "composite_point_array",
             Self::UserDefined => "composite_user_defined",
@@ -433,7 +452,7 @@ impl Composites {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.tables.is_empty()
-            && self.no_splice_areas.is_empty()
+            && self.instructions.is_empty()
             && self.faults.is_empty()
             && self.unread.is_empty()
     }

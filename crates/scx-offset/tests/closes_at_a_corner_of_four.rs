@@ -7,7 +7,7 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
-use scx_check::{Class, Scope, Undecided};
+use scx_check::{Class, Scope};
 use scx_local::Motion;
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
@@ -653,9 +653,9 @@ fn passed_after([c, h]: [f64; 2], wide: [f64; 2], picks: &[&[usize]], shorts: &[
 /// the one over the slope: 0.78 of the way.
 ///
 /// The width decides whether the end stays (D190), not the way: 1e-5 of way leaves 7.8e-6, so the end goes, and the
-/// report says so; exactly 1e-5, 1.02e-5 and 1.1e-5 of width stay. Up to exactly 1e-5 the winding joins planes and
-/// corners that near, and from 1.2e-5 of way to that width it refuses what that leaves: nothing is dropped unsaid.
-/// At exactly 1e-5 the full check cannot tell the width from its own allowance along the end's edges (`EdgeAlongChain`), and finds nothing else. The volume, with
+/// report says so; 1e-5, 1.02e-5 and 1.1e-5 of width stay (exactly 1e-5 since PF10945). Under that the winding joins
+/// planes and corners that near, and from 1.2e-5 of way, 9.4e-6 of width, it refuses what that leaves: nothing is
+/// dropped unsaid. The volume, with
 /// `w = sqrt(2) d` and by layers across x, is
 /// `20 * 20 * 17 - 20 * 0.5 * 0.3 / 2 + 0.6 w^3 / 6`.
 #[test]
@@ -695,11 +695,7 @@ fn an_end_goes_by_the_width_that_is_left_of_it() {
             let made = made.unwrap_or_else(|e| panic!("{way}: {e}"));
             with_cx(Proofs::Prove, |cx| {
                 let check = scx_check::check(&made.body, cx, Scope::Full).unwrap();
-                let at_limit = way.to_bits() == (1e-5 / share).to_bits();
-                let limit = |u: &Undecided| matches!(u, Undecided::EdgeAlongChain { .. });
-                let clean = check.is_clean()
-                    || (at_limit && check.list.is_empty() && check.undecided.iter().all(limit));
-                assert!(clean, "{way}: {check:?}");
+                assert!(check.is_clean(), "{way}: {check:?}");
             });
             let w = 2.0_f64.sqrt() * way;
             let want = 6800.0 - 1.5 + 0.1 * w * w * w;

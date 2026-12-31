@@ -257,6 +257,7 @@ mod tests {
             curveless: None,
             owed: Vec::new(),
             reader: Reader::new(ex, context.units),
+            locals: crate::geom::refined::Locals::default(),
             asm: Assembler::new(
                 &doc,
                 body.kind,

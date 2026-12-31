@@ -25,7 +25,7 @@
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, PlanError, Size, TraceError, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Origin};
@@ -1234,13 +1234,13 @@ fn two_rounds_meet_however_near_the_two_seams_are() {
     }
 }
 
-/// The first of them moved 268 km up its axis, square to the rims: that takes nothing off how far apart
+/// The first of them moved 100 km up its axis, square to the rims: that takes nothing off how far apart
 /// the feet are along them, so the same spacings are one vertex or two as at the origin. An allowance
 /// for rounding that went by the height took feet 9.5e-6 apart for two there, and the edge between
 /// them, shorter than the resolution, was refused.
 #[test]
 fn how_near_the_two_seams_are_is_told_far_up_the_axis_too() {
-    let up = 268_435_456.;
+    let up = 1e8;
     let want = 1920. * PI - off_rim(10., 1., 1., true) - off_rim(14., -1., 3., false);
     for gap in [0., 9.5e-6, 1.1e-5, 1.5e-5] {
         for gap in [gap, -gap] {
@@ -1259,6 +1259,37 @@ fn how_near_the_two_seams_are_is_told_far_up_the_axis_too() {
     }
 }
 
+/// The same ring 268 km up is refused by name; it was built before PF12016. The round's rail runs along the
+/// ring's other rim, and that it is held there all along is proved on the places as they are stored: the
+/// proof's allowance for their rounding goes by the height and takes up the resolution somewhere
+/// between 140 km, where it still builds, and 268 km. To prove it, the two curves would have to be read from a place near them.
+#[test]
+fn a_full_width_round_268_km_up_is_refused_by_name() {
+    let up = 268_435_456.;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let body = blended(
+            &bored_boss(1., 0., up),
+            up + 20.,
+            1.,
+            10.,
+            (1., true),
+            proofs,
+        )
+        .unwrap();
+        let e = blended(&body, up + 20., 1., 14., (3., false), proofs).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::RegionUnproved { .. },
+                    ..
+                })
+            ),
+            "{proofs:?}: {e:?}"
+        );
+    }
+}
+
 /// Reviews 1387S and 1392R: feet the resolution apart, and a rounding less or more. Two feet are two only
 /// where the vertices and the edge between them are stored farther apart than the resolution for certain:
 /// a body with two vertices nearer than that was built far up the axis, where the check found them. A pair
@@ -1267,7 +1298,7 @@ fn how_near_the_two_seams_are_is_told_far_up_the_axis_too() {
 #[test]
 fn feet_the_resolution_apart_are_refused_by_name() {
     let want = 1920. * PI - off_rim(10., 1., 1., true) - off_rim(14., -1., 3., false);
-    for up in [0., 268_435_456.] {
+    for up in [0., 1e8] {
         for gap in [9.5e-6, 1e-5 - 1e-14, 1e-5, 1e-5 + 1e-14, 1.1e-5] {
             for gap in [gap, -gap] {
                 for proofs in [Proofs::Prove, Proofs::Sample] {

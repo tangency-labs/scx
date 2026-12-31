@@ -159,9 +159,10 @@ pub enum ReadCause {
     ///
     /// [`Blend::new`]: scx_surface::blend::Blend::new
     Blend(Box<BlendError>),
-    /// A blend's section as read does not build: [`Rho::new`]'s cause.
+    /// A blend's section as read does not build: [`Rho::new`]'s or [`LeadIn::new`]'s cause.
     ///
     /// [`Rho::new`]: scx_surface::blend::Rho::new
+    /// [`LeadIn::new`]: scx_surface::blend::LeadIn::new
     Section(Box<SectionError>),
     /// A blend's size law as read does not build: [`Law::new`]'s cause.
     ///
@@ -469,7 +470,8 @@ pub enum WriteCause {
     /// A rational NURBS value whose homogeneous points are neither each point times its
     /// weight, rounded, nor whose points each homogeneous point over its weight, rounded:
     /// neither record form rebuilds it to the bit.
-    /// [`ErrorKind::Defect`]: no constructor or edit builds one.
+    /// [`ErrorKind::Defect`]: an edit that maps both as stored can leave one
+    /// ([`NurbsCurve::scaled`](scx_nurbs::NurbsCurve::scaled)), but no body should hold it.
     MixedRational {
         /// The record ([`Tag::RECORD`](crate::Tag::RECORD) of its kind).
         record: &'static str,

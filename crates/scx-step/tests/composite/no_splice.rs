@@ -5,7 +5,7 @@ use scx_p21::P21Error;
 use scx_p21::error::EntityCause;
 use scx_p21::part42::geom::Curve;
 use scx_step::ImportWarning;
-use scx_step::composite::{Composites, UnreadKind};
+use scx_step::composite::{Composites, Instruction, InstructionKind, UnreadKind};
 
 use super::file::File;
 
@@ -93,6 +93,12 @@ fn remove(f: &mut File, id: u64) {
         .collect();
 }
 
+fn areas(c: &Composites) -> Vec<&Instruction> {
+    let all = c.instructions.iter();
+    all.filter(|i| i.kind == InstructionKind::NoSpliceArea)
+        .collect()
+}
+
 fn missing(c: &Composites, id: u64, what: UnreadKind) -> bool {
     c.unread.iter().any(|u| u.entity == id && u.what == what)
 }
@@ -103,8 +109,8 @@ fn the_areas_own_outline_and_frame_and_the_exact_ply() {
         let f = sample(complex);
         let c = f.file.composites();
         assert_eq!(c.tables[0].thickness, Some(0.25));
-        assert_eq!(c.no_splice_areas.len(), 1);
-        let a = &c.no_splice_areas[0];
+        assert_eq!(areas(&c).len(), 1);
+        let a = areas(&c)[0];
         assert_eq!(a.entity, f.area);
         assert_eq!(a.targets, [f.target]);
         assert_eq!(a.definitions, [f.q]);
@@ -147,15 +153,15 @@ fn each_broken_link_is_reported_without_losing_the_other_two_or_the_ids() {
         }
         let c = f.file.composites();
         assert!(c.plies.iter().any(|p| p.definition == f.p));
-        let a = &c.no_splice_areas[0];
+        let a = areas(&c)[0];
         assert_eq!(a.definitions, [f.q]);
         assert_eq!(a.locations[0].items, [f.frame, f.outline]);
         assert_eq!(a.ply.is_none(), ply);
         assert_eq!(a.outline.is_none(), outline);
         assert_eq!(a.frame.is_none(), frame);
-        assert_eq!(missing(&c, f.area, UnreadKind::NoSplicePly), ply);
-        assert_eq!(missing(&c, f.area, UnreadKind::NoSpliceOutline), outline);
-        assert_eq!(missing(&c, f.area, UnreadKind::NoSpliceFrame), frame);
+        assert_eq!(missing(&c, f.area, UnreadKind::InstructionPly), ply);
+        assert_eq!(missing(&c, f.area, UnreadKind::InstructionOutline), outline);
+        assert_eq!(missing(&c, f.area, UnreadKind::InstructionFrame), frame);
     }
 }
 
@@ -169,10 +175,10 @@ fn shared_geometry_stays_ambiguous_even_if_one_definition_is_gone() {
             remove(&mut f.file, f.q);
         }
         let c = f.file.composites();
-        let a = &c.no_splice_areas[0];
+        let a = areas(&c)[0];
         assert_eq!(a.definitions, [f.p, f.q]);
         assert!(a.ply.is_none());
-        assert!(missing(&c, f.area, UnreadKind::NoSplicePly));
+        assert!(missing(&c, f.area, UnreadKind::InstructionPly));
         assert!(a.outline.is_some() && a.frame.is_some());
     }
 }
@@ -195,10 +201,10 @@ fn a_general_property_and_a_product_relationship_do_not_select_a_ply() {
         f.area, f.p
     ));
     let c = f.file.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert!(a.targets.is_empty() && a.definitions.is_empty());
     assert!(a.ply.is_none());
-    assert!(missing(&c, f.area, UnreadKind::NoSplicePly));
+    assert!(missing(&c, f.area, UnreadKind::InstructionPly));
     assert!(a.outline.is_some() && a.frame.is_some());
 }
 
@@ -209,7 +215,7 @@ fn an_empty_shape_does_not_separate_the_target_from_the_location() {
         .file
         .add(format!("PRODUCT_DEFINITION_SHAPE('','',#{})", f.area));
     let c = f.file.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
     assert_eq!(a.outline.as_ref().unwrap().entity, f.outline);
     assert_eq!(a.frame.unwrap().0, f.frame);
@@ -219,12 +225,12 @@ fn an_empty_shape_does_not_separate_the_target_from_the_location() {
     let link = |shape| format!("SHAPE_DEFINITION_REPRESENTATION(#{shape},#{})", f.target);
     f.file.text = f.file.text.replace(&link(f.shape), &link(other));
     let c = f.file.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
     assert_eq!(a.locations[0].items, [f.frame, f.outline]);
     assert!(a.outline.is_none() && a.frame.is_none());
-    assert!(missing(&c, f.area, UnreadKind::NoSpliceOutline));
-    assert!(missing(&c, f.area, UnreadKind::NoSpliceFrame));
+    assert!(missing(&c, f.area, UnreadKind::InstructionOutline));
+    assert!(missing(&c, f.area, UnreadKind::InstructionFrame));
 }
 
 #[test]
@@ -235,7 +241,7 @@ fn repeated_links_to_one_target_still_identify_the_ply() {
         f.shape, f.target
     ));
     let c = f.file.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert_eq!(a.targets, [f.target]);
     assert_eq!(a.definitions, [f.q]);
     assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
@@ -250,11 +256,11 @@ fn repeated_links_to_one_target_still_identify_the_ply() {
         f.shape
     ));
     let c = f.file.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert_eq!(a.targets, [f.target, other]);
     assert_eq!(a.definitions, [f.q]);
     assert!(a.ply.is_none());
-    assert!(missing(&c, f.area, UnreadKind::NoSplicePly));
+    assert!(missing(&c, f.area, UnreadKind::InstructionPly));
     assert!(a.outline.is_some() && a.frame.is_some());
 }
 
@@ -272,7 +278,7 @@ fn repeated_links_to_the_same_location_keep_the_outline_and_frame() {
         ));
     }
     let c = f.file.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert_eq!(a.locations.len(), 1);
     assert_eq!(a.locations[0].aspect, f.aspect);
     assert_eq!(a.locations[0].representation, f.location);
@@ -285,7 +291,7 @@ fn repeated_links_to_the_same_location_keep_the_outline_and_frame() {
     // Even the same target on a second shape makes the location ambiguous.
     f.file.shape(f.area, f.target);
     let c = f.file.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert_eq!(a.targets, [f.target]);
     assert_eq!(a.locations.len(), 1);
     assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
@@ -316,7 +322,7 @@ fn changing_either_end_of_a_location_link_makes_it_ambiguous() {
             f.property, f.location
         ));
         let c = f.file.composites();
-        let a = &c.no_splice_areas[0];
+        let a = areas(&c)[0];
         let links: Vec<_> = a
             .locations
             .iter()
@@ -325,8 +331,8 @@ fn changing_either_end_of_a_location_link_makes_it_ambiguous() {
         assert_eq!(links, [(f.aspect, f.location), (aspect, rep)]);
         assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
         assert!(a.outline.is_none() && a.frame.is_none());
-        assert!(missing(&c, f.area, UnreadKind::NoSpliceOutline));
-        assert!(missing(&c, f.area, UnreadKind::NoSpliceFrame));
+        assert!(missing(&c, f.area, UnreadKind::InstructionOutline));
+        assert!(missing(&c, f.area, UnreadKind::InstructionFrame));
     }
 }
 
@@ -338,7 +344,7 @@ fn a_missing_extra_item_is_reported_even_when_all_three_roles_read() {
         &format!("(#{},#999999,#{})", f.frame, f.outline),
     );
     let c = f.file.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert_eq!(a.locations[0].items, [f.frame, 999_999, f.outline]);
     assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
     assert_eq!(a.outline.as_ref().unwrap().entity, f.outline);
@@ -350,7 +356,7 @@ fn a_missing_extra_item_is_reported_even_when_all_three_roles_read() {
     // Two aspects leave the location ambiguous, but the missing item is still known.
     f.file.aspect(f.area, "", f.location);
     let c = f.file.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert_eq!(a.locations.len(), 2);
     assert!(a.outline.is_none() && a.frame.is_none());
     assert!(missing(&c, 999_999, why));
@@ -367,12 +373,12 @@ fn a_second_frame_leaves_the_curve_and_ply_alone() {
         &format!("(#{},#{other},#{})", f.outline, f.frame),
     );
     let c = f.file.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert_eq!(a.locations[0].items, [f.outline, other, f.frame]);
     assert_eq!(a.outline.as_ref().unwrap().entity, f.outline);
     assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
     assert!(a.frame.is_none());
-    assert!(missing(&c, f.area, UnreadKind::NoSpliceFrame));
+    assert!(missing(&c, f.area, UnreadKind::InstructionFrame));
 }
 
 #[test]
@@ -381,7 +387,7 @@ fn broken_representation_links_keep_their_ids() {
     remove(&mut f.file, f.target);
     remove(&mut f.file, f.location);
     let c = f.file.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert_eq!(a.targets, [f.target]);
     assert_eq!(a.definitions, [f.q]);
     assert_eq!(a.locations[0].representation, f.location);
@@ -401,14 +407,14 @@ fn an_orphan_area_keeps_its_broken_target_and_has_no_spatial_frame_from_the_cont
     let id = f.definition("NO_SPLICE_AREA", "a", "", formation);
     f.shape(id, 999999);
     let c = f.composites();
-    let a = &c.no_splice_areas[0];
+    let a = areas(&c)[0];
     assert_eq!(a.targets, [999999]);
     assert!(a.locations.is_empty());
     let why = UnreadKind::Malformed(Box::new(P21Error::entity(999_999, EntityCause::Missing)));
     assert!(missing(&c, 999_999, why));
-    assert!(missing(&c, id, UnreadKind::NoSplicePly));
-    assert!(missing(&c, id, UnreadKind::NoSpliceOutline));
-    assert!(missing(&c, id, UnreadKind::NoSpliceFrame));
+    assert!(missing(&c, id, UnreadKind::InstructionPly));
+    assert!(missing(&c, id, UnreadKind::InstructionOutline));
+    assert!(missing(&c, id, UnreadKind::InstructionFrame));
 }
 
 /// Another instruction for the same ply gives the ply's shape as its own, as the area does.
@@ -426,8 +432,8 @@ fn another_instruction_for_the_ply_is_no_second_ply() {
             f.file.shape(id, f.target);
         }
         let c = f.file.composites();
-        assert_eq!(c.no_splice_areas.len(), 2);
-        for a in &c.no_splice_areas {
+        assert_eq!(areas(&c).len(), 2);
+        for a in areas(&c) {
             assert_eq!(a.definitions, [f.q]);
             assert_eq!(c.plies[a.ply.unwrap()].definition, f.q);
         }
@@ -435,8 +441,8 @@ fn another_instruction_for_the_ply_is_no_second_ply() {
         let other = f.file.definition("PRODUCT_DEFINITION", "e", "", formation);
         f.file.shape(other, f.target);
         let c = f.file.composites();
-        assert_eq!(c.no_splice_areas[0].definitions, [f.q, other]);
-        assert!(c.no_splice_areas.iter().all(|a| a.ply.is_none()));
+        assert_eq!(areas(&c)[0].definitions, [f.q, other]);
+        assert!(areas(&c).iter().all(|a| a.ply.is_none()));
     }
 }
 

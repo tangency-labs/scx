@@ -44,9 +44,9 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
-    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, Measure,
-    NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SeamVertex, Section,
-    Side, Size, SmoothOrder, SpanClaim, Spine, Support, Undecided,
+    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, LeadIn, Measure,
+    NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SavedFullness,
+    SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, Spine, Support, Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface, SurfaceError};
 
@@ -163,10 +163,17 @@ tags! {
 }
 
 tags! {
-    /// A [`Fullness`] on the wire.
+    /// A [`Fullness`] on the wire. One tag means one section whatever the version, and in a record
+    /// without a header.
     pub(crate) enum FullnessTag: "fullness" {
+        // as scx up to 0.6.0 defined them ([`SavedFullness`]), in every version
         EqualArea = 0, "equal_area";
         Unimodal = 1, "unimodal";
+        // the lead-in's length follows (format version 39)
+        LeadIn = 2, "lead_in";
+        // held in between their supports (format version 40)
+        EqualAreaHeld = 3, "equal_area_held";
+        UnimodalHeld = 4, "unimodal_held";
     }
 }
 
@@ -236,6 +243,17 @@ impl SideTag {
             | Self::BackLeadsSided
             | Self::FrontLeadsSidedStanding
             | Self::BackLeadsSidedStanding => Written::since(34),
+        }
+    }
+}
+
+impl FullnessTag {
+    /// The versions that wrote this tag.
+    const fn written(self) -> Written {
+        match self {
+            Self::EqualArea | Self::Unimodal => Written::ANY,
+            Self::LeadIn => Written::since(39),
+            Self::EqualAreaHeld | Self::UnimodalHeld => Written::since(40),
         }
     }
 }
@@ -868,7 +886,8 @@ fn take_law<R: Source>(r: &mut R, round: LawRound) -> Result<Law, ReadError> {
         .map_err(|e| ReadError::new(at, ReadCause::Law(Box::new(e))))
 }
 
-/// The section's tag, then a Gⁿ section's order and fullness or a conic's `rho`.
+/// The section's tag, then a Gⁿ section's order and fullness (a lead-in's with its length) or a
+/// conic's `rho`.
 impl Record for Section {
     fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError> {
         match *self {
@@ -888,8 +907,14 @@ impl Record for Section {
                     SmoothOrder::G4 => OrderTag::G4,
                 });
                 match fullness {
-                    Fullness::EqualArea => w.tag(FullnessTag::EqualArea),
-                    Fullness::Unimodal => w.tag(FullnessTag::Unimodal),
+                    Fullness::EqualArea => w.tag(FullnessTag::EqualAreaHeld),
+                    Fullness::Unimodal => w.tag(FullnessTag::UnimodalHeld),
+                    Fullness::Saved(SavedFullness::EqualArea) => w.tag(FullnessTag::EqualArea),
+                    Fullness::Saved(SavedFullness::Unimodal) => w.tag(FullnessTag::Unimodal),
+                    Fullness::LeadIn(l) => {
+                        w.tag(FullnessTag::LeadIn);
+                        w.f64(l.get())?;
+                    }
                     #[allow(unreachable_patterns)]
                     _ => return Err(no_record(w, "fullness")),
                 }
@@ -905,31 +930,50 @@ impl Record for Section {
     }
 
     fn take<R: Source>(r: &mut R) -> Result<Self, ReadError> {
-        let kind: SectionTag = r.tag()?;
-        Ok(match kind {
-            SectionTag::Chord => Self::Chord,
-            SectionTag::Circle => Self::Circle,
-            SectionTag::Smooth => {
-                let order = match r.tag()? {
-                    OrderTag::G2 => SmoothOrder::G2,
-                    OrderTag::G3 => SmoothOrder::G3,
-                    OrderTag::G4 => SmoothOrder::G4,
-                };
-                let fullness = match r.tag()? {
-                    FullnessTag::EqualArea => Fullness::EqualArea,
-                    FullnessTag::Unimodal => Fullness::Unimodal,
-                };
-                Self::Smooth { order, fullness }
-            }
-            SectionTag::Conic => {
-                let at = r.at();
-                let rho = r.f64()?;
-                Rho::new(rho)
-                    .map(Self::Conic)
-                    .map_err(|e| ReadError::new(at, ReadCause::Section(Box::new(e))))?
-            }
-        })
+        take_section(r, Written::ANY)
     }
+}
+
+/// A [`Section`] of a blend whose supports the versions `supports` wrote. A fullness the header's
+/// version did not write is refused ([`ReadCause::BadTag`]), and one no version wrote beside those
+/// supports too ([`one_writer`]).
+fn take_section<R: Source>(r: &mut R, supports: Written) -> Result<Section, ReadError> {
+    let kind: SectionTag = r.tag()?;
+    Ok(match kind {
+        SectionTag::Chord => Section::Chord,
+        SectionTag::Circle => Section::Circle,
+        SectionTag::Smooth => {
+            let order = match r.tag()? {
+                OrderTag::G2 => SmoothOrder::G2,
+                OrderTag::G3 => SmoothOrder::G3,
+                OrderTag::G4 => SmoothOrder::G4,
+            };
+            let at = r.at();
+            let tag: FullnessTag = r.tag()?;
+            let written = tag.written().check(r, tag, at)?;
+            one_writer(supports, written, FullnessTag::RECORD, at)?;
+            let fullness = match tag {
+                FullnessTag::EqualArea => Fullness::Saved(SavedFullness::EqualArea),
+                FullnessTag::Unimodal => Fullness::Saved(SavedFullness::Unimodal),
+                FullnessTag::EqualAreaHeld => Fullness::EqualArea,
+                FullnessTag::UnimodalHeld => Fullness::Unimodal,
+                FullnessTag::LeadIn => {
+                    let at = r.at();
+                    LeadIn::new(r.f64()?)
+                        .map(Fullness::LeadIn)
+                        .map_err(|e| ReadError::new(at, ReadCause::Section(Box::new(e))))?
+                }
+            };
+            Section::Smooth { order, fullness }
+        }
+        SectionTag::Conic => {
+            let at = r.at();
+            let rho = r.f64()?;
+            Rho::new(rho)
+                .map(Section::Conic)
+                .map_err(|e| ReadError::new(at, ReadCause::Section(Box::new(e))))?
+        }
+    })
 }
 
 /// The two supports, the spine, the size and the section; read back through
@@ -962,7 +1006,7 @@ fn take_blend<R: Source>(r: &mut R) -> Result<(Blend, Option<usize>), ReadError>
     let spine = Curve::take(r)?;
     let at = r.at();
     let (size, narrows) = take_size(r, supports)?;
-    let section = Section::take(r)?;
+    let section = take_section(r, supports)?;
     Blend::new([a.support, b.support], spine, size, section)
         .map(|blend| (blend.narrowing_to(narrows), unsided))
         .map_err(|e| ReadError::new(at, ReadCause::Blend(Box::new(e))))

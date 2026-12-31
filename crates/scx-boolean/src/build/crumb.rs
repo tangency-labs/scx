@@ -129,11 +129,26 @@ fn short_edges(
         Some(a != b && p.distance(q) <= 3.0 * own + off)
     };
     let mut out = BTreeSet::new();
+    let mut at = None;
     for e in draft.edges() {
         stop.check()?;
         if near(&e) == Some(true) {
             budget.charge(1)?;
-            if draft.edge_short(e.id(), &doc).is_some() {
+            // No rounding makes the bar longer than at the origin: an edge past it there is long enough.
+            // perf: so the pass over the vertices is for a body with an edge about the resolution long.
+            if draft.edge_short(e.id(), &doc, [0.0; 3]).is_none() {
+                continue;
+            }
+            let at = if let Some(at) = at {
+                at
+            } else {
+                *at.insert(draft.farthest_vertex(|n| {
+                    stop.check()?;
+                    // one by one: a budget that ends here is not left far past its limit for places not read
+                    (0..n).try_for_each(|_| budget.charge(1).map_err(BooleanError::from))
+                })?)
+            };
+            if draft.edge_short(e.id(), &doc, at).is_some() {
                 out.insert(e.id());
             }
         }
@@ -739,11 +754,19 @@ mod tests {
         assert_eq!((gone, made.unwrap().faces().count()), (0, 7));
     }
 
-    /// A slab as thick as the resolution (`PF1574`) is refused as before, and so is one with a corner of
+    /// A slab as thick as the resolution is a body (PF10945).
+    #[test]
+    fn a_slab_as_thick_as_the_resolution_is_kept() {
+        let slab = block(&Frame::WORLD, [0.0; 3], [20.0, 20.0, 1e-5]);
+        let (gone, said, made) = closed(&slab);
+        assert_eq!((gone, said, made.unwrap().faces().count()), (0, 0, 6));
+    }
+
+    /// A slab thinner than the resolution (`PF1574`) is refused as before, and so is one with a corner of
     /// it cut off, though that cut is a crumb: its walls would keep two edges.
     #[test]
-    fn a_slab_as_thin_as_the_resolution_stays_refused() {
-        let slab = block(&Frame::WORLD, [0.0; 3], [20.0, 20.0, 1e-5]);
+    fn a_slab_thinner_than_the_resolution_stays_refused() {
+        let slab = block(&Frame::WORLD, [0.0; 3], [20.0, 20.0, 9.9e-6]);
         let s = 6e-6;
         let cornered = cut(&slab, [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, s, 1.0]]);
         for (b, faces) in [(slab, 6), (cornered, 7)] {

@@ -17,7 +17,7 @@
 //! | `bridge::Frame` | [`scx_make::SectionFrame`] |
 //! | `bridge::frames`, `frames_across`, `frames_on`, `Support`, `shape` | [`scx_make::section_frames`] (`Leave::Along`), [`scx_make::section_frames_across`] (`Leave::Across`), both read along a chain with corners by [`scx_make::ChainLine`], and [`scx_make::section_frames_outward`] (duplicate: the frame reading exists in `MK12b`) |
 //! | `bridge::chain`, `ChainLine` stations | the caller's `EdgeId` chain, [`scx_make::section_frames`] stations (the pin picked edges by points: app level) |
-//! | `bridge::pair_with` | `cuts` and `least_start` (private): the pin's rule for the way round and the start, moved between the stations; corners pair in order, which the pin does not see |
+//! | `bridge::pair_with` | [`scx_make::rings_run_against`] and [`scx_make::ChainLine::nearest_start`]: the pin's rule for the way round and the start, moved between the stations; corners pair in order (`cuts`, private), which the pin does not see |
 //! | `bridge::support_faces` (a face per edge) | [`scx_make::ChainLine::new`]: one face bounding every chain edge where it holds enough of the direction, else a face per edge |
 //! | `bridge::blend_between` | [`blend_between`] (a face a run between corners, where the pin's one face strays from the edges beside them) and [`stitch_blend`] |
 //! | `bridge::bridge_round` (closed) | [`scx_make::section_blend_closed`]: the periodic cubic along closed chains (#3458) |
@@ -43,9 +43,9 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::plane_of::plane_of;
 use scx_curve::{Curve, CurveError, Meeting};
 use scx_make::{
-    AcrossFace, BlendError, Blended, ChainLine, ChainPoint, CornerLeave, EndOrder, Leave,
-    LoopJoins, Made, MakeError, PatchError, PatchSide, SectionFrame, SheetBlendError, nurbs_sheet,
-    section_blend, section_blend_closed,
+    AcrossFace, BlendError, Blended, ChainLine, ChainPoint, ChainWay as Way, CornerLeave, EndOrder,
+    Leave, LoopJoins, Made, MakeError, PatchError, PatchSide, SectionFrame, SheetBlendError,
+    nurbs_sheet, rings_run_against, section_blend, section_blend_closed,
 };
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -54,13 +54,16 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::fit::{End, Param, interpolate, parameters};
 use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis, PlanarFold, TrimSide};
-use scx_planar::{CurveRegion, CurveRegions, CurveRegionsError, Place, region_of_curves};
+use scx_planar::{
+    CrossError, CurveRegion, CurveRegions, CurveRegionsError, LoopCrossing, LoopId, Place,
+    PlanarError, SegmentRef, loop_crossing_wider, region_of_curves,
+};
 use scx_stitch::{StitchError, Want, gather, sew_within, stitch};
 use scx_surface::{Aim, Bracket, GapError, Surface, curve_curve_gap, partials_flat};
 
@@ -76,12 +79,6 @@ pub const CORNER_TURN: f64 = 0.0175;
 /// The share of the direction towards the other boundary a support face must hold at a
 /// chain's edge (the pin's `support_faces` threshold).
 pub const MIN_IN_PLANE: f64 = 0.2;
-
-/// The most steps a ring's start is moved in between its stations.
-const START_STEPS: usize = 40;
-/// How closely that start is found, as a share of the stations' spacing: where a cost smooth
-/// near its least stops telling nearby starts apart (the pin's `f64::EPSILON.sqrt()`).
-const START_SHARE: f64 = 1.5e-8;
 
 /// What a bridge or boundary construction refuses, as data.
 #[derive(Debug, Clone, PartialEq)]
@@ -224,6 +221,21 @@ pub enum BridgeError {
         b: usize,
         /// How far apart their nearest ends are.
         gap: Length,
+    },
+    /// The drawing of a network of two curves each way doesn't say which side the sheet faces,
+    /// and only the order of the lists could choose. Either both curves of one direction are
+    /// points and the two curves between them are drawn the same way (the pin refuses any two
+    /// points in one direction: `PointMisplaced`); drawn one each way they give the side, and given
+    /// alone, without the points, they are a loft, which faces by the order they are listed in.
+    /// Or ends lie so close together that it can't be told which curve meets which: a curve's
+    /// two ends both meet one end of a curve beside it, or a curve could run from either curve of
+    /// the other direction to the other (all four between the same two points, say). Drawing a
+    /// curve the other way need not help there; the ends have to lie further apart.
+    NoSide {
+        /// The one curve (the u-curves counted first, then the v-curves).
+        a: usize,
+        /// The other.
+        b: usize,
     },
     /// A curve of a loft or of a network of two curves each way turns at a joint of its pieces
     /// by more than [`CORNER_TURN`]: no smooth surface runs through it (the pin's `NotFitted`
@@ -457,6 +469,12 @@ impl fmt::Display for BridgeError {
                 f,
                 "two curves of the network don't meet: their ends are {} mm apart",
                 gap.mm()
+            ),
+            Self::NoSide { .. } => f.write_str(
+                "the curves don't say which side the surface faces; if two curves run the same \
+                 way between two points, draw one of them the other way or leave out the points; \
+                 otherwise curve ends lie too close together to tell which curves meet, so move \
+                 them further apart",
             ),
             Self::Corner { at, turn, .. } => write!(
                 f,
@@ -814,32 +832,10 @@ fn middle(points: &[Point3], closed: bool) -> Option<Point3> {
     Some(Point3::new(sum[0] / k, sum[1] / k, sum[2] / k))
 }
 
-/// The vector area of a closed ring of points (half the sum of the cross products of
-/// neighbours about the first point).
-fn loop_area(ring: &[Point3]) -> Vec3 {
-    let Some(&o) = ring.first() else {
-        return Vec3::new(0.0, 0.0, 0.0);
-    };
-    let mut sum = Vec3::new(0.0, 0.0, 0.0);
-    for w in ring.windows(2) {
-        if let [a, b] = w {
-            sum += (*a - o).cross(*b - o);
-        }
-    }
-    sum * 0.5
-}
-
 /// The one of a pair, a value for each chain, that is chain `i`'s: 0 the first's.
 const fn of<T>(pair: &[T; 2], i: usize) -> &T {
     let [first, second] = pair;
     if i == 0 { first } else { second }
-}
-
-/// Where a blend starts on a chain and which way it runs along it.
-#[derive(Debug, Clone, Copy)]
-struct Way {
-    from: ChainPoint,
-    backwards: bool,
 }
 
 /// A place where one face of the blend ends and the next starts: a point of each chain, and
@@ -871,116 +867,12 @@ fn foot(
     Ok(line.on_edge(edge, t)?)
 }
 
-/// `count` points of even arc length over the whole chain, the way it runs, each with the
-/// chain's unit tangent that way. Round a closed chain the last is the first again.
-fn along(line: &ChainLine<'_>, way: Way, count: usize) -> Result<Vec<(Point3, Vec3)>, BridgeError> {
-    let sign = if way.backwards { -1.0 } else { 1.0 };
-    (0..count)
-        .map(|i| {
-            #[allow(clippy::cast_precision_loss)] // a count of stations
-            let f = if line.closed() && i + 1 == count {
-                0.0
-            } else {
-                i as f64 / (count - 1) as f64
-            };
-            let (p, t) = line.moving(way.from.along() + sign * line.length() * f)?;
-            Ok((p, t * sign))
-        })
-        .collect()
-}
-
 /// The point `share` of the chain's whole length on from where it starts, the way it runs, as it
 /// stands ([`settle`] puts it on a vertex beside it).
 fn shared(line: &ChainLine<'_>, way: Way, share: f64) -> Result<ChainPoint, BridgeError> {
     let d = line.length() * share;
     let s = way.from.along() + if way.backwards { -d } else { d };
     Ok(line.exactly(s)?)
-}
-
-/// Whether the second ring runs against the first: by their area vectors, or `None` where they
-/// stand almost at right angles and those cannot say (the pin's `pair_with`).
-fn against(a: &[(Point3, Vec3)], b: &[(Point3, Vec3)]) -> Option<bool> {
-    let ring = |s: &[(Point3, Vec3)]| {
-        let points: Vec<Point3> = s.iter().rev().skip(1).rev().map(|(p, _)| *p).collect();
-        loop_area(&points)
-    };
-    let (area_a, area_b) = (ring(a), ring(b));
-    let agree = area_a.dot(area_b);
-    (agree.abs() > 0.2 * area_a.length() * area_b.length()).then_some(agree < 0.0)
-}
-
-/// The start on the second ring that puts its stations closest to the first's `a`, over the
-/// `ways` round it (the pin's `pair_with`): the best of the starts at its own stations, then
-/// moved between them to where the summed distance is least, by its derivative along the ring.
-fn least_start(
-    a: &[(Point3, Vec3)],
-    line: &ChainLine<'_>,
-    ways: &[bool],
-) -> Result<Way, BridgeError> {
-    let from = line.start()?;
-    let n = a.len() - 1;
-    let mut best = (f64::INFINITY, 0usize, false);
-    for &backwards in ways {
-        let ring = along(line, Way { from, backwards }, a.len())?;
-        for s in 0..n {
-            let c: f64 = (0..n)
-                .filter_map(|k| Some(a.get(k)?.0.distance(ring.get((s + k) % n)?.0)))
-                .sum();
-            if c < best.0 {
-                best = (c, s, backwards);
-            }
-        }
-    }
-    let (_, s, backwards) = best;
-    #[allow(clippy::cast_precision_loss)] // a count of stations
-    let step = line.length() / n as f64;
-    #[allow(clippy::cast_precision_loss)]
-    let at = {
-        let d = step * s as f64;
-        from.along() + if backwards { -d } else { d }
-    };
-    // the summed distance's derivative with the start moved `d` the way the ring runs
-    let slope = |d: f64| -> Result<f64, BridgeError> {
-        let from = at + if backwards { -d } else { d };
-        let sign = if backwards { -1.0 } else { 1.0 };
-        let mut sum = 0.0;
-        for (k, (p, _)) in a.iter().take(n).enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let (q, t) = line.moving(from + sign * step * k as f64)?;
-            sum += (q - *p).normalized().map_or(0.0, |u| u.dot(t)) * sign;
-        }
-        Ok(sum)
-    };
-    // perf: the start is moved between the stations, up to `START_STEPS` reads of the ring (the
-    // pin's own narrowing takes about 40)
-    let (mut lo, mut hi) = (-step, step);
-    let (mut below, mut above) = (slope(lo)?, slope(hi)?);
-    let mut d = 0.0;
-    for _ in 0..START_STEPS {
-        let g = slope(d)?;
-        if g > 0.0 {
-            (hi, above) = (d, g);
-        } else if g < 0.0 {
-            (lo, below) = (d, g);
-        } else {
-            break;
-        }
-        if hi - lo <= START_SHARE * step {
-            break;
-        }
-        // the secant's zero where it falls inside, held off the ends so both close in
-        let secant = lo - below * (hi - lo) / (above - below);
-        let room = 0.01 * (hi - lo);
-        d = if secant.is_finite() && below < 0.0 && above > 0.0 {
-            secant.clamp(lo + room, hi - room)
-        } else {
-            0.5 * (lo + hi)
-        };
-    }
-    Ok(Way {
-        from: line.at(at + if backwards { -d } else { d })?,
-        backwards,
-    })
 }
 
 /// The corners of a chain in the order a way runs over them, from where it starts.
@@ -1195,11 +1087,11 @@ fn cuts(
         let wb = if let Some(s) = seams[1] {
             way(b, from_end(b, s))?
         } else {
-            let stations = along(a, wa, samples)?;
+            let stations = a.even(wa, samples)?;
             let cost = |w: Way| -> Result<f64, BridgeError> {
                 Ok(stations
                     .iter()
-                    .zip(along(b, w, samples)?)
+                    .zip(b.even(w, samples)?)
                     .map(|(p, q)| p.0.distance(q.0))
                     .sum())
             };
@@ -1258,19 +1150,13 @@ fn cuts(
         from: seams[0].unwrap_or(start),
         backwards: false,
     };
-    let stations = along(a, wa, samples)?;
+    let stations = a.even(wa, samples)?;
     let from = b.start()?;
-    let sure = against(
-        &stations,
-        &along(
-            b,
-            Way {
-                from,
-                backwards: false,
-            },
-            samples,
-        )?,
-    );
+    let on = Way {
+        from,
+        backwards: false,
+    };
+    let sure = rings_run_against(&stations, &b.even(on, samples)?);
     let ways: &[bool] = match sure {
         Some(false) => &[false],
         Some(true) => &[true],
@@ -1281,7 +1167,7 @@ fn cuts(
         let wb = match (seams[1], sure) {
             (Some(from), Some(backwards)) => Way { from, backwards },
             (seam, _) => {
-                let w = least_start(&stations, b, ways)?;
+                let w = b.nearest_start(&stations, ways)?;
                 Way {
                     from: seam.unwrap_or(w.from),
                     ..w
@@ -2179,6 +2065,18 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// scx#3379), where that region holds its curves; every other patch stays as it is made.
 /// A sheet; its face and edges are new.
 ///
+/// **Its side** follows the drawing (the pin's rule, solidcore 0.77.0): the face's normal is
+/// `u x v`, with `v` the way the first of the curves `v` is drawn and `u` the way the curve of
+/// `u` it starts on is drawn. With one curve in a direction, the other direction counts as U,
+/// whichever way round they are given; so does the one direction that is closed, or the one
+/// that is held G1 or G2. Curves in one direction only face the way the first is drawn, times the way
+/// from the first to the next. An edge is drawn the way its curve runs, a chain from its first
+/// edge into its second. The rest changes nothing: the order `u` is listed in, how the other
+/// curves are drawn, and the order of `v` after its first curve. Another first curve of `v` can
+/// turn the face over, where it is drawn the other way. A point runs no way: the other curve of
+/// its direction stands for it. With two points in one direction, the two curves between them
+/// have to be drawn one each way, and the normal is the right-hand rule round their loop.
+///
 /// # Errors
 ///
 /// [`BridgeError::ClosedBothWays`], [`BridgeError::ClosedAndOpen`] and
@@ -2188,8 +2086,13 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// [`BridgeError::NoFace`] for a held curve that is not an edge or a chain;
 /// [`BridgeError::InnerHeld`] for a held curve that is neither first nor last;
 /// [`BridgeError::StrengthUnheld`] for a strength other than 1 on a curve not held;
-/// [`BridgeError::Region`] and [`BridgeError::Regions`] for a flat loop with a corner that points
-/// in, or whose patch lies over itself, and that crosses or touches itself;
+/// [`BridgeError::NoSide`] where the drawing gives no side: two points in one direction and the
+/// other two curves drawn the same way, or ends so close together that it can't be told which
+/// curves meet (four curves between the same two points, say);
+/// [`BridgeError::Region`] and [`BridgeError::Regions`] for a flat loop with a corner that is
+/// tangent or points in, or whose patch lies over itself, and that crosses or touches itself, also
+/// where two neighbours cross again beside the corner they share and the strip between is wider
+/// than the resolution;
 /// [`BridgeError::OutsideLoop`] and [`BridgeError::Folds`] for a flat network whose patch lies over
 /// itself where the region inside its loop is not its face; [`BridgeError::Fold`] and
 /// [`BridgeError::Inner`] where the budget or the stop ends the asking;
@@ -2307,7 +2210,10 @@ pub fn boundary_surface(
     // The pin builds the network (refusing curves that miss) before it looks for a flat
     // corner: a network of two each way whose loop does not close is the patch's to refuse.
     let closes = match (us.as_slice(), vs.as_slice()) {
-        ([u0, u1], [v0, v1]) => loop_runs(&[u0, v1, u1, v0], zone).is_some(),
+        ([u0, u1], [v0, v1]) => {
+            let sides = [u0, v1, u1, v0];
+            loop_runs(&sides, zone).is_some() || can_close(&sides, reach_of(&sides, zone))
+        }
         _ => true,
     };
     if closes && us.len() == 2 && vs.len() == 2 {
@@ -2316,28 +2222,56 @@ pub fn boundary_surface(
         refuse_corners(&us, 0)?;
         refuse_corners(&vs, u.len())?;
     }
-    if closes && let Some(corner) = flat_corner(&us, &vs, zone) {
-        return flat_loop(&us, &vs, corner, cx);
-    }
-    let network = Network {
-        ways: [&us, &vs],
-        at: [0, u.len()],
-        held: [[false; 2]; 2],
+    let corner = if closes {
+        flat_corner(&us, &vs, zone)
+    } else {
+        None
     };
     if let ([u0, u1], [v0, v1]) = (us.as_slice(), vs.as_slice()) {
-        if let Some(flat) = PlaneLoop::of(&us, &vs, zone)
+        // The patch runs from the first side towards the second: the sides are placed so its
+        // normal is the drawing's. A loop that does not close keeps the order given, for its
+        // refusal.
+        let ([a, b], [c, d]) = if closes {
+            placed_four([u0, u1], [v0, v1], zone)?
+        } else {
+            ([0, 1], [0, 1])
+        };
+        let of = |cs: &[PatchSide], k: usize| cs.get(k).cloned().ok_or_else(|| count.clone());
+        let sides = [of(&us, a)?, of(&vs, d)?, of(&us, b)?, of(&vs, c)?];
+        if let Some(corner) = corner {
+            return flat_loop(&sides, corner, cx);
+        }
+        if let Some(flat) = PlaneLoop::of(&sides, cx)?
             && flat.points_in(zone) == Some(true)
         {
             return flat.face(true, cx);
         }
-        let sides = [u0.clone(), v1.clone(), u1.clone(), v0.clone()];
-        let m = scx_make::coons(&sides, cx).map_err(|e| missed(e, u.len()))?;
+        // the curve each side is, the u-curves counted first
+        let ids = [a, 2 + d, b, 2 + c];
+        let m = scx_make::coons(&sides, cx).map_err(|e| missed(e, ids))?;
         let made = Made {
             body: m.body,
             faces: plain(m.faces.face),
         };
+        let place = |side, id| Placed {
+            side,
+            id,
+            held: false,
+        };
+        let [s0, s1, s2, s3] = sides.each_ref();
+        let network = Network {
+            ways: [
+                vec![place(s0, a), place(s2, b)],
+                vec![place(s3, 2 + c), place(s1, 2 + d)],
+            ],
+            in_order: true,
+        };
         return network.unfolded(made, cx);
     }
+    if let Some((u, v, at)) = corner {
+        return Err(BridgeError::FlatCorner { u, v, at });
+    }
+    let network = Network::given([&us, &vs], [0, u.len()], [[false; 2]; 2]);
     let m = scx_make::gordon(&us, &vs, cx).map_err(BridgeError::Patch)?;
     let made = Made {
         body: m.body,
@@ -2463,21 +2397,165 @@ fn refuse_corners(sides: &[PatchSide], at: usize) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The Coons patch's refusal of a network of two curves each way (`us` u-curves): a loop that
-/// does not close at a join ([`scx_make::PatchRefusal::Gap`]) is the two curves either side
-/// of it not meeting ([`BridgeError::Miss`]); the loop runs `u0, v1, u1, v0`.
-fn missed(e: PatchError, us: usize) -> BridgeError {
-    match e {
-        PatchError::Refused(scx_make::PatchRefusal::Gap { join, gap }) => {
-            let ids = [0, us + 1, 1, us];
-            let id = |k: usize| ids.get(k % ids.len()).copied().unwrap_or(0);
-            BridgeError::Miss {
-                a: id(join),
-                b: id(join + 1),
-                gap,
+/// The order the curves of a network of two each way are placed in (indices into `us` and `vs`),
+/// so that the patch of the loop `u0, v1, u1, v0` has the normal `u x v` of the drawing: `v` the
+/// way the first of `vs` runs, `u` the way the u-curve it starts on runs (the pin's `build`;
+/// `scx_make::gordon`'s rule). A side collapsed to a point runs no way: the other curve of its
+/// direction stands for it. Whether the loop can close at all is asked first (`can_close`).
+///
+/// Where both curves of one direction are points no curve runs that way (the pin refuses it:
+/// `PointMisplaced`). The other two then join the same two points. Drawn one each way they run
+/// round the loop, and the normal is the right-hand rule about it. Drawn the same way they give
+/// no side ([`BridgeError::NoSide`]): half a turn about the line through the points exchanges
+/// them and turns the normal over, so only the order of the list could choose.
+///
+/// Each decision is read from which ends meet (within the `zone`, and the rounding of the ends),
+/// never from which is nearer, and one that could go either way is refused as `NoSide` too: a
+/// curve both of whose ends meet one end of a curve beside it (they lie at most two zones apart),
+/// and a curve that could run from either curve of the other direction to the other. That is
+/// asked of every curve of both directions, before the first ones stand for the rest, so the
+/// list never decides. A network that can't close keeps the order given, for the patch's refusal.
+fn placed_four(
+    us: [&PatchSide; 2],
+    vs: [&PatchSide; 2],
+    zone: f64,
+) -> Result<([usize; 2], [usize; 2]), BridgeError> {
+    let ends = |s: &PatchSide| [s.interval.min(), s.interval.max()].map(|t| s.curve.point(t));
+    let ([u0, u1], [v0, v1]) = (us, vs);
+    let as_given = ([0, 1], [0, 1]);
+    let reach = reach_of(&[u0, v1, u1, v0], zone);
+    if !can_close(&[u0, v1, u1, v0], reach) {
+        return Ok(as_given);
+    }
+    let points = |[a, b]: [&PatchSide; 2]| [is_point(a, zone), is_point(b, zone)];
+    let (pus, pvs) = (points(us), points(vs));
+    let first = |[p, _]: [bool; 2]| usize::from(p);
+    let no_side = match (pus, pvs) {
+        ([true, true], _) => BridgeError::NoSide { a: 2, b: 3 },
+        (_, [true, true]) => BridgeError::NoSide { a: 0, b: 1 },
+        _ => BridgeError::NoSide {
+            a: first(pus),
+            b: 2 + first(pvs),
+        },
+    };
+    // whether an end of `s` meets `p`
+    let meets = |s: &PatchSide, p: Point3| ends(s).iter().any(|q| q.distance(p) <= reach);
+    // whether `c`'s two ends can't be told apart by what they meet of `s`
+    let unclear = |c: &PatchSide, s: &PatchSide| {
+        let [p, q] = ends(c);
+        if is_point(s, zone) {
+            meets(s, p) && meets(s, q)
+        } else {
+            ends(s)
+                .iter()
+                .any(|e| e.distance(p) <= reach && e.distance(q) <= reach)
+        }
+    };
+    for (u, pu) in us.into_iter().zip(pus) {
+        for (v, pv) in vs.into_iter().zip(pvs) {
+            if (!pu && unclear(u, v)) || (!pv && unclear(v, u)) {
+                return Err(no_side);
             }
         }
-        other => BridgeError::Patch(other),
+    }
+    // the order in which `along` runs from the one of `cs` to the other, read at both its ends:
+    // where one of them is a point, the other can end there too. `None`: it runs to neither
+    let order = |[a, b]: [&PatchSide; 2], along: &PatchSide| {
+        let [from, to] = ends(along);
+        match (
+            meets(a, from) && meets(b, to),
+            meets(b, from) && meets(a, to),
+        ) {
+            (true, true) => Err(no_side.clone()),
+            (true, false) => Ok(Some([0, 1])),
+            (false, true) => Ok(Some([1, 0])),
+            (false, false) => Ok(None),
+        }
+    };
+    // every curve that runs, not only those the side is read from below
+    for (cs, along, points) in [(us, vs, pvs), (vs, us, pus)] {
+        for (c, point) in along.into_iter().zip(points) {
+            if !point {
+                order(cs, c)?;
+            }
+        }
+    }
+    match (pus, pvs) {
+        ([true, true], [false, false]) => match (order(us, v0)?, order(us, v1)?) {
+            (Some(x), Some(y)) if x == y => Err(no_side),
+            // the loop runs along `v0` as it is drawn, so `v0` is its second side
+            (Some(x), Some(_)) => Ok((x, [1, 0])),
+            _ => Ok(as_given),
+        },
+        ([false, false], [true, true]) => match (order(vs, u0)?, order(vs, u1)?) {
+            (Some(x), Some(y)) if x == y => Err(no_side),
+            (Some(x), Some(_)) => Ok(([0, 1], x)),
+            _ => Ok(as_given),
+        },
+        // no two curves are left to run anywhere: the patch refuses it
+        ([true, true], _) | (_, [true, true]) => Ok(as_given),
+        ([pu0, pu1], [pv0, _]) => {
+            let Some(u_order) = order(us, if pv0 { v1 } else { v0 })? else {
+                return Ok(as_given);
+            };
+            let first = match u_order {
+                [0, _] if pu0 => u1,
+                [0, _] => u0,
+                _ if pu1 => u0,
+                _ => u1,
+            };
+            Ok(order(vs, first)?.map_or(as_given, |v_order| (u_order, v_order)))
+        }
+    }
+}
+
+/// How far apart two ends of `sides` can be read and still lie within the `zone`: the zone and
+/// the rounding of a distance between two points this far from the origin.
+fn reach_of(sides: &[&PatchSide; 4], zone: f64) -> f64 {
+    let far = sides
+        .iter()
+        .flat_map(|s| [s.interval.min(), s.interval.max()].map(|t| s.curve.point(t)))
+        .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
+        .fold(0.0, f64::max);
+    zone + 8.0 * f64::EPSILON * far
+}
+
+/// Whether the loop's `sides` can close: some choice of the way each is run brings their ends
+/// together in turn within `reach`. The answer is the same whichever of a network's curves are
+/// listed first. It doesn't say that the run a given traversal takes ([`loop_runs`], the patch
+/// maker's) closes.
+fn can_close(sides: &[&PatchSide; 4], reach: f64) -> bool {
+    let ends = sides.map(|s| [s.interval.min(), s.interval.max()].map(|t| s.curve.point(t)));
+    (0..16_u32).any(|turns| {
+        let mut run = ends;
+        for (k, r) in run.iter_mut().enumerate() {
+            if turns >> k & 1 == 1 {
+                r.reverse();
+            }
+        }
+        let next = run.iter().cycle().skip(1);
+        run.iter()
+            .zip(next)
+            .all(|([_, to], [from, _])| to.distance(*from) <= reach)
+    })
+}
+
+/// The Coons patch's refusal of a network of two curves each way, its sides the curves `ids`
+/// (the u-curves counted first): a loop that does not close at a join
+/// ([`scx_make::PatchRefusal::Gap`]) is the two curves either side of it not meeting
+/// ([`BridgeError::Miss`]). A refusal of one side counts the sides as the curves are given,
+/// round the loop `u0, v1, u1, v0`.
+fn missed(e: PatchError, ids: [usize; 4]) -> BridgeError {
+    use scx_make::PatchRefusal as R;
+    let id = |k: usize| ids.get(k % ids.len()).copied().unwrap_or(0);
+    let side = |k: usize| [0, 2, 3, 1].get(id(k)).copied().unwrap_or(k);
+    match e {
+        PatchError::Refused(R::Gap { join, gap }) => BridgeError::Miss {
+            a: id(join),
+            b: id(join + 1),
+            gap,
+        },
+        other => BridgeError::Patch(other.with_sides(side)),
     }
 }
 
@@ -2533,17 +2611,16 @@ fn flat_corner<'s>(
 /// corner has no surface here: no four-sided surface through those sides has a corner the check
 /// accepts.
 ///
-/// The face's normal is the one the patch route gives the same sides: the right-hand rule about
-/// the loop `u0, v1, u1, v0` run from `u0` towards `v1`, as the patch maker orders it
+/// The face's normal is the one the patch route gives the same `sides`: the right-hand rule about
+/// the loop run from the first towards the second, as the patch maker orders it
 /// ([`loop_runs`]), so a network's normal does not turn over with whether a corner is tangent.
 fn flat_loop(
-    us: &[PatchSide],
-    vs: &[PatchSide],
+    sides: &[PatchSide; 4],
     (u, v, at): (usize, usize, Point3),
     cx: &mut Cx<'_>,
 ) -> Result<Made<BoundaryFace>, BridgeError> {
     let refused = BridgeError::FlatCorner { u, v, at };
-    let Some(flat) = PlaneLoop::of(us, vs, cx.doc.resolution().zone().mm()) else {
+    let Some(flat) = PlaneLoop::of(sides, cx)? else {
         return Err(refused);
     };
     match flat.face(false, cx) {
@@ -2552,8 +2629,9 @@ fn flat_loop(
     }
 }
 
-/// The loop `u0, v1, u1, v0` of a network of two curves each way that lies in one plane, a side
-/// collapsed to a point (the apex of a three-sided loop) left out: the sides beside it meet there.
+/// The loop of the four sides of a network of two curves each way, placed as its patch takes them,
+/// where it lies in one plane; a side collapsed to a point (the apex of a three-sided loop) is left
+/// out: the sides beside it meet there.
 struct PlaneLoop {
     /// The curves in the loop's order. The first is run the way the loop runs: the region's frame
     /// takes its normal by the right-hand rule about the first piece's loop.
@@ -2565,13 +2643,29 @@ struct PlaneLoop {
 }
 
 impl PlaneLoop {
-    /// The loop of `us` and `vs`, `None` for more curves, a loop that does not close within the
-    /// `zone`, or one that no plane holds within it.
-    fn of(us: &[PatchSide], vs: &[PatchSide], zone: f64) -> Option<Self> {
-        let ([u0, u1], [v0, v1]) = (us, vs) else {
-            return None;
-        };
-        let sides = [u0, v1, u1, v0];
+    /// The loop of `sides`, `None` for one that does not close within the document's zone, or one
+    /// that no plane holds within it. The plane and the corners are read from every number the
+    /// curves store, so those are paid for before they are read here. The scan for sharp joints
+    /// before it ([`refuse_corners`]) reads the knots unpaid, and [`PlaneLoop::face`] works on a
+    /// grant of its own.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn of(sides: &[PatchSide; 4], cx: &mut Cx<'_>) -> Result<Option<Self>, BridgeError> {
+        cx.stop.check()?;
+        let mut budget = cx.budget();
+        let paid = sides
+            .iter()
+            .try_for_each(|s| budget.charge(numbers(&s.curve)));
+        cx.scratch.note_charged(budget.used());
+        paid?;
+        Ok(Self::read(sides, cx.doc.resolution().zone().mm()))
+    }
+
+    /// [`PlaneLoop::of`] the four sides, paid for.
+    fn read(sides: &[PatchSide; 4], zone: f64) -> Option<Self> {
+        let sides = sides.each_ref();
         let runs = loop_runs(&sides, zone)?;
         let mut pieces: Vec<(Curve, Extent1d)> = Vec::with_capacity(sides.len());
         let mut forward = Vec::with_capacity(sides.len());
@@ -2653,10 +2747,16 @@ impl PlaneLoop {
 
     /// The one plane region the loop bounds, in its frame.
     fn region(&self, cx: &mut Cx<'_>) -> Result<(CurveRegion, Frame), BridgeError> {
+        let res = cx.doc.resolution();
         let mut budget = cx.budget();
-        let found = region_of_curves(&self.pieces, cx.doc.resolution(), &mut budget, cx.stop);
+        let found = region_of_curves(&self.pieces, res, &mut budget, cx.stop);
+        let sound = match found.as_ref().map(|f| f.regions.as_slice()) {
+            Ok([one]) => uncrossed(one, res, &mut budget, cx.stop),
+            _ => Ok(()),
+        };
         cx.scratch.note_charged(budget.used());
         let CurveRegions { frame, regions } = found.map_err(BridgeError::Region)?;
+        sound?;
         let count = regions.len();
         match <[CurveRegion; 1]>::try_from(regions) {
             Ok([one]) => Ok((one, frame)),
@@ -2691,17 +2791,123 @@ impl PlaneLoop {
     }
 }
 
-/// A network as its patch maker takes it.
-struct Network<'a> {
-    /// Its u-curves, then its v-curves.
-    ways: [&'a [PatchSide]; 2],
-    /// The number of each way's first curve, as the caller counts the curves.
-    at: [usize; 2],
-    /// Whether each way's first and last curve is held to a face.
-    held: [[bool; 2]; 2],
+/// Refuses the region of one loop two of whose curves are proved to cross away from a corner they
+/// share, the strip between them wider than the resolution. [`region_of_curves`] gives all that
+/// lies within a corner's reach (some hundredths of a millimetre for curves of a few) to the
+/// corner, so it passes two neighbours that cross again in there. The refusal is the one it has
+/// for a crossing further off.
+// perf: the box pairs of the loop, and the crossings of neighbours that turn enough to meet again.
+fn uncrossed(
+    one: &CurveRegion,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BridgeError> {
+    match loop_crossing_wider(one.region.outer().segments(), res, budget, stop) {
+        Ok(LoopCrossing::Crosses {
+            segments: [a, b], ..
+        }) => {
+            let given = |segment| {
+                let at = SegmentRef {
+                    in_loop: LoopId::Outer,
+                    segment,
+                };
+                one.region.given(at).unwrap_or(at)
+            };
+            Err(BridgeError::Region(CurveRegionsError::Loop {
+                piece: 0,
+                cause: PlanarError::Crossing {
+                    a: given(a),
+                    b: given(b),
+                },
+            }))
+        }
+        Err(CrossError::Exhausted(e)) => Err(e.into()),
+        Err(CrossError::Stopped(e)) => Err(e.into()),
+        // A doubt is no proof of a crossing, and `loop_crossing_wider` has no other error.
+        Ok(_) | Err(_) => Ok(()),
+    }
 }
 
-impl Network<'_> {
+/// The knots and poles a curve stores, one for a curve that is not a spline.
+fn numbers(c: &Curve) -> u64 {
+    match c {
+        Curve::Nurbs(n) => (n.points().len() + n.knots().len()) as u64,
+        _ => 1,
+    }
+}
+
+/// A curve of a network whose patch is asked.
+#[derive(Clone, Copy)]
+struct Placed<'a> {
+    side: &'a PatchSide,
+    /// Its number, as the caller counts the curves.
+    id: usize,
+    /// Whether it is held to a face.
+    held: bool,
+}
+
+/// A network whose patch is asked whether it lies over itself.
+struct Network<'a> {
+    /// Its u-curves, then its v-curves.
+    ways: [Vec<Placed<'a>>; 2],
+    /// Whether they are listed in the order the patch has them, not as they were given.
+    in_order: bool,
+}
+
+impl<'a> Network<'a> {
+    /// The curves `ways` as they were given, each way's first the number `at`, its first and last
+    /// `held` to a face or not.
+    fn given(ways: [&'a [PatchSide]; 2], at: [usize; 2], held: [[bool; 2]; 2]) -> Self {
+        let [us, vs] = ways;
+        let ([at_u, at_v], [held_u, held_v]) = (at, held);
+        let list = |cs: &'a [PatchSide], at: usize, [first, end]: [bool; 2]| {
+            let last = cs.len().saturating_sub(1);
+            let one = |(k, side)| Placed {
+                side,
+                id: at + k,
+                held: (k == 0 && first) || (k == last && end),
+            };
+            cs.iter().enumerate().map(one).collect()
+        };
+        Self {
+            ways: [list(us, at_u, held_u), list(vs, at_v, held_v)],
+            in_order: false,
+        }
+    }
+
+    /// The curves in the order the patch has them (`scx_make::gordon`'s "Its side"): the u-curves
+    /// rising along the first v-curve, as it is drawn, then the v-curves rising along the first of
+    /// the u-curves so placed. A curve collapsed to a point has no order along it and is passed
+    /// over.
+    fn ordered(
+        &self,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<[Vec<Placed<'a>>; 2], BridgeError> {
+        let [us, vs] = &self.ways;
+        if self.in_order {
+            return Ok([us.clone(), vs.clone()]);
+        }
+        let mut rising = |cs: &[Placed<'a>], along: &[Placed<'a>]| {
+            let Some(line) = along.iter().find(|l| !is_point(l.side, zone)) else {
+                return Ok(cs.to_vec());
+            };
+            let mut at = Vec::with_capacity(cs.len());
+            for c in cs {
+                let met = meets(line.side, c.side, zone, budget, stop)
+                    .map_err(|cause| BridgeError::Inner { curve: c.id, cause })?;
+                at.push((met.into_iter().fold(f64::INFINITY, f64::min), *c));
+            }
+            at.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Ok::<_, BridgeError>(at.into_iter().map(|(_, c)| c).collect())
+        };
+        let us = rising(us, vs)?;
+        let vs = rising(vs, &us)?;
+        Ok([us, vs])
+    }
+
     /// `made`, the network's patch, unless it lies over itself in one plane by more than the zone
     /// ([`NurbsSurface::planar_fold`]). Then the face is the plane region inside the loop of the
     /// outer curves, as [`flat_loop`] has it, where that region holds the network: every curve
@@ -2738,19 +2944,25 @@ impl Network<'_> {
         let folds = BridgeError::Folds {
             at: patch.point(at),
         };
-        let [[u0, .., u1], [v0, .., v1]] = self.ways else {
+        let mut budget = cx.budget();
+        let ways = self.ordered(zone, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        let ways = ways?;
+        let [us, vs] = &ways;
+        let ([u0, .., u1], [v0, .., v1]) = (us.as_slice(), vs.as_slice()) else {
             return Err(folds);
         };
-        let (us, vs) = ([u0.clone(), u1.clone()], [v0.clone(), v1.clone()]);
-        let Some(flat) = PlaneLoop::of(&us, &vs, zone) else {
+        let sides = [u0, v1, u1, v0].map(|c| c.side.clone());
+        let Some(flat) = PlaneLoop::of(&sides, cx)? else {
             return Err(folds);
         };
         let (one, frame) = flat.region(cx)?;
-        if !self.goes_on(&patch, net.domain(), &frame) {
+        let held = [u0, u1, v0, v1].map(|c| c.held);
+        if !goes_on(held, &patch, net.domain(), &frame) {
             return Err(folds);
         }
         let mut budget = cx.budget();
-        let left = self.leaves(&one, &frame, zone, &mut budget, cx.stop);
+        let left = leaves(&ways, &one, &frame, zone, &mut budget, cx.stop);
         cx.scratch.note_charged(budget.used());
         if let Some((curve, at)) = left? {
             return Err(BridgeError::OutsideLoop { curve, at });
@@ -2759,87 +2971,84 @@ impl Network<'_> {
         face.faces.basis = made.faces.basis;
         Ok(face)
     }
+}
 
-    /// Whether the plane region with the normal of `frame` lies on the side of each held curve that
-    /// the network's `patch`, `over` its parameters, leaves it to, away from the face that holds it. Both run the loop of
-    /// the outer curves the same way round, so it does where the patch's normal at the curve is the
-    /// region's. Read at the curve's middle: the patch leaves the held face everywhere along it.
-    fn goes_on(&self, patch: &Surface, over: Extent2d, frame: &Frame) -> bool {
-        let (lo, mid, hi) = (over.min(), over.mid(), over.max());
-        let (above, below) = (Approach::Above, Approach::Below);
-        // the first and last u-curve run along v's ends, the v-curves along u's
-        let places = [
-            [
-                (Point2::new(mid.x, lo.y), [above, above]),
-                (Point2::new(mid.x, hi.y), [above, below]),
-            ],
-            [
-                (Point2::new(lo.x, mid.y), [above, above]),
-                (Point2::new(hi.x, mid.y), [below, above]),
-            ],
-        ];
-        let held = self.held.iter().flatten().zip(places.iter().flatten());
-        held.filter(|(held, _)| **held).all(|(_, (uv, side))| {
-            let normal = patch.normal(*uv, *side);
-            normal.is_some_and(|n| n.as_vec().dot(frame.z().as_vec()) > 0.0)
-        })
-    }
+/// Whether the plane region with the normal of `frame` lies on the side of each `held` curve (the
+/// first and last u-curve, the first and last v-curve) that the network's `patch`, `over` its
+/// parameters, leaves it to, away from the face that holds it. Both run the loop of the outer
+/// curves the same way round, so it does where the patch's normal at the curve is the region's.
+/// Read at the curve's middle: the patch leaves the held face everywhere along it.
+fn goes_on(held: [bool; 4], patch: &Surface, over: Extent2d, frame: &Frame) -> bool {
+    let (lo, mid, hi) = (over.min(), over.mid(), over.max());
+    let (above, below) = (Approach::Above, Approach::Below);
+    // the first and last u-curve run along v's ends, the v-curves along u's
+    let places = [
+        (Point2::new(mid.x, lo.y), [above, above]),
+        (Point2::new(mid.x, hi.y), [above, below]),
+        (Point2::new(lo.x, mid.y), [above, above]),
+        (Point2::new(hi.x, mid.y), [below, above]),
+    ];
+    let held = held.into_iter().zip(places).filter(|(held, _)| *held);
+    held.into_iter().all(|(_, (uv, side))| {
+        let normal = patch.normal(uv, side);
+        normal.is_some_and(|n| n.as_vec().dot(frame.z().as_vec()) > 0.0)
+    })
+}
 
-    /// The first curve inside the network that leaves the region `one` in `frame` by more than the
-    /// zone, with a point of it outside. Each is read between the outer curves it crosses (the
-    /// patch is cut there where it runs on past them), and cut where it comes within the zone of
-    /// the loop ([`Curve::meetings`]): between two such places it stays on one side, so its middle
-    /// tells, and a middle not proved further than the zone from the loop is on it.
-    fn leaves(
-        &self,
-        one: &CurveRegion,
-        frame: &Frame,
-        zone: f64,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<(usize, Point3)>, BridgeError> {
-        let [us, vs] = self.ways;
-        let [at_u, at_v] = self.at;
-        for (own, at, across) in [(us, at_u, vs), (vs, at_v, us)] {
-            let ([own0, inner @ .., own1], [across0, .., across1]) = (own, across) else {
-                continue;
+/// The first curve inside a network, `ways` its curves in the patch's order, that leaves the region
+/// `one` in `frame` by more than the zone, with a point of it outside. Each is read between the
+/// outer curves it crosses (the patch is cut there where it runs on past them), and cut where it
+/// comes within the zone of the loop ([`Curve::meetings`]): between two such places it stays on one
+/// side, so its middle tells, and a middle not proved further than the zone from the loop is on it.
+fn leaves(
+    ways: &[Vec<Placed<'_>>; 2],
+    one: &CurveRegion,
+    frame: &Frame,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(usize, Point3)>, BridgeError> {
+    let [us, vs] = ways;
+    for (own, across) in [(us, vs), (vs, us)] {
+        let ([own0, inner @ .., own1], [across0, .., across1]) =
+            (own.as_slice(), across.as_slice())
+        else {
+            continue;
+        };
+        for Placed { side: c, id, .. } in inner {
+            let mut cuts = |sides: [&Placed<'_>; 2]| {
+                let mut out = Vec::new();
+                for s in sides {
+                    out.extend(
+                        meets(c, s.side, zone, budget, stop)
+                            .map_err(|cause| BridgeError::Inner { curve: *id, cause })?,
+                    );
+                }
+                Ok::<_, BridgeError>(out)
             };
-            for (k, c) in inner.iter().enumerate() {
-                let curve = at + 1 + k;
-                let mut cuts = |sides: [&PatchSide; 2]| {
-                    let mut out = Vec::new();
-                    for side in sides {
-                        out.extend(
-                            meets(c, side, zone, budget, stop)
-                                .map_err(|cause| BridgeError::Inner { curve, cause })?,
-                        );
-                    }
-                    Ok::<_, BridgeError>(out)
-                };
-                let mut ts = cuts([across0, across1])?;
-                let lo = ts.iter().copied().fold(f64::INFINITY, f64::min);
-                let hi = ts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let beside = cuts([own0, own1])?;
-                ts.extend(beside.into_iter().filter(|t| lo < *t && *t < hi));
-                ts.sort_by(f64::total_cmp);
-                for w in ts.windows(2) {
-                    let &[a, b] = w else { continue };
-                    let p = c.curve.point(0.5 * (a + b));
-                    let q = frame.to_local(p);
-                    let place = one
-                        .region
-                        .classify(Point2::new(q.x, q.y))
-                        .map_err(|cause| {
-                            BridgeError::Region(CurveRegionsError::Loop { piece: 0, cause })
-                        })?;
-                    if place == Place::Outside {
-                        return Ok(Some((curve, p)));
-                    }
+            let mut ts = cuts([across0, across1])?;
+            let lo = ts.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = ts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let beside = cuts([own0, own1])?;
+            ts.extend(beside.into_iter().filter(|t| lo < *t && *t < hi));
+            ts.sort_by(f64::total_cmp);
+            for w in ts.windows(2) {
+                let &[a, b] = w else { continue };
+                let p = c.curve.point(0.5 * (a + b));
+                let q = frame.to_local(p);
+                let place = one
+                    .region
+                    .classify(Point2::new(q.x, q.y))
+                    .map_err(|cause| {
+                        BridgeError::Region(CurveRegionsError::Loop { piece: 0, cause })
+                    })?;
+                if place == Place::Outside {
+                    return Ok(Some((*id, p)));
                 }
             }
         }
-        Ok(None)
     }
+    Ok(None)
 }
 
 /// The parameters of `c` where it comes within the `zone` of `side`: a point's, both ends of a
@@ -2889,23 +3098,29 @@ fn loop_runs(sides: &[&PatchSide; 4], zone: f64) -> Option<[bool; 4]> {
     let [first, second, ..] = *sides;
     let ([a0, a1], [b0, b1]) = (ends(first), ends(second));
     let near = |q: Point3| q.distance(b0).min(q.distance(b1));
-    let first_runs = near(a1) <= zone;
-    if !first_runs && near(a0) > zone {
-        return None;
-    }
-    let (start, mut prev) = if first_runs { (a0, a1) } else { (a1, a0) };
-    let mut runs = [first_runs; 4];
-    for (s, run) in sides.iter().zip(runs.iter_mut()).skip(1) {
-        let [p, q] = ends(s);
-        if p.distance(prev) <= zone {
-            (*run, prev) = (true, q);
-        } else if q.distance(prev) <= zone {
-            (*run, prev) = (false, p);
-        } else {
-            return None;
+    // the runs with the first as told, where the last ends where the first starts
+    let chain = |first_runs: bool| {
+        let (start, mut prev) = if first_runs { (a0, a1) } else { (a1, a0) };
+        let mut runs = [first_runs; 4];
+        for (s, run) in sides.iter().zip(runs.iter_mut()).skip(1) {
+            let [p, q] = ends(s);
+            if p.distance(prev) <= zone {
+                (*run, prev) = (true, q);
+            } else if q.distance(prev) <= zone {
+                (*run, prev) = (false, p);
+            } else {
+                return None;
+            }
         }
+        (prev.distance(start) <= zone).then_some(runs)
+    };
+    match (near(a0) <= zone, near(a1) <= zone) {
+        (false, false) => None,
+        (true, false) => chain(false),
+        (false, true) => chain(true),
+        // both its ends lie on the second's: the other way where only that closes
+        (true, true) => chain(true).or_else(|| chain(false)),
     }
-    (prev.distance(start) <= zone).then_some(runs)
 }
 
 /// A network with a first or last curve held G1 or G2 (`scx_make::gordon_across`, row
@@ -2951,11 +3166,8 @@ fn held_network(
             });
         }
     }
-    let network = Network {
-        ways: [&us, &vs],
-        at: [hu0, hv0],
-        held: across.map(|way| way.map(|a| a.is_some())),
-    };
+    let held = across.map(|way| way.map(|a| a.is_some()));
+    let network = Network::given([&us, &vs], [hu0, hv0], held);
     let m = scx_make::gordon_across(&us, &vs, across, cx).map_err(BridgeError::Patch)?;
     let made = Made {
         body: m.body,
@@ -3049,6 +3261,7 @@ impl scx_brep::Located for BridgeError {
             | Self::PointInside { .. }
             | Self::StrengthUnheld { .. }
             | Self::Miss { .. }
+            | Self::NoSide { .. }
             | Self::Exhausted(..)
             | Self::Stopped(..)
             | Self::Region(..)

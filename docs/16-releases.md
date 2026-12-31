@@ -2,14 +2,14 @@
 
 How scx's crates are published, and how a fix in scx reaches SolidCraft.
 
-All 47 crates are on crates.io, `scx-cadir-model` and the 46 kernel crates that SolidCraft needs. [11-api.md](11-api.md#depending-on-the-kernel) says how to depend on them. Whether SolidCraft takes them from crates.io is for its maintainers to decide, on [solidcraft#42580](https://github.com/tangency-labs/solidcraft/issues/42580#issuecomment-8164346431).
+48 crates are released on crates.io: `scx-cadir-model` and the 47 kernel crates that SolidCraft needs. [11-api.md](11-api.md#depending-on-the-kernel) says how to depend on them. Whether SolidCraft takes them from crates.io is for its maintainers to decide, on [solidcraft#42580](https://github.com/tangency-labs/solidcraft/issues/42580#issuecomment-8164346431).
 
 ## What gets published
 
 | Crates | Version | Status |
 |---|---|---|
 | `scx-cadir-model`, the neutral model | The same as the kernel crates; until 0.3.0 its own | Published: 0.1.0, 2026-12-28 |
-| The 46 kernel crates that SolidCraft needs | One line of numbers for all of them, see [below](#version-numbers) | Published since 0.1.0 |
+| The 47 kernel crates that SolidCraft needs | One line of numbers for all of them, see [below](#version-numbers) | Published since 0.1.0; `scx-forms-clearance` since 0.8.0 |
 | `scx-import-sc`, which opens bodies saved by solidcore | Not published: it moves to SolidCraft, as a package of its own there | |
 | `scx-epoch`, the key for a cache of bodies in a checkout | Not published: a released version names its sources by itself | |
 | Everything that serves tests, benchmarks, fuzzing, the case lab or the comparison with the pinned solidcore; prototypes; `xtask` | Never published | |
@@ -38,10 +38,18 @@ CI's `pack` job makes most of these checks on every merge gate and on `main` ([0
 
 ### Version numbers
 
-- The 47 published crates share the workspace's version, and every release publishes all of them. They require each other at exactly that version. Take all of them from one release. Cargo doesn't always refuse a mix: two release lines can stand side by side in one application, and a local patch of only some crates can build.
+- The 48 published crates share the workspace's version, and every release publishes all of them. They require each other at exactly that version. Take all of them from one release. Cargo doesn't always refuse a mix: two release lines can stand side by side in one application, and a local patch of only some crates can build.
 - `scx-cadir-model` has the same version and comes out with every release, also when it didn't change. An application that names the model moves its requirement together with the kernel's. Whether a program can read a text is told by the text's `format`, not by the crate's version.
 - **No API break since the last release:** 0.N.P becomes 0.N.P+1. **An API break:** 0.N becomes 0.N+1.0, and the release notes list it. `cargo semver-checks` against the last published version helps to decide; it doesn't see every break, so one that is known counts whatever the tool says. The commit of a published version is in its package, in `.cargo_vcs_info.json`.
 - Before 1.0, public fields and enums that can't grow without a break are allowed ([01 §7.4](01-architecture.md#74-platforms-semver-and-features) asks for more at 1.0).
+
+### Saved bodies
+
+Every later scx release will read scx's own binary and text records written by published releases from format 37 onward, preserving their recorded meaning. If a documented safety limit prevents reading, or the meaning cannot be preserved, scx will refuse the record and name the reason. Dropping support for an old format is not such an exception.
+
+- Format 37 is what 0.1.0 wrote. The other way round there is no promise: an older version refuses a newer format.
+- One limit already applies: 0.1.0 could write surfaces nested 33 deep. Since 0.2.0 at most 32 are written and read, and such a record is refused as `TooDeep`.
+- A join that changes `FORMAT_VERSION` keeps a record of the new format in both encodings, with a test of the values it restores (`crates/scx-record/tests`), and says so in the release notes.
 
 ### When
 
@@ -55,7 +63,7 @@ SolidCraft can need one fix without everything else that has landed on `main` si
 
 - A short-lived branch starts at the tag of the published version. It holds the fix and the release commit, nothing else. This is the one case where a release isn't a commit on `main`.
 - The fix is on `main` too, with its own test, and it changes no API: `cargo semver-checks` finds nothing.
-- All 47 crates get the new number. The next version on `main` is above it.
+- All 48 crates get the new number. The next version on `main` is above it.
 - The branch passes the same gate and needs the same confirmations, for its exact commit.
 - SolidCraft runs its full tests before it moves to it.
 

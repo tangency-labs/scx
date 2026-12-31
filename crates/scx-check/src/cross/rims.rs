@@ -59,6 +59,7 @@ use scx_surface::{Aim, Bracket, GapError, Short, Surface, point_curve_gap};
 
 use super::corner::near_part;
 use super::{Bound, Corner, Halt, Why, box_far, box_lower, boxed, boxes_lower};
+use crate::clearance::Limit;
 use crate::gaps::{NEAR, lift_to};
 
 /// The most stretches one edge is cut into: 64 doublings span every ratio of lengths a body holds.
@@ -146,7 +147,8 @@ impl Edge {
 }
 
 /// The rims of `faces` (their edges in `bounds`), which share the vertices `corners`, asked against
-/// each other (module doc). `size` is the body's largest coordinate.
+/// each other (module doc). `size` is the body's largest coordinate; a rim within `allowed` touches where `limit`
+/// says the two are one place, and is open where it does not.
 // perf: PF6988: a certified distance search or two for each edge of the pair near the other face; one
 // that leaves a shared vertex, a few interval tests more.
 pub(super) fn ask<'a>(
@@ -154,7 +156,7 @@ pub(super) fn ask<'a>(
     faces: [Face<'_>; 2],
     bounds: [&'a [Bound<'a>]; 2],
     corners: &[Corner],
-    [allowed, size]: [f64; 2],
+    (allowed, size, limit): (f64, f64, Limit<'_>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Rims<'a>, Halt> {
@@ -184,6 +186,7 @@ pub(super) fn ask<'a>(
                 rims,
                 corners,
                 allowed,
+                limit,
                 // What a point's own search resolves at this size ([`Aim::finest`]).
                 floor: match Aim::finest(size) {
                     Aim::Width(w) => w,
@@ -370,6 +373,7 @@ struct Rim<'a, 'w> {
     rims: &'a [Bound<'a>],
     corners: &'a [Corner],
     allowed: f64,
+    limit: Limit<'a>,
     floor: f64,
     budget: &'w mut Budget,
     stop: &'a Stop,
@@ -473,14 +477,19 @@ impl Rim<'_, '_> {
     }
 
     /// The point that proves a touch: within the allowance, and no shared vertex's own.
-    fn touch(&self, near: &CurveGap) -> Option<Point3> {
+    fn touch(&mut self, near: &CurveGap) -> Option<Point3> {
         let witness = near.witness?;
         let (at, off) = (witness.on_curve, read(self.bd.curve, witness.at).1);
         let free = |c: &Corner| {
             let round = off + ROUND * (at.to_vec().length() + c.at.to_vec().length());
             (at - c.at).length() > c.reach + self.allowed + round
         };
-        (near.gap.upper() <= self.allowed && self.corners.iter().all(free)).then_some(at)
+        (near.gap.upper() <= self.allowed
+            && self
+                .limit
+                .touches(near.gap, at, witness.on_body.point, self.budget)
+            && self.corners.iter().all(free))
+        .then_some(at)
     }
 
     /// The verdict on a part of the edge that does not start at a shared vertex.
@@ -1129,6 +1138,7 @@ mod tests {
             bx: boxed(curve.enclose_over(lo, hi)),
             uv: None,
         };
+        let far = crate::clearance::Extent::known([c.abs() + 10.0; 3]);
         let mut rim = Rim {
             body: &body,
             bd: &bd,
@@ -1136,6 +1146,7 @@ mod tests {
             rims: &rims,
             corners: &corners,
             allowed: ALLOWED,
+            limit: Limit::new(ALLOWED, scx_num::units::Resolution::default(), &far),
             floor: 1e-12,
             budget: &mut budget,
             stop: &stop,

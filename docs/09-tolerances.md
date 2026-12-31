@@ -156,6 +156,34 @@ text here said coincidence was `resolution + acc₁ + acc₂`; that was wrong. T
 purpose: at the sum, a groove 1.5e-5 deep in a block at a 1e-5 tolerance comes out as no groove
 (pin `docs/booleans.md` §5, §10).
 
+**Exactly the resolution is two places** (Brett's D190, 12-28, row PF10945). A wall, a floor, a gap, a wedge,
+a step or an edge of exactly the resolution stays; only what is thinner goes. It replaces the 12-15 answer on a
+step and D36 on a wedge. The rounding of copies cuts both ways: a contact may reach that far past the
+resolution, and what is drawn exactly the resolution thick may be stored that far under it, along its own thickness. So two entities that
+state no accuracy past the resolution are proved two places from the resolution less the rounding of both
+(`num::tol::least_apart_along`: the coordinates count by their share of the direction the two are parted in). The body check reads vertices, edges, faces and shells that way; a gap only a search
+can measure, and which it cannot tell from that distance, is undecided, not a finding. What finishes a body takes an
+edge of exactly the resolution (`brep::shortest_edge`), and an outline a wall of it between two loops: there too the
+rounding counts along the separation alone, each axis for its share, so how far out a wall runs along itself allows it
+nothing. The rounding is that of the wall's own two sides: a side far out elsewhere lends a near wall nothing. A
+body made of the outline has other coordinates, so the maker asks again with those, the largest of the outline's places in
+the planes it is put in (`Region::stands_in`, as the body check has them): a wall that only the far coordinates of its
+drawing excused is refused by its two sides' names when the outline is placed near the origin. A maker that carries an
+outline through more than planes and turns (a screw, a sweep, a blended revolution, a face on a curved surface) takes no
+wall that rounding alone holds apart, and an open or closed chain none at all.
+A move writes on an edge's vertices only what it rounds along that edge.
+The loops of a body's flat face are read by the same rule (`planar::loops_hold`, asked by `local::LeastGap`), and the
+rounding there is that of the body's own places, as the body check has it. Where these are so far out that it is no
+small part of the resolution, it is that of the two sides' own places in space. A gap, a strip within one loop, an edge
+and an arc's radius are all read so, however many of them are that near.
+Where the body one step of a move leaves keeps two loops exactly the resolution apart on a face the step changed, it is not
+handed on to a Boolean: the move is made in one.
+Not yet (later slices of PF10945): the cuts, joins, rounds and direct edits still read two places exactly the
+resolution apart as one. A body with such a wall that the check calls clean is no promise for a later edit: a Boolean on
+it fails today, with `Piece` or `Trace`; a cut that leaves a floor of it opens it; a move of exactly the resolution
+makes no swept tool. A flat profile's own edge of exactly the resolution, and so a block or an extrusion that wide
+or that tall, is refused as too short, as before; a face on a parameter box that wide is made.
+
 **Merged points** take the rule of 01 §4.2: components of "within coincidence", numbered in
 item-index order, taken once per operation from the input positions; an operand vertex is the
 merged point; the spread is a `Measured` accuracy with a warning, never a `Defect`; the vertex ball

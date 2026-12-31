@@ -45,18 +45,18 @@ const PATCHES: usize = 16;
 const PATCH_POLES: usize = 4096;
 
 /// The budget the reading is charged to, and the caller's stop, asked before each charge.
-pub(super) struct Meter<'a> {
+pub(crate) struct Meter<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
     /// Entities walked over and not paid for yet, less than make a unit.
     walked: usize,
     /// The units after which the stop is set, for a test.
     #[cfg(test)]
-    pub(super) halt: u64,
+    pub(crate) halt: u64,
 }
 
 impl<'a> Meter<'a> {
-    pub(super) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+    pub(crate) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
         Self {
             budget,
             stop,
@@ -67,7 +67,7 @@ impl<'a> Meter<'a> {
     }
 
     /// Takes `n` units, before what they pay for.
-    pub(super) fn pay(&mut self, n: u64) -> Result<(), InsertError> {
+    pub(crate) fn pay(&mut self, n: u64) -> Result<(), InsertError> {
         #[cfg(test)]
         if self.budget.used() >= self.halt {
             self.stop.set();
@@ -78,14 +78,14 @@ impl<'a> Meter<'a> {
 
     /// Pays for a walk over `n` entities. What makes no whole unit is kept for the next walk: one short
     /// loop costs nothing, many are paid together.
-    pub(super) fn walk(&mut self, n: usize) -> Result<(), InsertError> {
+    pub(crate) fn walk(&mut self, n: usize) -> Result<(), InsertError> {
         let all = self.walked.saturating_add(n);
         self.walked = all % READ_PER_UNIT;
         self.pay((all / READ_PER_UNIT) as u64)
     }
 
     /// The region `rec` bounds, each step of its reading paid for.
-    pub(super) fn region(&mut self, rec: FaceRecord) -> Result<PaidRegion, InsertError> {
+    pub(crate) fn region(&mut self, rec: FaceRecord) -> Result<PaidRegion, InsertError> {
         PaidRegion::read(rec, &mut |n| self.pay(n))
     }
 

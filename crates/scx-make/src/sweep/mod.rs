@@ -74,6 +74,7 @@ pub(crate) use cornered::stitched_face;
 mod gap;
 mod in_plane;
 mod placed;
+mod ring;
 mod sized;
 mod started;
 mod touch;
@@ -1834,6 +1835,7 @@ fn skin_route(
             along::carry(path, plane, &first, shape, res)?;
             let reach = along::Reach::of(shape, profile.outer(), &lift, (at, placed), zone);
             along::clear_of_axes(path, &reach, !parallel, zone)?;
+            along::clear_of_coils(path, &reach, cx)?;
             false
         }
         // a rail sizes the profile as it goes: only the arcs' turns are read up front
@@ -1945,7 +1947,8 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 /// piece, and at a corner between two lines the walls meet on the mitre in closed form, the
 /// profile in the bisecting plane stretched along the turn. An open chain's two ends each sweep
 /// an edge along every piece, the sheet's free boundary with the profile at the path's two
-/// ends; a closed chain sweeps a tube open at both ends (or round a closed path, a ring).
+/// ends; a closed chain sweeps a tube open at both ends (or round a closed path, a ring, whose
+/// faces look out of it whichever way chain and path run: [`crate::closed_walls_face_out`]).
 /// [`SweepFaces::start`] and [`SweepFaces::end`] are empty; [`SweepFaces::walls`] has the one
 /// loop, each segment at its index as given.
 ///
@@ -1956,7 +1959,9 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 /// the mitre plane and the runs stitched, where the two runs meet on one curve of it.
 ///
 /// A chain drawn part way along the path, its plane crossing it, is carried back to the start
-/// as [`sweep`]'s plain profile is (KC-2); one still not square at the start is carried
+/// as [`sweep`]'s plain profile is (KC-2), from the crossing nearest its middle: of two equally
+/// near, to within the resolution, from the start where that is one, else from the first along
+/// the path (round a closed path; along an open one a plane through the start is taken there). One still not square at the start is carried
 /// rigidly from where it lies (KC-18 item 2), as SolidCraft sweeps it where it lies, on the
 /// walls by kind (module `walls`) along smooth paths too, not the procedural walls (SD55).
 /// Along a path of lines a chain tilted at the start (its plane through the start, not
@@ -2021,25 +2026,27 @@ pub fn sweep_open_joined(
     frame: &PathFrame,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
+    let before = cx.scratch.charged();
     // a segment's pieces are joined only where the caller asks for runs
     let built = if joins.contains(&true) {
         crate::pieces::joins_of_chain(profile, joins)
     } else {
         std::borrow::Cow::Borrowed(joins)
     };
-    let mut made = open_joined(profile, &built, plane, path, frame, cx)
+    let mut made = open_joined(profile, &built, plane, path, (frame, before), cx)
         .map_err(|e| crate::pieces::error_of_chain(e, profile))?;
     crate::pieces::sweep_of_chain(profile, &mut made.faces);
     Ok(made)
 }
 
-/// [`sweep_open_joined`], its joins, walls and refusals by the chain's pieces.
+/// [`sweep_open_joined`], its joins, walls and refusals by the chain's pieces; `before` the work
+/// charged when the call began.
 fn open_joined(
     profile: &Polycurve,
     joins: &[bool],
     plane: &Frame,
     path: &Path,
-    frame: &PathFrame,
+    (frame, before): (&PathFrame, u64),
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let joins = [joins.to_vec()];
@@ -2088,15 +2095,28 @@ fn open_joined(
     // revolution of the segment's form, as the pin builds them (SD55: the procedural walls'
     // certified fit cost 72x the app's round a quarter bend; a helix piece is refused there
     // as on the procedural walls).
-    let carried = if along::starts_on(plane, path, zone)? {
+    // Round a closed path a profile across the start's plane, nearer where that crosses the path
+    // again, is carried from there, whatever point of the plane is its origin.
+    let round = path.is_closed(res);
+    let carried = if !round && along::starts_on(plane, path, zone)? {
         None
     } else {
+        // on what the call has left, the walls and the side after it on the rest
+        let mut left = cx.settings.budget();
+        left.record(cx.scratch.charged().saturating_sub(before));
+        let mut pay = |work: usize| -> Result<(), MakeError> {
+            cx.stop.check()?;
+            cx.scratch.note_charged(work as u64);
+            left.charge(work as u64)
+                .map_err(|e| MakeError::Unsupported(Unsupported::SideWork(e)))
+        };
         match placed::carried_back(
             walls::Profile::Chain(profile),
             plane,
             path,
             zone,
-            Beside::Stays,
+            (Beside::Stays, round),
+            &mut pay,
         )? {
             Some(m) => Some((placed::moved_chain(profile, m.by)?, m.plane)),
             None => None,
@@ -2104,30 +2124,61 @@ fn open_joined(
     };
     // a chain squared is lines only, which join nothing; one carried keeps its order
     let Some((moved, start)) = &carried else {
-        return open_from_start(profile, joins, plane, path, cx);
+        return open_from_start(profile, joins, (plane, path), before, cx);
     };
     let of = joins.first().map_or(&[][..], Vec::as_slice);
     let built = [crate::pieces::joins_of_chain(moved, of).into_owned()];
     let joins = if joins.is_empty() { joins } else { &built };
-    let mut made = open_from_start(moved, joins, start, path, cx)
+    let mut made = open_from_start(moved, joins, (start, path), before, cx)
         .map_err(|e| crate::pieces::error_of_chain(e, moved))?;
     crate::pieces::sweep_of_chain(moved, &mut made.faces);
     Ok(made)
 }
 
-/// The plain open sweep of a chain where it is swept from.
+/// The plain open sweep of a chain where it is swept from: the one place that has the profile,
+/// its plane and the path as the walls are made of them, so a closed sheet's side is told here
+/// ([`crate::closed_walls_face_out`]). Walls and side are made on what the call has left since
+/// `before`.
 fn open_from_start(
     profile: &Polycurve,
     joins: &[Vec<bool>],
-    plane: &Frame,
-    path: &Path,
+    (plane, path): (&Frame, &Path),
+    before: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let doc = *cx.doc;
-    if cornered::takes(path, doc.resolution()) {
-        return cornered::open(profile, joins, plane, path, cx);
+    // A chain square to the path but facing back along it is the same points mirrored in its
+    // plane turned over, as the skin takes it: an arc piece's walls read their side from a plane
+    // that faces on (PF11954: faced back, their surfaces' normals ran against their loops, which
+    // no offset could be read from).
+    let on = match placed::start_of(path) {
+        Some((_, t)) => facing_on_chain(profile, plane, t)?,
+        None => None,
+    };
+    let (profile, plane) = on.as_ref().map_or((profile, plane), |(c, f)| (c, f));
+    let mut left = cx.settings.budget();
+    left.record(cx.scratch.charged().saturating_sub(before));
+    let mut made = if cornered::takes(path, doc.resolution()) {
+        cx.metered(&mut left, |cx| {
+            cornered::open(profile, joins, plane, path, cx)
+        })?
+    } else {
+        walls::build_open(profile, joins, plane, path, doc)?
+    };
+    if profile.closed() {
+        // the chain's length, area and middle are read for the direction
+        cx.stop.check()?;
+        let work = 3 * profile.segments().len() as u64;
+        cx.scratch.note_charged(work);
+        left.charge(work)
+            .map_err(|e| MakeError::Unsupported(Unsupported::SideWork(e)))?;
+        if let Some(along) = placed::carried_along(profile, plane, path) {
+            made.body = cx.metered(&mut left, |cx| {
+                crate::closed_walls_face_out(made.body, profile, plane, along, cx)
+            })?;
+        }
     }
-    walls::build_open(profile, joins, plane, path, doc)
+    Ok(made)
 }
 
 /// [`sweep_open`] by any frame but the plain one (KC-18 item 4): along a smooth open path,
@@ -2300,8 +2351,11 @@ fn screwed(
 ///   holds its tangent; [`LawFault::SizedPast`] for a leaning profile sized so fast that its
 ///   sections pass one another, its walls not shown clear), a shape's [`Refusal::Law`] between the stations,
 ///   [`Refusal::TightArc`] (an arc's axis or a helix's centre of curvature within the
-///   profile's reach, for a profile square to the path), [`Refusal::ArcTurn`], and the
-///   skin's ([`skin`]: [`Unsupported::Segment`], the loft's, [`Unsupported::SkinHole`]).
+///   profile's reach, for a profile square to the path), [`Refusal::ArcTurn`],
+///   [`Refusal::CoilsMeet`] (by shape laws, along a helix of more than one turn, where the
+///   outer walls of neighbouring coils are found to cross: a sampled search, so what it misses
+///   builds; [`Unsupported::CrossingWork`] where the budget runs out first), and the skin's
+///   ([`skin`]: [`Unsupported::Segment`], the loft's, [`Unsupported::SkinHole`]).
 /// - Any other frame's: those of [`placements`] at every station of [`fractions`]. Then,
 ///   for shape laws along a smooth open path, [`Unsupported::HelixPiece`],
 ///   [`Refusal::Placement`] (a parallel profile only off the path's start), a
@@ -2609,6 +2663,8 @@ fn joined_region(
 ) -> Result<Made<SweepFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
+    // the path carries the profile through more places than are asked about here (PF10945)
+    profile.stands_unrounded()?;
     check(frame, doc.resolution().zone().mm())?;
     let Some(arc) = plain_turn(path, frame, *doc)? else {
         return joined_along(profile, joins, plane, path, frame, cx);

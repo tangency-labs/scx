@@ -37,9 +37,9 @@ use scx_record::{
     WriteError, Writer, WrittenBy,
 };
 use scx_surface::blend::{
-    ArcLengthMap, Blend, BlendNet, ExactRound, Fullness, LAW_RUN_ON, Law, LawRound, Measure,
-    NetError, NetFit, NetParts, PartsCause, Rho, RolledOff, SeamVertex, Section, Side, Size,
-    SmoothOrder, SpanClaim, SpanProof, StationCache, Support, Undecided,
+    ArcLengthMap, Blend, BlendNet, ExactRound, Fullness, LAW_RUN_ON, Law, LawRound, LeadIn,
+    Measure, NetError, NetFit, NetParts, PartsCause, Rho, RolledOff, SavedFullness, SeamVertex,
+    Section, Side, Size, SmoothOrder, SpanClaim, SpanProof, StationCache, Support, Undecided,
 };
 use scx_surface::{
     BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, StandIn,
@@ -181,6 +181,20 @@ fn bore_rim() -> Blend {
     .unwrap()
 }
 
+fn lead_in(length: f64) -> Section {
+    Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::LeadIn(LeadIn::new(length).unwrap()),
+    }
+}
+
+fn saved(order: SmoothOrder, fullness: SavedFullness) -> Section {
+    Section::Smooth {
+        order,
+        fullness: Fullness::Saved(fullness),
+    }
+}
+
 fn sections() -> Vec<Section> {
     let rho = |x: f64| Section::Conic(Rho::new(x).unwrap());
     vec![
@@ -206,6 +220,12 @@ fn sections() -> Vec<Section> {
             order: SmoothOrder::G3,
             fullness: Fullness::Unimodal,
         },
+        saved(SmoothOrder::G2, SavedFullness::EqualArea),
+        saved(SmoothOrder::G4, SavedFullness::Unimodal),
+        lead_in(1.0),
+        lead_in(0.2),
+        lead_in(0.1 + 0.2),
+        lead_in(3.0),
         rho(0.5),
         rho(std::f64::consts::SQRT_2 - 1.0),
         rho(1e-300),
@@ -226,7 +246,58 @@ fn sizes() -> Vec<Size> {
 fn every_section_and_size_round_trips() {
     for section in sections() {
         for size in sizes() {
-            round_trip(&square(size, section));
+            let blend = square(size, section);
+            round_trip(&blend);
+            // blends between planes are equal under either rule, so the section is read by itself
+            assert_eq!(from_bin::<Blend>(&bin(&blend)).unwrap().section(), section);
+            assert_eq!(from_txt::<Blend>(&txt(&blend)).unwrap().section(), section);
+        }
+    }
+}
+
+/// Each fullness has its own tag, the last byte of a blend's record, and one that a version did not
+/// write is refused under that version's header. Without a header the tag alone says the section: 0
+/// and 1 are those scx up to 0.6.0 defined, whoever reads them.
+#[test]
+fn a_smooth_sections_rule_is_told_by_its_tag() {
+    let new = |fullness| Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness,
+    };
+    let magic = scx_record::Magic::new(*b"TEST").unwrap();
+    for (section, tag, since) in [
+        (
+            saved(SmoothOrder::G2, SavedFullness::EqualArea),
+            0_u8,
+            1_u16,
+        ),
+        (saved(SmoothOrder::G2, SavedFullness::Unimodal), 1, 1),
+        (new(Fullness::EqualArea), 3, 40),
+        (new(Fullness::Unimodal), 4, 40),
+    ] {
+        let fields = bin(&square(Size::Constant(mm(2.0)), section));
+        assert_eq!(fields.last(), Some(&tag));
+        assert_eq!(from_bin::<Blend>(&fields).unwrap().section(), section);
+        for version in [37_u16, 38, 39, 40] {
+            let mut bytes = b"TEST".to_vec();
+            bytes.extend(version.to_le_bytes());
+            bytes.extend(&fields);
+            let mut r = Reader::new(&bytes);
+            assert_eq!(r.header(magic).unwrap(), version);
+            match Blend::take(&mut r) {
+                Ok(b) => {
+                    assert!(version >= since, "{version} {section:?}");
+                    assert_eq!(b.section(), section);
+                }
+                Err(e) => {
+                    assert!(version < since, "{version} {section:?}: {e:?}");
+                    let want = ReadCause::BadTag {
+                        record: "fullness",
+                        found: tag,
+                    };
+                    assert_eq!(e.cause, want);
+                }
+            }
         }
     }
 }
@@ -1910,6 +1981,19 @@ fn a_definition_that_does_not_build_is_refused_with_its_cause() {
         assert_eq!(c.name(), "section_rho_out_of_range");
         assert_eq!(e.at, at);
     }
+    // A lead-in whose length is out of range.
+    let b = bin(&square(Size::Constant(mm(1.0)), lead_in(0.5)));
+    let at = b.len() - 8;
+    for bad in [0.0f64, 0.19, 3.01, -1.0] {
+        let mut m = b.clone();
+        m[at..at + 8].copy_from_slice(&bad.to_le_bytes());
+        let e = from_bin::<Blend>(&m).unwrap_err();
+        let ReadCause::Section(c) = &e.cause else {
+            panic!("{e:?}")
+        };
+        assert_eq!(c.name(), "section_lead_in_out_of_range");
+        assert_eq!(e.at, at);
+    }
 }
 
 #[test]
@@ -3506,10 +3590,79 @@ fn rounds_written_before_the_contact_normals_read_back_the_same() {
         let face = Surface::take(&mut TextReader::new(text)).unwrap();
         assert!(txt(&face) == text, "another face");
     }
-    let text = include_str!("data/body_v37_between_cones.txt");
+    same_body(include_str!("data/body_v37_between_cones.txt"));
+}
+
+/// A body of an earlier version, read and written: its own text under this version's header.
+fn same_body(text: &str) {
     let body = scx_record::read_text(text, &Document::default(), Limits::default()).unwrap();
     assert!(
         scx_record::write_text(&body).unwrap() == common::current_text(text),
         "another body"
     );
+}
+
+/// Chamfers each on the one before, over a plane, as scx 0.1.0 wrote them (format 37), in both
+/// encodings: 32 surfaces read with the values they had, and 33, which 0.1.0 still wrote, are
+/// refused by name. That is the one published record the reader's depth turns away
+/// (`scx_record`'s docs).
+#[test]
+fn a_published_face_reads_32_surfaces_deep_and_33_are_refused() {
+    let magic = scx_record::Magic::new(*b"TEST").unwrap();
+    let from_bin = |bytes: &[u8]| {
+        let mut r = Reader::new(bytes);
+        assert_eq!(r.header(magic).unwrap(), 37);
+        let face = Surface::take(&mut r)?;
+        r.finish().map(|()| face)
+    };
+    let from_txt = |text: &str| {
+        let mut r = TextReader::new(text);
+        assert_eq!(r.header(magic).unwrap(), 37);
+        let face = Surface::take(&mut r)?;
+        r.finish().map(|()| face)
+    };
+    let o = Point3::ORIGIN;
+    let [flat, wall] = [Vec3::Z, Vec3::Y].map(|n| plane(o, n));
+    for face in [
+        from_bin(include_bytes!("data/face_v37_deep_32.bin")).unwrap(),
+        from_txt(include_str!("data/face_v37_deep_32.txt")).unwrap(),
+    ] {
+        let mut at = &face;
+        for deep in 1..32 {
+            let Surface::Procedural(p) = at else {
+                panic!("{deep}: {at:?}");
+            };
+            let Definition::Blend(b) = p.definition() else {
+                panic!("{deep}");
+            };
+            let b = b.base().blend();
+            assert_eq!(b.size(), &Size::Chords([mm(1.0), mm(1.0)]), "{deep}");
+            assert_eq!(b.section(), Section::Chord, "{deep}");
+            assert_eq!(
+                b.spine(),
+                &scx_surface::blend::Spine::from(x_line(o)),
+                "{deep}"
+            );
+            let [on, beside] = b.supports();
+            assert!(beside.surface() == &wall, "{deep}");
+            at = on.surface();
+        }
+        assert!(at == &flat, "{at:?}");
+    }
+    for e in [
+        from_bin(include_bytes!("data/face_v37_deep_33.bin")).unwrap_err(),
+        from_txt(include_str!("data/face_v37_deep_33.txt")).unwrap_err(),
+    ] {
+        assert_eq!(e.cause, ReadCause::TooDeep { limit: 32 });
+        assert_eq!(e.cause.name(), "too_deep");
+    }
+}
+
+/// Bodies format versions 37 and 38 wrote, before the lead-in: the block 40 x 30 x 20 with its edge
+/// through (20, 30, 20) rounded at 3 to the second order, equal-area and unimodal.
+#[test]
+fn smooth_rounds_written_before_the_lead_in_read_back_the_same() {
+    same_body(include_str!("data/body_v37_smooth_equal_area.txt"));
+    same_body(include_str!("data/body_v37_smooth_unimodal.txt"));
+    same_body(include_str!("data/body_v38_smooth_equal_area.txt"));
 }

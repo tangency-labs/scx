@@ -88,11 +88,26 @@ fn one_image(by: f64, tol: f64) -> f64 {
 /// Whether two faces' moves `wa` and `wb` at one station of their edge (each its distance
 /// times its outward unit normal) are a near-tangent carry (module docs, row `PF2212`): the
 /// same distance, to `tol`, along normals within [`TANGENT_SECTOR`] of each other. Moves
-/// alike to `tol` are one too. The margins and [`moved_edges`] read the same test.
+/// alike to `tol` are one too. The margins and [`moved_edges`] read the same test. It answers
+/// alike for both orders of the two: the shorter move measures the angle.
 pub(crate) fn near_tangent(wa: Vec3, wb: Vec3, tol: f64) -> bool {
     let (la, lb) = (wa.length(), wb.length());
     let chord = 2.0 * scx_num::fmath::sin(0.5 * TANGENT_SECTOR);
-    (wa - wb).length() <= tol || ((la - lb).abs() <= tol && (wa - wb).length() <= chord * la)
+    (wa - wb).length() <= tol
+        || ((la - lb).abs() <= tol && (wa - wb).length() <= chord * la.min(lb))
+}
+
+/// Whether two faces asked the distances `by` along their natural normals move by one distance.
+pub(crate) fn one_distance([a, b]: [f64; 2]) -> bool {
+    a.abs().total_cmp(&b.abs()).is_eq()
+}
+
+/// Whether two faces asked one distance `by` ([`one_distance`]) move by it, `wa` and `wb`, along
+/// normals within [`TANGENT_SECTOR`] of each other, however far they move (row `PF12044`).
+/// Two distances are never such a pair.
+pub(crate) fn same_sector(wa: Vec3, wb: Vec3, by: [f64; 2]) -> bool {
+    let chord = 2.0 * scx_num::fmath::sin(0.5 * TANGENT_SECTOR);
+    one_distance(by) && (wa - wb).length() <= chord * by[0].abs()
 }
 
 /// Whether the edge `curve` between faces on `a` and `b` is a spline between two nets (row

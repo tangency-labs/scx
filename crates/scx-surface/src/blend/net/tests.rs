@@ -1699,6 +1699,77 @@ fn a_smooth_round_on_a_straight_spine_is_certified() {
     }
 }
 
+/// On a rim, whose walls are straight across it, the section held in between them is the one scx up to
+/// 0.6.0 had, to the bit, and is certified in the same spans with the same bounds: an enclosure of
+/// what is kept there would only be as narrow as its span.
+#[test]
+fn a_smooth_round_on_a_rim_is_certified_as_a_saved_one() {
+    use super::super::SavedFullness;
+    for (order, tol) in [(SmoothOrder::G2, 1e-5), (SmoothOrder::G4, 1e-3)] {
+        for (now, saved) in [
+            (Fullness::EqualArea, SavedFullness::EqualArea),
+            (Fullness::Unimodal, SavedFullness::Unimodal),
+        ] {
+            let [now, saved] = [now, Fullness::Saved(saved)].map(|fullness| {
+                let b = with_section(&rim(), Section::Smooth { order, fullness });
+                (net(&b, run(0.0, core::f64::consts::TAU), tol), b)
+            });
+            assert_eq!(now.0.undecided(), None, "{order:?}");
+            assert!(now.0.net() == saved.0.net(), "{order:?}");
+            assert_eq!(now.0.spans(), saved.0.spans(), "{order:?}");
+            assert!(now.1 == saved.1, "one surface");
+        }
+    }
+}
+
+fn lead_in(order: SmoothOrder, length: f64) -> Section {
+    Section::Smooth {
+        order,
+        fullness: Fullness::LeadIn(super::super::LeadIn::new(length).unwrap()),
+    }
+}
+
+/// A lead-in is certified as the other Gⁿ sections are, a short one with its one degree more: in
+/// one span on a straight spine, and with its bound over the sampled distance on every span of a
+/// turning one and of a bore's rim.
+#[test]
+fn a_lead_in_is_certified() {
+    for (length, degree) in [(0.2, 8), (0.5, 8), (1.0, 7), (3.0, 7)] {
+        let section = lead_in(SmoothOrder::G2, length);
+        let n = net(&square(1.0, section, x_line(1.0)), run(0.0, 3.0), 1e-7);
+        assert_eq!(n.undecided(), None, "{length}");
+        assert_eq!(n.spans().len(), 1, "{length}");
+        assert_eq!(n.net().knot_vector(ParamAxis::V).degree(), degree);
+        let rim = rim();
+        let rim = Blend::new(
+            rim.supports().clone(),
+            rim.spine().clone(),
+            rim.size().clone(),
+            section,
+        )
+        .unwrap();
+        for (b, along, tol) in [
+            (square(1.0, section, bent(1.0)), run(0.2, 0.5), 1e-4),
+            (rim, run(0.3, 0.8), 1e-3),
+        ] {
+            let n = net(&b, along, tol);
+            assert_eq!(n.undecided(), None, "{length}");
+            assert!(n.bound().unwrap() <= tol, "{length}");
+            let mut memo = super::SectionMemo::new();
+            for s in n.spans() {
+                let SpanProof::Certified { bound } = s.proof() else {
+                    panic!("unproven {s:?}");
+                };
+                let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
+                    super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap()
+                });
+                let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+                assert!(seen <= bound, "{length}: {seen} > {bound}");
+            }
+        }
+    }
+}
+
 /// A Gⁿ round on a turning spine (the planes meet at a right angle along an edge the spine
 /// leaves) is certified, with the bound over the sampled distance on every span.
 #[test]

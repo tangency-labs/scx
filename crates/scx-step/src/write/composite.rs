@@ -13,6 +13,10 @@
 //! does not write refuses it in either case, as a part's does. How much work one read does is the
 //! reader's own limit ([`MAX_LINKS`](crate::composite::MAX_LINKS)), which is not looked at here.
 
+mod instruction;
+
+pub use instruction::{Document, Instruction, PlyShapeId};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
@@ -63,6 +67,9 @@ pub struct Composite<'a> {
     pub plies: Vec<Ply<'a>>,
     /// The tables.
     pub tables: Vec<Table<'a>>,
+    /// The instructions for a region of a ply, each naming its ply's shape by [`PlyShape::key`], so
+    /// that the order of the plies does not matter.
+    pub instructions: Vec<Instruction<'a>>,
 }
 
 /// A stock material.
@@ -148,6 +155,9 @@ pub struct Angle<'a> {
 /// One shape of a ply, in the part's coordinates.
 #[derive(Clone, Debug)]
 pub struct PlyShape<'a> {
+    /// The caller's own key for this shape, by which an [`Instruction`] names it. The file does
+    /// not have it. A shape that no instruction names needs none.
+    pub key: Option<PlyShapeId>,
     /// What it shows. [`ShapeKind::Other`], [`ShapeKind::BaseSurface`] and
     /// [`ShapeKind::ResultingSurface`] are no ply's.
     pub kind: ShapeKind,
@@ -200,11 +210,38 @@ impl Composite<'_> {
             && self.rosettes.is_empty()
             && self.plies.is_empty()
             && self.tables.is_empty()
+            && self.instructions.is_empty()
     }
 
     /// Each entry of `table`, layer by layer.
     fn entries(table: &Table<'_>) -> impl Iterator<Item = usize> {
         table.sequences.iter().flat_map(|q| &q.entries).copied()
+    }
+
+    /// The plies retained with a table. Pieces cannot themselves have pieces.
+    fn table_plies(&self, table: &Table<'_>) -> impl Iterator<Item = usize> {
+        Self::entries(table).flat_map(|i| {
+            let pieces = self.plies.get(i).into_iter().flat_map(|p| &p.pieces);
+            core::iter::once(i).chain(pieces.copied())
+        })
+    }
+
+    /// A ply shared across parts has no unique formation for an instruction. Several
+    /// tables of the same part still give the same formation.
+    fn owners(&self, keep: impl Fn(usize) -> bool) -> BTreeMap<usize, Option<usize>> {
+        let mut owners = BTreeMap::new();
+        for (i, t) in self.tables.iter().enumerate() {
+            if !keep(i) {
+                continue;
+            }
+            for ply in self.table_plies(t) {
+                let part = owners.entry(ply).or_insert(Some(t.part));
+                if *part != Some(t.part) {
+                    *part = None;
+                }
+            }
+        }
+        owners
     }
 
     fn tally<'t>(&self, plies: impl Iterator<Item = usize> + 't) -> Tally {
@@ -233,6 +270,8 @@ pub enum Record {
     Material(usize),
     /// A rosette.
     Rosette(usize),
+    /// An instruction for a region of a ply.
+    Instruction(usize),
 }
 
 /// Which records of a [`Composite`] are written, decided for every one before the first is. A
@@ -240,6 +279,8 @@ pub enum Record {
 pub(super) struct Held {
     /// Which tables are written.
     tables: Vec<bool>,
+    /// For each instruction, the part it will be written with, if any.
+    instructions: Vec<Option<usize>>,
     /// What is not, and why, in the order found, each with the part it is of.
     left: Vec<(Option<usize>, Record, CompositeCause)>,
 }
@@ -251,6 +292,7 @@ impl Held {
     pub fn check(c: &Composite<'_>, parts: usize) -> Self {
         let mut held = Self {
             tables: vec![false; c.tables.len()],
+            instructions: Vec::new(),
             left: Vec::new(),
         };
         let mut sift = Sift::new(c, parts);
@@ -318,6 +360,11 @@ impl Held {
         for (table, _) in self.tables.iter().enumerate().filter(|(_, k)| **k) {
             needs.add(Element::Table { table }, FIRST);
         }
+        for (instruction, part) in self.instructions.iter().enumerate() {
+            if part.is_some() {
+                needs.add(Element::Instruction { instruction }, FIRST);
+            }
+        }
     }
 
     /// Leaves out every table where the edition `choice` names does not hold them; whether it did.
@@ -331,6 +378,12 @@ impl Held {
                 // The part is filled in by `omitted`, which has the tables.
                 let cause = CompositeCause::Edition { first: FIRST };
                 self.left.push((None, Record::Table(table), cause));
+            }
+        }
+        for (i, part) in self.instructions.iter_mut().enumerate() {
+            if let Some(part) = part.take() {
+                let cause = CompositeCause::Edition { first: FIRST };
+                self.left.push((Some(part), Record::Instruction(i), cause));
             }
         }
         true
@@ -407,10 +460,7 @@ impl Held {
         let tables = || c.tables.iter().enumerate().filter(|t| self.holds(t.0));
         for (_, t) in tables() {
             rosettes.extend(t.rosettes.iter().copied());
-            for p in Composite::entries(t) {
-                plies.insert(p);
-                plies.extend(c.plies.get(p).into_iter().flat_map(|p| &p.pieces));
-            }
+            plies.extend(c.table_plies(t));
         }
         let used = |f: fn(&Ply<'_>) -> Option<usize>| {
             let plies = plies.iter().filter_map(|&p| c.plies.get(p));
@@ -435,6 +485,12 @@ impl Held {
             rosettes: pick(&c.rosettes, &rosettes),
             plies: pick(&c.plies, &plies),
             tables: tables().map(|(_, t)| t.clone()).collect(),
+            instructions: c
+                .instructions
+                .iter()
+                .zip(&self.instructions)
+                .filter_map(|(a, part)| part.map(|_| a.clone()))
+                .collect(),
         };
         for p in &mut out.plies {
             p.material = p.material.and_then(|m| new_material.get(&m).copied());
@@ -998,6 +1054,8 @@ struct Writing<'a, 'w> {
     category: BTreeMap<String, usize>,
     /// The faces written of each body of a shape, by the ply and the shape's place in it.
     faces: BTreeMap<(usize, usize), Vec<Faces>>,
+    /// The ply of each shape with a key, and the representation written for it.
+    targets: BTreeMap<PlyShapeId, (usize, u64)>,
 }
 
 type Exchanged<T> = Result<T, P21Error>;
@@ -1027,6 +1085,7 @@ pub(super) fn write(
         categories: Vec::new(),
         category: BTreeMap::new(),
         faces: BTreeMap::new(),
+        targets: BTreeMap::new(),
     };
     let mut materials = Vec::with_capacity(c.materials.len());
     for m in &c.materials {
@@ -1036,17 +1095,13 @@ pub(super) fn write(
     for r in &c.rosettes {
         rosettes.push(x.rosette(r)?);
     }
-    let mut owner: BTreeMap<usize, usize> = BTreeMap::new();
-    for t in &c.tables {
-        for p in Composite::entries(t) {
-            owner.entry(p).or_insert(t.part);
-        }
-    }
+    let owner = c.owners(|_| true);
     let mut plies = Vec::with_capacity(c.plies.len());
     for (i, p) in c.plies.iter().enumerate() {
-        let part = owner.get(&i).copied();
+        let part = owner.get(&i).copied().flatten();
         plies.push(x.ply(i, p, part, &materials, &rosettes, out, cx)?);
     }
+    x.instructions(&owner)?;
     for (p, &d) in c.plies.iter().zip(&plies) {
         let mut before = d;
         for next in p.pieces.iter().filter_map(|&q| plies.get(q)) {
@@ -1097,14 +1152,23 @@ impl Writing<'_, '_> {
 
     /// A product of `category` with its formation and definition: the definition.
     fn product(&mut self, id: &str, name: &str, category: &str) -> Exchanged<u64> {
+        let product = self.of_category(id, name, category)?;
+        let of = self.version("", product)?;
+        self.definition("PRODUCT_DEFINITION", "design", "", of)
+    }
+
+    fn of_category(&mut self, id: &str, name: &str, category: &str) -> Exchanged<u64> {
         let pctx = self.at.pctx;
         let product = self.simple("PRODUCT", vec![s(id), s(name), s(""), refs(&[pctx])])?;
         self.categorised(product, category);
-        let of = self.simple(
+        Ok(product)
+    }
+
+    fn version(&mut self, id: &str, product: u64) -> Exchanged<u64> {
+        self.simple(
             "PRODUCT_DEFINITION_FORMATION",
-            vec![s(""), s(""), r(product)],
-        )?;
-        self.definition("PRODUCT_DEFINITION", "design", "", of)
+            vec![s(id), s(""), r(product)],
+        )
     }
 
     fn definition(&mut self, kind: &str, id: &str, about: &str, of: u64) -> Exchanged<u64> {
@@ -1460,6 +1524,9 @@ impl Writing<'_, '_> {
                 _ => return Err(CompositeCause::Shape { ply: i }.into()),
             };
             self.aspect(pds, &aspect(shape).unwrap_or_default(), rep)?;
+            if let Some(key) = shape.key {
+                self.targets.insert(key, (i, rep));
+            }
             match shape.kind {
                 ShapeKind::Laid | ShapeKind::OnSurface | ShapeKind::OnView => {
                     defining = defining.or(Some(rep));

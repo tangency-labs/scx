@@ -14,10 +14,11 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
-use scx_surface::certificate::{Node, SpanBound, span_bound};
+use scx_surface::certificate::{Node, SpanBound, line_bound};
 
+use super::closed::{band, is_ring};
 use super::definition::SectionBlendDefinition;
-use super::error::{SheetBlendError, SheetBlendRefusal, refused};
+use super::error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused};
 use super::frames::{Walk, frames_outward, open_section_turns};
 use super::nurbs_face::square_sheet;
 use crate::Made;
@@ -38,7 +39,8 @@ pub struct BlendSide<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SeamGap {
     /// A proved bound of the distance between the blend's boundary and the edge's curve
-    /// (`scx_surface::certificate::span_bound` against the edge's exact NURBS form).
+    /// (`scx_surface::certificate::line_bound` against the edge's exact NURBS form: of the
+    /// boundary itself, not of the nearest point of the blend).
     Proved(Length),
     /// No bound is proved: the edge's curve has no exact NURBS form here (an ellipse,
     /// parabola or hyperbola), or the certificate found none.
@@ -82,12 +84,29 @@ pub struct EdgeBlend {
 /// edges at `u = 0` and `u = 1` lie along `from`'s and `to`'s edges, each seam's gap proved
 /// against the edge's own curve under `budget`.
 ///
+/// **Closed edges.** Between two edges that each close on themselves the blend is one band all
+/// the way round, without a crease at its seam. The second runs the way round that the band
+/// carries over from the first, also round a bend back beside it, and from the point that puts its
+/// stations nearest the first's, of those searched: each station, and the stretch about the best.
+/// Which way the second edge was drawn does not decide
+/// between the two ways round, nor where it starts, unless several starts on it are equally near:
+/// then one of them is taken, and which can depend on where the edge starts. Of several faces beside
+/// a closed edge the blend leaves the one that leads furthest towards the other edge all round;
+/// where two lead as far, the one most square to the edge's own plane. A way round or a face that
+/// this leaves open is refused: where one edge moved by the resolution, its directions as they
+/// are, could change it, or the way round would be another by another of the faces that lead
+/// alike.
+///
 /// # Errors
 ///
 /// [`SheetBlendRefusal::OtherDocument`] for a sheet of another resolution; the frames'
-/// refusals; [`SheetBlendError::Blend`] for the blend's; `SheetBlendUnsupported::ClosedSection`
-/// for a closed edge; [`SheetBlendError::Make`] when the sheet does not finish;
-/// [`SheetBlendError::Surface`] for the certificate's exhaustion or stop.
+/// refusals; [`SheetBlendError::Blend`] for the blend's;
+/// [`SheetBlendUnsupported::ClosedSection`] for a closed edge with an open one, and
+/// [`SheetBlendUnsupported::ClosedCorner`] for a closed one with a corner at its vertex;
+/// [`SheetBlendRefusal::BothWays`] and [`SheetBlendRefusal::BothFaces`] for closed edges that leave
+/// the way round, or the face, open;
+/// [`SheetBlendError::Make`] when the sheet does not finish; [`SheetBlendError::Surface`] for the
+/// certificate's exhaustion or stop.
 pub fn blend_edges(
     from: BlendSide<'_>,
     to: BlendSide<'_>,
@@ -117,6 +136,20 @@ fn blend_edges_within(
     for (operand, side) in [from, to].iter().enumerate() {
         if side.body.resolution() != res {
             return Err(refused(SheetBlendRefusal::OtherDocument { operand }));
+        }
+    }
+    match [&from, &to].map(is_ring) {
+        [true, true] => return band([from, to], stations, crown, cx, budget),
+        [false, false] => {}
+        [first, _] => {
+            // a side that names no edge at all is refused as that
+            let open = if first { &to } else { &from };
+            Walk::new(open.body, &[open.edge])?;
+            return Err(SheetBlendError::Unsupported(
+                SheetBlendUnsupported::ClosedSection {
+                    section: usize::from(!first),
+                },
+            ));
         }
     }
     let mid = |s: &BlendSide<'_>| -> Result<_, SheetBlendError> {
@@ -186,12 +219,29 @@ fn seam_gap(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Err(refused(SheetBlendRefusal::NotEdge(side.edge)));
     };
-    let Some(rail) = rail(curve, *interval) else {
-        return Ok(SeamGap::Unproved);
-    };
     #[allow(clippy::cast_precision_loss)] // 0 or 1
     let u = i as f64;
-    let (va, vb) = if reversed { (1.0, 0.0) } else { (0.0, 1.0) };
+    let v = if reversed { [1.0, 0.0] } else { [0.0, 1.0] };
+    piece_gap(surface, curve, *interval, u, v, tol, budget, stop)
+}
+
+/// The proved gap between `curve` over `over` and the surface's side `u`, whose `v` goes from
+/// `va` to `vb` along it. Measured on that side alone ([`line_bound`]): where the side strays
+/// from the edge along the blend, the edge is still near the blend's inside.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn piece_gap(
+    surface: &NurbsSurface<3>,
+    curve: &Curve,
+    over: Extent1d,
+    u: f64,
+    [va, vb]: [f64; 2],
+    tol: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SeamGap, SheetBlendError> {
+    let Some(rail) = rail(curve, over) else {
+        return Ok(SeamGap::Unproved);
+    };
     let a = Node {
         t: rail.domain().min(),
         uv: Point2::new(u, va),
@@ -200,7 +250,7 @@ fn seam_gap(
         t: rail.domain().max(),
         uv: Point2::new(u, vb),
     };
-    Ok(match span_bound(surface, &rail, a, b, tol, budget, stop)? {
+    Ok(match line_bound(surface, &rail, a, b, tol, budget, stop)? {
         SpanBound::Bounded(l) => SeamGap::Proved(l),
         SpanBound::Unbounded => SeamGap::Unproved,
     })
@@ -242,10 +292,14 @@ fn angle_at_stations(
         let (Some(n1), Some(n2)) = (n1, n2) else {
             return f64::NAN;
         };
-        let c = Vec3::from(n1).dot(n2).abs().min(1.0);
-        worst = worst.max(scx_num::vector3d::acos(c));
+        worst = worst.max(tilt(n1.into(), n2));
     }
     worst
+}
+
+/// The angle between the planes of two unit normals.
+pub(super) fn tilt(n1: Vec3, n2: Vec3) -> f64 {
+    scx_num::vector3d::acos(n1.dot(n2).abs().min(1.0))
 }
 
 /// The exact NURBS form of `curve` over `interval`, on the curve's own parameter at the ends:

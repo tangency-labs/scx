@@ -6,8 +6,9 @@
 
 use core::convert::Infallible;
 
+use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::Point2;
 use scx_planar::{PlanarError, Segment, loops_hold};
 
 fn ring(at: [[f64; 2]; 4], turned: bool) -> Vec<Segment> {
@@ -25,10 +26,9 @@ fn ring(at: [[f64; 2]; 4], turned: bool) -> Vec<Segment> {
 
 fn held(outer: Vec<Segment>, hole: Vec<Segment>) -> Result<(), PlanarError> {
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
-    let error = |p: Point2, n: Vec2| 4.0 * f64::EPSILON * ((p.x * n.x).abs() + (p.y * n.y).abs());
-    let done = loops_hold(vec![outer, hole], res, error, |_| Ok::<(), Infallible>(()));
-    match done {
-        Ok(v) => v,
+    let none = |_: &mut dyn FnMut(u64) -> Result<(), Infallible>| Ok([0.0; 3]);
+    match loops_hold(vec![outer, hole], res, &Frame::WORLD, none, |_| Ok(())) {
+        Ok(v) => v.map(drop),
         Err(never) => match never {},
     }
 }
@@ -88,7 +88,7 @@ fn a_wall_far_out_is_read_by_its_own_place() {
 #[test]
 fn many_walls_at_the_resolution_stay_for_linear_work() {
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
-    let error = |p: Point2, n: Vec2| 4.0 * f64::EPSILON * ((p.x * n.x).abs() + (p.y * n.y).abs());
+    let none = |_: &mut dyn FnMut(u64) -> Result<(), Infallible>| Ok([0.0; 3]);
     let run = |n: u32, thin: Option<u32>| {
         let long = 8.0 * f64::from(n);
         let mut loops = vec![ring(
@@ -106,12 +106,12 @@ fn many_walls_at_the_resolution_stay_for_linear_work() {
             ));
         }
         let mut units = 0;
-        let done = loops_hold(loops, res, error, |k| {
+        let done = loops_hold(loops, res, &Frame::WORLD, none, |k| {
             units += k;
             Ok::<(), Infallible>(())
         });
         let held = match done {
-            Ok(v) => v,
+            Ok(v) => v.map(drop),
             Err(never) => match never {},
         };
         (held, units)

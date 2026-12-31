@@ -549,7 +549,9 @@ and what depends on them: a source, an `include_str!` data file and a build scri
 (cargo's own file lists tie each file to its crate). A deleted or renamed file marks its directory.
 The writer (main) records the tree at once and lists the files it marked in `.warm-pending`;
 `cargo xtask warm-target seal` clears the list once the build and tests passed, so a failed main run
-leaves its files marked for the next. A missing or unreadable index, another toolchain (`rustc -vV`,
+leaves its files marked for the next. Cargo keeps the artefacts of each crate version apart, so after a
+release the disk still holds the older version's, built from older files: `.warm-version` names the
+version the index speaks for, and a tree of another version has every file marked. A missing or unreadable index, another toolchain (`rustc -vV`,
 `cargo --version`) or profile variable, or a disk over 85% full empties it for a clean build: never a
 failure. The unit test of `warm_target.rs` runs the cycle on a small crate (unchanged tree,
 `include_str!` file, build script input, deleted test file, other toolchain, damaged index).
@@ -810,8 +812,8 @@ starts after ordinary requests and is best effort: it can still hold a runner a 
 and never writes it.
 
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
-`../sc-wt/scx-pin-42939542c5` holding the public mirror tangency-labs/solidcore at a commit whose tree is
-the pin's `solidcore/` tree (`9286803544`). Its commit hash differs from the pin's, so the build scripts of
+`../sc-wt/scx-pin-ad0b97bd24` holding the public mirror tangency-labs/solidcore at a commit whose tree is
+the pin's `solidcore/` tree (`75fac86ae3`). Its commit hash differs from the pin's, so the build scripts of
 `scx-bench` and the recorder accept either the pin commit or that tree. No build of the workspace needs it
 (80 QK14: the crates that link it are their own workspaces, and the difftest reads recorded answers
 and two derived copies of pin sources). Only `bench-compile` checks it out. The derivation records in file

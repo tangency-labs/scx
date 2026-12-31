@@ -197,6 +197,8 @@ fn a_moved_face_cuts_a_net_round_and_the_blend_on_its_end() {
 /// line no longer meets it there: nothing closes the blend, and the move is refused. The order the
 /// far chamfer was made in turns the blend's edge on the wall round; with the chamfer first the
 /// move once closed the blend on the far crossing of the end face and the wall, 0.38 up for 1.61.
+/// The corner stays at its own crossing, 1.66 up (row PF12122), which no one curve joins to the
+/// blend's other end.
 #[test]
 fn a_ball_blend_a_tilted_wall_leaves_open_is_refused_whichever_way_its_edge_runs() {
     in_both_modes(|mode, cx| {
@@ -212,7 +214,7 @@ fn a_ball_blend_a_tilted_wall_leaves_open_is_refused_whichever_way_its_edge_runs
                     Err(scx_offset::OffsetError::Local(
                         scx_local::LocalError::Refused(scx_local::LocalRefusal::Replace(
                             scx_local::ReplaceRefusal::GapDoesNotClose {
-                                cause: scx_local::GapCause::EdgeVanishes { .. },
+                                cause: scx_local::GapCause::NoCurve { .. },
                                 ..
                             }
                         ))

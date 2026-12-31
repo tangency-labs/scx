@@ -352,3 +352,139 @@ fn a_stepped_blend_reports_what_it_charged() {
         assert!(spent, "{limit} of {work}: {refused:?}");
     }
 }
+
+/// A plate 90 x (12 + `deep`) x 12 with a wall 12 thick and 40 high along its back, flush with the plate's
+/// back and ends, its ends leaning in 30 over that height; and the plate's front edge on top, its two
+/// upright front corners, its two side edges on top and the two level edges they run straight on into, where the
+/// plate's ends meet the wall's leaning ones.
+fn walled(deep: f64) -> (Brep, [EdgeId; 7]) {
+    let front = -12.0 - deep;
+    let plate = [[-45.0, front], [45.0, front], [45.0, 0.0], [-45.0, 0.0]];
+    let plate = extrude_xy(polygon(&plate), vec![], 0.0, 12.0);
+    let back = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let wall = [[-45.0, 12.0], [45.0, 12.0], [15.0, 52.0], [-15.0, 52.0]];
+    let wall = extrude_in(&back, polygon(&wall), vec![], 0.0, 12.0);
+    let body = union(&plate, &wall);
+    let half = -12.0 - 0.5 * deep;
+    let at = [
+        [0.0, front, 12.0],
+        [-45.0, front, 6.0],
+        [45.0, front, 6.0],
+        [45.0, half, 12.0],
+        [-45.0, half, 12.0],
+        [-45.0, -6.0, 12.0],
+        [45.0, -6.0, 12.0],
+    ];
+    let picks = at.map(|p| edge_at(&body, p));
+    (body, picks)
+}
+
+/// A step whose lower piece runs on round the plate, with an upright corner of it square to the upper piece
+/// on the face the two share. By hand: the rounds of the plate's edges, a ball in each front corner, and the
+/// wall's edges, whose faces' normals turn by the angle of cosine 4/5.
+#[test]
+fn a_blend_round_a_plate_goes_on_along_the_foot_of_a_leaning_wall() {
+    let (body, picks) = walled(38.0);
+    let square = 1.0 - PI / 4.0;
+    let leaning = 1.0 / 3.0 - 0.5 * fmath::acos(0.8);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for r in [1.0, 2.0, 5.0, 9.0] {
+            let long = 2.0 * (12.0 - r) + (90.0 - 2.0 * r) + 2.0 * (38.0 - r);
+            let balls = 2.0 * r * r * r * (1.0 - PI / 6.0);
+            let truth = r * r * (square * long + leaning * 24.0) + balls;
+            let mut back = picks.to_vec();
+            back.reverse();
+            for edges in [picks.to_vec(), back] {
+                let case = format!("round {r} {proofs:?}");
+                let done = blended(&body, &[round_ask(edges, r)], proofs);
+                sound(&case, &done);
+                let took = vol(&body) - vol(&done);
+                assert!((took - truth).abs() < 1e-5, "{case}: {took}, not {truth}");
+            }
+        }
+        for d in [1.0, 5.0] {
+            let case = format!("chamfer {d} {proofs:?}");
+            let done = blended(&body, &[chamfer_ask(picks.to_vec(), d)], proofs);
+            sound(&case, &done);
+            let plate = blended(&body, &[chamfer_ask(picks[..5].to_vec(), d)], proofs);
+            // the wall's own, a triangle with two sides of d and 4/5 the cosine of its outer angle
+            let truth = vol(&body) - vol(&plate) + 24.0 * 0.5 * d * d * 0.6;
+            let took = vol(&body) - vol(&done);
+            assert!((took - truth).abs() < 1e-6, "{case}: {took}, not {truth}");
+        }
+    }
+}
+
+/// The plate hardly deeper than the round: right by hand while the round of its upright corner stays short
+/// of the ledge the upper piece ends at, and refused by name where it comes up to the ledge or past it.
+#[test]
+fn a_blend_round_a_shallow_plate_is_right_or_refused() {
+    let r = 5.0;
+    let square = 1.0 - PI / 4.0;
+    let leaning = 1.0 / 3.0 - 0.5 * fmath::acos(0.8);
+    for deep in [8.0, 5.5, 5.01] {
+        let (body, picks) = walled(deep);
+        let case = format!("{deep} deep");
+        let done = blended(&body, &[round_ask(picks.to_vec(), r)], Proofs::Prove);
+        sound(&case, &done);
+        let long = 2.0 * (12.0 - r) + (90.0 - 2.0 * r) + 2.0 * (deep - r);
+        let balls = 2.0 * r * r * r * (1.0 - PI / 6.0);
+        let truth = r * r * (square * long + leaning * 24.0) + balls;
+        let took = vol(&body) - vol(&done);
+        assert!((took - truth).abs() < 1e-5, "{case}: {took}, not {truth}");
+    }
+    for deep in [5.0, 4.99, 4.0] {
+        let (body, picks) = walled(deep);
+        let made = asked(&body, &[round_ask(picks.to_vec(), r)], Proofs::Prove).0;
+        let Err(e) = made else {
+            panic!("{deep} deep: built");
+        };
+        assert_eq!(e.kind(), ErrorKind::Refused, "{deep} deep: {e}");
+    }
+}
+
+/// The ledge leans: the wall's front falls back by `lean` for each unit it rises, or comes forward. A blend up to it
+/// then passes the vertex below or above it, so its strip is not read as ending there, and the seven edges
+/// are refused by name, as they were before strips were read to their ends. The wall upright, they build.
+#[test]
+fn a_blend_round_a_plate_before_a_leaning_front_is_refused_by_name() {
+    let leaning = |lean: f64| {
+        let plate = [[-45.0, -20.0], [45.0, -20.0], [45.0, 20.0], [-45.0, 20.0]];
+        let plate = extrude_xy(polygon(&plate), vec![], 0.0, 12.0);
+        let back = frame([0.0, 20.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let ends = [[-45.0, 12.0], [45.0, 12.0], [30.0, 32.0], [-30.0, 32.0]];
+        let side = frame([-60.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let front = -12.0 + 20.0 * lean;
+        let front = [[-12.0, 12.0], [20.0, 12.0], [20.0, 32.0], [front, 32.0]];
+        let wall = common(
+            &extrude_in(&back, polygon(&ends), vec![], 0.0, 60.0),
+            &extrude_in(&side, polygon(&front), vec![], 0.0, 120.0),
+        );
+        union(&plate, &wall)
+    };
+    for lean in [1.0, 0.4, 0.0, -0.4, -1.0] {
+        let body = leaning(lean);
+        let at = [
+            [0.0, -20.0, 12.0],
+            [-45.0, -20.0, 6.0],
+            [45.0, -20.0, 6.0],
+            [45.0, -16.0, 12.0],
+            [-45.0, -16.0, 12.0],
+            [-45.0, 4.0, 12.0],
+            [45.0, 4.0, 12.0],
+        ];
+        let picks = at.map(|p| edge_at(&body, p)).to_vec();
+        for ask in [round_ask(picks.clone(), 5.0), chamfer_ask(picks, 5.0)] {
+            let made = asked(&body, &[ask], Proofs::Sample).0;
+            if lean == 0.0 {
+                sound("upright", &made.unwrap().done.body);
+                continue;
+            }
+            let Err(e) = made else {
+                panic!("{lean}: built");
+            };
+            let named = matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported);
+            assert!(named, "{lean}: {e}");
+        }
+    }
+}

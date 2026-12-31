@@ -18,7 +18,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve};
@@ -180,7 +180,9 @@ fn area_of(b: &Brep) -> f64 {
 }
 
 /// Every way the loop can be given: in each place, begun at each side, run either way, its
-/// curves run with the loop or every other one against it.
+/// curves run with the loop or every other one against it. Last, whether the normal its drawing
+/// gives points down: `u x v`, `v` the way the first of the v-curves runs and `u` the way the
+/// u-curve it starts on runs, the other of its direction standing for an apex.
 fn every_way(sides: &[Side; 4]) -> Vec<(String, Place, [Side; 4], bool)> {
     let mut out = Vec::new();
     for (n, place) in places().into_iter().enumerate() {
@@ -196,7 +198,19 @@ fn every_way(sides: &[Side; 4]) -> Vec<(String, Place, [Side; 4], bool)> {
                     s[2] = back(s[2]);
                 }
                 let what = format!("place {n}, from side {start}, over {over}, against {against}");
-                out.push((what, place, s, over));
+                // whether side `k` runs the way the list goes round, and which of `k` and the one
+                // across from it is no apex
+                let on = |k: usize| !(against && (k == 1 || k == 2));
+                let drawn = |k: usize| match s[k] {
+                    Side::Apex(_) => (k + 2) % 4,
+                    _ => k,
+                };
+                let v = drawn(3);
+                let u = drawn(if on(v) { (v + 3) % 4 } else { (v + 1) % 4 });
+                // round a loop that turns left: u to the right on side 0, v up on side 1
+                let right = on(u) == (u == 0);
+                let up = on(v) == (v == 1);
+                out.push((what, place, s, (right != up) != over));
             }
         }
     }
@@ -204,14 +218,14 @@ fn every_way(sides: &[Side; 4]) -> Vec<(String, Place, [Side; 4], bool)> {
 }
 
 /// The loop, run counter-clockwise as drawn, is one clean face of the area `want` on its
-/// plane with one edge a curve, however it is given. Its normal is the right-hand rule's about
-/// the loop as given, the one the four-sided patch of a loop has. Whether it lies on the plane
+/// plane with one edge a curve, however it is given. Its normal is the one its drawing gives, as the
+/// four-sided patch of a loop has. Whether it lies on the plane
 /// (`Surface::Plane`) or on the four-sided patch is `plane`.
 fn is_its_region(sides: &[Side; 4], want: f64, within: f64, plane: bool) {
     let curves = sides.iter().filter(|s| !matches!(s, Side::Apex(_))).count();
-    for (what, place, sides, over) in every_way(sides) {
+    for (what, place, sides, down) in every_way(sides) {
         let (b, f) = through(&sides, &place).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        let up = place.x.cross(place.y) * if over { -1.0 } else { 1.0 };
+        let up = place.x.cross(place.y) * if down { -1.0 } else { 1.0 };
         is_the_face(&what, (&b, f), (want, within), curves, up, plane);
     }
 }
@@ -410,6 +424,85 @@ fn a_flat_loop_that_crosses_itself_is_refused() {
     }
 }
 
+/// The square of side 10 whose right side is the cubic from (10, 0) by `second` and (8, 5) to
+/// (10, 10), one span or two.
+fn square_beside(second: P) -> [[Side; 4]; 2] {
+    let c = [[10.0, 0.0], second, [8.0, 5.0], [10.0, 10.0]];
+    [Side::Cubic(c), Side::Divided(c)].map(|right| {
+        let mut sides = lines([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+        sides[1] = right;
+        sides
+    })
+}
+
+/// The square is refused, naming the crossing, one span or two and in every way it can be given.
+fn is_refused_as_crossed(second: P) {
+    for sides in square_beside(second) {
+        for (what, place, sides, _) in every_way(&sides) {
+            let e = through(&sides, &place).expect_err(&what);
+            let BridgeError::Region(scx_planar::CurveRegionsError::Loop { cause, .. }) = e else {
+                panic!("{second:?}, {what}: {e:?}");
+            };
+            assert!(
+                matches!(
+                    cause,
+                    scx_planar::PlanarError::Crossing { .. }
+                        | scx_planar::PlanarError::Touching { .. }
+                ),
+                "{second:?}, {what}: {cause:?}"
+            );
+        }
+    }
+}
+
+/// Neighbours that cross once more beside the corner they share bound no region: refused, naming
+/// the crossing, as one further off is. By (9, -0.012) the cubic is `x = 10 - 3 t + 3 t^3`,
+/// `y = t (-0.036 + 15.072 t - 5.036 t^2)`: it leaves (10, 0) below the bottom side and is back on
+/// it at `t = 0.00239044`, `x = 9.992829`, 0.007 from the corner; by (9, -0.1) 0.06 from it.
+#[test]
+fn neighbours_that_cross_again_beside_their_corner_are_refused() {
+    is_refused_as_crossed([9.0, -0.012]);
+    is_refused_as_crossed([9.0, -0.1]);
+}
+
+/// The same where the second crossing is so near the corner that all of the bottom side between
+/// the two lies near one of them: by this pole the cubic is back on it 1.7e-5 from the corner, and
+/// up to 6e-5 below it on the way. The answer does not turn on the side the loop starts with.
+#[test]
+fn neighbours_that_cross_again_within_two_resolutions_of_their_corner_are_refused() {
+    is_refused_as_crossed([10.006541277357988, -0.02]);
+    is_refused_as_crossed([10.006033923593202, -0.02]);
+}
+
+/// A strip thinner than the resolution between the corner and the second crossing is none: by
+/// (9.5, -0.006) the cubic is 5.4e-6 below the bottom side at most, and the area is the integral
+/// of `x dy`, 92.8732. By (9.5, -0.01) it is 1.5e-5 below, and refused.
+#[test]
+fn a_second_crossing_counts_from_the_resolution_on() {
+    for sides in square_beside([9.5, -0.006]) {
+        is_its_region(&sides, 92.8732, 1e-7, true);
+    }
+    is_refused_as_crossed([9.5, -0.01]);
+}
+
+/// The same where the two leave their corner nearly along each other, a corner the patch has no
+/// normal at: by (8, -0.02) the cubic is 6e-5 below
+/// the bottom side at most.
+#[test]
+fn neighbours_that_cross_again_beside_a_tangent_corner_are_refused() {
+    is_refused_as_crossed([8.0, -0.02]);
+}
+
+/// By (11, -0.1) the cubic dips under the bottom's line past the bottom's end, so nothing crosses:
+/// `x = 10 + 3 t - 12 t^2 + 9 t^3`, `y = -0.3 t + 15.6 t^2 - 5.3 t^3`, and the area is the
+/// integral of `x dy`, 96.22.
+#[test]
+fn a_side_that_dips_past_the_end_of_its_neighbour_keeps_its_face() {
+    for sides in square_beside([11.0, -0.1]) {
+        is_its_region(&sides, 96.22, 1e-9, true);
+    }
+}
+
 /// Four lines round the corner (6, 6) that points in, the last one ending `gap` short of the
 /// first one's start. The gap runs along the last line, so the area inside is 120 with any gap.
 fn open_at_the_last_join(gap: f64) -> [Side; 4] {
@@ -475,6 +568,95 @@ fn a_loop_with_a_tangent_corner_open_only_at_its_last_join_names_the_two_curves_
 fn a_gap_at_the_last_join_within_the_resolution_is_closed() {
     is_its_region(&open_at_the_last_join(0.7e-5), 120.0, 2e-4, true);
     misses_at_the_last_join(&open_at_the_last_join(1.3e-5), 1.3e-5);
+}
+
+/// Reading the loop costs more the more numbers its curves store, before anything is built, and a
+/// short grant or a stop ends it there.
+#[test]
+fn reading_a_flat_loop_is_paid_for_by_what_its_curves_store() {
+    let run = |spans: usize, inward: f64, grant: u64, stopped: bool| {
+        let place = places()[0];
+        let [_, b, c, d] = lines([[0.0, 0.0], [20.0, 0.0], [inward, inward], [0.0, 20.0]])
+            .map(|s| place.curve(&s));
+        // the first line as a cubic spline of many spans
+        let knots = core::iter::repeat_n(0.0, 3)
+            .chain((0..=spans).map(|k| k as f64))
+            .chain(core::iter::repeat_n(spans as f64, 3))
+            .collect();
+        let knots = KnotVector::new(3, knots).unwrap();
+        let points = (0..spans + 3)
+            .map(|k| {
+                let at: f64 = (k + 1..k + 4).map(|i| knots.knots()[i]).sum();
+                [20.0 * at / (3.0 * spans as f64), 0.0, 0.0]
+            })
+            .collect();
+        let line = NurbsCurve::<3>::new(knots, points, None).unwrap();
+        let over = Extent1d::new(0.0, spans as f64).unwrap();
+        let a = BoundaryCurve {
+            source: CurveSource::Side(PatchSide::new(Curve::Nurbs(Arc::new(line)), over)),
+            order: EndOrder::G0,
+            strength: 1.0,
+        };
+        let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+        if stopped {
+            stop.set();
+        }
+        let settings = Settings::new().with_budget(grant);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = boundary_surface(&[a, c], &[d, b], &mut cx);
+        (got.map(|m| area_of(&m.body)), scratch.charged())
+    };
+    let (few, some) = run(100, 6.0, u64::MAX, false);
+    let (many, more) = run(1000, 6.0, u64::MAX, false);
+    for area in [few, many] {
+        assert!((area.unwrap() - 120.0).abs() < 1e-9);
+    }
+    assert!(more - some >= 2 * 900, "{some} {more}");
+    for inward in [6.0, 14.0] {
+        // no more than the numbers are asked for before the loop is known to be flat
+        let (got, used) = run(1000, inward, 1500, false);
+        assert!(matches!(got, Err(BridgeError::Exhausted(_))), "{got:?}");
+        assert!(used <= 2100, "{used}");
+        let (got, _) = run(1000, inward, u64::MAX, true);
+        assert!(matches!(got, Err(BridgeError::Stopped(_))), "{got:?}");
+    }
+}
+
+/// Where a side starts and where it ends.
+fn ends(side: &Side) -> [P; 2] {
+    match *side {
+        Side::Line(a, b) | Side::Cubic([a, .., b]) | Side::Divided([a, .., b]) => [a, b],
+        Side::Arc(c, r, from, sweep) => {
+            [from, from + sweep].map(|t| [c[0] + r * fmath::cos(t), c[1] + r * fmath::sin(t)])
+        }
+        Side::Apex(p) => [p, p],
+    }
+}
+
+/// The side of the drawing a sheet through `u` and `v` faces, 1 up and -1 down, its loop
+/// counter-clockwise `drawn`: by the right-hand rule about the loop, run as the curve of `u` is
+/// drawn that the first of `v` starts on (`boundary_surface`, "Its side"). The other curve of its
+/// direction stands for an apex.
+fn faces(drawn: &[Side; 4], u: &[Side], v: &[Side]) -> f64 {
+    let at = |a: P, b: P| fmath::hypot(a[0] - b[0], a[1] - b[1]) < 1e-3;
+    let runs = |s: &&Side| !matches!(s, Side::Apex(_));
+    let with = |s: &Side| {
+        let [a, b] = ends(s);
+        let same = |[p, q]: [P; 2]| at(a, p) && at(b, q);
+        if drawn.iter().map(ends).any(same) {
+            1.0
+        } else {
+            -1.0
+        }
+    };
+    let [from, _] = ends(v.iter().find(runs).unwrap());
+    let outer = [&u[0], &u[u.len() - 1]];
+    let on = |s: &Side| ends(s).into_iter().any(|p| at(p, from));
+    let k = usize::from(!on(outer[0]));
+    match outer[k] {
+        Side::Apex(_) => -with(outer[1 - k]),
+        s => with(s),
+    }
 }
 
 /// A side that comes back on itself, every corner pointing out: a cubic from (0, 0) to (20, 6)
@@ -552,8 +734,12 @@ fn every_network(sides: &[Side; 4], inner: Side) -> Vec<(String, Place, Ways, Ve
             } else {
                 ([give(&u), give(&v)], 1)
             };
-            let turns = [flip_u, flip_v, swap].into_iter().filter(|t| *t).count();
-            let up = place.x.cross(place.y) * if turns % 2 == 0 { 1.0 } else { -1.0 };
+            let side = if swap {
+                faces(sides, &v, &u)
+            } else {
+                faces(sides, &u, &v)
+            };
+            let up = place.x.cross(place.y) * side;
             out.push((
                 format!("place {n}, turned {turned:04b}"),
                 place,
@@ -844,7 +1030,7 @@ fn a_side_whose_area_is_not_read_does_not_hide_a_fold() {
             assert!(
                 matches!(
                     e,
-                    BridgeError::Region(scx_planar::CurveRegionsError::Spans { piece: 0, .. })
+                    BridgeError::Region(scx_planar::CurveRegionsError::Spans { .. })
                 ),
                 "degree {degree}: {e:?}"
             );
@@ -855,16 +1041,16 @@ fn a_side_whose_area_is_not_read_does_not_hide_a_fold() {
     }
 }
 
-/// The asking counts against the caller's budget: ten units make the patch over the side that comes
-/// back on itself and don't tell whether it folds.
+/// The asking counts against the caller's budget: a hundred units read the loop and make the patch
+/// over the side that comes back on itself, and don't tell whether it folds.
 #[test]
 fn asking_whether_the_patch_folds_is_charged_to_the_budget() {
     let place = places()[0];
     let [a, b, c, d] = overhanging().map(|s| place.curve(&s));
-    let mut cx = PlainCx::with_budget(10);
+    let mut cx = PlainCx::with_budget(100);
     let e = boundary_surface(&[a, c], &[d, b], &mut cx.cx(&Document::default()))
         .map(|m| m.faces)
-        .expect_err("ten units are too few");
+        .expect_err("a hundred units are too few");
     assert!(matches!(e, BridgeError::Fold(_)), "{e:?}");
     assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
 }

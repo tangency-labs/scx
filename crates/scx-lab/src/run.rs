@@ -698,6 +698,9 @@ fn selected(case: &Case, i: usize, m: &Made, sel: &Edges) -> Result<Vec<EdgeId>,
         Edges::At { ref points } => {
             crate::hollow::edges_at(&m.body, points).map_err(|name| lab_refusal(i, name))?
         }
+        Edges::Outline { ref points } => {
+            crate::hollow::outline_at(&m.body, points).map_err(|name| lab_refusal(i, name))?
+        }
         Edges::LoftSeams { of } => loft_seams(case, m, of),
         Edges::Swept { of, part, at } => {
             swept_edges(case, m, of, part, at).map_err(|name| lab_refusal(i, name))?

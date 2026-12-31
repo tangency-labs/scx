@@ -409,3 +409,87 @@ fn the_names_of_a_document_are_listed_once_and_in_order() {
     let bad = root.resolve(9).unwrap_err();
     assert_eq!((bad.document, bad.problem), ("f", Problem::RepeatedId));
 }
+
+/// What an instance names is looked up in its own exchange, whichever way led there, and followed
+/// on through that exchange's references.
+#[test]
+fn what_a_target_names_is_looked_up_beside_it() {
+    let caller = exchange(
+        "ANCHOR;<own>=#3;ENDSEC;REFERENCE;#91=<part.stp#place>;ENDSEC;DATA;#1=X();#3=OWN();ENDSEC;",
+    );
+    let part = exchange(
+        "ANCHOR;<place>=#42;<loop>=#5;ENDSEC;\
+         REFERENCE;#3=<root.stp#own>;#4=<third.stp#p>;#5=<#loop>;ENDSEC;\
+         DATA;#1=POINT();#42=PLACE(#1,#2,#3,#4,#5);ENDSEC;",
+    );
+    let files = || BTreeMap::from([("root.stp", &caller), ("part.stp", &part)]);
+    let root = Resolver::new(files()).into_root("root.stp").unwrap();
+    let place = root.find(91).unwrap();
+    let named = |id| place.resolve(id).map(|found| found.target());
+    for (id, name, document, there) in [(1, "POINT", "part.stp", 1), (3, "OWN", "root.stp", 3)] {
+        let hit = named(id).unwrap();
+        assert_eq!(hit.instance.name(), name);
+        assert_eq!((hit.document, hit.id), (document, there));
+    }
+    for (id, problem) in [
+        (2, Problem::MissingInstance),
+        (4, Problem::MissingDocument("third.stp")),
+        (5, Problem::Cycle),
+    ] {
+        let bad = named(id).unwrap_err();
+        assert_eq!((bad.source, bad.document, bad.id), (id, "part.stp", id));
+        assert_eq!(bad.problem, problem);
+    }
+}
+
+/// Two deliveries whose files have the same names, one string or two, and the same root: what an entity
+/// of one names is in that one, whatever the other has under the number.
+#[test]
+fn what_an_entity_names_is_in_the_delivery_it_was_found_in() {
+    let caller = exchange("REFERENCE;#91=<part.stp#p>;ENDSEC;DATA;#1=ROOT();ENDSEC;");
+    let part = |own: &str| {
+        exchange(&format!(
+            "ANCHOR;<p>=#42;<q>=#1;ENDSEC;REFERENCE;#2=<part.stp#q>;ENDSEC;\
+             DATA;#1={own}();#42=PLACE(#1,#2);ENDSEC;"
+        ))
+    };
+    let (left, right) = (part("LEFT"), part("RIGHT"));
+    let (name, copy) = (String::from("part.stp"), String::from("part.stp"));
+    let root = |name, part| {
+        let files = BTreeMap::from([("root.stp", &caller), (name, part)]);
+        Resolver::new(files).into_root("root.stp").unwrap()
+    };
+    for other in [&name, &copy] {
+        let roots = [root(name.as_str(), &left), root(other.as_str(), &right)];
+        let [a, b] = roots.each_ref().map(|r| r.find(91).unwrap());
+        for id in [1, 2] {
+            for (found, want) in [(a, "LEFT"), (b, "RIGHT"), (a, "LEFT")] {
+                let hit = found.resolve(id).unwrap().target();
+                assert_eq!((hit.instance.name(), hit.id), (want, 1));
+            }
+        }
+    }
+}
+
+/// Each lookup has its own [`MAX_HOPS`], also one that goes on from the end of a long chain.
+#[test]
+fn a_lookup_from_a_target_starts_counting_again() {
+    let chain = |from: u64, to: u64| -> (String, String) {
+        let last = MAX_HOPS as u64;
+        let anchor = (1..=last).map(|k| {
+            let id = if k == last { to } else { from + k };
+            format!("<a{}>=#{id};", from + k)
+        });
+        let link = (0..last).map(|k| format!("#{}=<#a{}>;", from + k, from + k + 1));
+        (anchor.collect(), link.collect())
+    };
+    let ((a, b), (c, d)) = (chain(1000, 1), chain(2000, 2));
+    let ex = exchange(&format!(
+        "ANCHOR;{a}{c}ENDSEC;REFERENCE;{b}{d}ENDSEC;DATA;#1=PLACE(#2000);#2=POINT();ENDSEC;"
+    ));
+    let root = Resolver::new(BTreeMap::from([("f", &ex)])).into_root("f");
+    let root = root.unwrap();
+    let place = root.find(1000).unwrap();
+    assert_eq!(place.target().id, 1);
+    assert_eq!(place.resolve(2000).unwrap().target().id, 2);
+}

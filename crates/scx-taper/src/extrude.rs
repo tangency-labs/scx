@@ -102,7 +102,8 @@ pub struct TaperFaces {
     pub corners: Vec<(SegmentRef, FaceId)>,
     /// Each place where the extrusion, or an opening through it, ends short of the span's
     /// end because its walls meet ([`WarningKind::EndedShort`](scx_brep::op::WarningKind),
-    /// row `PF7500`): empty where all of it gets there.
+    /// row `PF7500`), or the one where they meet just at it and leave it no face
+    /// ([`WarningKind::FaceUsedUp`](scx_brep::op::WarningKind)): empty where all of it gets there.
     pub warnings: Vec<Warning>,
 }
 
@@ -294,6 +295,9 @@ fn drafted(
     // taper does (`prism::read`, #23378, #23598).
     let read = region.lines_within(floor.mm());
     let region = &read;
+    // PF10945: its walls in the planes of both ends, as the straight extrusion asks
+    scx_make::stands_at(core::slice::from_ref(region), frame, [start, end], cx)
+        .map_err(TaperError::Straight)?;
     let place = Place::of(frame, start, if end > start { 1.0 } else { -1.0 });
     let tol = floor.mm();
     if core::iter::once(region.outer())
@@ -434,8 +438,11 @@ fn plan(
         }
         // Only events up to the span (and its resolution) matter: the search stops there.
         let off = offset_within(&r, draft, corner, rest + tol);
-        let (h_top, top) = match off.first_event() {
-            Some(e) if rest >= e.height - tol => match e.kind {
+        let met = off.first_event().filter(|e| {
+            rest >= e.height - tol && !ended::keeps_cap(&off, e, draft.slope() * rest, rest, tol)
+        });
+        let (h_top, top) = match met {
+            Some(e) => match e.kind {
                 EventKind::Apex { point } => (e.height, Top::Close(Closing::Apex(point))),
                 EventKind::Ridge { from, to } => (e.height, Top::Close(Closing::Ridge(from, to))),
                 EventKind::WallsMeet { at, .. } => {
@@ -911,7 +918,7 @@ impl Build<'_> {
             ends.extend(end);
         }
         let start = start_face.ok_or(TaperError::Defect(TaperDefect::Plan))?;
-        let warnings = ended::said(short, !ends.is_empty(), self.slope, self.apart);
+        let warnings = ended::said(short, !ends.is_empty(), self.slope, self.apart, self.tol);
         let joined = self.join_bands(stages, &bands)?;
         let face = |f: FaceId| joined.get(&f).copied().unwrap_or(f);
         let region = &stages

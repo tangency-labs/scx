@@ -58,7 +58,7 @@
 //!
 //! A document that states it is physical (a printout) is no file and is not listed. The
 //! REFERENCE section of a Part 21 edition 3 file, which names single entities of other files,
-//! is handled separately by [`points`] for deliveries of Cartesian points and directions.
+//! is handled separately by [`points`] for deliveries of Cartesian points, directions and placements.
 
 pub mod join;
 pub mod points;

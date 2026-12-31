@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure.
 
-**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 247 (247 with a doc comment)
+**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 254 (254 with a doc comment)
 
 ### Entry-point functions
 
@@ -17,6 +17,7 @@
 | `scx_p21::parse` | `fn parse(text: &str) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` under the default `Limits`. |
 | `scx_p21::parse_as` | `fn parse_as(text: &str, options: &ParseOptions, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` as `options` say, telling `progress` how far it is. |
 | `scx_p21::parse_with` | `fn parse_with(text: &str, limits: Limits, progress: &dyn Progress) -> Result<Parsed, P21Error>` | [parse.rs](../../crates/scx-p21/src/parse.rs) | Read `text` under `limits`, telling `progress` how far it is. |
+| `scx_p21::part42::read::made_from` | `fn made_from(e: &Instance) -> Option<u64>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The one curve or surface (entity id) that the curve or surface `e` is trimmed from, offset from, a copy of or swept by. `None` for any other. |
 | `scx_p21::part42::write::axis1` | `fn axis1(w: &mut Writer, a: &Axis1) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | An `AXIS1_PLACEMENT` in millimetres. |
 | `scx_p21::part42::write::bspline_curve_on` | `fn bspline_curve_on(w: &mut Writer, b: &BSplineCurve, points: Vec<u64>) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | The B-spline curve `b` on the `CARTESIAN_POINT`s `points`, those of `b.points` in their order: for a caller that writes the points itself, a few at a time. `curve` writes the same. |
 | `scx_p21::part42::write::curve` | `fn curve(w: &mut Writer, c: &Curve) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A 3D curve. |
@@ -129,6 +130,9 @@
 | `InvalidValue::name` | `fn name(&self) -> &'static str` | [error.rs](../../crates/scx-p21/src/error.rs) | The cause's stable name, unique in the crate (research 62 D6). |
 | `scx_p21::links::Anchor` | `struct Anchor<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | A name exported by an ANCHOR section. |
 | `scx_p21::links::Finding` | `struct Finding<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | Why one reference could not be bound. Other references can still be resolved. |
+| `scx_p21::links::Found` | `struct Found<'s, 'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | An entity that a `Root` found (`Root::find`), with the exchanges it was found in. So what it names is looked up in those and no others, whatever names they have in another map. |
+| `Found::target` | `const fn target(&self) -> Target<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | The entity. |
+| `Found::resolve` | `fn resolve(&self, id: u64) -> Result<Self, Finding<'s>>` | [links.rs](../../crates/scx-p21/src/links.rs) | The entity that this one calls `#id`: an instance names others by the ids of its own exchange. |
 | `scx_p21::links::Problem` | `enum Problem<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | A failure to resolve an entity link. |
 | `scx_p21::links::Reference` | `struct Reference<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | An entity name supplied by a REFERENCE section. |
 | `scx_p21::links::Resolver` | `struct Resolver<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | The exchanges supplied by the caller, their references bound. Build once for any number of lookups (the module's Work). |
@@ -136,9 +140,10 @@
 | `Resolver::into_root` | `fn into_root(self, document: &str) -> Option<Root<'a>>` | [links.rs](../../crates/scx-p21/src/links.rs) | This with `document` found once, for any number of lookups that start there; `None` for a key not supplied. |
 | `Resolver::resolve` | `fn resolve<'s>(&'s self, document: &'s str, source: u64) -> Result<Target<'a>, Finding<'s>>` | [links.rs](../../crates/scx-p21/src/links.rs) | Look up an entity by its local id. Follow references iteratively, including an anchor that names another reference. A DATA id is local to its exchange. |
 | `scx_p21::links::Root` | `struct Root<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | A `Resolver` and the one document that lookups start in, found once by its key (`Resolver::into_root`). A lookup compares no names. |
-| `Root::ids` | `fn ids(&self) -> impl ExactSizeIterator<Item = u64> + '_` | [links.rs](../../crates/scx-p21/src/links.rs) | The local ids its REFERENCE section gives, in id order, each once (also one defined twice, whose lookup is `Problem::RepeatedId`). |
+| `Root::ids` | `fn ids(&self) -> impl DoubleEndedIterator<Item = u64> + ExactSizeIterator + '_` | [links.rs](../../crates/scx-p21/src/links.rs) | The local ids its REFERENCE section gives, in id order, each once (also one defined twice, whose lookup is `Problem::RepeatedId`). |
 | `Root::gives` | `fn gives(&self, id: u64) -> bool` | [links.rs](../../crates/scx-p21/src/links.rs) | Whether its REFERENCE section gives `id`: one search among the ids. |
 | `Root::resolve` | `fn resolve(&self, source: u64) -> Result<Target<'a>, Finding<'_>>` | [links.rs](../../crates/scx-p21/src/links.rs) | `Resolver::resolve` from this document. |
+| `Root::find` | `fn find(&self, source: u64) -> Result<Found<'_, 'a>, Finding<'_>>` | [links.rs](../../crates/scx-p21/src/links.rs) | `Self::resolve`, with the way on to what the entity names. |
 | `scx_p21::links::Target` | `struct Target<'a>` | [links.rs](../../crates/scx-p21/src/links.rs) | The exchange and local DATA instance at the end of a reference chain. |
 | `scx_p21::part42::geom::Associated` | `enum Associated` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | An item of a `SURFACE_CURVE`'s `associated_geometry`. |
 | `scx_p21::part42::geom::Axis1` | `struct Axis1` | [geom.rs](../../crates/scx-p21/src/part42/geom.rs) | `AXIS1_PLACEMENT`: an origin and a direction, as the file writes them. |
@@ -175,6 +180,8 @@
 | `Reader::frame` | `fn frame(&self, id: u64) -> Result<Placement>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A placement in 3D space (an assembly's or a mapped item's): `AXIS2_PLACEMENT_3D`, or an `AXIS2_PLACEMENT_2D` as the placement in the XY plane it describes. |
 | `Reader::axis1` | `fn axis1(&self, id: u64) -> Result<Axis1>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | An `AXIS1_PLACEMENT` in millimetres. |
 | `Reader::curve` | `fn curve(&mut self, id: u64) -> Result<Arc<Curve>>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A 3D curve entity. |
+| `Reader::give_curve` | `fn give_curve(&mut self, id: u64, read: Curve)` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Takes `read` for the curve in space `#id`, an entity that this module has no form for. What is made from it, a trim or an offset, then reads as from any other curve. |
+| `Reader::give_surface` | `fn give_surface(&mut self, id: u64, read: Surface)` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Takes `read` for the surface `#id`, as `Self::give_curve`. |
 | `Reader::pcurve` | `fn pcurve(&mut self, id: u64) -> Result<Pcurve>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `PCURVE`: its surface, and the one 2D curve of its `DEFINITIONAL_REPRESENTATION` in the surface's parameter units. |
 | `Reader::surface` | `fn surface(&mut self, id: u64) -> Result<Arc<Surface>>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A surface entity. |
 | `Reader::solid` | `fn solid(&self, id: u64) -> Result<Solid>` | [solid.rs](../../crates/scx-p21/src/part42/read/solid.rs) | The solid `#id`, one given by its construction. |

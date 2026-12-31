@@ -164,6 +164,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given};
@@ -173,7 +174,7 @@ use scx_brep::{
     UvSide, VertexId,
 };
 
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, CurveError, Line};
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, Turn, extrude, polyhedron, revolve};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -208,9 +209,11 @@ use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
 use crate::flat::{Flats, Halt, line_of};
 use crate::floor_section::CarriedOn;
+use crate::foot::{near_edge, off_faces};
 use crate::foot_on_foot::{Beside, Paced};
 use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
+use crate::past_wall::Meets;
 use crate::region_writer::RegionError;
 use crate::room::touched;
 use crate::set_aside::Way;
@@ -222,14 +225,19 @@ use crate::{
 };
 
 mod nets;
+mod over_edge;
+mod over_round;
 mod own_seam;
 mod passed;
+pub(crate) mod past_plate;
 mod past_rims;
 pub(crate) use lone::{Lone, Under};
 pub(crate) use nets::Nets;
+pub(crate) use over_round::{over_round, wall_gone};
 mod past_touch;
 mod rings;
 mod sides;
+pub(crate) use over_edge::over_edge;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
 mod square_rim;
 mod tied_end;
@@ -327,6 +335,8 @@ impl core::fmt::Display for CreaseError {
 
 /// The plan's first [`Overflow::Leaves`] the crease trim is for: every overflow a rail
 /// leaving and one of them not past a cap. `None` leaves the plan to [`crate::plan_overflow`].
+/// A plan that rests on a ball's turn ([`Plan::rests_on_ball`]) is not for it: the trim takes the
+/// chains away in turn, so its corners are mitres.
 ///
 /// # Errors
 ///
@@ -338,9 +348,10 @@ pub(crate) fn leaves(
     stop: &Stop,
 ) -> Result<Option<Overflow>, Halt> {
     let all = plan.overflows();
-    if !all
-        .iter()
-        .all(|o| matches!(o, Overflow::Leaves { .. } | Overflow::Off { .. }))
+    if plan.rests_on_ball()
+        || !all
+            .iter()
+            .all(|o| matches!(o, Overflow::Leaves { .. } | Overflow::Off { .. }))
     {
         return Ok(None);
     }
@@ -354,7 +365,8 @@ pub(crate) fn leaves(
             | Overflow::End { .. }
             | Overflow::Crosses { .. }
             | Overflow::UsesUp { .. }
-            | Overflow::Touches { .. } => false,
+            | Overflow::Touches { .. }
+            | Overflow::Cusp { .. } => false,
         };
         if takes {
             return Ok(Some(*o));
@@ -416,6 +428,8 @@ struct Round {
     /// arcs and the walls between them. A foot's round: the blends its floor runs on up into, and the
     /// faces beside those (row `PF10873`, [`fill_walls`]).
     across: Vec<FaceId>,
+    /// The smooth edges of its supports the trim has an answer for ([`over_round`], row `PF12262`).
+    beside: Vec<over_round::Beside>,
 }
 
 /// The round of a linear radius law between two planes along a straight edge (row
@@ -484,6 +498,16 @@ impl Round {
     /// Whether either support is a [`Wall`].
     fn walled(&self) -> bool {
         self.walls.iter().any(Option::is_some)
+    }
+
+    /// Where the tangents at both ends of the section's arc on `wall` meet, from the edge: the arc,
+    /// the shorter one from the edge to the foot, lies in the triangle of the three points. `None`
+    /// where it is half its circle.
+    fn bulge(&self, wall: &Wall) -> Option<Vec3> {
+        let (c, foot) = (wall.centre, *self.feet.get(wall.k)?);
+        let along = unit(foot - c * (foot.dot(c) / c.dot(c)))?;
+        // the edge and the foot stand as far from the point
+        Some(along * (foot.dot(foot) / (2.0 * along.dot(foot))))
     }
 
     /// How much larger than at the start the section is at `x` along the edge.
@@ -713,6 +737,27 @@ type Creased = (Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>);
 /// `Err(why)` out of a check.
 type Check<T> = Result<T, RollWhy>;
 
+/// Why [`end_cut`] gives no cut.
+#[derive(Debug)]
+enum NoCut {
+    /// The round's end is refused.
+    Why(RollWhy),
+    /// The budget ran out or the call was stopped.
+    Halt(Halt),
+}
+
+impl From<RollWhy> for NoCut {
+    fn from(why: RollWhy) -> Self {
+        Self::Why(why)
+    }
+}
+
+impl From<Halt> for NoCut {
+    fn from(halt: Halt) -> Self {
+        Self::Halt(halt)
+    }
+}
+
 pub(crate) fn unit(v: Vec3) -> Option<Vec3> {
     let l = v.length();
     (l > 0.0 && l.is_finite()).then(|| v / l)
@@ -929,6 +974,29 @@ struct Ready {
     tips: Vec<Tip>,
     /// Each end of a round with the one it shares its section with ([`sides::pairs`]).
     pairs: BTreeMap<sides::End, sides::End>,
+}
+
+impl Ready {
+    /// Convex rounds of analytic faces whose `tools` end on nothing but their own planes.
+    fn plain(overflow: Overflow, rounds: Vec<Round>, tools: Vec<Tool>, tol: f64) -> Self {
+        Self {
+            overflow,
+            rounds,
+            tools,
+            cuts_of: Vec::new(),
+            cliffs_of: Vec::new(),
+            besides_of: Vec::new(),
+            touches_of: Vec::new(),
+            net_ends: Vec::new(),
+            ledges_of: Vec::new(),
+            flats: Flats::default(),
+            tol,
+            fill: false,
+            walls_of: Vec::new(),
+            tips: Vec::new(),
+            pairs: BTreeMap::new(),
+        }
+    }
 }
 
 /// Rounds whose rails run out on one planar end face from either side (row `PF978`, pin
@@ -2636,7 +2704,8 @@ pub(crate) const fn overflow_chain(o: &Overflow) -> usize {
         | Overflow::End { chain, .. }
         | Overflow::Crosses { chain, .. }
         | Overflow::UsesUp { chain, .. }
-        | Overflow::Touches { chain, .. } => chain,
+        | Overflow::Touches { chain, .. }
+        | Overflow::Cusp { chain, .. } => chain,
     }
 }
 
@@ -2802,7 +2871,6 @@ pub(crate) fn rims_meet(
         || !asks
             .iter()
             .all(|a| a.section == Section::Circle && matches!(a.size, Size::Radius(_)))
-        || (count == 2 && matches!(asks, [a, b] if a.size == b.size))
     {
         return Ok(false);
     }
@@ -3055,10 +3123,10 @@ fn walls_past(
             let reach =
                 match curve.heights_over(*interval, top.origin(), top.z(), zone, budget, stop) {
                     Ok(Some(h)) => h,
-                    Err(scx_curve::CurveError::Exhausted(x)) => {
+                    Err(CurveError::Exhausted(x)) => {
                         return Err(InsertError::Exhausted(x));
                     }
-                    Err(scx_curve::CurveError::Stopped) => return Err(InsertError::Stopped),
+                    Err(CurveError::Stopped) => return Err(InsertError::Stopped),
                     Ok(None) | Err(_) => return Ok(false),
                 };
             let deep = if below {
@@ -3187,6 +3255,7 @@ fn cut_rounds(
     };
     let mut rounds = Vec::new();
     let mut flats = Flats::default();
+    let mut smooth = over_round::Smooth::default();
     // every chain concave (row `BL36d`): the regions are added. Only an overflow's own
     // chains, every one concave, are taken so; a mix of bends is refused as before.
     let fill = entry == Entry::Overflow
@@ -3341,6 +3410,9 @@ fn cut_rounds(
                 }
             }
             walls_of.push(walls);
+            if !fill {
+                r.beside = over_round::read(body, &r, (&mut flats, &mut smooth), budget, cx)?.0;
+            }
             rounds.push(r);
         }
     }
@@ -3399,9 +3471,15 @@ fn cut_rounds(
                     .flatten()
                     .any(|w| r.faces.get(w.k) == Some(face))
             });
+            if wall {
+                return Err(refuse(RollWhy::Rollover { edge: x }));
+            }
+            if let Some((beyond, most)) = plan.outgrown_onto(*edge, *face) {
+                return Err(refuse(RollWhy::Outgrown { face: beyond, most }));
+            }
             return Err(refuse(match plan.folded_onto(*edge, *face) {
-                Some(beyond) if !wall => RollWhy::Folds { face: beyond },
-                _ => RollWhy::Rollover { edge: x },
+                Some(beyond) => RollWhy::Folds { face: beyond },
+                None => RollWhy::Rollover { edge: x },
             }));
         }
         // nor is the round's other face, over a smooth edge its foot passes (row PF11284)
@@ -3414,6 +3492,7 @@ fn cut_rounds(
     // so the regions are proved apart below
     let mut near = None;
     let mut links = Links::of(body, plan, &named, &mut paced, budget, cx.stop)?;
+    let mut trims = over_round::Trims::new(body, &rounds, tol);
     // the flat last asked whether its crossing rims return to it, and the answer
     let mut returning: Option<(FaceId, bool)> = None;
     for o in plan.overflows() {
@@ -3433,14 +3512,21 @@ fn cut_rounds(
         if taken {
             continue;
         }
-        near = links.near(
-            plan,
-            (*chain, *edge, *face),
-            (fill, tol),
-            &mut paced,
-            budget,
-            cx.stop,
-        )?;
+        // two that leave some of the face are trimmed where they cross (row PF12262)
+        let mut after = None;
+        near = loop {
+            let at = (*chain, *edge, *face);
+            let found = links.near(plan, at, (fill, tol, after), &mut paced, budget, cx.stop)?;
+            match found {
+                Some(c)
+                    if !fill
+                        && trims.part_left([*chain, c], *face, &mut paced, budget, cx.stop)? =>
+                {
+                    after = found;
+                }
+                found => break found,
+            }
+        };
         if near.is_some() {
             break;
         }
@@ -3486,9 +3572,11 @@ fn cut_rounds(
                     &tangents,
                     held.as_ref(),
                     tol,
+                    (budget, cx.stop),
                 ) {
                     Ok(c) => break c,
-                    Err(RollWhy::NotPlane { face }) if !flats.tried(face) => {
+                    Err(NoCut::Halt(halt)) => return Err(halt.into()),
+                    Err(NoCut::Why(RollWhy::NotPlane { face })) if !flats.tried(face) => {
                         flats.plane(body, face, r.chain, budget, cx)?;
                         // a face that is not a NURBS surface (a cylinder, a cone) is never
                         // read, so it never counts as tried: asking again would loop for
@@ -3497,7 +3585,7 @@ fn cut_rounds(
                             return Err(refuse(RollWhy::NotPlane { face }));
                         }
                     }
-                    Err(why) => return Err(refuse(why)),
+                    Err(NoCut::Why(why)) => return Err(refuse(why)),
                 }
             };
             // a corner of unequal walls on a rail leaving past its planar end face: the rail
@@ -3837,7 +3925,10 @@ fn prepare(
             pieces.push((i, j, piece));
         }
     }
-    let tools = tools_of(&rounds, (regions, sections), pieces, tol, budget, cx)?;
+    let mut tools = tools_of(&rounds, (regions, sections), pieces, tol, budget, cx)?;
+    if !fill && shallower_second(body, &rounds, gap, cx) {
+        tools.reverse();
+    }
     let walls = ends_cuts.iter().flatten().flatten();
     let tips = walls
         .filter_map(|c| c.end_wall)
@@ -3916,6 +4007,29 @@ impl Tool {
         }
         owned
     }
+}
+
+/// Whether `rounds` are two crossing whole rims on one flat (#649) of which the deeper would be cut
+/// first. The shallower cut goes first: it leaves the other cylinder intact at the deeper round's wall
+/// contact. The deeper cut first can split the opposite wall below the shallow round and leave a short
+/// span beside its seam for the second Boolean to follow. Only the tools change order. Each still
+/// names its own round in the plan.
+///
+/// Under Sample only. Where proofs run the two cuts stay in plan order: what stops them there is two
+/// tori that nearly touch, not proved apart or crossing, and either order builds some sizes the other
+/// refuses.
+fn shallower_second(body: &Brep, rounds: &[Round], gap: f64, cx: &Cx<'_>) -> bool {
+    let [a, b] = rounds else {
+        return false;
+    };
+    let (Some((_, r)), Some((_, s))) = (a.circle, b.circle) else {
+        return false;
+    };
+    cx.samples()
+        && r > s
+        && a.faces
+            .iter()
+            .any(|&face| b.faces.contains(&face) && returning_pair(body, [a, b], None, face, gap))
 }
 
 /// The [`Tool`]s of the regions and corner pieces, in plan order of each one's first round:
@@ -4214,6 +4328,12 @@ fn take(
         return taken(body, plan, asks, ready, budget, cx);
     };
     let blocked = InsertError::InTheWay { edge };
+    // cut under what stands on a wall, the whole section goes: that is asked for
+    let ready = if plan.wall_foot().is_stop() {
+        short_of_walls(body, ready, budget, cx)?
+    } else {
+        ready
+    };
     let tools: Vec<&Brep> = ready.tools.iter().map(|t| &t.body).collect();
     let picked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
     let failed = |e| InsertError::Crease {
@@ -4236,6 +4356,123 @@ fn take(
         out = parts.put_back(&out, &mut changes, cx)?;
     }
     Ok((out, changes, made, fills))
+}
+
+/// The Boolean `how` of `a` and `b` for the round of `chain`, on what `budget` has left ([`paid`]): a stop
+/// and a spent budget are the blend's own.
+fn step_of(
+    (a, b): (&Brep, &Brep),
+    how: BooleanOp,
+    chain: usize,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, InsertError> {
+    let made = paid_whole(budget, cx, |cx| {
+        boolean(a, b, how, cx).map_err(CreaseError::Boolean)
+    });
+    made.map_err(|cause| match cause {
+        CreaseError::Exhausted(x) => InsertError::Exhausted(x),
+        cause if crate::carry_on::stops(cause.kind()) => crate::carry_on::stopped(cause.kind(), cx),
+        cause => InsertError::Crease { chain, cause },
+    })
+}
+
+/// `ready` with each region that goes on past a wall something stands on ended at that wall
+/// ([`crate::past_wall`], row `PF8065`). The straight rounds and chamfers of one size, taken away.
+fn short_of_walls(
+    body: &Brep,
+    mut ready: Ready,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Ready, InsertError> {
+    if ready.fill {
+        return Ok(ready);
+    }
+    for tool in &mut ready.tools {
+        let Some(reach) = tool.body.bounding_box() else {
+            continue;
+        };
+        let members: Vec<(usize, &Round)> = (tool.members.iter())
+            .filter_map(|&k| Some((k, ready.rounds.get(k)?)))
+            .collect();
+        if members
+            .iter()
+            .any(|(_, r)| r.turned.is_some() || r.taper.is_some())
+        {
+            continue;
+        }
+        let sides: BTreeSet<FaceId> = members.iter().flat_map(|(_, r)| r.faces).collect();
+        for (k, r) in members {
+            let Some(end) = body.edge(r.edge).map(|e| {
+                [e.start(), e.end()]
+                    .map(|v| (v.point() - r.start).dot(r.dir))
+                    .into_iter()
+                    .fold(0.0, f64::max)
+            }) else {
+                continue;
+            };
+            let size = r.feet[0].length().max(r.feet[1].length());
+            let run = crate::past_wall::Run {
+                sides: &sides,
+                origin: r.start,
+                along: r.dir,
+                picks: [0.0, end],
+                size,
+            };
+            let walls = crate::past_wall::walls(body, &run, &reach, budget, cx.stop)?;
+            if walls.is_empty() {
+                continue;
+            }
+            // what this cut takes of the part
+            let both = (body, &tool.body);
+            let met = step_of(both, BooleanOp::Intersect, r.chain, budget, cx)?;
+            for wall in walls {
+                let (face, at, n) = (wall.face, wall.at, wall.out);
+                let blocked = InsertError::Unrolled {
+                    overflow: Box::new(ready.overflow),
+                    why: RollWhy::Blocked { face },
+                };
+                let taken = (&met.body, &[&met.changes][..]);
+                match crate::past_wall::takes_standing(body, &run, &wall, taken, budget, cx.stop)? {
+                    Meets::No => continue,
+                    Meets::Yes => {}
+                    Meets::NotTold => return Err(blocked),
+                }
+                let long = reach.max_length() + size;
+                let line = (r.start, r.dir);
+                // the block past the wall: its six faces, twelve edges and eight vertices
+                budget.charge(26)?;
+                let past = cx.metered(budget, |cx| {
+                    crate::carry_on::beyond((at, n), line, long, r.edge, cx)
+                })?;
+                let Some(past) = past else {
+                    return Err(blocked);
+                };
+                let both = (&tool.body, &past);
+                let done = step_of(both, BooleanOp::Subtract, r.chain, budget, cx)?;
+                let mut faces: BTreeMap<FaceId, (usize, bool)> = BTreeMap::new();
+                for (g, owner) in &tool.faces {
+                    faces.extend(done.changes.faces.kept(*g).into_iter().map(|f| (f, *owner)));
+                }
+                // the face on the wall's plane is no round's own
+                for f in done.body.faces() {
+                    budget.charge(1)?;
+                    faces.entry(f.id()).or_insert((k, false));
+                }
+                faces.retain(|f, _| done.body.face(*f).is_some());
+                tool.sides.follow(
+                    &done.changes,
+                    &done.body,
+                    &sides::Sides::default(),
+                    budget,
+                    cx.stop,
+                )?;
+                tool.faces = faces;
+                tool.body = done.body;
+            }
+        }
+    }
+    Ok(ready)
 }
 
 /// The Booleans of [`crease`]: each region of `ready` taken away from `body`, and the checks
@@ -4274,7 +4511,7 @@ fn taken(
         overflow: Box::new(overflow),
         why,
     };
-    // the Booleans, in plan order, their changes composed into one edit of `body`
+    // the Booleans, in tool order, their changes composed into one edit of `body`
     // (step `i`'s region is the composed edit's operand `i + 1`)
     let mut at = body.clone();
     let mut changes: Option<Changes> = None;
@@ -5402,7 +5639,13 @@ fn section(
     let (start, dir, turned) = match curve {
         Curve::Line(_) | Curve::Nurbs(_) => {
             // a NURBS curve only where it is proved a line (`flat`)
-            let Some((start, dir)) = line_of(curve, *interval, tol) else {
+            // perf: each pole read is paid for, at every call: the edge is read anew by each
+            let line = curve.line_within_paid(*interval, tol, || {
+                #[cfg(test)]
+                crate::trace::sets_the_stop(cx.stop, budget.used());
+                crate::insert::spend(budget, cx.stop)
+            })?;
+            let Some((start, dir)) = line else {
                 return Ok(Err(RollWhy::NotLine { edge }));
             };
             (start, dir, None)
@@ -5978,6 +6221,7 @@ fn section(
         note,
         arcs: Vec::new(),
         across: Vec::new(),
+        beside: Vec::new(),
     }))
 }
 
@@ -6773,6 +7017,192 @@ pub(crate) fn takes_corner(body: &Brep, on: &[EdgeId], others: &[EdgeId], v: Ver
     }
 }
 
+/// Whether the turn at `v` of the straight edges `on`, one other edge there, is one whose two
+/// regions run on past the vertex and leave the part there (row `PF12247`): the two share a plane,
+/// whose corner at `v` is convex, and each one's other face is a plane or a cylinder along the
+/// edge with the part inside it. [`turn_walls`] cuts each region on the other's wall, on the tangent
+/// plane along the edge of a cylinder: so the edge runs along the cylinder over the whole part, to
+/// its resolution.
+///
+/// # Errors
+///
+/// A spent budget: the part's box, read where such a cylinder is beside the turn, is paid for.
+pub(crate) fn runs_on_at_turn(
+    body: &Brep,
+    on: &[EdgeId],
+    v: VertexId,
+    budget: &mut Budget,
+) -> Result<bool, Halt> {
+    // the largest sine off a cylinder's axis, over the walls that are one
+    let mut lean: Option<f64> = None;
+    let mut read = || {
+        let &[a, b] = on else { return None };
+        let at = body.vertex(v)?.point();
+        let faces = |e: EdgeId| -> Option<[FaceId; 2]> {
+            let f: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
+            f.try_into().ok()
+        };
+        let (fa, fb) = (faces(a)?, faces(b)?);
+        let mut both = fa.iter().filter(|f| fb.contains(f));
+        let (shared, None) = (*both.next()?, both.next()) else {
+            return None;
+        };
+        if !matches!(body.face(shared)?.surface(), Surface::Plane(_)) {
+            return None;
+        }
+        // the direction away from the vertex, and the other face's normal out of the part
+        let mut side = |e: EdgeId, fs: [FaceId; 2]| {
+            let edge = body.edge(e)?;
+            let EdgeShape::Curve {
+                curve: Curve::Line(line),
+                ..
+            } = edge.shape()
+            else {
+                return None;
+            };
+            // the line's own, from the end the vertex is: a chord to the vertex turns on a short edge by
+            // what the vertex is off the line
+            let d = unit(line.direction())?;
+            let d = if edge.start().id() == v { d } else { -d };
+            let g = fs.into_iter().find(|f| *f != shared)?;
+            let n = crate::cliff::outward_at(body, g, at)?;
+            let bulges = match body.face(g)?.surface() {
+                Surface::Plane(_) => true,
+                Surface::Cylinder(c) => {
+                    let (z, out) = (c.frame().z().as_vec(), at - c.frame().origin());
+                    let off = z.cross(d).length();
+                    lean = Some(lean.map_or(off, |l| l.max(off)));
+                    off <= 1e-9 && n.dot(out - z * out.dot(z)) > 0.0
+                }
+                _ => false,
+            };
+            bulges.then_some((d, n))
+        };
+        let ((da, na), (db, nb)) = (side(a, fa)?, side(b, fb)?);
+        // only a margin for the sign: the corner is convex, no distance is read from it
+        Some(da.dot(nb) < -1e-6 && db.dot(na) < -1e-6)
+    };
+    if read() != Some(true) {
+        return Ok(false);
+    }
+    let Some(lean) = lean else { return Ok(true) };
+    // the body's boxes are read all at once where none was asked for yet
+    let records = body.faces().len() + body.edges().len();
+    budget.charge(records as u64).map_err(Halt::Exhausted)?;
+    let tol = body.resolution().approx().mm();
+    Ok(body.bounding_box().is_some_and(|b| {
+        let [first, rest @ ..] = b.corners();
+        let across = rest.iter().map(|p| (*p - first).length());
+        lean * across.fold(0.0, f64::max) <= tol
+    }))
+}
+
+/// The first turn of two straight chamfers whose rails on the plane they share meet off that
+/// face (row `PF12247`: round the back of a slot in a post, the corner its top's chamfers mitre at
+/// lies past the post's rim), as the overflow of one of them: the face ends there in more pieces
+/// than its rails, which the crease trim cuts. Read from the two sections before anything is built.
+/// `None` where every such turn's rails meet on the face, or none is read.
+///
+/// # Errors
+///
+/// [`InsertError`] only where the budget runs out or the call is stopped.
+pub(crate) fn mitre_off(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Overflow>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let mut flats = Flats::default();
+    // the chain each edge is on, read where there is such a turn
+    let mut chain_of: Option<BTreeMap<EdgeId, usize>> = None;
+    for c in plan.corners() {
+        // two corners an asked edge at most, each read by the plan already: a turn is paid for
+        let (&[a, b], [_], v) = (c.blended(), c.others(), c.vertex()) else {
+            continue;
+        };
+        if c.kind() != CornerKind::Turn {
+            continue;
+        }
+        crate::opposite::pay(budget, cx.stop, 1)?;
+        if chain_of.is_none() {
+            let mut of = BTreeMap::new();
+            for (k, p) in plan.chains().iter().enumerate() {
+                for l in p.chain().links() {
+                    crate::opposite::pay(budget, cx.stop, 1)?;
+                    for e in l.pieces().iter() {
+                        of.entry(e).or_insert(k);
+                    }
+                }
+            }
+            chain_of = Some(of);
+        }
+        let mut pair = Vec::with_capacity(2);
+        for e in [a, b] {
+            budget.charge(1)?;
+            let line = body.edge(e).is_some_and(|e| {
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            });
+            let of = chain_of
+                .as_ref()
+                .and_then(|of| of.get(&e))
+                .and_then(|&k| Some((k, plan.chains().get(k)?)))
+                .filter(|(_, p)| line && p.bend() == Bend::Convex)
+                .and_then(|(k, p)| Some((k, p.ask(), asks.get(p.ask())?)))
+                .filter(|(_, _, ask)| {
+                    ask.section == Section::Chord && !matches!(ask.size, Size::Law(_))
+                });
+            let Some((chain, at, ask)) = of else { break };
+            let nets = Nets::default();
+            let Ok(r) = section(
+                body, chain, at, ask, e, false, &nets, &mut flats, budget, cx,
+            )?
+            else {
+                break;
+            };
+            pair.push(r);
+        }
+        let ([r, o], Some(at)) = (pair.as_slice(), body.vertex(v)) else {
+            continue;
+        };
+        let (dr, fr, _) = at_end(r, v);
+        let (d, fo, _) = at_end(o, v);
+        let mut shared = (0..2).flat_map(|i| (0..2).map(move |j| (i, j)));
+        let feet = shared
+            .find(|(i, j)| r.faces.get(*i) == o.faces.get(*j))
+            .filter(|(i, _)| r.walls.get(*i).is_some_and(Option::is_none))
+            .and_then(|(i, j)| Some((*r.faces.get(i)?, *fr.get(i)?, *fo.get(j)?)));
+        let Some((face, p, q)) = feet else { continue };
+        // `p + s dr` on the other rail, `q` along `d`: square to `d` in the plane they share
+        let across = dr - d * dr.dot(d);
+        let l = across.dot(across);
+        if l <= 1e-12 {
+            continue;
+        }
+        let met = at.point() + p + dr * ((q - p).dot(across) / l);
+        let on = crate::tight::on_face_within(body, face, met, tol, false, budget, cx.stop)
+            .map_err(|h| match h {
+                Halt::Exhausted(x) => InsertError::Exhausted(x),
+                Halt::Stopped => InsertError::Stopped,
+            })?;
+        if on == Some(false) {
+            return Ok(Some(Overflow::Off {
+                chain: r.chain,
+                edge: r.edge,
+                face,
+            }));
+        }
+    }
+    Ok(None)
+}
+
 /// The plane cutting `r`'s region at its end vertex `v` (module docs), `ahead` where it ends
 /// there on a wall ([`ends_on_wall`]).
 #[allow(clippy::too_many_arguments)]
@@ -6786,9 +7216,10 @@ fn end_cut(
     tangents: &[(FaceId, Vec3)],
     held: Option<&(FaceId, Surface, f64)>,
     tol: f64,
-) -> Check<Cut> {
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Cut, NoCut> {
     let (Some(vx), Some(es)) = (body.vertex(v), corner_edges(body, v)) else {
-        return Err(RollWhy::Crowded { vertex: v });
+        return Err(RollWhy::Crowded { vertex: v }.into());
     };
     // an end on two end faces at a vertex of four edges, cut by one of them alone (row
     // PF1436, [`short_face`]; a turned round's, row PF2306, [`turned_short_face`]), or run on
@@ -6818,7 +7249,7 @@ fn end_cut(
         && let Some(c) = plan.corner(v)
         && let Some(cut) = held_cut(body, c.others(), r, v, held, flats, tol)
     {
-        return cut;
+        return Ok(cut?);
     }
     // one plane end face's plane holds the other's short side edge (row PF7331)
     if held.is_none()
@@ -6827,7 +7258,7 @@ fn end_cut(
         && r.turned.is_none()
         && let Some(cut) = held_plane_cap(body, plan, r, v, tol)
     {
-        return cut;
+        return Ok(cut?);
     }
     // one flat end written as several faces of its plane (row PF6974: the outline split through
     // the vertex)
@@ -6844,7 +7275,7 @@ fn end_cut(
         _ => es.len() == 3 || short || split,
     };
     if !taken {
-        return Err(RollWhy::Crowded { vertex: v });
+        return Err(RollWhy::Crowded { vertex: v }.into());
     }
     let at = vx.point();
     // the other round at v: a turn's other edge, or the chain's next link
@@ -6856,14 +7287,14 @@ fn end_cut(
     // a curved end face or a run-on past it compare sections of one size
     let law = r.taper.is_some();
     match corner.map(crate::Corner::kind) {
-        Some(CornerKind::Turn) | None if law => Err(RollWhy::Section),
+        Some(CornerKind::Turn) | None if law => Err(RollWhy::Section.into()),
         Some(CornerKind::Turn) | None => {
             let Some(o) = other.or_else(|| {
                 let c = corner?;
                 let e2 = c.blended().iter().find(|e| **e != r.edge)?;
                 rounds.iter().find(|o| o.edge == *e2)
             }) else {
-                return Err(RollWhy::Corner { vertex: v });
+                return Err(RollWhy::Corner { vertex: v }.into());
             };
             // decided once, from the geometry: rounds mirrored in a plane are cut on it
             // ([`mitre`]); two circular rounds of unequal radii are never mirrored. Otherwise,
@@ -6893,9 +7324,9 @@ fn end_cut(
             match (mirror, walls) {
                 (Ok(cut), _) => Ok(cut),
                 (Err(_), Some(w)) if w.convex => Ok(w.wall_cut(o, at)),
-                (Err(why), Some(w)) if uneq => crossed(r, o, at, &w).ok_or(why),
-                (Err(why), Some(w)) => uneven(o, at, &w, tol).ok_or(why),
-                (Err(why), None) => Err(why),
+                (Err(why), Some(w)) if uneq => crossed(r, o, at, &w).ok_or_else(|| why.into()),
+                (Err(why), Some(w)) => uneven(o, at, &w, tol).ok_or_else(|| why.into()),
+                (Err(why), None) => Err(why.into()),
             }
         }
         Some(CornerKind::End(kind @ (EndKind::OnEndFace | EndKind::RunsOut))) => {
@@ -6915,7 +7346,7 @@ fn end_cut(
                 let (d, _, _) = at_end(r, v);
                 let s = n.dot(d);
                 if s.abs().partial_cmp(&1e-6) != Some(std::cmp::Ordering::Greater) {
-                    return Err(RollWhy::Corner { vertex: v });
+                    return Err(RollWhy::Corner { vertex: v }.into());
                 }
                 return Ok(Cut {
                     at,
@@ -6935,7 +7366,7 @@ fn end_cut(
                 });
             }
             if crate::free_cap::follows_past_split(plan, v, r.edge) {
-                return Err(RollWhy::Crowded { vertex: v });
+                return Err(RollWhy::Crowded { vertex: v }.into());
             }
             // the face at v that is neither of the edge's
             let ours: Vec<FaceId> = body
@@ -6960,7 +7391,7 @@ fn end_cut(
                 [f0, f1] if short && let Some(t) = r.turned => {
                     let (g, n) = turned_short_face(body, r, &t, v, [*f0, *f1], tol)
                         .ok_or(RollWhy::Crowded { vertex: v })?;
-                    return turned_cap(plan, r, &t, &es, body, (v, g), at, n, tol);
+                    return turned_cap(plan, r, &t, &es, body, (v, g), at, n, tol, (budget, stop));
                 }
                 [f0, f1] if short => {
                     let short = short_face(body, r, v, at, [*f0, *f1], tangents, tol);
@@ -6968,7 +7399,7 @@ fn end_cut(
                     // continued past the vertex and trimmed by the faces there): the region
                     // runs on, every edge at `v` convex (checked by [`cut_rounds`])
                     let (g, n, flat) = match short {
-                        Some(Short::Crossed) => return run_on(r, body, v, at, *f0),
+                        Some(Short::Crossed) => return Ok(run_on(r, body, v, at, *f0)?),
                         // on the face's own plane, not the parallel one through `v`: the
                         // region's end is that face carried on
                         Some(Short::Beside(g))
@@ -6980,17 +7411,17 @@ fn end_cut(
                             let crowded = RollWhy::Crowded { vertex: v };
                             let Some(Surface::Plane(p)) = body.face(g).map(scx_brep::Face::surface)
                             else {
-                                return Err(crowded);
+                                return Err(crowded.into());
                             };
                             let n = Vec3::from(p.frame().z());
                             let foot = at - n * (at - p.frame().origin()).dot(n);
-                            return plane_cap(r, v, foot, g, n).ok_or(crowded);
+                            return plane_cap(r, v, foot, g, n).ok_or_else(|| crowded.into());
                         }
                         Some(Short::First(g, n, flat)) => (g, n, flat),
                         // (a round that takes away is the into-wall route's there, which reads
                         // this refusal: a wedge closing at a wall's foot)
                         Some(Short::Beside(_)) | None => {
-                            return Err(RollWhy::Crowded { vertex: v });
+                            return Err(RollWhy::Crowded { vertex: v }.into());
                         }
                     };
                     let other = if g == *f0 { *f1 } else { *f0 };
@@ -7006,10 +7437,10 @@ fn end_cut(
                     } else {
                         end_wall(body, r, v, at, g, Some(other))
                     };
-                    return cut.ok_or(RollWhy::Crowded { vertex: v });
+                    return cut.ok_or_else(|| RollWhy::Crowded { vertex: v }.into());
                 }
-                _ if short => return Err(RollWhy::Crowded { vertex: v }),
-                _ => return Err(RollWhy::Corner { vertex: v }),
+                _ if short => return Err(RollWhy::Crowded { vertex: v }.into()),
+                _ => return Err(RollWhy::Corner { vertex: v }.into()),
             };
             let p = match body.face(*g).map(scx_brep::Face::surface) {
                 Some(Surface::Plane(p)) => Some(p),
@@ -7028,7 +7459,7 @@ fn end_cut(
                 )
                 && !flats.tried(*g)
             {
-                return Err(RollWhy::NotPlane { face: *g });
+                return Err(RollWhy::NotPlane { face: *g }.into());
             }
             let into = (kind == EndKind::RunsOut || ahead)
                 && r.turned.is_none()
@@ -7047,7 +7478,7 @@ fn end_cut(
                 .is_some_and(|c| c.bend() == Bend::Concave);
             let one_size = concave && !r.taper.as_ref().is_some_and(Taper::varies);
             if law && (into || (p.is_none() && !one_size)) {
-                return Err(RollWhy::Section);
+                return Err(RollWhy::Section.into());
             }
             // a blend wider than its end face, a chamfer or a round (row PF8133), runs on
             // across it and is capped where that face ends (row PF2702, beyond the pin:
@@ -7086,7 +7517,7 @@ fn end_cut(
             // plane as any turned round's end ([`turned_cap`], row PF5936: a dimple's torus
             // round whose sphere rail leaves the notch's ceiling, the ceiling run on to it)
             if kind == EndKind::RunsOut && !into && r.turned.is_none() {
-                return ran_out(body, r, (v, at), *g);
+                return Ok(ran_out(body, r, (v, at), *g)?);
             }
             let Some(p) = p else {
                 // a NURBS end face is read first (the caller's `NotPlane` turn): one that is
@@ -7096,7 +7527,7 @@ fn end_cut(
                     Some(Surface::Nurbs(_))
                 ) && !flats.tried(*g);
                 if r.turned.is_none() && !unread {
-                    return curved_cap(plan, r, &es, body, v, at, *g, tol);
+                    return Ok(curved_cap(plan, r, &es, body, v, at, *g, tol)?);
                 }
                 // a turned round's end on a wall standing along its axis (row PF3898)
                 if let Some(t) = r.turned
@@ -7104,7 +7535,7 @@ fn end_cut(
                 {
                     return Ok(cut);
                 }
-                return Err(RollWhy::NotPlane { face: *g });
+                return Err(RollWhy::NotPlane { face: *g }.into());
             };
             let n: Vec3 = p.frame().z().into();
             match r.turned {
@@ -7118,8 +7549,9 @@ fn end_cut(
                     (*g, n),
                     (flats, promotes),
                     tol,
+                    (budget, stop),
                 ),
-                Some(t) => turned_cap(plan, r, &t, &es, body, (v, *g), at, n, tol),
+                Some(t) => turned_cap(plan, r, &t, &es, body, (v, *g), at, n, tol, (budget, stop)),
             }
         }
         // the edge runs on tangentially into an edge not asked: the pin's section end in a
@@ -7132,7 +7564,7 @@ fn end_cut(
         Some(CornerKind::Join(crate::JoinKind::Plain)) if other.is_some() && !law => {
             Ok(section_cut(r, v, at))
         }
-        Some(_) => Err(RollWhy::Corner { vertex: v }),
+        Some(_) => Err(RollWhy::Corner { vertex: v }.into()),
     }
 }
 
@@ -7820,11 +8252,12 @@ fn line_cap(
     (g, n): (FaceId, Vec3),
     nets: (&Flats, bool),
     tol: f64,
-) -> Check<Cut> {
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Cut, NoCut> {
     let (d, _, _) = at_end(r, v);
     let s = n.dot(d);
     if s.abs().partial_cmp(&1e-6) != Some(std::cmp::Ordering::Greater) {
-        return Err(RollWhy::Corner { vertex: v });
+        return Err(RollWhy::Corner { vertex: v }.into());
     }
     let mut runs_on = false;
     let mut cliff = None;
@@ -7844,11 +8277,26 @@ fn line_cap(
     for k in 0..2 {
         let (o, rd) = r.rail(k);
         let q = o + rd * (n.dot(at - o) / n.dot(rd));
-        if (on_end(body, r, es, q, tol) && !across(q))
+        // decided by where the rail meets the plane alone, so whether an edge at `v` holds the place, or
+        // was read, says nothing there (row PF5469)
+        let ends = if across(q) {
+            Some(false)
+        } else {
+            on_end(body, r, es, q, tol, budget, stop)?
+        };
+        if ends == Some(true)
             || left(plan, r, k, o, at, d, tol)
+            // over an earlier round the ball does not fit in, short of which the side edge ends
+            // (row PF12262): the round ends on the end face, as beside the whole edge
+            || r.beside.iter().any(|b| b.holds(k, q, tol))
             || (into && runs_into(body, r, k, es, at, (g, n), tol))
         {
             continue;
+        }
+        // not known to end there nor to miss, and nothing else tells where it goes: an edge not read is
+        // no ground for a cliff or a run-on
+        if ends.is_none() {
+            return Err(RollWhy::EndUnread { vertex: v }.into());
         }
         match r.faces.get(k).copied() {
             Some(f)
@@ -7883,9 +8331,10 @@ fn line_cap(
     // smooth vertex (a shallow crease) ends on the plane through the crease instead (a
     // law's round, whose section changes along the edge, runs on)
     if r.taper.is_none() && r.circle.is_some() && smooth(body, r, es, v, d) {
-        return crease_end(r, es, body, at, (g, d, n), tol).ok_or(RollWhy::Cap { vertex: v });
+        return crease_end(r, es, body, at, (g, d, n), tol)
+            .ok_or_else(|| RollWhy::Cap { vertex: v }.into());
     }
-    run_on(r, body, v, at, g)
+    Ok(run_on(r, body, v, at, g)?)
 }
 
 /// Whether the rail `k` of the straight round `r` meets the end face `g`'s plane (normal `n`)
@@ -9266,12 +9715,46 @@ fn ended_past_side(
     Ok(false)
 }
 
-/// Whether `q` lies on one of the edges `es` at the vertex other than `r`'s own.
-fn on_end(body: &Brep, r: &Round, es: &[EdgeId], q: Point3, tol: f64) -> bool {
-    es.iter().filter(|e| **e != r.edge).any(|e| {
-        body.edge(*e)
-            .is_some_and(|e| near_segment(q, e.start().point(), e.end().point(), tol))
-    })
+/// Whether `q` lies on one of the edges `es` at the vertex other than `r`'s own, within `tol` and what the
+/// edge is recorded off its faces of the edge itself ([`near_edge`]): `None` where it was found on none and
+/// one could not be read.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out (a unit an edge and each search's own) or the call is stopped.
+fn on_end(
+    body: &Brep,
+    r: &Round,
+    es: &[EdgeId],
+    q: Point3,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, Halt> {
+    let mut found = Some(false);
+    for e in es.iter().filter(|e| **e != r.edge) {
+        #[cfg(test)]
+        crate::trace::sets_the_stop(stop, budget.used());
+        crate::flat::pay(1, budget, stop)?;
+        let Some(edge) = body.edge(*e) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        #[cfg(test)]
+        if tests::is_unread(stop, *e) {
+            found = None;
+            continue;
+        }
+        let near = tol + off_faces(&edge);
+        match near_edge(curve, *interval, q, near, budget, stop)? {
+            Some(true) => return Ok(Some(true)),
+            Some(false) => {}
+            None => found = None,
+        }
+    }
+    Ok(found)
 }
 
 /// The end face's plane (normal `n`) as the cap of the turned round `r` at `v` (module
@@ -9295,13 +9778,14 @@ fn turned_cap(
     at: Point3,
     n: Vec3,
     tol: f64,
-) -> Check<Cut> {
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Cut, NoCut> {
     let angle = t.angle(r, v);
     let other = t.sweep - angle;
     let tangent = t.turn(r.dir, angle);
     let through = n.cross(tangent).length() <= 1e-9;
     if !through && n.dot(t.axis).abs() > 1e-9 {
-        return Err(RollWhy::Corner { vertex: v });
+        return Err(RollWhy::Corner { vertex: v }.into());
     }
     let w = r.start - t.centre;
     // a plane along the axis touching the edge at `v` (row PF3983: a concave rim arc running
@@ -9325,7 +9809,7 @@ fn turned_cap(
         let mid = t.centre + t.turn(w, 0.5 * t.sweep);
         let side = n.dot(mid - at);
         if side.abs() <= tol {
-            return Err(RollWhy::Corner { vertex: v });
+            return Err(RollWhy::Corner { vertex: v }.into());
         }
         if side > 0.0 { n } else { -n }
     };
@@ -9338,7 +9822,7 @@ fn turned_cap(
             && !section_kept(r, t, other, at, n, tol)
             && (t.whole || kept_turns(r, t, at, n, tol, vec![(0.0, t.sweep)]).is_empty())
         {
-            return Err(RollWhy::Cap { vertex: v });
+            return Err(RollWhy::Cap { vertex: v }.into());
         }
         let run = run_past(r, t, angle, at, n, tol).ok_or(RollWhy::Cap { vertex: v })?;
         if run > 0.0 {
@@ -9354,7 +9838,7 @@ fn turned_cap(
             continue;
         }
         let Some(q) = crossing(t, w + foot, angle, at, n) else {
-            return Err(RollWhy::Cap { vertex: v });
+            return Err(RollWhy::Cap { vertex: v }.into());
         };
         // a rail run on past `v` through the end face that leaves its face onto another
         // before it reaches the plane (#19967's V then the chain: the bottom rail runs onto
@@ -9379,13 +9863,18 @@ fn turned_cap(
             foot.is_some_and(|foot| rail_past_side(body, r, v, (foot, f), g, es).is_some())
                 || (out && past_end(body, r.edge, es, at, (f, g), q, tol))
         };
-        if on_end(body, r, es, q, tol) {
+        let ends = on_end(body, r, es, q, tol, budget, stop)?;
+        if ends == Some(true) {
             continue;
         }
         if let Some((_, by)) = leaves() {
             owed = owed.or(by);
         } else if !past_side() {
-            return Err(RollWhy::Cap { vertex: v });
+            return Err(match ends {
+                Some(_) => RollWhy::Cap { vertex: v },
+                None => RollWhy::EndUnread { vertex: v },
+            }
+            .into());
         }
     }
     Ok(Cut {
@@ -10318,62 +10807,69 @@ fn joined_arcs(
 /// wall's seam moves round, and the floor's circle starts under the new one). For the checks of what a
 /// region reached ([`changed_off`], [`changed_on`]; row PF6508).
 ///
-/// perf: a pass over the edges of the faces replaced, on each region's Boolean.
+/// perf: a pass over the edges of the faces replaced, on each region's Boolean; `charge` is asked
+/// before each is read ([`joined_arcs`], [`same_edges`]).
 fn without_rewritten<'c>(
     at: &Brep,
     out: &Brep,
     changes: &'c Changes,
     charge: &mut dyn FnMut() -> Result<(), InsertError>,
 ) -> Result<Cow<'c, Changes>, InsertError> {
-    let mut joined = BTreeSet::new();
+    let mut rewritten = BTreeSet::new();
     for (f, _) in &changes.faces.replaced {
-        if joined_arcs(at, out, *f, charge)? {
-            joined.insert(*f);
+        if joined_arcs(at, out, *f, charge)? || same_edges(at, out, *f, charge)? {
+            rewritten.insert(*f);
         }
     }
-    let edges = |b: &Brep, f: FaceId| -> Option<Vec<Vec<(EdgeId, Sense)>>> {
-        Some(
-            b.face(f)?
-                .record()
-                .loops
-                .iter()
-                .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
-                .collect(),
-        )
-    };
-    let rewritten = |f: FaceId| {
-        if joined.contains(&f) {
-            return true;
-        }
-        let net = |b: &Brep| {
-            b.face(f)
-                .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
-        };
-        let same = |((e, s), (g, t)): (&(EdgeId, Sense), &(EdgeId, Sense))| {
-            let (Some(a), Some(b)) = (at.edge(*e), out.edge(*g)) else {
-                return false;
-            };
-            let round = |x: &scx_brep::Edge<'_>| x.ends()[0] == x.ends()[1];
-            e == g
-                && (s == t && a.shape() == b.shape()
-                    || round(&a) && round(&b) && turned_start((a.shape(), *s), (b.shape(), *t)))
-        };
-        let surface = |b: &Brep| b.face(f).map(|x| x.surface().clone());
-        ((net(at) && !net(out)) || surface(at) == surface(out))
-            && edges(at, f).zip(edges(out, f)).is_some_and(|(was, now)| {
-                was.len() == now.len()
-                    && was
-                        .iter()
-                        .zip(&now)
-                        .all(|(was, now)| was.len() == now.len() && was.iter().zip(now).all(same))
-            })
-    };
-    if !changes.faces.replaced.iter().any(|(f, _)| rewritten(*f)) {
+    if rewritten.is_empty() {
         return Ok(Cow::Borrowed(changes));
     }
     let mut cut = changes.clone();
-    cut.faces.replaced.retain(|(f, _)| !rewritten(*f));
+    cut.faces.replaced.retain(|(f, _)| !rewritten.contains(f));
     Ok(Cow::Owned(cut))
+}
+
+/// Whether face `f` is in `out` on the surface it has in `at`, or on another where that was a net,
+/// with each edge as it was, or a whole circle started at another point ([`turned_start`]).
+/// `charge` pays for each loop, and for the edges of both sides at each place on it, before they
+/// are read.
+fn same_edges(
+    at: &Brep,
+    out: &Brep,
+    f: FaceId,
+    charge: &mut dyn FnMut() -> Result<(), InsertError>,
+) -> Result<bool, InsertError> {
+    let (Some(a), Some(b)) = (at.face(f), out.face(f)) else {
+        return Ok(false);
+    };
+    let net = |s: &Surface| matches!(s, Surface::Nurbs(_));
+    if !(net(a.surface()) && !net(b.surface()) || a.surface() == b.surface())
+        || a.record().loops.len() != b.record().loops.len()
+    {
+        return Ok(false);
+    }
+    let round = |x: &scx_brep::Edge<'_>| x.ends()[0] == x.ends()[1];
+    for (was, now) in a.record().loops.iter().zip(&b.record().loops) {
+        charge()?;
+        if was.uses.len() != now.uses.len() {
+            return Ok(false);
+        }
+        for (u, v) in was.uses.iter().zip(&now.uses) {
+            charge()?;
+            let (Some(x), Some(y)) = (at.edge(u.edge), out.edge(v.edge)) else {
+                return Ok(false);
+            };
+            if u.edge != v.edge
+                || !(u.sense == v.sense && x.shape() == y.shape()
+                    || round(&x)
+                        && round(&y)
+                        && turned_start((x.shape(), u.sense), (y.shape(), v.sense)))
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether a step (`changes`, an edit of its input `at`) changed face `g` of `body`, or any
@@ -11422,12 +11918,13 @@ fn two_radii_between(
 ///   section's triangle (the edge and its two feet, the round bulging towards the edge) cut
 ///   at both ends, run-ons past the body among them, so in the hull of that prism's six
 ///   corners ([`region`] refuses cuts that cross inside it). The normals of both prisms'
-///   sides and ends are tried, the corners' heights bounded by intervals.
+///   sides and ends are tried, the corners' heights bounded by intervals. Beside a cylinder
+///   wall the section has one corner more ([`Round::bulge`], row `PF12247`).
 ///
 /// A turned round is not read here: its region may pass a plane through its axis again
 /// ([`clear::all_clear`] reads it).
 fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -> bool {
-    if r.turned.is_some() || o.turned.is_some() || r.walled() || o.walled() {
+    if r.turned.is_some() || o.turned.is_some() {
         return false;
     }
     if rc.iter().any(|a| {
@@ -11487,7 +11984,11 @@ fn heights(r: &Round, cuts: &[Cut; 2], n: Vec3) -> Option<(f64, f64)> {
     let iv = |v: Vec3| v.map(Ivl::from);
     let (start, dir, up) = (iv(r.start.to_vec()), iv(r.dir), iv(n));
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for foot in [Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]] {
+    let mut corners = vec![Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]];
+    for wall in r.walls.iter().flatten() {
+        corners.push(r.bulge(wall)?);
+    }
+    for foot in corners {
         let q = start + iv(foot);
         for c in cuts {
             // on along the edge from the ridge's point to the cut
@@ -11539,13 +12040,36 @@ struct TurnWalls {
     convex: bool,
 }
 
-/// The [`TurnWalls`] of `r` and `o`; `None` for a turned or walled round, rounds that share
-/// no face or both, or feet on the shared face not both on one side of the other's wall.
+/// The [`TurnWalls`] of `r` and `o`; `None` for a turned round, rounds that share no face or
+/// both, or feet on the shared face not both on one side of the other's wall. A wall that is a
+/// cylinder ([`Wall`]) counts at a convex turn only, and only with the part inside it (row
+/// `PF12247`): the part then lies on one side of the wall's tangent plane along the edge, so that
+/// plane is where the other round's region has left it.
 fn turn_walls(r: &Round, o: &Round, tol: f64) -> Option<TurnWalls> {
-    if r.turned.is_some() || o.turned.is_some() || r.walled() || o.walled() {
+    if r.turned.is_some() || o.turned.is_some() {
         return None;
     }
-    walls_at(r, o, tol)
+    if !r.walled() && !o.walled() {
+        return walls_at(r, o, tol);
+    }
+    walls_at(&flat_wall(r, o)?, &flat_wall(o, r)?, tol).filter(|w| w.convex)
+}
+
+/// `r` with its foot on a cylinder it does not share with `o` moved onto the cylinder's tangent
+/// plane at the edge ([`turn_walls`]); `None` where the part lies outside the cylinder, or the
+/// face they share is one.
+fn flat_wall(r: &Round, o: &Round) -> Option<Round> {
+    let mut flat = r.clone();
+    for (k, wall) in r.walls.iter().enumerate() {
+        let Some(wall) = wall else { continue };
+        let c = wall.centre;
+        let foot = *r.feet.get(k)?;
+        if o.faces.contains(r.faces.get(k)?) || r.feet.get(1 - k)?.dot(c) <= 0.0 {
+            return None;
+        }
+        *flat.feet.get_mut(k)? = foot - c * (foot.dot(c) / c.dot(c));
+    }
+    Some(flat)
 }
 
 /// The [`TurnWalls`] of two turned rounds `r` and `o` (row PF5936: a dimple's sphere met by a
@@ -12991,6 +13515,15 @@ fn paid(
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, CreaseError>,
 ) -> Result<Brep, CreaseError> {
+    paid_whole(budget, cx, f).map(|d| d.body)
+}
+
+/// [`paid`], with the changes and the report.
+fn paid_whole(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, CreaseError>,
+) -> Result<Done<NoItems>, CreaseError> {
     let since = cx.scratch.unreported();
     let made = cx.metered(budget, f);
     let work = match &made {
@@ -12998,11 +13531,11 @@ fn paid(
         Err(_) => cx.scratch.take_unreported(since),
     };
     budget.charge(work).map_err(CreaseError::Exhausted)?;
-    made.map(|d| d.body)
+    made
 }
 
 /// [`keep_side`], with the Boolean's report.
-fn half_of(
+pub(crate) fn half_of(
     w: &Brep,
     foot: Point3,
     n: Vec3,
@@ -13679,12 +14212,13 @@ impl<'a> Links<'a> {
 
     /// The first chain that rounds another edge of `face`, which the round of `edge` in `chain` is off, by a
     /// link that does not hold `edge`; not one of two feet known to meet, or to lie apart on their
-    /// floor, where the regions are added (`fill`, row `PF10873`).
+    /// floor, where the regions are added (`fill`, row `PF10873`). Only chains past `after` are asked: a
+    /// search goes on from the last one found.
     pub(crate) fn near(
         &mut self,
         plan: &Plan,
         (chain, edge, face): (usize, EdgeId, FaceId),
-        (fill, tol): (bool, f64),
+        (fill, tol, after): (bool, f64, Option<usize>),
         paced: &mut Paced,
         budget: &mut Budget,
         stop: &Stop,
@@ -13700,7 +14234,9 @@ impl<'a> Links<'a> {
             self.on.insert(face, links);
         }
         let own = self.of.get(&edge);
-        for (c, links) in self.on.get(&face).into_iter().flatten() {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let on = self.on.get(&face).into_iter();
+        for (c, links) in on.flat_map(|on| on.range((from, Bound::Unbounded))) {
             paced.pay::<InsertError>(1, budget, stop)?;
             if *c == chain {
                 continue;
@@ -14239,6 +14775,98 @@ fn line_fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
         }
     }
     (!walls.is_empty()).then_some(walls)
+}
+
+/// Whether the rail of the concave blend of `edge`, in `chain`, runs off the face `f` over a rim the
+/// blend is kept under whole ([`square_rim`]: a wall's dished top), so the crease trim takes it. A
+/// class that refuses every concave blend past its face does not (scx issue 1189).
+///
+/// # Errors
+///
+/// As [`section`].
+pub(crate) fn under_dished_top(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    (chain, edge, f): (usize, EdgeId, FaceId),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(planned) = plan.chains().get(chain) else {
+        return Ok(false);
+    };
+    let (Some(ask), Bend::Concave) = (asks.get(planned.ask()), planned.bend()) else {
+        return Ok(false);
+    };
+    // a law is read as its one size: reading it for the edge may walk all of the edge's curve, and
+    // the trim takes no concave blend of a size that varies
+    let one;
+    let ask = if let Size::Law(l) = &ask.size {
+        let mut size = None;
+        for v in (0..l.pieces()).flat_map(|j| l.values(j)) {
+            crate::insert::spend(budget, cx.stop)?;
+            if size.is_some_and(|s: f64| s.total_cmp(v).is_ne()) {
+                return Ok(false);
+            }
+            size = Some(*v);
+        }
+        let Some(v) = size.map(Length::from_mm) else {
+            return Ok(false);
+        };
+        one = BlendAsk {
+            edges: vec![edge],
+            size: match l.measure() {
+                Measure::Radius => Size::Radius(v),
+                Measure::ChordWidth => Size::ChordWidth(v),
+            },
+            section: ask.section,
+        };
+        &one
+    } else {
+        ask
+    };
+    let (nets, mut flats) = (Nets::default(), Flats::default());
+    let read = section(
+        body,
+        chain,
+        planned.ask(),
+        ask,
+        edge,
+        true,
+        &nets,
+        &mut flats,
+        budget,
+        cx,
+    )?;
+    let (Ok(r), Some(face)) = (read, body.face(f)) else {
+        return Ok(false);
+    };
+    let Some(k) = r.faces.iter().position(|&g| g == f) else {
+        return Ok(false);
+    };
+    if r.turned.is_some() {
+        return Ok(false);
+    }
+    let tol = cx.doc.resolution().approx().mm();
+    for u in face.uses() {
+        crate::insert::spend(budget, cx.stop)?;
+        let e = u.record().edge;
+        if e == r.edge {
+            continue;
+        }
+        let across = body
+            .edge(e)
+            .and_then(|x| x.fins().map(|x| x.face).find(|&g| g != f));
+        if let Some(g) = across
+            && matches!(
+                square_rim(body, &r, k, (e, g), tol),
+                Some(SquareRim::Wall(_))
+            )
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Row `PF5114`: the one wall about the flat face `f` beside `edge`, where every other edge of
@@ -14946,9 +15574,35 @@ mod tests {
 
     use super::*;
 
+    mod dished_top;
     mod over_supports;
     mod past_piece;
+    mod short_of_walls;
     mod touching_end;
+    mod turn_drift;
+
+    /// The edges that count as not read on a stop (by its address).
+    static UNREAD: std::sync::Mutex<BTreeMap<usize, Vec<EdgeId>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+
+    pub(super) fn is_unread(stop: &Stop, e: EdgeId) -> bool {
+        let at = core::ptr::from_ref(stop).addr();
+        UNREAD
+            .lock()
+            .unwrap()
+            .get(&at)
+            .is_some_and(|es| es.contains(&e))
+    }
+
+    /// What `run` gives where `edges` are not read.
+    fn with_unread<T>(edges: &[EdgeId], run: impl FnOnce(&Stop) -> T) -> T {
+        let stop = Stop::new();
+        let at = core::ptr::from_ref(&stop).addr();
+        UNREAD.lock().unwrap().insert(at, edges.to_vec());
+        let got = run(&stop);
+        UNREAD.lock().unwrap().remove(&at);
+        got
+    }
 
     /// A slab under a ball pocket: its lower circle is in two arcs, and one once the rim's chamfer
     /// has moved the ball's seam. Each edge read is paid for first, whether the circle is the same
@@ -15834,6 +16488,7 @@ mod tests {
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),
+            beside: Vec::new(),
         };
         (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
     }
@@ -16904,6 +17559,7 @@ mod tests {
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),
+            beside: Vec::new(),
         };
         let asks = [BlendAsk {
             edges: vec![edge.id()],
@@ -16914,6 +17570,364 @@ mod tests {
         let plan =
             crate::plan::plan(body, &asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
         (r, plan)
+    }
+
+    /// The spline of `degree` through these poles, one span a turn of its `degree` poles.
+    #[allow(clippy::cast_precision_loss)] // a few thousand spans
+    fn spline(degree: usize, poles: Vec<[f64; 3]>, weights: Option<Vec<f64>>) -> Curve {
+        let spans = (poles.len() - 1) / degree;
+        let mut knots = vec![0.0; degree + 1];
+        for k in 1..spans {
+            knots.extend(vec![k as f64 / spans as f64; degree]);
+        }
+        knots.extend(vec![1.0; degree + 1]);
+        let knots = KnotVector::new(degree, knots).unwrap();
+        Curve::Nurbs(NurbsCurve::new(knots, poles, weights).unwrap().into())
+    }
+
+    /// A straight end edge is met alike as a line and as a spline of degree 1 or 2; a bowed one on the
+    /// bow and not on its chord, as a polynomial and as a quarter circle with weights. A point off by
+    /// more than the tolerance, or past the edge's end on its own line, is a miss. Where the point
+    /// is no number, nothing is told.
+    #[test]
+    fn a_rails_end_is_looked_for_on_the_edge_itself_whatever_its_curve() {
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let near = |c: &Curve, over: &Extent1d, q: [f64; 3]| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let q = Point3::new(q[0], q[1], q[2]);
+            near_edge(c, *over, q, 1e-5, &mut budget, &stop).unwrap()
+        };
+        let (a, m, b) = ([0.0; 3], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        for c in [spline(1, vec![a, b], None), spline(2, vec![a, m, b], None)] {
+            assert_eq!(near(&c, &unit, m), Some(true));
+            assert_eq!(near(&c, &unit, [0.3, 9e-6, 0.0]), Some(true));
+            assert_eq!(near(&c, &unit, [0.3, 2e-5, 0.0]), Some(false));
+            assert_eq!(near(&c, &unit, [1.1, 0.0, 0.0]), Some(false));
+            let half = Extent1d::new(0.0, 0.5).unwrap();
+            assert_eq!(near(&c, &half, [0.75, 0.0, 0.0]), Some(false));
+            assert_eq!(near(&c, &unit, [f64::NAN, 0.0, 0.0]), None);
+        }
+        let bow = spline(2, vec![a, [0.5, 1.0, 0.0], b], None);
+        assert_eq!(near(&bow, &unit, [0.5, 0.5, 0.0]), Some(true));
+        assert_eq!(near(&bow, &unit, m), Some(false));
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let corner = [1.0, 1.0, 0.0];
+        let quarter = spline(
+            2,
+            vec![b, corner, [0.0, 1.0, 0.0]],
+            Some(vec![1.0, half, 1.0]),
+        );
+        assert_eq!(near(&quarter, &unit, [half, half, 0.0]), Some(true));
+        assert_eq!(near(&quarter, &unit, m), Some(false));
+    }
+
+    /// The search along an edge of 2000 bends is paid for whether the point is at its start, at its end
+    /// or on none of it: a grant one short ends in a spent budget, and a stop ends it.
+    #[test]
+    fn a_rails_end_on_a_long_edge_is_paid_for_early_and_late() {
+        let bends = 2000;
+        let poles: Vec<[f64; 3]> = (0..=2 * bends)
+            .map(|k| [f64::from(k), f64::from(k % 2), 0.0])
+            .collect();
+        let long = spline(2, poles, None);
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let last = f64::from(2 * bends) - 1.0;
+        for (x, y, found) in [(1.0, 0.5, true), (last, 0.5, true), (last, 0.9, false)] {
+            let q = Point3::new(x, y, 0.0);
+            let ask =
+                |budget: &mut Budget, stop: &Stop| near_edge(&long, unit, q, 1e-5, budget, stop);
+            let mut all = Budget::unlimited();
+            assert_eq!(ask(&mut all, &Stop::new()), Ok(Some(found)), "{x}");
+            assert!(all.used() > 0, "{x}");
+            for grant in [0, all.used() / 2, all.used() - 1] {
+                let got = ask(&mut Budget::new(grant), &Stop::new());
+                assert!(matches!(got, Err(Halt::Exhausted(_))), "{x} {grant}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(ask(&mut Budget::unlimited(), &stop), Err(Halt::Stopped));
+        }
+    }
+
+    /// The edges at the vertex are walked at a unit each, the round's own left out: found on the first
+    /// it costs one, found on the last or on none all of them, and a stop between two ends the walk.
+    #[test]
+    fn the_edges_a_rail_may_end_on_are_paid_for_one_by_one() {
+        let doc = Document::default();
+        let body =
+            scx_testkit::bodies::made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+                .unwrap()
+                .body;
+        let along = body
+            .edges()
+            .find(|e| {
+                let d = e.end().point() - e.start().point();
+                d.x.abs() > 1.0
+            })
+            .unwrap();
+        let mid = along.start().point().midpoint(along.end().point());
+        let (r, _) = round_through(&body, mid, [Vec3::Z, Vec3::Y]);
+        let mut es: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+        es.retain(|e| *e != r.edge);
+        let middle = |e: EdgeId| {
+            let e = body.edge(e).unwrap();
+            e.start().point().midpoint(e.end().point())
+        };
+        let (first, last) = (middle(es[0]), middle(es[es.len() - 1]));
+        let count = es.len() as u64;
+        es.insert(1, r.edge);
+        let ask = |q: Point3, budget: &mut Budget, stop: &Stop| {
+            on_end(&body, &r, &es, q, 1e-5, budget, stop)
+        };
+        for (q, found, units) in [(first, true, 1), (last, true, count), (mid, false, count)] {
+            let mut budget = Budget::unlimited();
+            assert_eq!(ask(q, &mut budget, &Stop::new()), Ok(Some(found)));
+            assert_eq!(budget.used(), units);
+            let short = ask(q, &mut Budget::new(units - 1), &Stop::new());
+            assert!(matches!(short, Err(Halt::Exhausted(_))));
+            let mut budget = Budget::unlimited();
+            let got = crate::trace::stops_after(units - 1, |stop| ask(q, &mut budget, stop));
+            assert_eq!((got, budget.used()), (Err(Halt::Stopped), units - 1));
+        }
+    }
+
+    /// An edge not read stays unknown through the misses after it, and an edge further on that holds the
+    /// point still decides it.
+    #[test]
+    fn an_edge_not_read_is_forgotten_only_where_another_holds_the_rails_end() {
+        let body = slab([10.0; 3]);
+        let (r, _) = round_through(&body, Point3::new(5.0, 0.0, 0.0), [Vec3::Z, Vec3::Y]);
+        let es: Vec<EdgeId> = (body.edges().map(scx_brep::Edge::id))
+            .filter(|e| *e != r.edge)
+            .take(4)
+            .collect();
+        let [a, b, c, d] = es[..] else { panic!() };
+        let middle = |e: EdgeId| {
+            let e = body.edge(e).unwrap();
+            e.start().point().midpoint(e.end().point())
+        };
+        let ask = |unread: &[EdgeId], q: Point3| {
+            with_unread(unread, |stop| {
+                on_end(&body, &r, &es, q, 1e-5, &mut Budget::unlimited(), stop).unwrap()
+            })
+        };
+        let away = Point3::new(50.0, 50.0, 50.0);
+        assert_eq!(ask(&[], away), Some(false));
+        for one in [a, b, c, d] {
+            assert_eq!(ask(&[one], away), None);
+            assert_eq!(ask(&[one], middle(one)), None);
+        }
+        assert_eq!(ask(&[a], middle(d)), Some(true));
+        assert_eq!(ask(&[a, c], middle(d)), Some(true));
+        assert_eq!(ask(&[c, d], middle(a)), Some(true));
+    }
+
+    /// The block from the origin of these sizes.
+    fn slab(size: [f64; 3]) -> Brep {
+        let doc = Document::default();
+        scx_testkit::bodies::made::block(&Frame::WORLD, size.map(Length::from_mm), &doc)
+            .unwrap()
+            .body
+    }
+
+    /// [`round_through`] with its direction the edge's and its foot on the face of outward normal `up`
+    /// `feet[0]`, on the other `feet[1]`.
+    fn round_with_feet(body: &Brep, p: Point3, up: Vec3, feet: [Vec3; 2]) -> (Round, Plan) {
+        let (mut r, plan) = round_through(body, p, feet);
+        let first = crate::runout::outward(body, r.faces[0]).is_some_and(|n| n.dot(up) > 0.9);
+        let edge = body.edge(r.edge).unwrap();
+        r.dir = unit(edge.end().point() - edge.start().point()).unwrap();
+        r.feet = if first { feet } else { [feet[1], feet[0]] };
+        (r, plan)
+    }
+
+    /// The other edges at `v`, and the face there that is none of `r`'s.
+    fn end_at(body: &Brep, r: &Round, v: VertexId) -> (Vec<EdgeId>, FaceId) {
+        let es = corner_edges(body, v).unwrap();
+        let faces = es.iter().flat_map(|e| body.edge(*e).unwrap().fins());
+        let mut ends = faces.map(|f| f.face).filter(|f| !r.faces.contains(f));
+        (es.clone(), ends.next().unwrap())
+    }
+
+    fn edge_through(body: &Brep, es: &[EdgeId], q: Point3) -> EdgeId {
+        let holds = |e: &&EdgeId| {
+            let e = body.edge(**e).unwrap();
+            near_segment(q, e.start().point(), e.end().point(), 1e-6)
+        };
+        *es.iter().find(holds).unwrap()
+    }
+
+    /// A straight round's cap on the end `x = 0` of a block. Both rails end on that face's edges, and an
+    /// edge of them not read refuses the cap by name. A rail that ends nowhere there runs on, but
+    /// not where an edge was not read; one that runs into the face past the corner, or that the plan
+    /// shows off its own face, needs no edge.
+    #[test]
+    fn a_straight_rounds_end_on_an_edge_not_read_is_refused_unless_told_otherwise() {
+        let cap_on = |n: Vec3, body: &Brep, feet: [Vec3; 2], into: bool, unread: Option<Point3>| {
+            let top = Point3::new(5.0, 0.0, 10.0);
+            let (r, plan) = round_with_feet(body, top, Vec3::Z, feet);
+            let near = |v: &VertexId| body.vertex(*v).unwrap().point().x.abs() < 1e-9;
+            let v = r.ends.into_iter().find(near).unwrap();
+            let (es, g) = end_at(body, &r, v);
+            let lost: Vec<EdgeId> = unread
+                .map(|q| edge_through(body, &es, q))
+                .into_iter()
+                .collect();
+            let at = body.vertex(v).unwrap().point();
+            let tol = body.resolution().approx().mm();
+            with_unread(&lost, |stop| {
+                let (flats, paid) = ((&Flats::default(), false), (&mut Budget::unlimited(), stop));
+                line_cap(
+                    &plan,
+                    &r,
+                    &es,
+                    body,
+                    (v, into),
+                    at,
+                    (g, n),
+                    flats,
+                    tol,
+                    paid,
+                )
+            })
+        };
+        let cap = |body: &Brep, feet: [Vec3; 2], into: bool, unread: Option<Point3>| {
+            cap_on(Vec3::X, body, feet, into, unread)
+        };
+        let body = slab([10.0; 3]);
+        let (over_top, down) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, -1.0));
+        let (on_top, on_side) = (Point3::new(0.0, 1.0, 10.0), Point3::new(0.0, 0.0, 9.0));
+        let unread =
+            |c: Result<Cut, NoCut>| matches!(c, Err(NoCut::Why(RollWhy::EndUnread { .. })));
+        let capped = |c: Result<Cut, NoCut>| c.is_ok_and(|c| c.past.is_none() && c.cliff.is_none());
+        let runs_on = |c: Result<Cut, NoCut>| c.is_ok_and(|c| c.past.is_some());
+        assert!(capped(cap(&body, [over_top, down], false, None)));
+        for q in [on_top, on_side] {
+            assert!(unread(cap(&body, [over_top, down], false, Some(q))));
+        }
+        // the foot outside the block: past the corner on the line of the end's own edge
+        let outside = -over_top;
+        assert!(runs_on(cap(&body, [outside, down], false, None)));
+        assert!(unread(cap(&body, [outside, down], false, Some(on_top))));
+        for lost in [None, Some(on_top)] {
+            assert!(capped(cap(&body, [outside, down], true, lost)));
+        }
+        // the end's plane leaned until it meets the rail over the top `x` along the edge. At the edge's other
+        // end, 10 on, the edges here have no say (row PF5469): the rail runs on, read or not. Just
+        // short of there a rail that was a miss is unknown where an edge was not read.
+        let tol = body.resolution().approx().mm();
+        for (x, told) in [
+            (10.0, true),
+            (10.0 - 0.5 * tol, true),
+            (10.0 - 2.0 * tol, false),
+        ] {
+            let n = unit(Vec3::new(1.0, -x, 0.0)).unwrap();
+            assert!(
+                runs_on(cap_on(n, &body, [over_top, down], false, None)),
+                "{x}"
+            );
+            let lost = cap_on(n, &body, [over_top, down], false, Some(on_top));
+            assert!(if told { runs_on(lost) } else { unread(lost) }, "{x}");
+        }
+        // a side 0.6 high: the plan of the round of 1 has its foot off it
+        let at = Frame::new(Point3::new(0.0, 0.0, 9.4), Vec3::Z, Vec3::X).unwrap();
+        let low = scx_testkit::bodies::made::block(
+            &at,
+            [10.0, 10.0, 0.6].map(Length::from_mm),
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        for lost in [None, Some(Point3::new(0.0, 0.0, 9.7))] {
+            assert!(capped(cap(&low, [over_top, down], false, lost)));
+        }
+    }
+
+    /// A turned round's cap on the end `y = 0` of a quarter disc, as the straight one's: an edge not read
+    /// refuses it by name, where the rail was a miss it is refused as one, and a rail that is past
+    /// the far end of its face's side along a wall, or that the plan shows leaving its face before
+    /// the end, needs no edge.
+    #[test]
+    fn a_turned_rounds_end_on_an_edge_not_read_is_refused_unless_told_otherwise() {
+        use scx_testkit::bodies::made::{self, Region, Segment, Span};
+        let (p, mm, doc) = (Point2::new, Length::from_mm, Document::default());
+        // the outline from the arc's end (0, 10) back to its start
+        let disc = |back: &[[f64; 2]]| {
+            let (from, to) = (p(10.0, 0.0), p(0.0, 10.0));
+            let mut outline = vec![Segment::arc(p(0.0, 0.0), from, to, Sense::Forward)];
+            let mut last = to;
+            for next in back.iter().map(|q| p(q[0], q[1])).chain([from]) {
+                outline.push(Segment::line(last, next));
+                last = next;
+            }
+            let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+            let span = Span::new(mm(0.0), mm(5.0));
+            made::extrude(&region, &Frame::WORLD, span, &doc)
+                .unwrap()
+                .body
+        };
+        let half = core::f64::consts::FRAC_1_SQRT_2 * 10.0;
+        let cap = |body: &Brep, over: f64, unread: Option<Point3>| {
+            let top = Point3::new(half, half, 5.0);
+            let (mut r, plan) = round_with_feet(body, top, Vec3::Z, [Vec3::Z; 2]);
+            let near = |v: &VertexId| body.vertex(*v).unwrap().point().y.abs() < 1e-9;
+            let v = r.ends.into_iter().find(near).unwrap();
+            let axis = if r.ends[0] == v { Vec3::Z } else { -Vec3::Z };
+            let t = Turned {
+                centre: Point3::new(0.0, 0.0, 5.0),
+                axis,
+                radius: 10.0,
+                sweep: 0.5 * PI,
+                whole: false,
+            };
+            let out = unit(r.start - t.centre).unwrap();
+            r.dir = axis.cross(out);
+            let flat = crate::runout::outward(body, r.faces[0]).is_some_and(|n| n.z > 0.9);
+            let feet = [out * -over, -Vec3::Z];
+            r.feet = if flat { feet } else { [feet[1], feet[0]] };
+            r.turned = Some(t);
+            let es = corner_edges(body, v).unwrap();
+            let (_, g) = end_at(body, &r, v);
+            let lost: Vec<EdgeId> = unread
+                .map(|q| edge_through(body, &es, q))
+                .into_iter()
+                .collect();
+            let at = body.vertex(v).unwrap().point();
+            let tol = body.resolution().approx().mm();
+            with_unread(&lost, |stop| {
+                let paid = (&mut Budget::unlimited(), stop);
+                turned_cap(&plan, &r, &t, &es, body, (v, g), at, Vec3::Y, tol, paid)
+            })
+        };
+        let unread =
+            |c: Result<Cut, NoCut>| matches!(c, Err(NoCut::Why(RollWhy::EndUnread { .. })));
+        let missed = |c: Result<Cut, NoCut>| matches!(c, Err(NoCut::Why(RollWhy::Cap { .. })));
+        let (on_top, on_side) = (Point3::new(9.9, 0.0, 5.0), Point3::new(10.0, 0.0, 4.0));
+        let quarter = disc(&[[0.0, 0.0]]);
+        assert!(cap(&quarter, 1.0, None).is_ok());
+        for q in [on_top, on_side] {
+            assert!(unread(cap(&quarter, 1.0, Some(q))));
+        }
+        // the end 0.5 wide and the top wider from there on: the rail leaves the top before the end
+        let wedge = disc(&[[0.0, 5.0], [9.5, 0.0]]);
+        for lost in [None, Some(on_top)] {
+            assert!(cap(&wedge, 1.0, lost).is_ok());
+        }
+        // against a wall at the end, higher than the top: the rail 3 in passes the ring 2 wide
+        let ring = disc(&[[0.0, 8.0], [8.0, 0.0]]);
+        let at = Frame::new(Point3::new(0.0, -5.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let wall = made::block(&at, [15.0, 5.0, 11.0].map(mm), &doc)
+            .unwrap()
+            .body;
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let walled = boolean(&ring, &wall, BooleanOp::Union, cx).unwrap().body;
+        for lost in [None, Some(on_top)] {
+            assert!(cap(&walled, 3.0, lost).is_ok());
+        }
+        // on the bare ring the same rail is a miss, and unknown where the edge is not read
+        assert!(missed(cap(&ring, 3.0, None)));
+        assert!(unread(cap(&ring, 3.0, Some(on_top))));
     }
 
     /// Row PF6346 (t2 1222bA): the rims of the top `z = 0` do not say how the walls under them

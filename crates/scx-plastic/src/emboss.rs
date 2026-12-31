@@ -210,7 +210,7 @@ pub enum EmbossCause {
         /// The profile (from 1).
         profile: usize,
     },
-    /// A profile (from 1) lies on a partial wall, but on another turn of it than the first one there: the
+    /// A profile (from 1) lies on the wall, but on another turn of it than the first one there: the
     /// sketch goes further round the wall than one wrap takes.
     OtherTurn {
         /// The profile (from 1).

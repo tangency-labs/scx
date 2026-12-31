@@ -61,7 +61,7 @@ use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::no_width::{WEIGHT_SPLITS, weight_halves};
 use scx_surface::{
-    Aim, Definition, GapError, Plane, RecognizeKinds, Recognized, Surface, SurfaceError,
+    Aim, Definition, GapError, Plane, RecognizeKinds, Recognized, Short, Surface, SurfaceError,
     curve_surface_gap, normals_oppose, recognize, recognize_kinds,
 };
 
@@ -1437,7 +1437,52 @@ impl Flats {
             return Ok(None);
         }
         let zone = body.resolution().zone();
-        Ok(edges_stay(f, &s, 0.5 * tol, zone, budget, cx.stop).then_some((s, repair)))
+        Ok(edges_stay(f, &s, 0.5 * tol, zone, budget, cx.stop)?.then_some((s, repair)))
+    }
+
+    /// The plane or cylinder the net of `face` may be put on as it stands ([`put_on`]), for a caller
+    /// whose blend stays on the face: proved over the whole of it ([`Self::plane`], [`Self::wall`],
+    /// nothing owed and no pole repaired), the face proved not to run on past an end of the net, where
+    /// nothing is read of it, and every edge of the face proved to stay on the form ([`edges_stay`]).
+    /// `None` where any of it is not proved, for a face on no net, and with promotion disabled. What is
+    /// read of the face is paid for before it is read.
+    pub(crate) fn form(
+        &mut self,
+        body: &Brep,
+        face: FaceId,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Surface>, InsertError> {
+        let Some(f) = body.face(face).filter(|_| cx.promotes()) else {
+            return Ok(None);
+        };
+        let Surface::Nurbs(n) = f.surface() else {
+            return Ok(None);
+        };
+        crate::by_radius::region(f, budget, cx.stop)?;
+        let reach = f.uv_reach_by(|n| {
+            cx.stop.check().map_err(|_| Halt::Stopped)?;
+            budget.charge(n).map_err(Halt::Exhausted)
+        })?;
+        let (Some(over), Some(reach)) = (cover(f), reach) else {
+            return Ok(None);
+        };
+        // past the cut of a closed net the face is on another copy of what was read
+        let holds = |axis, a: Extent1d, b: Extent1d| n.period(axis).is_some() || a.union(b) == a;
+        if !(holds(ParamAxis::U, over.x_interval(), reach.x_interval())
+            && holds(ParamAxis::V, over.y_interval(), reach.y_interval()))
+        {
+            return Ok(None);
+        }
+        if let Some(p) = self.plane(body, face, 0, budget, cx)? {
+            let (p, tol) = (Surface::Plane(p), cx.doc.resolution().approx().mm());
+            let zone = body.resolution().zone();
+            return Ok(edges_stay(f, &p, 0.5 * tol, zone, budget, cx.stop)?.then_some(p));
+        }
+        Ok(match Self::wall(body, face, UP_TO_CYLINDER, budget, cx)? {
+            Some((s @ Surface::Cylinder(_), None)) => Some(s),
+            _ => None,
+        })
     }
 
     /// Whether `face` has been read, as a NURBS face.
@@ -1503,7 +1548,7 @@ pub(crate) fn straight_surface(
         body.resolution().zone(),
         budget,
         cx.stop,
-    )
+    )?
     .then_some(s))
 }
 
@@ -1511,6 +1556,11 @@ pub(crate) fn straight_surface(
 /// sphere, and has a record that lets it ([`record_allows`]): `f` can be put on `s` as it stands
 /// ([`put_on`]), no edge met again, whatever the faces across its edges are. A line or circle
 /// by [`stays_on`], a NURBS curve on a plane by [`hull_on`], a pole by its point.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped: each use is paid for, with the control
+/// points of its curve, before it is read.
 fn edges_stay(
     f: Face<'_>,
     s: &Surface,
@@ -1518,17 +1568,38 @@ fn edges_stay(
     zone: Length,
     budget: &mut Budget,
     stop: &Stop,
-) -> bool {
-    f.uses().all(|u| {
+) -> Result<bool, Halt> {
+    for u in f.uses() {
+        stop.check().map_err(|_| Halt::Stopped)?;
         let e = u.edge();
-        e.accuracy().is_none_or(|r| record_allows(r, zone)) && edge_on(e, s, tol, budget, stop)
-    })
+        let poles = match e.shape() {
+            EdgeShape::Curve { curve, .. } => crate::edge_reach::poles(curve),
+            EdgeShape::Collapsed => 0,
+        };
+        budget.charge(1 + poles as u64).map_err(Halt::Exhausted)?;
+        if !(e.accuracy().is_none_or(|r| record_allows(r, zone))
+            && edge_on(e, s, tol, budget, stop)?)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the edge `e` is proved within `tol` of `s`, as [`edges_stay`] asks of each: by an
 /// upper bound of its distance with the rounding in it (row PF8011).
-fn edge_on(e: Edge<'_>, s: &Surface, tol: f64, budget: &mut Budget, stop: &Stop) -> bool {
-    match (e.shape(), s) {
+///
+/// # Errors
+///
+/// As [`edges_stay`].
+fn edge_on(
+    e: Edge<'_>,
+    s: &Surface,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    Ok(match (e.shape(), s) {
         (
             EdgeShape::Curve {
                 curve: Curve::Nurbs(c),
@@ -1537,7 +1608,7 @@ fn edge_on(e: Edge<'_>, s: &Surface, tol: f64, budget: &mut Budget, stop: &Stop)
             Surface::Plane(p),
         ) => hull_on(c, p, tol),
         (EdgeShape::Curve { curve, interval }, _) => {
-            stays_on(curve, *interval, s, tol, budget, stop)
+            stays_within(curve, *interval, s, tol, budget, stop)?
         }
         // the pole, which the frame was turned to
         (EdgeShape::Collapsed, Surface::Sphere(b)) => {
@@ -1547,7 +1618,7 @@ fn edge_on(e: Edge<'_>, s: &Surface, tol: f64, budget: &mut Budget, stop: &Stop)
             (off.sqrt() - Ivl::from(b.radius().mm())).mag() <= tol
         }
         (EdgeShape::Collapsed, _) => false,
-    }
+    })
 }
 
 /// Whether an edge recorded as `r` may stay where a face of it is put on another surface within
@@ -1586,8 +1657,13 @@ fn left_of_a_proof(r: &Recorded, zone: Length) -> Option<Cert> {
 /// records once a face of it is on `s`, `tol` the tolerance [`edges_stay`] proved half of: how far it is from each of its
 /// faces' surfaces, no longer from where they meet, which moved with the face. The old length
 /// still holds for the other faces, and for `s` too where the edge is proved within it
-/// ([`edge_on`]); else it is `tol` where that is more, also where the proof ends early. Unproven as it was:
-/// nothing here proves the other faces' part.
+/// ([`edge_on`]); else it is `tol` where that is more. Unproven as it was: nothing here proves the other
+/// faces' part.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out, the poles of a curve that is read included, or the call is stopped:
+/// neither says that the length does not hold.
 fn stated_again(
     e: Edge<'_>,
     (r, c): (&Recorded, Cert),
@@ -1595,14 +1671,17 @@ fn stated_again(
     tol: Accuracy,
     budget: &mut Budget,
     stop: &Stop,
-) -> Recorded {
+) -> Result<Recorded, Halt> {
     let old = r.acc.length();
-    let acc = if old >= tol.length() || edge_on(e, s, old.mm(), budget, stop) {
-        r.acc
-    } else {
-        tol
+    let holds = old >= tol.length() || {
+        if let EdgeShape::Curve { curve, .. } = e.shape() {
+            let poles = crate::edge_reach::poles(curve) as u64;
+            budget.charge(poles).map_err(Halt::Exhausted)?;
+        }
+        edge_on(e, s, old.mm(), budget, stop)?
     };
-    Recorded {
+    let acc = if holds { r.acc } else { tol };
+    Ok(Recorded {
         acc,
         basis: Basis::Unproven(Cert {
             claim: Claim::CurveOnSurfaces,
@@ -1610,7 +1689,7 @@ fn stated_again(
             method: c.method,
             reads: Reads::NONE,
         }),
-    }
+    })
 }
 
 /// Whether `r` states that its edge lies on its faces' surfaces exactly: a zero measured, given,
@@ -1835,9 +1914,10 @@ impl OnOpening {
             let tol = cx.doc.resolution().approx().mm();
             let p = Surface::Plane(p);
             let zone = body.resolution().zone();
-            let stays = body
-                .face(face)
-                .is_some_and(|f| edges_stay(f, &p, 0.5 * tol, zone, budget, cx.stop));
+            let stays = match body.face(face) {
+                Some(f) => edges_stay(f, &p, 0.5 * tol, zone, budget, cx.stop)?,
+                None => false,
+            };
             if stays {
                 self.0.insert(face, p);
             }
@@ -2487,6 +2567,49 @@ pub(crate) fn flatten(
     held_still(body, with, done.body, changes, tol)
 }
 
+/// [`flatten`] where a face of `with` may be beside a procedural one (an oval boss's leaning wall):
+/// no replacement meets such a wall again, so the faces beside one are put on their surfaces with
+/// every edge as it is ([`put_on`]), and the others flattened after them. The two edits are composed on
+/// what the first steps left of the context's budget, and the work is noted in the scratch.
+///
+/// # Errors
+///
+/// Those of [`flatten`]; a budget spent or a stop in the composition.
+pub(crate) fn flatten_beside_procedural(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
+    let procedural = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Procedural(_)))
+    };
+    let (beside, others): (Vec<_>, Vec<_>) = with.iter().cloned().partition(|(f, _)| {
+        body.face(*f).is_some_and(|f| {
+            f.uses()
+                .any(|u| u.edge().fins().any(|x| procedural(x.face)))
+        })
+    });
+    if beside.is_empty() {
+        return flatten(body, with, tol, cx);
+    }
+    let since = cx.scratch.charged();
+    let (on, first) = put_on(body, &beside, cx)?;
+    let (on, first) = held_still(body, &beside, on, first, tol)?;
+    if others.is_empty() {
+        return Ok((on, first));
+    }
+    let (done, then) = flatten(&on, &others, tol, cx)?;
+    let mut budget = cx.budget();
+    budget.record(cx.scratch.charged().saturating_sub(since));
+    let spent = budget.used();
+    let mut meter = scx_local::Meter::new(&mut budget, cx.stop);
+    let changes = first.then_by(then, &done, |o| o, |n| meter.spend(n));
+    cx.scratch.note_charged(budget.used().saturating_sub(spent));
+    Ok((done, changes?))
+}
+
 /// [`flatten`] of faces put on planes alone, their edges kept as `given` ([`kept_lines`]).
 ///
 /// # Errors
@@ -2563,6 +2686,8 @@ pub(crate) fn put_on_under(
             .ok_or(LocalRefusal::NoFace(*face))?
             .surface = s.clone();
         for u in body.face(*face).into_iter().flat_map(Face::uses) {
+            cx.stop.check().map_err(|_| LocalError::Stopped)?;
+            budget.charge(1).map_err(CurveError::Exhausted)?;
             let e = u.edge();
             let Some(edge) = d.edge_mut(e.id()) else {
                 continue;
@@ -2574,7 +2699,12 @@ pub(crate) fn put_on_under(
             if exact_on_its_faces(&r) {
                 edge.accuracy = None;
             } else if let (Some(c), Some(tol)) = (left_of_a_proof(&r, zone), Accuracy::new(tol)) {
-                edge.accuracy = Some(Arc::new(stated_again(e, (&r, c), s, tol, budget, cx.stop)));
+                let now =
+                    stated_again(e, (&r, c), s, tol, budget, cx.stop).map_err(|h| match h {
+                        Halt::Exhausted(e) => CurveError::Exhausted(e).into(),
+                        Halt::Stopped => LocalError::Stopped,
+                    })?;
+                edge.accuracy = Some(Arc::new(now));
             }
         }
         d.write_pcurves_fitting(*face, cx.doc, cx.settings.proofs, budget, cx.stop)
@@ -2758,6 +2888,23 @@ fn stays_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> bool {
+    stays_within(curve, over, s, tol, budget, stop).unwrap_or(false)
+}
+
+/// [`stays_on`], the budget's end and a stop told apart from a gap that is too wide.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped before the gap is settled, whatever was
+/// reached by then.
+fn stays_within(
+    curve: &Curve,
+    over: Extent1d,
+    s: &Surface,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
     let reads = matches!(
         (curve, s),
         (
@@ -2768,12 +2915,22 @@ fn stays_on(
             Surface::Cylinder(_) | Surface::Cone(_)
         ) | (Curve::Circle(_), Surface::Sphere(_))
     );
-    reads
-        && match curve_surface_gap(curve, &over, s, Aim::near(tol), budget, stop) {
-            Ok(b) => b.upper() <= tol,
-            Err(GapError::Undecided { reached, .. }) => reached.upper() <= tol,
-            Err(_) => false,
-        }
+    if !reads {
+        return Ok(false);
+    }
+    match curve_surface_gap(curve, &over, s, Aim::near(tol), budget, stop) {
+        Ok(b) => Ok(b.upper() <= tol),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(e),
+            ..
+        }) => Err(Halt::Exhausted(e)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(Halt::Stopped),
+        Err(GapError::Undecided { reached, .. }) => Ok(reached.upper() <= tol),
+        Err(_) => Ok(false),
+    }
 }
 
 /// Whether `a` and `b` are one curve, each piece's end within `tol` of the other's: the curve
@@ -2833,7 +2990,7 @@ pub(crate) mod tests {
     use super::*;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Document, UseGeom};
-    use scx_curve::{Curve2, Line2};
+    use scx_curve::{Circle, Curve2, Line2};
     use scx_make::Span;
     use scx_num::budget::Stop;
     use scx_num::cert::{Basis, Recorded};
@@ -3663,7 +3820,7 @@ pub(crate) mod tests {
         use core::f64::consts::TAU;
         let arc = |r: f64, a: f64, b: f64| EdgeShape::Curve {
             curve: Curve::Circle(
-                scx_curve::Circle::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap(),
+                Circle::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap(),
             ),
             interval: Extent1d::new(a, b).unwrap(),
         };
@@ -3931,7 +4088,7 @@ pub(crate) mod tests {
             ] {
                 let (body, top, edge) = crowned(d, unproven(claim, a));
                 let (f, mut work) = (body.face(top).unwrap(), Budget::unlimited());
-                assert!(edges_stay(f, &plane, 0.5 * TOL, zone, &mut work, &stop));
+                assert!(edges_stay(f, &plane, 0.5 * TOL, zone, &mut work, &stop).unwrap());
                 let (out, _) = put_on(&body, &[(top, plane.clone())], &mut cx).unwrap();
                 let e = out.edge(edge).unwrap();
                 let r = e.accuracy().unwrap();
@@ -3953,7 +4110,7 @@ pub(crate) mod tests {
         for r in [unproven(Claim::CurveOnSurfaces, 0.0), unproven(end, d)] {
             let (body, top, _) = crowned(d, r);
             let (f, mut work) = (body.face(top).unwrap(), Budget::unlimited());
-            assert!(!edges_stay(f, &plane, 0.5 * TOL, zone, &mut work, &stop));
+            assert!(!edges_stay(f, &plane, 0.5 * TOL, zone, &mut work, &stop).unwrap());
         }
     }
 
@@ -4041,8 +4198,13 @@ pub(crate) mod tests {
                 let body = on_curve(&made.body, old.id(), curve.clone(), left);
                 let e = body.edge(old.id()).unwrap();
                 let mut work = Budget::unlimited();
-                let now = stated_again(e, (&left, c), &on, tol, &mut work, &stop);
+                let now = stated_again(e, (&left, c), &on, tol, &mut work, &stop).unwrap();
                 assert_eq!(now.acc.length(), Length::from_mm(states), "{curve:?} {a}");
+                // the poles are paid for before they are read
+                if matches!(curve, Curve::Nurbs(_)) {
+                    let short = stated_again(e, (&left, c), &on, tol, &mut Budget::new(1), &stop);
+                    assert!(matches!(short, Err(Halt::Exhausted(_))));
+                }
             }
         }
     }
@@ -4076,9 +4238,13 @@ pub(crate) mod tests {
             for r in [1.0, 1024.0] {
                 let (on, mut work) = (upright(-r, r), Budget::unlimited());
                 let holds = a > gap;
-                assert_eq!(edge_on(e, &on, a, &mut work, &stop), holds, "{r} {a}");
+                assert_eq!(
+                    edge_on(e, &on, a, &mut work, &stop).unwrap(),
+                    holds,
+                    "{r} {a}"
+                );
                 let tol = Accuracy::new(Length::from_mm(TOL)).unwrap();
-                let now = stated_again(e, (&left, c), &on, tol, &mut work, &stop);
+                let now = stated_again(e, (&left, c), &on, tol, &mut work, &stop).unwrap();
                 let states = if holds { a } else { TOL };
                 assert_eq!(now.acc.length(), Length::from_mm(states), "{r} {a}");
             }
@@ -4112,6 +4278,45 @@ pub(crate) mod tests {
         let plane = Surface::Plane(Plane::new(far));
         assert!(!on(r - 2.0 * off, &plane));
         assert!(on(r, &plane));
+    }
+
+    /// Row PF12055: a circle leaning by `t` on the cylinder of its radius `r` is `r (1 - cos t)` off it, at
+    /// a quarter turn from its highest point: held to a little more, for a small lean and a wide one. A
+    /// budget that runs out on the way to that is said at every grant short of the whole, whatever was
+    /// reached by then; and a stop is said for a line on the cylinder, which is on it.
+    #[test]
+    fn a_search_that_is_halted_says_so_whatever_it_reached() {
+        let at = Point3::new(-10.0, 0.0, 0.0);
+        let on = upright(-10.0, 10.0);
+        let read = |(t, more): (f64, f64), limit: u64| {
+            let (s, c) = scx_num::fmath::sin_cos(t);
+            let lean = Frame::new(at, Vec3::new(s, 0.0, c), Vec3::X).unwrap();
+            let ring = Circle::new(lean, Length::from_mm(10.0), Sense::Forward).unwrap();
+            let tol = 10.0 * (1.0 - c) * (1.0 + more);
+            let over = Extent1d::new(-1.0, 5.0).unwrap();
+            let (ring, stop, mut budget) = (Curve::Circle(ring), Stop::new(), Budget::new(limit));
+            let got = stays_within(&ring, over, &on, tol, &mut budget, &stop);
+            (got, budget.used())
+        };
+        for held in [(1e-4, 0.1), (0.3, 0.1), (0.3, 1e-3), (1.0, 1e-6)] {
+            let (whole, work) = read(held, u64::MAX);
+            assert!(whole.unwrap(), "{held:?}");
+            assert!(work > 1, "{held:?}: {work}");
+            for grant in 0..work {
+                assert!(
+                    matches!(read(held, grant).0, Err(Halt::Exhausted(_))),
+                    "{held:?}: {grant} of {work}"
+                );
+            }
+        }
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap());
+        let over = Extent1d::new(0.0, 10.0).unwrap();
+        let stop = Stop::new();
+        let on_it =
+            |stop: &Stop| stays_within(&line, over, &on, 0.5 * TOL, &mut Budget::unlimited(), stop);
+        assert!(on_it(&stop).unwrap());
+        stop.set();
+        assert!(matches!(on_it(&stop), Err(Halt::Stopped)));
     }
 
     #[test]

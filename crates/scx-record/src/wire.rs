@@ -169,7 +169,13 @@ use crate::tag::{SlotKind, Tag};
 ///   last, a list of each such vertex's index and its runs, each the point, the two cylinder walls
 ///   and how far their crossing runs beside the point where they are also tangent. The sixth
 ///   version whose body layout differs: an earlier body has no list and reads with none.
-pub const FORMAT_VERSION: u16 = 38;
+/// - 39: adds the fullness tag 2, `lead_in` (`Fullness::LeadIn`), then the lead-in's length. Earlier
+///   versions wrote none, so their layout is the same.
+/// - 40: adds the fullness tags 3 and 4, `equal_area_held` and `unimodal_held` (`Fullness::EqualArea`
+///   and `Fullness::Unimodal`, held in between their supports, #3382). Tags 0 and 1 are the sections
+///   scx up to 0.6.0 defined, in every version, this one too (`Fullness::Saved`): a body saved then
+///   keeps them when it is saved again. The layout is the same.
+pub const FORMAT_VERSION: u16 = 40;
 
 /// Versions below [`FORMAT_VERSION`] this reader does not know, none of them ever written: 29 (set
 /// aside for row PF1992, whose format is 34) and 32 (row PF7730) stay unused, and 30 is reserved for

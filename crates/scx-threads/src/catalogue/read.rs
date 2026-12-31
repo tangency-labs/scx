@@ -22,6 +22,7 @@ use super::{
 };
 use crate::error::{Broken, Result, Sought, ThreadError};
 use crate::num::{inch_decimal_label, inch_fraction_label, parse_fraction};
+use crate::text::{single_spaced, without_spaces};
 use crate::types::{Inches, Provenance, Side};
 use crate::{acme, buttress, camera_filter, custom, hose, knuckle, metric, pg, pipe, square, sti};
 use crate::{trapezoidal, unified, unj, whitworth};
@@ -793,7 +794,7 @@ fn iso_pipe(upper: &str) -> Option<(String, Option<String>)> {
 /// `1/2-14NPT`, `1 npt`, as the pipe family's reader takes them once the symbol is written as the standard writes
 /// it. Rc and Rp stand in the item `BSPT (R, Rp, Rc)`; NPSC, NPSF and NPSI in none.
 fn pipe_spelled(text: &str) -> Option<Result<Spelled>> {
-    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let joined = single_spaced(text);
     let upper = joined.to_ascii_uppercase();
     let (candidate, class) = american_pipe(&upper)
         .map(|c| (c, None))
@@ -812,7 +813,7 @@ fn pipe_spelled(text: &str) -> Option<Result<Spelled>> {
 /// `M<d>xPh<lead>P<p>` (ISO 965-1), `M<d>` with the coarse pitch, each with a class after a hyphen (`M8x1-6g`),
 /// spaces anywhere, `x` or `×`, a decimal point or comma.
 fn metric_spelled(text: &str) -> Option<Result<Spelled>> {
-    let squeezed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let squeezed = without_spaces(text);
     // A class after the size: the case of its letter names its side, so it is read before the text is folded.
     let (body, class) = match squeezed.rsplit_once('-') {
         Some((body, c)) => (body, Some(metric::Class::from_name(c)?.name())),
@@ -878,11 +879,7 @@ fn metric_spelled(text: &str) -> Option<Result<Spelled>> {
 /// threads per inch, in any case, with a class `-1A` to `-3B` after the symbol. A size and pitch of a series is
 /// that series' thread, whatever the symbol says; one no series has is a special thread UNS.
 fn unified_spelled(text: &str) -> Option<Result<Spelled>> {
-    let upper = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_uppercase();
+    let upper = single_spaced(text).to_ascii_uppercase();
     let (head, suffix) = upper.rsplit_once(' ')?;
     let (symbol, class) = suffix
         .split_once('-')
@@ -912,7 +909,7 @@ fn unified_spelled(text: &str) -> Option<Result<Spelled>> {
 /// `Tr<d>` with the preferred pitch of the plan's line, and the metric buttress thread `S` alike; each number to six
 /// decimals ([`Special`]), spaces anywhere, `x` or `×`, a decimal point or comma, any case.
 fn plan_spelled(text: &str, item: Item) -> Option<Result<Spelled>> {
-    let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let t = without_spaces(text);
     let t = t.to_ascii_uppercase().replace('×', "X").replace(',', ".");
     let prefix = if item == Item::Trapezoidal { "TR" } else { "S" };
     let rest = t.strip_prefix(prefix)?;
@@ -978,11 +975,7 @@ fn acme_class(c: &str) -> bool {
 /// Acme and Stub Acme: `<size>-<tpi> ACME` or `STUB ACME` with any size and threads per inch, in any case, with a
 /// class after it or before the word (`1/2-10 ACME-2G`, `1/2-10-2G ACME`).
 fn acme_spelled(text: &str) -> Option<Result<Spelled>> {
-    let upper = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_uppercase();
+    let upper = single_spaced(text).to_ascii_uppercase();
     let (body, after) = upper
         .rsplit_once('-')
         .filter(|(_, c)| acme_class(c))
@@ -1032,11 +1025,7 @@ fn buttress_class(c: &str) -> Option<&str> {
 /// handbook's basic form gives, without its tolerances. Either way a size whose basic dimensions the rule refuses
 /// (`1/2-1 BUTT`, a pitch too coarse for the diameter) is refused here, where it is read.
 fn buttress_spelled(text: &str) -> Option<Result<Spelled>> {
-    let upper = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_uppercase();
+    let upper = single_spaced(text).to_ascii_uppercase();
     let (body, after) = upper
         .rsplit_once('-')
         .and_then(|(b, c)| Some((b.trim_end(), buttress_class(c)?)))

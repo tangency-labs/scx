@@ -1853,6 +1853,33 @@ pub fn linear(values: &[f64]) -> bool {
 
 // ---------------------------------------------------------------- the revolution net
 
+/// Whether the sections of both supports in every station's plane are straight lines, to rounding: two
+/// planes, or planes, cylinders and cones about the axis of a circle spine, which every station's
+/// plane holds. `false` where it is not told.
+///
+/// What the feet's jets of second order and more then have along a support is the rounding of the
+/// frames, far under the least a smooth section keeps of it (`section::RESTS`).
+pub(super) fn straight_across(blend: &Blend) -> bool {
+    let surfaces = blend.supports.each_ref().map(Support::surface);
+    if surfaces.iter().all(|s| matches!(s, Surface::Plane(_))) {
+        return true;
+    }
+    let Some(Curve::Circle(spine)) = blend.spine.single() else {
+        return false;
+    };
+    let (o, a) = (spine.frame().origin(), *spine.frame().z());
+    let about = |f: &Frame, size: f64| {
+        let scale = o.max_dimension() + f.origin().max_dimension() + size;
+        parallel(*f.z(), a) && off_line(f.origin(), o, a) <= ROUNDING * scale
+    };
+    surfaces.iter().all(|s| match s {
+        Surface::Plane(p) => parallel(*p.frame().z(), a),
+        Surface::Cylinder(k) => about(k.frame(), k.radius().mm()),
+        Surface::Cone(k) => about(k.frame(), k.radius().mm()),
+        _ => false,
+    })
+}
+
 /// A circular round of constant radius in the circle class, on a circle spine about the
 /// class's axis (ruled 12-06, "exact rational rounds, amended"; the pin's exact round of class
 /// `Circle` whose net is a revolution, `surface::procedural_blend::exact`): every station's
