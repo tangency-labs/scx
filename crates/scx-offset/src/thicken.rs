@@ -1707,6 +1707,8 @@ impl Read {
                 tips.insert(v.id(), tip);
             }
         }
+        // the wall that stands on the sheet's own rims: none where both layers move off it
+        let wall = (low == 0.0 || high == 0.0).then_some(reach);
         let mut kinds = BTreeMap::new();
         let mut places = BTreeMap::new();
         let mut parting_uv: Vec<[FaceId; 2]> = Vec::new();
@@ -1714,7 +1716,8 @@ impl Read {
             let id = e.id();
             let bad = || sheet(SheetWhy::Edge { edge: id });
             let fins: Vec<Fin> = e.fins().collect();
-            let image = spline_rim::image_of(e, body.resolution().zone()).map_err(|()| bad())?;
+            let image =
+                spline_rim::image_of(e, body.resolution().zone(), wall).map_err(|()| bad())?;
             let on_pole = |f: FaceId| e.ends().map(|v| poles.contains(&(v, f)));
             let kind = match (e.shape(), fins.as_slice()) {
                 (EdgeShape::Collapsed, [_, ..]) => Kind::Collapsed,

@@ -22,7 +22,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
@@ -54,13 +54,23 @@ fn hill() -> NurbsSurface<3> {
 /// that line (a cubic B-spline along it at the same speed where `spline`) and its curve the
 /// net along it, exactly. Every pcurve is stated.
 fn quad(s: &NurbsSurface<3>, spline: bool) -> Brep {
-    quad_off(s, spline, Vec3::ZERO, false)
+    quad_off(s, spline, Vec3::ZERO, Loose::Between)
 }
 
-/// [`quad`] with the diagonal's curve bowed off the hill: its ends stay and the control points
-/// between them move by `off`, so it is nowhere farther than that from its pcurve, which it records.
-/// With `whole` its ends move too and its vertices stay on the hill: they record it as well.
-fn quad_off(s: &NurbsSurface<3>, spline: bool, off: Vec3, whole: bool) -> Brep {
+/// How the diagonal of [`quad_off`] is off the hill.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Loose {
+    /// Between its ends alone.
+    Between,
+    /// Its curve all along: it ends off its vertices, which record that too.
+    Curve,
+    /// Its pcurve, whose ends are off the vertices along the hill; its curve is the net's.
+    Pcurve,
+}
+
+/// [`quad`] with the diagonal `loose` by no more than `off`, which it records: the control points of
+/// its curve moved by it, or its pcurve moved so far along the hill.
+fn quad_off(s: &NurbsSurface<3>, spline: bool, off: Vec3, loose: Loose) -> Brep {
     let corners =
         [(0.0, 0.0), (1.0, 0.0), (1.0, 0.25), (0.0, 0.75)].map(|(u, v)| Point2::new(u, v));
     let surface = Surface::Nurbs(Arc::new(s.clone()));
@@ -78,8 +88,8 @@ fn quad_off(s: &NurbsSurface<3>, spline: bool, off: Vec3, whole: bool) -> Brep {
         )
         .unwrap();
         let bowed = i == 2 && off != Vec3::ZERO;
-        let curve = if bowed {
-            bow(&curve, off, whole)
+        let curve = if bowed && loose != Loose::Pcurve {
+            bow(&curve, off, loose == Loose::Curve)
         } else {
             curve
         };
@@ -98,6 +108,10 @@ fn quad_off(s: &NurbsSurface<3>, spline: bool, off: Vec3, whole: bool) -> Brep {
             )
             .unwrap();
             Curve2::Nurbs(Arc::new(cubic))
+        } else if bowed && loose == Loose::Pcurve {
+            // the hill is 10 across for 1 in uv
+            let by = Vec2::new(0.0, off.length() / 20.0);
+            Curve2::Line(Line2::new(a + by, b - a).unwrap())
         } else {
             Curve2::Line(line)
         };
@@ -124,11 +138,14 @@ fn quad_off(s: &NurbsSurface<3>, spline: bool, off: Vec3, whole: bool) -> Brep {
     let body = scx_make::spline_body(&body, &PlainCx::new().cx(&doc))
         .unwrap()
         .body;
-    if !whole {
+    if loose == Loose::Between || off == Vec3::ZERO {
         return body;
     }
-    let loose = body.edges().find(|e| e.accuracy().is_some()).unwrap();
-    let ends = loose.ends();
+    let ends = body
+        .edges()
+        .find(|e| e.accuracy().is_some())
+        .unwrap()
+        .ends();
     let mut draft = body.edit();
     for v in ends {
         draft.vertex_mut(v).unwrap().accuracy = Some(gap(off));
@@ -405,7 +422,7 @@ fn a_rim_that_records_a_gap_thickens() {
         Vec3::new(0.002, 0.002, 0.0),
         Vec3::new(0.0, 0.0, 0.0099),
     ] {
-        let sheet = quad_off(&s, false, off, false);
+        let sheet = quad_off(&s, false, off, Loose::Between);
         let gap = off.length();
         let loose = |b: &Brep| {
             b.edges()
@@ -413,7 +430,8 @@ fn a_rim_that_records_a_gap_thickens() {
                 .count()
         };
         assert_eq!(loose(&sheet), 1);
-        for t in [0.5, 0.1] {
+        // the thinnest is twice the largest gap
+        for t in [0.5, 0.1, 0.02] {
             // the wall on the diagonal, less than 12 long and as wide as the thickness
             let near = 12.0 * t * gap;
             let [up, down] = [t, -t].map(|t| steiner(&s, t, diagonal, 16));
@@ -443,13 +461,14 @@ fn a_rim_that_records_a_gap_thickens() {
 #[test]
 fn a_rim_too_wide_or_off_its_vertices_is_refused() {
     let m = Length::from_mm;
-    for (off, whole) in [
-        (Vec3::new(0.0, 0.0, 0.0101), false),
-        (Vec3::new(0.0, 0.0, 0.003), true),
-        (Vec3::new(0.002, 0.002, 0.0), true),
-        (Vec3::new(0.0, 0.0, 0.000_02), true),
+    for (off, how_loose) in [
+        (Vec3::new(0.0, 0.0, 0.0101), Loose::Between),
+        (Vec3::new(0.0, 0.0, 0.003), Loose::Curve),
+        (Vec3::new(0.002, 0.002, 0.0), Loose::Curve),
+        (Vec3::new(0.0, 0.0, 0.000_02), Loose::Curve),
+        (Vec3::new(0.0, 0.0, 0.003), Loose::Pcurve),
     ] {
-        let sheet = quad_off(&hill(), false, off, whole);
+        let sheet = quad_off(&hill(), false, off, how_loose);
         let loose = sheet.edges().find(|e| e.accuracy().is_some());
         let loose = loose.unwrap().id();
         let doc = Document::default();
@@ -469,5 +488,44 @@ fn a_rim_too_wide_or_off_its_vertices_is_refused() {
             };
             assert_eq!(edge, loose, "{off:?}");
         }
+    }
+}
+
+/// A wall on the sheet's own rim that is no thicker than the rim's gap is refused: that curve may lie
+/// past the wall's other side. To both sides alike neither layer has the rim, and it builds.
+#[test]
+fn a_wall_no_thicker_than_its_rim_s_gap_is_refused() {
+    let m = Length::from_mm;
+    let s = hill();
+    let sheet = quad_off(&s, false, Vec3::new(0.0, 0.0, 0.0099), Loose::Between);
+    let doc = Document::default();
+    for t in [0.0099, 0.005] {
+        for how in [
+            Thicken::Out(m(t)),
+            Thicken::In(m(t)),
+            Thicken::Both {
+                out: m(t),
+                inside: m(0.0),
+            },
+        ] {
+            let made = thicken(&sheet, how, Join::Extend, &mut PlainCx::new().cx(&doc));
+            let refused = matches!(
+                made,
+                Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(
+                    SheetWhy::Edge { .. }
+                )))
+            );
+            assert!(refused, "{how:?}");
+        }
+        let both = Thicken::Both {
+            out: m(t),
+            inside: m(t),
+        };
+        let diagonal = |u: f64| 0.75 - 0.5 * u;
+        let right = steiner(&s, t, diagonal, 16) + steiner(&s, -t, diagonal, 16);
+        let name = format!("both {t}");
+        let made = thick(&sheet, both);
+        sound(&name, &made);
+        close(&name, vol(&made), right, 12.0 * t * 0.0099);
     }
 }
