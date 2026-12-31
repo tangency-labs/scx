@@ -1398,6 +1398,7 @@ fn column_of(
         // one support, and what bounds it among the lids
         both: true,
         caps: Vec::new(),
+        keeps: false,
         rest: Vec::new(),
         gives: Vec::new(),
     }))

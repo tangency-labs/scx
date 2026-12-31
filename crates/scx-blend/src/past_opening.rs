@@ -373,6 +373,8 @@ struct PastOpening {
     /// Whether the fill is the column within both faces' material (a convex round, whose part
     /// is what lies behind both faces); else within either face's (a concave round's).
     both: bool,
+    /// Whether what stands in the opening is filled round ([`Column::stands`]); else nothing may.
+    keeps: bool,
     /// Where the column stops within the opening, short of the rest of its wall: a point of each
     /// such end and the wall's axis (row PF7443).
     caps: Vec<(Point3, Vec3)>,
@@ -1223,6 +1225,7 @@ fn plan_at(
             walls: vec![wall],
             both: false,
             caps: Vec::new(),
+            keeps: false,
             rest: Vec::new(),
             gives: Vec::new(),
         };
@@ -1710,6 +1713,7 @@ fn plan_over_at(
         walls: walls.to_vec(),
         both,
         caps: Vec::new(),
+        keeps: false,
         rest: Vec::new(),
         gives: Vec::new(),
     })
@@ -3022,6 +3026,9 @@ struct Column {
     fills: Vec<Brep>,
     /// The column less the part as it was: what the opening took.
     tool: Brep,
+    /// What of the part stands within the fills, where the plan [keeps](PastOpening::keeps) it. The
+    /// blend may take nothing of it: that is for the caller to see to.
+    stands: Option<Brep>,
 }
 
 /// What [`columns`] gives.
@@ -3030,7 +3037,7 @@ enum Columns {
     Made(Vec<Column>),
     /// The plans' geometry does not fit the route: an end not on its opening's wall (a step
     /// past it not in the opening, both classes decided), or with `apart` a fill proven to
-    /// meet the part's material.
+    /// meet the part's material, unless the plan [keeps](PastOpening::keeps) it.
     Inapplicable,
     /// A step gave nothing: a prism, a support's cut, a Boolean or a class not decided.
     Failed,
@@ -3073,7 +3080,8 @@ fn stands_clear(
 /// The column, fills and cut of each plan ([`Columns`]). With `apart`, a fill that meets the
 /// part's material makes the plans inapplicable: the faces carried on over the opening then
 /// do not bound what the opening took (a blind opening's floor, whose material lies under
-/// it), so the part before the cut is not theirs.
+/// it), so the part before the cut is not theirs. Where the plan [keeps](PastOpening::keeps) what
+/// stands there, that comes with the column instead.
 ///
 /// # Errors
 ///
@@ -3100,6 +3108,7 @@ fn columns(
             return Ok(Columns::Inapplicable);
         }
         let mut fills = Vec::with_capacity(2);
+        let mut stands = None;
         let groups: Vec<Vec<Support>> = if p.both {
             vec![p.supports.to_vec()]
         } else {
@@ -3120,7 +3129,11 @@ fn columns(
                     return Ok(Columns::Failed);
                 };
                 if meet.body.faces().len() > 0 {
-                    return Ok(Columns::Inapplicable);
+                    // one fill where it is both faces' material
+                    if !(p.keeps && p.both) {
+                        return Ok(Columns::Inapplicable);
+                    }
+                    stands = Some(meet.body);
                 }
             }
             fills.push(fill);
@@ -3132,6 +3145,7 @@ fn columns(
             col,
             fills,
             tool: tool.body,
+            stands,
         });
     }
     Ok(Columns::Made(out))
@@ -5159,6 +5173,7 @@ pub(crate) mod tests {
                     walls: vec![wall],
                     both: false,
                     caps: Vec::new(),
+                    keeps: false,
                     rest: Vec::new(),
                     gives: Vec::new(),
                 }
@@ -5247,6 +5262,7 @@ pub(crate) mod tests {
                 walls: vec![first.faces().next().unwrap().id()],
                 both: false,
                 caps: Vec::new(),
+                keeps: false,
                 rest: Vec::new(),
                 gives: Vec::new(),
             }];

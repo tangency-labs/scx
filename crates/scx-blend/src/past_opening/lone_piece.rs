@@ -2458,6 +2458,7 @@ impl LoneEnd {
             walls: vec![on],
             both,
             caps: caps.into_iter().map(|h| (at(h), axis)).collect(),
+            keeps: false,
             rest: inner.clone(),
             gives: kept
                 .into_iter()
@@ -3120,9 +3121,10 @@ fn on_quadrics(
     cx: &mut Cx<'_>,
 ) -> Result<Result<Option<Blended>, (EdgeId, FaceId, BesideWhy)>, InsertError> {
     let mark = cx.scratch.owed_mark();
-    // the slots both of whose pieces are picked, but one in which something stands: there each
-    // piece ends on its wall
+    // the slots both of whose pieces are picked, but one at a foot in which something stands: there
+    // each piece ends on its wall
     // perf: PF7443: per such slot, a prism, its cuts and two Booleans before the blend
+    let mut standing: Vec<(EdgeId, FaceId, Brep)> = Vec::new();
     let mut run_on: Vec<(PastOpening, Column)> = Vec::with_capacity(slots.len());
     let mut left = None;
     for s in slots {
@@ -3130,8 +3132,11 @@ fn on_quadrics(
         while let Some(r) = read {
             let got = match r.plan(body) {
                 Some(plan) => match columns(body, core::slice::from_ref(&plan), true, meter, cx)? {
-                    Columns::Made(c) => {
-                        run_on.extend(c.into_iter().map(|c| (plan.clone(), c)));
+                    Columns::Made(columns) => {
+                        for mut c in columns {
+                            standing.extend(c.stands.take().map(|b| (s.edge, s.wall, b)));
+                            run_on.push((plan.clone(), c));
+                        }
                         made = true;
                         break;
                     }
@@ -3289,6 +3294,7 @@ fn on_quadrics(
             fills: vec![col.clone()],
             col,
             tool: tool.body,
+            stands: None,
         });
     }
     for (plan, column) in run_on {
@@ -3310,6 +3316,19 @@ fn on_quadrics(
     match built(body, asks, opts, made, meter, cx) {
         Ok(Some(mut d)) => {
             let before = meter.used();
+            // what stands in a slot has to be whole in the blended part
+            // perf: #3597: one Boolean per slot in which something stands beside the blend
+            for (edge, wall, stood) in &standing {
+                let lost = meter.op(stood, &d.done.body, scx_boolean::BooleanOp::Subtract, cx)?;
+                let Some(lost) = lost else {
+                    return Ok(Err((*edge, *wall, BesideWhy::NotBuilt)));
+                };
+                if lost.body.faces().len() > 0 {
+                    return Ok(Err((*edge, *wall, BesideWhy::NotClear)));
+                }
+            }
+            d.done.report.work = d.done.report.work.saturating_add(meter.used() - before);
+            let before = meter.used();
             let named = own_pieces(&mut d.done, body, ends, &mut meter.budget, cx);
             let spent = meter.used().saturating_sub(before);
             cx.scratch.note_charged(spent);
@@ -3320,7 +3339,11 @@ fn on_quadrics(
                 Err((edge, wall, BesideWhy::NotBuilt))
             })
         }
-        Ok(None) => Ok(Err((edge, wall, BesideWhy::NotBuilt))),
+        // named for what stands in the slot only where nothing else can have been the cause
+        Ok(None) => Ok(Err(match (slots, ends) {
+            ([s], []) if s.stands => (s.edge, s.wall, BesideWhy::NotClear),
+            _ => (edge, wall, BesideWhy::NotBuilt),
+        })),
         Err(InsertError::BesideOpening { edge, wall, why }) => Ok(Err((edge, wall, why))),
         Err(e) => Err(e),
     }

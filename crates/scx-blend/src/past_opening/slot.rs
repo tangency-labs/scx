@@ -16,12 +16,19 @@
 //! the edge's faces lie over it, closed by the face it stands on or by a flat face across from its
 //! floors. A flat face across from the floors, or leaning to the run, bounds the column too. Along
 //! the run it ends at a flat face square to it, or comes out of the part, or, where it goes on past
-//! the blend, the filling stops there. An opening of another shape is not read, and one in which
-//! something stands is not filled: both leave the pieces to the ordinary blend, whose ends lie on
-//! the walls. Beside a foot that leaves out what goes on over a ceiling lower than the blend, a
-//! window's: where the borders of the edge's two faces lead to such a ceiling ([`Over`]), or it
-//! cannot be told, the blend is refused by name; beside a round foot only where the ordinary blend
-//! does not refuse it itself, with the size that fits ([`High`]).
+//! the blend, the filling stops there. An opening of another shape is not read, and leaves the pieces
+//! to the ordinary blend, whose ends lie on the walls.
+//!
+//! **Where something stands in it** (a post on the floor, #3597), what counts at a convex edge is
+//! whether the blend reaches it, in a slot that the blend passes under. Before what begins past the
+//! blend, by the points read of it, the filling stops, whatever that is. What stands beside or over the blend's section is filled round, and has to be whole in the
+//! blended part; where it is not, or a face there is not read, the blend is refused by name.
+//!
+//! **Beside a foot** an opening in which something stands is not filled, and the ends lie on the walls.
+//! That leaves out what goes on over a ceiling lower than the blend, a window's: where the borders of
+//! the edge's two faces lead to such a ceiling ([`Over`]), or it cannot be told, the blend is refused
+//! by name; beside a round foot only where the ordinary blend does not refuse it itself, with the size
+//! that fits ([`High`]).
 //!
 //! Which line or circle a piece lies on is told by its curve, or where that is held as neither, a
 //! spline or an ellipse, by the two surfaces it lies between ([`Carrier::between`]).
@@ -33,7 +40,7 @@
 //! **Built** as an opening the blend passes beside always is
 //! ([`super::lone_piece::beside_openings`]): filled, blended, cut again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, Loop, VertexId};
@@ -44,6 +51,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
@@ -64,6 +72,7 @@ const FLOORS: usize = 16;
 
 /// A slot between two picked pieces of one edge that the blend reaches past ([module docs](self)).
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // independent readings of one slot
 pub(crate) struct Slot {
     /// One of the pieces, and the slot's wall it ends on.
     pub(super) edge: EdgeId,
@@ -99,6 +108,8 @@ pub(crate) struct Slot {
     pub(super) over: bool,
     /// Whether the pieces lie on a circle ([`High`]).
     pub(super) round: bool,
+    /// Whether something was seen to stand in it, under a convex edge.
+    pub(super) stands: bool,
     /// Whether the blend passes below the floors it was read along, not only below what lies behind.
     own: bool,
     /// The opening read along another edge of its wall, where that gives a section too.
@@ -502,6 +513,9 @@ struct Reader<'a> {
     under: bool,
     /// Whether the blend of a foot goes on over a face that closes the opening above.
     over: bool,
+    /// Why an opening of a convex edge that is not read may not be left to the ordinary blend where the
+    /// blend passes under its floor: something stands in it, or a face there is not read.
+    blocked: Option<BesideWhy>,
 }
 
 impl<'a> Reader<'a> {
@@ -514,6 +528,7 @@ impl<'a> Reader<'a> {
             guessed: false,
             under: false,
             over: false,
+            blocked: None,
         }
     }
 }
@@ -829,6 +844,14 @@ fn read_pairs(
                 why: BesideWhy::FreeForm,
             });
         }
+        // so it would where a slot is not read for what stands in it
+        if let Some(why) = reader.blocked.filter(|_| reader.under && slot.is_none()) {
+            return Err(InsertError::BesideOpening {
+                edge: a.edge,
+                wall: a.wall,
+                why,
+            });
+        }
         // the ordinary blend ends on the two walls' planes and leaves out what lies over the
         // opening: a wrong body, so an opening that is not read is named. Across a piece nobody
         // picked each ends on its wall
@@ -848,7 +871,13 @@ fn read_pairs(
             }
         }
         let over = reader.over;
-        found.extend(slot.map(|s| Slot { over, round, ..s }));
+        let stands = matches!(reader.blocked, Some(BesideWhy::NotClear));
+        found.extend(slot.map(|s| Slot {
+            over,
+            round,
+            stands,
+            ..s
+        }));
     }
     Ok((found, high))
 }
@@ -1074,6 +1103,25 @@ struct Stop {
     out: Vec<(FaceId, Point3)>,
     /// Those it meets past the blend.
     past: Vec<(FaceId, Point3)>,
+    /// How far past the blend the first begins of what else is met there.
+    stands: Option<f64>,
+}
+
+impl Stop {
+    /// Has the filling stop, below or above, before what begins `by` past the blend there; `false` where
+    /// it begins no farther than the blend goes.
+    fn before([low, high]: [&mut Self; 2], by: [f64; 2], fine: f64) -> bool {
+        let [below, above] = by;
+        let (end, by) = if above > below {
+            (high, above)
+        } else {
+            (low, below)
+        };
+        if by > fine {
+            end.stands = Some(end.stands.map_or(by, |d| d.min(by)));
+        }
+        by > fine
+    }
 }
 
 impl Reader<'_> {
@@ -1181,19 +1229,35 @@ impl Reader<'_> {
         }
         // the walk from wall to wall, over each edge of the first
         let (mut readings, mut told): (Vec<Slot>, _) = (Vec::new(), None);
-        for (e, _) in self.across(a.wall, cx)? {
+        let starts = self.across(a.wall, cx)?;
+        let flat_rails = rails(&sides, &corners).filter(|_| {
+            bend == Bend::Convex
+                && matches!(way, Way::Line(_))
+                && matches!(sides, [Side::Flat(_), Side::Flat(_)])
+        });
+        for &(e, _) in &starts {
             let Some(run) = self.straight(e, near) else {
                 continue;
             };
             if run.dot(walls[1].0).abs() > FIND {
                 continue;
             }
+            // what stands against the wall farther in has edges there too
+            if bend == Bend::Convex && self.is_farther(e, (a, run), &starts, (near, fine), cx)? {
+                continue;
+            }
             if let Some((_, guessed)) = told {
                 self.guessed = guessed;
             }
-            let Some(chain) = self.chain((a, b, way), (e, run), (near, fine), cx)? else {
+            let Some(chain) = self.chain((a, b, way), (e, run, bend), (near, fine), cx)? else {
                 continue;
             };
+            // where it takes nothing under the floors each piece ends on its wall
+            if let Some(rails) = flat_rails
+                && !self.reaches_under(&chain, (a, rails), fine, cx)?
+            {
+                continue;
+            }
             let read = self.prism(
                 (a, way, &corners),
                 (&walls, &faces, bend),
@@ -1857,12 +1921,172 @@ impl Reader<'_> {
         Ok(false)
     }
 
+    /// How far from `at` along `run` the straight edge `e` begins: 0 where it passes there.
+    fn short_of(
+        &mut self,
+        e: EdgeId,
+        (at, run): (Point3, Vec3),
+        cx: &Cx<'_>,
+    ) -> Result<f64, InsertError> {
+        self.pay(POINTS, cx)?;
+        let ends = self.points(e).into_iter().take(2);
+        let [lo, hi] = ends
+            .map(|p| (p - at).dot(run))
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], h| {
+                [lo.min(h), hi.max(h)]
+            });
+        Ok(lo.max(-hi).max(0.0))
+    }
+
+    /// Whether of the borders `all` of the wall of `end` one that runs along `run` as `e` does begins
+    /// nearer the picked edge, those with the edge's own faces left out.
+    fn is_farther(
+        &mut self,
+        e: EdgeId,
+        (end, run): (&End<'_>, Vec3),
+        all: &[(EdgeId, FaceId)],
+        (near, fine): (f64, f64),
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let from = self.short_of(e, (end.at, run), cx)?;
+        for &(x, g) in all {
+            self.pay(POINTS, cx)?;
+            let along = self
+                .straight(x, near)
+                .is_some_and(|d| d.cross(run).length() <= FIND);
+            if x != e
+                && along
+                && !end.faces.contains(&g)
+                && self.short_of(x, (end.at, run), cx)? + fine < from
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the face `g` rises out of the face `f` into the opening at the middle `at` of the edge `e`
+    /// between them, whatever surface it lies on.
+    fn rises(
+        &mut self,
+        (e, at): (EdgeId, Point3),
+        [g, f]: [FaceId; 2],
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let body = self.body;
+        let (Some(n), Some(m)) = (self.out(f, at, cx)?, self.out(g, at, cx)?) else {
+            return Ok(false);
+        };
+        let Some(edge) = body.edge(e) else {
+            return Ok(false);
+        };
+        self.pay(1 + edge.fins().len() as u64, cx)?;
+        let into = || {
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return None;
+            };
+            let along = curve.tangent_dir(interval.evaluate(0.5), Approach::Above)?;
+            let sense = edge.fins().find(|x| x.face == g)?.sense;
+            into_face(body, g, m, (sense, along.into()))
+        };
+        Ok(into().is_some_and(|d| d.dot(n) > FIND))
+    }
+
+    /// Whether the filling of a convex edge's opening can do with the face `g`, that bounds it as no
+    /// other does: `past` the blend it stops before it, whatever it is; nearer it goes round what rises
+    /// from `f`. Else, and where the opening is not read for another reason after all, the blend may not
+    /// be left to the walls ([`Self::blocked`]).
+    fn amid(
+        &mut self,
+        at: (EdgeId, Point3),
+        [g, f]: [FaceId; 2],
+        past: bool,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let rises = self.rises(at, [g, f], cx)?;
+        if rises {
+            self.blocked = Some(BesideWhy::NotClear);
+        } else {
+            self.blocked = self.blocked.or(Some(BesideWhy::NotBuilt));
+        }
+        Ok(past || rises)
+    }
+
+    /// Whether the blend of a straight convex edge between flat faces, whose section lies within the
+    /// triangle of the edge at `end` and its two `rails`, takes anything from under the floors of
+    /// `chain`. A floor lies under both faces, so a point of it is in the triangle where its shares of
+    /// the two rails come to less than 1; on a flat floor the least is at its border. A round floor
+    /// counts as reached.
+    fn reaches_under(
+        &mut self,
+        chain: &[Floor],
+        (end, [r0, r1]): (&End<'_>, [Vec3; 2]),
+        fine: f64,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let across = r0.cross(r1);
+        let size = across.dot(across);
+        let short = fine / r0.length().min(r1.length());
+        for (f, _, q) in chain.iter().take(chain.len().saturating_sub(1)) {
+            if !matches!(q, Quadric::Plane { .. }) {
+                return Ok(true);
+            }
+            let share = |p: &Point3| {
+                let v = *p - end.at;
+                (v.cross(r1).dot(across) + r0.cross(v).dot(across)) / size
+            };
+            if self.border(*f, cx)?.iter().any(|p| share(p) < 1.0 - short) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Of the edges `on` of a floor, each with the face across it, the one from which the fewest faces
+    /// lead to the wall `to`, each left in a straight edge along `run`; of several alike the one that
+    /// begins nearest the point given. The faces `seen` are not crossed. `None` where none leads there.
+    fn toward(
+        &mut self,
+        (on, mut seen): (Vec<(EdgeId, FaceId)>, BTreeSet<FaceId>),
+        to: FaceId,
+        (at, run): (Point3, Vec3),
+        near: f64,
+        cx: &Cx<'_>,
+    ) -> Step<(EdgeId, FaceId)> {
+        let mut begins = Vec::with_capacity(on.len());
+        for x in on {
+            begins.push((self.short_of(x.0, (at, run), cx)?, x));
+        }
+        begins.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // the faces reached, each with the edge the floor is left by
+        let mut next: VecDeque<((EdgeId, FaceId), FaceId)> =
+            begins.into_iter().map(|(_, x)| (x, x.1)).collect();
+        while let Some((first, g)) = next.pop_front() {
+            if g == to {
+                return Ok(Some(first));
+            }
+            if !seen.insert(g) {
+                continue;
+            }
+            for (x, h) in self.across(g, cx)? {
+                self.pay(POINTS, cx)?;
+                let along = self.straight(x, near);
+                if along.is_some_and(|d| d.cross(run).length() <= FIND) {
+                    next.push_back((first, h));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// The faces from `a`'s wall over its edge `e` to `b`'s, each met in one straight edge along
     /// `run` in a corner of the opening's, with those edges; `None` where they do not lead there.
+    /// Under a convex edge a face with more such edges, as something stands on it, is left by the one
+    /// that leads there over the fewest faces ([`Self::toward`]).
     fn chain(
         &mut self,
         (a, b, way): (&End<'_>, &End<'_>, Way),
-        (e, run): (EdgeId, Vec3),
+        (e, run, bend): (EdgeId, Vec3, Bend),
         (near, fine): (f64, f64),
         cx: &Cx<'_>,
     ) -> Step<Vec<Floor>> {
@@ -1911,18 +2135,26 @@ impl Reader<'_> {
             if next == b.wall {
                 return Ok(Some(out));
             }
-            let on: Vec<EdgeId> = self
+            let mut on: Vec<(EdgeId, FaceId)> = self
                 .across(next, cx)?
                 .into_iter()
-                .map(|x| x.0)
-                .filter(|x| {
+                .filter(|(x, _)| {
                     *x != e
                         && self
                             .straight(*x, near)
                             .is_some_and(|d| d.cross(run).length() <= FIND)
                 })
                 .collect();
-            let [on] = on[..] else { return Ok(None) };
+            if on.len() > 1 && bend == Bend::Convex {
+                let past: BTreeSet<FaceId> = (out.iter().map(|c| c.0))
+                    .chain([a.wall])
+                    .chain(a.faces)
+                    .chain(b.faces)
+                    .collect();
+                let first = self.toward((on, past), b.wall, (a.at, run), near, cx)?;
+                on = first.into_iter().collect();
+            }
+            let [(on, _)] = on[..] else { return Ok(None) };
             (from, e) = (next, on);
         }
         Ok(None)
@@ -1956,7 +2188,12 @@ impl Reader<'_> {
         let Some(foot) = foot else { return Ok(None) };
         let border = self.border(a.wall, cx)?;
         let up = run.cross(u);
-        let rise: f64 = border.iter().map(|p| (*p - foot).dot(up)).sum();
+        // a convex edge lies above the floor; the wall may go on farther down where the slot gets deeper
+        let rise: f64 = if bend == Bend::Convex {
+            (o - foot).dot(up)
+        } else {
+            border.iter().map(|p| (*p - foot).dot(up)).sum()
+        };
         let run = if rise < 0.0 { -run } else { run };
         let up = run.cross(u);
         let flat = |p: Point3| Point2::new((p - o).dot(u), (p - o).dot(up));
@@ -2158,24 +2395,30 @@ impl Reader<'_> {
             return Ok(None);
         }
         // where it ends along the run
-        let mut own: Vec<EdgeId> = chain.iter().map(|c| c.1).collect();
+        let mut own: BTreeSet<EdgeId> = chain.iter().map(|c| c.1).collect();
+        // whether something stands no farther in than the blend goes; and the faces told so, or past the
+        // blend, whichever wall or floor they are met from
+        let (mut within, mut met) = (false, BTreeSet::new());
         let size = a.at.distance(walls[1].1) + reach;
         let past = 0.5 * reach;
         for f in core::iter::once(a.wall).chain(chain.iter().map(|c| c.0)) {
             for (e, g) in self.across(f, cx)? {
-                if own.contains(&e) {
+                // (a wall's foot is in pieces where something stands against it)
+                let of_chain =
+                    bend == Bend::Convex && (g == a.wall || chain.iter().any(|c| c.0 == g));
+                if of_chain || !own.insert(e) {
                     continue;
                 }
-                own.push(e);
-                let Some(q) = self.form(g, near, cx)? else {
+                let q = self.form(g, near, cx)?;
+                if q.is_none() && bend == Bend::Concave {
                     return Ok(None);
-                };
+                }
                 // the edge's own face goes on there: a stop a little under it, however little against
                 // the gap, is the opening's
                 let on = self.points(e);
                 let goes_on = |(s, n): &Sided| {
                     let [lo, hi] = out_of(s, (o, *n), &on);
-                    s.same(&q, near, size) && lo >= -fine && hi <= fine
+                    q.is_some_and(|q| s.same(&q, near, size)) && lo >= -fine && hi <= fine
                 };
                 if faces.iter().any(goes_on) {
                     continue;
@@ -2193,17 +2436,38 @@ impl Reader<'_> {
                     }
                 };
                 let at: Vec<i32> = on.iter().map(|p| beside(height(*p))).collect();
-                if at.iter().all(|x| *x == 1) {
+                if q.is_some() && at.iter().all(|x| *x == 1) {
                     high.past.push((g, middle));
                     continue;
                 }
-                if at.iter().all(|x| *x == -1) {
+                if q.is_some() && at.iter().all(|x| *x == -1) {
                     low.past.push((g, middle));
                     continue;
                 }
+                // how far past the blend the edge begins, and on which side
+                let [least, most] = on
+                    .iter()
+                    .map(|p| height(*p))
+                    .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], h| {
+                        [lo.min(h), hi.max(h)]
+                    });
+                let (above, below_it) = (least - need[1], need[0] - most);
+                let by = above.max(below_it);
+                let Some(q) = q else {
+                    if !met.contains(&g) && !self.amid((e, middle), [g, f], by > fine, cx)? {
+                        return Ok(None);
+                    }
+                    met.insert(g);
+                    within |= !Stop::before([&mut low, &mut high], [below_it, above], fine);
+                    continue;
+                };
                 let Some(n) = self.out(g, middle, cx)? else {
                     return Ok(None);
                 };
+                // each thing that stands there brings its feet to `all`, and its faces are read against it
+                if self.blocked.is_some() {
+                    self.pay(all.len() as u64, cx)?;
+                }
                 let [lo, hi] = out_of(&q, (middle, n), &all);
                 if hi <= fine && n.dot(run).abs() > FIND {
                     let end = if n.dot(run) > 0.0 {
@@ -2252,8 +2516,15 @@ impl Reader<'_> {
                         &mut low
                     };
                     end.closed.push(height(middle));
-                } else {
+                } else if bend == Bend::Concave {
                     return Ok(None);
+                } else {
+                    // the opening goes on on both sides of it, or round it
+                    if !met.contains(&g) && !self.amid((e, middle), [g, f], by > fine, cx)? {
+                        return Ok(None);
+                    }
+                    met.insert(g);
+                    within |= !Stop::before([&mut low, &mut high], [below_it, above], fine);
                 }
             }
         }
@@ -2283,7 +2554,16 @@ impl Reader<'_> {
                 .iter()
                 .map(|p| height(*p) * way)
                 .fold(need * way, f64::max);
-            *end = if let Some(&level) = stop.closed.first() {
+            // short of what stands past the blend, unless the opening is closed before
+            let clear = stop
+                .stands
+                .filter(|by| !within && stop.closed.iter().all(|h| (h - need) * way > *by));
+            *end = if let Some(by) = clear {
+                let level = need + past.min(0.5 * by) * way;
+                caps.push(level);
+                lids.extend(stop.out.iter().copied());
+                level
+            } else if let Some(&level) = stop.closed.first() {
                 if !stop.out.is_empty() || stop.closed.iter().any(|h| (h - level).abs() > fine) {
                     return Ok(None);
                 }
@@ -2466,6 +2746,7 @@ impl Reader<'_> {
             fine,
             over: false,
             round: false,
+            stands: false,
             own: below_own,
             other: None,
         }))
@@ -2524,6 +2805,7 @@ impl Slot {
             tolerance: self.fine,
             walls: self.chain.clone(),
             both: self.bend == Bend::Convex,
+            keeps: self.bend == Bend::Convex,
             caps: self.caps.iter().map(|h| (o + run * *h, run)).collect(),
             rest: Vec::new(),
             gives: Vec::new(),
@@ -2543,6 +2825,7 @@ mod tests {
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_num::budget::Stop;
+    use scx_num::error::ErrorKind;
     use scx_num::units::Length;
 
     use super::super::lone_piece::lone_ends;
@@ -2607,6 +2890,102 @@ mod tests {
         assert_eq!(read(first + second).3.unwrap(), 1);
         let short = read(first + second - 1).3;
         assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+    }
+
+    /// A block's edge parted by a slot 2 wide and 1 deep, a row of `posts` square posts in it from
+    /// `from` behind the edge on, each against the left wall where `beside`; and a chamfer of 2.5 asked
+    /// of both pieces.
+    fn with_posts(posts: u32, from: f64, beside: bool) -> (Brep, [BlendAsk; 1]) {
+        let mm = Length::from_mm;
+        let body = in_cx(|cx| {
+            let block = |at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+                let [x, y, z] = at;
+                let (up, along) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+                let f = Frame::new(Point3::new(x, y, z), up, along).unwrap();
+                scx_make::block(&f, size.map(mm), cx).unwrap().body
+            };
+            let whole = block([0.0; 3], [60.0, 30.0, 20.0], cx);
+            let slot = block([29.0, -1.0, 19.0], [2.0, 40.0, 5.0], cx);
+            let mut body = boolean(&whole, &slot, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            for i in 0..posts {
+                let x = if beside { 28.5 } else { 29.5 };
+                let post = block([x, from + f64::from(i), 18.0], [1.0, 0.5, 1.5], cx);
+                body = boolean(&body, &post, BooleanOp::Union, cx).unwrap().body;
+            }
+            body
+        });
+        let on = |e: &EdgeId| {
+            let m = edge_middle(&body, *e).unwrap();
+            m.y.abs() < 1e-9 && (m.z - 20.0).abs() < 1e-9
+        };
+        let edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).filter(on).collect();
+        assert_eq!(edges.len(), 2);
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(mm(2.5))),
+            section: Section::Circle,
+        }];
+        (body, asks)
+    }
+
+    /// What the reading of the slots gives on the limit `limit`, and its work.
+    fn read_slots(
+        (body, asks): &(Brep, [BlendAsk; 1]),
+        limit: u64,
+        stop: &Stop,
+    ) -> (u64, Result<usize, InsertError>) {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let found = slots(body, asks, &mut Forms::default(), 0, &mut cx);
+        (cx.scratch.charged(), found.map(|(s, _)| s.len()))
+    }
+
+    /// What stands in a slot is read on the call's budget: no grant short of the whole cost is an answer,
+    /// nor is one past a stop, whether the post is past the blend, beside it or against the wall.
+    #[test]
+    fn a_short_grant_is_no_answer_about_a_post() {
+        for (from, beside) in [(2.6, false), (2.6, true), (1.0, false), (1.0, true)] {
+            let part = with_posts(1, from, beside);
+            let (whole, found) = read_slots(&part, u64::MAX / 2, &Stop::new());
+            assert_eq!(found.unwrap(), 1, "{from} {beside}");
+            for limit in 0..whole {
+                let found = read_slots(&part, limit, &Stop::new()).1;
+                assert!(
+                    matches!(&found, Err(e) if e.kind() == ErrorKind::Exhausted),
+                    "{limit} of {whole}: {found:?}"
+                );
+            }
+            assert_eq!(read_slots(&part, whole, &Stop::new()).1.unwrap(), 1);
+            let set = Stop::new();
+            set.set();
+            let found = read_slots(&part, u64::MAX / 2, &set).1;
+            assert!(
+                matches!(&found, Err(e) if e.kind() == ErrorKind::Cancelled),
+                "{found:?}"
+            );
+        }
+    }
+
+    /// Twenty posts cost more than ten times what two cost beside a slot with none.
+    #[test]
+    fn a_row_of_posts_costs_what_it_has() {
+        for beside in [false, true] {
+            let work = |posts| {
+                let (work, found) =
+                    read_slots(&with_posts(posts, 4.0, beside), u64::MAX / 2, &Stop::new());
+                assert_eq!(found.unwrap(), 1, "{posts} {beside}");
+                work
+            };
+            let [none, two, twenty] = [0, 2, 20].map(work);
+            assert!(two > none, "{two} {none}");
+            assert!(
+                twenty - none >= 9 * (two - none),
+                "{none} {two} {twenty} {beside}"
+            );
+        }
     }
 
     /// A wall on a plate of 400 sides, its window open at the wall's end, 3 high; the plate's top.
