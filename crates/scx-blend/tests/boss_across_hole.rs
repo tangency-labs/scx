@@ -1349,16 +1349,11 @@ fn a_boss_too_low_to_step_under_is_refused_by_name() {
 }
 
 /// `b` rounded along the wall's foot, 2 from its corner, with `r`.
-fn rounded(b: &Brep, r: f64, proofs: Proofs) -> Result<Brep, scx_blend::InsertError> {
+fn rounded(b: &Brep, r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
     rounded_at(b, p3(2.0, 0.0, 0.0), r, proofs)
 }
 
-fn rounded_at(
-    b: &Brep,
-    at: Point3,
-    r: f64,
-    proofs: Proofs,
-) -> Result<Brep, scx_blend::InsertError> {
+fn rounded_at(b: &Brep, at: Point3, r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
     let ask = round_ask(vec![edge_near(b, at, 1e-6)], r);
     let settings = Settings::new().with_proofs(proofs);
     with_settings(&settings, |cx| {
