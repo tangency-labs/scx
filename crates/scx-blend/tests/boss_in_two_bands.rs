@@ -17,7 +17,7 @@ use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_surface::blend::Section;
 
-use crate::sc::{block, cut, cylinder, edge_at, mm, sound, union, vol};
+use crate::sc::{block, cut, cylinder, edge_at, frame, mm, sound, union, vol, with_cx};
 
 const TOP: [f64; 3] = [1.0, 10.0, 13.0];
 const FOOT: [f64; 3] = [1.0, 10.0, 10.0];
@@ -97,20 +97,53 @@ fn a_pin_beside_one_in_the_lower_band_alone_stands() {
     }
 }
 
-/// A boss 0.03 high with a bore in its top, which the lower round's fill covers in part: put back by its
-/// column the bore would be filled up to the round. It is refused until the bore goes on up through.
-#[test]
-fn a_bore_the_fill_covers_is_never_filled() {
-    let along = [0.0, 1.0, 0.0];
-    let pin = cylinder([15.0, 9.97, 11.3], along, 0.4, 6.0);
-    let bore = cylinder([15.0, 5.0, 11.3], along, 0.15, 4.99);
-    let part = cut(&union(&step(), &pin), &bore);
+/// `boss` less `bore`, whose way out the lower round's fill covers at least in part, lower edge first: put
+/// back by its column the bore would be filled up to the round. It is refused until the bore goes on
+/// out through the fill.
+#[track_caller]
+fn never_filled(boss: &Brep, bore: &Brep) {
+    let part = cut(&union(&step(), boss), bore);
     let bare = rounded(&step(), [TOP, FOOT], 1.5, Proofs::Prove).unwrap();
-    let want = vol(&cut(&union(&bare, &pin), &bore));
+    let want = vol(&cut(&union(&bare, boss), bore));
     for proofs in [Proofs::Prove, Proofs::Sample] {
         if let Ok(made) = rounded(&part, [FOOT, TOP], 1.5, proofs) {
             let got = vol(&made);
             assert!((got - want).abs() < 1e-6, "{proofs:?}: {got} for {want}");
         }
     }
+}
+
+const OUT: [f64; 3] = [0.0, 1.0, 0.0];
+
+/// A boss 0.03 high with a bore in its top.
+#[test]
+fn a_bore_the_fill_covers_is_never_filled() {
+    never_filled(
+        &cylinder([15.0, 9.97, 11.3], OUT, 0.4, 6.0),
+        &cylinder([15.0, 5.0, 11.3], OUT, 0.15, 4.99),
+    );
+}
+
+/// The bore goes in from the side, over the pin's seam or away from it: its mouth is then a part of the
+/// side's outer loop, or a loop of its own.
+#[test]
+fn a_bore_in_the_side_that_the_fill_covers_is_never_filled() {
+    let pin = cylinder([15.0, 9.97, 11.3], OUT, 0.4, 6.0);
+    for way in [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]] {
+        never_filled(&pin, &cylinder([15.0, 9.985, 11.3], way, 0.009, 0.8));
+    }
+}
+
+/// A pin with a domed end, bored through the middle of the dome: no loop there bounds a flat face.
+#[test]
+fn a_bore_in_a_dome_that_the_fill_covers_is_never_filled() {
+    let at = frame([15.0, 11.97, 11.3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let ball = with_cx(|cx| scx_make::sphere(&at, mm(2.0), cx).unwrap().body);
+    // the pin's end 0.04 behind the dome's top, inside the wall's plane
+    let pin = cylinder([15.0, 9.9, 11.3], OUT, 0.3, 1.0);
+    let past = cut(&block([14.0, 9.0, 10.5], [2.0, 1.0, 1.6]), &ball);
+    never_filled(
+        &cut(&pin, &past),
+        &cylinder([15.0, 5.0, 11.3], OUT, 0.12, 4.99),
+    );
 }

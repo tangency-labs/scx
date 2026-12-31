@@ -4580,11 +4580,15 @@ fn principal_axes(u: Vec2, v: Vec2) -> Option<(Vec2, f64)> {
     Some((e * (l1.sqrt() / e.length()), l2.sqrt()))
 }
 
-/// Whether a mouth in the boss's own faces, a bore's in its top or in its side, is so near the face it
-/// stands on that a concave round of `asks` can cover it. Its column would go back without the way out
-/// of that bore: such a boss is not kept by it. A ball in the corner of two planes touches the second at
-/// `r (1 - m . n)` over the first, by their normals, and fills nothing higher; beside a curved face twice
-/// the radius is above any fill.
+/// Whether a bore or a pocket of the boss may open so near the face it stands on that a concave round of
+/// `asks` can cover the mouth. Its column would go back without the way out of that bore: such a boss is
+/// not kept by it. A ball in the corner of two planes touches the second at `r (1 - m . n)` over the
+/// first, by their normals, and fills nothing higher; beside a curved face twice the radius is above any
+/// fill.
+///
+/// A mouth is not told by its loop: in a side with a seam it can be a part of the outer one. So every edge
+/// between the boss's walls or its one flat cap and another of its faces counts as one, a dome's foot and
+/// a chamfer's too.
 fn mouth_under_fill(body: &Brep, boss: &Feature, asks: &[BlendAsk]) -> bool {
     let Some(column) = &boss.column else {
         return false;
@@ -4607,12 +4611,27 @@ fn mouth_under_fill(body: &Brep, boss: &Feature, asks: &[BlendAsk]) -> bool {
         _ => beside(a) * a.size.scale().mm(),
     });
     let high = high.fold(0.0, f64::max) + body.resolution().zone().mm();
-    boss.faces.iter().filter_map(|&f| body.face(f)).any(|face| {
-        let inner = |record: &scx_brep::LoopRecord| record.is_outer(face.surface()) == Some(false);
-        (face.loops().zip(&face.record().loops))
-            .filter(|(_, record)| inner(record))
-            .any(|(l, _)| {
-                loop_box(l)
+    let walls: BTreeSet<FaceId> = column.walls.iter().copied().collect();
+    let beside_walls = |face: &scx_brep::Face<'_>| {
+        (face.uses()).any(|u| u.edge().fins().any(|x| walls.contains(&x.face)))
+    };
+    let mut caps = (boss.faces.iter()).filter(|&f| !walls.contains(f)).filter(|&&f| {
+        body.face(f).is_some_and(|face| {
+            matches!(face.surface(), Surface::Plane(p) if Vec3::from(p.frame().z()).dot(up).abs() > 0.5)
+                && beside_walls(&face)
+        })
+    });
+    let cap = match (caps.next(), caps.next()) {
+        (Some(&cap), None) => Some(cap),
+        _ => None,
+    };
+    let plain = |f: FaceId| walls.contains(&f) || cap == Some(f);
+    let others = boss.faces.iter().filter(|&&f| !plain(f));
+    others.filter_map(|&f| body.face(f)).any(|face| {
+        (face.uses().map(|u| u.edge()))
+            .filter(|e| e.fins().any(|x| plain(x.face)))
+            .any(|e| {
+                e.bounding_box()
                     .is_none_or(|b| b.corners().iter().any(|p| (*p - origin).dot(up) <= high))
             })
     })
