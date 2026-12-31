@@ -700,6 +700,19 @@ pub fn solve_hold_line_stations(
         let into = into_face_direction(kept_face, info.edge, t_blend, n_edge, t_edge);
         let t_cliff_unit = curve_tangent_unit(cliff_curve, t_cliff).unwrap_or(t_edge);
 
+        // At open-edge endpoints (k == 0 or k == count - 1), provide a small inward tangent nudge
+        // for `contains_uv` boundary verification so 1e-15 floating-point rounding on rotated trim
+        // boundaries never drops an endpoint station (Repro 1: turned wall along (0.8, 0.6)).
+        let end_inward = if is_closed {
+            None
+        } else if k == 0 {
+            Some(t_edge)
+        } else if k + 1 == count {
+            Some(Vec3::new(-t_edge.x, -t_edge.y, -t_edge.z))
+        } else {
+            None
+        };
+
         if let Some(st) = solve_single_hold_line_station(
             body,
             kept_face_id,
@@ -710,10 +723,14 @@ pub fn solve_hold_line_stations(
             q_pt,
             t_cliff,
             t_cliff_unit,
+            end_inward,
             info.is_convex,
             r_target,
         ) {
             stations.push(st);
+        } else if !is_closed && (k == 0 || k + 1 == count) {
+            // Never silently return a truncated open-edge blend missing either endpoint span.
+            return Vec::new();
         }
     }
 
@@ -736,6 +753,7 @@ fn solve_single_hold_line_station(
     q_pt: Point3,
     cliff_param: f64,
     t_cliff_unit: Vec3,
+    end_inward: Option<Vec3>,
     is_convex: bool,
     r_target: f64,
 ) -> Option<HoldLineStation> {
@@ -843,10 +861,20 @@ fn solve_single_hold_line_station(
         return None;
     }
     // Check that the foot stays on the valid side of the kept face (not outside its trim loop).
+    // On open-edge endpoints (`end_inward == Some(dir)`), allow a tiny inward tangent nudge so
+    // rotated trim edges don't fail due to 1e-15 floating-point rounding right on the boundary.
     if let Some(face) = body.face(kept_face_id)
         && matches!(face.contains_uv(uv), Some(UvSide::Outside))
     {
-        return None;
+        let rescued = end_inward.is_some_and(|dir| {
+            let eps_in = body.resolution().zone().mm().max(1.0e-5) * 4.0;
+            let p_in = kept_point + dir * eps_in;
+            project_point_onto_surface_fast(kept_surf, p_in, uv)
+                .is_some_and(|uv_in| !matches!(face.contains_uv(uv_in), Some(UvSide::Outside)))
+        });
+        if !rescued {
+            return None;
+        }
     }
     let center = kept_point + m * effective_r;
 
@@ -885,23 +913,35 @@ fn verify_obstacle_clearance(
 
     let mut best = f64::INFINITY;
     for &ep in &edge_pts {
-        if let Some(uv) = project_point_onto_surface_fast(surf, ep, mid_uv)
-            && !matches!(obs.contains_uv(uv), Some(UvSide::Outside))
-        {
-            let fp = surf.point(uv);
-            let d = (ep - fp).length();
-            if d < best {
-                best = d;
+        if let Some(uv) = project_point_onto_surface_fast(surf, ep, mid_uv) {
+            if matches!(obs.contains_uv(uv), Some(UvSide::Outside)) {
+                // On tapered/tilted obstacles (e.g. cones), perpendicular projection from the
+                // blend edge can land slightly past `v_lo`/`v_hi`; clamp to the trim box as well.
+                let clamped = Point2::new(uv.x.clamp(u_lo, u_hi), uv.y.clamp(v_lo, v_hi));
+                if !matches!(obs.contains_uv(clamped), Some(UvSide::Outside)) {
+                    let fp = surf.point(clamped);
+                    let d = (ep - fp).length();
+                    if d < best {
+                        best = d;
+                    }
+                }
+            } else {
+                let fp = surf.point(uv);
+                let d = (ep - fp).length();
+                if d < best {
+                    best = d;
+                }
             }
         }
     }
 
-    // Also project sample points on `obstacle_face` (and its boundary edges) onto the blend
-    // edge curve so small bosses/holes located between coarse edge samples are detected accurately.
+    // Also project sample points on `obstacle_face` (8x3 UV grid covering all octants of
+    // periodic cylinders/cones/spheres/tori, plus all boundary trim edges such as cone/post
+    // footprints) onto the blend edge curve so obstacles are detected regardless of seam angle.
     if let EdgeShape::Curve { curve, interval } = ev.shape() {
-        let mut obs_pts: Vec<Point3> = Vec::with_capacity(12);
-        for iu in 0..3_u32 {
-            let tu = f64::from(iu) * 0.5;
+        let mut obs_pts: Vec<Point3> = Vec::with_capacity(48);
+        for iu in 0..8_u32 {
+            let tu = f64::from(iu) / 8.0;
             let u = u_lo + tu * (u_hi - u_lo);
             for iv in 0..3_u32 {
                 let tv = f64::from(iv) * 0.5;
@@ -912,11 +952,31 @@ fn verify_obstacle_clearance(
                 }
             }
         }
+        for lp in obs.loops() {
+            for edge_use in lp.uses() {
+                if let EdgeShape::Curve {
+                    curve: bc,
+                    interval: bi,
+                } = edge_use.edge().shape()
+                {
+                    let b0 = bi.min();
+                    let bspan = bi.max() - b0;
+                    for k in 0..8_u32 {
+                        let t = b0 + bspan * (f64::from(k) / 8.0);
+                        obs_pts.push(bc.point(t));
+                    }
+                }
+            }
+        }
         for p in obs_pts {
             let closest_pt = if let scx_curve::Curve::Line(line) = curve {
-                let t = (p - line.origin())
-                    .dot(line.direction())
-                    .clamp(interval.min(), interval.max());
+                let dir = line.direction();
+                let d2 = dir.length_squared();
+                let t = if d2 > 1.0e-18 {
+                    ((p - line.origin()).dot(dir) / d2).clamp(interval.min(), interval.max())
+                } else {
+                    interval.min()
+                };
                 line.point(t)
             } else {
                 // Nearest of sampled edge points.

@@ -29,7 +29,7 @@ use scx_brep::{
 use scx_curve::Curve;
 use scx_make::{Span, block, cylinder, extrude};
 use scx_num::{
-    budget::Exhausted,
+    budget::{Budget, Exhausted, Stop},
     frame::{Frame, Sense},
     units::Length,
     vector2d::Point2,
@@ -79,12 +79,15 @@ pub fn try_build_concave_boss_revolve(
         return Ok(None);
     };
 
+    let mut budget = cx.budget();
+
     // Validate that every asked edge is a concave constant-radius circular arc/circle on a
     // planar floor + coaxial cylinder/cone boss, and group coaxial arcs into boss-foot specs.
     let mut specs: Vec<BossFootSpec> = Vec::new();
     let mut group_spans: Vec<f64> = Vec::new();
     let mut seen = BTreeSet::new();
     for (ask_idx, ask) in asks.iter().enumerate() {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
         let Size::Radius(rad_len) = ask.size else {
             return Ok(None);
         };
@@ -96,6 +99,8 @@ pub fn try_build_concave_boss_revolve(
             return Ok(None);
         }
         for &eid in &ask.edges {
+            cx.stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
             if !seen.insert(eid) {
                 continue;
             }
@@ -138,11 +143,12 @@ pub fn try_build_concave_boss_revolve(
     // by the plate's outer perimeter, and classify clearance against obstacles above the floor.
     let mut needs_clip: Vec<bool> = Vec::with_capacity(specs.len());
     for (spec, &span) in specs.iter().zip(group_spans.iter()) {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
         let is_full_circle = (span - core::f64::consts::TAU).abs() <= 1.0e-3;
         if !is_full_circle && span < 0.25 {
             return Ok(None);
         }
-        match verify_ring_clearance(body, spec, is_full_circle) {
+        match verify_ring_clearance(body, spec, is_full_circle, &mut budget, cx.stop)? {
             RingClearance::Blocked => return Ok(None),
             RingClearance::InsideFloor => needs_clip.push(false),
             RingClearance::OverhangsFloor => needs_clip.push(true),
@@ -156,11 +162,14 @@ pub fn try_build_concave_boss_revolve(
     let mut built_info: Vec<(SelectedEdgeInfo, HoldLineStation)> = Vec::new();
 
     for (spec, clip_to_floor) in specs.iter().zip(needs_clip) {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
         let Some(mut ring) = build_boss_revolve_ring(body.resolution(), spec, cx)? else {
             return Ok(None);
         };
         if clip_to_floor {
-            let Some(floor_prism) = build_floor_footprint_prism(&current_body, spec, cx)? else {
+            let Some(floor_prism) =
+                build_floor_footprint_prism(&current_body, spec, &mut budget, cx)?
+            else {
                 return Ok(None);
             };
             let Some(clipped) = super::boolean_fast::boolean_with_facts(
@@ -205,28 +214,26 @@ pub fn try_build_concave_boss_revolve(
         // When a circular boss wall or floor was split across multiple faces (e.g.
         // `foot_over_split_lines`), merge all co-toroidal faces belonging to this revolved ring
         // back into a single periodic `Surface::Torus` face.
-        let mut torus_faces: Vec<FaceId> = current_body
-            .faces()
-            .filter_map(|f| {
-                let Surface::Torus(tor) = f.surface() else {
-                    return None;
-                };
-                let tor_axis = tor.frame().z().as_vec();
-                if tor_axis.dot(spec.n_floor).abs() <= 1.0 - 1.0e-5 {
-                    return None;
-                }
-                let dv = tor.frame().origin() - spec.orig;
-                let radial_off = (dv - spec.n_floor * dv.dot(spec.n_floor)).length();
-                if radial_off <= 1.0e-3
-                    && (tor.major().mm() - spec.rc).abs() <= 1.0e-3
-                    && (tor.minor().mm() - spec.hc).abs() <= 1.0e-3
-                {
-                    Some(f.id())
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let mut torus_faces: Vec<FaceId> = Vec::new();
+        for f in current_body.faces() {
+            cx.stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
+            let Surface::Torus(tor) = f.surface() else {
+                continue;
+            };
+            let tor_axis = tor.frame().z().as_vec();
+            if tor_axis.dot(spec.n_floor).abs() <= 1.0 - 1.0e-5 {
+                continue;
+            }
+            let dv = tor.frame().origin() - spec.orig;
+            let radial_off = (dv - spec.n_floor * dv.dot(spec.n_floor)).length();
+            if radial_off <= 1.0e-3
+                && (tor.major().mm() - spec.rc).abs() <= 1.0e-3
+                && (tor.minor().mm() - spec.hc).abs() <= 1.0e-3
+            {
+                torus_faces.push(f.id());
+            }
+        }
         torus_faces.sort_unstable();
         torus_faces.dedup();
         if torus_faces.len() > 1 {
@@ -282,7 +289,7 @@ pub fn try_build_concave_boss_revolve(
         warnings: composed_report.warnings,
         skipped: Vec::new(),
         raised: composed_report.raised,
-        work: composed_report.work,
+        work: composed_report.work.saturating_add(budget.used()),
         closed: composed_report.closed,
     };
     let done = Done::new(current_body, final_changes, report);
@@ -490,7 +497,13 @@ fn inspect_boss_foot_arc(
 /// Classify whether the complete revolved boss-foot ring stays strictly inside the planar floor,
 /// overhangs the floor's outer walls (requiring floor-footprint clipping), or is blocked by a
 /// non-torus solid obstacle rising above the floor plane.
-fn verify_ring_clearance(body: &Brep, spec: &BossFootSpec, is_full_circle: bool) -> RingClearance {
+fn verify_ring_clearance(
+    body: &Brep,
+    spec: &BossFootSpec,
+    is_full_circle: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<RingClearance, InsertError> {
     let ring_margin = 1.0e-3;
     let mut ring_min = Point3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
     let mut ring_max = Point3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -510,11 +523,13 @@ fn verify_ring_clearance(body: &Brep, spec: &BossFootSpec, is_full_circle: bool)
         }
     }
     let Some(ring_ext) = scx_num::extent3d::Extent3d::from_corners(ring_min, ring_max) else {
-        return RingClearance::Blocked;
+        return Ok(RingClearance::Blocked);
     };
 
     let mut overhangs = spec.overhangs_box || !is_full_circle;
     for f in body.faces_meeting(ring_ext) {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         let fid = f.id();
         if spec.wall_faces.contains(&fid) || spec.floor_faces.contains(&fid) {
             continue;
@@ -544,15 +559,15 @@ fn verify_ring_clearance(body: &Brep, spec: &BossFootSpec, is_full_circle: bool)
                     overhangs = true;
                 }
             } else if fh_max > 1.0e-4 && d_rad < spec.rc + 1.0e-3 {
-                return RingClearance::Blocked;
+                return Ok(RingClearance::Blocked);
             }
         }
     }
 
     if overhangs {
-        RingClearance::OverhangsFloor
+        Ok(RingClearance::OverhangsFloor)
     } else {
-        RingClearance::InsideFloor
+        Ok(RingClearance::InsideFloor)
     }
 }
 
@@ -571,9 +586,10 @@ fn verify_ring_clearance(body: &Brep, spec: &BossFootSpec, is_full_circle: bool)
 fn build_floor_footprint_prism(
     body: &Brep,
     spec: &BossFootSpec,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
-    let coplanar = collect_coplanar_floor_faces(body, spec.orig, spec.n_floor);
+    let coplanar = collect_coplanar_floor_faces(body, spec.orig, spec.n_floor, budget, cx.stop)?;
     if coplanar.is_empty() {
         return Ok(None);
     }
@@ -597,10 +613,12 @@ fn build_floor_footprint_prism(
     // If an earlier torus cut the top face, try to recover the complete outer loop from the
     // plate's intact parallel opposite (bottom) face first.
     let segs = if borders_earlier_torus {
-        extract_opposite_plate_outer_segments(body, spec)
-            .or_else(|| extract_coplanar_outer_segments(body, &coplanar, spec))
+        match extract_opposite_plate_outer_segments(body, spec, budget, cx.stop)? {
+            Some(s) => Some(s),
+            None => extract_coplanar_outer_segments(body, &coplanar, spec, budget, cx.stop)?,
+        }
     } else {
-        extract_coplanar_outer_segments(body, &coplanar, spec)
+        extract_coplanar_outer_segments(body, &coplanar, spec, budget, cx.stop)?
     };
 
     let Some(segs) = segs else {
@@ -626,9 +644,17 @@ fn build_floor_footprint_prism(
     }
 }
 
-fn collect_coplanar_floor_faces(body: &Brep, orig: Point3, n_floor: Vec3) -> BTreeSet<FaceId> {
+fn collect_coplanar_floor_faces(
+    body: &Brep,
+    orig: Point3,
+    n_floor: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, InsertError> {
     let mut set = BTreeSet::new();
     for f in body.faces() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         let Surface::Plane(pl) = f.surface() else {
             continue;
         };
@@ -656,17 +682,21 @@ fn collect_coplanar_floor_faces(body: &Brep, orig: Point3, n_floor: Vec3) -> BTr
             set.insert(f.id());
         }
     }
-    set
+    Ok(set)
 }
 
 fn extract_opposite_plate_outer_segments(
     body: &Brep,
     spec: &BossFootSpec,
-) -> Option<Vec<scx_planar::Segment>> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<scx_planar::Segment>>, InsertError> {
     // Find the planar face below `spec.orig` with outward normal `-spec.n_floor` and largest
     // bounding-box area (the intact underside of the plate).
     let mut best_face: Option<(FaceId, f64)> = None;
     for f in body.faces() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         let Surface::Plane(pl) = f.surface() else {
             continue;
         };
@@ -702,10 +732,12 @@ fn extract_opposite_plate_outer_segments(
             best_face = Some((f.id(), area));
         }
     }
-    let (bot_fid, _) = best_face?;
+    let Some((bot_fid, _)) = best_face else {
+        return Ok(None);
+    };
     let mut set = BTreeSet::new();
     set.insert(bot_fid);
-    extract_coplanar_outer_segments(body, &set, spec)
+    extract_coplanar_outer_segments(body, &set, spec, budget, stop)
 }
 
 #[derive(Clone)]
@@ -721,7 +753,9 @@ fn extract_coplanar_outer_segments(
     body: &Brep,
     coplanar: &BTreeSet<FaceId>,
     spec: &BossFootSpec,
-) -> Option<Vec<scx_planar::Segment>> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<scx_planar::Segment>>, InsertError> {
     let ry = spec.n_floor.cross(spec.rx);
     let project2 = |p: Point3| -> Point2 {
         let v = p - spec.orig;
@@ -732,10 +766,14 @@ fn extract_coplanar_outer_segments(
     let mut seen_edges = BTreeSet::new();
     let mut edges: Vec<ProjectedEdge> = Vec::new();
     for &fid in coplanar {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         let Some(face) = body.face(fid) else {
             continue;
         };
         for u in face.uses() {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
             let eid = u.edge().id();
             if !seen_edges.insert(eid) {
                 continue;
@@ -759,7 +797,7 @@ fn extract_coplanar_outer_segments(
             let circle_center = match curve {
                 Curve::Line(_) => None,
                 Curve::Circle(circ) => Some(project2(circ.frame().origin())),
-                _ => return None,
+                _ => return Ok(None),
             };
             let is_boss_wall = spec.wall_faces.contains(&other);
             edges.push(ProjectedEdge {
@@ -772,7 +810,7 @@ fn extract_coplanar_outer_segments(
         }
     }
     if edges.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     // Chain undirected projected edges into closed loops.
@@ -840,18 +878,22 @@ fn extract_coplanar_outer_segments(
     }
 
     // Pick the outermost closed loop (largest polygon/sample area).
-    let best_loop = loops.into_iter().max_by(|a, b| {
+    let Some(best_loop) = loops.into_iter().max_by(|a, b| {
         loop_signed_area(a)
             .abs()
             .total_cmp(&loop_signed_area(b).abs())
-    })?;
+    }) else {
+        return Ok(None);
+    };
 
     // Replace any contiguous run of boss-wall arcs on the outer loop with a straight chord
     // (recovers the un-bossed plate perimeter on overhanging bosses like `boss_over_edge`).
     let mut simplified: Vec<ProjectedEdge> = Vec::with_capacity(best_loop.len());
     let n = best_loop.len();
     // Rotate so index 0 is NOT a boss-wall edge (if any non-boss edge exists).
-    let start_rot = best_loop.iter().position(|e| !e.is_boss_wall)?;
+    let Some(start_rot) = best_loop.iter().position(|e| !e.is_boss_wall) else {
+        return Ok(None);
+    };
     let mut k = 0;
     while k < n {
         let Some(e) = best_loop.get((start_rot + k) % n) else {
@@ -889,7 +931,7 @@ fn extract_coplanar_outer_segments(
         }
     }
     if simplified.len() < 3 {
-        return None;
+        return Ok(None);
     }
 
     // Ensure CCW orientation (`area > 0`) for `scx_planar::Region`.
@@ -925,7 +967,7 @@ fn extract_coplanar_outer_segments(
             });
         }
     }
-    Some(segs)
+    Ok(Some(segs))
 }
 
 fn loop_signed_area(edges: &[ProjectedEdge]) -> f64 {
@@ -1081,6 +1123,8 @@ pub fn try_build_collinear_slot_bridge(
         return Ok(None);
     }
 
+    let mut budget = cx.budget();
+
     // Verify all asked edges are collinear concave lines lying on the same two infinite planes
     // (allowing either plane to be parted into multiple coplanar FaceIds by a slot/pocket cut).
     let mut shared_faces: Option<[FaceId; 2]> = None;
@@ -1091,6 +1135,8 @@ pub fn try_build_collinear_slot_bridge(
     let mut dihedral = 0.0;
 
     for &eid in &ask.edges {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         let Some(ev) = body.edge(eid) else {
             return Ok(None);
         };
@@ -1178,6 +1224,7 @@ pub fn try_build_collinear_slot_bridge(
     let s_lo = first_span.0;
     let s_hi = last_span.1;
     let first_eid = first_span.2;
+    let last_eid = last_span.2;
 
     // Look up the actual face pair incident to `first_eid` (which may differ from `ask.edges[0]`'s
     // split coplanar face ID after `spans.sort_by`).
@@ -1189,6 +1236,24 @@ pub fn try_build_collinear_slot_bridge(
     } else {
         [first_pair[1], first_pair[0]]
     };
+    let Some(last_pair) = body.edge_face_pair(last_eid) else {
+        return Ok(None);
+    };
+    let last_faces = if last_pair[0] <= last_pair[1] {
+        last_pair
+    } else {
+        [last_pair[1], last_pair[0]]
+    };
+
+    // If an open single-piece edge terminates on a curved hole/pocket wall (e.g. a hole overlapping
+    // the edge and splitting it into two pieces when only one piece is picked), decline so the
+    // dedicated single-piece opening continuation path owns it instead of capping square.
+    if gaps.is_empty()
+        && (super::foreign::endpoint_meets_non_planar_face(body, first_eid, faces)
+            || super::foreign::endpoint_meets_non_planar_face(body, last_eid, last_faces))
+    {
+        return Ok(None);
+    }
 
     // Build support basis `(u0, u1, n0, n1)` at the first edge's midpoint.
     let Some(ev0) = body.edge(first_eid) else {
@@ -1241,7 +1306,9 @@ pub fn try_build_collinear_slot_bridge(
         s_lo,
         s_hi,
         &[(u0, n0, setback0), (u1, n1, setback1)],
-    );
+        &mut budget,
+        cx.stop,
+    )?;
 
     // Require at least one gap (slot/pocket) OR at least one interior cylindrical hole/bore
     // obstructing the band (so plain single edges stay on the normal Gear-1/standard path).
@@ -1249,14 +1316,47 @@ pub fn try_build_collinear_slot_bridge(
         return Ok(None);
     }
 
+    // Detect slanted planar end faces at `s_lo` (`first_eid`) and `s_hi` (`last_eid`). When an
+    // end face is slanted relative to `line_dir`, extrude past the slanted plane and trim the
+    // tool flush onto the exact slanted plane via `clip_tool_to_plane`.
+    let endpoint_at_start = |eid: EdgeId, target_s: f64| -> Option<bool> {
+        let ev = body.edge(eid)?;
+        let EdgeShape::Curve {
+            curve: Curve::Line(ln),
+            interval: iv,
+        } = ev.shape()
+        else {
+            return None;
+        };
+        let s_start = (ln.point(iv.min()) - line_origin).dot(line_dir);
+        let s_end = (ln.point(iv.max()) - line_origin).dot(line_dir);
+        Some((s_start - target_s).abs() <= (s_end - target_s).abs())
+    };
+    let Some(first_at_start) = endpoint_at_start(first_eid, s_lo) else {
+        return Ok(None);
+    };
+    let Some(last_at_start) = endpoint_at_start(last_eid, s_hi) else {
+        return Ok(None);
+    };
+    let start_slant = super::hold_line::slanted_end_plane(body, first_eid, faces, first_at_start);
+    let end_slant = super::hold_line::slanted_end_plane(body, last_eid, last_faces, last_at_start);
+    let ext_lo = start_slant.map_or(0.0, |(_, n)| {
+        max_reach / n.dot(line_dir).abs().max(0.15) + 0.5
+    });
+    let ext_hi = end_slant.map_or(0.0, |(_, n)| {
+        max_reach / n.dot(line_dir).abs().max(0.15) + 0.5
+    });
+    let build_lo = s_lo - ext_lo;
+    let build_hi = s_hi + ext_hi;
+
     // Build merged flush concave tool solid (`Surface::Cylinder` for round, `Surface::Plane` for chamfer).
     let (mut tool, stations) = if is_chamfer {
         let Some(t) = extrude_concave_chamfer_span(
             body.resolution(),
             line_origin,
             line_dir,
-            s_lo,
-            s_hi,
+            build_lo,
+            build_hi,
             u0,
             u1,
             setback0,
@@ -1306,12 +1406,22 @@ pub fn try_build_collinear_slot_bridge(
                 edge_point: ep,
             }
         };
-        let sts = vec![make_st(s_lo), make_st(0.5 * (s_lo + s_hi)), make_st(s_hi)];
-        let Some(t) =
-            super::hold_line::try_extrude_straight_tool(body.resolution(), &sts, false, true, cx)?
+        let build_sts = vec![
+            make_st(build_lo),
+            make_st(0.5 * (build_lo + build_hi)),
+            make_st(build_hi),
+        ];
+        let Some(t) = super::hold_line::try_extrude_straight_tool(
+            body.resolution(),
+            &build_sts,
+            false,
+            true,
+            cx,
+        )?
         else {
             return Ok(None);
         };
+        let sts = vec![make_st(s_lo), make_st(0.5 * (s_lo + s_hi)), make_st(s_hi)];
         (t, sts)
     };
 
@@ -1319,6 +1429,7 @@ pub fn try_build_collinear_slot_bridge(
     let asked_set: BTreeSet<EdgeId> = ask.edges.iter().copied().collect();
     let mut subtracted_cyls: Vec<(Point3, Vec3, f64)> = Vec::new();
     for &(g_lo, g_hi) in &gaps {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
         let mut clipped_any = false;
         // 1a. Rectangular slot mouth.
         for &(fid, u_into, n_out, sb) in
@@ -1334,7 +1445,10 @@ pub fn try_build_collinear_slot_bridge(
                 g_lo,
                 g_hi,
                 sb,
-            ) else {
+                &mut budget,
+                cx.stop,
+            )?
+            else {
                 continue;
             };
             let s_len = g_hi - g_lo;
@@ -1408,7 +1522,9 @@ pub fn try_build_collinear_slot_bridge(
                     g_lo,
                     g_hi,
                     sb,
-                ) {
+                    &mut budget,
+                    cx.stop,
+                )? {
                     let Some(next_tool) =
                         subtract_void_cylinder(&tool, cyl_orig, n_out, cyl_r, tool_h + 0.6, cx)?
                     else {
@@ -1429,6 +1545,7 @@ pub fn try_build_collinear_slot_bridge(
 
     // 2. Subtract interior cylindrical hole/bore keep-void columns standing inside the blend band.
     for (cyl_orig, cyl_axis, cyl_r) in band_holes {
+        cx.stop.check().map_err(|_| InsertError::Stopped)?;
         let already = subtracted_cyls.iter().any(|&(po, ax, pr)| {
             (pr - cyl_r).abs() <= 1.0e-4 && ax.dot(cyl_axis).abs() > 1.0 - 1.0e-5 && {
                 let dv = po - cyl_orig;
@@ -1445,6 +1562,24 @@ pub fn try_build_collinear_slot_bridge(
         };
         tool = next_tool;
         subtracted_cyls.push((cyl_orig, cyl_axis, cyl_r));
+    }
+
+    // 3. Clip the tool flush onto any slanted end planes detected at `s_lo` / `s_hi`.
+    if let Some((plane_pt, n_away)) = start_slant {
+        let Some(clipped) =
+            super::hold_line::clip_tool_to_plane(&tool, plane_pt, n_away, max_reach, cx)?
+        else {
+            return Ok(None);
+        };
+        tool = clipped;
+    }
+    if let Some((plane_pt, n_away)) = end_slant {
+        let Some(clipped) =
+            super::hold_line::clip_tool_to_plane(&tool, plane_pt, n_away, max_reach, cx)?
+        else {
+            return Ok(None);
+        };
+        tool = clipped;
     }
 
     let owed_mark = cx.scratch.owed_mark();
@@ -1492,7 +1627,7 @@ pub fn try_build_collinear_slot_bridge(
             warnings: report.warnings,
             skipped: Vec::new(),
             raised: report.raised,
-            work: report.work,
+            work: report.work.saturating_add(budget.used()),
             closed: report.closed,
         },
     );
@@ -1628,9 +1763,13 @@ fn detect_cylindrical_pocket_in_gap(
     g_lo: f64,
     g_hi: f64,
     setback: f64,
-) -> Option<(Point3, f64)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point3, f64)>, InsertError> {
     let g_mid = 0.5 * (g_lo + g_hi);
     for f in body.faces() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         if support_faces.contains(&f.id()) {
             continue;
         }
@@ -1658,10 +1797,10 @@ fn detect_cylindrical_pocket_in_gap(
         let v = on_floor - (line_origin + line_dir * s);
         let dist = v.length();
         if dist < cyl_r + setback + 1.0e-3 {
-            return Some((on_floor, cyl_r));
+            return Ok(Some((on_floor, cyl_r)));
         }
     }
-    None
+    Ok(None)
 }
 
 /// Find inward-facing cylindrical holes/bores strictly inside `(s_lo, s_hi)` whose circle
@@ -1675,9 +1814,13 @@ fn detect_cylindrical_holes_in_band(
     s_lo: f64,
     s_hi: f64,
     supports: &[(Vec3, Vec3, f64)],
-) -> Vec<(Point3, Vec3, f64)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(Point3, Vec3, f64)>, InsertError> {
     let mut holes: Vec<(Point3, Vec3, f64)> = Vec::new();
     for f in body.faces() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         if support_faces.contains(&f.id()) {
             continue;
         }
@@ -1717,7 +1860,7 @@ fn detect_cylindrical_holes_in_band(
             }
         }
     }
-    holes
+    Ok(holes)
 }
 
 fn cylinder_face_is_inward_hole(body: &Brep, fid: FaceId, cyl: &scx_surface::Cylinder) -> bool {
@@ -1781,13 +1924,19 @@ fn measure_rectangular_slot_depth(
     g_lo: f64,
     g_hi: f64,
     max_reach: f64,
-) -> Option<f64> {
-    let face = body.face(fid)?;
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, InsertError> {
+    let Some(face) = body.face(fid) else {
+        return Ok(None);
+    };
     let mut back_depth: Option<f64> = None;
     let mut found_curved_in_gap = false;
 
     for lp in face.loops() {
         for edge_use in lp.uses() {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
             let eid = edge_use.edge().id();
             if asked_set.contains(&eid) {
                 continue;
@@ -1819,7 +1968,7 @@ fn measure_rectangular_slot_depth(
             {
                 if let Some(prev) = back_depth {
                     if (d0 - prev).abs() > 1.0e-4 {
-                        return None;
+                        return Ok(None);
                     }
                 } else {
                     back_depth = Some(d0);
@@ -1829,7 +1978,7 @@ fn measure_rectangular_slot_depth(
     }
 
     if found_curved_in_gap {
-        return None;
+        return Ok(None);
     }
-    back_depth
+    Ok(back_depth)
 }

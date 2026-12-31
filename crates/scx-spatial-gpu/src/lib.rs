@@ -1,25 +1,31 @@
 // Written for solidcorex. Apache-2.0.
-//! Zero-dependency WGSL compute shader contract and `std430` storage-buffer packer for
-//! Tier-3 spatial broadphase (`D1`, `D10`).
+//! Opt-in WGSL compute shader contract and `std430` storage-buffer packer for
+//! SCX spatial broadphase (`D1`, `D10`).
 //!
-//! Because `scx-algo` stays pure Rust with zero GPU runtime dependencies and `unsafe_code =
-//! "forbid"`, this module publishes:
+//! Isolated into its own opt-in crate (`scx-spatial-gpu`, mirroring `scx-field-gpu`) so
+//! kernel crates stay 100% pure CPU with zero GPU shader or `wgpu` payload, while callers
+//! targeting GPU execution can upload [`scx_algo::spatial::SpatialBandSnapshot`] buffers to
+//! WGSL/SPIR-V/Metal storage buffers and plug into [`scx_algo::spatial::SpatialSiteOracle`].
+//!
+//! This crate publishes:
 //! - [`BROADPHASE_WGSL`]: the complete `@compute @workgroup_size(64)` WGSL shader source
 //!   implementing level-order narrow-band wavefront evaluation over flat-BVH + analytic sites.
 //! - [`GPU_BUFFER_SPECS`]: binding numbers, byte strides, and alignments for every storage/uniform
 //!   buffer in the shader's `@group(0)` bind group.
 //! - Compile-time `const` size, alignment, and `offset_of!` assertions guaranteeing that every
-//!   `#[repr(C, align(16))]` struct in [`super::types`] matches WGSL `std430` layout byte-for-byte.
+//!   `#[repr(C, align(16))]` struct in [`scx_algo::spatial`] matches WGSL `std430` layout
+//!   byte-for-byte.
 //! - [`GpuStorageBuffers::pack`]: safe little-endian byte packing of a [`SpatialBandSnapshot`] and
 //!   active wavefront cell slice ready for direct upload into `wgpu` / Vulkan / Metal storage
-//!   buffers by an external GPU host crate (`scx-blend-gpu`).
+//!   buffers.
+
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use core::mem::{align_of, offset_of, size_of};
 
-use super::oracle::OracleQuery;
-use super::types::{
-    CandidateSitePair, FlatAnalyticSite, FlatBvhNode, FlatProxyTri, OctreeCellKey, SiteMeta,
-    SpatialBandSnapshot, f64_to_f32_down, f64_to_f32_up,
+use scx_algo::spatial::{
+    CandidateSitePair, FlatAnalyticSite, FlatBvhNode, FlatProxyTri, OctreeCellKey, OracleQuery,
+    SiteMeta, SpatialBandSnapshot, f64_to_f32_down, f64_to_f32_up,
 };
 
 /// Complete WGSL `@compute @workgroup_size(64)` shader implementing the Tier-3 level-order
@@ -298,6 +304,93 @@ impl GpuStorageBuffers {
             site_meta,
             active_cells: cells_bytes,
             dispatch_workgroups_x,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_algo::spatial::{
+        AnalyticKind, FlatAnalyticSite, FlatProxyTri, OctreeCellKey, OracleQuery, SiteMeta,
+        SiteRole, SpatialBandSnapshot, build_flat_bvh,
+    };
+
+    use super::{BROADPHASE_WGSL, GPU_BUFFER_SPECS, GpuStorageBuffers};
+
+    #[test]
+    fn gpu_storage_buffers_pack_matches_wgsl_std430_contract() {
+        let prim = FlatAnalyticSite {
+            a: [0.0, 0.0, 0.0, 0.0],
+            b: [0.0, 0.0, 1.0, 0.0],
+            c: [0.0, 2.0, 2.0, 0.0],
+            site_id: 0,
+            entity_raw: 10,
+            kind: AnalyticKind::Plane.as_raw(),
+            role_and_flags: SiteRole::PrimarySupport.as_raw(),
+        };
+        let meta = SiteMeta {
+            site_id: 0,
+            entity_raw: 10,
+            role: SiteRole::PrimarySupport.as_raw(),
+            flags: 0,
+            r_eff_min: 2.0,
+            r_eff_max: 2.0,
+            chord_margin: 0.0,
+            group_id: 0,
+        };
+        let tri = FlatProxyTri {
+            v0: [0.0, 0.0, 0.0],
+            site_id: 0,
+            v1: [2.0, 0.0, 0.0],
+            entity_raw: 10,
+            v2: [0.0, 2.0, 0.0],
+            chord_margin: 1.0e-3,
+        };
+        let mut tris = vec![tri];
+        let nodes = build_flat_bvh(&mut tris);
+        let snapshot = SpatialBandSnapshot {
+            root_min: [-2.0, -2.0, -2.0],
+            root_size: 8.0,
+            max_r_eff: 2.0,
+            nodes,
+            tris,
+            primitives: vec![prim],
+            sites: vec![meta],
+            active_band_boxes: vec![[-1.0, -1.0, -1.0, 3.0, 3.0, 3.0]],
+        };
+        let cells = OctreeCellKey::new(0, 0).children();
+        let query = OracleQuery::default();
+        let packed = GpuStorageBuffers::pack(&snapshot, &cells, &query, 4096);
+
+        assert_eq!(packed.uniforms.len(), GPU_BUFFER_SPECS[0].stride_bytes);
+        assert_eq!(
+            packed.bvh_nodes.len(),
+            snapshot.nodes.len() * GPU_BUFFER_SPECS[1].stride_bytes
+        );
+        assert_eq!(
+            packed.analytic_sites.len(),
+            snapshot.primitives.len() * GPU_BUFFER_SPECS[2].stride_bytes
+        );
+        assert_eq!(
+            packed.proxy_tris.len(),
+            snapshot.tris.len() * GPU_BUFFER_SPECS[3].stride_bytes
+        );
+        assert_eq!(
+            packed.site_meta.len(),
+            snapshot.sites.len() * GPU_BUFFER_SPECS[4].stride_bytes
+        );
+        assert_eq!(
+            packed.active_cells.len(),
+            cells.len() * GPU_BUFFER_SPECS[5].stride_bytes
+        );
+        assert_eq!(packed.dispatch_workgroups_x, 1);
+        assert!(BROADPHASE_WGSL.contains("@compute @workgroup_size(64)"));
+        for spec in GPU_BUFFER_SPECS {
+            assert!(
+                BROADPHASE_WGSL.contains(spec.wgsl_struct),
+                "WGSL missing struct {}",
+                spec.wgsl_struct
+            );
         }
     }
 }

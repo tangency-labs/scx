@@ -1252,6 +1252,15 @@ fn take_surface<R: Source>(r: &mut R) -> Result<Surface, ReadError> {
             take_blend_face(r, inner, at, Some(pieces))
         }
         SurfaceKind::BlendHoldLine => {
+            if r.version().is_some_and(|v| v < 41) {
+                return Err(ReadError::new(
+                    at,
+                    ReadCause::BadTag {
+                        record: SurfaceKind::RECORD,
+                        found: SurfaceKind::BlendHoldLine.code(),
+                    },
+                ));
+            }
             r.line();
             crate::blend::take_hold_line(r, at)
         }

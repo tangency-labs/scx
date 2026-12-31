@@ -1188,9 +1188,7 @@ fn blended(
 ) -> Result<Made, NotMade> {
     let res = match policy {
         SpatialPolicy::LegacyOnly => blend_with(&of.body, asks, options, cx),
-        SpatialPolicy::AutoTwoGear | SpatialPolicy::Tier3First => {
-            blend_tier3(&of.body, asks, options, policy, cx)
-        }
+        SpatialPolicy::Tier3 => blend_tier3(&of.body, asks, options, policy, cx),
     };
     let blended = res.map_err(|e| {
         let named = |e: &scx_blend::InsertError| {
@@ -2014,7 +2012,7 @@ pub fn run_mode_timed(
 }
 
 /// [`run_mode_timed`] executing blend nodes under an explicit [`SpatialPolicy`]
-/// (`LegacyOnly`, `AutoTwoGear`, or `Tier3First`).
+/// (`LegacyOnly` or `Tier3`).
 #[must_use]
 pub fn run_mode_timed_with_policy(
     case: &Case,

@@ -339,7 +339,7 @@ fn milestone1_smooth_g1_multi_sliver_absorption() {
             &body,
             &asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -411,7 +411,7 @@ fn milestone2_mode_b_sharp_cliff_hold_line_and_scrambled_oracle_determinism() {
             &body,
             &asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             &CpuSpatialOracle,
             cx,
         )
@@ -422,7 +422,7 @@ fn milestone2_mode_b_sharp_cliff_hold_line_and_scrambled_oracle_determinism() {
             &body,
             &asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             &ScrambledGpuLikeOracle,
             cx,
         )
@@ -546,7 +546,7 @@ fn milestone3_colliding_selected_blends_merge_at_ssi_ridge_and_g2_flare() {
             &rib,
             &asks_eq,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -583,7 +583,7 @@ fn milestone3_colliding_selected_blends_merge_at_ssi_ridge_and_g2_flare() {
             &rib,
             &asks_uneq,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1020,7 +1020,7 @@ fn q4_legacy_vs_tier3_comparison_matrix() {
                 body,
                 &asks,
                 &BlendOptions::default(),
-                SpatialPolicy::Tier3First,
+                SpatialPolicy::Tier3,
                 cx,
             )
         });
@@ -1134,7 +1134,7 @@ fn milestone2_closed_loop_curved_cliff_and_multi_edge_cliff_corner() {
                 &disc,
                 &asks,
                 &BlendOptions::default(),
-                SpatialPolicy::Tier3First,
+                SpatialPolicy::Tier3,
                 cx,
             )
         })
@@ -1193,7 +1193,7 @@ fn milestone2_closed_loop_curved_cliff_and_multi_edge_cliff_corner() {
             &plate,
             &asks_corner,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1273,7 +1273,7 @@ fn milestone3_foreign_boss_stop_and_cut_under() {
             &housing,
             &asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1306,7 +1306,7 @@ fn milestone3_foreign_boss_stop_and_cut_under() {
         ..BlendOptions::default()
     };
     let t3_cut = under(Proofs::Prove, |cx| {
-        blend_tier3(&housing, &asks, &cut_opts, SpatialPolicy::Tier3First, cx)
+        blend_tier3(&housing, &asks, &cut_opts, SpatialPolicy::Tier3, cx)
     })
     .unwrap();
     assert_contract_valid(&t3_cut.done.body, "foreign_boss_cut_under_tier3");
@@ -1376,7 +1376,7 @@ fn milestone4_chamfer_cliffs_and_mixed_disjoint_edges() {
             &stepped,
             &chamf_front,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1390,13 +1390,7 @@ fn milestone4_chamfer_cliffs_and_mixed_disjoint_edges() {
         ..BlendOptions::default()
     };
     let t3_ccut = under(Proofs::Prove, |cx| {
-        blend_tier3(
-            &stepped,
-            &chamf_front,
-            &cut_opts,
-            SpatialPolicy::Tier3First,
-            cx,
-        )
+        blend_tier3(&stepped, &chamf_front, &cut_opts, SpatialPolicy::Tier3, cx)
     })
     .unwrap();
     assert_contract_valid(&t3_ccut.done.body, "chamfer_cliff_cut_under");
@@ -1414,7 +1408,7 @@ fn milestone4_chamfer_cliffs_and_mixed_disjoint_edges() {
             &stepped,
             &both_round,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1444,7 +1438,7 @@ fn milestone4_chamfer_cliffs_and_mixed_disjoint_edges() {
             &stepped,
             &both_chamf,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1520,7 +1514,7 @@ fn milestone4_collinear_slot_bridge_and_boss_revolve() {
             &slotted,
             &slot_asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1595,7 +1589,7 @@ fn milestone4_collinear_slot_bridge_and_boss_revolve() {
             &boss_plate,
             &boss_asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1673,7 +1667,7 @@ fn wave1_overhanging_boss_cylindrical_pocket_and_analytic_certification() {
             &over_body,
             &over_asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1787,7 +1781,7 @@ fn wave1_overhanging_boss_cylindrical_pocket_and_analytic_certification() {
             &pocket_body,
             &pock_asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1840,7 +1834,7 @@ fn wave1_overhanging_boss_cylindrical_pocket_and_analytic_certification() {
             &clean_blk,
             &clean_asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             &mut cx,
         )
         .unwrap()
@@ -1851,7 +1845,7 @@ fn wave1_overhanging_boss_cylindrical_pocket_and_analytic_certification() {
             &clean_blk,
             &clean_asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             &mut cx,
         )
         .unwrap()
@@ -1890,7 +1884,7 @@ fn wave2_analytic_rib_conic_g2_cliffs_and_partial_arc_revolve() {
             &rib,
             &rib_asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1941,7 +1935,7 @@ fn wave2_analytic_rib_conic_g2_cliffs_and_partial_arc_revolve() {
             &plate,
             &conic_asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -1962,7 +1956,7 @@ fn wave2_analytic_rib_conic_g2_cliffs_and_partial_arc_revolve() {
             &plate,
             &g2_asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -2021,7 +2015,7 @@ fn wave2_analytic_rib_conic_g2_cliffs_and_partial_arc_revolve() {
             &tab,
             &arc_asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -2067,7 +2061,7 @@ fn wave3_hold_line_definition_blend_record_roundtrip_and_station_eval() {
             &plate,
             &asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -2185,7 +2179,7 @@ fn wave3_vertex_sharing_mixed_cliff_corner_and_contract_since() {
             proved_base.body(),
             &asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -2261,7 +2255,7 @@ fn round2_chamfer_cliff_modes_revolved_and_pick_not_honoured() {
             &stepped,
             &ask_eq,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -2283,7 +2277,7 @@ fn round2_chamfer_cliff_modes_revolved_and_pick_not_honoured() {
     let top_ledge = stepped
         .faces()
         .find(|f| {
-            f.box_3d().is_some_and(|b| {
+            f.bounding_box().is_some_and(|b| {
                 (b.min().z - 10.0).abs() < 1e-3
                     && (b.max().z - 10.0).abs() < 1e-3
                     && b.max().y < 1.0
@@ -2295,7 +2289,7 @@ fn round2_chamfer_cliff_modes_revolved_and_pick_not_honoured() {
         edges: vec![front],
         size: Size::Chamfer(scx_blend::Chamfer::DistanceAngle {
             distance: Length::from_mm(1.0),
-            angle: scx_num::units::Angle::from_rad(core::f64::consts::FRAC_PI_4),
+            angle: core::f64::consts::FRAC_PI_4,
             along: top_ledge,
         }),
         section: Section::Chord,
@@ -2305,7 +2299,7 @@ fn round2_chamfer_cliff_modes_revolved_and_pick_not_honoured() {
             &stepped,
             &ask_ang,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -2347,7 +2341,7 @@ fn round2_chamfer_cliff_modes_revolved_and_pick_not_honoured() {
                 &tube,
                 &ask_tube,
                 &BlendOptions::default(),
-                SpatialPolicy::Tier3First,
+                SpatialPolicy::Tier3,
                 cx,
             )
         })
@@ -2422,7 +2416,7 @@ fn round2_curved_wall_roll_past_and_slanted_end_clipping() {
             &cyl_bar,
             &ask_cyl,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -2461,7 +2455,7 @@ fn round2_curved_wall_roll_past_and_slanted_end_clipping() {
             &trap,
             &ask_slant,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -2524,7 +2518,7 @@ fn round2_symmetric_foreign_boss_hole_and_leaning_frustum() {
             &bracket_with_hole,
             &ask_concave,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -2578,7 +2572,7 @@ fn round2_symmetric_foreign_boss_hole_and_leaning_frustum() {
             &with_frustum,
             &ask_convex,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
@@ -2644,11 +2638,528 @@ fn round2_opposite_convexity_low_step_pair_s_curve() {
             &step_body,
             &asks,
             &BlendOptions::default(),
-            SpatialPolicy::Tier3First,
+            SpatialPolicy::Tier3,
             cx,
         )
     })
     .unwrap();
     assert_contract_valid(&res.done.body, "round2_low_step_pair_s_curve");
     assert!(!res.made.is_empty());
+}
+
+#[test]
+fn review_repro1_turned_wall_along_08_06() {
+    // PR #4064 review Repro 1: block 30 x 3 x 12 rotated about Z so its long edge runs along
+    // (0.8, 0.6), one long top edge rounded with r = 4. Must take off 90.3153 mm^3.
+    let frame = Frame::from_axes(Point3::ORIGIN, Vec3::new(0.8, 0.6, 0.0), Vec3::Z).unwrap();
+    let wall = under(Proofs::Prove, |cx| {
+        block(
+            &frame,
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(3.0),
+                Length::from_mm(12.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let top_edge = edge_near(&wall, Point3::new(12.0, 9.0, 12.0), 0.1);
+    let asks = vec![BlendAsk {
+        edges: vec![top_edge],
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    }];
+    let res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &wall,
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res.done.body, "review_repro1_turned_wall");
+    let removed = body_volume(&wall) - body_volume(&res.done.body);
+    assert!(
+        (removed - 90.3153).abs() < 1.0e-3,
+        "turned wall removed volume mismatch: got {removed:.4}, expected 90.3153"
+    );
+}
+
+#[test]
+fn review_repro2_step_edge_pocket_hole_chamfer_lean50() {
+    // PR #4064 review Repro 2: `step_edge_pocket` with feature="hole", blend="chamfer",
+    // lean=50 deg, defaults (a=1.3, off=1.25, high=1.0, r=0.6). Must yield volume 3630.7708.
+    let body = under(Proofs::Prove, |cx| {
+        let base = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(20.0),
+                Length::from_mm(12.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let lean = 50.0_f64.to_radians();
+        let top = 8.0 + 7.0 * lean.cos() / lean.sin();
+        let poly = Region::new(
+            vec![
+                Segment::Line {
+                    start: Point2::new(8.0, 6.0),
+                    end: Point2::new(21.0, 6.0),
+                },
+                Segment::Line {
+                    start: Point2::new(21.0, 6.0),
+                    end: Point2::new(21.0, 13.0),
+                },
+                Segment::Line {
+                    start: Point2::new(21.0, 13.0),
+                    end: Point2::new(top, 13.0),
+                },
+                Segment::Line {
+                    start: Point2::new(top, 13.0),
+                    end: Point2::new(8.0, 6.0),
+                },
+            ],
+            Vec::new(),
+            base.resolution(),
+        )
+        .unwrap();
+        let step_frame = Frame::from_axes(
+            Point3::new(0.0, 21.0, 0.0),
+            Vec3::X,
+            Vec3::new(0.0, -1.0, 0.0),
+        )
+        .unwrap();
+        let step = extrude(
+            &poly,
+            &step_frame,
+            Span::new(Length::from_mm(0.0), Length::from_mm(22.0)),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let stepped = boolean(&base, &step, BooleanOp::Subtract, cx).unwrap().body;
+        let hole_frame =
+            Frame::from_axes(Point3::new(8.0 + 1.25, 10.0, -1.0), Vec3::X, Vec3::Z).unwrap();
+        let hole = cylinder(&hole_frame, Length::from_mm(1.3), Length::from_mm(8.0), cx)
+            .unwrap()
+            .body;
+        boolean(&stepped, &hole, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+
+    let foot_edge = edge_near(&body, Point3::new(8.0, 4.82, 6.0), 0.5);
+    let asks = vec![BlendAsk {
+        edges: vec![foot_edge],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(0.6))),
+        section: Section::Chord,
+    }];
+    let res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &body,
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res.done.body, "review_repro2_step_edge_pocket_hole");
+    let vol = body_volume(&res.done.body);
+    assert!(
+        (vol - 3630.7708).abs() < 1.0e-3,
+        "step_edge_pocket hole/chamfer/lean=50 volume mismatch: got {vol:.4}, expected 3630.7708"
+    );
+}
+
+#[test]
+fn review_repro3_slanted_step_with_floor_hole() {
+    // PR #4064 review Repro 3: outline (0,0),(20,0),(20,16),(10,16),(10,6),(0,6) in (y,z), 40 long
+    // along x, cut off where x > 22 + y, hole r=0.5 through floor at (15, 9), foot edge rounded
+    // with r = 2. Must add 26.8556 mm^3.
+    let body = under(Proofs::Prove, |cx| {
+        let doc_res = cx.doc.resolution();
+        let pts = [
+            Point2::new(0.0, 0.0),
+            Point2::new(20.0, 0.0),
+            Point2::new(20.0, 16.0),
+            Point2::new(10.0, 16.0),
+            Point2::new(10.0, 6.0),
+            Point2::new(0.0, 6.0),
+        ];
+        let segs: Vec<Segment> = (0..pts.len())
+            .map(|i| Segment::Line {
+                start: pts[i],
+                end: pts[(i + 1) % pts.len()],
+            })
+            .collect();
+        let profile = Region::new(segs, Vec::new(), doc_res).unwrap();
+        // Frame with X=+Y, Z=+X => Y = Z x X = +Z, mapping 2D (y, z) to (0, y, z) extruded along +X.
+        let ext_frame = Frame::from_axes(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap();
+        let step = extrude(
+            &profile,
+            &ext_frame,
+            Span::new(Length::from_mm(0.0), Length::from_mm(40.0)),
+            cx,
+        )
+        .unwrap()
+        .body;
+
+        // Cut off half-space x > 22 + y (normal pointing into removed half-space: (1, -1, 0)/sqrt(2)).
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let cut_n = Vec3::new(s, -s, 0.0);
+        let cut_ax = Vec3::new(s, s, 0.0);
+        let cut_origin = Point3::new(22.0, 0.0, 0.0) - cut_ax * 50.0 - Vec3::Z * 50.0;
+        let cut_frame = Frame::from_axes(cut_origin, cut_ax, cut_n).unwrap();
+        let cut_box = block(
+            &cut_frame,
+            [
+                Length::from_mm(120.0),
+                Length::from_mm(120.0),
+                Length::from_mm(60.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let slanted = boolean(&step, &cut_box, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+
+        let hole_frame = Frame::from_axes(Point3::new(15.0, 9.0, -1.0), Vec3::X, Vec3::Z).unwrap();
+        let hole = cylinder(&hole_frame, Length::from_mm(0.5), Length::from_mm(10.0), cx)
+            .unwrap()
+            .body;
+        boolean(&slanted, &hole, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+
+    let foot_edge = edge_near(&body, Point3::new(16.0, 10.0, 6.0), 0.2);
+    let asks = vec![BlendAsk {
+        edges: vec![foot_edge],
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    }];
+    let res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &body,
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res.done.body, "review_repro3_slanted_step_floor_hole");
+    let added = body_volume(&res.done.body) - body_volume(&body);
+    assert!(
+        (added - 26.8556).abs() < 1.0e-3,
+        "slanted step with floor hole added volume mismatch: got {added:.4}, expected 26.8556"
+    );
+}
+
+#[test]
+fn review_repro4_posts_wall_foot_stop_axis_and_rotated() {
+    // PR #4064 review Repro 4a (axis-aligned): plate 40 x 20 x 10, front top edge rounded r = 4,
+    // round post r = 3 at (10, 5) + cone r = 3.5 -> 1.5 at (30, 5), under WallFoot::Stop.
+    // Must take off 133.4560 mm^3 (never cutting under the cone).
+    let plate_posts = under(Proofs::Prove, |cx| {
+        let plate = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(20.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let post_frame = Frame::from_axes(Point3::new(10.0, 5.0, 10.0), Vec3::X, Vec3::Z).unwrap();
+        let post = cylinder(&post_frame, Length::from_mm(3.0), Length::from_mm(6.0), cx)
+            .unwrap()
+            .body;
+        let with_post = boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body;
+        let cone_frame = Frame::from_axes(Point3::new(30.0, 5.0, 10.0), Vec3::X, Vec3::Z).unwrap();
+        let cone = scx_make::cone(
+            &cone_frame,
+            [Length::from_mm(3.5), Length::from_mm(1.5)],
+            Length::from_mm(8.0),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&with_post, &cone, BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let front_top = edge_near(&plate_posts, Point3::new(20.0, 0.0, 10.0), 0.2);
+    let asks = vec![BlendAsk {
+        edges: vec![front_top],
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    }];
+    let res = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &plate_posts,
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&res.done.body, "review_repro4_axis_post_and_cone");
+    let removed = body_volume(&plate_posts) - body_volume(&res.done.body);
+    assert!(
+        (removed - 133.4560).abs() < 1.0e-3,
+        "plate with round post + cone removed volume mismatch: got {removed:.4}, expected 133.4560"
+    );
+
+    // PR #4064 review Repro 4b (rotated along (0.8, 0.6)): verify square post, cone, and sphere
+    // on the rotated plate under WallFoot::Stop are NEVER silently cut under.
+    let rot_x = Vec3::new(0.8, 0.6, 0.0);
+    let rot_y = Vec3::new(-0.6, 0.8, 0.0);
+    let rot_frame = Frame::from_axes(Point3::ORIGIN, rot_x, Vec3::Z).unwrap();
+    let full_unclipped_loss = 40.0 * (1.0 - PI / 4.0) * 16.0;
+
+    let make_rot_plate = |cx: &mut Cx<'_>| {
+        block(
+            &rot_frame,
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(20.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    };
+    let pt_rot =
+        |lx: f64, ly: f64, lz: f64| Point3::ORIGIN + rot_x * lx + rot_y * ly + Vec3::Z * lz;
+
+    // 4b-i: Rotated square post.
+    let rot_sq = under(Proofs::Prove, |cx| {
+        let p = make_rot_plate(cx);
+        let sf = Frame::from_axes(pt_rot(17.0, 2.0, 10.0), rot_x, Vec3::Z).unwrap();
+        let sq = block(
+            &sf,
+            [
+                Length::from_mm(6.0),
+                Length::from_mm(6.0),
+                Length::from_mm(6.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&p, &sq, BooleanOp::Union, cx).unwrap().body
+    });
+    // 4b-ii: Rotated cone post.
+    let rot_cone = under(Proofs::Prove, |cx| {
+        let p = make_rot_plate(cx);
+        let cf = Frame::from_axes(pt_rot(20.0, 5.0, 10.0), rot_x, Vec3::Z).unwrap();
+        let cn = scx_make::cone(
+            &cf,
+            [Length::from_mm(3.5), Length::from_mm(1.5)],
+            Length::from_mm(6.0),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&p, &cn, BooleanOp::Union, cx).unwrap().body
+    });
+    // 4b-iii: Rotated sphere boss.
+    let rot_sphere = under(Proofs::Prove, |cx| {
+        let p = make_rot_plate(cx);
+        let spf = Frame::from_axes(pt_rot(20.0, 4.5, 11.0), rot_x, Vec3::Z).unwrap();
+        let sp = scx_make::sphere(&spf, Length::from_mm(3.0), cx)
+            .unwrap()
+            .body;
+        boolean(&p, &sp, BooleanOp::Union, cx).unwrap().body
+    });
+
+    for (label, b) in [
+        ("rot_square_post", &rot_sq),
+        ("rot_cone_post", &rot_cone),
+        ("rot_sphere_boss", &rot_sphere),
+    ] {
+        let edge = edge_near(b, pt_rot(20.0, 0.0, 10.0), 0.2);
+        let ask = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(4.0)),
+            section: Section::Circle,
+        }];
+        let out = under(Proofs::Prove, |cx| {
+            blend_tier3(b, &ask, &BlendOptions::default(), SpatialPolicy::Tier3, cx)
+        });
+        if let Ok(done) = out {
+            assert_contract_valid(&done.done.body, label);
+            let loss = body_volume(b) - body_volume(&done.done.body);
+            assert!(
+                loss < full_unclipped_loss - 0.5,
+                "{label}: WallFoot::Stop must never cut under rotated obstacle (loss={loss:.4}, full={full_unclipped_loss:.4})"
+            );
+        }
+    }
+}
+
+#[test]
+fn review_certified_nurbs_hull_proxy_bounds_enclose_surface() {
+    // Extrude an elliptical cylinder (whose side wall is a curved Surface::Nurbs / procedural
+    // surface) and verify `build_tier3_scene`'s certified Bézier hull `FlatProxyTri` bounds
+    // strictly enclose sampled surface points (`min_tri_dist <= chord_margin`).
+    let segs = vec![
+        Segment::Ellipse {
+            centre: Point2::ORIGIN,
+            major: Vec2::new(10.0, 0.0),
+            ratio: 0.4,
+            start: Point2::new(10.0, 0.0),
+            end: Point2::new(-10.0, 0.0),
+            sense: Sense::Forward,
+        },
+        Segment::Ellipse {
+            centre: Point2::ORIGIN,
+            major: Vec2::new(10.0, 0.0),
+            ratio: 0.4,
+            start: Point2::new(-10.0, 0.0),
+            end: Point2::new(10.0, 0.0),
+            sense: Sense::Forward,
+        },
+    ];
+    let reg = Region::new(segs, vec![], Document::default().resolution()).unwrap();
+    let body = under(Proofs::Prove, |cx| {
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(2.0)),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let top_edge = body
+        .edges()
+        .find(|e| e.middle().is_some_and(|m| (m.z - 2.0).abs() < 1.0e-3))
+        .unwrap()
+        .id();
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(
+            &body,
+            &[BlendAsk {
+                edges: vec![top_edge],
+                size: Size::Radius(Length::from_mm(3.0)),
+                section: Section::Circle,
+            }],
+            &CpuSpatialOracle,
+            cx,
+        )
+        .unwrap()
+    });
+    let scene = diag.scene.expect("expected Gear-2 Tier3Scene");
+    assert!(
+        !scene.snapshot.tris.is_empty(),
+        "expected certified proxy triangles for elliptical NURBS/procedural wall"
+    );
+
+    let pt_tri_dist = |p: Point3, a: Point3, b: Point3, c: Point3| -> f64 {
+        let ab = b - a;
+        let ac = c - a;
+        let ap = p - a;
+        let d1 = ab.dot(ap);
+        let d2 = ac.dot(ap);
+        if d1 <= 0.0 && d2 <= 0.0 {
+            return (p - a).length();
+        }
+        let bp = p - b;
+        let d3 = ab.dot(bp);
+        let d4 = ac.dot(bp);
+        if d3 >= 0.0 && d4 <= d3 {
+            return (p - b).length();
+        }
+        let vc = d1 * d4 - d3 * d2;
+        if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            let v = d1 / (d1 - d3);
+            return (p - (a + ab * v)).length();
+        }
+        let cp = p - c;
+        let d5 = ab.dot(cp);
+        let d6 = ac.dot(cp);
+        if d6 >= 0.0 && d5 <= d6 {
+            return (p - c).length();
+        }
+        let vb = d5 * d2 - d1 * d6;
+        if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            let w = d2 / (d2 - d6);
+            return (p - (a + ac * w)).length();
+        }
+        let va = d3 * d6 - d5 * d4;
+        if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+            return (p - (b + (c - b) * w)).length();
+        }
+        let denom = va + vb + vc;
+        if denom.abs() <= 1.0e-18 {
+            return (p - a).length().min((p - b).length()).min((p - c).length());
+        }
+        let v = vb / denom;
+        let w = vc / denom;
+        (p - (a + ab * v + ac * w)).length()
+    };
+
+    // For every face represented by proxy triangles, verify sampled surface points lie inside
+    // the certified `chord_margin` envelope of its triangles.
+    let mut checked_faces = 0_usize;
+    for (site_idx, entity) in scene.site_entities.iter().enumerate() {
+        let scx_blend::tier3::SiteEntity::Face(fid) = *entity else {
+            continue;
+        };
+        let site_id = u32::try_from(site_idx).unwrap();
+        let face_tris: Vec<_> = scene
+            .snapshot
+            .tris
+            .iter()
+            .filter(|t| t.site_id == site_id)
+            .collect();
+        if face_tris.is_empty() {
+            continue;
+        }
+        checked_faces += 1;
+        let face = body.face(fid).unwrap();
+        let uv_box = face.uv_box().unwrap();
+        let u0 = uv_box.min().x;
+        let u1 = uv_box.max().x;
+        let v0 = uv_box.min().y;
+        let v1 = uv_box.max().y;
+        for iu in 0..=6 {
+            for iv in 0..=6 {
+                let u = u0 + (u1 - u0) * (f64::from(iu) / 6.0);
+                let v = v0 + (v1 - v0) * (f64::from(iv) / 6.0);
+                let p = face.surface().point(Point2::new(u, v));
+                let enclosed = face_tris.iter().any(|t| {
+                    let a = Point3::new(f64::from(t.v0[0]), f64::from(t.v0[1]), f64::from(t.v0[2]));
+                    let b = Point3::new(f64::from(t.v1[0]), f64::from(t.v1[1]), f64::from(t.v1[2]));
+                    let c = Point3::new(f64::from(t.v2[0]), f64::from(t.v2[1]), f64::from(t.v2[2]));
+                    pt_tri_dist(p, a, b, c) <= f64::from(t.chord_margin) + 1.0e-5
+                });
+                assert!(
+                    enclosed,
+                    "sampled point {p:?} on face {fid:?} exceeded certified proxy hull margin"
+                );
+            }
+        }
+    }
+    assert!(
+        checked_faces > 0,
+        "expected at least one NURBS face checked"
+    );
 }

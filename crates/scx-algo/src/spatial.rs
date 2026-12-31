@@ -10,17 +10,12 @@
 //! CPU `f64` output.
 
 pub mod bvh;
-pub mod gpu_contract;
 pub mod oracle;
 pub mod types;
 
 pub use bvh::{
     accumulate_proxy_bvh_distances, box_to_box_min_distance, build_flat_bvh,
     cell_overlaps_inflated_box, cell_to_analytic_distance,
-};
-pub use gpu_contract::{
-    BROADPHASE_WGSL, BROADPHASE_WORKGROUP_SIZE_X, GPU_BUFFER_SPECS, GpuBufferLayoutSpec,
-    GpuQueryUniforms, GpuStorageBuffers,
 };
 pub use oracle::{
     CpuSpatialOracle, OracleQuery, ParallelWavefrontOracle, SpatialError, SpatialSiteOracle,
@@ -516,73 +511,6 @@ mod tests {
                 .unwrap();
             assert_eq!(got, cpu, "ParallelWavefrontOracle(threads={t}) diverged");
             assert_eq!(b_par.remaining(), b_cpu.remaining());
-        }
-    }
-
-    #[test]
-    fn gpu_storage_buffers_pack_matches_wgsl_std430_contract() {
-        let (p0, m0) = plane_site(
-            0,
-            10,
-            [0.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0],
-            SiteRole::PrimarySupport,
-            2.0,
-            0,
-        );
-        let tri = FlatProxyTri {
-            v0: [0.0, 0.0, 0.0],
-            site_id: 0,
-            v1: [2.0, 0.0, 0.0],
-            entity_raw: 10,
-            v2: [0.0, 2.0, 0.0],
-            chord_margin: 1.0e-3,
-        };
-        let mut tris = vec![tri];
-        let nodes = build_flat_bvh(&mut tris);
-        let snapshot = SpatialBandSnapshot {
-            root_min: [-2.0, -2.0, -2.0],
-            root_size: 8.0,
-            max_r_eff: 2.0,
-            nodes,
-            tris,
-            primitives: vec![p0],
-            sites: vec![m0],
-            active_band_boxes: vec![[-1.0, -1.0, -1.0, 3.0, 3.0, 3.0]],
-        };
-        let cells = OctreeCellKey::new(0, 0).children();
-        let query = OracleQuery::default();
-        let packed = GpuStorageBuffers::pack(&snapshot, &cells, &query, 4096);
-
-        assert_eq!(packed.uniforms.len(), GPU_BUFFER_SPECS[0].stride_bytes);
-        assert_eq!(
-            packed.bvh_nodes.len(),
-            snapshot.nodes.len() * GPU_BUFFER_SPECS[1].stride_bytes
-        );
-        assert_eq!(
-            packed.analytic_sites.len(),
-            snapshot.primitives.len() * GPU_BUFFER_SPECS[2].stride_bytes
-        );
-        assert_eq!(
-            packed.proxy_tris.len(),
-            snapshot.tris.len() * GPU_BUFFER_SPECS[3].stride_bytes
-        );
-        assert_eq!(
-            packed.site_meta.len(),
-            snapshot.sites.len() * GPU_BUFFER_SPECS[4].stride_bytes
-        );
-        assert_eq!(
-            packed.active_cells.len(),
-            cells.len() * GPU_BUFFER_SPECS[5].stride_bytes
-        );
-        assert_eq!(packed.dispatch_workgroups_x, 1);
-        assert!(BROADPHASE_WGSL.contains("@compute @workgroup_size(64)"));
-        for spec in GPU_BUFFER_SPECS {
-            assert!(
-                BROADPHASE_WGSL.contains(spec.wgsl_struct),
-                "WGSL missing struct {}",
-                spec.wgsl_struct
-            );
         }
     }
 }

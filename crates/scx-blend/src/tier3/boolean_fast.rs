@@ -41,10 +41,16 @@ pub(crate) fn boolean_with_facts(
     hint_a_faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<NoItems>>, InsertError> {
-    let facts = collect_verified_facts(a, b, hint_a_faces);
+    let mut budget = cx.budget();
+    let facts = collect_verified_facts(a, b, hint_a_faces, &mut budget, cx.stop)?;
+    let fact_work = budget.used();
+    cx.scratch.note_charged(fact_work);
     if !facts.facts().is_empty() {
         match boolean_given(a, b, op, &facts, cx) {
-            Ok(done) => return Ok(Some(done)),
+            Ok(mut done) => {
+                done.report.work = done.report.work.saturating_add(fact_work);
+                return Ok(Some(done));
+            }
             Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
                 return Err(InsertError::Exhausted(Exhausted {
                     limit: cx.settings.budget().limit(),
@@ -64,7 +70,10 @@ pub(crate) fn boolean_with_facts(
     }
 
     match boolean(a, b, op, cx) {
-        Ok(done) => Ok(Some(done)),
+        Ok(mut done) => {
+            done.report.work = done.report.work.saturating_add(fact_work);
+            Ok(Some(done))
+        }
         Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
             Err(InsertError::Exhausted(Exhausted {
                 limit: cx.settings.budget().limit(),
@@ -79,18 +88,26 @@ pub(crate) fn boolean_with_facts(
 /// overlap with strictly positive 2D area on their bounding boxes, plus straight/circular edges
 /// of `b` lying strictly on planar faces of `a` (such as analytic cylinder/torus tangent rails)
 /// that are not already implied by an emitted [`Fact::FaceOnFace`].
-fn collect_verified_facts(a: &Brep, b: &Brep, hint_a_faces: &[FaceId]) -> Incidences {
+fn collect_verified_facts(
+    a: &Brep,
+    b: &Brep,
+    hint_a_faces: &[FaceId],
+    budget: &mut scx_num::budget::Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Incidences, InsertError> {
     let res = a.resolution().zone().mm().max(b.resolution().zone().mm());
     let plane_tol = res * 0.05;
     let area_min = res * 8.0;
 
     let Some(b_box) = b.bounding_box() else {
-        return Incidences::NONE;
+        return Ok(Incidences::NONE);
     };
 
     // Collect planar faces of `b` with their plane equations and AABBs.
     let mut b_planes = Vec::new();
     for fb in b.faces() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         if let Surface::Plane(pb) = fb.surface()
             && let Some(bb) = fb.bounding_box()
         {
@@ -122,6 +139,8 @@ fn collect_verified_facts(a: &Brep, b: &Brep, hint_a_faces: &[FaceId]) -> Incide
     let mut face_on_face_pairs: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
 
     for fa_id in a_ids {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         let Some(fa) = a.face(fa_id) else {
             continue;
         };
@@ -138,6 +157,8 @@ fn collect_verified_facts(a: &Brep, b: &Brep, hint_a_faces: &[FaceId]) -> Incide
         a_planes.push((fa_id, oa, na, amin, amax));
 
         for &(fb_id, ob, nb, bmin, bmax) in &b_planes {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
             if na.dot(nb).abs() < 1.0 - 1.0e-10 {
                 continue;
             }
@@ -163,6 +184,8 @@ fn collect_verified_facts(a: &Brep, b: &Brep, hint_a_faces: &[FaceId]) -> Incide
     // planar face of operand 0 (`a`), skipping edges already implied by an emitted `FaceOnFace`.
     let op_b = Operand::from_raw(1);
     for eb in b.edges() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         let eb_id: EdgeId = eb.id();
         let Some(eb_box) = eb.bounding_box() else {
             continue;
@@ -172,6 +195,8 @@ fn collect_verified_facts(a: &Brep, b: &Brep, hint_a_faces: &[FaceId]) -> Incide
         let incident_b_faces: Vec<FaceId> = eb.fins().map(|f| f.face).collect();
 
         for &(fa_id, oa, na, amin, amax) in &a_planes {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
             // Skip if an incident face of `eb` already has `FaceOnFace` with `fa_id`.
             if incident_b_faces
                 .iter()
@@ -218,5 +243,5 @@ fn collect_verified_facts(a: &Brep, b: &Brep, hint_a_faces: &[FaceId]) -> Incide
         }
     }
 
-    facts.into_iter().collect()
+    Ok(facts.into_iter().collect())
 }

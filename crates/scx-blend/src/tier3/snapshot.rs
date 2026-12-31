@@ -23,7 +23,7 @@ use scx_algo::spatial::{
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::{
-    budget::Stop,
+    budget::{Budget, Stop},
     extent3d::Extent3d,
     fmath,
     vector2d::Point2,
@@ -98,10 +98,12 @@ pub struct Tier3Scene {
 ///
 /// # Errors
 ///
-/// Returns [`InsertError::Stopped`] if `stop` is triggered during snapshot construction.
+/// Returns [`InsertError::Exhausted`] if `budget` is exceeded or [`InsertError::Stopped`] if
+/// `stop` is triggered during snapshot construction.
 pub fn build_tier3_scene(
     body: &Brep,
     selected_edges: &[SelectedEdgeInfo],
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Tier3Scene, InsertError> {
     let selected_set: BTreeSet<EdgeId> = selected_edges.iter().map(|e| e.edge).collect();
@@ -120,6 +122,7 @@ pub fn build_tier3_scene(
 
     for info in selected_edges {
         stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         if let Some(e_view) = body.edge(info.edge) {
             for v in e_view.ends() {
                 *vert_valence.entry(v).or_insert(0) += 1;
@@ -178,6 +181,8 @@ pub fn build_tier3_scene(
             });
 
             while let Some((cur_face, depth)) = queue.pop_front() {
+                stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
                 let Some(f_view) = body.face(cur_face) else {
                     continue;
                 };
@@ -258,6 +263,8 @@ pub fn build_tier3_scene(
         && let Some(band_ext) = Extent3d::from_corners(lo_pt, hi_pt)
     {
         for f in body.faces_meeting(band_ext) {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
             let fid = f.id();
             if primary_face_set.contains(&fid) || continuation_faces.contains_key(&fid) {
                 continue;
@@ -290,6 +297,8 @@ pub fn build_tier3_scene(
 
     // 4a. Primary support faces.
     for (&fid, &(group_id, info)) in &primary_info {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         let flags = if info.is_convex { 0 } else { SITE_FLAG_CONCAVE };
         add_face_site(
             body,
@@ -311,6 +320,8 @@ pub fn build_tier3_scene(
 
     // 4b. Smooth G1 continuation faces.
     for (&fid, &(group_id, info)) in &continuation_faces {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         if face_sites.contains_key(&fid) {
             continue;
         }
@@ -335,6 +346,8 @@ pub fn build_tier3_scene(
 
     // 4c. Sharp 1D hold-line barrier edges.
     for (&eid, &info) in &hold_line_edges {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         let flags = SITE_FLAG_EDGE_1D | if info.is_convex { 0 } else { SITE_FLAG_CONCAVE };
         add_edge_site(
             body,
@@ -352,6 +365,8 @@ pub fn build_tier3_scene(
 
     // 4d. Exempt end faces (stored with ExemptEndFace role so oracle ignores them for gouging).
     for &fid in &exempt_end_faces {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         if face_sites.contains_key(&fid) {
             continue;
         }
@@ -376,6 +391,8 @@ pub fn build_tier3_scene(
     // 4e. Foreign obstacle faces.
     let foreign_vec: Vec<FaceId> = foreign_obstacles.into_iter().collect();
     for &fid in &foreign_vec {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         if face_sites.contains_key(&fid) {
             continue;
         }
@@ -530,15 +547,16 @@ fn add_face_site(
             let half = co.half_angle().abs();
             let sin_a = fmath::sin(half);
             let cos_a = fmath::cos(half);
-            // Compute apex position along the cone axis: radius(v) = r0 + tan(half_angle) * v = 0.
-            let slope = co.slope();
+            // Compute apex position along the frame's z axis:
+            // radius(h) = r0 + slope_along_z * h = 0 (handles mirrored sense cleanly).
+            let slope = co.slope_along_z();
             let v_apex = if slope.abs() > 1.0e-12 {
                 -co.radius().mm() / slope
             } else {
                 0.0
             };
             let apex = f.origin() + ax * v_apex;
-            let dir = if co.half_angle() >= 0.0 {
+            let dir = if slope >= 0.0 {
                 ax
             } else {
                 Vec3::new(-ax.x, -ax.y, -ax.z)
@@ -786,8 +804,15 @@ fn add_edge_site(
     edge_sites.insert(eid, site_id);
 }
 
-/// Build a deterministic chord-bounded proxy triangle grid for a `Surface::Nurbs` or
-/// `Surface::Procedural` face (`ADR-01`), returning the maximum chord inflation `delta`.
+/// Build deterministic proxy triangles with mathematically certified deviation bounds for a
+/// `Surface::Nurbs` or `Surface::Procedural` face (`ADR-01`), returning the maximum certified
+/// inflation `delta`.
+///
+/// For `Surface::Nurbs` and `Definition::Blend` procedural nets, iterates the exact cached
+/// Bézier control-net convex hulls ([`scx_nurbs_surface::NurbsSurface::visit_hulls_over`]).
+/// Because Euclidean distance `x -> dist(x, Δ)` to a single convex triangle `Δ` is convex, its
+/// supremum over each certified patch enclosure `hull.bbox()` is attained at the 8 corners of
+/// `hull.bbox()` — guaranteeing zero false-negative pruning without heuristic multipliers.
 fn tessellate_surface_proxy(
     face: scx_brep::Face<'_>,
     site_id: u32,
@@ -797,83 +822,195 @@ fn tessellate_surface_proxy(
     let Some(uv_box) = face.uv_box() else {
         return 0.0;
     };
-    let u0 = uv_box.min().x;
-    let u1 = uv_box.max().x;
-    let v0 = uv_box.min().y;
-    let v1 = uv_box.max().y;
+    let u_lo = uv_box.min().x;
+    let u_hi = uv_box.max().x;
+    let v_lo = uv_box.min().y;
+    let v_hi = uv_box.max().y;
     let surf = face.surface();
 
-    let n = PROXY_GRID_N;
-    let nf = f64::from(u32::try_from(n).unwrap_or(1));
-    let stride = n + 1;
-    let mut grid: Vec<Point3> = Vec::with_capacity(stride * stride);
+    let mut max_delta = 0.0_f64;
+    let start_len = out.len();
 
-    for iv in 0..=n {
-        let fv = f64::from(u32::try_from(iv).unwrap_or(0)) / nf;
-        let v = v0 + fv * (v1 - v0);
-        for iu in 0..=n {
-            let fu = f64::from(u32::try_from(iu).unwrap_or(0)) / nf;
-            let u = u0 + fu * (u1 - u0);
-            grid.push(surf.point(Point2::new(u, v)));
+    // Prefer exact cached Bézier patch hulls for NURBS and BlendNet procedural surfaces.
+    let nurbs_with_pad: Option<(&scx_nurbs_surface::NurbsSurface<3>, f64)> = match surf {
+        Surface::Nurbs(n) => Some((n.as_ref(), 0.0)),
+        Surface::Procedural(p) => match p.definition() {
+            scx_surface::Definition::Blend(b) => Some((b.base().hermite(), b.base().tolerance())),
+            _ => None,
+        },
+        _ => None,
+    };
+
+    if let Some((nurbs, extra_pad)) = nurbs_with_pad {
+        let mut patch_count = 0_usize;
+        let max_patches = PROXY_GRID_N * PROXY_GRID_N * 4;
+        let ok = nurbs.visit_hulls_over(&uv_box, |hull| {
+            patch_count += 1;
+            if patch_count > max_patches {
+                return None;
+            }
+            let bbox = hull.bbox()?;
+            let huv = hull.uv();
+            let pu0 = huv.min().x.clamp(u_lo, u_hi);
+            let pu1 = huv.max().x.clamp(u_lo, u_hi);
+            let pv0 = huv.min().y.clamp(v_lo, v_hi);
+            let pv1 = huv.max().y.clamp(v_lo, v_hi);
+            let p00 = surf.point(Point2::new(pu0, pv0));
+            let p10 = surf.point(Point2::new(pu1, pv0));
+            let p11 = surf.point(Point2::new(pu1, pv1));
+            let p01 = surf.point(Point2::new(pu0, pv1));
+            let d = emit_certified_box_quad(
+                out, site_id, entity_raw, p00, p10, p11, p01, bbox, extra_pad,
+            );
+            max_delta = max_delta.max(d);
+            Some(())
+        });
+        if ok.is_some() && out.len() > start_len {
+            return max_delta;
         }
+        // If the surface had too many patches or an unboxed patch, fall back to a single
+        // certified face-level AABB enclosure below (clearing partial patches first).
+        out.truncate(start_len);
+        max_delta = 0.0;
     }
 
-    let mut max_delta = 0.0_f64;
-    for iv in 0..n {
-        let fv_mid = (f64::from(u32::try_from(iv).unwrap_or(0)) + 0.5) / nf;
-        let vm = v0 + fv_mid * (v1 - v0);
-        for iu in 0..n {
-            let fu_mid = (f64::from(u32::try_from(iu).unwrap_or(0)) + 0.5) / nf;
-            let um = u0 + fu_mid * (u1 - u0);
-
-            let i00 = iv * stride + iu;
-            let i10 = i00 + 1;
-            let i01 = (iv + 1) * stride + iu;
-            let i11 = i01 + 1;
-            let (Some(&p00), Some(&p10), Some(&p01), Some(&p11)) =
-                (grid.get(i00), grid.get(i10), grid.get(i01), grid.get(i11))
-            else {
-                continue;
-            };
-            let pm = surf.point(Point2::new(um, vm));
-            let lin_mid = Point3::new(
-                0.25 * (p00.x + p10.x + p01.x + p11.x),
-                0.25 * (p00.y + p10.y + p01.y + p11.y),
-                0.25 * (p00.z + p10.z + p01.z + p11.z),
-            );
-            let scale = pm.x.abs().max(pm.y.abs()).max(pm.z.abs()).max(1.0);
-            // Conservative 2.5x midpoint deviation + f32 ULP slack (ADR-01).
-            let delta = (pm - lin_mid).length() * 2.5 + f32_ulp_margin(scale);
-            if delta > max_delta {
-                max_delta = delta;
-            }
-            let margin_f32 = f64_to_f32_up(delta);
-            let to_arr = |p: Point3| {
-                [
-                    f64_to_f32_down(p.x),
-                    f64_to_f32_down(p.y),
-                    f64_to_f32_down(p.z),
-                ]
-            };
-            out.push(FlatProxyTri {
-                v0: to_arr(p00),
-                site_id,
-                v1: to_arr(p10),
-                entity_raw,
-                v2: to_arr(p11),
-                chord_margin: margin_f32,
-            });
-            out.push(FlatProxyTri {
-                v0: to_arr(p00),
-                site_id,
-                v1: to_arr(p11),
-                entity_raw,
-                v2: to_arr(p01),
-                chord_margin: margin_f32,
-            });
-        }
+    // Certified face-level AABB enclosure fallback (guaranteed conservative for any procedural
+    // or very dense NURBS surface).
+    if let Some(bbox) = face.bounding_box() {
+        let bmin = bbox.min();
+        let bmax = bbox.max();
+        let p00 = Point3::new(bmin.x, bmin.y, bmin.z);
+        let p10 = Point3::new(bmax.x, bmin.y, bmin.z);
+        let p11 = Point3::new(bmax.x, bmax.y, bmax.z);
+        let p01 = Point3::new(bmin.x, bmax.y, bmax.z);
+        max_delta =
+            emit_certified_box_quad(out, site_id, entity_raw, p00, p10, p11, p01, bbox, 0.0);
     }
     max_delta
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_certified_box_quad(
+    out: &mut Vec<FlatProxyTri>,
+    site_id: u32,
+    entity_raw: u32,
+    p00: Point3,
+    p10: Point3,
+    p11: Point3,
+    p01: Point3,
+    bbox: Extent3d,
+    extra_pad: f64,
+) -> f64 {
+    let bmin = bbox.min();
+    let bmax = bbox.max();
+    let corners = [
+        Point3::new(bmin.x, bmin.y, bmin.z),
+        Point3::new(bmax.x, bmin.y, bmin.z),
+        Point3::new(bmin.x, bmax.y, bmin.z),
+        Point3::new(bmax.x, bmax.y, bmin.z),
+        Point3::new(bmin.x, bmin.y, bmax.z),
+        Point3::new(bmax.x, bmin.y, bmax.z),
+        Point3::new(bmin.x, bmax.y, bmax.z),
+        Point3::new(bmax.x, bmax.y, bmax.z),
+    ];
+    let scale = bmin
+        .x
+        .abs()
+        .max(bmin.y.abs())
+        .max(bmin.z.abs())
+        .max(bmax.x.abs())
+        .max(bmax.y.abs())
+        .max(bmax.z.abs())
+        .max(1.0);
+    let ulp = f32_ulp_margin(scale);
+    let to_arr = |p: Point3| {
+        [
+            f64_to_f32_down(p.x),
+            f64_to_f32_down(p.y),
+            f64_to_f32_down(p.z),
+        ]
+    };
+
+    let d_tri0 = corners
+        .iter()
+        .map(|&c| point_to_triangle_distance(c, p00, p10, p11))
+        .fold(0.0_f64, f64::max)
+        + extra_pad
+        + ulp;
+    let d_tri1 = corners
+        .iter()
+        .map(|&c| point_to_triangle_distance(c, p00, p11, p01))
+        .fold(0.0_f64, f64::max)
+        + extra_pad
+        + ulp;
+
+    out.push(FlatProxyTri {
+        v0: to_arr(p00),
+        site_id,
+        v1: to_arr(p10),
+        entity_raw,
+        v2: to_arr(p11),
+        chord_margin: f64_to_f32_up(d_tri0),
+    });
+    out.push(FlatProxyTri {
+        v0: to_arr(p00),
+        site_id,
+        v1: to_arr(p11),
+        entity_raw,
+        v2: to_arr(p01),
+        chord_margin: f64_to_f32_up(d_tri1),
+    });
+    d_tri0.max(d_tri1)
+}
+
+/// Exact Euclidean distance from point `p` to closed triangle `(a, b, c)`.
+fn point_to_triangle_distance(p: Point3, a: Point3, b: Point3, c: Point3) -> f64 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (p - a).length();
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return (p - b).length();
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        let q = a + ab * v;
+        return (p - q).length();
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return (p - c).length();
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        let q = a + ac * w;
+        return (p - q).length();
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let q = b + (c - b) * w;
+        return (p - q).length();
+    }
+    let denom = va + vb + vc;
+    if denom.abs() <= 1.0e-18 {
+        return (p - a).length().min((p - b).length()).min((p - c).length());
+    }
+    let v = vb / denom;
+    let w = vc / denom;
+    let q = a + ab * v + ac * w;
+    (p - q).length()
 }
 
 fn expand_minmax(lo: &mut [f64; 3], hi: &mut [f64; 3], a: Point3, b: Point3) {

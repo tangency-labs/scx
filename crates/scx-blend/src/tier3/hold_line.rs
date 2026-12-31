@@ -1543,7 +1543,12 @@ pub(crate) fn loft_station_arc(
     } else {
         3.min(sections.len().saturating_sub(1)).max(1)
     };
-    match loft_capped(&sections, degree, cx) {
+    match loft_capped(
+        &sections,
+        degree,
+        scx_make::loft::LoftRules::for_new_loft(),
+        cx,
+    ) {
         Ok(made) => Ok(Some((made.body, false))),
         Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
             Err(InsertError::Exhausted(Exhausted {
@@ -1695,7 +1700,14 @@ pub(crate) fn can_extrapolate_past_end(
             }
         }
     }
-    let target_v = if at_start { v_start } else { v_end };
+    let p_s = body.vertex(v_start).map(scx_brep::Vertex::point);
+    let p_e = body.vertex(v_end).map(scx_brep::Vertex::point);
+    let target_v = match (p_s, p_e) {
+        (Some(ps), Some(pe)) if ps.distance(v_pt) <= pe.distance(v_pt) => v_start,
+        (Some(_), Some(_)) => v_end,
+        _ if at_start => v_start,
+        _ => v_end,
+    };
     for f in body.faces() {
         let fid = f.id();
         if fid == faces[0] || fid == faces[1] {
@@ -1741,14 +1753,26 @@ pub(crate) fn slanted_end_plane(
     if v_start == v_end {
         return None;
     }
-    let ez = line.direction();
+    let dir = line.direction();
+    let dir_len = dir.length();
+    if !dir_len.is_finite() || dir_len <= 1.0e-12 {
+        return None;
+    }
+    let ez = Vec3::new(dir.x / dir_len, dir.y / dir_len, dir.z / dir_len);
     let v_pt = line.point(if at_start {
         interval.min()
     } else {
         interval.max()
     });
     let mid_pt = line.point(interval.mid());
-    let target_v = if at_start { v_start } else { v_end };
+    let p_s = body.vertex(v_start).map(scx_brep::Vertex::point);
+    let p_e = body.vertex(v_end).map(scx_brep::Vertex::point);
+    let target_v = match (p_s, p_e) {
+        (Some(ps), Some(pe)) if ps.distance(v_pt) <= pe.distance(v_pt) => v_start,
+        (Some(_), Some(_)) => v_end,
+        _ if at_start => v_start,
+        _ => v_end,
+    };
 
     let mut found: Option<Vec3> = None;
     for f in body.faces() {
@@ -2202,6 +2226,7 @@ fn collect_edge_roll_made_faces(
             chain: 0,
             ask: event.ask_index,
             blend,
+            wedge: None,
         });
     }
     out

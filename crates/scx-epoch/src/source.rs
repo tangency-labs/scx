@@ -84,6 +84,7 @@ pub const OUTSIDE: &[&str] = &[
     "scx-field-eval",
     "scx-field-mesh",
     "scx-field-gpu",
+    "scx-spatial-gpu",
     "scx-hybrid",
 ];
 

@@ -297,6 +297,7 @@ pub fn build_colliding_rib_network(
                         chain: template.chain(),
                         ask: template.ask(),
                         blend: template.blend().clone(),
+                        wedge: template.wedge,
                     });
                 }
             }
@@ -562,10 +563,99 @@ pub fn build_low_step_pairs(
         )));
     }
 
+    let mut made: Vec<MadeFace> = Vec::new();
+    if let Ok(rail_line) =
+        scx_curve::Line2::new(Point2::ORIGIN, scx_num::vector2d::Vec2::new(1.0, 0.0))
+    {
+        for ev in events {
+            if !handled.contains(&ev.top_edge) {
+                continue;
+            }
+            let Some(top_ask) = asks.get(ev.top_ask) else {
+                continue;
+            };
+            let Some(foot_ask) = asks.get(ev.foot_ask) else {
+                continue;
+            };
+            let top_r = match top_ask.size {
+                Size::Radius(l) => l.mm(),
+                _ => continue,
+            };
+            let foot_r = match foot_ask.size {
+                Size::Radius(l) => l.mm(),
+                _ => continue,
+            };
+            for &(fid, _) in &final_changes.faces.created {
+                let Some(face) = current_body.face(fid) else {
+                    continue;
+                };
+                let rad = match face.surface() {
+                    Surface::Cylinder(c) => c.radius().mm(),
+                    Surface::Torus(t) => t.minor().mm(),
+                    _ => continue,
+                };
+                let (edge, ask_idx, r_use, is_top) = if (rad - top_r).abs() <= (rad - foot_r).abs()
+                {
+                    (ev.top_edge, ev.top_ask, top_r, true)
+                } else {
+                    (ev.foot_edge, ev.foot_ask, foot_r, false)
+                };
+                if (rad - r_use).abs() > 1.0e-3 {
+                    continue;
+                }
+                if made.iter().any(|m| m.face == fid) {
+                    continue;
+                }
+                let Some(pair) = body.edge_face_pair(edge) else {
+                    continue;
+                };
+                let (Some(f0), Some(f1), Some(ev_b)) =
+                    (body.face(pair[0]), body.face(pair[1]), body.edge(edge))
+                else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve, .. } = ev_b.shape() else {
+                    continue;
+                };
+                let side = if is_top {
+                    scx_surface::blend::Side::Back
+                } else {
+                    scx_surface::blend::Side::Front
+                };
+                let sup0 = scx_surface::blend::Support::new(
+                    std::sync::Arc::new(f0.surface().clone()),
+                    side,
+                    scx_curve::Curve2::Line(rail_line),
+                );
+                let sup1 = scx_surface::blend::Support::new(
+                    std::sync::Arc::new(f1.surface().clone()),
+                    side,
+                    scx_curve::Curve2::Line(rail_line),
+                );
+                let Ok(blend_def) = scx_surface::blend::Blend::new(
+                    [sup0, sup1],
+                    curve.clone(),
+                    scx_surface::blend::Size::Constant(Length::from_mm(r_use)),
+                    scx_surface::blend::Section::Circle,
+                ) else {
+                    continue;
+                };
+                made.push(MadeFace {
+                    face: fid,
+                    edge,
+                    chain: 0,
+                    ask: ask_idx,
+                    blend: crate::insert::MadeBlend::Rolled(blend_def),
+                    wedge: None,
+                });
+            }
+        }
+    }
+
     let mut report = base_report;
     canonicalize_warnings(&mut report.warnings);
     let done = Done::new(current_body, final_changes, report);
-    Ok(Some(Blended::new(done, Vec::new(), Vec::new())))
+    Ok(Some(Blended::new(done, made, Vec::new())))
 }
 
 /// Build the `(Above_S, Below_S)` exact analytic extruded or revolved S-curve tool solids for a

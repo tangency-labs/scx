@@ -163,6 +163,17 @@ pub fn build_foreign_obstruction_blend(
             }
         }
 
+        // If an endpoint of this open blend edge sits directly on a non-planar/curved opening
+        // wall (e.g. a single picked span of an edge parted by a hole in `step_edge_pocket` /
+        // `one_piece_past_opening`), or meets a slanted planar end face that requires exact
+        // slanted-plane end trimming, decline rather than emitting an unclipped square cap.
+        if endpoint_meets_non_planar_face(body, edge_id, faces)
+            || super::hold_line::slanted_end_plane(body, edge_id, faces, true).is_some()
+            || super::hold_line::slanted_end_plane(body, edge_id, faces, false).is_some()
+        {
+            return Ok(None);
+        }
+
         let stations = build_rolling_ball_stations(body, ask, info);
         if !matches!(ask.size, Size::Chamfer(_)) && stations.len() < 2 {
             return Ok(None);
@@ -206,8 +217,10 @@ pub fn build_foreign_obstruction_blend(
                         build_obstacle_keep_volume(body, info, obs_fid, is_convex, cx)?
                     }
                 };
+                // Never silently skip an obstacle whose keep volume could not be built — decline
+                // cleanly so a blend under WallFoot::Stop never cuts under a boss/cone/sphere.
                 let Some(keep_prism) = keep_prism else {
-                    continue;
+                    return Ok(None);
                 };
                 let Some(clipped_tool) =
                     clip_tool_by_keep_volume(body, &tool, &keep_prism, obs_fid, is_convex, cx)?
@@ -560,7 +573,12 @@ fn loft_flush_spandrel_tool(
         sections.push(loop_sides);
     }
     let degree = if ext.len() <= 3 { 1 } else { 3 };
-    match loft_capped(&sections, degree, cx) {
+    match loft_capped(
+        &sections,
+        degree,
+        scx_make::loft::LoftRules::for_new_loft(),
+        cx,
+    ) {
         Ok(made) => Ok(Some((made.body, false))),
         Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
             Err(InsertError::Exhausted(Exhausted {
@@ -1432,8 +1450,11 @@ fn build_obstacle_keep_volume(
             }
             let axis_h = Vec3::new(axis_h.x / ah_len, axis_h.y / ah_len, axis_h.z / ah_len);
 
-            let (e_lo, e_hi, _, h_lo, h_hi) =
-                project_box_onto_axes(&obs_box, axis_e, into_obs, axis_h);
+            // Project actual boundary vertices of `obs_face` onto `(axis_e, into_obs, axis_h)`
+            // rather than the world-axis AABB so rotated posts (e.g. along `(0.8, 0.6)`) keep
+            // exact lateral bounds with zero AABB bloat.
+            let (e_lo, e_hi, h_lo, h_hi) =
+                project_face_vertices_onto_axes(obs_face, &obs_box, axis_e, axis_h);
             let (edge_e_lo, edge_e_hi, _, _, _) =
                 project_box_onto_axes(&edge_box, axis_e, into_obs, axis_h);
 
@@ -1529,15 +1550,16 @@ fn build_obstacle_keep_volume(
             let o_h = Vec3::new(orig.x, orig.y, orig.z).dot(axis);
             let slope = cn.slope_along_z();
             let r_at = |z: f64| cn.radius().mm() + z * slope;
+            let eps_r = body.resolution().zone().mm() * 4.0;
+            // Extend downward (into the plate) by `r_pad` and slightly past the top without
+            // needlessly pinching to a singular apex pole when the cone already ends cleanly.
             let mut z0 = h_lo - o_h - r_pad;
-            let mut z1 = h_hi - o_h + r_pad;
-            let eps_r = body.resolution().zone().mm() * 2.0;
-            // Clamp either end cleanly at the cone's apex (`r == 0`) if the extension crosses it.
+            let mut z1 = h_hi - o_h + 0.5_f64.min(r_pad);
             if r_at(z0) <= eps_r && slope > 1.0e-9 {
-                z0 = -cn.radius().mm() / slope;
+                z0 = (-cn.radius().mm() + eps_r * 2.0) / slope;
             }
             if r_at(z1) <= eps_r && slope < -1.0e-9 {
-                z1 = -cn.radius().mm() / slope;
+                z1 = (h_hi - o_h).min((-cn.radius().mm() + eps_r * 2.0) / slope);
             }
             let r0 = r_at(z0).max(0.0);
             let r1 = r_at(z1).max(0.0);
@@ -1597,6 +1619,71 @@ fn build_obstacle_keep_volume(
             Err(_) => Ok(None),
         },
         _ => Ok(None),
+    }
+}
+
+/// Returns `true` when either end vertex of open `edge_id` touches a non-planar face outside
+/// `faces` (such as a cylindrical hole wall parting an edge in `one_piece_past_opening` /
+/// `step_edge_pocket`).
+pub(crate) fn endpoint_meets_non_planar_face(
+    body: &Brep,
+    edge_id: EdgeId,
+    faces: [FaceId; 2],
+) -> bool {
+    let Some(ev) = body.edge(edge_id) else {
+        return false;
+    };
+    let [v0, v1] = ev.ends();
+    if v0 == v1 {
+        return false;
+    }
+    for f in body.faces() {
+        let fid = f.id();
+        if fid == faces[0] || fid == faces[1] {
+            continue;
+        }
+        if matches!(f.surface(), Surface::Plane(_)) {
+            continue;
+        }
+        if f.uses().any(|u| {
+            let [a, b] = u.edge().ends();
+            a == v0 || b == v0 || a == v1 || b == v1
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+fn project_face_vertices_onto_axes(
+    face: scx_brep::Face<'_>,
+    fallback_box: &scx_num::extent3d::Extent3d,
+    axis_e: Vec3,
+    axis_h: Vec3,
+) -> (f64, f64, f64, f64) {
+    let mut e_min = f64::INFINITY;
+    let mut e_max = f64::NEG_INFINITY;
+    let mut h_min = f64::INFINITY;
+    let mut h_max = f64::NEG_INFINITY;
+    for u in face.uses() {
+        if let EdgeShape::Curve { curve, interval } = u.edge().shape() {
+            for t in [interval.min(), interval.mid(), interval.max()] {
+                let p = curve.point(t);
+                let v = Vec3::new(p.x, p.y, p.z);
+                let pe = v.dot(axis_e);
+                let ph = v.dot(axis_h);
+                e_min = e_min.min(pe);
+                e_max = e_max.max(pe);
+                h_min = h_min.min(ph);
+                h_max = h_max.max(ph);
+            }
+        }
+    }
+    if e_min.is_finite() && e_max.is_finite() && h_min.is_finite() && h_max.is_finite() {
+        (e_min, e_max, h_min, h_max)
+    } else {
+        let (x0, x1, _, z0, z1) = project_box_onto_axes(fallback_box, axis_e, Vec3::Z, axis_h);
+        (x0, x1, z0, z1)
     }
 }
 
@@ -1728,6 +1815,7 @@ pub(crate) fn collect_rolled_made_faces(
                 chain: 0,
                 ask: info.ask_index,
                 blend: MadeBlend::Rolled(blend_def.clone()),
+                wedge: None,
             });
         }
     }

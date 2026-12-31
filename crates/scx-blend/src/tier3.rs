@@ -65,17 +65,10 @@ use crate::{BlendAsk, BlendOptions, Blended, InsertError, MadeFace, blend_with};
 /// `scx-blend` pipeline (`D2`, Q4 comparison mode).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SpatialPolicy {
-    /// Two-gear execution (`D2`): run Gear 1; skip Tier 3 when `Gear1Verdict::Clear`;
-    /// escalate to Tier 3 on flagged neighborhoods and fall back to the core blend pipeline
-    /// for standard corners/runs.
+    /// Run the Tier-3 spatial planner (Gear 1 fast path -> Gear 2 `SoA` snapshot, spatial oracle,
+    /// canonical sort barrier, exact `f64` refinement, and Tier-3 geometric handlers).
     #[default]
-    AutoTwoGear,
-    /// Run the Tier-3 spatial planner rules directly on flagged neighborhoods (prioritizing
-    /// Tier-3 Mode B hold-lines, `scx-ssi` colliding-rib ridge merges, multi-sliver
-    /// absorption, foreign-wall stop/cut-under, concave boss/slot builders, and swallowtail
-    /// pruning over legacy planar special cases) so differences between the new planner and
-    /// legacy routes can be measured directly (Q4).
-    Tier3First,
+    Tier3,
     /// Bypass Tier 3 completely (pure legacy `blend_with` baseline for A/B comparison).
     LegacyOnly,
 }
@@ -94,7 +87,7 @@ pub struct Tier3Diagnosis {
 }
 
 /// Blend `asks` on `body` using a caller-supplied [`SpatialSiteOracle`] and default
-/// [`BlendOptions`] under [`SpatialPolicy::AutoTwoGear`] (`D10`).
+/// [`BlendOptions`] under [`SpatialPolicy::Tier3`] (`D10`).
 ///
 /// # Errors
 ///
@@ -110,7 +103,7 @@ pub fn blend_with_oracle(
         body,
         asks,
         &BlendOptions::default(),
-        SpatialPolicy::AutoTwoGear,
+        SpatialPolicy::Tier3,
         oracle,
         cx,
     )
@@ -134,7 +127,7 @@ pub fn blend_with_options_and_oracle(
     if body.resolution() != cx.doc.resolution() {
         return Err(InsertError::OtherDocument);
     }
-    if matches!(policy, SpatialPolicy::LegacyOnly) || asks.is_empty() {
+    if matches!(policy, SpatialPolicy::LegacyOnly) || asks.is_empty() || !opts.wedges.is_empty() {
         return blend_with(body, asks, opts, cx);
     }
 
@@ -158,21 +151,16 @@ pub fn blend_with_options_and_oracle(
         // Fast analytic concave paths (axisymmetric boss feet over split lines/overhanging edges,
         // collinear slot/pocket bridges, and floor hole/bored-pin blends) run directly before
         // building a full Gear-2 BVH snapshot.
-        if matches!(
-            policy,
-            SpatialPolicy::Tier3First | SpatialPolicy::AutoTwoGear
-        ) {
-            if let Some(made) = concave_revolve::try_build_concave_boss_revolve(body, asks, cx)? {
-                return Ok((made, false));
-            }
-            if let Some(made) = concave_revolve::try_build_collinear_slot_bridge(body, asks, cx)? {
-                return Ok((made, false));
-            }
+        if let Some(made) = concave_revolve::try_build_concave_boss_revolve(body, asks, cx)? {
+            return Ok((made, false));
+        }
+        if let Some(made) = concave_revolve::try_build_collinear_slot_bridge(body, asks, cx)? {
+            return Ok((made, false));
         }
 
         // Gear 2: build flat #[repr(C)] SoA snapshot -> oracle -> canonical sort barrier -> exact refinement.
-        let scene = build_tier3_scene(body, &edges, cx.stop)?;
         let mut budget = cx.budget();
+        let scene = build_tier3_scene(body, &edges, &mut budget, cx.stop)?;
         let mut candidates = run_oracle(&scene, oracle, &mut budget, cx.stop)?;
         canonicalize_candidates(&mut candidates);
 
@@ -188,31 +176,10 @@ pub fn blend_with_options_and_oracle(
         let spent = budget.used();
         let res = body.resolution().zone().mm();
 
-        match policy {
-            SpatialPolicy::Tier3First => {
-                let (mut made, already_reported) =
-                    execute_tier3_events(body, asks, opts, &refined, res, true, cx)?;
-                made.done.report.work = made.done.report.work.saturating_add(spent);
-                Ok((made, already_reported))
-            }
-            SpatialPolicy::AutoTwoGear => {
-                // Under AutoTwoGear, execute Tier-3 directly for events where Tier-3 provides
-                // explicit new rules (smooth multi-slivers, colliding ribs, Mode B hold-lines,
-                // swallowtail pruning) or when the core fast path refuses; always annotate
-                // D190 collapsed faces.
-                if let Some(mut made) =
-                    try_execute_tier3_handlers(body, asks, opts, &refined, res, false, cx)?
-                {
-                    made.done.report.work = made.done.report.work.saturating_add(spent);
-                    return Ok((made, false));
-                }
-                let mut base = blend_with(body, asks, opts, cx)?;
-                sliver::annotate_collapsed_faces(&mut base, &refined.collapsed_faces, res);
-                base.done.report.work = base.done.report.work.saturating_add(spent);
-                Ok((base, true))
-            }
-            SpatialPolicy::LegacyOnly => Ok((blend_with(body, asks, opts, cx)?, true)),
-        }
+        let (mut made, already_reported) =
+            execute_tier3_events(body, asks, opts, &refined, res, true, cx)?;
+        made.done.report.work = made.done.report.work.saturating_add(spent);
+        Ok((made, already_reported))
     })
 }
 
@@ -248,8 +215,8 @@ pub fn diagnose_tier3(
         Gear1Verdict::Escalate { edges, flags } => (edges.clone(), flags.clone()),
     };
 
-    let scene = build_tier3_scene(body, &edges, cx.stop)?;
     let mut budget = cx.budget();
+    let scene = build_tier3_scene(body, &edges, &mut budget, cx.stop)?;
     let mut candidates = run_oracle(&scene, oracle, &mut budget, cx.stop)?;
     canonicalize_candidates(&mut candidates);
     let refined = refine_candidates(
@@ -395,7 +362,7 @@ fn try_execute_tier3_handlers(
         }
     }
 
-    // 4. Non-local foreign wall/boss obstruction stop & cut-under handler (Tier3First),
+    // 4. Non-local foreign wall/boss obstruction stop & cut-under handler (Tier3),
     // including disjoint mixed requests (foreign-obstructed edges + clean edges).
     if prefer_tier3_foreign && !refined.foreign_obstructions.is_empty() {
         if let Some(mut made) = foreign::build_foreign_obstruction_blend(
@@ -703,6 +670,7 @@ fn compose_with_remaining_asks(
                     chain: m.chain,
                     ask: orig_ask,
                     blend: m.blend.clone(),
+                    wedge: m.wedge,
                 });
             }
         }

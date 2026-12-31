@@ -72,6 +72,7 @@ scx-field
 scx-field-eval
 scx-field-mesh
 scx-field-gpu
+scx-spatial-gpu
 scx-hybrid
 
 # The feature families: libraries above, none of which may depend on another of them (R2,
@@ -103,6 +104,7 @@ scx-field
 scx-field-eval
 scx-field-mesh
 scx-field-gpu
+scx-spatial-gpu
 scx-profile
 scx-nurbs
 scx-nurbs-surface

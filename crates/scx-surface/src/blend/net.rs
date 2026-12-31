@@ -7747,7 +7747,6 @@ impl BlendNet {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NetError> {
-<<<<<<< HEAD
         self.edited_as(along, budget, stop, false)
     }
 
@@ -7833,13 +7832,10 @@ impl BlendNet {
         stop: &Stop,
         paid: bool,
     ) -> Result<Self, NetError> {
-        let net = self.edited_fine(along, budget, stop, paid)?;
-=======
         if self.blend.hold_line().is_some() {
             return Err(NetError::Refused);
         }
-        let net = self.edited_fine(along, budget, stop)?;
->>>>>>> 38b72cda (tier3: wave 3 — first-class HoldLine Definition::Blend, mixed corners, and contract_since)
+        let net = self.edited_fine(along, budget, stop, paid)?;
         match self.reserve {
             Some(r) => net.coarsened_by(r, Some(&mut Spend::new(budget, stop))),
             None => Ok(net),

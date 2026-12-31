@@ -3657,7 +3657,8 @@ pub(crate) fn blend_with_gear1_clear(
     aabb_isolated: bool,
     cx: &mut Cx<'_>,
 ) -> Result<(Blended, bool), InsertError> {
-    let eligible = opts.end_at.is_empty()
+    let eligible = opts.wedges.is_empty()
+        && opts.end_at.is_empty()
         && !opts.ends.stops()
         && opts.edge_extensions.is_empty()
         && asks.iter().all(|a| {
@@ -3671,9 +3672,10 @@ pub(crate) fn blend_with_gear1_clear(
                 || (matches!(a.size, crate::Size::Chamfer(_))
                     && matches!(a.section, scx_surface::blend::Section::Chord))
         });
-    if !eligible || request_checked(body, asks, opts).is_err() {
+    if !eligible {
         return Ok((blend_with(body, asks, opts, cx)?, true));
     }
+    request_checked(body, asks, opts)?;
     if let Some(refused) =
         crate::too_small::rounds_too_small(body, asks, &mut cx.budget(), cx.stop)?
     {
@@ -3684,14 +3686,9 @@ pub(crate) fn blend_with_gear1_clear(
         spatial_clear: aabb_isolated,
         ..Earlier::default()
     };
-    match blend_clean(body, asks, opts, earlier, cx) {
-        Ok(mut done) => {
-            done.ends = crate::ends::records_as_before(body, asks, &done.made, cx.stop);
-            Ok((done, false))
-        }
-        Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => Err(e),
-        Err(_) => Ok((blend_with(body, asks, opts, cx)?, true)),
-    }
+    let mut done = blend_clean(body, asks, opts, earlier, cx)?;
+    done.ends = crate::ends::records_as_before(body, asks, &done.made, cx.stop);
+    Ok((done, false))
 }
 
 /// [`blend_with`] of asks by no circle.
