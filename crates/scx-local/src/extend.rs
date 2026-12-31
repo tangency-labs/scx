@@ -328,8 +328,9 @@ pub enum ExtendRefusal {
     /// the two extensions would cross there (the pin's `grown`; extend the two at each other,
     /// [`extend_each_other`]).
     CrossesAtCorner(EdgeId),
-    /// A face grown with a side running on free past a corner would cross this face of the
-    /// sheet, or end on it (the pin's `crosses_nothing_now`).
+    /// A face grown with a side running on free past a corner, or with a neighbour cut back at an
+    /// inner corner, would cross this face of the sheet, or end on it (the pin's
+    /// `crosses_nothing_now`).
     CrossesFace(FaceId),
     /// A side lengthened along the edge of a face that does not grow would run to this edge's
     /// far end or past it (SolidCraft's `sewn_along`, "runs past the end").
@@ -573,13 +574,14 @@ fn grow_sheet(
             x.by_kind(&picked, proofs, how)?
         };
         let (made, changes, _) = build(sheet, &plan, cx)?;
-        check_loops(&made, &plan.faces)?;
+        let cut = x.cut_faces()?;
+        check_loops(&made, &plan.faces, &cut)?;
         let free = core::mem::take(&mut x.free);
-        if !free.is_empty() {
+        if !(free.is_empty() && cut.is_empty()) {
             // perf: one face taken alone per face and an intersection per pair, only where a side
             // runs on free past a corner: one the pin's `runs_free` reads (refused before), or the
-            // longer face's at a step (D108).
-            crosses_nothing_now(&made, &free, cx)?;
+            // longer face's at a step (D108), or a neighbour was cut back at an inner corner.
+            crosses_nothing_now(&made, &free, &cut, cx)?;
         }
         (made, changes, plan.faces)
     };
@@ -668,7 +670,7 @@ pub fn mate_sheet_edge(
     let calls = x.work.calls;
     let owed = x.take_owed();
     let (mut made, changes, raised) = build(sheet, &plan, cx)?;
-    check_loops(&made, &plan.faces)?;
+    check_loops(&made, &plan.faces, &BTreeSet::new())?;
     for o in owed {
         cx.scratch.owe(o.owed, o.at);
     }
@@ -693,6 +695,9 @@ struct Grow<'a, 'b> {
     lines: BTreeMap<EdgeId, Curve>,
     /// The neighbours cut back at an inner corner, each with its end there ([`Grow::inner`]).
     cut: BTreeSet<(EdgeId, VertexId)>,
+    /// For a face of a sheet grown alone, its edges another face of the sheet has too: none of
+    /// them is cut back, as the other face would have to follow.
+    joined: BTreeSet<EdgeId>,
     /// Edges moved by their own distance rather than `d`: a plane leg's edge beside a grown
     /// NURBS face, moved through the corner the face's seam runs on to ([`Grow::nurbs`]).
     through: BTreeMap<EdgeId, f64>,
@@ -1061,6 +1066,7 @@ impl<'a, 'b> Grow<'a, 'b> {
             corners: [Point3::ORIGIN; 8],
             lines: BTreeMap::new(),
             cut: BTreeSet::new(),
+            joined: BTreeSet::new(),
             through: BTreeMap::new(),
             mating,
             owed: Vec::new(),
@@ -1964,7 +1970,10 @@ impl Grow<'_, '_> {
                 let (k, out) = self.carried(n, v)?;
                 let on = self.filter(wall_of(e)?)?;
                 // At an inner corner the sheet grows and the neighbour gets shorter.
-                if self.mating.is_none() && self.inner(face, [e, n], v)? {
+                if self.mating.is_none()
+                    && !self.joined.contains(&n)
+                    && self.inner(face, [e, n], v)?
+                {
                     let far = Some(self.other_end(n, v)?);
                     let p = self
                         .back(&k, old, out, &wall, on.as_ref(), far)?
@@ -2303,6 +2312,17 @@ impl Grow<'_, '_> {
         Ok(far.point())
     }
 
+    /// The faces with a neighbour cut back at an inner corner.
+    fn cut_faces(&self) -> Result<BTreeSet<FaceId>, LocalError> {
+        let body = self.work.body;
+        let mut out = BTreeSet::new();
+        for &(n, _) in &self.cut {
+            let edge = body.edge(n).ok_or_else(|| absent(n.into()))?;
+            out.extend(edge.fins().map(|x| x.face));
+        }
+        Ok(out)
+    }
+
     /// Whether the angle inside `face` between its two boundary edges at `v` is more than 180
     /// degrees, by more than [`SQUARE`]: with the face to the left of its boundary seen from its
     /// normal, the boundary turns right there. A level corner, and one where the two edges run
@@ -2525,7 +2545,10 @@ impl Grow<'_, '_> {
             .invert_within(p0, None, self.work.budget, self.work.stop)?
             .foot()
             .at;
-        if curve.jet::<1>(t0, Approach::Above).d[0].dot(old_dir) < 0.0 {
+        // An edge cut back on its own curve runs as it did, however far it has turned by its new
+        // start.
+        let kept = new.is_none() && edge.ends().iter().any(|&v| self.cut.contains(&(e, v)));
+        if !kept && curve.jet::<1>(t0, Approach::Above).d[0].dot(old_dir) < 0.0 {
             curve = curve.reversed();
             t0 = curve
                 .invert_within(p0, None, self.work.budget, self.work.stop)?
@@ -3120,7 +3143,7 @@ impl Grow<'_, '_> {
         let sheet = self.work.body;
         let plan = self.curved_trim(picked, proofs, how)?;
         let (made, changes, _) = build(sheet, &plan, cx)?;
-        check_loops(&made, &plan.faces)?;
+        check_loops(&made, &plan.faces, &self.cut_faces()?)?;
         curved::laps(sheet, &made, &plan.faces)?;
         Ok((made, changes, plan.faces))
     }
@@ -3406,14 +3429,22 @@ impl Grow<'_, '_> {
         how: Continuation,
     ) -> Result<(Plan, Vec<Owing>), LocalError> {
         let b = alone.get(&face).ok_or_else(|| absent(face.into()))?;
-        let (res, stop) = (self.work.res, self.work.stop);
+        let (body, res, stop) = (self.work.body, self.work.res, self.work.stop);
         let mut g = Grow::new(b, res, &mut *self.work.budget, stop, d, None, self.measure);
+        let several = |x: &scx_brep::Edge<'_>| x.fins().len() > 1;
+        g.joined = body
+            .edges()
+            .filter(several)
+            .map(scx_brep::Edge::id)
+            .collect();
         let plan = g.corners().and_then(|c| {
             g.corners = c;
             g.by_kind(&BTreeSet::from([e]), proofs, how)
         });
         let (calls, owed) = (g.work.calls, g.take_owed());
+        let cut = core::mem::take(&mut g.cut);
         self.work.calls += calls;
+        self.cut.extend(cut);
         Ok((plan?, owed))
     }
 
@@ -4766,12 +4797,19 @@ fn build(
 }
 
 /// Each plane face's loops, read back from the result in the plane's own coordinates, are a
-/// region: no two of their segments cross or touch.
-fn check_loops(body: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> {
+/// region: no two of their segments cross or touch. A curved face of `cut` (one with a neighbour
+/// cut back at an inner corner) has to be proved one too; any other is as [`check_uv`] says.
+fn check_loops(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    cut: &BTreeSet<FaceId>,
+) -> Result<(), LocalError> {
     for &f in faces {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
         let Some(frame) = plane_frame(face) else {
-            check_uv(body, face)?;
+            if !check_uv(body, face)? && cut.contains(&f) {
+                return Err(ExtendUnsupported::Unchecked(f).into());
+            }
             continue;
         };
         let tol = body.resolution().xsect().mm();
@@ -4793,14 +4831,16 @@ fn check_loops(body: &Brep, faces: &BTreeSet<FaceId>) -> Result<(), LocalError> 
 
 /// A curved face's loops in its uv ([`uv_loops`]: every pcurve straight or a traced cubic, no
 /// loop across a seam), checked as a region; any other face is left unchecked here, as
-/// before (research 78, `LO8n` as built; traced pcurves since task `CO29b`).
-fn check_uv(body: &Brep, face: scx_brep::Face<'_>) -> Result<(), LocalError> {
-    uv_loops(face, body.resolution().zone().mm())
-        .map_or(Ok(()), |read| uv_holds(face.id(), read, body.resolution()))
+/// before (research 78, `LO8n` as built; traced pcurves since task `CO29b`). Whether it was
+/// checked, and is a region.
+fn check_uv(body: &Brep, face: scx_brep::Face<'_>) -> Result<bool, LocalError> {
+    uv_loops(face, body.resolution().zone().mm()).map_or(Ok(false), |read| {
+        uv_holds(face.id(), read, body.resolution())
+    })
 }
 
 /// [`check_uv`] of face `f`, whose loops read as `read`.
-pub(crate) fn uv_holds(f: FaceId, read: UvLoops, res: Resolution) -> Result<(), LocalError> {
+pub(crate) fn uv_holds(f: FaceId, read: UvLoops, res: Resolution) -> Result<bool, LocalError> {
     let UvLoops {
         loops,
         lines,
@@ -4811,7 +4851,7 @@ pub(crate) fn uv_holds(f: FaceId, read: UvLoops, res: Resolution) -> Result<(), 
         return Err(ExtendRefusal::Crosses(f).into());
     }
     let Some(region) = UvLoops::region(loops, far, res) else {
-        return Ok(());
+        return Ok(false);
     };
     match region {
         Ok(region) if !region.holds_lines(&lines) => Err(ExtendRefusal::Crosses(f).into()),
@@ -4823,7 +4863,7 @@ pub(crate) fn uv_holds(f: FaceId, read: UvLoops, res: Resolution) -> Result<(), 
         ) => Err(ExtendRefusal::Crosses(f).into()),
         // No region to hold the lines against.
         Err(_) if !lines.is_empty() => Err(ExtendUnsupported::Unchecked(f).into()),
-        _ => Ok(()),
+        other => Ok(other.is_ok()),
     }
 }
 

@@ -53,6 +53,23 @@ fn arc(c: [f64; 2], a: [f64; 2], b: [f64; 2]) -> Segment {
     )
 }
 
+/// The 12 x 5 bar with a leg 4 wide up its left side to y = 12 and an arm from there along the top,
+/// which hangs down 2 wide at its right end to y = `low`: 110 in all down to 7.
+fn hook(low: f64) -> [[f64; 2]; 10] {
+    [
+        [0.0, 0.0],
+        [12.0, 0.0],
+        [12.0, 5.0],
+        [4.0, 5.0],
+        [4.0, 10.0],
+        [10.0, 10.0],
+        [10.0, low],
+        [12.0, low],
+        [12.0, 12.0],
+        [0.0, 12.0],
+    ]
+}
+
 fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
     (0..pts.len())
         .map(|i| line(pts[i], pts[(i + 1) % pts.len()]))
@@ -382,17 +399,8 @@ fn an_edge_at_an_inner_corner_moves_out_along_its_neighbour() {
 /// Issue #4016: the L on a cylinder of radius 10, unrolled the same as flat.
 #[test]
 fn an_edge_at_an_inner_corner_of_a_cylinder_s_face_moves_out_along_its_neighbour() {
-    let cyl = Cylinder::new(plain(), mm(10.0), Sense::Forward).unwrap();
-    let unrolled = EL.map(|[s, z]| {
-        let uv = cyl.from_step(Point2::new(s / 10.0, z));
-        [uv.x, uv.y]
-    });
-    let region = Region::new(polygon(&unrolled), vec![], doc().resolution()).unwrap();
-    let cyl = Surface::Cylinder(cyl);
-    let el = face(&cyl, &Bound::Region(region), &mut PlainCx::new().cx(&doc()))
-        .unwrap()
-        .body;
-    let at = |s: f64, z: f64| [10.0 * fmath::cos(s / 10.0), 10.0 * fmath::sin(s / 10.0), z];
+    let el = rolled(&EL);
+    let at = on_rolled;
     grows_to(&el, at(8.0, 5.0), 1.0, 96.0);
     grows_to(&el, at(4.0, 8.0), 1.0, 95.0);
     let ExtendRefusal::UsedUp(_) = refused(&el, at(8.0, 5.0), 7.0) else {
@@ -463,25 +471,180 @@ fn a_curved_neighbour_at_an_inner_corner_is_cut_at_the_nearer_crossing() {
 /// touches the arm's end and by 3 it crosses it, both refused by name.
 #[test]
 fn an_edge_at_an_inner_corner_does_not_run_into_the_rest_of_the_outline() {
-    let hook = [
-        [0.0, 0.0],
-        [12.0, 0.0],
-        [12.0, 5.0],
-        [4.0, 5.0],
-        [4.0, 10.0],
-        [10.0, 10.0],
-        [10.0, 7.0],
-        [12.0, 7.0],
-        [12.0, 12.0],
-        [0.0, 12.0],
-    ];
-    let hook = plate(polygon(&hook), vec![]);
+    let hook = plate(polygon(&hook(7.0)), vec![]);
     let at = [8.0, 5.0, 0.0];
     grows_to(&hook, at, 1.0, 118.0);
     let face = hook.faces().next().unwrap().id();
     for by in [2.0, 3.0] {
         assert_eq!(refused(&hook, at, by), ExtendRefusal::Crosses(face), "{by}");
     }
+}
+
+/// Issue #4016: the end of the arm that hangs down is a face of its own, sewn on along y = 8 or
+/// apart from the arm. By 1 the L's edge builds (118 in all, 8 more); by 2 it lies along that
+/// face's edge y = 7, and by 3 it runs into the face: refused with that face named. So is a face
+/// standing upright on the way whose lowest corner alone is touched.
+#[test]
+fn an_edge_at_an_inner_corner_does_not_run_into_another_face() {
+    use scx_num::frame::Frame;
+    let at = [8.0, 5.0, 0.0];
+    let end = plate(
+        polygon(&[[10.0, 7.0], [12.0, 7.0], [12.0, 8.0], [10.0, 8.0]]),
+        vec![],
+    );
+    let upright = Frame::new(Point3::new(0.0, 7.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+    let tip = Region::new(
+        polygon(&[[8.0, 0.0], [9.0, 3.0], [7.0, 3.0]]),
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let tip = sheet(&[tip], &upright, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    for (arm, other, area) in [(8.0, &end, 118.0), (8.5, &end, 117.0), (8.0, &tip, 119.0)] {
+        let both = with_cx(|cx| {
+            scx_stitch::stitch(
+                &[&plate(polygon(&hook(arm)), vec![]), other],
+                scx_stitch::Want::Sheets,
+                cx,
+            )
+        })
+        .unwrap()
+        .done
+        .body;
+        assert_eq!(both.faces().count(), 2);
+        let grown = edge_through(&both, at);
+        let mine = both.edge(grown).unwrap().fins().next().unwrap().face;
+        let far = both.faces().map(|f| f.id()).find(|f| *f != mine).unwrap();
+        grows_to(&both, at, 1.0, area);
+        for by in [2.0, 2.5] {
+            assert_eq!(
+                refused(&both, at, by),
+                ExtendRefusal::CrossesFace(far),
+                "{arm} {by}"
+            );
+        }
+    }
+}
+
+/// The outline `pts` on a cylinder of radius 10, unrolled: x round it, y along it.
+fn rolled(pts: &[[f64; 2]]) -> Brep {
+    let cyl = Cylinder::new(plain(), mm(10.0), Sense::Forward).unwrap();
+    let unrolled: Vec<[f64; 2]> = pts
+        .iter()
+        .map(|&[s, z]| {
+            let uv = cyl.from_step(Point2::new(s / 10.0, z));
+            [uv.x, uv.y]
+        })
+        .collect();
+    let region = Region::new(polygon(&unrolled), vec![], doc().resolution()).unwrap();
+    let cyl = Surface::Cylinder(cyl);
+    face(&cyl, &Bound::Region(region), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// The point `s` round that cylinder, `z` along it.
+fn on_rolled(s: f64, z: f64) -> [f64; 3] {
+    [10.0 * fmath::cos(s / 10.0), 10.0 * fmath::sin(s / 10.0), z]
+}
+
+/// Issue #4016: the hook on a cylinder, clear of its seam and lying across it: read as one outline
+/// either way. By 1 it builds, by 3 the edge would run through the arm.
+#[test]
+fn an_edge_at_an_inner_corner_on_a_cylinder_s_seam_does_not_run_through_the_outline() {
+    for from in [1.0, -3.0, -8.0, -11.0] {
+        let hook = rolled(&hook(7.0).map(|[s, z]| [s + from, z]));
+        let id = hook.faces().next().unwrap().id();
+        let at = on_rolled(from + 8.0, 5.0);
+        grows_to(&hook, at, 1.0, 118.0);
+        assert_eq!(
+            refused(&hook, at, 3.0),
+            ExtendRefusal::Crosses(id),
+            "{from}"
+        );
+    }
+}
+
+/// Issue #4016: the L on a cylinder, its bottom cut off along a slanted plane: that edge can't be
+/// read in the surface's own coordinates, so the outline can't be checked. The edge at the inner
+/// corner is refused as not checked, though nothing is in its way; the end of the bar, between two
+/// outer corners, builds as before.
+#[test]
+fn an_edge_at_an_inner_corner_of_a_face_that_can_t_be_checked_is_refused() {
+    use scx_num::frame::Frame;
+    use scx_surface::Plane;
+    let slanted = Frame::new(
+        Point3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.1, 0.0, 1.0),
+        Vec3::Y,
+    )
+    .unwrap();
+    let slanted = Surface::Plane(Plane::new(slanted));
+    let cut = scx_boolean::Tool::Surface(&slanted);
+    let [x, y, z] = on_rolled(6.0, 3.0);
+    let el = with_cx(|cx| scx_boolean::trim_by(&rolled(&EL), cut, &[Point3::new(x, y, z)], cx))
+        .unwrap()
+        .body;
+    let id = el.faces().next().unwrap().id();
+    let inner = edge_through(&el, on_rolled(8.0, 5.0));
+    let got = run(&el, &[inner], 1.0, Continuation::Natural).unwrap_err();
+    let LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::Unchecked(f))) = got else {
+        panic!("{got:?}")
+    };
+    assert_eq!(f, id);
+    let side = edge_through(&el, on_rolled(12.0, 3.0));
+    let grown = natural(&el, side, 0.5);
+    assert!(total_area(&grown) > total_area(&el) + 2.0);
+}
+
+/// Issue #4016: the L turned over, flat and on the cylinder: its corner is as much an inner one.
+#[test]
+fn an_edge_at_an_inner_corner_of_a_turned_face_moves_out() {
+    for (el, at) in [
+        (plate(polygon(&EL), vec![]), [8.0, 5.0, 0.0]),
+        (rolled(&EL), on_rolled(8.0, 5.0)),
+    ] {
+        let mut d = el.edit();
+        d.reverse_sheet(&doc()).unwrap();
+        let turned = d.finish(&doc()).unwrap().0;
+        grows_to(&turned, at, 1.0, 96.0);
+        let ExtendRefusal::UsedUp(_) = refused(&turned, at, 7.0) else {
+            panic!("not used up")
+        };
+    }
+}
+
+/// Issue #4016: the straight side of a half-disc hole of radius 3 moved 1 into it: the one arc is
+/// cut at both its ends, and what is left of the hole is the segment 1 from the middle.
+#[test]
+fn an_arc_between_two_inner_corners_is_cut_at_both_ends() {
+    let hole = vec![
+        arc([5.0, 5.0], [8.0, 5.0], [2.0, 5.0]),
+        line([2.0, 5.0], [8.0, 5.0]),
+    ];
+    let b = plate(
+        polygon(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]),
+        vec![hole],
+    );
+    let left = 9.0 * fmath::acos(1.0 / 3.0) - 8.0_f64.sqrt();
+    grows_to(&b, [5.0, 5.0, 0.0], 1.0, 100.0 - left);
+}
+
+/// Issue #4016: a cubic beside the edge that leaves the corner to the left and has turned by more
+/// than 90 degrees where it is cut. It still runs the way it did.
+#[test]
+fn a_neighbour_that_has_turned_round_by_its_cut_keeps_its_way() {
+    // from (4, 5) out to the left, up and back over the edge, to (6, 12)
+    let bend = cubic([4.0, 5.0], [-1.0, 5.2], [-1.0, 9.0], [6.0, 12.0]);
+    let mut outline = polygon(&[[-3.0, 0.0], [12.0, 0.0], [12.0, 5.0], [4.0, 5.0]]);
+    outline.pop();
+    outline.push(bend);
+    outline.push(line([6.0, 12.0], [-3.0, 12.0]));
+    outline.push(line([-3.0, 12.0], [-3.0, 0.0]));
+    let b = plate(outline, vec![]);
+    grows_to(&b, [8.0, 5.0, 0.0], 5.0, 109.94 + 54.158194307214);
 }
 
 /// Issue #4016: a neighbour in line with the picked edge is followed forward as before, and never

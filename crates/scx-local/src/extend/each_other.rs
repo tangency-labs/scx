@@ -605,10 +605,13 @@ fn shared_end(body: &Brep, a: EdgeId, b: EdgeId) -> Option<VertexId> {
 /// The pin's `crosses_nothing_now`: refuses `out` (a sheet extended) where one of the faces
 /// `free` (grown with a side run on free past a corner) crosses another face of it, or ends on
 /// one: each face taken alone, a face it shares edges with read off those edges
-/// ([`meets_off_shared`]), any other wherever they meet ([`meeting`]).
+/// ([`meets_off_shared`]), any other wherever they meet ([`meeting`]). One of the faces `cut`
+/// (grown with a neighbour cut back at an inner corner) may not touch another face either, but
+/// along the edges and at the corners they share ([`touches_off_shared`]).
 pub(super) fn crosses_nothing_now(
     out: &Brep,
     free: &BTreeSet<FaceId>,
+    cut: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), LocalError> {
     // one allowance for every meeting edge proved to lie along a shared one
@@ -628,7 +631,7 @@ pub(super) fn crosses_nothing_now(
         alone.insert(f, b.clone());
         Ok(b)
     };
-    for &f in free {
+    for &f in free.union(cut) {
         let piece = taken(f, cx)?;
         for &h in &faces {
             if h == f {
@@ -636,7 +639,9 @@ pub(super) fn crosses_nothing_now(
             }
             let other = taken(h, cx)?;
             let shared = out.shared_edges(f, h);
-            let crosses = if shared.is_empty() {
+            let crosses = if cut.contains(&f) {
+                touches_off_shared(out, (f, &piece), (h, &other), &shared, &mut budget, cx)?
+            } else if shared.is_empty() {
                 meeting(&piece, &other, cx)?
             } else {
                 meets_off_shared(out, &piece, &other, &shared, &mut budget, cx)?
@@ -878,9 +883,61 @@ fn meets_off_shared(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, LocalError> {
+    let edges = meeting_edges(piece, other, cx)?;
+    any_off_shared(edges, sheet, shared, budget, cx)
+}
+
+/// Whether faces `f` and `h` of `sheet`, each given alone too, touch anywhere but along their
+/// `shared` edges and at the corners both have: a meeting along an edge of each that is not one of
+/// those, or at a single point, counts, as one through either does.
+fn touches_off_shared(
+    sheet: &Brep,
+    (f, piece): (FaceId, &Brep),
+    (h, other): (FaceId, &Brep),
+    shared: &[EdgeId],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    let tol = cx.doc.resolution().zone().mm();
+    let met = scx_boolean::intersect(piece, other, cx)
+        .map_err(boolean)?
+        .body;
+    let corners = |f: FaceId| -> BTreeSet<VertexId> {
+        sheet
+            .face(f)
+            .into_iter()
+            .flat_map(|x| x.uses().map(|u| u.start().id()).collect::<Vec<_>>())
+            .collect()
+    };
+    let common: Vec<Point3> = corners(f)
+        .intersection(&corners(h))
+        .filter_map(|&v| Some(sheet.vertex(v)?.point()))
+        .collect();
+    let at_corner = |p: Point3| common.iter().any(|q| q.distance(p) <= tol);
+    let mut lone = met.shells().flat_map(scx_brep::Shell::lone_vertices);
+    if lone.any(|v| !at_corner(v.point())) {
+        return Ok(true);
+    }
+    let edges = met.edges().filter_map(|e| match e.shape() {
+        EdgeShape::Curve { curve, interval } => {
+            Some((curve.clone(), [interval.min(), interval.max()]))
+        }
+        _ => None,
+    });
+    any_off_shared(edges.collect(), sheet, shared, budget, cx)
+}
+
+/// Whether one of the meeting `edges` does not lie along one of `sheet`'s edges `shared`.
+fn any_off_shared(
+    edges: Vec<(Curve, [f64; 2])>,
+    sheet: &Brep,
+    shared: &[EdgeId],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, LocalError> {
     let tol = cx.doc.resolution().zone().mm();
     let segments = line_edges(sheet, shared.iter().copied());
-    for (curve, [t0, t1]) in meeting_edges(piece, other, cx)? {
+    for (curve, [t0, t1]) in edges {
         if let Curve::Line(l) = &curve
             && lies_on((l.point(t0), l.point(t1)), &segments, tol)
         {

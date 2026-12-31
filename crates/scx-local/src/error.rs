@@ -1118,7 +1118,7 @@ impl fmt::Display for ExtendRefusal {
             Self::CrossesAtCorner(_) => {
                 "two faces grow past the corner where a side runs on free: their extensions would cross there (extend them at each other)"
             }
-            Self::CrossesFace(_) => "the extended face would cross another face of the sheet",
+            Self::CrossesFace(_) => "the extended face would cross or touch another face of the sheet",
             Self::UsedUp(_) => {
                 "the edge beside it at an inner corner is used up, the moved edge reaching its end or past it: extend it a shorter distance"
             }
