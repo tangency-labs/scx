@@ -135,7 +135,8 @@ pub fn build_foreign_obstruction_blend(
         if stations.len() < 2 {
             return Ok(None);
         }
-        let Some(mut tool) = loft_flush_spandrel_tool(&stations, is_convex, cx)? else {
+        let Some(mut tool) = loft_flush_spandrel_tool(body.resolution(), &stations, is_convex, cx)?
+        else {
             return Ok(None);
         };
 
@@ -285,8 +286,9 @@ fn build_rolling_ball_stations(
 /// fillet spandrel inside the support wedge and never clips overhanging bosses above the
 /// support plane under [`WallFoot::CutUnder`].
 fn loft_flush_spandrel_tool(
+    resolution: scx_num::units::Resolution,
     stations: &[HoldLineStation],
-    _is_convex: bool,
+    is_convex: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, InsertError> {
     let n = stations.len();
@@ -308,6 +310,12 @@ fn loft_flush_spandrel_tool(
             st
         };
         ext.push(shifted);
+    }
+
+    if let Some(extruded) =
+        super::hold_line::try_extrude_straight_tool(resolution, &ext, is_convex, true, cx)?
+    {
+        return Ok(Some(extruded));
     }
 
     let mut sections: Vec<Vec<PatchSide>> = Vec::with_capacity(ext.len());

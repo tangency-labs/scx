@@ -328,11 +328,18 @@ fn try_execute_tier3_handlers(
     // 3. Mode B sharp cliff-edge hold-line procedural blends (Milestone 2, D4):
     // handles open single edges, closed periodic curved rings, and multi-edge cliff corners
     // whenever EdgeOverflow::KeepEdges is active and every asked edge has a confirmed cliff event.
+    // Concave cliff edges (such as a rising step wall foot) only clamp under WallFoot::Stop;
+    // under WallFoot::CutUnder the blend cuts underneath the riser instead.
+    let active_cliffs: Vec<CliffHoldLineEvent> = refined
+        .cliff_hold_lines
+        .iter()
+        .filter(|c| c.cliff_edge_is_convex || matches!(opts.wall_foot, crate::WallFoot::Stop))
+        .cloned()
+        .collect();
     if matches!(opts.edge_overflow, crate::EdgeOverflow::KeepEdges)
-        && !refined.cliff_hold_lines.is_empty()
-        && all_asked_edges_have_cliffs(asks, &refined.cliff_hold_lines)
-        && let Some(made) =
-            hold_line::build_cliff_hold_line_blends(body, asks, &refined.cliff_hold_lines, cx)?
+        && !active_cliffs.is_empty()
+        && all_asked_edges_have_cliffs(asks, &active_cliffs)
+        && let Some(made) = hold_line::build_cliff_hold_line_blends(body, asks, &active_cliffs, cx)?
     {
         return Ok(Some(made));
     }

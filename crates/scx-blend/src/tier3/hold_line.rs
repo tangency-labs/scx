@@ -228,15 +228,24 @@ fn build_event_tools(
                 arc1.push(st);
             }
         }
-        let Some(t0) = loft_station_arc(&arc0, event.is_convex, false, cx)? else {
+        let Some(t0) = loft_station_arc(body.resolution(), &arc0, event.is_convex, false, cx)?
+        else {
             return Ok(None);
         };
-        let Some(t1) = loft_station_arc(&arc1, event.is_convex, false, cx)? else {
+        let Some(t1) = loft_station_arc(body.resolution(), &arc1, event.is_convex, false, cx)?
+        else {
             return Ok(None);
         };
         Ok(Some(vec![t0, t1]))
     } else {
-        let Some(t) = loft_station_arc(&event.stations, event.is_convex, true, cx)? else {
+        let Some(t) = loft_station_arc(
+            body.resolution(),
+            &event.stations,
+            event.is_convex,
+            true,
+            cx,
+        )?
+        else {
             return Ok(None);
         };
         Ok(Some(vec![t]))
@@ -365,6 +374,160 @@ fn try_revolve_circular_cliff_tool(
     }
 }
 
+/// When all stations translate rigidly along a straight spine with constant radius and
+/// cross-section, extrude the exact 2D `Segment::Arc + 2 Segment::Line` spandrel profile via
+/// `scx_make::extrude` so the tool solid carries an exact analytic `Surface::Cylinder` wall
+/// instead of a NURBS loft (dramatically faster boolean and certification checks).
+pub(crate) fn try_extrude_straight_tool(
+    resolution: scx_num::units::Resolution,
+    stations: &[HoldLineStation],
+    is_convex: bool,
+    flush_corner: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    if stations.len() < 2 || !stations_are_straight(stations) {
+        return Ok(None);
+    }
+    let (Some(first), Some(last)) = (stations.first(), stations.last()) else {
+        return Ok(None);
+    };
+    let r = first.effective_r;
+    if !r.is_finite() || r <= 1.0e-7 {
+        return Ok(None);
+    }
+    let chord = last.center - first.center;
+    let span_len = chord.length();
+    if !span_len.is_finite() || span_len <= 1.0e-6 {
+        return Ok(None);
+    }
+    let ez = Vec3::new(chord.x / span_len, chord.y / span_len, chord.z / span_len);
+
+    // Cross-section must lie strictly perpendicular to `ez`.
+    let v_kept = first.kept_point - first.center;
+    let v_cliff = first.cliff_point - first.center;
+    let perp_tol = 1.0e-4 * r.max(1.0);
+    if v_kept.dot(ez).abs() > perp_tol || v_cliff.dot(ez).abs() > perp_tol {
+        return Ok(None);
+    }
+    let vk_perp = v_kept - ez * v_kept.dot(ez);
+    let lk = vk_perp.length();
+    if !lk.is_finite() || lk <= 1.0e-7 {
+        return Ok(None);
+    }
+    let ex = Vec3::new(vk_perp.x / lk, vk_perp.y / lk, vk_perp.z / lk);
+    let ey = ez.cross(ex);
+
+    let proj2 = |p: Point3| -> scx_num::vector2d::Point2 {
+        let d = p - first.center;
+        scx_num::vector2d::Point2::new(d.dot(ex), d.dot(ey))
+    };
+
+    let p_center = scx_num::vector2d::Point2::new(0.0, 0.0);
+    let p_kept = proj2(first.kept_point);
+    let p_cliff = proj2(first.cliff_point);
+    let p_edge = proj2(first.edge_point);
+
+    // Verify every station has the exact same 2D cross-section projected onto `(ex, ey)`.
+    let cross_tol = 1.0e-4 * r.max(1.0);
+    for st in stations {
+        let pc = proj2(st.center);
+        let pk = proj2(st.kept_point);
+        let pf = proj2(st.cliff_point);
+        let pe = proj2(st.edge_point);
+        if pc.distance(p_center) > cross_tol
+            || pk.distance(p_kept) > cross_tol
+            || pf.distance(p_cliff) > cross_tol
+            || pe.distance(p_edge) > cross_tol
+        {
+            return Ok(None);
+        }
+    }
+
+    let p_out = if flush_corner {
+        p_edge
+    } else {
+        let chord_mid = Point3::new(
+            0.5 * (first.kept_point.x + first.cliff_point.x),
+            0.5 * (first.kept_point.y + first.cliff_point.y),
+            0.5 * (first.kept_point.z + first.cliff_point.z),
+        );
+        let out_dir = {
+            let raw = if is_convex {
+                first.edge_point - first.center
+            } else {
+                first.center - first.edge_point
+            };
+            let l = raw.length();
+            if l > 1.0e-9 {
+                Vec3::new(raw.x / l, raw.y / l, raw.z / l)
+            } else {
+                let fallback = chord_mid - first.center;
+                let fl = fallback.length().max(1.0e-9);
+                Vec3::new(fallback.x / fl, fallback.y / fl, fallback.z / fl)
+            }
+        };
+        let push = (r * 0.35).max(0.05);
+        proj2(first.edge_point + out_dir * push)
+    };
+
+    // Orient the 3-segment 2D loop CCW (`area2 > 0`) for `Region::new`.
+    let area2 = (p_cliff.x - p_kept.x) * (p_out.y - p_kept.y)
+        - (p_cliff.y - p_kept.y) * (p_out.x - p_kept.x);
+    if !area2.is_finite() || area2.abs() <= 1.0e-9 {
+        return Ok(None);
+    }
+    let (arc_start, arc_end) = if area2 >= 0.0 {
+        (p_kept, p_cliff)
+    } else {
+        (p_cliff, p_kept)
+    };
+    let v1 = arc_start - p_center;
+    let v2 = arc_end - p_center;
+    let cross = v1.x * v2.y - v1.y * v2.x;
+    if !cross.is_finite() || cross.abs() <= 1.0e-9 {
+        return Ok(None);
+    }
+    let arc_sense = if cross >= 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+
+    let segs = vec![
+        scx_planar::Segment::Arc {
+            centre: p_center,
+            start: arc_start,
+            end: arc_end,
+            sense: arc_sense,
+        },
+        scx_planar::Segment::Line {
+            start: arc_end,
+            end: p_out,
+        },
+        scx_planar::Segment::Line {
+            start: p_out,
+            end: arc_start,
+        },
+    ];
+    let Ok(region) = scx_planar::Region::new(segs, Vec::new(), resolution) else {
+        return Ok(None);
+    };
+    let Ok(frame) = Frame::from_axes(first.center, ex, ez) else {
+        return Ok(None);
+    };
+    let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(span_len));
+    match scx_make::extrude(&region, &frame, span, cx) {
+        Ok(made) => Ok(Some(made.body)),
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+            Err(InsertError::Exhausted(Exhausted {
+                limit: cx.settings.budget().limit(),
+            }))
+        }
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
 fn is_closed_station_loop(stations: &[HoldLineStation]) -> bool {
     if stations.len() < 8 {
         return false;
@@ -377,6 +540,7 @@ fn is_closed_station_loop(stations: &[HoldLineStation]) -> bool {
 }
 
 pub(crate) fn loft_station_arc(
+    resolution: scx_num::units::Resolution,
     stations: &[HoldLineStation],
     is_convex: bool,
     extend_ends: bool,
@@ -387,6 +551,9 @@ pub(crate) fn loft_station_arc(
     } else {
         stations.to_vec()
     };
+    if let Some(extruded) = try_extrude_straight_tool(resolution, &used, is_convex, false, cx)? {
+        return Ok(Some(extruded));
+    }
     let mut sections: Vec<Vec<PatchSide>> = Vec::with_capacity(used.len());
     for st in &used {
         let Some(section_loop) = build_station_wedge_loop(st, is_convex) else {

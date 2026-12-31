@@ -23,8 +23,8 @@ use super::{
     footprint::FootprintRange,
     gear1::{
         Gear1Flag, SMOOTH_G1_ANGLE_RAD, SelectedEdgeInfo, curve_tangent_unit,
-        estimate_edge_to_edge_distance, face_outward_normal, into_face_direction, is_smooth_seam,
-        project_point_onto_surface_fast, sample_edge_points,
+        edge_dihedral_and_convexity, estimate_edge_to_edge_distance, face_outward_normal,
+        into_face_direction, is_smooth_seam, project_point_onto_surface_fast, sample_edge_points,
     },
     snapshot::{SiteEntity, Tier3Scene},
 };
@@ -87,6 +87,9 @@ pub struct CliffHoldLineEvent {
     pub cliff_face: FaceId,
     /// Unselected sharp 1D boundary edge acting as the hold-line barrier.
     pub cliff_edge: EdgeId,
+    /// Whether `cliff_edge` itself is a convex outer drop-off (`true`) or a concave wall-foot
+    /// (`false`, e.g. a rising step riser subject to `WallFoot::CutUnder`).
+    pub cliff_edge_is_convex: bool,
     /// Whether the blend is convex (`true`) or concave (`false`).
     pub is_convex: bool,
     /// Requested blend radius (nominal).
@@ -385,12 +388,21 @@ pub fn refine_candidates(
                     .iter()
                     .map(|s| s.effective_r)
                     .fold(f64::INFINITY, f64::min);
+                let cliff_edge_is_convex = body.edge_face_pair(cliff_edge).is_some_and(|pair| {
+                    let ordered = if pair[0] <= pair[1] {
+                        pair
+                    } else {
+                        [pair[1], pair[0]]
+                    };
+                    edge_dihedral_and_convexity(body, cliff_edge, ordered).1
+                });
                 plan.cliff_hold_lines.push(CliffHoldLineEvent {
                     blend_edge: info.edge,
                     ask_index: info.ask_index,
                     kept_face,
                     cliff_face,
                     cliff_edge,
+                    cliff_edge_is_convex,
                     is_convex: info.is_convex,
                     requested_r: info.footprint.r_eff_max,
                     min_effective_r: if min_eff.is_finite() {
