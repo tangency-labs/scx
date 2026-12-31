@@ -51,6 +51,7 @@ mod bore_across_corner;
 mod boss_chamfer_position;
 mod boss_drawn_longer;
 mod boss_foot_cut;
+mod boss_in_two_bands;
 mod boss_on_rail;
 mod boss_out_twice;
 mod boss_over_rim_blend;

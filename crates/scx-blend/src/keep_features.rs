@@ -139,7 +139,8 @@
 //! bore runs through it into the rest of the body), whether its top clears the fill or the
 //! fill covers it in part (ruled 12-05: one re-apply rule for every kept boss; where the fill
 //! covers the boss's foot, the fill meets the boss's walls in a sharp edge, not a ball rolled
-//! over the boss). A cut on a plane is never sealed by the fill: it goes straight up from its
+//! over the boss). One in the band of a convex round too goes down to that round by its column, whichever
+//! of the two edges is named first. A cut on a plane is never sealed by the fill: it goes straight up from its
 //! mouth along the support's normal, through the fill, open to the outside, as `R0 \ (C \ B)` with `C` its footprint's
 //! prism through the body and, on the fill's side, just past the fills of the rounds rolling on its support ([`Through`], row `PF2614`; the
 //! pin sections those rounds' sheets by a cut's walls whatever lies past them, and no other
@@ -1252,11 +1253,18 @@ pub(crate) fn ahead(
                     // a cut whose mouth lies in the band of a convex and of a concave round
                     // goes up through the fill, whichever was asked first: its prism opens the
                     // round that takes away too, its void not the fill (row PF8643)
-                    if feature.through.is_some() {
+                    let opens = feature.through.is_some();
+                    // and a boss there goes down to the convex round by its column: put back as it
+                    // stands, it would hang over what that round takes away (#3707)
+                    let founded = !concave && feature.column.is_some();
+                    if opens || founded {
+                        // the boss as it stands goes with its own bores, whose faces are its
                         let stays = |k: &Feature| {
-                            k.column.is_some()
-                                || k.through.is_some()
-                                || !k.faces.iter().any(|f| feature.faces.contains(f))
+                            let other = match &k.column {
+                                Some(c) => !founded || c.alone.is_none(),
+                                None => !founded && k.through.is_some(),
+                            };
+                            other || !k.faces.iter().any(|f| feature.faces.contains(f))
                         };
                         (features, of_edge) = features
                             .into_iter()
