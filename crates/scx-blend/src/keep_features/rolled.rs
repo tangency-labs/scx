@@ -530,6 +530,7 @@ fn hole(
             blind: !leaves,
             undercut,
             crossing: None,
+            slants: false,
             square: 1.0,
             base,
             opened: None,

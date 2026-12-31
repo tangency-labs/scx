@@ -341,6 +341,7 @@ mod leaning_rib_ridge_turn;
 mod leaning_rim;
 mod leaning_rim_chamfer;
 mod leaning_round_past_upright;
+mod leaning_wall_hole;
 mod leaning_walls;
 mod leave;
 mod ledge;

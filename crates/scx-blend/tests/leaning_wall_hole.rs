@@ -1,0 +1,218 @@
+// Written for solidcorex. Apache-2.0.
+//! A hole in a wall that leans over its foot, the foot then rounded or chamfered over the hole's mouth (scx
+//! issue 4036): the hole goes on along its own walls, so the part is the same whichever is made first.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use scx_brep::Brep;
+use scx_num::error::ErrorKind;
+use scx_num::fmath;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+
+use crate::sc::b3::{
+    chamfer, close, cut, extrude_on, fillet, frame, full_clean, mm, p3, polygon, shells, union,
+    vol, with_cx,
+};
+
+/// The bar of issue 4036, 30 along y: a floor at z 10 for x > 15 and a wall from (15, 10) up to (15 - `lean`, 18), the
+/// solid behind it.
+fn bar(lean: f64) -> Brep {
+    let at = frame(
+        p3(0.0, 30.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let side = polygon(&[
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 18.0],
+        [15.0 - lean, 18.0],
+        [15.0, 10.0],
+        [0.0, 10.0],
+    ]);
+    extrude_on(&at, side, vec![], 0.0, 30.0)
+}
+
+/// A round rod of radius `r` about the line from `from` to `to`, its seam at `turn` degrees.
+fn rod(from: Point3, to: Point3, r: f64, turn: f64) -> Brep {
+    let d = to - from;
+    let z = d * (1.0 / d.length());
+    let x = (Vec3::Z - z * z.dot(Vec3::Z)) * (1.0 / z.cross(Vec3::Z).length());
+    let (sin, cos) = (fmath::sin(turn.to_radians()), fmath::cos(turn.to_radians()));
+    let at = frame(from, z, x * cos + z.cross(x) * sin);
+    with_cx(|cx| scx_make::cylinder(&at, mm(r), mm(d.length()), cx))
+        .unwrap()
+        .body
+}
+
+/// The level hole of the issue at height `z`, to `deep` behind the wall's foot.
+fn level(z: f64, deep: f64) -> Brep {
+    rod(p3(5.0, 15.0, z), p3(15.0 + deep, 15.0, z), 1.0, 0.0)
+}
+
+/// The foot of the wall, `size` large, rounded or chamfered.
+fn foot(b: &Brep, size: f64, round: bool) -> Result<Brep, scx_blend::InsertError> {
+    let at = [p3(15.0, 2.0, 10.0)];
+    if round {
+        fillet(b, &at, size)
+    } else {
+        chamfer(b, &at, size)
+    }
+}
+
+/// The wall of `lean` with `hole`, then its foot, beside its foot and then the hole.
+fn alike(lean: f64, hole: &Brep, (size, round): (f64, bool), what: &str) -> f64 {
+    let what = format!("{what}, lean {lean}, size {size}, round {round}");
+    let first = cut(&foot(&bar(lean), size, round).unwrap(), hole);
+    let made = foot(&cut(&bar(lean), hole), size, round).unwrap_or_else(|e| panic!("{what}: {e}"));
+    full_clean(&made, &what);
+    close(vol(&made), vol(&first), 1e-9, &what);
+    assert_eq!(shells(&made), shells(&first), "{what}");
+    assert_eq!(made.faces().count(), first.faces().count(), "{what}");
+    vol(&made)
+}
+
+/// The issue's part: 13061.854 with the hole first before, where the profile with its arc less the hole is
+/// 13064.8324. The same of a wall that leans the other way, and an upright one, right before too.
+#[test]
+fn a_hole_through_a_leaning_wall_goes_on_level_through_the_round() {
+    let through = level(12.0, 20.0);
+    let got = alike(2.0, &through, (5.0, true), "the issue's part");
+    close(got, 13064.8324, 1e-8, "by hand");
+    let got = alike(0.0, &through, (5.0, true), "upright");
+    close(got, 12710.528, 1e-7, "as before");
+    for lean in [-3.0, -1.0, 0.5, 4.0] {
+        for size in [2.5, 3.5, 5.0] {
+            alike(lean, &through, (size, true), "through");
+        }
+        alike(lean, &through, (4.0, false), "through");
+    }
+}
+
+/// A blind hole, a square one, one of an outline with an arc, two side by side, one over the other, and holes that lean
+/// themselves, up, down and along the wall.
+#[test]
+fn other_holes_with_straight_walls_go_on_along_them_too() {
+    let box_of = |z: [f64; 2], y: [f64; 2]| {
+        let at = frame(
+            p3(5.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        let side = polygon(&[[y[0], z[0]], [y[1], z[0]], [y[1], z[1]], [y[0], z[1]]]);
+        extrude_on(&at, side, vec![], 0.0, 30.0)
+    };
+    let along = |to: [f64; 3], z: f64| {
+        let d = Vec3::new(to[0], to[1], to[2]);
+        let c = p3(15.0, 15.0, z);
+        rod(c - d * 10.0, c + d * 20.0, 1.0, 25.0)
+    };
+    let holes = [
+        ("blind", level(12.0, 6.0)),
+        ("square", box_of([11.2, 12.6], [14.0, 16.0])),
+        (
+            "a slot with a round end",
+            union(&box_of([11.0, 13.0], [15.0, 18.0]), &level(12.0, 20.0)),
+        ),
+        (
+            "two side by side",
+            union(
+                &level(12.0, 20.0),
+                &rod(p3(5.0, 17.3, 12.4), p3(35.0, 17.3, 12.4), 1.0, 0.0),
+            ),
+        ),
+        (
+            "one over the other",
+            union(&level(11.6, 20.0), &level(13.8, 6.0)),
+        ),
+        ("up", along([1.0, 0.0, -0.3], 12.5)),
+        ("down a little", along([1.0, 0.0, 0.1], 13.0)),
+        ("along the wall", along([1.0, 0.4, 0.0], 12.0)),
+        ("up and along the wall", along([1.0, -0.4, -0.2], 12.0)),
+    ];
+    for (name, hole) in &holes {
+        for lean in [-2.0, 2.0] {
+            alike(lean, hole, (5.0, true), name);
+        }
+        alike(2.0, hole, (4.0, false), name);
+    }
+}
+
+/// The seam of the hole wherever it lies, and spline copies of the hole, the wall or both.
+#[test]
+fn a_seam_or_a_spline_copy_doesnt_turn_the_hole() {
+    let hole = |turn: f64| rod(p3(5.0, 15.0, 12.0), p3(35.0, 15.0, 12.0), 1.0, turn);
+    let want = alike(2.0, &hole(0.0), (5.0, true), "seam 0");
+    for turn in [45.0, 90.0, 180.0, 200.0, 270.0] {
+        let got = alike(2.0, &hole(turn), (5.0, true), &format!("seam {turn}"));
+        close(got, want, 1e-10, "another seam");
+    }
+    let part = cut(&bar(2.0), &hole(30.0));
+    let leans = |s: &Surface| match s {
+        Surface::Plane(p) => {
+            let n = Vec3::from(p.frame().z());
+            n.x.abs() > 0.5 && n.z.abs() > 0.1
+        }
+        _ => false,
+    };
+    let round = |s: &Surface| matches!(s, Surface::Cylinder(_));
+    for (name, wall, bore) in [
+        ("hole", false, true),
+        ("wall", true, false),
+        ("both", true, true),
+    ] {
+        let kept: Vec<_> = part
+            .faces()
+            .filter(|f| !(wall && leans(f.surface()) || bore && round(f.surface())))
+            .map(scx_brep::Face::id)
+            .collect();
+        let twin = scx_bodyq::nurbs_twin(&part, &kept).unwrap().body;
+        let made = foot(&twin, 5.0, true).unwrap_or_else(|e| panic!("spline {name}: {e}"));
+        full_clean(&made, name);
+        close(vol(&made), want, 1e-8, name);
+    }
+}
+
+/// A hole that runs down into the floor before it is out of the round is refused, by a name and with the way
+/// round, never made square to the wall instead.
+#[test]
+fn a_hole_that_meets_the_floor_in_the_round_is_refused_by_name() {
+    for slope in [0.6, 1.0] {
+        let d = Vec3::new(1.0, 0.0, slope);
+        let at = p3(15.0 - 0.25 * 1.6, 15.0, 11.6);
+        // from the wall in: the floor is as it was
+        let hole = cut(&rod(at - d * 1.5, at + d * 6.0, 0.8, 0.0), &bar_floor());
+        let part = cut(&bar(2.0), &hole);
+        full_clean(&part, "the part");
+        for (size, round) in [(5.0, true), (5.0, false)] {
+            let what = format!("slope {slope}, round {round}");
+            let e = foot(&part, size, round).err();
+            let e = e.unwrap_or_else(|| panic!("{what}: built"));
+            assert_eq!(e.kind(), ErrorKind::Refused, "{what}: {e}");
+            let way = "make the round before the cut";
+            assert!(e.to_string().contains(way), "{what}: {e}");
+        }
+    }
+}
+
+/// What lies under the floor of [`bar`].
+fn bar_floor() -> Brep {
+    crate::sc::b3::block([-5.0, -5.0, -5.0], [40.0, 40.0, 10.0])
+}
+
+/// A cut whose walls aren't straight goes up square to the wall, as before: a taper's volume on 0.9.0.
+#[test]
+fn a_tapered_hole_goes_on_square_to_the_wall_as_before() {
+    let at = frame(
+        p3(5.0, 15.0, 12.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let taper = with_cx(|cx| scx_make::cone(&at, [1.0, 0.7].map(mm), mm(30.0), cx))
+        .unwrap()
+        .body;
+    let made = foot(&cut(&bar(2.0), &taper), 5.0, true).unwrap();
+    full_clean(&made, "a taper");
+    close(vol(&made), 13078.822367077, 1e-10, "a taper");
+}

@@ -148,7 +148,7 @@
 //! fill covers it in part (ruled 12-05: one re-apply rule for every kept boss; where the fill
 //! covers the boss's foot, the fill meets the boss's walls in a sharp edge, not a ball rolled
 //! over the boss). A cut on a plane is never sealed by the fill: it goes straight up from its
-//! mouth along the support's normal, through the fill, open to the outside, as `R0 \ (C \ B)` with `C` its footprint's
+//! mouth along the support's normal, or along its own straight walls, through the fill, open to the outside, as `R0 \ (C \ B)` with `C` its footprint's
 //! prism through the body and, on the fill's side, just past the fills of the rounds rolling on its support ([`Through`], row `PF2614`; the
 //! pin sections those rounds' sheets by a cut's walls whatever lies past them, and no other
 //! round's: a round across the air the hole opens into keeps its fill, row `PF5094`). A constant
@@ -159,7 +159,8 @@
 //! they go out past the footprint, what the deletion of the cut filled is taken away as well.
 //! A bore that crosses the corner, its walls the same stored ones at a mouth in the edge's other face,
 //! goes on along its own axis instead, one prism for both mouths, whichever of them the band reaches
-//! ([`across_corner`], row `PF8843`), and so does one whose other mouth is in a tube's end or anywhere else on its
+//! ([`across_corner`], row `PF8843`), a cut with one mouth whose walls there run along one line goes on along
+//! that too ([`own_run`], scx issue 4036), refused where it meets the part before it is out of the fill, and so does one whose other mouth is in a tube's end or anywhere else on its
 //! line, facing it ([`opposite`], row `PF8899`); one whose walls are not straight, or that reaches the fill
 //! at a mouth it leans to with a wall that stays a spline, is refused,
 //! [`KeepError::BoreNotCarried`].
@@ -457,7 +458,8 @@ pub enum KeepError {
     /// A cut on a curved face, or one whose rim is not made of segments, lies whole in the band of
     /// a concave asked edge (ruled 12-05): the round's fill would seal its mouth, leaving a
     /// closed cavity. Or the fill reaches the mouth of a cut with a boss across it, and the two are not kept:
-    /// the boss leans or has a bore, or something of the part is over the mouth (scx issue 2834).
+    /// the boss leans or has a bore, or something of the part is over the mouth (scx issue 2834). Or a cut
+    /// carried on along its own walls meets the part before it is out of the fill (scx issue 4036).
     SealedCut {
         /// The concave asked edge whose fill covers the cut.
         edge: scx_brep::EdgeId,
@@ -727,6 +729,9 @@ struct Through {
     undercut: bool,
     /// The other mouth of the bore this is, in the asked edge's other face (row PF8843).
     crossing: Option<Crossing>,
+    /// Whether it leans from the support's normal along its own walls alone ([`own_run`]): then it may meet the
+    /// part before it is out of the fill.
+    slants: bool,
     /// The cosine of the prism's lean from the support's normal.
     square: f64,
     /// The face the rounds over it roll on: its support, or the one its boss stands on.
@@ -3727,14 +3732,20 @@ fn through(
     let run_out = body
         .bounding_box()
         .map_or(f64::INFINITY, |b| 4.0 * b.max_length());
-    let (up, frame, segs) = match &crossing {
-        // square to the support over all of the prism its own frame reads the mouth as it is
-        Some(c) if c.run.cross(normal).length() * run_out > zone * 1e-3 => {
-            let turned = along_run(&frame, &segs, c.run, zone);
+    let run = match &crossing {
+        Some(c) => Some((c.run, c.face)),
+        None => own_run(body, walls, normal, budget, cx)?.map(|run| (run, support)),
+    };
+    // square to the support over all of the prism its own frame reads the mouth as it is
+    let leans = |run: Vec3| run.cross(normal).length() * run_out > zone * 1e-3;
+    let slants = crossing.is_none() && run.is_some_and(|(run, _)| leans(run));
+    let (up, frame, segs) = match run {
+        Some((run, other)) if leans(run) => {
+            let turned = along_run(&frame, &segs, run, zone);
             let Some((frame, segs)) = turned else {
-                return Err(not_carried(support, c.face, walls));
+                return Err(not_carried(support, other, walls));
             };
-            (c.run, frame, segs)
+            (run, frame, if slants { whole_circle(segs) } else { segs })
         }
         _ => (normal, frame, segs),
     };
@@ -3747,9 +3758,85 @@ fn through(
         undercut: !inside,
         square: up.dot(normal).abs(),
         crossing,
+        slants,
         base: support,
         opened: None,
     })
+}
+
+/// The way a cut with one mouth runs, where its `walls` there are told to run along one line: theirs, on the
+/// side of `normal`, so that it is the same cut whether the round or it is made first (scx issue 4036). `None`
+/// for any other: it goes straight up from its mouth (row `PF7800`).
+///
+/// perf: scx issue 4036: a certificate for each net at the mouth.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn own_run(
+    body: &Brep,
+    walls: &BTreeSet<FaceId>,
+    normal: Vec3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec3>, InsertError> {
+    let zone = body.resolution().zone().mm();
+    let reach = body
+        .bounding_box()
+        .map_or(f64::INFINITY, |b| b.max_length());
+    let tilt = zone / reach.max(zone);
+    let near = read_walls(body, walls, budget, cx)?;
+    if near.len() != walls.len() {
+        return Ok(None);
+    }
+    let ruled = near.iter().find_map(|(_, s)| match s {
+        Surface::Nurbs(n) => ruling_of(n),
+        _ => None,
+    });
+    let run = [run_of(&near), ruled]
+        .into_iter()
+        .flatten()
+        .find(|&run| near.iter().all(|(_, s)| runs_along(s, run, tilt)));
+    Ok(run
+        .filter(|run| run.dot(normal).abs() > zone)
+        .map(|run| if run.dot(normal) < 0.0 { -run } else { run }))
+}
+
+/// Two arcs that make up one circle, as [`seen_along`] leaves a whole ellipse, as that circle with its seam where
+/// the first begins: the cut's wall goes on as one face. Anything else as it is.
+fn whole_circle(segs: Vec<Segment>) -> Vec<Segment> {
+    let [
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        },
+        Segment::Arc {
+            centre: c,
+            start: from,
+            end: to,
+            sense: way,
+        },
+    ] = segs[..]
+    else {
+        return segs;
+    };
+    if centre != c || start != to || end != from || sense != way {
+        return segs;
+    }
+    let circle = Segment::circle_seamed_at(centre, (start - centre).length(), start, sense);
+    circle.map_or(segs, |c| vec![c])
+}
+
+/// The way from the one row of a ruled net to the other, at the first of its rulings with a length.
+fn ruling_of(n: &scx_nurbs_surface::NurbsSurface<3>) -> Option<Vec3> {
+    let at = |(i, j): (usize, usize)| n.points().get(i, j).map(|p| Vec3::new(p[0], p[1], p[2]));
+    n.ruling_pairs()?
+        .into_iter()
+        .filter_map(|[p, q]| Some(at(q)? - at(p)?))
+        .find_map(Vec3::normalized)
+        .map(Vec3::from)
 }
 
 /// The refusal of a bore that is not carried across the corner.
@@ -7569,6 +7656,39 @@ fn kept_in_steps(
             cx,
         )
         .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
+        if f.through.as_ref().is_some_and(|t| t.slants) {
+            // a face of the part that shows where the fill was taken away stops the cut in the fill
+            let own: BTreeSet<FaceId> = [f]
+                .into_iter()
+                .chain(opens.iter().map(|(g, _)| *g))
+                .flat_map(|g| g.faces.iter().copied().chain([g.support]))
+                .collect();
+            let others: Vec<FaceId> = body
+                .faces()
+                .map(scx_brep::Face::id)
+                .filter(|g| !own.contains(g))
+                .collect();
+            let mut met = from_tool(&tool.changes, &others);
+            if near.is_some() {
+                met = (met.iter())
+                    .flat_map(|&g| taken.changes.faces.kept(g))
+                    .collect();
+            }
+            let stops = from_tool(&step.changes, &met);
+            if stops.iter().any(|&g| step.body.face(g).is_some()) {
+                let edge = made.iter().find(|m| reaching(m, f.support));
+                return Err(refuse(f.support)(match edge {
+                    Some(m) => KeepError::SealedCut {
+                        edge: m.edge,
+                        cut: f.faces.clone(),
+                    },
+                    None => KeepError::SidesNotTold {
+                        support: f.support,
+                        sides: f.faces.clone(),
+                    },
+                }));
+            }
+        }
         // the cut's walls continued through the fill are new faces
         let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
         carry_made(&mut made, &mut shaped, &mapped, &step.body);
