@@ -133,6 +133,36 @@ pub(crate) fn grown_range(
     ])
 }
 
+/// The range `was` of closed `curve` with new ends of feet `[t0, t1]`: an end that is `cut` lies
+/// inside `was` and is read there, the other as [`grown_range`] reads it. Two cut past each other
+/// come back in that order.
+///
+/// # Errors
+///
+/// As [`negligible`].
+pub(crate) fn cut_range(
+    curve: &Curve,
+    was: &Extent1d,
+    [t0, t1]: [f64; 2],
+    cut: [bool; 2],
+    per: f64,
+    tol: f64,
+) -> Result<[f64; 2], CurveError> {
+    let [start, end] = grown_range(curve, was, [t0, t1], per, tol)?;
+    Ok([
+        if cut[0] {
+            from_on(t0, was.min(), per)
+        } else {
+            start
+        },
+        if cut[1] {
+            up_to(t1, was.max(), per)
+        } else {
+            end
+        },
+    ])
+}
+
 /// The feet `[t0, t1]` of new ends as a range inside `was`, trimmed at will: `None` where one lies
 /// outside `was` by more than an arc proved no longer than `tol` ([`negligible`]), or where they
 /// do not run on from the first to the second.

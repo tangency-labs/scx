@@ -25,7 +25,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_check::Class;
 use scx_local::{
     Continuation, ExtendRefusal, ExtendUnsupported, Extended, LocalCause, LocalError, LocalRefusal,
-    Measure, extend_sheet,
+    Measure, extend_sheet, extend_sheet_to_cut, mate_sheet_edge,
 };
 use scx_make::{Bound, Span, extrude, face, sheet};
 use scx_num::budget::{Budget, Stop};
@@ -314,6 +314,217 @@ fn a_half_arch_grows_and_its_side_is_refused() {
     let side = edge_through(&b, [0.0, 2.5, 0.0]);
     let e = run(&b, &[side], 5.0, Continuation::Natural).unwrap_err();
     assert!(matches!(refusal(e), ExtendRefusal::NeverMeets(_)));
+}
+
+const EL: [[f64; 2]; 6] = [
+    [0.0, 0.0],
+    [12.0, 0.0],
+    [12.0, 5.0],
+    [4.0, 5.0],
+    [4.0, 12.0],
+    [0.0, 12.0],
+];
+
+/// `b`'s edge through `at` moved out by `d`: one face of area `want`, clean in the full check.
+fn grows_to(b: &Brep, at: [f64; 3], d: f64, want: f64) -> Brep {
+    let out = natural(b, edge_through(b, at), d);
+    let area = total_area(&out);
+    assert!(rel(area, want) < 1e-9, "by {d}: {area} for {want}");
+    let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
+    assert!(report.is_clean(), "by {d}: {report:?}");
+    out
+}
+
+/// The refusal of `b`'s edge through `at` moved out by `d`.
+fn refused(b: &Brep, at: [f64; 3], d: f64) -> ExtendRefusal {
+    refusal(run(b, &[edge_through(b, at)], d, Continuation::Natural).unwrap_err())
+}
+
+/// Issue #4016: an edge that ends at an inner corner moves out along the edge beside it, which
+/// gets shorter. An L (60 + 28), each inner edge by 1 (8 and 7 more); the L with a leaning side
+/// (its edge ends at x = 4 + 2/7 then: 8 - 1/7 more on 60 + 35); a U with both ends at inner
+/// corners (4 more on 104); one side of a square hole in a plate (4 less hole); and both inner
+/// edges of the L, which meet at their new corner.
+#[test]
+fn an_edge_at_an_inner_corner_moves_out_along_its_neighbour() {
+    let el = plate(polygon(&EL), vec![]);
+    let up = [8.0, 5.0, 0.0];
+    let out = grows_to(&el, up, 1.0, 96.0);
+    assert_eq!(counts(&out), (1, 6, 6));
+    assert!(has_vertex(&out, [4.0, 6.0, 0.0]) && !has_vertex(&out, [4.0, 5.0, 0.0]));
+    grows_to(&el, up, 6.9, 88.0 + 8.0 * 6.9);
+    grows_to(&el, [4.0, 8.0, 0.0], 1.0, 95.0);
+    let mut leaning = EL;
+    leaning[4] = [6.0, 12.0];
+    let leaning = plate(polygon(&leaning), vec![]);
+    grows_to(&leaning, up, 1.0, 95.0 + 8.0 - 1.0 / 7.0);
+    let u = [
+        [0.0, 0.0],
+        [12.0, 0.0],
+        [12.0, 9.0],
+        [8.0, 9.0],
+        [8.0, 5.0],
+        [4.0, 5.0],
+        [4.0, 12.0],
+        [0.0, 12.0],
+    ];
+    let u = plate(polygon(&u), vec![]);
+    grows_to(&u, [6.0, 5.0, 0.0], 1.0, 108.0);
+    let hole = polygon(&[[3.0, 3.0], [3.0, 7.0], [7.0, 7.0], [7.0, 3.0]]);
+    let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let holed = plate(polygon(&square), vec![hole]);
+    grows_to(&holed, [3.0, 5.0, 0.0], 1.0, 88.0);
+    let both = [edge_through(&el, up), edge_through(&el, [4.0, 8.0, 0.0])];
+    let both = run(&el, &both, 1.0, Continuation::Natural).unwrap().body;
+    assert!(rel(total_area(&both), 72.0 + 30.0) < 1e-9);
+}
+
+/// Issue #4016: the L on a cylinder of radius 10, unrolled the same as flat.
+#[test]
+fn an_edge_at_an_inner_corner_of_a_cylinder_s_face_moves_out_along_its_neighbour() {
+    let cyl = Cylinder::new(plain(), mm(10.0), Sense::Forward).unwrap();
+    let unrolled = EL.map(|[s, z]| {
+        let uv = cyl.from_step(Point2::new(s / 10.0, z));
+        [uv.x, uv.y]
+    });
+    let region = Region::new(polygon(&unrolled), vec![], doc().resolution()).unwrap();
+    let cyl = Surface::Cylinder(cyl);
+    let el = face(&cyl, &Bound::Region(region), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let at = |s: f64, z: f64| [10.0 * fmath::cos(s / 10.0), 10.0 * fmath::sin(s / 10.0), z];
+    grows_to(&el, at(8.0, 5.0), 1.0, 96.0);
+    grows_to(&el, at(4.0, 8.0), 1.0, 95.0);
+    let ExtendRefusal::UsedUp(_) = refused(&el, at(8.0, 5.0), 7.0) else {
+        panic!("not used up")
+    };
+}
+
+/// Issue #4016: an edge moved to the far end of its neighbour at an inner corner, or past it, is
+/// refused as using it up, never as not meeting it. The L's side is 7 long.
+/// Two sides of a hole moved at each other each shorten the sides between them: they build until
+/// they meet halfway.
+#[test]
+fn an_edge_moved_past_its_neighbour_at_an_inner_corner_uses_it_up() {
+    let el = plate(polygon(&EL), vec![]);
+    let side = edge_through(&el, [4.0, 8.0, 0.0]);
+    for by in [7.0 - 1e-6, 7.0, 7.0 + 1e-6, 8.0, 100.0] {
+        let got = refused(&el, [8.0, 5.0, 0.0], by);
+        assert_eq!(got, ExtendRefusal::UsedUp(side), "by {by}");
+    }
+    let hole = polygon(&[[3.0, 3.0], [3.0, 7.0], [7.0, 7.0], [7.0, 3.0]]);
+    let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let holed = plate(polygon(&square), vec![hole]);
+    let sides = [[3.0, 5.0, 0.0], [7.0, 5.0, 0.0]].map(|at| edge_through(&holed, at));
+    let by = |d: f64| run(&holed, &sides, d, Continuation::Natural);
+    assert!(rel(total_area(&by(1.5).unwrap().body), 96.0) < 1e-9);
+    for d in [2.0, 2.5] {
+        let got = refusal(by(d).unwrap_err());
+        assert!(matches!(got, ExtendRefusal::Flips(_)), "by {d}: {got:?}");
+    }
+}
+
+/// Issue #4016: a curved neighbour at an inner corner that the moved edge meets twice is cut at
+/// the crossing nearer the corner. A plate 12 by 5 with a half disc of radius 2 on its top, from
+/// (4, 5) over to (0, 5), and the same with a cubic. The top beside it moved up by 1 ends at
+/// `2 + sqrt 3`, not at `2 - sqrt 3`; past the half disc's top it uses the arc up.
+#[test]
+fn a_curved_neighbour_at_an_inner_corner_is_cut_at_the_nearer_crossing() {
+    let on = |bump: Segment| {
+        plate(
+            vec![
+                line([0.0, 0.0], [12.0, 0.0]),
+                line([12.0, 0.0], [12.0, 5.0]),
+                line([12.0, 5.0], [4.0, 5.0]),
+                bump,
+                line([0.0, 5.0], [0.0, 0.0]),
+            ],
+            vec![],
+        )
+    };
+    let top = [8.0, 5.0, 0.0];
+    let round = on(arc([2.0, 5.0], [4.0, 5.0], [0.0, 5.0]));
+    let beside = 10.0 - (3f64.sqrt() / 2.0 + PI / 3.0);
+    let out = grows_to(&round, top, 1.0, 60.0 + 2.0 * PI + beside);
+    assert!(has_vertex(&out, [2.0 + 3f64.sqrt(), 6.0, 0.0]));
+    assert!(matches!(
+        refused(&round, top, 3.0),
+        ExtendRefusal::UsedUp(_)
+    ));
+    let bent = on(cubic([4.0, 5.0], [3.0, 8.0], [1.0, 8.0], [0.0, 5.0]));
+    // y = 5 + 9 t (1 - t), x = 4 - 3 t - 3 t^2 + 2 t^3, 6.3 between them: y is 6 first at this t
+    let t = (1.0 - (5f64 / 9.0).sqrt()) / 2.0;
+    let beside = 9.0 * t * (8.0 - 6.5 * t - t * t - 2.0 * t.powi(3) + 0.8 * t.powi(4));
+    grows_to(&bent, top, 1.0, 60.0 + 6.3 + beside);
+}
+
+/// Issue #4016: the moved edge runs into another part of the outline. A plate 12 by 5 with an arm
+/// over it from the left, 5 above, whose end hangs down to 2 above: by 1 it grows by 8, by 2 it
+/// touches the arm's end and by 3 it crosses it, both refused by name.
+#[test]
+fn an_edge_at_an_inner_corner_does_not_run_into_the_rest_of_the_outline() {
+    let hook = [
+        [0.0, 0.0],
+        [12.0, 0.0],
+        [12.0, 5.0],
+        [4.0, 5.0],
+        [4.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 7.0],
+        [12.0, 7.0],
+        [12.0, 12.0],
+        [0.0, 12.0],
+    ];
+    let hook = plate(polygon(&hook), vec![]);
+    let at = [8.0, 5.0, 0.0];
+    grows_to(&hook, at, 1.0, 118.0);
+    let face = hook.faces().next().unwrap().id();
+    for by in [2.0, 3.0] {
+        assert_eq!(refused(&hook, at, by), ExtendRefusal::Crosses(face), "{by}");
+    }
+}
+
+/// Issue #4016: a neighbour in line with the picked edge is followed forward as before, and never
+/// met. One that turns inward by a millionth of a radian is at an inner corner: used up.
+#[test]
+fn a_neighbour_in_line_with_the_edge_is_at_no_inner_corner() {
+    for (up, inner) in [(0.0, false), (4e-6, true)] {
+        let mut outline = EL.to_vec();
+        outline.insert(3, [8.0, 5.0]);
+        outline[4][1] += up;
+        let got = refused(&plate(polygon(&outline), vec![]), [10.0, 5.0, 0.0], 1.0);
+        match got {
+            ExtendRefusal::UsedUp(_) => assert!(inner),
+            ExtendRefusal::NeverMeets(_) => assert!(!inner),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Issue #4016: the L's edge up to the plane y = 6. Moved onto it ([`mate_sheet_edge`]) and by the
+/// distance to it the sheet is the same, 96. By a longer reach to be cut back
+/// ([`extend_sheet_to_cut`]) it grows as well; the plane cuts the L's leg too, so which pieces to
+/// keep is the caller's.
+#[test]
+fn an_edge_at_an_inner_corner_is_extended_up_to_a_plane() {
+    use scx_num::frame::Frame;
+    use scx_surface::Plane;
+    let el = plate(polygon(&EL), vec![]);
+    let e = edge_through(&el, [8.0, 5.0, 0.0]);
+    let at = Frame::new(Point3::new(0.0, 6.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+    let to = Surface::Plane(Plane::new(at));
+    let mated = with_cx(|cx| mate_sheet_edge(&el, e, &to, cx)).unwrap().body;
+    let moved = grows_to(&el, [8.0, 5.0, 0.0], 1.0, 96.0);
+    assert!(rel(total_area(&mated), 96.0) < 1e-9);
+    assert_eq!(
+        (counts(&mated), vbox(&mated)),
+        (counts(&moved), vbox(&moved))
+    );
+    let how = Continuation::Natural;
+    let long = with_cx(|cx| extend_sheet_to_cut(&el, &[e], mm(3.0), how, Measure::AtMiddle, cx))
+        .unwrap()
+        .body;
+    assert!(rel(total_area(&long), 88.0 + 24.0) < 1e-9);
 }
 
 /// The quarter disc of radius 10: its bottom moved down 5 keeps the arc and adds a straight
