@@ -190,7 +190,9 @@ impl scx_brep::Located for CornerError {
 
 /// The piece round the outside corner where `beads` meet on `parts`, each a joint with its own
 /// legs and its own crown (the module docs). `round` names the face that rounds the corner
-/// off, a cylinder, by its part's index and its id; without it the corner is sharp.
+/// off, a cylinder, by its part's index and its id; without it the corner is sharp. The
+/// piece's wall is that cylinder where the beads' ends lie on it within the resolution; an end
+/// further off, up to the weld's fit (0.01 mm), stays where it is, and the wall with it.
 ///
 /// It is always the wrap-around ([`OutsideCorner::Wrap`]), never a mitre. **Not looked at:**
 /// whether the piece's toe stays on the floor all round. Only the two beads' own toes are, so
