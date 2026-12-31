@@ -682,10 +682,7 @@ fn found_each(
     // One that other faces cut along its rails does not go with them: what holds its cuts to the
     // result ([`cuts::held`]) does not read a linked round (rows `PF9490`, `PF9819`).
     for c in out.iter().filter(|c| together.contains(&c.face)) {
-        for _ in body.face(c.face).into_iter().flat_map(scx_brep::Face::uses) {
-            step()?;
-        }
-        if !cuts::walls(body, c).is_empty() {
+        if cuts::is_cut(body, c, &mut step)? {
             return Err(unsupported(c.face, BlendWhy::Chain));
         }
     }
@@ -3263,7 +3260,7 @@ fn followed(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Gated>, OffsetError> {
-    let able = cut_rounds(body, asks, &carried, offsetting);
+    let able = cut_rounds(body, asks, &carried, offsetting, cx.stop)?;
     let cut = cuts::first_cut(body, &carried);
     if able.is_empty() {
         return carried_offset(body, own, asks, carried, offsetting, None, cx)
@@ -3357,23 +3354,30 @@ fn aside_of(
 
 /// The followed rounds of `carried` a side moved in can cut instead: lone cylinder rounds on a
 /// convex edge, of faces of a body that all move in. Left where it is, any other leaves a step.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`].
 fn cut_rounds(
     body: &Brep,
     asks: &[(FaceId, Length)],
     carried: &[Carried],
     offsetting: Offsetting<'_>,
-) -> BTreeSet<FaceId> {
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
     if Picks::of(offsetting) != Picks::Read || asks.iter().any(|a| a.1.mm() >= 0.0) {
-        return BTreeSet::new();
+        return Ok(BTreeSet::new());
     }
-    carried
-        .iter()
-        .filter(|c| c.route == Route::Reblend && !c.linked && !c.picked)
+    let mut able = BTreeSet::new();
+    let alone = |c: &&Carried| c.route == Route::Reblend && !c.linked && !c.picked;
+    for c in carried.iter().filter(alone) {
         // one that other faces cut would leave the step it is read to prevent (row PF9490)
-        .filter(|c| cuts::walls(body, c).is_empty())
-        .map(|c| c.face)
-        .filter(|&f| body.face(f).is_some_and(crate::features::full_round))
-        .collect()
+        let cut = cuts::is_cut(body, c, || stop.check().map_err(|_| OffsetError::Stopped))?;
+        if !cut && body.face(c.face).is_some_and(crate::features::full_round) {
+            able.insert(c.face);
+        }
+    }
+    Ok(able)
 }
 
 /// The loops of the plane face `f` that open into the part: what stands along them goes down from
