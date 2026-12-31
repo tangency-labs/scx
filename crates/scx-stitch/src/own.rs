@@ -138,6 +138,9 @@ pub(crate) fn own(
         gap,
         seams: met.as_deref(),
         own: true,
+        ask_bodies: false,
+        bodies: None,
+        bodies_of: None,
         proofs,
         marks: Vec::new(),
     };

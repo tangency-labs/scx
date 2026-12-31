@@ -48,6 +48,7 @@ use crate::points::Item;
 use crate::report::{Joined, Left, Split};
 use crate::stitch::{Build, Index, Seam};
 
+pub(crate) mod bodies;
 mod wide;
 
 use wide::{Meter, Wide, WideCut, choose};
@@ -1167,6 +1168,14 @@ impl<'a> Build<'a> {
                 if e.ends.contains(&v) || node.sheets.contains(&e.sheet) {
                     continue;
                 }
+                // a vertex is of one body's sheets, and cuts no other's edge
+                if node
+                    .sheets
+                    .first()
+                    .is_some_and(|&s| !self.one_body(s, e.sheet))
+                {
+                    continue;
+                }
                 if slot.is_empty() {
                     tested += 1;
                 }
@@ -1664,6 +1673,14 @@ impl<'a> Build<'a> {
             }
         }
         let crowds = self.crowds(&maybe, &tests, edges, pieces, doc, budget, stop)?;
+        if self.ask_bodies {
+            let zone = doc.resolution().zone().mm();
+            self.bodies =
+                self.bodies(&maybe, &tests, &crowds, edges, pieces, zone, budget, stop)?;
+            if self.bodies.is_some() {
+                return Ok((Vec::new(), left));
+            }
+        }
         // The same tests on the same curves decide the same joins as before the vertices were
         // merged ([`Build::seams_joined`]): anything else would leave a sheet half sewn.
         if owed.is_some_and(|o| o != joined_pairs(&tests, &maybe, &crowds)) {

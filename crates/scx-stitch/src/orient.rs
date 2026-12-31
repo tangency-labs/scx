@@ -148,6 +148,15 @@ impl Build<'_> {
         let made = label(&mut trial, &units, &plan, BTreeSet::new())?;
         let (body, changes) = trial.finish_unoriented(&doc).map_err(finish_defect)?;
         let plan = self.plan(&body, &units, (&made, plan), cx, budget)?;
+        // a cavity with an edge on its solid's is open to the outside there
+        for (unit, depth) in units.iter().zip(&plan.depth) {
+            if let Some(&(f, _)) = unit.faces.first()
+                && depth % 2 == 1
+                && self.at_a_line(f)
+            {
+                return Err(self.at_fault(f, crossed::How::Cross));
+            }
+        }
         if plan.is_trivial() {
             return Ok((body, changes));
         }
