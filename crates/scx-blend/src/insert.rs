@@ -12111,7 +12111,7 @@ fn traces_over(traces: &[(&Curve2, f64, f64)], domain: UvDomain, to: Extent2d) -
 /// A spent budget or a stop.
 fn continues(
     own: &Surface,
-    to: Extent2d,
+    (to, straight): (Extent2d, bool),
     gaps: &[Extent2d],
     budget: &mut Budget,
     stop: &Stop,
@@ -12124,7 +12124,12 @@ fn continues(
     if !(once(d.u, to.x_interval()) && once(d.v, to.y_interval())) {
         return Ok(false);
     }
-    let Ok(wide) = scx_surface::extend(own, to) else {
+    let wide = if straight {
+        crate::geom::Grown::surface(own, to, true)
+    } else {
+        scx_surface::extend(own, to).ok().map(|x| x.surface)
+    };
+    let Some(wide) = wide else {
         return Ok(false);
     };
     let within = |d: ParamDomain, e: Extent1d| match d {
@@ -12133,7 +12138,7 @@ fn continues(
     };
     let mut old = |r: Extent2d| within(d.u, r.x_interval()) && within(d.v, r.y_interval());
     for &strip in gaps {
-        match (wide.surface).normal_proved_over(strip, &mut old, budget, stop) {
+        match wide.normal_proved_over(strip, &mut old, budget, stop) {
             Ok(true) => {}
             Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
             Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
@@ -12241,13 +12246,13 @@ mod gap_tests {
                 scx_nurbs::NurbsCurve::new(ends(2), line, None).unwrap(),
             ));
             let held = traces_over(&[(&rail, 0.0, 1.0)], side.domain(), to).unwrap();
-            continues(&side, to, &[held], budget, stop).unwrap()
+            continues(&side, (to, false), &[held], budget, stop).unwrap()
         };
         assert!(!regular(4.0));
         assert!(regular(1.03));
         // the box the ends alone would give, with its margin
         let short = Extent2d::from_bounds(0.8, 0.2, 1.25, 0.8).unwrap();
-        assert!(continues(&side, to, &[short], &mut Budget::unlimited(), stop).unwrap());
+        assert!(continues(&side, (to, false), &[short], &mut Budget::unlimited(), stop).unwrap());
     }
 }
 
@@ -25647,6 +25652,8 @@ struct GapPatch {
     at: Point3,
     /// The side surface's box grown, which the gap face lies on.
     grown: Extent2d,
+    /// Whether it is grown along its tangents ([`crate::geom::Grown::surface`]).
+    straight: bool,
 }
 
 /// A crest end as made (row `NG4`, [`FaceEnd::Crest`]): its vertex, end face, the cut's
@@ -25965,6 +25972,8 @@ struct Insert<'a> {
     /// (the pin's extended-surface map, `add_extended_original_surface_with_map`, row
     /// `PF4391`): every growth is of the face's own surface.
     grown: Vec<(FaceId, Surface, Extent2d)>,
+    /// Those of them grown along their tangents ([`crate::geom::Grown::straight`]).
+    straight: Vec<FaceId>,
     /// Each rib whose end face was grown for it, with that face (row PF6348): once every
     /// growth is known its bounds take the rest of its distance from the face's surface
     /// ([`Insert::charge_grown`]).
@@ -26972,6 +26981,7 @@ impl<'a> Insert<'a> {
             free_pieces: Vec::new(),
             past: Vec::new(),
             grown: Vec::new(),
+            straight: Vec::new(),
             grown_ribs: Vec::new(),
             refitted: Vec::new(),
             on_grown: Vec::new(),
@@ -27316,6 +27326,7 @@ impl Insert<'_> {
                                         cut: id,
                                         at: *at,
                                         grown: grown.over,
+                                        straight: grown.straight,
                                     });
                                 }
                                 // a gap thinner than the resolution goes (option A): `face`
@@ -36201,6 +36212,8 @@ impl Insert<'_> {
     ) -> Result<Vec<FaceId>, InsertError> {
         // each face, the box of its plain cuts, that with the gaps' cuts, and where the gaps lie
         let mut asked: Vec<(FaceId, Option<Extent2d>, Extent2d, Vec<Extent2d>)> = Vec::new();
+        // each face's ways on: whether each of its cuts lies on it run on along its tangents
+        let mut ways: Vec<(FaceId, bool, bool)> = Vec::new();
         let plan = self.plan;
         let ends = all.iter().enumerate().flat_map(|(chain, faces)| {
             let trace = plan.chains().get(chain).and_then(|c| c.trace());
@@ -36236,6 +36249,10 @@ impl Insert<'_> {
                     let b = c.enclose_boxed_over(cut.over().min(), cut.over().max());
                     Extent2d::from_bounds(b.x.lo, b.y.lo, b.x.hi, b.y.hi)
                 });
+                let straight = cut.grown.is_some_and(|g| g.straight);
+                ways.push((face, gap.is_some(), straight));
+                // one along its tangents is taken over the box the cut was made on
+                let used = used.filter(|_| !straight);
                 let b = used.map_or(Some(b), |used| as_far_as_used(own, b, used));
                 let plain = b.filter(|_| gap.is_none());
                 let Some(whole) = (match (b, strip) {
@@ -36261,14 +36278,28 @@ impl Insert<'_> {
             if !self.past.contains(&face) {
                 self.past.push(face);
             }
-            let to = if !gaps.is_empty() && !self.runs_on(face, whole, &gaps, budget)? {
+            let any = |gap: Option<bool>, straight: bool| {
+                (ways.iter())
+                    .any(|w| w.0 == face && gap.is_none_or(|g| w.1 == g) && w.2 == straight)
+            };
+            // a side asked on both ways keeps its own surface, each gap a face of its own on the
+            // way its round was traced on
+            let mixed = any(None, true) && any(None, false);
+            let straight = if mixed {
+                any(Some(false), true)
+            } else {
+                any(None, true)
+            };
+            let to = if !gaps.is_empty()
+                && (mixed || !self.runs_on(face, (whole, straight), &gaps, budget)?)
+            {
                 keep.push(face);
                 plain
             } else {
                 Some(whole)
             };
             if let Some(to) = to {
-                self.grow(face, to)?;
+                self.grow(face, to, straight)?;
             }
         }
         Ok(keep)
@@ -36341,7 +36372,7 @@ impl Insert<'_> {
     fn runs_on(
         &self,
         face: FaceId,
-        to: Extent2d,
+        to: (Extent2d, bool),
         gaps: &[Extent2d],
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
@@ -36351,7 +36382,9 @@ impl Insert<'_> {
     }
 
     /// Continues `face`'s own surface over `to` and every box it was grown to before.
-    fn grow(&mut self, face: FaceId, to: Extent2d) -> Result<(), InsertError> {
+    /// Continues it `straight`, along its tangents, or by its own end pieces
+    /// ([`crate::geom::Grown::surface`]); one face is not continued both ways.
+    fn grow(&mut self, face: FaceId, to: Extent2d, straight: bool) -> Result<(), InsertError> {
         let bad = InsertError::Loop { face };
         let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
         if !matches!(rec.surface, Surface::Nurbs(_) | Surface::Procedural(_)) {
@@ -36364,14 +36397,22 @@ impl Insert<'_> {
         // knot. It drops what an earlier growth held where a later one does not hold it; here
         // the boxes are joined ([`crate::geom::grown_box`])
         let had = self.grown.iter().find(|g| g.0 == face);
+        if had.is_some() && self.straight.contains(&face) != straight {
+            return Err(bad);
+        }
         let Some(to) = crate::geom::grown_box(to, had.map(|g| g.2)) else {
             return Ok(());
         };
         let own = had.map_or_else(|| rec.surface.clone(), |g| g.1.clone());
-        let (wide, _) = scx_surface::extend_ruling(&own, to).map_err(|_| bad.clone())?;
+        let wide = crate::geom::Grown::surface(&own, to, straight).ok_or_else(|| bad.clone())?;
         match self.grown.iter_mut().find(|g| g.0 == face) {
             Some(g) => g.2 = to,
-            None => self.grown.push((face, own, to)),
+            None => {
+                self.grown.push((face, own, to));
+                if straight {
+                    self.straight.push(face);
+                }
+            }
         }
         self.draft.edit_face(face, |r| r.surface = wide).ok_or(bad)
     }
@@ -36420,7 +36461,8 @@ impl Insert<'_> {
             let face = *face;
             let ruled = matches!(own, Surface::Nurbs(n) if n.ruling_pairs().is_some());
             let more = crate::geom::Grown::from_own(own, *to);
-            if !ruled || more == 0.0 {
+            // along its tangents a net keeps its own points
+            if !ruled || more == 0.0 || self.straight.contains(&face) {
                 continue;
             }
             let Some(old) = self.body.face(face) else {
@@ -36820,7 +36862,8 @@ impl Insert<'_> {
             .iter()
             .find(|x| x.0 == g.face)
             .map_or(&rec.surface, |x| &x.1);
-        let (grown, _) = scx_surface::extend_ruling(own, g.grown).map_err(|_| bad.clone())?;
+        let grown =
+            crate::geom::Grown::surface(own, g.grown, g.straight).ok_or_else(|| bad.clone())?;
         let kept = if run == piece { rail } else { piece };
         self.pieces_stand(s, [(kept, &rec.surface), (run, &grown)], budget)?;
         let mut uses = Vec::with_capacity(3);

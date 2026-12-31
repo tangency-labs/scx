@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use scx_bodyq::{BodyqError, Convexity};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, INNER_POLE_ZONE, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -7913,7 +7914,7 @@ fn run<R: Reach>(
     }
     // the open ends a run-on may keep something past (row PF1955): not one cut square by its
     // end faces ([`square_end`])
-    let open_past: Vec<PastEnd> = [(ta, Approach::Above, -1.0), (tb, Approach::Below, 1.0)]
+    let mut open_past: Vec<PastEnd> = [(ta, Approach::Above, -1.0), (tb, Approach::Below, 1.0)]
         .into_iter()
         .zip(joins)
         .zip(to_crossing)
@@ -7928,17 +7929,29 @@ fn run<R: Reach>(
                     e.at_vertex(body, v)
                         .is_some_and(|own| rims.runs_on(v, &own.into()))
                 }),
+                tip: false,
             }
         })
         .filter(|x| !square_end(body, e, x.at, x.out, reach + d_hi, tol))
         .collect();
+    if rims.stops() {
+        for x in open_past.iter_mut().filter(|x| x.corner) {
+            if let Some(v) = end_vertex(body, e, x.at) {
+                x.tip = at_tip(body, rims, e, v, budget, stop)?;
+            }
+        }
+    }
     let run_on_ends: Vec<Point3> = open_past
         .iter()
         // nor one where another asked edge meets it (a corner between two blended edges,
         // which a mitre, turn or bevel settles): the support there is carried on as before the
         // ruling. The pin rules there too, but ruled at such corners the loft rims' turn mitres
-        // and the two-circle loft's concave-corner round lost sound builds (row PF4648)
-        .filter(|x| !x.corner)
+        // and the two-circle loft's concave-corner round lost sound builds (row PF4648).
+        // But straight on at a tip, where the wall really ends and nothing says how it would go on:
+        // its own polynomial can curl away there, so that the two bands never cross (issue 3695,
+        // Brett 12-31). At a notch the bands go on into material, and the wall's own curve is what
+        // each shape rounded alone and then joined gives; [`EndStyle::AsBefore`] keeps that at both
+        .filter(|x| !x.corner || x.tip)
         .map(|x| x.at)
         .collect();
     let mut unrolled = [None; 2];
@@ -10681,6 +10694,9 @@ struct PastEnd {
     far: f64,
     /// Whether another asked edge meets the end there.
     corner: bool,
+    /// Whether that corner is a tip the walls run on straight past ([`at_tip`]), asked only of a
+    /// blend that stops at the ends picked ([`closed::Rims::stops`]).
+    tip: bool,
 }
 
 /// Row `PF5521`: the sweep `p` (`surface`, of `face`, beside edge `e`) carried past its domain by its
@@ -10874,6 +10890,75 @@ fn end_vertex(body: &Brep, e: &LinkEdge<'_>, p: Point3) -> Option<VertexId> {
         .ok()?
         .into_iter()
         .min_by(|a, b| gap(*a).total_cmp(&gap(*b)))
+}
+
+/// Whether the corner of `e` and another asked edge at `v` is a tip, read from the body's own sides
+/// there: both edges are concave, a foot, and the two walls that stand on the face they share meet
+/// in a convex edge, a blade's sharp edge, by more than the tangency blends run on under
+/// ([`crate::chain::TANGENCY_TOL`]). Elsewhere, a notch among them, `false`; so too where a
+/// side does not read.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from a reading.
+fn at_tip(
+    body: &Brep,
+    rims: &closed::Rims<'_>,
+    e: &LinkEdge<'_>,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let mut is = |x: EdgeId, want: Convexity, smooth: f64| match scx_bodyq::convex_at_metered(
+        body, x, v, smooth, budget, stop,
+    ) {
+        Ok(got) => Ok(got == want),
+        Err(BodyqError::Exhausted { limit }) => Err(TraceError::Exhausted(Exhausted { limit })),
+        Err(BodyqError::Cancelled) => Err(TraceError::Stopped),
+        Err(_) => Ok(false),
+    };
+    let faces = |x: EdgeId| {
+        let mut fins = body.edge(x)?.fins().map(|f| f.face);
+        match (fins.next(), fins.next(), fins.next()) {
+            (Some(a), Some(b), None) => Some([a, b]),
+            _ => None,
+        }
+    };
+    let (Some(own), Some(at)) = (e.at_vertex(body, v), body.vertex(v)) else {
+        return Ok(false);
+    };
+    let Some([a, b]) = faces(own) else {
+        return Ok(false);
+    };
+    if !is(own, Convexity::Concave, crate::corner::FLUSH)? {
+        return Ok(false);
+    }
+    for other in at.edges().map(scx_brep::Edge::id) {
+        if e.covers(other) || !rims.is_asked(other) {
+            continue;
+        }
+        let Some([c, d]) = faces(other) else {
+            continue;
+        };
+        // the two walls: each edge's face that the other does not have, or one face that meets itself
+        let walls = match (a == c || a == d, b == c || b == d) {
+            (true, false) => [[b, if a == c { d } else { c }]; 2],
+            (false, true) => [[a, if b == c { d } else { c }]; 2],
+            (true, true) => [[a, a], [b, b]],
+            (false, false) => continue,
+        };
+        if !is(other, Convexity::Concave, crate::corner::FLUSH)? {
+            continue;
+        }
+        for x in at.edges().map(scx_brep::Edge::id) {
+            let between =
+                faces(x).is_some_and(|[f, g]| walls.contains(&[f, g]) || walls.contains(&[g, f]));
+            if between && is(x, Convexity::Convex, crate::chain::TANGENCY_TOL)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The side of `face`'s parameters that edge `e` runs along: the iso line `(axis, value)`

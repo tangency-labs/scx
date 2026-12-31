@@ -2180,7 +2180,7 @@ pub(crate) fn net_side_turn(
     } = traced_or_marched(&nets, side_route(slow), reach, res, budget, stop)?;
     // the large round's cut by the small one's side face, from the mitre's end to the large
     // side rail's end on the sharp edge
-    let (large_face, large_side) = if a_large { (fa, a1) } else { (fb, b1) };
+    let (large_face, large_side, small_face) = if a_large { (fa, a1, fb) } else { (fb, b1, fa) };
     let side_face = small_side.face;
     let side_f = body.face(side_face).ok_or(CornerError::Faces)?;
     let side_box = side_f.uv_box().ok_or(CornerError::Shape)?;
@@ -2204,18 +2204,23 @@ pub(crate) fn net_side_turn(
     };
     let (side, past, grown) = if bounded && (runs_on || off) {
         let near = scx_surface::grown_by(side_f.surface(), side_box, 10.0 * gap);
+        // the small round was traced on the side run on along its tangents: the cut and the gap lie
+        // on that surface too, over the box the round was traced on
+        let straight = straight_side(small_face, side_face, side_f.surface());
+        let near = straight.map_or(near, |d| d.union(near));
         let to = match Extent2d::from_corners(met, met) {
             Some(at) if off && !near.contains_point(met, 0.0) => {
                 scx_surface::grown_by(side_f.surface(), side_box.union(at), 10.0 * gap)
             }
             _ => near,
         };
-        let (wide, _) = scx_surface::extend_ruling(side_f.surface(), to)
-            .map_err(|_| CornerError::SideCutOffFace { face: side_face })?;
+        let wide = crate::geom::Grown::surface(side_f.surface(), to, straight.is_some())
+            .ok_or(CornerError::SideCutOffFace { face: side_face })?;
         let grown = crate::geom::Grown {
             over: to,
             on_own: false,
             run_on: false,
+            straight: straight.is_some(),
         };
         (wide, to, Some(grown))
     } else {
@@ -3553,6 +3558,21 @@ fn one_radius([fa, fb]: [&BlendFace; 2]) -> Option<f64> {
         (Some(r), Some(rb)) if r == rb => Some(r),
         _ => None,
     }
+}
+
+/// The domain of the surface round `f` was traced on beside `face`, where that is the face's
+/// `own` run on along its tangents past an open end ([`crate::trace::ruled_over`]).
+// perf: the wall run on once more, only at a turn whose side rails end apart
+fn straight_side(f: &BlendFace, face: FaceId, own: &Surface) -> Option<Extent2d> {
+    let Surface::Nurbs(n) = own else {
+        return None;
+    };
+    let k = f.rails.iter().position(|r| r.face == face)?;
+    let Surface::Nurbs(on) = blend_of(f)?.supports().get(k)?.surface() else {
+        return None;
+    };
+    let d = on.domain();
+    (d != n.domain() && crate::trace::ruled_over(n, d).is_ok_and(|x| x == **on)).then_some(d)
 }
 
 /// Whether face `f` is a net round of a circle section (row `PF4528`: only such turns take
