@@ -279,6 +279,7 @@ mod swath;
 mod taken_whole;
 mod tangent_roll;
 mod tangent_split;
+pub mod tier3;
 mod tight;
 mod too_small;
 mod touch;
@@ -390,6 +391,10 @@ pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_VALUES_MAX, Size, SizeError, law_a
 pub use split_back::BackError;
 pub use square_end::{SquareEnd, folds_back, square_end_at, square_ends, square_ends_of};
 pub use tangent_roll::ROLL_BASIS;
+pub use tier3::{
+    SpatialPolicy, Tier3Diagnosis, blend_tier3, blend_with_options_and_oracle, blend_with_oracle,
+    diagnose_tier3,
+};
 pub use too_small::{least_round, radius_supported};
 pub use touching_faces::TouchingError;
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
