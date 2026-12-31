@@ -2125,10 +2125,19 @@ impl<'a> Build<'a> {
                     .collect(),
                 // The pin's `create_uv_trim_curve`: where the kept curve has no exact
                 // trim curve on the face, it is fitted (`surface_drop_curve`), here as
-                // the fitting writer fits one (BR9), its certified gap the bound.
+                // the fitting writer fits one (BR9), its certified gap the bound. It stands off
+                // the face by as much as the join proved, which may be past its own record
+                // (a circle on a wall whose foot is a closed spline beside it, PF12940).
                 Err(PcurveWriteError::NeedsFit { .. } | PcurveWriteError::OffSurface { .. }) => {
                     self.draft
-                        .write_pcurves_fitting(f, &doc, Proofs::Prove, budget, stop)
+                        .write_pcurves_fitting_within(
+                            f,
+                            (s, Length::from_mm(near)),
+                            &doc,
+                            Proofs::Prove,
+                            budget,
+                            stop,
+                        )
                         .map_err(|cause| match cause {
                             PcurveWriteError::Fit {
                                 cause: FitCause::Exhausted(spent),

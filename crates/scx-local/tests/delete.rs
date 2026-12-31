@@ -23,6 +23,7 @@ use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
+use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
@@ -1439,6 +1440,40 @@ fn deleting_a_pocket_round_whose_sharp_corner_breaks_through_the_side() {
     );
 }
 
+/// The same corner on every seventh budget below one that is enough: each says that the budget ran out, and none
+/// that the grown walls run through the plate's side, which the wedge gets round.
+#[test]
+fn a_pocket_round_closed_by_its_wedge_short_of_budget_says_so() {
+    let pocketed = plate_with_a_pocket();
+    let round = [pocket_round(&pocketed, 3.0, 17.0)];
+    let run = |limit| {
+        delete_faces(
+            &pocketed,
+            &round,
+            &mut PlainCx::with_budget(limit).cx(&doc()),
+        )
+    };
+    let mut other = Vec::new();
+    let enough = (0..20_000_u64).step_by(7).find(|&limit| match run(limit) {
+        Ok(_) => true,
+        Err(e) => {
+            if e.kind() != ErrorKind::Exhausted {
+                other.push((limit, e));
+            }
+            false
+        }
+    });
+    let enough = enough.unwrap();
+    assert!(enough > 1000, "{enough}");
+    assert!(
+        other.is_empty(),
+        "{} below {enough}, {:?} to {:?}",
+        other.len(),
+        other.first(),
+        other.last()
+    );
+}
+
 /// What the wedge's Boolean says reaches the caller (row `PF3482`): a ball hollow under the wedge
 /// that takes the pocket's corner away reaches up to the wedge's floor, and the film between them,
 /// thinner than the resolution round the ball's top, is opened.
@@ -1771,9 +1806,11 @@ fn a_block_in_a_rim_rounds_missing_corner_is_never_healed_over() {
 }
 
 #[test]
-fn a_countersink_wider_than_the_sharp_rim_is_refused() {
+fn a_countersink_wider_than_the_sharp_rim_opens_through_it() {
     // The hole widens upwards: where it cuts the round it stays inside radius 20, but on the
-    // top plane its mouth (radius 3.5 about x = 17) would cross the sharp rim.
+    // top plane its mouth (radius 3.5 about x = 17) crosses the sharp rim, and it opens through the
+    // side (refused before issue 2829). What it takes, by quadrature over its sections, each a disc
+    // less what of it is outside radius 20: 74.176701765.
     let p = |x: f64, y: f64| Point2::new(x, y);
     let sink = |top: f64| {
         turned(
@@ -1789,11 +1826,7 @@ fn a_countersink_wider_than_the_sharp_rim_is_refused() {
     };
     let part = rim_rounded(2.0);
     let body = combine(&part, &sink(3.5), BooleanOp::Subtract);
-    let round = tori(&body);
-    assert!(matches!(
-        delete(&body, &round),
-        Err(LocalError::Unsupported(_))
-    ));
+    healed(&body, &tori(&body), SHARP - 74.176_701_765);
     // The same with a mouth of radius 2 closes.
     let body = combine(&part, &sink(2.0), BooleanOp::Subtract);
     let cone = std::f64::consts::PI * 5.0 * (4.0 + 1.0 + 0.25) / 3.0;

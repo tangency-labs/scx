@@ -44,6 +44,23 @@ impl Rate {
         self.origin == after.origin && self.x == after.x && self.y == after.y
     }
 
+    /// The rate of the section `size` times as large about its origin, which grows by `grows` per unit
+    /// of path: its axes are `size` times the whole one's `axes`.
+    pub(crate) fn sized(&self, (size, grows): (f64, f64), axes: (Vec3, Vec3)) -> Self {
+        let x = self.x * size + axes.0 * grows;
+        let y = self.y * size + axes.1 * grows;
+        let far = (axes.0.length() + axes.1.length()) * grows.abs();
+        Self {
+            origin: self.origin,
+            x,
+            y,
+            unsure: [
+                self.unsure[0],
+                self.unsure[1] * size + gamma(8) * (far + x.length() + y.length()),
+            ],
+        }
+    }
+
     /// How far the velocity may be off at `|p_x| + |p_y| = far`.
     pub(crate) fn off(&self, far: f64) -> f64 {
         self.unsure[0] + self.unsure[1] * far

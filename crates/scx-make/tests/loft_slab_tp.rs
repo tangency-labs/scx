@@ -28,8 +28,8 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
 use scx_curve::Curve;
-use scx_make::loft::{Loft, LoftEnd, LoftError, LoftRefusal, Section, loft, loft_sheet};
-use scx_make::{MakeError, PatchSide};
+use scx_make::PatchSide;
+use scx_make::loft::{Loft, LoftEnd, LoftRules, Section, loft, loft_sheet};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -81,7 +81,7 @@ fn carved_top() -> (Brep, Vec<scx_brep::FaceId>) {
         .collect();
     let m = loft(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -188,7 +188,7 @@ fn flat(&[x, y, s, z]: &Square) -> Section {
 }
 
 fn lofted(sections: &[Section]) -> Brep {
-    made(sections, &Loft::new())
+    made(sections, &Loft::new(LoftRules::as_saved()))
 }
 
 fn made(sections: &[Section], how: &Loft) -> Brep {
@@ -509,7 +509,10 @@ fn square_ends_are_on_the_chord_length_skin() {
         (LoftEnd::Free, square, 779.1362734236752),
         (square, square, 673.2948596613103),
     ] {
-        let body = made(&sections, &Loft::new().with_ends(start, end));
+        let body = made(
+            &sections,
+            &Loft::new(LoftRules::as_saved()).with_ends(start, end),
+        );
         near(vol(&body), want, 1e-9);
         near(within(&body), want, 1e-9);
     }
@@ -610,8 +613,7 @@ fn the_corner_before_the_first_one_counts_twice() {
 /// box (the first list's to x 21.5, where the squares end at 18), as the pin's #24030 says no loft
 /// may. The first two, the second the first upside down, take the pin's #29644 chord ends at the
 /// end crossed and are the pin's (750.2288720960278 and ...277), Full-clean. The four come back
-/// down through their last section even with chord ends (the pin builds them, with gaps of
-/// 0.018 between its edges and faces), so they are refused.
+/// down through their last section even with chord ends, so their walls are made again.
 #[test]
 fn lofts_that_would_cross_their_own_ends_leave_toward_their_neighbours() {
     let three = [
@@ -632,13 +634,11 @@ fn lofts_that_would_cross_their_own_ends_leave_toward_their_neighbours() {
         assert!(found.is_clean() && found.is_proved(), "{:?}", found.list);
     }
     let four = [three[0], three[1], three[2], [20.0, 0.0, 10.0, 11.0]];
-    let (mut plain, doc) = (PlainCx::new(), Document::default());
-    let sections = four.iter().map(flat).collect::<Vec<_>>();
-    let e = loft(&sections, &Loft::new(), &mut plain.cx(&doc)).unwrap_err();
-    assert_eq!(
-        e,
-        MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd))
-    );
+    let body = lofted(&four.iter().map(flat).collect::<Vec<_>>());
+    near(vol(&body), 886.243_923_608, 1e-11);
+    let doc = Document::default();
+    let found = check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(found.is_clean(), "{found:?}");
 }
 
 /// A wide flare just above the first section: the chord-length skin dips below that section's
@@ -749,8 +749,12 @@ fn off_centre(first: f64, reversed: bool) -> Vec<Section> {
 /// 0.05 of the sections' box across (y 20, z 8 to 32). Its volume.
 fn between_ends(what: &str, sections: &[Section], ends: [f64; 2]) -> f64 {
     let (mut plain, doc) = (PlainCx::new(), Document::default());
-    let m = loft(sections, &Loft::new(), &mut plain.cx(&doc))
-        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let m = loft(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut plain.cx(&doc),
+    )
+    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
     let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(found.is_clean(), "{what}: {found:?}");
     // the skin ends on the first and last sections' planes (SolidCraft's test at 22d4cd3e4c)

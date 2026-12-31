@@ -1929,6 +1929,8 @@ enum Centres {
     /// step by. On the joined form it steps to stations of a ball at 1.97 inside 2 that are not
     /// proved, and refuses there (row `PF8113`).
     Apart,
+    /// As Apart, with every constant ball radius in this interval.
+    Band(Ivl),
 }
 
 /// A cylinder's point moved `r` along its normal on the support's side, where that is toward
@@ -2021,7 +2023,13 @@ fn system_series(
         SizeAt::Chords(d1, d2) => (d1, d2),
         // row PF5703: the held chord limited by the wedge reads only the feet too
         SizeAt::Tapered { .. } | SizeAt::Angled { .. } => (Ser::lift(0.0), Ser::lift(0.0)),
-        SizeAt::Radii(r1, r2) => (r1, r2),
+        SizeAt::Radii(r1, r2) => match centres {
+            Centres::Band(rs) => {
+                let r = Ser::constant(rs).to_order(n);
+                (r, r)
+            }
+            _ => (r1, r2),
+        },
         SizeAt::Width(w) => {
             let g = m1 - m2;
             let r = w / g.dot(g).sqrt();
@@ -2098,7 +2106,7 @@ fn system_series(
         let offset = |s: &super::Support, home, u, v, r, p: Vec3<Ser>, m: Vec3<Ser>| {
             match centres {
                 Centres::Joined => offset_series(s, home, u, v, r),
-                Centres::Apart => None,
+                Centres::Apart | Centres::Band(_) => None,
             }
             .unwrap_or_else(|| p + m * r)
         };
@@ -2287,6 +2295,22 @@ pub(super) fn feet_coefficients_on(
     let spine = spine_series(blend, ts, side);
     feet_series(blend, homes, &spine, ov, order, Centres::Apart)
         .map(|x| x.map(|s| core::array::from_fn(|k| s.at(k))))
+}
+
+/// Bound the fourth coefficient over every station and radius of a certified
+/// box. The size is constant along each run, so only its constant term ranges.
+pub(super) fn fourth_over_radii(
+    blend: &Blend,
+    ts: Ivl,
+    home: [f64; 4],
+    ov: &Over,
+    radii: Ivl,
+) -> Option<[f64; 4]> {
+    let homes = station::homes_on(home, OFF_LINES);
+    let spine = spine_series(blend, ts, Approach::Above);
+    let x = feet_series(blend, homes, &spine, ov, FOURTH + 1, Centres::Band(radii)).ok()?;
+    let fourth = x.map(|s| s.at(FOURTH).mag());
+    fourth.iter().all(|v| v.is_finite()).then_some(fourth)
 }
 
 /// The station's system's derivative along `t` at the feet's parameters `x`, held fixed,

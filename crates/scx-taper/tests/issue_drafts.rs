@@ -12,7 +12,7 @@ use issue_kit::{BOTH, Kit, Wrong, X, Z, circle, frame, misses, p, polygon, short
 use scx_boolean::BooleanOp;
 use scx_brep::Brep;
 use scx_brep::op::Proofs;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::fmath::tan;
 use scx_num::frame::{Frame, Sense};
 use scx_planar::Segment;
@@ -81,7 +81,11 @@ fn a_cone_joins_a_loft_from_its_own_circle() {
         Section::new(world(), circle(100.0)),
         Section::new(frame([0.0, 0.0, 300.0], Z, X), slot),
     ];
-    let a = k.cx(|cx| loft(&sections, &Loft::new(), cx).unwrap().body);
+    let a = k.cx(|cx| {
+        loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            .unwrap()
+            .body
+    });
     let c = drafted(k, &world(), circle(100.0), 600.0, 6.0);
     let top = 100.0 - 600.0 * tan(6f64.to_radians());
     let cone = PI * 200.0 * (1e4 + 100.0 * top + top * top);

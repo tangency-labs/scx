@@ -102,6 +102,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
+mod carried;
 mod clearance;
 mod crease_turn;
 mod cross;
@@ -146,16 +147,17 @@ use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
-pub use curves::radius_run_ends;
+pub use curves::{passes_as_an_edge, radius_run_ends};
 pub use error::{Breach, CheckError, ContractError};
 pub use findings::{
-    FacePair, FeatureScope, Finding, Findings, PAIRS_OWED, Scope, ShapeOpen, Spent, Taken,
-    TrimFault, Undecided, VanishingTouch, Why, check, check_edit, check_feature, check_proved,
-    check_since, edge_gaps, faces_cross, faces_cross_except, faces_cross_lifted, faces_cross_new,
-    faces_cross_of, faces_cross_of_capped, faces_cross_pairs, faces_cross_pairs_marched,
-    faces_cross_since, faces_since, faces_touch_pairs, faces_touch_pairs_within, gaps,
-    lifts_by_samples, loops_cross, pairs_since, pairs_since_by, pairs_taken, radius_failures,
-    radius_failures_read, shapes, trim_shape, tube_clearance, vertex_clearance,
+    CrossedEach, FacePair, FeatureScope, Finding, Findings, PAIRS_OWED, Scope, ShapeOpen, Spent,
+    Taken, TrimFault, Undecided, VanishingTouch, Why, check, check_edit, check_feature,
+    check_proved, check_since, edge_gaps, faces_cross, faces_cross_each, faces_cross_except,
+    faces_cross_lifted, faces_cross_new, faces_cross_of, faces_cross_of_capped, faces_cross_pairs,
+    faces_cross_pairs_marched, faces_cross_since, faces_since, faces_touch_pairs,
+    faces_touch_pairs_within, gaps, lifts_by_samples, loops_cross, pairs_since, pairs_since_by,
+    pairs_taken, radius_failures, radius_failures_read, shapes, trim_shape, tube_clearance,
+    vertex_clearance,
 };
 pub use knee::{Knee, knees_pass, reads_knees, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};

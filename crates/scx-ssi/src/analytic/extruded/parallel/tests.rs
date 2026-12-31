@@ -583,6 +583,95 @@ fn a_tangential_departure_from_a_span_beside_the_plane_keeps_its_crossing() {
     }
 }
 
+/// A plane a part of the tolerance off a flat span (PF12662): the strip `1 x 2` ends at the knot at
+/// `x = 1`, and the knot's line is all there is. Past it the height is `d + (h - d) s^2`, of one sign
+/// where `h` has the sign of `d`, however slowly it leaves.
+#[test]
+fn a_plane_a_part_of_the_tolerance_off_a_flat_span_shares_it_to_its_knot() {
+    for (d, h) in [1e-10, 4e-10, 9e-10]
+        .into_iter()
+        .flat_map(|d| [1e-3, 1.0, 1e3].map(|h| (d, h)))
+        .flat_map(|(d, h)| [(d, h), (-d, -h)])
+    {
+        let got = leaving_over([d, d, d, h]);
+        let Closed::Solved(Intersection::Mixed {
+            overlaps,
+            curves,
+            points,
+        }) = got
+        else {
+            panic!("d {d:e}, h {h:e}: {got:?}");
+        };
+        assert!(points.is_empty(), "d {d:e}, h {h:e}: {points:?}");
+        let [curve] = curves.as_slice() else {
+            panic!("d {d:e}, h {h:e}: {curves:?}");
+        };
+        let x = ends(curve)[0].x;
+        assert!((x - 1.0).abs() <= 1e-9, "d {d:e}, h {h:e}: {x}");
+        let strip: f64 = overlaps.iter().map(|x| area(&x.on_b).abs()).sum();
+        assert!((strip - 2.0).abs() <= 1e-11, "d {d:e}, h {h:e}: {strip}");
+    }
+}
+
+/// A closed wall whose flat span, `d` off the plane over `x` in `[0, 2]`, ends at the wall's own seam
+/// (PF12662). Level there to a sine of 1e-12, the strip `2 x 2` is answered; sloping on through the seam
+/// by more, or standing still there, the pair is the general method's. The range is the same in all; the
+/// wall stands on one side of the plane, either one.
+#[test]
+fn a_flat_span_that_ends_at_the_seam_is_answered_only_where_the_wall_is_level() {
+    let over = |poles: &[[f64; 2]], up: f64, back: bool| {
+        let mut points: Vec<[f64; 3]> = poles.iter().map(|&[x, z]| [x, 0.0, up * z]).collect();
+        if back {
+            points.reverse();
+        }
+        let n = points.len() - 2;
+        let mut knots = vec![0.0; 2];
+        knots.extend((0..=n).map(|k| k as f64));
+        knots.extend([n as f64; 2]);
+        let c = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
+        let (s, se) = swept(c, Vec3::Y, [-1.0, 1.0]);
+        let over = rect(-50.0, -50.0, 50.0, 50.0);
+        intersect(&s, &se, &ground(), &over, acc(), res())
+    };
+    // from the seam at (2, d + slope) round and back to it, the last pole at (last, d)
+    let d = 4e-10;
+    let wall = |slope: f64, last: f64| {
+        let seam = [2.0, d + slope];
+        [
+            seam,
+            [3.0, d + 2.0 * slope],
+            [4.0, 5.0],
+            [4.0, 9.0],
+            [-4.0, 9.0],
+            [-4.0, 5.0],
+            [-1.0, d],
+            [last, d],
+            seam,
+        ]
+    };
+    for (up, back) in [(1.0, false), (1.0, true), (-1.0, false), (-1.0, true)] {
+        for (slope, level) in [0.0, 0.5e-12, -0.5e-12, 0.9e-12]
+            .map(|s| (s, true))
+            .into_iter()
+            .chain([1.1e-12, -1.1e-12, 2e-12, 1e-10].map(|s| (s, false)))
+        {
+            let got = over(&wall(slope, 1.0), up, back);
+            let what = format!("up {up}, slope {slope:e}, back {back}: {got:?}");
+            if !level {
+                assert!(general(&got), "{what}");
+                continue;
+            }
+            let Closed::Solved(Intersection::Mixed { overlaps, .. }) = got else {
+                panic!("{what}");
+            };
+            let strip: f64 = overlaps.iter().map(|x| area(&x.on_b).abs()).sum();
+            assert!((strip - 4.0).abs() <= 1e-8, "{strip}, {what}");
+        }
+        let still = over(&wall(0.0, 2.0), up, back);
+        assert!(general(&still), "up {up}, back {back}: {still:?}");
+    }
+}
+
 /// SolidCraft #36862: a side of degree 5 that starts on the plane, rises 9.8e-6 off it as the cube of the way, dips
 /// through it at `t = 0.2008` and lies in it from the knot at 5 on. Both of the first are inside the tolerance, and
 /// turned in space the start is at the plane to the rounding of its coordinates for longer than that: its height is read

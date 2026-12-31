@@ -75,6 +75,7 @@
 mod again;
 mod cells;
 mod ends;
+pub(crate) mod folds;
 mod idle;
 mod shown;
 mod stages;
@@ -324,6 +325,15 @@ fn by_winding(
     if outs.is_empty() {
         return Ok(Some(Planar::Empty));
     }
+    // Taken along past the edges that closed, no face round one of them looks the other way: one that does has a corner
+    // that ran on past where it closes, and bounds what is not there. A riser elsewhere may.
+    if !soup.fronts.is_empty() {
+        read(budget, outs.len(), cx.stop)?;
+        let mut backs = outs.iter().filter(|o| o.back).flat_map(|o| &o.srcs);
+        if backs.any(|s| soup.fronts.contains(s)) {
+            return Err(topology(asks));
+        }
+    }
     let mut refused = None;
     for left in &soup.over {
         read(budget, outs.len(), cx.stop)?;
@@ -366,6 +376,19 @@ fn by_winding(
             }
         }
         return Err(refused);
+    }
+    if let Some((at, back)) = soup.gave_way(&ins, &outs, budget, cx.stop)? {
+        reading.wrong(at);
+        let there = match back {
+            Src::Face(f) if asks.iter().all(|a| a.0 != f) => Some(f),
+            _ => None,
+        };
+        return Err(OffsetError::Unsupported(
+            OffsetUnsupported::TopologyChanges {
+                faces: asks.iter().map(|a| a.0).chain(there).collect(),
+                cause: None,
+            },
+        ));
     }
     let mut slabs = Slabs::of(body, &ins, &soup.ways, asks, budget, cx.stop)?;
     if let Some(slabs) = &mut slabs {
@@ -1057,13 +1080,42 @@ pub(crate) fn all_flat(body: &Brep, meter: &mut scx_local::Meter<'_>) -> Result<
 /// Each face's outward plane and distance, or `None` when a face is not a plane with solid
 /// on one side, or an edge is not a line between two faces.
 fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
+    inputs_ticked(body, asks, || Some(()))
+}
+
+/// [`inputs`], with each asked distance, each face and each edge paid for before it is looked at.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`]: neither says anything of the body.
+fn inputs_paid(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<In>>, OffsetError> {
+    let mut ended = Ok(());
+    let ins = inputs_ticked(body, asks, || {
+        ended = read(budget, 1, stop);
+        ended.is_ok().then_some(())
+    });
+    ended.map(|()| ins)
+}
+
+/// [`inputs`], ended where `tick`, asked before each thing read, gives `None`.
+fn inputs_ticked(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    mut tick: impl FnMut() -> Option<()>,
+) -> Option<Vec<In>> {
     let mut far = BTreeMap::new();
     for (f, d) in asks {
+        tick()?;
         far.entry(*f).or_insert_with(|| d.mm());
     }
-    let mut ins = Vec::with_capacity(body.faces().len());
+    let mut ins = Vec::new();
     let far = |f| far.get(&f).copied().unwrap_or(0.0);
-    visit_inputs(body, far, || Some(()), |item| ins.push(item))?;
+    visit_inputs(body, far, tick, |item| ins.push(item))?;
     Some(ins)
 }
 
@@ -1337,9 +1389,183 @@ struct Soup {
     /// The way each face and step looks out, where a face of the result is held to it: where every face
     /// moves, and where there is a body as given (its faces alone).
     looks: BTreeMap<Src, Vec3>,
+    /// Where it was taken along, the faces round the edges that had to give way or are told ([`again::Went::told`]):
+    /// none has its back in the result.
+    fronts: BTreeSet<Src>,
+    /// Where faces go both ways, those at an edge that turned as two faces came onto one plane
+    /// ([`again::Followed::unread`]), with the edge: such a one has no back in the result, but for a riser's.
+    unread: BTreeMap<Src, again::Pair>,
+    /// Where an edge turned and the raw offset is read as it stands, what tells the edges that gave way
+    /// ([`Self::gave_way`]).
+    stood: Option<Stood>,
+}
+
+/// What tells the edges that gave way of a raw offset that is read as it stands.
+enum Stood {
+    /// The raw offset as solved, before the weld: not taken along yet.
+    Solved(Trial),
+    /// It was taken along already.
+    Walked(again::Went),
+}
+
+/// A copy of the raw offset as solved, before the weld, to be taken along beside the one that stands.
+struct Trial {
+    polys: Vec<Poly>,
+    on: Vec<Key>,
+    planes: Builder,
+}
+
+impl Trial {
+    /// The copy, paid for before it is made: one for each polygon, corner, plane, point and key in it.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    fn of(
+        polys: &[Poly],
+        on: &[Key],
+        planes: &Builder,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, OffsetError> {
+        #[cfg(test)]
+        let before = budget.used();
+        let flat = planes.planes.len() + planes.points.len() + planes.corners.len();
+        read(
+            budget,
+            polys.len() + on.len() + flat + planes.joined.len(),
+            stop,
+        )?;
+        let nested = polys.iter().map(|p| p.pts.len()).sum::<usize>()
+            + planes.joined.values().map(Vec::len).sum::<usize>();
+        read(budget, nested, stop)?;
+        let trial = Self {
+            polys: polys.to_vec(),
+            on: on.to_vec(),
+            planes: planes.clone(),
+        };
+        #[cfg(test)]
+        tests::copied(&trial, before, budget.used(), stop);
+        Ok(trial)
+    }
+
+    /// Takes it along ([`taken_along`]) from the start, with no edge known to be wrong.
+    ///
+    /// # Errors
+    ///
+    /// As [`again::Net::follow`]'s.
+    fn walk(
+        &mut self,
+        ins: &[In],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<again::Went, OffsetError> {
+        let none = BTreeSet::new();
+        taken_along(
+            &mut self.polys,
+            &self.on,
+            &mut self.planes,
+            ins,
+            &none,
+            budget,
+            stop,
+        )
+    }
+}
+
+/// Takes the raw offset `polys` of `ins`, each on its key in `on`, along past the edges that close ([`again`]).
+///
+/// # Errors
+///
+/// As [`again::Net::follow`]'s.
+fn taken_along(
+    polys: &mut [Poly],
+    on: &[Key],
+    planes: &mut Builder,
+    ins: &[In],
+    wrong: &BTreeSet<again::Pair>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<again::Went, OffsetError> {
+    read(
+        budget,
+        2 * polys.len() + planes.corners.len() + ins.len(),
+        stop,
+    )?;
+    let faces: BTreeMap<FaceId, &In> = ins.iter().map(|i| (i.id, i)).collect();
+    let mut from: Vec<f64> = planes.planes.iter().map(|p| p.c).collect();
+    let mut known = BTreeSet::new();
+    let mut out = Vec::with_capacity(polys.len());
+    let mut seen = BTreeSet::new();
+    for (poly, &key) in polys.iter().zip(on) {
+        let face = match poly.src {
+            Src::Face(f) => faces.get(&f),
+            Src::Step(_) => None,
+        };
+        out.push(face.map(|i| i.n));
+        if let (Some(i), Some(at)) = (face.filter(|i| seen.insert(i.id)), from.get_mut(key)) {
+            let was = canonical(Pl { n: i.n, c: i.h }).1;
+            // Two faces that come onto one plane from two: its corners have no one way.
+            let one = known.insert(key) || (*at - was).abs() <= planes.tol;
+            *at = if one { was } else { f64::NAN };
+        }
+    }
+    let corners = planes.corners.iter();
+    let corners = corners.filter_map(|(k, p)| p.map(|p| (p, *k))).collect();
+    let tol = planes.tol;
+    let net = again::Net {
+        polys,
+        on,
+        out: &out,
+        planes,
+        from: &from,
+        wrong,
+        corners,
+        tol,
+    };
+    net.follow(budget, stop)
 }
 
 impl Soup {
+    /// An edge that gave way on the way as faces that moved ran on ([`again::Went::told`]), and a face at it that has its
+    /// back in the result all the same: what that bounds is counted wrong. Where the walk is not told to its end, only
+    /// a face that closed whole counts. Either way this refuses or has the move read again, and lets nothing pass.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    fn gave_way(
+        &mut self,
+        ins: &[In],
+        outs: &[Out],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(again::Pair, Src)>, OffsetError> {
+        if self.stood.is_none() && self.unread.is_empty() {
+            return Ok(None);
+        }
+        read(budget, outs.len(), stop)?;
+        let backs = outs.iter().filter(|o| o.back).flat_map(|o| &o.srcs);
+        let backs: BTreeSet<Src> = backs.copied().collect();
+        if let Some((&back, &at)) = self.unread.iter().find(|u| backs.contains(u.0)) {
+            return Ok(Some((at, back)));
+        }
+        if backs.is_empty() {
+            return Ok(None);
+        }
+        let went = match self.stood.take() {
+            None => return Ok(None),
+            Some(Stood::Walked(went)) => went,
+            // perf: the raw offset taken along once, only where the result has the back of a face.
+            Some(Stood::Solved(mut trial)) => trial.walk(ins, budget, stop)?,
+        };
+        let told = went.told(None, budget, stop)?;
+        Ok(went.gave.iter().zip(told).find_map(|(g, told)| {
+            let back = g.own().iter().find(|&s| backs.contains(s))?;
+            (told || g.ran == again::Ran::Moved && g.whole).then_some((g.pair, *back))
+        }))
+    }
+
     /// The raw offset of `ins` on `body`, `None` when a vertex is outside this build.
     fn raw(
         body: &Brep,
@@ -1688,44 +1914,62 @@ impl Soup {
             looks.extend(ins.iter().map(|i| (Src::Face(i.id), i.n)));
         }
         let mut followed = None;
-        if let Reading::Along(wrong) = &*reading {
+        let mut fronts = BTreeSet::new();
+        let mut unread = BTreeMap::new();
+        // perf: one copy of the raw offset where an edge turned, for a look at the edges that closed.
+        let look = matches!(reading, Reading::Stands(_)) && !turns.is_empty() && !fine;
+        let trial = look.then(|| Trial::of(&polys, &on, &b, budget, stop));
+        let mut stood = None;
+        // Some faces go in and some out: there is no body as given to hold the raw offset to, and a piece counted wrong
+        // may look the right way. So it is taken along from the start where all is told of an edge that gave way.
+        let both_ways = ins.iter().any(|i| i.d > 0.0) && ins.iter().any(|i| i.d < 0.0);
+        // perf: every corner of the raw offset once for each edge that closes, where one turned.
+        if let Some(mut trial) = trial.transpose()? {
+            if both_ways {
+                let went = trial.walk(ins, budget, stop)?;
+                let ways = ins.iter().map(|i| (Src::Face(i.id), i.d)).collect();
+                let told = went.told(Some(&ways), budget, stop)?;
+                for (gave, _) in went.gave.iter().zip(told).filter(|g| g.1) {
+                    fronts.extend(&gave.faces);
+                }
+                read(budget, backs.len(), stop)?;
+                if let Some(at) = &went.at {
+                    // One between two levels is a riser's, and that comes back turned over as they pass one another.
+                    let riser = |x: &Round| {
+                        let ends = x.ends[0].zip(x.ends[1]);
+                        ends.is_some_and(|((p, _), (q, _))| p != q && b.parallel(p, q))
+                    };
+                    let turned = backs.values().filter(|x| !riser(x));
+                    let not_read = turned.filter(|x| at.unread.contains(&x.at));
+                    unread.extend(not_read.flat_map(|x| {
+                        let faces = x.faces.into_iter().flatten();
+                        faces.map(|i| (Src::Face(i.id), x.at))
+                    }));
+                }
+                if fronts.is_empty() || went.at.is_none() {
+                    stood = Some(Stood::Walked(went));
+                } else {
+                    (polys, b, followed) = (trial.polys, trial.planes, went.at);
+                    *reading = Reading::Along(BTreeSet::new());
+                }
+            } else {
+                stood = Some(Stood::Solved(trial));
+            }
+        }
+        if let (Reading::Along(wrong), None) = (&*reading, &followed) {
             // perf: only where it is known to be wrong as it stands: every corner of the raw offset once for each
             // edge that closes.
             if fine {
                 return Err(topology(asks));
             }
-            read(budget, 2 * polys.len() + b.corners.len(), stop)?;
-            let mut from: Vec<f64> = b.planes.iter().map(|p| p.c).collect();
-            let mut known = BTreeSet::new();
-            let mut out = Vec::with_capacity(polys.len());
-            let mut seen = BTreeSet::new();
-            for (poly, &key) in polys.iter().zip(&on) {
-                let face = match poly.src {
-                    Src::Face(f) => face_in(f),
-                    Src::Step(_) => None,
-                };
-                out.push(face.map(|i| i.n));
-                if let (Some(i), Some(at)) = (face.filter(|i| seen.insert(i.id)), from.get_mut(key))
-                {
-                    let was = canonical(Pl { n: i.n, c: i.h }).1;
-                    // Two faces that come onto one plane from two: its corners have no one way.
-                    let one = known.insert(key) || (*at - was).abs() <= tol;
-                    *at = if one { was } else { f64::NAN };
+            let went = taken_along(&mut polys, &on, &mut b, ins, wrong, budget, stop)?;
+            let told = went.told(None, budget, stop)?;
+            for (gave, told) in went.gave.iter().zip(told) {
+                if told || wrong.contains(&gave.pair) {
+                    fronts.extend(&gave.faces);
                 }
             }
-            let corners = b.corners.iter();
-            let corners = corners.filter_map(|(k, p)| p.map(|p| (p, *k))).collect();
-            let net = again::Net {
-                polys: &mut polys,
-                on: &on,
-                out: &out,
-                planes: &mut b,
-                from: &from,
-                wrong,
-                corners,
-                tol,
-            };
-            followed = Some(net.follow(budget, stop)?.ok_or_else(|| topology(asks))?);
+            followed = Some(went.at.ok_or_else(|| topology(asks))?);
         }
         let mut since: BTreeMap<FaceId, f64> = BTreeMap::new();
         for (&i, &at) in followed.iter().flat_map(|f| &f.since) {
@@ -1747,6 +1991,9 @@ impl Soup {
             looks,
             over: Vec::new(),
             trimmed: Vec::new(),
+            fronts,
+            unread,
+            stood,
         };
         soup.welded = soup.weld(tol, told);
         if !soup.closed() {
@@ -3101,6 +3348,7 @@ fn meet3(p1: (Vec3, f64), p2: (Vec3, f64), p3: (Vec3, f64)) -> Option<Vec3> {
 }
 
 /// Planes and corners by key, for the raw offset.
+#[derive(Clone)]
 struct Builder {
     planes: Vec<Pl>,
     points: Vec<Vec3>,
@@ -4521,8 +4769,84 @@ fn assemble(
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Mutex, PoisonError};
 
     use super::*;
+
+    /// The copies of a raw offset made, by the address of the stop they were made under, which only one test has at a
+    /// time: the numbers in each, and the work before and after it was paid.
+    static COPIES: Mutex<Vec<(usize, Copied)>> = Mutex::new(Vec::new());
+    type Copied = (usize, u64, u64);
+
+    pub(super) fn copied(trial: &Trial, before: u64, after: u64, stop: &Stop) {
+        let planes = &trial.planes;
+        let lists = trial.polys.iter().map(|p| 1 + p.pts.len()).sum::<usize>()
+            + planes.joined.values().map(|j| 1 + j.len()).sum::<usize>();
+        let flat = planes.planes.len() + planes.points.len() + planes.corners.len();
+        let held = lists + flat + trial.on.len();
+        let at = core::ptr::from_ref(stop).addr();
+        COPIES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((at, (held, before, after)));
+    }
+
+    /// The copies made under `stop` since this was last asked.
+    fn copies(stop: &Stop) -> Vec<Copied> {
+        let at = core::ptr::from_ref(stop).addr();
+        let mut all = COPIES.lock().unwrap_or_else(PoisonError::into_inner);
+        let mine = all.iter().filter(|c| c.0 == at).map(|c| c.1).collect();
+        all.retain(|c| c.0 != at);
+        mine
+    }
+
+    /// The copy of the raw offset is paid before it is made: with one unit less there is none. One is made and no more,
+    /// also where some faces go in and some out, which has the copy taken along at once.
+    #[test]
+    fn a_raw_offset_is_paid_for_before_it_is_copied() {
+        let doc = scx_brep::Document::default();
+        let settings = scx_brep::op::Settings::new();
+        let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let (body, [wall]) = bar(0.0, &mut cx);
+        let back = body.faces().find(|f| {
+            let flat = f.outward_flat();
+            flat.is_some_and(|(_, n)| (n + Vec3::Y).length() < 1e-9)
+        });
+        let back = (back.unwrap().id(), Length::from_mm(1.0));
+        for asks in [&[wall][..], &[wall, back]] {
+            let mut ask = |grant: Option<u64>| {
+                copies(&stop);
+                let budget = &mut grant.map_or_else(Budget::unlimited, Budget::new);
+                let first = &mut Reading::Stands(BTreeSet::new());
+                let made = by_winding(&body, asks, None, first, budget, &mut cx);
+                let spent = matches!(made, Err(OffsetError::Exhausted));
+                (spent, copies(&stop))
+            };
+            let (spent, made) = ask(None);
+            let [(held, before, after)] = made[..] else {
+                panic!("{asks:?}: {made:?}");
+            };
+            assert!(!spent && held > 50, "{asks:?}: {held}");
+            assert_eq!(after - before, u64::try_from(held).unwrap(), "{asks:?}");
+            for grant in [before, before + 1, after - 1] {
+                assert_eq!(ask(Some(grant)), (true, vec![]), "{asks:?}: {grant}");
+            }
+            assert_eq!(ask(Some(after)), (true, made), "{asks:?}");
+        }
+        stop.set();
+        let first = &mut Reading::Stands(BTreeSet::new());
+        let made = by_winding(
+            &body,
+            &[wall],
+            None,
+            first,
+            &mut Budget::unlimited(),
+            &mut cx,
+        );
+        assert!(matches!(made, Err(OffsetError::Stopped)));
+        assert!(copies(&stop).is_empty());
+    }
 
     /// A bar whose roof falls from `x` on and rises again from 2 on, and its wall y = 8, to go in by 6.5.
     fn bar(x: f64, cx: &mut Cx<'_>) -> (Brep, [(FaceId, Length); 1]) {
@@ -5192,6 +5516,9 @@ mod tests {
             given: None,
             over: Vec::new(),
             since: BTreeMap::new(),
+            fronts: BTreeSet::new(),
+            unread: BTreeMap::new(),
+            stood: None,
             trimmed: Vec::new(),
             looks: BTreeMap::new(),
         };

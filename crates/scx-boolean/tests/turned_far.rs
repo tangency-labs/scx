@@ -14,7 +14,9 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, boolean};
+use scx_boolean::{
+    BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, Tool, boolean, split_faces,
+};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_check::{Finding, Findings};
@@ -27,7 +29,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
 
 /// A place turned by a 3-4-5 and a 5-12-13 angle, or upright.
@@ -677,4 +679,162 @@ fn a_post_beside_a_cones_axis_states_how_far_its_rim_stands_off() {
             }
         }
     }
+}
+
+/// A slab with a rounded end, a round of radius `r` cut along its front's top edge up to where the end's corner of
+/// radius `big` begins (PF12295): the round and the corner's wall touch the front at one place, the corner of both,
+/// and meet nowhere else. Turned and far out, or large, the two stand a rounding off that touch, and the cut was
+/// refused there. It takes `r^2 (1 - pi / 4)` for each mm of the slab, wherever the seams are.
+#[test]
+fn a_round_that_ends_on_a_rounded_corner_is_cut_turned_far_out_and_large() {
+    let doc = Document::default();
+    let (x, y, z) = (
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    for (scale, far) in [(1.0, 0.0), (1.0, 1e5), (1000.0, 0.0), (0.01, 1e3)] {
+        let at = place(true, far);
+        let mm = |v: f64| mm(v * scale);
+        let f = |o: [f64; 3], z, x| frame(&at, o.map(|v| v * scale), z, x);
+        for (big, r) in [(8.0, 5.0), (8.0, 2.0), (8.0, 7.99), (3.0, 2.0)] {
+            for seam in [0.0, 0.6131, 1.9, -1.4, -0.25 * PI] {
+                let toward = Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0);
+                let slab = made::block(&f([0.0; 3], z, x), [mm(50.0), mm(50.0), mm(30.0)], &doc);
+                let post = made::cylinder(&f([50.0, big, 0.0], z, toward), mm(big), mm(30.0), &doc);
+                let (slab, post) = (slab.unwrap().body, post.unwrap().body);
+                let low = [-1.0, -1.0, 30.0 - r];
+                let edge = made::block(&f(low, z, x), [mm(51.0), mm(1.0 + r), mm(r + 1.0)], &doc);
+                let bar = made::cylinder(&f([-2.0, r, 30.0 - r], x, y), mm(r), mm(60.0), &doc);
+                let (edge, bar) = (edge.unwrap().body, bar.unwrap().body);
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{big} {r} at {scale}, {far}, seam {seam}, {proofs:?}");
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let body = boolean(&slab, &post, BooleanOp::Union, &mut cx)
+                        .unwrap()
+                        .body;
+                    let tool = boolean(&edge, &bar, BooleanOp::Subtract, &mut cx)
+                        .unwrap()
+                        .body;
+                    let whole = 50.0 * 50.0 * 30.0 + PI * big * big / 2.0 * 30.0;
+                    let want = (whole - r * r * (1.0 - PI / 4.0) * 50.0) * (scale * scale * scale);
+                    let left = built([&body, &tool], BooleanOp::Subtract, proofs, want, &what);
+                    assert!(left.is_empty(), "{what}: {left}");
+                }
+            }
+        }
+    }
+}
+
+/// A post of 9 and a bar of 4 that touches its wall from inside, 1e5 out, the numbers a few last places off the
+/// touch: each wall whole or divided into two faces through the touch (PF12295). The post less the bar is cut along
+/// the walls as stored, touches itself in that one point and is told so. Read as touching, its faces crossed there.
+/// The post less all but the bar is their common part. Its walls are read as touching, and it is pinched nowhere.
+#[test]
+fn a_post_and_a_bar_whose_walls_are_divided_through_their_touch_are_cut() {
+    let (doc, stop) = (Document::default(), Stop::new());
+    let settings = (Settings::new())
+        .with_proofs(Proofs::Sample)
+        .with_budget(1_000_000);
+    let (x, y, z) = (
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let (big, r) = (9.0, 4.0);
+    // The common part: over each height of the bar a strip of the post, `y = far - 5 + 4 sin t`.
+    let n = 4000;
+    let step = PI / f64::from(n);
+    let strip = |i: i32, gap: f64| {
+        let (s, c) = fmath::sin_cos((f64::from(i) + 0.5) * step - 0.5 * PI);
+        let across = r * s - (big - r) - gap;
+        4.0 * ((big - across) * (big + across)).max(0.0).sqrt() * (r * c) * (r * c)
+    };
+    let mut wrong = Vec::new();
+    let measured = |body: &Brep, want: f64, what: &str| {
+        let volume = scx_mass::volume(
+            body,
+            RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &stop,
+        );
+        let volume = volume.unwrap().value;
+        assert!(
+            (volume - want).abs() <= 1e-9 * want,
+            "{what}: {volume} for {want}"
+        );
+    };
+    let last = 1.0 / 68_719_476_736.0;
+    // Farther off, the bar a little inside the wall, and a gap the numbers do hold: stored walls each time.
+    let cases = [
+        (8.0 * last, true),
+        (24.0 * last, false),
+        (-8.0 * last, false),
+        (1e-6, false),
+    ];
+    for (gap, every) in cases {
+        let common = (0..n).map(|i| strip(i, gap)).sum::<f64>() * step;
+        let want = PI * big * big * 34.0 - common;
+        let place = |o: [f64; 3], z, x| Frame::new(Point3::from_array(o), z, x).unwrap();
+        let post = made::cylinder(&place([0.0, 1e5, -17.0], z, x), mm(big), mm(34.0), &doc);
+        let bar = place([-14.0, 1e5 - 5.0 - gap, 0.0], x, y);
+        let bar = made::cylinder(&bar, mm(r), mm(28.0), &doc);
+        let through = |normal: Vec3, along: Vec3| {
+            Surface::Plane(Plane::new(place([0.0, 1e5, 0.0], normal, along)))
+        };
+        let split = |body: &Brep, by: &Surface| {
+            let round = body
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+            let round = round.unwrap().id();
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            split_faces(body, &[round], &[Tool::Surface(by)], &mut cx)
+                .unwrap()
+                .body
+        };
+        let (post, bar) = (post.unwrap().body, bar.unwrap().body);
+        let (posts, bars) = (
+            [split(&post, &through(z, x)), post],
+            [split(&bar, &through(x, y)), bar],
+        );
+        for (i, a) in posts.iter().enumerate() {
+            for (j, b) in bars.iter().enumerate() {
+                let what = format!("{gap:e}, whole {i} {j}");
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let about = place([-12.0, 1e5 - 20.0, -18.0], z, x);
+                let about = made::block(&about, [mm(24.0), mm(40.0), mm(36.0)], &doc).unwrap();
+                let tool = boolean(&about.body, b, BooleanOp::Subtract, &mut cx).unwrap();
+                let kept = boolean(a, &tool.body, BooleanOp::Subtract, &mut cx)
+                    .unwrap_or_else(|e| panic!("{what}, the common part: {e:?}"));
+                measured(&kept.body, common, &what);
+                let found = scx_check::check(&kept.body, &mut cx, scx_check::Scope::Full).unwrap();
+                if !(found.list.is_empty() && found.undecided.is_empty()) {
+                    wrong.push(format!("{what}, the common part: {found:?}"));
+                }
+                if !every && [i, j] != [0, 0] {
+                    continue;
+                }
+                let done = boolean(a, b, BooleanOp::Subtract, &mut cx)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let touch = Point3::new(0.0, 1e5 - big, 0.0);
+                let told = |w: &Warning| matches!(w.kind, WarningKind::Pinched { .. });
+                assert!(done.report.warnings.iter().any(told), "{what}");
+                measured(&done.body, want, &what);
+                let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+                let [Finding::VertexNotManifold { vertex, .. }] = found.list[..] else {
+                    wrong.push(format!("{what}: {:?}", found.list));
+                    continue;
+                };
+                let at = done.body.vertex(vertex).unwrap().point();
+                assert!((at - touch).length() < 1e-5, "{what}: {at:?}");
+                assert!(found.undecided.is_empty(), "{what}: {:?}", found.undecided);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

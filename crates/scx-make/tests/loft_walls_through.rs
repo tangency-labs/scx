@@ -17,7 +17,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Document, Located, Locus};
 use scx_check::Scope;
 use scx_make::MakeError;
-use scx_make::loft::{Loft, LoftError, LoftFaces, LoftRefusal, Section, loft};
+use scx_make::loft::{Loft, LoftError, LoftFaces, LoftRefusal, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -77,7 +77,11 @@ fn slot(x: [f64; 2], y: [f64; 2]) -> Vec<Segment> {
 
 fn made(sections: &[Section]) -> Result<scx_make::Made<LoftFaces>, LoftRefusal> {
     let doc = Document::default();
-    match loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc)) {
+    match loft(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    ) {
         Ok(made) => Ok(made),
         Err(MakeError::Loft(LoftError::Refused(e))) => Err(e),
         Err(e) => panic!("{e:?}"),
@@ -90,6 +94,15 @@ fn through(sections: &[Section]) -> (Point3, f64) {
         Err(LoftRefusal::PassesThrough { place, by }) => (place, by),
         other => panic!("{other:?}"),
     }
+}
+
+/// The loft is built, of the volume `want`.
+fn holds(sections: &[Section], want: f64) {
+    let body = made(sections).unwrap().body;
+    let to = RelAccuracy::new(1.0e-10).unwrap();
+    let (mut scratch, mut all) = (Scratch::new(), Budget::unlimited());
+    let got = volume(&body, to, &mut scratch, &mut all, &Stop::new()).unwrap();
+    assert!((got.value - want).abs() < 1.0e-8 * want, "{}", got.value);
 }
 
 /// Five circles on one axis, the last at the height `top`.
@@ -152,9 +165,11 @@ fn a_round_wall_that_nearly_loops_is_built() {
 
 /// Five slots, the middle one far to a side of its neighbours and close above the second. The
 /// second's end is past the third's other end, so the wall swings out and back within a height of
-/// 1 and goes through itself.
+/// 1 and goes through itself; it is made again. solidcore's wall (pin ad0b97bd24) holds
+/// 29531.409871, and so does `loft_capped`'s, which joins the slots' curves in the order given;
+/// `loft` joins them by where they lie.
 #[test]
-fn a_slot_that_swings_out_and_back_is_refused() {
+fn a_slot_that_swings_out_and_back_is_made_again() {
     for place in places() {
         let sections = [
             ([-13.0, 13.0], [-50.0, 0.0], 0.0),
@@ -164,8 +179,7 @@ fn a_slot_that_swings_out_and_back_is_refused() {
             ([-15.0, 1.0], [-5.0, 5.0], 41.0),
         ]
         .map(|(x, y, z)| level(&place, z, slot(x, y)));
-        let (_, by) = through(&sections);
-        assert!(by > 2.0e-5, "{by}");
+        holds(&sections, 29_647.046_019_289);
     }
 }
 
@@ -192,7 +206,12 @@ fn a_tube_that_comes_back_through_itself_is_refused() {
     assert!(by > 2.0e-5, "{by}");
     // The error gives the place as data too.
     let doc = Document::default();
-    let error = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc)).unwrap_err();
+    let error = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap_err();
     assert_eq!(error.loci(), [Locus::Point(place)]);
 }
 
@@ -222,9 +241,9 @@ fn a_wall_with_a_small_loop_is_refused() {
             at(0.4, 0.1, 35.6, slot(2.7, 3.9)),
             at(0.1, 0.6, 41.9, slot(3.3, 2.8)),
         ];
-        for sections in [&circles[..], &slots[..]] {
-            let (_, by) = through(sections);
-            assert!(by > 2.0e-5, "{by}");
-        }
+        // The circles' wall is seen to, and made again: solidcore's volume (pin ad0b97bd24).
+        holds(&circles, 1_666.187_773_725);
+        let (_, by) = through(&slots);
+        assert!(by > 2.0e-5, "{by}");
     }
 }

@@ -3,6 +3,7 @@
 
 use core::fmt;
 
+use scx_brep::op::LoftFault;
 use scx_curve::{CurveError, PropertyError};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
@@ -532,6 +533,15 @@ pub enum LoftRefusal {
         /// rounded toward 0 to two figures in degrees.
         apart: Option<Apart>,
     },
+    /// The wall of a loft between free ends on parallel planes is seen to run back or through
+    /// itself, and so is each one made in its place, or it turns too sharply for an edge (PF12910).
+    /// Seen on samples of the walls, not proved.
+    NoSoundWall {
+        /// About where, on the last wall tried.
+        place: Point3,
+        /// What was seen of that wall there.
+        seen: LoftFault,
+    },
     /// One part of the loft's skin goes through another, or through a part of its own wall, between
     /// the sections: proved to stand out of it on both sides (PF10040).
     PassesThrough {
@@ -823,6 +833,20 @@ pub enum LoftRefusal {
         /// Else refused on doubt: it was not proved within the tolerance, nor past it.
         shown: bool,
     },
+    /// The one rail turns between two sections more tightly than the loft reaches across: a section put
+    /// where the turn begins or ends, or across its corner, would cut through the next one, and the loft
+    /// would fold over itself there. Or the two themselves cut each other.
+    TurnsWithin {
+        /// The first of the two sections.
+        span: usize,
+    },
+    /// The one rail turns a corner, or runs straight and then round a bend, and the loft is to leave this end
+    /// square or drafted where it does not go straight on from it by itself: the skin with such an end runs
+    /// smooth through every section, and would lose the turn.
+    EndAtTurn {
+        /// The end section.
+        section: usize,
+    },
     /// A loft that bends with its sections (PF11321) round so far a turn that
     /// [`MAX_WIRES`](super::MAX_WIRES) wires are too few to follow it, though every rail is held
     /// within the tolerance.
@@ -844,6 +868,10 @@ pub enum LoftRefusal {
         /// The wires skinned.
         wires: usize,
     },
+    /// Both [`LoftRules::weighted_spacing`](super::LoftRules::weighted_spacing) and
+    /// [`LoftRules::curve_spacing`](super::LoftRules::curve_spacing) are asked for: each spaces the
+    /// sections in its own way, and no loft was made by both.
+    TwoSpacings,
     /// The last skin measured asked for more stations, and spaced with them by
     /// [`LoftRules::weighted_spacing`](super::LoftRules::weighted_spacing) two neighbouring wires come
     /// to one parameter, which no skin goes through. No skin of the larger set was made: all but `wire`
@@ -1004,6 +1032,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Pinched { .. }) => "loft_pinched",
             Self::Refused(LoftRefusal::TurnsOver { .. }) => "loft_turns_over",
             Self::Refused(LoftRefusal::WallsCross { .. }) => "loft_walls_cross",
+            Self::Refused(LoftRefusal::NoSoundWall { .. }) => "loft_no_sound_wall",
             Self::Refused(LoftRefusal::PassesThrough { .. }) => "loft_passes_through",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
@@ -1053,7 +1082,10 @@ impl LoftError {
             Self::Refused(LoftRefusal::BendPastStationCap { .. }) => "loft_bend_past_station_cap",
             Self::Refused(LoftRefusal::WidthLost { .. }) => "loft_width_lost",
             Self::Refused(LoftRefusal::StationsTogether { .. }) => "loft_stations_together",
+            Self::Refused(LoftRefusal::TwoSpacings) => "loft_two_spacings",
             Self::Refused(LoftRefusal::StepAtCorner { .. }) => "loft_step_at_corner",
+            Self::Refused(LoftRefusal::TurnsWithin { .. }) => "loft_turns_within",
+            Self::Refused(LoftRefusal::EndAtTurn { .. }) => "loft_end_at_turn",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
             Self::Segment { .. } => "loft_segment_kind",
@@ -1388,6 +1420,22 @@ impl fmt::Display for LoftError {
                     ),
                 }
             }
+            Self::Refused(LoftRefusal::NoSoundWall { place, seen }) => {
+                let Point3 { x, y, z } = place;
+                let what = match seen {
+                    LoftFault::PastEnd => "runs out past an end section",
+                    LoftFault::RunsBack => "runs back through a section",
+                    LoftFault::ThroughPoint => "shrinks to a point between two sections",
+                    LoftFault::Crosses => "crosses itself between two sections",
+                    LoftFault::InsideOut => "is inside out between two sections",
+                    LoftFault::TooSharp => "turns too sharply at a section",
+                    _ => "is not sound",
+                };
+                write!(
+                    f,
+                    "no sound wall was found for the loft: the last one tried {what}, near ({x}, {y}, {z}); a wider narrow section, one more section between, or sections farther apart may help"
+                )
+            }
             Self::Refused(LoftRefusal::InsideOut) => write!(
                 f,
                 "the loft is inside out: its first step runs against the rest of it"
@@ -1607,6 +1655,14 @@ impl fmt::Display for LoftError {
                 , if *shown { "cuts" } else { "may cut" },
                 if *shown { "" } else { ", not proved to be within the tolerance" }
             ),
+            Self::Refused(LoftRefusal::TurnsWithin { span }) => write!(
+                f,
+                "after section {span} the rail turns more tightly than the loft is wide there: the loft would fold over itself; it needs a wider turn or a narrower section"
+            ),
+            Self::Refused(LoftRefusal::EndAtTurn { section }) => write!(
+                f,
+                "the loft is to leave section {section} square or drafted, and would run smooth past the turn of its rail: it needs a free end there, or a section of the same shape square across the straight part of the rail"
+            ),
             Self::Refused(LoftRefusal::BendPastStationCap { span, asked, wires }) => write!(
                 f,
                 "{wires} wires are too few for the loft to follow its bend after section {span} within {asked} mm; its rails are held"
@@ -1614,6 +1670,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::WidthLost { span, wires }) => write!(
                 f,
                 "the rails thin the loft to almost nothing after section {span}: on {wires} wires two of its corners are not proved to stay farther apart than the resolution"
+            ),
+            Self::Refused(LoftRefusal::TwoSpacings) => write!(
+                f,
+                "the loft is asked for with two ways to space its sections, by weighted control points and by points on the curves: ask for one"
             ),
             Self::Refused(LoftRefusal::StationsTogether {
                 wire,
@@ -1695,6 +1755,7 @@ impl scx_brep::Located for LoftError {
             Self::Refused(
                 LoftRefusal::PassesThrough { place, .. }
                 | LoftRefusal::WallsCross { place, .. }
+                | LoftRefusal::NoSoundWall { place, .. }
                 | LoftRefusal::WallsFold { place, .. }
                 | LoftRefusal::RailMeetsMiddle { place, .. },
             ) => place.loci(),

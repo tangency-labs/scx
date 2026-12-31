@@ -10,7 +10,7 @@ use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use scx_bodyq::{NormalsPast, normals_past};
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
@@ -38,9 +38,13 @@ fn ellipse(x: f64, a: f64, b: f64) -> Section {
 fn a_loft_s_side_leans_back_on_its_lower_half() {
     let sections = [ellipse(0.0, 30.0, 20.0), ellipse(100.0, 20.0, 12.0)];
     let doc = Document::default();
-    let body = loft(&sections, &Loft::new(), &mut PlainCx::new().cx(&doc))
-        .unwrap()
-        .body;
+    let body = loft(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
     let faces: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
     let angle = FRAC_PI_2 + 0.01 * PI / 180.0;
     let mut budget = Budget::unlimited();

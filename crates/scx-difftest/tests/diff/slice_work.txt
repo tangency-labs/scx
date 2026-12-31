@@ -1,6 +1,6 @@
 # Report::work of scx's Boolean on each built Boolean recipe (steps summed), 72 section 14.38.
 # A rise of more than 10% fails t_slice. SCX_BLESS_WORK=1 rewrites this file.
-box-cyl-hole 49
+box-cyl-hole 58
 box-box-union 134
 box-box-difference 131
 box-box-intersection 128
@@ -8,21 +8,21 @@ box-box-union-flush 341
 sphere-and-box 32
 coplanar-union 239
 torus-minus-box 45
-tangent-sphere-box 17
-seam-sphere-box 39
-seam-box-sphere 33
-off-seam-sphere-box 41
-seam-sphere-sphere 12
-seam-box-minus-sphere 452
+tangent-sphere-box 19
+seam-sphere-box 40
+seam-box-sphere 42
+off-seam-sphere-box 42
+seam-sphere-sphere 15
+seam-box-minus-sphere 503
 tpipe 20760
-seam-cylinder-sphere 12
-off-seam-cylinder-sphere 9
-seam-torus-sphere 12
+seam-cylinder-sphere 17
+off-seam-cylinder-sphere 13
+seam-torus-sphere 14
 seam-torus-box 38
 seam-vertex-torus-box 42
 coplanar-offset-0 499
-coplanar-offset-0.1c 511
-coplanar-offset-0.5c 511
+coplanar-offset-0.1c 671
+coplanar-offset-0.5c 671
 coplanar-offset-4c 345
 coplanar-offset-10c 341
 crease-0.3c 90
@@ -40,7 +40,7 @@ gear-60 33718
 interleaved-grids-4 5307
 interleaved-grids-8 22011
 lo-delete-boss 0
-lo-dome-box-top 28
+lo-dome-box-top 120
 # PF12118: 49, 44 and 44 before: a move pays for the faces read for what it closes, 71 on a box
 lo-move-top-in 129
 lo-move-top-out 116
@@ -60,11 +60,13 @@ s7-all-union-chain-5-boxes 1996
 # eight edge uses of the edge's two faces, a face read once for all the picks on it
 # 118 before join 1316: 8 more to look for an edge that crosses the end face at either end of the pick (PF12383), and
 # 5 over its other branches, not traced one by one
-s7-blend-box-edge 131
+s7-blend-box-edge 147
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
 # 82 before issue 2585: 4 more to see that the pick is no rim of a ball (its ask, the edge, two faces);
 # one more for the look at the seam at a closed rim's vertex (issue 2623)
-s7-blend-cylinder-rim 95
+# 95 before join 1318, when it was 98 already: 6 more to look for an old edge's record at the new corners (PF12829), and
+# 4 over the join's other branches, not traced one by one
+s7-blend-cylinder-rim 108
 s7-boolean-union-3-spheres-folded 73
 s7-combine-symmetric-difference 176
 s7-cut-circle-in-top-face 8

@@ -37,7 +37,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_make::block;
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -77,7 +77,7 @@ fn dipped(dip: f64, wide: f64) -> Brep {
             Section::new(frame([0.0; 3]), base),
             Section::new(frame([0.0, 0.0, 20.0]), sides(square(wide))),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
@@ -323,7 +323,7 @@ fn a_loft_leaving_its_corner_along_a_blocks_face_is_never_left_touching_it() {
             Section::new(frame([0.0; 3]), base),
             Section::new(frame([0.0, 0.0, 20.0]), top),
         ],
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&doc),
     )
     .unwrap()

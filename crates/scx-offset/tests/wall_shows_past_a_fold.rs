@@ -24,7 +24,7 @@ use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
 use scx_planar::{Region, Segment};
 
 /// Where the roof folds, and its slope from there on.
-type Folds = &'static [(f64, f64)];
+pub(crate) type Folds = &'static [(f64, f64)];
 const BEFORE: Folds = &[(-1.5, 0.2)];
 const BOTH: Folds = &[(-1.5, 0.2), (0.0, 0.4)];
 /// Folds a thousandth and a ten-thousandth of a millimetre before the corner.
@@ -49,7 +49,7 @@ const AT_CORNER: Folds = &[(-1.0, 0.2), (0.0, 0.4)];
 const AT_TWO: Folds = &[(2.0, 0.2)];
 
 /// Pocket or bar, where it starts, the next wall's fall, the roof, how far the wall y = 8 goes along y.
-type Move = (bool, f64, f64, Folds, f64);
+pub(crate) type Move = (bool, f64, f64, Folds, f64);
 
 fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
@@ -58,7 +58,7 @@ fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
-fn height(folds: Folds, x: f64) -> f64 {
+pub(crate) fn height(folds: &[(f64, f64)], x: f64) -> f64 {
     let ends = folds.iter().skip(1).map(|f| f.0).chain([f64::INFINITY]);
     let runs = folds.iter().zip(ends);
     10.0 + runs
@@ -67,7 +67,7 @@ fn height(folds: Folds, x: f64) -> f64 {
 }
 
 /// The outline swept along `way`, its first axis x.
-fn prism(outline: &[[f64; 2]], way: Vec3, span: [f64; 2]) -> Brep {
+pub(crate) fn prism(outline: &[[f64; 2]], way: Vec3, span: [f64; 2]) -> Brep {
     let pt = |i: usize| Point2::new(outline[i][0], outline[i][1]);
     let sides = (0..outline.len()).map(|i| Segment::line(pt(i), pt((i + 1) % outline.len())));
     let [from, to] = span.map(Length::from_mm);
@@ -78,20 +78,20 @@ fn prism(outline: &[[f64; 2]], way: Vec3, span: [f64; 2]) -> Brep {
     })
 }
 
-fn both(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+pub(crate) fn both(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
     run(Proofs::Prove, |cx| boolean(a, b, op, cx)).unwrap().body
 }
 
 /// How a bar is made: it changes the order of its faces and where their loops start.
 #[derive(Debug, Clone, Copy)]
-enum Way {
+pub(crate) enum Way {
     PlanFirst,
     SideFirst,
     /// The side view as one extrusion, the walls cut to the outline by another.
     Wedge,
 }
 
-fn body((pocket, from, fall, roof, _): Move, way: Way) -> Brep {
+pub(crate) fn body((pocket, from, fall, roof, _): Move, way: Way) -> Brep {
     let plan = [
         [from, 0.],
         [10., 0.],
@@ -144,7 +144,7 @@ fn body((pocket, from, fall, roof, _): Move, way: Way) -> Brep {
 }
 
 /// The volume after the move, by Simpson's rule: exact on each run, where height and width are linear.
-fn by_hand((pocket, from, fall, roof, by): Move) -> f64 {
+pub(crate) fn by_hand((pocket, from, fall, roof, by): Move) -> f64 {
     let mut at = vec![from, 0.0, 10.0, -by / fall];
     at.extend(roof.iter().map(|f| f.0));
     at.retain(|x| (from..=10.0).contains(x));
@@ -751,6 +751,92 @@ fn two_edges_close_at_one_corner_in_either_order() {
     }
 }
 
+/// A roof falls and rises again. Its rising run goes up, and the wall out with it or not: the falling run gets shorter,
+/// closes, and from there on the rising one ends at the level roof before it (issue #3381).
+#[test]
+fn a_rising_run_goes_up_past_the_falling_one() {
+    // The roof, how far its rising run goes and the wall, both square to themselves.
+    const LONG: Folds = &[(-1.5, -0.2), (1.0, 0.3), (4.0, -0.1)];
+    const SHORT: Folds = &[(2.0, -0.3), (3.5, 0.4), (8.0, 0.1)];
+    let steep = f64::sqrt(1.09);
+    let moves = [
+        (LONG, 1.0, 1.0),
+        (LONG, 1.19, 1.19),
+        (LONG, 1.21, 1.21),
+        (LONG, 1.5, 1.5),
+        (LONG, 1.7, 1.7),
+        (LONG, 3.0, 3.0),
+        (LONG, 4.4, 4.4),
+        (LONG, 20.0 / steep, 4.4),
+        (SHORT, 0.9, 0.9),
+        (SHORT, 1.0, 1.0),
+        (SHORT, 1.3, 0.4),
+        (SHORT, 2.2, 1.1),
+    ];
+    for (roof, up, out) in moves {
+        let [(a, falls), (b, rises), (c, last)] = *roof else {
+            panic!()
+        };
+        let lift = up * f64::sqrt(1.0 + rises * rises);
+        // Where the risen run meets the falling one, the level one and the last.
+        let falling = b - lift / (rises - falls);
+        let level = b - (lift + height(roof, b) - 10.0) / rises;
+        let end = c - lift / (rises - last);
+        let after = if falling > a {
+            vec![(a, falls), (falling, rises), (end, last)]
+        } else {
+            vec![(level, rises), (end, last)]
+        };
+        for pocket in [true, false] {
+            let into = if pocket { -1.0 } else { 1.0 };
+            // From 1.8 on the wall, an end of the bar, is used up on its way out: with a second face in the move
+            // that is refused, as before.
+            let used_up = !pocket && out > 1.8;
+            // Made face by face as they close, and one of those steps is refused: not built yet, but no lump is left.
+            let in_steps = up > 19.0;
+            let want = by_hand((pocket, -15.0, 0.12, after.clone().leak(), out));
+            for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+                let given = body((pocket, -15.0, 0.12, roof, 0.0), way);
+                let find = |look: Vec3, stands: Vec3| {
+                    let mut on = given.faces().filter(|f| {
+                        f.outward_flat().is_some_and(|(p, n)| {
+                            let off = (p.to_vec() - stands).dot(look);
+                            (n - look * into).length() < 1e-9 && off.abs() < 1e-9
+                        })
+                    });
+                    on.next().unwrap().id()
+                };
+                let look = Vec3::new(-rises, 0.0, 1.0) / f64::sqrt(1.0 + rises * rises);
+                let rising = find(look, Vec3::new(b, 0.0, height(roof, b)));
+                let by = |d: f64| Length::from_mm(d * into);
+                let wall = find(Vec3::Y, Vec3::Y * 8.0);
+                let mut asks = [(wall, by(out)), (rising, by(up))];
+                for _ in 0..2 {
+                    asks.reverse();
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        if used_up || in_steps {
+                            let made =
+                                run(proofs, |cx| offset_faces(&given, &asks, Join::Extend, cx));
+                            assert!(
+                                matches!(&made, Err(OffsetError::Unsupported(
+                                    OffsetUnsupported::TopologyChanges { faces, .. }
+                                )) if in_steps || *faces == [wall]),
+                                "{way:?} {roof:?} up {up} out {out}"
+                            );
+                            continue;
+                        }
+                        let made = run_offset(&given, &asks, proofs);
+                        assert!(
+                            (made - want).abs() < 1e-6,
+                            "{way:?} pocket {pocket} {roof:?} up {up} out {out}: {made} for {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn run_offset(body: &Brep, asks: &[(scx_brep::FaceId, Length)], proofs: Proofs) -> f64 {
     let made = run(proofs, |cx| offset_faces(body, asks, Join::Extend, cx)).unwrap();
     let to = RelAccuracy::new(1e-12).unwrap();
@@ -758,4 +844,308 @@ fn run_offset(body: &Brep, asks: &[(scx_brep::FaceId, Length)], proofs: Proofs) 
     volume(&made.body, to, scratch, budget, &Stop::new())
         .unwrap()
         .value
+}
+
+/// `given` with a slab 1 mm high on the back of the block's top: a step that has nothing to do with the pocket.
+fn with_a_step(given: &Brep) -> Brep {
+    let slab = [[-15., 20.], [20., 20.], [20., 40.], [-15., 40.]];
+    both(given, &prism(&slab, Vec3::Z, [30., 31.]), BooleanOp::Union)
+}
+
+/// The face of `given` that looks `out` at `far` along it.
+fn faces_out(given: &Brep, out: Vec3, far: f64) -> scx_brep::FaceId {
+    let mut on = given.faces().filter(|f| {
+        f.outward_flat().is_some_and(|(p, n)| {
+            (n - out).length() < 1e-9 && (p.to_vec().dot(out) - far).abs() < 1e-9
+        })
+    });
+    on.next().unwrap().id()
+}
+
+#[test]
+fn a_step_elsewhere_sinks_in_the_same_move() {
+    // The riser of a step that sinks below its neighbour comes back turned over, and is right so. What closes at the
+    // pocket's roof is asked as if the step were not there.
+    let shallow: Folds = &[(-0.1, -0.2), (2.0, 0.3)];
+    let hollow: Folds = &[(-1.5, -0.2), (1.0, 0.3), (4.0, -0.1)];
+    let steep = f64::sqrt(1.09);
+    // How far the wall goes out, the rising run up and the top of the step; less than nothing is in and down.
+    for (roof, out, up, top, want) in [
+        (shallow, -2.0, None, -1.4, 68185.206),
+        (shallow, -1.3, None, -1.4, 68006.1467),
+        (shallow, -2.0, None, -0.4, 68885.206),
+        (shallow, -0.2, None, -1.4, 67_771.212_614_815),
+        // The pocket alone gives 67897.6373 and 67850.3887.
+        (hollow, 1.5, Some(1.5), -1.4, 67_617.637_274_5),
+        (hollow, 1.5, Some(1.5), -0.4, 68_317.637_274_5),
+        (hollow, 3.0, Some(3.0), -1.4, 67_570.388_68),
+    ] {
+        for way in [Way::PlanFirst, Way::SideFirst] {
+            let given = with_a_step(&body((true, -15.0, 0.12, roof, 0.0), way));
+            let mut asks = vec![
+                (faces_out(&given, -Vec3::Y, -8.0), Length::from_mm(-out)),
+                (faces_out(&given, Vec3::Z, 31.0), Length::from_mm(top)),
+            ];
+            if let Some(up) = up {
+                let look = Vec3::new(0.3, 0.0, -1.0) / steep;
+                let far = look.dot(Vec3::new(1.0, 0.0, height(roof, 1.0)));
+                asks.push((faces_out(&given, look, far), Length::from_mm(-up)));
+            }
+            for _ in 0..2 {
+                asks.reverse();
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let made = run_offset(&given, &asks, proofs);
+                    assert!(
+                        (made - want).abs() < 2e-4,
+                        "{way:?} {roof:?} out {out} up {up:?} top {top}: {made} for {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The block less the pocket under the ceiling through `roof`, corners (x, z) from its open side on, its wall `out` past
+/// y = 8 and the next wall leaning by `fall`.
+fn left_over(roof: &[[f64; 2]], fall: f64, out: f64) -> f64 {
+    let high = |x: f64| {
+        let run = roof.windows(2).find(|w| x <= w[1][0]).unwrap();
+        let [[a, low], [b, end]] = [run[0], run[1]];
+        low + (end - low) * (x - a) / (b - a)
+    };
+    let across = |x: f64| high(x) * (8.0 + out).min(8.0 - fall * x);
+    let mut at: Vec<f64> = roof.iter().map(|p| p[0]).collect();
+    at.extend([-out / fall].iter().filter(|x| (-15.0..10.0).contains(*x)));
+    at.sort_by(f64::total_cmp);
+    let run = |w: &[f64]| {
+        let middle = across(0.5 * (w[0] + w[1]));
+        (w[1] - w[0]) / 6.0 * (across(w[0]) + 4.0 * middle + across(w[1]))
+    };
+    35.0 * 50.0 * 40.0 - at.windows(2).map(run).sum::<f64>()
+}
+
+/// The run of the pocket's ceiling through (`x`, `z`) with the slope `rise`.
+fn ceiling(given: &Brep, x: f64, z: f64, rise: f64) -> scx_brep::FaceId {
+    let look = Vec3::new(rise, 0.0, -1.0) / f64::sqrt(1.0 + rise * rise);
+    faces_out(given, look, look.dot(Vec3::new(x, 0.0, z)))
+}
+
+/// A pocket's wall goes into the stock and a level run of its ceiling comes down, in one move (issue #3613). The next
+/// wall leans by 0.15, so from 2.25 on it takes the moved one's place up to the open side. A lump of stock stood there
+/// then, without a word. The same in two moves, whichever goes first; and with a slab elsewhere that goes up.
+#[test]
+fn a_wall_goes_out_as_a_ceiling_comes_down() {
+    // A step down of the ceiling by a steep ramp, and a ridge in its place.
+    const STEP: Folds = &[(-2.0, -2.5), (0.0, 0.0)];
+    const RIDGE: Folds = &[(-4.0, 0.5), (-1.0, -0.5), (3.0, 0.0)];
+    // The roof, how far the wall goes out and its first and last run come down, and the ceiling then.
+    type Part = (Folds, f64, [f64; 2], &'static [[f64; 2]]);
+    let moves: [Part; 8] = [
+        (
+            STEP,
+            1.0,
+            [0.0, 1.5],
+            &[[-15., 10.], [-2., 10.], [0.6, 3.5], [10., 3.5]],
+        ),
+        (
+            STEP,
+            2.5,
+            [0.0, 1.5],
+            &[[-15., 10.], [-2., 10.], [0.6, 3.5], [10., 3.5]],
+        ),
+        (
+            STEP,
+            4.0,
+            [0.0, 1.5],
+            &[[-15., 10.], [-2., 10.], [0.6, 3.5], [10., 3.5]],
+        ),
+        (
+            STEP,
+            2.5,
+            [2.0, 0.0],
+            &[[-15., 8.], [-1.2, 8.], [0., 5.], [10., 5.]],
+        ),
+        (
+            STEP,
+            3.4,
+            [2.0, 1.5],
+            &[[-15., 8.], [-1.2, 8.], [0.6, 3.5], [10., 3.5]],
+        ),
+        (
+            RIDGE,
+            2.5,
+            [0.0, 1.0],
+            &[[-15., 10.], [-4., 10.], [-1., 11.5], [5., 8.5], [10., 8.5]],
+        ),
+        (
+            RIDGE,
+            3.4,
+            [1.0, 0.0],
+            &[[-15., 9.], [-6., 9.], [-1., 11.5], [3., 9.5], [10., 9.5]],
+        ),
+        (
+            RIDGE,
+            2.5,
+            [0.0, 0.0],
+            &[[-15., 10.], [-4., 10.], [-1., 11.5], [3., 9.5], [10., 9.5]],
+        ),
+    ];
+    for (roof, out, down, after) in moves {
+        let want = left_over(after, 0.15, out);
+        let last = height(roof, 10.0);
+        for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+            let given = body((true, -15.0, 0.15, roof, 0.0), way);
+            let picks = |of: &Brep, wall: bool, runs: bool| {
+                let at = [(-15.0, 10.0, down[0]), (10.0, last, down[1])];
+                let at = at.into_iter().filter(|r| runs && r.2 != 0.0);
+                let wall = wall.then(|| (faces_out(of, -Vec3::Y, -8.0), Length::from_mm(-out)));
+                let runs = at.map(|(x, z, by)| (ceiling(of, x, z, 0.0), Length::from_mm(by)));
+                wall.into_iter().chain(runs).collect::<Vec<_>>()
+            };
+            let what = format!("{way:?} {roof:?} wall {out} ceiling {down:?}");
+            let mut asks = picks(&given, true, true);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for _ in 0..2 {
+                    asks.reverse();
+                    let is = clean_offset(&given, &asks, proofs);
+                    assert!((is - want).abs() < 1e-6, "{what}: {is} for {want}");
+                }
+            }
+            // One after the other.
+            if down == [0.0; 2] {
+                continue;
+            }
+            for wall in [true, false] {
+                let first = picks(&given, wall, !wall);
+                let first = run(Proofs::Sample, |cx| {
+                    offset_faces(&given, &first, Join::Extend, cx)
+                });
+                let first = first.unwrap().body;
+                let is = clean_offset(&first, &picks(&first, !wall, wall), Proofs::Sample);
+                assert!((is - want).abs() < 1e-6, "{what}, in two: {is} for {want}");
+            }
+        }
+    }
+}
+
+/// The volume of `body` offset by `asks`, clean on the full check.
+fn clean_offset(body: &Brep, asks: &[(scx_brep::FaceId, Length)], proofs: Proofs) -> f64 {
+    let made = run(proofs, |cx| offset_faces(body, asks, Join::Extend, cx)).unwrap();
+    let full = |cx: &mut Cx<'_>| scx_check::check(&made.body, cx, scx_check::Scope::Full);
+    assert!(run(proofs, full).unwrap().is_clean(), "{asks:?}");
+    let to = RelAccuracy::new(1e-12).unwrap();
+    let (scratch, budget) = (&mut Scratch::new(), &mut Budget::unlimited());
+    volume(&made.body, to, scratch, budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
+/// A slab elsewhere that goes up as the wall goes into the stock, and its ceiling down or not: a move both ways
+/// too, and the pocket comes out as without it.
+#[test]
+fn a_slab_elsewhere_goes_up_as_the_wall_goes_out() {
+    const STEP: Folds = &[(-2.0, -2.5), (0.0, 0.0)];
+    for (down, after) in [
+        (0.0, [[-15., 10.], [-2., 10.], [0., 5.], [10., 5.]]),
+        (1.5, [[-15., 10.], [-2., 10.], [0.6, 3.5], [10., 3.5]]),
+    ] {
+        for out in [1.0, 2.5] {
+            // The slab is 35 by 20 by 1.
+            let want = left_over(&after, 0.15, out) + 700.0 * 1.6;
+            for way in [Way::PlanFirst, Way::SideFirst] {
+                let given = with_a_step(&body((true, -15.0, 0.15, STEP, 0.0), way));
+                let mut asks = vec![
+                    (faces_out(&given, -Vec3::Y, -8.0), Length::from_mm(-out)),
+                    (faces_out(&given, Vec3::Z, 31.0), Length::from_mm(0.6)),
+                ];
+                if down > 0.0 {
+                    asks.push((ceiling(&given, 10.0, 5.0, 0.0), Length::from_mm(down)));
+                }
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let is = clean_offset(&given, &asks, proofs);
+                    assert!(
+                        (is - want).abs() < 1e-6,
+                        "{way:?} {out} {down}: {is} for {want}"
+                    );
+                    asks.reverse();
+                }
+            }
+        }
+    }
+}
+
+/// The upper run comes down flush with the lower one as the wall goes past all of the next wall: two faces come onto
+/// one plane, and when the edges there close is not read. That is refused; a hair short of flush it is built.
+#[test]
+fn a_ceiling_that_comes_down_flush_as_the_wall_is_used_up_leaves_no_lump() {
+    const STEP: Folds = &[(-2.0, -2.5), (0.0, 0.0)];
+    for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+        let given = body((true, -15.0, 0.15, STEP, 0.0), way);
+        let asks = |down: f64| {
+            [
+                (faces_out(&given, -Vec3::Y, -8.0), Length::from_mm(-2.5)),
+                (ceiling(&given, -15.0, 10.0, 0.0), Length::from_mm(down)),
+            ]
+        };
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let flush = run(proofs, |cx| {
+                offset_faces(&given, &asks(5.0), Join::Extend, cx)
+            });
+            assert!(
+                matches!(
+                    &flush,
+                    Err(OffsetError::Unsupported(
+                        OffsetUnsupported::TopologyChanges { .. }
+                    ))
+                ),
+                "{way:?}"
+            );
+            let is = clean_offset(&given, &asks(4.9), proofs);
+            // The ramp is left from z = 5.1 down to 5.
+            let want = left_over(&[[-15., 5.1], [-0.04, 5.1], [0., 5.], [10., 5.]], 0.15, 2.5);
+            assert!((is - want).abs() < 1e-6, "{way:?}: {is} for {want}");
+        }
+    }
+}
+
+/// The wall out by 1.5 as the ceiling comes down flush by 5: right. By a thousandth more a lump of 1.9e-8 mm3 stood on
+/// the untouched top of the block, up to z = 30.0167, which the volume does not show: right, or refused by name.
+#[test]
+fn a_ceiling_that_comes_down_flush_leaves_the_top_of_the_block_flat() {
+    const STEP: Folds = &[(-2.0, -2.5), (0.0, 0.0)];
+    for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+        let given = body((true, -15.0, 0.15, STEP, 0.0), way);
+        let (wall, down) = (
+            faces_out(&given, -Vec3::Y, -8.0),
+            ceiling(&given, -15.0, 10.0, 0.0),
+        );
+        for (out, order) in [(1.5, false), (1.5, true), (1.501, false), (1.501, true)] {
+            let mut asks = [(wall, Length::from_mm(-out)), (down, Length::from_mm(5.0))];
+            if order {
+                asks.reverse();
+            }
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let made = run(proofs, |cx| offset_faces(&given, &asks, Join::Extend, cx));
+                let refused = matches!(
+                    &made,
+                    Err(OffsetError::Unsupported(
+                        OffsetUnsupported::TopologyChanges { .. }
+                    ))
+                );
+                if out > 1.5 && refused {
+                    continue;
+                }
+                let made = made.unwrap().body;
+                let top = made.vertices().map(|v| v.point().z);
+                let top = top.fold(f64::NEG_INFINITY, f64::max);
+                assert!((top - 30.0).abs() < 1e-9, "{way:?} {out}: {top}");
+                if out == 1.5 {
+                    assert_eq!(made.faces().count(), 12, "{way:?}");
+                }
+                let is = clean_offset(&given, &asks, proofs);
+                let want = left_over(&[[-15., 5.], [10., 5.]], 0.15, out);
+                assert!((is - want).abs() < 1e-6, "{way:?} {out}: {is} for {want}");
+            }
+        }
+    }
 }

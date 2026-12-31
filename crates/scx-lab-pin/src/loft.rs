@@ -136,8 +136,8 @@ pub(crate) fn plane(frame: &Frame) -> Plane {
 /// [`ops::Error::Argument`] for a degenerate frame, a profile that makes no region or sections
 /// the pin does not match; the pin's loft's error.
 pub fn make(l: &Loft) -> ops::Result<Body> {
-    let mut given = Vec::with_capacity(2);
-    for (at, profile) in l.at.iter().zip(&l.profiles) {
+    let mut given = Vec::with_capacity(2 + l.through.len());
+    for (at, profile) in l.sections() {
         let f = scx_lab::run::frame(at).ok_or(ops::Error::Argument)?;
         given.push(LoftSection {
             plane: plane(&f),
@@ -162,12 +162,14 @@ pub fn make(l: &Loft) -> ops::Result<Body> {
                 .ok_or(ops::Error::Argument)
         })
         .collect::<ops::Result<Vec<_>>>()?;
+    // (a cubic, as the app asks for, or a line between two sections)
+    let degree = if l.through.is_empty() { 1 } else { 3 };
     if l.is_free() {
-        return ops::sweep::loft(&sections, 1, true);
+        return ops::sweep::loft(&sections, degree, true);
     }
     let leaves = [0, 1].map(|k| LoftLeave {
         angle: l.leave.get(k).copied().unwrap_or(0.0).to_radians(),
         strength: l.strength.get(k).copied().unwrap_or(1.0),
     });
-    ops::sweep::loft_leaving(&sections, 1, true, leaves, false)
+    ops::sweep::loft_leaving(&sections, degree, true, leaves, false)
 }

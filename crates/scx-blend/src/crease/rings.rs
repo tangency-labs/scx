@@ -1646,6 +1646,7 @@ fn runs_of(c: Circle1) -> Option<Vec<RunOf>> {
             ask: arcs.first()?.picked?.1,
             arcs: carried(&arcs),
             across: Vec::new(),
+            landed: <[_; 2]>::default(),
             blend: None,
             taper: None,
             ..turned_to(r, turn, from)

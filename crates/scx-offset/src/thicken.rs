@@ -75,6 +75,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind, record_owed};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide, Fin,
@@ -99,6 +100,7 @@ use scx_surface::{
     WholeBox,
 };
 
+use crate::between::read;
 use crate::closed;
 use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
@@ -227,7 +229,7 @@ fn defect() -> OffsetError {
 /// One layer of the sheet moved, or (a face collapsing in a sheet of revolution) the whole
 /// thickened solid read from its meridian.
 enum Moved {
-    Layer(Layer),
+    Layer(Box<Layer>),
     Whole(Box<Done<Thickened>>),
 }
 
@@ -330,7 +332,7 @@ fn metered_thicken(
     let sheet_body = read_as.as_ref().unwrap_or(sheet_body);
     // A closed sheet that says what it encloses is the shell of that solid, with the shell's own
     // refusals, its room's among them.
-    if let Some(region) = closed::enclosed_region(sheet_body, budget, cx.stop)? {
+    if let Some(region) = sheet_body.enclosed_region(|n| read(budget, n, cx.stop))? {
         return closed::thicken_closed(sheet_body, region, how, (budget, nested), cx);
     }
     let made = thickened(sheet_body, how, budget, nested, cx);
@@ -490,7 +492,7 @@ fn side_of(
         return Err(OffsetError::SideOnPlane { distance: f64::NAN });
     }
     let near = scx_bodyq::closest_to_point(body, faces, &[], point, budget, stop)
-        .map_err(|_| OffsetError::Exhausted)?
+        .map_err(side_unread)?
         .ok_or_else(defect)?;
     let Entity::Face(f) = near.member else {
         return Err(defect());
@@ -508,6 +510,17 @@ fn side_of(
         Ok(Thicken::Out(thickness))
     } else {
         Ok(Thicken::In(thickness))
+    }
+}
+
+/// Why the side was not read: the query's stop and budget as they are, a face or edge it cannot measure as the
+/// sheet's own reason, and all else a defect, as the query was asked of the sheet's own faces.
+fn side_unread(e: BodyqError) -> OffsetError {
+    match e {
+        BodyqError::Cancelled => OffsetError::Stopped,
+        BodyqError::Exhausted { .. } => OffsetError::Exhausted,
+        BodyqError::Unsupported(why) => sheet(SheetWhy::Side(why)),
+        e => OffsetError::Defect(OffsetDefect::Query(e)),
     }
 }
 
@@ -568,6 +581,21 @@ fn thickened(
         return crate::thick_section::revolved(sheet_body, how.span(), budget, nested, cx)?
             .ok_or_else(|| sheet(SheetWhy::Corner { vertex: tip }));
     }
+    // Flat walls on nets that meet in a crease go on past it only on their planes.
+    let given = sheet_body;
+    let planes = flat_nets(given, budget, stop)?;
+    let flattened;
+    let sheet_body = if planes.is_empty() {
+        given
+    } else {
+        let mut copy = given.edit();
+        onto_planes(&mut copy, &planes, cx, budget)?;
+        flattened = copy
+            .finish(cx.doc)
+            .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?
+            .0;
+        &flattened
+    };
     let mut read = Read::of(sheet_body, how, cx.settings.proofs, budget, stop)?;
     // The decision site PartingSamples: each near-G1 edge read by samples (under Sample) is
     // marked on the result.
@@ -635,7 +663,10 @@ fn thickened(
         let (swept, _stamp) = cx.settle_bound(swept, first);
         swept?;
     }
-    let mut draft = sheet_body.edit();
+    let mut draft = given.edit();
+    if !planes.is_empty() {
+        onto_planes(&mut draft, &planes, cx, budget)?;
+    }
     // A face whose offset collapses (a bend thickened toward its centre past its radius):
     // a sheet of revolution is read in its meridian instead (`crate::thick_section`), else
     // the collapse is the refusal.
@@ -645,7 +676,7 @@ fn thickened(
     let mut layer = |d: f64, budget: &mut Budget, nested: &mut u64| match read
         .layer(sheet_body, d, proofs, budget, stop)
     {
-        Ok(l) => Ok(Moved::Layer(l)),
+        Ok(l) => Ok(Moved::Layer(Box::new(l))),
         Err(e @ OffsetError::Faces(_)) => {
             crate::thick_section::revolved(sheet_body, [lo, hi], budget, nested, cx)?
                 .map(|done| Moved::Whole(Box::new(done)))
@@ -657,12 +688,12 @@ fn thickened(
         Layer::own(sheet_body)
     } else {
         match layer(kept, budget, nested)? {
-            Moved::Layer(l) => l,
+            Moved::Layer(l) => *l,
             Moved::Whole(done) => return Ok(*done),
         }
     };
     let mut new_layer = match layer(new, budget, nested)? {
-        Moved::Layer(l) => l,
+        Moved::Layer(l) => *l,
         Moved::Whole(done) => return Ok(*done),
     };
     // The kept layer is written over the sheet's own records, ids kept, so it needs a face for
@@ -683,22 +714,18 @@ fn thickened(
     if !kept_layer.collapse.faces.is_empty() {
         return Err(kept_layer.collapse.refusal());
     }
-    // Two layers whose creases both end parted would share no vertex there: the pin does not
-    // thicken such a sheet to both sides at once either.
-    if kept != 0.0
-        && let Some(&vertex) = kept_layer.apart.keys().next()
-    {
-        return Err(sheet(SheetWhy::Corner { vertex }));
-    }
-    if kept != 0.0 {
-        kept_layer.write_over(&mut draft, sheet_body, &read.faces, &read.kinds, cx, budget)?;
-    }
+    let kept_parted = if kept == 0.0 {
+        BTreeMap::new()
+    } else {
+        kept_layer.write_over(&mut draft, sheet_body, &read.faces, &read.kinds, cx, budget)?
+    };
     let built = build(
         &mut draft,
         sheet_body,
         &read,
         [&kept_layer, &new_layer],
         [kept, new],
+        &kept_parted,
         cx,
         budget,
     )?;
@@ -752,7 +779,7 @@ fn thickened(
     // of the ruled walls are about 2.75e9 instructions of a 2.79e9 thicken (SolidCraft's weld
     // zones); the layers and walls themselves are about 3.4e7.
     if !read.single_plane && !read.one_surface {
-        let decided = read.decided(&ended, &built, kept != 0.0, cx)?;
+        let decided = read.decided(&ended, &built, (sheet_body, &made, kept != 0.0), budget, cx)?;
         // On what the operation's budget has left; the gate notes its work itself.
         let before = budget.used();
         let gated = cx.metered(budget, |inner| {
@@ -976,6 +1003,15 @@ struct Read {
     first: FirstUses,
 }
 
+/// Where a layer's crease ends between two walls ([`Read::parted_end`]).
+struct Ended {
+    near: Point3,
+    /// The farther point, where the walls cut the crease apart, with the rim edge that ends there.
+    far: Option<(EdgeId, Point3)>,
+    /// How far rounding may have moved the two from one another, or either from the sheet's vertex.
+    rounding: f64,
+}
+
 /// One layer of the solid: the sheet's records moved to a height along the up side.
 struct Layer {
     faces: BTreeMap<FaceId, Surface>,
@@ -985,6 +1021,8 @@ struct Layer {
     /// farther of the two points, with the rim edge whose image ends there. The nearer one is
     /// the vertex's own, where the crease's image ends.
     apart: BTreeMap<VertexId, (EdgeId, Point3)>,
+    /// How far rounding may have moved the point of each such vertex ([`Ended::rounding`]).
+    rounding: BTreeMap<VertexId, f64>,
     /// The recorded gap of each edge whose image on its spline face's net is fitted, for its
     /// use there (the pcurve is the source's).
     bounds: BTreeMap<EdgeId, Arc<Recorded>>,
@@ -1092,29 +1130,34 @@ enum LayerFit {
 /// A net fitted again at the coarsest aim after its fit at `aim` ran away
 /// ([`crate::surface::refit_aim`]) is held to that aim, as the pin raises the face's
 /// tolerance to it; a deferred net is taken only where its fit finished within its aim.
+///
+/// # Errors
+///
+/// [`spline_rim::net_of`]'s stop and budget.
 fn layer_net(
     made: &crate::surface::SurfaceOffset,
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<(Surface, Option<LayerFit>)> {
+) -> Result<Option<(Surface, Option<LayerFit>)>, OffsetError> {
     let within = crate::surface::refit_aim(&made.surface, aim).unwrap_or(aim);
     if let Surface::Procedural(p) = &made.surface
         && let scx_surface::Definition::Offset(o) = p.definition()
         && o.proof().deferred().is_some()
     {
-        return (o.proof().is_deferred_within() && o.bound() <= within).then(|| {
+        let taken = o.proof().is_deferred_within() && o.bound() <= within;
+        return Ok(taken.then(|| {
             (
                 Surface::Nurbs(Arc::clone(o.shared_net())),
                 Some(LayerFit::Net),
             )
-        });
+        }));
     }
     // an offset moved back onto its base is the base, a net already
     if let Surface::Nurbs(_) = &made.surface {
-        return Some((made.surface.clone(), None));
+        return Ok(Some((made.surface.clone(), None)));
     }
-    spline_rim::net_of(&made.surface, within, budget, stop).map(|n| (n, None))
+    Ok(spline_rim::net_of(&made.surface, within, budget, stop)?.map(|n| (n, None)))
 }
 
 /// The note of a face whose offset `made` became its net fitted again past `aim`
@@ -2070,11 +2113,14 @@ impl Read {
     ///   layer: they meet along the station meet ([`station_meet`]), which is that pair's
     ///   evidence that they meet nowhere else near the crease. That is sampled, not proved:
     ///   recorded `Owed::CreaseStations` on the meet's edge (the pin asks no such pair).
+    /// - the two walls at a corner where their planes differ, once their corners are read to lie on the
+    ///   two sides of the plane between them ([`Read::parts_keep_apart`]).
     fn decided(
         &self,
         ended: &BTreeMap<EdgeId, [FaceId; 2]>,
         built: &Built,
-        kept_moved: bool,
+        (body, made, kept_moved): (&Brep, &Brep, bool),
+        budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<BTreeSet<(FaceId, FaceId)>, OffsetError> {
         let new = |f: FaceId| built.faces.get(&f).copied().ok_or_else(defect);
@@ -2094,7 +2140,95 @@ impl Read {
                 cx.scratch.owe(Owed::CreaseStations, Some(Entity::Edge(e)));
             }
         }
+        if self.skewed.is_empty() {
+            return Ok(out);
+        }
+        // the wall that begins, and the one that ends, with each rim edge
+        let (mut begins, mut ends) = (BTreeMap::new(), BTreeMap::new());
+        for (chains, walls) in self.chains.chunks(256).zip(built.walls.chunks(256)) {
+            crate::shared_edge::pay(chains.len(), budget, cx.stop)?;
+            for (chain, &wall) in chains.iter().zip(walls) {
+                begins.insert(chain.first()?.edge, wall);
+                ends.insert(chain.last()?.edge, wall);
+            }
+        }
+        for (&v, [(before, _), (after, _)]) in &self.skewed {
+            let two = (ends.get(&before.edge), begins.get(&after.edge));
+            let ((Some(&a), Some(&b)), Some(at)) = (two, built.corners.get(&v)) else {
+                continue;
+            };
+            let uses = [a, b]
+                .iter()
+                .filter_map(|&f| made.face(f))
+                .flat_map(scx_brep::Face::loops)
+                .map(|lp| lp.uses().len())
+                .sum();
+            crate::shared_edge::pay(uses, budget, cx.stop)?;
+            if self.parts_keep_apart((body, made), (v, at), [a, b]) == Some(true) {
+                out.insert((a.min(b), a.max(b)));
+            }
+        }
         Ok(out)
+    }
+
+    /// Whether the walls `faces`, one ending and one beginning at the corner `v`, lie each on its own
+    /// side of the plane the two faces' parts meet in there: that of the crease and the way its images
+    /// go, `f + g`. Every edge of both is straight, so each is within the hull of its corners, and
+    /// those are read. Their corners `at` that corner, the ends of the edges between the layers there,
+    /// lie on the plane to half the zone, on one line through `v` for each wall. Any other corner,
+    /// however near, stands off it by more than the zone. The walls then come within the zone of each
+    /// other only along those edges.
+    ///
+    /// Two walls that turn by a hair lie nearly in one plane along their whole length, where the search
+    /// for their crossing may not end.
+    fn parts_keep_apart(
+        &self,
+        (body, made): (&Brep, &Brep),
+        (v, at): (VertexId, &[VertexId]),
+        faces: [FaceId; 2],
+    ) -> Option<bool> {
+        let [(_, f), (_, g)] = *self.ups.get(&v)?.as_slice() else {
+            return None;
+        };
+        let corner = body.vertex(v)?;
+        let crease = corner
+            .edges()
+            .find(|e| matches!(self.kinds.get(&e.id()), Some(Kind::Crease(_))))?;
+        let [from, to] = crease
+            .ends()
+            .map(|v| body.vertex(v).map(scx_brep::Vertex::point));
+        let across = (to? - from?).cross(f + g).normalized()?.as_vec();
+        let res = body.resolution();
+        let mut sides = [0.0; 2];
+        for (side, &face) in sides.iter_mut().zip(&faces) {
+            for u in made.face(face)?.loops().flat_map(scx_brep::Loop::uses) {
+                let line = matches!(
+                    u.edge().shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                );
+                if !line {
+                    return None;
+                }
+                for w in u.edge().ends() {
+                    let off = (made.vertex(w)?.point() - corner.point()).dot(across);
+                    if at.contains(&w) {
+                        if off.abs() > res.approx().mm() {
+                            return Some(false);
+                        }
+                        continue;
+                    }
+                    if off.abs() <= res.zone().mm() || off * *side < 0.0 {
+                        return Some(false);
+                    }
+                    *side = off;
+                }
+            }
+        }
+        let [a, b] = sides;
+        Some((a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0))
     }
 
     /// The up direction at `v` on face `f`.
@@ -2583,7 +2717,7 @@ impl Read {
                     (aim, zone, proofs),
                     budget,
                     stop,
-                )
+                )?
                 .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
                 // the retry first: a later Sampled note joined over the deferral would absorb
                 // it (`Brep::owe`), placed after it the deferral takes another edge
@@ -2672,7 +2806,7 @@ impl Read {
                 && is_spline(face.surface())
                 && made.route != crate::surface::Route::Revolved
             {
-                layer_net(&made, aim, budget, stop)
+                layer_net(&made, aim, budget, stop)?
                     .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?
             } else {
                 (made.surface.clone(), deferred_fit(&made))
@@ -2716,6 +2850,9 @@ impl Read {
         };
         let mut points = BTreeMap::new();
         let mut apart: BTreeMap<VertexId, (EdgeId, Point3)> = BTreeMap::new();
+        let mut rounding: BTreeMap<VertexId, f64> = BTreeMap::new();
+        // the creases whose image is the crease itself, moved
+        let mut moved: BTreeSet<EdgeId> = BTreeSet::new();
         for v in body.vertices() {
             if collapse.apex.contains_key(&v.id()) {
                 continue;
@@ -2814,7 +2951,7 @@ impl Read {
                 {
                     let image = match (faces.get(&f), routes.get(&f)) {
                         (Some(Surface::Nurbs(net)), _) => place
-                            .image(net, *interval, aim, budget, stop)
+                            .image(net, *interval, aim, budget, stop)?
                             .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?,
                         // The fitted image of the edge's pcurve on the procedural offset, the
                         // one `offset_sheets` makes (`rail::image`, row `PF5015`). Its uses keep
@@ -2828,7 +2965,7 @@ impl Read {
                                     UseGeom::Point(_) => None,
                                 })
                                 .ok_or_else(defect)?;
-                            rail_image(s, map, &pcurve, *interval, aim, budget, stop)
+                            rail_image(s, map, &pcurve, *interval, aim, budget, stop)?
                                 .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?
                         }
                         (Some(_), Some(_)) => return Err(sheet(SheetWhy::Edge { edge: id })),
@@ -2852,7 +2989,7 @@ impl Read {
                                         aim,
                                         budget,
                                         stop,
-                                    )
+                                    )?
                                     .map(Some)
                                     .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?;
                                 }
@@ -2954,7 +3091,17 @@ impl Read {
                             interval: *interval,
                             record: Some(s.record),
                         })
-                    } else if let Some(line) = plane_meet(sf, sg, hint, end - start) {
+                    } else if let Some((line, by)) = flat_meet(
+                        [sf, sg],
+                        curve,
+                        [start, end],
+                        [self.up(a, f), self.up(a, g)],
+                        h,
+                        hint,
+                    ) {
+                        if by == Flat::Moved {
+                            moved.insert(id);
+                        }
                         Some(Met {
                             curve: Curve::Line(line),
                             interval: *interval,
@@ -3000,11 +3147,13 @@ impl Read {
             }
             let p = match self.skewed.get(&v.id()) {
                 Some(rims) => {
-                    let (near, far) = self.parted_end(body, v, rims, &edges, zone, budget, stop)?;
-                    if let Some(far) = far {
+                    let end =
+                        self.parted_end(body, v, rims, (&edges, &moved), zone, budget, stop)?;
+                    if let Some(far) = end.far {
                         apart.insert(v.id(), far);
                     }
-                    near
+                    rounding.insert(v.id(), end.rounding);
+                    end.near
                 }
                 None => self.corner(body, v.id(), &faces, &edges, zone, budget, stop)?,
             };
@@ -3087,6 +3236,7 @@ impl Read {
             edges,
             points,
             apart,
+            rounding,
             bounds,
             records,
             deferred,
@@ -3103,17 +3253,21 @@ impl Read {
     /// parts meet in, which holds the crease and its image. A rim edge's wall is square to its
     /// face, so where the rim edges are not both square to the crease their walls cut its image
     /// at two points: past the nearer one a part ends in the open, in a triangle on that plane.
+    ///
+    /// Two points less than the zone apart are one ([`thinner`]; exactly the zone stays, however
+    /// slant the walls): the point between them as near to the one wall as to the other, and so
+    /// within half the zone of both.
     #[allow(clippy::too_many_arguments)]
     fn parted_end(
         &self,
         body: &Brep,
         v: scx_brep::Vertex<'_>,
         rims: &[(Rim, Surface); 2],
-        edges: &BTreeMap<EdgeId, EdgeShape>,
+        (edges, moved): (&BTreeMap<EdgeId, EdgeShape>, &BTreeSet<EdgeId>),
         zone: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(Point3, Option<(EdgeId, Point3)>), OffsetError> {
+    ) -> Result<Ended, OffsetError> {
         let fail = || sheet(SheetWhy::Corner { vertex: v.id() });
         let mut sharp = v.edges().filter_map(|e| match self.kinds.get(&e.id()) {
             Some(&Kind::Crease(two)) => Some((e, two)),
@@ -3122,27 +3276,50 @@ impl Read {
         let (Some((e, two)), None) = (sharp.next(), sharp.next()) else {
             return Err(fail());
         };
-        let flat = |f: FaceId| {
-            body.face(f)
-                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        let plane = |f: FaceId| match body.face(f)?.surface() {
+            Surface::Plane(p) => Some(p.frame()),
+            _ => None,
         };
         let round = self.ups.get(&v.id()).ok_or_else(defect)?;
         let Some(EdgeShape::Curve { curve, .. }) = edges.get(&e.id()) else {
             return Err(fail());
         };
-        let (Curve::Line(line), true) = (curve, round.len() == 2 && two.into_iter().all(flat))
+        let (Curve::Line(line), 2, [Some(f), Some(g)]) = (curve, round.len(), two.map(plane))
         else {
             return Err(fail());
         };
+        // How far from zero what the planes and the crease were made from lies: the planes' own
+        // origins and the far ends of the edges here. A corner may stand at zero all the same, and
+        // keeps their rounding, not the little of its own coordinates.
+        let mut reach = v.point().to_vec().length();
+        let mut stands = |p: Point3| reach = reach.max(p.to_vec().length());
+        stands(f.origin());
+        stands(g.origin());
+        for end in v.edges().flat_map(scx_brep::Edge::ends) {
+            stands(body.vertex(end).ok_or_else(defect)?.point());
+        }
         let mut met = [v.point(); 2];
-        for (p, (_, wall)) in met.iter_mut().zip(rims) {
+        let mut slant = [0.0; 2];
+        let mut lean = [Vec3::ZERO; 2];
+        for (((p, slant), lean), (_, wall)) in
+            met.iter_mut().zip(&mut slant).zip(&mut lean).zip(rims)
+        {
             let Surface::Plane(wall) = wall else {
                 return Err(defect());
             };
             *p = on_plane(curve, wall, v.point(), body.resolution(), budget, stop)?
                 .ok_or_else(fail)?;
+            stands(wall.frame().origin());
+            stands(*p);
+            // the sine of the crease against the wall, above zero where it crosses it
+            let (z, way) = (wall.frame().z().as_vec(), line.direction());
+            *slant = way.dot(z).abs() / way.length();
+            // how far the place runs along the crease for each unit the crease moves aside
+            *lean = z * (way.length() / way.dot(z));
         }
-        let [p, q] = met;
+        let ([p, q], [on_p, on_q]) = (met, slant);
+        // of the way from `p` to `q`, the point as far from the one's wall as from the other's
+        let between = on_q / (on_p + on_q);
         // the way the crease runs from `v`, on the edge and so on its image
         let [a, b] = e.ends();
         let ends = [a, b].map(|v| body.vertex(v).map(scx_brep::Vertex::point));
@@ -3152,12 +3329,37 @@ impl Read {
         let inward = if a == v.id() { to - from } else { from - to };
         let along = (q - p).dot(line.direction()) * line.direction().dot(inward);
         let [(first, _), (second, _)] = rims;
-        Ok(if (q - p).length() <= zone {
-            (p, None)
-        } else if along > 0.0 {
-            (q, Some((first.edge, p)))
+        // The crease is where two planes meet that turn by `sine`: a rounding of theirs moves it aside
+        // by one over that, and `p` from `q` by as much more as the two walls lean apart. Where it is
+        // the sheet's own crease moved ([`level_meet`]) nothing was divided.
+        let sine = f.z().as_vec().cross(g.z().as_vec()).length();
+        let aside = if moved.contains(&e.id()) {
+            1.0
         } else {
-            (p, Some((second.edge, q)))
+            1.0 / sine
+        };
+        let [lean_p, lean_q] = lean;
+        let times = 1.0 / on_p.min(on_q) + aside * (lean_p - lean_q).length();
+        let rounding = 16.0 * f64::EPSILON * reach * times;
+        // decided on the two places as they were met, before either moves
+        if thinner((q - p).length(), rounding, zone) {
+            return Ok(Ended {
+                near: p + (q - p) * between,
+                far: None,
+                rounding,
+            });
+        }
+        // they stay two: `q` moves by a rounding at most, so that the edge between can be written
+        let q = held_apart(p, q, zone);
+        let (near, far) = if along > 0.0 {
+            (q, (first.edge, p))
+        } else {
+            (p, (second.edge, q))
+        };
+        Ok(Ended {
+            near,
+            far: Some(far),
+            rounding,
         })
     }
 
@@ -3694,6 +3896,105 @@ fn plane_meet(a: &Surface, b: &Surface, hint: Point3, along: Vec3) -> Option<Lin
     Line::new(point, dir).ok()
 }
 
+/// Whether `width`, the distance of two places, is less than the `zone` by more than their `rounding`
+/// ([`Ended::rounding`]): exactly the zone stays (D190). No more than a thousandth of the zone is
+/// taken for rounding, however far out or slant.
+fn thinner(width: f64, rounding: f64, zone: f64) -> bool {
+    width < zone - rounding.min(zone / 1024.0)
+}
+
+/// `q`, or where it is no farther than the `zone` from `p`, the place on the line of the two that is
+/// the zone from `p`, their coordinates' last digits more: an edge no longer than the resolution to
+/// the last digit is refused by the body's own reading. Only for two places that [`thinner`] has
+/// already told apart, so that `q` moves by a rounding and nothing thin is made longer.
+fn held_apart(p: Point3, q: Point3, zone: f64) -> Point3 {
+    let way = q - p;
+    let width = way.length();
+    let digits = 16.0 * f64::EPSILON * p.to_vec().length().max(q.to_vec().length());
+    let least = zone + digits.min(zone / 1024.0);
+    if width >= least {
+        return q;
+    }
+    p + way * (least / width)
+}
+
+/// How [`flat_meet`] found its line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flat {
+    /// The sheet's own crease, moved ([`level_meet`]).
+    Moved,
+    /// Solved from the two planes ([`plane_meet`]).
+    Solved,
+}
+
+/// The line where the offsets `surfaces` at height `h` of two plane faces meet at the crease `source`,
+/// which runs between `ends`.
+///
+/// That is the crease moved ([`level_meet`]) wherever it lies on both offsets to the rounding of their
+/// coordinates: solving two planes for their meet divides that rounding by the sine of their turn, and
+/// moves the line aside by as much. A crease that is farther from its planes (walls sewn over a gap)
+/// says less about the meet than the planes do, and they are solved, down to the turn of 1e-4 that
+/// [`plane_meet`] goes to; under it the crease moved is all there is.
+fn flat_meet(
+    surfaces: [&Surface; 2],
+    source: &Curve,
+    ends: [Point3; 2],
+    ups: [Result<Vec3, OffsetError>; 2],
+    h: f64,
+    hint: Point3,
+) -> Option<(Line, Flat)> {
+    let [a, b] = surfaces;
+    let moved = level_meet(surfaces, source, ups, h);
+    if let Some(line) = moved.filter(|l| on_both(surfaces, l, ends)) {
+        return Some((line, Flat::Moved));
+    }
+    let [start, end] = ends;
+    let solved = plane_meet(a, b, hint, end - start).map(|l| (l, Flat::Solved));
+    solved.or_else(|| moved.map(|l| (l, Flat::Moved)))
+}
+
+/// Whether `line`, along the stretch beside `ends`, lies on both planes to the rounding of the
+/// coordinates ([`scx_num::tol::rounding_of_copies`]).
+fn on_both(surfaces: [&Surface; 2], line: &Line, ends: [Point3; 2]) -> bool {
+    let way = line.direction();
+    let along = |p: Point3| (p - line.origin()).dot(way) / way.dot(way);
+    let feet = ends.map(|p| line.origin() + way * along(p));
+    surfaces.iter().all(|s| {
+        let Surface::Plane(plane) = s else {
+            return false;
+        };
+        let (origin, normal) = (plane.frame().origin(), plane.frame().z().as_vec());
+        let reach = |far: f64, p: &Point3| far.max(p.to_vec().length());
+        let far = feet.iter().fold(origin.to_vec().length(), reach);
+        let rounding = scx_num::tol::rounding_of_copies(far).mm();
+        feet.iter()
+            .all(|&p| (p - origin).dot(normal).abs() <= rounding)
+    })
+}
+
+/// The crease `source` of two plane faces moved by the one vector that is `h` along both up
+/// directions `ups`: the line where the offsets at height `h` meet, with no angle divided by. It lies
+/// as near both offsets as the crease lies to both faces.
+///
+/// `None` unless both are planes, the crease a line and the ups less than a right angle apart.
+fn level_meet(
+    surfaces: [&Surface; 2],
+    source: &Curve,
+    ups: [Result<Vec3, OffsetError>; 2],
+    h: f64,
+) -> Option<Line> {
+    let ([Surface::Plane(_), Surface::Plane(_)], Curve::Line(line), [Ok(a), Ok(b)]) =
+        (surfaces, source, ups)
+    else {
+        return None;
+    };
+    let c = a.dot(b);
+    if c <= 0.0 {
+        return None;
+    }
+    Line::new(line.origin() + (a + b) * (h / (1.0 + c)), line.direction()).ok()
+}
+
 /// Where the offsets `surfaces` of two faces meeting at a crease meet, not both planes (row
 /// `PF1049`; the pin's shell executive meets every pair of moved neighbours by its surface
 /// intersector): the closed-form intersection curve nearest the crease's ends moved up
@@ -3708,7 +4009,7 @@ fn plane_meet(a: &Surface, b: &Surface, hint: Point3, along: Vec3) -> Option<Lin
 ///
 /// # Errors
 ///
-/// [`traced_meet`]'s stop and budget.
+/// The stop and the budget, in the feet of the hints and [`traced_meet`]'s.
 fn crease_meet(
     surfaces: [&Surface; 2],
     boxes: [Option<scx_num::extent2d::Extent2d>; 2],
@@ -3724,20 +4025,22 @@ fn crease_meet(
     // other way along v, row `PF3566`).
     let extent = |s: &Surface, uv_box: Option<scx_num::extent2d::Extent2d>, budget: &mut Budget| {
         let near = uv_box.map(|b| b.mid());
-        let feet = hints
-            .iter()
-            .map(|&p| {
-                s.chart_parameters(p, near, f64::INFINITY, budget, stop)
-                    .ok()
-                    .flatten()
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let hull = scx_num::extent2d::Extent2d::hull(feet)?;
-        let over = uv_box.map_or(hull, |b| b.union(hull));
-        clamped(over.expanded_relative(0.5)?, &s.domain())
+        let mut feet = Vec::with_capacity(hints.len());
+        for p in hints {
+            match s.chart_parameters(p, near, f64::INFINITY, budget, stop) {
+                Ok(Some(foot)) => feet.push(foot),
+                Err(SurfaceError::Stopped) => return Err(OffsetError::Stopped),
+                Err(SurfaceError::Exhausted(_)) => return Err(OffsetError::Exhausted),
+                Ok(None) | Err(_) => return Ok(None),
+            }
+        }
+        Ok(scx_num::extent2d::Extent2d::hull(feet).and_then(|hull| {
+            let over = uv_box.map_or(hull, |b| b.union(hull));
+            clamped(over.expanded_relative(0.5)?, &s.domain())
+        }))
     };
     let ([sa, sb], [ba, bb]) = (surfaces, boxes);
-    let (Some(ea), Some(eb)) = (extent(sa, ba, budget), extent(sb, bb, budget)) else {
+    let (Some(ea), Some(eb)) = (extent(sa, ba, budget)?, extent(sb, bb, budget)?) else {
         return Ok(None);
     };
     let far = |c: &Curve, budget: &mut Budget| -> Result<Option<f64>, OffsetError> {
@@ -3794,19 +4097,25 @@ fn crease_meet(
 ///
 /// `None` where the surface is not a NURBS surface, the extension or the offset is refused,
 /// or the net cannot be certified within `aim`.
+///
+/// # Errors
+///
+/// The offset's stop and budget, and the net's.
 fn extended_offset(
     surface: &Surface,
     (along, grown): (f64, f64),
     (aim, zone, proofs): (f64, f64, Proofs),
     budget: &mut Budget,
     stop: &Stop,
-) -> Option<(Surface, Surface, Option<LayerFit>)> {
-    let (wide, _) = extended_base(surface, grown)?;
+) -> Result<Option<(Surface, Surface, Option<LayerFit>)>, OffsetError> {
+    let Some((wide, _)) = extended_base(surface, grown) else {
+        return Ok(None);
+    };
     let Surface::Nurbs(n) = &wide else {
-        return None;
+        return Ok(None);
     };
     let ext = n.domain();
-    let made = offset_with(
+    let made = match offset_with(
         &wide,
         Length::from_mm(along),
         (|| Some(ext), None),
@@ -3814,10 +4123,11 @@ fn extended_offset(
         (aim, Some(zone), proofs),
         budget,
         stop,
-    )
-    .ok()?;
-    let (net, fit) = layer_net(&made, aim, budget, stop)?;
-    Some((net, made.surface, fit))
+    ) {
+        Ok(made) => made,
+        Err(e) => return e.halt().map_or(Ok(None), Err),
+    };
+    Ok(layer_net(&made, aim, budget, stop)?.map(|(net, fit)| (net, made.surface, fit)))
 }
 
 /// The surface [`Read::sweep`] proves the swept sheet one to one on, the box it is read over,
@@ -4318,6 +4628,7 @@ impl Layer {
             edges,
             points,
             apart: BTreeMap::new(),
+            rounding: BTreeMap::new(),
             bounds: BTreeMap::new(),
             records: BTreeMap::new(),
             deferred: Vec::new(),
@@ -4336,7 +4647,7 @@ impl Layer {
         kinds: &BTreeMap<EdgeId, Kind>,
         cx: &Cx<'_>,
         budget: &mut Budget,
-    ) -> Result<(), OffsetError> {
+    ) -> Result<BTreeMap<VertexId, Parted>, OffsetError> {
         for (&v, &p) in &self.points {
             let rec = draft.vertex_mut(v).ok_or_else(defect)?;
             rec.point = p;
@@ -4349,6 +4660,15 @@ impl Layer {
         }
         for (&f, s) in &self.faces {
             draft.face_mut(f).ok_or_else(defect)?.surface = s.clone();
+        }
+        let mut parted = BTreeMap::new();
+        for &v in self.apart.keys() {
+            let end = self.parted(draft, v, v)?;
+            let ends = &mut draft.edge_mut(end.rim).ok_or_else(defect)?.ends;
+            for at in ends.iter_mut().filter(|at| **at == v) {
+                *at = end.vertex;
+            }
+            parted.insert(v, end);
         }
         for &f in faces {
             // A spline face's net is on the source's uv: its pcurves are the source's, each
@@ -4376,6 +4696,34 @@ impl Layer {
                 }
                 continue;
             }
+            // The face of a rim edge that ends apart from its neighbour's takes the short edge
+            // between the two in its loop.
+            let face = body.face(f).ok_or_else(defect)?;
+            if face
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .any(|u| parted.values().any(|p| p.rim == u.edge().id()))
+            {
+                let surface = self.faces.get(&f).ok_or_else(defect)?;
+                let loops = parted_loops(face, &parted, |e, sense| Some((e, sense)))?;
+                let records = draft
+                    .fitted_loops(
+                        surface,
+                        &loops,
+                        &[],
+                        cx.doc,
+                        cx.settings.proofs,
+                        budget,
+                        cx.stop,
+                    )
+                    .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))
+                    .and_then(|(records, fitted)| held_fits(&fitted, |e| e).map(|()| records))?;
+                // the short edge's use there is a new one
+                draft
+                    .edit_face(f, |face| face.loops = records)
+                    .ok_or_else(defect)?;
+                continue;
+            }
             // A traced crease image has no exact pcurve: it is fitted (a use with an exact
             // one does no fitting work).
             let fitted = draft
@@ -4383,7 +4731,26 @@ impl Layer {
                 .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
             held_fits(&fitted, |e| e)?;
         }
-        Ok(())
+        Ok(parted)
+    }
+
+    /// Writes the farther point of the parted end at `v` ([`Layer::apart`]) and the short edge from
+    /// it to the nearer one, which `draft` holds as `near`.
+    fn parted(
+        &self,
+        draft: &mut Draft,
+        v: VertexId,
+        near: VertexId,
+    ) -> Result<Parted, OffsetError> {
+        let table = |e| OffsetError::Defect(OffsetDefect::Table(e));
+        let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
+        let &(rim, far) = self.apart.get(&v).ok_or_else(defect)?;
+        let vertex = draft.add_vertex(VertexRecord::new(far)).map_err(table)?;
+        let from = Origin::Offset(Entity::Vertex(v));
+        draft.derive(vertex, from).map_err(lineage)?;
+        let short = straight(draft, [far, self.point(v)?], [vertex, near])?;
+        draft.derive(short, from).map_err(lineage)?;
+        Ok(Parted { rim, vertex, short })
     }
 
     /// The loops of the spline face `face` on this layer's net `surface`, its edges named by
@@ -4542,8 +4909,143 @@ struct Parted {
     vertex: VertexId,
     /// From the farther point to the nearer one, along the crease's image.
     short: EdgeId,
-    /// Up from the low layer.
-    up: EdgeId,
+}
+
+/// The edges between the layers where the two walls of a skewed corner meet apart on one layer or
+/// on both, each running up. The walls' planes and the plane the two faces' parts meet in share one
+/// point, the sheet's own vertex, so each wall ends there in one straight line through it.
+struct Forked {
+    /// The sheet's own vertex there.
+    middle: VertexId,
+    /// Of the rim edge that comes to the corner, from the low layer to the high one.
+    before: Vec<EdgeId>,
+    /// Of the one that leaves it.
+    after: Vec<EdgeId>,
+}
+
+/// The loops of `face` with the short edge of each parted end beside the rim edge that ends there,
+/// every other edge named by `name`.
+fn parted_loops(
+    face: scx_brep::Face<'_>,
+    parted: &BTreeMap<VertexId, Parted>,
+    name: impl Fn(EdgeId, Sense) -> Option<(EdgeId, Sense)>,
+) -> Result<Vec<Vec<(EdgeId, Sense)>>, OffsetError> {
+    face.loops()
+        .map(|lp| {
+            let mut to = Vec::with_capacity(lp.uses().len());
+            for u in lp.uses() {
+                let e = u.edge().id();
+                let [a, b] = u.edge().ends();
+                let forward = u.sense() == Sense::Forward;
+                let (from, onto) = if forward { (a, b) } else { (b, a) };
+                let short = |v| {
+                    let p: &Parted = parted.get(&v)?;
+                    (p.rim == e).then_some(p.short)
+                };
+                to.extend(short(from).map(|s| (s, Sense::Reversed)));
+                to.push(name(e, u.sense())?);
+                to.extend(short(onto).map(|s| (s, Sense::Forward)));
+            }
+            Some(to)
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(defect)
+}
+
+/// The planes of the faces of `body` on flat nets (each proved within the tolerance a layer's own
+/// nets are fitted to, [`scx_num::units::Resolution::approx`], of its plane) that meet
+/// another flat face in a crease. A net ends at its sides, where the offsets of two walls that turn
+/// away from each other have yet to meet.
+fn flat_nets(
+    body: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<FaceId, Plane>, OffsetError> {
+    let within = body.resolution().approx().mm();
+    let on_net = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    };
+    // each face beside a net, read once: its plane where it is flat
+    let mut read: BTreeMap<FaceId, Option<Plane>> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for e in body.edges() {
+        crate::shared_edge::pay(1, budget, stop)?;
+        let fins: Vec<Fin> = e.fins().take(3).collect();
+        let ([a, b], EdgeShape::Curve { curve, interval }) = (fins.as_slice(), e.shape()) else {
+            continue;
+        };
+        let two = [a.face, b.face];
+        if a.face == b.face || !two.into_iter().any(on_net) {
+            continue;
+        }
+        let along = curve.point(interval.max()) - curve.point(interval.min());
+        for f in two {
+            if read.contains_key(&f) {
+                continue;
+            }
+            let face = body.face(f).ok_or_else(defect)?;
+            let plane = match face.surface() {
+                Surface::Plane(p) => Some(*p),
+                Surface::Nurbs(net) => {
+                    let poles = net.points().points().len();
+                    crate::shared_edge::pay(poles, budget, stop)?;
+                    plane_of(face, net, along, within)
+                }
+                _ => None,
+            };
+            read.insert(f, plane);
+        }
+        let flat = |f: FaceId| read.get(&f).copied().flatten().map(|p| (f, p));
+        if let (Some(a), Some(b)) = (flat(two[0]), flat(two[1]))
+            && !same_dir(a.1.frame().z().as_vec(), b.1.frame().z().as_vec())
+        {
+            out.extend([a, b].into_iter().filter(|&(f, _)| on_net(f)));
+        }
+    }
+    Ok(out)
+}
+
+/// The plane the net of `face` is proved `within` of, facing as the net does in its middle; its
+/// frame's `x` along `along`.
+///
+/// That bounds how far the net's points are from the plane, over its whole domain, and nothing else:
+/// not its derivatives, so neither how its parameters run nor its normal at any other place. Trims
+/// are written anew on the plane for that reason.
+fn plane_of(
+    face: scx_brep::Face<'_>,
+    net: &scx_nurbs_surface::NurbsSurface<3>,
+    along: Vec3,
+    within: f64,
+) -> Option<Plane> {
+    let form = scx_ssi::general::Implicit::planar(face.surface(), &net.domain())?;
+    let (at, normal, off) = form.plane()?;
+    let up = natural_normal(face.surface(), face.uv_box()?.mid()).ok()?;
+    let normal = if normal.dot(up) < 0.0 {
+        -normal
+    } else {
+        normal
+    };
+    (off <= within)
+        .then(|| Frame::new(at, normal, along).map(Plane::new))
+        .flatten()
+}
+
+/// Puts the faces of `planes` on them in `draft`, ids and edges kept.
+fn onto_planes(
+    draft: &mut Draft,
+    planes: &BTreeMap<FaceId, Plane>,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<(), OffsetError> {
+    for (&f, plane) in planes {
+        draft.face_mut(f).ok_or_else(defect)?.surface = Surface::Plane(*plane);
+        let fitted = draft
+            .write_pcurves_fitting(f, cx.doc, cx.settings.proofs, budget, cx.stop)
+            .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
+        held_fits(&fitted, |e| e)?;
+    }
+    Ok(())
 }
 
 /// The straight edge from `p` to `q`.
@@ -4562,13 +5064,15 @@ fn straight(
 
 /// Writes the solid into `draft`: the new layer's records, the sides of both layers, the
 /// up edges and the walls. `layers` is `[kept, new]`; `kept_low` says the kept layer is
-/// the low one. Returns the records written.
+/// the low one, and `kept_parted` its parted ends, already written. Returns the records written.
+#[allow(clippy::too_many_arguments)]
 fn build(
     draft: &mut Draft,
     body: &Brep,
     read: &Read,
     layers: [&Layer; 2],
     [kept_h, new_h]: [f64; 2],
+    kept_parted: &BTreeMap<VertexId, Parted>,
     cx: &Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Built, OffsetError> {
@@ -4633,29 +5137,12 @@ fn build(
         nv.insert((v, 0), id);
     }
     // The farther points of the parted ends, each with the short edge from it to the nearer one.
+    work += 2 * u64::try_from(kept_parted.len()).unwrap_or(u64::MAX);
     let mut parted: BTreeMap<VertexId, Parted> = BTreeMap::new();
-    for (&v, &(rim, far)) in &new.apart {
-        let near = new.point(v)?;
-        let vertex = draft.add_vertex(VertexRecord::new(far)).map_err(table)?;
-        let from = Origin::Offset(Entity::Vertex(v));
-        draft.derive(vertex, from).map_err(lineage)?;
-        let to = nv.get(&(v, 0)).copied().ok_or_else(defect)?;
-        let short = straight(draft, [far, near], [vertex, to])?;
-        draft.derive(short, from).map_err(lineage)?;
-        let up = if kept_low {
-            straight(draft, [kept.point(v)?, far], [v, vertex])?
-        } else {
-            straight(draft, [far, kept.point(v)?], [vertex, v])?
-        };
-        draft.derive(up, Origin::Vertex(v)).map_err(lineage)?;
-        let end = Parted {
-            rim,
-            vertex,
-            short,
-            up,
-        };
-        parted.insert(v, end);
-        work += 3;
+    for &v in new.apart.keys() {
+        let near = nv.get(&(v, 0)).copied().ok_or_else(defect)?;
+        parted.insert(v, new.parted(draft, v, near)?);
+        work += 2;
     }
     let mut ne: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
     let mut nf: BTreeMap<FaceId, FaceId> = BTreeMap::new();
@@ -4710,28 +5197,10 @@ fn build(
                 budget,
             )?
         } else {
-            let loops: Vec<Vec<(EdgeId, Sense)>> = face
-                .loops()
-                .map(|lp| {
-                    let mut to = Vec::with_capacity(lp.uses().len());
-                    for u in lp.uses() {
-                        let (e, sense) = gone.use_of(u.edge().id(), u.sense())?;
-                        let [a, b] = u.edge().ends();
-                        let forward = u.sense() == Sense::Forward;
-                        let (from, onto) = if forward { (a, b) } else { (b, a) };
-                        // the short edge of a parted end, beside the rim edge that ends there
-                        let short = |v| {
-                            let p: &Parted = parted.get(&v)?;
-                            (p.rim == u.edge().id()).then_some(p.short)
-                        };
-                        to.extend(short(from).map(|s| (s, Sense::Reversed)));
-                        to.push((ne.get(&e).copied()?, sense));
-                        to.extend(short(onto).map(|s| (s, Sense::Forward)));
-                    }
-                    Some(to)
-                })
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(defect)?;
+            let loops = parted_loops(face, &parted, |e, sense| {
+                let (e, sense) = gone.use_of(e, sense)?;
+                Some((ne.get(&e).copied()?, sense))
+            })?;
             // A traced crease image has no exact pcurve: it is fitted (a use with an exact
             // one does no fitting work, and is written as `exact_loops` writes it).
             let (records, fitted) = draft
@@ -4797,6 +5266,125 @@ fn build(
             Some(e)
         }
     };
+    // The up edges where two walls part, and the triangle each part ends in past the nearer point
+    // of a parted end: on the plane the two parts meet in, its front away from the solid.
+    let layer_parted = if kept_low {
+        [kept_parted, &parted]
+    } else {
+        [&parted, kept_parted]
+    };
+    let mut forks: BTreeMap<VertexId, Forked> = BTreeMap::new();
+    let mut triangles = Vec::new();
+    let at_parted: BTreeSet<VertexId> = kept_parted.keys().chain(parted.keys()).copied().collect();
+    for v in at_parted {
+        let [(before, _), _] = read.skewed.get(&v).ok_or_else(defect)?;
+        let on = body.vertex(v).ok_or_else(defect)?.point();
+        let near = [
+            (low.point(v)?, low_v((v, 0)).ok_or_else(defect)?),
+            (high.point(v)?, high_v((v, 0)).ok_or_else(defect)?),
+        ];
+        // The sheet's own vertex, where the walls cross: a layer's where that layer is the sheet, or
+        // less than the zone from it and ends the crease in one point.
+        let zone = body.resolution().zone().mm();
+        // The sheet itself is on it to the last digit, and has no rounding of its own.
+        let rounding = [low, high].map(|l| l.rounding.get(&v).copied().unwrap_or(0.0));
+        let own = near.iter().zip(layer_parted.into_iter().zip(rounding));
+        let own = own
+            .filter(|(_, (parted, _))| !parted.contains_key(&v))
+            .find(|&(&(p, _), (_, by))| thinner((p - on).length(), by, zone));
+        let (apex, middle) = if let Some((&at, _)) = own {
+            at
+        } else {
+            // on the line of the walls there, a rounding off where a layer's end is the zone away;
+            // an end that is nearer stays so, and the edge to it is refused
+            let mut clear = on;
+            for ((p, _), (layer, by)) in near.iter().zip([low, high].into_iter().zip(rounding)) {
+                let far = layer.apart.get(&v).map(|&(_, far)| far);
+                for p in [Some(*p), far].into_iter().flatten() {
+                    if !thinner((p - on).length(), by, zone) {
+                        clear = held_apart(p, clear, zone);
+                    }
+                }
+            }
+            let on = clear;
+            let id = draft.add_vertex(VertexRecord::new(on)).map_err(table)?;
+            draft.derive(id, Origin::Vertex(v)).map_err(lineage)?;
+            work += 1;
+            (on, id)
+        };
+        let mut fork = Forked {
+            middle,
+            before: Vec::new(),
+            after: Vec::new(),
+        };
+        for ((is_low, layer), (parted, (p, id))) in [(true, low), (false, high)]
+            .into_iter()
+            .zip(layer_parted.into_iter().zip(near))
+        {
+            if id == middle {
+                continue;
+            }
+            let mut up = |(p, id): (Point3, VertexId)| {
+                let (points, ends) = if is_low {
+                    ([p, apex], [id, middle])
+                } else {
+                    ([apex, p], [middle, id])
+                };
+                let e = straight(draft, points, ends)?;
+                draft.derive(e, Origin::Vertex(v)).map_err(lineage)?;
+                work += 1;
+                Ok::<_, OffsetError>(e)
+            };
+            let Some(end) = parted.get(&v) else {
+                let near_up = up((p, id))?;
+                fork.before.push(near_up);
+                fork.after.push(near_up);
+                continue;
+            };
+            let &(_, far) = layer.apart.get(&v).ok_or_else(defect)?;
+            let (far_up, near_up) = (up((far, end.vertex))?, up((p, id))?);
+            let first = before.edge == end.rim;
+            let ([from, onto], [a, b]) = if first {
+                ([far_up, near_up], [far, p])
+            } else {
+                ([near_up, far_up], [p, far])
+            };
+            fork.before.push(from);
+            fork.after.push(onto);
+            // against the way each wall runs along it, and against the layer's own face
+            let run = |forward| {
+                let sense = if forward {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                };
+                (end.short, sense)
+            };
+            let (down, back) = ((from, Sense::Reversed), (onto, Sense::Forward));
+            let (lp, [a, b]) = if is_low {
+                (vec![down, run(first), back], [a, b])
+            } else {
+                (vec![down, back, run(!first)], [b, a])
+            };
+            let normal = (a - apex).cross(b - apex);
+            let frame = Frame::new(apex, normal, a - apex).ok_or_else(defect)?;
+            let plane = Surface::Plane(Plane::new(frame));
+            triangles.push((v, plane, lp));
+        }
+        forks.insert(v, fork);
+    }
+    // Every vertex the two walls at a skewed corner have there, one or both of them.
+    let mut corners: BTreeMap<VertexId, Vec<VertexId>> = BTreeMap::new();
+    for &v in read.skewed.keys() {
+        let mut at: Vec<VertexId> = [low_v((v, 0)), high_v((v, 0))]
+            .into_iter()
+            .flatten()
+            .collect();
+        at.extend(forks.get(&v).map(|f| f.middle));
+        at.extend(layer_parted.iter().filter_map(|p| Some(p.get(&v)?.vertex)));
+        corners.insert(v, at);
+        work += 1;
+    }
     // The up edges, one per vertex where walls change (shared by the two walls there).
     let mut ups: BTreeMap<(VertexId, usize), EdgeId> = BTreeMap::new();
     for chain in &read.chains {
@@ -4806,7 +5394,7 @@ fn build(
             Ends::Open => vec![from(chain.first()?), to(chain.last()?)],
         };
         for v in ends {
-            if ups.contains_key(&v) {
+            if ups.contains_key(&v) || forks.contains_key(&v.0) {
                 continue;
             }
             let (p, q) = (place(low, v)?, place(high, v)?);
@@ -4830,6 +5418,7 @@ fn build(
         }
     }
     // The walls, each with its front away from the solid.
+    let mut walls = Vec::with_capacity(read.chains.len());
     for chain in &read.chains {
         let extruded;
         let wall = match &chain.wall {
@@ -4914,6 +5503,7 @@ fn build(
                     .add_face(FaceRecord::new(surface, [outside, solid], vec![lp]))
                     .map_err(table)?;
                 draft.derive(w, Origin::Edge(r.edge)).map_err(lineage)?;
+                walls.push(w);
                 work += 1;
                 continue;
             }
@@ -4945,19 +5535,23 @@ fn build(
             }
             Ends::Seam | Ends::Open => {
                 let (first, last) = (chain.first()?, chain.last()?);
-                let up = |at: (VertexId, usize), rim: EdgeId| match parted.get(&at.0) {
-                    Some(p) if p.rim == rim => Some(p.up),
-                    _ => ups.get(&at).copied(),
+                let up = |at: (VertexId, usize)| ups.get(&at).map(core::slice::from_ref);
+                // a run ends at a corner as the rim edge that comes to it, and begins as the other
+                let up_b = match forks.get(&last.to) {
+                    Some(fork) => Some(fork.before.as_slice()),
+                    None => up(to(last)),
                 };
-                let (Some(up_a), Some(up_b)) =
-                    (up(from(first), first.edge), up(to(last), last.edge))
-                else {
+                let up_a = match forks.get(&first.from) {
+                    Some(fork) => Some(fork.after.as_slice()),
+                    None => up(from(first)),
+                };
+                let (Some(up_a), Some(up_b)) = (up_a, up_b) else {
                     return Err(defect());
                 };
                 let mut lp = low_run;
-                lp.push((up_b, Sense::Forward));
+                lp.extend(up_b.iter().map(|&e| (e, Sense::Forward)));
                 lp.extend(high_run);
-                lp.push((up_a, Sense::Reversed));
+                lp.extend(up_a.iter().rev().map(|&e| (e, Sense::Reversed)));
                 vec![lp]
             }
         };
@@ -4968,41 +5562,13 @@ fn build(
         draft
             .derive(w, Origin::Edge(chain.first()?.edge))
             .map_err(lineage)?;
+        walls.push(w);
         work += 1;
     }
-    // The triangle a part ends in past the nearer point of a parted end, on the plane the two
-    // parts meet in, its front away from the solid.
-    for (&v, end) in &parted {
-        // no tip of a cone, so its one up edge
-        let near = ups.get(&(v, 0)).copied().ok_or_else(defect)?;
-        let [(before, _), _] = read.skewed.get(&v).ok_or_else(defect)?;
-        let (from, onto) = if before.edge == end.rim {
-            (end.up, near)
-        } else {
-            (near, end.up)
-        };
-        let (apex, near) = (kept.point(v)?, new.point(v)?);
-        let &(_, far) = new.apart.get(&v).ok_or_else(defect)?;
-        // down the wall that comes to `v` and up the one that leaves it, against their own way
-        let run = if (before.edge == end.rim) == kept_low {
-            (end.short, Sense::Reversed)
-        } else {
-            (end.short, Sense::Forward)
-        };
-        let down = (from, Sense::Reversed);
-        let back = (onto, Sense::Forward);
-        let (lp, [a, b]) = match (kept_low, before.edge == end.rim) {
-            (true, true) => (vec![down, back, run], [near, far]),
-            (true, false) => (vec![down, back, run], [far, near]),
-            (false, true) => (vec![down, run, back], [far, near]),
-            (false, false) => (vec![down, run, back], [near, far]),
-        };
-        let normal = (a - apex).cross(b - apex);
-        let frame = Frame::new(apex, normal, a - apex).ok_or_else(defect)?;
-        let on = Surface::Plane(Plane::new(frame));
-        let records = draft.exact_loops(&on, &[lp], cx.doc).map_err(pcurve)?;
+    for (v, plane, lp) in triangles {
+        let records = draft.exact_loops(&plane, &[lp], cx.doc).map_err(pcurve)?;
         let t = draft
-            .add_face(FaceRecord::new(on, [outside, solid], records))
+            .add_face(FaceRecord::new(plane, [outside, solid], records))
             .map_err(table)?;
         draft.derive(t, Origin::Vertex(v)).map_err(lineage)?;
         work += 1;
@@ -5053,14 +5619,22 @@ fn build(
         work,
         faces: nf,
         edges: ne,
+        walls,
+        corners,
     })
 }
 
-/// What [`build`] made: its work, and the new layer's face and edge for each of the sheet's.
+/// What [`build`] made: its work, the new layer's face and edge for each of the sheet's, the walls
+/// and their corners.
 struct Built {
     work: u64,
     faces: BTreeMap<FaceId, FaceId>,
     edges: BTreeMap<EdgeId, EdgeId>,
+    /// The wall of each of [`Read::chains`].
+    walls: Vec<FaceId>,
+    /// At each skewed corner of the sheet ([`Read::skewed`]) the vertices of the two walls' edges
+    /// between the layers.
+    corners: BTreeMap<VertexId, Vec<VertexId>>,
 }
 
 #[cfg(test)]
@@ -5201,5 +5775,39 @@ mod tests {
         let stop = Stop::new();
         stop.set();
         assert_eq!(on(&s, p, 1e-9, budget, &stop), Err(OffsetError::Stopped));
+    }
+
+    /// The side a point lies on, read under a stop, is stopped, and past the budget exhausted.
+    #[test]
+    fn a_side_read_under_a_stop_is_stopped() {
+        let sheet = ringed(4);
+        let faces: Vec<FaceId> = sheet.faces().map(scx_brep::Face::id).collect();
+        let how = Thicken::Toward {
+            point: Point3::new(0.2, 0.1, 3.0),
+            thickness: Length::from_mm(0.5),
+        };
+        let stop = Stop::new();
+        let short = side_of(&sheet, &faces, how, &mut Budget::new(0), &stop);
+        assert_eq!(short.unwrap_err(), OffsetError::Exhausted);
+        stop.set();
+        let stopped = side_of(&sheet, &faces, how, &mut Budget::unlimited(), &stop);
+        assert_eq!(stopped.unwrap_err(), OffsetError::Stopped);
+    }
+
+    /// A face the query cannot measure is named and no defect; a face the sheet does not have is one.
+    #[test]
+    fn a_side_not_read_keeps_the_querys_class() {
+        use scx_brep::Located;
+        let at = Entity::Face(FaceId::from_raw(3));
+        let unread = side_unread(BodyqError::Unsupported(
+            scx_bodyq::BodyqUnsupported::Nurbs { at },
+        ));
+        assert_eq!(unread.kind(), ErrorKind::Unsupported);
+        assert_eq!(unread.loci(), at.loci());
+        let absent = BodyqError::Refused(scx_bodyq::BodyqRefusal::NoEntity { entity: at });
+        assert_eq!(side_unread(absent).kind(), ErrorKind::Defect);
+        assert_eq!(side_unread(BodyqError::Cancelled), OffsetError::Stopped);
+        let spent = side_unread(BodyqError::Exhausted { limit: 7 });
+        assert_eq!(spent, OffsetError::Exhausted);
     }
 }

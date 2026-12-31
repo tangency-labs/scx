@@ -16,7 +16,8 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use scx_curve::Curve;
+use scx_curve::{Circle, Curve};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -30,9 +31,12 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::bezier::{Hb, patches_within};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{extend, extend_by_margin};
+use super::{SideMargins, extend, extend_by_margin};
 use crate::health::SECTION_TOL;
-use crate::{Surface, Torus};
+use crate::procedural::{
+    NetRevolution, RevolvedError, continued_along_meridian, longest, net_revolution_proved_paid,
+};
+use crate::{Surface, SurfaceError, Torus};
 
 /// The times a part's patches are halved both ways before it is left unproved. A quadratic of
 /// positive weights turns under half a turn and needs none; a patch that holds the axis is never
@@ -92,13 +96,223 @@ pub fn extend_short_of_itself(
     known: &Surface,
     within: Accuracy,
 ) -> (Surface, Extent2d) {
-    let (grown, to) = extend_by_margin(s, fb, margin);
-    let axis = match known {
-        Surface::Cylinder(c) => c.frame(),
-        Surface::Cone(c) => c.frame(),
-        Surface::Torus(t) => t.frame(),
-        _ => return (grown, to),
+    let (axis, tube) = match known {
+        Surface::Cylinder(c) => (c.frame(), None),
+        Surface::Cone(c) => (c.frame(), None),
+        Surface::Torus(t) => (t.frame(), Some(t)),
+        _ => return extend_by_margin(s, fb, margin),
     };
+    about(s, fb, margin, (axis, tube), within)
+}
+
+/// [`extend_short_of_itself`] of a net proved to be a circular arc turned about an axis, within
+/// `within` of it: past the arc's ends the net goes on round the arc's own circle (row
+/// `PF12664`). `None` for any other net.
+///
+/// [`crate::recognize`] reads such a net as a torus where the arc's centre stands on the arc's side of
+/// the axis. A barrel's wall bulges less than a ball's: its centre is past the axis, and no
+/// [`Torus`] is that surface. It is read here as a revolution ([`crate::net_revolution_proved`]) whose meridian is proved an
+/// arc ([`Curve::as_arc_within`]).
+///
+/// The net goes on by its own end span's polynomial. For the arc's exact rational quadratic that is
+/// the same circle again; for one off it by a rounding, on a span that is a thousandth of what it is
+/// grown by, it leaves the circle by a tenth of a millimetre. So the grown net is measured, all of it:
+/// it is to stand within `within` of the circle the net was read as, turned about the axis the net was
+/// read about ([`on_the_turned_arc`]), the turn's own error counted. `None` where that is not proved.
+///
+/// Such an arc runs into the axis before it turns back, and the net is stopped short of there as a
+/// cone's is short of its apex.
+///
+/// A wall that is moved itself in the same call as its end goes on by [`turned_arc_along_meridian`].
+///
+/// The pin: `arc_carried_on` (`offset_executive/reach.rs`, #37284), which steps on and holds the
+/// result to the arc on a grid of points.
+///
+/// The work charged is one unit for every [`CONTROLS`] of the net a pass reads, and one for every
+/// piece of the arc that is measured.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] and [`SurfaceError::Stopped`] from `budget` and `stop`.
+pub fn extend_turned_arc(
+    s: &Surface,
+    fb: Extent2d,
+    margin: f64,
+    within: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, Extent2d)>, SurfaceError> {
+    paid(budget, stop, |spend| {
+        turned_arc_grown(s, fb, margin, within, spend)
+    })
+}
+
+/// [`crate::continued_along_meridian`] of `n` past the face's box `fb` by `margins`, for its offset by
+/// `d`, going on round its own arc on every side (row `PF12894`): where `n` is proved an arc turned
+/// about an axis and all that it is grown to is proved on the same circle, as [`extend_turned_arc`]
+/// asks. `None` for any other net, and where the growth is refused.
+///
+/// The work charged is the reading's and the measuring's, as there, and the continuation's.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] and [`SurfaceError::Stopped`] from `budget` and `stop`.
+pub fn turned_arc_along_meridian(
+    n: &Arc<NurbsSurface<3>>,
+    fb: Extent2d,
+    margins: SideMargins,
+    d: f64,
+    within: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Surface, SideMargins)>, SurfaceError> {
+    let read = paid(budget, stop, |spend| turned_arc(n, within, spend))?;
+    let Some((read, circle)) = read else {
+        return Ok(None);
+    };
+    let made = continued_along_meridian(n, fb, (margins, [false; 4]), d, budget, stop);
+    let (base, rest) = match made {
+        Ok(Some((Surface::Nurbs(base), rest, _))) => (base, rest),
+        Err(RevolvedError::Stopped) => return Err(SurfaceError::Stopped),
+        Err(RevolvedError::Exhausted) => {
+            let limit = budget.limit();
+            return Err(SurfaceError::Exhausted(Exhausted { limit }));
+        }
+        _ => return Ok(None),
+    };
+    let start = n.knot_vector(read.turn).ends().0;
+    let holds = base.domain() == n.domain()
+        || paid(budget, stop, |spend| {
+            on_the_turned_arc(&base, (&read, start, &circle), within, spend)
+        })?
+        .unwrap_or(false);
+    Ok(holds.then(|| (Surface::Nurbs(base), rest)))
+}
+
+/// Pays for the units it is told, or ends the reading by `None`.
+type Spend<'a> = dyn FnMut(u64) -> Option<()> + 'a;
+
+/// `read`, paid from `budget` and ended at `stop`.
+fn paid<T>(
+    budget: &mut Budget,
+    stop: &Stop,
+    read: impl FnOnce(&mut Spend<'_>) -> Option<T>,
+) -> Result<Option<T>, SurfaceError> {
+    let mut halt = None;
+    let made = read(&mut |units| {
+        let spent = stop
+            .check()
+            .map_err(|_| SurfaceError::Stopped)
+            .and_then(|()| budget.charge(units).map_err(SurfaceError::Exhausted));
+        spent.map_err(|e| halt = Some(e)).ok()
+    });
+    halt.map_or(Ok(made), Err)
+}
+
+/// The controls of a net that are read for one unit of work.
+const CONTROLS: usize = 64;
+
+/// [`extend_turned_arc`], ended with `None` where `spend` gives it.
+fn turned_arc_grown(
+    s: &Surface,
+    fb: Extent2d,
+    margin: f64,
+    within: Accuracy,
+    spend: &mut Spend<'_>,
+) -> Option<(Surface, Extent2d)> {
+    let Surface::Nurbs(net) = s else {
+        return None;
+    };
+    let (read, circle) = turned_arc(net, within, spend)?;
+    let axis = Frame::toward_first(read.centre, read.axis, &[Vec3::X, Vec3::Y])?;
+    let (grown, to) = about(s, fb, margin, (&axis, None), within);
+    let Surface::Nurbs(made) = &grown else {
+        return None;
+    };
+    let start = net.knot_vector(read.turn).ends().0;
+    (made.domain() == net.domain()
+        || on_the_turned_arc(made, (&read, start, &circle), within, spend)?)
+    .then_some((grown, to))
+}
+
+/// `net` read as an arc turned about an axis, within `within` of it: the reading, and the circle its
+/// meridian is on.
+fn turned_arc(
+    net: &NurbsSurface<3>,
+    within: Accuracy,
+    spend: &mut Spend<'_>,
+) -> Option<(NetRevolution, Circle)> {
+    let mut controls = |n: usize| spend(n.div_ceil(CONTROLS) as u64);
+    let read = net_revolution_proved_paid(net, &mut controls)?;
+    // a gap past what is allowed leaves the arc no tolerance, and nothing is read
+    let left = within.length().mm() - read.gap;
+    let over = read.meridian.domain();
+    let meridian = Curve::Nurbs(Arc::new(read.meridian.clone()));
+    let (circle, ..) = (meridian.as_arc_by(over, left, &mut |n| spend(n).ok_or(()))).ok()??;
+    Some((read, circle))
+}
+
+/// Whether all of `made`, the net read as `read` grown, is proved within `within` of `circle`, the arc
+/// of `read`'s meridian, turned about `read`'s axis. The meridian stood at `start` of the turn. `None`
+/// where `spend` ends it, or where `made` is no such net.
+///
+/// With `R` the revolution of a curve about an axis, `L` the line of `made` where the old meridian
+/// stood, `M` its first line, and `a`, `b` the axes `read` and the new reading give:
+///
+/// - `made` is within the new gap of `R(M, b)`, and so is `L`, a line of it. So `R(M, b)` and `R(L, b)`
+///   are within the gap of each other, and `made` is within twice the gap of `R(L, b)`.
+/// - A point `q` turned by one angle about `a` and about `b` is moved apart by at most
+///   `2 (o + t |q|)`, `|q|` from `read`'s centre `c`. The turn about `a` leaves `c` where it is, and
+///   the one about `b` moves it by at most twice its distance `o` from `b`; the two turns' matrices
+///   differ by at most twice the angle `t` between the axes, which is at most `PI / 2` of its sine.
+///   Not the distance of the new centre from `a`: that is nothing where `b` leans through a point
+///   of `a` far from `c` (t2 1413L).
+/// - `L` is within the arc's proved distance of the circle.
+///
+/// The sum is taken in intervals.
+fn on_the_turned_arc(
+    made: &NurbsSurface<3>,
+    (read, start, circle): (&NetRevolution, f64, &Circle),
+    within: Accuracy,
+    spend: &mut Spend<'_>,
+) -> Option<bool> {
+    let mut controls = |n: usize| spend(n.div_ceil(CONTROLS) as u64);
+    let new = net_revolution_proved_paid(made, &mut controls)?;
+    if new.turn != read.turn {
+        return None;
+    }
+    let lift = |v: Vec3| v.map(Ivl::from);
+    let one = |v: Vec3| lift(v) * (Ivl::from(1.0) / lift(v).dot(lift(v)).sqrt());
+    let (centre, a, b) = (lift(read.centre.to_vec()), one(read.axis), one(new.axis));
+    let across = longest((lift(new.centre.to_vec()) - centre).cross(b));
+    let tilt = Ivl::from(FRAC_PI_2.next_up()) * Ivl::from(longest(a.cross(b)));
+    let points = made.points().points();
+    controls(points.len())?;
+    let reach = (points.iter())
+        .map(|&p| longest(lift(Vec3::from(p)) - centre))
+        .fold(0.0, f64::max);
+    let moved = Ivl::from(across) + tilt * Ivl::from(reach);
+    let left = Ivl::from(within.length().mm()) - Ivl::from(2.0) * (Ivl::from(new.gap) + moved);
+    let line = made.iso(read.turn, start).ok()?;
+    let over = line.domain();
+    let line = Curve::Nurbs(Arc::new(line));
+    Some(
+        line.stays_on_circle_by(over, circle, left.lo, &mut |n| spend(n).ok_or(()))
+            .ok()?
+            .is_some(),
+    )
+}
+
+/// [`extend_by_margin`] stopped as [`extend_short_of_itself`] says about `axis`, and round the
+/// tube of a torus.
+fn about(
+    s: &Surface,
+    fb: Extent2d,
+    margin: f64,
+    (axis, tube): (&Frame, Option<&Torus>),
+    within: Accuracy,
+) -> (Surface, Extent2d) {
+    let (grown, to) = extend_by_margin(s, fb, margin);
     let Surface::Nurbs(net) = &grown else {
         return (grown, to);
     };
@@ -123,9 +337,9 @@ pub fn extend_short_of_itself(
     let Some(short) = stopped else {
         return (s.clone(), fb);
     };
-    let short = match known {
-        Surface::Torus(t) => short_of_its_tube(net, t, [own, short], within),
-        _ => short,
+    let short = match tube {
+        Some(t) => short_of_its_tube(net, t, [own, short], within),
+        None => short,
     };
     if short == to {
         return (grown, to);
@@ -889,5 +1103,67 @@ mod tests {
                 assert!(hi - lo < third + 0.01, "{apart}: {lo} {hi}");
             }
         }
+    }
+
+    /// t2 1413L: the arc of radius 200 about (-197, 10) turned half way round an axis that leans by
+    /// `lean` from z through (0, 0, 10), held against the same arc turned about z, read from the
+    /// origin. The new centre is on the old axis, and the far end is still off by `40 lean` or so.
+    #[test]
+    fn an_axis_that_leans_through_a_far_point_of_the_old_one_is_no_match() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+
+        let half = 0.5 * fmath::asin(0.1);
+        let leaning = |lean: f64| {
+            let axis = Vec3::new(-fmath::sin(lean), 0.0, fmath::cos(lean));
+            let through = Vec3::new(0.0, 0.0, 10.0);
+            let (mut points, mut weights) = (Vec::new(), Vec::new());
+            let c = core::f64::consts::FRAC_1_SQRT_2;
+            for (x, y, w) in [
+                (1.0, 0.0, 1.0),
+                (1.0, 1.0, c),
+                (0.0, 1.0, 1.0),
+                (-1.0, 1.0, c),
+                (-1.0, 0.0, 1.0),
+            ] {
+                for (a, own) in [(-2.0 * half, 1.0), (-half, fmath::cos(half)), (0.0, 1.0)] {
+                    let r = 200.0 / own;
+                    let q = Vec3::new(-197.0 + r * fmath::cos(a), 0.0, r * fmath::sin(a));
+                    let foot = axis * q.dot(axis);
+                    let out = q - foot;
+                    let p = through + foot + out * x + axis.cross(out) * y;
+                    points.push([p.x, p.y, p.z]);
+                    weights.push(w * own);
+                }
+            }
+            NurbsSurface::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                Net::new(5, 3, points).unwrap(),
+                Some(Net::new(5, 3, weights).unwrap()),
+            )
+            .unwrap()
+        };
+        let upright = leaning(0.0);
+        let read = NetRevolution {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            axis: Vec3::Z,
+            meridian: upright.iso(ParamAxis::U, 0.0).unwrap(),
+            turn: ParamAxis::U,
+            gap: 0.0,
+        };
+        let at = Point3::new(-197.0, 0.0, 10.0);
+        let frame = Frame::new(at, -Vec3::Y, Vec3::X).unwrap();
+        let circle = Circle::new(frame, Length::from_mm(200.0), Sense::Forward).unwrap();
+        let within = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+        let held = |net: &NurbsSurface<3>| {
+            on_the_turned_arc(net, (&read, 0.0, &circle), within, &mut |_| Some(()))
+        };
+        assert_eq!(held(&upright), Some(true));
+        let leans = leaning(2.7e-7);
+        let end = Surface::Nurbs(Arc::new(leans.clone())).point(Point2::new(2.0, 0.0));
+        let off = (fmath::hypot(end.x.abs() + 197.0, end.z - 10.0) - 200.0).abs();
+        assert!((off - 1.0638e-5).abs() < 1e-9, "{off}");
+        assert_eq!(held(&leans), Some(false));
     }
 }

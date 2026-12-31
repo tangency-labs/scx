@@ -595,17 +595,28 @@ fn time(
 fn plan_instance(at: At<'_, '_>, unread: &mut Unread) -> Option<PlanReference> {
     let mut item = None;
     let mut documents = Vec::new();
+    let mut invalid = false;
     for c in at.children() {
         match c.name() {
-            "ItemQPId" if item.is_none() => item = Some(c.uuid().ok()?),
-            "ItemQPId" => return None,
-            "DocumentQPId" => documents.push(c.uuid().ok()?),
+            // No later ID can repair the reference, but keep naming unsupported children.
+            "ItemQPId" | "DocumentQPId" if invalid => {}
+            "ItemQPId" => match c.uuid() {
+                Ok(id) if item.is_none() => item = Some(id),
+                _ => invalid = true,
+            },
+            "DocumentQPId" => match c.uuid() {
+                Ok(id) => documents.push(id),
+                Err(_) => invalid = true,
+            },
             name => unread.add(
                 Some("InspectionTraceability/ReferencedQIFPlanInstance"),
                 name,
                 None,
             ),
         }
+    }
+    if invalid {
+        return None;
     }
     Some(PlanReference::Instance {
         item: item?,

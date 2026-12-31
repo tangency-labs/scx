@@ -9,7 +9,7 @@
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_make::MakeError;
-use scx_make::loft::{Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft};
+use scx_make::loft::{Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, Section, loft};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -88,7 +88,7 @@ fn off_prism(b: &Brep, walls: &[scx_brep::FaceId]) -> f64 {
 
 #[test]
 fn a_loft_turning_a_corner_is_its_two_prisms() {
-    let m = made(&Loft::new().with_corners(vec![3]));
+    let m = made(&Loft::new(LoftRules::as_saved()).with_corners(vec![3]));
     let bad = violations(&m.body.edit(), Tolerance::default());
     assert!(bad.is_empty(), "{bad:?}");
     // four walls, each cut at the corner
@@ -111,7 +111,7 @@ fn a_loft_turning_a_corner_is_its_two_prisms() {
     let x = (mass.about + mass.first / mass.volume).x;
     assert!((x - 0.75).abs() <= 1e-9, "centroid x {x}");
     // without the corner the cubic through all seven rounds it off
-    let plain = made(&Loft::new());
+    let plain = made(&Loft::new(LoftRules::as_saved()));
     let off = off_prism(&plain.body, &plain.faces.walls);
     assert!(off > 1e-3, "a plain loft keeps the corner within {off}");
 }
@@ -119,7 +119,10 @@ fn a_loft_turning_a_corner_is_its_two_prisms() {
 #[test]
 fn corners_that_leave_a_piece_short_are_refused() {
     for k in [0, 1, 2, 4, 6, 7] {
-        let e = refused(&slices(), &Loft::new().with_corners(vec![k]));
+        let e = refused(
+            &slices(),
+            &Loft::new(LoftRules::as_saved()).with_corners(vec![k]),
+        );
         assert!(
             matches!(e, LoftError::Refused(LoftRefusal::Corner { section }) if section == k),
             "corner {k}: {e:?}"
@@ -141,14 +144,17 @@ fn corners_that_leave_a_piece_short_are_refused() {
             )
         })
         .collect();
-    let e = refused(&ten, &Loft::new().with_corners(vec![3, 5]));
+    let e = refused(
+        &ten,
+        &Loft::new(LoftRules::as_saved()).with_corners(vec![3, 5]),
+    );
     assert!(
         matches!(e, LoftError::Refused(LoftRefusal::Corner { section: 5 })),
         "{e:?}"
     );
     let m = loft(
         &ten,
-        &Loft::new().with_corners(vec![3, 6]),
+        &Loft::new(LoftRules::as_saved()).with_corners(vec![3, 6]),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap();
@@ -163,7 +169,7 @@ fn a_corner_beside_a_square_end_is_refused() {
     };
     let e = refused(
         &slices(),
-        &Loft::new()
+        &Loft::new(LoftRules::as_saved())
             .with_ends(square, LoftEnd::Free)
             .with_corners(vec![3]),
     );

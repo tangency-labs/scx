@@ -134,7 +134,7 @@ struct Strip {
 }
 
 /// `work` units charged and the stop polled, before the walk they are for.
-fn pay(work: usize, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+pub(crate) fn pay(work: usize, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
     stop.check().map_err(|_| InsertError::Stopped)?;
     Ok(budget.charge(work as u64)?)
 }

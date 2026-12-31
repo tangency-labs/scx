@@ -1971,6 +1971,11 @@ fn replaced_on_nets(
             }
         }
     }
+    let nets_of_rounds = with.iter().filter(|(f, _)| round_exacts.contains_key(f));
+    rails.extend(moved_round::joins(
+        body,
+        nets_of_rounds.map(|(f, s)| (*f, s)),
+    ));
     // A thread's end round asked with its land and not its cap stays on the cap (row
     // `PF4279`, `crate::round_end`): its offset moved along its axis, its edges with the cap
     // and the land given. Decided from the source body before any face was offset; a net

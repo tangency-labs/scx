@@ -188,7 +188,7 @@ pub(super) fn plan<'a>(
 impl Turn<'_> {
     /// The geometry has already selected this construction. A stopped
     /// operation, a failed curve map or a failed loop is final.
-    pub(super) fn apply(self, body: &Brep, cx: &Cx<'_>) -> Result<Done<Moved>, LocalError> {
+    pub(super) fn apply(self, body: &Brep, cx: &mut Cx<'_>) -> Result<Done<Moved>, LocalError> {
         let Self {
             aff,
             planes,
@@ -198,9 +198,12 @@ impl Turn<'_> {
         // tests. It meets each rim edge and places its starting vertex.
         // Shared rulings (including seams) are already known.
         let work = 2 * rim_edges;
-        cx.budget()
-            .charge(work)
-            .map_err(|_| MoveUnsupported::CarryExhausted)?;
+        // Charge the entire rim at once, even when no report comes back.
+        cx.scratch.note_charged(work);
+        if cx.budget().charge(work).is_err() {
+            cx.scratch.note_unreported(work);
+            return Err(MoveUnsupported::CarryExhausted.into());
+        }
         let mut d = body.edit();
         for v in body.vertices() {
             cx.stop.check().map_err(|_| LocalError::Stopped)?;

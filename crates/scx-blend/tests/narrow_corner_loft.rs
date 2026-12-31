@@ -19,7 +19,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
-use scx_make::loft::{Leave, LeaveRule, Loft, LoftEnd, Section as Profile, loft};
+use scx_make::loft::{Leave, LeaveRule, Loft, LoftEnd, LoftRules, Section as Profile, loft};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -78,7 +78,7 @@ fn lofted(split: bool) -> Brep {
             strength: 1.0,
         })
     };
-    let how = Loft::new()
+    let how = Loft::new(LoftRules::as_saved())
         .with_ends(leave(15.0), leave(30.0))
         .with_leave_rule(LeaveRule::ControlPoints);
     sampled(|cx| loft(&sections, &how, cx)).unwrap().body

@@ -5,7 +5,7 @@
 use scx_brep::FaceId;
 use scx_brep::op::PlainCx;
 use scx_make::Made;
-use scx_make::loft::{Loft, LoftEnd, LoftFaces, Section, loft, loft_to_point};
+use scx_make::loft::{Loft, LoftEnd, LoftFaces, LoftRules, Section, loft, loft_to_point};
 use scx_planar::Segment;
 
 use super::{circle, doc, p3, polygon, solid, xy};
@@ -34,7 +34,12 @@ fn side(s: &Segment) -> [i8; 2] {
 }
 
 fn lofted(sections: &[Section]) -> Made<LoftFaces> {
-    let m = loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc())).unwrap();
+    let m = loft(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
     solid(&m.body);
     m
 }

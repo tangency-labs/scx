@@ -158,7 +158,7 @@ fn halves_within<'a>(
     let shared = &index_of(shared.iter().copied(), budget, stop)?;
     for (faces, nets) in [([a, b], [&on_a, &on_b]), ([b, a], [&on_b, &on_a])] {
         let room = budget.remaining();
-        let mut own = Budget::new(room.min(work));
+        let mut own = budget.part(room.min(work));
         let clean = clean_on(
             faces, nets, shared, allowed, zone, kept, &mut own, stop, tests,
         );

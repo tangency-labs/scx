@@ -65,7 +65,7 @@ fn what_a_skipped_tree_is_done_on() {
         (&by_faces, "", &[200][..], &[][..]),
         (&by_faces, alone, &[200], &[("bodies", 1, 56)]),
         (&by_construction, "", &[200], &[]),
-        (&by_construction, alone, &[56, 200], &[]),
+        (&by_construction, alone, &[200, 56], &[]),
     ] {
         let records = format!("{}{records}{good}{more}", PLAIN.records());
         let got = read(&part(Unit::Mm, "#200,#41", &records));
@@ -190,7 +190,11 @@ fn the_others_keep_their_numbers() {
         "{before}=ADVANCED_BREP_SHAPE_REPRESENTATION({name},(#9040,{data}\
          #9040=SPHERE('ball',1.,#9041);\n#9041=CARTESIAN_POINT('',(0.,0.,0.));\n{datum}\nENDSEC;{end}"
     );
-    let got = read(&text);
+    let now = read(&text);
+    let names: Vec<_> = now.built.iter().map(|b| (&b.name[..], b.number)).collect();
+    assert_eq!(names, [("ball", 0), ("part", 1)]);
+    let old = ReadOptions::default().numbering_by(scx_step::Numbering::V0_8);
+    let got = run(|cx| import(&exchange(&text), &old, cx)).unwrap();
     let names: Vec<_> = got.built.iter().map(|b| (&b.name[..], b.number)).collect();
     assert_eq!(names, [("part", 0), ("ball", 1)]);
     let placed: Vec<_> = got.read.products.placed.iter().map(|p| p.number).collect();

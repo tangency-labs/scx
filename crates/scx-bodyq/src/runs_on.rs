@@ -108,14 +108,9 @@ pub fn partners(
     }
 }
 
-/// [`partners`] on `budget`, and whether it reached every pair.
-fn read_pairs(
-    curve: &Curve,
-    interval: Extent1d,
-    uses: &[AtEdge<'_>],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(Vec<Partner>, bool), BodyqError> {
+/// What reading two uses of the edge on `curve` costs before anything is read: a unit, and what is
+/// stored of the edge and of each face's image that the reading starts from.
+pub(crate) fn pair_cost(curve: &Curve, a: &AtEdge<'_>, b: &AtEdge<'_>) -> usize {
     let held = |c: &Curve| match c {
         Curve::Nurbs(n) => n.knots().len(),
         _ => 0,
@@ -132,13 +127,23 @@ fn read_pairs(
         };
         Form::lines_most(u.surface).saturating_add(image)
     };
+    (size(a).saturating_add(size(b)))
+        .saturating_add(of_edge)
+        .saturating_add(1)
+}
+
+/// [`partners`] on `budget`, and whether it reached every pair.
+fn read_pairs(
+    curve: &Curve,
+    interval: Extent1d,
+    uses: &[AtEdge<'_>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Partner>, bool), BodyqError> {
     // perf: three readings for a T, six for a cross, one bracket each where two do not run on
     pair_off(uses, |a, b| {
         stop.check()?;
-        let cost = (size(a).saturating_add(size(b)))
-            .saturating_add(of_edge)
-            .saturating_add(1);
-        let cost = u64::try_from(cost).unwrap_or(u64::MAX);
+        let cost = pair_cost(curve, a, b) as u64;
         if budget.remaining() < cost {
             return Ok(None);
         }
@@ -266,6 +271,53 @@ mod tests {
             assert!(budget.used() <= grant, "{grant}: {}", budget.used());
             assert!(found.iter().skip(5).all(|p| *p == Partner::Unclear));
         }
+    }
+
+    /// Two planes are under a half turn apart from one round to the other just where the angle is, down
+    /// to a billionth of a degree either way; on the half turn neither is said. From the second round to
+    /// the first it is the other way about, and which way each plane faces changes nothing.
+    #[test]
+    fn two_faces_open_by_less_or_more_than_a_half_turn() {
+        use crate::convex_along::opens_under_half_turn;
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        for deg in [0.6, 90.0, 179.0, 180.0 - 1e-9, 180.0 + 1e-9, 181.0, 300.0] {
+            let of = fan(2, 2.0 * deg);
+            for senses in [
+                [Sense::Forward; 2],
+                [Sense::Reversed; 2],
+                [Sense::Forward, Sense::Reversed],
+            ] {
+                // a use in the other sense is on the other side of its plane
+                let turned = senses[0] != senses[1];
+                let on = uses(&of, &senses);
+                let ask = |a: usize, b: usize| {
+                    let mut free = Budget::unlimited();
+                    opens_under_half_turn(&line, over, [&on[a], &on[b]], &mut free, &Stop::new())
+                        .unwrap()
+                };
+                let under = (deg < 180.0) != turned;
+                assert_eq!(ask(0, 1), Some(under), "{deg} {senses:?}");
+                assert_eq!(ask(1, 0), Some(!under), "{deg} {senses:?}");
+            }
+        }
+        let of = fan(2, 180.0);
+        let on = uses(&of, &[Sense::Forward, Sense::Forward]);
+        let ask = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let said = opens_under_half_turn(&line, over, [&on[0], &on[1]], &mut budget, stop);
+            (said, budget.used())
+        };
+        let (said, spent) = ask(u64::MAX, &Stop::new());
+        assert_eq!(said, Ok(Some(true)));
+        assert_eq!(ask(spent, &Stop::new()).0, Ok(Some(true)));
+        for grant in 0..spent {
+            let e = ask(grant, &Stop::new()).0.unwrap_err();
+            assert!(matches!(e, BodyqError::Exhausted { .. }), "{grant}: {e:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ask(0, &stop).0, Err(BodyqError::Cancelled));
     }
 
     #[test]

@@ -3531,7 +3531,9 @@ pub(crate) type LoopTags = Vec<Vec<Vec<usize>>>;
 /// offset's moved loops at an event, [`Offset::past`](crate::Offset::past)): the pieces are
 /// cut where they meet, a stretch two pieces run along in opposite directions has material
 /// on neither side and is dropped, and the rest is traced into regions as [`boolean`]
-/// traces its answer, touches within the resolution decided ([`Touches::Decided`]). With
+/// traces its answer, touches within the resolution decided ([`Touches::Decided`]). A loop that
+/// passes a point twice (a hole that has just reached the side) is the loops it is made of,
+/// pinched there ([`Region::with_pinches`]). With
 /// each region, for each of its loops (the outer first, then the holes in the region's
 /// order) and each loop's segment, the tags of the pieces it lies on, least first.
 pub(crate) fn directed_regions(
@@ -3556,6 +3558,7 @@ pub(crate) fn directed_regions(
     )?;
     let kept = select(&arrangement, RegionOp::Union);
     let loops = trace(&kept, Touches::Decided, zone, &|_, _| None)?;
+    let (loops, pinched) = split_at_repeats(loops);
     let built = regions(
         &loops,
         &single_exits(&kept),
@@ -3566,7 +3569,7 @@ pub(crate) fn directed_regions(
             segs: segs.to_vec(),
             from: None,
         },
-        &[],
+        &pinched,
     )?;
     let mids: Vec<(Point2, &[usize])> = kept
         .iter()

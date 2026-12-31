@@ -18,6 +18,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_planar::{Region, SegmentRef};
 
+use crate::extrude::touches;
 use crate::{Taper, TaperError, extrude_joined};
 
 /// The faces of a footed tapered extrusion, by role.
@@ -141,6 +142,9 @@ pub fn extrude_footed_joined(
                 .collect::<Result<Vec<_>, FootedError>>()
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let pinches = |w: &Warning| matches!(w.kind, WarningKind::Pinched { .. });
+    let touched = slope.faces.warnings.iter().any(pinches);
+    let touched = touched.then(|| touches(&done.body));
     let faces = FootedFaces {
         start: low(prism.faces.start)?,
         ends: slope
@@ -160,7 +164,10 @@ pub fn extrude_footed_joined(
             .faces
             .warnings
             .iter()
+            // a touch is read from the whole body: the foot may join it
+            .filter(|w| !pinches(w))
             .map(|&w| from_start(w, f, &done.changes))
+            .chain(touched.into_iter().flatten())
             .collect(),
     };
     Ok(Made {

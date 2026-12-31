@@ -319,6 +319,17 @@ A raise is an increase of an entity's accuracy after it was set. It is legitimat
    recorded, with a warning. A real healed import needs it: CTC-05 needs 2.05e-2 at a 1e-5
    resolution, a ratio of 2050. The ratio stays a validity limit for results of our own
    operations.
+   What an operation carries over from its input is not its own result: see "Old faults in an
+   edit's check" below.
+   An edge of an imported solid is raised by at most a fiftieth of the body's size, and past a
+   thousandth only where the faces come together there, they and their edges are longer than the gap,
+   and the check of the body is clean; a warning names the gap (#3236). The faces come together where
+   beside each of five points of the edge a point is found within the zone of both their surfaces, a
+   spline patch taken only as far as it goes. How far off that joint lies is another length than the
+   gap: it may be as far as the line where two square walls at the limit meet. It says nothing of a
+   spline between the five points. Only a round that runs smoothly into a side found flat there by its sag needs no joint, and may
+   stand off it by at most half its radius.
+   Farther off, or in a sheet past a thousandth, the body is refused by name.
 4. **It is recorded** as a `Raise { entity, before, after, cert }` in the body's import report, and
    in the `Record` when the body is written back.
 
@@ -333,6 +344,37 @@ input cannot be built within its budget). In particular:
   input accuracies it lies within, no accuracy was lost: there is no `AccuracyPastResolution`
   warning, and its basis is `Measured`, the containment test being the measurement. It is not
   `Stated`, which would claim an importer stated it.
+
+**Old faults in an edit's check** (PF12554, issue #3221, 12-30). The check of a step that is given
+the body before it (`check_edit`, `check_since`, `check_feature`) lists apart, as a warning
+(`Findings::carried`), what that body had already. A fault is carried only where the body before, asked
+the same question, has the same fault at the same place: a record past the ratio limit on an edge
+(`WideEdge`) or vertex (`WideVertex`), an edge whose record bridges its curve's end (`LooseEdge`), and a
+curve's shape (`CurveShape`). The step left the edge or vertex alone, or only trimmed the edge, and left
+it no wider:
+
+- an edge runs on the same curve over the same stretch or a part of it, between faces on the same
+  surfaces, with a record no wider, and the edge before has the same finding, by its own record, basis and
+  ends. Each end answers for itself: an end only the edge's record bridges now was bridged there before.
+  At an end the step made, the curve may stand off its vertex only square to itself, by no more than the
+  old record: the corner lies on the faces, and the curve is off them. A gap along the curve past the
+  zone is the step's;
+- a vertex has the same point and a record no wider, had the finding before, and only such edges end at it;
+- a curve's shape: the edge before, read with its own faces over the stretch in use now, fails first at the
+  same test and parameter, and fails over its own stretch.
+
+What the step wrote excuses nothing: a record it made or raised gives no allowance here. Where the body
+before cannot be asked within the budget, the finding stays the step's.
+
+All else stays a definite finding: a new fault, a wider one, a vertex the step made past its limit
+(also where it lies on a loose edge), an edge past the limit that the step fitted, or one it ran along,
+so that one of its faces is another. The gaps of a trimmed edge are searched again as every changed
+edge's are. `check` alone, without the body before, lists all of it as findings, as before.
+
+A Boolean measures each piece of an edge past the limit again. Where the piece is proved to need less
+than the limit, and where the rewritten body finishes, that is its record, and the old figure is gone: an
+edge that leaves its face over one stretch leaves no wide piece once the stretch is cut away. No record
+goes up by this.
 
 ## 7. Migration (JUDGED)
 

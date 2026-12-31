@@ -9,7 +9,9 @@ use core::f64::consts::PI;
 
 use scx_brep::Document;
 use scx_brep::op::{PlainCx, Scratch, WarningKind};
-use scx_make::loft::{Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft_rails};
+use scx_make::loft::{
+    Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, Section, loft_rails,
+};
 use scx_make::{Made, MakeError, RailFit};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -62,6 +64,24 @@ fn lofted(sections: &[Section], rail: &NurbsCurve<3>, tol: f64) -> Made<LoftFace
     along(sections, core::slice::from_ref(rail), tol)
 }
 
+/// [`lofted`], or why not.
+fn along_or_not(
+    sections: &[Section],
+    rail: &NurbsCurve<3>,
+    tol: f64,
+) -> Result<Made<LoftFaces>, MakeError> {
+    loft_rails(
+        sections,
+        &Loft::new(LoftRules::as_saved()),
+        core::slice::from_ref(rail),
+        RailFit::Scale,
+        Accuracy::new(Length::from_mm(tol)).unwrap(),
+        &mut PlainCx::new().cx(&Document::with_resolution(
+            Resolution::new(Length::from_mm(1e-5)).unwrap(),
+        )),
+    )
+}
+
 fn along(sections: &[Section], rails: &[NurbsCurve<3>], tol: f64) -> Made<LoftFaces> {
     ended(sections, LoftEnd::Free, rails, tol)
 }
@@ -75,7 +95,7 @@ fn ended(
 ) -> Made<LoftFaces> {
     loft_rails(
         sections,
-        &Loft::new().with_ends(start, LoftEnd::Free),
+        &Loft::new(LoftRules::as_saved()).with_ends(start, LoftEnd::Free),
         rails,
         RailFit::Scale,
         Accuracy::new(Length::from_mm(tol)).unwrap(),
@@ -224,7 +244,9 @@ fn a_pipe_round_a_bend_keeps_its_size_with_uneven_chords() {
 }
 
 /// A bar 10 wide that turns 10 degrees at a section across its mitre and turns back 0.45 along its
-/// rail farther on, where no section stands: the corner at the section still cuts each wall in two.
+/// rail farther on, where no section stands: it is mitred at both, so that each wall is cut in three. The
+/// area, 100, times the middle's way: a mitre takes `t` from the leg that the rail is outside of and gives
+/// as much to the other, so 10 up to the section and 10.45 past it.
 #[test]
 fn a_kink_beside_a_short_leg_is_a_corner() {
     let h = 5.0;
@@ -252,7 +274,9 @@ fn a_kink_beside_a_short_leg_is_a_corner() {
         bar(past[0] - h, end, 0.0, h),
     ];
     let made = lofted(&sections, &chords(&rail), 6e-3);
-    assert_eq!(made.faces.walls.len(), 8);
+    assert_eq!(made.faces.walls.len(), 12);
+    let (v, right) = (volume(&made), 100.0 * (10.0 - t + 0.45 + 10.0 + t));
+    assert!((v - right).abs() < 1e-9 * right, "{v} for {right}");
 }
 
 /// A bar 10 wide that runs 30 up y, turns a true corner at a section across its mitre, and runs on:
@@ -263,7 +287,8 @@ fn a_kink_beside_a_short_leg_is_a_corner() {
 /// on, the loft is ruled and exact. Round the bend the middle turns with the sections. Inside, the rail
 /// runs from the mitre straight onto the bend's side, off it by `hypot(35, 5 tan 30) - 35 = 0.12` of 5 at
 /// most, for the corner of 60 degrees, and only at the bend's start: 0.62 % is allowed. The corner
-/// cuts each wall in two. Run through smooth, the bend at 10 degrees had 12 % too much inside.
+/// cuts each wall in two, and that one in three, as the loft comes askew off so wide a mitre and is left
+/// as at a corner where the bend starts. Run through smooth, the bend at 10 degrees had 12 % too much inside.
 #[test]
 fn a_bar_round_a_true_corner_keeps_its_size() {
     let h = 5.0;
@@ -309,7 +334,8 @@ fn a_bar_round_a_true_corner_keeps_its_size() {
             rail.extend(arc(centre, 40.0 + d, from, turn + PI / 3.0, 300));
             let made = lofted(&sections, &chords(&rail), 4e-3);
             let (v, right) = (volume(&made), 100.0 * (30.0 + 40.0 * PI / 3.0));
-            assert_eq!(made.faces.walls.len(), 8, "{degrees} {d}, bend");
+            let walls = if degrees > 45.0 && d < 0.0 { 12 } else { 8 };
+            assert_eq!(made.faces.walls.len(), walls, "{degrees} {d}, bend");
             assert!(
                 (v - right).abs() < 0.0062 * right,
                 "{degrees} {d}, bend: {v} for {right}"
@@ -382,7 +408,7 @@ fn a_corner_cut_by_a_step_is_whole_or_named() {
                     } else {
                         let refused = loft_rails(
                             &sections,
-                            &Loft::new(),
+                            &Loft::new(LoftRules::as_saved()),
                             &[chords(&rail)],
                             RailFit::Scale,
                             Accuracy::new(Length::from_mm(4e-3)).unwrap(),
@@ -405,20 +431,15 @@ fn a_corner_cut_by_a_step_is_whole_or_named() {
 
 /// The section refused by name for standing on a step across a corner of the rail.
 fn step_refused(sections: &[Section], rail: &NurbsCurve<3>, tol: f64) -> Option<usize> {
-    let refused = loft_rails(
-        sections,
-        &Loft::new().with_ends(LoftEnd::Free, LoftEnd::Free),
-        core::slice::from_ref(rail),
-        RailFit::Scale,
-        Accuracy::new(Length::from_mm(tol)).unwrap(),
-        &mut PlainCx::new().cx(&Document::with_resolution(
-            Resolution::new(Length::from_mm(1e-5)).unwrap(),
-        )),
-    );
-    match refused {
-        Err(MakeError::Loft(LoftError::Refused(LoftRefusal::StepAtCorner { section, .. }))) => {
-            Some(section)
-        }
+    match refusal(&along_or_not(sections, rail, tol)) {
+        Some(LoftRefusal::StepAtCorner { section, .. }) => Some(section),
+        _ => None,
+    }
+}
+
+fn refusal(made: &Result<Made<LoftFaces>, MakeError>) -> Option<LoftRefusal> {
+    match made {
+        Err(MakeError::Loft(LoftError::Refused(refused))) => Some(*refused),
         _ => None,
     }
 }
@@ -432,13 +453,54 @@ fn straddled(made: &Made<LoftFaces>) -> Vec<usize> {
     made.faces.warnings.iter().filter_map(of).collect()
 }
 
+/// The area between the rail `on`, its joints and the places of the sections on it, and the bar's far side,
+/// which is `ends` wide at the first and the last of these and `mid` at the one in the middle, evenly on
+/// along the rail. At each it is cut in the plane that halves the turn there.
+fn tapered(on: &[[f64; 2]], ends: f64, mid: f64) -> f64 {
+    let way = |a: [f64; 2], b: [f64; 2]| {
+        let long = fmath::hypot(b[0] - a[0], b[1] - a[1]);
+        ([(b[0] - a[0]) / long, (b[1] - a[1]) / long], long)
+    };
+    let last = on.len() - 1;
+    let longs: Vec<f64> = on.windows(2).map(|w| way(w[0], w[1]).1).collect();
+    let half = longs[..last / 2].iter().sum::<f64>();
+    let far = (0..=last).map(|i| {
+        let into = way(on[i.max(1) - 1], on[i.max(1)]).0;
+        let past = way(on[i.min(last - 1)], on[i.min(last - 1) + 1]).0;
+        let n = [into[1] + past[1], -into[0] - past[0]];
+        let n = [
+            n[0] / fmath::hypot(n[0], n[1]),
+            n[1] / fmath::hypot(n[0], n[1]),
+        ];
+        // (the first half of the way, and the second backwards)
+        let gone = longs[..i.min(last - i)].iter().sum::<f64>();
+        let wide = ends + (mid - ends) * gone / half;
+        let along = wide / (n[0] * into[1] - n[1] * into[0]);
+        [on[i][0] + n[0] * along, on[i][1] + n[1] * along]
+    });
+    let ring: Vec<[f64; 2]> = on
+        .iter()
+        .copied()
+        .chain(far.collect::<Vec<_>>().into_iter().rev())
+        .collect();
+    let twice: f64 = (0..ring.len())
+        .map(|i| (ring[i], ring[(i + 1) % ring.len()]))
+        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+        .sum();
+    twice.abs() / 2.0
+}
+
 /// A bar 10 wide round 60 degrees, the rail's corner cut by a chord 8 long or rounded at a radius of 2 in 3,
-/// 4 or 10 chords, so that a section on the turn may be a corner's or a bend's (PF11526): the loft runs
-/// smooth and names that section, drawn either way, or refuses it by name (3 chords, PF11335). With a section across each end of the chord it turns
-/// there and says nothing, and is exact: the area, 100, times the middle's way. A pipe round a bend in
-/// chords that the tolerance hides says nothing, and nor does one whose sections meet it at its joints.
+/// 4 or 10 chords, and a section on the turn's middle, drawn either way. The loft goes along the legs and
+/// round the turn as the rail does, tapering evenly to the section on it ([`tapered`]), where it ran
+/// smooth over all of it and named the section (PF11526). Across 3 chords the section is refused by
+/// name (PF11335), and so is a bar that would fold: 10 wide inside a radius of 2.
+///
+/// With a section across each end of the chord it is exact: the area, 100, times the middle's way. A pipe
+/// round a bend in chords that the tolerance hides says nothing, and nor does one whose sections meet it
+/// at its joints.
 #[test]
-fn a_loft_that_runs_smooth_through_a_turn_names_the_section_on_it() {
+fn a_loft_round_a_turn_with_a_section_on_it_goes_along_the_rail() {
     let h = 5.0;
     let turn = PI / 3.0;
     let bar = |[x, y]: [f64; 2], a: f64, lo: f64, hi: f64| {
@@ -504,9 +566,40 @@ fn a_loft_that_runs_smooth_through_a_turn_names_the_section_on_it() {
                     );
                     continue;
                 }
-                let made = lofted(&sections, &chords(&rail), 4e-3);
-                assert_eq!(straddled(&made), [1], "{d}, {} joints, {back}", on.len());
-                assert_eq!(made.faces.walls.len(), 4);
+                let name = format!("{d}, {} joints, {back}", on.len());
+                let made = along_or_not(&sections, &chords(&rail), 4e-3);
+                if d > 0.0 && on.len() > 2 {
+                    let folds = LoftRefusal::TurnsWithin { span: 0 };
+                    assert_eq!(refusal(&made), Some(folds), "{name}");
+                    continue;
+                }
+                let made = made.unwrap();
+                assert_eq!(straddled(&made), [0_usize; 0], "{name}");
+                let joints = on.len();
+                let mut on: Vec<[f64; 2]> = rail.iter().map(|&[x, y, _]| [x, y]).collect();
+                let half = on.len() / 2;
+                let lean = if on.len().is_multiple_of(2) {
+                    let [a, b] = [on[half - 1], on[half]];
+                    on.insert(half, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]);
+                    1.0
+                } else {
+                    let chords = on.len() - 3;
+                    fmath::cos(turn / (2.0 * chords as f64))
+                };
+                if (d > 0.0) != back {
+                    on.reverse();
+                }
+                let (v, right) = (volume(&made), 10.0 * tapered(&on, 10.0, (hi - lo) * lean));
+                // four walls for each leg, each chord and each side of the section on one, and exact; or four
+                // in all where the tolerance hides the chords, smooth through the section too, where the taper
+                // turns about
+                let (walls, off) = match joints {
+                    2 => (16, 1e-9),
+                    5 => (24, 1e-9),
+                    _ => (4, 2.5e-3),
+                };
+                assert!((v - right).abs() < off * right, "{name}: {v} for {right}");
+                assert_eq!(made.faces.walls.len(), walls, "{name}");
             }
         }
         // The chord again, 8 long, with a section across each of its ends.
@@ -993,7 +1086,7 @@ fn a_rail_across_the_middle_of_its_loft_is_refused() {
                 let what = format!("{what}, {fit:?} {tol}, back {back}");
                 let made = loft_rails(
                     &sections,
-                    &Loft::new(),
+                    &Loft::new(LoftRules::as_saved()),
                     core::slice::from_ref(&rail),
                     fit,
                     Accuracy::new(Length::from_mm(tol)).unwrap(),

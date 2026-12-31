@@ -59,27 +59,49 @@
 //! otherwise, as [`InsertError::SplitBack`] with the cause. Nothing falls back to the split
 //! body.
 
+use std::collections::BTreeSet;
+
 use scx_boolean::{BooleanError, BooleanRefusal, Cut, CutRefusal, NoItems, imprint_curves};
 use scx_brep::op::{Cx, Done, Warning, carried, marked};
 use scx_brep::seam::seam_frame;
-use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Entity, FaceId, VertexId};
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Entity, FaceId, Origin, Origins, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
 
 use crate::corner::BlendOptions;
-use crate::insert::{blend_placed, blend_run_out, reported};
+use crate::insert::{blend_placed, blend_run_out, reported, spend_units};
 use crate::plan::BlendAsk;
 use crate::split_support::{Crossed, Merged, merged, splits_at};
 use crate::{Blended, InsertError};
 
 /// The body with splits taken out, and their curves to put back.
 pub(crate) struct PutBack {
-    on: Merged,
+    pub(crate) on: Merged,
     /// Each face pieces became, with the curves drawn on it.
-    floors: Vec<(FaceId, Vec<Cut>)>,
-    /// Whether they are a floor's ([`floor_splits`]), which the blend may take the whole of.
-    may_go: bool,
+    pub(crate) floors: Vec<(FaceId, Vec<Cut>)>,
+    pub(crate) may_go: MayGo,
+}
+
+/// A split taken out: its edge, its curve and the part of it that was the edge, and the vertex at its other end
+/// where that went with it.
+pub(crate) struct Drawn {
+    pub(crate) split: EdgeId,
+    pub(crate) curve: Curve,
+    pub(crate) interval: Extent1d,
+    pub(crate) far: Option<(VertexId, Point3)>,
+}
+
+/// Whether the blend may take the whole of a face with curves to put back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MayGo {
+    No,
+    /// A floor's ([`floor_splits`]).
+    Yes,
+    /// The level top's an end stops on ([`crate::crease::rising`]), or leave it as another face.
+    Renamed,
 }
 
 /// Why a split taken out for the blend was not put back ([`InsertError::SplitBack`]).
@@ -88,6 +110,9 @@ pub(crate) struct PutBack {
 pub enum BackError {
     /// The merged face became this many faces in the blend, not one.
     Pieces(usize),
+    /// The faces beside the split are not on one surface to the rounding of their records, or could not
+    /// be made one face.
+    NotOne,
     /// The imprint of the split's curve refused or failed.
     Imprint(BooleanError),
 }
@@ -97,7 +122,7 @@ impl BackError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Pieces(_) => ErrorKind::Unsupported,
+            Self::Pieces(_) | Self::NotOne => ErrorKind::Unsupported,
             Self::Imprint(e) => e.kind(),
         }
     }
@@ -107,6 +132,7 @@ impl core::fmt::Display for BackError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Pieces(n) => write!(f, "the merged face became {n} faces, not one"),
+            Self::NotOne => f.write_str("the faces beside the split can't be made one"),
             Self::Imprint(e) => write!(f, "the split's curve is not imprinted: {e}"),
         }
     }
@@ -243,7 +269,7 @@ pub(crate) fn ahead(
                         return Some(PutBack {
                             floors: vec![(on.face, vec![Cut::over(curve.clone(), *interval)])],
                             on,
-                            may_go: false,
+                            may_go: MayGo::No,
                         });
                     }
                 }
@@ -271,7 +297,7 @@ pub(crate) fn ahead(
                 return Some(PutBack {
                     floors: vec![(on.face, vec![Cut::over(curve.clone(), *interval)])],
                     on,
-                    may_go: false,
+                    may_go: MayGo::No,
                 });
             }
         }
@@ -327,10 +353,10 @@ pub(crate) fn blend_put_back(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let PutBack { on, floors, may_go } = back;
-    restore(on.changes, &floors, may_go, budget, cx, |cx| {
+    restore(on.changes, (&floors, &[]), may_go, budget, cx, |cx| {
         // a floor's lines go out before the blend's other steps, so it goes through them all; a
         // corner's split goes out past them
-        if may_go {
+        if may_go != MayGo::No {
             return blend_run_out(&on.body, &on.asks, opts, cx);
         }
         let earlier = crate::plan::Earlier::default();
@@ -339,15 +365,16 @@ pub(crate) fn blend_put_back(
 }
 
 /// Build on the joined faces and restore any surviving pieces of the splits.
-/// Charge the imprints and report the changes from the body before the joins.
+/// Charge the imprints and report the changes from the body before the joins; what is left of each split of `old`
+/// comes from its edge.
 ///
 /// # Errors
 ///
 /// The blend's own, a failed imprint, a spent budget or a stop.
 pub(crate) fn restore(
     changes: Changes,
-    floors: &[(FaceId, Vec<Cut>)],
-    may_go: bool,
+    (floors, old): (&[(FaceId, Vec<Cut>)], &[Drawn]),
+    may_go: MayGo,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
     build: impl FnOnce(&mut Cx<'_>) -> Result<Blended, InsertError>,
@@ -364,7 +391,15 @@ pub(crate) fn restore(
             ends: _,
         } = blended;
         let corners = crate::made_corner::traced(corners, &changes);
-        let changes = changes.then(done.changes, &done.body, |o| o);
+        let mut changes = changes.then_by(
+            done.changes,
+            &done.body,
+            |o| o,
+            |n| spend_units(budget, cx.stop, n as u64),
+        )?;
+        for one in old {
+            come_from(one, &mut changes, &done.body, budget, cx)?;
+        }
         Ok(Blended::new(
             Done::new(done.body, changes, done.report),
             made,
@@ -381,6 +416,49 @@ pub(crate) fn restore(
     built
 }
 
+/// Says in `changes`, which made `body`, that what was drawn again over the split `old` comes from its edge: the
+/// edges made that are on its own curve within its part of it, and the vertex made where it ended. What a cut
+/// draws past the split is on another curve or past that part.
+fn come_from(
+    old: &Drawn,
+    changes: &mut Changes,
+    body: &Brep,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    // (a curve is compared span by span)
+    let [a, b] = [old.interval.min(), old.interval.max()];
+    let price = 1 + old.curve.spans_over(a, b) as u64;
+    let zone = cx.doc.resolution().approx().mm();
+    let mut ends: BTreeSet<VertexId> = BTreeSet::new();
+    for (e, from) in &mut changes.edges.created {
+        spend_units(budget, cx.stop, price)?;
+        let Some(edge) = body.edge(*e) else { continue };
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        if old.interval.contains_value(interval.mid(), 0.0) && *curve == old.curve {
+            let mut all = from.as_slice().to_vec();
+            all.push(Origin::Edge(old.split));
+            *from = Origins::new(all);
+            ends.extend(edge.ends());
+        }
+    }
+    let Some((far, at)) = old.far else {
+        return Ok(());
+    };
+    for (v, from) in &mut changes.vertices.created {
+        spend_units(budget, cx.stop, 1)?;
+        let there = |v: scx_brep::Vertex<'_>| (v.point() - at).length() <= zone;
+        if ends.contains(v) && body.vertex(*v).is_some_and(there) {
+            let mut all = from.as_slice().to_vec();
+            all.push(Origin::Vertex(far));
+            *from = Origins::new(all);
+        }
+    }
+    Ok(())
+}
+
 /// `blended` with those of `cuts` that cut what its face `face` became drawn on it again, all it
 /// said kept. The face may be gone where `may_go`.
 ///
@@ -390,7 +468,7 @@ pub(crate) fn restore(
 fn drawn_back(
     blended: Blended,
     face: FaceId,
-    (cuts, may_go): (&[Cut], bool),
+    (cuts, may_go): (&[Cut], MayGo),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
@@ -403,9 +481,10 @@ fn drawn_back(
     let became: Vec<FaceId> = match done.changes.faces.split_of(face) {
         Some(s) => s.pieces.clone(),
         None if done.body.face(face).is_some() => vec![face],
+        None if may_go == MayGo::Renamed => done.changes.faces.kept(face),
         None => Vec::new(),
     };
-    if became.is_empty() && !may_go {
+    if became.is_empty() && may_go == MayGo::No {
         let cause = BackError::Pieces(0);
         return Err(InsertError::SplitBack { face, cause });
     }
@@ -431,7 +510,12 @@ fn drawn_back(
         let Some(next) = imprinted else { continue };
         of_body = carried(&of_body, None, &next.changes, &next.body);
         of_body.extend(next.report.warnings);
-        changes = changes.then(next.changes, &next.body, |o| o);
+        changes = changes.then_by(
+            next.changes,
+            &next.body,
+            |o| o,
+            |n| spend_units(budget, cx.stop, n as u64),
+        )?;
         body = next.body;
     }
     let mut report = reported(&body, budget.used());
@@ -501,7 +585,7 @@ impl scx_brep::Located for BackError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Imprint(c0) => c0.loci(),
-            Self::Pieces(..) => Vec::new(),
+            Self::Pieces(..) | Self::NotOne => Vec::new(),
         }
     }
 }

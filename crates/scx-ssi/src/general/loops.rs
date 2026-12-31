@@ -403,6 +403,9 @@ impl Proved {
 #[derive(Clone, Debug)]
 struct Alone {
     end: TouchEnd,
+    /// Where the crossing stands on either surface: at its own parameters, and at the other end of a
+    /// surface that closes there and records no period ([`touch_end::places`]).
+    places: [Vec<Point2>; 2],
     /// The widest ball it answers for (row PF7767): the reach of a node's bound
     /// ([`march::node_reach`]), where a seed is not told from the node, but at most an eighth of the
     /// smaller piece (in a strip narrower than the reach both ends of an arm lie within it), and never
@@ -412,7 +415,8 @@ struct Alone {
     reach: f64,
     /// The largest ball proved so far about each place the crossing has in uv, and the uv boxes on
     /// the two surfaces it is proved over. A crossing on a periodic side's seam has a place at
-    /// both ends of a window one period long, and a part at either is held only by its own.
+    /// both ends of a window one period long, as has one where a surface with no period closes, and a
+    /// part at either is held only by its own.
     balls: Vec<([Point2; 2], f64, [Extent2d; 2])>,
     /// Each place's own ball, of [`Self::reach`], asked for once: its uv boxes where it is
     /// proved.
@@ -430,10 +434,16 @@ impl Alone {
 
     /// The crossing's parameters nearest the pieces of `p`.
     fn place(&self, p: &PiecePair, [sa, sb]: [&Surface; 2]) -> [Point2; 2] {
-        [
-            touch_end::nearest(sa, &p.a.uv, self.end.uv[0]),
-            touch_end::nearest(sb, &p.b.uv, self.end.uv[1]),
-        ]
+        let [pa, pb] = &self.places;
+        let [ua, ub] = self.end.uv;
+        let nearest = |s: &Surface, piece: &Extent2d, places: &[Point2], own: Point2| {
+            let off = |q: &Point2| (*q - piece.mid()).length();
+            (places.iter())
+                .map(|&q| touch_end::nearest(s, piece, q))
+                .min_by(|q, r| off(q).total_cmp(&off(r)))
+                .unwrap_or(own)
+        };
+        [nearest(sa, &p.a.uv, pa, ua), nearest(sb, &p.b.uv, pb, ub)]
     }
 
     /// The largest ball proved about the crossing's place `uv`.
@@ -1107,7 +1117,7 @@ impl<'s> Survey<'s> {
     ) -> Result<Vec<Plan>, SsiError> {
         // A caller's budget below the survey's own limit is the limit, so running out there is
         // the caller's.
-        let mut own = Budget::new(left.min(budget.remaining()));
+        let mut own = budget.part(left.min(budget.remaining()));
         let mut stands: Vec<Alone> = Vec::new();
         let capped = own.limit() == left;
         let mut out = Vec::new();
@@ -1237,8 +1247,17 @@ impl<'s> Survey<'s> {
         let (_, cap) = march::node_reach(tol, end.point.max_dimension());
         let part = 0.125 * p.a.bbox.max_length().min(p.b.bbox.max_length());
         let own = march::NEAR * end.err.max(self.found.floor());
+        let places = [0, 1].map(|k: usize| {
+            let [ua, ub] = end.uv;
+            let uv = if k == 0 { ua } else { ub };
+            match (self.surfaces.get(k), self.found.extent(k)) {
+                (Some(s), Some(e)) => touch_end::places(s, e, uv, self.found.floor()),
+                _ => vec![uv],
+            }
+        });
         Alone {
             end: *end,
+            places,
             reach: cap.min(part).max(own),
             balls: Vec::new(),
             own: Vec::new(),
@@ -5006,6 +5025,72 @@ mod tests {
             // beside the crossing and off it, well within its reach: halved to it, not planned
             let beside = over(&survey, [0.2 * r, 4.0 * r], [-0.5 * r, 0.5 * r]);
             assert!(t.about(&beside, survey.surfaces, res), "{from}");
+        }
+    }
+
+    /// A crossing at the seam of a net that closes round and records no period stands at both ends of
+    /// the net, and answers for the parts at either by that end's own ball: the inner equator of the
+    /// torus `R 7, r 2` against its tangent plane there, the net's seam through the touch, the crossing
+    /// found at one end and the part at the other. No part there was held before, so the last ones were
+    /// passed over with no proof and the pair refused (#1085). With the seam elsewhere it stands once.
+    #[test]
+    fn a_crossing_at_the_seam_of_a_net_with_no_period_answers_at_both_its_ends() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_surface::{Plane, Torus};
+
+        let mm = Length::from_mm;
+        let axes = |x, z| Frame::new(Point3::ORIGIN, z, x).unwrap();
+        let [x, y, z] =
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|[a, b, c]| Vec3::new(a, b, c));
+        let torus = Torus::new(axes(x, z), mm(7.0), mm(2.0), Sense::Forward).unwrap();
+        let touch = Point3::new(5.0, 0.0, 0.0);
+        let plane = Surface::Plane(Plane::new(Frame::new(touch, x, y).unwrap()));
+        let ground = Extent2d::from_bounds(-20.0, -20.0, 20.0, 20.0).unwrap();
+        let acc = Accuracy::new(mm(1e-9)).unwrap();
+        let res = Resolution::new(mm(1e-9)).unwrap();
+        for (from, ends) in [(0.0, vec![0.0, 1.0]), (-0.3, vec![0.0])] {
+            let whole = Extent2d::from_bounds(from, -0.5, from + 1.0, -0.25).unwrap();
+            let net = Surface::from(Surface::Torus(torus).to_nurbs(&whole).unwrap());
+            assert_eq!(
+                [net.domain().u.period(), net.domain().v.period()],
+                [None; 2]
+            );
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let survey = Survey::new(
+                &net,
+                &whole,
+                &plane,
+                &ground,
+                [acc, acc],
+                res,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            let foot = plane.invert(touch, None, None, &mut budget, &stop).unwrap();
+            for &found in &ends {
+                let end = TouchEnd {
+                    point: touch,
+                    uv: [Point2::new(found, -0.5), foot.into_foot().at],
+                    ..origin()
+                };
+                let near = |u: f64| {
+                    let r = 1e-7;
+                    let (lo, hi) = ((u - r).max(whole.x_min()), (u + r).min(whole.x_max()));
+                    let a = Extent2d::from_bounds(lo, -0.5, hi, -0.5 + r).unwrap();
+                    let b = end.uv[1];
+                    let b = Extent2d::from_bounds(b.x - r, b.y - r, b.x + r, b.y + r).unwrap();
+                    let pieces = (survey.found.piece_of_a(a), survey.found.piece_of_b(b));
+                    PiecePair::new(pieces.0.unwrap(), pieces.1.unwrap())
+                };
+                let mut t = survey.stand(&end, &near(found));
+                t.reach = 1e-4;
+                assert_eq!(t.places.each_ref().map(Vec::len), [ends.len(), 1], "{from}");
+                for &at in &ends {
+                    let held = t.holds(&near(at), survey.surfaces, 1e-9);
+                    assert!(held, "seam at {from}, found at {found}, part at {at}");
+                }
+            }
         }
     }
 

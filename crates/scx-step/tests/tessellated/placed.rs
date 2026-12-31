@@ -4,7 +4,7 @@
 use scx_brep::Document;
 use scx_num::budget::Stop;
 use scx_num::vector3d::Point3;
-use scx_step::{ImportWarning, ReadOptions};
+use scx_step::{ImportWarning, Occurrence, ReadOptions};
 
 use crate::fixture::*;
 
@@ -99,6 +99,40 @@ fn same_boxes(got: &[[[f64; 3]; 2]], want: &[[[f64; 3]; 2]]) {
     {
         near(*g, *w, 1e-9);
     }
+}
+
+/// A mesh has no body number. Each of its places has a way of its own: in a part used twice, and
+/// where the part's shape copies it twice by mapped items. One in no part has no place.
+#[test]
+fn each_placement_of_a_mesh_has_a_way_of_its_own() {
+    let copied = "SHAPE_REPRESENTATION('',(#92,#81,#82),#2);\
+                  #80=TESSELLATED_SHAPE_REPRESENTATION('',(#10,#92),#2);\
+                  #83=REPRESENTATION_MAP(#92,#80);\
+                  #81=MAPPED_ITEM('',#83,#92);#82=MAPPED_ITEM('',#83,#494)";
+    for (shape, copies) in [
+        (LISTS_THE_BOX, &[&[][..]][..]),
+        (copied, &[&[81][..], &[82]]),
+    ] {
+        let got = read(&format!("{}{}", pair(MM, shape), box_of_faces(|_| [0.; 3])));
+        let tree = &got.read.products;
+        let mut ways: Vec<Occurrence> = (tree.placements_of_mesh(10))
+            .map(|p| tree.mesh_occurrence(p).unwrap())
+            .collect();
+        ways.sort();
+        let of = |by: u64| {
+            copies.iter().map(move |mapped| Occurrence {
+                root: 400,
+                uses: vec![by],
+                mapped_by: mapped.to_vec(),
+            })
+        };
+        let want: Vec<_> = of(600).chain(of(610)).collect();
+        assert_eq!(ways, want);
+        assert_eq!(got.read.all_placements().count(), 0);
+    }
+    let got = read(&loose(MM, "#10", &box_of_faces(|_| [0.; 3])));
+    assert_eq!(got.meshes.len(), 1);
+    assert_eq!(got.read.products.placements_of_mesh(10).count(), 0);
 }
 
 #[test]

@@ -418,6 +418,7 @@ pub(crate) fn rebuild_tree(
         context,
         shells: Vec::new(),
         proved_to: crate::ProvedTo::default(),
+        source: std::sync::Arc::default(),
     };
     let stopped = || cx.stop.is_set();
     let mut met = Met::default();

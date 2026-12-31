@@ -451,18 +451,15 @@ fn a_periodic_drum_s_rim_round_is_the_analytic_drum_s_torus() {
     }
 }
 
-/// A side that does not close exactly (its last control row moved by one ulp) is not
-/// unrolled: the rail must cross its seam, which is refused by name before the march
-/// (research 80, `BL45e`).
-#[test]
-fn a_rim_round_on_a_nurbs_side_open_by_an_ulp_is_refused_at_its_seam() {
-    let (body, rim, side) = nurbs_drum(4.0);
+/// [`nurbs_drum`] of height `h`, one point of its side's last control row moved by `by(x)`.
+fn drum_open_by(h: f64, by: impl Fn(f64) -> f64) -> (Brep, EdgeId, FaceId) {
+    let (body, rim, side) = nurbs_drum(h);
     let Surface::Nurbs(n) = body.face(side).unwrap().surface().clone() else {
         panic!("not NURBS");
     };
     let mut pts = n.points().points().to_vec();
     let last = pts.len() - 1;
-    pts[last][0] = f64::from_bits(pts[last][0].to_bits() + 1);
+    pts[last][0] = by(pts[last][0]);
     let (rows, cols) = (n.points().nrows(), n.points().ncols());
     let open = NurbsSurface::new(
         n.knot_vector(ParamAxis::U).clone(),
@@ -471,13 +468,37 @@ fn a_rim_round_on_a_nurbs_side_open_by_an_ulp_is_refused_at_its_seam() {
         n.weights().cloned(),
     )
     .unwrap();
-    let mut draft = body.clone().into_draft();
+    let mut draft = body.into_draft();
     draft.face_mut(side).unwrap().surface = Surface::Nurbs(Arc::new(open));
     let body = draft
         .finish(&Document::default())
         .map_err(|u| u.cause)
         .unwrap()
         .0;
+    (body, rim, side)
+}
+
+/// Row `PF12844`: a side whose last control row is an ulp off its first closes to rounding, as
+/// every full turn stretched unevenly does, and its rim's round crosses the seam: the drum less
+/// the corner section `(1 - pi/4) r^2` turned at its centroid's radius (Pappus).
+#[test]
+fn a_rim_round_on_a_nurbs_side_open_by_an_ulp_crosses_its_seam() {
+    let (rr, h, r) = (5.0, 4.0, 1.0);
+    let (body, rim, _) = drum_open_by(h, |x| f64::from_bits(x.to_bits() + 1));
+    let got = run(&body, rim, r).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let area = (1.0 - FRAC_PI_4) * r * r;
+    let at = rr - r * (5.0 / 6.0 - FRAC_PI_4) / (1.0 - FRAC_PI_4);
+    close(vol(out), PI * rr * rr * h - 2.0 * PI * at * area, 1e-7);
+    assert_eq!(out.faces().len(), body.faces().len() + 1);
+}
+
+/// A side open by 1e-6 at its seam closes nowhere near rounding, so it is not unrolled: the rail
+/// must cross its seam, which is refused by name before the march (research 80, `BL45e`).
+#[test]
+fn a_rim_round_on_a_nurbs_side_open_by_more_than_rounding_is_refused_at_its_seam() {
+    let (body, rim, side) = drum_open_by(4.0, |x| x + 1e-6);
     let err = run(&body, rim, 1.0).unwrap_err();
     let InsertError::Plan(PlanError::Trace {
         cause: TraceError::AtSeam { edge, face },

@@ -29,7 +29,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope, Undecided, Why};
 use scx_make::loft::{
-    Loft, MatchedSection, Section, loft, loft_open, loft_piecewise, matched_sections,
+    Loft, LoftRules, MatchedSection, Section, loft, loft_open, loft_piecewise, matched_sections,
 };
 use scx_make::{Path, PathFrame, Piece, Shape, sweep};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
@@ -110,11 +110,13 @@ fn at(z: f64, segments: Vec<Segment>) -> Section {
 }
 
 fn lofted(sections: &[Section]) -> Brep {
-    run(|cx| loft(sections, &Loft::new(), cx)).unwrap().body
+    run(|cx| loft(sections, &Loft::new(LoftRules::as_saved()), cx))
+        .unwrap()
+        .body
 }
 
 fn matched(sections: &[Section]) -> Vec<MatchedSection> {
-    run(|cx| matched_sections(sections, &Loft::new(), &[], cx)).unwrap()
+    run(|cx| matched_sections(sections, &Loft::new(LoftRules::as_saved()), &[], cx)).unwrap()
 }
 
 /// The ends of `b`'s edges.
@@ -649,7 +651,9 @@ fn rectangle_to_circle(piecewise: bool) {
         ),
     ];
     let body = if piecewise {
-        run(|cx| loft_piecewise(&sections, cx)).unwrap().body
+        run(|cx| loft_piecewise(&sections, LoftRules::as_saved(), cx))
+            .unwrap()
+            .body
     } else {
         lofted(&sections)
     };

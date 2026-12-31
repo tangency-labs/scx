@@ -13,7 +13,7 @@ use core::f64::consts::PI;
 use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Span, extrude};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -73,7 +73,7 @@ impl Rounded {
         let ends = [self.section(about, 1.0, 0.0), self.section(about, f, z)];
         let made = loft(
             &ends,
-            &Loft::new(),
+            &Loft::new(LoftRules::as_saved()),
             &mut PlainCx::new().cx(&Document::default()),
         );
         let volume = z.abs() * self.area() * (1.0 + f + f * f) / 3.0;

@@ -51,6 +51,7 @@ use scx_brep::{
     TableFull, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{
     Basis, Cert, Claim, Debts, EdgeEnd, MAX_READS, Method, Owed, Reads, Recorded, SeveralDebts,
 };
@@ -142,6 +143,55 @@ pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, Read
     decode_written_by(bytes, doc, limits, WrittenBy::Unstated)
 }
 
+/// [`decode`] whose proofs and fits charge `budget` and end when `stop` is set: a record states
+/// surfaces that are proved, or built, again as they are read. Not yet within the budget nor ended
+/// by `stop`: path sweeps, canals, tapered walls, the check of a stored blend net
+/// ([`scx_surface::blend::BlendNet::from_parts`]) and the body's own finish. Reading the numbers
+/// themselves charges nothing and does not look at `stop`.
+///
+/// # Errors
+///
+/// As [`decode`], and of kind [`ErrorKind::Exhausted`] when the budget runs out and
+/// [`ErrorKind::Cancelled`] when `stop` is set.
+///
+/// [`ErrorKind::Exhausted`]: scx_num::error::ErrorKind::Exhausted
+/// [`ErrorKind::Cancelled`]: scx_num::error::ErrorKind::Cancelled
+pub fn decode_within(
+    bytes: &[u8],
+    doc: &Document,
+    limits: Limits,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Brep, ReadError> {
+    let mut r = Reader::new(bytes)
+        .into_model(doc.resolution())
+        .within(*budget, stop);
+    let body = take_body(&mut r, bytes.len(), *doc, limits);
+    *budget = *r.work().0;
+    body
+}
+
+/// [`read_text`] whose proofs and fits charge `budget` and end when `stop` is set, with the same
+/// left out as in [`decode_within`].
+///
+/// # Errors
+///
+/// As [`decode_within`].
+pub fn read_text_within(
+    text: &str,
+    doc: &Document,
+    limits: Limits,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Brep, ReadError> {
+    let mut r = TextReader::new(text)
+        .into_model(doc.resolution())
+        .within(*budget, stop);
+    let body = take_body(&mut r, text.len(), *doc, limits);
+    *budget = *r.work().0;
+    body
+}
+
 /// [`decode`] of a record the caller knows was written by `by` ([`WrittenBy`]).
 ///
 /// A false `by` can read another shape than the one written, silently: it must rest on what
@@ -158,7 +208,7 @@ pub fn decode_written_by(
     by: WrittenBy,
 ) -> Result<Brep, ReadError> {
     take_body(
-        Reader::new(bytes)
+        &mut Reader::new(bytes)
             .into_model(doc.resolution())
             .written_by(by),
         bytes.len(),
@@ -193,7 +243,7 @@ pub fn read_text_written_by(
     by: WrittenBy,
 ) -> Result<Brep, ReadError> {
     take_body(
-        TextReader::new(text)
+        &mut TextReader::new(text)
             .into_model(doc.resolution())
             .written_by(by),
         text.len(),
@@ -619,8 +669,8 @@ fn put_cert<S: Sink>(w: &mut S, c: &Cert) -> Result<(), WriteError> {
 type EdgeEntry = (EdgeGeom, Vec<Fin>);
 
 /// `end` is the input's length: where a refusal of the body as a whole is placed.
-fn take_body<R: Source>(
-    mut r: R,
+fn take_body<R: Source + Clone>(
+    r: &mut R,
     end: usize,
     doc: Document,
     limits: Limits,
@@ -702,9 +752,9 @@ fn take_body<R: Source>(
     }
     if version >= RUNS_SINCE {
         r.line();
-        take_crossing_runs(&mut r, &mut vertices)?;
+        take_crossing_runs(r, &mut vertices)?;
     }
-    r.finish()?;
+    r.clone().finish()?;
     // each note once: a repeat is a second spelling of the same body
     for (i, &(at, n)) in noted.iter().enumerate() {
         if noted.iter().take(i).any(|&(_, m)| m == n) {

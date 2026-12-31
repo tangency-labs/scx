@@ -10,7 +10,7 @@
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -61,9 +61,11 @@ fn a_mesh_of_a_lofted_parabola_lacks_what_its_chords_cut_off() {
         for levels in [vec![0.0, 3.0], vec![0.0, 1.0, 3.0]] {
             let what = format!("{levels:?}, {proofs:?}");
             let sections: Vec<Section> = levels.iter().map(|&z| section(z)).collect();
-            let body = with(proofs, |cx| loft(&sections, &Loft::new(), cx))
-                .unwrap()
-                .body;
+            let body = with(proofs, |cx| {
+                loft(&sections, &Loft::new(LoftRules::as_saved()), cx)
+            })
+            .unwrap()
+            .body;
             let found = with(proofs, |cx| {
                 scx_check::check(&body, cx, scx_check::Scope::Full)
             });

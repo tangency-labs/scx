@@ -433,7 +433,7 @@ fn first_held(
 /// # Errors
 ///
 /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
-fn flat_face(
+pub(crate) fn flat_face(
     f: Face<'_>,
     zone: f64,
     budget: &mut Budget,
@@ -1838,7 +1838,7 @@ fn step(
 }
 
 /// The part `k` of each distance of `asks`.
-fn share(asks: &[(FaceId, Length)], k: f64) -> Vec<(FaceId, Length)> {
+pub(crate) fn share(asks: &[(FaceId, Length)], k: f64) -> Vec<(FaceId, Length)> {
     let part = |&(f, d): &(FaceId, Length)| (f, Length::from_mm(d.mm() * k));
     asks.iter().map(part).collect()
 }
@@ -1956,7 +1956,7 @@ fn carried(
 /// otherwise, as the rest of the move cannot part them, or where a face stands on its plane that
 /// the step does not name as made of it. `kept` is the index of its changes; each face is charged,
 /// with all that came of it and all that it is made of.
-fn still(
+pub(crate) fn still(
     body: &Brep,
     made: &Done<Offset>,
     kept: &KeptIndex<FaceId>,

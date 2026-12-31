@@ -569,7 +569,8 @@ impl Rim<'_, '_> {
     /// `ask` with no more than [`RETURN_WORK`] of the budget: open past it.
     fn capped(&mut self, ask: impl FnOnce(&mut Self) -> Result<Edge, Halt>) -> Result<Edge, Halt> {
         let cap = RETURN_WORK.min(self.budget.remaining());
-        let whole = std::mem::replace(self.budget, Budget::new(cap));
+        let own = self.budget.part(cap);
+        let whole = std::mem::replace(self.budget, own);
         let got = ask(self);
         let spent = std::mem::replace(self.budget, whole).used();
         self.budget

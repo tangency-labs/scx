@@ -747,7 +747,8 @@ pub(crate) fn face_touch_of_vertex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<VertexTouch>, BooleanError> {
-    if c.tangent && !given.states_edges() {
+    // PF12791: where a ball and a wall cross in a circle, their seams do: no end's touch.
+    if c.by_section || (c.tangent && !given.states_edges()) {
         return Ok(None);
     }
     for side in Side::BOTH {
@@ -1218,7 +1219,7 @@ fn beside_one_wall(
 }
 
 /// The edges of `b` at the place `on` of it: the edge, or those that end at the vertex.
-fn edges_at(b: &Brep, on: On) -> impl Iterator<Item = scx_brep::Edge<'_>> {
+pub(crate) fn edges_at(b: &Brep, on: On) -> impl Iterator<Item = scx_brep::Edge<'_>> {
     let (edge, vertex) = match on {
         On::Edge { edge, .. } => (b.edge(edge), None),
         On::Vertex(u) => (None, b.vertex(u)),
@@ -2546,6 +2547,9 @@ fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>)
             // Each member was solved against one of the crossed faces (or edges) and stands
             // off its exact crossing by at most that solve's error, a vertex held on the edge
             // by the coordinates' rounding: two stand apart by at most the two largest.
+            // Projecting that spread back onto the normal of the most grazing face
+            // cancels the 1/sine amplification to first order. A piece merged on
+            // this allowance can stand about four coordinate roundings off that face.
             let mut e = closed_form_errors(ops, (side, edge), &at, &crossed, (far, origins));
             e.extend([coords, coords]);
             e.sort_by(|a, b| b.total_cmp(a));
@@ -3138,6 +3142,7 @@ fn joined(
         off_end: None,
         placed_by: None,
         closing: false,
+        by_section: false,
     })
 }
 
@@ -3536,6 +3541,7 @@ mod rim_touch_tests {
             off_end: None,
             placed_by: None,
             closing: false,
+            by_section: false,
         };
         let start = Member {
             on: On::Vertex(v),
@@ -3731,6 +3737,7 @@ mod rim_touch_tests {
             off_end: None,
             placed_by: None,
             closing: false,
+            by_section: false,
         };
         let mut contacts = vec![contact(crossing)];
         if held {
@@ -3953,6 +3960,7 @@ mod rim_touch_tests {
                     off_end: None,
                     placed_by: None,
                     closing: false,
+                    by_section: false,
                 }
             })
             .collect();

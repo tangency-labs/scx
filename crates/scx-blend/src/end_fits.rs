@@ -56,6 +56,9 @@
 //! and the end is not trimmed over it.
 
 mod given_up;
+mod used_up;
+
+pub(crate) use used_up::used_up;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Vertex, VertexId};
 use scx_curve::{Curve, CurveError, Inversion, Line};

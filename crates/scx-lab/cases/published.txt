@@ -77,3 +77,4 @@ thicken_crossed_ribs
 thicken_floor_with_rib
 twisted_bar
 leaning_bar
+narrow_neck_loft

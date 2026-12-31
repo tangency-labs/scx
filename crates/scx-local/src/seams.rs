@@ -6,7 +6,7 @@
 //! Before the faces are replaced, each face that keeps its surface, meets a replaced face
 //! along an edge and wraps about its axis has its seam turned clear of its own loops
 //! ([`Region::Loops`]): a loop the replacement moves across that seam then stays inside one
-//! period of the face. After the replacement the faces it kept turn back ([`turn_back`]).
+//! period of the face. After the replacement the faces it kept turn back ([`turn_back_past`]).
 //!
 //! Only those neighbours are asked: a face no replaced face meets keeps its loops, so its
 //! seam needs no room. A neighbour whose seam already sits clear pays the hull test alone.
@@ -20,10 +20,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::LocalError;
+use crate::replace::{ReplaceRefusal, Verdict};
 use scx_brep::op::{Cx, Done};
 use scx_brep::seam::{
     Hull, Region, SeamRoom, Turned, cut_frame, or_left, seam_frame, seam_room, seam_room_beside,
-    seam_room_clear_of, turn_back, turn_seam, turn_seam_fitting,
+    seam_room_clear_of, turn_back_past, turn_seam, turn_seam_fitting,
 };
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::{Curve, CurveError, enclosure_units};
@@ -219,14 +220,9 @@ fn wraps(face: Face<'_>) -> bool {
     ) {
         return false;
     }
-    let mut seen = Vec::new();
-    for u in face.record().loops.iter().flat_map(|l| l.uses.iter()) {
-        if seen.contains(&u.edge) {
-            return true;
-        }
-        seen.push(u.edge);
-    }
-    false
+    let mut seen = BTreeSet::new();
+    let mut uses = face.record().loops.iter().flat_map(|l| l.uses.iter());
+    uses.any(|u| !seen.insert(u.edge))
 }
 
 /// The faces outside `replaced` that share an edge with one in it and wrap.
@@ -1059,6 +1055,13 @@ fn over_box(
 
 /// `done`, the replacement on `cleared`'s body, with the faces it kept turned back to their
 /// input seams, and its changes composed with the turn's and the turn back's.
+///
+/// A hole that moved to where it only touches the input seam of its face stays a loop of its own,
+/// the seam running past it: joined to it at the touch, the seam would run along the hole's edge
+/// within the resolution on both sides.
+///
+/// Whether the joined loop crosses itself is read on the body with it, and the seams are put back
+/// again past such holes: [`Owed::ScxRetry`], recorded on a result made so.
 pub(crate) fn back<C>(cleared: Cleared, done: Done<C>, cx: &mut Cx<'_>) -> Done<C> {
     let Done {
         body,
@@ -1066,25 +1069,52 @@ pub(crate) fn back<C>(cleared: Cleared, done: Done<C>, cx: &mut Cx<'_>) -> Done<
         report,
     } = done;
     let changes = cleared.changes.then(changes, &body, |o| o);
-    let mut draft = body.edit();
-    // A face the writer refuses on its input surface keeps the turned seam, as does one
-    // whose moved loop now crosses its input seam. Owed::ScxRetry (PF1227, G10) where a
-    // refusal is read so: scx's own fallback (the pin turns seams back only in shell_seams):
-    // the turn back was refused and the body keeps the turned seams, which move no point.
-    match turn_back(&mut draft, &cleared.turned, cx.doc) {
-        Ok(b) if !b.back.is_empty() => {}
-        Ok(_) => return Done::new(body, changes, report),
-        Err(_) => {
+    let mut turned = cleared.turned;
+    let mut past: BTreeSet<FaceId> = BTreeSet::new();
+    loop {
+        let mut draft = body.edit();
+        // A face the writer refuses on its input surface keeps the turned seam, as does one
+        // whose moved loop now crosses its input seam. Owed::ScxRetry (PF1227, G10) where a
+        // refusal is read so: scx's own fallback (the pin turns seams back only in shell_seams):
+        // the turn back was refused and the body keeps the turned seams, which move no point.
+        let back = match turn_back_past(&mut draft, &turned, &past, cx.doc) {
+            Ok(b) if !b.back.is_empty() => b.back,
+            Ok(_) => return Done::new(body, changes, report),
+            Err(_) => {
+                cx.scratch.owe(Owed::ScxRetry, None);
+                return Done::new(body, changes, report);
+            }
+        };
+        let Ok((made, more)) = draft.finish(cx.doc) else {
             cx.scratch.owe(Owed::ScxRetry, None);
             return Done::new(body, changes, report);
+        };
+        // perf: the uv loops of a face whose seam was cut across a hole of it
+        let mut crossed: Vec<FaceId> = Vec::new();
+        for f in back {
+            let loops = |b: &Brep| b.face(f).map(|f| f.loops().len());
+            if loops(&made) >= loops(&body) {
+                continue;
+            }
+            match crate::replace::one_loop_verdict(&made, f, cx.stop) {
+                Ok(Some(Verdict::Refused(ReplaceRefusal::LoopCrossesItself { .. }))) => {
+                    crossed.push(f);
+                }
+                // (a stop: the loop is not read, and the body stands on its turned seams)
+                Err(e) if e.spent() => return Done::new(body, changes, report),
+                Ok(_) | Err(_) => {}
+            }
         }
-    }
-    if let Ok((made, more)) = draft.finish(cx.doc) {
-        let changes = changes.then(more, &made, |o| o);
-        Done::new(made, changes, report)
-    } else {
-        cx.scratch.owe(Owed::ScxRetry, None);
-        Done::new(body, changes, report)
+        if crossed.is_empty() {
+            if !past.is_empty() {
+                cx.scratch.owe(Owed::ScxRetry, None);
+            }
+            let changes = changes.then(more, &made, |o| o);
+            return Done::new(made, changes, report);
+        }
+        // each face past the touch once, then on its turned seam
+        turned.retain(|t| !(crossed.contains(&t.face()) && past.contains(&t.face())));
+        past.extend(crossed);
     }
 }
 

@@ -13,6 +13,9 @@ use scx_step::pmi::{
     RunoutReference, ToleranceModifier, ZoneDirection, ZoneWithDatum,
 };
 
+#[path = "unit_areas.rs"]
+mod unit_areas;
+
 /// The block of these tests with its top face.
 fn plain() -> (Brep, On) {
     let b = block([0.0; 3], [40.0, 30.0, 10.0]);

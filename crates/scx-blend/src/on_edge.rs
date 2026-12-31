@@ -2130,6 +2130,7 @@ pub(crate) fn roll(
                 .iter()
                 .filter(|(face, _)| rounds.contains(face))
                 .map(|(face, _)| MadeFace {
+                    wedge: None,
                     face: *face,
                     edge: t.edge,
                     chain: *chain,

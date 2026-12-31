@@ -57,6 +57,7 @@ use scx_surface::net_turns_back;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Flat, Grid, finish_solid};
 use super::nurbs;
+use super::rules::LoftRules;
 use super::section::{
     Holds, Matched, Section, area_centroid, matched, middle, piece_sources, pieces_in,
 };
@@ -205,7 +206,13 @@ fn planned(
         owed,
         warnings,
         ..
-    } = matched(sections, Holds::default(), res, budget, cx.stop)?;
+    } = matched(
+        sections,
+        Holds::by(LoftRules::as_saved()),
+        res,
+        budget,
+        cx.stop,
+    )?;
     let bad = || LoftError::Defect(LoftDefect::Matching);
     let ([pa, pb], [sa, sb]) = (
         [

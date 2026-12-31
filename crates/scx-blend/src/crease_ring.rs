@@ -697,6 +697,7 @@ pub(crate) fn ring(
         cx.place(pending, scx_brep::Entity::Face(round));
     }
     let made = vec![crate::MadeFace {
+        wedge: None,
         face: round,
         edge,
         chain: 0,

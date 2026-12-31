@@ -7,7 +7,7 @@
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use scx_brep::Brep;
-use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, loft, loft_centerline};
+use scx_make::loft::{Loft, LoftError, LoftRefusal, LoftRules, Section, loft, loft_centerline};
 use scx_make::{MakeError, Path, Piece};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -94,7 +94,7 @@ fn circles_on_one_plane_joined_by_a_half_circle_make_half_a_torus() {
         Section::new(standing(p3(R, 0.0, 0.0), v3(1.0, 0.0, 0.0)), circle(5.0)),
         Section::new(standing(p3(-R, 0.0, 0.0), v3(1.0, 0.0, 0.0)), circle(5.0)),
     ];
-    assert!(run(|cx| loft(&s, &Loft::new(), cx)).is_err());
+    assert!(run(|cx| loft(&s, &Loft::new(LoftRules::as_saved()), cx)).is_err());
     let b = along(&s, &bend(PI)).unwrap();
     clean(&b);
     let want = 500.0 * PI * PI;
@@ -126,7 +126,11 @@ fn a_straight_centerline_leaves_the_plain_loft() {
     let v = volume(&b);
     let cone = PI * 40.0 * 175.0 / 3.0;
     assert!(close(v, cone, 1e-3), "volume {v} vs {cone}");
-    let p = volume(&run(|cx| loft(&s, &Loft::new(), cx)).unwrap().body);
+    let p = volume(
+        &run(|cx| loft(&s, &Loft::new(LoftRules::as_saved()), cx))
+            .unwrap()
+            .body,
+    );
     assert!(close(v, p, 1e-6), "{v} vs the plain loft's {p}");
 }
 

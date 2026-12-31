@@ -13,41 +13,41 @@ autotests = false
 
 [dependencies]
 # Newton and Krawczyk's test on the crossing with a NURBS face across (BL7n).
-scx-algo = { path = "../scx-algo", version = "=0.8.0" }
+scx-algo = { path = "../scx-algo", version = "=0.10.0" }
 # The panels of a full round's wall gathered by the splits between them (row PF11606), and the sets
 # of edges built together, where two picks are opposite each other at a corner (PF11575);
 # union-find over asked edges (PF11986).
-scx-base = { path = "../scx-base", version = "=0.8.0" }
-scx-brep = { path = "../scx-brep", version = "=0.8.0" }
+scx-base = { path = "../scx-base", version = "=0.10.0" }
+scx-brep = { path = "../scx-brep", version = "=0.10.0" }
 # The carry-on route: points on faces, the piece holding a point, a wall's straying (the pin's
 # `blend_running_out`).
-scx-bodyq = { path = "../scx-bodyq", version = "=0.8.0" }
-scx-curve = { path = "../scx-curve", version = "=0.8.0" }
+scx-bodyq = { path = "../scx-bodyq", version = "=0.10.0" }
+scx-curve = { path = "../scx-curve", version = "=0.10.0" }
 # The Setback's fill: the n-sided patch made tangent to its neighbours (BL14b).
-scx-make = { path = "../scx-make", version = "=0.8.0" }
+scx-make = { path = "../scx-make", version = "=0.10.0" }
 # The threaded rim's chamfer: the material within its cone, measured (row PF2588).
-scx-mass = { path = "../scx-mass", version = "=0.8.0" }
-scx-num = { path = "../scx-num", version = "=0.8.0" }
+scx-mass = { path = "../scx-mass", version = "=0.10.0" }
+scx-num = { path = "../scx-num", version = "=0.10.0" }
 # The one-sided evaluation approach the support jets take.
-scx-nurbs = { path = "../scx-nurbs", version = "=0.8.0" }
+scx-nurbs = { path = "../scx-nurbs", version = "=0.10.0" }
 # The net's rows a rolling face's rails and sections are (BL8b).
-scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.8.0" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.10.0" }
 # The analytic kinds' implicit forms the intersector reads its crossings from (BL7a).
-scx-ssi = { path = "../scx-ssi", version = "=0.8.0" }
+scx-ssi = { path = "../scx-ssi", version = "=0.10.0" }
 # The blend definition, its stations and the certified rail spans (BL1-BL3, BL6).
-scx-surface = { path = "../scx-surface", version = "=0.8.0" }
+scx-surface = { path = "../scx-surface", version = "=0.10.0" }
 # The room check's certified crossing test of a blend's new faces (BL40).
-scx-check = { path = "../scx-check", version = "=0.8.0" }
+scx-check = { path = "../scx-check", version = "=0.10.0" }
 # The crease trim: NURBS faces proved planes put on their planes before its Booleans (BL16n).
-scx-local = { path = "../scx-local", version = "=0.8.0" }
+scx-local = { path = "../scx-local", version = "=0.10.0" }
 # The crease trim: each round's region taken away from the body (BL36c).
-scx-boolean = { path = "../scx-boolean", version = "=0.8.0" }
+scx-boolean = { path = "../scx-boolean", version = "=0.10.0" }
 # The crease trim's section, extruded along the edge (BL36c).
-scx-planar = { path = "../scx-planar", version = "=0.8.0" }
+scx-planar = { path = "../scx-planar", version = "=0.10.0" }
 # The crease sheet sewn into the body it trims (the pin's trim_sheet_into, step 6).
-scx-stitch = { path = "../scx-stitch", version = "=0.8.0" }
+scx-stitch = { path = "../scx-stitch", version = "=0.10.0" }
 # The curve-cusp heal of a round run on past an opening (the pin's heal_curve_cusps, PF5686).
-scx-repair = { path = "../scx-repair", version = "=0.8.0" }
+scx-repair = { path = "../scx-repair", version = "=0.10.0" }
 
 # The bodies the truth tests trace (layers.txt [testkit]).
 [dev-dependencies]

@@ -11,7 +11,7 @@
 //! instances in the same order finds the same first failure. [`Touched`] says which they
 //! are.
 
-mod geometry;
+pub(crate) mod geometry;
 
 pub(crate) use geometry::{
     along_collapsed, edge_short, ends_on_vertices, farthest_vertex, joint_off_pole, reach_over,

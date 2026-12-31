@@ -15,7 +15,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_boolean::BooleanOp;
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, Section, loft};
+use scx_make::loft::{Loft, LoftRules, Section, loft};
 use scx_make::{Path, PathFrame, Piece, Shape, Span, Turn, extrude, revolve, sweep};
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -422,9 +422,15 @@ fn a_drifting_wall_s_weld_is_lofted_from_end_to_end() {
         Section::new(frame, lines(&closed))
     };
     let lofted = |a: &[P], b: &[P]| {
-        run(|cx| loft(&[at(0.0, a), at(LONG, b)], &Loft::new(), cx))
-            .unwrap()
-            .body
+        run(|cx| {
+            loft(
+                &[at(0.0, a), at(LONG, b)],
+                &Loft::new(LoftRules::as_saved()),
+                cx,
+            )
+        })
+        .unwrap()
+        .body
     };
     let weld = |s: f64| {
         [
@@ -737,7 +743,9 @@ fn a_fillet_tapers_in_along_an_arc() {
         .map(|i| f64::from(i) / 9.0)
         .map(|u| Section::new(at(over * u), lines(&legs(floor + (1.0 - floor) * u))))
         .collect();
-    let end = run(|cx| loft(&sections, &Loft::new(), cx)).unwrap().body;
+    let end = run(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx))
+        .unwrap()
+        .body;
     let arc = [Piece::Arc {
         centre: Point3::ORIGIN,
         axis: Vec3::Z.normalized().unwrap(),

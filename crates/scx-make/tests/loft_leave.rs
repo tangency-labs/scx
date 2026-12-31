@@ -25,9 +25,9 @@ use scx_brep::{Brep, Document, EdgeShape, Entity, RegionId};
 use scx_curve::{Curve, Line};
 use scx_make::loft::{
     End, EndFrame, Guides, LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave, LeaveRule, Leaves, Loft,
-    LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftSheet, RailNode, Section, SectionPoint, Spiral,
-    Swell, Wire, WireAt, loft, loft_end_frames, loft_guided, loft_rails, loft_sheet,
-    loft_sheet_end_frames, loft_spirals, loft_to_point, loft_uncapped,
+    LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, LoftSheet, RailNode, Section,
+    SectionPoint, Spiral, Swell, Wire, WireAt, loft, loft_end_frames, loft_guided, loft_rails,
+    loft_sheet, loft_sheet_end_frames, loft_spirals, loft_to_point, loft_uncapped,
 };
 use scx_make::{Made, MakeError, PatchSide, RailFit};
 use scx_mass::{RelAccuracy, area, volume};
@@ -79,14 +79,15 @@ fn leave(degrees: f64, strength: f64) -> Leave {
 }
 
 fn leaving(sections: &[Section], ends: [Leave; 2]) -> Result<Made<LoftFaces>, MakeError> {
-    let how = Loft::new().with_ends(LoftEnd::Leave(ends[0]), LoftEnd::Leave(ends[1]));
+    let how = Loft::new(LoftRules::as_saved())
+        .with_ends(LoftEnd::Leave(ends[0]), LoftEnd::Leave(ends[1]));
     loft(sections, &how, &mut PlainCx::new().cx(&Document::default()))
 }
 
 fn free(sections: &[Section]) -> Brep {
     loft(
         sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &mut PlainCx::new().cx(&Document::default()),
     )
     .unwrap()
@@ -316,7 +317,7 @@ fn leaves_out_of_range_are_refused_by_end() {
     }
     leaving(&rings, [leave(10.0, 1.0), Leave::default()]).unwrap();
     let doc = Document::default();
-    let squared = Loft::new().with_ends(
+    let squared = Loft::new(LoftRules::as_saved()).with_ends(
         LoftEnd::Square {
             weight: 1.0,
             order: 1,
@@ -327,7 +328,7 @@ fn leaves_out_of_range_are_refused_by_end() {
         refusal(loft(&rings, &squared, &mut PlainCx::new().cx(&doc))),
         LoftRefusal::LeaveBesideSquare
     );
-    let beside = Loft::new().with_ends(
+    let beside = Loft::new(LoftRules::as_saved()).with_ends(
         LoftEnd::Square {
             weight: 1.0,
             order: 1,
@@ -429,7 +430,8 @@ fn only_a_plain_loft_takes_a_leave() {
     let tol = Accuracy::new(Length::from_mm(1e-3)).unwrap();
     let doc = Document::default();
     for ends in [[leave(10.0, 1.0), Leave::default()], [Leave::default(); 2]] {
-        let how = Loft::new().with_ends(LoftEnd::Leave(ends[0]), LoftEnd::Leave(ends[1]));
+        let how = Loft::new(LoftRules::as_saved())
+            .with_ends(LoftEnd::Leave(ends[0]), LoftEnd::Leave(ends[1]));
         let plain = ends == [Leave::default(); 2];
         let results = [
             loft_rails(
@@ -619,7 +621,7 @@ fn squares_on_turned_planes_join_as_the_pins_match_and_skin_join_them() {
             (Vec::new(), plain, plain_vol),
             (vec![vec![start; 2]], through, through_vol),
         ] {
-            let base = Loft::new().with_connectors(connectors.clone());
+            let base = Loft::new(LoftRules::as_saved()).with_connectors(connectors.clone());
             for how in [base.clone()]
                 .into_iter()
                 .chain(held.map(|e| base.clone().with_ends(e, e)))
@@ -838,7 +840,9 @@ fn a_leave_turning_a_near_cusp_corner_along_its_side_is_refused() {
 fn walls_that_cross_at_a_sharp_corner_of_bent_sides_are_refused() {
     let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
     let lofts = |sag: f64, first: Leave| {
-        let how = |a: Leave, b: Leave| Loft::new().with_ends(LoftEnd::Leave(a), LoftEnd::Leave(b));
+        let how = |a: Leave, b: Leave| {
+            Loft::new(LoftRules::as_saved()).with_ends(LoftEnd::Leave(a), LoftEnd::Leave(b))
+        };
         [
             (
                 [concave_square(0.0, sag), circle(20.0, 5.0)],
@@ -1021,7 +1025,8 @@ fn a_limited_swell_keeps_a_sharp_cornered_loft_near_its_sections() {
     ];
     for (k, (first, r, within, volume, reach, drawn)) in cases.into_iter().enumerate() {
         let sections = [first, circle(20.0, r)];
-        let how = Loft::new().with_ends(LoftEnd::Leave(ends[0]), LoftEnd::Leave(ends[1]));
+        let how = Loft::new(LoftRules::as_saved())
+            .with_ends(LoftEnd::Leave(ends[0]), LoftEnd::Leave(ends[1]));
         for how in [how.clone(), how.with_limited_swell()] {
             let what = format!("case {k} {:?}", how.swell);
             let doc = Document::default();
@@ -1065,7 +1070,7 @@ fn a_limited_swell_is_refused_along_a_side_as_the_default_is() {
     let ends = [leave(15.0, 1.0), leave(30.0, 1.0)].map(LoftEnd::Leave);
     for sag in [4.13, 4.14, 4.142] {
         let sections = [concave_square(0.0, sag), circle(20.0, 5.0)];
-        let how = Loft::new().with_ends(ends[0], ends[1]);
+        let how = Loft::new(LoftRules::as_saved()).with_ends(ends[0], ends[1]);
         let [asked, limited] = [how.clone(), how.with_limited_swell()].map(|how| {
             let doc = Document::default();
             refusal(loft(&sections, &how, &mut PlainCx::new().cx(&doc)))
@@ -1080,7 +1085,7 @@ fn a_limited_swell_is_refused_along_a_side_as_the_default_is() {
 #[test]
 fn a_limited_swell_holds_for_the_walls_alone_and_asks_nothing_of_a_free_loft() {
     let sections = [rhombus(0.0, 10.0, 0.5), circle(20.0, 1.0)];
-    let limited = Loft::new().with_limited_swell();
+    let limited = Loft::new(LoftRules::as_saved()).with_limited_swell();
     let doc = Document::default();
     let free = loft(&sections, &limited, &mut PlainCx::new().cx(&doc)).unwrap();
     assert_eq!(free.faces.certificate.limited, None);
@@ -1111,7 +1116,7 @@ fn a_limited_swell_leaves_a_steep_square_as_it_is() {
     for degrees in [45.0, 60.0, 65.0, 75.0, 85.0] {
         let s = fmath::sin(f64::to_radians(degrees));
         let want = 1000.0 + 1000.0 * s / 3.0 + 4000.0 * s * s / 105.0;
-        let how = Loft::new().with_ends(
+        let how = Loft::new(LoftRules::as_saved()).with_ends(
             LoftEnd::Leave(leave(degrees, 1.0)),
             LoftEnd::Leave(leave(0.0, 1.0)),
         );
@@ -1320,7 +1325,8 @@ fn kept() -> Vec<Kept> {
 fn the_rule_of_before_gives_the_lofts_of_before() {
     let doc = Document::default();
     for (what, sections, [a, b], limited, volume, was) in kept() {
-        let mut how = Loft::new().with_ends(LoftEnd::Leave(a), LoftEnd::Leave(b));
+        let mut how =
+            Loft::new(LoftRules::as_saved()).with_ends(LoftEnd::Leave(a), LoftEnd::Leave(b));
         if limited {
             how = how.with_limited_swell();
         }
@@ -1370,7 +1376,8 @@ fn the_rules_differ_only_where_an_angle_is_asked() {
     let doc = Document::default();
     let both = |sections: &[Section], [a, b]: [Leave; 2]| {
         [LeaveRule::AlongEnd, LeaveRule::ControlPoints].map(|rule| {
-            let how = Loft::new().with_ends(LoftEnd::Leave(a), LoftEnd::Leave(b));
+            let how =
+                Loft::new(LoftRules::as_saved()).with_ends(LoftEnd::Leave(a), LoftEnd::Leave(b));
             loft(
                 sections,
                 &how.with_leave_rule(rule),
@@ -1450,7 +1457,12 @@ fn an_end_off_its_angle_says_so() {
         },
     ];
     let doc = Document::default();
-    let frames = loft_end_frames(&sections, &Loft::new(), feet, &mut PlainCx::new().cx(&doc));
+    let frames = loft_end_frames(
+        &sections,
+        &Loft::new(LoftRules::as_saved()),
+        feet,
+        &mut PlainCx::new().cx(&doc),
+    );
     let frames = frames.unwrap();
     let off = stands_off(&made.body, &frames[0], 20.0, false);
     assert!((by.rad() - off).abs() < 1e-7, "{by:?} {off}");
@@ -1500,9 +1512,10 @@ fn the_end_frames_are_the_free_lofts_and_the_wall_leaves_in_them_turned() {
     });
     let sections = [concave_square(0.0, 2.0), circle(20.0, 5.0)];
     let ends = [leave(15.0, 1.0), leave(30.0, 1.0)];
-    let asked = Loft::new().with_ends(LoftEnd::Leave(ends[0]), LoftEnd::Leave(ends[1]));
+    let asked = Loft::new(LoftRules::as_saved())
+        .with_ends(LoftEnd::Leave(ends[0]), LoftEnd::Leave(ends[1]));
     let frames = [
-        Loft::new(),
+        Loft::new(LoftRules::as_saved()),
         asked.clone(),
         asked.with_leave_rule(LeaveRule::ControlPoints),
     ]

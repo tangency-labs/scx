@@ -228,8 +228,7 @@ pub(super) fn beside_known(
     stop: &Stop,
 ) -> Result<super::Placed, InsertError> {
     let (t, at) = known;
-    stop.check()?;
-    let homing = crate::unroll::Homing::of(surface, budget)?;
+    let homing = crate::unroll::Homing::of(surface, budget, stop)?;
     if let UseGeom::Pcurve { curve: fit, .. } = &geom
         && let Some((m, lengths)) = crate::unroll::to_copy_of(&homing, fit.point(t), at)
         && let Some(moved) = scx_brep::pcurve::shifted(fit, m, lengths)

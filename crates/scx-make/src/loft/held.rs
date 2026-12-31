@@ -22,6 +22,18 @@
 //! ends the loft goes on turning up to its last section. Where no two neighbours are equal, or all
 //! are, there is nothing to hold and the one curve stays: round a bend it follows the bend more
 //! closely.
+//!
+//! So is a leg, a span that the one rail runs straight along beside one it turns in
+//! ([`rail_turns`](super::rail_turns)), though the loft grows along it: the sections where a bend begins and
+//! ends are close together, and one curve through them all would bow the leg beside them. Beside an equal
+//! span too the leg's way is the one at the section between them, as equal sections round a bend go the
+//! bend's way there. The loft comes into a corner straight along a leg, whatever it does on the other side.
+//!
+//! On the inside of a bend whose axis is close to the sections the points hardly go on. With the speed they have
+//! on the leg, or in a wider bend, beside it they would shoot past the next section and come back, and the loft
+//! pass through itself. So beside a leg or a bend no point goes through a section at more than [`STEEPEST`] times
+//! the speed it has on either side ([`Way::slowed`]): its way on a leg is a line at any speed. At the next section
+//! of that leg it has the leg's speed again, or one curve on through both would swing back and forth there.
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
@@ -41,15 +53,28 @@ const PLACED: f64 = 64.0 * f64::EPSILON;
 /// ([`rolled`](super::rolled)).
 pub(super) const LAID: f64 = 1024.0 * f64::EPSILON;
 
+/// How many times as fast as from a section to the next a point may leave it: a cubic whose slopes at its ends
+/// are no steeper than this times the slope from end to end does not turn back between them.
+const STEEPEST: f64 = 3.0;
+
+/// What a span asks of the loft; the one that asks for more has the way at a section between two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Hold {
+    Free,
+    /// Its two sections are equal.
+    Equal,
+    /// It is a leg.
+    Leg,
+}
+
 /// The plain loft across sections with equal neighbours (the [module](self)).
 pub(super) struct HeldSections {
     /// The derivatives of each section's control points in homogeneous space, as the loft comes in
     /// and as it leaves.
     slopes: Vec<[Across<3>; 2]>,
-    /// Of each span, whether it runs straight between two equal sections.
+    /// Of each span, whether it runs straight between two equal sections, or on a leg.
     straight: Vec<bool>,
-    /// Of each span, whether its two sections are equal.
-    equal: Vec<bool>,
+    holds: Vec<Hold>,
     /// The sections it turns a corner at, each with its share.
     corners: Vec<(usize, f64)>,
 }
@@ -62,16 +87,18 @@ type Row<'a> = (&'a [[f64; 3]], Option<&'a [f64]>);
 
 impl HeldSections {
     /// The loft through `sections` at `v` that turns at each of `corners` the share given with it
-    /// ([`skin_turned`](scx_nurbs_surface::skin::skin_turned)'s: 1 comes in and leaves straight);
-    /// `None` where no two neighbours are equal and only shifted, or all of them are.
+    /// ([`skin_turned`](scx_nurbs_surface::skin::skin_turned)'s: 1 comes in and leaves straight).
+    /// The spans `legs` run straight, between unequal sections too. `None` where there are none, and no two
+    /// neighbours are equal and only shifted or all of them are.
     pub(super) fn of(
         sections: &CompatibleCurves<3>,
         v: &[f64],
         corners: &[(usize, f64)],
+        legs: &[bool],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, LoftError> {
-        Self::within(sections, v, corners, PLACED, budget, stop)
+        Self::within(sections, v, corners, legs, PLACED, budget, stop)
     }
 
     /// [`HeldSections::of`] of sections whose equal ones are equal within `placed` of their coordinates.
@@ -80,29 +107,43 @@ impl HeldSections {
         sections: &CompatibleCurves<3>,
         v: &[f64],
         corners: &[(usize, f64)],
+        legs: &[bool],
         placed: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, LoftError> {
         let rows = rows(sections);
         let width = sections.knot_vector().point_count();
-        let mut equal = Vec::with_capacity(rows.len());
-        for w in rows.windows(2) {
+        let mut holds = Vec::with_capacity(rows.len());
+        for (span, w) in rows.windows(2).enumerate() {
             pay(width, budget, stop)?;
-            equal.push(matches!(w, [a, b] if only_shifted(a, b, placed)));
+            holds.push(if legs.get(span) == Some(&true) {
+                Hold::Leg
+            } else if matches!(w, [a, b] if only_shifted(a, b, placed)) {
+                Hold::Equal
+            } else {
+                Hold::Free
+            });
         }
-        if !equal.contains(&true) || equal.iter().all(|e| *e) {
+        let all = |hold: Hold| holds.iter().all(|h| *h == hold);
+        if all(Hold::Free) || all(Hold::Equal) {
             return Ok(None);
         }
-        let (ways, sides) = ways_through(&rows, v, &equal, corners, budget, stop)?;
+        let (ways, mut sides) = ways_through(&rows, v, &holds, corners, budget, stop)?;
+        let size = rows.iter().flat_map(|r| r.0).flatten();
+        let moved = placed * size.fold(0.0_f64, |m, x| m.max(x.abs()));
         let straight = ways
             .iter()
-            .zip(&equal)
+            .zip(&holds)
             .zip(sides.windows(2))
-            .map(|((way, &e), w)| {
-                e && matches!(w, [[_, a], [b, _]] if a.along(way) && b.along(way))
+            .map(|((way, &hold), w)| {
+                // (the ways of two legs through a section are one but for where its points are rounded to)
+                let moved = if hold == Hold::Leg { moved } else { 0.0 };
+                let along = |side: &Way| side.along(way, moved);
+                hold > Hold::Free && matches!(w, [[_, a], [b, _]] if along(a) && along(b))
             })
             .collect();
+        slowed(&mut sides, &ways, &holds, corners);
         Ok(Some(Self {
             slopes: sides
                 .iter()
@@ -110,7 +151,7 @@ impl HeldSections {
                 .map(|(sides, row)| sides.each_ref().map(|way| way.homogeneous(row)))
                 .collect(),
             straight,
-            equal,
+            holds,
             corners: corners.to_vec(),
         }))
     }
@@ -163,8 +204,9 @@ impl HeldSections {
             }
         };
         // How the skin comes into each wire and leaves it, where that is given.
-        let mut given: Vec<[Option<Across<3>>; 2]> = vec![[None, None]; rows.len()];
+        let mut given: Vec<[Option<Way>; 2]> = vec![[None, None]; rows.len()];
         let mut runs = vec![false; self.straight.len()];
+        let mut lines: Vec<(usize, usize, Way)> = Vec::new();
         for (span, _) in self.straight.iter().enumerate().filter(|(_, s)| **s) {
             let (a, b) = (wire(span), wire(span + 1));
             let (Some(from), Some(to), Some(&va), Some(&vb)) =
@@ -192,12 +234,12 @@ impl HeldSections {
             }
             for (k, side) in [(a, 1), (b, 0)] {
                 if corners.binary_search(&k).is_err()
-                    && let (Some(row), Some(sides)) = (rows.get(k), given.get_mut(k))
-                    && let Some(to) = sides.get_mut(side)
+                    && let Some(to) = given.get_mut(k).and_then(|sides| sides.get_mut(side))
                 {
-                    *to = Some(way.homogeneous(row));
+                    *to = Some(way.clone());
                 }
             }
+            lines.push((a, b, way));
         }
         if !runs.contains(&true) {
             return Ok(None);
@@ -217,33 +259,84 @@ impl HeldSections {
             let bad = LoftError::Defect(LoftDefect::Matching);
             let sections: Vec<Row<'_>> = at.iter().filter_map(|&k| rows.get(k).copied()).collect();
             let v: Vec<f64> = at.iter().filter_map(|&k| v.get(k).copied()).collect();
-            let (_, sides) = ways_through(&sections, &v, &self.equal, &self.corners, budget, stop)?;
+            let (ways, mut sides) =
+                ways_through(&sections, &v, &self.holds, &self.corners, budget, stop)?;
+            slowed(&mut sides, &ways, &self.holds, &self.corners);
             for (span, a, b) in bare {
                 let (Some([_, on]), Some([into, _])) = (sides.get(span), sides.get(span + 1))
                 else {
                     return Err(bad);
                 };
                 for (k, side, way) in [(a, 1, on), (b, 0, into)] {
-                    let (Some(row), Some(sides)) = (rows.get(k), given.get_mut(k)) else {
-                        return Err(bad);
-                    };
-                    if let Some(to) = sides.get_mut(side) {
-                        *to = Some(way.homogeneous(row));
+                    let to = given.get_mut(k).and_then(|sides| sides.get_mut(side));
+                    *to.ok_or(bad)? = Some(way.clone());
+                }
+            }
+        }
+        let round = self.holds.contains(&Hold::Leg);
+        // The way from wire `k` to the next: on a bend its first station or its last.
+        let beside = |k: usize| {
+            let (from, to) = (rows.get(k)?, rows.get(k + 1)?);
+            Some(Way::of(from, to, v.get(k + 1)? - v.get(k)?))
+        };
+        // How the loft goes through each wire but the corners where that is asked, and whether it is slowed there.
+        let mut through: Vec<Option<(Way, bool)>> = vec![None; rows.len()];
+        for (k, (([into, on], row), to)) in given.iter().zip(&rows).zip(&mut through).enumerate() {
+            let plain = k > 0 && k < last && corners.binary_search(&k).is_err();
+            if !plain || section_runs(&at, &runs, k) {
+                continue;
+            }
+            let bends = if round && at.binary_search(&k).is_ok() {
+                pay(row.0.len().saturating_mul(4), budget, stop)?;
+                [beside(k - 1), beside(k)]
+            } else {
+                [None, None]
+            };
+            // (between two bends it is free where they go on about as fast)
+            let way = into
+                .as_ref()
+                .or(on.as_ref())
+                .cloned()
+                .or_else(|| match &bends {
+                    [Some(a), Some(b)] if a.steeper(b) || b.steeper(a) => {
+                        Some(Way::through(a, b, shares(a, b)))
                     }
+                    _ => None,
+                });
+            *to = way.map(|way| {
+                let bends = || bends.iter().flatten();
+                let slow = bends().any(|bend| way.steeper(bend));
+                (bends().fold(way, |way, bend| way.slowed(bend)), slow)
+            });
+        }
+        // The wire of a leg next to one it is slowed at.
+        for (a, b, way) in lines {
+            for (k, next) in [(a, a + 1), (b, b.saturating_sub(1))] {
+                let slow = matches!(through.get(k), Some(Some((_, true))));
+                let plain = next > 0 && next < last && corners.binary_search(&next).is_err();
+                if slow
+                    && plain
+                    && let Some(to @ None) = through.get_mut(next)
+                {
+                    pay(way.points.len(), budget, stop)?;
+                    *to = Some((way.clone(), false));
                 }
             }
         }
         let mut joints: Vec<(usize, Joint<3>)> = Vec::new();
         let mut ends = [None, None];
-        for (k, [into, on]) in given.into_iter().enumerate() {
+        for (k, (([into, on], through), row)) in
+            given.into_iter().zip(through).zip(&rows).enumerate()
+        {
+            let across = |way: Option<Way>| way.map(|way| way.homogeneous(row));
             if k == 0 {
-                ends[0] = on;
+                ends[0] = across(on);
             } else if k == last {
-                ends[1] = into;
+                ends[1] = across(into);
             } else if corners.binary_search(&k).is_ok() {
-                joints.push((k, Joint::Corner([into, on])));
-            } else if !(section_runs(&at, &runs, k)) {
-                joints.extend(into.or(on).map(|way| (k, Joint::Tangent(way))));
+                joints.push((k, Joint::Corner([across(into), across(on)])));
+            } else if let Some((way, _)) = through {
+                joints.push((k, Joint::Tangent(way.homogeneous(row))));
             }
         }
         pay(wires.points().len(), budget, stop)?;
@@ -261,12 +354,12 @@ fn section_runs(at: &[usize], runs: &[bool], k: usize) -> bool {
 }
 
 /// The straight ways between the sections `rows` at `v`, and the ways the loft comes into and leaves each
-/// by, whose neighbours are `equal` or not and that turns the shares `corners` of a corner. The rows are
+/// by, whose spans ask for `holds` and that turns the shares `corners` of a corner. The rows are
 /// paid for twice.
 fn ways_through(
     rows: &[Row<'_>],
     v: &[f64],
-    equal: &[bool],
+    holds: &[Hold],
     corners: &[(usize, f64)],
     budget: &mut Budget,
     stop: &Stop,
@@ -281,9 +374,9 @@ fn ways_through(
     let bad = LoftError::Defect(LoftDefect::Matching);
     let inner = |k: usize| -> Result<Way, LoftError> {
         let (a, b) = (ways.get(k - 1).ok_or(bad)?, ways.get(k).ok_or(bad)?);
-        let part = match (equal.get(k - 1), equal.get(k)) {
-            (Some(true), Some(false)) => [1.0, 0.0],
-            (Some(false), Some(true)) => [0.0, 1.0],
+        let part = match (holds.get(k - 1), holds.get(k)) {
+            (Some(a), Some(b)) if a > b => [1.0, 0.0],
+            (Some(a), Some(b)) if a < b => [0.0, 1.0],
             _ => shares(a, b),
         };
         Ok(Way::through(a, b, part))
@@ -293,10 +386,15 @@ fn ways_through(
         let through = inner(k)?;
         let turned = corners.binary_search_by_key(&k, |&(c, _)| c).ok();
         Ok(match turned.and_then(|i| corners.get(i)) {
-            Some(&(_, s)) => [
-                through.toward(ways.get(k - 1).ok_or(bad)?, s),
-                through.toward(ways.get(k).ok_or(bad)?, s),
-            ],
+            Some(&(_, s)) => {
+                // (a leg is straight up to the corner)
+                let side = |span: usize| {
+                    let leg = holds.get(span) == Some(&Hold::Leg);
+                    let way = ways.get(span).ok_or(bad)?;
+                    Ok::<_, LoftError>(through.toward(way, if leg { 1.0 } else { s }))
+                };
+                [side(k - 1)?, side(k)?]
+            }
             None => [through.clone(), through],
         })
     };
@@ -318,6 +416,24 @@ fn ways_through(
         });
     }
     Ok((ways, out))
+}
+
+/// Slows the ways `sides` at the inner sections of a loft with legs, `ways` the straight ones beside them
+/// ([`Way::slowed`]). At a corner the two sides have a way each.
+fn slowed(sides: &mut [Sides], ways: &[Way], holds: &[Hold], corners: &[(usize, f64)]) {
+    if !holds.contains(&Hold::Leg) {
+        return;
+    }
+    let inner = (1..).zip(sides.iter_mut().skip(1)).zip(ways.windows(2));
+    for ((k, sides), beside) in inner {
+        if corners.binary_search_by_key(&k, |&(c, _)| c).is_err() {
+            for way in &mut *sides {
+                *way = beside
+                    .iter()
+                    .fold(way.clone(), |way, bend| way.slowed(bend));
+            }
+        }
+    }
 }
 
 /// The rows of `sections`.
@@ -423,10 +539,36 @@ impl Way {
         }
     }
 
-    /// Whether this way is `other`, to rounding.
-    fn along(&self, other: &Self) -> bool {
+    /// Whether a point of this way is more than [`STEEPEST`] times as fast as on `other`.
+    fn steeper(&self, other: &Self) -> bool {
+        let steeper = |(a, b): (&Vec3, &Vec3)| a.length() > STEEPEST * b.length();
+        self.points.iter().zip(&other.points).any(steeper)
+    }
+
+    /// This way with no point of it faster than [`STEEPEST`] times what it is on `bend`.
+    fn slowed(&self, bend: &Self) -> Self {
+        let slow = |(&way, on): (&Vec3, &Vec3)| {
+            let (fast, most) = (way.length(), STEEPEST * on.length());
+            if fast > most {
+                way * (most / fast)
+            } else {
+                way
+            }
+        };
+        Self {
+            width: self.width,
+            points: self.points.iter().zip(&bend.points).map(slow).collect(),
+            weights: self.weights.clone(),
+        }
+    }
+
+    /// Whether this way is `other`, to rounding, or leads no farther than `moved` from it over its span.
+    fn along(&self, other: &Self, moved: f64) -> bool {
         let size = other.points.iter().fold(0.0_f64, |m, d| m.max(d.length()));
-        let near = |(a, b): (&Vec3, &Vec3)| (*a - *b).length() <= 16.0 * f64::EPSILON * size;
+        let near = |(a, b): (&Vec3, &Vec3)| {
+            let apart = (*a - *b).length();
+            apart <= 16.0 * f64::EPSILON * size || apart * other.width <= moved
+        };
         self.points.iter().zip(&other.points).all(near)
     }
 
@@ -542,7 +684,7 @@ mod tests {
     fn held(rings: &[Ring], v: &[f64]) -> Option<Skinned<3>> {
         let s = sections(rings);
         let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
-        let held = HeldSections::of(&s, v, &[], budget, stop).unwrap()?;
+        let held = HeldSections::of(&s, v, &[], &[], budget, stop).unwrap()?;
         Some(held.plain(&s, v, budget, stop).unwrap())
     }
 
@@ -566,10 +708,10 @@ mod tests {
         let s = sections(&[at(0.0), at(63.0), square(0.7, [11.0, 0.0, 82.0])]);
         let v = [0.0, 0.75, 1.0];
         let free = (&mut Budget::unlimited(), &Stop::new());
-        let held = HeldSections::of(&s, &v, &[], free.0, free.1)
+        let held = HeldSections::of(&s, &v, &[], &[], free.0, free.1)
             .unwrap()
             .unwrap();
-        let find: &Ask = &|b, stop| Ok(HeldSections::of(&s, &v, &[], b, stop)?.is_some());
+        let find: &Ask = &|b, stop| Ok(HeldSections::of(&s, &v, &[], &[], b, stop)?.is_some());
         let plain: &Ask = &|b, stop| held.plain(&s, &v, b, stop).map(|_| true);
         let places = [(0, 0.0), (1, 0.0), (1, 1.0)];
         let skin: &Ask = &|b, stop| Ok(held.skin(&s, &v, &[], &places, 1e-5, b, stop)?.is_some());
@@ -597,6 +739,60 @@ mod tests {
             let mut ran = 0;
             let got = paid(5, &mut Budget::new(grant), &stop, || ran += 1);
             assert_eq!((got.is_ok(), ran), (runs == 1, runs), "{grant}");
+        }
+    }
+
+    // Squares 0, 10, 12 and 30 along z, the middle two 2 apart and half as large: held as legs the first and
+    // the last span are ruled, from square to square, and the way between them goes on from both. Nothing is
+    // held of the same squares with no leg, for no two neighbours are equal.
+    #[test]
+    fn a_leg_is_ruled_though_its_sections_differ() {
+        let rings = [(1.0, 0.0), (0.5, 10.0), (0.4, 12.0), (1.0, 30.0)];
+        let rings = rings.map(|(k, z)| square(k, [0.0, 0.0, z]));
+        let (s, v) = (sections(&rings), [0.0, 1.0 / 3.0, 0.4, 1.0]);
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        assert!(
+            HeldSections::of(&s, &v, &[], &[], budget, stop)
+                .unwrap()
+                .is_none()
+        );
+        let legs = [true, false, true];
+        let held = HeldSections::of(&s, &v, &[], &legs, budget, stop)
+            .unwrap()
+            .unwrap();
+        let loft = held.plain(&s, &v, budget, stop).unwrap();
+        for i in 0..=4 {
+            let t = f64::from(i) / 4.0;
+            let first = square(1.0 - 0.5 * t, [0.0, 0.0, 10.0 * t]);
+            assert!(off(&loft, v[1] * t, &first) < 1e-12, "{t}");
+            let last = square(0.4 + 0.6 * t, [0.0, 0.0, 12.0 + 18.0 * t]);
+            assert!(off(&loft, v[2] + (1.0 - v[2]) * t, &last) < 1e-12, "{t}");
+        }
+    }
+
+    // Beside two equal squares, that would go on straight themselves, the leg's way is the one at the square
+    // between them; and at a corner a leg goes straight up to it, by whatever share the rail turns there.
+    #[test]
+    fn a_leg_goes_before_equal_sections_and_up_to_a_corner() {
+        let rings = [(1.0, 0.0), (0.5, 10.0), (0.5, 20.0)].map(|(k, z)| square(k, [0.0, 0.0, z]));
+        let (s, v) = (sections(&rings), [0.0, 0.5, 1.0]);
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let half = square(0.75, [0.0, 0.0, 5.0]);
+        for (legs, corners, ruled) in [
+            (&[true, false][..], &[][..], true),
+            (&[true, false], &[(1, 0.3)], true),
+            (&[], &[], false),
+            (&[], &[(1, 0.3)], false),
+        ] {
+            let held = HeldSections::of(&s, &v, corners, legs, budget, stop)
+                .unwrap()
+                .unwrap();
+            let loft = held.plain(&s, &v, budget, stop).unwrap();
+            assert_eq!(
+                off(&loft, 0.25, &half) < 1e-12,
+                ruled,
+                "{legs:?}, {corners:?}"
+            );
         }
     }
 

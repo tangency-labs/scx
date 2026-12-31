@@ -285,3 +285,63 @@ fn a_stop_between_two_carried_rounds_ends_the_move() {
     assert_eq!(second.0.unwrap_err(), OffsetError::Stopped);
     assert!(first.1 < second.1 && second.1 < whole);
 }
+
+#[test]
+fn prepared_band_checks_the_current_sweep_and_fixed_ends() {
+    let b = free(perforated);
+    let pick = [top(&b, 1.)];
+    let drag = free(|cx| prepare(&b, &pick, cx)).unwrap();
+    let by = |d| Motion::Offset(Length::from_mm(d));
+    let first = free(|cx| drag.apply(by(0.5), cx)).unwrap();
+    let plan = drag.band.get().unwrap();
+    assert!(plan.at(&b, -1.).is_none());
+    assert!(plan.at(&b, -1.5).is_none());
+    for movement in [
+        by(-0.2),
+        Motion::Translate(Vec3::Z * 0.7),
+        by(-0.8),
+        by(0.5),
+    ] {
+        let fresh = free(|cx| prepare(&b, &pick, cx)).unwrap();
+        let apply = |p: &super::super::Prepared<'_>| {
+            asked(u64::MAX, (RIM, 0), |cx| p.apply(movement, cx).unwrap())
+        };
+        let (warm, work, phases) = apply(&drag);
+        let (cold, cost, seen) = apply(&fresh);
+        assert!(warm.body.same_content(&cold.body));
+        assert_eq!(warm.report, cold.report);
+        assert_eq!((work, phases), (cost, seen));
+    }
+    let (stopped, _, _) = asked(u64::MAX, (RIM, 1), |cx| drag.apply(by(0.5), cx));
+    assert!(matches!(stopped, Err(OffsetError::Stopped)));
+    let (short, _, _) = asked(1, (RIM, 0), |cx| drag.apply(by(0.5), cx));
+    assert!(matches!(short, Err(OffsetError::Exhausted)));
+    let again = free(|cx| drag.apply(by(0.5), cx)).unwrap();
+    assert!(first.body.same_content(&again.body));
+}
+
+#[test]
+fn a_prepared_band_cannot_sweep_through_another_lump() {
+    let b = free(|cx| {
+        let square = [[0., 0.], [4., 0.], [4., 4.], [0., 4.]];
+        let low = extruded(&Frame::WORLD, &square, &[], [0., 1.], cx);
+        let high = extruded(&Frame::WORLD, &square, &[], [2., 3.], cx);
+        scx_brep::compound(&[&low, &high], cx.doc).unwrap().0
+    });
+    let pick = [top(&b, 1.)];
+    let saved = super::PreparedBand::new();
+    let try_slide = |d: f64, cached| {
+        let movement = Request::Motion(Motion::Offset(Length::from_mm(d)));
+        free(|cx| super::slide_with(&b, &pick, movement, &[], cached, cx)).unwrap()
+    };
+    for d in [0.2, 1., 1.5, 3., 0.3] {
+        let warm = try_slide(d, Some(&saved));
+        let cold = try_slide(d, None);
+        assert_eq!(warm.is_some(), d < 1.);
+        assert_eq!(warm.is_some(), cold.is_some());
+        if let (Some(a), Some(b)) = (warm, cold) {
+            assert!(a.body.same_content(&b.body));
+            assert_eq!(a.report, b.report);
+        }
+    }
+}

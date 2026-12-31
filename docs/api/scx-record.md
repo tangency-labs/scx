@@ -5,16 +5,18 @@
 
 **Purpose:** solidcorex layer 6: the record format (research 63 §7), bytes and text, no files.
 
-**Layer:** 5 · **Path:** `scx_record` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 102 (102 with a doc comment)
+**Layer:** 5 · **Path:** `scx_record` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 107 (107 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
 | `scx_record::decode` | `fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | The body a binary record holds, finished in `doc`. |
+| `scx_record::decode_within` | `fn decode_within(bytes: &[u8], doc: &Document, limits: Limits, budget: &mut Budget, stop: &Stop) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | `decode` whose proofs and fits charge `budget` and end when `stop` is set: a record states surfaces that are proved, or built, again as they are read. |
 | `scx_record::decode_written_by` | `fn decode_written_by(bytes: &[u8], doc: &Document, limits: Limits, by: WrittenBy) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | `decode` of a record the caller knows was written by `by` (`WrittenBy`). |
 | `scx_record::encode` | `fn encode(body: &Brep) -> Result<Vec<u8>, WriteError>` | [body.rs](../../crates/scx-record/src/body.rs) | The body's binary record. |
 | `scx_record::read_text` | `fn read_text(text: &str, doc: &Document, limits: Limits) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | The body a text record holds, finished in `doc`; as from `decode`, its sides may be unchecked (`Brep::sides_hold` false). |
+| `scx_record::read_text_within` | `fn read_text_within(text: &str, doc: &Document, limits: Limits, budget: &mut Budget, stop: &Stop) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | `read_text` whose proofs and fits charge `budget` and end when `stop` is set, with the same left out as in `decode_within`. |
 | `scx_record::read_text_written_by` | `fn read_text_written_by(text: &str, doc: &Document, limits: Limits, by: WrittenBy) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | `read_text` of a record the caller knows was written by `by` (`WrittenBy`). |
 | `scx_record::write_text` | `fn write_text(body: &Brep) -> Result<String, WriteError>` | [body.rs](../../crates/scx-record/src/body.rs) | The body's text record: the binary record's fields, one word each. |
 
@@ -37,10 +39,12 @@
 | `scx_record::Reader` | `struct Reader<'a>` | [binary.rs](../../crates/scx-record/src/binary.rs) | Reads a record from its bytes. |
 | `Reader::new` | `const fn new(bytes: &'a [u8]) -> Self` | [binary.rs](../../crates/scx-record/src/binary.rs) | A reader at the start of `bytes`. |
 | `Reader::written_by` | `const fn written_by(mut self, by: WrittenBy) -> Self` | [binary.rs](../../crates/scx-record/src/binary.rs) | The same reader, of a record written by `by` (`WrittenBy`). |
+| `Reader::within` | `const fn within(mut self, budget: Budget, stop: &'a Stop) -> Self` | [binary.rs](../../crates/scx-record/src/binary.rs) | The same reader, whose proofs and fits work within `budget` and end when `stop` is set. |
 | `Reader::into_model` | `const fn into_model(mut self, resolution: Resolution) -> Self` | [binary.rs](../../crates/scx-record/src/binary.rs) | The same reader, reading into a model of `resolution` (`Source::resolution`). |
 | `scx_record::TextReader` | `struct TextReader<'a>` | [text.rs](../../crates/scx-record/src/text.rs) | Reads a record from its text. |
 | `TextReader::new` | `const fn new(text: &'a str) -> Self` | [text.rs](../../crates/scx-record/src/text.rs) | A reader at the start of `text`. |
 | `TextReader::written_by` | `const fn written_by(mut self, by: WrittenBy) -> Self` | [text.rs](../../crates/scx-record/src/text.rs) | The same reader, of a record written by `by` (`WrittenBy`). |
+| `TextReader::within` | `const fn within(mut self, budget: Budget, stop: &'a Stop) -> Self` | [text.rs](../../crates/scx-record/src/text.rs) | The same reader, whose proofs and fits work within `budget` and end when `stop` is set. |
 | `TextReader::into_model` | `const fn into_model(mut self, resolution: Resolution) -> Self` | [text.rs](../../crates/scx-record/src/text.rs) | The same reader, reading into a model of `resolution` (`Source::resolution`). |
 | `scx_record::TextWriter` | `struct TextWriter` | [text.rs](../../crates/scx-record/src/text.rs) | Writes a record's text. |
 | `TextWriter::new` | `const fn new() -> Self` | [text.rs](../../crates/scx-record/src/text.rs) | An empty writer. |
@@ -90,6 +94,7 @@
 | `Source::depth` | `fn depth(&mut self) -> &mut u32` | [wire.rs](../../crates/scx-record/src/wire.rs) | How many surfaces the next field lies inside, kept by `Surface`'s record alone; 0 in a new source. |
 | `Source::line` | `fn line(&mut self)` | [wire.rs](../../crates/scx-record/src/wire.rs) | The next field starts on a new line, as the writer's `Sink::line`. |
 | `Source::finish` | `fn finish(self) -> Result<(), ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | The record is over: refuse anything after it (`ReadCause::Trailing`). |
+| `Source::work` | `fn work(&mut self) -> (&mut Budget, &Stop)` | [wire.rs](../../crates/scx-record/src/wire.rs) | The budget and the stop flag a value proved or fitted again on reading works within. |
 | `Source::header` | `fn header(&mut self, magic: Magic) -> Result<u16, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a top-level record's header: `magic`, then the version, refused when it is 0 or newer than `FORMAT_VERSION`, or one of `UNKNOWN_VERSIONS`. Returns the version, for the record's `match`. |
 | `Source::bool` | `fn bool(&mut self) -> Result<bool, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a flag. |
 | `Source::unused_f64` | `fn unused_f64(&mut self, record: &'static str) -> Result<(), ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read an `f64` that says nothing: a field the value has no number for (one left out, or one its kind does not have), which the writer writes as `+0.0`. |
@@ -161,9 +166,11 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_record::Writer` | `Writer` | [binary.rs](../../crates/scx-record/src/binary.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
 | `scx_record::WrittenBy` | `WrittenBy` | [wire.rs](../../crates/scx-record/src/wire.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
 | `scx_record::decode` | `decode` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::decode_within` | `decode_within` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
 | `scx_record::decode_written_by` | `decode_written_by` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
 | `scx_record::encode` | `encode` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
 | `scx_record::read_text` | `read_text` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::read_text_within` | `read_text_within` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
 | `scx_record::read_text_written_by` | `read_text_written_by` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
 | `scx_record::write_text` | `write_text` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
 

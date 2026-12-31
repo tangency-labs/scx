@@ -93,9 +93,9 @@ use crate::points::Point;
 
 /// A section's end joined to a seam piece's end: the point `from` goes into `into`.
 #[derive(Debug, Clone, Copy)]
-struct Join {
-    from: usize,
-    into: usize,
+pub(crate) struct Join {
+    pub(crate) from: usize,
+    pub(crate) into: usize,
 }
 
 /// The index of `side`: 0 for `a`, 1 for `b`.
@@ -1438,10 +1438,10 @@ fn net_strip(
 }
 
 /// How many items of a walk are looked at between two looks at the stop.
-const BLOCK: usize = 64;
+pub(crate) const BLOCK: usize = 64;
 
 /// The price of looking at the item `i` of a walk: a unit of work, and a look at the stop once a block.
-fn pay(i: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+pub(crate) fn pay(i: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
     if i.is_multiple_of(BLOCK) {
         stop.check()?;
     }
@@ -1451,7 +1451,7 @@ fn pay(i: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
 
 /// Whether `found` holds for one of `items`, looked at in order up to the first: a unit of work each, paid
 /// before the look, and the stop looked at in blocks.
-fn looked<T>(
+pub(crate) fn looked<T>(
     items: impl IntoIterator<Item = T>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1754,7 +1754,7 @@ fn covered(ops: Operands<'_>, from: &Point, into: &Point) -> bool {
 
 /// [`covered`] under a caller's work limit: a unit for each pair of entities asked, and for each use of a
 /// face walked to tell whether it holds an edge or a vertex.
-fn covered_paid(
+pub(crate) fn covered_paid(
     ops: Operands<'_>,
     from: &Point,
     into: &Point,
@@ -2105,7 +2105,7 @@ fn left_over(
 /// Joins the points of `joins` (each `from` into its `into`), drops the sections `dropped` and the
 /// points `gone`, which nothing in `ff` ends at, and renumbers every index in `ff`; pieces both of
 /// whose ends join into one point go.
-fn apply(
+pub(crate) fn apply(
     points: &mut Vec<Point>,
     ff: &mut FaceFace,
     joins: &[Join],
@@ -2139,11 +2139,11 @@ fn apply(
         let j = into.get(&i).copied().unwrap_or(i);
         renumber.get(j).copied().flatten()
     };
-    let joined_pair = |a: usize, b: usize| {
-        joins
-            .iter()
-            .any(|j| (j.from == a && j.into == b) || (j.from == b && j.into == a))
-    };
+    let pairs: BTreeSet<[usize; 2]> = joins
+        .iter()
+        .map(|j| [j.from.min(j.into), j.from.max(j.into)])
+        .collect();
+    let joined_pair = |a: usize, b: usize| pairs.contains(&[a.min(b), a.max(b)]);
     let mut k = 0;
     ff.sections.retain(|_| {
         let keep = !dropped.contains(&k);
