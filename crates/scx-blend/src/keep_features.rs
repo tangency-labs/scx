@@ -731,7 +731,8 @@ enum Mouth {
 
 /// A cut in a concave round's band: one that runs on through the body (a hole whose faces, from
 /// its walls, reach the support again; PF2614) or a blind one, however its walls lean (PF7800).
-/// It goes on straight up from its mouth through the round's fill. The kept set is `R0 \ (C \ B)`,
+/// It goes on through the round's fill along its own walls where they run along one line ([`own_run`]), else
+/// straight up from its mouth. The kept set is `R0 \ (C \ B)`,
 /// `C` the footprint's prism through the cut's exit and past the fills of the rounds rolling
 /// on the support (no further, rows `PF5094`, `PF5607`): the round less its fill over the cut, the
 /// pin's sheet sectioned by the cut's walls (`keep_features_in_bands` takes every inner loop
@@ -1739,7 +1740,8 @@ fn carried_or_refused(f: &Feature) -> Result<(), InsertError> {
 ///
 /// The two mouths lie on the faces of one concave edge, so the one can lie in the other's prism
 /// only where the faces meet at less than a right angle, and never each in the other's: seen
-/// square to either face, a mouth on the other comes nearer the edge.
+/// square to either face, a mouth on the other comes nearer the edge. A mouth of a cut that goes on along its
+/// own walls ([`Through::slants`]) is opened so only where the other runs along the same line.
 ///
 /// Mouths may lie so in a row, each in the next one's prism, and the first need not lie in the last's:
 /// only a cut that keeps its own prism opens another, so every second one of such a row does.
@@ -1787,6 +1789,11 @@ fn open_into_others(
             };
             // a cut in a boss's top is no mouth on a face of the edge
             if mouth.base != f.support {
+                continue;
+            }
+            // one that runs on along its own walls leaves the prism of a cut that runs another way
+            let lines = [mouth, prism].map(|t| Vec3::from(t.frame.z()));
+            if mouth.slants && lines[0].cross(lines[1]).length() > HAIR {
                 continue;
             }
             if let Some(c) = mouth.crossing {
@@ -4084,6 +4091,10 @@ fn through(
 /// side of `normal`, so that it is the same cut whether the round or it is made first (scx issue 4036). `None`
 /// for any other: it goes straight up from its mouth (row `PF7800`).
 ///
+/// Walls off one line by less than [`HAIR`], as from a file with rounded coordinates, run along it too: the cut
+/// bends by that at its mouth, where straight up it would turn by all it leans. One that is upright but for a
+/// hair goes straight up.
+///
 /// perf: scx issue 4036: a certificate for each net at the mouth.
 ///
 /// # Errors
@@ -4112,14 +4123,24 @@ fn own_run(
     let run = [run_of(&near), ruled]
         .into_iter()
         .flatten()
-        .find(|&run| near.iter().all(|(_, s)| runs_along(s, run, tilt)));
+        .collect::<Vec<_>>();
+    let all = |run: Vec3, tilt: f64| near.iter().all(|(_, s)| runs_along(s, run, tilt));
+    let find = |tilt: f64| run.iter().copied().find(|&run| all(run, tilt));
+    let run = match find(tilt) {
+        None if all(normal, HAIR) => None,
+        run => run.or_else(|| find(HAIR)),
+    };
     Ok(run
         .filter(|run| run.dot(normal).abs() > zone)
         .map(|run| if run.dot(normal) < 0.0 { -run } else { run }))
 }
 
+/// The most that walls told to run along one line may lean from it, as a sine: half a thousandth of a millimetre
+/// over a fill of five ([`own_run`]).
+const HAIR: f64 = 1e-4;
+
 /// Two arcs that make up one circle, as [`seen_along`] leaves a whole ellipse, as that circle with its seam where
-/// the first begins: the cut's wall goes on as one face. Anything else as it is.
+/// the first begins: the cut's wall goes on as one face, also where it was two halves. Anything else as it is.
 fn whole_circle(segs: Vec<Segment>) -> Vec<Segment> {
     let [
         Segment::Arc {
@@ -8551,6 +8572,8 @@ fn kept_in_steps(
         let taken = op(since, &tool.body, &at, BooleanOp::Intersect, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         let mut near = None;
+        // the solids of it on a mouth, where there is more than one and the mouths are told
+        let mut at_mouth = None;
         if taken.body.regions().filter(|r| r.is_solid()).count() > 1 {
             let not_told = || {
                 refuse(f.support)(KeepError::SidesNotTold {
@@ -8577,6 +8600,7 @@ fn kept_in_steps(
             let mut held = reading(since, cx, |budget, cx| {
                 at_rim(body, &rim, &taken.body, f.support, budget, cx)
             })?;
+            at_mouth = (!held.unread).then(|| &held.joined | &held.unsure);
             held.joined.extend(
                 from_tool(&tool.changes, &gone)
                     .into_iter()
@@ -8591,16 +8615,9 @@ fn kept_in_steps(
                 near = Some(piece);
             }
         }
-        let step = op(
-            since,
-            &at,
-            near.as_ref().unwrap_or(&tool.body),
-            BooleanOp::Subtract,
-            cx,
-        )
-        .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         if f.through.as_ref().is_some_and(|t| t.slants) {
-            // a face of the part that shows where the fill was taken away stops the cut in the fill
+            // what is taken over a mouth ends at a face of the part, or with the prism: the cut meets the part
+            // before it is out of the fill. Not where the prism, run on behind the mouth, crosses another cut
             let own: BTreeSet<FaceId> = [f]
                 .into_iter()
                 .chain(opens.iter().map(|(g, _)| *g))
@@ -8611,14 +8628,24 @@ fn kept_in_steps(
                 .map(scx_brep::Face::id)
                 .filter(|g| !own.contains(g))
                 .collect();
-            let mut met = from_tool(&tool.changes, &others);
-            if near.is_some() {
-                met = (met.iter())
-                    .flat_map(|&g| taken.changes.faces.kept(g))
-                    .collect();
-            }
-            let stops = from_tool(&step.changes, &met);
-            if stops.iter().any(|&g| step.body.face(g).is_some()) {
+            let end = if sign > 0.0 { fill } else { -fill };
+            let zone = body.resolution().zone().mm();
+            let caps = column.faces().filter(|g| match g.surface() {
+                Surface::Plane(p) => {
+                    Vec3::from(p.frame().z()).cross(up).length() <= SQUARE
+                        && ((p.frame().origin() - o).dot(up) - end).abs() <= zone
+                }
+                _ => false,
+            });
+            let ends: Vec<FaceId> = caps
+                .flat_map(|g| tool.changes.faces.kept(g.id()))
+                .chain(from_tool(&tool.changes, &others))
+                .flat_map(|g| taken.changes.faces.kept(g))
+                .collect();
+            let over_mouth = |g: scx_brep::Face<'_>| {
+                (at_mouth.as_ref()).is_none_or(|at| solids(g).any(|r| at.contains(&r)))
+            };
+            if (ends.iter().filter_map(|&g| taken.body.face(g))).any(over_mouth) {
                 let edge = made.iter().find(|m| reaching(m, f.support));
                 return Err(refuse(f.support)(match edge {
                     Some(m) => KeepError::SealedCut {
@@ -8632,6 +8659,14 @@ fn kept_in_steps(
                 }));
             }
         }
+        let step = op(
+            since,
+            &at,
+            near.as_ref().unwrap_or(&tool.body),
+            BooleanOp::Subtract,
+            cx,
+        )
+        .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         // the cut's walls continued through the fill are new faces
         let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
         carry_made(&mut made, &mut shaped, &mapped, &step.body);

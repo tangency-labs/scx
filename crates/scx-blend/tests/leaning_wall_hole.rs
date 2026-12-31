@@ -15,8 +15,8 @@ use crate::sc::b3::{
     vol, with_cx,
 };
 
-/// The bar of issue 4036, 30 along y: a floor at z 10 for x > 15 and a wall from (15, 10) up to (15 - `lean`, 18), the
-/// solid behind it.
+/// The bar of issue 4036, 30 along y: a floor at z 10 for x < 15 and a wall from (15, 10) up to (15 - `lean`, 18), the
+/// solid at x > 15 behind it.
 fn bar(lean: f64) -> Brep {
     let at = frame(
         p3(0.0, 30.0, 0.0),
@@ -199,6 +199,104 @@ fn a_hole_that_meets_the_floor_in_the_round_is_refused_by_name() {
 /// What lies under the floor of [`bar`].
 fn bar_floor() -> Brep {
     crate::sc::b3::block([-5.0, -5.0, -5.0], [40.0, 40.0, 10.0])
+}
+
+/// A square hole whose roof is off by a hair at its far end, as from a file with rounded coordinates, runs along its
+/// walls too, 2 deep or 10 long: the round adds what it adds over the straight one, to what the roof is off by at
+/// the mouth, and never the 0.73 less of one that goes up square to the wall.
+#[test]
+fn walls_off_one_line_by_a_hair_still_run_along_it() {
+    let at = frame(p3(0.0, 16.0, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::X);
+    let tool = |from: f64, off: f64| {
+        let side = polygon(&[[from, 11.0], [25.0, 11.0], [25.0, 13.0 + off], [from, 13.0]]);
+        extrude_on(&at, side, vec![], 0.0, 2.0)
+    };
+    let first = cut(&foot(&bar(2.0), 5.0, true).unwrap(), &tool(5.0, 0.0));
+    let adds = vol(&first) - vol(&cut(&bar(2.0), &tool(5.0, 0.0)));
+    for from in [5.0, 12.5] {
+        for off in [0.0, 1e-9, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3] {
+            let what = format!("from {from}, off by {off}");
+            let part = cut(&bar(2.0), &tool(from, off));
+            let made = foot(&part, 5.0, true).unwrap_or_else(|e| panic!("{what}: {e}"));
+            full_clean(&made, &what);
+            let got = vol(&made) - vol(&part);
+            assert!(
+                (got - adds).abs() <= 1e-6 + 3.0 * off,
+                "{what}: adds {got}, not {adds}"
+            );
+        }
+    }
+}
+
+/// A small hole in the wall over a wide one in the floor, whose way up through the fill holds the small one's mouth:
+/// each keeps its own way, however the small one slopes.
+#[test]
+fn a_wall_hole_over_a_wide_floor_hole_keeps_its_own_way() {
+    let pin = |top: f64| {
+        let at = frame(p3(13.0, 15.0, 2.0), Vec3::Z, Vec3::X);
+        with_cx(|cx| scx_make::cylinder(&at, mm(1.5), mm(top - 2.0), cx))
+            .unwrap()
+            .body
+    };
+    let plain = bar(4.0);
+    // the floor's hole, and what its way up through the fill takes in front of the wall
+    let wide = |b: &Brep| cut(&cut(b, &cut(&pin(30.0), &plain)), &pin(10.5));
+    for slope in [0.3, 0.0, -0.1, -0.5] {
+        for (r, z) in [(0.4, 11.7), (0.4, 11.2), (0.3, 12.2)] {
+            // the mouth; the hole ends in the open over the floor's
+            let x = 15.0 - (z - 10.0) / 2.0;
+            let small = rod(
+                p3(x + 6.0, 15.0, z - 6.0 * slope),
+                p3(x - 0.9, 15.0, z + 0.9 * slope),
+                r,
+                0.0,
+            );
+            let what = format!("slope {slope}, r {r} at {z}");
+            let part = cut(&cut(&plain, &small), &pin(10.5));
+            let made = foot(&part, 5.0, true).unwrap_or_else(|e| panic!("{what}: {e}"));
+            full_clean(&made, &what);
+            let first = wide(&cut(&foot(&plain, 5.0, true).unwrap(), &small));
+            close(vol(&made), vol(&first), 1e-9, &what);
+        }
+    }
+}
+
+/// A hole that slopes down comes out of the round and ends there, though its line meets the round's thin foot again
+/// further on: the same as one drilled after the round that stops in the open. Where the two are one, it is
+/// refused by name.
+#[test]
+fn a_hole_ends_where_it_first_comes_out_of_the_round() {
+    for (lean, z, size, stop) in [
+        (2.0, 12.0, 2.0, 1.65),
+        (2.0, 13.0, 3.5, 1.65),
+        (2.0, 14.0, 5.0, 1.65),
+        (4.0, 14.0, 5.0, 2.9),
+    ] {
+        let x = 15.0 - (z - 10.0) * lean / 8.0;
+        let drill = |t: f64| {
+            rod(
+                p3(x + 6.0, 15.0, z + 3.6),
+                p3(x - t, 15.0, z - 0.6 * t),
+                0.8,
+                0.0,
+            )
+        };
+        let made = foot(&cut(&bar(lean), &drill(1.6)), size, true);
+        let what = format!("lean {lean}, z {z}, size {size}");
+        let made = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+        full_clean(&made, &what);
+        let whole = foot(&bar(lean), size, true).unwrap();
+        close(vol(&made), vol(&cut(&whole, &drill(stop))), 1e-9, &what);
+        // the line does meet the foot again, over the floor
+        let far = cut(&drill(13.0), &bar_floor());
+        assert!(vol(&made) - vol(&cut(&whole, &far)) > 1e-4, "{what}");
+    }
+    let drill = rod(p3(20.5, 15.0, 15.6), p3(12.9, 15.0, 11.04), 0.8, 0.0);
+    let low = cut(&bar(2.0), &drill);
+    let e = foot(&low, 5.0, true)
+        .map(|_| ())
+        .expect_err("one with the foot's");
+    assert_eq!(e.kind(), ErrorKind::Refused, "{e}");
 }
 
 /// A cut whose walls aren't straight goes up square to the wall, as before: a taper's volume on 0.9.0.
