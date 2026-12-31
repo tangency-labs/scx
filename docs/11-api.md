@@ -265,7 +265,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-field-mesh`](api/scx-field-mesh.md) | 2 | Conservative octree pruning followed by dual contouring at a common finest depth. | 69 |
 | [`scx-interchange`](api/scx-interchange.md) | 2 | Geometry services for interchange (IFC) source geometry: placements and profile sweeps (`geometry`, `extrusion`, `sweep`), geometry decoded from a file's numbers (`decode`), ear-clip triangulation (`triangulate`), planar faces recovered from source facets (`faces`, `boundary`) and the triangle mesh they share (`mesh`). | 127 |
 | [`scx-nurbs-surface`](api/scx-nurbs-surface.md) | 2 | solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`. | 635 |
-| [`scx-planar`](api/scx-planar.md) | 3 | solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`). | 648 |
+| [`scx-planar`](api/scx-planar.md) | 3 | solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`). | 649 |
 | [`scx-surface`](api/scx-surface.md) | 3 | solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4). | 1802 |
 | [`scx-brep`](api/scx-brep.md) | 4 | The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both. | 855 |
 | [`scx-drawing`](api/scx-drawing.md) | 4 | Drawing features (research 89): the 2-D geometry under a drawing's hatches, breaks and centre marks, on `scx-planar`'s validated regions. | 138 |
