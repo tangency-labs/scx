@@ -435,24 +435,16 @@ fn by_winding(
         }
         return Err(refused);
     }
-    if let Some((at, back)) = soup.gave_way(body, (&ins, &outs), tol, budget, cx.stop)? {
+    if let Some((at, back)) = soup.gave_way(body, (&ins, &outs), asks, tol, budget, cx.stop)? {
         reading.wrong(at);
-        let there = match back {
-            Src::Face(f) if asks.iter().all(|a| a.0 != f) => Some(f),
-            _ => None,
-        };
-        return Err(OffsetError::Unsupported(
-            OffsetUnsupported::TopologyChanges {
-                faces: asks.iter().map(|a| a.0).chain(there).collect(),
-                cause: None,
-            },
-        ));
+        return Err(topology_at(asks, back));
     }
     let mut slabs = Slabs::of(body, &ins, &soup.ways, asks, budget, cx.stop)?;
     if let Some(slabs) = &mut slabs {
         slabs.since.clone_from(&soup.since);
         slabs.roofs.clone_from(&soup.roofs);
         slabs.staged = upright;
+        slabs.gone.clone_from(&soup.gone);
     }
     let joined = !joins.is_empty() || !points.is_empty();
     let (mut built, settled) = assemble(
@@ -483,9 +475,25 @@ fn by_winding(
             })
             .collect();
     }
+    // After all that says more: a lump there may look the way its faces do, so nothing in the body tells it.
+    if let Some(face) = soup.unread {
+        return Err(topology_at(asks, Src::Face(face)));
+    }
     points.extend(settled);
     joins.extend(one_join(&points));
     noted(built, &joins, cx).map(Some)
+}
+
+/// The refusal of `asks` that names the face `at` with them.
+fn topology_at(asks: &[(FaceId, Length)], at: Src) -> OffsetError {
+    let at = match at {
+        Src::Face(f) if asks.iter().all(|a| a.0 != f) => Some(f),
+        _ => None,
+    };
+    OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+        faces: asks.iter().map(|a| a.0).chain(at).collect(),
+        cause: None,
+    })
 }
 
 /// Refuses a move whose wall ran on behind the faces it passed, at an edge of two that stay which turned where
@@ -828,6 +836,8 @@ struct Slabs {
     /// The roofs corners left under walls they passed ([`Roof`]). Each goes along with its floor, so what was under it
     /// on the way is stock again above it.
     roofs: BTreeSet<Src>,
+    /// The faces used up on the way ([`Soup::gone`]): their corners as they go here say nothing of what is left.
+    gone: BTreeSet<FaceId>,
 }
 
 /// A face's plane (outward `n . x = h`), depth, frame and loops in its frame, each corner with how
@@ -1030,6 +1040,7 @@ impl Slabs {
             staged: false,
             since: BTreeMap::new(),
             roofs: BTreeSet::new(),
+            gone: BTreeSet::new(),
         }))
     }
 
@@ -1064,6 +1075,7 @@ impl Slabs {
             let corners = f.loops.iter().map(Vec::len).sum::<usize>();
             read(budget, corners, stop)?;
             if made.contains_key(&f.face)
+                || self.gone.contains(&f.face)
                 || !f.left(self.tol)
                 || !f.closed_over(body, &made, self.tol, budget, stop)?
             {
@@ -1581,6 +1593,8 @@ type Key = usize;
 struct Soup {
     planes: Vec<Pl>,
     points: Vec<Vec3>,
+    /// How far off each point may be by rounding.
+    offs: Vec<f64>,
     polys: Vec<Poly>,
     /// The key of each polygon's plane.
     on: Vec<Key>,
@@ -1613,9 +1627,13 @@ struct Soup {
     /// Where it was taken along, the faces round the edges that had to give way or are told ([`again::Went::told`]):
     /// none has its back in the result.
     fronts: BTreeSet<Src>,
-    /// Where faces go both ways, those at an edge that turned as two faces came onto one plane
-    /// ([`again::Followed::unread`]), with the edge: such a one has no back in the result, but for a riser's.
-    unread: BTreeMap<Src, again::Pair>,
+    /// A face that stays, at an edge that turned and could not be taken along ([`again::Followed::unread`]), but for a
+    /// riser's: what is made of the raw offset there may be counted wrong.
+    unread: Option<FaceId>,
+    /// The faces that come onto one plane from two places ([`Builder::moved`]).
+    level: BTreeSet<Src>,
+    /// The faces of which nothing was left at the end when the raw offset was taken along.
+    gone: BTreeSet<FaceId>,
     /// The ends of the edges that came out the other way round, by x.
     past: Vec<Past>,
     /// The edges that came out the other way round where a move that goes one way is read without the body as given,
@@ -1623,17 +1641,9 @@ struct Soup {
     alone: Vec<again::Pair>,
     /// Where an edge turned and the raw offset is read as it stands, what tells the edges that gave way
     /// ([`Self::gave_way`]).
-    stood: Option<Stood>,
+    stood: Option<again::Went>,
     /// The roofs of corners that passed a wall ([`Roof`]).
     roofs: BTreeSet<Src>,
-}
-
-/// What tells the edges that gave way of a raw offset that is read as it stands.
-enum Stood {
-    /// The raw offset as solved, before the weld: not taken along yet.
-    Solved(Trial),
-    /// It was taken along already.
-    Walked(again::Went),
 }
 
 /// A copy of the raw offset as solved, before the weld, to be taken along beside the one that stands.
@@ -1775,22 +1785,13 @@ fn taken_along(
         stop,
     )?;
     let faces: BTreeMap<FaceId, &In> = ins.iter().map(|i| (i.id, i)).collect();
-    let mut from: Vec<f64> = planes.planes.iter().map(|p| p.c).collect();
-    let mut known = BTreeSet::new();
     let mut out = Vec::with_capacity(polys.len());
-    let mut seen = BTreeSet::new();
-    for (poly, &key) in polys.iter().zip(on) {
+    for poly in polys.iter() {
         let face = match poly.src {
             Src::Face(f) => faces.get(&f),
             Src::Step(_) => None,
         };
         out.push(face.map(|i| i.n));
-        if let (Some(i), Some(at)) = (face.filter(|i| seen.insert(i.id)), from.get_mut(key)) {
-            let was = canonical(Pl { n: i.n, c: i.h }).1;
-            // Two faces that come onto one plane from two: its corners have no one way.
-            let one = known.insert(key) || (*at - was).abs() <= planes.tol;
-            *at = if one { was } else { f64::NAN };
-        }
     }
     let corners = planes.corners.iter();
     let corners = corners.filter_map(|(k, p)| p.map(|p| (p, *k))).collect();
@@ -1800,12 +1801,56 @@ fn taken_along(
         on,
         out: &out,
         planes,
-        from: &from,
         wrong,
         corners,
         tol,
     };
     net.follow(budget, stop)
+}
+
+/// The faces that come onto one plane from two places ([`Builder::moved`]).
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+fn ends_level(
+    polys: &[Poly],
+    on: &[Key],
+    planes: &Builder,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<Src>, OffsetError> {
+    read(budget, 2 * on.len(), stop)?;
+    let mut from: BTreeMap<Key, BTreeSet<Key>> = BTreeMap::new();
+    for &k in on {
+        from.entry(planes.all(k)).or_default().insert(k);
+    }
+    let several = |k: Key| from.get(&planes.all(k)).is_some_and(|x| x.len() > 1);
+    let level = polys.iter().zip(on).filter(|x| several(*x.1));
+    Ok(level.map(|x| x.0.src).collect())
+}
+
+/// A face at one of the edges `turned`, between faces that stay, that stands turned round after all was taken along.
+/// One between two levels is a riser's, and that comes back turned over as they pass one another. One that ends where
+/// a wall is cut in its own plane (`cuts`) has no fourth plane there, and so no piece to be counted wrong.
+fn left_turned(
+    turned: &BTreeMap<EdgeId, Round>,
+    after: &again::Followed,
+    planes: &Builder,
+    cuts: &BTreeSet<Key>,
+) -> Option<FaceId> {
+    let riser = |x: &Round| {
+        let ends = x.ends[0].zip(x.ends[1]);
+        ends.is_some_and(|((p, _), (q, _))| p != q && planes.parallel(p, q))
+    };
+    let is_cut = |x: &Round| {
+        let own = x.sides.map(|k| planes.all(k));
+        let cut = |k: Key| cuts.contains(&k) || own.contains(&planes.all(k));
+        x.ends.iter().flatten().any(|e| cut(e.0))
+    };
+    let mut turned = turned.values().filter(|x| !riser(x) && !is_cut(x));
+    let stands = turned.find(|x| after.unread.contains(&x.at))?;
+    Some(stands.faces.into_iter().flatten().next()?.id)
 }
 
 impl Soup {
@@ -1885,6 +1930,8 @@ impl Soup {
     /// back in the result all the same: what that bounds is counted wrong. Where the walk is not told to its end, only
     /// a face that closed whole counts. Either way this refuses or has the move read again, and lets nothing pass.
     ///
+    /// Refused at once where a face that stays closed whole beside two that end level, and shows its back.
+    ///
     /// # Errors
     ///
     /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
@@ -1892,19 +1939,17 @@ impl Soup {
         &mut self,
         body: &Brep,
         (ins, outs): (&[In], &[Out]),
+        asks: &[(FaceId, Length)],
         tol: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(again::Pair, Src)>, OffsetError> {
-        if self.stood.is_none() && self.unread.is_empty() {
+        if self.stood.is_none() {
             return Ok(None);
         }
         read(budget, outs.len(), stop)?;
         let backs = outs.iter().filter(|o| o.back).flat_map(|o| &o.srcs);
         let backs: BTreeSet<Src> = backs.copied().collect();
-        if let Some((&back, &at)) = self.unread.iter().find(|u| backs.contains(u.0)) {
-            return Ok(Some((at, back)));
-        }
         // Of a face that has a piece here the right way round too. Where one face alone moved past one that stays, such a
         // back bounds the lip that is meant to stand there.
         read(budget, ins.len(), stop)?;
@@ -1917,15 +1962,32 @@ impl Soup {
                 behind.extend(&o.behind);
             }
         }
-        if backs.is_empty() && behind.is_empty() {
+        let any = !backs.is_empty() || !behind.is_empty();
+        let Some(went) = self.stood.take().filter(|_| any) else {
             return Ok(None);
-        }
-        let went = match self.stood.take() {
-            None => return Ok(None),
-            Some(Stood::Walked(went)) => went,
-            // perf: the raw offset taken along once, only where the result has the back of a face.
-            Some(Stood::Solved(mut trial)) => trial.walk(ins, budget, stop)?,
         };
+        // Past a face that stays and closed whole it is for the reading of the finished body to say where the move ends
+        // (`scx_local::say_runs_on`), by the faces next to that one. Of two that end on one plane it finds one.
+        if !self.level.is_empty() {
+            let roots = went.groups(budget, stop)?;
+            let mut level = BTreeSet::new();
+            for (g, &root) in went.gave.iter().zip(&roots) {
+                read(budget, g.faces.len(), stop)?;
+                if g.faces.iter().any(|f| self.level.contains(f)) {
+                    level.insert(root);
+                }
+            }
+            for (g, root) in went.gave.iter().zip(&roots) {
+                let own = g.own().iter().find(|&s| backs.contains(s));
+                if g.whole
+                    && g.ran == again::Ran::Stays
+                    && level.contains(root)
+                    && let Some(&own) = own
+                {
+                    return Err(topology_at(asks, own));
+                }
+            }
+        }
         let told = went.told(None, budget, stop)?;
         let unparted = self.unparted && self.all_beside(&went.gave, outs, tol, budget, stop)?;
         read(budget, went.gave.len(), stop)?;
@@ -2030,13 +2092,7 @@ impl Soup {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, OffsetError> {
-        let mut b = Builder {
-            planes: Vec::new(),
-            points: Vec::new(),
-            corners: BTreeMap::new(),
-            tol,
-            joined: BTreeMap::new(),
-        };
+        let mut b = Builder::new(tol);
         let planes: BTreeMap<FaceId, In> = ins.iter().map(|i| (i.id, *i)).collect();
         let face_in = |f: FaceId| planes.get(&f).copied();
         let coplanar =
@@ -2069,6 +2125,8 @@ impl Soup {
         let mut ends: BTreeMap<(EdgeId, FaceId), (usize, usize)> = BTreeMap::new();
         // Whether a slope cut a rim at some corner: what stands beyond is on the wall's own plane.
         let mut cut_rim = false;
+        // The planes across the edges that cut a wall in its own plane.
+        let mut cuts: BTreeSet<Key> = BTreeSet::new();
         // Each corner of four faces read once, so every face round it takes one split.
         let mut splits: BTreeMap<VertexId, Split> = BTreeMap::new();
         let mut tips: BTreeMap<VertexId, Option<OnRim>> = BTreeMap::new();
@@ -2078,10 +2136,7 @@ impl Soup {
             let Some(me) = face_in(face.id()) else {
                 return Ok(None);
             };
-            let fk = b.plane(Pl {
-                n: me.n,
-                c: me.h + me.d,
-            });
+            let fk = b.moved(&me);
             let Surface::Plane(pl) = face.surface() else {
                 return Ok(None);
             };
@@ -2115,12 +2170,10 @@ impl Soup {
                         let Some(s) = b.step(&e, me.n) else {
                             return Ok(None);
                         };
+                        cuts.insert(s);
                         s
                     } else {
-                        b.plane(Pl {
-                            n: other.n,
-                            c: other.h + other.d,
-                        })
+                        b.moved(&other)
                     };
                     across.push(key);
                     goes.push(other.d != 0.0 && !coplanar(&me, &other));
@@ -2140,8 +2193,8 @@ impl Soup {
                             .flatten()
                     });
                     if let Some(rim) = rim {
-                        let mut at = |p: [Pl; 3]| {
-                            let [p, q, r] = p.map(|p| b.plane(p));
+                        let mut at = |p: [(Pl, f64); 3]| {
+                            let [p, q, r] = p.map(|(p, from)| b.plane(p, from));
                             b.corner(p, q, r).ok_or_else(|| topology(asks))
                         };
                         let mut end = |e: Option<EdgeId>| {
@@ -2169,8 +2222,8 @@ impl Soup {
                     }
                     if let Some(fold_through::Corner::Parts(fold)) = fold {
                         let prev = uses.get((i + k - 1) % k).map(|p| p.edge().id());
-                        let mut meet = |to: Option<[Pl; 3]>| {
-                            let [p, q, r] = to?.map(|p| b.plane(p));
+                        let mut meet = |to: Option<[(Pl, f64); 3]>| {
+                            let [p, q, r] = to?.map(|(p, from)| b.plane(p, from));
                             b.corner(p, q, r)
                         };
                         let first = meet(prev.and_then(|e| fold.end(e)));
@@ -2182,7 +2235,7 @@ impl Soup {
                         at_start.push(pair);
                         continue;
                     }
-                    let through = ((every && b.parallel(a, bk)) || a == bk)
+                    let through = ((every && b.parallel(a, bk)) || b.one(a, bk))
                         .then(|| over(u.start(), face.id()).and_then(face_in))
                         .flatten();
                     let pair = if let Some(g) = through {
@@ -2192,11 +2245,8 @@ impl Soup {
                         // Where the two go on as one plane it has no length. So it is where a slope
                         // cut the end's rim on one side: the wall and the back of the part beyond it
                         // stand on one plane, and the corner runs along the slope.
-                        cut_rim |= a == bk;
-                        let gk = b.plane(Pl {
-                            n: g.n,
-                            c: g.h + g.d,
-                        });
+                        cut_rim |= b.one(a, bk);
+                        let gk = b.moved(&g);
                         let first = b.corner(fk, a, gk).ok_or_else(|| topology(asks))?;
                         let second = b.corner(fk, gk, bk).ok_or_else(|| topology(asks))?;
                         (first, second)
@@ -2239,7 +2289,7 @@ impl Soup {
                                 let prev = uses.get((i + k - 1) % k).map(|p| p.edge().id());
                                 let mut end = |e: Option<EdgeId>| {
                                     let to = at.iter().find(|a| Some(a.edge) == e)?;
-                                    let [p, q, r] = to.planes.map(|p| b.plane(p));
+                                    let [p, q, r] = to.planes.map(|(p, from)| b.plane(p, from));
                                     b.corner(p, q, r)
                                 };
                                 let pair = end(prev).zip(end(Some(u.edge().id())));
@@ -2253,10 +2303,7 @@ impl Soup {
                         let Some(g) = face_in(o) else {
                             return Ok(None);
                         };
-                        let ok = b.plane(Pl {
-                            n: g.n,
-                            c: g.h + g.d,
-                        });
+                        let ok = b.moved(&g);
                         let first = b.corner(fk, a, ok).ok_or_else(|| topology(asks))?;
                         let second = b.corner(fk, ok, bk).ok_or_else(|| topology(asks))?;
                         (first, second)
@@ -2364,11 +2411,12 @@ impl Soup {
                         closes = closes.min(was * was / (was * was - to.dot(along)));
                         least = least.min(was);
                         let still = |j: usize| !get(&goes, j, true);
+                        let planes = &b;
                         // What ends it here, where this face has one corner there. Where a corner of four
                         // parts, one of the edge's two faces has two and the other one tells.
                         let ended = |corner: usize, j: usize| {
                             let (a, b) = get(&at_start, corner, (0, 1));
-                            (a == b).then(|| (get(&across, j, 0), still(j)))
+                            (a == b).then(|| (planes.all(get(&across, j, 0)), still(j)))
                         };
                         let [a, z] = [ended(i, i0), ended(i1, i1)];
                         let it = backs.entry(u.edge().id()).or_insert_with(|| Round {
@@ -2381,7 +2429,7 @@ impl Soup {
                                     .find(|&f| f != face.id())
                                     .and_then(face_in),
                             ],
-                            sides: [fk, get(&across, i, 0)],
+                            sides: [fk, get(&across, i, 0)].map(|k| b.all(k)),
                             moves: [me.d != 0.0, !still(i)],
                             ends: [None; 2],
                             at: again::key(second, end),
@@ -2444,7 +2492,7 @@ impl Soup {
             };
             let mut pts = Vec::with_capacity(3);
             for at in roof.corners {
-                let [p, q, r] = at.map(|p| b.plane(p));
+                let [p, q, r] = at.map(|(p, from)| b.plane(p, from));
                 pts.push(b.corner(p, q, r).ok_or_else(|| topology(asks))?);
             }
             let to = |pts: &[usize]| pts.iter().map(|&p| get(&b.points, p, ZERO)).collect();
@@ -2472,10 +2520,7 @@ impl Soup {
                 src,
                 of: roof.of.of,
             });
-            on.push(b.plane(Pl {
-                n: roof.of.n,
-                c: roof.of.h + roof.of.d,
-            }));
+            on.push(b.moved(&roof.of));
         }
         // The corner runs along the slope only while everything beside it stays. Where an edge has
         // turned round, the end has gone past a part that stood beyond a wall, there or at another
@@ -2626,42 +2671,45 @@ impl Soup {
         }
         let mut followed = None;
         let mut fronts = BTreeSet::new();
-        let mut unread = BTreeMap::new();
-        // perf: one copy of the raw offset where an edge turned, for a look at the edges that closed.
+        let mut unread = None;
+        // Where some faces go in and some out, or two end level, a piece counted wrong may look the right way, and then
+        // nothing in the body tells it. So where an edge turned, the raw offset is taken along before anything is built,
+        // and read so from the start where that is told: but not where a corner stands for two, off its planes.
+        // perf: one copy of the raw offset, and every corner of it once for each edge that closes, where one turned.
         let look = matches!(reading, Reading::Stands(_)) && !turns.is_empty();
         let trial = look.then(|| Trial::of(&polys, &on, &b, budget, stop));
         let mut stood = None;
-        // perf: every corner of the raw offset once for each edge that closes, where one turned.
+        let level = if turns.is_empty() {
+            BTreeSet::new()
+        } else {
+            ends_level(&polys, &on, &b, budget, stop)?
+        };
+        // Else the back of a face tells of a lump at an edge that could not be taken along.
+        let asked = both_ways || !level.is_empty();
         if let Some(mut trial) = trial.transpose()? {
-            if both_ways && !joined {
-                let went = trial.walk(ins, budget, stop)?;
-                let ways = ins.iter().map(|i| (Src::Face(i.id), i.d)).collect();
-                let told = went.told(Some(&ways), budget, stop)?;
-                for (gave, _) in went.gave.iter().zip(told).filter(|g| g.1) {
-                    fronts.extend(&gave.faces);
+            let went = trial.walk(ins, budget, stop)?;
+            if !joined {
+                let ways = both_ways.then(|| ins.iter().map(|i| (Src::Face(i.id), i.d)).collect());
+                let told = went.told(ways.as_ref(), budget, stop)?;
+                let told = || went.gave.iter().zip(&told).filter(|g| *g.1);
+                // With none that ends level or is used up at the end a piece counted wrong has its back in the result, which is asked there
+                // ([`Self::gave_way`]). One thinner than the resolution is no part of the body.
+                let ends_level = |g: &again::Gave| {
+                    !g.thin && (g.spent || g.faces.iter().any(|f| level.contains(f)))
+                };
+                if both_ways || told().any(|g| ends_level(g.0)) {
+                    told().for_each(|g| fronts.extend(&g.0.faces));
                 }
+            }
+            if let Some(at) = went.at.as_ref().filter(|_| !joined && asked) {
                 read(budget, backs.len(), stop)?;
-                if let Some(at) = &went.at {
-                    // One between two levels is a riser's, and that comes back turned over as they pass one another.
-                    let riser = |x: &Round| {
-                        let ends = x.ends[0].zip(x.ends[1]);
-                        ends.is_some_and(|((p, _), (q, _))| p != q && b.parallel(p, q))
-                    };
-                    let turned = backs.values().filter(|x| !riser(x));
-                    let not_read = turned.filter(|x| at.unread.contains(&x.at));
-                    unread.extend(not_read.flat_map(|x| {
-                        let faces = x.faces.into_iter().flatten();
-                        faces.map(|i| (Src::Face(i.id), x.at))
-                    }));
-                }
-                if fronts.is_empty() || went.at.is_none() {
-                    stood = Some(Stood::Walked(went));
-                } else {
-                    (polys, b, followed) = (trial.polys, trial.planes, went.at);
-                    *reading = Reading::Along(BTreeSet::new());
-                }
+                unread = left_turned(&backs, at, &b, &cuts);
+            }
+            if fronts.is_empty() || went.at.is_none() {
+                stood = Some(went);
             } else {
-                stood = Some(Stood::Solved(trial));
+                (polys, b, followed) = (trial.polys, trial.planes, went.at);
+                *reading = Reading::Along(BTreeSet::new());
             }
         }
         if let (Reading::Along(wrong), None) = (&*reading, &followed) {
@@ -2677,8 +2725,14 @@ impl Soup {
                     fronts.extend(&gave.faces);
                 }
             }
-            followed = Some(went.at.ok_or_else(|| topology(asks))?);
+            let at = went.at.ok_or_else(|| topology(asks))?;
+            if asked {
+                read(budget, backs.len(), stop)?;
+                unread = left_turned(&backs, &at, &b, &cuts);
+            }
+            followed = Some(at);
         }
+        let level = ends_level(&polys, &on, &b, budget, stop)?;
         let mut since: BTreeMap<FaceId, f64> = BTreeMap::new();
         for (&i, &at) in followed.iter().flat_map(|f| &f.since) {
             if let Some(Src::Face(f)) = polys.get(i).map(|p| p.src) {
@@ -2686,11 +2740,16 @@ impl Soup {
             }
         }
         let mut soup = Self {
+            level,
             since,
             planes: b.planes,
             points: b.points,
+            offs: b.offs,
             polys,
-            on,
+            on: on
+                .iter()
+                .map(|&k| b.came.get(k).map_or(k, |c| c.1))
+                .collect(),
             joined: BTreeMap::new(),
             welded: None,
             swept,
@@ -2705,10 +2764,20 @@ impl Soup {
             trimmed: Vec::new(),
             fronts,
             unread,
+            gone: BTreeSet::new(),
             stood,
             roofs: roofed,
         };
         soup.welded = soup.weld(tol, told);
+        if followed.is_some() {
+            read(budget, ins.len() + soup.polys.len(), stop)?;
+            soup.gone.extend(ins.iter().map(|i| i.id));
+            for poly in &soup.polys {
+                if let Src::Face(f) = poly.src {
+                    soup.gone.remove(&f);
+                }
+            }
+        }
         if !soup.closed() {
             return Err(topology(asks));
         }
@@ -3160,6 +3229,18 @@ impl Soup {
     /// taken onto the plane moves its polygon across it.
     fn moved_on(&self, g: &Group, moved: &Moved, told: f64) -> Option<Join> {
         if moved.by <= told {
+            return None;
+        }
+        // Two places no further apart than their rounding are one: a corner of planes that meet at a slant is off by
+        // more than a copy of its coordinates is.
+        let polys = g.polys.iter().chain(&moved.beside);
+        let corners = polys
+            .filter_map(|&i| self.polys.get(i))
+            .flat_map(|p| &p.pts);
+        let off = corners
+            .map(|&i| get(&self.offs, i, 0.0))
+            .fold(0.0, f64::max);
+        if moved.by <= told + 2.0 * off {
             return None;
         }
         let (on, area) = self.on_and_area(&g.polys);
@@ -3863,7 +3944,8 @@ enum Split {
 #[derive(Debug, Clone, Copy)]
 struct Slide {
     edge: EdgeId,
-    planes: [Pl; 3],
+    /// Each with its constant before the move.
+    planes: [(Pl, f64); 3],
 }
 
 /// The corner `v` where two planes cross that are each split there into two faces, every pair
@@ -3905,18 +3987,15 @@ fn slides(v: scx_brep::Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> O
     if one(&p.1, &q.1) || p.1.n.cross(q.1.n).max_dimension() <= SAME_DIR {
         return None;
     }
-    let moved = |i: &In| Pl {
-        n: i.n,
-        c: i.h + i.d,
+    let moved = |i: &In| {
+        let c = i.h + i.d;
+        (Pl { n: i.n, c }, i.h)
     };
     let to = |(e, a, _): &(Edge<'_>, In, In)| {
         let (from, along) = (e.start().point(), e.end().point() - e.start().point());
         let n = a.n.cross(along).normalized()?.as_vec();
-        let step = Pl {
-            n,
-            c: n.dot(from.to_vec()),
-        };
-        Some([moved(&p.1), moved(&q.1), step])
+        let c = n.dot(from.to_vec());
+        Some([moved(&p.1), moved(&q.1), (Pl { n, c }, c)])
     };
     let (at_p, at_q) = (to(p)?, to(q)?);
     let [r0, r1] = [runs.first()?, runs.get(1)?];
@@ -4095,7 +4174,7 @@ struct OnRim {
     /// Where each of the five edges ends.
     ends: [Slide; 5],
     /// Where the corner goes out over the rim into the wall under it: that wall, and the corner that stands on it.
-    cuts: Option<(FaceId, [Pl; 3])>,
+    cuts: Option<(FaceId, [(Pl, f64); 3])>,
     /// Where it goes out over the rim under a wall that is parallel to the corner's own edge: the end's plane goes on
     /// there as the roof of what the corner cuts, between its two walls and that one.
     roof: Option<Roof>,
@@ -4107,7 +4186,8 @@ struct Roof {
     of: In,
     /// The corner's edge, which names it.
     edge: EdgeId,
-    corners: [[Pl; 3]; 3],
+    /// Each with the constant before the move, as in [`Slide`].
+    corners: [[(Pl, f64); 3]; 3],
 }
 
 /// The corner `v` of five edges where the corner of a taller bar stands on the rim of a lower one's end, or the
@@ -4162,9 +4242,9 @@ fn tip_on_rim(v: scx_brep::Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) 
     if !(of(&f.1, &p) && of(&g.1, &q) || of(&f.1, &q) && of(&g.1, &p)) {
         return None;
     }
-    let moved = |i: &In| Pl {
-        n: i.n,
-        c: i.h + i.d,
+    let moved = |i: &In| {
+        let c = i.h + i.d;
+        (Pl { n: i.n, c }, i.h)
     };
     let to = |i: &In| (i.n, i.h + i.d);
     let tip = meet3(to(&end), to(&p), to(&q))?;
@@ -4180,10 +4260,8 @@ fn tip_on_rim(v: scx_brep::Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) 
     };
     if out * f > 0.0 {
         let along = first.2.normalized()?.as_vec();
-        let square = Pl {
-            n: along,
-            c: along.dot(v.point().to_vec()),
-        };
+        let c = along.dot(v.point().to_vec());
+        let square = (Pl { n: along, c }, c);
         let on = [moved(&end), moved(&under), square];
         let tip = [moved(&end), moved(&p), moved(&q)];
         return Some(OnRim {
@@ -4544,11 +4622,23 @@ fn meet3(p1: (Vec3, f64), p2: (Vec3, f64), p3: (Vec3, f64)) -> Option<Vec3> {
     Some((c23 * p1.1 + c31 * p2.1 + c12 * p3.1) / det)
 }
 
+/// How far off [`meet3`] may be for three planes whose constants are no greater than `far`, that meet `at` a place with
+/// the determinant `det` ([`again`]).
+fn rounding(far: f64, at: Vec3, det: f64) -> f64 {
+    32.0 * f64::EPSILON * (far + at.length()) / det
+}
+
 /// Planes and corners by key, for the raw offset.
 #[derive(Clone)]
 struct Builder {
+    /// The plane of each key. Faces that come to one plane from two have a key each, so that a corner's way tells
+    /// whose it is ([`again`]); from [`Soup::on`] on the first one stands for all.
     planes: Vec<Pl>,
+    /// Of each key the constant of its plane before the move, and the first key of the plane it ends on.
+    came: Vec<(f64, Key)>,
     points: Vec<Vec3>,
+    /// How far off each of them may be by [`rounding`].
+    offs: Vec<f64>,
     corners: BTreeMap<[Key; 3], Option<usize>>,
     tol: f64,
     /// Each key's joined planes that differ from its own (direction or constant), for
@@ -4557,34 +4647,72 @@ struct Builder {
 }
 
 impl Builder {
-    /// The key of `pl`, the same for one plane however it was reached (either sense).
-    fn plane(&mut self, pl: Pl) -> Key {
+    const fn new(tol: f64) -> Self {
+        Self {
+            planes: Vec::new(),
+            came: Vec::new(),
+            points: Vec::new(),
+            offs: Vec::new(),
+            corners: BTreeMap::new(),
+            tol,
+            joined: BTreeMap::new(),
+        }
+    }
+
+    /// The key of the plane a face goes to, from where it lay.
+    fn moved(&mut self, face: &In) -> Key {
+        let (n, c) = (face.n, face.h + face.d);
+        self.plane(Pl { n, c }, face.h)
+    }
+
+    /// The key of `pl`, whose constant was `from` before the move: the same for one plane however it was reached
+    /// (either sense), and another one where it came there from elsewhere.
+    fn plane(&mut self, pl: Pl, from: f64) -> Key {
         let (m, c) = canonical(pl);
-        if let Some(k) = self.planes.iter().position(|q| {
+        let from = canonical(Pl { n: pl.n, c: from }).1;
+        let Some(k) = self.planes.iter().position(|q| {
             let (qm, qc) = canonical(*q);
             (qm - m).max_dimension() <= SAME_DIR && (qc - c).abs() <= self.tol
-        }) {
-            let (km, kc) = canonical(get(&self.planes, k, pl));
-            if km != m || kc != c {
-                let at = self.joined.entry(k).or_default();
-                if !at.iter().any(|q| q.n == m && q.c == c) {
-                    at.push(Pl { n: m, c });
-                }
+        }) else {
+            return self.add(Pl { n: m, c }, from, self.planes.len());
+        };
+        let base = get(&self.planes, k, pl);
+        let (km, kc) = canonical(base);
+        if km != m || kc != c {
+            let at = self.joined.entry(k).or_default();
+            if !at.iter().any(|q| q.n == m && q.c == c) {
+                at.push(Pl { n: m, c });
             }
-            return k;
         }
-        self.planes.push(Pl { n: m, c });
+        let same = |&(was, first): &(f64, Key)| first == k && (was - from).abs() <= self.tol;
+        match self.came.iter().position(same) {
+            Some(key) => key,
+            None => self.add(base, from, k),
+        }
+    }
+
+    fn add(&mut self, pl: Pl, from: f64, first: Key) -> Key {
+        self.planes.push(pl);
+        self.came.push((from, first));
         self.planes.len() - 1
+    }
+
+    /// The key that stands for all of the plane of `k`, from wherever faces came to it.
+    fn all(&self, k: Key) -> Key {
+        self.came.get(k).map_or(k, |c| c.1)
+    }
+
+    /// Whether two keys are of one plane at the end of the move.
+    fn one(&self, a: Key, b: Key) -> bool {
+        self.all(a) == self.all(b)
     }
 
     /// The step plane of a line edge on faces of normal `n`: through it, square to them.
     fn step(&mut self, e: &Edge<'_>, n: Vec3) -> Option<Key> {
         let (a, b) = (e.start().point(), e.end().point());
         let s = n.cross(b - a).normalized()?.as_vec();
-        Some(self.plane(Pl {
-            n: s,
-            c: s.dot(a.to_vec()),
-        }))
+        let c = s.dot(a.to_vec());
+        Some(self.plane(Pl { n: s, c }, c))
     }
 
     fn parallel(&self, a: Key, b: Key) -> bool {
@@ -4596,12 +4724,24 @@ impl Builder {
     }
 
     /// The meet of three planes, solved once per set of keys; `None` when they do not meet
-    /// in a point.
+    /// in a point. Where faces came to one of them from two places, each has a corner of its own on it, all in one
+    /// place now: [`Soup::weld`] joins them.
     fn corner(&mut self, a: Key, b: Key, c: Key) -> Option<usize> {
         let mut keys = [a, b, c];
         keys.sort_unstable();
         if let Some(&p) = self.corners.get(&keys) {
             return p;
+        }
+        let all = keys.map(|k| self.all(k));
+        if all != keys {
+            let [a, b, c] = all;
+            let at = self.corner(a, b, c).map(|p| {
+                self.points.push(get(&self.points, p, ZERO));
+                self.offs.push(get(&self.offs, p, 0.0));
+                self.points.len() - 1
+            });
+            self.corners.insert(keys, at);
+            return at;
         }
         let [p1, p2, p3] = keys.map(|k| get(&self.planes, k, Pl { n: ZERO, c: 0.0 }));
         let (c23, c31, c12) = (p2.n.cross(p3.n), p3.n.cross(p1.n), p1.n.cross(p2.n));
@@ -4610,7 +4750,9 @@ impl Builder {
             None
         } else {
             let p = (c23 * p1.c + c31 * p2.c + c12 * p3.c) / det;
+            let far = p1.c.abs().max(p2.c.abs()).max(p3.c.abs());
             self.points.push(p);
+            self.offs.push(rounding(far, p, det.abs()));
             Some(self.points.len() - 1)
         };
         self.corners.insert(keys, at);
@@ -6861,7 +7003,10 @@ mod tests {
             since: BTreeMap::new(),
             roofs: BTreeSet::new(),
             fronts: BTreeSet::new(),
-            unread: BTreeMap::new(),
+            unread: None,
+            level: BTreeSet::new(),
+            gone: BTreeSet::new(),
+            offs: Vec::new(),
             stood: None,
             trimmed: Vec::new(),
             looks: BTreeMap::new(),
@@ -6919,6 +7064,8 @@ mod tests {
             faces: Vec::new(),
             corners: BTreeSet::new(),
             ran: again::Ran::Stays,
+            thin: false,
+            spent: false,
         };
         let out = |from: usize, n: usize, back| Out {
             n: -Vec3::Z,

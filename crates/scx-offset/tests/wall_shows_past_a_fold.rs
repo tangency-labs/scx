@@ -1088,7 +1088,7 @@ fn a_slab_elsewhere_goes_up_as_the_wall_goes_out() {
 }
 
 /// The upper run comes down flush with the lower one as the wall goes past all of the next wall: two faces come onto
-/// one plane, and when the edges there close is not read. That is refused; a hair short of flush it is built.
+/// one plane, flush and a hair short of it.
 #[test]
 fn a_ceiling_that_comes_down_flush_as_the_wall_is_used_up_leaves_no_lump() {
     const STEP: Folds = &[(-2.0, -2.5), (0.0, 0.0)];
@@ -1101,18 +1101,9 @@ fn a_ceiling_that_comes_down_flush_as_the_wall_is_used_up_leaves_no_lump() {
             ]
         };
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            let flush = run(proofs, |cx| {
-                offset_faces_with(&given, &asks(5.0), Join::Extend, BEFORE_D211, cx)
-            });
-            assert!(
-                matches!(
-                    &flush,
-                    Err(OffsetError::Unsupported(
-                        OffsetUnsupported::TopologyChanges { .. }
-                    ))
-                ),
-                "{way:?}"
-            );
+            let is = clean_offset(&given, &asks(5.0), proofs);
+            let want = left_over(&[[-15., 5.], [10., 5.]], 0.15, 2.5);
+            assert!((is - want).abs() < 1e-6, "{way:?}: {is} for {want}");
             let is = clean_offset(&given, &asks(4.9), proofs);
             // The ramp is left from z = 5.1 down to 5.
             let want = left_over(&[[-15., 5.1], [-0.04, 5.1], [0., 5.], [10., 5.]], 0.15, 2.5);
