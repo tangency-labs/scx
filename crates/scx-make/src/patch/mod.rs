@@ -1117,7 +1117,8 @@ pub use gordon::{
     gordon_across, loft_curves,
 };
 pub use iso::{
-    IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_CROWN, MAX_ISO_SPANS, MIN_CROWN, iso_fill,
+    IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_CROWN, MAX_ISO_SPANS, MIN_CROWN, SpokeFoot,
+    iso_fill, spoke_foot,
 };
 pub use matched::{
     Across as MatchedAcross, FADE_SHARE, FIRST_SIDE_STATIONS, MAX_FILL_POINTS, MAX_MATCHED_SIDES,
