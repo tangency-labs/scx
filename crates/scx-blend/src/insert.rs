@@ -7491,7 +7491,10 @@ fn low_steps(
     // a boss on a riser that the top's round reaches is taken off for both turns
     // perf: where a riser holds a loop beside its outline, a reading of those loops
     let walls = steps.walls_with_loops(body);
-    if opts.wall_foot == WallFoot::Stop && !walls.is_empty() {
+    // not in a pass of a blend that has made or cut something already: the blend without the boss is
+    // not told of that
+    let first = earlier.faces.is_empty() && earlier.ends.is_empty() && earlier.cut.is_empty();
+    if first && opts.wall_foot == WallFoot::Stop && !walls.is_empty() {
         let mut left = cx.budget();
         let kept = crate::keep_features::on_low_walls(body, asks, &walls, &mut left, cx);
         let read = left.used();

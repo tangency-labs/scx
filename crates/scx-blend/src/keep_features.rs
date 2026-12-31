@@ -1433,7 +1433,9 @@ pub(crate) fn on_low_walls(
             );
             match read {
                 Ok(Some(boss))
-                    if boss.column.is_some() && !boss.faces.iter().any(|f| taken.contains(f)) =>
+                    if boss.column.is_some()
+                        && !boss.faces.iter().any(|f| taken.contains(f))
+                        && !mouth_under_fill(body, &boss, asks) =>
                 {
                     taken.extend(boss.faces.iter().copied());
                     features.push(boss);

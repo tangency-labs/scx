@@ -273,3 +273,39 @@ fn a_tapered_boss_on_a_low_wall_goes_down_on_its_own_side() {
         as_joined_after(&step(3.0), &boss, [TOP, FOOT], r);
     }
 }
+
+/// Short bosses with a bore in the top, which the lower round's fill covers whole or in part: put back
+/// by their column the bore would be filled up to the round. They are refused until it goes on up through.
+#[test]
+fn a_bore_the_fill_covers_is_never_filled() {
+    for (z, out, deep) in [
+        (0.75, 0.1, 0.05),
+        (0.75, 0.3, 0.2),
+        (0.9, 0.15, 0.1),
+        (0.9, 0.3, 0.2),
+    ] {
+        let (x, b) = (15.0, 0.3);
+        let pin = Pin { x, z, b, out }.body();
+        let long = 5.0;
+        let bore = Pin {
+            x,
+            z,
+            b: 0.12,
+            out: long,
+        }
+        .body();
+        let behind = block([0.0, WALL - out + deep, -UNDER], [LONG, DEEP, DEEP]);
+        let bore = cut(&bore, &behind);
+        let part = cut(&union(&step(3.0), &pin), &bore);
+        let bare = rounded(&step(3.0), &[(TOP, 2.0), (FOOT, 2.0)], Proofs::Prove).unwrap();
+        let want = vol(&cut(&union(&bare, &pin), &bore));
+        for proofs in MODES {
+            for asks in [[TOP, FOOT], [FOOT, TOP]] {
+                if let Ok(made) = rounded(&part, &asks.map(|p| (p, 2.0)), proofs) {
+                    let (got, what) = (vol(&made), format!("z {z} out {out} {proofs:?} {asks:?}"));
+                    assert!((got - want).abs() < 1e-6, "{what}: {got} for {want}");
+                }
+            }
+        }
+    }
+}
