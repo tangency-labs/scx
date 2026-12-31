@@ -2424,7 +2424,8 @@ impl InsertError {
             Self::Fill { cause, .. } => cause.kind(),
             Self::EndFaces { cause, .. }
             | Self::BesidePole { cause, .. }
-            | Self::RibUse { cause, .. } => cause.kind(),
+            | Self::RibUse { cause, .. }
+            | Self::TipAsBefore { cause, .. } => cause.kind(),
             Self::Swallowed { cause, .. } => cause.kind(),
             Self::OverOpening { cause, .. } => cause.kind(),
             Self::RunOutDefect { cause, .. } | Self::BallEnds { cause, .. } => cause.kind(),
@@ -2435,7 +2436,6 @@ impl InsertError {
             | Self::BallCorner { cause, .. } => cause.kind(),
             Self::BandCrossings { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
-            Self::TipAsBefore { cause, .. } => cause.kind(),
             Self::Crease { cause, .. }
             | Self::KeptEdge { cause, .. }
             | Self::EdgeUsedUp { cause, .. }
@@ -36706,13 +36706,12 @@ impl Insert<'_> {
         };
         let own = had.map_or_else(|| rec.surface.clone(), |g| g.1.clone());
         let wide = crate::geom::Grown::surface(&own, to, straight).ok_or_else(|| bad.clone())?;
-        match self.grown.iter_mut().find(|g| g.0 == face) {
-            Some(g) => g.2 = to,
-            None => {
-                self.grown.push((face, own, to));
-                if straight {
-                    self.straight.push(face);
-                }
+        if let Some(g) = self.grown.iter_mut().find(|g| g.0 == face) {
+            g.2 = to;
+        } else {
+            self.grown.push((face, own, to));
+            if straight {
+                self.straight.push(face);
             }
         }
         self.draft.edit_face(face, |r| r.surface = wide).ok_or(bad)
