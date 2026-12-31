@@ -639,7 +639,11 @@ fn the_parts_a_sheet_does_not_reach_are_given_apart() {
     // The first box alone has nothing apart, and a plane has every part on a side.
     let alone = by_rectangle(&at(0.0), &across).unwrap();
     assert!(alone.clear.is_empty() && alone.all_on_a_side().is_ok());
-    let both = by_plane(&joined(&[at(0.0), at(30.0)]), [5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let both = by_plane(
+        &joined(&[at(0.0), at(30.0)]),
+        [5.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+    );
     assert_eq!(
         [both.front.len(), both.back.len(), both.clear.len()],
         [2, 1, 0]
