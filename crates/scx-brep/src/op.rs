@@ -1968,6 +1968,39 @@ pub enum WarningKind {
     /// [`Draft::reverse_sheet`](crate::Draft::reverse_sheet) alone, one for a call, however few of the
     /// faces it turned; the body says nothing of it after. The entity is the region inside.
     InsideKept,
+    /// A blend rail met an unselected sharp boundary edge (Mode B hold-line barrier) and
+    /// pinned onto that 1D curve instead of rolling over the cliff wall. The entity is the
+    /// picked blend edge on the input body.
+    ClampedAtCliffEdge {
+        /// The unselected sharp boundary edge acting as the hold-line barrier (input body).
+        cliff_edge: EdgeId,
+        /// The blend radius requested by the caller.
+        requested_r: Mm,
+        /// The minimum effective rolling radius realized along the clamped hold-line span.
+        min_effective_r: Mm,
+    },
+    /// A support or rim face narrowed strictly below `Document::resolution()` (ruling D190)
+    /// everywhere across a span, so the face was deleted (recorded in `Changes`) and the blend
+    /// stitched directly to the preserved outer boundary edge. The entity is the consumed face
+    /// on the input body.
+    FaceCollapsedToBoundary {
+        /// The surviving outer boundary edge to which the blend stitched.
+        surviving_boundary_edge: EdgeId,
+    },
+    /// A narrow face across a smooth ($G^1$) unselected seam was absorbed seamlessly by the
+    /// Tier-3 spatial blend planner. The entity is the consumed face on the input body.
+    SmoothSliverConsumed,
+    /// Two user-selected blends collided across a narrow rib or saddle; the consumed middle
+    /// face was deleted and the two blend surfaces merged cleanly along a shared intersection
+    /// ridge edge. The entity is the first picked edge on the input body.
+    CollidingBlendsMergedAtRidge {
+        /// The second colliding picked edge on the input body.
+        other_edge: EdgeId,
+        /// The narrow face between the two picked edges that was consumed (input body).
+        consumed_face: FaceId,
+        /// The shared ridge edge created along the blend-blend intersection (result body).
+        ridge_edge: EdgeId,
+    },
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).
