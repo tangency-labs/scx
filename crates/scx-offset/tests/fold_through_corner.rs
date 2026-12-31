@@ -495,14 +495,14 @@ fn a_wall_moved_in_toward_a_vertex_of_the_roof() {
 #[test]
 fn a_wall_moved_in_past_a_face_that_leans_back() {
     let it = ell(0.5, 0.0);
-    // y = 10 at the bottom, and 0.05 more for each unit up
+    // y = 5 at the bottom, and 0.2 more for each unit up: the corner's way leaves the roof at y = 17 / 1.1
     let lean = cut(&it.body(), &{
-        let side = [[10.0, 0.0], [40.0, 0.0], [40.0, 160.0], [18.0, 160.0]];
-        let on = frame([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+        let side = [[5.0, 0.0], [40.0, 0.0], [40.0, 160.0], [37.0, 160.0]];
+        let on = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         extrude_in(&on, polygon(&side), Vec::new(), -10.0, 60.0)
     });
     let hole = cut(&block([-30.0, -50.0, -30.0], [100.0, 100.0, 210.0]), &lean);
-    let asks = [([10.0, 0.0, 30.0], -25.0)];
+    let asks = [([10.0, 0.0, 30.0], -16.0)];
     none(&tried(
         "leans back",
         &[lean, hole],
