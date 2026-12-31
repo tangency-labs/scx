@@ -498,6 +498,66 @@ fn a_round_goes_round_a_bored_boss_across_a_hole() {
     }
 }
 
+/// Other bores down the boss: two, one with a counterbore, a square pocket, one into the plate, and one that
+/// comes out over the hole's mouth, which the hole beside the boss goes up through. Each is what the same
+/// bore cut out of the rounded part leaves. One across the mouth's edge, with a counterbore over the mouth,
+/// or out through the plate is refused by name where the fill reaches the mouth.
+#[test]
+fn a_round_goes_round_a_boss_with_other_bores_or_is_refused() {
+    let at = |x: f64, q: f64, floor: f64| post([x, -3.0], q, [floor, 6.0], 0.0);
+    let kept = [
+        (
+            "two",
+            union(
+                &at(31.5, 0.2, 0.2),
+                &post([31.2, -3.6], 0.15, [0.1, 6.0], 0.0),
+            ),
+        ),
+        (
+            "counterbored",
+            union(&at(31.4, 0.15, 0.1), &at(31.4, 0.35, 0.3)),
+        ),
+        ("square", block([31.2, -3.3, 0.2], [31.6, -2.8, 6.0])),
+        ("into the plate", at(31.5, 0.2, -3.0)),
+        ("over the mouth", at(30.5, 0.2, 0.0)),
+        ("wide, over the mouth", at(30.5, 0.45, 0.0)),
+    ];
+    let refused = [
+        ("across the mouth's edge", at(31.0, 0.2, -3.0)),
+        (
+            "counterbored over the mouth",
+            union(&at(30.5, 0.15, 0.0), &at(30.5, 0.3, 0.3)),
+        ),
+        ("out through the plate", at(31.5, 0.2, -30.0)),
+    ];
+    let of = |b: &Brep, r: f64| fillet(b, &[p3(2.0, 0.0, 0.0)], r);
+    for top in [0.5, 5.0] {
+        let b = bossed([31.0, -3.0], top, [0.0, 0.0]);
+        for r in [1.9, 2.5, 6.0] {
+            let whole = of(&b, r).unwrap();
+            for (name, tool) in &kept {
+                let what = format!("{name}, {top} high, round {r}");
+                right(&cut(&b, tool), r, vol(&cut(&whole, tool)), &what);
+            }
+            for (name, tool) in &refused {
+                let what = format!("{name}, {top} high, round {r}");
+                match of(&cut(&b, tool), r) {
+                    Ok(made) => {
+                        assert!(r < 2.0, "{what}: built");
+                        close(vol(&made), vol(&cut(&whole, tool)), 2e-9, &what);
+                    }
+                    Err(e) => {
+                        assert!(r > 2.0, "{what}: {e}");
+                        assert_eq!(e.kind(), ErrorKind::Refused, "{what}: {e}");
+                        let way = "make the round before the cut";
+                        assert!(e.to_string().contains(way), "{what}: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// With a bore through its side, which the fill would run into.
 #[test]
 fn a_boss_bored_through_its_side_across_a_hole_is_refused_by_name() {

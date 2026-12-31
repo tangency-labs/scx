@@ -3650,7 +3650,7 @@ fn beside(
         }
     }
     // the bores down from its flat ends go up through the fill as cuts of their own
-    let bores = bores(
+    let found = bores(
         body,
         support,
         (risers, &mut boss),
@@ -3659,14 +3659,29 @@ fn beside(
         cx,
     )?;
     let mut walk = Walk::new(budget, cx.stop);
-    // upright walls, one that stands over the mouth alone among them, and flat ends, with no other hole
+    let mut bores = Vec::new();
     let mut rims_of_bores = BTreeSet::new();
-    for &f in bores.iter().flat_map(|b| &b.faces) {
-        for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
-            walk.step()?;
-            rims_of_bores.insert(u.edge().id());
+    for bore in found {
+        let mut ends = BTreeSet::new();
+        let mut upright = true;
+        for g in bore.faces.iter().filter_map(|&f| body.face(f)) {
+            upright &= runs_along(g.surface(), up, SQUARE);
+            for u in g.uses() {
+                walk.step()?;
+                rims_of_bores.insert(u.edge().id());
+                ends.extend(u.edge().fins().map(|n| n.face).filter(|n| boss.contains(n)));
+            }
+        }
+        if ends.len() < 2 {
+            bores.push(bore);
+        } else if upright {
+            // one that comes out over the mouth: the cut beside the boss goes up through it too
+            boss.extend(bore.faces);
+        } else {
+            return Ok(None);
         }
     }
+    // upright walls, one that stands over the mouth alone among them, and flat ends, with no other hole
     for &f in &boss {
         walk.step()?;
         let Some(face) = body.face(f) else {
