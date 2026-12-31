@@ -92,7 +92,7 @@ pub enum Untrim {
     },
     /// As [`Untrim::Outer`], and on a surface that closes on itself all of it: a piece of a
     /// cylinder or cone goes all the way round over its own length, one of a sphere or a torus
-    /// becomes the whole of it.
+    /// becomes the whole of it. A torus whose tube touches its own axis is refused.
     Whole {
         /// The holes.
         holes: Holes,
@@ -143,6 +143,7 @@ impl Outcome for Untrimmed {
 ///   for a face whose loops are not an outer boundary with holes;
 ///   [`LocalRefusal::NotAHole`] for a kept loop that is the outer loop or not a loop of the
 ///   face; [`LocalRefusal::NothingToUntrim`] for [`Untrim::Holes`] that takes no hole away.
+/// - [`LocalCause::WholeThroughPole`] for all of a torus whose tube touches its axis;
 /// - [`LocalCause::Boundary`] when the natural boundary is not made, [`LocalCause::NoUvBox`]
 ///   when the face has no uv extent, and [`LocalCause::SharedBoundary`] as above.
 /// - A [`LocalDefect`] when the result does not finish, or an id table is full.
@@ -192,6 +193,9 @@ pub fn untrim(
                 .ok_or(LocalError::Unsupported(LocalCause::NoUvBox(face)))?,
         };
         let natural = if all_of_it {
+            if matches!(view.surface(), Surface::Torus(t) if t.pole().is_some()) {
+                return Err(LocalError::Unsupported(LocalCause::WholeThroughPole(face)));
+            }
             closed_out(view.surface(), natural)
                 .ok_or(LocalError::Unsupported(LocalCause::NoUvBox(face)))?
         } else {

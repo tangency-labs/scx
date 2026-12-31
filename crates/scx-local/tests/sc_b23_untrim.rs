@@ -219,17 +219,22 @@ fn a_piece_of_a_turned_surface_becomes_the_whole_of_it() {
     }
 }
 
-/// A torus whose tube meets the axis at a point goes back to all of it too. (One whose tube reaches past the axis isn't
-/// made: `Torus::new` refuses it.)
+/// All of a torus whose tube touches its axis is refused by name: its one face would run through that point. To its own
+/// span it goes back. (One whose tube reaches past the axis isn't made: `Torus::new` refuses it.)
 #[test]
-fn a_piece_of_a_horn_torus_becomes_the_whole_of_it() {
+fn all_of_a_torus_that_touches_its_axis_is_refused() {
     let horn = Surface::Torus(Torus::horn(plain(), mm(10.0), Sense::Forward).unwrap());
     let bound = Bound::Box(Extent2d::from_bounds(0.1, 0.1, 0.35, 0.3).unwrap());
     let m = face(&horn, &bound, &mut PlainCx::new().cx(&doc())).unwrap();
-    let back = run(&m.body, m.faces, Untrim::Whole { holes: Holes::All }).unwrap();
-    let got = total_area(&back.done.body);
-    assert!(rel(got, 400.0 * PI * PI) < 1e-9, "{got}");
-    assert_eq!(class(&back.done.body), Class::Sheet);
+    let whole = run(&m.body, m.faces, Untrim::Whole { holes: Holes::All });
+    let e = whole.map(|_| ()).unwrap_err();
+    assert_eq!(
+        e,
+        LocalError::Unsupported(LocalCause::WholeThroughPole(m.faces))
+    );
+    let back = run(&m.body, m.faces, Untrim::Outer { holes: Holes::All }).unwrap();
+    let (got, was) = (total_area(&back.done.body), total_area(&m.body));
+    assert!(rel(got, was) < 1e-9, "{got} {was}");
 }
 
 /// The shapes of issue 1540, a quarter of a ball and a piece of a cone's side: to their own span, and whole.
