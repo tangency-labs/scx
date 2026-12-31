@@ -952,3 +952,60 @@ fn a_lower_wall_with_a_sloped_top() {
     let (one, other) = (read(inside, outside), read(outside, inside));
     assert!(one.is_empty() || other.is_empty(), "{one:#?} {other:#?}");
 }
+
+/// Four walls round a square of 20, 6 high, the first `high` at its ends.
+fn ring(high: [f64; 2]) -> Brep {
+    let wall = |at: [f64; 3], u: [f64; 3]| rect(at, u, [0.0, 0.0, 6.0]);
+    let first = with_cx(|cx| {
+        let outline = polygon(&[[0.0, 0.0], [20.0, 0.0], [20.0, high[1]], [0.0, high[0]]]);
+        let r = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+        let on = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        scx_make::sheet(&[r], &on, cx).unwrap().body
+    });
+    stitched(&[
+        first,
+        wall([20.0, 0.0, 0.0], [0.0, 20.0, 0.0]),
+        wall([20.0, 20.0, 0.0], [-20.0, 0.0, 0.0]),
+        wall([0.0, 20.0, 0.0], [0.0, -20.0, 0.0]),
+    ])
+}
+
+/// A ring of walls, one of them 10 high: its two uneven bends part it from the rest. Up to 6 the ring's
+/// own section, 76 inside and 84 outside; above, 20 of the one wall.
+#[test]
+fn a_ring_with_one_higher_wall_is_built() {
+    let sheet = ring([10.0; 2]);
+    let mut found = wrong("both", &sheet, both(0.5), 6.0 * 80.0 + 80.0, 1);
+    let [inside, outside] = [6.0 * 76.0 + 80.0, 6.0 * 84.0 + 80.0];
+    let read = |out: f64, inner: f64| {
+        let mut found = wrong("out", &sheet, Thicken::Out(mm(1.0)), out, 1);
+        found.extend(wrong("in", &sheet, Thicken::In(mm(1.0)), inner, 1));
+        found
+    };
+    let (one, other) = (read(inside, outside), read(outside, inside));
+    if !one.is_empty() && !other.is_empty() {
+        found.extend(one);
+        found.extend(other);
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// The first wall's top falls to the others' on its way round, so one bend alone is uneven, and its two
+/// walls hang together round the ring: refused at the bend's end.
+#[test]
+fn a_ring_with_one_uneven_bend_is_refused_at_its_corner() {
+    let sheet = ring([6.0, 10.0]);
+    for how in [Thicken::Out(mm(1.0)), Thicken::In(mm(1.0)), both(0.5)] {
+        for proofs in BOTH {
+            let made = made(&sheet, how, proofs);
+            let Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Corner {
+                vertex,
+            }))) = made
+            else {
+                panic!("{how:?} {proofs:?}: {:?}", made.map(|m| vol(&m.body)));
+            };
+            let at = sheet.vertex(vertex).unwrap().point();
+            assert!(at.distance(Point3::new(20.0, 0.0, 6.0)) < 1e-9, "{at:?}");
+        }
+    }
+}

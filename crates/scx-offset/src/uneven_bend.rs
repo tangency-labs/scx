@@ -30,7 +30,7 @@
 //! A part of one face that ends at the bend and has no neighbour is all in the bend, and is left out.
 //!
 //! **Not built**, with the ordinary refusal ([`SheetWhy::Corner`]): two sides of a bend that hang
-//! together another way (a ring of walls), more than the two rims at the bend's end, and whatever a part
+//! together another way (a ring of walls with one such bend), more than the two rims at the bend's end, and whatever a part
 //! or the union refuses.
 
 use std::collections::btree_map::Entry;

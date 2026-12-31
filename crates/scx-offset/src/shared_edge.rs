@@ -39,7 +39,7 @@
 //! alike within [`SMOOTH_ANGLE`] neither is taken.
 //!
 //! - **Heights.** Walls of different heights cut the line into several edges. Two bends each of one
-//!   height are built. A bend of two unlike walls is refused, by itself as among others.
+//!   height are built. A bend of two unlike walls is taken apart again (`crate::uneven_bend`).
 //! - **The side.** A sheet stitched from walls has faces that look every way, by the order they were
 //!   given in, so a one-sided wall does not go by them. [`Thicken::Out`] is the side inside the bends,
 //!   where the faces' angle is less than a half turn, and [`Thicken::In`] the other. A part whose
