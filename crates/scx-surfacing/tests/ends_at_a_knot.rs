@@ -145,7 +145,7 @@ fn held(body: &Brep, at: Point3, order: EndOrder) -> BoundaryCurve {
             edge: edge_at(body, at),
         },
         order,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -155,7 +155,7 @@ fn line(a: Point3, b: Point3) -> BoundaryCurve {
     BoundaryCurve {
         source: CurveSource::Side(PatchSide::new(scx_curve::Curve::Line(c), over)),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 

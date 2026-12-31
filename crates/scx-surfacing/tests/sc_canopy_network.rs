@@ -81,7 +81,7 @@ fn g0(points: Vec<Point3>) -> BoundaryCurve {
     BoundaryCurve {
         source: CurveSource::Points(points),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 

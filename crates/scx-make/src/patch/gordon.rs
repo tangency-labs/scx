@@ -864,7 +864,7 @@ impl Holds<'_> {
             .and_then(|f| f.get(e))
             .copied()
             .flatten()
-            .map_or(1.0, |a| a.strength)
+            .map_or(1.0, |a| a.factor())
     }
 
     /// Family `family`'s held curve at end `e`: `Some(true)` held to G2, `Some(false)` to
@@ -893,7 +893,7 @@ impl Holds<'_> {
     fn at_one(&self) -> Self {
         let mut across = self.across;
         for a in across.iter_mut().flatten().flatten() {
-            a.strength = 1.0;
+            a.strength = Some(1.0);
         }
         Self {
             across,
@@ -991,7 +991,7 @@ fn places(
             .and_then(|x| x.get(e))
             .copied()
             .flatten()
-            .map_or(1.0, |a| a.strength)
+            .map_or(1.0, |a| a.factor())
     };
     Ok([
         places_of(&net.vs, &net.v_at, [strength(0, 0), strength(0, 1)])?,

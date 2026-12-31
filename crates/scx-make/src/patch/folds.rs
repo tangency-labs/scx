@@ -32,13 +32,23 @@
 //! estimated by bisection on the surface `1 + tau (sigma - 1)`, taken as strength 1's plus
 //! `tau` times the change. The check's work is fixed: one cell per patch of each surface it
 //! reads and [`FOLD_EXTRA_CELLS`] more, the stop polled at each.
+//!
+//! **On its own.** A loft's natural tangents can fold it too (#2693), and there is no weaker
+//! surface to hold it against that is sure not to fold. [`regular`] reads such a surface alone.
+//! Where it isn't shown regular, [`doubled`] asks the full check's own tests whether it folds: the
+//! predicate above can't, as there it is the tangent along the curve that vanishes. [`turns`]
+//! tells where.
 
-use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Half, Poly3};
-use scx_num::budget::Stop;
+use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Half, MAX_DEGREE, Poly3};
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{above, gamma};
 use scx_num::extent2d::Extent2d;
 use scx_num::vector3d::Vec3;
-use scx_nurbs_surface::{CompatibleSurfaces, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{
+    CompatibleSurfaces, CurvedFold, NurbsSurface, NurbsSurfaceError, ParamAxis, PlanarFold,
+    TrimSide,
+};
+use scx_surface::{Flaw, nurbs_health};
 
 use super::{PatchError, PatchRefusal, PatchUnsupported};
 
@@ -50,6 +60,9 @@ pub(super) const FOLD_LEVELS: usize = 6;
 pub(super) const FOLD_EXTRA_CELLS: usize = 1 << 16;
 /// The bisection steps of the largest strength that fits (the pin's `FOLD_BISECTIONS`).
 const FOLD_BISECTIONS: usize = 24;
+
+/// The level of the cells a fold's place is looked for on first ([`turns`]).
+const PLACE_LEVEL: usize = 4;
 
 /// A held curve whose tangent strength is above 1.
 #[derive(Debug, Clone, Copy)]
@@ -585,6 +598,173 @@ pub(super) fn check_folds(
     } else {
         not_proved(named, largest)
     }
+}
+
+/// Whether the normals at two corners of the cell `d` look opposite ways: a fold in it is
+/// worth looking for closer up.
+fn corners_turn(d: &Derivs) -> Result<bool, PatchError> {
+    let [du, dv] = &d.d;
+    let n = du.cross(dv).map_err(algebra)?;
+    let (pu, pv) = n.x.f.degrees();
+    let at = corners(pu, pv).map(|i| {
+        let c = |p: &Bounded| p.f.coefficients().get(i).copied().unwrap_or(0.0);
+        Vec3::new(c(&n.x), c(&n.y), c(&n.z))
+    });
+    Ok(at.iter().any(|a| at.iter().any(|b| a.dot(*b) < 0.0)))
+}
+
+/// Whether the predicate can be read on `s`: its products take 4 times the surface's degree, 8
+/// times a rational one's, and [`MAX_DEGREE`] is the most they may have.
+fn readable(s: &NurbsSurface<3>) -> bool {
+    let most = s.degree(ParamAxis::U).max(s.degree(ParamAxis::V));
+    let times = if s.weights().is_some() { 8 } else { 4 };
+    most <= MAX_DEGREE / times
+}
+
+/// Whether the loft `s` is shown regular everywhere, read on its own, whatever its strengths. Its
+/// cells are quartered as [`check_folds`]' are, up to the first of the last ones that isn't shown
+/// regular. `tol` is the fields' fitting tolerance. A surface of too high a degree to be read
+/// ([`readable`]) isn't shown regular.
+///
+/// # Errors
+///
+/// [`PatchError::Stopped`]; [`PatchError::Exhausted`], the cells being charged to `budget`.
+pub(super) fn regular(
+    s: &NurbsSurface<3>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PatchError> {
+    if !readable(s) {
+        return Ok(false);
+    }
+    let mut stack = patches(s, 0.0)?;
+    let mut work = Work {
+        left: FOLD_EXTRA_CELLS.saturating_add(stack.len()),
+        stop,
+    };
+    while let Some(cell) = stack.pop() {
+        if !work.spend()? {
+            return Ok(false);
+        }
+        budget.charge(1).map_err(PatchError::Exhausted)?;
+        if cell_sign(&cell.d, &[(true, tol)], cell.h)? == Sign::Regular {
+            continue;
+        }
+        if cell.level == FOLD_LEVELS {
+            return Ok(false);
+        }
+        stack.extend(cell.quarters());
+    }
+    Ok(true)
+}
+
+/// The thirds of the loft `s`, from its first curve to its last, in which its normal turns over:
+/// the corners of a cell there that isn't shown regular look opposite ways ([`corners_turn`]).
+/// Read on cells of 1/16 of a patch each way ([`PLACE_LEVEL`]); where none does, on the last ones
+/// ([`FOLD_LEVELS`]). A bend that is tight but smooth can do that too, so this tells where a fold
+/// is, not that it is one ([`doubled`]). None is found on a surface of too high a degree to be read
+/// ([`readable`]).
+///
+/// # Errors
+///
+/// As [`regular`].
+pub(super) fn turns(
+    s: &NurbsSurface<3>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[bool; 3], PatchError> {
+    let knots = s.knots(ParamAxis::V);
+    let (Some(first), Some(last)) = (knots.first(), knots.last()) else {
+        return Err(super::defect("a loft's knots"));
+    };
+    let mut found = [false; 3];
+    if !readable(s) {
+        return Ok(found);
+    }
+    for level in [PLACE_LEVEL, FOLD_LEVELS] {
+        let mut stack = patches(s, 0.0)?;
+        let mut work = Work {
+            left: FOLD_EXTRA_CELLS.saturating_add(stack.len()),
+            stop,
+        };
+        while let Some(cell) = stack.pop() {
+            let [_, _, lo, hi] = cell.rect;
+            let at = (f64::midpoint(lo, hi) - first) / (last - first);
+            let place = usize::from(at >= 1.0 / 3.0) + usize::from(at > 2.0 / 3.0);
+            // no more is asked of a third it turns over in
+            if cell.level == level && found.get(place) == Some(&true) {
+                continue;
+            }
+            if !work.spend()? {
+                break;
+            }
+            budget.charge(1).map_err(PatchError::Exhausted)?;
+            if cell_sign(&cell.d, &[(true, tol)], cell.h)? == Sign::Regular {
+                continue;
+            }
+            if cell.level < level {
+                stack.extend(cell.quarters());
+            } else if corners_turn(&cell.d)?
+                && let Some(x) = found.get_mut(place)
+            {
+                *x = true;
+            }
+        }
+        if found.contains(&true) {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// What the full check's tests say of a surface ([`doubled`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Doubled {
+    /// None names it as folded.
+    No,
+    /// Its control net doubles back and nothing shows that the surface doesn't
+    /// ([`Flaw::Folds`]). That is no proof of a fold.
+    Net,
+    /// A disc wider than the resolution is proved covered by two sheets that look opposite ways
+    /// ([`NurbsSurface::planar_fold`], [`NurbsSurface::curved_fold`]).
+    Proved,
+}
+
+/// Whether the full check names `s` as folded, `zone` its resolution. The proof is asked first.
+/// The net's test, asked only where that finds no fold, takes no stop and no budget: it runs to
+/// its own cap.
+///
+/// # Errors
+///
+/// [`PatchError::Stopped`]; [`PatchError::Exhausted`].
+pub(super) fn doubled(
+    s: &NurbsSurface<3>,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Doubled, PatchError> {
+    let mut whole = |_| TrimSide::Inside;
+    let found = match s.planar_fold(zone, &mut whole, stop, budget) {
+        Ok(PlanarFold::NotPlanar) => s
+            .curved_fold(zone, &mut whole, stop, budget)
+            .map(|f| matches!(f, CurvedFold::Folds(_))),
+        found => found.map(|f| matches!(f, PlanarFold::Folds(_))),
+    };
+    match found {
+        Ok(true) => return Ok(Doubled::Proved),
+        Err(NurbsSurfaceError::Exhausted(e)) => return Err(PatchError::Exhausted(e)),
+        Err(NurbsSurfaceError::Stopped(_)) => return Err(PatchError::Stopped),
+        // not settled: the full check leaves such a surface undecided
+        Ok(false) | Err(_) => {}
+    }
+    stop.check().map_err(|_| PatchError::Stopped)?;
+    Ok(if nurbs_health(s).flaws.contains(&Flaw::Folds) {
+        Doubled::Net
+    } else {
+        Doubled::No
+    })
 }
 
 /// The largest `tau` in `[0, 1]` shown regular on every cell of `cells`, the surface at

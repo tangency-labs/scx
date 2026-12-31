@@ -36,7 +36,7 @@ fn line(a: Point3, b: Point3) -> BoundaryCurve {
             Extent1d::new(0.0, 1.0).unwrap(),
         )),
         order: EndOrder::G0,
-        strength: 1.0,
+        strength: None,
     }
 }
 
@@ -131,7 +131,7 @@ fn tangent_on_a_curve_and_a_cross_curve_that_meet_at_a_corner() {
             edge: edge_at(&l, at),
         },
         order: EndOrder::G1,
-        strength: 1.0,
+        strength: None,
     };
     let made = built(
         &[
