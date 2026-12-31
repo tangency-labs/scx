@@ -641,6 +641,87 @@ mod tests {
         }
     }
 
+    /// How far, in units of the last place, the exact search moves each component of `unit2(x, y)` from the
+    /// double-double quotient's own double: one entry for each component the quotient can't decide.
+    /// The quotient is formed as in `unit2`: keep the two alike.
+    fn searched(x: f64, y: f64) -> Vec<i64> {
+        let (long, short) = (x.abs().max(y.abs()), x.abs().min(y.abs()));
+        let k = -dd::exponent(long);
+        let [long, short] = [long, short].map(|c| dd::scale(c, k));
+        let root = dd::sqrt(dd::add(two_prod(long, long), two_prod(short, short)));
+        let (ux, uy) = unit2(x, y);
+        [(dd::scale(x.abs(), k), ux), (dd::scale(y.abs(), k), uy)]
+            .into_iter()
+            .filter_map(|(c, u)| {
+                let (qh, ql) = dd::div((c, 0.0), root);
+                let undecided = dd::round_if(qh, ql, UNIT_ERR).is_none();
+                undecided.then(|| u.abs().to_bits() as i64 - qh.to_bits() as i64)
+            })
+            .collect()
+    }
+
+    /// Pairs whose unit vector has a component within `2^-105` of a midpoint between two doubles, relative.
+    /// The double-double quotient can't tell the side there (it can't within `2^-98`), and the exact search
+    /// decides. A random pair comes within `2^-98` about once in `2^44`, so these are made: for a midpoint
+    /// `m`, a convergent `p / q` of the continued fraction of `sqrt(1 - m^2) / m`, whose
+    /// `q / sqrt(q^2 + p^2)` is that near `m`, some of them scaled by a power of two. In each the search
+    /// decides one component, and moves it by the number beside the pair.
+    #[test]
+    fn unit2_rounds_correctly_beside_a_midpoint() {
+        let pairs: [(u64, u64, i64); 12] = [
+            (0x04a8_443f_460a_c48a, 0x04b4_2cad_df99_6ca2, 1),
+            (0x7b6c_3e72_c21b_1312, 0x7b64_b71b_5ef2_800a, 1),
+            (0x4321_46ef_fb08_dbf6, 0x432c_d8c7_4d15_13cc, 1),
+            (0x3077_907d_dad8_f4db, 0x3079_c756_a670_ffb9, 1),
+            (0x04a3_a404_c210_82ba, 0x04a1_a713_8fbd_a990, -1),
+            (0x433b_c1f2_8107_30c8, 0x4309_4453_951c_faf8, -1),
+            (0x04b8_3e6c_f3ba_df73, 0x04b1_815a_3cc7_4bc0, -1),
+            (0x4330_dca6_1817_7cc9, 0x4337_6031_d6c1_fe7b, -1),
+            (0x04ad_30cd_120d_0136, 0x0493_84da_3860_c624, 0),
+            (0x433d_430e_d3d1_400d, 0x433e_95c7_1091_12bf, 0),
+            (0x7b66_6a4f_ae58_b0c8, 0x7b72_f20f_0001_4189, 0),
+            (0x6328_2795_53b9_25fd, 0x6329_4436_d2de_7ddf, 0),
+        ];
+        for (x, y, moved) in pairs {
+            let (x, y) = (f64::from_bits(x), f64::from_bits(y));
+            for (x, y) in [(x, y), (-y, x), (y, -x)] {
+                assert_eq!(searched(x, y), [moved], "{x:e}, {y:e}");
+                let (ux, uy) = unit2(x, y);
+                for (c, got) in [(x, ux), (y, uy)] {
+                    let want = scx_testkit::mp::unit_component(c, x, y).unwrap();
+                    assert_eq!(
+                        got.to_bits(),
+                        want.to_bits(),
+                        "unit2({x:e}, {y:e}) at {c:e}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Four such pairs worked out by hand from the series of `1 / sqrt(1 + t^2)`. The longer part beside
+    /// `1 - 2^-54`, the midpoint below a power of two, where the gap below is half as wide: `t^2 / 2` is
+    /// `2^-54` and a little more, then a little less. The shorter part, of a longer one just below 1, beside
+    /// the midpoint above a power of two: `2^-53` leaves it `2^-107` above, `2^-52` leaves it `2^-106` below.
+    #[test]
+    fn unit2_beside_a_midpoint_at_a_power_of_two() {
+        let below_one = 1.0 - f64::EPSILON / 2.0;
+        // the doubles either side of 2^-26.5
+        let [under, over] = [0x3e46_a09e_667f_3bcc, 0x3e46_a09e_667f_3bcd].map(f64::from_bits);
+        let (half_ulp, ulp) = (dd::pow2(-53), dd::pow2(-52));
+        for (x, y, moved, want) in [
+            (1.0, over, -1, (below_one, over)),
+            (1.0, under, 0, (1.0, under)),
+            (below_one, half_ulp, 1, (1.0, half_ulp.next_up())),
+            (below_one, ulp, 0, (1.0, ulp)),
+        ] {
+            assert_eq!(searched(x, y), [moved], "{x:e}, {y:e}");
+            let (ux, uy) = unit2(x, y);
+            assert_eq!((ux, uy), want, "{x:e}, {y:e}");
+            assert_eq!(unit2(y, x), (uy, ux));
+        }
+    }
+
     /// The quotient is the midpoint `2^-1022 - 2^-1075`, which rounds to `f64::MIN_POSITIVE`. The
     /// component lies just below it, so it is the largest subnormal.
     #[test]
