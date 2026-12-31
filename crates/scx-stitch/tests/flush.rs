@@ -11,7 +11,7 @@
 )]
 
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Vertex};
 use scx_check::Scope;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -60,7 +60,7 @@ fn solids(b: &Brep) -> Vec<Brep> {
 /// The box `b` as its least corner and sizes.
 fn extent(b: &Brep) -> Block {
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for p in b.vertices().map(|v| v.point()) {
+    for p in b.vertices().map(Vertex::point) {
         for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
             (lo[k], hi[k]) = (lo[k].min(x), hi[k].max(x));
         }
@@ -283,4 +283,27 @@ fn sheets_asked_for_as_sheets_are_not_told_apart() {
     sheets.extend(explode(&block(on), |_| false));
     let got = stitched(&refs(&sheets), Want::Sheets, Proofs::Prove).unwrap();
     assert_eq!(got.report.left.len(), 4, "{:?}", got.report.left);
+}
+
+/// Boxes that fill a part of the space twice are no two solids, though their edges tell them apart:
+/// flush on four sides and half in each other, a hair in each other, and one the half of the other.
+/// The sheets are left as they were.
+#[test]
+fn flush_boxes_that_overlap_are_no_two_solids() {
+    let one: Block = ([0.0, 0.0, 0.0], [20.0, 10.0, 10.0]);
+    for (x, length) in [(10.0, 20.0), (19.999, 20.0), (10.0, 10.0)] {
+        let two: Block = ([x, 0.0, 0.0], [length, 10.0, 10.0]);
+        for pair in [[one, two], [two, one]] {
+            let sheets: Vec<Brep> = pair
+                .iter()
+                .flat_map(|&b| explode(&block(b), |_| false))
+                .collect();
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = stitched(&refs(&sheets), Want::Closed, proofs).unwrap();
+                assert!(!got.report.left.is_empty(), "{x} {length} {proofs:?}");
+                assert_eq!(regions(&got.done.body), (0, 0), "{x} {length} {proofs:?}");
+                stitched(&refs(&sheets), Want::Solid, proofs).unwrap_err();
+            }
+        }
+    }
 }

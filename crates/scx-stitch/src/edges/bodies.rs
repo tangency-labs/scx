@@ -100,7 +100,8 @@ impl Lines {
 }
 
 impl Build<'_> {
-    /// The bodies the sheets make (see the module), two or more in all; `None` where the sheets do not come apart so, and where every line is a crowd already.
+    /// The bodies the sheets make (see the module), two or more in all; `None` where the sheets do
+    /// not come apart so, and where every line is a crowd already.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn bodies(
         &self,
@@ -151,7 +152,7 @@ impl Build<'_> {
             let whole = line
                 .iter()
                 .all(|m| maybe.get(m).is_some_and(|v| v.len() + 1 == line.len()));
-            if !whole || line.len() % 2 != 0 {
+            if !whole || !line.len().is_multiple_of(2) {
                 return Ok(None);
             }
             if let &[a, b] = line.as_slice() {
@@ -183,7 +184,6 @@ impl Build<'_> {
                     return Ok(None);
                 };
                 match single.as_slice() {
-                    [] => {}
                     &[a, b] => {
                         let (a, b) = (sheet(a).ok_or_else(lost)?, sheet(b).ok_or_else(lost)?);
                         union_find::join(&mut all.joined, a, b);
@@ -205,7 +205,8 @@ impl Build<'_> {
                         }
                         if let &[[x, y, p, q]] = met.as_slice() {
                             let (sx, sy) = (sheet(x).ok_or_else(lost)?, sheet(y).ok_or_else(lost)?);
-                            budget.charge(all.joined.len() as u64)?;
+                            // the look for one outline reads every sheet and every line
+                            budget.charge((all.joined.len() + pieces.len()) as u64)?;
                             if self.one_surface(sx, sy) && all.twins(sx, sy, sheet) {
                                 choice = Some([[sx, p], [sy, q]]);
                             }
