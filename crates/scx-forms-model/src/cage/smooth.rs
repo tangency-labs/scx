@@ -24,6 +24,8 @@
 //! A tagged corner, a pinned control, the corner of a sheet (one face) and a control no face has
 //! stay too, and so does one whose direction or normal is not defined.
 //!
+//! Seams are not looked at: a control on a seam moves like any other.
+//!
 //! **Why a full step goes half the way.** Where the average turns a pattern of the net into `μ`
 //! times itself, a step turns it into `1 − strength (1 − μ)/2` times itself. `μ` is between −1
 //! and 1, so that is never below 0: no pattern grows or changes its sign. The pattern with
