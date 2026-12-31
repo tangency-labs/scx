@@ -4050,6 +4050,8 @@ fn beside(
         budget,
         cx,
     )?;
+    // a pocket in its side is opened by nothing: the fill is to keep out of it
+    let mouths = other_mouths(body, (support, risers, &boss), size, budget, cx)?;
     let mut walk = Walk::new(budget, cx.stop);
     let mut bores = Vec::new();
     let mut rims_of_bores = BTreeSet::new();
@@ -4125,7 +4127,7 @@ fn beside(
         column: None,
         through: None,
         bores,
-        mouths: Vec::new(),
+        mouths,
         open: leaks,
         beside: Some(mouth),
     }))
