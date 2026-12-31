@@ -1089,3 +1089,227 @@ fn q4_legacy_vs_tier3_comparison_matrix() {
         }
     }
 }
+
+#[test]
+fn milestone2_closed_loop_curved_cliff_and_multi_edge_cliff_corner() {
+    // 1. Closed periodic curved cliff ring (R=10, h=1.5 disc, fillet R=3.0 > h) across two seam
+    //    angles (0 deg and 73 deg, AGENTS.md seam-invariance).
+    for &seam_deg in &[0.0_f64, 73.0] {
+        let rad = seam_deg.to_radians();
+        let (s, c) = rad.sin_cos();
+        let frame = Frame::from_axes(
+            Point3::ORIGIN,
+            Vec3::new(c, s, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let disc = under(Proofs::Prove, |cx| {
+            cylinder(&frame, Length::from_mm(10.0), Length::from_mm(1.5), cx)
+        })
+        .unwrap()
+        .body;
+        let top_rim = disc
+            .edges()
+            .find(|e| e.middle().is_some_and(|m| (m.z - 1.5).abs() < 1.0e-3))
+            .unwrap()
+            .id();
+        let asks = vec![BlendAsk {
+            edges: vec![top_rim],
+            size: Size::Radius(Length::from_mm(3.0)),
+            section: Section::Circle,
+        }];
+
+        let legacy = under(Proofs::Prove, |cx| {
+            blend_tier3(
+                &disc,
+                &asks,
+                &BlendOptions::default(),
+                SpatialPolicy::LegacyOnly,
+                cx,
+            )
+        })
+        .unwrap();
+        let tier3 = under(Proofs::Prove, |cx| {
+            blend_tier3(
+                &disc,
+                &asks,
+                &BlendOptions::default(),
+                SpatialPolicy::Tier3First,
+                cx,
+            )
+        })
+        .unwrap();
+        assert_contract_valid(&tier3.done.body, "closed_curved_cliff_disc");
+        assert!(
+            tier3
+                .done
+                .report
+                .warnings
+                .iter()
+                .any(|w| matches!(w.kind, WarningKind::ClampedAtCliffEdge { .. })),
+            "closed curved cliff disc at seam {seam_deg}° must execute Mode B hold-line (ClampedAtCliffEdge)"
+        );
+        let leg_vol = body_volume(&legacy.done.body);
+        let t3_vol = body_volume(&tier3.done.body);
+        assert!(
+            (t3_vol - leg_vol).abs() < 0.05,
+            "closed curved cliff disc volume mismatch at seam {seam_deg}°: Tier3={t3_vol}, Legacy={leg_vol}"
+        );
+    }
+
+    // 2. Multi-edge cliff corner: 20x20x1.5 plate with TWO meeting top edges rounded at R=3.0 > 1.5.
+    let plate = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(20.0),
+                Length::from_mm(1.5),
+            ],
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let e_front = edge_near(&plate, Point3::new(10.0, 0.0, 1.5), 0.1);
+    let e_right = edge_near(&plate, Point3::new(20.0, 10.0, 1.5), 0.1);
+    let asks_corner = vec![BlendAsk {
+        edges: vec![e_front, e_right],
+        size: Size::Radius(Length::from_mm(3.0)),
+        section: Section::Circle,
+    }];
+    let leg_c = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &plate,
+            &asks_corner,
+            &BlendOptions::default(),
+            SpatialPolicy::LegacyOnly,
+            cx,
+        )
+    })
+    .unwrap();
+    let t3_c = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &plate,
+            &asks_corner,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&t3_c.done.body, "multi_edge_cliff_corner");
+    assert!(
+        t3_c.done
+            .report
+            .warnings
+            .iter()
+            .filter(|w| matches!(w.kind, WarningKind::ClampedAtCliffEdge { .. }))
+            .count()
+            >= 2,
+        "expected ClampedAtCliffEdge warnings for both edges of multi-edge cliff corner"
+    );
+    let leg_v = body_volume(&leg_c.done.body);
+    let t3_v = body_volume(&t3_c.done.body);
+    assert!(
+        (t3_v - leg_v).abs() < 1.0e-3,
+        "multi-edge cliff corner volume mismatch: Tier3={t3_v}, Legacy={leg_v}"
+    );
+}
+
+#[test]
+fn milestone3_foreign_boss_stop_and_cut_under() {
+    let housing = under(Proofs::Prove, |cx| {
+        let base = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(20.0),
+                Length::from_mm(5.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let boss_frame = Frame::from_axes(
+            Point3::new(12.0, 2.0, 5.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let boss = block(
+            &boss_frame,
+            [
+                Length::from_mm(6.0),
+                Length::from_mm(6.0),
+                Length::from_mm(6.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&base, &boss, BooleanOp::Union, cx).unwrap().body
+    });
+    let front_top = edge_near(&housing, Point3::new(15.0, 0.0, 5.0), 0.2);
+    let asks = vec![BlendAsk {
+        edges: vec![front_top],
+        size: Size::Radius(Length::from_mm(3.5)),
+        section: Section::Circle,
+    }];
+
+    // WallFoot::Stop: stops flush on the foreign boss wall (exact volume match to legacy).
+    let leg_stop = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &housing,
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::LegacyOnly,
+            cx,
+        )
+    })
+    .unwrap();
+    let t3_stop = under(Proofs::Prove, |cx| {
+        blend_tier3(
+            &housing,
+            &asks,
+            &BlendOptions::default(),
+            SpatialPolicy::Tier3First,
+            cx,
+        )
+    })
+    .unwrap();
+    assert_contract_valid(&t3_stop.done.body, "foreign_boss_stop_tier3");
+    assert!(
+        t3_stop.done.report.warnings.iter().any(|w| matches!(
+            w.kind,
+            WarningKind::Sampled {
+                owed: Owed::Tier3SpatialPlan
+            }
+        )),
+        "expected Tier3 foreign-obstacle handler to execute directly (Owed::Tier3SpatialPlan)"
+    );
+    let leg_vol = body_volume(&leg_stop.done.body);
+    let t3_vol = body_volume(&t3_stop.done.body);
+    assert!(
+        (t3_vol - leg_vol).abs() < 1.0e-3,
+        "foreign boss WallFoot::Stop volume mismatch: Tier3={t3_vol}, Legacy={leg_vol}"
+    );
+
+    // WallFoot::CutUnder: cuts cleanly underneath the boss (removes the extra ~1.0247 mm^3 spandrel).
+    let cut_opts = BlendOptions {
+        wall_foot: scx_blend::WallFoot::CutUnder,
+        ..BlendOptions::default()
+    };
+    let t3_cut = under(Proofs::Prove, |cx| {
+        blend_tier3(&housing, &asks, &cut_opts, SpatialPolicy::Tier3First, cx)
+    })
+    .unwrap();
+    assert_contract_valid(&t3_cut.done.body, "foreign_boss_cut_under_tier3");
+    let cut_vol = body_volume(&t3_cut.done.body);
+    let expected_cut_vol =
+        30.0 * 20.0 * 5.0 + 6.0 * 6.0 * 6.0 - 30.0 * (1.0 - PI / 4.0) * 3.5 * 3.5;
+    assert!(
+        (cut_vol - expected_cut_vol).abs() < 1.0e-3,
+        "foreign boss WallFoot::CutUnder volume mismatch: Tier3={cut_vol}, expected={expected_cut_vol}"
+    );
+}

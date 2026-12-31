@@ -527,23 +527,65 @@ pub fn solve_hold_line_stations(
         return Vec::new();
     };
 
-    // Align cliff curve direction with blend_edge direction so stations pair 1:1.
     let b0 = blend_curve.point(blend_ivl.min());
     let b1 = blend_curve.point(blend_ivl.max());
     let c0 = cliff_curve.point(cliff_ivl.min());
     let c1 = cliff_curve.point(cliff_ivl.max());
-    let flip_cliff =
-        (c0 - b0).length() + (c1 - b1).length() > (c1 - b0).length() + (c0 - b1).length();
+    let is_closed = (b0 - b1).length() <= 1.0e-5 && (c0 - c1).length() <= 1.0e-5;
+    let cliff_span = cliff_ivl.max() - cliff_ivl.min();
 
-    let count = n_stations.max(2);
+    // Align cliff curve start parameter and direction with blend_edge so stations pair 1:1
+    // even when a closed cylinder/disc seam lies at an arbitrary azimuth (AGENTS.md).
+    let (cliff_offset_tau, flip_cliff) = if is_closed && cliff_span.abs() > 1.0e-12 {
+        let mut best_tau = 0.0_f64;
+        let mut best_dist = f64::INFINITY;
+        let probes = 64_u32;
+        for j in 0..probes {
+            let tau = f64::from(j) / f64::from(probes);
+            let p = cliff_curve.point(cliff_ivl.min() + tau * cliff_span);
+            let d = (p - b0).length();
+            if d < best_dist {
+                best_dist = d;
+                best_tau = tau;
+            }
+        }
+        let t_b0 = curve_tangent_unit(blend_curve, blend_ivl.min());
+        let t_c0 = curve_tangent_unit(cliff_curve, cliff_ivl.min() + best_tau * cliff_span);
+        let flip = match (t_b0, t_c0) {
+            (Some(tb), Some(tc)) => tb.dot(tc) < 0.0,
+            _ => false,
+        };
+        (best_tau, flip)
+    } else {
+        let flip =
+            (c0 - b0).length() + (c1 - b1).length() > (c1 - b0).length() + (c0 - b1).length();
+        (0.0, flip)
+    };
+
+    let count = if is_closed {
+        n_stations.max(25)
+    } else {
+        n_stations.max(2)
+    };
     let denom = f64::from(u32::try_from(count - 1).unwrap_or(1));
     let mut stations = Vec::with_capacity(count);
 
     for k in 0..count {
         let tau = f64::from(u32::try_from(k).unwrap_or(0)) / denom;
         let t_blend = blend_ivl.min() + tau * (blend_ivl.max() - blend_ivl.min());
-        let tau_cliff = if flip_cliff { 1.0 - tau } else { tau };
-        let t_cliff = cliff_ivl.min() + tau_cliff * (cliff_ivl.max() - cliff_ivl.min());
+        let tau_cliff = if is_closed {
+            let raw = if flip_cliff {
+                cliff_offset_tau - tau
+            } else {
+                cliff_offset_tau + tau
+            };
+            raw.rem_euclid(1.0)
+        } else if flip_cliff {
+            1.0 - tau
+        } else {
+            tau
+        };
+        let t_cliff = cliff_ivl.min() + tau_cliff * cliff_span;
 
         let e_pt = blend_curve.point(t_blend);
         let q_pt = cliff_curve.point(t_cliff);

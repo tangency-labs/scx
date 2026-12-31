@@ -52,6 +52,10 @@ use super::{
 /// [`WarningKind::FaceCollapsedToBoundary`] when the cliff face collapses `< eps_res`, D190).
 ///
 /// Returns `Ok(None)` if the lofted tool solid cannot be constructed cleanly for this case.
+/// Build a single Mode B sharp cliff-edge hold-line blend directly from refined exact `f64`
+/// [`HoldLineStation`]s.
+///
+/// Convenience wrapper around [`build_cliff_hold_line_blends`] for a single event.
 ///
 /// # Errors
 ///
@@ -62,124 +66,359 @@ pub fn build_cliff_hold_line_blend(
     event: &CliffHoldLineEvent,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    if event.stations.len() < 2 {
+    build_cliff_hold_line_blends(body, asks, core::slice::from_ref(event), cx)
+}
+
+/// Build one or more Mode B sharp cliff-edge hold-line blends (open edges, closed periodic
+/// curved rings via two overlapping lofted halves, or multi-edge cliff corners) directly from
+/// refined exact `f64` [`HoldLineStation`]s using `scx_make::loft::loft_capped` and
+/// `scx_boolean::boolean`.
+///
+/// Stamps [`Owed::Tier3SpatialPlan`] (Q6), records [`MadeBlend::OnEdge`] on the new blend
+/// face(s), and emits [`WarningKind::ClampedAtCliffEdge`] (plus
+/// [`WarningKind::FaceCollapsedToBoundary`] when any cliff face collapses `< eps_res`, D190).
+///
+/// Returns `Ok(None)` if any lofted tool solid or boolean cannot be constructed cleanly.
+///
+/// # Errors
+///
+/// Propagates [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub fn build_cliff_hold_line_blends(
+    body: &Brep,
+    asks: &[BlendAsk],
+    events: &[CliffHoldLineEvent],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Blended>, InsertError> {
+    if events.is_empty() {
         return Ok(None);
     }
-    let Some(ask) = asks.get(event.ask_index) else {
+    let owed_mark = cx.scratch.owed_mark();
+
+    let mut current_body = body.clone();
+    let mut composed_changes: Option<scx_brep::Changes> = None;
+    let mut composed_report = Report::empty(0);
+
+    for event in events {
+        if event.stations.len() < 2 || asks.get(event.ask_index).is_none() {
+            return Ok(None);
+        }
+        let tools = build_event_tools(body, event, cx)?;
+        let Some(tools) = tools else {
+            return Ok(None);
+        };
+        let bool_op = if event.is_convex {
+            BooleanOp::Subtract
+        } else {
+            BooleanOp::Union
+        };
+
+        for tool in &tools {
+            let done_bool = match boolean(&current_body, tool, bool_op, cx) {
+                Ok(done) => done,
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+                    return Err(InsertError::Exhausted(Exhausted {
+                        limit: cx.settings.budget().limit(),
+                    }));
+                }
+                Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
+                    return Err(InsertError::Stopped);
+                }
+                Err(_) => return Ok(None),
+            };
+            composed_changes = Some(match composed_changes {
+                None => done_bool.changes,
+                Some(prev) => prev.then(done_bool.changes, &done_bool.body, |o| o),
+            });
+            composed_report = composed_report.then(done_bool.report);
+            current_body = done_bool.body;
+        }
+    }
+
+    let Some(final_changes) = composed_changes else {
         return Ok(None);
     };
 
-    let owed_mark = cx.scratch.owed_mark();
+    // Identify newly created hold-line blend face(s) and emit structured warnings per event.
+    let mut made = Vec::new();
+    for event in events {
+        if let Some(ask) = asks.get(event.ask_index) {
+            made.extend(collect_edge_roll_made_faces(
+                body,
+                &current_body,
+                &final_changes,
+                event,
+                ask,
+            ));
+        }
 
-    // Extend the start and end stations slightly past the open edge ends so the lofted tool
-    // solid cleanly clears the end-cap planes without coplanar grazing.
-    let ext_stations = extend_end_stations(&event.stations);
-    let mut sections: Vec<Vec<PatchSide>> = Vec::with_capacity(ext_stations.len());
+        composed_report.warnings.push(Warning {
+            entity: Entity::Edge(event.blend_edge),
+            kind: WarningKind::ClampedAtCliffEdge {
+                cliff_edge: event.cliff_edge,
+                requested_r: Mm::new(event.requested_r),
+                min_effective_r: Mm::new(event.min_effective_r),
+            },
+        });
 
-    for st in &ext_stations {
-        let Some(section_loop) = build_station_wedge_loop(st, event.is_convex) else {
+        let cliff_survived = final_changes
+            .faces
+            .kept(event.cliff_face)
+            .into_iter()
+            .any(|fid| current_body.face(fid).is_some());
+        if event.cliff_face_collapsed && !cliff_survived {
+            let surviving_edge = final_changes
+                .edges
+                .kept(event.cliff_edge)
+                .into_iter()
+                .find(|&eid| current_body.edge(eid).is_some())
+                .unwrap_or(event.cliff_edge);
+            composed_report.warnings.push(Warning {
+                entity: Entity::Face(event.cliff_face),
+                kind: WarningKind::FaceCollapsedToBoundary {
+                    surviving_boundary_edge: surviving_edge,
+                },
+            });
+        }
+    }
+
+    cx.scratch.owe(Owed::Tier3SpatialPlan, None);
+    let owed_warnings = settle(&mut current_body, cx.scratch, owed_mark);
+    composed_report.warnings.extend(owed_warnings);
+    canonicalize_warnings(&mut composed_report.warnings);
+
+    let report = Report {
+        warnings: composed_report.warnings,
+        skipped: Vec::new(),
+        raised: composed_report.raised,
+        work: composed_report.work,
+        closed: composed_report.closed,
+    };
+    let done = Done::new(current_body, final_changes, report);
+    Ok(Some(Blended::new(done, made, Vec::new())))
+}
+
+/// Build one exact revolved ring tool solid (for closed axisymmetric circular cliffs), two
+/// overlapping open lofted tool halves (for general closed periodic curved cliffs), or one
+/// open lofted tool solid (for open edges).
+fn build_event_tools(
+    body: &Brep,
+    event: &CliffHoldLineEvent,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Vec<Brep>>, InsertError> {
+    if is_closed_station_loop(&event.stations) {
+        if let Some(revolved) = try_revolve_circular_cliff_tool(body, event, cx)? {
+            return Ok(Some(vec![revolved]));
+        }
+        let n = event.stations.len();
+        // Station `n - 1` coincides with station `0`; keep the unique ring `0..n-1`.
+        let ring_len = n - 1;
+        if ring_len < 6 {
+            return Ok(None);
+        }
+        let half = ring_len / 2;
+        let mut arc0 = Vec::with_capacity(half + 3);
+        for k in 0..=(half + 1) {
+            if let Some(&st) = event.stations.get(k % ring_len) {
+                arc0.push(st);
+            }
+        }
+        let mut arc1 = Vec::with_capacity(ring_len - half + 3);
+        for k in (half.saturating_sub(1))..=(ring_len + 1) {
+            if let Some(&st) = event.stations.get(k % ring_len) {
+                arc1.push(st);
+            }
+        }
+        let Some(t0) = loft_station_arc(&arc0, event.is_convex, false, cx)? else {
+            return Ok(None);
+        };
+        let Some(t1) = loft_station_arc(&arc1, event.is_convex, false, cx)? else {
+            return Ok(None);
+        };
+        Ok(Some(vec![t0, t1]))
+    } else {
+        let Some(t) = loft_station_arc(&event.stations, event.is_convex, true, cx)? else {
+            return Ok(None);
+        };
+        Ok(Some(vec![t]))
+    }
+}
+
+/// When a closed cliff ring lies on an exact `Curve::Circle` with uniform station cross-sections
+/// (e.g., cylinder/disc/cone/tube rim), revolve the exact 2D rolling-ball spandrel profile
+/// `360°` via `scx_make::revolve` into a single exact analytic torus-faced ring solid.
+fn try_revolve_circular_cliff_tool(
+    body: &Brep,
+    event: &CliffHoldLineEvent,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let Some(cliff_edge) = body.edge(event.cliff_edge) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Circle(circ),
+        ..
+    } = cliff_edge.shape()
+    else {
+        return Ok(None);
+    };
+    let Some(st0) = event.stations.first() else {
+        return Ok(None);
+    };
+    let orig = circ.frame().origin();
+    let axis = circ.frame().z().as_vec();
+
+    // Verify all stations are axisymmetric around `circ`'s axis with matching effective radius.
+    let project_rz = |p: Point3| -> (f64, f64) {
+        let v = p - orig;
+        let h = v.dot(axis);
+        let radial = v - axis * h;
+        (radial.length(), h)
+    };
+    let (rk0, hk0) = project_rz(st0.kept_point);
+    let (rc0, hc0) = project_rz(st0.cliff_point);
+    let (ro0, ho0) = project_rz(st0.center);
+    let (re0, he0) = project_rz(st0.edge_point);
+    for st in &event.stations {
+        if (st.effective_r - st0.effective_r).abs() > 1.0e-4 * st0.effective_r.max(1.0) {
+            return Ok(None);
+        }
+        let (rk, hk) = project_rz(st.kept_point);
+        let (rc, hc) = project_rz(st.cliff_point);
+        if (rk - rk0).abs() > 1.0e-4
+            || (hk - hk0).abs() > 1.0e-4
+            || (rc - rc0).abs() > 1.0e-4
+            || (hc - hc0).abs() > 1.0e-4
+        {
+            return Ok(None);
+        }
+    }
+
+    let push = (st0.effective_r * 0.35).max(0.05);
+    let (dr, dh) = if event.is_convex {
+        (re0 - ro0, he0 - ho0)
+    } else {
+        (ro0 - re0, ho0 - he0)
+    };
+    let dlen = fmath::hypot(dr, dh).max(1.0e-9);
+    let r_out = re0 + (dr / dlen) * push;
+    let h_out = he0 + (dh / dlen) * push;
+    if rk0 <= 1.0e-4 || rc0 <= 1.0e-4 || r_out <= 1.0e-4 {
+        return Ok(None);
+    }
+
+    let p_kept = scx_num::vector2d::Point2::new(rk0, hk0);
+    let p_cliff = scx_num::vector2d::Point2::new(rc0, hc0);
+    let p_center = scx_num::vector2d::Point2::new(ro0, ho0);
+    let p_out = scx_num::vector2d::Point2::new(r_out, h_out);
+
+    // Orient the 3-segment 2D loop CCW (`area2 > 0`) for `Region::new`.
+    let area2 = (p_cliff.x - p_kept.x) * (p_out.y - p_kept.y)
+        - (p_cliff.y - p_kept.y) * (p_out.x - p_kept.x);
+    let (arc_start, arc_end) = if area2 >= 0.0 {
+        (p_kept, p_cliff)
+    } else {
+        (p_cliff, p_kept)
+    };
+    let v1 = arc_start - p_center;
+    let v2 = arc_end - p_center;
+    let arc_sense = if v1.x * v2.y - v1.y * v2.x >= 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+
+    let segs = vec![
+        scx_planar::Segment::Arc {
+            centre: p_center,
+            start: arc_start,
+            end: arc_end,
+            sense: arc_sense,
+        },
+        scx_planar::Segment::Line {
+            start: arc_end,
+            end: p_out,
+        },
+        scx_planar::Segment::Line {
+            start: p_out,
+            end: arc_start,
+        },
+    ];
+    let Ok(region) = scx_planar::Region::new(segs, Vec::new(), body.resolution()) else {
+        return Ok(None);
+    };
+
+    // `scx_make::revolve` revolves `(x, y)` in the frame's XY plane about the frame's Y axis.
+    let rx = circ.frame().x().as_vec();
+    let rz = rx.cross(axis);
+    let Ok(rev_frame) = Frame::from_axes(orig, rx, rz) else {
+        return Ok(None);
+    };
+    match scx_make::revolve(&region, &rev_frame, scx_make::Turn::Full, cx) {
+        Ok(made) => Ok(Some(made.body)),
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
+            Err(InsertError::Exhausted(Exhausted {
+                limit: cx.settings.budget().limit(),
+            }))
+        }
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
+    }
+}
+
+fn is_closed_station_loop(stations: &[HoldLineStation]) -> bool {
+    if stations.len() < 8 {
+        return false;
+    }
+    let (Some(first), Some(last)) = (stations.first(), stations.last()) else {
+        return false;
+    };
+    first.cliff_point.distance(last.cliff_point) <= 1.0e-4
+        && first.kept_point.distance(last.kept_point) <= 1.0e-4
+}
+
+pub(crate) fn loft_station_arc(
+    stations: &[HoldLineStation],
+    is_convex: bool,
+    extend_ends: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let used = if extend_ends {
+        extend_end_stations(stations)
+    } else {
+        stations.to_vec()
+    };
+    let mut sections: Vec<Vec<PatchSide>> = Vec::with_capacity(used.len());
+    for st in &used {
+        let Some(section_loop) = build_station_wedge_loop(st, is_convex) else {
             return Ok(None);
         };
         sections.push(section_loop);
     }
-
-    // Use degree 1 (ruled) when all stations are collinear/straight, else cubic degree 3.
-    let degree = if stations_are_straight(&ext_stations) {
+    let degree = if stations_are_straight(&used) {
         1
     } else {
         3.min(sections.len().saturating_sub(1)).max(1)
     };
-
-    let tool = match loft_capped(&sections, degree, cx) {
-        Ok(made) => made.body,
+    match loft_capped(&sections, degree, cx) {
+        Ok(made) => Ok(Some(made.body)),
         Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
-            return Err(InsertError::Exhausted(Exhausted {
+            Err(InsertError::Exhausted(Exhausted {
                 limit: cx.settings.budget().limit(),
-            }));
+            }))
         }
-        Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
-            return Err(InsertError::Stopped);
-        }
-        Err(_) => return Ok(None),
-    };
-
-    let bool_op = if event.is_convex {
-        BooleanOp::Subtract
-    } else {
-        BooleanOp::Union
-    };
-
-    let mut done_bool = match boolean(body, &tool, bool_op, cx) {
-        Ok(done) => done,
-        Err(e) if e.kind() == scx_base::error::ErrorKind::Exhausted => {
-            return Err(InsertError::Exhausted(Exhausted {
-                limit: cx.settings.budget().limit(),
-            }));
-        }
-        Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => {
-            return Err(InsertError::Stopped);
-        }
-        Err(_) => return Ok(None),
-    };
-
-    // Identify the newly created hold-line blend face(s) from the Boolean result.
-    let made = collect_edge_roll_made_faces(body, &done_bool.body, &done_bool.changes, event, ask);
-
-    // Stamp Owed::Tier3SpatialPlan (Q6) on the result body (using `None` because the input
-    // blend edge was replaced by the hold-line face) and attach structured Mode B warnings.
-    cx.scratch.owe(Owed::Tier3SpatialPlan, None);
-    done_bool.report.warnings.push(Warning {
-        entity: Entity::Edge(event.blend_edge),
-        kind: WarningKind::ClampedAtCliffEdge {
-            cliff_edge: event.cliff_edge,
-            requested_r: Mm::new(event.requested_r),
-            min_effective_r: Mm::new(event.min_effective_r),
-        },
-    });
-
-    // Check D190 (< eps_res) face collapse on `cliff_face`.
-    let cliff_survived = done_bool
-        .changes
-        .faces
-        .kept(event.cliff_face)
-        .into_iter()
-        .any(|fid| done_bool.body.face(fid).is_some());
-    if event.cliff_face_collapsed && !cliff_survived {
-        let surviving_edge = done_bool
-            .changes
-            .edges
-            .kept(event.cliff_edge)
-            .into_iter()
-            .find(|&eid| done_bool.body.edge(eid).is_some())
-            .unwrap_or(event.cliff_edge);
-        done_bool.report.warnings.push(Warning {
-            entity: Entity::Face(event.cliff_face),
-            kind: WarningKind::FaceCollapsedToBoundary {
-                surviving_boundary_edge: surviving_edge,
-            },
-        });
+        Err(e) if e.kind() == scx_base::error::ErrorKind::Cancelled => Err(InsertError::Stopped),
+        Err(_) => Ok(None),
     }
-
-    let owed_warnings = settle(&mut done_bool.body, cx.scratch, owed_mark);
-    done_bool.report.warnings.extend(owed_warnings);
-    canonicalize_warnings(&mut done_bool.report.warnings);
-
-    let report = Report {
-        warnings: done_bool.report.warnings,
-        skipped: Vec::new(),
-        raised: done_bool.report.raised,
-        work: done_bool.report.work,
-        closed: done_bool.report.closed,
-    };
-    let done = Done::new(done_bool.body, done_bool.changes, report);
-    Ok(Some(Blended::new(done, made, Vec::new())))
 }
 
 /// Build the 3-curve closed cross-section loop for one hold-line rolling-ball station:
 /// 1. Circular arc from `kept_point` to `cliff_point` centered at `center` (radius `effective_r`)
 /// 2. Straight closing edge from `cliff_point` to `corner_out` (pushed past the original corner)
 /// 3. Straight closing edge from `corner_out` back to `kept_point`
-fn build_station_wedge_loop(st: &HoldLineStation, is_convex: bool) -> Option<Vec<PatchSide>> {
+pub(crate) fn build_station_wedge_loop(
+    st: &HoldLineStation,
+    is_convex: bool,
+) -> Option<Vec<PatchSide>> {
     let r = st.effective_r;
     if !r.is_finite() || r <= 1.0e-7 {
         return None;

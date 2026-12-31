@@ -25,6 +25,7 @@
 //! [`blend_with_oracle`] or [`blend_with_options_and_oracle`] (`D10`).
 
 pub mod footprint;
+pub mod foreign;
 pub mod gear1;
 pub mod hold_line;
 pub mod refine;
@@ -160,13 +161,16 @@ pub fn blend_with_options_and_oracle(
     let res = body.resolution().zone().mm();
 
     match policy {
-        SpatialPolicy::Tier3First => execute_tier3_events(body, asks, opts, &refined, res, cx),
+        SpatialPolicy::Tier3First => {
+            execute_tier3_events(body, asks, opts, &refined, res, true, cx)
+        }
         SpatialPolicy::AutoTwoGear => {
             // Under AutoTwoGear, execute Tier-3 directly for events where Tier-3 provides
             // explicit new rules (smooth multi-slivers, colliding ribs, Mode B hold-lines,
             // swallowtail pruning) or when the core fast path refuses; always annotate
             // D190 collapsed faces.
-            if let Some(mut made) = try_execute_tier3_handlers(body, asks, opts, &refined, res, cx)?
+            if let Some(mut made) =
+                try_execute_tier3_handlers(body, asks, opts, &refined, res, false, cx)?
             {
                 made.done.report.work = made.done.report.work.saturating_add(spent);
                 return Ok(made);
@@ -282,9 +286,12 @@ fn execute_tier3_events(
     opts: &BlendOptions,
     refined: &RefinedPlan,
     res: f64,
+    prefer_tier3_foreign: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    if let Some(made) = try_execute_tier3_handlers(body, asks, opts, refined, res, cx)? {
+    if let Some(made) =
+        try_execute_tier3_handlers(body, asks, opts, refined, res, prefer_tier3_foreign, cx)?
+    {
         return Ok(made);
     }
     let mut base = blend_with(body, asks, opts, cx)?;
@@ -298,6 +305,7 @@ fn try_execute_tier3_handlers(
     opts: &BlendOptions,
     refined: &RefinedPlan,
     res: f64,
+    prefer_tier3_foreign: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     // 1. Multi-face Smooth G1 sliver absorption (Milestone 1, D4 Option A1).
@@ -317,18 +325,34 @@ fn try_execute_tier3_handlers(
         return Ok(Some(made));
     }
 
-    // 3. Mode B sharp cliff-edge hold-line procedural blends (Milestone 2, D4).
-    // Only apply Mode B hold-line clamping when EdgeOverflow::KeepEdges is active (the default).
+    // 3. Mode B sharp cliff-edge hold-line procedural blends (Milestone 2, D4):
+    // handles open single edges, closed periodic curved rings, and multi-edge cliff corners
+    // whenever EdgeOverflow::KeepEdges is active and every asked edge has a confirmed cliff event.
     if matches!(opts.edge_overflow, crate::EdgeOverflow::KeepEdges)
-        && refined.cliff_hold_lines.len() == 1
-        && asks.iter().map(|a| a.edges.len()).sum::<usize>() == 1
-        && let Some(cliff) = refined.cliff_hold_lines.first()
-        && let Some(made) = hold_line::build_cliff_hold_line_blend(body, asks, cliff, cx)?
+        && !refined.cliff_hold_lines.is_empty()
+        && all_asked_edges_have_cliffs(asks, &refined.cliff_hold_lines)
+        && let Some(made) =
+            hold_line::build_cliff_hold_line_blends(body, asks, &refined.cliff_hold_lines, cx)?
     {
         return Ok(Some(made));
     }
 
-    // 4. Swallowtail curvature-fold pruning (Milestone 2).
+    // 4. Non-local foreign wall/boss obstruction stop & cut-under handler (Tier3First).
+    if prefer_tier3_foreign
+        && !refined.foreign_obstructions.is_empty()
+        && let Some(mut made) = foreign::build_foreign_obstruction_blend(
+            body,
+            asks,
+            opts,
+            &refined.foreign_obstructions,
+            cx,
+        )?
+    {
+        sliver::annotate_collapsed_faces(&mut made, &refined.collapsed_faces, res);
+        return Ok(Some(made));
+    }
+
+    // 5. Swallowtail curvature-fold pruning (Milestone 2).
     if !refined.swallowtails.is_empty()
         && let Some(mut made) =
             swallowtail::build_swallowtail_pruned(body, asks, opts, &refined.swallowtails, cx)?
@@ -338,4 +362,20 @@ fn try_execute_tier3_handlers(
     }
 
     Ok(None)
+}
+
+fn all_asked_edges_have_cliffs(asks: &[BlendAsk], cliffs: &[CliffHoldLineEvent]) -> bool {
+    let mut any = false;
+    for ask in asks {
+        if matches!(ask.size, crate::Size::Chamfer(_)) {
+            return false;
+        }
+        for &eid in &ask.edges {
+            any = true;
+            if !cliffs.iter().any(|c| c.blend_edge == eid) {
+                return false;
+            }
+        }
+    }
+    any
 }
