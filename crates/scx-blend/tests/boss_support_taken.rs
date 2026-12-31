@@ -764,6 +764,174 @@ fn a_curved_foot_past_a_partial_pick_is_not_in_the_way() {
     }
 }
 
+fn squared(x: f64) -> f64 {
+    x * x
+}
+
+/// The volume under a square of 40 with its rim blended all round by `s`, less a hollow from 20 to 28 whose
+/// area is `hollow` at a height where the blend is `inset` in from the sides. Simpson's rule on the sections,
+/// between the heights where a formula changes: for chamfers exact.
+fn hollow_block(kind: Kind, s: f64, hollow: fn(f64) -> f64) -> f64 {
+    let low = 30.0 - s;
+    let inset = |h: f64| {
+        let up = (h - low).max(0.0);
+        match kind {
+            Kind::Chamfer => up,
+            Kind::Round => s - (s * s - up * up).max(0.0).sqrt(),
+        }
+    };
+    // where the blend is 5 in, over the hollow's walls
+    let at_wall = match kind {
+        Kind::Chamfer => low + 5.0,
+        Kind::Round => low + (s * s - squared(s - 5.0)).max(0.0).sqrt(),
+    };
+    let mut at = [0.0, low, 20.0, 28.0, at_wall.min(30.0), 30.0];
+    at.sort_by(f64::total_cmp);
+    let mut sum = 0.0;
+    for w in at.windows(2) {
+        let (a, wide) = (w[0], w[1] - w[0]);
+        let inside = (20.0..28.0).contains(&(a + 0.5 * wide));
+        // the steps crowd to the upper end, where a round's section turns level
+        let area = |t: f64| {
+            let i = inset(a + wide * t * (2.0 - t));
+            let gone = if inside { hollow(i) } else { 0.0 };
+            (squared(40.0 - 2.0 * i) - gone) * 2.0 * (1.0 - t) * wide
+        };
+        let n = 2_000_u32;
+        for k in 0..n {
+            let [t0, t1] = [k, k + 1].map(|k| f64::from(k) / f64::from(n));
+            sum += (area(t0) + 4.0 * area(0.5 * (t0 + t1)) + area(t1)) * (t1 - t0) / 6.0;
+        }
+    }
+    sum
+}
+
+const RIM: [[f64; 3]; 4] = [
+    [20.0, 0.0, 30.0],
+    [40.0, 20.0, 30.0],
+    [20.0, 40.0, 30.0],
+    [0.0, 20.0, 30.0],
+];
+
+/// A block 40 x 40 x 30 with a closed hollow 30 x 30 x 8 under a lid of 2, its rim blended. Past 7 a chamfer,
+/// and past 7 + sqrt(20) = 11.47 a round, opens the hollow all round, and the lid is a solid of its own: it
+/// stood on nothing the blend took, so that is built (row `PF12823`). With a boss under the lid or on it as well,
+/// which it keeps.
+#[test]
+fn a_blend_that_opens_a_hollow_leaves_its_lid() {
+    let hollow = |i: f64| squared((40.0 - 2.0 * i).min(30.0));
+    let plain = cut(
+        &block([0.0; 3], [40.0, 40.0, 30.0]),
+        &block([5.0, 5.0, 20.0], [30.0, 30.0, 8.0]),
+    );
+    let under = union(&plain, &block([15.0, 15.0, 24.0], [6.0, 6.0, 4.0]));
+    let on = union(&plain, &block([15.0, 15.0, 30.0], [6.0, 6.0, 4.0]));
+    for proofs in MODES {
+        for (kind, sizes, opens) in [
+            (
+                Kind::Chamfer,
+                &[3.0, 6.0, 6.9, 7.1, 8.0, 9.0, 12.0][..],
+                7.0,
+            ),
+            (Kind::Round, &[8.0, 11.0, 12.0, 14.0][..], 11.4722),
+        ] {
+            for &s in sizes {
+                for (b, more) in [(&plain, 0.0), (&under, 144.0), (&on, 144.0)] {
+                    let what = format!("{kind:?} {s}, {more}, {proofs:?}");
+                    let rim = RIM.map(|p| edge_at(b, p));
+                    let o = blended(b, &rim, (kind, s), proofs);
+                    let o = o.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    sound(&what, &o);
+                    let parts = if s > opens { 2 } else { 1 };
+                    assert_eq!(o.lumps().count(), parts, "{what}");
+                    let off = vol(&o) - more - hollow_block(kind, s, hollow);
+                    assert!(off.abs() < 1e-5, "{what}: {off}");
+                }
+            }
+        }
+    }
+    let by_hand = hollow_block(Kind::Chamfer, 8.0, hollow);
+    assert!((by_hand - 36_421.333_333).abs() < 1e-5, "{by_hand}");
+}
+
+/// The same with the hollow open at one side, rounded: the lid was held by three walls. (Chamfers past 7 are
+/// refused there for the opening.)
+#[test]
+fn a_round_that_opens_a_side_pocket_leaves_its_lid() {
+    let b = cut(
+        &block([0.0; 3], [40.0, 40.0, 30.0]),
+        &block([5.0, -1.0, 20.0], [30.0, 36.0, 8.0]),
+    );
+    let pocket = |i: f64| (40.0 - 2.0 * i).min(30.0) * ((40.0 - i).min(35.0) - i);
+    for proofs in MODES {
+        for (s, parts) in [(8.0, 1), (12.0, 2), (14.0, 2)] {
+            let o = blended(&b, &RIM.map(|p| edge_at(&b, p)), (Kind::Round, s), proofs).unwrap();
+            sound("a side pocket", &o);
+            assert_eq!(o.lumps().count(), parts, "{s}, {proofs:?}");
+            let off = vol(&o) - hollow_block(Kind::Round, s, pocket);
+            assert!(off.abs() < 1e-5, "{s}, {proofs:?}: {off}");
+        }
+    }
+}
+
+/// Two such blocks on one base, both rims chamfered by 8 in one go: two lids.
+#[test]
+fn two_hollows_opened_at_once_leave_two_lids() {
+    let b = cut(
+        &block([0.0; 3], [90.0, 40.0, 30.0]),
+        &block([40.0, -1.0, 20.0], [10.0, 42.0, 11.0]),
+    );
+    let b = [5.0, 55.0].iter().fold(b, |b, &x| {
+        cut(&b, &block([x, 5.0, 20.5], [30.0, 30.0, 7.5]))
+    });
+    let rims: Vec<EdgeId> = [0.0, 50.0]
+        .iter()
+        .flat_map(|x| RIM.map(|p| [p[0] + x, p[1], p[2]]))
+        .map(|p| edge_at(&b, p))
+        .collect();
+    let hollow = |i: f64| squared((40.0 - 2.0 * i).min(30.0));
+    // each hollow starts half a millimetre higher than the one of `hollow_block`
+    let one = hollow_block(Kind::Chamfer, 8.0, hollow) + 450.0;
+    for proofs in MODES {
+        let o = blended(&b, &rims, (Kind::Chamfer, 8.0), proofs).unwrap();
+        sound("two lids", &o);
+        assert_eq!(o.lumps().count(), 3);
+        let off = vol(&o) - 2.0 * one - 10.0 * 40.0 * 20.0;
+        assert!(off.abs() < 1e-5, "{proofs:?}: {off}");
+    }
+}
+
+/// A lid freed and, in the same blend, a pin that loses all it stands on: refused for the pin, by name.
+#[test]
+fn a_pin_beside_a_freed_lid_is_still_named() {
+    let hollowed = cut(&HERE.part(), &block([4.0, 4.0, 7.0], [16.0, 16.0, 4.0]));
+    assert_eq!(hollowed.lumps().count(), 1);
+    let pin = HERE.pin([1.7, 1.7, HIGH], [0.0, 0.0, 1.0], [0.3, 2.0, 0.0]);
+    let b = union(&hollowed, &pin);
+    let rim = [
+        [12.0, 0.0, HIGH],
+        [SIDE, 12.0, HIGH],
+        [12.0, SIDE, HIGH],
+        [0.0, 12.0, HIGH],
+        [0.5 * BACK, 0.5 * BACK, HIGH],
+    ];
+    for proofs in MODES {
+        let picks = |b: &Brep| rim.map(|p| edge_at(b, p));
+        let bare = blended(&hollowed, &picks(&hollowed), (Kind::Chamfer, 5.5), proofs).unwrap();
+        assert_eq!(bare.lumps().count(), 2, "{proofs:?}");
+        let why = blended(&b, &picks(&b), (Kind::Chamfer, 5.5), proofs);
+        let (_, feature) = named(why, "a pin and a lid");
+        let is_pin = |f: FaceId| {
+            let mut ends = b.face(f).unwrap().uses().map(|u| u.edge().start().point());
+            ends.any(|p| p.z > HIGH + 1.0)
+        };
+        assert!(
+            feature.iter().all(|&f| is_pin(f)),
+            "{proofs:?}: {feature:?}"
+        );
+    }
+}
+
 /// A solid that was loose before the blend is none of its features.
 #[test]
 fn a_solid_that_was_loose_before_stays() {

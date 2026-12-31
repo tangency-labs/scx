@@ -227,6 +227,7 @@ fn write_extrusion(
     } else {
         (end, start)
     };
+    crate::stands_at(core::slice::from_ref(region), frame, [lo, hi], cx)?;
     let place = Place::of(frame);
     let mut asm = Assembly::on(draft, doc)?;
     let joins = crate::pieces::joins_of_region(region, joins);
@@ -387,10 +388,12 @@ pub(crate) fn extrude_walls(
     region: &Region,
     frame: &Frame,
     [lo, hi]: [f64; 2],
-    doc: Document,
+    cx: &mut Cx<'_>,
 ) -> Result<Brep, MakeError> {
+    let doc = *cx.doc;
     // the walls alone are a sheet whose loops' walls would meet at a pinch's upright
     region.unpinched()?;
+    crate::stands_at(core::slice::from_ref(region), frame, [lo, hi], cx)?;
     let place = Place::of(frame);
     let mut asm = Assembly::one_sheet(&doc)?;
     for (l, turned, in_loop) in loops_of(region) {
@@ -885,6 +888,7 @@ fn drawn_extruded(
     } else {
         (end, start)
     };
+    crate::stands_at(core::slice::from_ref(region), frame, [lo, hi], cx)?;
     let place = Place::of(frame);
     let mut asm = Assembly::new(doc)?;
     let mut at: Vec<Point2> = region.pinches().to_vec();

@@ -1691,7 +1691,7 @@ fn staged_by(
                 } else {
                     let refused = closes(Some(face), &left);
                     let wound = |cx: &mut Cx<'_>| {
-                        cx.own_budget(|budget, cx| resolve(cur, &now, refused, budget, cx))
+                        cx.own_budget(|budget, cx| resolve(cur, &now, refused, false, budget, cx))
                     };
                     counted(budget, cx, wound, |d| Some(&d.report))?
                 }

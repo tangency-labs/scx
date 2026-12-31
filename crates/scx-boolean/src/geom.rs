@@ -202,6 +202,31 @@ impl<'a> Operands<'a> {
         )
     }
 
+    /// [`Self::closed_form`] for a caller that wants its curves of touch alone, and takes one surface as no answer
+    /// ([`analytic::intersect_unless_one`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::closed_form`].
+    pub(crate) fn closed_form_unless_one(
+        self,
+        [a, b]: [&Surface; 2],
+        [ae, be]: [&Extent2d; 2],
+        [p, q]: [Option<Accuracy>; 2],
+    ) -> Result<Closed<Intersection>, BooleanError> {
+        let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
+            .ok_or_else(crate::imprint::unbounded)?;
+        let res = self.a.resolution();
+        Ok(analytic::intersect_unless_one(
+            a,
+            ae,
+            b,
+            be,
+            [reach, reach],
+            res,
+        ))
+    }
+
     /// [`Self::closed_form`], a lens under the tolerance between two leaning cylinders read
     /// as `lens` says ([`analytic::ThinLens`]: a union keeps it as their crossing), their places
     /// as `places` says ([`analytic::Places`]), and the surfaces going on over the faces' seams as `beyond` says ([`analytic::Beyond`]).
@@ -1015,7 +1040,7 @@ fn hull_beyond(n: &NurbsCurve<3>, interval: Extent1d, p: Point3, reach: f64) -> 
 }
 
 /// [`hull_beyond`], one unit a span read, `stop` asked at each: a curve may have any number of knots.
-fn hull_beyond_by_span(
+pub(crate) fn hull_beyond_by_span(
     n: &NurbsCurve<3>,
     interval: Extent1d,
     p: Point3,

@@ -416,7 +416,9 @@ impl Sliced {
         let r = R + t;
         let from = |x: f64| {
             let piece = self.ends.iter().filter(|e| e[0] < x).count();
-            let side = self.front + if open.contains(&piece) { 0.0 } else { t };
+            // a piece the moved walls cover stays closed, though picked (row PF11994)
+            let opens = open.contains(&piece) && !self.sealed(&[piece], t);
+            let side = self.front + if opens { 0.0 } else { t };
             (self.ends.iter())
                 .filter(|e| (x - e[0]).abs() < r)
                 .map(|e| e[1] + ((r - x + e[0]) * (r + x - e[0])).sqrt())

@@ -163,6 +163,39 @@ pub fn edge_closest_point(
     closest_on(body, edge, p, budget, stop)
 }
 
+/// [`edge_closest_point`] on the curve alone: its ends are the curve's own points at the ends of
+/// the edge's interval, and where the end vertices are stored says nothing. For a caller that
+/// compares two edges by their curves, as the full check does. The same work.
+///
+/// # Errors
+///
+/// As [`edge_closest_point`].
+pub fn edge_curve_closest_point(
+    body: &Brep,
+    edge: EdgeId,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<EdgeClosest, BodyqError> {
+    finite_point(p)?;
+    let e = body.edge(edge).ok_or_else(|| no_edge(edge))?;
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Err(BodyqError::Refused(BodyqRefusal::Collapsed { edge }));
+    };
+    let (parameter, point, distance) = edge_foot(e, p, budget, stop)?.unwrap_or_else(|| {
+        let [a, b] = [interval.min(), interval.max()].map(|t| {
+            let q = curve.point(t);
+            (t, q, q.distance(p))
+        });
+        if b.2 < a.2 { b } else { a }
+    });
+    Ok(EdgeClosest {
+        point,
+        parameter,
+        distance: Length::from_mm(distance),
+    })
+}
+
 /// The nearest point of edge `edge` to `p` for the members of a set: a collapsed edge is its
 /// vertex.
 fn edge_nearest(

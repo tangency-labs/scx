@@ -22,7 +22,10 @@
 //! [`missed`] reads such an edge once more, its recorded accuracy allowed for, and takes the touch only
 //! where the walls there are proved nearer than the resolution.
 
-use scx_brep::{Edge, EdgeShape, Face};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use scx_brep::{Edge, EdgeShape, Face, FaceId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -32,7 +35,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_ssi::analytic::{self, Intersection, IntersectionCurve, Rims};
+use scx_ssi::analytic::{self, Intersection, IntersectionCurve};
 use scx_surface::{
     Closed, Contact as HitContact, CurveSurfaceHit, Surface, SurfaceError, intersect_curve,
 };
@@ -313,8 +316,8 @@ pub(crate) fn one_patch(
 /// As [`placed`], and the intersector's by `failed`; every search is on `budget`.
 // perf: per fitted edge and face whose boxes meet, the closed form of the face with each of the edge's
 // walls but for leaning cylinders; the edge is read against the face once more only where one of them
-// touches it. A touch found is held against the hit on either side of it, not against each. Not measured: many
-// fitted rims whose boxes overlap those of dense nets, where each pair is paid the product of the poles.
+// touches it. A touch found is held against the hit on either side of it, not against each. Beside a net a pair
+// is paid its poles, and the product of the profiles' only where both walls have one (PF12845).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 pub(crate) fn missed(
     (ops, side, touched): (Operands<'_>, Side, &Touched),
@@ -464,44 +467,77 @@ fn leaning(a: &Surface, b: &Surface) -> bool {
     m.cross(n).length() >= 0.5
 }
 
+/// The lines a face of `a` and one of `b` touch along ([`touches_of`]), each pair read once for the
+/// operation. A memo of what the operands decide.
+#[derive(Debug, Default)]
+pub(crate) struct TouchMemo(Mutex<TouchLines>);
+
+type TouchLines = BTreeMap<(FaceId, FaceId), Arc<[Curve]>>;
+
+impl TouchMemo {
+    fn read(&self) -> std::sync::MutexGuard<'_, TouchLines> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Clone for TouchMemo {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(self.read().clone()))
+    }
+}
+
+impl PartialEq for TouchMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// The curves the faces `own` of `side` and `other` touch along, as stage 4 reads the pair.
+// perf: the closed form reads a wall's whole net, and the edges round one wall ask the same pair again and
+// again (a thread's shell: 378 asks of 33 pairs): each pair is read, and paid for, once (`PF12845`).
 fn touches_of(
     (ops, side, touched): (Operands<'_>, Side, &Touched),
     own: Face<'_>,
     other: Face<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Curve>, BooleanError> {
+) -> Result<Arc<[Curve]>, BooleanError> {
     // A face stage 2 does not hold is in no pair of stage 4's.
     let (Some(mine), Some(theirs)) = (
         touched.parts(side, own.id()),
         touched.parts(side.other(), other.id()),
     ) else {
-        return Ok(Vec::new());
+        return Ok(Arc::default());
     };
     let faces = match side {
         Side::A => [(own, mine), (other, theirs)],
         Side::B => [(other, theirs), (own, mine)],
     };
     let [(a, _), (b, _)] = faces;
+    pay(1, budget, stop)?;
+    let key = (a.id(), b.id());
+    let known = touched.touch_lines().read().get(&key).map(Arc::clone);
+    if let Some(known) = known {
+        return Ok(known);
+    }
     let (Some(ae), Some(be)) = (a.uv_box(), b.uv_box()) else {
-        return Ok(Vec::new());
+        return Ok(Arc::default());
     };
-    pay(price([a.surface(), b.surface()]), budget, stop)?;
+    let (sa, sb) = (a.surface(), b.surface());
+    pay(price([sa, sb]), budget, stop)?;
+    let crossed = analytic::profile_pairs(sa, sb, ops.a.resolution());
+    pay(crossed, budget, stop)?;
     pay(records([mine, theirs]), budget, stop)?;
-    let [pa, pb] = pair_accuracy(ops, faces, budget, stop)?;
-    let met = ops.closed_form(
-        [a.surface(), b.surface()],
-        [&ae, &be],
-        pa,
-        pb,
-        Rims::default(),
-    )?;
-    let Closed::Solved(Intersection::Pieces { curves, .. }) = met else {
-        return Ok(Vec::new());
+    let read = pair_accuracy(ops, faces, budget, stop)?;
+    let met = ops.closed_form_unless_one([sa, sb], [&ae, &be], read)?;
+    let curves = match met {
+        Closed::Solved(Intersection::Pieces { curves, .. }) => curves,
+        _ => Vec::new(),
     };
     let touch = |c: IntersectionCurve| (c.contact == analytic::Contact::Tangent).then_some(c.curve);
-    Ok(curves.into_iter().filter_map(touch).collect())
+    let lines: Arc<[Curve]> = curves.into_iter().filter_map(touch).collect();
+    touched.touch_lines().read().insert(key, Arc::clone(&lines));
+    Ok(lines)
 }
 
 /// The curve of [`touches_of`] nearest to `from`,
@@ -520,7 +556,7 @@ fn touch_of(
     let lines = touches_of((ops, side, touched), own, other, budget, stop)?;
     let several = lines.len() > 1;
     let mut feet: Vec<(Place, Curve)> = Vec::new();
-    for curve in lines {
+    for curve in lines.iter().cloned() {
         let Some(s) = nearest(&curve, from, budget, stop)? else {
             // One of several with no foot to hold against the others' leaves them undecided.
             if several {
@@ -575,11 +611,11 @@ fn level(
     Ok(m.as_vec().dot(n.as_vec()).abs() >= LEVEL)
 }
 
-/// What the closed form of two walls is paid: a unit, one a pole of a wall stored as a net, and for two
-/// nets one a pair of poles, as their profiles are crossed piece by piece.
+/// What reading two walls for their closed form is paid: a unit, and one a pole of each stored as a net.
+/// Where their profiles are crossed piece by piece, [`analytic::profile_pairs`] is paid beside it.
 fn price(walls: [&Surface; 2]) -> u64 {
     let [a, b] = walls.map(|s| s.net().map_or(0, |n| n.points().points().len() as u64));
-    (1 + a).saturating_mul(1 + b)
+    1 + a + b
 }
 
 /// What [`pair_accuracy`] reads of two faces: each wide vertex of one beside each wide edge of the

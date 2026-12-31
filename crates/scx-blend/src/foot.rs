@@ -30,6 +30,12 @@ impl From<Halt> for CurveError {
     }
 }
 
+/// How far `e` is recorded to stand off its faces: an edge of an import may, by its writer's rounding, and
+/// what is held to it there is held no nearer than that (row `PF12829`).
+pub(crate) fn off_faces(e: &scx_brep::Edge<'_>) -> f64 {
+    e.accuracy().map_or(0.0, |r| r.acc.length().mm())
+}
+
 /// Whether the edge along `curve` over `interval` passes within `tol` of `q`: `None` where that is not
 /// read.
 ///

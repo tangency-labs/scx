@@ -16,9 +16,9 @@ use along_common::doc;
 use scx_bodyq::{
     BodyqError, BodyqRefusal, BodyqUnsupported, Near, ParallelTurnError, PointClass,
     classified_material, classify_point, closest_to_point, closest_to_points, edge_at,
-    edge_closest_point, edge_distance, face_contains, face_contains_except, face_line_hits,
-    face_line_nearest, face_uv, faces_against, faces_at, outward_normal, rim_edges, trim_segments,
-    turn_to_parallel,
+    edge_closest_point, edge_curve_closest_point, edge_distance, face_contains,
+    face_contains_except, face_line_hits, face_line_nearest, face_uv, faces_against, faces_at,
+    outward_normal, rim_edges, trim_segments, turn_to_parallel,
 };
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, UseGeom, UvSide};
 use scx_num::budget::{Budget, Stop};
@@ -1027,6 +1027,37 @@ fn long_conic_edges_at_a_large_placement() {
             }
         }
     }
+}
+
+/// A vertex stored beside its curve's end is nearer to a point than the curve is: the edge's nearest point is
+/// that vertex, the curve's own is on the curve.
+#[test]
+fn the_curve_alone_is_read_without_the_stored_vertices() {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    let (block, _) = the_block();
+    let id = edge_between(&block, pt(0.0, 0.0, 0.0), pt(10.0, 0.0, 0.0));
+    let at = block.edge(id).unwrap().start();
+    let end = at.point();
+    let off = v(0.0, 0.0, 1e-3);
+    let mut d = block.edit();
+    let vertex = d.vertex_mut(at.id()).unwrap();
+    vertex.point = end + off;
+    vertex.accuracy = Some(std::sync::Arc::new(Recorded {
+        acc: Accuracy::new(mm(2e-3)).unwrap(),
+        basis: Basis::Measured,
+    }));
+    let body = d.finish(&doc()).unwrap().0;
+    let inward = v(if end.x == 0.0 { 1e-4 } else { -1e-4 }, 0.0, 0.0);
+    let p = end + off + inward;
+    let stored = edge_closest_point(&body, id, p, &mut b(), &Stop::new()).unwrap();
+    assert_eq!(stored.point, end + off);
+    let curve = edge_curve_closest_point(&body, id, p, &mut b(), &Stop::new()).unwrap();
+    assert!(near(curve.distance.mm(), 1e-3) && near(curve.point.distance(end), 1e-4));
+    // past the end, the curve's own end
+    let past = end - v(inward.x * 1e4, 0.0, 0.0);
+    let curve = edge_curve_closest_point(&body, id, past, &mut b(), &Stop::new()).unwrap();
+    assert!(near(curve.distance.mm(), 1.0) && near(curve.point.distance(end), 0.0));
 }
 
 /// An edge nearer than every face's box leaves the faces unmeasured: the work is the edge's and

@@ -170,7 +170,7 @@ pub(crate) fn piece(
     // station at its end at the join
     let section = joined_section(next, at.vertex);
     match march_piece(
-        body, run, run, size, at, swap, side, tol, scale, leave, section, budget, stop,
+        body, run, run, size, at, swap, side, tol, scale, leave, false, section, budget, stop,
     )? {
         Some(p) if p.whole => Ok(Some(p.run)),
         Some(p) if side_end && p.left == Some(keep) => Ok(Some(p.run)),
@@ -638,6 +638,11 @@ enum KeptLeave {
 /// `ending` is the run whose end past the crossing the piece runs to, its kept rail's end and its
 /// reach there: `run` itself, but for a piece that follows others toward the chain's end (row
 /// `PF12016`), whose run was cut at its own crossing.
+///
+/// `round_closed`: the piece is one of a roll-on that goes on round a closed chain ([`chained`]), so it
+/// ends where its rolled-on rail leaves its face, as round a closed edge ([`Tracer::ring_rail`]). The
+/// join may be far on: a seam's vertex on the other side of the face, where no ball touches the
+/// surface it rolled onto any more.
 #[allow(clippy::too_many_arguments)]
 fn march_piece(
     body: &Brep,
@@ -650,6 +655,7 @@ fn march_piece(
     tol: f64,
     scale: f64,
     leave: KeptLeave,
+    round_closed: bool,
     section: Option<(Point3, Vec3)>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1114,7 +1120,7 @@ fn march_piece(
     let blend = Blend::new(pair, spine, size.clone(), own.section())
         .map_err(|cause| TraceError::Blend { cause })?
         .narrowing_as(own);
-    let ring = e.is_closed(body)?;
+    let ring = round_closed || e.is_closed(body)?;
     let tracer = Tracer {
         held: Arc::default(),
         sides: super::Sides {
@@ -1585,6 +1591,7 @@ pub(crate) fn chained(
             } else {
                 KeptLeave::Stays
             },
+            round_closed && at.to == Toward::Join,
             section,
             budget,
             stop,
@@ -1803,7 +1810,7 @@ fn join_link_section(
 /// per smooth edge sequence and splits its faces only where a rail crosses an edge of its
 /// support (`create_smooth_edge_sequence`, `split_fillet_geom`), so the two pieces are one
 /// face of the round there (715ef369 at 0.3: solidcore-blend `fillet_executive/p1.rs`).
-fn meets_at(
+pub(crate) fn meets_at(
     body: &Brep,
     runs: &[Run],
     k: usize,
@@ -1928,6 +1935,7 @@ pub(crate) fn to_end(
         tol,
         scale,
         KeptLeave::Stays,
+        false,
         None,
         budget,
         stop,

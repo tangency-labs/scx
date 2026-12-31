@@ -723,8 +723,8 @@ fn a_short_grant_ends_the_move_of_a_slanted_riser() {
 
 /// Two slanted risers in by 1 and the low top down by 7: the risers go first, the top after them. A
 /// Boolean that runs out in either step has no report, and what it did is told beside what the move
-/// had spent before it: one unit past the grant in all. A stop as the second step begins ends the
-/// move, and what the first did is told.
+/// had spent before it: past the grant by no more than the charge it ran out on, here one unit or
+/// two. A stop as the second step begins ends the move, and what the first did is told.
 #[test]
 fn a_move_in_two_steps_that_fails_tells_all_it_did() {
     let b = two_risers([0.1, -0.1], false);
@@ -756,7 +756,8 @@ fn a_move_in_two_steps_that_fails_tells_all_it_did() {
             matches!(&made, Err(OffsetError::Boolean(e)) if e.kind() == ErrorKind::Exhausted),
             "{grant}: {made:?}"
         );
-        assert_eq!((told, charged), (grant + 1, grant + 1), "{grant}");
+        assert_eq!(told, charged, "{grant}");
+        assert!((grant + 1..=grant + 2).contains(&told), "{grant}: {told}");
     }
     let stop = Stop::new();
     let (made, told, charged) = run(u64::MAX, &stop, &StopAt(&stop, "pull: the rest"));

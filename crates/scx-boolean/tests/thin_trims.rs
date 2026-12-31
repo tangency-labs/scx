@@ -223,13 +223,18 @@ fn a_pin_or_a_web_that_reaches_the_other_wall_is_never_clean() {
 }
 
 /// A pin with a nominal play of 1e-5, at home and 1e5 out, where a coordinate holds 1.5e-11. The stored radii, 10 and
-/// 10 - 1e-5, give a gap about 3.79e-16 below one zone, so the bodies touch. Prove says so or leaves it open. Sample
-/// decides by the nearest pair it finds, whose rounding out there is more than what is left to tell: it may call them
-/// apart, never proved.
+/// 10 - 1e-5, give a gap about 3.79e-16 below the resolution, less than their own rounding: that is exactly the
+/// resolution, and the two stand apart (D190). Sample says so; Prove says so or leaves it open, and names no touch.
+/// A play thinner by more than the rounding is a touch, named in both: 1e-12 less at home, 1e-8 less out there.
 #[test]
-fn a_pin_a_rounding_under_one_resolution_of_play_is_never_proved_clear() {
+fn a_pin_with_the_resolution_of_play_stands_apart_and_one_with_less_touches() {
     modes(|mode, cx| {
-        for (o, home) in [([0.; 3], true), ([1e5, -1e5, 1e5], false)] {
+        for (o, less) in [
+            ([0.; 3], 0.),
+            ([0.; 3], 1e-12),
+            ([1e5, -1e5, 1e5], 0.),
+            ([1e5, -1e5, 1e5], 1e-8),
+        ] {
             let at = |dz: f64| frame([o[0], o[1], o[2] + dz], Z, [1., 0., 0.]);
             let doc = Document::default();
             let rod = |dz, r, h| cylinder(&at(dz), mm(r), mm(h), &doc).unwrap().body;
@@ -238,13 +243,17 @@ fn a_pin_a_rounding_under_one_resolution_of_play_is_never_proved_clear() {
                 [o[0] + 20., o[1] + 20., o[2] + 10.],
             );
             let plate = boolean(&block, &rod(-1., 10., 12.), BooleanOp::Subtract, cx);
-            let (plate, pin) = (plate.unwrap().body, rod(0., 10. - 1e-5, 10.));
+            let (plate, pin) = (plate.unwrap().body, rod(0., 10. - 1e-5 + less, 10.));
             for (a, b) in [(&plate, &pin), (&pin, &plate)] {
                 let r = scx_check::check(&beside(a, b), cx, Scope::Full).unwrap();
-                assert!(!r.is_proved(), "{mode:?} {o:?}: {r:?}");
+                let touches = |f: &Finding| matches!(f, Finding::ShellsTouch { .. });
                 assert!(
-                    !r.is_clean() || (mode == Proofs::Sample && !home),
-                    "{mode:?} {o:?}: {r:?}"
+                    if less > 0. {
+                        r.list.iter().any(touches)
+                    } else {
+                        r.list.is_empty() && (r.is_clean() || mode == Proofs::Prove)
+                    },
+                    "{mode:?} {o:?} {less:e}: {r:?}"
                 );
             }
         }

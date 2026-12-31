@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use scx_algo::krawczyk::solve4;
-use scx_curve::Curve2;
+use scx_curve::{COSINE_TOL, Curve2, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Owed, Unproved};
 use scx_num::domain::ParamDomain;
@@ -178,6 +178,7 @@ fn refit_within(
         return Ok(None);
     };
     let uv: [&NurbsCurve<2>; 2] = [na, nb];
+    let knots = FullKnots::of(surfaces, budget, stop)?;
     let d = curve.domain();
     let (kept, held) =
         kept_spans(curve, uv, walls, surfaces, tol, hold.is_some()).unwrap_or_default();
@@ -212,6 +213,7 @@ fn refit_within(
                     shared[0] && from.0 == d.min() && from.1.is_none(),
                     shared[1] && to.0 == d.max() && to.1.is_none(),
                 ],
+                &knots,
                 budget,
                 stop,
             )?
@@ -588,6 +590,464 @@ fn ends_at(
     })
 }
 
+/// A knot line of one of the two surfaces: which, across which axis, at what parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Line {
+    side: usize,
+    axis: usize,
+    at: f64,
+}
+
+impl Line {
+    /// `uv` moved onto the line across it.
+    fn put(self, uv: &mut [Point2; 2]) {
+        if let Some(q) = uv.get_mut(self.side) {
+            if self.axis == 0 {
+                q.x = self.at;
+            } else {
+                q.y = self.at;
+            }
+        }
+    }
+
+    /// The equation of the line in the four parameters, in mm on its surface by the partials
+    /// `cols`: its row, and how far `uv` is off it.
+    fn row(self, cols: [Vec3; 4], uv: [Point2; 2]) -> ([f64; 4], f64) {
+        let i = 2 * self.side + self.axis;
+        let [a, b] = uv;
+        let speed = cols.get(i).map_or(0.0, |c| c.length());
+        let x = [a.x, a.y, b.x, b.y].get(i).copied().unwrap_or(self.at);
+        let row = core::array::from_fn(|j| if j == i { speed } else { 0.0 });
+        (row, (x - self.at) * speed)
+    }
+}
+
+/// How many knots, or points of a guide, are read for a unit of work.
+const READS: u64 = 64;
+
+/// The knots and the guide's points read so far: a unit of work paid, and the stop polled, for each
+/// [`READS`] of them, before they are read.
+#[derive(Default)]
+pub(super) struct Reads(u64);
+
+impl Reads {
+    pub(super) fn pay(
+        &mut self,
+        more: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), SsiError> {
+        let paid = self.0 / READS;
+        self.0 += more;
+        let units = self.0 / READS - paid;
+        if units > 0 {
+            stop.check().map_err(|_| SsiError::Stopped)?;
+            budget.charge(units)?;
+        }
+        Ok(())
+    }
+}
+
+/// The knots of the two surfaces, by surface and axis and in order, that its first partials may jump
+/// across: strictly inside the domain, of a multiplicity no less than the degree. None for a surface
+/// that is no net.
+struct FullKnots([[Vec<f64>; 2]; 2]);
+
+impl FullKnots {
+    /// Read once for a refit: every knot of the nets is walked, those left out too, and paid for
+    /// ([`Reads`]).
+    fn of(surfaces: [&Surface; 2], budget: &mut Budget, stop: &Stop) -> Result<Self, SsiError> {
+        stop.check().map_err(|_| SsiError::Stopped)?;
+        let mut reads = Reads::default();
+        let mut out = Self(Default::default());
+        for (s, lines) in surfaces.into_iter().zip(&mut out.0) {
+            for (axis, lines) in lines.iter_mut().enumerate() {
+                let Some(kv) = knots_across(s, axis) else {
+                    continue;
+                };
+                let d = kv.domain();
+                for (k, mult) in kv.breakpoints() {
+                    reads.pay(mult as u64, budget, stop)?;
+                    if mult >= kv.degree() && d.min() < k && k < d.max() {
+                        lines.push(k);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Those of surface `side`, by axis.
+    fn on(&self, side: usize) -> [&[f64]; 2] {
+        let [a, b] = &self.0;
+        let [u, v] = if side == 0 { a } else { b };
+        [u, v]
+    }
+}
+
+/// The knots of `s` along `axis`; none for a surface that is no net.
+fn knots_across(s: &Surface, axis: usize) -> Option<&KnotVector> {
+    match s {
+        Surface::Nurbs(n) => Some(n.knot_vector(if axis == 0 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        })),
+        _ => None,
+    }
+}
+
+/// The wider of the two cells of `kv` beside its knot `k`.
+pub(super) fn wider_cell(kv: &KnotVector, k: f64) -> f64 {
+    let below = kv.breakpoints_down_from(k).map(|b| b.0).find(|&x| x < k);
+    let above = kv.breakpoints_from(k).map(|b| b.0).find(|&x| x > k);
+    let (lo, hi) = (below.unwrap_or(k), above.unwrap_or(k));
+    (k - lo).max(hi - k)
+}
+
+/// `q` moved on to the line `k` across `axis`.
+fn on_line(q: Point2, axis: usize, k: f64) -> Point2 {
+    if axis == 0 {
+        Point2::new(k, q.y)
+    } else {
+        Point2::new(q.x, k)
+    }
+}
+
+/// Whether the first partials of `s` at `q`, on the line across `axis` there, jump across it: enough
+/// for a [`corner`], and enough to matter over the wider cell beside the line ([`LEAST`]). Beside a pole every line of the one family is near every point, and the partial across
+/// them is all rounding.
+fn leaps(s: &Surface, q: Point2, axis: usize) -> bool {
+    let Some(kv) = knots_across(s, axis) else {
+        return false;
+    };
+    let read = |side: Approach| {
+        let mut from = [Approach::Above; 2];
+        if let Some(x) = from.get_mut(axis) {
+            *x = side;
+        }
+        let j = s.jet::<1>(q, from);
+        if axis == 0 { j.get(1, 0) } else { j.get(0, 1) }
+    };
+    let (Some(a), Some(b)) = (read(Approach::Below), read(Approach::Above)) else {
+        return false;
+    };
+    let cell = wider_cell(kv, if axis == 0 { q.x } else { q.y });
+    let off = (a - b).length();
+    corner(off, a.length().max(b.length())) && off * cell > LEAST
+}
+
+/// The lines of `lines` ([`FullKnots::on`] of `s`) that its partials jump across ([`leaps`]) within
+/// `within` of its point at `q`: `(axis, at)`, of each family the nearest at or below `q` and the
+/// nearest above it.
+fn lines_by<'a>(
+    s: &'a Surface,
+    lines: [&'a [f64]; 2],
+    q: Point2,
+    within: f64,
+) -> impl Iterator<Item = (usize, f64)> + 'a {
+    let p = s.point(q);
+    let families = [q.x, q.y].into_iter().zip(lines).enumerate();
+    families.flat_map(move |(axis, (x, lines))| {
+        let (upto, past) = lines.split_at(lines.partition_point(|&k| k <= x));
+        let nearest = upto.last().into_iter().chain(past.first());
+        nearest.filter_map(move |&k| {
+            let on = on_line(q, axis, k);
+            let near = on == q || s.point(on).distance(p) <= within;
+            (near && leaps(s, on, axis)).then_some((axis, k))
+        })
+    })
+}
+
+/// Where to read the partials of `s` that a curve at `q` heading along `d1` in its parameters has from
+/// there on: `q`, from above. On a line of [`lines_by`], or within `within` of one, on the line, from
+/// the side the curve heads to; past the last such line there.
+fn headed(
+    s: &Surface,
+    lines: [&[f64]; 2],
+    q: Point2,
+    d1: [f64; 2],
+    within: f64,
+) -> (Point2, [Approach; 2]) {
+    let (mut at, mut from) = (q, [Approach::Above; 2]);
+    for (axis, k) in lines_by(s, lines, q, within) {
+        let [dx, dy] = d1;
+        let (d, x, side) = if axis == 0 {
+            (dx, &mut at.x, &mut from[0])
+        } else {
+            (dy, &mut at.y, &mut from[1])
+        };
+        // up the knots the last met stands, down them the first
+        if d >= 0.0 {
+            (*x, *side) = (k, Approach::Above);
+        } else if *side == Approach::Above {
+            (*x, *side) = (k, Approach::Below);
+        }
+    }
+    (at, from)
+}
+
+/// The places where the guide passes a line that the first partials jump across (`met`, [`by_lines`]),
+/// in order: the branch's end there as it arrives and as it
+/// leaves, solved on the line by `solve`. The two are one point. A line where that does not settle is
+/// left out, and passed over as any other place.
+///
+/// Where the branch itself turns a corner sharper than the check of a curve allows, not its image
+/// alone, the line is passed over too: the refit rounds the corner within the tolerance, or fails.
+///
+/// Lines met within [`LEAST`] of one another are met in one point: the branch arrives as before the
+/// first and leaves as after the last. One met that near an end of the branch is that end, which reads
+/// its partials past it ([`headed`]).
+fn corners(
+    curve: &NurbsCurve<3>,
+    uv: [&NurbsCurve<2>; 2],
+    [lo, hi]: [f64; 2],
+    met: &[(Line, f64)],
+    solve: impl Fn(f64, Approach, Line) -> Option<Ends3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<[Ends3; 2]>, SsiError> {
+    let mut ended: Vec<[Ends3; 2]> = Vec::new();
+    for &(line, t) in met {
+        stop.check().map_err(|_| SsiError::Stopped)?;
+        budget.charge(2)?;
+        let ends = [Approach::Below, Approach::Above].map(|a| solve(t, a, line));
+        if let [Some(mut arrives), Some(mut leaves)] = ends
+            && jumps(&arrives, &leaves, line.side)
+            && !turns(&arrives, &leaves)
+            && let Some(along) = way(curve, &arrives)
+        {
+            // The guide passes the line up to its own distance from the crossing before or after the
+            // crossing does: the end is where its point stands.
+            arrives.t += along;
+            leaves.t = arrives.t;
+            ended.push([arrives, leaves]);
+        }
+    }
+    ended.sort_by(|[a, _], [b, _]| a.t.total_cmp(&b.t));
+    // `e` at the place of `first`, at its own speeds
+    let from = |first: &Ends3, e: Ends3| Ends3 {
+        t: first.t,
+        space: Jet {
+            at: first.space.at,
+            ..e.space
+        },
+        uv: (
+            Jet {
+                at: first.uv.0.at,
+                ..e.uv.0
+            },
+            Jet {
+                at: first.uv.1.at,
+                ..e.uv.1
+            },
+        ),
+        ..e
+    };
+    let mut out: Vec<[Ends3; 2]> = Vec::new();
+    for [arrives, leaves] in ended {
+        match out.last_mut() {
+            Some([first, last]) if !apart(first, &arrives) => *last = from(first, leaves),
+            _ => out.push([arrives, from(&arrives, leaves)]),
+        }
+    }
+    // One at an end of the branch is that end.
+    let ends =
+        [(lo, Approach::Above), (hi, Approach::Below)].map(|(t, a)| ends_at(curve, uv, t, a));
+    out.retain(|[a, _]| lo < a.t && a.t < hi && ends.iter().flatten().all(|e| apart(e, a)));
+    Ok(out)
+}
+
+/// How far along the guide's parameter from `e`'s the point of `e` stands.
+fn way(curve: &NurbsCurve<3>, e: &Ends3) -> Option<f64> {
+    let g = jet(curve, e.t, Approach::Above)?;
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let d = v(g.d1);
+    let t = (v(e.space.at) - v(g.at)).dot(d) / d.dot(d);
+    t.is_finite().then_some(t)
+}
+
+/// Whether the branch turns by more than the check of a curve allows at a knot ([`COSINE_TOL`]).
+fn turns(arrives: &Ends3, leaves: &Ends3) -> bool {
+    let [a, b] = [arrives, leaves].map(|e| {
+        let [x, y, z] = e.space.d1;
+        Vec3::new(x, y, z)
+    });
+    a.dot(b) < COSINE_TOL * a.length() * b.length()
+}
+
+/// Whether a velocity that changes by `off` at a knot line, of size `speed`, turns a corner there that a
+/// span must end on: by more than the sine of the angle the check of a curve allows at a knot
+/// ([`COSINE_TOL`], one degree).
+///
+/// A refit within the tolerance `tol` rounds a corner of the part `d = off / speed` on a radius of about
+/// `8 tol / d^2`: at one degree a quarter of a millimetre, thousands of times what the check of a trim
+/// asks. The nets the kernel fits itself have such small ones at every full knot, from the fit (1e-5 to
+/// 1e-3 of the speed on a chamfer's), and no span need end there.
+fn corner(off: f64, speed: f64) -> bool {
+    off * off > (1.0 - COSINE_TOL * COSINE_TOL) * speed * speed
+}
+
+/// Whether the image on surface `side` leaves at a velocity other than it arrives with, by more than
+/// a refit runs over ([`corner`]).
+fn jumps(arrives: &Ends3, leaves: &Ends3, side: usize) -> bool {
+    let [a, b] = [arrives, leaves].map(|e| {
+        let [x, y] = if side == 0 { e.uv.0.d1 } else { e.uv.1.d1 };
+        Vec3::new(x, y, 0.0)
+    });
+    corner((a - b).length(), a.length().max(b.length()))
+}
+
+/// Whether a span may lie between the ends `a` and `b`: they are farther apart than [`LEAST`].
+fn apart(a: &Ends3, b: &Ends3) -> bool {
+    let [p, q] = [a, b].map(|e| Point3::from(e.space.at));
+    a.t != b.t && p.distance(q) > LEAST
+}
+
+/// The least length of a span: a shorter one is an inner pole to the check of a curve
+/// ([`INNER_POLE_ZONE`]), rounding of the length included.
+pub(super) const LEAST: f64 = INNER_POLE_ZONE * (1.0 + 1e-6);
+
+/// How near a line of [`FullKnots`] a point at `p` is on it: the rounding of a solved point, eight
+/// units in the last place of its size.
+fn rounding(p: Point3) -> f64 {
+    8.0 * f64::EPSILON * (1.0 + p.max_dimension())
+}
+
+/// One coordinate of a guide's image read from place to place.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Walk {
+    /// The last place's parameter and coordinate.
+    last: Option<(f64, f64)>,
+    /// The parameter of the first of the places up to the last that all have its coordinate.
+    since: f64,
+    /// The coordinate of the place before those.
+    before: Option<f64>,
+}
+
+impl Walk {
+    /// On to the place `t` of coordinate `x`: the lines of `lines` passed from one side to the other
+    /// since the last place, each with where: the place itself for one the guide stood on, else the two
+    /// places it lies between.
+    pub(super) fn on<'l>(
+        &mut self,
+        t: f64,
+        x: f64,
+        lines: &'l [f64],
+    ) -> impl Iterator<Item = (f64, [f64; 2])> + 'l {
+        let (mut stood, mut between) = (None, (<&[f64]>::default(), [t, t]));
+        match self.last {
+            Some((_, was)) if was == x => {}
+            Some((from, was)) => {
+                let i = lines.partition_point(|&k| k < was);
+                stood = (lines.get(i).copied())
+                    .filter(|&k| k == was && self.before.is_some_and(|b| (b < k) != (x < k)))
+                    .map(|k| (k, [self.since; 2]));
+                let past = lines.partition_point(|&k| k <= was.min(x));
+                let upto = lines.partition_point(|&k| k < was.max(x));
+                between = (lines.get(past..upto).unwrap_or_default(), [from, t]);
+                (self.before, self.since) = (Some(was), t);
+            }
+            None => self.since = t,
+        }
+        self.last = Some((t, x));
+        let (inside, places) = between;
+        stood
+            .into_iter()
+            .chain(inside.iter().map(move |&k| (k, places)))
+    }
+}
+
+/// The lines of [`FullKnots`] of either surface that its partials jump across ([`leaps`]) where the
+/// guide passes them, each with the guide's parameter there, and whether there is any, there or within
+/// [`LEAST`] of an end of the guide: where none is, every place is read as on a net without such lines.
+///
+/// The guide's image is read at its ends and at its knots between them, and a line is passed where
+/// two neighbouring places lie on its two sides: one passed twice between two places is not seen.
+// perf: a net with a full knot inside reads the guide's image at its knots, and halves for each line
+// passed; only the lines between two places are looked at.
+fn by_lines(
+    uv: [&NurbsCurve<2>; 2],
+    [lo, hi]: [f64; 2],
+    surfaces: [&Surface; 2],
+    knots: &FullKnots,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<(Line, f64)>, bool), SsiError> {
+    let mut reads = Reads::default();
+    let mut met = Vec::new();
+    let mut near = false;
+    for (side, (s, pc)) in surfaces.into_iter().zip(uv).enumerate() {
+        let lines = knots.on(side);
+        if lines.iter().all(|l| l.is_empty()) {
+            continue;
+        }
+        let mut walks = [Walk::default(); 2];
+        let mut found: Vec<(Line, f64)> = Vec::new();
+        let mut ends: Option<[Point2; 2]> = None;
+        let inner = pc.knot_vector().breakpoints_from(lo).map(|(k, _)| k);
+        let inner = inner.filter(|&k| lo < k).take_while(|&k| k < hi);
+        for t in core::iter::once(lo).chain(inner).chain([hi]) {
+            reads.pay(1, budget, stop)?;
+            let Ok([x, y]) = pc.point(t, Approach::Above) else {
+                continue;
+            };
+            let q = Point2::new(x, y);
+            ends = Some(ends.map_or([q; 2], |[first, _]| [first, q]));
+            for (axis, ((walk, x), lines)) in walks.iter_mut().zip([x, y]).zip(lines).enumerate() {
+                for (at, places) in walk.on(t, x, lines) {
+                    let t = passes(pc, places, axis, at, &mut reads, budget, stop)?;
+                    reads.pay(4, budget, stop)?;
+                    let q = pc.point(t, Approach::Above).ok();
+                    let q = q.map(|[x, y]| on_line(Point2::new(x, y), axis, at));
+                    if q.is_some_and(|q| leaps(s, q, axis)) {
+                        found.push((Line { side, axis, at }, t));
+                    }
+                }
+            }
+        }
+        // by line, and each line's in the guide's order
+        found.sort_by(|(a, _), (b, _)| (a.axis.cmp(&b.axis)).then(a.at.total_cmp(&b.at)));
+        met.append(&mut found);
+        near |= (ends.into_iter().flatten()).any(|q| lines_by(s, lines, q, LEAST).next().is_some());
+    }
+    let lined = near || !met.is_empty();
+    Ok((met, lined))
+}
+
+/// The parameter where the coordinate `axis` of `pc` passes `at` between the two places `[a, b]`, on
+/// its two sides: found by halving. `a` where they are one place, on the line.
+fn passes(
+    pc: &NurbsCurve<2>,
+    [mut a, mut b]: [f64; 2],
+    axis: usize,
+    at: f64,
+    reads: &mut Reads,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, SsiError> {
+    if a == b {
+        return Ok(a);
+    }
+    let off = |t: f64| {
+        let q = pc.point(t, Approach::Above).ok()?;
+        q.get(axis).map(|x| x - at)
+    };
+    let was = off(a);
+    loop {
+        let m = 0.5 * (a + b);
+        if m <= a || m >= b {
+            return Ok(b);
+        }
+        reads.pay(1, budget, stop)?;
+        if (off(m).zip(was)).is_some_and(|(x, was)| x != 0.0 && (x < 0.0) == (was < 0.0)) {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+}
+
 /// The branch's ends at `t` solved onto the intersection of `surfaces`, as the pin's
 /// `SurfaceLocalSurfaceIntersect` solves each traced point: Newton on the four unknowns of
 /// both pcurves' points, `S_A(u, v) = S_B(s, t)` and the middle of the two on the plane
@@ -651,6 +1111,8 @@ fn onto(
     [strip, walls]: [bool; 2],
     pin: bool,
     node: bool,
+    line: Option<Line>,
+    lined: Option<&FullKnots>,
 ) -> Option<Ends3> {
     let node = node && contact == Contact::Transversal;
     let v3 = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
@@ -676,8 +1138,33 @@ fn onto(
             *q = f;
         }
     }
-    let partials = |s: &Surface, q: Point2| {
-        let j = s.jet::<1>(q, [Approach::Above; 2]);
+    if let Some(l) = line {
+        l.put(&mut uv);
+    }
+    // On a line the net's partials may jump across, those of the piece the span lies on.
+    let place = |k: usize, q: Point2, within: Option<f64>| {
+        let s = surfaces.get(k)?;
+        let Some(knots) = lined else {
+            return Some((q, [Approach::Above; 2]));
+        };
+        let d1 = if k == 0 { e.uv.0.d1 } else { e.uv.1.d1 };
+        let d1 = if side == Approach::Below {
+            d1.map(|x| -x)
+        } else {
+            d1
+        };
+        Some(headed(
+            s,
+            knots.on(k),
+            q,
+            d1,
+            within.unwrap_or_else(|| rounding(s.point(q))),
+        ))
+    };
+    let partials = |k: usize, q: Point2| {
+        let s = surfaces.get(k)?;
+        let (at, from) = place(k, q, None)?;
+        let j = s.jet::<1>(at, from);
         Some((s.point(q), j.get(1, 0)?, j.get(0, 1)?))
     };
     let mut last = f64::INFINITY;
@@ -712,18 +1199,22 @@ fn onto(
         && touches(at, surfaces) == Some(true)
     {
         let d1 = [
-            partials(surfaces[0], at[0]).map(|(_, u, v)| (u, v))?,
-            partials(surfaces[1], at[1]).map(|(_, u, v)| (u, v))?,
+            partials(0, at[0]).map(|(_, u, v)| (u, v))?,
+            partials(1, at[1]).map(|(_, u, v)| (u, v))?,
         ];
         settled = Some((x0, d1, residual, at));
     }
     let steps = if settled.is_some() { 0 } else { ONTO_STEPS };
     for step in 0..steps {
-        let (pa, au, av) = partials(surfaces[0], uv[0])?;
-        let (pb, bu, bv) = partials(surfaces[1], uv[1])?;
+        let (pa, au, av) = partials(0, uv[0])?;
+        let (pb, bu, bv) = partials(1, uv[1])?;
         let d = pa - pb;
         let m = pa + (pb - pa) * 0.5;
-        let plane = (m - x0).dot(n);
+        // Held on a knot line, the point is where the crossing meets the line, not the plane.
+        let (row, plane) = match line {
+            Some(l) => l.row([au, av, bu, bv], uv),
+            None => ([au, av, bu, bv].map(|c| 0.5 * c.dot(n)), (m - x0).dot(n)),
+        };
         // Once within the bar, a step that grows the residual is not taken: the solve ends at
         // the iterate it left, as the pin's `LocalSolveNd` keeps its best solution and stops
         // when the error grows past a good enough one. At a near-tangent crossing (the
@@ -746,12 +1237,7 @@ fn onto(
             [au.x, av.x, -bu.x, -bv.x],
             [au.y, av.y, -bu.y, -bv.y],
             [au.z, av.z, -bu.z, -bv.z],
-            [
-                0.5 * au.dot(n),
-                0.5 * av.dot(n),
-                0.5 * bu.dot(n),
-                0.5 * bv.dot(n),
-            ],
+            row,
         ];
         let Ok([du, dv, ds, dt]) = solve4(&a, &[-d.x, -d.y, -d.z, -plane]) else {
             break;
@@ -775,16 +1261,18 @@ fn onto(
             Point2::new(uv[0].x + du, uv[0].y + dv),
             Point2::new(uv[1].x + ds, uv[1].y + dt),
         ];
+        if let Some(l) = line {
+            l.put(&mut uv);
+        }
     }
     // Beside a near-tangent crossing where Newton did not settle: the guide's point, where it
     // is within `tol` by the pin's measure (the pin's acceptance, row PF4442, fn docs).
     let mut guided = false;
     if pin && settled.is_none() && contact == Contact::Transversal {
         let guide = [e.uv.0.at, e.uv.1.at].map(|[u, v]| Point2::new(u, v));
-        if let (Some((pa, au, av)), Some((pb, bu, bv))) = (
-            partials(surfaces[0], guide[0]),
-            partials(surfaces[1], guide[1]),
-        ) && let (Some(na), Some(nb)) = (au.cross(av).normalized(), bu.cross(bv).normalized())
+        if let (Some((pa, au, av)), Some((pb, bu, bv))) =
+            (partials(0, guide[0]), partials(1, guide[1]))
+            && let (Some(na), Some(nb)) = (au.cross(av).normalized(), bu.cross(bv).normalized())
             && Vec3::from(na).dot(Vec3::from(nb)).abs() >= scx_num::fmath::cos(PIN_NEAR_TANGENT)
         {
             let gap = pa.distance(pb).max(pa.distance(x0)).max(pb.distance(x0));
@@ -815,8 +1303,20 @@ fn onto(
         ));
         touch = Some(t);
     }
-    let (m, [(au, av), (bu, bv)], residual, at) = settled?;
+    let (m, mut d1, residual, at) = settled?;
     uv = at;
+    // A line met nearer the end than a span may be short ([`LEAST`]) gets no end of its own: the
+    // branch leaves this one at the speed it has past that line.
+    if lined.is_some() && touch.is_none() {
+        for (k, (q, d)) in at.into_iter().zip(&mut d1).enumerate() {
+            let (on, from) = place(k, q, Some(LEAST))?;
+            if (on, from) != place(k, q, None)? {
+                let j = surfaces.get(k)?.jet::<1>(on, from);
+                *d = (j.get(1, 0)?, j.get(0, 1)?);
+            }
+        }
+    }
+    let [(au, av), (bu, bv)] = d1;
     // PF1280: an end on a surface's pole (a sphere's, a NURBS surface's collapsed side)
     // takes that surface's singular parameter, normal and uv velocity in the limit along
     // the branch (the pin's `StepBackFromSingularity` with `pole_singular_parameter`):
@@ -1271,6 +1771,7 @@ fn hermite_spans(
     pin: bool,
     hold: Option<f64>,
     shared: [bool; 2],
+    knots: &FullKnots,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Vec<Span3>, bool)>, SsiError> {
@@ -1278,6 +1779,8 @@ fn hermite_spans(
     // Inside the spans the certificate proved against the walls (PF3776, ruling 12-13): an
     // end there is in strip mode and a span wholly there is judged by its distance to both
     // walls, decided from the certificate, not from the solved point.
+    let (met, lined) = by_lines(uv, [lo, hi], surfaces, knots, budget, stop)?;
+    let lined = lined.then_some(knots);
     let in_walls = |t: f64| walled.iter().any(|&[l, h]| l <= t && t <= h);
     let covered = |a: f64, b: f64| walled.iter().any(|&[l, h]| l <= a && b <= h);
     // An end is in the strip where it is a kept strip span's (fixed) or the walls' strip is
@@ -1294,6 +1797,8 @@ fn hermite_spans(
                 [strip, in_walls(t)],
                 pin,
                 false,
+                None,
+                lined,
             )
         })
     };
@@ -1320,6 +1825,8 @@ fn hermite_spans(
             [strip, in_walls(t)],
             pin,
             at_node(t),
+            None,
+            lined,
         )
     };
     // An end at a kept span ([`refit_keeping`]) is the traced point, not solved. Its residual
@@ -1363,6 +1870,8 @@ fn hermite_spans(
                 [strip, in_walls(e.t)],
                 pin,
                 at_node(e.t),
+                None,
+                lined,
             )
         })
     };
@@ -1380,8 +1889,34 @@ fn hermite_spans(
     let Some(end) = end_at(hi, Approach::Below, fixed[1]) else {
         return Ok(None);
     };
-    // The span ends still ahead, the nearest last (the pin's stack).
+    // The span ends still ahead, the nearest last (the pin's stack). Where the branch passes a knot
+    // line its net's first partials jump across, its image there turns a corner, however smooth the
+    // surface and the branch are: a span ends on the line, and the next leaves it at the speed of the
+    // net's next piece.
+    // perf: two point solves for each such line passed.
+    let solve = |t: f64, side: Approach, line: Line| {
+        ends_at(curve, uv, t, side).and_then(|e| {
+            let flags = [strip, in_walls(t)];
+            onto(
+                e,
+                contact,
+                surfaces,
+                tol,
+                None,
+                side,
+                flags,
+                pin,
+                false,
+                Some(line),
+                Some(knots),
+            )
+        })
+    };
+    let corners = corners(curve, uv, [lo, hi], &met, solve, budget, stop)?;
     let mut ahead = vec![end];
+    // The corners still ahead, in order: a span is accepted up to each in turn.
+    let mut to_come = corners.iter().peekable();
+    ahead.extend(corners.iter().rev().map(|[arrives, _]| *arrives));
     let mut out = Vec::new();
     let mut touched = false;
     while let Some(&next) = ahead.last() {
@@ -1546,7 +2081,8 @@ fn hermite_spans(
         if !chordless && within && !turned() {
             touched |= tangent;
             out.push(span);
-            last = next;
+            let corner = to_come.next_if(|[arrives, _]| arrives.t == next.t);
+            last = corner.map_or(next, |[_, leaves]| *leaves);
             ahead.pop();
             continue;
         }

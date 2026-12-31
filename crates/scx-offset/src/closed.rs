@@ -49,7 +49,8 @@ const ROOMS: &str = "closed sheet: rooms";
 
 /// The region a closed sheet in one piece encloses: every face lies between one shell of the outside
 /// and one shell of another empty region. `None` for any other body, most at their first face. A unit
-/// of `budget` for each face read, and the stop polled.
+/// of `budget` for each face read, and the stop polled. `scx_brep::Draft::turn_over` asks the same
+/// before it says that `Out` stays outside: the two change together.
 ///
 /// # Errors
 ///

@@ -243,8 +243,8 @@ fn a_meet_that_leaves_the_touch_anywhere_is_not_within_it() {
     assert!(!exempt(&line(1e-6, 15e-6), (0.6, 1.0)));
 }
 
-/// A body whose ids are mostly unused pays for their empty slots at the copy and the end, and at
-/// each merge for those of its edges.
+/// A body whose ids are mostly unused pays for their empty slots at the copy and the end, at each merge
+/// for those of its edges, and once for those of its vertices where the first two places are read as near.
 #[test]
 fn a_touch_on_a_sparse_body_pays_for_its_empty_slots() {
     use scx_brep::EntityKind;
@@ -253,7 +253,7 @@ fn a_touch_on_a_sparse_body_pays_for_its_empty_slots() {
     let (made, told) = drafted(&full, NEVER, u64::MAX);
     made.unwrap();
     let empty = 5000;
-    for (kind, times) in [(EntityKind::Vertex, 2), (EntityKind::Edge, 2 + 3)] {
+    for (kind, times) in [(EntityKind::Vertex, 2 + 1), (EntityKind::Edge, 2 + 3)] {
         let mut d = full.edit();
         d.skip(kind, empty).unwrap();
         let sparse = d.finish(&doc).unwrap().0;

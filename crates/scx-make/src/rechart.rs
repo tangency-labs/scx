@@ -322,6 +322,10 @@ fn one_wire(bound: &Bound) -> Result<Vec<[f64; 2]>, RechartError> {
             if !r.holes().is_empty() {
                 return Err(refuse("a recharted trim with holes"));
             }
+            // the chart's places are not asked about here (PF10945)
+            if r.stands_unrounded().is_err() {
+                return Err(refuse("a recharted trim with a wall of the resolution"));
+            }
             r.outer()
                 .segments()
                 .iter()

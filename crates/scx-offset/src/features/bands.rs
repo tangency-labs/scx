@@ -97,6 +97,8 @@ fn a_miss_is_paid_for_and_reported() {
     let (open, join) = (&[][..], Join::Extend);
     let mut look = Budget::unlimited();
     let alone = hollow_on(&body, open, mm(-WALL), join, landed, None, &mut look, cx).unwrap();
+    // and a look at each of its edges for one it touches itself along
+    let took = took + body.edge_slots() as u64;
     assert_eq!(look.used(), took);
     let whole = crate::shell::hollow(&body, open, mm(-WALL), join, None, cx).unwrap();
     let with = alone.report.then(Report::empty(took));
@@ -252,7 +254,11 @@ fn a_miss_and_the_split_after_it_spend_one_balance() {
                 .is_some()
         );
         assert!(miss.used() > 0 && split.used() > 0);
-        assert_eq!(both.used(), miss.used() + split.used(), "{pins}");
+        // The shell looks at the edges for a touch before its own offset too; with the pin off, the ids
+        // of its edges are still looked up.
+        let gone = if pins { left.edge_slots() } else { 0 };
+        let touch = (body.edge_slots() - gone) as u64;
+        assert_eq!(both.used(), miss.used() + split.used() + touch, "{pins}");
         assert!(shelled(&mut Budget::new(both.used()), cx).unwrap());
         let short = shelled(&mut Budget::new(both.used() - 1), cx);
         assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");

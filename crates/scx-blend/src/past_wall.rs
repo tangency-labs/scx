@@ -19,6 +19,13 @@
 //! boss beside the prism, in its box or not, changes nothing. A curved wall is not read: a peg there is
 //! cut as before.
 //!
+//! **What stands on the wall, and what is the part itself.** The floor of a groove or the tread of a step
+//! rises from the wall too, and past it the part goes on: the cut takes that as if the groove were not
+//! there (row `PF12822`). Two things tell a peg from it ([`standing`]). The wall goes on under a peg, farther
+//! from one of the edge's faces beside it than the peg's foot does, and ends at a floor. And from a peg no way over faces past
+//! the wall leads to a face level with one of the edge's own two, as the far side of a groove does. Where a
+//! cut takes some of both, no plane ends it rightly, and that is not told either.
+//!
 //! Where the record of what the cut takes does not say what face a piece past the plane is of, the cut is
 //! not said to be clear of it: the blend is refused, or left to answer ([`Meets::NotTold`]).
 //!
@@ -64,8 +71,10 @@ pub(crate) struct Wall {
     pub(crate) at: Point3,
     /// The plane's normal out of the part.
     pub(crate) out: Vec3,
+    /// The face it was reached over.
+    from: FaceId,
     /// The faces that rise from it.
-    pub(crate) risers: BTreeSet<FaceId>,
+    risers: BTreeSet<FaceId>,
 }
 
 /// Pays for some work and asks the stop.
@@ -245,6 +254,171 @@ pub(crate) fn meets(
     Ok(answer)
 }
 
+/// Whether what a cut takes of the part ([`meets`]'s `taken`) has some of what stands on `wall`, a wall of
+/// `run`: not of the part's own stock past it (module docs).
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+// perf: PF12822: only where the cut takes some of what rises from the wall: the edges of the faces past the
+// wall that are reached from there, and those of the faces on its plane beside them, once for each riser
+pub(crate) fn takes_standing(
+    body: &Brep,
+    run: &Run<'_>,
+    wall: &Wall,
+    taken: (&Brep, &[&Changes]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Meets, InsertError> {
+    let past = Some((wall.at, wall.out));
+    let all = meets(body, taken, &wall.risers, past, budget, stop)?;
+    if all == Meets::No {
+        return Ok(Meets::No);
+    }
+    let Some(ways) = ways(body, run, wall, budget, stop)? else {
+        return Ok(Meets::NotTold);
+    };
+    let (pegs, theirs) = standing(body, run, (wall, &ways), budget, stop)?;
+    if pegs.is_empty() {
+        return Ok(Meets::No);
+    }
+    let peg = if pegs == wall.risers {
+        all
+    } else {
+        meets(body, taken, &pegs, past, budget, stop)?
+    };
+    if peg != Meets::Yes {
+        return Ok(peg);
+    }
+    // the part's own stock past the wall shows a face of its own in what is taken
+    budget
+        .charge(body.faces().count() as u64)
+        .map_err(InsertError::Exhausted)?;
+    let stock = (body.faces().map(scx_brep::Face::id))
+        .filter(|f| !theirs.contains(f))
+        .collect();
+    Ok(match meets(body, taken, &stock, past, budget, stop)? {
+        Meets::Yes => Meets::NotTold,
+        Meets::No | Meets::NotTold => Meets::Yes,
+    })
+}
+
+/// The risers of `wall` that stand on it (module docs), and all the faces they reach past it; the others are
+/// the part's own stock going on there. `ways` the ways on it from the edge's faces.
+fn standing(
+    body: &Brep,
+    run: &Run<'_>,
+    (wall, ways): (&Wall, &[Vec3]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(BTreeSet<FaceId>, BTreeSet<FaceId>), InsertError> {
+    let zone = body.resolution().zone().mm();
+    let on = |(o, n): (Point3, Vec3), (q, m): (Point3, Vec3)| {
+        (q - o).dot(n).abs() <= zone && (m - n).length() <= SQUARE
+    };
+    let mut levels = Vec::with_capacity(run.sides.len());
+    for &f in run.sides {
+        levels.extend(plane(body, f, budget, stop)?);
+    }
+    let own = (wall.at, wall.out);
+    let (mut pegs, mut theirs) = (BTreeSet::new(), BTreeSet::new());
+    for &riser in &wall.risers {
+        let (mut todo, mut seen) = (vec![riser], BTreeSet::from([riser]));
+        // the faces on the wall's plane beside it
+        let mut flat: BTreeSet<FaceId> = BTreeSet::new();
+        // how far its foot goes each way, and those faces
+        let mut reach = vec![[f64::NEG_INFINITY; 2]; ways.len()];
+        let mut level = false;
+        while let Some(f) = todo.pop() {
+            let read = plane(body, f, budget, stop)?;
+            level = read.is_some_and(|p| levels.iter().any(|l| on(*l, p)));
+            if level {
+                break;
+            }
+            for e in edges(body, f) {
+                pay_edge(e, budget, stop)?;
+                let next = e.fins().map(|x| x.face).filter(|g| *g != f);
+                if range(e, own, |[_, hi]| hi <= zone, budget, stop)?[1] > zone {
+                    todo.extend(next.filter(|g| seen.insert(*g)));
+                    continue;
+                }
+                for g in next {
+                    if !flat.contains(&g) {
+                        if !plane(body, g, budget, stop)?.is_some_and(|p| on(own, p)) {
+                            continue;
+                        }
+                        flat.insert(g);
+                        for x in edges(body, g) {
+                            pay_edge(x, budget, stop)?;
+                            for (w, [_, ground]) in ways.iter().zip(&mut reach) {
+                                let to = range(x, (wall.at, *w), |_| false, budget, stop)?;
+                                *ground = ground.max(to[1]);
+                            }
+                        }
+                    }
+                    for (w, [foot, _]) in ways.iter().zip(&mut reach) {
+                        let to = range(e, (wall.at, *w), |_| false, budget, stop)?;
+                        *foot = foot.max(to[1]);
+                    }
+                }
+            }
+        }
+        if !level && reach.iter().any(|[foot, ground]| *ground > foot + zone) {
+            pegs.insert(riser);
+            theirs.append(&mut seen);
+        }
+    }
+    Ok((pegs, theirs))
+}
+
+/// The ways on `wall`'s plane from the faces of `run` beside it and from the one it was reached over: a
+/// side by the part's end lies beside the end too. `None` where one is not read.
+fn ways(
+    body: &Brep,
+    run: &Run<'_>,
+    wall: &Wall,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Vec3>>, InsertError> {
+    let mut out = Vec::new();
+    for e in edges(body, wall.face) {
+        pay_edge(e, budget, stop)?;
+        let from = (e.fins().map(|x| x.face)).find(|f| *f == wall.from || run.sides.contains(f));
+        if let Some(from) = from {
+            let Some(way) = down_from(body, (e, from), wall.out, budget, stop)? else {
+                return Ok(None);
+            };
+            out.push(way);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The unit way on the plane with the normal `n` from the face `from` over the edge `e`.
+fn down_from(
+    body: &Brep,
+    (e, from): (Edge<'_>, FaceId),
+    n: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, InsertError> {
+    let EdgeShape::Curve { interval, .. } = e.shape() else {
+        return Ok(None);
+    };
+    let read = match crate::chain::read(body, e.id(), interval.mid(), budget, stop) {
+        Ok(read) => read,
+        Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let up = (read.faces.into_iter().zip(read.n))
+        .find(|(f, _)| *f == from)
+        .and_then(|(f, m)| crate::chain::outward(body, f, m));
+    Ok(up
+        .and_then(|m| (n * m.dot(n) - m).length_and_unit())
+        .map(|(_, u)| Vec3::from(u)))
+}
+
 /// The price of reading `e`, its box and its fins: a unit, one for each pole its curve has, and one for
 /// each fin past two.
 ///
@@ -359,6 +533,7 @@ pub(crate) fn walls(
                         face: wall,
                         at,
                         out: n,
+                        from,
                         risers,
                     });
                 }

@@ -44,8 +44,9 @@ use scx_num::units::{Accuracy, Length};
 use scx_stitch::{StitchError, ends_off};
 
 use crate::error::{LocalDefect, LocalError};
-use crate::part::{Ring, fans, split_ends, write_ends};
+use crate::part::{AtVertices, Pay, Ring, fans, halted, split_ends, write_ends};
 use crate::remove::NoItems;
+use crate::runs_on::Meter;
 
 /// Why a vertex is not split or joined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +168,12 @@ pub fn split_vertex_fans(
             }
         }
     }
-    let fans = fans(body, vertex, &ends, &mut rings, true).ok_or(FanUnsupported::Unpaired)?;
+    let mut free = Budget::unlimited();
+    let mut meter = Meter::new(&mut free, cx.stop);
+    let pay: &mut Pay<'_> = &mut |units| meter.spend(units);
+    let stands = AtVertices::of(&ends, &rings, pay)?;
+    let fans = halted(fans(body, vertex, &stands, &mut rings, true, pay))?
+        .ok_or(FanUnsupported::Unpaired)?;
     if fans.len() < 2 {
         return Ok(left());
     }

@@ -230,8 +230,11 @@ fn post_cavity(r: f64, t: f64) -> f64 {
             4.0 * a * (q * q - a * a).sqrt() + q * q * turn
         }
     };
+    // where the grown bore leaves nothing of the sunk ball at the top, the top is covered and has its own wall (PF11994)
+    let mouth = ((55.0 - t) * (55.0 - t) - 2500.0).sqrt() - (r + t);
+    let end = if mouth > 0.0 { 100.0 } else { 100.0 - t };
     let n = 200_000;
-    let h = (100.0 - t) / f64::from(n);
+    let h = (end - t) / f64::from(n);
     (0..n)
         .map(|i| {
             let z = t + h * (f64::from(i) + 0.5) - 50.0;

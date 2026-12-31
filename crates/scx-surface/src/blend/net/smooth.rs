@@ -33,7 +33,7 @@ use super::{Hom, Solved, station};
 use crate::Surface;
 use crate::blend::section::form::form_in;
 use crate::blend::section::tay::Tay;
-use crate::blend::section::{SectionMemo, crossing_of};
+use crate::blend::section::{SectionMemo, crossing_of, holds, slowing};
 use crate::blend::{Blend, Fullness, Section};
 
 /// The coefficients of `e` kept: `e^0` to `e^4`, what the form of order 4 takes.
@@ -244,7 +244,10 @@ pub(super) fn has_series(blend: &Blend) -> bool {
         && matches!(
             blend.section(),
             Section::Smooth {
-                fullness: Fullness::EqualArea | Fullness::Unimodal | Fullness::LeadIn(_),
+                fullness: Fullness::EqualArea
+                    | Fullness::Unimodal
+                    | Fullness::LeadIn(_)
+                    | Fullness::Saved(_),
                 ..
             }
         )
@@ -363,11 +366,21 @@ pub(super) fn controls(
         })
     };
     let (mut c1, mut c2) = (jet(&p1), jet(&p2));
-    // the top jet along the normal only (`section::onto_normal`, row BL56)
+    // the top jet as the section at a station takes it (`section::held_in`)
+    let Section::Smooth { fullness, .. } = blend.section() else {
+        return Err(Fail::NoSeries);
+    };
+    let holds = holds(blend, fullness);
     let [m1, m2] = sol.feet.m;
     for (c, m) in [(&mut c1, m1), (&mut c2, m2)] {
+        let along = m.cross(d);
+        let first = along.dot(*c.get(1).ok_or(Fail::Over)?);
         let top = c.get_mut(n).ok_or(Fail::Over)?;
+        let own = along.dot(*top);
         *top = m * m.dot(*top);
+        if holds && let Some(kept) = slowing(n, own / first).share() {
+            *top = *top + along * (kept * own / along.dot(along));
+        }
     }
     if !c1
         .iter()
@@ -377,9 +390,6 @@ pub(super) fn controls(
         return Err(Fail::Over);
     }
 
-    let Section::Smooth { fullness, .. } = blend.section() else {
-        return Err(Fail::NoSeries);
-    };
     let (ws, cos) = weight_series(fullness, n, sol, memo).ok_or(Fail::Over)?;
     // coefficient `k` of the weight reads the cosine's to `k` only, so it holds as far as the cosine does
     let form = form_in(n, crossing_of(fullness), Ser::of(ws).to_order(cos.order()));

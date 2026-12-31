@@ -49,6 +49,7 @@ scx acid_2_spline_tray round_bosses_draft
 scx acid_2_spline_tray round_bosses_draft_vented
 scx acid_3_padded_block drilled_shell
 scx acid_3_padded_block drilled_shell_part
+scx acid_3_padded_block final
 scx acid_3_padded_block slot_shell
 scx acid_4_bored_cube final
 scx acid_4_bored_cube pair
@@ -429,6 +430,7 @@ scx post_pushed_back under_27_offset
 scx post_pushed_back under_27_offset_nurbs
 scx post_side_bores bore_seam_split_nurbs
 scx post_slot_mouth slot_mouth_chamfer
+scx post_slot_mouth slot_mouth_chamfer_7
 scx post_slot_mouth slot_mouth_chamfer_nurbs
 scx post_slot_mouth slot_mouth_chamfer_nurbs_seam_beside_corner
 scx ramp_foot_edges both_2
@@ -729,7 +731,6 @@ scx wedge_dimple_notch curves_chamfer_nurbs
 scx wedge_dimple_notch curves_round_nurbs
 scx wedge_dimple_notch wide_chamfer_1_5
 scx wedge_dimple_notch wide_chamfer_2
-undecided acid_3_padded_block final
 undecided box_sphere_cap ball_14_chamfer_0_1_nurbs
 undecided concave_square_loft rims
 undecided concave_square_loft rims_nurbs

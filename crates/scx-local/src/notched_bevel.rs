@@ -980,8 +980,13 @@ fn extruded(
     let Ok(region) = Region::new(outer, loops.collect(), body.resolution()) else {
         return Ok(None);
     };
-    let made = cx.metered(budget, |cx| scx_make::extrude(&region, frame, span, cx));
-    Ok(crate::plug::made(made, cx)?.map(|made| made.body))
+    let since = cx.scratch.unreported();
+    let made = cx.metered(budget, |cx| {
+        crate::plug::made(cx, |cx| scx_make::extrude(&region, frame, span, cx))
+    });
+    // `budget` has the look at the tool with it.
+    cx.scratch.take_unreported(since);
+    Ok(made?.map(|made| made.body))
 }
 
 /// The prism over the flat `face`, `depth` deep into the material.

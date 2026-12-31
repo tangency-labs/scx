@@ -30,3 +30,5 @@ gate(#{});
 gate(#{ seam: 0.0 });
 // the user's chamfer of the whole mouth
 gate(#{ blend: "chamfer", r: 2.2 });
+// chamfered wider than the slot is deep: the walls are used up (PF12247)
+gate(#{ blend: "chamfer", r: 7.0 });

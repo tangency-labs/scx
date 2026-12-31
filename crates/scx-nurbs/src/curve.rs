@@ -581,12 +581,12 @@ impl<const D: usize> NurbsCurve<D> {
         let (curve, done) = match &self.rational {
             None => {
                 let ok = |q: &[[f64; D]]| check_finite(q).is_ok();
-                let new = raise(old, &self.points, degree, knots, ok);
+                let new = raise_unpaid(old, &self.points, degree, knots, ok);
                 let kv = KnotVector::new(degree, new.knots)?;
                 (Self::new(kv, new.points, None)?, new.done)
             }
             Some(r) => {
-                let new = raise(old, &r.homogeneous(), degree, knots, allowed);
+                let new = raise_unpaid(old, &r.homogeneous(), degree, knots, allowed);
                 let (weighted, weights) = split_weights(new.points);
                 let kv = KnotVector::new(degree, new.knots)?;
                 (Self::from_homogeneous(kv, weighted, weights)?, new.done)
@@ -607,26 +607,37 @@ impl<const D: usize> NurbsCurve<D> {
     /// The runs of `degree + 1` homogeneous control points (weight 1 for a polynomial curve),
     /// one every `degree`, of [`with_knots_raised`](Self::with_knots_raised)'s curve, bit for
     /// bit, without making the curve; `None` where it errs or the runs do not end at its end.
-    pub(crate) fn runs_raised(&self, knots: &[(f64, usize)]) -> Option<Vec<HomogeneousSpan<D>>> {
+    ///
+    /// `pay` is asked before each knot, for the points its insertion makes: what it answers ends the
+    /// raising.
+    pub(crate) fn runs_raised<E>(
+        &self,
+        knots: &[(f64, usize)],
+        pay: &mut dyn FnMut(usize) -> core::result::Result<(), E>,
+    ) -> core::result::Result<Option<Vec<HomogeneousSpan<D>>>, E> {
         let (old, degree) = (self.knots.knots(), self.degree());
         match &self.rational {
             None => {
                 let of = |&p: &[f64; D]| (p, 1.0);
                 if knots.is_empty() {
-                    return runs(&self.points, degree, of);
+                    return Ok(runs(&self.points, degree, of));
                 }
                 let ok = |q: &[[f64; D]]| check_finite(q).is_ok();
-                let new = raise(old, &self.points, degree, knots, ok);
-                (new.done == knots.len()).then(|| runs(&new.points, degree, of))?
+                let new = raise(old, &self.points, degree, knots, ok, pay)?;
+                Ok((new.done == knots.len())
+                    .then(|| runs(&new.points, degree, of))
+                    .flatten())
             }
             Some(r) => {
                 let of = |q: &Weighted<D>| (q.point, q.weight);
                 let points = r.homogeneous();
                 if knots.is_empty() {
-                    return runs(&points, degree, of);
+                    return Ok(runs(&points, degree, of));
                 }
-                let new = raise(old, &points, degree, knots, allowed);
-                (new.done == knots.len()).then(|| runs(&new.points, degree, of))?
+                let new = raise(old, &points, degree, knots, allowed, pay)?;
+                Ok((new.done == knots.len())
+                    .then(|| runs(&new.points, degree, of))
+                    .flatten())
             }
         }
     }
@@ -990,13 +1001,16 @@ struct Raised<P> {
 /// One pass: an insertion reads and writes only the points and knots within a degree of its
 /// place, so both are written out in order no farther than the next one reads, and nothing
 /// after it moves (PF7602).
-fn raise<P: Control>(
+///
+/// `pay` is asked for `degree + 1` before each knot of the list; what it answers is returned.
+fn raise<P: Control, E>(
     knots: &[f64],
     points: &[P],
     degree: usize,
     list: &[(f64, usize)],
     ok: impl Fn(&[P]) -> bool,
-) -> Raised<P> {
+    pay: &mut dyn FnMut(usize) -> core::result::Result<(), E>,
+) -> core::result::Result<Raised<P>, E> {
     let room = list.len().saturating_mul(degree);
     let mut all = Vec::with_capacity(knots.len() + room);
     let mut out = Vec::with_capacity(points.len() + room);
@@ -1060,19 +1074,36 @@ fn raise<P: Control>(
         all.splice(above..above, core::iter::repeat_n(u, times));
         Some(())
     };
-    let done = list
-        .iter()
-        .take_while(|&&(u, want)| insert(u, want).is_some())
-        .count();
+    let mut done = 0;
+    for &(u, want) in list {
+        pay(degree + 1)?;
+        if insert(u, want).is_none() {
+            break;
+        }
+        done += 1;
+    }
     all.extend_from_slice(knots.0);
     out.extend_from_slice(points.0);
-    Raised {
+    Ok(Raised {
         knots: all,
         points: out,
         done,
         #[cfg(test)]
         moved,
-    }
+    })
+}
+
+/// [`raise`], paid by nobody.
+fn raise_unpaid<P: Control>(
+    knots: &[f64],
+    points: &[P],
+    degree: usize,
+    list: &[(f64, usize)],
+    ok: impl Fn(&[P]) -> bool,
+) -> Raised<P> {
+    let free = &mut |_| Ok::<_, core::convert::Infallible>(());
+    let Ok(made) = raise(knots, points, degree, list, ok, free);
+    made
 }
 
 /// What [`raise`] has yet to write out of a list.
@@ -1952,7 +1983,9 @@ mod tests {
                     let run = |i: usize| runs[i * p..=(i + 1) * p].to_vec();
                     (runs.len() == count * p + 1).then(|| (0..count).map(run).collect())
                 });
-                assert_eq!(c.runs_raised(&list), want_runs, "degree {p} round {round}");
+                let free = &mut |_| Ok::<_, core::convert::Infallible>(());
+                let Ok(runs) = c.runs_raised(&list, free);
+                assert_eq!(runs, want_runs, "degree {p} round {round}");
                 if want.is_ok() {
                     built += 1;
                 } else {
@@ -1984,7 +2017,7 @@ mod tests {
             let between: Vec<(f64, usize)> =
                 inside().flat_map(|u| [(u, 2), (u + 0.5, 1)]).collect();
             for list in [raised, between] {
-                let new = raise(&knots, &points, 3, &list, |_| true);
+                let new = raise_unpaid(&knots, &points, 3, &list, |_| true);
                 assert_eq!(new.done, list.len());
                 assert!(new.moved <= 4 * list.len(), "{n}: {} moved", new.moved);
                 if n == 300 {

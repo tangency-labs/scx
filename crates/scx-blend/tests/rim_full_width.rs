@@ -1261,8 +1261,8 @@ fn how_near_the_two_seams_are_is_told_far_up_the_axis_too() {
 
 /// The same ring 268 km up is refused by name; it was built before PF12016. The round's rail runs along the
 /// ring's other rim, and that it is held there all along is proved on the places as they are stored: the
-/// proof's allowance for their rounding goes by the height and takes up the resolution between 100 and
-/// 140 km. To prove it, the two curves would have to be read from a place near them.
+/// proof's allowance for their rounding goes by the height and takes up the resolution somewhere
+/// between 140 km, where it still builds, and 268 km. To prove it, the two curves would have to be read from a place near them.
 #[test]
 fn a_full_width_round_268_km_up_is_refused_by_name() {
     let up = 268_435_456.;

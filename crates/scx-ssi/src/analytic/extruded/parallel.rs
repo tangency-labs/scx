@@ -196,7 +196,12 @@ pub(super) fn parallel(
             Zero::At(t) => roots.push(Found::at(t)),
             Zero::Near(t) => touches.push(Met::at(t)),
             Zero::Along(e) => {
-                let runs = lying(sweep, n, p0, room, [e.min(), e.max()])?;
+                let mut runs = lying(sweep, n, p0, room, [e.min(), e.max()])?;
+                // Whole spans proved no longer than the tolerance are one place of the generator, no
+                // strip of the plane: the generator meets the plane there, or comes by it, on one
+                // ruling. As a strip each of its two ends gave one, within the tolerance of each
+                // other (two knots 3e-6 apart on a smooth wall the plane passes between).
+                runs.retain(|&[a, b]| !at.short(a, b));
                 if runs.is_empty() {
                     slopes.push(e);
                     continue;

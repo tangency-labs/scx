@@ -222,6 +222,16 @@ fn the_side_is_the_parts_own() {
 }
 
 fn lemon(o: [f64; 3], z: Vec3, big: f64, small: f64) -> (Surface, Extent2d, SpindleTorus) {
+    part_of(o, z, big, small, TorusPart::Lemon)
+}
+
+fn part_of(
+    o: [f64; 3],
+    z: Vec3,
+    big: f64,
+    small: f64,
+    part: TorusPart,
+) -> (Surface, Extent2d, SpindleTorus) {
     let x = if z.x.abs() < 0.9 {
         Vec3::new(1.0, 0.0, 0.0)
     } else {
@@ -229,7 +239,7 @@ fn lemon(o: [f64; 3], z: Vec3, big: f64, small: f64) -> (Surface, Extent2d, Spin
     };
     let f = Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
     let mm = Length::from_mm;
-    let p = SpindlePart::new(&f, mm(big), mm(small), TorusPart::Lemon).unwrap();
+    let p = SpindlePart::new(&f, mm(big), mm(small), part).unwrap();
     let over = p.over();
     let Definition::Revolution(r) = p.surface().definition() else {
         panic!("a revolution");
@@ -313,12 +323,16 @@ fn leaning(lean: f64) -> [Lemon; 2] {
     ]
 }
 
-/// The distance of `x` from the outer part of `t`, whole.
+/// The distance of `x` from the part of `t` its face is on, whole.
 fn off(t: &SpindleTorus, x: Point3) -> f64 {
     let r = x - t.origin;
     let h = r.dot(t.axis);
     let out = (r.length_squared() - h * h).max(0.0).sqrt();
-    ((out + t.major).hypot(h) - t.minor).abs()
+    let ring = match t.part {
+        TorusPart::Lemon => -t.major,
+        TorusPart::Apple => t.major,
+    };
+    ((out - ring).hypot(h) - t.minor).abs()
 }
 
 /// Two equal spindles about one centre meet on the two planes through it square to the sum and
@@ -732,6 +746,151 @@ fn a_curve_is_found_a_hundredth_of_the_tolerance_inside_a_side() {
             let y = boxed(&b, [0.0, 1.0, 0.5, 1.0], n);
             let (t, _) = cross(&x, &y, Proofs::Sample).unwrap();
             assert_eq!(t.branches.len(), found, "{d} {n}");
+        }
+    }
+}
+
+/// The side of a disc 30 wide below its rim, turned from the arc from (0, -6) to (15, 0) whose
+/// middle stands `sag` off its chord, about the axis through (`at`, 0): the arc's centre stands
+/// `ring` off the axis, past it where that is negative. With the disc's half height at a distance
+/// from its axis.
+fn disc_side(sag: f64, at: f64) -> (Lemon, impl Fn(f64) -> f64) {
+    let chord = 15.0_f64.hypot(6.0);
+    let r = (chord * chord / 4.0 + sag * sag) / (2.0 * sag);
+    let k = (r - sag) / chord;
+    let (ring, rise) = (7.5 - 6.0 * k, 15.0 * k - 3.0);
+    let part = if ring > 0.0 {
+        TorusPart::Apple
+    } else {
+        TorusPart::Lemon
+    };
+    let whole = part_of([at, 0.0, rise], Vec3::Z, ring.abs(), r, part);
+    // From an apex to the rim: the height on the net at which it is 15 from the axis.
+    let (mut lo, mut hi) = (0.0, 0.5);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        let p = whole.0.point(Point2::new(
+            whole.1.x_min(),
+            whole.1.y_min() + whole.1.y_length() * mid,
+        ));
+        if (p.x - at).hypot(p.y) < 15.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let side = boxed(&whole, [0.0, 1.0, 0.0, lo], 0.0);
+    (side, move |rho: f64| {
+        (r * r - (rho - ring).powi(2)).sqrt() - rise
+    })
+}
+
+/// Two equal discs side by side meet on the plane halfway between them alone, but where the dents at
+/// their poles, as wide as the arcs' centres stand off the axes, come within each other. Their sides
+/// are parts of two spindle tori, and the first crosses the second's other part too, from 0.01 to a
+/// few mm from the second's side: that curve is no part of the answer, on the apple and on the
+/// lemon, and the pair was refused for what the larger squares read of it.
+#[test]
+fn two_disc_sides_meet_halfway_alone() {
+    let all = [5.0, 16.9, 20.0, 25.0];
+    // The two parts are 0.01 apart at 1.556632, and the pair is long to trace.
+    for (sag, apart) in [
+        (0.5, &all[..]),
+        (1.0, &all[..]),
+        (1.36, &all[..]),
+        (1.5, &all[..]),
+        (1.556_632, &all[..1]),
+        (1.693_569, &all[..]),
+        (2.5, &all[..]),
+    ] {
+        for &d in apart {
+            let ((a, high), (b, _)) = (disc_side(sag, 0.0), disc_side(sag, d));
+            if a.2.part == TorusPart::Apple && 2.0 * a.2.major >= d {
+                continue;
+            }
+            // The curve over the plane x = d / 2, from rim to rim, by its chords.
+            let half = (225.0 - d * d / 4.0_f64).sqrt();
+            let at = |k: i32| {
+                let t = PI * f64::from(k) / 4096.0;
+                let y = -half * t.cos();
+                [y, high(y.hypot(d / 2.0))]
+            };
+            let want: f64 = (0..4096)
+                .map(|k| (at(k), at(k + 1)))
+                .map(|([y, z], [w, x])| (w - y).hypot(x - z))
+                .sum();
+            for (x, y) in [(&a, &b), (&b, &a)] {
+                let (t, _) = cross(x, y, Proofs::Sample).unwrap();
+                assert!(t.touches.is_empty() && t.coincident.is_empty());
+                let l = length_on(&t, [&a.2, &b.2]);
+                assert!((l - want).abs() <= 5e-3, "{sag} {d}: {l}, not {want}");
+                for br in &t.branches {
+                    let e = br.curve.domain();
+                    for k in 0..=64 {
+                        let s = e.min() + e.length() * f64::from(k) / 64.0;
+                        let [x, ..] = br.curve.point(s, Approach::Above).unwrap();
+                        assert!((x - d / 2.0).abs() <= 1e-5, "{sag} {d}: {x}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A curve on the first of two level tori and on the second's other part is told from the second's own
+/// part all along, however near the two parts are; one on the second's own part, one that comes to the
+/// second's axis, and one known no better than the parts' distance are not.
+#[test]
+fn a_curve_on_the_other_part_is_told_as_far_as_it_is_off_the_axis() {
+    let d = 16.9;
+    for ring in [3.0, 0.66, 1e-3] {
+        let r = 20.0;
+        let at = |x: f64| part_of([x, 0.0, 0.0], Vec3::Z, ring, r, TorusPart::Apple).2;
+        let form = Difference::of(&SpindlePair::new([at(0.0), at(d)], [0.0; 2]).unwrap()).unwrap();
+        // The places `rho` from the first axis and `rho + by` from the second, on the first's side.
+        let line = |by: f64, from: f64, to: f64| -> Vec<[[f64; 3]; 2]> {
+            let at = |k: i32| {
+                let rho = from + (to - from) * f64::from(k) / 4096.0;
+                let x = (d * d + rho * rho - (rho + by).powi(2)) / (2.0 * d);
+                let y = (rho * rho - x * x).max(0.0).sqrt();
+                [x, y, -(r * r - (rho - ring).powi(2)).sqrt()]
+            };
+            (0..4096).map(|k| [at(k), at(k + 1)]).collect()
+        };
+        let known = |line: &[[[f64; 3]; 2]], reach, by| {
+            form.runs_on_other_part((line[0][0], by), line, reach, 1e-5, 1e-12)
+        };
+        let told = |line: &[[[f64; 3]; 2]], reach| known(line, reach, 1e-6);
+        let other = line(-2.0 * ring, 10.0, 14.0);
+        assert!(told(&other, 1e-6), "{ring}");
+        assert!(!told(&line(0.0, 10.0, 14.0), 1e-6), "{ring}: its own part");
+        // The chords may be off the curve by more than would tell the parts apart, short of the axis
+        // (here 4 mm off at the least); the place that tells the part may not.
+        assert!(told(&other, ring), "{ring}: wide chords");
+        assert!(!known(&other, 1e-6, ring), "{ring}: known no better");
+        // On to the second's axis, the apex both parts share, and past it.
+        let last = [d, 0.0, other[0][0][2]];
+        let mut through = other.clone();
+        through.push([other[4095][1], last]);
+        through.push([last, [d + 1.0, 0.0, last[2]]]);
+        assert!(!told(&through, 1e-6), "{ring}: through the axis");
+        assert!(!form.runs_on_other_part((other[0][0], 1e-6), &[], 1e-6, 1e-5, 1e-12));
+    }
+}
+
+/// A ring that lies inside a pitted ball and crosses the ball's inner part alone has no point on the
+/// ball's side, whether it touches that part at a crossing point, passes it there or stands off it.
+/// The pair was refused for the curves on the inner part.
+#[test]
+fn a_ring_across_the_inner_part_alone_meets_nothing() {
+    let ball = part_of([0.0; 3], Vec3::Z, 12.0, 20.0, TorusPart::Apple);
+    for by in [0.0, 1e-3, -1e-3, 0.5, -0.5] {
+        // Its widest circle, 15 round, comes to the inner part's, 8 round.
+        let ring = part_of([by - 7.0, 0.0, 0.0], Vec3::Y, 3.0, 12.0, TorusPart::Apple);
+        for (a, b) in [(&ring, &ball), (&ball, &ring)] {
+            let (t, _) = cross(a, b, Proofs::Sample).unwrap();
+            assert!(t.branches.is_empty() && t.touches.is_empty(), "{by}");
+            assert!(t.coincident.is_empty(), "{by}");
         }
     }
 }

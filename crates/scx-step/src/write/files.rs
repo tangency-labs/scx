@@ -786,6 +786,11 @@ impl Held<'_> {
                 scan: self.scan(scan),
                 cause,
             },
+            WriteError::ScanCloud { scan, cloud, cause } => WriteError::ScanCloud {
+                scan: self.scan(scan),
+                cloud,
+                cause,
+            },
             WriteError::Mesh { mesh, cause } => WriteError::Mesh {
                 mesh: self.mesh(mesh),
                 cause,

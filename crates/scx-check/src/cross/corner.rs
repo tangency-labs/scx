@@ -7043,7 +7043,7 @@ pub(super) fn hole(
 
 /// [`hole`] about the uv point `foot` of the face's box `uv`.
 #[allow(clippy::too_many_arguments)]
-fn hole_at(
+pub(super) fn hole_at(
     f: Face<'_>,
     s: &Surface,
     uv: Extent2d,

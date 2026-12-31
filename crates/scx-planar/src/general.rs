@@ -37,7 +37,7 @@ use scx_num::vector3d::Vec3;
 use scx_profile::{MAX_BEZIER_CTRL, sub_bezier};
 
 use crate::cert::{IP, Iv, greater};
-use crate::contact::{Contact, Shape};
+use crate::contact::{Contact, Shape, Zone};
 use crate::error::{LoopId, SegmentRef};
 use crate::region::Region;
 use crate::segment::MAX_DERIVATIVE_ORDER;
@@ -809,14 +809,14 @@ fn width(b: &IP) -> f64 {
 }
 
 /// Whether the pieces `a` of `pa` and `b` of `pb` (parameter spans) are proved more than
-/// `res` apart across `n`, the normal of `pa`'s piece at its middle: every point of each
+/// `zone` apart across `n`, the normal of `pa`'s piece at its middle: every point of each
 /// projected onto `n` (its middle's projection plus the derivative's over the span times
-/// the distance from the middle), the two projections more than `res |n|` apart. Two curves
+/// the distance from the middle), the two projections more than `zone` along `n` apart. Two curves
 /// running side by side a little more than `res` apart, slanted across the axes, have boxes
 /// that overlap until their pieces are a fraction of the gap long, which no count of pairs
 /// reaches over a long stretch (SolidCraft sc-911 G26 [45], PF4769: a sliver 1.2e-5 wide,
 /// 0.13 long); across their own normal the pieces are as thin as their bend.
-fn apart_across(pa: &Param, a: (f64, f64), pb: &Param, b: (f64, f64), res: Iv) -> bool {
+fn apart_across(pa: &Param, a: (f64, f64), pb: &Param, b: (f64, f64), zone: &Zone) -> bool {
     let mid = |(s0, s1): (f64, f64)| s0 + 0.5 * (s1 - s0);
     let t = pa.deriv(Iv::exact(mid(a)));
     let (tx, ty) = (t.x.0.mid(), t.y.0.mid());
@@ -840,19 +840,33 @@ fn apart_across(pa: &Param, a: (f64, f64), pb: &Param, b: (f64, f64), res: Iv) -
     } else {
         return false;
     };
-    greater(gap.sq(), res.sq() * n.norm2()) == Verdict::Yes
+    greater(gap.sq(), zone.along(n).sq() * n.norm2()) == Verdict::Yes
 }
 
 /// The two boxes are proved more than `res` apart.
 fn boxes_apart(a: &IP, b: &IP, res: Iv) -> bool {
+    greater(box_gap(a, b).norm2(), res.sq()) == Verdict::Yes
+}
+
+/// [`boxes_apart`] by `zone`: no two points of the boxes are less than [`Zone::along`] apart. The gap on each
+/// axis is the least two points of them have there, and a longer one on either axis is only farther past it.
+fn boxes_past(a: &IP, b: &IP, zone: &Zone) -> bool {
+    let gap = box_gap(a, b);
+    greater(gap.norm2(), zone.along(gap).sq()) == Verdict::Yes
+}
+
+/// The least two boxes stand apart on each axis, 0 where they overlap there.
+fn box_gap(a: &IP, b: &IP) -> IP {
     let gap = |p: Iv, q: Iv| {
         let g1 = Iv::exact(q.0.lo) - Iv::exact(p.0.hi);
         let g2 = Iv::exact(p.0.lo) - Iv::exact(q.0.hi);
         let lo = g1.0.lo.max(g2.0.lo).max(0.0);
         Iv::exact(lo)
     };
-    let (gx, gy) = (gap(a.x, b.x), gap(a.y, b.y));
-    greater(gx.sq() + gy.sq(), res.sq()) == Verdict::Yes
+    IP {
+        x: gap(a.x, b.x),
+        y: gap(a.y, b.y),
+    }
 }
 
 /// The box lies within `rho` of `j`: its farthest corner is proved closer.
@@ -915,10 +929,10 @@ impl Hull {
     }
 }
 
-/// Whether the pieces `a` and `b` are proved more than `res` apart across `n`, the normal
-/// of `a`'s chord: the hulls of their controls projected onto `n` more than `res |n|`
+/// Whether the pieces `a` and `b` are proved more than `zone` apart across `n`, the normal
+/// of `a`'s chord: the hulls of their controls projected onto `n` more than `zone` along `n`
 /// apart ([`apart_across`] by control polygons).
-fn hulls_apart_across(a: &Hull, b: &Hull, res: Iv) -> bool {
+fn hulls_apart_across(a: &Hull, b: &Hull, zone: &Zone) -> bool {
     let t = a.0[3].sub(a.0[0]);
     let (tx, ty) = (t.x.0.mid(), t.y.0.mid());
     if !(tx.is_finite() && ty.is_finite()) || (tx == 0.0 && ty == 0.0) {
@@ -936,7 +950,7 @@ fn hulls_apart_across(a: &Hull, b: &Hull, res: Iv) -> bool {
     } else {
         return false;
     };
-    greater(gap.sq(), res.sq() * n.norm2()) == Verdict::Yes
+    greater(gap.sq(), zone.along(n).sq() * n.norm2()) == Verdict::Yes
 }
 
 /// [`contact`] of two cubics or a cubic and a line, by the convex hulls of their pieces'
@@ -948,7 +962,7 @@ fn contact_hulls(
     (ha, hb): (Hull, Hull),
     joints: &[Point2],
     rho2: Iv,
-    ires: Iv,
+    zone: &Zone,
     small: f64,
 ) -> Contact {
     let mut stack = vec![(((0.0, 1.0), ha), ((0.0, 1.0), hb))];
@@ -959,7 +973,7 @@ fn contact_hulls(
             return Contact::Touching;
         }
         let (ba, bb) = (ca.bbox(), cb.bbox());
-        if boxes_apart(&ba, &bb, ires) || hulls_apart_across(&ca, &cb, ires) {
+        if boxes_past(&ba, &bb, zone) || hulls_apart_across(&ca, &cb, zone) {
             continue;
         }
         if joints
@@ -997,20 +1011,26 @@ fn contact_hulls(
 /// [`Contact::Apart`] or [`Contact::Touching`]. Two cubics, or a cubic and a line, are
 /// decided by their pieces' control hulls ([`contact_hulls`]); every other pair by the
 /// pieces' interval enclosures.
-pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Contact {
-    contact_within(a, b, reach(a, res).max(reach(b, res)), joints, res)
+pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], zone: &Zone) -> Contact {
+    let res = zone.res();
+    contact_within(a, b, reach(a, res).max(reach(b, res)), joints, zone)
 }
 
 /// [`contact`] with `r`, the larger [`reach`] of `a` and `b`, already known: a caller testing
 /// one segment against many finds each segment's reach once.
-pub(crate) fn contact_within(a: &Shape, b: &Shape, r: f64, joints: &[Point2], res: f64) -> Contact {
+pub(crate) fn contact_within(
+    a: &Shape,
+    b: &Shape,
+    r: f64,
+    joints: &[Point2],
+    zone: &Zone,
+) -> Contact {
     let (pa, pb) = (param_of_shape(a), param_of_shape(b));
-    let rho = crate::contact::joint_reach(r, res);
+    let rho = crate::contact::joint_reach(r, zone.res());
     let rho2 = Iv::exact(rho * rho);
-    let ires = Iv::exact(res);
-    let small = res / 16.0;
+    let small = zone.res() / 16.0;
     if let (Some(ha), Some(hb)) = (Hull::of(&pa), Hull::of(&pb)) {
-        return contact_hulls((ha, hb), joints, rho2, ires, small);
+        return contact_hulls((ha, hb), joints, rho2, zone, small);
     }
     // Each piece carries its box, so the half not split keeps its box rather than enclosing
     // it again.
@@ -1024,11 +1044,11 @@ pub(crate) fn contact_within(a: &Shape, b: &Shape, r: f64, joints: &[Point2], re
         if count > MAX_PIECE_PAIRS {
             return Contact::Touching;
         }
-        if boxes_apart(&ba, &bb, ires) {
+        if boxes_past(&ba, &bb, zone) {
             continue;
         }
         // perf: two more enclosures of each piece, for a pair whose boxes are not apart.
-        if apart_across(&pa, (a0, a1), &pb, (b0, b1), ires) {
+        if apart_across(&pa, (a0, a1), &pb, (b0, b1), zone) {
             continue;
         }
         if joints
@@ -1116,12 +1136,12 @@ pub(crate) fn first_crossing(
     None
 }
 
-/// Whether `p` is proved more than `res` from the general segment `seg` (its given ends
+/// Whether `p` is proved farther than `zone` from the general segment `seg` (its given ends
 /// and its curve).
-pub(crate) fn point_apart(p: IP, seg: &Segment, res: Iv) -> Verdict {
-    let res2 = res.sq();
+pub(crate) fn point_apart(p: IP, seg: &Segment, zone: &Zone) -> Verdict {
     for q in [seg.start(), seg.end()] {
-        if greater(p.sub(IP::exact(q)).norm2(), res2) != Verdict::Yes {
+        let v = p.sub(IP::exact(q));
+        if greater(v.norm2(), zone.between(p, q).along(v).sq()) != Verdict::Yes {
             return Verdict::Undecided;
         }
     }
@@ -1129,14 +1149,14 @@ pub(crate) fn point_apart(p: IP, seg: &Segment, res: Iv) -> Verdict {
     let pt = IP { x: p.x, y: p.y };
     let mut stack = vec![(0.0, 1.0)];
     let mut count = 0usize;
-    let small = res.hi() / 16.0;
+    let small = zone.res() / 16.0;
     while let Some((s0, s1)) = stack.pop() {
         count += 1;
         if count > MAX_PIECE_PAIRS {
             return Verdict::Undecided;
         }
         let b = par.enclose(s0, s1);
-        if boxes_apart(&b, &pt, res) {
+        if boxes_past(&b, &pt, zone) {
             continue;
         }
         let m = s0 + 0.5 * (s1 - s0);
@@ -1161,7 +1181,7 @@ pub(crate) fn apart_or_touching(seg: &Segment, p: Point2, zone: f64, rounding: f
         return true;
     }
     let ip = IP::exact(p);
-    if point_apart(ip, seg, Iv::exact(zone)) == Verdict::Yes {
+    if point_apart(ip, seg, &Zone::sharp(zone)) == Verdict::Yes {
         return true;
     }
     let par = Param::of(seg);

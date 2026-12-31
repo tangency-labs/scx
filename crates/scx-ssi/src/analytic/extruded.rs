@@ -330,10 +330,19 @@ pub(super) fn may_meet(
 /// Whether the net `n` is an extrusion ([`ruled`]) along the plane: what [`ruled`] leaves open there it
 /// does not prove, and no other closed form of the same rulings is asked (PF7402).
 pub(super) fn is_along(n: &NurbsSurface<3>, se: &Extent2d, plane: &Plane, tol: f64) -> bool {
+    ruling_along(n, se, plane, tol).is_some()
+}
+
+/// The rulings' direction where [`is_along`] holds.
+pub(super) fn ruling_along(
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    plane: &Plane,
+    tol: f64,
+) -> Option<Vec3> {
     ruled_by(n, se, |sweep| {
-        Some(sweep.read <= tol && parallel::along(sweep, plane))
+        (sweep.read <= tol && parallel::along(sweep, plane)).then_some(sweep.along)
     })
-    .unwrap_or(false)
 }
 
 /// `f` of the extrusion the net `n` is over `se` ([`ruled`]), `None` where it is not one.

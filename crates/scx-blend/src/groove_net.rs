@@ -64,7 +64,9 @@ use crate::InsertError;
 use crate::groove_rim::Groove;
 
 mod post;
+mod wall;
 pub(crate) use post::Track;
+pub(crate) use wall::{Contact, Wall};
 
 /// The narrowest span, as a share of the run: past it the net is refused.
 const NARROWEST: f64 = 1.0 / 4096.0;

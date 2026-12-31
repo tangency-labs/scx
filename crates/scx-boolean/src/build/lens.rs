@@ -44,12 +44,14 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_stitch::{Run, alongside};
-use scx_surface::{Aim, Surface, curve_curve_gap, curve_surface_gap, point_curve_gap};
+use scx_surface::{Aim, NEAR, Surface, curve_curve_gap, curve_surface_gap, point_curve_gap};
 
+use crate::contact::size_of;
 use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::Side;
 use crate::imprint::Imprint;
@@ -59,6 +61,10 @@ use crate::standing::farther;
 /// The most edges a face read by [`chain_lens`] has: one, and a chain of a lens's closing curve cut by
 /// the own edges of a few chamfers.
 const LONGEST_CHAIN: usize = 8;
+
+/// The part of a bar within which a gap is left a tie with it ([`strictly_within`]): a 16th of the part the
+/// full check leaves one ([`NEAR`]), so no face kept here for a tie is told by the check to be under the bar.
+const TIE: f64 = NEAR / 16.0;
 
 /// A face of the draft that collapses, as [`lens`] or [`crevice`] reads it: `face` is left
 /// out, and `across` runs along `kept` where it ran along `gone` (one edge for a lens, the
@@ -1377,18 +1383,12 @@ fn lens(
         let surface = m.draft.face(onto)?.surface().clone();
         let [s, t] = run.over();
         let over = Extent1d::new(s, t)?;
-        let Ok(gap) = curve_surface_gap(
-            run.curve(),
-            &over,
-            &surface,
-            Aim::Width(zone / 64.0),
-            budget,
-            stop,
-        ) else {
+        let Some(far) = strictly_within((run.curve(), &over), &surface, tol, zone, budget, stop)
+        else {
             continue;
         };
-        if gap.upper() < tol && best.is_none_or(|(d, ..)| gap.upper() < d) {
-            best = Some((gap.upper(), kept, gone, onto));
+        if best.is_none_or(|(d, ..)| far < d) {
+            best = Some((far, kept, gone, onto));
         }
     }
     let (far, kept, gone, across) = best?;
@@ -1408,6 +1408,40 @@ fn lens(
         across,
         strip: false,
     })
+}
+
+/// A certified upper bound on how far `curve` over `over` lies from `surface`, where that is strictly under
+/// `tol`. Read to a 64th of the zone, and where that leaves `tol` between the bounds, once more until it is
+/// settled or the bounds are [`TIE`] of `tol` apart (PF12536: a lens 9.99e-6 deep was kept, its bounds 1.6e-7
+/// wide about 1e-5, and the check found its two edges to be one). A gap within the rounding of the coordinates
+/// of `tol`, or left open by the second reading, is not under it: what is exactly that deep stays.
+///
+/// A `tol` under the zone is how thick a lens that stands is ([`Reaches::least`]), its end as deep as that but
+/// for rounding: a closer reading would tell the one from the other by the rounding alone, so there is none.
+// perf: the second search only where the first straddles `tol`, a face within a 64th of the zone of the limit.
+fn strictly_within(
+    (curve, over): (&scx_curve::Curve, &Extent1d),
+    surface: &Surface,
+    tol: f64,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<f64> {
+    let mut gap = |aim| curve_surface_gap(curve, over, surface, aim, budget, stop).ok();
+    let first = gap(Aim::Width(zone / 64.0))?;
+    if first.upper() < tol {
+        return Some(first.upper());
+    }
+    if first.lower() >= tol || tol < zone {
+        return None;
+    }
+    let ends = [over.min(), over.max()].map(|t| curve.point(t));
+    let under = tol - rounding_of_copies(size_of(&ends)).mm();
+    let second = gap(Aim::Decide {
+        allowance: under,
+        width: TIE * tol,
+    })?;
+    (second.exceeds(under) == Some(false)).then_some(second.upper())
 }
 
 /// An upper bound on the length of the edge `r`.
@@ -1562,23 +1596,17 @@ fn chain_lens(
                 continue 'one;
             }
             let [a, b] = r.over();
-            let gap = curve_surface_gap(
-                r.curve(),
-                &Extent1d::new(a, b)?,
-                surface,
-                Aim::Width(zone / 64.0),
-                budget,
-                stop,
-            );
-            match gap {
-                Ok(gap) if gap.upper() < tol => kept.push(Kept {
-                    edge: u.edge,
-                    far: gap.upper(),
-                    width: tol,
-                    area: longest(&piece).max(longest(r)) * tol * (1.0 + gamma(4)),
-                }),
-                _ => continue 'one,
-            }
+            let over = Extent1d::new(a, b)?;
+            let Some(far) = strictly_within((r.curve(), &over), surface, tol, zone, budget, stop)
+            else {
+                continue 'one;
+            };
+            kept.push(Kept {
+                edge: u.edge,
+                far,
+                width: tol,
+                area: longest(&piece).max(longest(r)) * tol * (1.0 + gamma(4)),
+            });
         }
         return Some(Collapse {
             face: f,

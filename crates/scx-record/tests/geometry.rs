@@ -1490,12 +1490,26 @@ fn the_halves_of_a_cut_beside_a_pole_are_saved_with_one_curve() {
     }
 }
 
+/// A curve scaled by 1.25, its points and its homogeneous points each as stored: neither gives the other
+/// back, so it is not written. With its points made the quotients it is the same curve, and is.
 #[test]
-fn a_value_no_constructor_builds_is_not_written() {
-    // Every edit keeps one relation between `P` and `w P`; a mixed value cannot be built
-    // through the public API, so the write refusal is checked by its cause's kind only.
+fn a_curve_whose_points_rounded_apart_is_not_written() {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let c = NurbsCurve::new(knots, vec![[0.9, 0.1], [1.1, 0.7]], Some(vec![0.3, 0.7])).unwrap();
+    round_trip(&c);
+    round_trip(&c.scaled([-2.0, 0.5]).unwrap());
+    let apart = c.scaled([1.25, 0.75]).unwrap();
     let cause = WriteCause::MixedRational { record: "nurbs" };
+    assert_eq!(apart.put(&mut Writer::new()).unwrap_err().cause, cause);
+    assert_eq!(apart.put(&mut TextWriter::new()).unwrap_err().cause, cause);
     assert_eq!(cause.name(), "mixed_rational");
+    let whole = NurbsCurve::from_homogeneous(
+        apart.knot_vector().clone(),
+        apart.weighted_points().unwrap().to_vec(),
+        apart.weights().unwrap().to_vec(),
+    )
+    .unwrap();
+    round_trip(&whole);
 }
 
 #[test]
