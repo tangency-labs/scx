@@ -224,6 +224,71 @@ fn half_a_turn_is_refused_where_a_ring_lies_on_the_crossing() {
     }
 }
 
+/// Half a turn between a square of side 2 and one `size` times as wide: halfway the ring is
+/// `(size - 1)/2` of the first, and without the twist it would be `(size + 1)/2`. That is a tenth
+/// at `size = 11/9 = 1.2222`. At 1.05 it is a square of side 0.05, and at 2 one of side 1, turned
+/// by the half turn.
+#[test]
+fn half_a_turn_between_unequal_openings_is_refused_up_to_a_tenth() {
+    let (tubes, faces) = two_tubes();
+    let half_turn = [[4, 10], [5, 11], [6, 8], [7, 9]];
+    let wider = |size: f64| -> Vec<Point3> {
+        let scaled = |(i, q): (usize, &Point3)| match i {
+            8.. => p(q.x * size, q.y * size, q.z),
+            _ => *q,
+        };
+        tubes.iter().enumerate().map(scaled).collect()
+    };
+    for blend in [0.0, 1.0] {
+        let made = |size, rows| bridge_rings(&wider(size), &faces, &half_turn, rows, blend);
+        for size in [1.0, 1.05, 1.222] {
+            let why = made(size, 2).unwrap_err().to_string();
+            assert!(why.contains("with less twist"), "{size}: {why}");
+        }
+        assert!(made(1.223, 2).is_ok());
+        for (&found, corner) in made(2.0, 2).unwrap()[0].iter().zip(squares(&[0.0])) {
+            assert_close(found, p(-corner.x / 2.0, -corner.y / 2.0, 2.0));
+        }
+        // Between equal openings `rows` rows, an odd number, come to 1/rows of the width.
+        assert!(made(1.0, 9).is_ok() && made(1.0, 11).is_err());
+    }
+}
+
+/// A handle: two tubes side by side that both come up to z = 0, about x = 0 and x = 5, each strand
+/// to the corner mirrored at the middle. The inner chords are 3 long and the outer ones 7. Halfway
+/// a strand is a quarter of its chord up, so the inner ones are at 0.75 and the outer ones at 1.75,
+/// above each other. With the second tube's outer wall 0.1 further out and lower, the outer chord
+/// is sqrt(7.1^2 + 0.1^2) long, and the straight strands, 0.07 apart, point down and not up.
+#[test]
+fn a_handles_strands_rise_over_each_other() {
+    let handle = |off: f64| -> (Vec<Point3>, Vec<Vec<usize>>) {
+        let second = |q: &Point3| match q.x > 0.0 {
+            true => p(6.0 + off, q.y, q.z - off),
+            false => p(4.0, q.y, q.z),
+        };
+        let first = squares(&[-1.0, 0.0]);
+        let both = first.iter().copied().chain(first.iter().map(second));
+        (both.collect(), walls(0, 4).chain(walls(8, 12)).collect())
+    };
+    // The corners are (1, 1), (-1, 1), (-1, -1), (1, -1); the mirror swaps the two of each side.
+    let strands = [[4, 13], [5, 12], [6, 15], [7, 14]];
+    for off in [0.0, 0.1] {
+        let (points, faces) = handle(off);
+        let ring = &bridge_rings(&points, &faces, &strands, 2, 1.0).unwrap()[0];
+        let outer = ((7.0 + off) * (7.0 + off) + off * off).sqrt() / 4.0 - off / 2.0;
+        let (inner, outer) = ((2.5, 0.75), (2.5 + off / 2.0, outer));
+        for (&found, ((x, z), y)) in
+            ring.iter()
+                .zip([(inner, 1.0), (outer, 1.0), (outer, -1.0), (inner, -1.0)])
+        {
+            assert_close(found, p(x, y, z));
+        }
+        // Straight strands do meet there.
+        let why = bridge_rings(&points, &faces, &strands, 2, 0.0).unwrap_err();
+        assert!(why.to_string().contains("with less twist"), "{why}");
+    }
+}
+
 /// Two strands that end in one point may run together, and so may one given twice.
 #[test]
 fn strands_that_share_a_point_are_not_a_crossing() {

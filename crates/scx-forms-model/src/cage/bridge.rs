@@ -31,10 +31,22 @@
 //! against the way between the two straight strands there. At a `blend` of 0 the two ways are the
 //! same, so a smaller `blend` always helps.
 //!
-//! **Rings on which strands meet are refused too.** A pairing shifted by half a turn leads every
-//! strand through the axis, halfway: with an even number of rows a ring there would be one point.
-//! With an odd number no ring lies there and the bridge is built, but its strands still cross
-//! between two rings. Less twist helps, another number of rows only hides it.
+//! **Rings that a twist draws together are refused too.** A pairing shifted by half a turn leads
+//! every strand to the other side of the axis. Between equal openings all of them meet halfway, in
+//! one point; between unequal ones they pass each other closely. A pairing turned by the angle `a`
+//! leaves the ring halfway `cos(a/2)` times as wide as the openings: 0.71 for a square shifted by
+//! one corner, 0.5 for a triangle. A ring on which two strands are nearer to each other than a
+//! tenth of the width without a twist is refused. That is a turn of more than 168 degrees, so no
+//! pairing but one close to half a turn is lost. The width without a twist is the distance of the
+//! two strands on the one opening going over evenly into that on the other.
+//!
+//! Half a turn with an odd number of rows up to nine keeps its rings at a third to a ninth of the
+//! width, so that bridge is built, but its strands still cross between two rings. Less twist helps,
+//! another number of rows only hides it.
+//!
+//! In a handle, which leaves a wall and comes back to it, the straight strands cross halfway as
+//! well, but the outer ones rise higher than the inner ones. So where the straight strands are that
+//! close, only the distance of the strands themselves counts, not the way they point.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,7 +64,12 @@ pub const MAX_STRANDS: usize = 1024;
 /// the coordinates alone leaves more than nothing.
 const CANCELLED: f64 = 1e-6;
 
-/// Two strands meet where the way between them is at most this part of the longer one's chord.
+/// Two strands are drawn together where they are at most this part of their distance without a
+/// twist apart: a turn of more than 168 degrees (see the module text).
+const DRAWN_TOGETHER: f64 = 0.1;
+
+/// Two strands start or end in one point where they are at most this part of the longer one's
+/// chord apart.
 const MEETING: f64 = 1e-9;
 
 /// What the rounding of coordinates can leave between two points that are the same, as a part of
@@ -73,7 +90,7 @@ const ROUNDING: f64 = 1e-14;
 /// `rows` outside 1..=[`MAX_ROWS`], `blend` outside 0..=1, no strand or more than
 /// [`MAX_STRANDS`], a cage over its budget, an index with no point, a point not finite or
 /// outside the coordinate budget, a ring that would leave that budget or turn
-/// over, and one on which two strands beside each other meet.
+/// over, and one on which a twist draws two strands beside each other together.
 pub fn bridge_rings(
     points: &[Point3],
     faces: &[Vec<usize>],
@@ -154,15 +171,17 @@ impl Strand {
         let nothing = MEETING * self.chord.length().max(other.chord.length())
             + ROUNDING * from_origin(self).max(from_origin(other));
         let straight = |t: f64| other.straight(t) - self.straight(t);
-        if straight(t).length() > nothing {
+        let untwisted = (1.0 - t) * straight(0.0).length() + t * straight(1.0).length();
+        // Strands that share a point of both openings may run together.
+        if untwisted <= nothing {
+            return Ok(());
+        }
+        let together = DRAWN_TOGETHER * untwisted;
+        if straight(t).length() > together {
             if way.dot(straight(t)) <= 0.0 {
                 return Err(bad("the bridge turns inside out, take a smaller blend"));
             }
-            return Ok(());
-        }
-        // Strands that share a point of an opening may run together.
-        let apart = straight(0.0).length() > nothing && straight(1.0).length() > nothing;
-        if apart && way.length() <= nothing {
+        } else if way.length() <= together {
             return Err(bad(
                 "two strands of the bridge meet on a ring, pair the points with less twist",
             ));
