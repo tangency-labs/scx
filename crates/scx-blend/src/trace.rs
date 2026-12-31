@@ -16807,6 +16807,8 @@ impl<'a> Tracer<'a> {
         let mut strayed = false;
         // the step's cap while a knot line refuses it, and how often it has been halved
         let mut shorter: Option<(f64, u32)> = None;
+        // whether this step was asked to past the edge's end and cut back (issue 3695)
+        let mut cut_back = false;
         // where a try of this step ended, the step to be taken again (row PF6129)
         let mut seen: Option<[f64; 4]> = None;
         // row PF22-e: toward a vanishing end, how far off it the closing piece was last tried
@@ -17182,7 +17184,24 @@ impl<'a> Tracer<'a> {
                 }
                 // a spent budget or a stop says nothing of the trace
                 Err(err @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(err),
-                Err(_) if !here.inside_edge(t1) => {
+                // a step from inside the edge to past its end, refused: that says nothing of the
+                // edge still ahead, so the step is halved until it stands. The trace ran out
+                // here before, short of the vertex (issue 3695: a chamfer's rails on a gently
+                // bent foot ask for one step from there to the leg's limit), and the corner had
+                // no band to its tip. Where the way so cut is refused too, inside the edge or
+                // past its end, the trace runs out where it stands, below
+                Err(_)
+                    if here.inside_edge(cur.t())
+                        && !here.inside_edge(t1)
+                        && here.vanishes(dir).is_none()
+                        && here.farther_than_tol(&cur, t1 - cur.t()) =>
+                {
+                    let half = 0.5 * (t1 - cur.t()).abs();
+                    shorter = Some((half, shorter.map_or(0, |(_, n)| n)));
+                    cut_back = true;
+                    continue;
+                }
+                Err(_) if cut_back || !here.inside_edge(t1) => {
                     // past the edge's end the trace runs out where it cannot continue
                     leg.out = !here.approach(&cur, dir, &mut leg, budget, stop)?;
                     break;
@@ -17278,6 +17297,7 @@ impl<'a> Tracer<'a> {
             // more, checks included, for the same bodies; the corpora's slowest, 0.1% at most.
             let left_a_line = here.blend.leaves_line_behind(cur.near().uv, knot.near().uv);
             shorter = None;
+            cut_back = false;
             // row `PF1087` (a): past the edge's end, a rail already off its face, the edge's
             // planes can turn tangent to the centre's path short of the leg's limit (a limit
             // point of the sections: the centre's rate along the spine, `g / (T . C')` with

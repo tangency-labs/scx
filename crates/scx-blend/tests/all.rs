@@ -109,6 +109,7 @@ mod chamfer_sides_beside_a_run;
 mod chamfer_sides_chain;
 mod chamfer_spline_notch;
 mod chamfer_through_wall;
+mod chamfer_to_blade_tip;
 mod chamfer_turn;
 mod chamfer_under_overhang;
 mod chamfered_rounded_outline;
