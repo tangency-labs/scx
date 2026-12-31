@@ -32,7 +32,9 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, InsertError, Overflow, RollWhy, Size, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -262,13 +264,14 @@ fn unequal_g2_rounds_past_the_full_round_build_a_and_b() {
 /// Row `PF5226`: unequal rounds whose bands cross where the smaller ball has room beside the
 /// larger's (`2r < 20`), the front 11 and the back 9.5: one after the other (row `PF3281`, rule
 /// B), for the circle as before (the pin's own one after the other in two operations,
-/// 7075.436900; the pin refuses the pair in one ask, `NoRoom`) and now for the G2 round, which
-/// was refused `BandsCross`. The G2 round's second pass rolls onto the first's G2 face (the pin
-/// refuses that pass, `TooLarge` `RailLeavesFace`), so there is no closed form: the pair is the
-/// larger round alone (its equal area exact) and then the smaller on what it leaves, the same
-/// body asked in two operations, in either order (the mirror).
+/// 7075.436900; the pin refuses the pair in one ask, `NoRoom`). The G2 round's second pass rolls
+/// onto the first's G2 face, which bends towards its ball almost as fast as the ball. Kept between
+/// the faces its section would take far more than the circle there (`SizeError::AreaNotEqual`), so the
+/// round does not roll on, and is refused in one ask and in two operations, in either order. The pin
+/// refuses that pass too (`TooLarge` `RailLeavesFace`). Before issue #3382 it was built, with a
+/// section past the faces.
 #[test]
-fn unequal_g2_rounds_past_the_full_round_go_one_after_the_other() {
+fn unequal_g2_rounds_past_the_full_round_are_refused_where_the_circles_go_one_after_the_other() {
     let (big, small, v0) = (11.0, 9.5, L * L * L);
     let v = sound_volume(&pair(big, small, Section::Circle).unwrap());
     assert!(
@@ -281,15 +284,19 @@ fn unequal_g2_rounds_past_the_full_round_go_one_after_the_other() {
         (after_first - (v0 - L * section(big))).abs() < 1e-7,
         "{after_first}"
     );
-    let by_hand = sound_volume(&pair_on(&first.done.body, 0.0, small, G2).unwrap());
-    assert!(by_hand < after_first, "{by_hand} vs {after_first}");
+    let after = pair_on(&first.done.body, 0.0, small, G2).map(|b| sound_volume(&b));
+    // the area's own name is lost on the way: in two operations what is reported is the smooth edge not
+    // rolled over, in one the two bands that cross
+    let Err(InsertError::Unrolled { overflow, why }) = &after else {
+        panic!("{after:?}");
+    };
+    assert!(matches!(**overflow, Overflow::Off { .. }), "{overflow:?}");
+    assert!(matches!(why, RollWhy::Rollover { .. }), "{why:?}");
     for (front, back) in [(big, small), (small, big)] {
-        let got = pair(front, back, G2).unwrap_or_else(|e| panic!("{front} {back}: {e:?}"));
-        assert_eq!(got.done.body.faces().count(), 7, "{front} {back}");
-        let v = sound_volume(&got);
+        let got = pair(front, back, G2).map(|b| sound_volume(&b));
         assert!(
-            (v - by_hand).abs() < 1e-6,
-            "{front} {back}: {v} vs {by_hand}"
+            matches!(got, Err(InsertError::BandsCross { .. })),
+            "{front} {back}: {got:?}"
         );
     }
 }

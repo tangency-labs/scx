@@ -15,8 +15,18 @@ pub(super) enum Carried {
     Stays,
     /// The places of the uses, in their new order.
     Moved(Vec<usize>),
-    /// The run does not come back to `q`, or not just one use outside it comes there.
+    /// No use outside the run comes to `q`.
+    Alone,
+    /// The run does not come back to `q`, or more than one use outside it comes there.
     Unread,
+}
+
+/// Whether one rail alone goes through `q`, `uses` being the ends of every use of the pieces that go
+/// into the seam's face later: it comes there once and leaves once. Where two do (two rounds' ways
+/// back that share the vertex), which of them the seam is carried across is not told by it.
+pub(super) fn one_rail_through<V: Copy + PartialEq>(uses: &[[V; 2]], q: V) -> bool {
+    let there = uses.iter().flatten().filter(|&&v| v == q).count();
+    (1..=2).contains(&there)
 }
 
 /// The order of a loop of `n` uses once the run of its seam (`is_seam`) that leaves `q` follows the
@@ -58,7 +68,7 @@ pub(super) fn carried<V: Copy + PartialEq>(
     // decided by the vertex (row PF7074)
     let mut others = last + 1..n;
     let Some(p) = first(&mut others, &|j| comes(at(j)))? else {
-        return Ok(Carried::Unread);
+        return Ok(Carried::Alone);
     };
     if first(&mut others, &|j| comes(at(j)))?.is_some() {
         return Ok(Carried::Unread);
@@ -174,10 +184,37 @@ mod tests {
             .unwrap()
         };
         assert_eq!(read(ends), Carried::Unread);
+        let (mut alone, _) = long(10_000);
+        let last = alone.len() - 2;
+        alone[last][1] = 5;
+        assert_eq!(read(alone), Carried::Alone);
         let (mut two, _) = long(10_000);
         let n = two.len();
         two[n - 1][1] = Q;
         assert_eq!(read(two), Carried::Unread);
+    }
+
+    /// One rail through `Q`, in one piece or in two that end there, whichever way each runs, and none
+    /// or two of them.
+    #[test]
+    fn two_ways_back_through_one_vertex_are_not_told_apart() {
+        let one = [[1, Q], [Q, 2]];
+        let other = [[3, Q], [Q, 4]];
+        assert!(one_rail_through(&one, Q) && one_rail_through(&other, Q));
+        assert!(one_rail_through(&[[1, Q]], Q));
+        assert!(!one_rail_through(&[[1, 2], [3, 4]], Q));
+        let mut both = [one, other].concat();
+        for _ in 0..both.len() {
+            both.rotate_left(1);
+            assert!(!one_rail_through(&both, Q));
+            // the second only ends there
+            assert!(!one_rail_through(&both[..3], Q));
+            for k in 0..both.len() {
+                let mut turned = both.clone();
+                turned[k].reverse();
+                assert!(!one_rail_through(&turned, Q));
+            }
+        }
     }
 
     /// A budget one short of the loop stops it before the first place, and a stop set during

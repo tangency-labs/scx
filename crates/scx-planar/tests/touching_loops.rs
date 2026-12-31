@@ -145,7 +145,7 @@ fn an_outline_that_touches_its_own_side_shuts_a_hole_off() {
 }
 
 /// A gap or an overlap the drawing has, under the resolution, is no touch: to close it would move a
-/// side. Refused, as one of exactly the resolution is; a wall of more is a wall, and an overlap of
+/// side. Refused; a wall of exactly the resolution is a wall (D190), as one of more is, and an overlap of
 /// more is two loops that cross.
 #[test]
 fn a_gap_under_the_resolution_is_refused() {
@@ -167,11 +167,10 @@ fn a_gap_under_the_resolution_is_refused() {
             }
         }
     }
-    for got in with(1e-5) {
-        assert!(matches!(got, Err(PlanarError::Touching { .. })));
-    }
-    for got in with(1.01e-5) {
-        assert!(got.unwrap().region().pinches().is_empty());
+    for gap in [1e-5, 1.01e-5] {
+        for got in with(gap) {
+            assert!(got.unwrap().region().pinches().is_empty(), "{gap}");
+        }
     }
     for got in with(-1.1e-5) {
         assert!(matches!(got, Err(PlanarError::Crossing { .. })));

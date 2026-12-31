@@ -609,31 +609,24 @@ fn a_band_keeps_an_edge_down_to_the_resolution() {
     assert_eq!(got, Err("offset_closes_edge".to_owned()));
 }
 
-/// Where just the resolution is left of an edge the band is raised with it, once the corners round
-/// to no less. Where they round to a hair less, the offset still keeps the edge, but the body's own
-/// check refuses it by name, and the footprint is no region, which takes no side of just the
-/// resolution. PF11884 lifts that; then both have the area asked for here.
+/// Where just the resolution is left of an edge the band is raised with it, also where the corners
+/// round to a hair less (PF10945), and so is the footprint drawn alone (PF11884).
 #[test]
 fn a_band_that_leaves_just_the_resolution_is_raised() {
     let opening = polygon(&[(-16.0, -11.0), (-16.0, 11.0), (16.0, 11.0), (16.0, -11.0)]);
-    let on = |length: f64| {
+    // the second more by a hundred-millionth of itself, past the rounding of the corners
+    for length in [1e-5, 1e-5 * (1.0 + 1e-8)] {
         let left = length / 2.0_f64.sqrt();
         let cut = 2.0 - 2.0_f64.sqrt() + left;
         let body = rim(polygon(&chamfered(20.0, 15.0, cut)), opening.clone(), 4.0);
-        (body, cut, left)
-    };
-    let up = |body: &Brep| raised(body, &lip((18.0, 0.0, 4.0), 1.0, 3.0, Rim::Outer));
-    // more by a hundred-millionth of itself, past the rounding of the corners
-    let (body, cut, left) = on(1e-5 * (1.0 + 1e-8));
-    let added = (volume(&up(&body).unwrap()) - volume(&body)) / 3.0;
-    let want = 1200.0 - 2.0 * cut * cut - (38.0 * 28.0 - 2.0 * left * left);
-    near(added, want, "the resolution left");
-    let body = on(1e-5).0;
-    let refused = cause(up(&body).unwrap_err());
-    assert!(matches!(refused, LipCause::Finish(_)), "{refused:?}");
-    let at = Point3::new(18.0, 0.0, 4.0);
-    let drawn = rim_band(&body, at, 1.0, 0.0, Rim::Outer, &doc());
-    assert_eq!(drawn.unwrap_err(), LipCause::Profile);
+        let up = raised(&body, &lip((18.0, 0.0, 4.0), 1.0, 3.0, Rim::Outer)).unwrap();
+        let added = (volume(&up) - volume(&body)) / 3.0;
+        let want = 1200.0 - 2.0 * cut * cut - (38.0 * 28.0 - 2.0 * left * left);
+        near(added, want, "the resolution left");
+        let at = Point3::new(18.0, 0.0, 4.0);
+        let band = rim_band(&body, at, 1.0, 0.0, Rim::Outer, &doc()).unwrap();
+        near(band.region.area(), want, "the band drawn alone");
+    }
 }
 
 /// The outline of a comb, teeth 6 wide, 4 apart and 20 high on a base 20 high, the last tooth

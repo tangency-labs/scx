@@ -847,3 +847,79 @@ fn a_list_of_absent_faces_is_paid_for() {
     assert_eq!(told.unwrap().0.len(), 1);
     assert!(used > 1);
 }
+
+/// Two rods of radius 1.5 whose axes stand 2.1 zones apart, the first's top rim holding a vertex
+/// recorded at 1.0575 zones: at that reach their walls are one band, at the coincidence they are two
+/// walls that cross on two rulings (row PF9413). The rods share a height, so the rulings run inside
+/// both walls half of it deep. 1.2 and 2 zones deep are found, and a millimetre; 0.8 zone, under the
+/// reach, is not, nor is it left open.
+#[test]
+fn two_walls_that_cross_beside_a_loose_vertex_are_still_found() {
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let zone = doc.resolution().zone().mm();
+    let rod = |y: f64, z: f64| {
+        let f = Frame::new(
+            Point3::new(0.0, y, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        made::cylinder(&f.unwrap(), mm(1.5), mm(3.0), &doc)
+            .unwrap()
+            .body
+    };
+    for (deep, crossing) in [
+        (0.8 * zone, false),
+        (1.2 * zone, true),
+        (2.0 * zone, true),
+        (1.0, true),
+    ] {
+        let (low, high) = (rod(0.0, 0.0), rod(-2.1 * zone, 3.0 - 2.0 * deep));
+        let (both, _) = scx_brep::compound(&[&low, &high], &doc).unwrap();
+        let mut d = both.edit();
+        let rim: Vec<VertexId> = d
+            .vertices()
+            .filter(|v| (v.point() - Point3::new(1.5, 0.0, 3.0)).length() < 1e-9)
+            .map(|v| v.id())
+            .collect();
+        let [v] = rim[..] else { panic!("{rim:?}") };
+        d.vertex_mut(v).unwrap().accuracy = recorded(1.0575 * zone);
+        let b = finish(d);
+        let f = found(&b, Scope::Full);
+        let wall = |id: FaceId| {
+            let s = b.face(id).unwrap().surface();
+            matches!(s, scx_surface::Surface::Cylinder(_))
+        };
+        let of_walls: Vec<(f64, f64, f64)> = f
+            .list
+            .iter()
+            .filter_map(|x| match x {
+                Finding::FacesCross {
+                    a,
+                    b,
+                    depth,
+                    allowed,
+                    ..
+                } if wall(*a) && wall(*b) => Some((depth.lower(), depth.upper(), allowed.mm())),
+                _ => None,
+            })
+            .collect();
+        let open = f
+            .undecided
+            .iter()
+            .any(|x| matches!(x, Undecided::FacesCross { a, b, .. } if wall(*a) && wall(*b)));
+        assert!(!open, "{deep:e}: {:?}", f.undecided);
+        if !crossing {
+            assert!(of_walls.is_empty(), "{deep:e}: {of_walls:?}");
+            continue;
+        }
+        let [(lower, upper, allowed)] = of_walls[..] else {
+            panic!("{deep:e}: {:?} {:?}", f.list, f.undecided)
+        };
+        assert!(allowed > 1.05 * zone, "{allowed:e}");
+        assert!(
+            lower > allowed && lower <= deep * (1.0 + 1e-6) && upper >= deep * (1.0 - 1e-6),
+            "{deep:e}: {lower:e} to {upper:e}"
+        );
+    }
+}

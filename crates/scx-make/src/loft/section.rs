@@ -919,6 +919,8 @@ pub(super) struct Holds<'a> {
     pub(super) piecewise: bool,
     /// No caps: the walls alone ([`loft_uncapped`](super::loft_uncapped)).
     pub(super) uncapped: bool,
+    /// Whether a wall seen to run through itself is made again (`super::stack`).
+    pub(super) again: bool,
     /// The rules it is made by.
     pub(super) rules: LoftRules,
 }

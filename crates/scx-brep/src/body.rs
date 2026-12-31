@@ -17,8 +17,10 @@
 
 use core::convert::Infallible;
 use core::fmt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
@@ -29,6 +31,10 @@ use crate::proof::ContractProof;
 use crate::record::{FaceRecord, FaceSide};
 use crate::table::Id;
 use crate::tables::Tables;
+use crate::view::{Face, Finished, Stage};
+
+/// The trees of the large rims that were asked for box candidates.
+type Rims = RwLock<BTreeMap<FaceId, Arc<RimTree>>>;
 
 /// The body cells of one finished body.
 #[derive(Default)]
@@ -49,6 +55,8 @@ pub(crate) struct BodyCells {
     /// for them. Here and not with the face's record, which a caller may copy, write and put into
     /// another body: a finished body's loops stay as they are.
     uses: OnceLock<Box<[OnceLock<UsesByEdge>]>>,
+    /// Each rim belongs to this finished body: both edges and resolution can change in a draft.
+    rims: Rims,
 }
 
 /// Where each edge's use in each sense stands first in one face's loops, sorted by edge.
@@ -101,6 +109,7 @@ impl fmt::Debug for BodyCells {
             .field("proof", &self.proof.get().is_some())
             .field("meetings", &self.meetings.lock().map_or(0, |m| m.len()))
             .field("uses", &self.uses.get().is_some())
+            .field("rims", &self.rims.read().map_or(0, |r| r.len()))
             .finish()
     }
 }
@@ -168,6 +177,7 @@ impl BodyCells {
             && self.boxes.get().is_none()
             && self.content.get().is_none()
             && self.uses.get().is_none()
+            && self.rims.read().is_ok_and(|r| r.is_empty())
     }
 }
 
@@ -261,7 +271,154 @@ impl Adjacency {
     }
 }
 
-/// Faces per leaf of the face box tree.
+/// Visits to a rim's entries that one unit of work covers.
+const VISITS_PER_UNIT: usize = 256;
+/// The visits that reading a loop, its end, or a use with its edge's box counts as: 32 of them to the unit,
+/// as many as a curve's spans whose boxes are read. An entry sorted at a level of the tree is one.
+const ROW: usize = 8;
+
+/// Charges `units`, no more than one past what is left: a rim kept from before then ends a short
+/// budget at the unit where a first read ends it.
+fn charge(budget: &mut Budget, units: u64) -> Result<(), Exhausted> {
+    if units == 0 {
+        return Ok(());
+    }
+    budget.charge(units.min(budget.remaining().saturating_add(1)))
+}
+
+/// The box tree over the edges of a large rim, with the work it took.
+#[derive(Debug)]
+struct RimTree {
+    tree: Tree<EdgeId>,
+    units: u64,
+}
+
+impl RimTree {
+    /// The tree over the edges of `loops`. The stop is asked, and the work paid, before each row is
+    /// read and before each node's rows are sorted.
+    fn of<E, L>(loops: impl Iterator<Item = L>, budget: &mut Budget, stop: &Stop) -> Result<Self, E>
+    where
+        E: From<Exhausted> + From<Stopped>,
+        L: IntoIterator<Item = (EdgeId, Option<Extent3d>)>,
+    {
+        let (mut visits, mut units) = (0_usize, 0_u64);
+        let mut before = |more: usize| -> Result<(), E> {
+            stop.check()?;
+            visits = visits.saturating_add(more);
+            let due = visits.div_ceil(VISITS_PER_UNIT) as u64;
+            charge(budget, due - units)?;
+            units = due;
+            Ok(())
+        };
+        let (mut boxed, mut unboxed) = (Vec::new(), Vec::new());
+        for l in loops {
+            before(ROW)?;
+            let mut rows = l.into_iter();
+            loop {
+                before(ROW)?;
+                match rows.next() {
+                    Some((e, Some(b))) => boxed.push((e, b)),
+                    Some((e, None)) => unboxed.push(e),
+                    None => break,
+                }
+            }
+        }
+        let tree = Tree::build(boxed, unboxed, &mut before)?;
+        Ok(Self { tree, units })
+    }
+}
+
+impl Face<'_, Finished> {
+    /// Append candidates for a test on the bounding boxes of this face's edges. A box
+    /// rejected by `keep` must imply rejection of every box it contains. Edges without a
+    /// box always remain. Candidates may repeat, in no particular order, and include
+    /// false positives: test the individual edges as usual after the broad phase.
+    ///
+    /// The box is [the edge's own](crate::Edge::bounding_box). A query for vertices by
+    /// their own accuracy cannot use this filter: a vertex's record can reach farther.
+    ///
+    /// A rim of 32 or more edges or loops keeps a tree of the boxes with the body. Each call
+    /// charges for building it, whether it was there or not, and that covers the walk of the
+    /// tree too; a smaller rim charges nothing. The stop is asked before each row and node.
+    ///
+    /// # Errors
+    ///
+    /// Of [`Stopped`] when `stop` is set, of [`Exhausted`] when `budget` runs out. No part of
+    /// a tree is ever kept; one that was finished before the walk was interrupted is. `out` may hold
+    /// some of the candidates.
+    pub fn rim_candidates<E: From<Exhausted> + From<Stopped>>(
+        self,
+        out: &mut Vec<EdgeId>,
+        keep: impl Fn(&Extent3d) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), E> {
+        stop.check()?;
+        // perf: Walk a small rim. Decide in bounded time even for many one-edge loops.
+        let loops = &self.record().loops;
+        let large = loops.len() >= 32 || loops.iter().map(|l| l.uses.len()).sum::<usize>() >= 32;
+        if !large {
+            for l in loops {
+                out.extend(l.uses.iter().map(|u| u.edge));
+            }
+            return Ok(());
+        }
+        let rims = &Finished::look(self.at.body).cells.rims;
+        let kept = rims
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&self.id())
+            .cloned();
+        let rim = if let Some(rim) = kept {
+            charge(budget, rim.units)?;
+            rim
+        } else {
+            let rows = self.loops().map(|l| {
+                l.uses().map(|u| {
+                    let e = u.edge();
+                    (e.id(), e.bounding_box())
+                })
+            });
+            let made = Arc::new(RimTree::of::<E, _>(rows, budget, stop)?);
+            // Another reader can only have kept the same tree.
+            let mut rims = rims.write().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(rims.entry(self.id()).or_insert(made))
+        };
+        out.extend_from_slice(&rim.tree.unboxed);
+        rim.tree.gather(0, out, &keep, stop)?;
+        Ok(())
+    }
+}
+
+impl Tree<EdgeId> {
+    fn gather(
+        &self,
+        node: usize,
+        out: &mut Vec<EdgeId>,
+        keep: &impl Fn(&Extent3d) -> bool,
+        stop: &Stop,
+    ) -> Result<(), Stopped> {
+        stop.check()?;
+        let Some(n) = self.nodes.get(node) else {
+            return Ok(());
+        };
+        if !keep(&n.bx) {
+            return Ok(());
+        }
+        if n.right == 0 {
+            let leaf = self
+                .faces
+                .get(n.first as usize..n.end as usize)
+                .unwrap_or(&[]);
+            out.extend(leaf.iter().map(|&(id, _)| id));
+            return Ok(());
+        }
+        self.gather(node + 1, out, keep, stop)?;
+        self.gather(n.right as usize, out, keep, stop)
+    }
+}
+
+/// Items per leaf of a box tree.
 const LEAF: usize = 4;
 
 /// The boxes of a finished body.
@@ -274,13 +431,13 @@ pub(crate) struct Boxes {
     body: Option<Extent3d>,
 }
 
-/// The faces' boxes and the box tree over them: one function of the set of faces' boxes.
+/// A tree of face boxes, also used over the edges of a large rim.
 #[derive(Debug)]
-struct Tree {
+struct Tree<I = FaceId> {
     /// The bounded faces' grown boxes, in tree order.
-    faces: Vec<(FaceId, Extent3d)>,
+    faces: Vec<(I, Extent3d)>,
     /// The faces with no box (unbounded, or not enclosed), in id order.
-    unboxed: Vec<FaceId>,
+    unboxed: Vec<I>,
     nodes: Vec<Node>,
 }
 
@@ -367,7 +524,10 @@ impl Boxes {
             {
                 Arc::clone(&seed.boxes.tree)
             }
-            _ => Arc::new(Tree::build(faces, unboxed)),
+            _ => {
+                let Ok(tree) = Tree::build(faces, unboxed, &mut |_| Ok::<(), Infallible>(()));
+                Arc::new(tree)
+            }
         };
         Self { tree, body }
     }
@@ -515,33 +675,45 @@ impl<'a> FaceNode<'a> {
     }
 }
 
-impl Tree {
-    /// The tree over `faces` (in id order), with `unboxed` beside it.
-    fn build(mut faces: Vec<(FaceId, Extent3d)>, mut unboxed: Vec<FaceId>) -> Self {
+impl<I: Copy + Ord> Tree<I> {
+    /// The tree over `faces` (in id order), with `unboxed` beside it. `before` is told how many
+    /// items each node holds before they are read; its refusal ends the build.
+    fn build<E>(
+        mut faces: Vec<(I, Extent3d)>,
+        mut unboxed: Vec<I>,
+        before: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
         let mut nodes = Vec::new();
         let n = faces.len();
         if n > 0 {
-            split(&mut faces, 0, n, &mut nodes);
+            split(&mut faces, 0, n, &mut nodes, before)?;
         }
         faces.shrink_to_fit();
         unboxed.shrink_to_fit();
         nodes.shrink_to_fit();
-        Self {
+        Ok(Self {
             faces,
             unboxed,
             nodes,
-        }
+        })
     }
 }
 
 /// Builds the tree over `faces[first..end]`, ordering them by their boxes' middles along
 /// the longest side of their middles' spread (ties by id, so the tree is one function of
 /// the boxes); returns the node's index.
-fn split(faces: &mut [(FaceId, Extent3d)], first: usize, end: usize, nodes: &mut Vec<Node>) -> u32 {
+fn split<I: Copy + Ord, E>(
+    faces: &mut [(I, Extent3d)],
+    first: usize,
+    end: usize,
+    nodes: &mut Vec<Node>,
+    before: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<u32, E> {
+    before(end - first)?;
     let idx = nodes.len() as u32;
     let part = faces.get_mut(first..end).unwrap_or(&mut []);
     let Some(bx) = part.iter().map(|&(_, b)| b).reduce(Extent3d::union) else {
-        return idx;
+        return Ok(idx);
     };
     nodes.push(Node {
         bx,
@@ -577,7 +749,7 @@ fn split(faces: &mut [(FaceId, Extent3d)], first: usize, end: usize, nodes: &mut
                 _ => m.z,
             }
         };
-        let order = |a: &(FaceId, Extent3d), b: &(FaceId, Extent3d)| {
+        let order = |a: &(I, Extent3d), b: &(I, Extent3d)| {
             key(&a.1).total_cmp(&key(&b.1)).then(a.0.cmp(&b.0))
         };
         // The halves are fixed by the order, which is total; only a leaf keeps the order
@@ -593,13 +765,13 @@ fn split(faces: &mut [(FaceId, Extent3d)], first: usize, end: usize, nodes: &mut
             }
         }
         let mid = first + half;
-        split(faces, first, mid, nodes);
-        let right = split(faces, mid, end, nodes);
+        split(faces, first, mid, nodes, before)?;
+        let right = split(faces, mid, end, nodes, before)?;
         if let Some(n) = nodes.get_mut(idx as usize) {
             n.right = right;
         }
     }
-    idx
+    Ok(idx)
 }
 
 /// Whether two closed boxes share a point.
@@ -613,9 +785,14 @@ mod tests {
     use scx_base::hash::Rng;
     use scx_num::vector3d::Point3;
 
-    use super::{LEAF, Node, split};
-    use crate::id::FaceId;
+    use core::convert::Infallible;
+    use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+    use super::{LEAF, Node, ROW, RimTree, VISITS_PER_UNIT, split};
+    use crate::id::{EdgeId, FaceId};
     use crate::table::Id;
+    use scx_curve::CurveError;
+    use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
     use scx_num::extent3d::Extent3d;
 
     /// The tree as built before (research 63 §6.9): every node sorted whole.
@@ -686,9 +863,152 @@ mod tests {
             let mut a = faces.clone();
             let mut b = faces;
             let (mut na, mut nb) = (Vec::new(), Vec::new());
-            split(&mut a, 0, n as usize, &mut na);
+            let free = &mut |_| Ok::<(), Infallible>(());
+            let Ok(_) = split(&mut a, 0, n as usize, &mut na, free);
             split_sorting(&mut b, 0, n as usize, &mut nb);
             assert_eq!(format!("{a:?}{na:?}"), format!("{b:?}{nb:?}"), "{n} faces");
         }
+    }
+
+    #[test]
+    fn rim_boxes_keep_every_contact_including_leaf_boundaries() {
+        // Two edges meet at every interior integer x. Use repeated ids as
+        // well, since a seam can be used twice on one face.
+        let boxes: Vec<_> = (0u32..100)
+            .map(|x| {
+                let lo = Point3::new(f64::from(x), -1.0, 0.0);
+                let hi = Point3::new(f64::from(x + 1), 1.0, 0.0);
+                (
+                    EdgeId::from_slot(x / 2),
+                    Extent3d::spanning(lo, hi).unwrap(),
+                )
+            })
+            .collect();
+        let free = &mut |_| Ok::<(), Infallible>(());
+        let Ok(tree) = super::Tree::build(boxes.clone(), Vec::new(), free);
+        let stop = Stop::new();
+        for x in -1..=101 {
+            for y in [-1.0, 0.0, 1.0, 1.0 + f64::EPSILON] {
+                let at = Point3::new(f64::from(x), y, 0.0);
+                let mut candidates = Vec::new();
+                let keep = |b: &Extent3d| b.contains_point(at, 0.0);
+                tree.gather(0, &mut candidates, &keep, &stop).unwrap();
+                assert!(candidates.len() <= 2 * LEAF);
+                let required = boxes.iter().filter(|(_, b)| b.contains_point(at, 0.0));
+                for (id, _) in required {
+                    let i = candidates.iter().position(|v| v == id).unwrap();
+                    candidates.swap_remove(i);
+                }
+            }
+        }
+    }
+
+    /// Loops of four edges each, the last without a box. `hook` is told each row's number as it is read;
+    /// also how many were read.
+    fn rim(
+        loops: u32,
+        hook: impl Fn(u32),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> (Result<RimTree, CurveError>, u32) {
+        let read = AtomicU32::new(0);
+        let rows = (0..loops).map(|l| {
+            let (read, hook) = (&read, &hook);
+            (0..4).map(move |k| {
+                hook(read.fetch_add(1, Relaxed) + 1);
+                let lo = Point3::new(f64::from(l * 7 % loops), f64::from(k), 0.0);
+                let bx = Extent3d::spanning(lo, Point3::new(lo.x + 0.5, lo.y + 0.5, 1.0));
+                (EdgeId::from_slot(4 * l + k), bx.filter(|_| k < 3))
+            })
+        });
+        let made = RimTree::of(rows, budget, stop);
+        (made, read.into_inner())
+    }
+
+    #[test]
+    fn a_rims_tree_pays_for_its_size_and_ends_where_the_grant_does() {
+        let stop = Stop::new();
+        for loops in [32, 128, 512, 2048] {
+            let mut budget = Budget::unlimited();
+            let made = rim(loops, |_| (), &mut budget, &stop).0.unwrap();
+            assert_eq!(made.units, budget.used());
+            // Each row, each loop's start and end, and each boxed edge once for every level it is in.
+            let depth = |n: &Node| (n.end - n.first) as usize;
+            let sorted: usize = made.tree.nodes.iter().map(depth).sum();
+            let visits = 6 * loops as usize * ROW + sorted;
+            assert_eq!(made.units, visits.div_ceil(VISITS_PER_UNIT) as u64);
+            // The walk of the tree is within what was paid.
+            assert!(made.tree.nodes.len() + 4 * loops as usize <= 6 * loops as usize * ROW);
+            for grant in [0, 1, made.units / 2, made.units - 1] {
+                let mut short = Budget::new(grant);
+                let (got, read) = rim(loops, |_| (), &mut short, &stop);
+                assert_eq!(
+                    got.unwrap_err(),
+                    CurveError::from(Exhausted { limit: grant })
+                );
+                assert_eq!(short.used(), grant + 1);
+                assert!(u64::from(read) <= grant * (VISITS_PER_UNIT / ROW) as u64);
+            }
+            assert!(
+                rim(loops, |_| (), &mut Budget::new(made.units), &stop)
+                    .0
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_ends_a_rims_tree_at_the_next_row_or_node() {
+        for at in [0_u32, 1, 100, 511, 512] {
+            let stop = Stop::new();
+            if at == 0 {
+                stop.set();
+            }
+            let mut budget = Budget::unlimited();
+            let set = |row| {
+                if row == at {
+                    stop.set();
+                }
+            };
+            let (got, read) = rim(128, set, &mut budget, &stop);
+            assert_eq!(got.unwrap_err(), CurveError::from(Stopped));
+            assert_eq!(read, at);
+            assert_eq!(budget.used() == 0, at == 0);
+        }
+        // In the sort: refused at each of its first nodes, nothing is given.
+        let boxes: Vec<_> = (0..64)
+            .map(|i| {
+                let p = Point3::new(f64::from(i), 0.0, 0.0);
+                (EdgeId::from_slot(i), Extent3d::from_point(p).unwrap())
+            })
+            .collect();
+        for at in 1..20 {
+            let mut nodes = 0;
+            let mut before = |_| {
+                nodes += 1;
+                if nodes == at { Err(Stopped) } else { Ok(()) }
+            };
+            let got = super::Tree::build(boxes.clone(), Vec::new(), &mut before);
+            assert_eq!(got.unwrap_err(), Stopped);
+            assert_eq!(nodes, at);
+        }
+    }
+
+    #[test]
+    fn a_stop_in_the_walk_of_a_rims_tree_is_seen_at_the_next_node() {
+        let stop = Stop::new();
+        let made = rim(128, |_| (), &mut Budget::unlimited(), &stop).0.unwrap();
+        let asked = AtomicU32::new(0);
+        let keep = |_: &Extent3d| {
+            if asked.fetch_add(1, Relaxed) == 4 {
+                stop.set();
+            }
+            true
+        };
+        assert_eq!(
+            made.tree.gather(0, &mut Vec::new(), &keep, &stop),
+            Err(Stopped)
+        );
+        assert_eq!(asked.into_inner(), 5);
     }
 }

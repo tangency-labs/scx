@@ -12,12 +12,16 @@
 //! name the reason. Dropping support for an old format is not such an exception.
 //!
 //! - 0.1.0 wrote format 37. Restoring a body keeps what it was, its faults too.
+//! - A smooth round of equal area or unimodal saved before format 40 keeps the section it had, which
+//!   can stand a little outside a face that bends towards it (#3382), also when it is moved, mirrored,
+//!   scaled or saved again ([`Fullness::Saved`](scx_surface::blend::Fullness::Saved)). New
+//!   sections use the corrected rule.
 //! - The safety limits are [`Limits`] and how deep surfaces may lie in each other: 32. 0.1.0
 //!   could write 33 (32 blends, each on the one before, over a plane). Such a record is refused,
 //!   [`ReadCause::TooDeep`]; from 0.2.0 on the writers stop at 32 too.
 //! - A change of [`FORMAT_VERSION`] comes with a record of the new format, written by the
 //!   version that is published, in both encodings under `tests/data`, and a test of what it
-//!   holds (`tests/body.rs`).
+//!   holds (`tests/body.rs`, format 40's in `scx-blend`'s `tests/saved_smooth.rs`).
 //!
 //! # The primitives (63 RE1, RE4)
 //!

@@ -15,7 +15,7 @@ use crate::build::build;
 use crate::cells::{Labels, Rule};
 use crate::classify::{Classes, Reading, classify};
 use crate::contact::{Contact, Refusal, Rests, Sampling, Span, Touched, interferences, note_taken};
-use crate::corner_crossing::without_corner_crossings;
+use crate::corner_crossing::{without_corner_crossings, without_meetings_before_leaving};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
@@ -802,7 +802,13 @@ fn stages_4_to_6(
     for &[fa, fb] in &ff.by_cut {
         sampling.owe_on(Owed::SharedCut, vec![(Side::A, fa), (Side::B, fb)]);
     }
+    for &(owed, [fa, fb]) in &ff.passed {
+        sampling.owe_on(owed, vec![(Side::A, fa), (Side::B, fb)]);
+    }
     crate::mouth::drop_lying(ops, &mut ff);
+    if found.pinch.is_some_and(crate::corner_strip::folds) {
+        crate::corner_strip::fold(ops, &found.points, &mut ff, budget, stop)?;
+    }
     given.judge_faces(&ff)?;
     let imprinted = imprint(
         ops,
@@ -993,6 +999,8 @@ pub(crate) fn interfere_pairs(
     contacts.extend(corners);
     // A crossing of two edges beside a corner that can only be that corner (PF7886).
     let contacts = without_corner_crossings(ops, contacts);
+    // Where an edge meets one it hasn't left yet since a corner on it (issue 1088).
+    let contacts = without_meetings_before_leaving(ops, contacts, budget, stop)?;
     // One touch of two edges, met from both sides at two places (PF8742).
     let contacts = without_twin_touches(ops, contacts, sampling)?;
     let merged = merge(ops, &found.touched, &contacts, budget, stop)?;

@@ -426,10 +426,10 @@ fn a_third_pick_beside_the_earlier_flat_is_built_with_the_two() {
     }
 }
 
-/// The work of taking the flat out, 4 units, is in the result's: no less than the same three chamfers
-/// in one call, which also read the finished body beside the third, 4 units not spent here, but for the
-/// unit of the third pick among the floors' outlines (`PF10768`) and the 10 of the third's own flat read
-/// for its feet and their wall's seams (`PF11737`). Left out, the result would say 4 less.
+/// The work of taking the flat out, 4 units, is in the result's. The same three chamfers in one call cost 36
+/// more than the two after the third: 5 for what is read of the third there, and 31 for the look at the
+/// corner of the three picks (`end_past_corner`), 1 for the third pick and 10 for each of the three: the
+/// pick, the way to the corner, and the 8 fins at its open end. Left out, the result would say 4 less.
 /// The search for touches is taken off first: a call pays it for the picks it is given, and the third
 /// comes in later.
 #[test]
@@ -449,7 +449,7 @@ fn the_deletion_s_work_is_counted() {
     let one = chamfer(&stepped(), &[edge_at(&stepped(), UPRIGHT)], 2.0).unwrap();
     let after = rest(&one, &[FOOT, FRONT]);
     let together = rest(&stepped(), &[FOOT, FRONT, UPRIGHT]);
-    assert!(after + 11 >= together, "{after} after {together}");
+    assert!(after + 36 >= together, "{after} after {together}");
 }
 
 /// Both ends of the foot, each with an upright chamfered 2 before: two mitres, `c^3 / 6` for the

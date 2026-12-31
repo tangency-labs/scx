@@ -51,6 +51,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::fmt;
+use std::collections::BTreeSet;
 
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -78,6 +79,7 @@ use crate::record::{EdgeShape, FaceRecord};
 mod across;
 mod chain;
 mod lift;
+mod made;
 mod read;
 mod spline;
 mod split;
@@ -86,8 +88,9 @@ mod through;
 pub use across::{crossings, crossings_off_ends, plane_crossings_at};
 pub use lift::LiftGone;
 pub use read::{
-    Bound, Contacts, EndOn, Event as SeamEvent, Found, Met, OnWall, SeamEdge, SeamPiece, SeamUse,
-    Stand, Turn, Undecided, Unproved, Unread, is_slit, seam_edges, seam_edges_paid,
+    Bound, Contacts, EndOn, Event as SeamEvent, Found, Met, OnWall, SeamEdge, SeamPiece,
+    SeamSpeeds, SeamUse, Stand, Turn, Undecided, Unproved, Unread, is_slit, seam_edges,
+    seam_edges_paid,
 };
 pub use split::{SeamSplit, SplitJoin, join_across_seam, seam_split};
 pub use through::{turn_seam_through, turn_seam_through_fitting};
@@ -2298,6 +2301,9 @@ fn write_all_fitting(
             return Err(SeamError::Pcurves { face: f, cause });
         }
     }
+    if let Some((_, was)) = saved.faces.first().filter(|(f, _)| *f == face) {
+        made::carry(draft, face, was);
+    }
     Ok(())
 }
 
@@ -2968,8 +2974,8 @@ fn nurbs_rim_moved(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Kept {
-    /// The face's split seam was carried whole past its loops ([`Turned::carried_whole`]),
-    /// and nothing crosses it at its input place.
+    /// The face's split seam was carried whole past its loops ([`Turned::carried_whole`]), and
+    /// the face no longer has it on both sides.
     CarriedWhole,
     /// Where the face's edges cross the input seam is not decided ([`SeamError::Undecided`]).
     Undecided {
@@ -3018,6 +3024,12 @@ enum Plan {
     Across(across::Across),
 }
 
+/// Whether the face of `record` has the edge `id` on both its sides, as it has a seam.
+fn twice(record: &FaceRecord, id: EdgeId) -> bool {
+    let uses = record.loops.iter().flat_map(|l| &l.uses);
+    uses.filter(|u| u.edge == id).count() == 2
+}
+
 /// The put-back of `t`'s seam across the face's holes ([`across`]): its pieces the moved edges
 /// the face uses twice. `None` where nothing crosses it.
 ///
@@ -3027,20 +3039,11 @@ enum Plan {
 /// face then keeps the turned seam, which the turn put clear of its edges.
 fn across_of(draft: &Draft, t: &Turned, res: Resolution) -> Result<Option<across::Across>, Kept> {
     let f = draft.face(t.face).ok_or(Kept::Replaced)?;
-    let twice = |id: EdgeId| {
-        f.record()
-            .loops
-            .iter()
-            .flat_map(|l| &l.uses)
-            .filter(|u| u.edge == id)
-            .count()
-            == 2
-    };
     let skip: Vec<EdgeId> = t.edges.iter().map(|(id, _, _)| *id).collect();
     let seams: Vec<(EdgeId, EdgeShape)> = t
         .edges
         .iter()
-        .filter(|(id, _, _)| twice(*id))
+        .filter(|(id, _, _)| twice(f.record(), *id))
         .map(|(id, before, _)| (*id, before.clone()))
         .collect();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -3049,15 +3052,30 @@ fn across_of(draft: &Draft, t: &Turned, res: Resolution) -> Result<Option<across
         return Err(Kept::Undecided { edge: first });
     };
     let of = (t.face, Some(&t.from));
-    match across::plan(draft, of, &seams, &skip, res, (&mut budget, &stop, false)) {
+    let speeds = &mut SeamSpeeds::default();
+    match across::plan(
+        draft,
+        of,
+        (&seams, speeds),
+        None,
+        &skip,
+        res,
+        (&mut budget, &stop, false),
+    ) {
         Ok((plan, owed)) if owed.is_empty() => Ok(plan),
         Err(SeamError::Undecided { edge, .. }) => Err(Kept::Undecided { edge: Some(edge) }),
         Ok(_) | Err(_) => Err(Kept::Undecided { edge: first }),
     }
 }
 
-/// Whether `t`'s face can be turned back now, and how (see [`turn_back`]).
-fn plan_back(draft: &Draft, t: &Turned, res: Resolution) -> Result<Result<Plan, Kept>, SeamError> {
+/// Whether `t`'s face can be turned back now, and how (see [`turn_back`]); `past` where a hole that
+/// only touches the seam is to stay a loop of its own ([`turn_back_past`]).
+fn plan_back(
+    draft: &Draft,
+    t: &Turned,
+    past: bool,
+    res: Resolution,
+) -> Result<Result<Plan, Kept>, SeamError> {
     let zone = res.zone().mm();
     let Some(f) = draft.face(t.face) else {
         return Ok(Err(Kept::Replaced));
@@ -3076,8 +3094,14 @@ fn plan_back(draft: &Draft, t: &Turned, res: Resolution) -> Result<Result<Plan, 
         return Ok(Err(Kept::Moved));
     }
     if t.carried_whole {
-        let plan = across_of(draft, t, res);
-        return Ok(plan.and_then(|p| p.map(Plan::Across).ok_or(Kept::CarriedWhole)));
+        // (a seam the face no longer has on both sides has no place to go back to)
+        let whole = t.edges.iter().all(|(e, ..)| twice(f.record(), *e));
+        return Ok(across_of(draft, t, res).and_then(|p| match p {
+            Some(a) if past && a.touches_only() => Ok(Plan::Plain),
+            Some(a) => Ok(Plan::Across(a)),
+            None if whole => Ok(Plan::Plain),
+            None => Err(Kept::CarriedWhole),
+        }));
     }
     if let Some(back) = &t.spline {
         // A lifted end is read first: the join at the vertex it left moves the loop's uses.
@@ -3131,6 +3155,7 @@ fn plan_back(draft: &Draft, t: &Turned, res: Resolution) -> Result<Result<Plan, 
             // A hole the round left across the input ruling: cut it there, as the pin does.
             if t.lifted.is_none() {
                 match across_of(draft, t, res) {
+                    Ok(Some(a)) if past && a.touches_only() => return Ok(Ok(Plan::Plain)),
                     Ok(Some(a)) => return Ok(Ok(Plan::Across(a))),
                     Ok(None) => {}
                     Err(kept) => return Ok(Err(kept)),
@@ -3175,7 +3200,7 @@ fn plan_back(draft: &Draft, t: &Turned, res: Resolution) -> Result<Result<Plan, 
 /// A cylinder whose split seam was carried whole ([`Turned::carried_whole`]) gets its input
 /// ruling back across the holes it crosses, cut there again and each hole's loop merged into
 /// the seam's loop ([`across`]: the pin's `turn_seam` back, decided from certified crossings
-/// before anything is written); any other such face keeps the turned seam. A seam whose end moved off a feature ([`Turned::lifted`]) is carried back to the
+/// before anything is written), or back whole where none crosses it any more. A seam whose end moved off a feature ([`Turned::lifted`]) is carried back to the
 /// vertex it left and the rim's arc joined again where it landed, as the pin's `seams_back`
 /// turns every seam back to its input ruling and joins at the turned seam's ends; the
 /// features at the vertex it left do not block it, and a face where that vertex is gone, or
@@ -3192,12 +3217,27 @@ pub fn turn_back(
     turned: &[Turned],
     doc: &Document,
 ) -> Result<TurnedBack, SeamError> {
+    turn_back_past(draft, turned, &BTreeSet::new(), doc)
+}
+
+/// [`turn_back`], a hole that only touches the input seam of a face in `past` left a loop of its own,
+/// the seam running past it whole, where [`turn_back`] joins the two at the touch.
+///
+/// # Errors
+///
+/// As [`turn_back`].
+pub fn turn_back_past(
+    draft: &mut Draft,
+    turned: &[Turned],
+    past: &BTreeSet<FaceId>,
+    doc: &Document,
+) -> Result<TurnedBack, SeamError> {
     let mut out = TurnedBack::default();
     for t in turned {
         if t.by == 0.0 {
             continue;
         }
-        let plan = match plan_back(draft, t, doc.resolution())? {
+        let plan = match plan_back(draft, t, past.contains(&t.face), doc.resolution())? {
             Ok(plan) => plan,
             Err(kept) => {
                 out.kept.push((t.face, kept));
@@ -3262,6 +3302,7 @@ pub fn turn_back(
             Plan::Across(across) => {
                 // Written on a copy, kept once the exact writer takes every face.
                 let mut next = draft.clone();
+                let turned = next.face(t.face).map(|f| f.record().clone());
                 next.edit_face(t.face, |r| r.surface = t.was.clone());
                 for (id, shape) in &shapes {
                     if let Some(g) = next.edge_mut(*id) {
@@ -3277,6 +3318,9 @@ pub fn turn_back(
                 for &f in core::iter::once(&t.face).chain(&t.neighbours) {
                     next.write_pcurves(f, doc)
                         .map_err(|cause| SeamError::Pcurves { face: f, cause })?;
+                }
+                if let Some(turned) = &turned {
+                    made::carry(&mut next, t.face, turned);
                 }
                 chain::join_inner(&mut next, &left, *doc);
                 *draft = next;
@@ -3338,11 +3382,52 @@ pub fn cut_across_holes(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SeamCut, SeamError> {
+    cut_across_holes_with(draft, face, doc, budget, stop, &mut SeamSpeeds::default())
+}
+
+/// [`cut_across_holes`] sharing proved wall speeds between faces.
+///
+/// # Errors
+///
+/// As [`cut_across_holes`].
+pub fn cut_across_holes_with(
+    draft: &mut Draft,
+    face: FaceId,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+    speeds: &mut SeamSpeeds,
+) -> Result<SeamCut, SeamError> {
+    cut_across_holes_cached(draft, face, doc, budget, stop, speeds, None)
+}
+
+/// [`cut_across_holes_with`] also retaining proved cylinder strips in the
+/// caller's scratch. No crossing or decision is reused.
+///
+/// # Errors
+///
+/// As [`cut_across_holes`].
+pub fn cut_across_holes_cached(
+    draft: &mut Draft,
+    face: FaceId,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+    speeds: &mut SeamSpeeds,
+    scratch: Option<&mut crate::op::Scratch>,
+) -> Result<SeamCut, SeamError> {
     // perf: the reading of the seams, the plan's walks and the first writing of the draft are not paid
     // for ([`cut_across_holes_paid`])
     let read =
         |draft: &Draft, _: &mut Budget| seam_edges(draft, face, doc.resolution().zone().mm());
-    cut_holes(draft, face, *doc, (budget, stop, false), read)
+    cut_holes(
+        draft,
+        face,
+        *doc,
+        (budget, stop, false),
+        (speeds, scratch),
+        read,
+    )
 }
 
 /// [`cut_across_holes`] for a caller that pays for the whole of it: also for the reading of the face's
@@ -3360,16 +3445,33 @@ pub fn cut_across_holes_paid(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SeamCut, SeamError> {
-    let read = |draft: &Draft, budget: &mut Budget| {
-        let mut pay = |n: u64| pay_cut(face, n, budget, stop);
-        let loops = draft.face(face).map(|f| f.record().loops.as_slice());
-        let loops = loops.unwrap_or_default();
-        pay(loops.len() as u64)?;
-        let uses: usize = loops.iter().map(|l| l.uses.len()).sum();
-        pay((uses + draft.edge_slots()) as u64)?;
-        seam_edges_paid(draft, face, doc.resolution().zone().mm(), &mut pay)?
-    };
-    cut_holes(draft, face, *doc, (budget, stop, true), read)
+    let read = |draft: &Draft, budget: &mut Budget| paid_seams(draft, face, *doc, budget, stop);
+    cut_holes(
+        draft,
+        face,
+        *doc,
+        (budget, stop, true),
+        (&mut SeamSpeeds::default(), None),
+        read,
+    )
+}
+
+/// The seams of `face` for [`cut_across_holes_paid`] and [`crossed_by_holes`]: the face's uses and the
+/// draft's edges are paid for, then each step of the reading before it is done.
+fn paid_seams(
+    draft: &Draft,
+    face: FaceId,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<SeamEdge>, SeamError> {
+    let mut pay = |n: u64| pay_cut(face, n, budget, stop);
+    let loops = draft.face(face).map(|f| f.record().loops.as_slice());
+    let loops = loops.unwrap_or_default();
+    pay(loops.len() as u64)?;
+    let uses: usize = loops.iter().map(|l| l.uses.len()).sum();
+    pay((uses + draft.edge_slots()) as u64)?;
+    seam_edges_paid(draft, face, doc.resolution().zone().mm(), &mut pay)?
 }
 
 /// `n` units for the cut of `face`'s seam, the stop asked first.
@@ -3388,30 +3490,19 @@ fn cut_holes(
     face: FaceId,
     doc: Document,
     (budget, stop, pays): (&mut Budget, &Stop, bool),
+    (speeds, scratch): (&mut SeamSpeeds, Option<&mut crate::op::Scratch>),
     read: impl FnOnce(&Draft, &mut Budget) -> Result<Vec<SeamEdge>, SeamError>,
 ) -> Result<SeamCut, SeamError> {
-    let uncut = |owed| SeamCut { cut: false, owed };
-    let Some(f) = draft.face(face) else {
-        return Ok(uncut(Vec::new()));
-    };
-    let domain = f.surface().domain();
-    if domain.u.period().is_none() && domain.v.period().is_none() {
-        return Ok(uncut(Vec::new()));
-    }
-    let seams = read(draft, budget)?;
-    if seams.is_empty() {
-        return Ok(uncut(Vec::new()));
-    }
-    let (a, owed) = across::plan(
+    let (a, owed) = read_across(
         draft,
-        (face, None),
-        &seams,
-        &[],
-        doc.resolution(),
+        face,
+        doc,
         (&mut *budget, stop, pays),
+        (speeds, scratch),
+        read,
     )?;
     let Some(a) = a else {
-        return Ok(uncut(owed));
+        return Ok(SeamCut { cut: false, owed });
     };
     let mut next = draft.clone();
     let left = across::write(&mut next, face, &a, &mut |n, again| {
@@ -3425,6 +3516,64 @@ fn cut_holes(
     chain::join_inner(&mut next, &left, doc);
     *draft = next;
     Ok(SeamCut { cut: true, owed })
+}
+
+/// Whether [`cut_across_holes_paid`] would cut the seam of `face`, and what the reading owes. The draft
+/// is only read, and paid for as that cut's reading is.
+///
+/// # Errors
+///
+/// [`SeamError::Undecided`] where a crossing is not decided or the cut would part the face, those of
+/// the reading, and [`SeamError::Unread`] where the budget does not reach or the caller asked to stop.
+pub fn crossed_by_holes(
+    draft: &Draft,
+    face: FaceId,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(bool, Vec<Owed>), SeamError> {
+    let read = |draft: &Draft, budget: &mut Budget| paid_seams(draft, face, *doc, budget, stop);
+    let (a, owed) = read_across(
+        draft,
+        face,
+        *doc,
+        (budget, stop, true),
+        (&mut SeamSpeeds::default(), None),
+        read,
+    )?;
+    Ok((a.is_some(), owed))
+}
+
+/// The crossings [`cut_across_holes`] cuts at, the face's seams read by `read` and the walks paid for
+/// where `pays`; `None` where there are none.
+fn read_across(
+    draft: &Draft,
+    face: FaceId,
+    doc: Document,
+    (budget, stop, pays): (&mut Budget, &Stop, bool),
+    (speeds, scratch): (&mut SeamSpeeds, Option<&mut crate::op::Scratch>),
+    read: impl FnOnce(&Draft, &mut Budget) -> Result<Vec<SeamEdge>, SeamError>,
+) -> Result<(Option<across::Across>, Vec<Owed>), SeamError> {
+    let Some(f) = draft.face(face) else {
+        return Ok((None, Vec::new()));
+    };
+    let domain = f.surface().domain();
+    if domain.u.period().is_none() && domain.v.period().is_none() {
+        return Ok((None, Vec::new()));
+    }
+    let seams = read(draft, budget)?;
+    if seams.is_empty() {
+        return Ok((None, Vec::new()));
+    }
+    across::plan(
+        draft,
+        (face, None),
+        (&seams, speeds),
+        scratch,
+        &[],
+        doc.resolution(),
+        (budget, stop, pays),
+    )
 }
 
 impl crate::Located for SeamError {

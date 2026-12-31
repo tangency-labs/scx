@@ -144,7 +144,7 @@ These are not core. The feature families among them (07 §10, research 89) depen
 | Crate | Purpose | Depends on |
 |---|---|---|
 | `scx-fates` | turns `Changes` (2.6) into the typed record of what became of each face, edge and vertex. It follows names across a chain of operations and stores that history in its own record | brep, record |
-| `scx-prismatic` | prismatic features: hole, pocket, extrude-cut, extrude to next, pattern, built from operation calls. It computes no geometry itself | make, boolean, planar, check, record |
+| `scx-prismatic` | prismatic features: hole, pocket, extrude-cut, extrude to next, pattern, built from operation calls. It computes no geometry itself | make, boolean, local, planar, check, record |
 | `scx-gears` | toothed bodies and shaft splines from `scx-teeth` outlines, and the spline's record | teeth, make, boolean, check, record |
 | `scx-plastic` | plastic-part features: emboss (flat and wrapped) and lips | make, boolean, offset, deform, bodyq, check |
 | `scx-surfacing` | surfacing features: fair, fill and bridge | make, local, repair, stitch, nurbs-surface, check |

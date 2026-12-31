@@ -63,7 +63,9 @@
 //!   ellipse continued past its rims crosses the axis). Past an end where a neighbour's offset
 //!   parts from this one's it goes on straight along its end tangent, as any net does there (row
 //!   `PF9013`; [`crate::margin`], "Where offsets part"), and as itself past a neighbour that stays
-//!   or is open. The pin offsets the meridian over the
+//!   or is open. A net proved an arc turned about an axis goes on round the arc past either (row
+//!   `PF12894`, [`scx_surface::turned_arc_along_meridian`]), as one proved a cylinder, cone, sphere or
+//!   torus goes on as that. The pin offsets the meridian over the
 //!   face's own domain and continues the offset Ruled past every side (`extended_by_margin`):
 //!   different on purpose past a neighbour that stays. An offset that passes the axis at an
 //!   end of the face is cut there, and its net is not grown back to the face's box, which runs on
@@ -904,14 +906,30 @@ pub(crate) fn meet_revolved(
                     .map_err(surface_error)?
                     == ContinueAs::Natural
             };
-            let ruled = if itself { [false; 4] } else { parted };
-            if !itself {
-                owed.push(Owed::PartedSampled);
+            // So does an arc turned about an axis past its centre, a barrel's wall (row PF12894).
+            // perf: that net is read once more, and grown once more where it is such an arc.
+            let arc = if itself {
+                None
+            } else {
+                let acc = Accuracy::new(Length::from_mm(zone)).ok_or(OffsetSurfaceError::NoBox)?;
+                let d = along.mm();
+                scx_surface::turned_arc_along_meridian(n, fb, margins, d, acc, budget, stop)
+                    .map_err(surface_error)?
+            };
+            if let Some((base, rest)) = arc {
+                Some((base, (fb, rest)))
+            } else {
+                let ruled = if itself { [false; 4] } else { parted };
+                if !itself {
+                    owed.push(Owed::PartedSampled);
+                }
+                continued(n, along, (fb, margins, ruled), budget, stop)?.map(
+                    |(base, rest, owes)| {
+                        owed.extend(owes);
+                        (base, (fb, rest))
+                    },
+                )
             }
-            continued(n, along, (fb, margins, ruled), budget, stop)?.map(|(base, rest, owes)| {
-                owed.extend(owes);
-                (base, (fb, rest))
-            })
         }
         _ => None,
     };

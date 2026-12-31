@@ -73,6 +73,7 @@
 //! [`resolve_plane_loops_crossing_themselves`]'s (the pin's `classify_one_loop`), run on the
 //! offset's faces once their loops are written.
 
+use core::convert::Infallible;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
@@ -99,8 +100,10 @@ use scx_surface::{Plane, Surface};
 
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
+use crate::least_gap::LeastGap;
 use crate::loops::{
-    draft_plane_loops, loops_bound_until, place_error, plane_point, plane_use_pieces, use_segment,
+    draft_plane_loops, face_region, place_error, plane_frame, plane_point, plane_use_pieces,
+    use_segment,
 };
 use crate::replace::{NewCurve, ReplaceRefusal, Work};
 
@@ -188,9 +191,10 @@ fn resolved_within(
     loop {
         let now = made.as_ref().map_or(body, |d| &d.body);
         let mut next = None;
+        let mut gaps = LeastGap::new(now);
         for &f in faces {
             if !seen.contains(&f)
-                && (cut.contains(&f) || loops_cross_within(now, f, budget, cx.stop)?)
+                && (cut.contains(&f) || loops_cross_within(&mut gaps, now, f, budget, cx.stop)?)
             {
                 next = Some(f);
                 break;
@@ -238,6 +242,7 @@ pub(crate) fn pay_uses(face: Face<'_>, budget: &mut Budget, stop: &Stop) -> Resu
 
 /// [`loops_cross`], paid for.
 fn loops_cross_within(
+    gaps: &mut LeastGap<'_>,
     body: &Brep,
     f: FaceId,
     budget: &mut Budget,
@@ -246,16 +251,20 @@ fn loops_cross_within(
     let Some(face) = body.face(f).filter(|x| x.loops().len() >= 2) else {
         return Ok(false);
     };
-    let Surface::Plane(plane) = face.surface() else {
+    if !matches!(face.surface(), Surface::Plane(_)) {
         return Ok(false);
-    };
+    }
     pay_uses(face, budget, stop)?;
     let Some(l) = plane_use_pieces(face, None) else {
         return Ok(false);
     };
     let flat = l.into_iter().map(|lp| lp.into_iter().flatten().collect());
-    segments_cross(flat.collect(), plane.frame(), body.resolution(), |n| {
-        pay(budget, stop, n)
+    segments_cross(flat.collect(), |mut loops| {
+        if loops.is_empty() {
+            return Ok(Ok(()));
+        }
+        let outer = loops.remove(0);
+        gaps.bounds_by(face, (outer, loops), |n| pay(budget, stop, n))
     })
 }
 
@@ -264,7 +273,8 @@ fn loops_cross_within(
 // [`resolve_face`] pays their edges' meetings even where the face is refused after (SD211: a
 // leaning hole widened through both of a block's sides refuses at 2.56x main).
 pub(crate) fn loops_cross(body: &Brep, f: FaceId) -> bool {
-    loops_cross_within(body, f, &mut Budget::unlimited(), &Stop::new()).unwrap_or(false)
+    let mut gaps = LeastGap::new(body);
+    loops_cross_within(&mut gaps, body, f, &mut Budget::unlimited(), &Stop::new()).unwrap_or(false)
 }
 
 /// Whether plane face `face` of a draft has loops that bound no region of its plane between
@@ -278,13 +288,23 @@ pub(crate) fn draft_loops_bound_nothing(face: Face<'_, Drafting<'_>>, res: Resol
         && draft_plane_loops(face).is_some_and(|loops| {
             let mut rest = loops.clone();
             let outer = rest.remove(0);
-            match Region::new(outer, rest, res) {
+            let region = match plane_frame(face) {
+                Some(frame) => face_region(frame, outer, rest, res),
+                None => Region::new(outer, rest, res),
+            };
+            match region {
                 Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => true,
                 Err(PlanarError::Touching { a, b }) if a.in_loop != b.in_loop => true,
                 Err(_) => match face.surface() {
                     Surface::Plane(p) => {
-                        let free = |_| Ok::<(), core::convert::Infallible>(());
-                        match segments_cross(loops, p.frame(), res, free) {
+                        // A draft's vertices may still move: the loops' own places alone.
+                        let read = segments_cross(loops, |loops| {
+                            let none =
+                                |_: &mut dyn FnMut(u64) -> Result<(), Infallible>| Ok([0.0; 3]);
+                            scx_planar::loops_hold(loops, res, p.frame(), none, |_| Ok(()))
+                                .map(|read| read.map(drop))
+                        });
+                        match read {
                             Ok(cross) => cross,
                             Err(never) => match never {},
                         }
@@ -580,9 +600,7 @@ fn crossings_of<'a, 'd: 'a>(
 /// loops only touch as it is.
 fn segments_cross<E>(
     loops: Vec<Vec<Segment>>,
-    fr: &Frame,
-    res: Resolution,
-    go_on: impl FnMut(u64) -> Result<(), E>,
+    bound: impl FnOnce(Vec<Vec<Segment>>) -> Result<Result<(), PlanarError>, E>,
 ) -> Result<bool, E> {
     // Which segments are general, by loop (outer first).
     let general: Vec<Vec<bool>> = loops
@@ -607,7 +625,7 @@ fn segments_cross<E>(
             .and_then(|g| g.get(r.segment))
             .is_some_and(|&g| g)
     };
-    Ok(match loops_bound_until(loops, fr, res, go_on)? {
+    Ok(match bound(loops)? {
         Err(PlanarError::Crossing { a, b }) => a.in_loop != b.in_loop,
         Err(PlanarError::Touching { a, b }) => {
             a.in_loop != b.in_loop && (is_general(&a) || is_general(&b))
@@ -897,7 +915,7 @@ fn resolve_face(
         ss.push(s);
     }
     for (ss, (_, os)) in segs_of.into_iter().zip(&outers) {
-        if Region::new(os.clone(), ss, res).is_err() {
+        if face_region(&fr, os.clone(), ss, res).is_err() {
             return Ok(None);
         }
     }
@@ -991,6 +1009,7 @@ fn resolve_face(
                     noded: Vec::new(),
                     unplaced: None,
                     doubted: BTreeSet::new(),
+                    barred: crate::replace::same_sense::Barred::default(),
                     turns: BTreeMap::new(),
                     node_runs: Vec::new(),
                     cone_pairs: crate::replace::cone_pair::ConePairs::default(),

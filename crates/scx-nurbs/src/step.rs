@@ -50,6 +50,15 @@ impl Held {
             growth: self.growth * other.growth,
         }
     }
+
+    /// The rounding neither of the two passes.
+    #[must_use]
+    pub fn wider(self, other: Self) -> Self {
+        Self {
+            operations: self.operations.max(other.operations),
+            growth: self.growth.max(other.growth),
+        }
+    }
 }
 
 /// The largest size a derivative of order `r` that is zero (or a step that is) can have by

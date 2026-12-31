@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, FaceId, FinishCause};
+use scx_brep::{Brep, Face, FaceId, FinishCause};
 use scx_local::read_nets::{Pick, Read};
 use scx_local::{LocalDefect, LocalError};
 use scx_num::units::Length;
@@ -43,7 +43,10 @@ fn unfinished(cause: FinishCause) -> OffsetError {
 
 /// The asked faces and their neighbours on procedural surfaces other than blends, put on
 /// their certified nets; `None` where there is none, or one whose net does not cover the face
-/// or is unproven (the join then refuses it by name).
+/// or is unproven (the join then refuses it by name). A wall across a neighbour that is a blend and
+/// that is a revolution or an extrusion goes on its net with them where all can: the blend may be
+/// taken off and its walls run on, and such a net is its definition's closed form, put back after.
+/// A wall whose net is a fit stays as it is, since it would keep the net.
 pub(crate) fn read(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -56,6 +59,25 @@ pub(crate) fn read(
         for u in face.uses() {
             near.extend(u.edge().fins().map(|f| f.face));
         }
+    }
+    let defined = |f: FaceId, of: fn(&Definition) -> bool| matches!(body.face(f).map(Face::surface), Some(Surface::Procedural(p)) if of(p.definition()));
+    let mut far = near.clone();
+    for &blend in &near {
+        if !defined(blend, |d| matches!(d, Definition::Blend(_))) {
+            continue;
+        }
+        for u in body.face(blend).into_iter().flat_map(Face::uses) {
+            far.extend(u.edge().fins().map(|n| n.face).filter(|&g| {
+                defined(g, |d| {
+                    matches!(d, Definition::Revolution(_) | Definition::Extrusion(_))
+                })
+            }));
+        }
+    }
+    if far.len() > near.len()
+        && let Some(read) = on_nets(body, far, asks, cx)?
+    {
+        return Ok(Some(read));
     }
     on_nets(body, near, asks, cx)
 }
@@ -97,9 +119,9 @@ fn on_nets(
         // asked with both its supports at its distance (`crate::blends`; apart from them it
         // stays that route's `Distance` refusal)
         let mut estimated = false;
-        let ask = |g: FaceId| asks.iter().find(|&&(a, _)| a == g).map(|&(_, d)| d);
         if let Definition::Blend(b) = p.definition() {
             estimated = b.base().blend().held_along();
+            let ask = |g: FaceId| asks.iter().find(|&&(a, _)| a == g).map(|&(_, d)| d);
             let read_it = ask(f).is_some()
                 && match b.base().blend().section() {
                     scx_surface::blend::Section::Chord => true,
@@ -113,11 +135,7 @@ fn on_nets(
                 continue;
             }
         }
-        picks.push(Pick {
-            face: f,
-            estimated,
-            stands: ask(f).is_none(),
-        });
+        picks.push(Pick { face: f, estimated });
     }
     if picks.is_empty() {
         return Ok(None);
@@ -132,7 +150,8 @@ fn on_nets(
             _ => None,
         })
         .collect();
-    scx_local::read_nets::read(body, picks, &onto, cx).map_err(|e| match e {
+    let stands = |f| asks.iter().all(|a| a.0 != f);
+    scx_local::read_nets::read_onto(body, picks, &onto, stands, cx).map_err(|e| match e {
         LocalError::Defect(LocalDefect::Finish(cause)) => unfinished(cause),
         e => OffsetError::of_move(e),
     })
@@ -153,6 +172,9 @@ pub(crate) fn back(
         before @ Passed::Before(_) => before,
     });
     let asked = |f: FaceId| asks.iter().any(|&(a, _)| a == f);
-    let done = read.back(asked, done, cx).map_err(unfinished)?;
+    let done = read.back(asked, done, cx).map_err(|e| match e {
+        LocalError::Defect(LocalDefect::Finish(cause)) => unfinished(cause),
+        e => OffsetError::of_read(e),
+    })?;
     Ok(Gated { done, passed })
 }

@@ -252,24 +252,37 @@ impl<const D: usize> NurbsSurface<D> {
     /// [`NurbsSurface::extrusion_axis`] and readers that judge the rulings themselves.
     #[must_use]
     pub fn ruling_pairs(&self) -> Option<Vec<[(usize, usize); 2]>> {
-        self.pairs_along(ParamAxis::U)
-            .or_else(|| self.pairs_along(ParamAxis::V))
+        Some(self.rulings()?.collect())
+    }
+
+    /// The pairs [`Self::ruling_pairs`] lists, one at a time: whether there are any is read from the net's
+    /// degrees and size alone, for a reader that pays for the rulings as it goes.
+    #[must_use]
+    pub fn rulings(&self) -> Option<impl ExactSizeIterator<Item = [(usize, usize); 2]>> {
+        self.rulings_along(ParamAxis::U)
+            .or_else(|| self.rulings_along(ParamAxis::V))
     }
 
     /// [`Self::ruling_pairs`] of the rulings that run in the parameter `axis`.
     fn pairs_along(&self, axis: ParamAxis) -> Option<Vec<[(usize, usize); 2]>> {
+        Some(self.rulings_along(axis)?.collect())
+    }
+
+    /// [`Self::rulings`] of the rulings that run in the parameter `axis`.
+    fn rulings_along(
+        &self,
+        axis: ParamAxis,
+    ) -> Option<impl ExactSizeIterator<Item = [(usize, usize); 2]>> {
         let points = self.points();
         let (across, along) = match axis {
             ParamAxis::U => (points.nrows(), points.ncols()),
             ParamAxis::V => (points.ncols(), points.nrows()),
         };
         (self.degree(axis) == 1 && across == 2).then(|| {
-            (0..along)
-                .map(|k| match axis {
-                    ParamAxis::U => [(0, k), (1, k)],
-                    ParamAxis::V => [(k, 0), (k, 1)],
-                })
-                .collect()
+            (0..along).map(move |k| match axis {
+                ParamAxis::U => [(0, k), (1, k)],
+                ParamAxis::V => [(k, 0), (k, 1)],
+            })
         })
     }
 }

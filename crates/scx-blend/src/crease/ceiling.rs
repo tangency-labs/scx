@@ -1052,6 +1052,7 @@ mod tests {
             arcs: Vec::new(),
             across: Vec::new(),
             beside: Vec::new(),
+            landed: <[_; 2]>::default(),
         };
         let v = r.ends[usize::from(!v_first)];
         (r, v)

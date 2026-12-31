@@ -21,7 +21,9 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, SurfaceExtension, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, GeomError, InsertError, Size, SurfaceExtension, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
 use scx_num::budget::Stop;
@@ -519,9 +521,26 @@ fn a_chamfer_the_arc_cuts_in_two_is_refused() {
         for to in [2.5, 3.3, 10.0 / 3.0] {
             let r = blended(&plate(to), &[[0.5 * to, 0.0, 0.0]], true, 10.0, proofs);
             let what = format!("to {to}, {proofs:?}");
+            let Err(InsertError::TooLarge { fits, .. }) = r else {
+                panic!("{what}: {r:?}");
+            };
+            // 9.99 was named at 3.3, and built in two pieces that crossed themselves
+            if fits > 0.0 {
+                let at = blended(&plate(to), &[[0.5 * to, 0.0, 0.0]], true, fits, proofs);
+                sound(&format!("{what}, at {fits}"), &at.unwrap());
+            }
+        }
+        for d in [7.0, 9.9] {
+            let r = blended(&plate(3.3), &[[1.65, 0.0, 0.0]], true, d, proofs);
             assert!(
-                matches!(r, Err(InsertError::TooLarge { .. })),
-                "{what}: {r:?}"
+                matches!(
+                    r,
+                    Err(InsertError::Geom {
+                        cause: GeomError::PassesOverEndFace { fits, .. },
+                        ..
+                    }) if fits > 4.3 && fits < 4.5
+                ),
+                "{d}, {proofs:?}: {r:?}"
             );
         }
         let b = plate(3.34);

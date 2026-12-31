@@ -444,7 +444,7 @@ pub(crate) fn near_tangent_meet(
         if (a - b).length() > tol {
             return None;
         }
-        carried_station(curve.point(t), (a, b), tol).map(|(p, _)| p)
+        carried_station(curve.point(t), (a, b), [h; 2], tol).map(|(p, _)| p)
     };
     let Some(made) = station_meet_from(
         [sa, sb],
@@ -849,6 +849,16 @@ fn off_offsets(
     Ok(worst)
 }
 
+/// One unit of work, asked for before it is done, and the stop.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+    stop.check().map_err(|_| OffsetError::Stopped)?;
+    budget.charge(1).map_err(|_| OffsetError::Exhausted)
+}
+
 /// An inversion's result, `None` where its search failed inside.
 ///
 /// # Errors
@@ -977,7 +987,7 @@ pub(crate) fn creases(
     stop: &Stop,
 ) -> Result<BTreeMap<EdgeId, Met>, OffsetError> {
     let res = body.resolution();
-    let tol = res.zone().mm();
+    let (tol, within) = (res.zone().mm(), res.approx().mm());
     let mut out = BTreeMap::new();
     for edge in body.edges() {
         if given.contains_key(&edge.id()) {
@@ -1039,7 +1049,27 @@ pub(crate) fn creases(
         // the moves agree at both ends: where they agree all along the faces are tangent
         // there and their offsets touch along the edge moved, which is not met but carried
         // ([`smooth_image`]), as `crate::smooth::moved_edges` carries a line or circle
-        let carried = agree_lo.is_some() && agree_hi.is_some();
+        // Faces whose normals are a hair apart at an end, by their fit, are tangent there for
+        // every wall, not only for one thin enough that the moves agree (row `PF12044`): two
+        // faces asked the same distance, their normals within the pin's tangent sector at nine
+        // places of the edge, its ends among them, are carried too. Sampled: nothing here or
+        // later proves the angle between those places.
+        let by = [da, db];
+        let sector =
+            |m: Option<(Vec3, Vec3)>| m.is_some_and(|(a, b)| crate::smooth::same_sector(a, b, by));
+        let mut carried = agree_lo.is_some() && agree_hi.is_some();
+        if !carried && sector(at_lo) && sector(at_hi) {
+            carried = true;
+            // perf: seven more normals of each face, only where both ends are in the sector
+            for k in 1..8 {
+                pay(budget, stop)?;
+                let t = lo + (hi - lo) * f64::from(k) / 8.0;
+                if !sector(moves(t, Approach::Above)) {
+                    carried = false;
+                    break;
+                }
+            }
+        }
         if let Pass::Early { later, .. } = pass
             && (carried || later.contains(&edge.id()))
         {
@@ -1064,41 +1094,109 @@ pub(crate) fn creases(
             // and continued as itself leaves the edge's end tangent at once.
             let bases = base_of(fa).zip(base_of(fb));
             let lines = pa.as_line().zip(pb.as_line());
-            let run_moves = |t: f64, budget: &mut Budget| -> Option<(Point3, (Vec3, Vec3))> {
-                let (ba, bb) = bases?;
+            let run_moves = |t: f64, budget: &mut Budget| {
+                let Some((ba, bb)) = bases else {
+                    return Ok(None);
+                };
                 if let Some((la, lb)) = lines {
                     let (ua, ub) = (la.point(t), lb.point(t));
                     let (qa, qb) = (ba.point(ua), bb.point(ub));
-                    let na = ba.normal(ua, [Approach::Above; 2])?.as_vec() * da;
-                    let nb = bb.normal(ub, [Approach::Above; 2])?.as_vec() * db;
-                    return (qa.distance(qb) <= tol).then(|| (qa + (qb - qa) * 0.5, (na, nb)));
+                    let normals = ba
+                        .normal(ua, [Approach::Above; 2])
+                        .zip(bb.normal(ub, [Approach::Above; 2]));
+                    let at = qa + (qb - qa) * 0.5;
+                    return Ok(normals
+                        .filter(|_| qa.distance(qb) <= tol)
+                        .map(|(na, nb)| (at, (na.as_vec() * da, nb.as_vec() * db))));
                 }
                 let (end, side) = if t < lo {
                     (lo, Approach::Above)
                 } else {
                     (hi, Approach::Below)
                 };
-                let p = curve.point(end) + *curve.jet::<1>(end, side).d.first()? * (t - end);
-                let mv = |s: &Surface, d: f64, budget: &mut Budget| -> Option<Vec3> {
-                    let i = s.invert(p, None, None, budget, stop).ok()?;
-                    (i.foot().distance <= tol)
-                        .then(|| s.normal(i.foot().at, [Approach::Above; 2]))
-                        .flatten()
-                        .map(|n| n.as_vec() * d)
+                let Some(&d) = curve.jet::<1>(end, side).d.first() else {
+                    return Ok(None);
                 };
-                Some((p, (mv(ba, da, budget)?, mv(bb, db, budget)?)))
+                let p = curve.point(end) + d * (t - end);
+                let mv = |s: &Surface, d: f64, budget: &mut Budget| {
+                    let i = inverted(s.invert(p, None, None, budget, stop))?;
+                    Ok(i.filter(|i| i.foot().distance <= tol)
+                        .and_then(|i| s.normal(i.foot().at, [Approach::Above; 2]))
+                        .map(|n| n.as_vec() * d))
+                };
+                let Some(a) = mv(ba, da, budget)? else {
+                    return Ok(None);
+                };
+                Ok(mv(bb, db, budget)?.map(|b| (p, (a, b))))
             };
             let [va, vb] = edge.ends();
-            let run_end = |v: VertexId, t: f64, side: Approach, budget: &mut Budget| -> f64 {
+            // where the two exact offsets cross at the parameter `t` past an end: in the plane
+            // across the two uses' lines run on, at the point both faces have there
+            let met = |t: f64| -> Option<Point3> {
+                let ((la, lb), (ba, bb)) = lines.zip(bases)?;
+                let (ua, ub) = (la.point(t), lb.point(t));
+                let on = |s: &Surface, l: &Line2, uv: scx_num::vector2d::Point2| {
+                    let j = s.jet::<1>(uv, [Approach::Above; 2]);
+                    let along = j.get(1, 0)? * l.direction().x + j.get(0, 1)? * l.direction().y;
+                    Some((s.point(uv), along))
+                };
+                let ((qa, along), (qb, too)) = (on(ba, &la, ua)?, on(bb, &lb, ub)?);
+                let (at, along) = (qa + (qb - qa) * 0.5, (along + too).normalized()?.as_vec());
+                let near = [ua.x, ua.y, ub.x, ub.y];
+                station([xa, xb], at, along, near, within).map(|(_, p)| p)
+            };
+            let cross = |t: f64, budget: &mut Budget| {
+                if !(exact.contains_key(&fa) && exact.contains_key(&fb)) {
+                    return Ok(None);
+                }
+                pay(budget, stop)?;
+                Ok(met(t))
+            };
+            // how far past its end the moved edge meets the other faces at `v`, each a plane
+            // moved: along its end tangent, from its end moved. A length to try, no bound.
+            // perf: one unit a use round the corner
+            let needed = |v: VertexId, t: f64, side: Approach, dir: Vec3, budget: &mut Budget| {
+                let Some(corner) = body.vertex(v) else {
+                    return Ok(None);
+                };
+                pay(budget, stop)?;
+                let Some((a, b)) = moves(t, side) else {
+                    return Ok(None);
+                };
+                let from = curve.point(t) + (a + b) * 0.5;
+                let mut far = 0.0_f64;
+                for u in corner.edges().flat_map(scx_brep::Edge::fins) {
+                    pay(budget, stop)?;
+                    if u.face == fa || u.face == fb {
+                        continue;
+                    }
+                    let Some(Surface::Plane(p)) = body.face(u.face).map(scx_brep::Face::surface)
+                    else {
+                        return Ok(None);
+                    };
+                    let (n, by) = (p.frame().z().as_vec(), alongs.get(&u.face).copied());
+                    let off = (p.frame().origin() - from).dot(n) + by.unwrap_or(0.0);
+                    let rate = dir.dot(n);
+                    far = far.max(if rate == 0.0 { 0.0 } else { off / rate });
+                }
+                Ok(Some(far))
+            };
+            // how far, and whether past the tangent sector on the way, where it is met
+            let none = (0.0, false);
+            let run_end = |v: VertexId,
+                           t: f64,
+                           side: Approach,
+                           budget: &mut Budget|
+             -> Result<(f64, bool), OffsetError> {
                 if past <= 0.0 || bases.is_none() || images.contains_key(&v) {
-                    return 0.0;
+                    return Ok(none);
                 }
                 let Some(&d) = curve.jet::<1>(t, side).d.first() else {
-                    return 0.0;
+                    return Ok(none);
                 };
                 let speed = d.length();
                 if speed <= 0.0 {
-                    return 0.0;
+                    return Ok(none);
                 }
                 let sign = if side == Approach::Above { -1.0 } else { 1.0 };
                 // no farther than both faces are continued: one is continued less far than its
@@ -1110,24 +1208,48 @@ pub(crate) fn creases(
                 });
                 // decided up front: the run-on lies on both continued faces, which move it
                 // alike (to the pin's tangent sector), at its middle and its far end
-                let on = [0.5, 1.0].iter().all(|&k| {
-                    run_moves(t + sign * run * k / speed, budget)
-                        .is_some_and(|(_, (a, b))| crate::smooth::near_tangent(a, b, tol))
-                });
-                if on { run } else { 0.0 }
+                let mut parts = false;
+                for k in [0.5, 1.0] {
+                    let Some((_, (a, b))) = run_moves(t + sign * run * k / speed, budget)? else {
+                        return Ok(none);
+                    };
+                    parts |= !crate::smooth::near_tangent(a, b, tol);
+                }
+                if !parts {
+                    return Ok((run, false));
+                }
+                // the edge itself is moved to its faces' crossing only for one distance
+                if !crate::smooth::one_distance(by) {
+                    return Ok(none);
+                }
+                // Where they turn apart on the way (row `PF12044`: two ruled pieces of one
+                // chamfer share a ruling, tangent at its ends, and past the foot their normals
+                // part) it is a crease there, where their offsets cross. One of them may fold
+                // farther out, so what is tried is what the corner needs by the end's tangent:
+                // to the other faces there, where all are planes, and a share past them.
+                let Some(need) = needed(v, t, side, d * (sign / speed), budget)? else {
+                    return Ok(none);
+                };
+                let run = run.min(need * (1.0 + NEED_SHARE));
+                if run > 0.0 && cross(t + sign * run / speed, budget)?.is_some() {
+                    Ok((run, true))
+                } else {
+                    Ok(none)
+                }
             };
-            let back = run_end(va, interval.min(), Approach::Above, budget);
-            let ahead = run_end(vb, interval.max(), Approach::Below, budget);
+            let (back, cross_back) = run_end(va, interval.min(), Approach::Above, budget)?;
+            let (ahead, cross_ahead) = run_end(vb, interval.max(), Approach::Below, budget)?;
             let run_on = RunOn {
                 back,
                 ahead,
                 moves: &run_moves,
+                cross: [cross_back, cross_ahead].map(|met| met.then_some(&cross as &RunCross<'_>)),
             };
             let breaks = moved_breaks(curve, [(oa, pa), (ob, pb)], *interval);
             let image = smooth_image(
                 (curve, *interval),
                 &breaks,
-                &|t: f64| moves(t, Approach::Above),
+                (&|t: f64| moves(t, Approach::Above), by),
                 (back > 0.0 || ahead > 0.0).then_some(&run_on),
                 [xa, xb],
                 [na, nb],
@@ -1177,7 +1299,7 @@ pub(crate) fn creases(
             let carry = |t: f64| {
                 let (a, b) = agreed(moves(t, Approach::Above))?;
                 // moves that agree to the zone: the carried station's half-difference is 0
-                carried_station(curve.point(t), (a, b), tol).map(|(p, _)| p)
+                carried_station(curve.point(t), (a, b), by, tol).map(|(p, _)| p)
             };
             // the meet's start: the touch moved by the first face, or the stretch's carried
             // station (on both offsets, as the moves agree to the zone there)
@@ -1521,20 +1643,40 @@ fn tangent_start(interval: Extent1d, breaks: &[f64], tangent: &dyn Fn(f64) -> bo
         .find(|&t| tangent(t))
 }
 
+/// How far, as a share of what the corner past it needs by its end tangent, a run-on where its
+/// faces' offsets cross goes past that ([`creases`], row `PF12044`): the crossing bends off the
+/// tangent. A trial's length, not a tolerance and no proof: a crossing may bend back before the
+/// other face or meet it more than once. The edge still has to find its end on it, or is refused.
+const NEED_SHARE: f64 = 1.0 / 32.0;
+
 /// How far a smooth edge's image runs on past each end of its source edge ([`smooth_image`],
 /// row `PF2722`): `back` past its start and `ahead` past its end, in model length at the
 /// source's speed there. `moves(t)` is the run-on's point at the parameter `t` past an end and
 /// each face's move there, read on the face's surface continued there (the base its exact offset
 /// is made on): on the uses' own lines run on where both are straight in `(u, v)` (row
-/// `PF12207`), else on the source's end tangent; `None` where the point is not on both.
+/// `PF12207`), else on the source's end tangent; `None` where the point is not on both,
+/// a spent budget and a stop as such. `cross(t)` is given past the start, and past the end, where
+/// the faces turn apart there by more than a tangent edge's do (row `PF12044`): the run-on is then
+/// where their offsets cross beside that point, but for the stretch by the edge's end where they
+/// still move alike to the zone.
 struct RunOn<'a> {
     back: f64,
     ahead: f64,
     moves: &'a RunMoves<'a>,
+    cross: [Option<&'a RunCross<'a>>; 2],
 }
 
+/// Where the two exact offsets cross at a parameter of the edge past its end ([`RunOn::cross`]).
+type RunCross<'a> = dyn Fn(f64, &mut Budget) -> Result<Option<Point3>, OffsetError> + 'a;
+
+/// The two faces' moves at a parameter of their edge ([`smooth_image`]).
+type EdgeMoves<'a> = dyn Fn(f64) -> Option<(Vec3, Vec3)> + 'a;
+
 /// A run-on's point and the two faces' moves there ([`RunOn::moves`]).
-type RunMoves<'a> = dyn Fn(f64, &mut Budget) -> Option<(Point3, (Vec3, Vec3))> + 'a;
+type RunMoves<'a> = dyn Fn(f64, &mut Budget) -> Result<Option<RunPoint>, OffsetError> + 'a;
+
+/// A point of a run-on, and the two faces' moves there.
+type RunPoint = (Point3, (Vec3, Vec3));
 
 /// What [`smooth_image`] makes of an edge whose faces' moves agree at both ends.
 enum Smooth {
@@ -1566,16 +1708,17 @@ enum Smooth {
 /// `[na, nb]` (their nets, measured at the station, not the nets' fit aim: row PF3232). Each
 /// station is checked on both exact offsets `[sa, sb]` to the approximation tolerance.
 ///
-/// **Near-tangent** (row `PF2455`). The moves may part between the ends by more than the zone
-/// yet stay within the pin's tangent sector ([`crate::smooth::near_tangent`], half a degree):
-/// a round stored as its NURBS form alone (a STEP input, or a pin record's form) is tangent to
-/// its walls only to its fit, its normal off theirs by about `1e-5` rad. The pin takes such an
-/// edge as a tangent sector too and carries it (`EdgeuseOffset`). The station is then the
-/// mean of the two moves, `h` (half their difference) from each exact offset: it is checked on
-/// both to the approximation tolerance plus `h`. Its distance off the nets is measured as
-/// any station's (row PF3232: where the offsets part across the edge and are grown to meet
-/// there, [`gaps`], the station lies on both, and `h`, half the gap, would let the trims' fit
-/// lie that far off them). Moves past the sector part, as before.
+/// **Near-tangent** (row `PF2455`). The moves may part between the ends by more than the zone yet
+/// stay within the pin's tangent sector ([`crate::smooth::near_tangent`], half a degree): a round
+/// stored as its NURBS form alone (a STEP input, or a pin record's form) is tangent to its walls
+/// only to its fit, its normal off theirs by about `1e-5` rad. The pin takes such an edge as a
+/// tangent sector too and carries it (`EdgeuseOffset`). The station is then where the moved tangent
+/// planes cross, for faces moved by one distance (`by`, row `PF12044`), else the mean of the two
+/// moves, `h` (half their difference) from each exact offset ([`carried_station`]): either is
+/// checked on both to the approximation tolerance plus `h`. Its distance off the nets is measured
+/// as any station's (row PF3232: where the offsets part across the edge and are grown to meet
+/// there, [`gaps`], the station lies on both, and `h`, half the gap, would let the trims' fit lie
+/// that far off them). Moves past the sector part, as before.
 ///
 /// # Errors
 ///
@@ -1585,7 +1728,7 @@ enum Smooth {
 fn smooth_image(
     (curve, interval): (&Curve, Extent1d),
     breaks: &[f64],
-    moves: &dyn Fn(f64) -> Option<(Vec3, Vec3)>,
+    (moves, by): (&EdgeMoves<'_>, [f64; 2]),
     run_on: Option<&RunOn<'_>>,
     [sa, sb]: [&Surface; 2],
     [na, nb]: [&Surface; 2],
@@ -1606,30 +1749,47 @@ fn smooth_image(
     let (first_t, last_t) = ends.map_or((lo, hi), |(_, a, b)| (a, b));
     // the edge moved at `t`, where both faces move it alike (to the zone: no allowance) or
     // within the pin's tangent sector (half the moves' difference allowed and recorded)
-    let moved = |t: f64, budget: &mut Budget| -> Option<(Point3, f64)> {
-        let (at, (a, b)) = match ends {
-            Some((r, ..)) if t < lo || t > hi => (r.moves)(t, budget)?,
-            _ => (curve.point(t), moves(t)?),
+    let moved = |t: f64, budget: &mut Budget| -> Result<Option<(Point3, f64)>, OffsetError> {
+        let past = match ends {
+            Some((r, ..)) if t < lo => Some((r, r.cross[0])),
+            Some((r, ..)) if t > hi => Some((r, r.cross[1])),
+            _ => None,
         };
-        carried_station(at, (a, b), tol)
+        let moved = match past {
+            Some((r, cross)) => {
+                let moved = (r.moves)(t, budget)?;
+                if let (Some((_, (a, b))), Some(cross)) = (moved, cross)
+                    && (a - b).length() > tol
+                {
+                    return Ok(cross(t, budget)?.map(|p| (p, 0.0)));
+                }
+                moved
+            }
+            None => moves(t).map(|m| (curve.point(t), m)),
+        };
+        Ok(moved.and_then(|(at, m)| carried_station(at, m, by, tol)))
     };
     // a station's distance off the two faces' new surfaces `[na, nb]`, the farther foot's
     // (each foot a point of its surface, so a bound on the station's distance from it),
     // where it lies on both exact offsets within the approximation tolerance plus its
     // half-difference
     // perf: two more inversions a station, onto the faces' nets (row PF3232)
-    let on = |p: Point3, half: f64, budget: &mut Budget| -> Option<f64> {
+    let on = |p: Point3, half: f64, budget: &mut Budget| -> Result<Option<f64>, OffsetError> {
         for s in [sa, sb] {
-            let d = s.invert(p, None, None, budget, stop).ok()?.foot().distance;
-            if d > within + half {
-                return None;
+            let i = inverted(s.invert(p, None, None, budget, stop))?;
+            // a foot not found, or one too far: not on that offset
+            if !i.is_some_and(|i| i.foot().distance <= within + half) {
+                return Ok(None);
             }
         }
         let mut off = 0.0_f64;
         for s in [na, nb] {
-            off = off.max(s.invert(p, None, None, budget, stop).ok()?.foot().distance);
+            let Some(i) = inverted(s.invert(p, None, None, budget, stop))? else {
+                return Ok(None);
+            };
+            off = off.max(i.foot().distance);
         }
-        Some(off)
+        Ok(Some(off))
     };
     // the stations' parameters in pieces (row `PF2950`): the run-on before the source edge,
     // the edge cut at its `breaks`, the run-on after it. The moved run-on meets the moved
@@ -1661,7 +1821,9 @@ fn smooth_image(
     // perf: one more station a piece whose ends lie within the zone; the cuts' stations are
     // read once here and reused by the pieces' fits at every doubling (fewer than before)
     let last = cuts.len().saturating_sub(1);
-    let at_cut: Vec<Option<(Point3, f64)>> = cuts.iter().map(|&t| moved(t, budget)).collect();
+    let at_cut = (cuts.iter().map(|&t| moved(t, budget)))
+        .collect::<Result<Vec<Option<(Point3, f64)>>, OffsetError>>()?;
+    let mut failed = None;
     let ends = collapse_poles((1..=last).collect(), |from, to| {
         let (Some(&a), Some(&b), Some(&Some((p, _))), Some(&Some((q, _)))) = (
             cuts.get(from),
@@ -1671,9 +1833,20 @@ fn smooth_image(
         ) else {
             return false;
         };
-        q.distance(p) < INNER_POLE_ZONE
-            && moved(0.5 * (a + b), budget).is_some_and(|(m, _)| m.distance(p) < INNER_POLE_ZONE)
+        if failed.is_some() || q.distance(p) >= INNER_POLE_ZONE {
+            return false;
+        }
+        match moved(0.5 * (a + b), budget) {
+            Ok(m) => m.is_some_and(|(m, _)| m.distance(p) < INNER_POLE_ZONE),
+            Err(e) => {
+                failed = Some(e);
+                false
+            }
+        }
     });
+    if let Some(e) = failed {
+        return Err(e);
+    }
     let pieces = core::iter::once(0)
         .chain(ends)
         .collect::<Vec<usize>>()
@@ -1685,11 +1858,9 @@ fn smooth_image(
         .collect::<Vec<_>>();
     // the pieces' end stations are the cuts' (each piece's fit reads its ends at every
     // doubling): read from `at_cut`, not moved again
-    let moved_at = |t: f64, budget: &mut Budget| -> Option<(Point3, f64)> {
-        match cuts.binary_search_by(|c| c.total_cmp(&t)) {
-            Ok(i) => at_cut.get(i).copied().flatten(),
-            Err(_) => moved(t, budget),
-        }
+    let moved_at = |t: f64, budget: &mut Budget| match cuts.binary_search_by(|c| c.total_cmp(&t)) {
+        Ok(i) => Ok(at_cut.get(i).copied().flatten()),
+        Err(_) => moved(t, budget),
     };
     let mut curve: Option<scx_nurbs::NurbsCurve<3>> = None;
     let (mut dev, mut off, mut joint) = (0.0_f64, 0.0_f64, 0.0_f64);
@@ -1850,13 +2021,43 @@ fn distinct_breaks(mut breaks: Vec<f64>, (lo, hi): (f64, f64)) -> Vec<f64> {
 /// span of the stations (the doubling stops long before a piece's spacing reaches it).
 const SAME_BREAK: f64 = 1e-9;
 
-/// The station of a smooth edge's point `at` moved by its two faces `(a, b)`: their mean,
-/// with half their difference (0 where they agree to the zone `tol`); `None` past the pin's
-/// tangent sector ([`crate::smooth::near_tangent`]), where the moves part.
-fn carried_station(at: Point3, (a, b): (Vec3, Vec3), tol: f64) -> Option<(Point3, f64)> {
+/// The station of a smooth edge's point `at` moved by its two faces `(a, b)`, asked the
+/// distances `by`, with half the moves' difference; `None` past the pin's tangent sector
+/// ([`crate::smooth::near_tangent`]), where the moves part. Three cases, apart from each other:
+///
+/// - The moves agree to the zone `tol`: their mean, and no difference to allow for.
+/// - They do not, and the faces are asked one distance: where the moved tangent planes cross
+///   ([`planes_cross`], row `PF12044`).
+/// - Else, two distances less than the zone apart (row `PF2455`): the mean, which lies off both
+///   offsets by up to half the difference recorded. Where those offsets cross is not asked: at a
+///   hair of an angle it is far along them, and no station's distance from them tells where.
+fn carried_station(
+    at: Point3,
+    (a, b): (Vec3, Vec3),
+    by: [f64; 2],
+    tol: f64,
+) -> Option<(Point3, f64)> {
+    if !crate::smooth::near_tangent(a, b, tol) {
+        return None;
+    }
     let apart = (a - b).length();
-    let half = if apart <= tol { 0.0 } else { 0.5 * apart };
-    crate::smooth::near_tangent(a, b, tol).then(|| (at + (a + b) * 0.5, half))
+    let mean = at + (a + b) * 0.5;
+    if apart <= tol {
+        return Some((mean, 0.0));
+    }
+    let crossed = planes_cross(at, (a, b), by).unwrap_or(mean);
+    Some((crossed, 0.5 * apart))
+}
+
+/// The point across an edge from `at` that both tangent planes hold, each moved by its face's move
+/// `a` or `b`, where the two are one distance along two normals: `(a + b) |a|^2 / (|a|^2 + a.b)`.
+/// The mean of the moves lies short of it, by 1.9e-5 of the distance at half a degree. `None` for
+/// two distances (`by`), where that sum holds neither plane.
+fn planes_cross(at: Point3, (a, b): (Vec3, Vec3), by: [f64; 2]) -> Option<Point3> {
+    let sum = a + b;
+    // the same in both orders
+    let share = (a.dot(a) + b.dot(b)) / sum.dot(sum);
+    (crate::smooth::one_distance(by) && share.is_finite()).then(|| at + sum * share)
 }
 
 /// The gaps the offsets of a body's faces leave across their smooth edges carried
@@ -1917,7 +2118,8 @@ pub(crate) fn gaps(
         }
         let breaks = moved_breaks(curve, [(oa, pa), (ob, pb)], *interval);
         let moved = |t: f64, _: &mut Budget| {
-            carried_station(curve.point(t), moves(t, Approach::Above)?, tol)
+            Ok(moves(t, Approach::Above)
+                .and_then(|m| carried_station(curve.point(t), m, [da, db], tol)))
         };
         let cuts: Vec<f64> = core::iter::once(lo)
             .chain(breaks.iter().copied().filter(|&t| lo < t && t < hi))
@@ -1999,10 +2201,10 @@ fn parting_gap(
 
 /// A station's distance off the two nets, `None` where it is off its faces by more than
 /// the zone and its half difference ([`smooth_image`]).
-type OnNets<'a> = dyn Fn(Point3, f64, &mut Budget) -> Option<f64> + 'a;
+type OnNets<'a> = dyn Fn(Point3, f64, &mut Budget) -> Result<Option<f64>, OffsetError> + 'a;
 
 /// The edge moved at `t`, with half the moves' difference there ([`smooth_piece`]).
-type Moved<'a> = dyn Fn(f64, &mut Budget) -> Option<(Point3, f64)> + 'a;
+type Moved<'a> = dyn Fn(f64, &mut Budget) -> Result<Option<(Point3, f64)>, OffsetError> + 'a;
 
 /// One piece of [`smooth_image`]'s fit, over the parameters `(a, b)`.
 enum Piece {
@@ -2056,7 +2258,7 @@ fn smooth_piece(
             } else {
                 a + (b - a) * (k as f64) / (steps as f64)
             };
-            let Some((p, half)) = moved(t, budget) else {
+            let Some((p, half)) = moved(t, budget)? else {
                 return Ok(Piece::Parts);
             };
             points.push((t, p));
@@ -2069,7 +2271,7 @@ fn smooth_piece(
             let mut off = 0.0_f64;
             if let Some(on) = on {
                 for (&(_, p), &half) in points.iter().zip(&halves) {
-                    let Some(d) = on(p, half, budget) else {
+                    let Some(d) = on(p, half, budget)? else {
                         return Ok(Piece::Refused);
                     };
                     off = off.max(d);
@@ -2637,7 +2839,7 @@ mod tests {
         let made = smooth_image(
             (&source, span),
             &[],
-            &alike,
+            (&alike, [0.5; 2]),
             None,
             [&plane, &round],
             [&plane, &round],
@@ -2678,7 +2880,7 @@ mod tests {
         let Smooth::Image(off) = smooth_image(
             (&source, span),
             &[],
-            &alike,
+            (&alike, [0.5; 2]),
             None,
             [&plane, &round],
             [&above, &round],
@@ -2696,7 +2898,7 @@ mod tests {
         let made = smooth_image(
             (&source, span),
             &[],
-            &parting,
+            (&parting, [0.5; 2]),
             None,
             [&plane, &round],
             [&plane, &round],
@@ -2706,6 +2908,107 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(made, Smooth::Parts));
+    }
+
+    /// Two moves of one distance along normals a hair and just under half a degree apart: the point
+    /// both moved tangent planes hold, the same in both orders. Of two distances 8e-6 apart, less
+    /// than the zone, that sum holds neither plane (they cross 0.04 along them at the hair): they are
+    /// no such pair in either order, and keep the mean where they were a tangent sector before.
+    #[test]
+    fn moves_of_one_distance_only_go_to_where_their_planes_cross() {
+        use crate::smooth::{near_tangent, same_sector};
+        let (tol, z) = (1e-5, Vec3::new(0.0, 0.0, 1.0));
+        for (t, thin) in [(0.0002, true), (0.008_726_642_593_094, false)] {
+            let n = Vec3::new(0.0, scx_num::fmath::sin(t), scx_num::fmath::cos(t));
+            for (a, b) in [(z, n), (n, z)] {
+                let by = [1.0, -1.0];
+                assert!(near_tangent(a, b, tol) && same_sector(a, b, by), "{t}");
+                let p = planes_cross(Point3::ORIGIN, (a, b), by).unwrap();
+                let (off_a, off_b) = (p.to_vec().dot(a) - 1.0, p.to_vec().dot(b) - 1.0);
+                assert!(off_a.abs() < 1e-15 && off_b.abs() < 1e-15, "{t}: {p:?}");
+                let (q, half) = carried_station(Point3::ORIGIN, (a, b), by, tol).unwrap();
+                assert!(
+                    q == p && (half - 0.5 * (a - b).length()).abs() < 1e-15,
+                    "{t}"
+                );
+            }
+            let far = n * 1.000_008;
+            for (a, b, by) in [(z, far, [1.0, 1.000_008]), (far, z, [1.000_008, 1.0])] {
+                assert!(!same_sector(a, b, by), "{t}");
+                assert!(planes_cross(Point3::ORIGIN, (a, b), by).is_none(), "{t}");
+                let at = carried_station(Point3::ORIGIN, (a, b), by, tol);
+                assert_eq!(
+                    at.map(|(p, _)| p.to_vec()),
+                    thin.then(|| (a + b) * 0.5),
+                    "{t}"
+                );
+            }
+        }
+    }
+
+    /// A run-on past an edge's end, where the faces turn apart and it is solved for: every grant
+    /// short of what it takes comes back as spent, and a stop asked for in the solve as a stop,
+    /// not as an edge without a run-on or one whose moves part.
+    #[test]
+    fn a_spent_grant_and_a_stop_in_a_run_on_are_handed_on() {
+        let up = Vec3::new(0.0, 0.0, 0.5);
+        let plane = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, 0.5),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        let source = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0)).unwrap());
+        let res = Resolution::new(Length::from_mm(1e-6)).unwrap();
+        let run = |budget: &mut Budget, ask: bool| {
+            let stop = Stop::new();
+            let moves = |t: f64, budget: &mut Budget| {
+                pay(budget, &stop)?;
+                Ok(Some((
+                    Point3::new(0.0, t, 0.0),
+                    (up, up + Vec3::new(1e-3, 0.0, 0.0)),
+                )))
+            };
+            let cross = |t: f64, budget: &mut Budget| {
+                if ask {
+                    stop.set();
+                }
+                pay(budget, &stop)?;
+                Ok(Some(Point3::new(0.0, t, 0.5)))
+            };
+            let run_on = RunOn {
+                back: 0.0,
+                ahead: 1.0,
+                moves: &moves,
+                cross: [None, Some(&cross)],
+            };
+            smooth_image(
+                (&source, Extent1d::new(0.0, 4.0).unwrap()),
+                &[],
+                (&|_: f64| Some((up, up)), [0.5; 2]),
+                Some(&run_on),
+                [&plane, &plane],
+                [&plane, &plane],
+                res,
+                budget,
+                &stop,
+            )
+        };
+        let mut all = Budget::unlimited();
+        let Ok(Smooth::Image(made)) = run(&mut all, false) else {
+            panic!("not carried");
+        };
+        let end = made.curve.point(5.0) - Point3::new(0.0, 5.0, 0.5);
+        assert!(end.length() < 1e-12, "{end:?}");
+        assert!(run(&mut Budget::new(all.used()), false).is_ok());
+        for grant in 0..all.used() {
+            let spent = run(&mut Budget::new(grant), false);
+            assert!(matches!(spent, Err(OffsetError::Exhausted)), "{grant}");
+        }
+        let stopped = run(&mut Budget::unlimited(), true);
+        assert!(matches!(stopped, Err(OffsetError::Stopped)));
     }
 
     /// Row `PF12506`: beside the middle of a crease that is tangent there, a plane's `u` of 10

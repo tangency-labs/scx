@@ -1,0 +1,283 @@
+// Written for solidcorex. Apache-2.0.
+//! The flat end of a part moved out beside a wall turned from an ellipse, or on the extrusion of a spline: the wall
+//! goes on as that curve, or gets shorter. A wall turned from an arc is in `barrel_end_moved`.
+//!
+//! **Truth.** By hand, from the curve's own equation carried on past where it was drawn.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use core::f64::consts::PI;
+use std::sync::Arc;
+
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_local::{GapCause, LocalError, LocalRefusal, Motion, ReplaceRefusal};
+use scx_make::Turn;
+use scx_num::budget::Stop;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath::{asin, cos, sin};
+use scx_num::vector2d::Vec2;
+use scx_num::vector3d::Vec3;
+use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_planar::{Region, Segment, Sense};
+use scx_surface::{Extrusion, Procedural, Surface};
+
+use crate::sc_b12::{
+    cut, extrude_in, extrude_xy, face_at, frame, mm, p2, polygon, rel, sound, vol, with_cx,
+};
+
+/// The two operations that move an end, one in each proof mode.
+const HOW: [(&str, Proofs); 2] = [("offset", Proofs::Prove), ("direct", Proofs::Sample)];
+
+/// `b` with its face `f` moved out by `d`.
+fn moved(b: &Brep, f: FaceId, d: f64, (how, proofs): (&str, Proofs)) -> Result<Brep, OffsetError> {
+    let settings = Settings::new().with_proofs(proofs);
+    let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    if how == "offset" {
+        offset_faces(b, &[(f, mm(d))], Join::Extend, &mut cx).map(|m| m.body)
+    } else {
+        direct::move_faces(b, &[f], Motion::Offset(mm(d)), &mut cx).map(|m| m.body)
+    }
+}
+
+/// A cubic that goes on past its end by 0.189 and turns back there.
+const TURNING: [[f64; 2]; 4] = [[10.0, -8.0], [11.0, 2.0], [9.5, 7.0], [9.0, 8.0]];
+
+/// The prism over that cubic, its wall on the extrusion of the cubic and not on a net: the wall goes on as the cubic
+/// itself up to where it turns back. Past that it is refused.
+#[test]
+fn a_wall_on_the_extrusion_of_a_spline_goes_on_as_the_spline() {
+    let [a, b, c, e] = TURNING.map(|p| p2(p[0], p[1]));
+    let l = |a: [f64; 2], b: [f64; 2]| Segment::line(p2(a[0], a[1]), p2(b[0], b[1]));
+    let segs = vec![
+        l([0.0, -8.0], TURNING[0]),
+        Segment::cubic(a, b, c, e),
+        l(TURNING[3], [0.0, 8.0]),
+        l([0.0, 8.0], [0.0, -8.0]),
+    ];
+    let part = extrude_xy(segs, 0.0, 20.0);
+    let ends = [TURNING[0], TURNING[3]];
+    let edge = part.edges().find(|e| {
+        let at = [e.start().point(), e.end().point()];
+        at.iter()
+            .all(|p| p.z.abs() < 1e-9 && ends.iter().any(|q| (p.x - q[0]).abs() < 1e-9))
+    });
+    let edge = edge.unwrap();
+    let walls = edge.fins().map(|x| x.face);
+    let on = |f: &FaceId| matches!(part.face(*f).unwrap().surface(), Surface::Nurbs(_));
+    let wall = walls.into_iter().find(on).unwrap();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        panic!("no curve");
+    };
+    let up = Extent1d::new(0.0, 20.0).unwrap();
+    let whole = Extrusion::new(curve, *interval, Vec3::Z, up).unwrap();
+    let doc = Document::default();
+    let mut draft = part.edit();
+    draft
+        .edit_face(wall, |r| {
+            r.surface = Surface::Procedural(Arc::new(Procedural::new(whole).unwrap()));
+        })
+        .unwrap();
+    let part = draft.finish(&doc).unwrap().0;
+
+    // the cubic over t, and the area left of it up to where it is `d` past its end
+    let at = |k: usize, t: f64| {
+        let ([a, b, c, e], s) = (TURNING.map(|p| p[k]), 1.0 - t);
+        s * s * s * a + 3.0 * s * s * t * b + 3.0 * s * t * t * c + t * t * t * e
+    };
+    let slope = |t: f64| {
+        let ([a, b, c, e], s) = (TURNING.map(|p| p[1]), 1.0 - t);
+        3.0 * (s * s * (b - a) + 2.0 * s * t * (c - b) + t * t * (e - c))
+    };
+    let want = |d: f64| {
+        let (mut lo, mut hi) = (1.0, 1.127);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if at(1, mid) < 8.0 + d {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        // Boole's rule is exact for the fifth degree
+        let f = |k: f64| at(0, lo * k / 4.0) * slope(lo * k / 4.0);
+        20.0 * lo / 90.0
+            * (7.0 * f(0.0) + 32.0 * f(1.0) + 12.0 * f(2.0) + 32.0 * f(3.0) + 7.0 * f(4.0))
+    };
+    assert!((want(0.0) - 20.0 * 161.0).abs() < 1e-7, "{}", want(0.0));
+    let top = [3.0, 8.0, 10.0];
+    moves("on its definition", &part, top, &[0.05, 0.15, 0.188], &want);
+    for by in [0.2, 0.5, 6.0] {
+        for how in HOW {
+            let e = moved(&part, face_at(&part, top), by, how)
+                .map(|b| vol(&b))
+                .unwrap_err();
+            let named = matches!(
+                &e,
+                OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+                    ReplaceRefusal::GapDoesNotClose {
+                        cause: GapCause::NoCurve { .. },
+                        ..
+                    }
+                )))
+            );
+            assert!(named, "by {by} {how:?}: {e:?}");
+        }
+    }
+}
+
+/// `part`'s face at `at` moved by each of `by`, both ways: the volume is `want` of the step, on a clean body.
+fn moves(what: &str, part: &Brep, at: [f64; 3], by: &[f64], want: &dyn Fn(f64) -> f64) {
+    assert!(rel(vol(part), want(0.0)) < 1e-9, "{what}");
+    for &d in by {
+        for how in HOW {
+            let what = format!("{what} by {d}, {how:?}");
+            let made = moved(part, face_at(part, at), d, how);
+            let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert!(rel(vol(&made), want(d)) < 1e-9, "{what}: {}", vol(&made));
+            sound(&what, &made);
+        }
+    }
+}
+
+/// An arch whose two ends both stand on the moved flat, turned: a ring under half an ellipse about (8, 0), 4 wide
+/// and 5 high, cut off at a height of 1. Its section above `h` is `20 (acos(s) - s sqrt(1 - s^2))`, `s = h / 5`.
+#[test]
+fn both_ends_of_an_arch_stay_on_its_ellipse() {
+    let x = 4.0 * (1.0_f64 - 0.04).sqrt();
+    let (a, b) = (p2(8.0 + x, 1.0), p2(8.0 - x, 1.0));
+    let segs = vec![
+        Segment::ellipse(
+            p2(8.0, 0.0),
+            Vec2::new(0.0, 5.0),
+            0.8,
+            [a, b],
+            Sense::Forward,
+        ),
+        Segment::line(b, a),
+    ];
+    let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let part = with_cx(|cx| {
+        let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+        scx_make::revolve(&region, &f, Turn::Full, cx).unwrap().body
+    });
+    let want = |d: f64| {
+        let s = (1.0 - d) / 5.0;
+        2.0 * PI * 8.0 * 20.0 * (PI / 2.0 - asin(s) - s * (1.0 - s * s).sqrt())
+    };
+    moves("arch", &part, [8.0, 0.0, 1.0], &[-0.5, 0.1, 0.5], &want);
+}
+
+/// The same walls not turned but extruded, and one with a leaned cap, are as they were. The arc runs on round
+/// itself; a cubic, which has no shape of its own past its end, along its tangent there.
+#[test]
+fn the_ends_of_extruded_walls_are_as_before() {
+    let l = |a: [f64; 2], b: [f64; 2]| Segment::line(p2(a[0], a[1]), p2(b[0], b[1]));
+    let wall = |side: Segment, x: f64| {
+        let segs = vec![
+            l([0.0, -8.0], [10.0, -8.0]),
+            side,
+            l([x, 8.0], [0.0, 8.0]),
+            l([0.0, 8.0], [0.0, -8.0]),
+        ];
+        extrude_xy(segs, 0.0, 20.0)
+    };
+    // x = -5 + sqrt(289 - y^2)
+    let arc = Segment::arc(p2(-5.0, 0.0), p2(10.0, -8.0), p2(10.0, 8.0), Sense::Forward);
+    let up_to = |y: f64| -5.0 * y + (y * (289.0 - y * y).sqrt() + 289.0 * asin(y / 17.0)) / 2.0;
+    let want = |d: f64| 20.0 * (up_to(8.0 + d) - up_to(-8.0));
+    let by = [-1.0, -0.5, 0.5, 1.0];
+    moves("arc", &wall(arc, 10.0), [3.0, 8.0, 10.0], &by, &want);
+
+    // 177.05 by Green's theorem; the tangent at (9, 8) falls 3 in 4
+    let cubic = Segment::cubic(p2(10.0, -8.0), p2(13.0, -3.0), p2(12.0, 4.0), p2(9.0, 8.0));
+    let want = |d: f64| 20.0 * (177.05 + 9.0 * d - 0.375 * d * d);
+    moves(
+        "cubic",
+        &wall(cubic, 9.0),
+        [3.0, 8.0, 10.0],
+        &[0.5, 1.0],
+        &want,
+    );
+
+    // one that would bend back 0.19 past its end if it went on as the cubic it is; 161.0 by Green's theorem, the
+    // tangent at (9, 8) falls 1 in 2
+    let [a, b, c, e] = TURNING.map(|p| p2(p[0], p[1]));
+    let want = |d: f64| 20.0 * (161.0 + 9.0 * d - 0.25 * d * d);
+    moves(
+        "turning cubic",
+        &wall(Segment::cubic(a, b, c, e), 9.0),
+        [3.0, 8.0, 10.0],
+        &[0.1, 0.25, 2.0, 6.0],
+        &want,
+    );
+
+    // an ellipse 10 by 8, 10 high on its axis under a cap that leans 3 in 4
+    let (e, w, v) = (p2(5.0, 0.0), p2(-5.0, 0.0), Vec2::new(5.0, 0.0));
+    let half = |ends| Segment::ellipse(p2(0.0, 0.0), v, 0.8, ends, Sense::Forward);
+    let lean = frame([0.0, 0.0, 10.0], [0.0, 0.6, 0.8], [1.0, 0.0, 0.0]);
+    let square = [[-30.0, -30.0], [30.0, -30.0], [30.0, 30.0], [-30.0, 30.0]];
+    let off = extrude_in(&lean, polygon(&square), vec![], 0.0, 40.0);
+    let part = cut(
+        &extrude_xy(vec![half([e, w]), half([w, e])], 0.0, 30.0),
+        &off,
+    );
+    let want = |d: f64| 20.0 * PI * (10.0 + d / 0.8);
+    moves(
+        "leaned cap",
+        &part,
+        [0.0, 1.0, 9.25],
+        &[-1.0, 0.3, 2.0],
+        &want,
+    );
+}
+
+/// The arc `(-4 + 10 cos t, 7.2 sin t)` of an ellipse from (6, 0) to (2, -5.76), turned all the way or in part. It is
+/// upright at (6, 0), and goes on there with its radius falling again, to the axis at 6.599.
+#[test]
+fn a_wall_turned_from_an_ellipse_goes_on_round_the_ellipse() {
+    let (top, low) = (p2(6.0, 0.0), p2(2.0, -5.76));
+    let round = Segment::ellipse(
+        p2(-4.0, 0.0),
+        Vec2::new(10.0, 0.0),
+        0.72,
+        [top, low],
+        Sense::Reversed,
+    );
+    let segs = vec![
+        Segment::line(p2(0.0, 0.0), top),
+        round,
+        Segment::line(low, p2(0.0, -5.76)),
+        Segment::line(p2(0.0, -5.76), p2(0.0, 0.0)),
+    ];
+    let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    // the integral of `(10 sqrt(1 - (z / 7.2)^2) - 4)^2`
+    let whole = |z: f64| {
+        let s = z / 7.2;
+        let circle = 0.5 * 7.2 * (s * (1.0 - s * s).sqrt() + asin(s));
+        100.0 * (z - z * z * z / (3.0 * 7.2 * 7.2)) - 80.0 * circle + 16.0 * z
+    };
+    for turn in [2.0 * PI, PI, 2.0] {
+        let how = if turn > 6.0 {
+            Turn::Full
+        } else {
+            Turn::Partial {
+                from: 0.0,
+                to: turn,
+            }
+        };
+        let part = with_cx(|cx| {
+            let region = Region::new(segs.clone(), vec![], cx.doc.resolution()).unwrap();
+            scx_make::revolve(&region, &f, how, cx).unwrap().body
+        });
+        let want = |d: f64| turn / 2.0 * (whole(d) - whole(-5.76));
+        let at = [2.0 * cos(turn / 2.0), 2.0 * sin(turn / 2.0), 0.0];
+        moves(
+            &format!("turned by {turn}"),
+            &part,
+            at,
+            &[-0.27, 0.5, 2.0, 5.0],
+            &want,
+        );
+    }
+}

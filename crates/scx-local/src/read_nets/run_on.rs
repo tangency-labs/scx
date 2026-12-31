@@ -1,12 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! How far a turned or extruded wall is read past its end, where the flat face it ends on moves
-//! outward (issue 2987, a barrel's end).
+//! outward (issue 2987): one turned from another curve than an arc, or on the extrusion of a curve.
 //!
-//! The wall stays, so it goes on by its own definition: a turned arc along its arc
+//! The wall stays, so it goes on by its own definition: a turned ellipse along its ellipse
 //! ([`scx_surface::extend`]). The replacement continues a net along its rows' end tangents, which is
-//! right for a net, but is not what a net read for a definition stands for: the wall's edges then
-//! ran on along the tangent and its surface, put back, along the arc. So the net is read from the
-//! definition already run on past the moved plane, and the replacement stays within it.
+//! right for a net, but is not what a net read for a definition stands for. So the net is read from the
+//! definition already run on past the moved plane, and the replacement stays within it. A turned arc is
+//! continued round its circle there (row `PF12664`) and isn't asked here.
 //!
 //! **Which end.** Only one whose row is an edge the wall shares with the moved face; both, where both lie on it. The
 //! other end, or a side of a part turn, bounds nothing there and is left as it is, and so is an edge that leans

@@ -27,6 +27,13 @@
 //! extends it as any other face. It is sized as a kept face is, with the map undone on the
 //! others ([`Work::moved_beside`]): what counts is how the faces moved past each other.
 //!
+//! **A smooth joint** (row PF12122). A wall that ran smoothly into `g` has no meeting to be found
+//! from their edge: the tangent planes are one. Where `g`'s new surface stands off by `d` and bends
+//! by a radius `r` along the way out, the wall goes on straight to it over `sqrt(d (2 r + d))`: the
+//! half chord of the grown circle. With the ball end of a pin grown by 1 from 7, that is 3.87. Only a
+//! wall that stays is run on so, and only where a straight edge of it ends on the joint
+//! ([`Work::runs_into`]): that edge takes the far meeting ([`super::same_sense`]), any other the near one.
+//!
 //! **Certified shift.** Where the new surface beside an edge is a plane, cylinder, cone or
 //! sphere, its move is bounded over the whole edge in interval arithmetic (`bound`, the
 //! pin's `edge_interval_maximum` with `plane_distance` and `quadric_distance_piece`), and at
@@ -230,6 +237,47 @@ impl Work<'_, '_> {
             }
         }
         Ok(None)
+    }
+
+    /// How far past the edge on `curve`, over `run`, where `own` ran smoothly into `was`, it is to go
+    /// on to meet `new`, in `was`'s place (module docs, **A smooth joint**): 0 where the two did
+    /// not touch there, or where `new` stays or is flat.
+    fn reach_past_joint(
+        &mut self,
+        [own, was, new]: [&Surface; 3],
+        curve: &scx_curve::Curve,
+        (lo, hi): (f64, f64),
+    ) -> Result<f64, LocalError> {
+        let mut on = [own, was, new].map(|surface| On {
+            surface,
+            near: None,
+        });
+        let mut far = 0.0_f64;
+        for i in 0..=MARGIN_STATIONS {
+            let t = lo + (hi - lo) * f64::from(i) / f64::from(MARGIN_STATIONS);
+            let p = curve.point(t);
+            let along = curve.jet::<1>(t, Approach::Above).d[0];
+            let (Some((_, a)), Some((_, b))) = (
+                self.foot_normal(&mut on[0], p)?,
+                self.foot_normal(&mut on[1], p)?,
+            ) else {
+                return Ok(0.0);
+            };
+            if a.cross(b).length() > super::SQUARE {
+                return Ok(0.0);
+            }
+            let Some((q, _)) = self.foot_normal(&mut on[2], p)? else {
+                continue;
+            };
+            let bend = on[2]
+                .near
+                .and_then(|uv| new.normal_curvature(uv, SIDES, a.cross(along)));
+            if let Some(bend) = bend.filter(|b| b.along != 0.0) {
+                let off = q.distance(p);
+                far = far.max((off * (2.0 / bend.along.abs() + off)).sqrt());
+            }
+        }
+        Ok(if far.is_finite() { far } else { 0.0 })
     }
 
     /// How the kept net `n` and the surfaces of `two` meet at the vertex `p` (the pin's
@@ -451,6 +499,11 @@ impl Work<'_, '_> {
                     }
                     _ => None,
                 };
+                if self.runs_into(f, edge.ends(), g)? {
+                    let was = body.face(g).ok_or_else(|| absent(g.into()))?.surface();
+                    let r = self.reach_past_joint([&own, was, &new], curve, (lo, hi))?;
+                    found.reach = found.reach.max(r);
+                }
                 if let Some(r) = certified {
                     found.reach = found.reach.max(r);
                     if shift.is_some() {

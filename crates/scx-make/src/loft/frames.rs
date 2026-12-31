@@ -100,6 +100,7 @@ pub fn loft_end_frames(
         within: 0.0,
         piecewise: false,
         uncapped: false,
+        again: false,
         rules: how.rules,
     };
     let mut budget = cx.budget();

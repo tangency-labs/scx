@@ -18,10 +18,10 @@
 //! the arc may stand for.
 
 use scx_num::certified::Verdict;
-use scx_num::expansion::Expansion;
 use scx_num::frame::Sense;
-use scx_num::units::Length;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::tol::rounding_along;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
 
 use crate::cert::{IP, Iv, greater, not, or, orient};
 use crate::segment::Segment;
@@ -56,8 +56,151 @@ pub(crate) struct ArcG {
     uw: Iv,
     /// The radius band: every radius between the two end distances.
     pub(crate) r: Iv,
+    /// The radius as it is given, for a whole circle; else the band.
+    given: Iv,
     /// A whole circle: every direction is inside it, and `s` and `e` are its seam.
     pub(crate) full: bool,
+}
+
+/// How near two places are one: the resolution, and what the coordinates they are drawn in are known to.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Zone {
+    res: f64,
+    /// The largest coordinates, axis by axis, of the space the two stand in; zeros allow no rounding.
+    at: [f64; 3],
+    /// That space's directions of the outline's `x` and `y`.
+    axes: [Vec3; 2],
+    /// How far the axes may be turned from where they are given (rad).
+    turned: f64,
+    /// `at` and `axes` are the outline's own, not those of a body made of it.
+    drawn: bool,
+}
+
+impl Zone {
+    /// `res` itself, in every direction.
+    pub(crate) const fn sharp(res: f64) -> Self {
+        Self {
+            res,
+            at: [0.0; 3],
+            axes: [Vec3::X, Vec3::Y],
+            turned: 0.0,
+            drawn: true,
+        }
+    }
+
+    /// `self` for two segments that reach `x` and `y`, whose coordinates are rounded so far out.
+    pub(crate) const fn known_to(self, [x, y]: [f64; 2]) -> Self {
+        Self {
+            at: [x, y, 0.0],
+            ..self
+        }
+    }
+
+    /// `self` for an outline put in space along `axes`, or up to `turned` off them, in a body that reaches `at`.
+    pub(crate) const fn placed(self, axes: [Vec3; 2], turned: f64, at: [f64; 3]) -> Self {
+        Self {
+            at,
+            axes,
+            turned,
+            drawn: false,
+            ..self
+        }
+    }
+
+    /// `self` at a place of a straight side that reaches no farther than `x` and `y`: how far out the side goes on to
+    /// allows nothing here. For [`Self::known_to`] only.
+    const fn near(&self, [x, y]: [f64; 2]) -> Self {
+        let [a, b, c] = self.at;
+        Self {
+            at: [a.min(x), b.min(y), c],
+            ..*self
+        }
+    }
+
+    pub(crate) const fn res(&self) -> f64 {
+        self.res
+    }
+
+    fn is_sharp(&self) -> bool {
+        self.at == [0.0; 3]
+    }
+
+    /// The least distance at which two places parted along `n` are two: the resolution less the rounding of
+    /// their copies along `n` ([`rounding_along`]), each axis for its own share. How far out a wall runs along
+    /// itself allows it nothing. Where that rounding is no small part of the resolution, the resolution.
+    pub(crate) fn along(&self, n: IP) -> Iv {
+        self.less(n, 0.0)
+    }
+
+    /// [`Self::along`], less how far the band of a radius `r` leaves that open too: the radius of an arc is
+    /// given by its two ends, and their coordinates round it in every direction, not in their own alone. No
+    /// more of the band counts than that rounding could make.
+    fn along_radii(&self, n: IP, r: &[Iv]) -> Iv {
+        let most = self
+            .rounding(Vec3::new(1.0, 0.0, 0.0))
+            .max(self.rounding(Vec3::new(0.0, 1.0, 0.0)));
+        let open: f64 = r.iter().map(|r| (r.0.hi - r.0.lo).min(most)).sum();
+        self.less(n, open)
+    }
+
+    fn rounding(&self, n: Vec3) -> f64 {
+        let [x, y] = self.axes;
+        let off = rounding_along(x * n.x + y * n.y, self.at).mm();
+        if self.turned == 0.0 {
+            return off;
+        }
+        // Turning the direction by an angle takes no more than that share of the most any direction has.
+        let far = Vec3::new(self.at[0], self.at[1], self.at[2]);
+        off - self.turned * rounding_along(far, self.at).mm()
+    }
+
+    /// The directions of the outline in which a coordinate of its space counts for nothing: between two of them the
+    /// rounding along the direction is no less than at one of the two.
+    fn turns(&self) -> impl Iterator<Item = IP> {
+        let [x, y] = self.axes;
+        [(x.x, y.x), (x.y, y.y), (x.z, y.z)]
+            .into_iter()
+            .filter(|&(a, b)| a != 0.0 || b != 0.0)
+            .flat_map(|(a, b)| [(-b, a), (b, -a)])
+            .map(|(a, b)| IP::exact(Point2::new(a, b)))
+    }
+
+    fn less(&self, n: IP, open: f64) -> Iv {
+        if self.is_sharp() {
+            return Iv::exact(self.res);
+        }
+        let off = self.rounding(Vec3::new(n.x.0.mid(), n.y.0.mid(), 0.0)) + open;
+        if off > 0.0 && 2.0 * off <= self.res / 16.0 {
+            Iv::exact(self.res - off)
+        } else {
+            Iv::exact(self.res)
+        }
+    }
+}
+
+impl Zone {
+    /// `self` at `t` of the line `l`, beside a place that reaches `by`: a line's place there is made of its two ends,
+    /// each by its share.
+    fn along_line(&self, l: &LineG, t: Iv, by: [f64; 2]) -> Self {
+        let t = t.0.mid();
+        if self.is_sharp() || !self.drawn || !t.is_finite() {
+            return *self;
+        }
+        let t = t.clamp(0.0, 1.0);
+        let at = |a: f64, b: f64, by: f64| ((1.0 - t) * a.abs() + t * b.abs()).max(by.abs());
+        self.near([at(l.a.x, l.b.x, by[0]), at(l.a.y, l.b.y, by[1])])
+    }
+
+    /// `self` between two places.
+    pub(crate) fn between(&self, p: IP, q: Point2) -> Self {
+        if self.is_sharp() || !self.drawn {
+            return *self;
+        }
+        self.near([
+            p.x.0.mid().abs().max(q.x.abs()),
+            p.y.0.mid().abs().max(q.y.abs()),
+        ])
+    }
 }
 
 impl Shape {
@@ -92,6 +235,7 @@ impl Shape {
                 let ic = IP::exact(centre);
                 let u = IP::exact(s).sub(ic);
                 let w = IP::exact(e).sub(ic);
+                let r = u.norm2().sqrt().hull(w.norm2().sqrt());
                 Self::Arc(ArcG {
                     c: centre,
                     s,
@@ -100,7 +244,8 @@ impl Shape {
                     u,
                     w,
                     uw: u.cross(w),
-                    r: u.norm2().sqrt().hull(w.norm2().sqrt()),
+                    r,
+                    given: r,
                     full: false,
                 })
             }
@@ -119,6 +264,7 @@ impl Shape {
                     w: u,
                     uw: u.cross(u),
                     r: circle_band(radius, u),
+                    given: Iv::exact(radius),
                     full: true,
                 })
             }
@@ -183,6 +329,12 @@ impl Shape {
 }
 
 impl ArcG {
+    /// The radius to hold a distance from the circle against: under a zone that allows for rounding, a
+    /// whole circle's own radius, which its seam point says no better.
+    fn radius(&self, zone: &Zone) -> Iv {
+        if zone.is_sharp() { self.r } else { self.given }
+    }
+
     /// The direction `q` from the centre lies strictly inside the arc's angular range.
     pub(crate) fn contains_dir(&self, q: IP) -> Verdict {
         if self.full {
@@ -199,6 +351,14 @@ impl ArcG {
             _ if minor == major => minor,
             _ => Verdict::Undecided,
         }
+    }
+
+    /// The direction `q` from the centre is proved to lie past both ends of the arc: one along an end is not.
+    fn leaves_out(&self, q: IP) -> bool {
+        let a = self.u.cross(q).neg_sign() == Verdict::Yes;
+        let b = q.cross(self.w).neg_sign() == Verdict::Yes;
+        let minor = self.uw.pos() == Verdict::Yes;
+        !self.full && if minor { a || b } else { a && b }
     }
 
     /// A direction from the centre strictly inside the arc.
@@ -248,26 +408,42 @@ pub(crate) fn circle_position(
     Some(greater(Iv::exact(radius).sq(), d2))
 }
 
-/// Whether the point `p` is proved more than `res` from the segment.
-pub(crate) fn point_apart(p: IP, s: &Shape, res: Iv) -> Verdict {
-    let res2 = res.sq();
+/// Whether the point `p` is proved farther than `zone` from the segment.
+pub(crate) fn point_apart(p: IP, s: &Shape, zone: &Zone) -> Verdict {
+    let past = |q: Point2| {
+        let v = p.sub(IP::exact(q));
+        greater(v.norm2(), zone.between(p, q).along(v).sq())
+    };
     match s {
         Shape::Line(l) => {
             let m = p.sub(l.ia);
-            let ends = greater(m.norm2(), res2).and(greater(p.sub(l.ia.add(l.d)).norm2(), res2));
+            let ends = past(l.a).and(past(l.b));
             let t = m.dot(l.d);
             let outside = or(t.neg_sign(), greater(t, l.len2));
-            let perp = greater(m.cross(l.d).sq(), res2 * l.len2);
+            let here = zone.along_line(l, t.div(l.len2), [p.x.0.mid(), p.y.0.mid()]);
+            let perp = greater(m.cross(l.d).sq(), here.along(l.d.perp()).sq() * l.len2);
             ends.and(or(perp, outside))
         }
         Shape::Arc(a) => {
-            let ends = greater(p.sub(IP::exact(a.s)).norm2(), res2)
-                .and(greater(p.sub(IP::exact(a.e)).norm2(), res2));
+            let ends = past(a.s).and(past(a.e));
             let q = p.sub(a.ic);
-            ends.and(or(radial_far(q.norm2(), a.r, res), not(a.contains_dir(q))))
+            let r = a.radius(zone);
+            let far = radial_far(q.norm2(), r, zone.along_radii(q, &[r]));
+            ends.and(or(far, not(a.contains_dir(q))))
         }
-        Shape::General(g) => crate::general::point_apart(p, g, res),
+        Shape::General(g) => crate::general::point_apart(p, g, zone),
     }
+}
+
+/// As [`point_apart`], but a straight side can stand exactly one resolution
+/// from the other side. Only a point about that far off needs the exact comparison:
+/// the rounding that comparison allows is under a sixteenth of `res`.
+pub(crate) fn point_clear(p: Point2, s: &Shape, res: f64) -> bool {
+    let apart = |r: f64| point_apart(IP::exact(p), s, &Zone::sharp(r)) == Verdict::Yes;
+    let Shape::Line(l) = s else {
+        return apart(res);
+    };
+    apart(res) || (apart(0.9 * res) && crate::cert::clear_of_line(p, l.a, l.b, res))
 }
 
 /// `|sqrt(rho2) - r| > res` for every radius `r` in the band.
@@ -318,10 +494,10 @@ impl Acc<'_> {
     }
 
     /// The ends of `of` that are not shared joints, against `other`.
-    fn ends(&mut self, of: &Shape, other: &Shape, res: Iv) {
+    fn ends(&mut self, of: &Shape, other: &Shape, zone: &Zone) {
         for p in of.ends() {
             if !self.joints.contains(&p) {
-                self.apart = self.apart.and(point_apart(IP::exact(p), other, res));
+                self.apart = self.apart.and(point_apart(IP::exact(p), other, zone));
             }
         }
     }
@@ -351,11 +527,10 @@ pub(crate) fn joint_reach(r: f64, res: f64) -> f64 {
 /// joint: `rho = 4 sqrt(R res) + 4 res` for the larger radius `R` in the pair, the reach of
 /// a tangent joint's ambiguity (an arc stays within `res` of its tangent for
 /// `sqrt(2 R res)`).
-pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Contact {
+pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], zone: &Zone) -> Contact {
     if matches!(a, Shape::General(_)) || matches!(b, Shape::General(_)) {
-        return crate::general::contact(a, b, joints, res);
+        return crate::general::contact(a, b, joints, zone);
     }
-    let ires = Iv::exact(res);
     let rmax = [a, b]
         .iter()
         .map(|s| match s {
@@ -363,7 +538,7 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
             _ => 0.0,
         })
         .fold(0.0_f64, f64::max);
-    let rho = joint_reach(rmax, res);
+    let rho = joint_reach(rmax, zone.res());
     let mut acc = Acc {
         joints,
         rho2: Iv::exact(rho * rho),
@@ -373,10 +548,10 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
     match (a, b) {
         (Shape::Line(l), Shape::Line(m)) => line_line(l, m, &mut acc),
         (Shape::Line(l), Shape::Arc(c)) | (Shape::Arc(c), Shape::Line(l)) => {
-            line_arc(l, c, ires, &mut acc);
+            line_arc(l, c, zone, &mut acc);
         }
         (Shape::Arc(p), Shape::Arc(q)) => {
-            if arc_arc(p, q, ires, &mut acc) {
+            if arc_arc(p, q, zone, &mut acc) {
                 return Contact::Apart;
             }
         }
@@ -385,77 +560,9 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
     if acc.crossing {
         return Contact::Crossing;
     }
-    acc.ends(a, b, ires);
-    acc.ends(b, a, ires);
+    acc.ends(a, b, zone);
+    acc.ends(b, a, zone);
     acc.contact()
-}
-
-/// Where two straight sides of different loops are not proved more than `res` apart only because of an end
-/// of one that stands `least` or more off the other: that end, and whether it is `a`'s. The end's foot is
-/// inside the other side, each other end is proved apart, and the gap is compared exactly, as the
-/// points are given: `|(p - a) x d|^2 >= least^2 |d|^2`, `least` asked for the way square to that side.
-/// `None` for any other pair.
-pub(crate) fn corner_at<E>(
-    a: &Segment,
-    b: &Segment,
-    res: f64,
-    least: &mut impl FnMut(Vec2) -> Result<Length, E>,
-) -> Result<Option<(Point2, bool)>, E> {
-    let shapes = [Shape::new(a), Shape::new(b)];
-    let [Shape::Line(x), Shape::Line(y)] = &shapes else {
-        return Ok(None);
-    };
-    let mut acc = Acc {
-        joints: &[],
-        rho2: Iv::exact(0.0),
-        apart: Verdict::Yes,
-        crossing: false,
-    };
-    line_line(x, y, &mut acc);
-    if acc.crossing {
-        return Ok(None);
-    }
-    let ires = Iv::exact(res);
-    let [sa, sb] = &shapes;
-    let mut found = None;
-    for (p, l, other, of_a) in [
-        (x.a, y, sb, true),
-        (x.b, y, sb, true),
-        (y.a, x, sa, false),
-        (y.b, x, sa, false),
-    ] {
-        if point_apart(IP::exact(p), other, ires) == Verdict::Yes {
-            continue;
-        }
-        let at = found.is_none()
-            && foot_inside(p, l, ires)
-            && no_nearer(p, l, least((l.b - l.a).perp())?.mm());
-        if !at {
-            return Ok(None);
-        }
-        found = Some((p, of_a));
-    }
-    Ok(found)
-}
-
-/// Whether the foot of `p` on `l` is proved inside it, more than `res` from `p` off either end.
-fn foot_inside(p: Point2, l: &LineG, res: Iv) -> bool {
-    let m = IP::exact(p).sub(l.ia);
-    let t = m.dot(l.d);
-    let ends = greater(m.norm2(), res.sq())
-        .and(greater(IP::exact(p).sub(IP::exact(l.b)).norm2(), res.sq()));
-    t.pos().and(greater(l.len2, t)).and(ends) == Verdict::Yes
-}
-
-/// Whether `p` is `least` or more off the line through `l`'s ends, exactly.
-fn no_nearer(p: Point2, l: &LineG, least: f64) -> bool {
-    let d = Expansion::difference;
-    let along = [d(l.b.x, l.a.x), d(l.b.y, l.a.y)];
-    let from = [d(p.x, l.a.x), d(p.y, l.a.y)];
-    let cross = from[0].mul(&along[1]).sub(&from[1].mul(&along[0]));
-    let len2 = along[0].mul(&along[0]).add(&along[1].mul(&along[1]));
-    let least = Expansion::of(least);
-    cross.mul(&cross).sub(&len2.mul(&least.mul(&least))).sign() >= 0
 }
 
 /// Two lines meet at most once unless collinear; a proper crossing is decided exactly, and
@@ -474,7 +581,7 @@ fn in_unit(t: Iv) -> Verdict {
     t.pos().and((Iv::exact(1.0) - t).pos())
 }
 
-fn line_arc(l: &LineG, c: &ArcG, res: Iv, acc: &mut Acc<'_>) {
+fn line_arc(l: &LineG, c: &ArcG, zone: &Zone, acc: &mut Acc<'_>) {
     let m = l.ia.sub(c.ic);
     let b = m.dot(l.d);
     let cr = l.d.cross(m);
@@ -494,15 +601,30 @@ fn line_arc(l: &LineG, c: &ArcG, res: Iv, acc: &mut Acc<'_>) {
     let t = (-b).div(l.len2);
     let f = l.ia.add(l.d.scale(t));
     let inside = in_unit(t).and(c.contains_dir(f.sub(c.ic)));
-    let out = greater(cr2, l.len2 * (c.r + res).sq());
-    let inner = c.r - res;
+    let r = c.radius(zone);
+    // the arc's own numbers count wherever on it the line comes near
+    let b = Shape::Arc(*c).bbox(0.0);
+    let by = [b[0].abs().max(b[1].abs()), b[2].abs().max(b[3].abs())];
+    let res = zone.along_line(l, t, by).along_radii(l.d.perp(), &[r]);
+    let out = greater(cr2, l.len2 * (r + res).sq());
+    let inner = r - res;
     let within = inner.pos().and(greater(l.len2 * inner.sq(), cr2));
     acc.event(inside, or(out, within), f, false);
 }
 
+/// The directions among which two arcs about one centre are parted along the one whose coordinates are known
+/// best: the axes ([`Zone::turns`]) and the ends of both that neither is proved to leave out. Between two of them
+/// the rounding along the direction is no less than at one of the two.
+fn shared_dirs(p: &ArcG, q: &ArcG, zone: &Zone) -> impl Iterator<Item = IP> {
+    let (p, q) = (*p, *q);
+    zone.turns()
+        .chain([p.u, p.w, q.u, q.w])
+        .filter(move |&n| !p.leaves_out(n) && !q.leaves_out(n))
+}
+
 /// The events of two arcs; `true` when they are proved apart outright (concentric, radii
 /// more than the resolution apart).
-fn arc_arc(p: &ArcG, q: &ArcG, res: Iv, acc: &mut Acc<'_>) -> bool {
+fn arc_arc(p: &ArcG, q: &ArcG, zone: &Zone, acc: &mut Acc<'_>) -> bool {
     let v = IP::exact(q.c).sub(p.ic);
     let d2 = v.norm2();
     let d = d2.sqrt();
@@ -511,10 +633,26 @@ fn arc_arc(p: &ArcG, q: &ArcG, res: Iv, acc: &mut Acc<'_>) -> bool {
     // two circles below is undecided everywhere). Moving `q` onto `p`'s centre moves each
     // of its points by `d`, so the concentric test holds at the band `res + d`; equal
     // centres are `d = 0`.
-    if p.c == q.c || greater(res.sq(), d2) == Verdict::Yes {
-        let band = res + Iv::exact(d.hi());
-        let dr = p.r - q.r;
-        let far = or(greater(dr, band), greater(-dr, band));
+    // Least along the line of centres; elsewhere the radii alone part them.
+    let radii = [p.radius(zone), q.radius(zone)];
+    if p.c == q.c || greater(Iv::exact(zone.res()).sq(), d2) == Verdict::Yes {
+        let dr = radii[0] - radii[1];
+        let past = |band: Iv| or(greater(dr, band), greater(-dr, band));
+        let apart = |zone: Iv| past(zone + Iv::exact(d.hi()));
+        let far = if zone.is_sharp() {
+            apart(Iv::exact(zone.res()))
+        } else {
+            // perf: the directions both have, only for a pair found touching.
+            let least = shared_dirs(p, q, zone).map(|n| zone.along_radii(n, &radii).hi());
+            // none: only their ends come near, and those are asked for themselves
+            let least = least.reduce(f64::max).unwrap_or_else(|| zone.res());
+            let least = past(Iv::exact(least));
+            if p.c == q.c {
+                least
+            } else {
+                least.and(apart(zone.along_radii(v, &radii)))
+            }
+        };
         if far == Verdict::Yes {
             return true;
         }
@@ -543,11 +681,13 @@ fn arc_arc(p: &ArcG, q: &ArcG, res: Iv, acc: &mut Acc<'_>) -> bool {
         }
     }
     // The critical pairs on the line of centres.
+    let res = zone.along_radii(v, &radii);
+    let (w1, w2) = (radii[0], radii[1]);
     for s1 in [1.0, -1.0] {
         for s2 in [1.0, -1.0] {
             let (k1, k2) = (Iv::exact(s1), Iv::exact(s2));
             let inside = p.contains_dir(v.scale(k1)).and(q.contains_dir(v.scale(k2)));
-            let gap = d + k2 * r2 - k1 * r1;
+            let gap = d + k2 * w2 - k1 * w1;
             let far = or(greater(gap, res), greater(-gap, res));
             let at = p.ic.add(v.scale((k1 * r1).div(d)));
             acc.event(inside, far, at, false);

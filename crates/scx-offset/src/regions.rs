@@ -72,7 +72,7 @@ use scx_surface::{Plane, Surface};
 
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::{Join, Offset, plane_loops_reading};
-use crate::shell::{Outer, Shelled, solid_boolean as boolean};
+use crate::shell::{Outer, Shelled, no_new_contact, solid_boolean as boolean};
 
 mod leaned;
 pub(crate) use leaned::corner_used_up;
@@ -344,7 +344,13 @@ pub(crate) fn by_regions(
     let Some(cut) = cut else {
         return Ok(None);
     };
-    let done = boolean(outer.body, &cut, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;
+    let done = scx_boolean::boolean(outer.body, &cut, BooleanOp::Subtract, cx)
+        .map_err(OffsetError::Boolean)?;
+    let looked = cx.own_budget(|look, cx| {
+        no_new_contact(outer.body, &done, true, look, cx.stop)?;
+        Ok::<_, OffsetError>(look.used())
+    })?;
+    report.extend(Report::empty(looked));
     Ok(Some(Done::new(
         done.body,
         done.changes,

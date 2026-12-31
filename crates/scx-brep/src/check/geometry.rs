@@ -27,13 +27,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_curve::Curve2;
-use scx_num::cert::Recorded;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::tol::least_apart_along;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -48,7 +49,7 @@ use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeo
 use crate::tables::Tables;
 
 /// Segments per edge and per use: `SEGMENTS + 1` samples, the ends exact.
-const SEGMENTS: usize = 8;
+pub(crate) const SEGMENTS: usize = 8;
 
 /// Consecutive samples this fraction of a period apart in a closed direction are a jump
 /// (the pin's Edgeuse 7 threshold, on its control points).
@@ -88,7 +89,7 @@ pub fn least_pole_reach(res: Resolution) -> f64 {
 }
 
 /// `SEGMENTS + 1` parameters evenly across `over`, its ends exact.
-fn params(over: Extent1d) -> [f64; SEGMENTS + 1] {
+pub(crate) fn params(over: Extent1d) -> [f64; SEGMENTS + 1] {
     let (lo, hi) = (over.min(), over.max());
     let mut ts = [0.0; SEGMENTS + 1];
     for (k, t) in ts.iter_mut().enumerate() {
@@ -288,7 +289,11 @@ pub(super) fn check(
     edges: Sel<'_, EdgeId>,
     faces: Sel<'_, FaceId>,
 ) -> Result<(), GeometryCause> {
-    each(&t.edges, edges, |id, edge| edge_check(t, res, id, edge))?;
+    // perf: a pass over the vertices, once a check, and only where an edge is about the resolution long.
+    let at = OnceCell::new();
+    each(&t.edges, edges, |id, edge| {
+        edge_check(t, res, id, edge, &at)
+    })?;
     each(&t.faces, faces, |id, face| face_check(t, res, id, face))
 }
 
@@ -354,31 +359,138 @@ fn polygon_length(points: &[Point3; SEGMENTS + 1]) -> f64 {
         .sum()
 }
 
+/// The length under which an edge is none: its `reach` where it records an accuracy past the resolution,
+/// else the resolution less the rounding of its two ends along `chord`, from one to the other
+/// ([`least_apart_along`]). An edge exactly the resolution long is one (Brett's D190, row PF10945). `at` is
+/// the body's largest coordinate on each axis ([`farthest`]). Where the edge has no chord to speak of, a
+/// closed one's, the worst direction is read; where the rounding hides the limit, the whole resolution.
+///
+/// `known` is what the edge's two vertices record of their own rounding, together ([`ends_rounding`]): a
+/// body cut from a larger one says so there, where its own size no longer does.
+#[must_use]
+pub fn shortest_edge(res: Resolution, reach: f64, chord: Vec3, at: [f64; 3], known: f64) -> f64 {
+    let zone = res.zone().mm();
+    if reach > zone {
+        return reach;
+    }
+    let along = if chord.length() > 0.5 * zone {
+        chord
+    } else {
+        Vec3::new(at[0], at[1], at[2])
+    };
+    least_apart_along(res, along, at)
+        .map_or(zone, Length::mm)
+        .min(zone - known)
+}
+
+/// The rounding the vertices at an edge's two ends record of themselves, together, in mm: what
+/// a map of a draft writes ([`Draft::transform`](crate::Draft::transform)). Any other record counts nothing: one
+/// past a 32nd of the resolution is no rounding (the same bar as [`least_apart_along`]'s for both), and
+/// one a file states is its writer's word.
+#[must_use]
+pub fn ends_rounding(ends: [Option<&Recorded>; 2], res: Resolution) -> f64 {
+    let most = res.zone().mm() / 32.0;
+    ends.into_iter()
+        .flatten()
+        .filter(|r| r.basis == Basis::Measured)
+        .map(|r| r.acc.length().mm())
+        .filter(|&a| a <= most)
+        .sum()
+}
+
+/// [`ends_rounding`] of `edge` in `t`.
+fn rounding_at(t: &Tables, edge: &EdgeGeom, res: Resolution) -> f64 {
+    let of = |v| t.vertices.get(v)?.accuracy.as_deref();
+    ends_rounding(edge.ends.map(of), res)
+}
+
+/// The largest coordinate of `points` on each axis.
+pub fn farthest(points: impl IntoIterator<Item = Point3>) -> [f64; 3] {
+    points.into_iter().fold([0.0; 3], |[x, y, z], p| {
+        [x.max(p.x.abs()), y.max(p.y.abs()), z.max(p.z.abs())]
+    })
+}
+
+/// [`farthest`] of the vertices of `t`.
+pub(crate) fn farthest_vertex(t: &Tables) -> [f64; 3] {
+    farthest(t.vertices.iter().map(|(_, v)| v.point))
+}
+
+/// [`shortest_edge`] of the edge through `points`.
+fn short_of(
+    points: &[Point3; SEGMENTS + 1],
+    reach: f64,
+    res: Resolution,
+    at: [f64; 3],
+    known: f64,
+) -> f64 {
+    shortest_edge(res, reach, points[SEGMENTS] - points[0], at, known)
+}
+
+/// Whether an edge `length` long is too short for the bar `allowed` ([`short_of`]), or its length no number.
+fn is_short(length: f64, allowed: f64) -> bool {
+    length.is_nan() || length < allowed
+}
+
 /// `Some(length)` when an edge along `curve` over `interval` recording no accuracy of its own
 /// would be refused by the check as too short at `res` (the pin's Edge 7): its sampled length
-/// is no more than the zone, or not a number. A constructor asks this before it makes such an
-/// edge, so it refuses the input rather than failing to finish.
+/// is under the zone by more than its rounding, or not a number. A constructor asks this before it makes
+/// such an edge, so it refuses the input rather than failing to finish.
 #[must_use]
 pub fn edge_too_short(
     curve: &scx_curve::Curve,
     interval: Extent1d,
     res: Resolution,
 ) -> Option<Length> {
-    shorter(curve, interval, reach(None, res))
+    let ends = [curve.point(interval.min()), curve.point(interval.max())];
+    shorter(curve, interval, reach(None, res), res, farthest(ends), 0.0)
 }
 
-/// The sampled length of `curve` over `interval` where it is no more than `allowed`, or not a number.
-fn shorter(curve: &scx_curve::Curve, interval: Extent1d, allowed: f64) -> Option<Length> {
-    let length = polygon_length(&params(interval).map(|s| curve.point(s)));
-    (length.is_nan() || length <= allowed).then(|| Length::from_mm(length))
+/// Whether an edge along `curve` over `interval` is no longer than `limit`, by the check's own measure of its
+/// length: for an operation that reads two places as one up to a limit of its own. False for a length that is
+/// no number.
+#[must_use]
+pub fn edge_within(curve: &scx_curve::Curve, interval: Extent1d, limit: Length) -> bool {
+    // The chord alone tells all but a short or a closed edge.
+    let chord = curve
+        .point(interval.min())
+        .distance(curve.point(interval.max()));
+    chord <= limit.mm() && polygon_length(&params(interval).map(|s| curve.point(s))) <= limit.mm()
+}
+
+/// The sampled length of `curve` over `interval` where an edge of it reaching `reach` is too short, or not
+/// a number.
+fn shorter(
+    curve: &scx_curve::Curve,
+    interval: Extent1d,
+    reach: f64,
+    res: Resolution,
+    at: [f64; 3],
+    known: f64,
+) -> Option<Length> {
+    let points = params(interval).map(|s| curve.point(s));
+    let length = polygon_length(&points);
+    is_short(length, short_of(&points, reach, res, at, known)).then(|| Length::from_mm(length))
 }
 
 /// [`edge_too_short`] for an edge as it stands, its recorded accuracy counted, as [`edge_check`] refuses it.
-pub(crate) fn edge_short(edge: &EdgeGeom, res: Resolution) -> Option<Length> {
+pub(crate) fn edge_short(
+    t: &Tables,
+    edge: &EdgeGeom,
+    res: Resolution,
+    at: [f64; 3],
+) -> Option<Length> {
     let EdgeShape::Curve { curve, interval } = &edge.shape else {
         return None;
     };
-    shorter(curve, *interval, reach(edge.accuracy.as_ref(), res))
+    shorter(
+        curve,
+        *interval,
+        reach(edge.accuracy.as_ref(), res),
+        res,
+        at,
+        rounding_at(t, edge, res),
+    )
 }
 
 fn edge_check(
@@ -386,6 +498,7 @@ fn edge_check(
     res: Resolution,
     id: EdgeId,
     edge: &EdgeGeom,
+    at: &OnceCell<[f64; 3]>,
 ) -> Result<(), GeometryCause> {
     let EdgeShape::Curve { curve, interval } = &edge.shape else {
         return Ok(());
@@ -395,11 +508,16 @@ fn edge_check(
     curve.eval_many(&params(*interval), &mut points);
     check_ends(t, res, id, edge, [points[0], points[SEGMENTS]])?;
     let length = polygon_length(&points);
-    if length.is_nan() || length <= re {
+    if length > re {
+        return Ok(());
+    }
+    let at = at.get_or_init(|| farthest_vertex(t));
+    let allowed = short_of(&points, re, res, *at, rounding_at(t, edge, res));
+    if is_short(length, allowed) {
         return Err(GeometryCause::EdgeTooShort {
             edge: id,
             length: Length::from_mm(length),
-            allowed: Length::from_mm(re),
+            allowed: Length::from_mm(allowed),
         });
     }
     Ok(())

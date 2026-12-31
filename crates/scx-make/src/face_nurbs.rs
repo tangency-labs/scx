@@ -213,6 +213,7 @@ fn loops(bound: &Bound, doc: Document) -> Result<Loops, MakeError> {
         Bound::Box(b) => box_loops(b)?,
         Bound::Region(r) => {
             check(core::slice::from_ref(r), doc.resolution())?;
+            r.stands_unrounded()?;
             let mut loops: Loops = Vec::new();
             for (l, turned, in_loop) in loops_of(r) {
                 let n = l.segments().len();

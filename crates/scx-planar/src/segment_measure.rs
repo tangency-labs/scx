@@ -20,7 +20,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use crate::Segment;
 use crate::cert::{IP, Iv};
 use crate::ellipse_arc::EllipseArc2;
-use crate::region::{Loop, Place, Region};
+use crate::region::{Loop, Place, Polycurve, Region};
 
 /// The most pieces [`Segment::length`] halves a curve into (sheet metal's `MAX_LENGTH_PIECES`).
 const MAX_LENGTH_PIECES: usize = 1 << 12;
@@ -677,6 +677,57 @@ fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
     out
 }
 
+/// The signed area and first moment about `o` of `segments` ([`Segment::sector_moment`] summed).
+fn moment_of(segments: &[Segment], o: Point2) -> Option<(f64, Vec2)> {
+    let mut area = 0.0;
+    let mut m = Vec2::ZERO;
+    for s in segments {
+        let (a, v) = s.sector_moment(o)?;
+        area += a;
+        m += v;
+    }
+    Some((area, m))
+}
+
+/// The centroid of the area `segments` enclose; `None` for none.
+fn centroid_of(segments: &[Segment]) -> Option<Point2> {
+    let o = segments.first()?.start();
+    let (area, m) = moment_of(segments, o)?;
+    let c = o + m * (1.0 / area);
+    (area != 0.0 && c.is_finite()).then_some(c)
+}
+
+impl Polycurve {
+    /// The centroid of the area it encloses, as [`Loop::centroid`], and an allowance for its
+    /// rounding (mm); for an open one, of the area between it and the chord back from its end to
+    /// its start ([`Polycurve::signed_area`]). `None` for one that encloses no area.
+    ///
+    /// The allowance grows with the number of terms: with `reach` the chain's length, no point of
+    /// it is farther from its first, so no term of the area is more than `reach` squared and none
+    /// of the moment more than `reach` cubed, and each is let be off by 256 units of rounding of
+    /// that, a curve's by that for each pair of its control points. It is an estimate made to be
+    /// too large, not a proof.
+    #[must_use]
+    pub fn centroid_within(&self) -> Option<(Point2, f64)> {
+        let o = self.segments().first()?.start();
+        let c = centroid_of(self.segments())?;
+        let (area, _) = moment_of(self.segments(), o)?;
+        let reach: f64 = self.segments().iter().map(Segment::length_bound).sum();
+        let terms: f64 = (self.segments().iter())
+            .map(|s| match s {
+                Segment::Cubic { .. } => 16.0,
+                #[allow(clippy::cast_precision_loss, reason = "a count of control points")]
+                Segment::Bezier(b) => (b.controls().len() as f64) * (b.controls().len() as f64),
+                _ => 1.0,
+            })
+            .sum();
+        let off = gamma(256) * terms * reach * reach;
+        let left = area.abs() - off;
+        let by = off * (reach + (c - o).length()) / left;
+        Some((c, if left > 0.0 { by } else { f64::INFINITY }))
+    }
+}
+
 impl Loop {
     /// The loop as points within `tol` ([`Segment::polyline`]): each segment's points but its
     /// last, which the next segment starts on (SolidCraft's `Loop2Geom::polyline`). `None`
@@ -694,14 +745,7 @@ impl Loop {
 
     /// Its signed area and first moment about `o` ([`Segment::sector_moment`] summed).
     fn moment(&self, o: Point2) -> Option<(f64, Vec2)> {
-        let mut area = 0.0;
-        let mut m = Vec2::ZERO;
-        for s in self.segments() {
-            let (a, v) = s.sector_moment(o)?;
-            area += a;
-            m += v;
-        }
-        Some((area, m))
+        moment_of(self.segments(), o)
     }
 
     /// The centroid of the area it encloses, from the exact area moments of its segments
@@ -709,10 +753,7 @@ impl Loop {
     /// encloses no area.
     #[must_use]
     pub fn centroid(&self) -> Option<Point2> {
-        let o = self.segments().first()?.start();
-        let (area, m) = self.moment(o)?;
-        let c = o + m * (1.0 / area);
-        (area != 0.0 && c.is_finite()).then_some(c)
+        centroid_of(self.segments())
     }
 }
 

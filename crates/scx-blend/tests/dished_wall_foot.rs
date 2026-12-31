@@ -265,6 +265,207 @@ fn a_blend_past_a_dished_top_stays_under_it() {
     }
 }
 
+/// A plate 20 x 20 x 2 with a wall 2 thick on it whose top dips in an arc from 12 at both ends to
+/// `low` in the middle (scx issue 1189), and the wall's height over the plate by `y`.
+fn dipped(low: f64) -> (Brep, impl Fn(f64) -> f64) {
+    let rise = 12.0 - low;
+    let radius = (100.0 + rise * rise) / (2.0 * rise);
+    let mid = low + radius;
+    let half = fmath::asin(10.0 / radius);
+    let bow = arc(
+        [10.0, mid],
+        radius,
+        half - core::f64::consts::FRAC_PI_2,
+        -2.0 * half,
+    );
+    let (right, left) = (bow.start(), bow.end());
+    let feet = [p2(0.0, 0.0), p2(20.0, 0.0)];
+    let part = union(
+        &extrude_in(
+            &frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            vec![
+                Segment::line(feet[0], feet[1]),
+                Segment::line(feet[1], right),
+                bow,
+                Segment::line(left, feet[0]),
+            ],
+            vec![],
+            0.0,
+            2.0,
+        ),
+        &block([0.0; 3], [20.0, 20.0, 2.0]),
+    );
+    (part, move |y: f64| {
+        mid - (radius * radius - (y - 10.0) * (y - 10.0)).sqrt() - 2.0
+    })
+}
+
+/// A blend at the foot of a [`dipped`] wall asked with proofs and sampled: the two agree with each other
+/// and with the sum over sections, where the rail leaves over the top for part of its way too.
+#[test]
+fn a_blend_past_a_dipped_top_builds_sampled_as_proved() {
+    use crate::sc::b5::{blend, blend_sampled, chamfer_ask, full_clean_sampled, round_ask};
+    let mut bad = Vec::new();
+    for low in [10.0, 11.0, 8.0] {
+        let (b, height) = dipped(low);
+        let at = [edge_at(&b, [2.0, 10.0, 2.0])];
+        for size in [5.9, 7.9, 8.1, 8.5, 9.0, 9.5, 9.9, 10.5, 11.0, 17.9] {
+            for cut in [Cut::Chamfer(size), Cut::Round(size)] {
+                let ask = match cut {
+                    Cut::Chamfer(c) => chamfer_ask(at.to_vec(), c),
+                    Cut::Round(r) => round_ask(at.to_vec(), r),
+                };
+                let want = across(0.0, 20.0, |y| cut.under(height(y)));
+                for (mode, made) in [
+                    ("proved", blend(&b, std::slice::from_ref(&ask))),
+                    ("sampled", blend_sampled(&b, std::slice::from_ref(&ask))),
+                ] {
+                    let what = format!("low {low}, {cut:?}, {mode}");
+                    match made {
+                        Ok(made) => {
+                            let added = vol(&made) - vol(&b);
+                            if (added - want).abs() > 1e-6 * want {
+                                bad.push(format!("{what}: {added}, want {want}"));
+                            } else {
+                                full_clean_sampled(&made, &what);
+                                sound(&what, &made);
+                            }
+                        }
+                        Err(e) => bad.push(format!("{what}: {e}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The plate is 18 wide beside the wall: a blend wider than that has no foot on it, and is refused by
+/// name under a [`dipped`] top too, asked with proofs and sampled.
+#[test]
+fn a_blend_wider_than_its_plate_is_refused_past_a_dipped_top() {
+    use crate::sc::b5::{blend, blend_sampled, chamfer_ask, round_ask};
+    let mut built = Vec::new();
+    for low in [10.0, 11.0, 8.0] {
+        let (b, _) = dipped(low);
+        let at = [edge_at(&b, [2.0, 10.0, 2.0])];
+        for size in [18.1, 19.0, 25.0] {
+            for ask in [chamfer_ask(at.to_vec(), size), round_ask(at.to_vec(), size)] {
+                for (mode, made) in [
+                    ("proved", blend(&b, std::slice::from_ref(&ask))),
+                    ("sampled", blend_sampled(&b, std::slice::from_ref(&ask))),
+                ] {
+                    match made {
+                        Ok(m) => built.push(format!(
+                            "low {low}, {:?}, {mode}: {}",
+                            ask.size,
+                            vol(&m) - vol(&b)
+                        )),
+                        Err(e) => assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused, "{e}"),
+                    }
+                }
+            }
+        }
+    }
+    assert!(built.is_empty(), "{built:#?}");
+}
+
+/// Blends of one or more feet, each asked at its size, with proofs and sampled: each builds sound and
+/// adds `want`.
+fn both_ways(what: &str, b: &Brep, asks: &[scx_blend::BlendAsk], want: f64) {
+    use crate::sc::b5::{blend, blend_sampled, full_clean_sampled};
+    for (mode, made) in [
+        ("proved", blend(b, asks)),
+        ("sampled", blend_sampled(b, asks)),
+    ] {
+        let what = format!("{what}, {mode}");
+        let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let added = vol(&made) - vol(b);
+        assert!(
+            (added - want).abs() < 1e-5 * want,
+            "{what}: {added}, want {want}"
+        );
+        full_clean_sampled(&made, &what);
+        sound(&what, &made);
+    }
+}
+
+/// A hole through the wall beside or under the dip runs on through the blend, as it does through a
+/// blend below a straight top.
+#[test]
+fn a_hole_in_a_dipped_wall_stays_open_through_the_blend() {
+    use crate::sc::b5::chamfer_ask;
+    let (whole, height) = dipped(10.0);
+    for y in [16.0, 10.0] {
+        let b = cut(&whole, &cylinder([-1.0, y, 5.0], [1.0, 0.0, 0.0], 1.5, 4.0));
+        let at = vec![edge_at(&b, [2.0, 10.0, 2.0])];
+        for c in [7.0, 9.0] {
+            // the hole's middle is 3 over the plate, where the chamfer is c - 3 deep
+            let hole = core::f64::consts::PI * 2.25 * (c - 3.0);
+            let want = across(0.0, 20.0, |y| Cut::Chamfer(c).under(height(y))) - hole;
+            let what = format!("hole at {y}, chamfer {c}");
+            both_ways(&what, &b, &[chamfer_ask(at.clone(), c)], want);
+        }
+    }
+}
+
+/// Two walls on one plate, 46 apart, in one call: one dips to 8 over the plate, the other is `top`
+/// high all along. Each foot is blended as it would be alone, in either order: the round past the
+/// straight top keeps that top's edge, its ball touching it.
+#[test]
+fn a_dipped_wall_and_a_low_one_blend_in_one_call() {
+    use crate::sc::b5::round_ask;
+    let (dip, height) = dipped(10.0);
+    let b = union(
+        &union(&dip, &block([0.0; 3], [50.0, 20.0, 2.0])),
+        &block([48.0, 0.0, 0.0], [2.0, 20.0, 9.0]),
+    );
+    let r = 9.0;
+    // under the ball that touches the floor and the edge 7 over it
+    let c = (r * r - 4.0_f64).sqrt();
+    let low = r * c - 0.5 * (c * 2.0 + r * r * fmath::asin(c / r));
+    let want = across(0.0, 20.0, |y| Cut::Round(r).under(height(y))) + 20.0 * low;
+    let mut asks =
+        [[2.0, 10.0, 2.0], [48.0, 10.0, 2.0]].map(|p| round_ask(vec![edge_at(&b, p)], r));
+    both_ways("dip first", &b, &asks, want);
+    asks.reverse();
+    both_ways("dip last", &b, &asks, want);
+}
+
+/// A notch in the top beside the dip is no dip: a blend past both is refused, naming a size that builds.
+/// So is one past the dip alone that the trim does not take, here for a second foot in the same call.
+#[test]
+fn a_blend_past_a_dipped_top_that_is_not_built_names_a_size_that_is() {
+    use crate::sc::b5::{blend_sampled, chamfer_ask};
+    let (whole, _) = dipped(10.0);
+    let notched = cut(&whole, &block([-1.0, 14.0, 8.0], [4.0, 3.0, 6.0]));
+    let walled = union(&whole, &block([18.0, 0.0, 0.0], [2.0, 20.0, 14.0]));
+    let near = [2.0, 5.0, 2.0];
+    for (what, b, at) in [
+        ("notch", &notched, vec![(near, 1.0)]),
+        (
+            "second foot",
+            &walled,
+            vec![(near, 1.0), ([18.0, 5.0, 2.0], 0.3)],
+        ),
+    ] {
+        let asks = |c: f64| -> Vec<_> {
+            at.iter()
+                .map(|&(p, k)| chamfer_ask(vec![edge_at(b, p)], k * c))
+                .collect()
+        };
+        match blend_sampled(b, &asks(9.0)) {
+            Err(InsertError::TooLarge { fits, .. }) => {
+                let made =
+                    blend_sampled(b, &asks(fits)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                sound(what, &made);
+                assert!(fits > 5.9, "{what}: {fits}");
+            }
+            other => panic!("{what}: {:?}", other.map(|b| vol(&b))),
+        }
+    }
+}
+
 /// solidcore's part with the plate and the wall changed over: the plate's end is dished and a
 /// hair wider than the wall, so the rail on the wall is the one that meets both side planes at
 /// one place.

@@ -211,7 +211,7 @@ fn move_one_use_then_widen_the_shared_bore(edition: Ap242Edition) {
     check_edits(edition, &[edition]);
 }
 
-fn check_edits(edition: Ap242Edition, targets: &[Ap242Edition]) {
+fn edited_plate(edition: Ap242Edition) -> (ProductTree, Brep) {
     let original = 3000.0 - 80.0 * PI;
     let text = input(edition, |_| Pmi::default());
     let ex = parse(&text).unwrap().exchange;
@@ -240,7 +240,12 @@ fn check_edits(edition: Ap242Edition, targets: &[Ap242Edition]) {
     let wider = run(|cx| move_faces(&body, &[wall], Motion::Offset(mm(-0.05)), cx)).unwrap();
     let found = run(|cx| scx_check::check(&wider.body, cx, scx_check::Scope::Full)).unwrap();
     assert!(found.is_clean(), "{found:?}");
-    let (pair, root) = parts(&tree, &wider.body);
+    (tree, wider.body)
+}
+
+fn check_edits(edition: Ap242Edition, targets: &[Ap242Edition]) {
+    let (tree, body) = edited_plate(edition);
+    let (pair, root) = parts(&tree, &body);
     // Write each target from the edited source, never from a previous export.
     for &target in targets {
         eprintln!("AP242 E{} to E{}", edition.number(), target.number());
@@ -281,6 +286,39 @@ fn move_one_use_then_widen_the_shared_bore_in_e3() {
 #[test]
 fn move_one_use_then_widen_the_shared_bore_in_e4() {
     move_one_use_then_widen_the_shared_bore(Ap242Edition::Fourth);
+}
+
+/// Only the first write starts from the edit. The next nine use the preceding read.
+/// `checked_plate` requires exact placements and sharing. Bore centre coordinates and
+/// diameters allow 1e-12 relative error, volume 1e-9, always from the original values.
+#[test]
+fn the_edited_plate_stays_shared_through_ten_e3_cycles() {
+    let edition = Ap242Edition::Third;
+    let expected = [("A", 20.0, 8.1), ("B", 85.0, 8.1)];
+    let volume = 3000.0 - 82.0125 * PI;
+    let (mut tree, mut body) = edited_plate(edition);
+    let mut entities_at_two = None;
+    for cycle in 1..=10 {
+        let _context = ShowOnFailure(format!("AP242 E3 cycle {cycle}"));
+        let text = {
+            let (pair, root) = parts(&tree, &body);
+            save(&pair, root, edition)
+        };
+        let (ex, imp) = read_back(&text);
+        let entities = ex.len();
+        (tree, body, _) = checked_plate((ex, imp), edition, expected, volume);
+
+        // Cycle two is the first export of a reread plate. Count every DATA instance.
+        match cycle {
+            2 => entities_at_two = Some(entities),
+            10 => assert_eq!(
+                entities,
+                entities_at_two.unwrap(),
+                "entity count vs cycle 2"
+            ),
+            _ => {}
+        }
+    }
 }
 
 /// The same three datum features in both files. Only the bore's position frame changes.
@@ -443,10 +481,10 @@ fn the_bores_datum_precedence_is_independent_of_record_order_and_numbers_in_e3()
 
 const RED: [f64; 3] = [1.0, 0.0, 0.0];
 
-/// Print just the file that led to the first failed comparison.
-struct StepInput(String);
+/// Print only the file or cycle that led to the first failed comparison.
+struct ShowOnFailure(String);
 
-impl Drop for StepInput {
+impl Drop for ShowOnFailure {
     fn drop(&mut self) {
         if std::thread::panicking() {
             eprintln!("{}", self.0);
@@ -501,7 +539,7 @@ fn move_painted_b(order: [&str; 3]) -> String {
     let mut text = with_position(order);
     for edit in [Edit::Paint, Edit::Move] {
         eprintln!("E3 {order:?}, B at 80 mm, {edit:?}");
-        let input = StepInput(text);
+        let input = ShowOnFailure(text);
         let file = read_back(&input.0);
         let colour = match edit {
             Edit::Paint => Colour::opaque(RED).unwrap(),
@@ -535,7 +573,7 @@ fn moving_b_keeps_only_its_bore_red_and_preserves_datum_order_in_e3() {
     for order in [["A", "B", "C"], ["A", "C", "B"]] {
         let check = |case: &str, text: String| {
             eprintln!("E3 {order:?}, A at 20 mm, B at 85 mm, {case}");
-            let input = StepInput(text);
+            let input = ShowOnFailure(text);
             let file = read_back(&input.0);
             bore_colour(&file.1);
             check_position(file, 85.0, order);

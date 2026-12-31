@@ -56,6 +56,9 @@
 //! and the end is not trimmed over it.
 
 mod given_up;
+mod used_up;
+
+pub(crate) use used_up::used_up;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Vertex, VertexId};
 use scx_curve::{Curve, CurveError, Inversion, Line};
@@ -853,7 +856,7 @@ mod tests {
             standoff: None,
             corner: None,
         };
-        let ask = |surface: &Surface, units: u64| {
+        let ask = |curve: &Curve, surface: &Surface, units: u64| {
             let mut at = At {
                 body: &body,
                 edge: body.edges().next().unwrap().id(),
@@ -870,23 +873,34 @@ mod tests {
                 res: Resolution::default(),
             };
             let mut budget = Budget::new(units);
-            let got = at.meets(&line, &over, false, &mut budget, &Stop::new());
+            let got = at.meets(curve, &over, false, &mut budget, &Stop::new());
             (got, at.undecided, budget.used())
         };
-        let (met, undecided, units) = ask(&round, 1 << 30);
+        let (met, undecided, units) = ask(&line, &round, 1 << 30);
         assert!(met.unwrap() && !undecided && units < WORK, "{units}");
         for short in 0..units {
-            let (got, undecided, _) = ask(&round, short);
+            let (got, undecided, _) = ask(&line, &round, short);
             assert!(
                 matches!(got, Err(InsertError::Exhausted(_))) && !undecided,
                 "{short} of {units}: {got:?}"
             );
         }
-        // on the net the fine search takes more than a pair has: the touch stands, noted, but for a
-        // caller with less
-        let (met, undecided, units) = ask(&net, 1 << 30);
+        // The net can now finish the fine search within a pair's share.
+        // In either case the caller must hear about a shorter budget.
+        let (met, undecided, units) = ask(&line, &net, 1 << 30);
+        assert!(met.unwrap());
+        assert_eq!(undecided, units >= WORK);
+        let (got, undecided, _) = ask(&line, &net, units.min(WORK) - 1);
+        assert!(matches!(got, Err(InsertError::Exhausted(_))) && !undecided);
+
+        // A shallower graze needs more subdivision to separate the two roots.
+        // Retain a real touch that uses up the pair's share even on a faster net.
+        let shallow = Line::new(Point3::new(3.0 - 1e-10, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
+            .unwrap()
+            .into();
+        let (met, undecided, units) = ask(&shallow, &net, 1 << 30);
         assert!(met.unwrap() && undecided && units >= WORK, "{units}");
-        let (got, undecided, _) = ask(&net, WORK - 1);
+        let (got, undecided, _) = ask(&shallow, &net, WORK - 1);
         assert!(matches!(got, Err(InsertError::Exhausted(_))) && !undecided);
     }
 }

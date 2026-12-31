@@ -718,7 +718,7 @@ fn a_cage_creased_twice_at_one_place_is_refused() {
     refused(&vertex, looks);
 }
 
-/// t2's repro (zzFW): a block whose top is a NURBS surface that dips to (0, 0, 1) over the face
+/// A block whose top is a NURBS surface that dips to (0, 0, 1) over the face
 /// and runs on, outside it, down near the origin. From the origin the top's distance is a
 /// boundary point's, 7.2, an upper bound only (its true distance is 1); the bottom's 3 is exact
 /// for the bottom alone, not for the body. A panel at the origin, every point within 1.003 of

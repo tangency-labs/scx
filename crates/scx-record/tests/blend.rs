@@ -38,8 +38,8 @@ use scx_record::{
 };
 use scx_surface::blend::{
     ArcLengthMap, Blend, BlendNet, ExactRound, Fullness, LAW_RUN_ON, Law, LawRound, LeadIn,
-    Measure, NetError, NetFit, NetParts, PartsCause, Rho, RolledOff, SeamVertex, Section, Side,
-    Size, SmoothOrder, SpanClaim, SpanProof, StationCache, Support, Undecided,
+    Measure, NetError, NetFit, NetParts, PartsCause, Rho, RolledOff, SavedFullness, SeamVertex,
+    Section, Side, Size, SmoothOrder, SpanClaim, SpanProof, StationCache, Support, Undecided,
 };
 use scx_surface::{
     BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, StandIn,
@@ -188,6 +188,13 @@ fn lead_in(length: f64) -> Section {
     }
 }
 
+fn saved(order: SmoothOrder, fullness: SavedFullness) -> Section {
+    Section::Smooth {
+        order,
+        fullness: Fullness::Saved(fullness),
+    }
+}
+
 fn sections() -> Vec<Section> {
     let rho = |x: f64| Section::Conic(Rho::new(x).unwrap());
     vec![
@@ -213,6 +220,8 @@ fn sections() -> Vec<Section> {
             order: SmoothOrder::G3,
             fullness: Fullness::Unimodal,
         },
+        saved(SmoothOrder::G2, SavedFullness::EqualArea),
+        saved(SmoothOrder::G4, SavedFullness::Unimodal),
         lead_in(1.0),
         lead_in(0.2),
         lead_in(0.1 + 0.2),
@@ -237,7 +246,58 @@ fn sizes() -> Vec<Size> {
 fn every_section_and_size_round_trips() {
     for section in sections() {
         for size in sizes() {
-            round_trip(&square(size, section));
+            let blend = square(size, section);
+            round_trip(&blend);
+            // blends between planes are equal under either rule, so the section is read by itself
+            assert_eq!(from_bin::<Blend>(&bin(&blend)).unwrap().section(), section);
+            assert_eq!(from_txt::<Blend>(&txt(&blend)).unwrap().section(), section);
+        }
+    }
+}
+
+/// Each fullness has its own tag, the last byte of a blend's record, and one that a version did not
+/// write is refused under that version's header. Without a header the tag alone says the section: 0
+/// and 1 are those scx up to 0.6.0 defined, whoever reads them.
+#[test]
+fn a_smooth_sections_rule_is_told_by_its_tag() {
+    let new = |fullness| Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness,
+    };
+    let magic = scx_record::Magic::new(*b"TEST").unwrap();
+    for (section, tag, since) in [
+        (
+            saved(SmoothOrder::G2, SavedFullness::EqualArea),
+            0_u8,
+            1_u16,
+        ),
+        (saved(SmoothOrder::G2, SavedFullness::Unimodal), 1, 1),
+        (new(Fullness::EqualArea), 3, 40),
+        (new(Fullness::Unimodal), 4, 40),
+    ] {
+        let fields = bin(&square(Size::Constant(mm(2.0)), section));
+        assert_eq!(fields.last(), Some(&tag));
+        assert_eq!(from_bin::<Blend>(&fields).unwrap().section(), section);
+        for version in [37_u16, 38, 39, 40] {
+            let mut bytes = b"TEST".to_vec();
+            bytes.extend(version.to_le_bytes());
+            bytes.extend(&fields);
+            let mut r = Reader::new(&bytes);
+            assert_eq!(r.header(magic).unwrap(), version);
+            match Blend::take(&mut r) {
+                Ok(b) => {
+                    assert!(version >= since, "{version} {section:?}");
+                    assert_eq!(b.section(), section);
+                }
+                Err(e) => {
+                    assert!(version < since, "{version} {section:?}: {e:?}");
+                    let want = ReadCause::BadTag {
+                        record: "fullness",
+                        found: tag,
+                    };
+                    assert_eq!(e.cause, want);
+                }
+            }
         }
     }
 }

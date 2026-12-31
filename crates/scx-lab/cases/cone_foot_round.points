@@ -20,16 +20,14 @@ point under_boss
   expect ahead
 
 point under_boss_nurbs
-  note NURBS twin of under_boss: The round reaches under the boss, whose wall is carried down to it: 20042.8633 by integral.
+  note NURBS twin of under_boss: The round reaches under the boss, whose wall is carried down to it: 20042.8633 by integral. The pin refuses it. scx carries the net wall down to the body of the analytic twin (#1085).
   row PF9679
   mode sample
   param nurbs on
   param r 8.0
   param tip 4.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect match
-  twin scx PF9679 verdict right=analytic
-  equivalence required the NURBS twin is the same solid as the analytic input
+  expect ahead
 
 point cone_twice
   note The carried wall comes out through the round a second time and the loose piece goes, with a warning: 19141.5270 by integral.

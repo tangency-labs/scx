@@ -248,6 +248,7 @@ pub(crate) fn crease_trim(
     let made = made_faces
         .into_iter()
         .map(|face| MadeFace {
+            wedge: None,
             face,
             edge: first.lead(),
             chain: 0,

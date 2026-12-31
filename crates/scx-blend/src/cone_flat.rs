@@ -673,6 +673,7 @@ pub(crate) fn first(
                 if os.contains(Origin::Edge(edge)) && runs_beside(body, &at, edge, *face) {
                     any = true;
                     made.push(MadeFace {
+                        wedge: None,
                         face: *face,
                         edge,
                         chain,

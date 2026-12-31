@@ -244,6 +244,16 @@ fn a_wall_past_the_flat_of_the_side_runs_on_over_the_rounds() {
     wrong.done();
 }
 
+/// The offset refused before the pipe is grown apart is told with the shell: all that was charged is in its
+/// report, and nothing is left as in none.
+#[test]
+fn a_shell_with_the_pipe_grown_apart_tells_the_refused_offset_too() {
+    let k = Kit(BOTH[0]);
+    let b = k.union(&disc(k, Rims::Both, 0.0), &rod(k, ISSUE));
+    let whole = crate::shell_covered_pick::told_by(&b, &[face_at(&b, end(ISSUE))], 2.1);
+    assert!(whole > 100_000, "{whole}");
+}
+
 /// Two pipes on one side, each over the rounds.
 #[test]
 fn two_pipes_on_one_side_both_run_on() {

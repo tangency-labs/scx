@@ -982,13 +982,14 @@ fn frustum(bore: f64, s: f64) -> Brep {
 fn a_bored_frustum_sealed_below_its_opening() {
     // 80 pi of material. The cavity's meridian is the bore moved out to 2, the base up to 1
     // and the cone in by 1 ((4 rho + 3 y) / 5 <= 19 / 5): the triangle (2, 1), (4, 1),
-    // (2, 11/3), below the open top. Area 8/3 about rho 8/3: 128 pi / 9 by Pappus.
+    // (2, 11/3), below the open top. Area 8/3 about rho 8/3: 128 pi / 9 by Pappus. The top is covered and gets its
+    // own wall (row PF11994): above y = 3 the triangle (2, 3), (5/2, 3), (2, 11/3) is stock, 1/6 about 13/6.
     for s in [1.0, 3.1] {
         let b = frustum(1.0, s);
         let top = plane_faces(&b, [0.0, 4.0 * s, 0.0]);
         held(
             || shelled(&b, &top, -s).unwrap().body,
-            (80.0 - 128.0 / 9.0) * PI * s * s * s,
+            (80.0 - 128.0 / 9.0 + 13.0 / 18.0) * PI * s * s * s,
         );
     }
 }
@@ -999,17 +1000,18 @@ fn a_frustum_whose_cavity_closes_past_its_apex() {
     let b = frustum(0.0, 1.0);
     let top = plane_faces(&b, [0.0, 4.0, 0.0]);
     let base = plane_faces(&b, [0.0, 0.0, 0.0]);
-    // Wall 2.7: the cavity is the cone of radius 0.6 from y = 2.7 to its apex at 3.5.
+    // Wall 2.7: the cone's apex is at 3.5, below the top, which is covered and gets its own wall, down to 1.3 (row
+    // PF11994). The base's goes up to 2.7: no room, as with the top not picked.
+    for open in [&top[..], &[]] {
+        let e = shelled(&b, open, -2.7).unwrap_err();
+        assert!(matches!(e, OffsetError::NoRoom { .. }), "{e:?}");
+    }
+    // The base open too: the cavity runs from the base up to the top's wall, short of the cone's apex.
     let cone = |r: f64, h: f64| PI * r * r * h / 3.0;
-    held(
-        || shelled(&b, &top, -2.7).unwrap().body,
-        84.0 * PI - cone(0.6, 0.8),
-    );
-    // The base open too: the cavity runs from below the base to the apex.
     let both: Vec<FaceId> = top.iter().chain(&base).copied().collect();
     held(
         || shelled(&b, &both, -2.7).unwrap().body,
-        84.0 * PI - cone(2.625, 3.5),
+        84.0 * PI - cone(2.625, 3.5) + cone(1.65, 2.2),
     );
     // Wall 3.5: the moved cone's apex (y = (24 - 5 d) / 3 = 2.17) is below the moved base
     // (y = 3.5): the walls cross by far more than the zone, no cavity, so the shell is refused
@@ -1021,7 +1023,8 @@ fn a_frustum_whose_cavity_closes_past_its_apex() {
 #[test]
 fn a_ball_whose_wall_seals_its_opening() {
     // The ball of radius 5 below y = 4.5, open there: the cavity, the ball of radius 4,
-    // stays below the opening. The cap above 4.5 is pi h^2 (3 r - h) / 3 with h = 1/2.
+    // stays below the opening, which is covered and gets its own wall (row PF11994): the cavity ends at 3.5. The
+    // caps above 4.5 of the one and above 3.5 of the other are pi h^2 (3 r - h) / 3 with h = 1/2.
     let x = (25.0f64 - 4.5 * 4.5).sqrt();
     let b = revolved(vec![
         Segment::arc(p(0.0, 0.0), p(0.0, -5.0), p(x, 4.5), Sense::Forward),
@@ -1031,12 +1034,11 @@ fn a_ball_whose_wall_seals_its_opening() {
     let top = plane_faces(&b, [1.0, 4.5, 0.0]);
     held(
         || shelled(&b, &top, -1.0).unwrap().body,
-        500.0 * PI / 3.0 - PI * 0.25 * 14.5 / 3.0 - 256.0 * PI / 3.0,
+        500.0 * PI / 3.0 - PI * 0.25 * 14.5 / 3.0 - 256.0 * PI / 3.0 + PI * 0.25 * 11.5 / 3.0,
     );
-    // The faces' offset changes the topology and the plane reading builds the shell after it:
-    // scx's own retry, owed (RD54, PF1221).
+    // The shell with nothing open, which needs no retry.
     let done = shelled(&b, &top, -1.0).unwrap();
-    assert!(owes_retry(&done.body));
+    assert!(!owes_retry(&done.body));
     // The flat asked open stays whole, and says so (row PF7356).
     let sealed: Vec<_> = done
         .report
@@ -1724,6 +1726,54 @@ fn overlapping_bars_shell_inward_across_overlap_angles() {
     });
 }
 
+/// The segment of a bar's end in the V between two bars can't open, and a shell with a whole wall behind it is not built: the cavities stay up under it,
+/// and each segment is said to have a wall of at least so much behind it (row PF11994; Brett, D203). By hand, in the plane of the axes: the least distance is
+/// from the segment, on z = 80 from the V to the bar's rim at 13, to the rim of the other bar's cavity, 11 off its axis at 80 along it.
+#[test]
+fn overlapping_bars_say_how_thick_the_wall_is_behind_a_segment_at_least() {
+    for deg in [15.7_f64, 16.0, 17.0, 18.0, 18.4] {
+        let (s, c) = scx_num::fmath::sin_cos(deg.to_radians());
+        let (x, z) = (80.0 * s - 11.0 * c, 80.0 * c + 11.0 * s);
+        let want = scx_num::fmath::hypot(x - x.clamp(80.0 * (1.0 - c) / s, 13.0), z - 80.0);
+        with_cx(|cx| {
+            let (body, far, _) = overlapping_bars(deg, [0.0; 2], [80.0; 2], 2.0, cx);
+            let done = shell(&body, &far, mm(-2.0), Join::Extend, cx).unwrap();
+            let shut = |f: Entity| {
+                done.report
+                    .warnings
+                    .iter()
+                    .any(|w| w.entity == f && matches!(w.kind, WarningKind::PickNotHonoured { .. }))
+            };
+            let mut told = 0;
+            for w in &done.report.warnings {
+                if let WarningKind::ThinBehindPick { at_least, asked } = w.kind {
+                    let least = at_least.unwrap().mm();
+                    assert!(
+                        least <= want + 1e-9 && least > want - 1e-5,
+                        "{deg}: {least} for {want}"
+                    );
+                    assert!(
+                        (asked.mm() - 2.0).abs() < 1e-12 && shut(w.entity),
+                        "{deg}: {w:?}"
+                    );
+                    told += 1;
+                }
+            }
+            assert_eq!(told, 2, "{deg}: {:?}", done.report.warnings);
+        });
+    }
+}
+
+/// The same bars on just the work they take, and on less, down to one unit: at both angles the search for the wall behind the second segment
+/// has a bound in hand before it ends.
+#[test]
+fn overlapping_bars_say_how_thick_the_wall_is_only_where_the_look_is_paid_in_full() {
+    for deg in [17.0, 17.25] {
+        let (body, far, _) = with_cx(|cx| overlapping_bars(deg, [0.0; 2], [80.0; 2], 2.0, cx));
+        crate::shell_covered_pick::only_paid_in_full(&body, &far);
+    }
+}
+
 /// A shell only the last route builds, with less and less work allowed: it is built, or it says that
 /// its budget is spent, and never that the shape is refused.
 #[test]
@@ -1731,13 +1781,19 @@ fn overlapping_bars_out_of_budget_say_so() {
     use scx_num::error::ErrorKind;
     let (body, far, want) = with_cx(|cx| overlapping_bars(17.0, [0.0; 2], [80.0; 2], 2.0, cx));
     let (mut built, mut spent) = (0, 0);
-    for power in 0..28 {
-        let limit = 1_u64 << power;
+    // and with little less than all it takes, which ends while the walls behind the segments are measured
+    let mut p = PlainCx::new();
+    let whole = shell(&body, &far, mm(-2.0), Join::Extend, &mut p.cx(&doc())).unwrap();
+    let whole = whole.report.work;
+    let near = [0, 1, 10, 100, 250, 1000, 3000, 6000, 9000, 11_000].map(|less| whole - less);
+    for limit in (0..28).map(|power| 1_u64 << power).chain(near) {
         let mut p = PlainCx::with_budget(limit);
         match shell(&body, &far, mm(-2.0), Join::Extend, &mut p.cx(&doc())) {
             Ok(done) => {
                 let got = vol(&done.body);
                 assert!((got - want).abs() < 1e-8 * want, "{limit}: {got} vs {want}");
+                assert!(limit >= whole && done.report.work <= limit, "{limit}");
+                assert_eq!(p.cx(&doc()).scratch.overruns(), 0, "{limit}");
                 built += 1;
             }
             Err(e) => {

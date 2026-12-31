@@ -13,12 +13,14 @@
 //! **Which nets.** Only a net whose certificate came within its aim ([`NetProof::Certified`]),
 //! but for one the caller takes on its estimate ([`Pick::estimated`]).
 //!
-//! **Run on.** A wall whose flat end moves outward is read from its definition run on to there
-//! ([`run_on`]), and put back on that.
+//! **Run on.** A wall turned from another curve than a line or an arc, or extruded, whose flat end moves outward is read
+//! from its definition run on to there ([`run_on`]), and put back on that. A turned arc's net goes on round it by itself.
 //!
 //! **After.** A kept face whose net is the definition's closed form (a revolution or an
 //! extrusion of a line or conic, a screw with no approximation: the net is the definition to
-//! the rounding of its control data) is put back on its procedural surface. A fitted net (a
+//! the rounding of its control data) is put back on its procedural surface, unless the edit took the
+//! face past the end of what that surface is defined over (row `PF12664`, [`runs_past`]): it keeps
+//! the net, which was carried on and is as exact there. A fitted net (a
 //! sweep along a path, a screw's approximation, a surface in a volume, an offset, a draft
 //! wall) is within [`Procedural::bound`] of the definition, not on it: the face keeps the net,
 //! as the pin's B-spline does, and the operation owes [`Owed::FitNetRead`] (the proof that the
@@ -29,15 +31,20 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Edge, Entity, Face, FaceId, FinishCause};
+use scx_curve::{Curve, CurveError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_surface::{Definition, Motion, NetProof, Plane, Procedural, Surface};
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
+use scx_surface::{Definition, Generator, Motion, NetProof, Plane, Procedural, Surface};
 
-use crate::error::{LocalDefect, LocalError};
 use crate::replace::{GapCause, ReplaceRefusal};
 
 mod run_on;
 
 use run_on::RunOn;
+
+use crate::{LocalDefect, LocalError};
 
 /// A face to read on its net.
 #[derive(Debug, Clone, Copy)]
@@ -47,9 +54,6 @@ pub struct Pick {
     /// Whether a net with no certificate is taken on its sampled bound, owing as a fitted one
     /// does (a chamfer held along its faces' sections, row `PF1992`).
     pub estimated: bool,
-    /// Whether the face stands still, so that it goes on as itself to a plane moved beside it. One the
-    /// edit moves too goes on straight along its end tangents (D84), as its net is continued.
-    pub stands: bool,
 }
 
 /// A body with procedural faces put on their nets, and what to put back.
@@ -82,30 +86,96 @@ fn fitted(p: &Procedural) -> bool {
     }
 }
 
+/// Whether `face`, an edit of a face on `own`'s net, runs past a side of what `own` is defined over
+/// (a barrel's wall whose end was moved out: the arc turned ends where it was drawn). By more than
+/// the extent is read to ([`scx_brep::Face::uv_enclosure_within`], a thousandth of [`READ`]): a side
+/// that stayed is the domain's own, to its rounding.
+///
+/// The work charged is the extent's search, a cell a unit.
+///
+/// # Errors
+///
+/// [`CurveError::Exhausted`] and [`CurveError::Stopped`] from `budget` and `stop`.
+fn runs_past(
+    own: &Surface,
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CurveError> {
+    /// Of the greater of 1 and the domain's largest parameter.
+    const READ: f64 = 1e-9;
+    let Some(over) = face.uv_enclosure_within(budget, stop)? else {
+        return Ok(false);
+    };
+    let past = |d: ParamDomain, e: Extent1d| match d {
+        ParamDomain::Bounded(b) => {
+            let read = READ * b.min().abs().max(b.max().abs()).max(1.0);
+            e.min() < b.min() - read || e.max() > b.max() + read
+        }
+        _ => false,
+    };
+    let d = own.domain();
+    Ok(past(d.u, over.x_interval()) || past(d.v, over.y_interval()))
+}
+
 /// `picks` put on their nets; `None` where none is on a procedural surface, or one has a net that
-/// does not cover its face or is unproven (the edit then refuses it by name). `onto` are the planes
-/// the edit moves flat faces to: a wall that stands beside one is read as far as it ([`run_on`]).
+/// does not cover its face or is unproven (the edit then refuses it by name).
+///
+/// # Errors
+///
+/// Why the body with the nets did not finish.
+pub fn read(
+    body: &Brep,
+    picks: impl IntoIterator<Item = Pick>,
+    cx: &Cx<'_>,
+) -> Result<Option<Read>, FinishCause> {
+    read_run(body, picks, BTreeMap::new(), cx)
+}
+
+/// [`read`] for an edit that moves flat faces to the planes `onto`: a wall that `stands` beside one is read as far as it
+/// ([`run_on`]). One that the edit moves too goes on straight along its end tangents (D84), as its net is continued.
 ///
 /// # Errors
 ///
 /// [`ReplaceRefusal::GapDoesNotClose`] where a turned wall closes to a point, or a wall bends
 /// back, before the plane beside it; why the body with the nets did not finish; [`LocalError::Stopped`], asked
 /// before each wall.
-pub fn read(
+pub fn read_onto(
     body: &Brep,
     picks: impl IntoIterator<Item = Pick>,
     onto: &[(FaceId, Plane)],
+    stands: impl Fn(FaceId) -> bool,
     cx: &Cx<'_>,
 ) -> Result<Option<Read>, LocalError> {
-    let mut nets: Vec<(FaceId, Surface, bool)> = Vec::new();
-    let mut run = BTreeMap::new();
+    let picks: Vec<Pick> = picks.into_iter().collect();
     let onto: BTreeMap<FaceId, Plane> = onto.iter().copied().collect();
-    for Pick {
-        face: f,
-        estimated,
-        stands,
-    } in picks
-    {
+    let mut run = BTreeMap::new();
+    for f in picks.iter().map(|p| p.face).filter(|&f| stands(f)) {
+        let Some(face) = body.face(f) else { continue };
+        let Surface::Procedural(p) = face.surface() else {
+            continue;
+        };
+        // A fit stays on its net, which goes on along its end tangents.
+        if fitted(p) || !matches!(p.proof(), NetProof::Certified { .. }) {
+            continue;
+        }
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        if let Some(p) = run_past(face, p, &onto, body.resolution().zone().mm())? {
+            run.insert(f, p);
+        }
+    }
+    Ok(read_run(body, picks, run, cx).map_err(LocalDefect::Finish)?)
+}
+
+/// [`read`], with the walls `run` read on those longer ones.
+fn read_run(
+    body: &Brep,
+    picks: impl IntoIterator<Item = Pick>,
+    run: BTreeMap<FaceId, Arc<Procedural>>,
+    cx: &Cx<'_>,
+) -> Result<Option<Read>, FinishCause> {
+    let mut nets: Vec<(FaceId, Surface, bool)> = Vec::new();
+    for Pick { face: f, estimated } in picks {
         let Some(face) = body.face(f) else { continue };
         let Surface::Procedural(p) = face.surface() else {
             continue;
@@ -115,18 +185,8 @@ pub fn read(
         if !certified && !estimated {
             return Ok(None);
         }
-        cx.stop.check().map_err(|_| LocalError::Stopped)?;
-        // A fit stays on its net, which goes on along its end tangents.
         let is_fit = !certified || fitted(p);
-        let on = if stands && !is_fit {
-            run_past(face, p, &onto, body.resolution().zone().mm())?
-        } else {
-            None
-        };
-        if let Some(p) = &on {
-            run.insert(f, Surface::Procedural(Arc::clone(p)));
-        }
-        let p = on.as_ref().unwrap_or(p);
+        let p = run.get(&f).unwrap_or(p);
         // The face's box is a rounded-out enclosure: a face running to the profile's ends
         // has one a few ulps past the net's knots, cut back to the domain as every reader
         // of a procedural face cuts it ([`scx_surface::one_period`], row `PF1737`).
@@ -152,7 +212,7 @@ pub fn read(
             fit.insert(f);
         }
     }
-    let (read, changes) = (draft.finish(cx.doc)).map_err(|un| LocalDefect::Finish(un.cause))?;
+    let (read, changes) = draft.finish(cx.doc).map_err(|un| un.cause)?;
     // An edit of surfaces alone keeps every id.
     let f = &changes.faces;
     if !(f.removed.is_empty() && f.split.is_empty() && f.created.is_empty()) {
@@ -162,9 +222,24 @@ pub fn read(
         body: read,
         own,
         fitted: fit,
-        run,
+        run: (run.into_iter())
+            .map(|(f, p)| (f, Surface::Procedural(p)))
+            .collect(),
         changes,
     }))
+}
+
+/// Whether `p` is a line or an arc turned: its net already goes on as that surface past its end (a cone; row `PF12664`,
+/// [`scx_surface::extend_turned_arc`]), and nothing is to be read farther.
+fn goes_on_as_itself(p: &Procedural, tol: f64) -> bool {
+    let Definition::Revolution(r) = p.definition() else {
+        return false;
+    };
+    matches!(r.generator(), Generator::Line { .. })
+        || r.generator_nurbs().is_some_and(|g| {
+            let over = g.domain();
+            Curve::Nurbs(Arc::new(g)).as_arc(over, tol).is_some()
+        })
 }
 
 /// The wall of `face`, on `p`, run on to each plane of `onto` whose face it ends on, by an edge within `zone` of its
@@ -175,6 +250,9 @@ fn run_past(
     onto: &BTreeMap<FaceId, Plane>,
     zone: f64,
 ) -> Result<Option<Arc<Procedural>>, LocalError> {
+    if goes_on_as_itself(p, zone) {
+        return Ok(None);
+    }
     // The edges with each moved face beside the wall, so that a wall reads its own edges alone.
     let mut beside: BTreeMap<FaceId, Vec<Edge<'_>>> = BTreeMap::new();
     for edge in face.uses().map(scx_brep::Use::edge) {
@@ -215,30 +293,41 @@ impl Read {
     }
 
     /// `done`, the edit of [`Read::body`], with the faces not `asked` put back on their own
-    /// surfaces where their nets were closed forms, and [`Owed::FitNetRead`] recorded where a
-    /// fitted net stays. Every id of `done` stands; some surfaces change.
+    /// surfaces where their nets were closed forms and the face ends within them, and [`Owed::FitNetRead`] recorded where a
+    /// fitted net stays. Every id of `done` stands; some surfaces change. What each such face covers is
+    /// read on a budget of its own, and that work is added to its report.
     ///
     /// # Errors
     ///
-    /// Why the body with the surfaces put back did not finish.
+    /// Why the body with the surfaces put back did not finish
+    /// ([`LocalDefect::Finish`](crate::LocalDefect::Finish)); [`LocalError::Stopped`], and the budget's exhaustion, of that kind.
     pub fn back<K>(
         self,
         asked: impl Fn(FaceId) -> bool,
         done: Done<K>,
         cx: &mut Cx<'_>,
-    ) -> Result<Done<K>, FinishCause> {
+    ) -> Result<Done<K>, LocalError> {
         let mark = cx.scratch.owed_mark();
         let faces = &done.changes.faces;
         let mut draft = done.body.edit();
         let mut run = self.run;
-        for (f, own) in self.own {
-            let own = run.remove(&f).unwrap_or(own);
-            let gone = faces.split_of(f).is_some() || faces.removed.binary_search(&f).is_ok();
-            if !gone && !asked(f) && !self.fitted.contains(&f) {
-                draft.edit_face(f, |r| r.surface = own);
+        let read = cx.own_budget(|budget, cx| {
+            for (f, own) in self.own {
+                let gone = faces.split_of(f).is_some() || faces.removed.binary_search(&f).is_ok();
+                if gone || asked(f) || self.fitted.contains(&f) {
+                    continue;
+                }
+                let Some(face) = done.body.face(f) else {
+                    continue;
+                };
+                let own = run.remove(&f).unwrap_or(own);
+                if !runs_past(&own, face, budget, cx.stop)? {
+                    draft.edit_face(f, |r| r.surface = own);
+                }
             }
-        }
-        let (body, changes) = draft.finish(cx.doc).map_err(|un| un.cause)?;
+            Ok::<_, LocalError>(budget.used())
+        })?;
+        let (body, changes) = (draft.finish(cx.doc)).map_err(|un| LocalDefect::Finish(un.cause))?;
         // sampled: a face on a fitted net is within its bound of the definition, not on it
         // (Owed::FitNetRead; the pin's B-spline base is its net).
         for &f in &self.fitted {
@@ -251,6 +340,7 @@ impl Read {
                 .then(done.changes, &done.body, |o| o)
                 .then(changes, &body, |o| o);
         let mut out = Done::new(body, changes, done.report);
+        out.report.work += read;
         out.settle(cx.scratch, mark);
         Ok(out)
     }

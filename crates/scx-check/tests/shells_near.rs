@@ -28,7 +28,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_testkit::bodies::made;
 
-/// The zone, and so the allowance (less the rounding of the copies).
+/// The zone, and so the allowance (less the rounding of the places).
 const A: f64 = 1e-5;
 
 fn mm(x: f64) -> Length {
@@ -208,8 +208,17 @@ fn twin(body: &Brep) -> Brep {
 /// A pair of solids the distance `g` apart.
 type Pair = fn(f64) -> [Brep; 2];
 
-/// What the body says at each gap, against the truth: a touch where the gap is within the
-/// allowance, none past it, nothing left open. Both orders of the solids. The lines that
+/// The shapes whose nearest places at a gap of exactly the resolution are rims that neither a plane beside
+/// the faces nor their radii part: no finding there, but left undecided (PF10945).
+/// Owed (PF11148): a proof that such a rim stands the resolution off, by the rim's own distance in closed form.
+const UNTOLD: [&str; 3] = [
+    "ball on a hole's rim",
+    "rod in its bore, all round",
+    "two corners in a hole",
+];
+
+/// What the body says at each gap, against the truth: a touch where the gap is under the
+/// resolution, none at it (Brett's D190, PF10945) nor past it, nothing left open. Both orders of the solids. The lines that
 /// are wrong.
 fn wrong(name: &str, make: Pair, form: Form, gaps: &[f64]) -> Vec<String> {
     let mut out = Vec::new();
@@ -223,7 +232,9 @@ fn wrong(name: &str, make: Pair, form: Form, gaps: &[f64]) -> Vec<String> {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let f = full(&b, proofs);
                 let (touches, open) = read(&f);
-                if (touches > 0) != (k <= 1.0) || !open.is_empty() {
+                // What the search is left with at the resolution itself it may not tell under Prove.
+                let tie = k == 1.0 && proofs == Proofs::Prove && UNTOLD.contains(&name);
+                if (touches > 0) != (k < 1.0) || !(open.is_empty() || tie) {
                     out.push(format!(
                         "{name} {form:?} at {k} (turned {turned}, {proofs:?}): {touches} touches, \
                          open {open:?}, work {}",
@@ -273,7 +284,7 @@ fn read(f: &Findings) -> (usize, Vec<String>) {
     (f.list.iter().filter(touches).count(), open.collect())
 }
 
-/// The gaps asked, in allowances: one of exactly the allowance is a touch.
+/// The gaps asked, in allowances: one of exactly the allowance is a gap that stays.
 const GAPS: [f64; 8] = [0.0, 0.5, 0.99, 1.0, 1.05, 1.5, 2.0, 3.0];
 
 fn right(rows: &[(&str, Pair)], forms: &[Form], gaps: &[f64]) {
@@ -320,8 +331,8 @@ fn blocks_touch_by_their_distance() {
 }
 
 /// A block tilted by one degree, its low edge along a face: decided a hundredth of the allowance
-/// to either side of it. With the edge at the allowance to the last bit no search can place the
-/// distance on one side: the pair is a touch or left undecided, never clear.
+/// to either side of it, and at the allowance itself by the plate's own normal, where no search can place the
+/// distance on one side (PF10945; it was a touch or left undecided).
 #[test]
 fn a_block_tilted_one_degree_over_a_face_touches_by_its_distance() {
     let tilted: Pair = |g| {
@@ -333,17 +344,7 @@ fn a_block_tilted_one_degree_over_a_face_touches_by_its_distance() {
         ]
     };
     let forms = [Form::Own, Form::Net];
-    let gaps = [0.0, 0.5, 0.99, 1.01, 1.05, 1.5, 2.0, 3.0];
-    right(&[("tilted 1 degree", tilted)], &forms, &gaps);
-    for form in forms {
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            let (touches, open) = read(&full(&beside(&tilted(A), form, false), proofs));
-            assert!(
-                touches > 0 || !open.is_empty(),
-                "{form:?} {proofs:?}: clear"
-            );
-        }
-    }
+    right(&[("tilted 1 degree", tilted)], &forms, &GAPS);
 }
 
 /// A rod lying under a slab, its caps' charts turned about its axis: a cap's rim is the part of
