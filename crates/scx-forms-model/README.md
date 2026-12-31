@@ -8,6 +8,7 @@ An application can build and edit a cage without linking the kernel.
 - Cages of points and faces, with creases, corners, pins, seams and symmetry.
 - Primitive cages: box, plane, quadball, cylinder, sphere, torus, tube and pipe.
 - Offsets, ruled strips, extrusion of faces, and projection.
+- The rings of a bridge of several rows of faces between two openings.
 - Catmull–Clark subdivision, and the position, tangents and normal of the limit surface at every
   control point.
 - The limit surface as cells enclosed by their control points.

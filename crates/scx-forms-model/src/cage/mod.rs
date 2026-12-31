@@ -32,6 +32,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{CageError, Result, invalid};
 
+pub mod bridge;
 pub mod extrusion;
 pub mod projection;
 pub mod pull;

@@ -1,0 +1,342 @@
+// Written for solidcorex. Apache-2.0.
+//! Every expected place is worked out by hand from the cubic in the module text. Its weights
+//! at a third are 7/27 for the chord, 4/27 and -2/27 for the tangents, at a half 1/2, 1/8 and
+//! -1/8, at a quarter 5/32, 9/64 and -3/64.
+
+use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
+
+use super::*;
+use scx_num::fmath;
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn assert_close(found: Point3, wanted: Point3) {
+    assert!(found.distance(wanted) < 1e-12, "{found:?} for {wanted:?}");
+}
+
+/// The four corners of a square of side 2 about the z axis, at each height.
+fn squares(heights: &[f64]) -> Vec<Point3> {
+    let square = |&z: &f64| {
+        [
+            p(1.0, 1.0, z),
+            p(-1.0, 1.0, z),
+            p(-1.0, -1.0, z),
+            p(1.0, -1.0, z),
+        ]
+    };
+    heights.iter().flat_map(square).collect()
+}
+
+/// The four walls between the squares whose first corners are `low` and `high`.
+fn walls(low: usize, high: usize) -> impl Iterator<Item = Vec<usize>> {
+    (0..4).map(move |i| vec![low + i, low + (i + 1) % 4, high + (i + 1) % 4, high + i])
+}
+
+/// Two open square tubes in one line, with a gap from z = 0 to z = 4.
+fn two_tubes() -> (Vec<Point3>, Vec<Vec<usize>>) {
+    let faces = walls(0, 4).chain(walls(8, 12)).collect();
+    (squares(&[-1.0, 0.0, 4.0, 5.0]), faces)
+}
+
+/// Both tubes run along z, as the chords do, so the strands are straight for every blend.
+#[test]
+fn tubes_in_line_are_joined_by_evenly_spaced_rings() {
+    let (points, faces) = two_tubes();
+    let strands = [[4, 8], [5, 9], [6, 10], [7, 11]];
+    for blend in [0.0, 0.3, 1.0] {
+        let rings = bridge_rings(&points, &faces, &strands, 4, blend).unwrap();
+        assert_eq!(rings.len(), 3);
+        let wanted = squares(&[1.0, 2.0, 3.0]);
+        for (&found, wanted) in rings.iter().flatten().zip(wanted) {
+            assert_close(found, wanted);
+        }
+    }
+    assert!(
+        bridge_rings(&points, &faces, &strands, 1, 1.0)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// The pairing shifted by one corner: from (1, 1, 0) to (-1, 1, 4), a chord of (-2, 0, 4),
+/// sqrt(20) long. Both tangents are (0, 0, sqrt 20). At a quarter they add 9/64 - 3/64 = 3/32
+/// of it, at a half nothing, at three quarters -3/32.
+#[test]
+fn a_shifted_pairing_twists_the_bridge() {
+    let (points, faces) = two_tubes();
+    let strands = [[4, 9], [5, 10], [6, 11], [7, 8]];
+    let rings = bridge_rings(&points, &faces, &strands, 4, 1.0).unwrap();
+    let lift = 20f64.sqrt() * 3.0 / 32.0;
+    let first: Vec<Point3> = rings.iter().map(|ring| ring[0]).collect();
+    assert_close(first[0], p(0.6875, 1.0, 0.625 + lift));
+    assert_close(first[1], p(0.0, 1.0, 2.0));
+    assert_close(first[2], p(-0.6875, 1.0, 3.375 - lift));
+    // A quarter turn about z carries each strand to the next.
+    for ring in &rings {
+        for i in 0..4 {
+            let (a, b) = (ring[i], ring[(i + 1) % 4]);
+            assert_close(b, p(-a.y, a.x, a.z));
+        }
+    }
+}
+
+/// A strip that comes up along z and one that goes off along x, 3 further and 3 higher. The
+/// chord (3, 0, 3) is 3 sqrt 2 long. Halfway the strand is 3 sqrt 2 / 8 above and before the
+/// chord's middle, and at a blend of a half it is half as far off.
+#[test]
+fn a_strand_turns_a_corner_with_its_faces() {
+    let mut points = Vec::new();
+    for y in [0.0, 1.0, 2.0] {
+        points.extend([
+            p(0.0, y, -1.0),
+            p(0.0, y, 0.0),
+            p(3.0, y, 3.0),
+            p(4.0, y, 3.0),
+        ]);
+    }
+    let faces = [0, 4].into_iter().flat_map(|i| {
+        [
+            vec![i, i + 1, i + 5, i + 4],
+            vec![i + 2, i + 3, i + 7, i + 6],
+        ]
+    });
+    let faces: Vec<_> = faces.collect();
+    for (blend, off) in [
+        (1.0, 3.0 * SQRT_2 / 8.0),
+        (0.5, 3.0 * SQRT_2 / 16.0),
+        (0.0, 0.0),
+    ] {
+        let rings = bridge_rings(&points, &faces, &[[5, 6]], 2, blend).unwrap();
+        assert_close(rings[0][0], p(1.5 - off, 1.0, 1.5 + off));
+    }
+}
+
+/// The strands from the hole of a [`plate`] with its first point at 0 to a square ring of points
+/// from `second` on, in the order of [`squares`].
+fn from_hole(second: [usize; 4]) -> [[usize; 2]; 4] {
+    let mut strands = [[10, 0], [9, 0], [5, 0], [6, 0]];
+    for (strand, second) in strands.iter_mut().zip(second) {
+        strand[1] = second;
+    }
+    strands
+}
+
+/// A plate of 3 x 3 squares at height `z` with the middle one, 2 x 2 about the axis, open. Its
+/// faces name the points from `first` on.
+fn plate(z: f64, first: usize) -> (Vec<Point3>, Vec<Vec<usize>>) {
+    let at = [-3.0, -1.0, 1.0, 3.0];
+    let points = at.iter().flat_map(|&y| at.map(|x| p(x, y, z))).collect();
+    let faces = (0..9)
+        .filter(|&i| i != 4)
+        .map(|i| first + i % 3 + 4 * (i / 3))
+        .map(|low| vec![low, low + 1, low + 5, low + 4])
+        .collect();
+    (points, faces)
+}
+
+/// The plate and a tube `gap` above it, with the strands between them.
+fn plate_and_tube(gap: f64) -> (Vec<Point3>, Vec<Vec<usize>>, [[usize; 2]; 4]) {
+    let (mut points, mut faces) = plate(0.0, 0);
+    points.extend(squares(&[gap, gap + 1.0]));
+    faces.extend(walls(16, 20));
+    (points, faces, from_hole([16, 17, 18, 19]))
+}
+
+/// Two plates `gap` apart, with the strands between their holes.
+fn two_plates(gap: f64) -> (Vec<Point3>, Vec<Vec<usize>>, [[usize; 2]; 4]) {
+    let (mut points, mut faces) = plate(0.0, 0);
+    let (above, more) = plate(gap, 16);
+    points.extend(above);
+    faces.extend(more);
+    (points, faces, from_hole([26, 25, 21, 22]))
+}
+
+/// At a corner of the hole two shared edges arrive, along -x and -y, so the strand leaves
+/// diagonally into the hole. The tube is 3 above: a third of the way along the strand is
+/// 3 * 4/27 = 4/9 nearer the axis and 3 (7/27 - 2/27) = 5/9 high.
+#[test]
+fn a_bridge_out_of_one_flat_wall_narrows_by_4_27ths_of_its_length() {
+    let (points, faces, strands) = plate_and_tube(3.0);
+    let ring = &bridge_rings(&points, &faces, &strands, 3, 1.0).unwrap()[0];
+    let half = 1.0 - 4.0 / 9.0 * FRAC_1_SQRT_2;
+    for (&found, corner) in ring.iter().zip(squares(&[0.0])) {
+        assert_close(found, p(half * corner.x, half * corner.y, 5.0 / 9.0));
+    }
+}
+
+/// Two plates 4 apart: both ends carry the strand inwards, so halfway up it is 4/4 = 1 nearer
+/// the axis along its diagonal.
+#[test]
+fn a_bridge_between_two_flat_walls_narrows_by_a_quarter_of_its_length() {
+    let (points, faces, strands) = two_plates(4.0);
+    let ring = &bridge_rings(&points, &faces, &strands, 2, 1.0).unwrap()[0];
+    let half = 1.0 - FRAC_1_SQRT_2;
+    for (&found, corner) in ring.iter().zip(squares(&[0.0])) {
+        assert_close(found, p(half * corner.x, half * corner.y, 2.0));
+    }
+}
+
+/// The corners of the holes lie sqrt 2 from the axis. Between two plates they meet there at a
+/// gap of 4 sqrt 2 = 5.657, between a plate and a tube at 27/4 sqrt 2 = 9.546. At half the blend
+/// both ends carry the strand half as far, so twice the gap is reached.
+#[test]
+fn a_bridge_that_would_turn_inside_out_is_refused() {
+    let builds = |(points, faces, strands): (Vec<_>, Vec<_>, [_; 4]), rows, blend| {
+        bridge_rings(&points, &faces, &strands, rows, blend).is_ok()
+    };
+    assert!(builds(two_plates(5.65), 2, 1.0));
+    assert!(!builds(two_plates(5.66), 2, 1.0));
+    assert!(!builds(two_plates(50.0), 2, 1.0));
+    assert!(builds(two_plates(11.31), 2, 0.5));
+    assert!(!builds(two_plates(11.32), 2, 0.5));
+    assert!(builds(two_plates(1_000.0), 64, 0.0));
+    assert!(builds(plate_and_tube(9.54), 3, 1.0));
+    assert!(!builds(plate_and_tube(9.55), 3, 1.0));
+}
+
+/// A pairing shifted by half a turn: each strand goes to the corner across, so all four are on
+/// the axis halfway. Three rows have rings at 1/3 and 2/3, where the straight strands are 1/3 of
+/// the way out, before and after they cross. Shifted by one corner they keep 1/sqrt 2 of it.
+#[test]
+fn half_a_turn_is_refused_where_a_ring_lies_on_the_crossing() {
+    let (near, faces) = two_tubes();
+    let shifted = |by: usize| [0, 1, 2, 3].map(|i| [4 + i, 8 + (i + by) % 4]);
+    let far: Vec<Point3> = near
+        .iter()
+        .map(|&q| q + Vec3::new(50_000.1, 40_000.3, 30_000.7))
+        .collect();
+    for points in [&near, &far] {
+        for blend in [0.0, 1.0] {
+            let made = |by, rows| bridge_rings(points, &faces, &shifted(by), rows, blend);
+            for rows in [2, 4] {
+                let why = made(2, rows).unwrap_err().to_string();
+                assert!(why.contains("with less twist"), "{why}");
+                assert!(made(1, rows).is_ok() && made(3, rows).is_ok());
+            }
+            assert!(made(2, 3).is_ok());
+        }
+    }
+    let third = &bridge_rings(&near, &faces, &shifted(2), 3, 0.0).unwrap()[0];
+    for (&found, corner) in third.iter().zip(squares(&[0.0])) {
+        assert_close(found, p(corner.x / 3.0, corner.y / 3.0, 4.0 / 3.0));
+    }
+}
+
+/// Two strands that end in one point may run together, and so may one given twice.
+#[test]
+fn strands_that_share_a_point_are_not_a_crossing() {
+    let (points, faces) = two_tubes();
+    for strands in [[[4, 8], [5, 8]], [[4, 8], [4, 8]]] {
+        assert!(bridge_rings(&points, &faces, &strands, 4, 0.0).is_ok());
+    }
+}
+
+/// Three faces round point 0, whose two shared edges arrive from both sides along one line and
+/// cancel: the middles of the faces decide. By symmetry the way out is along y. The first face's
+/// middle is straight above, the other two pull up less than it pushes down.
+#[test]
+fn shared_edges_that_cancel_leave_the_direction_to_the_faces_middles() {
+    let points = [
+        p(0.0, 0.0, 0.0),
+        p(5.0, 0.0, 0.0),
+        p(5.0, 5.0, 0.0),
+        p(-5.0, 5.0, 0.0),
+        p(-5.0, 0.0, 0.0),
+        p(-5.0, -5.0, 0.0),
+        p(-1.0, -5.0, 0.0),
+        p(1.0, -5.0, 0.0),
+        p(5.0, -5.0, 0.0),
+        p(0.0, 0.0, 4.0),
+    ];
+    let faces = [vec![0, 1, 2, 3, 4], vec![0, 4, 5, 6], vec![0, 7, 8, 1]];
+    let rings = bridge_rings(&points, &faces, &[[0, 9]], 2, 1.0).unwrap();
+    // The middles lie at (0, 2) and (±2.75, -2.5): twice 2.5/3.72 is 1.35 up, 1 down. The strand
+    // is 4 long, leaves along y and arrives along the chord. Halfway that is 4/8 aside, and 4/2 - 4/8
+    // high.
+    assert_close(rings[0][0], p(0.0, 0.5, 1.5));
+}
+
+/// Three spokes at 120 degrees with a face between each two: their directions add up to nothing,
+/// and so do those from the faces' middles, so the strand is straight. At 93,000 mm from the
+/// origin rounding leaves about 1e-8 of the sum, which must not become the direction.
+#[test]
+fn what_rounding_leaves_of_a_sum_is_no_direction() {
+    let e = 1e-3;
+    let spoke = |k: i32, far: f64| {
+        let turn = 0.3 + f64::from(k) * std::f64::consts::TAU / 6.0;
+        p(far * fmath::cos(turn), far * fmath::sin(turn), 0.0)
+    };
+    let faces = [vec![0, 1, 2, 3], vec![0, 3, 4, 5], vec![0, 5, 6, 1]];
+    for away in [Vec3::ZERO, Vec3::new(70_000.1, 60_000.3, 10_000.7)] {
+        let mut points = vec![p(0.0, 0.0, 0.0)];
+        points.extend((0..6).map(|k| spoke(k, if k % 2 == 0 { e } else { 1.7 * e })));
+        points.push(p(0.0, 0.0, e));
+        let moved: Vec<Point3> = points.iter().map(|&q| q + away).collect();
+        let rings = bridge_rings(&moved, &faces, &[[0, 7]], 2, 1.0).unwrap();
+        let found = rings[0][0] - away;
+        assert!(found.distance(p(0.0, 0.0, e / 2.0)) < 1e-9, "{found:?}");
+    }
+}
+
+/// The corner (1, 1, 0) of a single square has no shared edge: its strand leaves away from the
+/// square's middle. The other end has no face and takes the chord (0, 0, 2) for its tangent:
+/// halfway, 2/8 out along the diagonal and 1 - 2/8 high.
+#[test]
+fn a_sheets_corner_leaves_diagonally_and_a_bare_point_along_the_chord() {
+    let points = [
+        p(0.0, 0.0, 0.0),
+        p(1.0, 0.0, 0.0),
+        p(1.0, 1.0, 0.0),
+        p(0.0, 1.0, 0.0),
+        p(1.0, 1.0, 2.0),
+    ];
+    let faces = [vec![0, 1, 2, 3]];
+    let rings = bridge_rings(&points, &faces, &[[2, 4]], 2, 1.0).unwrap();
+    let out = 1.0 + 0.25 * FRAC_1_SQRT_2;
+    assert_close(rings[0][0], p(out, out, 0.75));
+    let bare = bridge_rings(&points, &[], &[[2, 4]], 2, 1.0).unwrap();
+    assert_close(bare[0][0], p(1.0, 1.0, 1.0));
+}
+
+#[test]
+fn input_no_bridge_can_have_is_refused() {
+    let (points, faces) = two_tubes();
+    let one = [[4, 8]];
+    let refused = |points: &[Point3], faces: &[Vec<usize>], strands: &[[usize; 2]], rows, blend| {
+        bridge_rings(points, faces, strands, rows, blend).is_err()
+    };
+    assert!(!refused(&points, &faces, &one, MAX_ROWS, 1.0));
+    assert!(refused(&points, &faces, &one, 0, 1.0));
+    assert!(refused(&points, &faces, &one, MAX_ROWS + 1, 1.0));
+    assert!(refused(&points, &faces, &[], 2, 1.0));
+    assert!(refused(
+        &points,
+        &faces,
+        &vec![[4, 8]; MAX_STRANDS + 1],
+        2,
+        1.0
+    ));
+    for blend in [-0.1, 1.1, f64::NAN] {
+        assert!(refused(&points, &faces, &one, 2, blend));
+    }
+    assert!(refused(&points, &faces, &[[4, 16]], 2, 1.0));
+    assert!(refused(&points, &[vec![4, 5, 16]], &one, 2, 1.0));
+    for bad in [f64::NAN, f64::INFINITY, 2.0 * COORDINATE_LIMIT] {
+        let mut points = points.clone();
+        points[8].z = bad;
+        assert!(refused(&points, &faces, &one, 2, 1.0));
+    }
+    // Both ends lie on the budget's edge and their tangents point out of it:
+    // a quarter of the way along, the strand is about 6,600 mm outside.
+    let edge = [p(COORDINATE_LIMIT, 0.0, 0.0), p(0.0, COORDINATE_LIMIT, 0.0)];
+    let inside = [
+        p(COORDINATE_LIMIT - 1.0, 0.0, 0.0),
+        p(0.0, COORDINATE_LIMIT - 1.0, 0.0),
+    ];
+    let points = [edge, inside].concat();
+    let faces = [vec![0, 2, 2], vec![1, 3, 3]];
+    assert!(refused(&points, &faces, &[[0, 1]], 4, 1.0));
+    assert!(!refused(&points, &faces, &[[0, 1]], 4, 0.0));
+}
