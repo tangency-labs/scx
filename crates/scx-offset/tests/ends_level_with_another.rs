@@ -390,3 +390,47 @@ fn a_low_run_comes_up_level_with_the_high_one_past_a_corner_of_the_walls() {
         }
     }
 }
+
+/// The bottom of a valley in the roof goes down as the wall goes in past it, until the bottom is used up between the two
+/// slopes, and a hair before. What was left of the wall's corner stood there: 1936.6426 for 1940.2521 in the bar.
+#[test]
+fn a_valley_is_used_up_as_the_wall_goes_in_past_it() {
+    let wall = [[-15., 8.], [0., 8.], [10., 9.5]];
+    let roof = [
+        [-15., 10.],
+        [-6., 10.],
+        [-4., 8.],
+        [-1., 8.],
+        [2., 11.],
+        [10., 11.],
+    ];
+    for lies in LIES {
+        let bar = lies.bar(&wall, &roof);
+        let block = [[-15., -10.], [20., -10.], [20., 40.], [-15., 40.]];
+        let block = lies.prism(&block, Vec3::Z, [-10.0, 30.0]);
+        let pocket = both(&block, &bar, BooleanOp::Subtract);
+        for by in [0.5, 1.0] {
+            for down in [1.49, 1.5] {
+                let wall = [[-15., 8. - by], [-by / 0.15, 8. - by], [10., 9.5]];
+                let mut roof = vec![[-15., 10.], [-6., 10.], [-4. + down, 8. - down]];
+                if down < 1.5 {
+                    roof.push([-1. - down, 8. - down]);
+                }
+                roof.extend([[2., 11.], [10., 11.]]);
+                let want = between(&wall, &roof);
+                let what = format!("{lies:?} in {by}, down {down}");
+                let picks = |of: &Brep, out: f64| {
+                    let side = lies.face(of, Vec3::Y * out, 8.0 * out);
+                    [
+                        (side, -by * out),
+                        (lies.face(of, Vec3::Z * out, 8.0 * out), -down * out),
+                    ]
+                };
+                let (body, _) = right(&bar, &picks(&bar, 1.0), want, &what);
+                corners_stand(&body, lies, &wall, &roof, &what);
+                let want = 35.0 * 50.0 * 40.0 - want;
+                right(&pocket, &picks(&pocket, -1.0), want, &what);
+            }
+        }
+    }
+}

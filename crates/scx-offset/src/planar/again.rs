@@ -19,9 +19,10 @@
 //! **What is told.** A piece counted wrong need not be refused: a roof run that goes up past the end of the falling run
 //! beside it left a tongue of stock under that one, turned over, without a word (row `PF12653`). Nor need it have the
 //! back of a face: where a run comes up level with another as a wall goes in, the lump looks the way they do (row
-//! `PF13231`). Nor has a face a back that is used up by the end ([`Gave::spent`]). So where there is one, or two
-//! faces end on one plane from two places, what is told there is read from the start. Else the back of a face has to
-//! show first: a lip that is meant to stand may be told like a roof's end.
+//! `PF13231`). Nor has a face a back that is used up by the end ([`Left::Spent`]). So what is told there is read from
+//! the start where there is one, where two faces end on one plane from two places, and where two that moved meet at
+//! the edge. Else the back of a face has to show first: a lip that is meant to stand, where one face alone moved past
+//! one that stays, may be told like a roof's end.
 //!
 //! Which faces run on past their ends when an edge gives way tells a roof from a step ([`Ran`]): on a roof
 //! those that moved, or that a moved one ended; beside a step that sank a floor would that stays, and there the riser
@@ -218,11 +219,19 @@ pub(super) struct Gave {
     pub corners: BTreeSet<usize>,
     /// Who runs on there.
     pub ran: Ran,
-    /// Whether the piece counted wrong there is thinner than the resolution ([`Net::too_thin`]).
-    pub thin: bool,
-    /// Whether one of its faces is used up by the end of the move, on the way or just there: it has no width left, so no
-    /// back of it shows.
-    pub spent: bool,
+    /// What is left there at the end of the move.
+    pub left: Left,
+}
+
+/// What is left at the end of the move where an edge gave way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Left {
+    /// Every face round it has some width.
+    Wide,
+    /// One of its faces is used up, on the way or just at the end: it has no width left, so no back of it shows.
+    Spent,
+    /// The piece counted wrong there is thinner than the resolution ([`Net::too_thin`]).
+    Thin,
 }
 
 /// Who runs on past its end where an edge gave way.
@@ -548,8 +557,11 @@ impl Net<'_> {
                 whole: gone.is_some(),
                 runs_together: gone.is_some() && !self.planes.parallel(it.ends[0], it.ends[1]),
                 end_stays: it.ends.iter().any(|&k| !self.moves(k)),
-                thin: self.too_thin(pair, &edges),
-                spent: last,
+                left: match (self.too_thin(pair, &edges), last) {
+                    (true, _) => Left::Thin,
+                    (_, true) => Left::Spent,
+                    _ => Left::Wide,
+                },
                 faces: self.beside(&it, gone.as_ref(), &edges),
                 corners: BTreeSet::from([u, v, a, b, c, d]),
                 ran: match &gone {
@@ -639,7 +651,9 @@ impl Net<'_> {
         for gave in gave {
             read(budget, gave.faces.len(), stop)?;
             let stays = || gave.faces.iter().filter_map(|f| spent.get(f));
-            gave.spent |= stays().next().is_some();
+            if gave.left == Left::Wide && stays().next().is_some() {
+                gave.left = Left::Spent;
+            }
             if gave.ran == Ran::Over && stays().any(|&s| s) {
                 gave.ran = Ran::Moved;
             }

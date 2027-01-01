@@ -2692,13 +2692,23 @@ impl Soup {
                 let ways = both_ways.then(|| ins.iter().map(|i| (Src::Face(i.id), i.d)).collect());
                 let told = went.told(ways.as_ref(), budget, stop)?;
                 let told = || went.gave.iter().zip(&told).filter(|g| *g.1);
-                // With none that ends level or has no width left at the end, a piece counted wrong has its back in the
-                // result, which is asked there ([`Self::gave_way`]). One thinner than the resolution is no part of the
-                // body.
-                let ends_level = |g: &again::Gave| {
-                    !g.thin && (g.spent || g.faces.iter().any(|f| level.contains(f)))
+                read(budget, ins.len(), stop)?;
+                let moved = ins.iter().filter(|i| i.d != 0.0).map(|i| Src::Face(i.id));
+                let moved: BTreeSet<Src> = moved.collect();
+                // Where a face ends level or has no width left at the end, a piece counted wrong may look the right way.
+                // So it may where two that moved meet beside one that stays, as a wall and a run of the roof do. Where the
+                // ends both go, as in a shell, two walls may well meet past one between them. Elsewhere it has its back in
+                // the result, which is asked there ([`Self::gave_way`]): one face alone that moved past one that stays
+                // leaves a lip that is meant. A piece thinner than the resolution is no part of the body.
+                let hidden = |g: &again::Gave| match g.left {
+                    again::Left::Thin => false,
+                    again::Left::Spent => true,
+                    again::Left::Wide => {
+                        let two = g.end_stays && two_of(&g.faces, &moved);
+                        two || g.faces.iter().any(|f| level.contains(f))
+                    }
                 };
-                if both_ways || told().any(|g| ends_level(g.0)) {
+                if both_ways || told().any(|g| hidden(g.0)) {
                     told().for_each(|g| fronts.extend(&g.0.faces));
                 }
             }
@@ -7065,8 +7075,7 @@ mod tests {
             faces: Vec::new(),
             corners: BTreeSet::new(),
             ran: again::Ran::Stays,
-            thin: false,
-            spent: false,
+            left: again::Left::Wide,
         };
         let out = |from: usize, n: usize, back| Out {
             n: -Vec3::Z,
