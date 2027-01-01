@@ -276,7 +276,10 @@ fn found_each(
     // The rounds alone beside a face in pieces.
     let mut split: BTreeSet<FaceId> = BTreeSet::new();
     // Rounds stored as nets and asked themselves, with the rounds they end on (row PF9872).
-    if picks == Picks::Read && moves == Moves::Offset {
+    // Under a turn those that end on each other beside a turned face come off together as well (row
+    // PF13676).
+    let whole = picks == Picks::Not && moves == Moves::Turned;
+    if picks == Picks::Read && moves == Moves::Offset || whole {
         let before = cx.scratch.overruns();
         let read = nets::picked(body, &asked, cx);
         // A read that ran out of work says "no round" or refuses, as `direct::prepare` has it:
@@ -479,11 +482,11 @@ fn found_each(
                 continue;
             }
             // A NURBS round beside a moved face follows it as the pin's offset follows one
-            // (row `PF1448`), and as an analytic one follows a turn, unless geometry promotion
-            // is off: a turn then moves the net as the plain face it is (row `PF8350`). One asked
-            // itself, or that ends on another, is read by `nets::picked` (row `PF9872`).
+            // (row `PF1448`), and as an analytic one follows a turn (row `PF8350`). Which face is a
+            // round is read off its shape, so geometry promotion has no say in it (row `PF13676`).
+            // One asked itself, or that ends on another, is read by `nets::picked` (row `PF9872`).
             Surface::Nurbs(_)
-                if !asked.contains_key(&f) && (moves == Moves::Offset || cx.promotes()) =>
+                if !asked.contains_key(&f) =>
             {
                 let read = sampled(body, f, &asked, cx)?;
                 if moves == Moves::Turned
@@ -2954,7 +2957,7 @@ fn told(
 /// issue 1402), and a half round between parallel faces (the pin's
 /// `at_an_angle`, which skips it too). The pin refuses the chains and other sections
 /// (`OffsetFacesRefusal::Unsupported`); scx keeps its ordinary offset there, so no case that
-/// built before refuses. A direct move that may promote geometry refuses it instead where it is
+/// built before refuses. A direct move refuses it instead where it is
 /// smooth with the moved face and another ([`BlendWhy::Unread`], row `PF8350`).
 ///
 /// **Cost.** Only a NURBS face across an edge of an asked face is read: `identify`'s sampled
@@ -3928,7 +3931,7 @@ fn turned_over(
     Ok(())
 }
 
-/// The blends that follow `faces` turned by a draft. With geometry promotion on, a net round
+/// The blends that follow `faces` turned by a draft. A net round
 /// beside them that is not read is refused by name, as in a direct move ([`turn::all_read`]):
 /// the draft would leave it where it stands, or follow with the read ones alone.
 /// So is a cylinder or torus another face cuts along its rails ([`turn::left_behind`]).
@@ -3943,9 +3946,7 @@ fn turned(
     let carried = cx.metered(&mut budget, |cx| {
         found(body, &OwnSurfaces::new(), &asks, Moves::Turned, picks, cx)
     })?;
-    if cx.promotes() {
-        cx.metered(&mut budget, |cx| turn::all_read(body, faces, &carried, cx))?;
-    }
+    cx.metered(&mut budget, |cx| turn::all_read(body, faces, &carried, cx))?;
     let (mut relied, mut on_edges) = (Vec::new(), Vec::new());
     let left = cx.metered(&mut budget, |cx| {
         turn::uncarried(body, faces, &carried, (&mut relied, &mut on_edges), cx)
