@@ -6597,7 +6597,6 @@ impl Found {
                 End::Rim(_) => None,
             };
             let d = b.curve.domain();
-            let at = |t: f64| b.curve.point(t, Approach::Above).ok();
             // Both ends on the boxes' rims at one point: the rim there is a periodic box's
             // seam (the box is one period), which the curve crosses; in space it is a loop.
             let rims = match b.ends {
@@ -6608,10 +6607,7 @@ impl Found {
                 Ends::Open {
                     start: End::Rim(_),
                     end: End::Rim(_),
-                } => match (at(d.min()), at(d.max())) {
-                    (Some(p), Some(q)) if dist(p, q) <= tol.mm() => ([None, None], true),
-                    _ => ([None, None], false),
-                },
+                } => ([None, None], ends_meet(&b.curve, tol.mm())),
                 Ends::Open { start, end } => ([node(start), node(end)], false),
                 Ends::Closed => ([None, None], true),
             };
@@ -6649,13 +6645,10 @@ impl Found {
         for k in 0..t.nodes.len() {
             budget.charge(1)?;
             stop.check()?;
-            let at_end: Vec<usize> = (0..arcs.len())
-                .filter(|&i| arcs.get(i).is_some_and(|a| a.ends[1] == Some(k)))
-                .collect();
-            let at_start: Vec<usize> = (0..arcs.len())
-                .filter(|&i| arcs.get(i).is_some_and(|a| a.ends[0] == Some(k)))
-                .collect();
-            let (&[i], &[j]) = (at_end.as_slice(), at_start.as_slice()) else {
+            let (Some(i), Some(j)) = (
+                only_index(&arcs, |a| a.ends[1] == Some(k)),
+                only_index(&arcs, |a| a.ends[0] == Some(k)),
+            ) else {
                 continue;
             };
             if i == j {
@@ -6673,51 +6666,7 @@ impl Found {
             if a.contact != b.contact {
                 continue;
             }
-            // A speck at the node is dropped, not joined (PF2118).
-            if let Some(a_is) = speck_of(&a.curve, &b.curve, tol.mm()) {
-                past_speck(&mut arcs, i, j, a_is)?;
-                continue;
-            }
-            let g = joint_gap(&a.curve, &b.curve);
-            let Some(curve) = joined(&a.curve, &b.curve) else {
-                continue;
-            };
-            let [pa, pb] = &a.pcurves;
-            let [qa, qb] = &b.pcurves;
-            let pcurves = [(pa, qa), (pb, qb)].map(|pq| match pq {
-                (Some(p), Some(q)) => joined_on(p, q),
-                _ => None,
-            });
-            // Both ends at one point: a nodal pair's lobe, from its crossing node round
-            // through the seam and back to it (PF1256), is a loop in space, closed as at a
-            // rim join; the crossing's merged point then cuts it ([`branches`]).
-            let d = curve.domain();
-            let at = |t: f64| curve.point(t, Approach::Above).ok();
-            let closed =
-                matches!((at(d.min()), at(d.max())), (Some(p), Some(q)) if dist(p, q) <= tol.mm());
-            let merged = Arc3 {
-                curve,
-                pcurves,
-                stated: a.stated.max(b.stated).moved(g),
-                defs: joined_defs(a.defs.as_ref(), b.defs.as_ref()).map(|x| moved_defs(&x, g)),
-                contact: a.contact,
-                ends: if closed {
-                    [None, None]
-                } else {
-                    [a.ends[0], b.ends[1]]
-                },
-                rims: if closed {
-                    [false, false]
-                } else {
-                    [a.rims[0], b.rims[1]]
-                },
-                closed,
-                sampled: worse(a.sampled, b.sampled).map(|m| m.grown(g)),
-            };
-            let (lo, hi) = (i.min(j), i.max(j));
-            arcs.remove(hi);
-            arcs.remove(lo);
-            arcs.insert(lo, merged);
+            merge_arcs(&mut arcs, i, j, None, tol.mm())?;
         }
         // An arc leaving across a rim where another comes back in: the rim is a periodic
         // box's seam (the box is one period), which the curve crosses, on a face whose own
@@ -6732,52 +6681,9 @@ impl Found {
             let Some((i, j, shift)) = rim_join(&arcs, seams, tol.mm()) else {
                 break;
             };
-            let (Some(a), Some(b)) = (arcs.get(i), arcs.get(j)) else {
+            if !merge_arcs(&mut arcs, i, j, Some(shift), tol.mm())? {
                 break;
-            };
-            // A speck across the rim is dropped, not joined (PF2118).
-            if let Some(a_is) = speck_of(&a.curve, &b.curve, tol.mm()) {
-                past_speck(&mut arcs, i, j, a_is)?;
-                continue;
             }
-            let g = joint_gap(&a.curve, &b.curve);
-            let Some(curve) = joined(&a.curve, &b.curve) else {
-                break;
-            };
-            let [pa, pb] = &a.pcurves;
-            let [qa, qb] = &b.pcurves;
-            let [sa, sb] = shift;
-            let pcurves = [(pa, qa, sa), (pb, qb, sb)].map(|pq| match pq {
-                (Some(p), Some(q), d) => joined_on(p, &moved(q, d)?),
-                _ => None,
-            });
-            let d = curve.domain();
-            let at = |t: f64| curve.point(t, Approach::Above).ok();
-            let closed =
-                matches!((at(d.min()), at(d.max())), (Some(p), Some(q)) if dist(p, q) <= tol.mm());
-            let merged = Arc3 {
-                curve,
-                pcurves,
-                stated: a.stated.max(b.stated).moved(g),
-                defs: joined_defs(a.defs.as_ref(), b.defs.as_ref()).map(|x| moved_defs(&x, g)),
-                contact: a.contact,
-                ends: if closed {
-                    [None, None]
-                } else {
-                    [a.ends[0], b.ends[1]]
-                },
-                rims: if closed {
-                    [false, false]
-                } else {
-                    [a.rims[0], b.rims[1]]
-                },
-                closed,
-                sampled: worse(a.sampled, b.sampled).map(|m| m.grown(g)),
-            };
-            let (lo, hi) = (i.min(j), i.max(j));
-            arcs.remove(hi);
-            arcs.remove(lo);
-            arcs.insert(lo, merged);
         }
         // An arc from a seam or pole node to a rim at the same point: the node is on the
         // other box's seam too, where the curve crosses both seams at once (crossed
@@ -6790,11 +6696,7 @@ impl Found {
             if a.closed || !both {
                 continue;
             }
-            let d = a.curve.domain();
-            let at = |t: f64| a.curve.point(t, Approach::Above).ok();
-            if let (Some(p), Some(q)) = (at(d.min()), at(d.max()))
-                && dist(p, q) <= tol.mm()
-            {
+            if ends_meet(&a.curve, tol.mm()) {
                 a.ends = [None, None];
                 a.closed = true;
             }
@@ -7124,6 +7026,83 @@ fn with_end<const D: usize>(c: &NurbsCurve<D>, last: bool, p: [f64; D]) -> Optio
     *points.get_mut(i)? = p;
     let kv = KnotVector::new(c.degree(), c.knots().to_vec()).ok()?;
     NurbsCurve::new(kv, points, c.weights().map(<[f64]>::to_vec)).ok()
+}
+
+/// The index of the one arc `is` holds for; `None` where it holds for none, or for several.
+fn only_index(arcs: &[Arc3], is: impl Fn(&Arc3) -> bool) -> Option<usize> {
+    let mut at = arcs.iter().enumerate().filter(|(_, a)| is(a));
+    let (i, _) = at.next()?;
+    at.next().is_none().then_some(i)
+}
+
+/// Whether `c` ends within `tol` of where it starts, in space.
+fn ends_meet(c: &NurbsCurve<3>, tol: f64) -> bool {
+    let d = c.domain();
+    let at = |t: f64| c.point(t, Approach::Above).ok();
+    matches!((at(d.min()), at(d.max())), (Some(p), Some(q)) if dist(p, q) <= tol)
+}
+
+/// Arcs `i` (ending at the joint) and `j` (starting there) as one, in the place of the first
+/// of the two: joined ([`joined`]), or past a speck where one of them is one
+/// ([`past_speck`]). `shift` is what each side's pcurve of `j` is moved by to start at
+/// `i`'s end, across a rim ([`rim_join`]); `None` at a node, where they meet as they are.
+/// Whether the two became one: `false`, with `arcs` as they were, where the curves cannot be
+/// joined.
+fn merge_arcs(
+    arcs: &mut Vec<Arc3>,
+    i: usize,
+    j: usize,
+    shift: Option<[Point2; 2]>,
+    tol: f64,
+) -> Result<bool, SsiError> {
+    let (Some(a), Some(b)) = (arcs.get(i), arcs.get(j)) else {
+        return Ok(false);
+    };
+    // A speck at the joint is dropped, not joined (PF2118).
+    if let Some(a_is) = speck_of(&a.curve, &b.curve, tol) {
+        past_speck(arcs, i, j, a_is)?;
+        return Ok(true);
+    }
+    let g = joint_gap(&a.curve, &b.curve);
+    let Some(curve) = joined(&a.curve, &b.curve) else {
+        return Ok(false);
+    };
+    let [pa, pb] = &a.pcurves;
+    let [qa, qb] = &b.pcurves;
+    let [sa, sb] = shift.map_or([None, None], |s| s.map(Some));
+    let pcurves = [(pa, qa, sa), (pb, qb, sb)].map(|pq| match pq {
+        (Some(p), Some(q), None) => joined_on(p, q),
+        (Some(p), Some(q), Some(d)) => joined_on(p, &moved(q, d)?),
+        _ => None,
+    });
+    // Both ends at one point: a nodal pair's lobe, from its crossing node round
+    // through the seam and back to it (PF1256), is a loop in space, closed as at a
+    // rim join; the crossing's merged point then cuts it ([`branches`]).
+    let closed = ends_meet(&curve, tol);
+    let merged = Arc3 {
+        curve,
+        pcurves,
+        stated: a.stated.max(b.stated).moved(g),
+        defs: joined_defs(a.defs.as_ref(), b.defs.as_ref()).map(|x| moved_defs(&x, g)),
+        contact: a.contact,
+        ends: if closed {
+            [None, None]
+        } else {
+            [a.ends[0], b.ends[1]]
+        },
+        rims: if closed {
+            [false, false]
+        } else {
+            [a.rims[0], b.rims[1]]
+        },
+        closed,
+        sampled: worse(a.sampled, b.sampled).map(|m| m.grown(g)),
+    };
+    let (lo, hi) = (i.min(j), i.max(j));
+    arcs.remove(hi);
+    arcs.remove(lo);
+    arcs.insert(lo, merged);
+    Ok(true)
 }
 
 /// The larger of two sampled deviations, where either is one, owing the lesser kind of
