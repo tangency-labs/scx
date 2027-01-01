@@ -49,8 +49,9 @@ never passed.
 `Ivl::from(f64::MAX) + Ivl::from(f64::MAX)` was `[NaN, inf]`: the sum's lower end rounds to `inf`, and
 `round_down(inf) = inf - (inf * 2.3e-16 + 1e-300) = inf - inf = NaN`. `NaN` is not a lower bound, and
 `.mag()` of such an interval is NaN, which `f64::max` then drops (e.g. pin
-`offset/curve_on_surfaces/analytic.rs:137`). It is the pin's behaviour bit for bit. Here such a
-result is the whole line (`Ivl::checked`); the test `an_overflowing_end_gives_the_whole_line` holds it.
+`offset/curve_on_surfaces/analytic.rs:137`). It is the pin's behaviour bit for bit. Here such an
+end is the largest double, `[f64::MAX, inf]` or `[-inf, f64::MIN]` (`Ivl::checked`, as `ring::wide`);
+the test `an_overflowing_end_is_the_largest_double` holds it.
 
 ## 3. Cross-platform: the functions that are not correctly rounded
 

@@ -179,10 +179,10 @@ running beside it until the switch, so nothing is lost meanwhile.
 3. Should `xplat_pin.rs` and `fmath_pin.rs` be renamed? They pin scx's own bits, not the pin's,
    and the name invites the wrong reading.
 4. `Ivl` overflow gave a NaN end: `[MAX, MAX] * 3` was `[NaN, inf]`, because `round_down(inf)` is NaN
-   (found by TV4, `scx-num/tests/truth_interval_tv4.rs`). It is the whole line now, and the tests
+   (found by TV4, `scx-num/tests/truth_interval_tv4.rs`). It is `[MAX, inf]` now, and the tests
    take no NaN end. A NaN end fails every comparison, but `f64::max` drops its magnitude, so a bound
-   taken over several could miss it (`scx_num::jet::chord`). `[MAX, inf]` would hold the
-   value too. `Ivl::mid` of `[MAX, MAX]` also overflows to inf.
+   taken over several could miss it (`scx_num::jet::chord`). `Ivl::mid` of `[MAX, MAX]` also
+   overflows to inf.
 
 ## 7. TV13 built 11-30
 
