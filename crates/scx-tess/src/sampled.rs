@@ -27,6 +27,8 @@
 //! inside it as for a proved bound ([`crate::curved`]). The surface between those points is
 //! not looked at: the error owed is [`Owed::SampledDisplayMesh`].
 
+pub(crate) mod poles;
+
 use core::convert::Infallible;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -528,10 +530,78 @@ impl Spacing {
 pub(crate) struct Reads<'a> {
     pub(crate) spacing: Spacing,
     surface: &'a Surface,
+    poles: &'a [poles::Pole],
     axis: ParamAxis,
     ys: [f64; ACROSS as usize],
     /// The points read, by the parameter's bits and the iso-line.
     points: HashMap<(u64, usize), Point3, WordState>,
+}
+
+/// Evaluate the cross of the partials in the frame of an active control.
+/// The derivative of a constant is zero, but summing differentiated
+/// basis functions times *world* coordinates need not give zero. On
+/// a short or nearly tangent side that residue can dominate the cross
+/// and make a flat iso-line appear to turn repeatedly through pi.
+///
+/// If H/W is the surface and C the fixed origin for this evaluation,
+/// evaluating (H - CW)/W gives exactly the same partials. Centre on a
+/// control of largest basis value (the endpoint itself at clamped
+/// knots). Use the stored homogeneous numerator and one rounded
+/// subtraction even for a weight far from one.
+fn local_cross(surface: &Surface, uv: Point2) -> Option<Vec3> {
+    use scx_num::eft::fma;
+    let Surface::Nurbs(s) = surface else {
+        return None;
+    };
+    let basis = |axis, t| {
+        let (x, side) = s.home(axis, t, Approach::Above);
+        s.knot_vector(axis).basis_jet::<1>(x, side).ok()
+    };
+    let a = basis(ParamAxis::U, uv.x)?;
+    let b = basis(ParamAxis::V, uv.y)?;
+    let peak = |xs: &[f64]| {
+        xs.iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(i, _)| i)
+    };
+    let [cx, cy, cz] = *s
+        .points()
+        .get(a.first() + peak(a.row(0)?)?, b.first() + peak(b.row(0)?)?)?;
+    let net = s.weighted_points().unwrap_or_else(|| s.points());
+    let mut p = Vec3::new(0., 0., 0.);
+    let (mut du, mut dv) = (p, p);
+    let (mut w, mut wu, mut wv) = (0., 0., 0.);
+    for (i, (&u, &su)) in a.row(0)?.iter().zip(a.row(1)?).enumerate() {
+        let i = a.first() + i;
+        for (j, (&v, &sv)) in b.row(0)?.iter().zip(b.row(1)?).enumerate() {
+            let j = b.first() + j;
+            let &[x, y, z] = net.get(i, j)?;
+            let q = if let Some(weights) = s.weights() {
+                let weight = *weights.get(i, j)?;
+                w += u * v * weight;
+                wu += su * v * weight;
+                wv += u * sv * weight;
+                Vec3::new(
+                    fma(-cx, weight, x),
+                    fma(-cy, weight, y),
+                    fma(-cz, weight, z),
+                )
+            } else {
+                Vec3::new(x - cx, y - cy, z - cz)
+            };
+            p += q * (u * v);
+            du += q * (su * v);
+            dv += q * (u * sv);
+        }
+    }
+    if s.weights().is_some() {
+        p /= w;
+        du = (du - p * wu) / w;
+        dv = (dv - p * wv) / w;
+    }
+    let n = du.cross(dv);
+    n.is_finite().then_some(n)
 }
 
 impl<'a> Reads<'a> {
@@ -542,11 +612,26 @@ impl<'a> Reads<'a> {
         });
         Self {
             surface,
+            poles: &[],
             axis,
             ys,
             spacing: Spacing::default(),
             points: HashMap::default(),
         }
+    }
+
+    pub(crate) fn with_poles(mut self, poles: &'a [poles::Pole]) -> Self {
+        self.poles = poles;
+        self
+    }
+
+    fn endpoint(&mut self, x: f64, k: usize) -> Option<(Vec3, f64)> {
+        if !self.poles.is_empty()
+            && let Some(n) = poles::limit(self.poles, self.uv(x, k), self.axis)
+        {
+            return Some(n);
+        }
+        self.normal(x, k).map(|n| (n, 0.))
     }
 
     fn uv(&self, x: f64, k: usize) -> Point2 {
@@ -570,8 +655,13 @@ impl<'a> Reads<'a> {
 
     /// The unit normal at `x` on the `k`th iso-line; `None` where it has none (a pole).
     fn normal(&self, x: f64, k: usize) -> Option<Vec3> {
-        let jet = self.surface.jet::<1>(self.uv(x, k), [Approach::Above; 2]);
-        let n = jet.get(1, 0)?.cross(jet.get(0, 1)?);
+        let uv = self.uv(x, k);
+        let n = if let Some(n) = local_cross(self.surface, uv) {
+            n
+        } else {
+            let jet = self.surface.jet::<1>(uv, [Approach::Above; 2]);
+            jet.get(1, 0)?.cross(jet.get(0, 1)?)
+        };
         let len = n.length();
         (len.is_finite() && len > 0.0).then(|| n / len)
     }
@@ -625,15 +715,16 @@ impl<'a> Reads<'a> {
             if sag <= lines.floor {
                 continue;
             }
-            // At a pole the normal is read just inside the interval (the pin's).
+            // Prefer a proved limit on a pole. If no normal is defined,
+            // read just inside the interval.
             let na = self
-                .normal(a, k)
-                .or_else(|| self.normal(a + NUDGE * (b - a), k));
+                .endpoint(a, k)
+                .or_else(|| self.endpoint(a + NUDGE * (b - a), k));
             let nb = self
-                .normal(b, k)
-                .or_else(|| self.normal(b - NUDGE * (b - a), k));
-            if let (Some(na), Some(nb)) = (na, nb)
-                && na.angle_between(nb).unwrap_or(0.0) > angle
+                .endpoint(b, k)
+                .or_else(|| self.endpoint(b - NUDGE * (b - a), k));
+            if let (Some((na, ea)), Some((nb, eb))) = (na, nb)
+                && na.angle_between(nb).unwrap_or(0.0) + ea + eb > angle
             {
                 turned = true;
             }
@@ -1649,6 +1740,48 @@ mod tests {
             longest,
             angle: None,
             floor: 0.0,
+        }
+    }
+
+    /// Two tangent directions almost coincide. At the start of the
+    /// strip one of them also vanishes. All controls lie in z = c;
+    /// the first two rows agree and each subsequent row moves
+    /// farther in y than x. The normal points down everywhere inside.
+    #[test]
+    fn translated_flat_strip_keeps_its_normal_at_a_stationary_end() {
+        for p in [3_usize, 7, 18] {
+            for rational in [false, true] {
+                let mut knots = vec![0.; p + 1];
+                knots.extend(std::iter::repeat_n(1., p + 1));
+                let ku = KnotVector::new(p, knots).unwrap();
+                let kv = KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap();
+                let mut controls = vec![];
+                let mut weights = vec![];
+                for i in 0..=p {
+                    let k = i.saturating_sub(1) as f64;
+                    for v in [0., 1.] {
+                        let shift = k / 1024. + v;
+                        controls.push([1024. + shift, 8192. + shift + k / 134217728., 4096.]);
+                        weights.push(1. + v * 0.5);
+                    }
+                }
+                let s = Surface::Nurbs(Arc::new(
+                    NurbsSurface::new(
+                        ku,
+                        kv,
+                        Net::new(p + 1, 2, controls).unwrap(),
+                        rational.then(|| Net::new(p + 1, 2, weights).unwrap()),
+                    )
+                    .unwrap(),
+                ));
+                let reads = Reads::new(&s, ParamAxis::U, (0., 1.));
+                for k in 0..ACROSS as usize {
+                    for u in [1e-9, 1e-6, 1e-4, 0.125, 0.5, 1.0] {
+                        let n = reads.normal(u, k).unwrap();
+                        assert!(n.z < -0.999999, "{p} {rational} {k} {u} {n:?}");
+                    }
+                }
+            }
         }
     }
 

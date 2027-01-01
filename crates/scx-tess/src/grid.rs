@@ -2000,8 +2000,15 @@ impl Grid {
         let data = if let Some(old) = keep {
             old.clone()
         } else {
-            let mut ru = crate::sampled::Reads::new(surface, ParamAxis::U, (lo.y, hi.y));
-            let mut rv = crate::sampled::Reads::new(surface, ParamAxis::V, (lo.x, hi.x));
+            let poles = if limits.angle.is_some() {
+                crate::sampled::poles::of(face, spec.resolution().zone().mm())
+            } else {
+                Vec::new()
+            };
+            let mut ru =
+                crate::sampled::Reads::new(surface, ParamAxis::U, (lo.y, hi.y)).with_poles(&poles);
+            let mut rv =
+                crate::sampled::Reads::new(surface, ParamAxis::V, (lo.x, hi.x)).with_poles(&poles);
             let mut lines = [
                 ru.divide((lo.x, hi.x), &limits),
                 rv.divide((lo.y, hi.y), &limits),
