@@ -539,3 +539,29 @@ fn a_row_of_boxes() {
     println!("@ work {work:?}");
     assert!(work[1] < 10 * work[0], "{work:?}");
 }
+
+/// Two boxes that touch along an upright edge, or at a corner: each is hollowed as if the other were not there, and
+/// they touch as before. Outward the walls run into one another about the place. A touch at a corner is named, and is
+/// in the full check of the body given as well.
+#[test]
+fn pieces_that_touch_along_an_edge() {
+    let edge = Cell([20.0, 20.0, 0.0], [40.0, 40.0, 20.0]);
+    let corner = Cell([20.0; 3], [40.0; 3]);
+    for wall in [-2.0, 2.0] {
+        for open in [[&[TOP][..], &[TOP][..]], [&[WEST], &[]], [&[], &[]]] {
+            case_holds("edge", &Case::of(&[(A, open[0]), (edge, open[1])], wall));
+            let case = Case::of(&[(A, open[0]), (corner, open[1])], wall);
+            let body = case.body();
+            for proofs in MODES {
+                let made = shelled(&body, &case.open(&body), wall, proofs).unwrap();
+                let want = case.volume();
+                assert!(
+                    (vol(&made.body) - want).abs() < 1e-7 * want,
+                    "corner {wall}"
+                );
+                let pinched = |w: &Warning| matches!(w.kind, WarningKind::Pinched { .. });
+                assert!(made.warnings.iter().any(pinched), "{:?}", made.warnings);
+            }
+        }
+    }
+}

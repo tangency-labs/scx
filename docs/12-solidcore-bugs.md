@@ -11492,3 +11492,33 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin b30d8bc706, run in the case lab on the same part with its front a sweep): 14.574159 without the ball and 14.569822 with it, valid, the round cut off at the roof in a sharp edge.
 - scx: 14.398575 with and without the ball. Until #4726 the ball gave 14.569824.
 - Row: PF13998. Evidence: scx-blend `tests/bitten_round.rs`.
+
+### `shell-of-boxes-that-touch-along-an-edge-adds-hollow-to-wall`
+
+**The shell of two boxes that touch along one edge comes out with the walls and the hollows turned about, and its check says valid.**
+
+- Input: the boxes [0, 20]^3 and [20, 40] x [20, 40] x [0, 20], joined; shelled by 2 inward and outward, with both tops open, the side x = 0 open, or none.
+- Truth: by hand, the grown boxes less the boxes or the boxes less their hollows. Inward 6784, 7296 and 7808; outward 8992, 10112 and 11264.
+- solidcore (pin ad0b97bd24, every fix on, `solidcore_ops::offset::shell`, run): inward 25216, 24704 and 24192, which is twice the boxes less the wall; outward 40992 with both tops open, and 16000, the boxes as they were, for the other two. `check(All)` valid on all six. Two boxes that touch at a corner only, or stand apart, are right.
+- scx: the six volumes by hand, the full check clean, exact and sampled.
+- Row: PF11848. Evidence: scx-offset `tests/shell_pieces.rs`, `pieces_that_touch_along_an_edge`.
+
+### `shell-of-a-plate-two-walls-thick-beside-a-box-refused`
+
+**A plate exactly two walls thick beside a box is left solid or refused, by which sides are open.**
+
+- Input: the box [0, 20]^3 and the plate [30, 50] x [0, 20] x [0, 4], joined; shelled 2 inward.
+- Truth: with its top open the plate has a hollow 16 x 16 x 2, so both tops open give 4480. Opened at the side x = 30, or closed, it has no room and stays solid beside the hollow box.
+- solidcore (pin ad0b97bd24, run): both tops open is refused (`NotManifoldSolid`), and so is the plate's top alone; the sides that face each other open is refused (`WallsMeetAcross`). The box's top alone, the box's side alone and no side open build right, and so do plates 3.9 and 4.1 thick.
+- scx: builds all six at the volumes by hand, and names the plate where it stays solid.
+- Row: PF11848. Evidence: scx-offset `tests/shell_pieces.rs`, `a_piece_without_room_stays_solid`.
+
+### `shell-of-a-block-with-a-piece-in-its-hollow`
+
+**A block with a loose piece in its hollow is refused when shelled inward; outward the hollow is filled.**
+
+- Input: the cube [0, 40]^3 with the hollow [8, 32]^3 and in it the cube [15, 25]^3; shelled by 2 and 3, the tops of either, both or neither open.
+- Truth: by hand, the block's own wall, the wall about its hollow and the inner cube's wall. Inward by 2, closed: 17344 + 8128 + 784 = 26256.
+- solidcore (pin ad0b97bd24, run): all eight inward are refused (`mass::enclosure`, `EdgeVanishes`). All eight outward build with too much, 34008 for 28752 closed by 2, `check(All)` valid.
+- scx: inward right, all eight; outward refused by name (`ShellWhy::Shells`), as for any body with a hollow.
+- Row: PF11848; outward PF5341. Evidence: scx-offset `tests/shell_pieces.rs`, `a_piece_in_the_hollow_of_another`.

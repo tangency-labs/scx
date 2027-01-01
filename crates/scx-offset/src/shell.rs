@@ -264,6 +264,12 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// cavity as far as that solid reaches, and every cavity empty (the pin's `shell_by_shell`,
 /// row `PF4579`, `crate::by_shell`).
 ///
+/// A body in several pieces is shelled piece by piece, each with its own picks, and the walls are put
+/// together (row `PF11848`, `crate::pieces`). Outward, walls that meet are one, and none stands in
+/// another piece; a pick that the wall of another piece covers is left out and named
+/// ([`NotHonoured::ShellSealed`]). Inward, a piece proved to have no room stays solid beside one that has: its picks
+/// are named by [`NotHonoured::ShellWallsMeet`], or with none the piece by [`WarningKind::CavityGone`].
+///
 /// Before the faces are offset, the seam of each face that wraps about its axis is turned
 /// clear of its loops, and turned back after on the faces the shell keeps ([`crate::seams`],
 /// research 80 `SE1b`). Where that is refused and a seam's end may be the cause (the rim's
