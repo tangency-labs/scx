@@ -1,0 +1,1760 @@
+// Written for solidcorex. Apache-2.0.
+//! Focused integration tests for read-only Tier-3 spatial search (`scx_blend::tier3`),
+//! certified NURBS Bézier control-net proxy bounds, oracle determinism (`CpuSpatialOracle`,
+//! `ExecutorSpatialOracle`, scrambled oracle), budget/cancellation enforcement, and all 18
+//! PR #4447 review regression cases.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::disallowed_methods)]
+
+use core::f64::consts::PI;
+
+use scx_algo::executor::{Executor, Serial};
+use scx_algo::spatial::{
+    AnalyticKind, CandidateSitePair, CpuSpatialOracle, ExecutorSpatialOracle, OracleQuery,
+    SiteRole, SpatialBandSnapshot, SpatialError, SpatialSiteOracle,
+};
+use scx_blend::tier3::gear1::point_to_segment_distance;
+use scx_blend::tier3::{
+    Gear1Flag, Gear1Verdict, PlanVerdict, UnreadFact, UnreadReason, build_tier3_scene, check_gear1,
+    diagnose_tier3,
+};
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_make::{Span, block, cone, cylinder, extrude, torus};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    f(&mut Cx::new(
+        &doc,
+        &settings,
+        &mut Scratch::new(),
+        &Stop::new(),
+        &NoTrace,
+    ))
+}
+
+fn transform_body(body: &Brep, xform: &Affine) -> Brep {
+    let doc = Document::with_resolution(body.resolution());
+    let mut edit = body.edit();
+    edit.transform(xform, &doc).unwrap();
+    edit.finish(&doc).unwrap().0
+}
+
+fn double_turn() -> Affine {
+    let r1 = Affine::rotation(Point3::new(3.0, -2.0, 5.0), Vec3::new(0.6, 0.8, 0.0), 0.53).unwrap();
+    let r2 = Affine::rotation(Point3::new(-1.0, 4.0, 2.0), Vec3::new(0.0, 0.6, 0.8), 0.71).unwrap();
+    r2 * r1
+}
+
+fn edge_near(body: &Brep, target: Point3, tol: f64) -> EdgeId {
+    let mut best: Option<(EdgeId, f64)> = None;
+    for e in body.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let mid = curve.point(interval.mid());
+        let d = mid.distance(target);
+        if d <= tol && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((e.id(), d));
+        }
+    }
+    best.expect("expected edge near target point").0
+}
+
+fn point_to_triangle_distance(p: Point3, a: Point3, b: Point3, c: Point3) -> f64 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return p.distance(a);
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return p.distance(b);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return p.distance(a + ab * v);
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return p.distance(c);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return p.distance(a + ac * w);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return p.distance(b + (c - b) * w);
+    }
+    let denom = va + vb + vc;
+    if denom.abs() <= 1.0e-18 {
+        return p.distance(a).min(p.distance(b)).min(p.distance(c));
+    }
+    let v = vb / denom;
+    let w = vc / denom;
+    p.distance(a + ab * v + ac * w)
+}
+
+fn polygon_extrude(pts: &[Point2], height: f64) -> Brep {
+    let segs: Vec<Segment> = (0..pts.len())
+        .map(|i| Segment::Line {
+            start: pts[i],
+            end: pts[(i + 1) % pts.len()],
+        })
+        .collect();
+    let reg = Region::new(segs, Vec::new(), Document::default().resolution()).unwrap();
+    under(Proofs::Prove, |cx| {
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(height)),
+            cx,
+        )
+        .unwrap()
+        .body
+    })
+}
+
+/// Wrapper oracle that reverses and scrambles candidate output order (simulating GPU atomic
+/// append non-determinism) to prove `canonicalize_candidates` yields identical plans.
+struct ScrambledOracle;
+
+impl SpatialSiteOracle for ScrambledOracle {
+    fn query_candidates(
+        &self,
+        snapshot: &SpatialBandSnapshot,
+        query: &OracleQuery,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<CandidateSitePair>, SpatialError> {
+        let mut out = CpuSpatialOracle.query_candidates(snapshot, query, budget, stop)?;
+        out.reverse();
+        if out.len() >= 3 {
+            let n = out.len();
+            out.rotate_left(n / 2);
+        }
+        Ok(out)
+    }
+}
+
+#[test]
+fn gear1_fast_path_clears_clean_block_and_skips_snapshot() {
+    let body = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(30.0),
+                Length::from_mm(20.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let top_front = edge_near(&body, Point3::new(20.0, 0.0, 20.0), 0.1);
+    let asks = vec![BlendAsk {
+        edges: vec![top_front],
+        size: Size::Radius(Length::from_mm(3.0)),
+        section: Section::Circle,
+    }];
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        diag.gear1.is_clear(),
+        "clean 40x30x20 block with r=3 must clear Gear 1"
+    );
+    assert!(diag.scene.is_none());
+    assert!(diag.candidates.is_empty());
+    assert!(diag.refined.cliff_hold_lines.is_empty());
+    assert!(diag.refined.foreign_obstructions.is_empty());
+}
+
+#[test]
+fn certified_nurbs_hull_proxy_bounds_enclose_surface() {
+    let segs = vec![
+        Segment::Ellipse {
+            centre: Point2::ORIGIN,
+            major: Vec2::new(10.0, 0.0),
+            ratio: 0.4,
+            start: Point2::new(10.0, 0.0),
+            end: Point2::new(-10.0, 0.0),
+            sense: Sense::Forward,
+        },
+        Segment::Ellipse {
+            centre: Point2::ORIGIN,
+            major: Vec2::new(10.0, 0.0),
+            ratio: 0.4,
+            start: Point2::new(-10.0, 0.0),
+            end: Point2::new(10.0, 0.0),
+            sense: Sense::Forward,
+        },
+    ];
+    let reg = Region::new(segs, Vec::new(), Document::default().resolution()).unwrap();
+    let body = under(Proofs::Prove, |cx| {
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(2.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+
+    let nurbs_fids: Vec<_> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .map(|f| f.id())
+        .collect();
+    assert!(
+        !nurbs_fids.is_empty(),
+        "extruded elliptical cylinder must contain NURBS wall faces"
+    );
+
+    let top_edge = body
+        .edges()
+        .find(|e| e.middle().is_some_and(|m| (m.z - 2.0).abs() < 1.0e-3))
+        .unwrap()
+        .id();
+    let asks = vec![BlendAsk {
+        edges: vec![top_edge],
+        size: Size::Radius(Length::from_mm(3.0)),
+        section: Section::Circle,
+    }];
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let verdict = check_gear1(&body, &asks, &mut budget, &stop).unwrap();
+    let Gear1Verdict::Escalate { edges, .. } = verdict else {
+        panic!("expected escalation for r=3 on height-2 elliptical NURBS wall");
+    };
+    let scene = build_tier3_scene(&body, &edges, &mut budget, &stop).unwrap();
+    assert!(budget.used() > 0, "snapshot build must charge budget");
+
+    let mut checked_faces = 0_usize;
+    for &fid in &nurbs_fids {
+        let face = body.face(fid).unwrap();
+        let tris: Vec<_> = scene
+            .snapshot
+            .tris
+            .iter()
+            .filter(|t| t.entity_raw == fid.raw())
+            .collect();
+        if tris.is_empty() {
+            continue;
+        }
+        checked_faces += 1;
+        let uv_box = face.uv_box().unwrap();
+        let u0 = uv_box.min().x;
+        let u1 = uv_box.max().x;
+        let v0 = uv_box.min().y;
+        let v1 = uv_box.max().y;
+        for iu in 0..=8_u32 {
+            let u = u0 + (u1 - u0) * (f64::from(iu) / 8.0);
+            for iv in 0..=6_u32 {
+                let v = v0 + (v1 - v0) * (f64::from(iv) / 6.0);
+                let pt = face.surface().point(Point2::new(u, v));
+                let enclosed = tris.iter().any(|tri| {
+                    let a = Point3::new(
+                        f64::from(tri.v0[0]),
+                        f64::from(tri.v0[1]),
+                        f64::from(tri.v0[2]),
+                    );
+                    let b = Point3::new(
+                        f64::from(tri.v1[0]),
+                        f64::from(tri.v1[1]),
+                        f64::from(tri.v1[2]),
+                    );
+                    let c = Point3::new(
+                        f64::from(tri.v2[0]),
+                        f64::from(tri.v2[1]),
+                        f64::from(tri.v2[2]),
+                    );
+                    point_to_triangle_distance(pt, a, b, c) <= f64::from(tri.chord_margin) + 1.0e-5
+                });
+                assert!(
+                    enclosed,
+                    "NURBS point {pt:?} at ({u:.3}, {v:.3}) must lie within certified proxy hull bound"
+                );
+            }
+        }
+    }
+    assert!(
+        checked_faces > 0,
+        "expected at least one NURBS face with certified proxy triangles"
+    );
+
+    // Point 11: verify curved non-circle hold-line edge primitives in the snapshot carry
+    // mathematically certified enclosure bounds (`dist(C(t), seg) <= sag`).
+    let mut checked_curved_edges = 0_usize;
+    for (&eid, &site_id) in &scene.edge_sites {
+        let ev = body.edge(eid).unwrap();
+        let EdgeShape::Curve { curve, interval } = ev.shape() else {
+            continue;
+        };
+        if matches!(
+            curve,
+            scx_curve::Curve::Line(_) | scx_curve::Curve::Circle(_)
+        ) {
+            continue;
+        }
+        let segs: Vec<_> = scene
+            .snapshot
+            .primitives
+            .iter()
+            .filter(|pr| pr.site_id == site_id && pr.kind == AnalyticKind::LineSeg.as_raw())
+            .collect();
+        assert!(
+            !segs.is_empty(),
+            "curved hold-line edge must emit certified LineSeg primitives"
+        );
+        checked_curved_edges += 1;
+        for k in 0..=64_u32 {
+            let t = interval.min() + (interval.max() - interval.min()) * (f64::from(k) / 64.0);
+            let p = curve.point(t);
+            let enclosed = segs.iter().any(|pr| {
+                let a = Point3::new(f64::from(pr.a[0]), f64::from(pr.a[1]), f64::from(pr.a[2]));
+                let b = Point3::new(f64::from(pr.b[0]), f64::from(pr.b[1]), f64::from(pr.b[2]));
+                point_to_segment_distance(p, a, b) <= f64::from(pr.c[0]) + 1.0e-5
+            });
+            assert!(
+                enclosed,
+                "curved hold-line point {p:?} at t={t:.4} exceeded certified segment enclosure bound"
+            );
+        }
+    }
+    assert!(
+        checked_curved_edges > 0,
+        "expected at least one curved (ellipse/NURBS) hold-line edge checked"
+    );
+}
+
+#[test]
+fn cliff_and_foreign_detection_is_deterministic_across_oracles() {
+    let plate_with_posts = under(Proofs::Prove, |cx| {
+        let ax = Vec3::new(0.8, 0.6, 0.0);
+        let frame = Frame::from_axes(Point3::ORIGIN, ax, Vec3::Z).unwrap();
+        let ay = Vec3::Z.cross(ax);
+        let plate = block(
+            &frame,
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(20.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let post_origin = Point3::ORIGIN + ax * 10.0 + ay * 5.0 + Vec3::Z * 10.0;
+        let post_frame = Frame::from_axes(post_origin, ax, Vec3::Z).unwrap();
+        let post = cylinder(&post_frame, Length::from_mm(3.0), Length::from_mm(8.0), cx)
+            .unwrap()
+            .body;
+        let with_post = boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body;
+        let cone_origin = Point3::ORIGIN + ax * 30.0 + ay * 5.0 + Vec3::Z * 10.0;
+        let cone_frame = Frame::from_axes(cone_origin, ax, Vec3::Z).unwrap();
+        let tapered = cone(
+            &cone_frame,
+            [Length::from_mm(3.5), Length::from_mm(1.5)],
+            Length::from_mm(8.0),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&with_post, &tapered, BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+
+    let ax = Vec3::new(0.8, 0.6, 0.0);
+    let edge = edge_near(
+        &plate_with_posts,
+        Point3::ORIGIN + ax * 20.0 + Vec3::Z * 10.0,
+        0.2,
+    );
+    let asks = vec![BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    }];
+
+    let d_cpu = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&plate_with_posts, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    let exec_oracle = ExecutorSpatialOracle::new(&Serial);
+    let d_exec = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&plate_with_posts, &asks, &exec_oracle, cx)
+    })
+    .unwrap();
+    let d_scrambled = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&plate_with_posts, &asks, &ScrambledOracle, cx)
+    })
+    .unwrap();
+
+    assert!(
+        !d_cpu.gear1.is_clear(),
+        "posts within r=4 must escalate Gear 1"
+    );
+    assert!(
+        d_cpu.refined.foreign_obstructions.len() >= 2,
+        "must detect both cylindrical post and tapered cone on rotated frame, got {:?}",
+        d_cpu.refined.foreign_obstructions
+    );
+    assert_eq!(d_cpu.candidates, d_exec.candidates);
+    assert_eq!(d_cpu.candidates, d_scrambled.candidates);
+    assert_eq!(
+        d_cpu.refined.foreign_obstructions,
+        d_exec.refined.foreign_obstructions
+    );
+    assert_eq!(
+        d_cpu.refined.foreign_obstructions,
+        d_scrambled.refined.foreign_obstructions
+    );
+
+    // Narrow 30 x 3 x 12 bar rotated along (0.8, 0.6) with r=4 must detect Mode B cliff.
+    let bar = under(Proofs::Prove, |cx| {
+        let frame = Frame::from_axes(Point3::ORIGIN, ax, Vec3::Z).unwrap();
+        block(
+            &frame,
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(3.0),
+                Length::from_mm(12.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let bar_edge = edge_near(&bar, Point3::ORIGIN + ax * 15.0 + Vec3::Z * 12.0, 0.2);
+    let bar_asks = vec![BlendAsk {
+        edges: vec![bar_edge],
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    }];
+    let b_cpu = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&bar, &bar_asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    let b_scr = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&bar, &bar_asks, &ScrambledOracle, cx)
+    })
+    .unwrap();
+    assert_eq!(b_cpu.refined.cliff_hold_lines.len(), 1);
+    assert_eq!(
+        b_cpu.refined.cliff_hold_lines[0].stations.len(),
+        b_scr.refined.cliff_hold_lines[0].stations.len()
+    );
+    assert_eq!(b_cpu.candidates, b_scr.candidates);
+}
+
+#[test]
+fn colliding_rib_vs_tangent_full_round_and_stop_cancellation() {
+    let rib = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(10.0),
+                Length::from_mm(15.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let e0 = edge_near(&rib, Point3::new(15.0, 0.0, 15.0), 0.1);
+    let e1 = edge_near(&rib, Point3::new(15.0, 10.0, 15.0), 0.1);
+
+    let colliding = vec![BlendAsk {
+        edges: vec![e0, e1],
+        size: Size::Radius(Length::from_mm(6.0)),
+        section: Section::Circle,
+    }];
+    let d_col = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&rib, &colliding, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert_eq!(
+        d_col.refined.colliding_ribs.len(),
+        1,
+        "2*r=12 > width=10 must detect colliding rib"
+    );
+
+    let tangent = vec![BlendAsk {
+        edges: vec![e0, e1],
+        size: Size::Radius(Length::from_mm(5.0)),
+        section: Section::Circle,
+    }];
+    let d_tan = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&rib, &tangent, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        d_tan.refined.colliding_ribs.is_empty(),
+        "exact tangent full-round (2*r == width) must not false-positive as colliding rib"
+    );
+
+    // Pre-triggered Stop must return InsertError::Stopped immediately.
+    let doc = Document::default();
+    let settings = Settings::default();
+    let stop = Stop::new();
+    stop.set();
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let stopped = diagnose_tier3(&rib, &colliding, &CpuSpatialOracle, &mut cx);
+    assert!(matches!(stopped, Err(InsertError::Stopped)));
+}
+
+#[test]
+fn review_pt1_hole_between_sample_points_axis_and_double_turned() {
+    // PR #4447 Review Point 1: Block 100 x 20 x 10, top edge of length 100 rounded r = 4,
+    // hole of radius 0.5 through top centered 3 from edge and 6.25 from end (dead-center
+    // between 9-sample stations 0 and 12.5). Must escalate Gear 1 and detect the hole wall
+    // both axis-aligned and double-turned about two axes.
+    let base = under(Proofs::Prove, |cx| {
+        let blk = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(100.0),
+                Length::from_mm(20.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let hole_frame = Frame::from_axes(Point3::new(6.25, 3.0, -1.0), Vec3::X, Vec3::Z).unwrap();
+        let hole = cylinder(&hole_frame, Length::from_mm(0.5), Length::from_mm(12.0), cx)
+            .unwrap()
+            .body;
+        boolean(&blk, &hole, BooleanOp::Subtract, cx).unwrap().body
+    });
+
+    let turn = double_turn();
+    for (label, body, target) in [
+        ("axis_aligned", base.clone(), Point3::new(50.0, 0.0, 10.0)),
+        (
+            "double_turned",
+            transform_body(&base, &turn),
+            turn.apply(Point3::new(50.0, 0.0, 10.0)),
+        ),
+    ] {
+        let edge = edge_near(&body, target, 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(4.0)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            !diag.gear1.is_clear(),
+            "{label}: hole at (6.25, 3) inside r=4 strip must NOT clear Gear 1"
+        );
+        assert!(
+            !diag.refined.foreign_obstructions.is_empty(),
+            "{label}: hole wall at (6.25, 3) must be reported in foreign_obstructions"
+        );
+    }
+}
+
+#[test]
+fn review_pt2_three_sided_face_escalates_gear1() {
+    // PR #4447 Review Point 2: Triangular prism (0,0), (20,0), (10,5), height 30;
+    // long top edge rounded r = 8 (top face is only 5 deep, every other edge shares a corner).
+    let prism = polygon_extrude(
+        &[
+            Point2::new(0.0, 0.0),
+            Point2::new(20.0, 0.0),
+            Point2::new(10.0, 5.0),
+        ],
+        30.0,
+    );
+    let long_top = edge_near(&prism, Point3::new(10.0, 0.0, 30.0), 0.1);
+    let asks = vec![BlendAsk {
+        edges: vec![long_top],
+        size: Size::Radius(Length::from_mm(8.0)),
+        section: Section::Circle,
+    }];
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&prism, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        !diag.gear1.is_clear(),
+        "3-sided face of depth 5 with r=8 must NOT clear Gear 1"
+    );
+    assert!(
+        diag.gear1
+            .flags()
+            .iter()
+            .any(|f| matches!(f, Gear1Flag::BoundaryOverflow { .. })),
+        "expected BoundaryOverflow flag on 3-sided face, got {:?}",
+        diag.gear1.flags()
+    );
+}
+
+#[test]
+fn review_pt3_chamfer_at_obtuse_150_deg_edge_escalates() {
+    // PR #4447 Review Point 3: Two faces meeting at 150 degrees (interior angle 5*PI/6),
+    // one face 4 mm wide, equal chamfer of 5 mm. Setback along the 4-wide face is 5 mm (> 4 mm),
+    // NOT 5 / tan(75 deg) = 1.34 mm!
+    let ang = 30.0_f64.to_radians();
+    // Edge at (0,0) between segment along +X (width 4) and segment tilted 150 deg inside:
+    // vector (-cos 30, sin 30) gives interior angle 150 deg with (+1, 0).
+    let p_a = Point2::new(4.0, 0.0);
+    let p_b = Point2::new(0.0, 0.0);
+    let p_c = Point2::new(-20.0 * ang.cos(), 20.0 * ang.sin());
+    let p_d = Point2::new(-20.0 * ang.cos(), 20.0 * ang.sin() + 15.0);
+    let p_e = Point2::new(4.0, 20.0 * ang.sin() + 15.0);
+    let body = polygon_extrude(&[p_b, p_a, p_e, p_d, p_c], 25.0);
+
+    let obtuse_edge = edge_near(&body, Point3::new(0.0, 0.0, 12.5), 0.1);
+    let asks = vec![BlendAsk {
+        edges: vec![obtuse_edge],
+        size: Size::Chamfer(Chamfer::Equal(Length::from_mm(5.0))),
+        section: Section::Chord,
+    }];
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(
+        !diag.gear1.is_clear(),
+        "equal chamfer of 5 on 150-deg edge beside 4-wide face must NOT clear Gear 1"
+    );
+    assert!(
+        !diag.refined.cliff_hold_lines.is_empty(),
+        "expected cliff detection on 4-wide face beside obtuse chamfer, got {:?}",
+        diag.refined
+    );
+}
+
+#[test]
+fn review_pt4_multi_piece_far_edge_subdivided_into_three() {
+    // PR #4447 Review Point 4: Wall 30 x 3 x 12, long top edge rounded r = 4, middle third of
+    // far side stands out by 0.2 so far edge is 3 edges of length 10 each.
+    let body = polygon_extrude(
+        &[
+            Point2::new(0.0, 0.0),
+            Point2::new(30.0, 0.0),
+            Point2::new(30.0, 3.0),
+            Point2::new(20.0, 3.0),
+            Point2::new(20.0, 3.2),
+            Point2::new(10.0, 3.2),
+            Point2::new(10.0, 3.0),
+            Point2::new(0.0, 3.0),
+        ],
+        12.0,
+    );
+    let long_top = edge_near(&body, Point3::new(15.0, 0.0, 12.0), 0.1);
+    let asks = vec![BlendAsk {
+        edges: vec![long_top],
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    }];
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(!diag.gear1.is_clear());
+    assert_eq!(
+        diag.refined.cliff_hold_lines.len(),
+        3,
+        "all 3 far-edge pieces of length 10 must be reported as cliff hold-lines, got {:?}",
+        diag.refined.cliff_hold_lines
+    );
+    assert!(
+        diag.refined.collapsed_faces.is_empty(),
+        "3 mm wide top face must not be misclassified as collapsed"
+    );
+}
+
+#[test]
+fn review_pt5_spline_wall_turned_off_axes() {
+    // PR #4447 Review Point 5: Wall 30 x 3 x 12 converted to NURBS/spline faces, turned about
+    // two axes, long top edge r = 4. Must produce a CliffHoldLineEvent and NO CollapsedFaceEvent.
+    let wall = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(3.0),
+                Length::from_mm(12.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let nurbs_wall = scx_bodyq::nurbs_twin(&wall, &[]).unwrap().body;
+    let turn = double_turn();
+    let turned = transform_body(&nurbs_wall, &turn);
+    let edge = edge_near(&turned, turn.apply(Point3::new(15.0, 0.0, 12.0)), 0.2);
+    let asks = vec![BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    }];
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&turned, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(!diag.gear1.is_clear());
+    assert_eq!(
+        diag.refined.cliff_hold_lines.len(),
+        1,
+        "double-turned NURBS wall must detect 1 CliffHoldLineEvent, got {:?}",
+        diag.refined
+    );
+    assert!(
+        diag.refined.cliff_hold_lines[0].stations.len() >= 2,
+        "NURBS wall must converge hold-line stations"
+    );
+    assert!(
+        diag.refined.collapsed_faces.is_empty(),
+        "3 mm NURBS wall must NOT emit CollapsedFaceEvent"
+    );
+    assert!(diag.refined.unsolved_cliffs.is_empty());
+}
+
+#[test]
+fn review_pt6_and_pt12_narrowing_strip_and_ball_center_normal_plane() {
+    // PR #4447 Review Points 6 & 12: Narrowing strip 1 wide at x=0 -> 2 wide at x=20 (exact
+    // 1-in-20 slope!), height 12, long front top edge rounded r = 4.
+    // Must:
+    //  - emit ZERO CollapsedFaceEvents (width is 1..2 mm >> resolution)
+    //  - emit 1 CliffHoldLineEvent with solved stations
+    //  - satisfy |(C - E(t)) · E'(t)| < 1e-9 on EVERY station (ball center in cliff normal plane,
+    //    NOT contact point P_kept, which would be off by ~0.2 mm on a 1-in-20 slope at r = 4!).
+    let strip = polygon_extrude(
+        &[
+            Point2::new(0.0, 0.0),
+            Point2::new(20.0, 0.0),
+            Point2::new(20.0, 2.0),
+            Point2::new(0.0, 1.0),
+        ],
+        12.0,
+    );
+    let front_top = edge_near(&strip, Point3::new(10.0, 0.0, 12.0), 0.1);
+    let asks = vec![BlendAsk {
+        edges: vec![front_top],
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    }];
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&strip, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(!diag.gear1.is_clear());
+    assert!(
+        diag.refined.collapsed_faces.is_empty(),
+        "1..2 mm narrowing strip must NEVER be misclassified as CollapsedFaceEvent"
+    );
+    assert_eq!(
+        diag.refined.cliff_hold_lines.len(),
+        1,
+        "expected 1 CliffHoldLineEvent on narrowing strip, got {:?}",
+        diag.refined
+    );
+
+    let ev = &diag.refined.cliff_hold_lines[0];
+    assert!(ev.stations.len() >= 2);
+    let t_cliff = Vec3::new(20.0, 1.0, 0.0);
+    let t_len = t_cliff.length();
+    let t_unit = Vec3::new(t_cliff.x / t_len, t_cliff.y / t_len, 0.0);
+    for (idx, st) in ev.stations.iter().enumerate() {
+        let normal_plane_err = (st.center - st.cliff_point).dot(t_unit).abs();
+        assert!(
+            normal_plane_err < 1.0e-9,
+            "station {idx}: ball center must lie in cliff normal plane, got |(C - E) · E'| = {normal_plane_err:e}"
+        );
+        let r_kept = (st.center - st.kept_point).length();
+        let r_cliff = (st.center - st.cliff_point).length();
+        assert!(
+            (r_kept - 4.0).abs() < 1.0e-9 && (r_cliff - 4.0).abs() < 1.0e-9,
+            "station {idx}: expected r=4, got r_kept={r_kept}, r_cliff={r_cliff}"
+        );
+    }
+}
+
+#[test]
+fn review_pt7_pt8_pt9_executor_budget_and_unread_facts() {
+    // Point 8: Budget = 0 on a clean block must return Err(InsertError::Exhausted), NEVER Clear!
+    let clean = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(40.0),
+                Length::from_mm(30.0),
+                Length::from_mm(20.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let top_front = edge_near(&clean, Point3::new(20.0, 0.0, 20.0), 0.1);
+    let asks = vec![BlendAsk {
+        edges: vec![top_front],
+        size: Size::Radius(Length::from_mm(3.0)),
+        section: Section::Circle,
+    }];
+    let doc = Document::default();
+    let zero_budget = Settings::new().with_budget(0);
+    let stop = Stop::new();
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &zero_budget, &mut scratch, &stop, &NoTrace);
+    let res_zero = diagnose_tier3(&clean, &asks, &CpuSpatialOracle, &mut cx);
+    assert!(
+        matches!(res_zero, Err(InsertError::Exhausted(_))),
+        "clean block with budget=0 must return Err(Exhausted), got {res_zero:?}"
+    );
+
+    // Point 7: Executor skipping items must fail explicitly inside diagnose_tier3 (not return 0 candidates).
+    struct SkippingExecutor;
+    impl Executor for SkippingExecutor {
+        fn scope(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+            for i in 1..n {
+                f(i);
+            }
+        }
+    }
+    let narrow = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(3.0),
+                Length::from_mm(12.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let n_edge = edge_near(&narrow, Point3::new(15.0, 0.0, 12.0), 0.1);
+    let n_asks = vec![BlendAsk {
+        edges: vec![n_edge],
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    }];
+    let broken_oracle = ExecutorSpatialOracle::new(&SkippingExecutor);
+    let res_broken = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&narrow, &n_asks, &broken_oracle, cx)
+    });
+    let err_broken = res_broken.expect_err("skipped executor items must fail explicitly");
+    assert_eq!(err_broken, InsertError::ExecutorIncomplete);
+    assert_eq!(err_broken.name(), "blend_executor_incomplete");
+
+    // Point 9: Unreadable/missing edge ID escalates with explicit UnreadFact (never returns Clear).
+    let missing_edge = EdgeId::from_raw(999_999);
+    let bad_asks = vec![BlendAsk {
+        edges: vec![missing_edge],
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    }];
+    let diag_bad = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&clean, &bad_asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(!diag_bad.gear1.is_clear());
+    assert!(diag_bad.refined.unread_facts.contains(&UnreadFact::Edge {
+        edge: missing_edge,
+        reason: UnreadReason::MissingEdge,
+    }));
+
+    // Review Point 18: diagnose_tier3 must report all spent work via cx.scratch.note_charged(...).
+    for (label, body_ref, asks_ref) in [("clear", &clean, &asks), ("escalated", &narrow, &n_asks)] {
+        let mut scratch_work = Scratch::new();
+        let settings = Settings::new().with_proofs(Proofs::Prove);
+        let mut cx_work = Cx::new(&doc, &settings, &mut scratch_work, &stop, &NoTrace);
+        let _ = diagnose_tier3(body_ref, asks_ref, &CpuSpatialOracle, &mut cx_work).unwrap();
+        assert!(
+            scratch_work.charged() > 0,
+            "{label}: diagnose_tier3 must report spent work via scratch.note_charged, got 0"
+        );
+    }
+}
+
+#[test]
+fn review_pt10_smooth_face_chain_exceeds_8_hops() {
+    // PR #4447 Review Point 10: Build a 12-strip smooth (G1) tangent chain (11 smooth hops > 8)
+    // using 12 coplanar/tangent linear segments along the top profile of an extruded slab, and
+    // verify `build_tier3_scene` discovers all >8 smooth continuation faces without truncating at 8.
+    let n_strips = 12_usize;
+    let strip_w = 1.0_f64;
+    let mut segs: Vec<Segment> = Vec::new();
+    // Bottom edge along y = 0 from x = 0 to x = n_strips
+    segs.push(Segment::Line {
+        start: Point2::new(0.0, 0.0),
+        end: Point2::new(n_strips as f64 * strip_w, 0.0),
+    });
+    // Right upright edge
+    segs.push(Segment::Line {
+        start: Point2::new(n_strips as f64 * strip_w, 0.0),
+        end: Point2::new(n_strips as f64 * strip_w, 6.0),
+    });
+    // Top face broken into 12 tangent G1 collinear/gently-curved arc strips (each turning 1 deg,
+    // strictly within SMOOTH_G1_ANGLE_RAD ~ 2 deg, so B-Rep keeps 12 distinct faces joined smoothly).
+    let mut cur = Point2::new(n_strips as f64 * strip_w, 6.0);
+    let step_angle = 0.01_f64; // ~0.57 deg (< 2 deg G1 threshold)
+    let mut heading = PI; // pointing along -X
+    for _ in 0..n_strips {
+        let next = Point2::new(
+            cur.x + strip_w * heading.cos(),
+            cur.y + strip_w * heading.sin(),
+        );
+        segs.push(Segment::Line {
+            start: cur,
+            end: next,
+        });
+        cur = next;
+        heading += step_angle;
+    }
+    // Left upright edge closing back to (0, 0)
+    segs.push(Segment::Line {
+        start: cur,
+        end: Point2::new(0.0, 0.0),
+    });
+    let reg = Region::new(segs, Vec::new(), Document::default().resolution()).unwrap();
+    let body = under(Proofs::Prove, |cx| {
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(20.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+
+    // Pick the sharp edge between the right upright face (x = 12, y in [0, 6]) and the first
+    // top strip (strip_w = 1.0), rounded r = 10.0 so the rail marches across all 12 strips!
+    let right_top = edge_near(
+        &body,
+        Point3::new(n_strips as f64 * strip_w, 6.0, 10.0),
+        0.1,
+    );
+    let asks = vec![BlendAsk {
+        edges: vec![right_top],
+        size: Size::Radius(Length::from_mm(10.0)),
+        section: Section::Circle,
+    }];
+    let diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    let scene = diag
+        .scene
+        .expect("expected escalation on 12-strip smooth chain");
+    let max_hops = scene
+        .smooth_groups
+        .iter()
+        .map(|g| g.continuations.len())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_hops >= 11,
+        "expected all 11 smooth continuation hops (> old cap of 8), got {max_hops}"
+    );
+    // Verify snapshot keeps smooth continuations with role SmoothContinuation.
+    let cont_count = scene
+        .snapshot
+        .sites
+        .iter()
+        .filter(|s| s.site_role() == Some(SiteRole::SmoothContinuation))
+        .count();
+    assert!(
+        cont_count >= 11,
+        "expected >= 11 SmoothContinuation sites in snapshot, got {cont_count}"
+    );
+}
+
+#[test]
+fn review_pt13_seam_invariant_obstacle_clearance_all_nine_seams() {
+    // PR #4447 Review Point 13: Plate 100 x 40 x 10, long top edge rounded with r = 6.0 and r = 5.1,
+    // round post of radius 3 whose foot is exactly 5.000 mm from the edge (center at y = 8.0),
+    // tested across 9 seam angles including 0, pi/2, pi, 3pi/2, 0.6131, 1.226, 1.9 rad.
+    // Clearance must be 5.000 mm (within 1e-6) at EVERY seam angle and detected at BOTH r=6.0 and r=5.1!
+    let plate = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(100.0),
+                Length::from_mm(40.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let seams = [
+        0.0_f64,
+        0.5 * PI,
+        PI,
+        1.5 * PI,
+        0.6131,
+        1.226,
+        1.9,
+        2.5,
+        5.1,
+    ];
+    for &seam in &seams {
+        let seam_x = Vec3::new(seam.cos(), seam.sin(), 0.0);
+        let body = under(Proofs::Prove, |cx| {
+            let post_frame =
+                Frame::from_axes(Point3::new(50.0, 8.0, 10.0), seam_x, Vec3::Z).unwrap();
+            let post = cylinder(&post_frame, Length::from_mm(3.0), Length::from_mm(10.0), cx)
+                .unwrap()
+                .body;
+            boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body
+        });
+        let edge = edge_near(&body, Point3::new(50.0, 0.0, 10.0), 0.1);
+        for r_mm in [6.0_f64, 5.1_f64] {
+            let asks = vec![BlendAsk {
+                edges: vec![edge],
+                size: Size::Radius(Length::from_mm(r_mm)),
+                section: Section::Circle,
+            }];
+            let diag = under(Proofs::Prove, |cx| {
+                diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+            })
+            .unwrap();
+            assert!(
+                !diag.gear1.is_clear(),
+                "seam={seam:.4}, r={r_mm}: post at 5.000 mm must NOT clear Gear 1"
+            );
+            let cyl_obs = diag
+                .refined
+                .foreign_obstructions
+                .iter()
+                .find(|obs| {
+                    body.face(obs.obstacle_face)
+                        .is_some_and(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "seam={seam:.4}, r={r_mm}: cylindrical post must be reported in foreign_obstructions, got {:?}",
+                        diag.refined.foreign_obstructions
+                    )
+                });
+            assert!(
+                (cyl_obs.clearance - 5.0).abs() < 1.0e-6,
+                "seam={seam:.4}, r={r_mm}: expected seam-invariant clearance 5.000, got {:.6}",
+                cyl_obs.clearance
+            );
+        }
+    }
+
+    // Review Point 17: A flat planar wall (comb tooth / boss side) at y = 5.000 mm must also
+    // report exact 5.000 mm clearance (never overestimated by boundary sampling) at BOTH
+    // r = 6.0 and r = 5.1, axis-aligned AND double-turned off axes.
+    let flat_wall_body = under(Proofs::Prove, |cx| {
+        let wall_frame = Frame::from_axes(Point3::new(40.0, 5.0, 10.0), Vec3::X, Vec3::Z).unwrap();
+        let wall = block(
+            &wall_frame,
+            [
+                Length::from_mm(20.0),
+                Length::from_mm(10.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&plate, &wall, BooleanOp::Union, cx).unwrap().body
+    });
+    let turned_wall_body = transform_body(&flat_wall_body, &double_turn());
+    let rot = double_turn();
+    for (label, body_ref, edge_pt) in [
+        (
+            "axis_flat_wall",
+            &flat_wall_body,
+            Point3::new(50.0, 0.0, 10.0),
+        ),
+        (
+            "turned_flat_wall",
+            &turned_wall_body,
+            rot.apply(Point3::new(50.0, 0.0, 10.0)),
+        ),
+    ] {
+        let edge = edge_near(body_ref, edge_pt, 0.2);
+        for r_mm in [6.0_f64, 5.1_f64] {
+            let asks = vec![BlendAsk {
+                edges: vec![edge],
+                size: Size::Radius(Length::from_mm(r_mm)),
+                section: Section::Circle,
+            }];
+            let diag = under(Proofs::Prove, |cx| {
+                diagnose_tier3(body_ref, &asks, &CpuSpatialOracle, cx)
+            })
+            .unwrap();
+            assert!(
+                !diag.gear1.is_clear(),
+                "{label}, r={r_mm}: flat wall at 5.000 mm must NOT clear Gear 1"
+            );
+            let min_plane_clearance = diag
+                .refined
+                .foreign_obstructions
+                .iter()
+                .filter(|obs| {
+                    body_ref
+                        .face(obs.obstacle_face)
+                        .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+                })
+                .map(|obs| obs.clearance)
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                (min_plane_clearance - 5.0).abs() < 1.0e-6,
+                "{label}, r={r_mm}: expected exact flat-wall clearance 5.000, got {min_plane_clearance:.6} (all={:?})",
+                diag.refined.foreign_obstructions
+            );
+        }
+    }
+}
+
+#[test]
+fn review_pt14_far_from_origin_double_turned_wall_1e3_1e4_1e5() {
+    // PR #4447 Review Point 14: Wall 30 x 3 x 12, long top edge rounded r = 4, double-turned
+    // about two axes, translated by 1_000, 10_000, and 100_000 from the origin.
+    // Must report 1 CliffHoldLineEvent with solved stations and ZERO CollapsedFaceEvent /
+    // ZERO UnsolvedCliffEvent at every distance and in both proof modes.
+    let base = under(Proofs::Prove, |cx| {
+        block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(30.0),
+                Length::from_mm(3.0),
+                Length::from_mm(12.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let rot = double_turn();
+    for dist in [1_000.0_f64, 10_000.0_f64, 100_000.0_f64] {
+        let shift = Affine::translation(Vec3::new(0.6 * dist, -0.5 * dist, 0.6245 * dist));
+        let xf = shift * rot;
+        let body = transform_body(&base, &xf);
+        let edge = edge_near(&body, xf.apply(Point3::new(15.0, 0.0, 12.0)), 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(4.0)),
+            section: Section::Circle,
+        }];
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let diag = under(proofs, |cx| {
+                diagnose_tier3(&body, &asks, &CpuSpatialOracle, cx)
+            })
+            .unwrap();
+            assert!(
+                !diag.gear1.is_clear(),
+                "dist={dist}, proofs={proofs:?}: must escalate"
+            );
+            assert_eq!(
+                diag.refined.cliff_hold_lines.len(),
+                1,
+                "dist={dist}, proofs={proofs:?}: expected 1 CliffHoldLineEvent, got {:?}",
+                diag.refined
+            );
+            assert!(
+                diag.refined.cliff_hold_lines[0].stations.len() >= 2,
+                "dist={dist}, proofs={proofs:?}: expected converged hold-line stations"
+            );
+            assert!(
+                diag.refined.collapsed_faces.is_empty(),
+                "dist={dist}, proofs={proofs:?}: 3 mm wall must NOT emit CollapsedFaceEvent"
+            );
+            assert!(
+                diag.refined.unsolved_cliffs.is_empty(),
+                "dist={dist}, proofs={proofs:?}: must NOT emit UnsolvedCliffEvent"
+            );
+        }
+    }
+}
+
+#[test]
+fn review_pt19_cliff_and_turned_rib_do_not_emit_spurious_foreign_wall() {
+    // PR #4510 Item #2: A 3-thick wall standing on a plate with one top edge rounded r = 4
+    // (cliff) or both top edges rounded r = 4 (rib), in both the world frame and the turned
+    // frame x = (0.8, 0.6, 0), z = (0.48, -0.64, 0.6), origin = (3, 7, 11), must NOT count
+    // the event's own drop-off face or distant plate faces as a ForeignObstructionEvent.
+    let turned_frame = Frame::from_axes(
+        Point3::new(3.0, 7.0, 11.0),
+        Vec3::new(0.8, 0.6, 0.0),
+        Vec3::new(0.48, -0.64, 0.6),
+    )
+    .unwrap();
+
+    for (label, frame) in [("world", Frame::WORLD), ("turned", turned_frame)] {
+        let local_pt = |x: f64, y: f64, z: f64| -> Point3 {
+            frame.origin()
+                + frame.x().as_vec() * x
+                + frame.y().as_vec() * y
+                + frame.z().as_vec() * z
+        };
+        let body = under(Proofs::Prove, |cx| {
+            let plate = block(
+                &frame,
+                [
+                    Length::from_mm(40.0),
+                    Length::from_mm(20.0),
+                    Length::from_mm(6.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            let wall_frame = Frame::from_axes(
+                local_pt(5.0, 8.5, 6.0),
+                frame.x().as_vec(),
+                frame.z().as_vec(),
+            )
+            .unwrap();
+            let wall = block(
+                &wall_frame,
+                [
+                    Length::from_mm(30.0),
+                    Length::from_mm(3.0),
+                    Length::from_mm(12.0),
+                ],
+                cx,
+            )
+            .unwrap()
+            .body;
+            boolean(&plate, &wall, BooleanOp::Union, cx).unwrap().body
+        });
+
+        let front_top = edge_near(&body, local_pt(20.0, 8.5, 18.0), 0.2);
+        let back_top = edge_near(&body, local_pt(20.0, 11.5, 18.0), 0.2);
+
+        // 1. One top edge rounded r = 4 -> 1 CliffHoldLineEvent, 0 ForeignObstructionEvent.
+        let cliff_asks = vec![BlendAsk {
+            edges: vec![front_top],
+            size: Size::Radius(Length::from_mm(4.0)),
+            section: Section::Circle,
+        }];
+        let diag_cliff = under(Proofs::Prove, |cx| {
+            diagnose_tier3(&body, &cliff_asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert_eq!(
+            diag_cliff.refined.cliff_hold_lines.len(),
+            1,
+            "{label} cliff: expected 1 CliffHoldLineEvent, got {:?}",
+            diag_cliff.refined
+        );
+        assert!(
+            diag_cliff.refined.foreign_obstructions.is_empty(),
+            "{label} cliff: drop-off face behind cliff edge must NOT be emitted as ForeignObstructionEvent, got {:?}",
+            diag_cliff.refined.foreign_obstructions
+        );
+
+        // 2. Both top edges rounded r = 4 -> 1 CollidingRibEvent, 0 CliffHoldLineEvent, 0 ForeignObstructionEvent.
+        let rib_asks = vec![BlendAsk {
+            edges: vec![front_top, back_top],
+            size: Size::Radius(Length::from_mm(4.0)),
+            section: Section::Circle,
+        }];
+        let diag_rib = under(Proofs::Prove, |cx| {
+            diagnose_tier3(&body, &rib_asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert_eq!(
+            diag_rib.refined.colliding_ribs.len(),
+            1,
+            "{label} rib: expected 1 CollidingRibEvent, got {:?}",
+            diag_rib.refined
+        );
+        assert!(
+            diag_rib.refined.cliff_hold_lines.is_empty(),
+            "{label} rib: expected 0 CliffHoldLineEvent, got {:?}",
+            diag_rib.refined.cliff_hold_lines
+        );
+        assert!(
+            diag_rib.refined.foreign_obstructions.is_empty(),
+            "{label} rib: expected 0 ForeignObstructionEvent, got {:?}",
+            diag_rib.refined.foreign_obstructions
+        );
+    }
+}
+
+#[test]
+fn review_pass2_pt1_slit_under_edge_escalates() {
+    // PR #4447 Pass-2 Must-Fix 1: Block 100 x 30 x 20, top edge along y = 0 rounded r = 8.
+    // A slit from x = 20..80 has its mouth in the top face at y = 10..14 (outside r = 8 on the
+    // top face!) and angles back under the edge to a tip at (y = 2, z = 18), cutting into the
+    // r = 8 rolling ball. Must escalate (never Clear) and report ForeignObstructionEvent both
+    // axis-aligned and double-turned.
+    let base = under(Proofs::Prove, |cx| {
+        let blk = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(100.0),
+                Length::from_mm(30.0),
+                Length::from_mm(20.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        // Slit cross-section in the YZ plane (frame origin at (20, 0, 0), X_local = +Y, Y_local = +Z,
+        // Z_local = +X so extrude runs along +X from x = 20 to x = 80).
+        let slit_frame = Frame::from_axes(Point3::new(20.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+        // Verify local axes: x_ax = Y, z_ax = X -> y_ax = z_ax x x_ax = X x Y = Z!
+        // Extend mouth slightly above z = 20 (to z = 22) for a clean boolean cut.
+        let slit_profile = Region::new(
+            vec![
+                Segment::line(Point2::new(10.0, 22.0), Point2::new(10.0, 20.0)),
+                Segment::line(Point2::new(10.0, 20.0), Point2::new(2.0, 18.0)),
+                Segment::line(Point2::new(2.0, 18.0), Point2::new(14.0, 20.0)),
+                Segment::line(Point2::new(14.0, 20.0), Point2::new(14.0, 22.0)),
+                Segment::line(Point2::new(14.0, 22.0), Point2::new(10.0, 22.0)),
+            ],
+            vec![],
+            cx.doc.resolution(),
+        )
+        .unwrap();
+        let slit = extrude(
+            &slit_profile,
+            &slit_frame,
+            Span::new(Length::from_mm(0.0), Length::from_mm(60.0)),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&blk, &slit, BooleanOp::Subtract, cx).unwrap().body
+    });
+
+    let rot = double_turn();
+    let turned = transform_body(&base, &rot);
+    for (label, body, target_pt) in [
+        ("axis", &base, Point3::new(50.0, 0.0, 20.0)),
+        ("turned", &turned, rot.apply(Point3::new(50.0, 0.0, 20.0))),
+    ] {
+        let edge = edge_near(body, target_pt, 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(8.0)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(body, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            !diag.gear1.is_clear(),
+            "{label}: slit plunging under edge at (y=2, z=18) must NOT clear Gear 1"
+        );
+        assert_eq!(
+            diag.refined.verdict,
+            PlanVerdict::EventsFound,
+            "{label}: expected EventsFound for slit under edge, got {:?}",
+            diag.refined
+        );
+        assert!(
+            !diag.refined.foreign_obstructions.is_empty(),
+            "{label}: expected slit face in foreign_obstructions, got {:?}",
+            diag.refined
+        );
+    }
+}
+
+#[test]
+fn review_pass2_pt2_cubic_side_returning_between_samples_escalates() {
+    // PR #4447 Pass-2 Must-Fix 2: Plan (0,0), (100,0), (100,20), (28,20), then a cubic Bézier
+    // back to (0,0) with control points (20,-30) and (0,40), extruded 12 high. Edge along y = 0
+    // rounded r = 4. Near x = 19 the top face narrows to 1.17 mm between sample stations.
+    // Must escalate Gear 1 (never Clear) and never return ProvedClear, both axis-aligned and turned.
+    let base = under(Proofs::Prove, |cx| {
+        let region = Region::new(
+            vec![
+                Segment::line(Point2::new(0.0, 0.0), Point2::new(100.0, 0.0)),
+                Segment::line(Point2::new(100.0, 0.0), Point2::new(100.0, 20.0)),
+                Segment::line(Point2::new(100.0, 20.0), Point2::new(28.0, 20.0)),
+                Segment::Cubic {
+                    start: Point2::new(28.0, 20.0),
+                    c1: Point2::new(20.0, -30.0),
+                    c2: Point2::new(0.0, 40.0),
+                    end: Point2::new(0.0, 0.0),
+                },
+            ],
+            vec![],
+            cx.doc.resolution(),
+        )
+        .unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(12.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+
+    let rot = double_turn();
+    let turned = transform_body(&base, &rot);
+    for (label, body, target_pt) in [
+        ("axis", &base, Point3::new(50.0, 0.0, 12.0)),
+        ("turned", &turned, rot.apply(Point3::new(50.0, 0.0, 12.0))),
+    ] {
+        let edge = edge_near(body, target_pt, 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(4.0)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(body, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            !diag.gear1.is_clear(),
+            "{label}: cubic Bézier returning to y=1.17 near x=19 must NOT clear Gear 1"
+        );
+        assert_ne!(
+            diag.refined.verdict,
+            PlanVerdict::ProvedClear,
+            "{label}: returning cubic side overflow must not produce an empty ProvedClear plan: {:?}",
+            diag.refined
+        );
+        assert!(
+            diag.refined.has_events(),
+            "{label}: expected concrete or undecided event for returning cubic side"
+        );
+    }
+}
+
+#[test]
+fn review_pass2_pt4_spline_copy_narrowing_strip_normal_plane() {
+    // PR #4447 Pass-2 Item 4: Spline (NURBS) copy of the 2 -> 1 mm narrowing strip (r = 4).
+    // Every single solved hold-line station (all 9, including open endpoints) must place its
+    // rolling-ball center strictly in the normal plane of the sloping far edge `|(C - E)·E'| < 1e-6`,
+    // both axis-aligned and double-turned.
+    let plain = under(Proofs::Prove, |cx| {
+        let region = Region::new(
+            vec![
+                Segment::line(Point2::new(0.0, 0.0), Point2::new(20.0, 0.0)),
+                Segment::line(Point2::new(20.0, 0.0), Point2::new(20.0, 1.0)),
+                Segment::line(Point2::new(20.0, 1.0), Point2::new(0.0, 2.0)),
+                Segment::line(Point2::new(0.0, 2.0), Point2::new(0.0, 0.0)),
+            ],
+            vec![],
+            cx.doc.resolution(),
+        )
+        .unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(12.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    // Rewrite every planar face of the narrowing strip as its NURBS image.
+    let face_ids: Vec<_> = plain.faces().map(|f| f.id()).collect();
+    let mut spline_body = plain;
+    for fid in face_ids {
+        spline_body = crate::plan::as_nurbs(&spline_body, fid);
+    }
+
+    let rot = double_turn();
+    let turned_spline = transform_body(&spline_body, &rot);
+    let t_cliff_local = {
+        let v = Vec3::new(20.0, -1.0, 0.0);
+        let l = v.length();
+        Vec3::new(v.x / l, v.y / l, 0.0)
+    };
+    let t_cliff_turned = {
+        let v = rot.apply(Point3::new(20.0, 1.0, 12.0)) - rot.apply(Point3::new(0.0, 2.0, 12.0));
+        let l = v.length();
+        Vec3::new(v.x / l, v.y / l, v.z / l)
+    };
+
+    for (label, body, target_pt, t_unit) in [
+        (
+            "axis_spline",
+            &spline_body,
+            Point3::new(10.0, 0.0, 12.0),
+            t_cliff_local,
+        ),
+        (
+            "turned_spline",
+            &turned_spline,
+            rot.apply(Point3::new(10.0, 0.0, 12.0)),
+            t_cliff_turned,
+        ),
+    ] {
+        let edge = edge_near(body, target_pt, 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(4.0)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(body, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert_eq!(
+            diag.refined.cliff_hold_lines.len(),
+            1,
+            "{label}: expected 1 CliffHoldLineEvent, got {:?}",
+            diag.refined
+        );
+        let ev = &diag.refined.cliff_hold_lines[0];
+        assert_eq!(ev.stations.len(), 9, "{label}: expected all 9 stations");
+        for (idx, st) in ev.stations.iter().enumerate() {
+            let err = (st.center - st.cliff_point).dot(t_unit).abs();
+            assert!(
+                err < 1.0e-6,
+                "{label} station {idx}: ball center off cliff normal plane by {err:e}"
+            );
+            let r_kept = (st.center - st.kept_point).length();
+            let r_cliff = (st.center - st.cliff_point).length();
+            assert!(
+                (r_kept - 4.0).abs() < 1.0e-6 && (r_cliff - 4.0).abs() < 1.0e-6,
+                "{label} station {idx}: expected r=4, got r_kept={r_kept}, r_cliff={r_cliff}"
+            );
+        }
+    }
+}
+
+#[test]
+fn review_pass2_pt5_turned_torus_ring_at_7_not_obstruction_for_r6() {
+    // PR #4447 Pass-2 Item 5: Plate 100 x 60 x 10 with a torus ring (major = 10, minor = 3)
+    // centered at (50, 20, 10) whose nearest point to the front top edge (y = 0, z = 10) is
+    // exactly 7.000 mm away. With r = 6, it must NOT be reported as a ForeignObstructionEvent
+    // (axis-aligned OR double-turned); with r = 8, it MUST be reported at clearance 7.000 mm!
+    let base = under(Proofs::Prove, |cx| {
+        let plate = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(100.0),
+                Length::from_mm(60.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let ring_frame = Frame::from_axes(Point3::new(50.0, 20.0, 10.0), Vec3::X, Vec3::Z).unwrap();
+        let ring = torus(&ring_frame, Length::from_mm(10.0), Length::from_mm(3.0), cx)
+            .unwrap()
+            .body;
+        boolean(&plate, &ring, BooleanOp::Union, cx).unwrap().body
+    });
+
+    let rot = double_turn();
+    let turned = transform_body(&base, &rot);
+    for (label, body, target_pt) in [
+        ("axis", &base, Point3::new(50.0, 0.0, 10.0)),
+        ("turned", &turned, rot.apply(Point3::new(50.0, 0.0, 10.0))),
+    ] {
+        let edge = edge_near(body, target_pt, 0.2);
+
+        // r = 6.0 (< 7.0): torus must NOT be reported as a foreign obstruction.
+        let asks_r6 = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(6.0)),
+            section: Section::Circle,
+        }];
+        let diag_r6 = under(Proofs::Prove, |cx| {
+            diagnose_tier3(body, &asks_r6, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            diag_r6.refined.foreign_obstructions.is_empty(),
+            "{label}, r=6: torus at true distance 7.0 must NOT be reported as obstruction, got {:?}",
+            diag_r6.refined.foreign_obstructions
+        );
+        assert_eq!(
+            diag_r6.refined.verdict,
+            PlanVerdict::ProvedClear,
+            "{label}, r=6: expected ProvedClear, got {:?}",
+            diag_r6.refined
+        );
+
+        // r = 8.0 (> 7.0): torus MUST be reported with exact rotation-invariant clearance 7.000.
+        let asks_r8 = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(8.0)),
+            section: Section::Circle,
+        }];
+        let diag_r8 = under(Proofs::Prove, |cx| {
+            diagnose_tier3(body, &asks_r8, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        let tor_obs = diag_r8
+            .refined
+            .foreign_obstructions
+            .iter()
+            .find(|obs| {
+                body.face(obs.obstacle_face)
+                    .is_some_and(|f| matches!(f.surface(), Surface::Torus(_)))
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "{label}, r=8: expected torus in foreign_obstructions, got {:?}",
+                    diag_r8.refined.foreign_obstructions
+                )
+            });
+        assert!(
+            (tor_obs.clearance - 7.0).abs() < 1.0e-4,
+            "{label}, r=8: expected exact clearance 7.000, got {:.6}",
+            tor_obs.clearance
+        );
+    }
+}
+
+#[test]
+fn review_pass2_pt6_three_sided_face_and_tube_outer_rim_never_empty() {
+    // PR #4447 Pass-2 Item 6:
+    // (a) Three-sided face with real overflow (triangle (0,0)-(100,0)-(50,3), extruded 12, r = 4):
+    //     must escalate Gear 1 AND return a non-empty RefinedPlan (`verdict != ProvedClear`).
+    let tri_body = under(Proofs::Prove, |cx| {
+        let tri = Region::new(
+            vec![
+                Segment::line(Point2::new(0.0, 0.0), Point2::new(100.0, 0.0)),
+                Segment::line(Point2::new(100.0, 0.0), Point2::new(50.0, 3.0)),
+                Segment::line(Point2::new(50.0, 3.0), Point2::new(0.0, 0.0)),
+            ],
+            vec![],
+            cx.doc.resolution(),
+        )
+        .unwrap();
+        extrude(
+            &tri,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(12.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let tri_edge = edge_near(&tri_body, Point3::new(50.0, 0.0, 12.0), 0.2);
+    let tri_asks = vec![BlendAsk {
+        edges: vec![tri_edge],
+        size: Size::Radius(Length::from_mm(4.0)),
+        section: Section::Circle,
+    }];
+    let tri_diag = under(Proofs::Prove, |cx| {
+        diagnose_tier3(&tri_body, &tri_asks, &CpuSpatialOracle, cx)
+    })
+    .unwrap();
+    assert!(!tri_diag.gear1.is_clear());
+    assert_ne!(
+        tri_diag.refined.verdict,
+        PlanVerdict::ProvedClear,
+        "three-sided face overflow must NOT return an empty ProvedClear plan: {:?}",
+        tri_diag.refined
+    );
+    assert!(
+        tri_diag.refined.has_events(),
+        "three-sided face overflow must report concrete or undecided events"
+    );
+
+    // (b) Outer rim of a tube (R_outer = 20, R_inner = 10, height = 20) rounded with r = 2:
+    //     plenty of room (10 mm radial width >> 2 mm) -> must prove Clear (both axis-aligned
+    //     and double-turned), never leaving an empty unexplained escalation!
+    let tube = under(Proofs::Prove, |cx| {
+        let outer = cylinder(
+            &Frame::WORLD,
+            Length::from_mm(20.0),
+            Length::from_mm(20.0),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let inner_frame = Frame::from_axes(Point3::new(0.0, 0.0, -2.0), Vec3::X, Vec3::Z).unwrap();
+        let inner = cylinder(
+            &inner_frame,
+            Length::from_mm(10.0),
+            Length::from_mm(24.0),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&outer, &inner, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    let rot = double_turn();
+    let turned_tube = transform_body(&tube, &rot);
+    for (label, body, target_pt) in [
+        ("axis_tube", &tube, Point3::new(20.0, 0.0, 20.0)),
+        (
+            "turned_tube",
+            &turned_tube,
+            rot.apply(Point3::new(20.0, 0.0, 20.0)),
+        ),
+    ] {
+        // Find the outer circular top rim (radius ~20) near target_pt.
+        let outer_rim = body
+            .edges()
+            .find(|e| {
+                let EdgeShape::Curve {
+                    curve: scx_curve::Curve::Circle(c),
+                    ..
+                } = e.shape()
+                else {
+                    return false;
+                };
+                (c.radius().mm() - 20.0).abs() < 1.0e-3
+                    && c.point(0.0).distance(target_pt) < 40.5
+                    && (c.frame().origin() - target_pt).length() < 25.0
+            })
+            .expect("expected outer top rim of tube")
+            .id();
+        let asks = vec![BlendAsk {
+            edges: vec![outer_rim],
+            size: Size::Radius(Length::from_mm(2.0)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(body, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            diag.gear1.is_clear(),
+            "{label}: tube outer rim (R=20, R_inner=10, r=2) has 10 mm room and must clear Gear 1, got {:?}",
+            diag.gear1
+        );
+        assert_eq!(diag.refined.verdict, PlanVerdict::ProvedClear);
+    }
+}

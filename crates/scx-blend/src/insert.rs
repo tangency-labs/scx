@@ -1295,6 +1295,10 @@ pub struct FitSite {
 pub enum InsertError {
     /// The body was finished under another resolution than the context's document.
     OtherDocument,
+    /// A caller-supplied spatial executor did not run every wavefront item.
+    ExecutorIncomplete,
+    /// A spatial broadphase snapshot failed geometric or index validation.
+    InvalidSpatialSnapshot,
     /// The cap or an asked edge lost its unique image while rebuilding a rim.
     RimTopology {
         /// The cap before removing the rim.
@@ -2339,6 +2343,7 @@ impl InsertError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::OtherDocument
+            | Self::InvalidSpatialSnapshot
             | Self::RunsIntoUnpicked { .. }
             | Self::PastPartedEdge { .. }
             | Self::BesideOpening { .. }
@@ -2509,7 +2514,8 @@ impl InsertError {
             | Self::SeamAcross { .. }
             | Self::Full
             | Self::BallFilled { cause: None }
-            | Self::Lineage(_) => ErrorKind::Defect,
+            | Self::Lineage(_)
+            | Self::ExecutorIncomplete => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Foot(cause) => cause.kind(),
@@ -2684,6 +2690,8 @@ impl InsertError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::OtherDocument => "blend_other_document",
+            Self::ExecutorIncomplete => "blend_executor_incomplete",
+            Self::InvalidSpatialSnapshot => "blend_invalid_spatial_snapshot",
             Self::Plan(cause) => cause.name(),
             Self::Overflow(_) => "blend_overflow",
             Self::Unrolled { .. } => "blend_unrolled",
@@ -2908,6 +2916,12 @@ impl fmt::Display for InsertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OtherDocument => write!(f, "the body is under another document's resolution"),
+            Self::ExecutorIncomplete => {
+                write!(f, "a spatial executor did not run every wavefront item")
+            }
+            Self::InvalidSpatialSnapshot => {
+                write!(f, "a spatial broadphase snapshot failed validation")
+            }
             Self::Plan(cause) => write!(f, "{cause}"),
             Self::EndTurnsRound { .. } => write!(
                 f,
@@ -51100,6 +51114,8 @@ impl scx_brep::Located for InsertError {
             Self::Lineage(c0) => c0.loci(),
             Self::TooLarge { edge, site, .. } => [edge.loci(), site.loci()].concat(),
             Self::OtherDocument
+            | Self::ExecutorIncomplete
+            | Self::InvalidSpatialSnapshot
             | Self::Full
             | Self::BallFilled { .. }
             | Self::Exhausted(..)
@@ -51162,6 +51178,8 @@ impl InsertError {
             | Self::Finish(..)
             | Self::Lineage(..)
             | Self::OtherDocument
+            | Self::ExecutorIncomplete
+            | Self::InvalidSpatialSnapshot
             | Self::Full
             | Self::BallFilled { .. }
             | Self::Exhausted(..)

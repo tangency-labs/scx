@@ -1,0 +1,1834 @@
+// Written for solidcorex. Apache-2.0.
+//! Gear-1 fast-path room and `BoxTree` pre-check (`D2`), plus shared edge/face geometric
+//! neighborhood utilities used across the Tier-3 spatial planner.
+//!
+//! When every selected edge stays strictly inside its two support faces with proved lower-bound
+//! margin `> Document::resolution()` (ruling D190), remains curvature-fold-free, has all
+//! required geometric facts readable, and clears all foreign non-incident faces and competing
+//! selected blend bands, Gear 1 answers [`Gear1Verdict::Clear`] in microseconds so Tier 3 is
+//! never invoked on clean models.
+
+use core::f64::consts::PI;
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_bodyq::{Convexity, convex_at_param, outward_normal};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, UvSide, VertexId};
+use scx_curve::Curve;
+use scx_num::{
+    budget::{Budget, Stop},
+    extent3d::Extent3d,
+    fmath,
+    vector2d::Point2,
+    vector3d::{Point3, Vec3},
+};
+use scx_nurbs::Approach;
+use scx_surface::Surface;
+
+use crate::{BlendAsk, InsertError};
+
+use super::footprint::FootprintRange;
+
+/// Angular tangency threshold (radians, ~2 degrees) separating smooth ($G^1$) unselected
+/// seams from sharp unselected cliff/hold-line edges (`D4`).
+pub const SMOOTH_G1_ANGLE_RAD: f64 = 0.035;
+
+/// Above-approach constant used for surface evaluations.
+pub(crate) const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
+
+/// Local geometric summary of one selected edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SelectedEdgeInfo {
+    /// Selected edge on the input body.
+    pub edge: EdgeId,
+    /// Index of the originating [`BlendAsk`].
+    pub ask_index: usize,
+    /// The two faces incident to `edge` in canonical `(FaceId::min, FaceId::max)` order.
+    pub faces: [FaceId; 2],
+    /// Whether the blend is convex (`true`: removes material, ball inside solid)
+    /// or concave (`false`: adds material, ball outside solid).
+    pub is_convex: bool,
+    /// Local interior dihedral angle in radians (`0..PI`).
+    pub dihedral_rad: f64,
+    /// Effective footprint range `R_eff` (including variable-R, face-specific chamfers, and $G^2$ flare).
+    pub footprint: FootprintRange,
+}
+
+/// Specific reason a required B-Rep geometric fact could not be read without guessing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnreadReason {
+    /// The requested edge ID does not exist in the body or does not have two incident faces.
+    MissingEdge,
+    /// The edge is collapsed to a vertex rather than carrying a 3D curve.
+    CollapsedEdge,
+    /// The edge's convexity or outward support normals could not be read/proved.
+    UnreadDihedralOrConvexity,
+    /// A required 3D bounding box or UV trim box could not be read.
+    MissingBounds,
+}
+
+/// Specific reason Gear 1 flagged an edge neighborhood for Tier-3 escalation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Gear1Flag {
+    /// The blend rail approaches or crosses an unselected boundary edge of a support face.
+    BoundaryOverflow {
+        /// Selected blend edge.
+        edge: EdgeId,
+        /// Support face whose boundary is reached.
+        face: FaceId,
+        /// Unselected boundary edge reached by the rail.
+        boundary_edge: EdgeId,
+        /// Whether `boundary_edge` is a smooth ($G^1$) seam (`true`) or sharp cliff (`false`).
+        is_smooth_seam: bool,
+        /// Proved lower-bound remaining strip width between the rail and `boundary_edge`
+        /// (negative if the rail reaches past it).
+        remaining_width: f64,
+    },
+    /// Support surface curvature folds tighter than the effective blend radius (swallowtail risk).
+    CurvatureFold {
+        /// Selected blend edge.
+        edge: EdgeId,
+        /// Support face exhibiting tight curvature toward the rolling ball.
+        face: FaceId,
+        /// Minimum local radius of curvature `1 / kappa` toward the ball.
+        min_curvature_radius: f64,
+        /// Maximum effective blend radius `R_eff`.
+        requested_r: f64,
+    },
+    /// Two selected blends share a narrow face whose width is smaller than their combined reach.
+    CompetingBlendCollision {
+        /// First selected edge (`edge_a < edge_b`).
+        edge_a: EdgeId,
+        /// Second selected edge.
+        edge_b: EdgeId,
+        /// Shared narrow face between `edge_a` and `edge_b`.
+        shared_face: FaceId,
+        /// Sum of both blends' face-specific setbacks on `shared_face`.
+        combined_reach: f64,
+        /// Proved lower-bound distance between `edge_a` and `edge_b` across `shared_face`.
+        face_width: f64,
+    },
+    /// A non-incident foreign face (boss, opposite pocket wall, distant obstacle) overlaps
+    /// the blend band's spatial envelope.
+    ForeignInterference {
+        /// Selected blend edge.
+        edge: EdgeId,
+        /// Non-incident foreign face overlapping the band box.
+        foreign_face: FaceId,
+    },
+    /// A required geometric fact (dihedral, convexity, curve, or bounding box) could not be read;
+    /// Gear 1 escalates rather than coercing an unread value.
+    UnreadGeometry {
+        /// Selected blend edge where the fact could not be read.
+        edge: EdgeId,
+        /// Which required geometric fact was unreadable.
+        reason: UnreadReason,
+    },
+}
+
+/// Outcome of the lightweight Gear-1 fast-path check (`D2`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Gear1Verdict {
+    /// All selected rails stay strictly inside their support faces with proved lower-bound
+    /// margin `> eps_res`, stay curvature-fold-free, have readable facts, and clear all
+    /// foreign faces and competing blend bands.
+    Clear,
+    /// At least one edge neighborhood requires Tier-3 spatial overflow planning.
+    Escalate {
+        /// Selected edges analyzed in canonical ID order.
+        edges: Vec<SelectedEdgeInfo>,
+        /// Flags triggering Tier-3 escalation, in deterministic order.
+        flags: Vec<Gear1Flag>,
+    },
+}
+
+impl Gear1Verdict {
+    /// Whether Gear 1 cleared the model for the fast path (Tier 3 skipped).
+    #[must_use]
+    pub const fn is_clear(&self) -> bool {
+        matches!(self, Self::Clear)
+    }
+
+    /// Flags raised by Gear 1 (empty when [`Self::Clear`]).
+    #[must_use]
+    pub fn flags(&self) -> &[Gear1Flag] {
+        match self {
+            Self::Clear => &[],
+            Self::Escalate { flags, .. } => flags,
+        }
+    }
+}
+
+/// Run the fast Gear-1 room and `BoxTree` pre-check over `asks` (`D2`).
+///
+/// # Errors
+///
+/// Returns [`InsertError::Exhausted`] if `budget` runs out or [`InsertError::Stopped`] if
+/// `stop` is triggered during inspection.
+pub fn check_gear1(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Gear1Verdict, InsertError> {
+    let (verdict, _) = check_gear1_with_isolation(body, asks, None, budget, stop)?;
+    Ok(verdict)
+}
+
+/// Run the fast Gear-1 pre-check using [`scx_brep::op::Scratch::memo`] to cache per-edge
+/// dihedral/convexity and smoothness summaries across repeated calls on the same immutable body,
+/// charging `budget` and checking `stop` in every loop.
+///
+/// # Errors
+///
+/// Returns [`InsertError::Exhausted`] if `budget` runs out or [`InsertError::Stopped`] if
+/// `stop` is triggered during inspection.
+pub(crate) fn check_gear1_cached(
+    body: &Brep,
+    asks: &[BlendAsk],
+    scratch: &mut scx_brep::op::Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Gear1Verdict, bool), InsertError> {
+    let fp = body_fingerprint(body);
+    check_gear1_with_isolation(body, asks, Some((fp, scratch)), budget, stop)
+}
+
+/// Compact O(1) fingerprint of an immutable `Brep` for per-edge `Scratch::memo` lookups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BodyFingerprint {
+    faces: usize,
+    edges: usize,
+    vertices: usize,
+    res_bits: u64,
+    bbox_bits: [u64; 6],
+}
+
+/// Per-edge cache key stored in [`scx_brep::op::Scratch::memo`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EdgeMemoKey {
+    body: BodyFingerprint,
+    edge: EdgeId,
+    faces: [FaceId; 2],
+}
+
+impl scx_brep::op::Weigh for EdgeMemoKey {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+/// Cached per-edge dihedral angle, convexity, and smooth-seam classification.
+#[derive(Debug, Clone, Copy)]
+struct EdgeMemoVal {
+    dihedral_and_convexity: Option<(f64, bool)>,
+    is_smooth: bool,
+}
+
+impl scx_brep::op::Weigh for EdgeMemoVal {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+fn body_fingerprint(body: &Brep) -> BodyFingerprint {
+    let bbox_bits = body.bounding_box().map_or([0_u64; 6], |b| {
+        let lo = b.min();
+        let hi = b.max();
+        [
+            lo.x.to_bits(),
+            lo.y.to_bits(),
+            lo.z.to_bits(),
+            hi.x.to_bits(),
+            hi.y.to_bits(),
+            hi.z.to_bits(),
+        ]
+    });
+    BodyFingerprint {
+        faces: body.faces().count(),
+        edges: body.edges().count(),
+        vertices: body.vertices().count(),
+        res_bits: body.resolution().zone().mm().to_bits(),
+        bbox_bits,
+    }
+}
+
+fn lookup_edge_memo(
+    body: &Brep,
+    edge: EdgeId,
+    faces: [FaceId; 2],
+    memo: &mut Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
+) -> EdgeMemoVal {
+    if let Some((fp, scratch)) = memo.as_mut() {
+        let key_data = EdgeMemoKey {
+            body: *fp,
+            edge,
+            faces,
+        };
+        let hash_key = u64::from(edge.raw()).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ (u64::from(faces[0].raw()) << 32)
+            ^ u64::from(faces[1].raw())
+            ^ fp.bbox_bits[0].rotate_left(13)
+            ^ fp.bbox_bits[5].rotate_left(29)
+            ^ (fp.faces as u64).rotate_left(7);
+        match scratch.memo::<EdgeMemoKey, EdgeMemoVal>(hash_key, key_data) {
+            scx_brep::op::Memo::Hit(hit) => {
+                if let Ok(val) = hit.charge(|_| Ok::<(), ()>(())) {
+                    return val;
+                }
+            }
+            scx_brep::op::Memo::Miss(miss) => {
+                let dihedral_and_convexity = edge_dihedral_and_convexity(body, edge, faces);
+                let is_smooth = is_smooth_seam(body, edge, SMOOTH_G1_ANGLE_RAD);
+                let val = EdgeMemoVal {
+                    dihedral_and_convexity,
+                    is_smooth,
+                };
+                miss.keep(scratch, val, 1);
+                return val;
+            }
+        }
+    }
+    let dihedral_and_convexity = edge_dihedral_and_convexity(body, edge, faces);
+    let is_smooth = is_smooth_seam(body, edge, SMOOTH_G1_ANGLE_RAD);
+    EdgeMemoVal {
+        dihedral_and_convexity,
+        is_smooth,
+    }
+}
+
+/// Core Gear-1 pre-check returning `(verdict, aabb_isolated)`.
+///
+/// `aabb_isolated` is `true` only when every selected edge's conservative swept box
+/// `ebox.expanded(reach + res)` meets ONLY its own two support faces and faces sharing one of its
+/// end vertices, AND no two non-vertex-sharing selected edges have overlapping swept boxes.
+fn check_gear1_with_isolation(
+    body: &Brep,
+    asks: &[BlendAsk],
+    mut memo: Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Gear1Verdict, bool), InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    budget.charge(1).map_err(InsertError::Exhausted)?;
+
+    let res = body.resolution().zone().mm();
+    let mut flags: Vec<Gear1Flag> = Vec::new();
+    let edges = collect_selected_edges_with_memo(body, asks, &mut memo, &mut flags, budget, stop)?;
+    if edges.is_empty() {
+        return if flags.is_empty() {
+            Ok((Gear1Verdict::Clear, false))
+        } else {
+            Ok((Gear1Verdict::Escalate { edges, flags }, false))
+        };
+    }
+
+    let selected_set: BTreeSet<EdgeId> = edges.iter().map(|e| e.edge).collect();
+    let mut aabb_isolated = flags.is_empty();
+    let mut swept_boxes: Vec<(EdgeId, Extent3d)> = Vec::with_capacity(edges.len());
+
+    // Index selected edges by the support faces they touch to catch competing blends across
+    // a shared narrow rib/saddle in O(E).
+    let mut face_to_selected: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
+    for (idx, info) in edges.iter().enumerate() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        for f in info.faces {
+            face_to_selected.entry(f).or_default().push(idx);
+        }
+    }
+
+    // 1. Check competing selected blends sharing a support face using proved lower bounds.
+    for (&shared_face, edge_indices) in &face_to_selected {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        if edge_indices.len() < 2 {
+            continue;
+        }
+        for (i, &ia) in edge_indices.iter().enumerate() {
+            let Some(ea) = edges.get(ia) else {
+                continue;
+            };
+            let Some(tail) = edge_indices.get(i + 1..) else {
+                continue;
+            };
+            for &ib in tail {
+                stop.check().map_err(|_| InsertError::Stopped)?;
+                budget.charge(1).map_err(InsertError::Exhausted)?;
+                let Some(eb) = edges.get(ib) else {
+                    continue;
+                };
+                if shares_vertex(body, ea.edge, eb.edge) {
+                    // Edges meeting at a corner are handled by corner solvers, not rib collision.
+                    continue;
+                }
+                let combined = ea.footprint.setback_for_face(shared_face, ea.faces)
+                    + eb.footprint.setback_for_face(shared_face, eb.faces);
+                let Some(width_lb) = edge_to_edge_lower_bound(body, ea.edge, eb.edge) else {
+                    flags.push(Gear1Flag::UnreadGeometry {
+                        edge: ea.edge,
+                        reason: UnreadReason::MissingBounds,
+                    });
+                    continue;
+                };
+                // Strictly `< res` remaining gap or overlap triggers collision (D190 / D6).
+                if width_lb - combined < res {
+                    let (a_id, b_id) = if ea.edge <= eb.edge {
+                        (ea.edge, eb.edge)
+                    } else {
+                        (eb.edge, ea.edge)
+                    };
+                    flags.push(Gear1Flag::CompetingBlendCollision {
+                        edge_a: a_id,
+                        edge_b: b_id,
+                        shared_face,
+                        combined_reach: combined,
+                        face_width: width_lb,
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. Per-edge boundary margin, curvature-fold, and BoxTree foreign-face checks.
+    for info in &edges {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        let Some(e_view) = body.edge(info.edge) else {
+            aabb_isolated = false;
+            flags.push(Gear1Flag::UnreadGeometry {
+                edge: info.edge,
+                reason: UnreadReason::MissingEdge,
+            });
+            continue;
+        };
+        let end_verts = e_view.ends();
+
+        // 2a. Support face boundary margin & curvature checks.
+        for &face_id in &info.faces {
+            check_support_boundary_and_curvature(
+                body,
+                info,
+                face_id,
+                end_verts,
+                &selected_set,
+                &mut memo,
+                res,
+                &mut flags,
+                budget,
+                stop,
+            )?;
+        }
+
+        // 2b. Lightweight BoxTree check against non-incident foreign faces using proved lower bounds.
+        if let Some(ebox) = e_view.bounding_box() {
+            let reach = info.footprint.setback_reach.max(info.footprint.r_eff_max);
+            if let Some(query_box) = ebox.expanded(reach + res) {
+                swept_boxes.push((info.edge, query_box));
+                let incident_verts: BTreeSet<VertexId> = end_verts.into_iter().collect();
+                let mut neighbor_faces: BTreeSet<FaceId> = BTreeSet::new();
+                neighbor_faces.insert(info.faces[0]);
+                neighbor_faces.insert(info.faces[1]);
+                for f in body.faces_meeting(query_box) {
+                    stop.check().map_err(|_| InsertError::Stopped)?;
+                    budget.charge(1).map_err(InsertError::Exhausted)?;
+                    let fid = f.id();
+                    if neighbor_faces.contains(&fid) || face_to_selected.contains_key(&fid) {
+                        continue;
+                    }
+                    if face_uses_any_vertex(body, fid, &incident_verts) {
+                        continue;
+                    }
+                    // Any non-support, non-end-vertex face overlapping the conservative swept box
+                    // disqualifies strict AABB isolation. Do NOT skip faces that share a boundary
+                    // edge with a support face: a slit mouth or undercut face can start outside
+                    // `reach` on the support face and plunge under the blend rail inside `reach`.
+                    aabb_isolated = false;
+                    let Some(min_d) = edge_to_face_lower_bound(body, info.edge, fid) else {
+                        flags.push(Gear1Flag::UnreadGeometry {
+                            edge: info.edge,
+                            reason: UnreadReason::MissingBounds,
+                        });
+                        continue;
+                    };
+                    if min_d < reach + res {
+                        flags.push(Gear1Flag::ForeignInterference {
+                            edge: info.edge,
+                            foreign_face: fid,
+                        });
+                    }
+                }
+            } else {
+                aabb_isolated = false;
+                flags.push(Gear1Flag::UnreadGeometry {
+                    edge: info.edge,
+                    reason: UnreadReason::MissingBounds,
+                });
+            }
+        } else {
+            aabb_isolated = false;
+            flags.push(Gear1Flag::UnreadGeometry {
+                edge: info.edge,
+                reason: UnreadReason::MissingBounds,
+            });
+        }
+    }
+
+    // Also require non-vertex-sharing selected edges' swept boxes to be pairwise disjoint for
+    // strict AABB isolation.
+    if aabb_isolated && swept_boxes.len() > 1 {
+        'outer: for (i, &(ea, ba)) in swept_boxes.iter().enumerate() {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            let amin = ba.min();
+            let amax = ba.max();
+            if let Some(tail) = swept_boxes.get(i + 1..) {
+                for &(eb, bb) in tail {
+                    budget.charge(1).map_err(InsertError::Exhausted)?;
+                    let bmin = bb.min();
+                    let bmax = bb.max();
+                    let overlaps = amin.x <= bmax.x
+                        && amax.x >= bmin.x
+                        && amin.y <= bmax.y
+                        && amax.y >= bmin.y
+                        && amin.z <= bmax.z
+                        && amax.z >= bmin.z;
+                    if !shares_vertex(body, ea, eb) && overlaps {
+                        aabb_isolated = false;
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+
+    if flags.is_empty() {
+        Ok((Gear1Verdict::Clear, aabb_isolated))
+    } else {
+        Ok((Gear1Verdict::Escalate { edges, flags }, false))
+    }
+}
+
+/// Gather canonical [`SelectedEdgeInfo`] records sorted by `EdgeId`.
+///
+/// # Errors
+///
+/// Returns [`InsertError::Exhausted`] if `budget` runs out or [`InsertError::Stopped`] if
+/// `stop` is triggered.
+pub fn collect_selected_edges(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<SelectedEdgeInfo>, InsertError> {
+    let mut none = None;
+    let mut flags = Vec::new();
+    collect_selected_edges_with_memo(body, asks, &mut none, &mut flags, budget, stop)
+}
+
+fn collect_selected_edges_with_memo(
+    body: &Brep,
+    asks: &[BlendAsk],
+    memo: &mut Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
+    flags: &mut Vec<Gear1Flag>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<SelectedEdgeInfo>, InsertError> {
+    let mut by_edge: BTreeMap<EdgeId, SelectedEdgeInfo> = BTreeMap::new();
+    let mut seen_edges: BTreeSet<EdgeId> = BTreeSet::new();
+    for (ask_index, ask) in asks.iter().enumerate() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        for &edge in &ask.edges {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
+            if !seen_edges.insert(edge) {
+                continue;
+            }
+            let Some(e_view) = body.edge(edge) else {
+                flags.push(Gear1Flag::UnreadGeometry {
+                    edge,
+                    reason: UnreadReason::MissingEdge,
+                });
+                continue;
+            };
+            if matches!(e_view.shape(), EdgeShape::Collapsed) {
+                flags.push(Gear1Flag::UnreadGeometry {
+                    edge,
+                    reason: UnreadReason::CollapsedEdge,
+                });
+                continue;
+            }
+            let Some(pair) = body.edge_face_pair(edge) else {
+                flags.push(Gear1Flag::UnreadGeometry {
+                    edge,
+                    reason: UnreadReason::MissingEdge,
+                });
+                continue;
+            };
+            let faces = if pair[0] <= pair[1] {
+                pair
+            } else {
+                [pair[1], pair[0]]
+            };
+            let em = lookup_edge_memo(body, edge, faces, memo);
+            let Some((dihedral_rad, is_convex)) = em.dihedral_and_convexity else {
+                flags.push(Gear1Flag::UnreadGeometry {
+                    edge,
+                    reason: UnreadReason::UnreadDihedralOrConvexity,
+                });
+                continue;
+            };
+            let footprint = FootprintRange::from_ask_for_faces(ask, faces, dihedral_rad);
+            by_edge.insert(
+                edge,
+                SelectedEdgeInfo {
+                    edge,
+                    ask_index,
+                    faces,
+                    is_convex,
+                    dihedral_rad,
+                    footprint,
+                },
+            );
+        }
+    }
+    Ok(by_edge.into_values().collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_support_boundary_and_curvature(
+    body: &Brep,
+    info: &SelectedEdgeInfo,
+    face_id: FaceId,
+    end_verts: [VertexId; 2],
+    selected_set: &BTreeSet<EdgeId>,
+    memo: &mut Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
+    res: f64,
+    flags: &mut Vec<Gear1Flag>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    budget.charge(1).map_err(InsertError::Exhausted)?;
+
+    let Some(face) = body.face(face_id) else {
+        flags.push(Gear1Flag::UnreadGeometry {
+            edge: info.edge,
+            reason: UnreadReason::MissingEdge,
+        });
+        return Ok(());
+    };
+    let Some(e_view) = body.edge(info.edge) else {
+        flags.push(Gear1Flag::UnreadGeometry {
+            edge: info.edge,
+            reason: UnreadReason::MissingEdge,
+        });
+        return Ok(());
+    };
+    let EdgeShape::Curve { curve, interval } = e_view.shape() else {
+        flags.push(Gear1Flag::UnreadGeometry {
+            edge: info.edge,
+            reason: UnreadReason::CollapsedEdge,
+        });
+        return Ok(());
+    };
+
+    let face_reach = info.footprint.setback_for_face(face_id, info.faces);
+
+    // Sample interior stations along the edge for curvature and UV rail-containment checks.
+    let samples = [0.1, 0.25, 0.5, 0.75, 0.9];
+    let mut min_curvature_radius = f64::INFINITY;
+    let mut rail_outside_uv = false;
+    let mut readable_stations = 0_usize;
+
+    for &s in &samples {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        let t = interval.min() + s * (interval.max() - interval.min());
+        let p = curve.point(t);
+        let Some(uv) = face.uv_on_edge(info.edge, t) else {
+            continue;
+        };
+        let Some(n_out) = face_outward_normal(body, face_id, uv) else {
+            continue;
+        };
+        let jet = curve.jet::<1>(t, Approach::Above);
+        let tang = jet.d[0];
+        let t_len = tang.length();
+        if t_len <= 1.0e-12 {
+            continue;
+        }
+        readable_stations += 1;
+        let t_unit = Vec3::new(tang.x / t_len, tang.y / t_len, tang.z / t_len);
+        let into = into_face_direction(face, info.edge, t, n_out, t_unit);
+
+        // Curvature check (swallowtail risk when surface bends toward the rolling ball).
+        if let Some(bend) = face.surface().normal_curvature(uv, ABOVE, into) {
+            let k_mag = bend.largest.abs();
+            if k_mag > 1.0e-9 {
+                let ball_side_sign = if info.is_convex { -1.0 } else { 1.0 };
+                let surface_sign = surface_normal_to_outward_sign(body, face_id);
+                let k_toward_ball = bend.along * surface_sign * ball_side_sign;
+                if k_toward_ball > 1.0e-9 {
+                    min_curvature_radius = min_curvature_radius.min(1.0 / k_toward_ball);
+                }
+            }
+        }
+
+        let rail_pt = p + into * face_reach;
+        if let Some(rail_uv) = project_point_onto_surface_fast(face.surface(), rail_pt, uv)
+            && matches!(face.contains_uv(rail_uv), Some(UvSide::Outside))
+        {
+            rail_outside_uv = true;
+        }
+    }
+
+    if readable_stations == 0 {
+        flags.push(Gear1Flag::UnreadGeometry {
+            edge: info.edge,
+            reason: UnreadReason::UnreadDihedralOrConvexity,
+        });
+    }
+
+    // Curvature fold check: if `1 - R_eff * kappa <= 0.05`, flag swallowtail risk.
+    if min_curvature_radius.is_finite() && info.footprint.r_eff_max >= 0.95 * min_curvature_radius {
+        flags.push(Gear1Flag::CurvatureFold {
+            edge: info.edge,
+            face: face_id,
+            min_curvature_radius,
+            requested_r: info.footprint.r_eff_max,
+        });
+    }
+
+    // Check proved lower-bound distance to ALL non-selected boundary edges of `face_id` that do
+    // not share an end vertex with `info.edge` (outer far edges AND inner-loop hole/boss edges).
+    let mut seen_edges: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut flagged_face_boundary = false;
+    let mut fallback_corner_edge: Option<EdgeId> = None;
+    let mut other_vertices: BTreeMap<VertexId, EdgeId> = BTreeMap::new();
+
+    for u in face.uses() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        let be = u.edge().id();
+        if be == info.edge || !seen_edges.insert(be) || selected_set.contains(&be) {
+            continue;
+        }
+        if body.edge_face_pair(be).is_some_and(|[fa, fb]| fa == fb) {
+            // Periodic seam of the same smooth surface is internal, not a face boundary.
+            continue;
+        }
+        let be_ends = u.edge().ends();
+        for &v in &be_ends {
+            if v != end_verts[0] && v != end_verts[1] {
+                other_vertices.entry(v).or_insert(be);
+            }
+        }
+        let shares_end = be_ends[0] == end_verts[0]
+            || be_ends[0] == end_verts[1]
+            || be_ends[1] == end_verts[0]
+            || be_ends[1] == end_verts[1];
+        if shares_end {
+            fallback_corner_edge.get_or_insert(be);
+            if shares_end_edge_encroaches(
+                body, info.edge, be, end_verts, face_reach, res, budget, stop,
+            )? {
+                let is_smooth = lookup_edge_is_smooth(body, be, memo);
+                flags.push(Gear1Flag::BoundaryOverflow {
+                    edge: info.edge,
+                    face: face_id,
+                    boundary_edge: be,
+                    is_smooth_seam: is_smooth,
+                    remaining_width: -res,
+                });
+                flagged_face_boundary = true;
+            }
+            continue;
+        }
+
+        let Some(edge_to_boundary_lb) = edge_to_edge_lower_bound(body, info.edge, be) else {
+            flags.push(Gear1Flag::UnreadGeometry {
+                edge: info.edge,
+                reason: UnreadReason::MissingBounds,
+            });
+            flagged_face_boundary = true;
+            continue;
+        };
+        let remaining = edge_to_boundary_lb - face_reach;
+        // D190: strictly `< res` collapses; also flag if rail is outside UV loop.
+        if remaining < res || rail_outside_uv {
+            let is_smooth = lookup_edge_is_smooth(body, be, memo);
+            flags.push(Gear1Flag::BoundaryOverflow {
+                edge: info.edge,
+                face: face_id,
+                boundary_edge: be,
+                is_smooth_seam: is_smooth,
+                remaining_width: remaining,
+            });
+            flagged_face_boundary = true;
+        }
+    }
+
+    // Unconditionally check non-incident vertices of `face_id` (e.g. the opposite apex of a
+    // 3-sided / triangular face where every other boundary edge shares a corner with `info.edge`).
+    if !flagged_face_boundary {
+        for (vid, incident_edge) in other_vertices {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
+            let Some(v) = body.vertex(vid) else {
+                continue;
+            };
+            let Some(dist_lb) = point_to_edge_lower_bound(body, info.edge, v.point()) else {
+                flags.push(Gear1Flag::UnreadGeometry {
+                    edge: info.edge,
+                    reason: UnreadReason::MissingBounds,
+                });
+                flagged_face_boundary = true;
+                break;
+            };
+            let remaining = dist_lb - face_reach;
+            if remaining < res {
+                let is_smooth = lookup_edge_is_smooth(body, incident_edge, memo);
+                flags.push(Gear1Flag::BoundaryOverflow {
+                    edge: info.edge,
+                    face: face_id,
+                    boundary_edge: incident_edge,
+                    is_smooth_seam: is_smooth,
+                    remaining_width: remaining,
+                });
+                flagged_face_boundary = true;
+                break;
+            }
+        }
+    }
+
+    // Unconditionally escalate if any sampled rail point fell outside `face`'s UV trim region
+    // even when every other boundary edge shares an endpoint with `info.edge` (e.g. 3-sided face
+    // or lens-shaped 2-edge face).
+    if rail_outside_uv && !flagged_face_boundary {
+        let be = fallback_corner_edge.unwrap_or(info.edge);
+        let is_smooth = if be == info.edge {
+            false
+        } else {
+            lookup_edge_is_smooth(body, be, memo)
+        };
+        flags.push(Gear1Flag::BoundaryOverflow {
+            edge: info.edge,
+            face: face_id,
+            boundary_edge: be,
+            is_smooth_seam: is_smooth,
+            remaining_width: -face_reach.max(res),
+        });
+    }
+
+    Ok(())
+}
+
+fn lookup_edge_is_smooth(
+    body: &Brep,
+    be: EdgeId,
+    memo: &mut Option<(BodyFingerprint, &mut scx_brep::op::Scratch)>,
+) -> bool {
+    if let Some(pair) = body.edge_face_pair(be) {
+        let ordered = if pair[0] <= pair[1] {
+            pair
+        } else {
+            [pair[1], pair[0]]
+        };
+        lookup_edge_memo(body, be, ordered, memo).is_smooth
+    } else {
+        is_smooth_seam(body, be, SMOOTH_G1_ANGLE_RAD)
+    }
+}
+
+/// Compute the local interior dihedral angle (radians, `0..PI`) and convexity (`true` = convex)
+/// at the midpoint of `edge` between `faces`.
+///
+/// Returns `None` if the edge, its curve, its proved convexity (`Convex` or `Concave`), or either
+/// support outward normal cannot be read — never guesses `(PI/2, true)`.
+#[must_use]
+pub fn edge_dihedral_and_convexity(
+    body: &Brep,
+    edge: EdgeId,
+    faces: [FaceId; 2],
+) -> Option<(f64, bool)> {
+    let e_view = body.edge(edge)?;
+    let EdgeShape::Curve { interval, .. } = e_view.shape() else {
+        return None;
+    };
+    let mid = interval.mid();
+
+    let is_convex = match convex_at_param(body, edge, mid, SMOOTH_G1_ANGLE_RAD) {
+        Ok(Convexity::Convex) => true,
+        Ok(Convexity::Concave) => false,
+        Ok(_) | Err(_) => {
+            return None;
+        }
+    };
+
+    let n0 = body
+        .face(faces[0])
+        .and_then(|f| f.uv_on_edge(edge, mid))
+        .and_then(|uv| face_outward_normal(body, faces[0], uv))?;
+    let n1 = body
+        .face(faces[1])
+        .and_then(|f| f.uv_on_edge(edge, mid))
+        .and_then(|uv| face_outward_normal(body, faces[1], uv))?;
+
+    let dot = n0.dot(n1).clamp(-1.0, 1.0);
+    let dihedral = (PI - fmath::acos(dot)).clamp(0.01, PI - 0.01);
+    dihedral.is_finite().then_some((dihedral, is_convex))
+}
+
+/// Whether `edge` is a smooth ($G^1$) seam whose two incident faces have outward normal jump
+/// `<= angle_tol` across sample stations along the edge.
+#[must_use]
+pub fn is_smooth_seam(body: &Brep, edge: EdgeId, angle_tol: f64) -> bool {
+    let Some([fa, fb]) = body.edge_face_pair(edge) else {
+        return false;
+    };
+    if fa == fb {
+        // Periodic seam of a single smooth surface is G1 everywhere.
+        return true;
+    }
+    let Some(e_view) = body.edge(edge) else {
+        return false;
+    };
+    let EdgeShape::Curve { interval, .. } = e_view.shape() else {
+        return false;
+    };
+    let (Some(face_a), Some(face_b)) = (body.face(fa), body.face(fb)) else {
+        return false;
+    };
+    let cos_thresh = fmath::cos(angle_tol.clamp(1.0e-6, 0.5 * PI));
+    for &frac in &[0.15, 0.5, 0.85] {
+        let t = interval.min() + frac * (interval.max() - interval.min());
+        let (Some(uva), Some(uvb)) = (face_a.uv_on_edge(edge, t), face_b.uv_on_edge(edge, t))
+        else {
+            return false;
+        };
+        let (Some(na), Some(nb)) = (
+            face_outward_normal(body, fa, uva),
+            face_outward_normal(body, fb, uvb),
+        ) else {
+            return false;
+        };
+        if na.dot(nb) < cos_thresh {
+            return false;
+        }
+    }
+    true
+}
+
+/// Outward unit normal of `face` at `uv` (pointing out of the solid region).
+#[must_use]
+pub fn face_outward_normal(body: &Brep, face: FaceId, uv: Point2) -> Option<Vec3> {
+    outward_normal(body, face, uv).ok().flatten()
+}
+
+/// Sign multiplier (`+1.0` or `-1.0`) converting `Surface::normal` to outward solid normal.
+#[must_use]
+pub fn surface_normal_to_outward_sign(body: &Brep, face: FaceId) -> f64 {
+    let Some(f) = body.face(face) else {
+        return 1.0;
+    };
+    let front_solid = f.shell(FaceSide::Front).region().is_solid();
+    if front_solid { -1.0 } else { 1.0 }
+}
+
+/// Unit tangent vector lying in `face` at `(edge, t)` pointing *into* the face interior.
+#[must_use]
+pub fn into_face_direction(
+    face: scx_brep::Face<'_>,
+    edge: EdgeId,
+    t: f64,
+    n_out: Vec3,
+    t_edge_unit: Vec3,
+) -> Vec3 {
+    let c0 = n_out.cross(t_edge_unit);
+    let len = c0.length();
+    if len <= 1.0e-12 {
+        return Vec3::new(0.0, 0.0, 0.0);
+    }
+    let dir0 = Vec3::new(c0.x / len, c0.y / len, c0.z / len);
+    let dir1 = Vec3::new(-dir0.x, -dir0.y, -dir0.z);
+
+    if let Some(uv) = face.uv_on_edge(edge, t) {
+        let step = face.bounding_box().map_or(1.0e-3, |b| {
+            let d = (b.max() - b.min()).length();
+            (d * 1.0e-3).clamp(1.0e-5, 0.1)
+        });
+        // When `t` sits at or near an open edge endpoint, shift the test point slightly inward
+        // along the edge toward its midpoint so the probe does not straddle a perpendicular
+        // end boundary (which can round to `UvSide::Outside` far from the origin).
+        let along_inward =
+            face.uses()
+                .find(|u| u.edge().id() == edge)
+                .and_then(|u| match u.geom() {
+                    scx_brep::UseGeom::Pcurve { interval, .. } => {
+                        let span = interval.max() - interval.min();
+                        if span.abs() <= 1.0e-12 {
+                            return None;
+                        }
+                        let tau = (t - interval.min()) / span;
+                        if tau <= 0.05 {
+                            Some(t_edge_unit)
+                        } else if tau >= 0.95 {
+                            Some(Vec3::new(-t_edge_unit.x, -t_edge_unit.y, -t_edge_unit.z))
+                        } else {
+                            None
+                        }
+                    }
+                    scx_brep::UseGeom::Point(_) => None,
+                });
+        let probe_uv = |dir: Vec3| -> Option<Point2> {
+            let disp = match along_inward {
+                Some(inw) => dir * step + inw * step,
+                None => dir * step,
+            };
+            if let Some(raw) = tangent_uv_step_unclamped(face.surface(), uv, disp) {
+                if let Surface::Nurbs(n) = face.surface() {
+                    let dom = n.domain();
+                    let span_u = (dom.max().x - dom.min().x).abs();
+                    let span_v = (dom.max().y - dom.min().y).abs();
+                    let tol = 1.0e-12 * (1.0 + span_u.max(span_v));
+                    if raw.x < dom.min().x - tol
+                        || raw.x > dom.max().x + tol
+                        || raw.y < dom.min().y - tol
+                        || raw.y > dom.max().y + tol
+                    {
+                        // Strictly outside the NURBS patch domain: definitely not inward.
+                        return None;
+                    }
+                    return Some(Point2::new(
+                        raw.x.clamp(dom.min().x, dom.max().x),
+                        raw.y.clamp(dom.min().y, dom.max().y),
+                    ));
+                }
+                return Some(raw);
+            }
+            let p = face.surface().point(uv);
+            project_point_onto_surface_fast(face.surface(), p + disp, uv)
+        };
+        let in0 = probe_uv(dir0)
+            .and_then(|u| face.contains_uv(u))
+            .is_some_and(|s| !matches!(s, UvSide::Outside));
+        let in1 = probe_uv(dir1)
+            .and_then(|u| face.contains_uv(u))
+            .is_some_and(|s| !matches!(s, UvSide::Outside));
+        if in0 && !in1 {
+            return dir0;
+        }
+        if in1 && !in0 {
+            return dir1;
+        }
+    }
+    dir0
+}
+
+/// Unclamped first-order UV step `(du, dv)` matching a small 3D tangent displacement `disp` on
+/// `surface` at `uv`, solving `(su, sv) · (du, dv) = disp` locally without world-origin arithmetic.
+#[must_use]
+pub fn tangent_uv_step_unclamped(surface: &Surface, uv: Point2, disp: Vec3) -> Option<Point2> {
+    let jet = surface.jet::<1>(uv, ABOVE);
+    let su = jet.get(1, 0)?;
+    let sv = jet.get(0, 1)?;
+    let a = su.dot(su);
+    let b = su.dot(sv);
+    let c = sv.dot(sv);
+    let det = a * c - b * b;
+    if !det.is_finite() || det.abs() <= 1.0e-20 {
+        return None;
+    }
+    let rhs_u = disp.dot(su);
+    let rhs_v = disp.dot(sv);
+    let du = (c * rhs_u - b * rhs_v) / det;
+    let dv = (a * rhs_v - b * rhs_u) / det;
+    if !du.is_finite() || !dv.is_finite() {
+        return None;
+    }
+    Some(Point2::new(uv.x + du, uv.y + dv))
+}
+
+/// First-order UV step `(du, dv)` matching a small 3D tangent displacement `disp` on `surface`
+/// at `uv`, clamped to the knot domain for bounded `Surface::Nurbs`.
+#[must_use]
+pub fn tangent_uv_step(surface: &Surface, uv: Point2, disp: Vec3) -> Option<Point2> {
+    let raw = tangent_uv_step_unclamped(surface, uv, disp)?;
+    if let Surface::Nurbs(n) = surface {
+        let dom = n.domain();
+        Some(Point2::new(
+            raw.x.clamp(dom.min().x, dom.max().x),
+            raw.y.clamp(dom.min().y, dom.max().y),
+        ))
+    } else {
+        Some(raw)
+    }
+}
+
+/// Fast local projection of `p` onto `surface` near `seed_uv` via damped Gauss-Newton steps.
+///
+/// For bounded-domain `Surface::Nurbs`, clamps iterates to the exact knot domain so steps near
+/// boundaries never diverge outside the valid parameter range.
+#[must_use]
+pub fn project_point_onto_surface_fast(
+    surface: &Surface,
+    p: Point3,
+    seed_uv: Point2,
+) -> Option<Point2> {
+    let nurbs_dom = match surface {
+        Surface::Nurbs(n) => Some(n.domain()),
+        _ => None,
+    };
+    let clamp_uv = |q: Point2| -> Point2 {
+        if let Some(dom) = nurbs_dom {
+            Point2::new(
+                q.x.clamp(dom.min().x, dom.max().x),
+                q.y.clamp(dom.min().y, dom.max().y),
+            )
+        } else {
+            q
+        }
+    };
+
+    let coord_scale = p.x.abs().max(p.y.abs()).max(p.z.abs()).max(1.0);
+    let tol_1d = 64.0 * f64::EPSILON * coord_scale;
+    let r2_tol = 1.0e-18 + tol_1d * tol_1d;
+
+    let mut uv = clamp_uv(seed_uv);
+    for _ in 0..12 {
+        let jet = surface.jet::<1>(uv, ABOVE);
+        let jp = jet.point();
+        let r = p - Point3::new(jp.x, jp.y, jp.z);
+        let r2 = r.length_squared();
+        let su = jet.get(1, 0)?;
+        let sv = jet.get(0, 1)?;
+        let a = su.dot(su);
+        let b = su.dot(sv);
+        let c = sv.dot(sv);
+        let det = a * c - b * b;
+        if !det.is_finite() || det.abs() <= 1.0e-20 {
+            break;
+        }
+        let rhs_u = r.dot(su);
+        let rhs_v = r.dot(sv);
+        let du = (c * rhs_u - b * rhs_v) / det;
+        let dv = (a * rhs_v - b * rhs_u) / det;
+        if !du.is_finite() || !dv.is_finite() {
+            return None;
+        }
+        let mut alpha = 1.0;
+        let mut moved = false;
+        for _ in 0..6 {
+            let cand = clamp_uv(Point2::new(uv.x + alpha * du, uv.y + alpha * dv));
+            let cp = surface.point(cand);
+            let cr2 = (p - cp).length_squared();
+            if cr2 <= r2 + r2_tol {
+                let step2 = (cand.x - uv.x) * (cand.x - uv.x) + (cand.y - uv.y) * (cand.y - uv.y);
+                uv = cand;
+                moved = step2 > 1.0e-24;
+                break;
+            }
+            alpha *= 0.5;
+        }
+        if !moved {
+            break;
+        }
+    }
+    (uv.x.is_finite() && uv.y.is_finite()).then_some(uv)
+}
+
+/// Proved lower bound on the minimum 3D Euclidean distance between edges `a` and `b`.
+///
+/// - Line-Line: exact 3D segment-to-segment distance.
+/// - Circle-Circle: exact coaxial/parallel plane+radial lower bound combined with certified AABBs.
+/// - Line-Curve: exact 3D segment-to-AABB distance against the curved edge's certified `bounding_box`.
+/// - Curve-Curve: exact `f64` AABB-to-AABB distance between their certified `bounding_box`es.
+///
+/// Never relies on point sampling; returns `None` if a required curve or bounding box cannot be read.
+#[must_use]
+pub fn edge_to_edge_lower_bound(body: &Brep, a: EdgeId, b: EdgeId) -> Option<f64> {
+    let ea = body.edge(a)?;
+    let eb = body.edge(b)?;
+    let base = match (line_segment_of(ea), line_segment_of(eb)) {
+        (Some((a0, a1)), Some((b0, b1))) => segment_to_segment_distance(a0, a1, b0, b1),
+        (Some((a0, a1)), None) => segment_to_box_distance(a0, a1, &eb.bounding_box()?),
+        (None, Some((b0, b1))) => segment_to_box_distance(b0, b1, &ea.bounding_box()?),
+        (None, None) => extent3d_to_extent3d_distance(&ea.bounding_box()?, &eb.bounding_box()?),
+    };
+    let mut lb = base;
+    if let (
+        EdgeShape::Curve {
+            curve: ca,
+            interval: ia,
+        },
+        EdgeShape::Curve {
+            curve: cb,
+            interval: ib,
+        },
+    ) = (ea.shape(), eb.shape())
+    {
+        match (ca, cb) {
+            (Curve::Circle(cca), Curve::Circle(ccb)) => {
+                if let Some(circ_lb) = circle_to_circle_lower_bound(cca, ccb) {
+                    lb = lb.max(circ_lb);
+                }
+            }
+            (Curve::Circle(cca), other) => {
+                if let Some(circ_lb) = curve_to_circle_lower_bound(other, ib.min(), ib.max(), cca) {
+                    lb = lb.max(circ_lb);
+                }
+            }
+            (other, Curve::Circle(ccb)) => {
+                if let Some(circ_lb) = curve_to_circle_lower_bound(other, ia.min(), ia.max(), ccb) {
+                    lb = lb.max(circ_lb);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(lb)
+}
+
+/// Exact 3D Euclidean distance from point `p` to the full circle `c` (1-Lipschitz in `p`,
+/// rotation- and translation-invariant).
+fn point_to_circle_distance(p: Point3, c: &scx_curve::Circle) -> f64 {
+    let o = c.frame().origin();
+    let n = c.frame().z().as_vec();
+    let r = c.radius().mm();
+    let v = p - o;
+    let d_ax = v.dot(n);
+    let r_p = (v - n * d_ax).length();
+    fmath::hypot(d_ax, (r_p - r).abs())
+}
+
+/// Proved, rotation- and translation-invariant lower bound on the minimum 3D Euclidean distance
+/// between a curve restricted to `[a0, b0]` and the full circle `circ`, using best-first
+/// 1-Lipschitz branch-and-bound over certified `curve.enclose_over(a, b)` boxes (or exact line
+/// sub-segments).
+fn curve_to_circle_lower_bound(
+    curve: &Curve,
+    a0: f64,
+    b0: f64,
+    circ: &scx_curve::Circle,
+) -> Option<f64> {
+    if !a0.is_finite() || !b0.is_finite() || b0 < a0 {
+        return None;
+    }
+
+    let eval_interval = |a: f64, b: f64| -> Option<(f64, f64)> {
+        let mid_t = 0.5 * (a + b);
+        let mid_p = curve.point(mid_t);
+        let ub = point_to_circle_distance(mid_p, circ);
+        if !ub.is_finite() {
+            return None;
+        }
+        let (center, half_rad) = if let Curve::Line(_) = curve {
+            let pa = curve.point(a);
+            let pb = curve.point(b);
+            (mid_p, 0.5 * (pb - pa).length())
+        } else {
+            let enc = curve.enclose_over(a, b);
+            let lo = Point3::new(enc.x.lo, enc.y.lo, enc.z.lo);
+            let hi = Point3::new(enc.x.hi, enc.y.hi, enc.z.hi);
+            let c = Point3::new(
+                0.5 * (lo.x + hi.x),
+                0.5 * (lo.y + hi.y),
+                0.5 * (lo.z + hi.z),
+            );
+            let h = 0.5 * (hi - lo).length();
+            (c, h)
+        };
+        if !half_rad.is_finite() {
+            return None;
+        }
+        let lb = (point_to_circle_distance(center, circ) - half_rad).max(0.0);
+        lb.is_finite().then_some((lb, ub))
+    };
+
+    let (init_lb, init_ub) = eval_interval(a0, b0)?;
+    let mut best_ub = init_ub;
+    let mut nodes: Vec<(f64, f64, f64)> = Vec::with_capacity(96);
+    nodes.push((init_lb, a0, b0));
+
+    for _ in 0..96 {
+        let Some((min_idx, &(cur_lb, a, b))) = nodes
+            .iter()
+            .enumerate()
+            .min_by(|(_, x), (_, y)| x.0.total_cmp(&y.0))
+        else {
+            break;
+        };
+        if best_ub - cur_lb <= 1.0e-5 || (b - a).abs() <= 1.0e-12 {
+            return Some(cur_lb);
+        }
+        nodes.swap_remove(min_idx);
+        let m = 0.5 * (a + b);
+        for (sa, sb) in [(a, m), (m, b)] {
+            let Some((lb, ub)) = eval_interval(sa, sb) else {
+                return Some(cur_lb);
+            };
+            if ub < best_ub {
+                best_ub = ub;
+            }
+            if lb < best_ub {
+                nodes.push((lb, sa, sb));
+            }
+        }
+    }
+
+    let final_lb = nodes.iter().map(|n| n.0).fold(best_ub, f64::min).max(0.0);
+    final_lb.is_finite().then_some(final_lb)
+}
+
+/// Proved lower bound on the minimum 3D Euclidean distance between two circles (exact for
+/// concentric/coaxial and parallel circles, rotation- and translation-invariant).
+fn circle_to_circle_lower_bound(ca: &scx_curve::Circle, cb: &scx_curve::Circle) -> Option<f64> {
+    let oa = ca.frame().origin();
+    let ob = cb.frame().origin();
+    let na = ca.frame().z().as_vec();
+    let nb = cb.frame().z().as_vec();
+    let ra = ca.radius().mm();
+    let rb = cb.radius().mm();
+    let d_centers = (ob - oa).length();
+    let mut lb = (d_centers - ra - rb)
+        .max((ra - rb).abs() - d_centers)
+        .max(0.0);
+    if na.dot(nb).abs() >= 1.0 - 1.0e-12 {
+        // Parallel circle planes: orthogonal axial and in-plane radial separation.
+        let v = ob - oa;
+        let d_ax = v.dot(na);
+        let d_rad_o = (v - na * d_ax).length();
+        let d_rad_lb = (d_rad_o - ra - rb).max((ra - rb).abs() - d_rad_o).max(0.0);
+        lb = lb.max(fmath::hypot(d_ax, d_rad_lb));
+    }
+    lb.is_finite().then_some(lb)
+}
+
+/// Proved lower bound on the minimum 3D Euclidean distance from `edge` to face `face_id`,
+/// combining certified AABB bounds with exact analytic/hull surface lower bounds.
+#[must_use]
+pub fn edge_to_face_lower_bound(body: &Brep, edge: EdgeId, face_id: FaceId) -> Option<f64> {
+    super::refine::obstacle_clearance_bounds(body, edge, face_id).map(|b| b.lower_bound)
+}
+
+/// Proved lower bound on the minimum 3D Euclidean distance from `edge` to axis-aligned box `fbox`.
+///
+/// - For `Curve::Line`: exact 3D segment-to-AABB distance.
+/// - For curved edges: exact `f64` AABB-to-AABB distance against `edge.bounding_box()`.
+#[must_use]
+pub fn edge_to_box_lower_bound(body: &Brep, edge: EdgeId, fbox: &Extent3d) -> Option<f64> {
+    let ev = body.edge(edge)?;
+    if let Some((p0, p1)) = line_segment_of(ev) {
+        Some(segment_to_box_distance(p0, p1, fbox))
+    } else {
+        Some(extent3d_to_extent3d_distance(&ev.bounding_box()?, fbox))
+    }
+}
+
+/// Proved lower bound on the minimum 3D Euclidean distance from point `p` to `edge`.
+#[must_use]
+pub fn point_to_edge_lower_bound(body: &Brep, edge: EdgeId, p: Point3) -> Option<f64> {
+    let ev = body.edge(edge)?;
+    if let Some((p0, p1)) = line_segment_of(ev) {
+        return Some(point_to_segment_distance(p, p0, p1));
+    }
+    let b = ev.bounding_box()?;
+    let mut lb = point_to_box_distance(p, &b);
+    if let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        ..
+    } = ev.shape()
+    {
+        lb = lb.max(point_to_circle_distance(p, c));
+    }
+    Some(lb)
+}
+
+/// Continuous interval branch-and-bound check deciding whether a boundary edge `be` that shares
+/// one or both end vertices with `blend_edge` can encroach into the interior strip of `blend_edge`
+/// within `face_reach + res` (e.g. a 3-sided triangular face or a cubic Bézier side that curves
+/// back toward the picked edge between sample stations).
+///
+/// Clean perpendicular or obtuse straight end edges return `Ok(false)` in O(1) without false
+/// positives; any edge whose clearance cannot be continuously proved returns `Ok(true)`.
+#[allow(clippy::too_many_arguments)]
+fn shares_end_edge_encroaches(
+    body: &Brep,
+    blend_edge: EdgeId,
+    be: EdgeId,
+    end_verts: [VertexId; 2],
+    face_reach: f64,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    budget.charge(1).map_err(InsertError::Exhausted)?;
+
+    let (Some(ev), Some(bv)) = (body.edge(blend_edge), body.edge(be)) else {
+        return Ok(true);
+    };
+    let (
+        EdgeShape::Curve {
+            curve: e_curve,
+            interval: e_ivl,
+        },
+        EdgeShape::Curve {
+            curve: b_curve,
+            interval: b_ivl,
+        },
+    ) = (ev.shape(), bv.shape())
+    else {
+        return Ok(true);
+    };
+
+    let b_ends = bv.ends();
+    let mut shared_ends: Vec<(Point3, Vec3)> = Vec::with_capacity(2);
+    let e0 = e_curve.point(e_ivl.min());
+    let e1 = e_curve.point(e_ivl.max());
+    for &sv in &end_verts {
+        if b_ends[0] != sv && b_ends[1] != sv {
+            continue;
+        }
+        let Some(vp) = body.vertex(sv).map(scx_brep::Vertex::point) else {
+            return Ok(true);
+        };
+        let at_min = vp.distance(e0) <= vp.distance(e1);
+        let t_at = if at_min { e_ivl.min() } else { e_ivl.max() };
+        let jet = e_curve.jet::<1>(t_at, Approach::Above);
+        let d1 = jet.d[0];
+        let d1_len = d1.length();
+        if !d1_len.is_finite() || d1_len <= 1.0e-12 {
+            return Ok(true);
+        }
+        let sign = if at_min { 1.0 } else { -1.0 };
+        let u_in = Vec3::new(
+            sign * d1.x / d1_len,
+            sign * d1.y / d1_len,
+            sign * d1.z / d1_len,
+        );
+        if shared_ends
+            .iter()
+            .all(|(p, _)| p.distance(vp) > res.max(1.0e-9))
+        {
+            shared_ends.push((vp, u_in));
+        }
+    }
+    if shared_ends.is_empty() {
+        return Ok(true);
+    }
+
+    let is_straight_blend = matches!(e_curve, Curve::Line(_));
+
+    // O(1) fast proof for straight perpendicular/obtuse end edges (`s_max <= res`).
+    if let Curve::Line(b_line) = b_curve
+        && shared_ends.len() == 1
+        && let Some(&(vp, u_in)) = shared_ends.first()
+    {
+        let q0 = b_line.point(b_ivl.min());
+        let q1 = b_line.point(b_ivl.max());
+        let s_max = (q0 - vp).dot(u_in).max((q1 - vp).dot(u_in));
+        if s_max <= res {
+            return Ok(false);
+        }
+    }
+
+    // Adaptive interval branch-and-bound over `be`'s parameter domain using certified
+    // `b_curve.enclose_over(a, b)` boxes.
+    let mut stack: Vec<(f64, f64, u32)> = Vec::with_capacity(32);
+    stack.push((b_ivl.min(), b_ivl.max(), 0));
+    let threshold = face_reach + res;
+    let max_depth = 12_u32;
+
+    while let Some((a, b, depth)) = stack.pop() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+
+        let enc = b_curve.enclose_over(a, b);
+        let lo = Point3::new(enc.x.lo, enc.y.lo, enc.z.lo);
+        let hi = Point3::new(enc.x.hi, enc.y.hi, enc.z.hi);
+        let Some(enc_box) = Extent3d::from_corners(lo, hi) else {
+            return Ok(true);
+        };
+
+        // 1. Proved safe: every point in `[a, b]` is >= `face_reach + res` from `blend_edge`.
+        let Some(d_edge_lb) = edge_to_box_lower_bound(body, blend_edge, &enc_box) else {
+            return Ok(true);
+        };
+        if d_edge_lb >= threshold {
+            continue;
+        }
+
+        // 2. Proved safe: entire sub-interval sits within `res` of a shared corner vertex.
+        let mut inside_shared_corner = false;
+        let mut behind_end_plane = false;
+        let c = Point3::new(
+            0.5 * (lo.x + hi.x),
+            0.5 * (lo.y + hi.y),
+            0.5 * (lo.z + hi.z),
+        );
+        let hx = 0.5 * (hi.x - lo.x).abs();
+        let hy = 0.5 * (hi.y - lo.y).abs();
+        let hz = 0.5 * (hi.z - lo.z).abs();
+        for &(vp, u_in) in &shared_ends {
+            let max_dx = (lo.x - vp.x).abs().max((hi.x - vp.x).abs());
+            let max_dy = (lo.y - vp.y).abs().max((hi.y - vp.y).abs());
+            let max_dz = (lo.z - vp.z).abs().max((hi.z - vp.z).abs());
+            let d_corner_ub = (max_dx * max_dx + max_dy * max_dy + max_dz * max_dz).sqrt();
+            if d_corner_ub <= res * 2.0 {
+                inside_shared_corner = true;
+                break;
+            }
+            if is_straight_blend && shared_ends.len() == 1 {
+                let s_ub =
+                    (c - vp).dot(u_in) + hx * u_in.x.abs() + hy * u_in.y.abs() + hz * u_in.z.abs();
+                if s_ub <= res {
+                    behind_end_plane = true;
+                    break;
+                }
+            }
+        }
+        if inside_shared_corner || behind_end_plane {
+            continue;
+        }
+
+        // 3. Early confirmed encroachment witness at midpoint of `[a, b]`.
+        let mid = 0.5 * (a + b);
+        let pm = b_curve.point(mid);
+        if let Some(dm) = point_to_edge_lower_bound(body, blend_edge, pm)
+            && dm < threshold
+        {
+            let away_from_corners = shared_ends.iter().all(|&(vp, u_in)| {
+                pm.distance(vp) > res * 4.0
+                    && (!is_straight_blend || (pm - vp).dot(u_in) > res * 4.0)
+            });
+            if away_from_corners {
+                return Ok(true);
+            }
+        }
+
+        // 4. Subdivide until proved clear or max depth reached (fail conservative -> escalate).
+        if depth >= max_depth || (b - a).abs() <= 1.0e-12 {
+            return Ok(true);
+        }
+        stack.push((mid, b, depth + 1));
+        stack.push((a, mid, depth + 1));
+    }
+
+    Ok(false)
+}
+
+fn line_segment_of(ev: scx_brep::Edge<'_>) -> Option<(Point3, Point3)> {
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = ev.shape()
+    else {
+        return None;
+    };
+    Some((line.point(interval.min()), line.point(interval.max())))
+}
+
+/// Exact Euclidean distance from point `p` to closed line segment `[a, b]`.
+#[must_use]
+pub fn point_to_segment_distance(p: Point3, a: Point3, b: Point3) -> f64 {
+    let ab = b - a;
+    let d2 = ab.length_squared();
+    if d2 <= 1.0e-24 {
+        return (p - a).length();
+    }
+    let t = ((p - a).dot(ab) / d2).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length()
+}
+
+/// Exact `f64` Euclidean distance from point `p` to axis-aligned box `b`.
+#[must_use]
+pub fn point_to_box_distance(p: Point3, b: &Extent3d) -> f64 {
+    let lo = b.min();
+    let hi = b.max();
+    let dx = axis_point_gap(p.x, lo.x, hi.x);
+    let dy = axis_point_gap(p.y, lo.y, hi.y);
+    let dz = axis_point_gap(p.z, lo.z, hi.z);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// Exact `f64` minimum Euclidean distance between two axis-aligned boxes.
+#[must_use]
+pub fn extent3d_to_extent3d_distance(a: &Extent3d, b: &Extent3d) -> f64 {
+    let alo = a.min();
+    let ahi = a.max();
+    let blo = b.min();
+    let bhi = b.max();
+    let dx = axis_interval_gap(alo.x, ahi.x, blo.x, bhi.x);
+    let dy = axis_interval_gap(alo.y, ahi.y, blo.y, bhi.y);
+    let dz = axis_interval_gap(alo.z, ahi.z, blo.z, bhi.z);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// Exact `f64` minimum Euclidean distance between 3D closed segment `[p0, p1]` and axis-aligned
+/// box `b`.
+///
+/// The squared distance `f(t) = sum_i max(0, lo_i - p_i(t), p_i(t) - hi_i)^2` on `t in [0, 1]`
+/// is convex and piecewise quadratic with breakpoints only where `p_i(t)` crosses `lo_i` or
+/// `hi_i` (at most 6 interior breakpoints). Evaluating the closed-form quadratic minimizer on
+/// every subinterval between consecutive sorted breakpoints yields the exact global minimum.
+#[must_use]
+pub fn segment_to_box_distance(p0: Point3, p1: Point3, b: &Extent3d) -> f64 {
+    let lo = b.min();
+    let hi = b.max();
+    let d = p1 - p0;
+    let axes = [
+        (p0.x, d.x, lo.x, hi.x),
+        (p0.y, d.y, lo.y, hi.y),
+        (p0.z, d.z, lo.z, hi.z),
+    ];
+
+    let mut breaks = [0.0_f64, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let mut n = 2_usize;
+    for &(p_a, d_a, lo_a, hi_a) in &axes {
+        if d_a.abs() > 1.0e-18 {
+            for bound in [lo_a, hi_a] {
+                let t = (bound - p_a) / d_a;
+                if t > 0.0
+                    && t < 1.0
+                    && let Some(slot) = breaks.get_mut(n)
+                {
+                    *slot = t;
+                    n += 1;
+                }
+            }
+        }
+    }
+    let slice = breaks.get_mut(..n).unwrap_or(&mut []);
+    slice.sort_by(f64::total_cmp);
+
+    let eval_sq = |t: f64| -> f64 {
+        let x = p0.x + d.x * t;
+        let y = p0.y + d.y * t;
+        let z = p0.z + d.z * t;
+        let gx = axis_point_gap(x, lo.x, hi.x);
+        let gy = axis_point_gap(y, lo.y, hi.y);
+        let gz = axis_point_gap(z, lo.z, hi.z);
+        gx * gx + gy * gy + gz * gz
+    };
+
+    let mut best_sq = eval_sq(0.0).min(eval_sq(1.0));
+    for win in slice.windows(2) {
+        let (Some(&t0), Some(&t1)) = (win.first(), win.get(1)) else {
+            continue;
+        };
+        best_sq = best_sq.min(eval_sq(t0)).min(eval_sq(t1));
+        if t1 - t0 <= 1.0e-15 {
+            continue;
+        }
+        let tm = 0.5 * (t0 + t1);
+        // Active axes outside `[lo, hi]` on `(t0, t1)` have constant sign; minimize the resulting
+        // pure quadratic `sum_{active} (p0_i + d_i t - bound_i)^2`.
+        let mut qa = 0.0_f64;
+        let mut qb = 0.0_f64;
+        for &(p_a, d_a, lo_a, hi_a) in &axes {
+            let pm = p_a + d_a * tm;
+            let bound = if pm < lo_a {
+                Some(lo_a)
+            } else if pm > hi_a {
+                Some(hi_a)
+            } else {
+                None
+            };
+            if let Some(bnd) = bound {
+                qa += d_a * d_a;
+                qb += (p_a - bnd) * d_a;
+            }
+        }
+        if qa > 1.0e-24 {
+            let t_star = (-qb / qa).clamp(t0, t1);
+            best_sq = best_sq.min(eval_sq(t_star));
+        }
+    }
+    best_sq.max(0.0).sqrt()
+}
+
+/// Exact `f64` minimum Euclidean distance between two 3D closed segments `[a0, a1]` and `[b0, b1]`.
+#[must_use]
+pub fn segment_to_segment_distance(a0: Point3, a1: Point3, b0: Point3, b1: Point3) -> f64 {
+    let u = a1 - a0;
+    let v = b1 - b0;
+    let w = a0 - b0;
+    let a = u.dot(u);
+    let b = u.dot(v);
+    let c = v.dot(v);
+    let d = u.dot(w);
+    let e = v.dot(w);
+    let denom = a * c - b * b;
+
+    let (mut sc, mut s_denom) = (0.0_f64, denom);
+    let mut tc;
+    let mut t_denom = denom;
+
+    if denom <= 1.0e-18 {
+        s_denom = 1.0;
+        tc = e;
+        t_denom = c;
+    } else {
+        sc = b * e - c * d;
+        tc = a * e - b * d;
+        if sc < 0.0 {
+            sc = 0.0;
+            tc = e;
+            t_denom = c;
+        } else if sc > s_denom {
+            sc = s_denom;
+            tc = e + b;
+            t_denom = c;
+        }
+    }
+
+    if tc < 0.0 {
+        tc = 0.0;
+        if -d < 0.0 {
+            sc = 0.0;
+        } else if -d > a {
+            sc = s_denom;
+        } else {
+            sc = -d;
+            s_denom = a;
+        }
+    } else if tc > t_denom {
+        tc = t_denom;
+        if (-d + b) < 0.0 {
+            sc = 0.0;
+        } else if (-d + b) > a {
+            sc = s_denom;
+        } else {
+            sc = -d + b;
+            s_denom = a;
+        }
+    }
+
+    let s = if s_denom.abs() <= 1.0e-24 {
+        0.0
+    } else {
+        (sc / s_denom).clamp(0.0, 1.0)
+    };
+    let t = if t_denom.abs() <= 1.0e-24 {
+        0.0
+    } else {
+        (tc / t_denom).clamp(0.0, 1.0)
+    };
+    let dp = w + u * s - v * t;
+    dp.length()
+}
+
+fn axis_point_gap(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo {
+        lo - v
+    } else if v > hi {
+        v - hi
+    } else {
+        0.0
+    }
+}
+
+fn axis_interval_gap(alo: f64, ahi: f64, blo: f64, bhi: f64) -> f64 {
+    if ahi < blo {
+        blo - ahi
+    } else if bhi < alo {
+        alo - bhi
+    } else {
+        0.0
+    }
+}
+
+/// Estimate minimum 3D distance between two edges by sampling stations along both curves.
+#[must_use]
+pub fn estimate_edge_to_edge_distance(body: &Brep, a: EdgeId, b: EdgeId) -> f64 {
+    if let Some((a0, a1)) = body.edge(a).and_then(line_segment_of)
+        && let Some((b0, b1)) = body.edge(b).and_then(line_segment_of)
+    {
+        return segment_to_segment_distance(a0, a1, b0, b1);
+    }
+    let pts_a = sample_edge_points(body, a, 9);
+    let pts_b = sample_edge_points(body, b, 9);
+    let mut best = f64::INFINITY;
+    for &pa in &pts_a {
+        for &pb in &pts_b {
+            let d = (pa - pb).length();
+            if d < best {
+                best = d;
+            }
+        }
+    }
+    best
+}
+
+/// Sample `n` evenly spaced points along an edge curve (or its vertex if collapsed).
+#[must_use]
+pub fn sample_edge_points(body: &Brep, edge: EdgeId, n: usize) -> Vec<Point3> {
+    let Some(e_view) = body.edge(edge) else {
+        return Vec::new();
+    };
+    match e_view.shape() {
+        EdgeShape::Curve { curve, interval } => {
+            let count = n.max(2);
+            let mut out = Vec::with_capacity(count);
+            let lo = interval.min();
+            let span = interval.max() - lo;
+            let denom = f64::from(u32::try_from(count - 1).unwrap_or(1));
+            for i in 0..count {
+                let frac = f64::from(u32::try_from(i).unwrap_or(0)) / denom;
+                out.push(curve.point(lo + frac * span));
+            }
+            out
+        }
+        EdgeShape::Collapsed => vec![e_view.start().point()],
+    }
+}
+
+/// Whether two edges share at least one endpoint vertex.
+#[must_use]
+pub fn shares_vertex(body: &Brep, a: EdgeId, b: EdgeId) -> bool {
+    let (Some(ea), Some(eb)) = (body.edge(a), body.edge(b)) else {
+        return false;
+    };
+    let [a0, a1] = ea.ends();
+    let [b0, b1] = eb.ends();
+    a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1
+}
+
+/// Whether `face` touches any vertex in `verts`.
+#[must_use]
+pub fn face_uses_any_vertex(body: &Brep, face: FaceId, verts: &BTreeSet<VertexId>) -> bool {
+    let Some(f) = body.face(face) else {
+        return false;
+    };
+    for u in f.uses() {
+        let [v0, v1] = u.edge().ends();
+        if verts.contains(&v0) || verts.contains(&v1) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether two faces share at least one edge.
+#[must_use]
+pub fn faces_share_edge(body: &Brep, fa: FaceId, fb: FaceId) -> bool {
+    let (Some(a), Some(b)) = (body.face(fa), body.face(fb)) else {
+        return false;
+    };
+    let edges_a: BTreeSet<EdgeId> = a.uses().map(|u| u.edge().id()).collect();
+    b.uses().any(|u| edges_a.contains(&u.edge().id()))
+}
+
+/// Approximate 3D curve evaluation helper for `Curve`.
+#[must_use]
+pub fn curve_tangent_unit(curve: &Curve, t: f64) -> Option<Vec3> {
+    let jet = curve.jet::<1>(t, Approach::Above);
+    let d1 = jet.d[0];
+    let len = d1.length();
+    if !len.is_finite() || len <= 1.0e-12 {
+        None
+    } else {
+        Some(Vec3::new(d1.x / len, d1.y / len, d1.z / len))
+    }
+}
