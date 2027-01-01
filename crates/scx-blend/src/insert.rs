@@ -11900,7 +11900,13 @@ fn crossing_meetings(
         Err(_) => return Some(Err(TouchError::Stopped)),
     };
     Some(crate::touch::meetings(
-        all, surface, past_ends, reach, join, budget, cx.stop,
+        all,
+        surface,
+        past_ends,
+        reach,
+        (join, body.resolution().zone().mm()),
+        budget,
+        cx.stop,
     ))
 }
 
@@ -33620,7 +33626,15 @@ impl Insert<'_> {
         } else {
             let j = touch_join(body, all, reach, budget, self.stop)?;
             join = Some(j);
-            crate::touch::meetings(all, surface, past_ends, reach, j, budget, self.stop)
+            crate::touch::meetings(
+                all,
+                surface,
+                past_ends,
+                reach,
+                (j, body.resolution().zone().mm()),
+                budget,
+                self.stop,
+            )
         };
         let meetings = found.map_err(|e| match e {
             TouchError::Exhausted(x) => InsertError::Exhausted(x),
