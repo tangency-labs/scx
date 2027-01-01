@@ -228,6 +228,11 @@ struct Work<'a> {
 
 /// Whether face `face` of `body` has the shape of a chamfer (module docs), and between which faces.
 ///
+/// Each setback is measured against its own face's full width, between that face's virtual edges. Up to
+/// [`NARROW`] of it is a chamfer, up to [`WIDE`] is unclear, more is none. What cuts off the face's far edge is
+/// added back to the full width, a strip where it is at most [`NARROW`] of that width and a round where it
+/// is at most [`WIDE`] (ruling of 01-01 on D216); anything larger is a face of its own, and the width ends at it.
+///
 /// # Errors
 ///
 /// Refused for a face the body does not have; [`BodyqError::Exhausted`] and [`BodyqError::Cancelled`].
