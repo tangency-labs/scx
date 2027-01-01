@@ -25,7 +25,9 @@ use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanOp, NoItems, boolean, uncontacted};
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, carried};
-use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Operand, Origin, PartError, RegionId};
+use scx_brep::{
+    Brep, Changes, EdgeShape, Entity, FaceId, Merge, Operand, Origin, Origins, PartError, RegionId,
+};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
@@ -118,13 +120,8 @@ pub(crate) fn shelled(
             })?
         };
         boxes.push((piece.solid.bounding_box(), done.body.bounding_box()));
-        let changes = (piece.cut.clone()).then_by(
-            done.changes,
-            &done.body,
-            |o| o,
-            |n| read(budget, n, cx.stop),
-        )?;
-        row.push(Done::new(done.body, changes, done.report));
+        // the piece has the body's ids, so this names what is the body's; what the piece has not is said once, below
+        row.push(done);
     }
     // two and two, so that no wall is gone over more often than the pieces can be halved
     while row.len() > 1 {
@@ -155,6 +152,10 @@ pub(crate) fn shelled(
                 made = without(made, &piece.solid, budget, cx)?;
             }
         }
+    }
+    if let Some((first, _)) = pieces.into_iter().next() {
+        let pay = |n| read(budget, n, cx.stop);
+        made.changes = first.cut.then_by(made.changes, &made.body, |o| o, pay)?;
     }
     touches_as_before(body, &made.body, &made.changes, budget, cx.stop)?;
     made.report.work = budget.used();
@@ -330,16 +331,30 @@ fn combined(
 /// What the entity `x` of a piece's shell comes from in the body, by the changes from the one to the
 /// other.
 fn origins_of(changes: &Changes, x: Entity) -> Vec<Origin> {
-    let made = match x {
-        Entity::Face(f) => changes.faces.origins(f),
-        Entity::Edge(e) => changes.edges.origins(e),
-        Entity::Vertex(v) => changes.vertices.origins(v),
-        Entity::Region(_) | Entity::Shell(_) => return vec![Origin::Free],
-    };
-    made.map_or_else(
-        || Origin::of(x).into_iter().collect(),
-        |of| of.iter().copied().collect(),
-    )
+    fn of<I: Copy + Ord + Into<Entity>>(
+        id: I,
+        made: Option<&Origins>,
+        merged: &[Merge<I>],
+    ) -> Vec<Origin> {
+        if let Some(made) = made {
+            return made.iter().copied().collect();
+        }
+        let mut from: Vec<Origin> = Origin::of(id.into()).into_iter().collect();
+        if let Ok(at) = merged.binary_search_by(|m| m.survivor.cmp(&id))
+            && let Some(m) = merged.get(at)
+        {
+            from.extend(m.absorbed.iter().filter_map(|&a| Origin::of(a.into())));
+            from.extend(&m.taken);
+        }
+        from
+    }
+    let (faces, edges, vertices) = (&changes.faces, &changes.edges, &changes.vertices);
+    match x {
+        Entity::Face(f) => of(f, faces.origins(f), &faces.merged),
+        Entity::Edge(e) => of(e, edges.origins(e), &edges.merged),
+        Entity::Vertex(v) => of(v, vertices.origins(v), &vertices.merged),
+        Entity::Region(_) | Entity::Shell(_) => vec![Origin::Free],
+    }
 }
 
 /// Whether the boxes meet; where one is not known they may.

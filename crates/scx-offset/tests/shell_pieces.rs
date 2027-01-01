@@ -458,16 +458,33 @@ fn a_piece_in_the_hollow_of_another() {
 /// plane. Every face of the body is named, the second box's as the first's.
 #[test]
 fn each_wall_comes_from_its_face() {
-    for (gap, wall) in [(10.0, -2.0), (10.0, 2.0), (1.5, 2.0)] {
-        let case = Case::of(&[(A, &[TOP]), (beside(gap), &[TOP])], wall);
+    for (gap, wall, count) in [
+        (10.0, -2.0, 2_u32),
+        (10.0, 2.0, 2),
+        (1.5, 2.0, 2),
+        (1.5, 2.0, 4),
+    ] {
+        let boxes: Vec<(Cell, &[Side])> = (0..count)
+            .map(|i| {
+                let x = f64::from(i) * (20.0 + gap);
+                (Cell([x, 0.0, 0.0], [x + 20.0, 20.0, 20.0]), &[TOP][..])
+            })
+            .collect();
+        let case = Case::of(&boxes, wall);
         let body = case.body();
         let made = shelled(&body, &case.open(&body), wall, Proofs::Prove).unwrap();
         let mut named = std::collections::BTreeSet::new();
         for f in made.body.faces() {
-            let from: Vec<Origin> = (made.changes.faces.origins(f.id())).map_or_else(
+            let faces = &made.changes.faces;
+            let mut from: Vec<Origin> = faces.origins(f.id()).map_or_else(
                 || vec![Origin::Face(f.id())],
                 |o| o.iter().copied().collect(),
             );
+            // what a face took in when two walls in one plane became one
+            for m in faces.merged.iter().filter(|m| m.survivor == f.id()) {
+                from.extend(m.absorbed.iter().map(|&a| Origin::Face(a)));
+                from.extend(&m.taken);
+            }
             assert!(!from.is_empty());
             for o in from {
                 let (of, by) = match o {
@@ -484,7 +501,11 @@ fn each_wall_comes_from_its_face() {
                 named.insert(of);
             }
         }
-        assert_eq!(named.len(), body.faces().len(), "gap {gap}, wall {wall}");
+        assert_eq!(
+            named.len(),
+            body.faces().len(),
+            "gap {gap}, wall {wall}, {count}"
+        );
     }
 }
 
