@@ -815,6 +815,7 @@ impl Part {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
+    use scx_num::budget::{Budget, Stop};
     use scx_nurbs::KnotVector;
 
     use super::*;
