@@ -53,6 +53,7 @@
 //! that climbs. Two faces of a notch may meet in a convex edge too, as the halves of a tunnel do where it
 //! starts to climb: that is a concave edge of `B`, and both offsets meet there. A notch joined so whose
 //! deletion refuses is not split off, as a pocket is not.
+//! A hollow cylinder alone is a notch too, its whole rim convex (row `PF14087`).
 //!
 //! **Caps** (rows `PF9004`, `PF10155`). A lump's faces are the pockets' own walls and its caps,
 //! where the pockets open through `A`. A cap that moves out by the wall takes too much at a sharp
@@ -146,6 +147,14 @@
 //! inset ([`bores_meet`]), the split is the shell's only route, chosen before any offset. The
 //! overlap is the reason: two pieces taken off the cavity share space, which the offset face by
 //! face does not settle and the subtractions do. It is not a proof that their walls cross.
+//!
+//! **Cross holes** (row `PF14087`). A hole across a round bar, its axis `d` from the bar's, is a notch of
+//! one face where it cuts the bar's rim as well. Its wall meets the bar's side in two curves while `d + b < r`, in one that
+//! crosses itself at `d + b = r` and in one without a crossing past that. The grown hole and the moved side
+//! have `d + b + 2 t` against `r`, so a wall `t` may take the one kind to another, and the offset face by
+//! face, which keeps the body's edges, has none for it. That is read from the two cylinders before any offset
+//! ([`CrossHoles`]), at the place nearest both axes, and only where both faces reach it. The split is then the
+//! shell's only route.
 //!
 //! **Holes that touch** (row `PF12294`). Where the body touches itself along an edge at a pocket's wall
 //! ([`touching`]) the split is the shell's only route too, for the same reason: grown by any wall
@@ -562,7 +571,7 @@ fn hollow_net(
 
 /// The notches of `body` among faces no pocket took (module docs, **Notches**): each set of
 /// two or more faces joined by edges concave along their whole length, or tangent along it to a
-/// hollow round ([`hollow_round`], [`hollow_net`]), every edge it shares
+/// hollow round ([`hollow_round`], [`hollow_net`]), or a hollow round alone, every edge it shares
 /// with the rest of the body convex along its whole length, with something of the body left
 /// beside it. Each is a feature that leaves the body across several faces, so one
 /// whose deletion refuses stays in `A` (as a through feature does).
@@ -873,6 +882,8 @@ enum Chosen<'a> {
     /// The pocket with the thread of these two flanks, its turns run into each other
     /// ([`cavity_in_bands`]).
     Thread([FaceId; 2]),
+    /// The pockets with these holes, which come out of a round side once grown ([`CrossHoles`]).
+    Cross(&'a BTreeSet<FaceId>),
 }
 
 /// [`cavity`] less the features `pieces`, `chosen_for` what is said there. What the readings of the
@@ -888,15 +899,19 @@ fn split(
     look: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, Unsplit> {
-    let (landed, thread) = match chosen_for {
-        Chosen::Not => (&[][..], None),
-        Chosen::Landed(landed) => (landed, None),
-        Chosen::Thread(flanks) => (&[][..], Some(flanks)),
+    let (landed, thread, cross) = match chosen_for {
+        Chosen::Not => (&[][..], None, None),
+        Chosen::Landed(landed) => (landed, None, None),
+        Chosen::Thread(flanks) => (&[][..], Some(flanks), None),
+        Chosen::Cross(holes) => (&[][..], None, Some(holes)),
     };
     // Holes that touch are taken off that copy: every face keeps its id there. Their material is the given
     // body's.
     let body = apart.unwrap_or(given);
-    let threaded = |faces: &[FaceId]| thread.is_some_and(|t| t.iter().all(|f| faces.contains(f)));
+    let chosen = |faces: &[FaceId]| {
+        thread.is_some_and(|t| t.iter().all(|f| faces.contains(f)))
+            || cross.is_some_and(|holes| faces.iter().any(|f| holes.contains(f)))
+    };
     let delete = |faces: &[FaceId], cx: &mut Cx<'_>| {
         scx_local::delete_picks_alone(body, faces, cx).map_err(OffsetError::Local)
     };
@@ -926,7 +941,7 @@ fn split(
                 alone.push(piece);
                 deleted.extend(one.report.kind());
             }
-            Err(e) if !landed.is_empty() || threaded(&piece) => return Err(e.into()),
+            Err(e) if !landed.is_empty() || chosen(&piece) => return Err(e.into()),
             Err(e) => {
                 kept::<()>(e)?;
             }
@@ -2295,7 +2310,7 @@ fn over_face(
     };
     let frame = plane.frame();
     let (u, v) = (frame.x().as_vec(), frame.y().as_vec());
-    let Some(mut loops) = plane_loops_reading(x, frame.origin(), u, v, Some(res.zone().mm()))
+    let Some(mut loops) = plane_loops_reading(x, frame.origin(), u, v, Some(res.zone().mm()), true)
     else {
         return Ok(None);
     };
@@ -3112,12 +3127,14 @@ struct Bore {
 impl Bore {
     /// `face` as a bore; `None` where it is no hollow round or has no box.
     fn of(face: Face<'_>) -> Option<Self> {
+        hollow_round(face).then(|| Self::along(face)).flatten()
+    }
+
+    /// The cylinder `face` read so, whichever side its material is on.
+    fn along(face: Face<'_>) -> Option<Self> {
         let Surface::Cylinder(c) = face.surface() else {
             return None;
         };
-        if !hollow_round(face) {
-            return None;
-        }
         // A cylinder's second parameter is the height along its axis, millimetres.
         let over = face.uv_box()?;
         Some(Self {
@@ -3126,6 +3143,22 @@ impl Bore {
             radius: c.radius().mm(),
             span: (over.min().y, over.max().y),
         })
+    }
+
+    /// Whether this hole, in `side` from wall to wall, touches it or comes out of it once the hole is
+    /// grown and the side moved in by `wall`, at a place both faces reach (module docs, **Cross holes**).
+    /// Axes within the angular zero of parallel give `false`.
+    fn comes_out(&self, side: &Self, wall: f64, zone: f64) -> bool {
+        let Some((p, q)) = nearest(self, side, 0.0) else {
+            return false;
+        };
+        // Where a face ends before the axes are nearest, the two points are not square to both.
+        let apart = q - p;
+        if apart.dot(self.axis.1).abs() > zone || apart.dot(side.axis.1).abs() > zone {
+            return false;
+        }
+        let far = apart.length() + self.radius;
+        far < side.radius && far + wall > side.radius - wall - zone
     }
 
     /// The limits of the bore grown by `wall`, inside the inset of the body without its
@@ -3308,6 +3341,87 @@ pub(crate) fn touching(
         }
     }
     Ok(Some(read))
+}
+
+/// Holes across a round side whose moved walls meet the moved side in curves of another kind (module
+/// docs, **Cross holes**).
+pub(crate) struct CrossHoles {
+    /// Those holes' faces.
+    holes: BTreeSet<FaceId>,
+    /// Every pocket of the body with no open face, theirs among them.
+    pieces: Vec<Feature>,
+}
+
+impl CrossHoles {
+    /// Reads them off `body`, for an inward wall `t < 0`; `None` where there is none, or one is no
+    /// pocket: its shell goes the way it goes without this. All of it out of `look`.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+    pub(crate) fn of(
+        body: &Brep,
+        opened: &BTreeSet<FaceId>,
+        t: f64,
+        look: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Self>, OffsetError> {
+        if t >= 0.0 {
+            return Ok(None);
+        }
+        let zone = body.resolution().zone().mm();
+        let work = &mut work_of(look, cx.stop);
+        pay(work, count(body.face_slots()))?;
+        let mut holes = BTreeSet::new();
+        for f in body.faces().filter(|f| !opened.contains(&f.id())) {
+            if !hollow_round(f) {
+                continue;
+            }
+            pay_for(f, work)?;
+            let Some(bore) = Bore::of(f) else { continue };
+            for u in f.uses() {
+                let e = u.edge();
+                pay(work, count(e.fins().len()))?;
+                for side in (e.fins()).filter_map(|x| body.face(x.face)) {
+                    if opened.contains(&side.id()) || !full_round(side) {
+                        continue;
+                    }
+                    pay_for(side, work)?;
+                    if (Bore::along(side)).is_some_and(|s| bore.comes_out(&s, -t, zone)) {
+                        holes.insert(f.id());
+                    }
+                }
+            }
+        }
+        if holes.is_empty() {
+            return Ok(None);
+        }
+        let Some(found) = Pockets::of(body, look, cx)?.found else {
+            return Ok(None);
+        };
+        let pieces: Vec<Feature> = (found.into_iter())
+            .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
+            .collect();
+        let taken = |h: &FaceId| pieces.iter().any(|p| p.faces.contains(h));
+        Ok(holes.iter().all(taken).then_some(Self { holes, pieces }))
+    }
+
+    /// The cavity of the body they were read from, those pockets split off.
+    ///
+    /// # Errors
+    ///
+    /// As [`cavity_less`]: what a step refuses is the shell's refusal.
+    pub(crate) fn cavity(
+        self,
+        body: &Brep,
+        opened: &BTreeSet<FaceId>,
+        thickness: Length,
+        look: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<Offset>, OffsetError> {
+        let (on, join, by) = ((body, None), Join::Extend, Chosen::Cross(&self.holes));
+        split(on, opened, thickness, join, self.pieces, by, look, cx).map_err(chosen)
+    }
 }
 
 /// Whether two plain bores of `body`, no face of them open, are proved to overlap once grown

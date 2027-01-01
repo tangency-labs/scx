@@ -1016,13 +1016,22 @@ pub(crate) fn hollow_dropped(
             ))?;
             after(source, other)
         }
-        None => match crate::features::cavity_in_bands(&source.body, &open, thickness, look, cx)
-            .map_err(|e| wall(e, thickness, body))?
-        {
-            Some(other) => after(source, other),
-            None => offset_source(source, &open, &dropped.ends, thickness, cx)
-                .map_err(|e| wall(e, thickness, body))?,
-        },
+        // So does a hole across a round bar that comes out of its side (row `PF14087`).
+        None => {
+            let cross =
+                crate::features::CrossHoles::of(&source.body, &open, thickness.mm(), look, cx)?;
+            let made = match cross {
+                Some(cross) => cross
+                    .cavity(&source.body, &open, thickness, look, cx)
+                    .map(Some),
+                None => crate::features::cavity_in_bands(&source.body, &open, thickness, look, cx),
+            };
+            match made.map_err(|e| wall(e, thickness, body))? {
+                Some(other) => after(source, other),
+                None => offset_source(source, &open, &dropped.ends, thickness, cx)
+                    .map_err(|e| wall(e, thickness, body))?,
+            }
+        }
     };
     // The offset's changes run from the cavity's source; composed after the deletion's they
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in

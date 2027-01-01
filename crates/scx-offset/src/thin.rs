@@ -720,6 +720,13 @@ pub(crate) fn shell_without_pins(
             Ok(None) => return Ok(None),
             Err(e) => return kept(e),
         }
+    } else if let Some(cross) =
+        crate::features::CrossHoles::of(&base.body, opened, thickness.mm(), look, cx)?
+    {
+        match cross.cavity(&base.body, opened, thickness, look, cx) {
+            Ok(other) => other,
+            Err(e) => return kept(e),
+        }
     } else {
         let asks: Vec<(FaceId, Length)> = base
             .body

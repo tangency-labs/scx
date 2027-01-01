@@ -2780,6 +2780,22 @@ fn hollow_whole(
             by_boolean(outer, &other, t, Report::empty(0), cx)
         });
     }
+    // So it is for a hole across a round bar that comes out of its side with this wall (row `PF14087`).
+    // Thin pins come off first, as above.
+    // perf: a look at every face for a hollow cylinder, and at its edges for a round side.
+    if join == Join::Extend
+        && let Some(cross) = crate::features::CrossHoles::of(body, opened, t, look, cx)?
+    {
+        let pins = shell_without_pins(body, opened, outer, thickness, None, look, cx)?;
+        if let Some(done) = pins {
+            return Ok(done);
+        }
+        return tried.next(0, cx, |cx| {
+            let other = (cross.cavity(body, opened, thickness, look, cx))
+                .map_err(|e| wall(e, thickness, body))?;
+            by_boolean(outer, &other, t, Report::empty(0), cx)
+        });
+    }
     // An open face's step along a round run on past an edge whose offsets part: the cavity's
     // source is the body rewired as the offset's topology stands (the pin's open lens,
     // `crate::open_lens`), decided up front in closed form.

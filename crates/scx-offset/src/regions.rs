@@ -1050,7 +1050,8 @@ fn sheet_regions(
     let (x, y) = (fr.x().as_vec(), fr.y().as_vec());
     let mut regions = Vec::new();
     for face in cut.faces() {
-        let Some(mut loops) = plane_loops_reading(face, at, x, y, Some(res.zone().mm())) else {
+        let Some(mut loops) = plane_loops_reading(face, at, x, y, Some(res.zone().mm()), false)
+        else {
             return Ok(None);
         };
         if loops.is_empty() {
