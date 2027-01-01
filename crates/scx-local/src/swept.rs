@@ -479,7 +479,7 @@ fn space(
                 if i > 0 || !add {
                     gaps.insert(side);
                     if i == 0 {
-                        let mut stand = inner_edges(part, n, q, cx)?;
+                        let mut stand = inner_edges(part, n, q, walls, cx)?;
                         if pick.is_none() {
                             pick = Pick::read(part, f, &mut Meter::new(walls, cx.stop))?;
                         }
@@ -584,6 +584,7 @@ fn inner_edges(
     body: &Brep,
     f: FaceId,
     at: &Plane,
+    walls: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<BTreeSet<EdgeId>, LocalError> {
     let mut inner = BTreeSet::new();
@@ -592,7 +593,7 @@ fn inner_edges(
         let edges: Vec<_> = l.uses().map(|u| u.edge().id()).collect();
         let mut cut = false;
         for &e in &edges {
-            if crosses(body, e, at, cx)? && is_rail(body, e, cx)? {
+            if crosses(body, e, at, walls, cx.stop)? && is_rail(body, e, walls, cx)? {
                 cut = true;
                 break;
             }
@@ -737,7 +738,7 @@ fn far_edges(
             &mut Meter::new(walls, cx.stop),
         )?;
         let short = matches!(&read, Some([_, left]) if left.most.hi < 0.0);
-        if !short && rail(body, e, walls, cx)?.map_err(LocalDefect::Tangency)? {
+        if !short && is_rail(body, e, walls, cx)? {
             return Ok(BTreeSet::new());
         }
         let level = body
@@ -1707,7 +1708,14 @@ fn passed_whole(
 /// Whether edge `e` of `body` may have points past the zone on both sides of the plane `at`:
 /// `false` only where its heights over the plane, enclosed ([`scx_curve::Curve::heights_over`]:
 /// closed forms on a line, a circle and an ellipse, hulls on every other curve), prove it has none.
-fn crosses(body: &Brep, e: EdgeId, at: &Plane, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
+/// A halt is an error, never an answer.
+fn crosses(
+    body: &Brep,
+    e: EdgeId,
+    at: &Plane,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
     let zone = body.resolution().zone().mm();
     let (o, z) = (at.frame().origin(), at.frame().z());
     let Some(edge) = body.edge(e) else {
@@ -1717,33 +1725,20 @@ fn crosses(body: &Brep, e: EdgeId, at: &Plane, cx: &mut Cx<'_>) -> Result<bool, 
         return Ok(false);
     };
     let fine = READ * zone;
-    match curve.heights_over(*interval, o, z, fine, &mut cx.budget(), cx.stop) {
-        Ok(Some(h)) => Ok(h.most.hi > zone && h.least.lo < -zone),
-        Ok(None) | Err(CurveError::Exhausted(_)) => Ok(true),
-        Err(e) => Err(e.into()),
-    }
+    let read = curve.heights_over(*interval, o, z, fine, budget, stop)?;
+    Ok(read.is_none_or(|h| h.most.hi > zone && h.least.lo < -zone))
 }
 
 /// Whether the two faces across edge `e` of `body` are tangent along it, as a round is to what it
 /// runs into. Proved ([`tangent_all_along`]) where both faces' normals can be read so, and an
 /// edge it cannot decide counts as a rail. Where they cannot (a swept or an offset face), read
-/// at stations and owed ([`Owed::TangentSampled`]), whichever way it comes out.
-fn is_rail(body: &Brep, e: EdgeId, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
-    let mut budget = cx.budget();
-    match rail(body, e, &mut budget, cx)? {
-        Ok(rail) => Ok(rail),
-        Err(BodyqError::Exhausted { .. }) => Ok(true),
-        Err(other) => Err(LocalDefect::Tangency(other).into()),
-    }
-}
-
-/// [`is_rail`] on `budget`, its running out left to the caller.
-fn rail(
+/// at stations and owed ([`Owed::TangentSampled`]), whichever way it comes out. A halt is an error, never an answer.
+fn is_rail(
     body: &Brep,
     e: EdgeId,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Result<bool, BodyqError>, LocalError> {
+) -> Result<bool, LocalError> {
     let read = if proof_reads(body, e) {
         tangent_all_along(body, e, SMOOTH, budget, cx.stop)
             .map(|t| !matches!(t, Tangency::NotTangent { .. }))
@@ -1751,10 +1746,10 @@ fn rail(
         cx.scratch.owe(Owed::TangentSampled, None);
         tangent_sampled(body, e, SMOOTH, budget, cx.stop).map(|t| t != Some(false))
     };
-    match read {
-        Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
-        read => Ok(read),
-    }
+    read.map_err(|e| match e {
+        BodyqError::Cancelled => LocalError::Stopped,
+        e => LocalDefect::Tangency(e).into(),
+    })
 }
 
 /// Whether the face `piece` of a cut's result, a piece of the space's side on a wall, is the foot of a boss
