@@ -53,7 +53,7 @@
 //! that climbs. Two faces of a notch may meet in a convex edge too, as the halves of a tunnel do where it
 //! starts to climb: that is a concave edge of `B`, and both offsets meet there. A notch joined so whose
 //! deletion refuses is not split off, as a pocket is not.
-//! A hollow cylinder alone is a notch too, its whole rim convex (row `PF14087`).
+//! The cylinder of a cross hole (below) is a notch alone, its whole rim convex (row `PF14087`).
 //!
 //! **Caps** (rows `PF9004`, `PF10155`). A lump's faces are the pockets' own walls and its caps,
 //! where the pockets open through `A`. A cap that moves out by the wall takes too much at a sharp
@@ -319,7 +319,7 @@ pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Option<Vec<Feature>> {
         budget: &mut Budget::unlimited(),
         stop: cx.stop,
     };
-    pockets_on(body, work).ok().flatten()
+    pockets_on(body, &BTreeSet::new(), work).ok().flatten()
 }
 
 /// The pockets a split takes off, and the body they are read on. Where the body touches itself along an
@@ -334,16 +334,23 @@ pub(crate) struct Pockets {
 }
 
 impl Pockets {
-    /// Reads them. The look for a touch comes out of `look`, and so does the whole reading of a body that
+    /// Reads them, each of `holes` alone as a notch too ([`notches`]). The look for a touch comes out of `look`, and so does the whole reading of a body that
     /// has one.
     ///
     /// # Errors
     ///
     /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
-    fn of(body: &Brep, look: &mut Budget, cx: &Cx<'_>) -> Result<Self, OffsetError> {
+    fn of(
+        body: &Brep,
+        holes: &BTreeSet<FaceId>,
+        look: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Self, OffsetError> {
         let apart = scx_local::touches_apart(body, look, cx).map_err(OffsetError::of_read)?;
         let Some((apart, _)) = apart else {
-            let found = pockets(body, cx);
+            let mut free = Budget::unlimited();
+            let work = &mut work_of(&mut free, cx.stop);
+            let found = pockets_on(body, holes, work).ok().flatten();
             // The convexity reads give up on a stop as on an undecided edge; a stop set while they
             // ran is the split's (row `PF5346`), not a decline.
             if cx.stop.is_set() {
@@ -351,16 +358,21 @@ impl Pockets {
             }
             return Ok(Self { apart: None, found });
         };
-        Self::on_copy(apart, look, cx)
+        Self::on_copy(apart, holes, look, cx)
     }
 
     /// [`Pockets::of`] a body whose touches are parted in `apart`.
-    fn on_copy(apart: Brep, look: &mut Budget, cx: &Cx<'_>) -> Result<Self, OffsetError> {
+    fn on_copy(
+        apart: Brep,
+        holes: &BTreeSet<FaceId>,
+        look: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Self, OffsetError> {
         let work = &mut CapWork {
             budget: look,
             stop: cx.stop,
         };
-        let found = pockets_on(&apart, work)?;
+        let found = pockets_on(&apart, holes, work)?;
         Ok(Self {
             apart: Some(apart),
             found,
@@ -396,12 +408,16 @@ fn side_along(
     }
 }
 
-/// [`pockets`], a unit of `work` for each edge use looked at, and what the convexity of an edge costs.
+/// [`pockets`], with each of `holes` alone as a notch, a unit of `work` for each edge use looked at, and what the convexity of an edge costs.
 ///
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
-fn pockets_on(body: &Brep, work: &mut CapWork<'_>) -> Result<Option<Vec<Feature>>, OffsetError> {
+fn pockets_on(
+    body: &Brep,
+    holes: &BTreeSet<FaceId>,
+    work: &mut CapWork<'_>,
+) -> Result<Option<Vec<Feature>>, OffsetError> {
     let mut found: Vec<Feature> = Vec::new();
     let mut outlines = Outlines::default();
     let mut seen: BTreeMap<EdgeId, bool> = BTreeMap::new();
@@ -508,7 +524,7 @@ fn pockets_on(body: &Brep, work: &mut CapWork<'_>) -> Result<Option<Vec<Feature>
             }
         }
     }
-    found.extend(notches(body, &taken, work)?);
+    found.extend(notches(body, &taken, holes, work)?);
     Ok(Some(found))
 }
 
@@ -571,13 +587,14 @@ fn hollow_net(
 
 /// The notches of `body` among faces no pocket took (module docs, **Notches**): each set of
 /// two or more faces joined by edges concave along their whole length, or tangent along it to a
-/// hollow round ([`hollow_round`], [`hollow_net`]), or a hollow round alone, every edge it shares
+/// hollow round ([`hollow_round`], [`hollow_net`]), or one of `holes` alone, every edge it shares
 /// with the rest of the body convex along its whole length, with something of the body left
 /// beside it. Each is a feature that leaves the body across several faces, so one
 /// whose deletion refuses stays in `A` (as a through feature does).
 fn notches(
     body: &Brep,
     taken: &BTreeSet<FaceId>,
+    holes: &BTreeSet<FaceId>,
     work: &mut CapWork<'_>,
 ) -> Result<Vec<Feature>, OffsetError> {
     // Each edge's side, asked once; `None` where it is not read. Convex bounds a notch, concave
@@ -639,7 +656,7 @@ fn notches(
             body.edge(e)
                 .is_some_and(|e| e.fins().any(|x| !piece.contains(&x.face)))
         });
-        let alone = piece.len() < 2 && !hollow_round(f);
+        let alone = piece.len() < 2 && !holes.contains(&f.id());
         if alone
             || piece.len() >= total
             || piece.iter().any(|g| taken.contains(g))
@@ -785,7 +802,7 @@ fn cavity_or_film(
     // A feature with an open face is no feature of the shell: its faces are the wall's.
     let read = match read {
         Some(read) => read,
-        None => Pockets::of(body, look, cx)?,
+        None => Pockets::of(body, &BTreeSet::new(), look, cx)?,
     };
     let Some(found) = read.found else {
         return Ok(None);
@@ -953,7 +970,10 @@ fn split(
     let all_faces: Vec<FaceId> = alone.into_iter().flatten().collect();
     let filled = delete(&all_faces, cx)?;
     let gone: BTreeSet<FaceId> = all_faces.into_iter().collect();
-    let sides = Sides::of(body, &filled.changes, opened, &gone)?;
+    let sides = Sides {
+        ellipses: cross.is_some(),
+        ..Sides::of(body, &filled.changes, opened, &gone)?
+    };
     // perf: a prism, an offset and a Boolean for each closed piece of a side open in part, and
     // nothing for any other body.
     let wall = -thickness.mm();
@@ -2296,9 +2316,9 @@ fn made_of(e: MakeError) -> OffsetError {
 }
 
 /// The straight prism `t` high over the flat face `x`, on the side its normal `n` points away from.
-/// `None` where its outline makes none.
+/// `None` where its outline makes none, arcs of an ellipse in it read where `ellipses` says so.
 fn over_face(
-    x: Face<'_>,
+    (x, ellipses): (Face<'_>, bool),
     n: Vec3,
     res: Resolution,
     t: f64,
@@ -2310,7 +2330,8 @@ fn over_face(
     };
     let frame = plane.frame();
     let (u, v) = (frame.x().as_vec(), frame.y().as_vec());
-    let Some(mut loops) = plane_loops_reading(x, frame.origin(), u, v, Some(res.zone().mm()), true)
+    let Some(mut loops) =
+        plane_loops_reading(x, frame.origin(), u, v, Some(res.zone().mm()), ellipses)
     else {
         return Ok(None);
     };
@@ -2348,6 +2369,9 @@ struct Sides {
     asked: BTreeMap<FaceId, FaceId>,
     /// The body's closed faces that went into one of those too.
     closed: Vec<FaceId>,
+    /// Whether such a closed face may have arcs of an ellipse in its outline, as a cross hole that
+    /// leans leaves: for the split of one alone, every other shell is refused as ever.
+    ellipses: bool,
 }
 
 impl Sides {
@@ -2383,6 +2407,7 @@ impl Sides {
             open,
             asked,
             closed,
+            ellipses: false,
         })
     }
 
@@ -2627,7 +2652,14 @@ impl<'a> Piece<'a> {
             })
         };
         let (res, mm) = (self.res, Length::from_mm);
-        let made = over_face(self.face, self.normal, res, t, work.budget, cx)?;
+        let made = over_face(
+            (self.face, sides.ellipses),
+            self.normal,
+            res,
+            t,
+            work.budget,
+            cx,
+        )?;
         let prism = made.ok_or_else(named)?;
         if (prism.faces.walls.iter().map(Vec::len)).ne(self.feet.iter().map(Vec::len)) {
             return Err(named());
@@ -3324,7 +3356,7 @@ pub(crate) fn touching(
         return Ok(None);
     };
     cx.trace.event(Event::Phase("touching shell: parted"));
-    let read = Pockets::on_copy(apart, look, cx)?;
+    let read = Pockets::on_copy(apart, &BTreeSet::new(), look, cx)?;
     cx.trace.event(Event::Phase("touching shell: pockets"));
     let mut walls: BTreeSet<FaceId> = BTreeSet::new();
     for p in read.found.iter().flatten() {
@@ -3373,6 +3405,8 @@ impl CrossHoles {
         let work = &mut work_of(look, cx.stop);
         pay(work, count(body.face_slots()))?;
         let mut holes = BTreeSet::new();
+        // The round sides read so far, `None` for a face that is none.
+        let mut sides: BTreeMap<FaceId, Option<Bore>> = BTreeMap::new();
         for f in body.faces().filter(|f| !opened.contains(&f.id())) {
             if !hollow_round(f) {
                 continue;
@@ -3382,12 +3416,18 @@ impl CrossHoles {
             for u in f.uses() {
                 let e = u.edge();
                 pay(work, count(e.fins().len()))?;
-                for side in (e.fins()).filter_map(|x| body.face(x.face)) {
-                    if opened.contains(&side.id()) || !full_round(side) {
-                        continue;
-                    }
-                    pay_for(side, work)?;
-                    if (Bore::along(side)).is_some_and(|s| bore.comes_out(&s, -t, zone)) {
+                for x in e.fins().filter(|x| !opened.contains(&x.face)) {
+                    let side = match sides.entry(x.face) {
+                        Entry::Occupied(read) => read.into_mut(),
+                        Entry::Vacant(slot) => {
+                            let face = body.face(x.face).filter(|&s| full_round(s));
+                            if let Some(face) = face {
+                                pay_for(face, work)?;
+                            }
+                            slot.insert(face.and_then(Bore::along))
+                        }
+                    };
+                    if (side.as_ref()).is_some_and(|s| bore.comes_out(s, -t, zone)) {
                         holes.insert(f.id());
                     }
                 }
@@ -3396,12 +3436,17 @@ impl CrossHoles {
         if holes.is_empty() {
             return Ok(None);
         }
-        let Some(found) = Pockets::of(body, look, cx)?.found else {
+        let Some(found) = Pockets::of(body, &holes, look, cx)?.found else {
             return Ok(None);
         };
+        let work = &mut work_of(look, cx.stop);
+        for p in &found {
+            pay(work, count(p.faces.len()))?;
+        }
         let pieces: Vec<Feature> = (found.into_iter())
             .filter(|p| p.faces.iter().all(|f| !opened.contains(f)))
             .collect();
+        pay(work, count(holes.len()).saturating_mul(count(pieces.len())))?;
         let taken = |h: &FaceId| pieces.iter().any(|p| p.faces.contains(h));
         Ok(holes.iter().all(taken).then_some(Self { holes, pieces }))
     }
@@ -4002,6 +4047,44 @@ mod tests {
             inset_by_features(&blk, mm(-2.0), Join::Round, cx),
             Ok(None)
         ));
+    }
+
+    /// A bar of radius 20 and a hole of radius 4 across it, 12 off its axis: reached by a wall of 2
+    /// but for the rounding, and not by 1.9. The reading is paid for, and stopped or short says so.
+    #[test]
+    fn a_cross_hole_is_told_by_the_wall_that_brings_it_to_the_side() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let bar = scx_make::cylinder(&Frame::WORLD, mm(20.0), mm(30.0), cx).unwrap();
+        let at = Frame::new(Point3::new(-60.0, 12.0, 28.0), Vec3::X, Vec3::Y).unwrap();
+        let hole = scx_make::cylinder(&at, mm(4.0), mm(120.0), cx).unwrap();
+        let b = boolean(&bar.body, &hole.body, BooleanOp::Subtract, cx).unwrap();
+        let b = b.body;
+        let none = BTreeSet::new();
+        let read = |wall: f64, budget: &mut Budget| {
+            CrossHoles::of(&b, &none, -wall, budget, cx).map(|c| c.map(|c| c.holes))
+        };
+        let hollow: BTreeSet<FaceId> =
+            (b.faces().filter(|&f| hollow_round(f)).map(Face::id)).collect();
+        let all = &mut Budget::unlimited();
+        assert_eq!(read(2.0, all).unwrap().as_ref(), Some(&hollow));
+        let work = all.used();
+        assert_eq!(read(1.9, all).unwrap(), None);
+        assert_eq!(read(-2.0, all).unwrap(), None);
+        assert!(read(2.0, &mut Budget::new(work)).unwrap().is_some());
+        let e = read(2.0, &mut Budget::new(work - 1)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted);
+        // open at the hole it is no cross hole of the shell
+        let open = CrossHoles::of(&b, &hollow, -2.0, all, cx).unwrap();
+        assert!(open.is_none());
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        stop.set();
+        let stopped = Cx::new(cx.doc, &settings, &mut scratch, &stop, &NoTrace);
+        let e = CrossHoles::of(&b, &none, -2.0, all, &stopped)
+            .err()
+            .unwrap();
+        assert_eq!(e.kind(), ErrorKind::Cancelled);
     }
 
     /// Row PF5346: a stop set while the split runs ends it as a stop, not a decline that
@@ -5410,6 +5493,7 @@ mod tests {
         let top = facing(&stepped, Vec3::Z, 20.0);
         for (body, open, want) in [(&slab, side, 0), (&stepped, top, 4)] {
             let sides = Sides {
+                ellipses: false,
                 open: [open].into(),
                 asked: [(open, open)].into(),
                 closed: Vec::new(),
@@ -5446,6 +5530,7 @@ mod tests {
             .find(|&f| outward_plane(f).is_some_and(|(_, n)| n.z < -0.9))
             .unwrap();
         let sides = Sides {
+            ellipses: false,
             asked: BTreeMap::new(),
             open: [bottom.id()].into(),
             closed: Vec::new(),
@@ -5509,6 +5594,7 @@ mod tests {
             };
             let (opened, none) = ([side(false)].into(), BTreeSet::new());
             let sides = |open: BTreeSet<FaceId>| Sides {
+                ellipses: false,
                 asked: BTreeMap::new(),
                 open,
                 closed: vec![side(true)],

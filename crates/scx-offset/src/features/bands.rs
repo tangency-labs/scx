@@ -78,6 +78,14 @@ fn in_bands(body: &Brep, look: &mut Budget, cx: &mut Cx<'_>) -> Result<bool, Off
     Ok(made.is_some())
 }
 
+/// What the look for a hole across a round bar takes on `body`, which has none the wall brings out.
+fn no_cross_hole(body: &Brep, wall: f64, cx: &Cx<'_>) -> u64 {
+    let mut look = Budget::unlimited();
+    let found = CrossHoles::of(body, &BTreeSet::new(), -wall, &mut look, cx).unwrap();
+    assert!(found.is_none());
+    look.used()
+}
+
 /// A body without a thread is read, answered `None` and paid for all the same: the reading fits in
 /// what it took and not in one unit less, and the shell's report carries it.
 #[test]
@@ -98,9 +106,9 @@ fn a_miss_is_paid_for_and_reported() {
     let mut look = Budget::unlimited();
     let alone = hollow_on(&body, open, mm(-WALL), join, landed, None, &mut look, cx).unwrap();
     // and a look at each of its edges for one it touches itself along, and at each of its edges and
-    // corners for a split there (`crate::unsplit`)
+    // corners for a split there (`crate::unsplit`); and the look for a cross hole
     let parts = body.edges().count() + body.vertices().count();
-    let took = took + (body.edge_slots() + parts) as u64;
+    let took = took + (body.edge_slots() + parts) as u64 + no_cross_hole(&body, WALL, cx);
     assert_eq!(look.used(), took);
     let whole = crate::shell::hollow(&body, open, mm(-WALL), join, None, cx).unwrap();
     let with = alone.report.then(Report::empty(took));
@@ -266,8 +274,11 @@ fn a_miss_and_the_split_after_it_spend_one_balance() {
         } else {
             (body.edges().count() + body.vertices().count()) as u64
         };
-        let sum = miss.used() + split.used() + touch + corners;
-        assert_eq!(both.used(), sum, "{pins}");
+        // A unit for each place of a face goes to the look for a cross hole, the pin's among them.
+        let places = (body.face_slots() - left.face_slots()) as u64;
+        let cross = no_cross_hole(left, -wall.mm(), cx) + places;
+        let all = miss.used() + split.used() + touch + corners + cross;
+        assert_eq!(both.used(), all, "{pins}");
         assert!(shelled(&mut Budget::new(both.used()), cx).unwrap());
         let short = shelled(&mut Budget::new(both.used() - 1), cx);
         assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");
