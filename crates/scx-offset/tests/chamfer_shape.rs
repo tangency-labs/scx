@@ -846,11 +846,7 @@ fn a_setback_read_near_the_limit_is_never_on_the_wrong_side() {
         let mut told = 0;
         for k in 0..45 {
             let (y, z) = (f64::from(k % 9 - 4) * 1.5e-6, f64::from(k / 9 - 2) * 0.9e-6);
-            let b = curved(&b, between(&b, far, top), |p, q| {
-                let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-                let lift = |p: Point3| [p.x, p.y + y, p.z + z];
-                NurbsCurve::new(knots, vec![lift(p), lift(q)], None).unwrap()
-            });
+            let b = written_off(&b, between(&b, far, top), y, z);
             let mut first = None;
             for order in [[near, far], [far, near]] {
                 let mut reader = ChamferShapes::new(&b);
@@ -880,6 +876,116 @@ fn a_setback_read_near_the_limit_is_never_on_the_wrong_side() {
 
 const EQUAL_OR_NOT: &str = "a chamfer";
 
+/// `b` with its straight edge `e` written `y` and `z` away from where its faces meet.
+fn written_off(b: &Brep, e: EdgeId, y: f64, z: f64) -> Brep {
+    curved(b, e, |p, q| {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let lift = |p: Point3| [p.x, p.y + y, p.z + z];
+        NurbsCurve::new(knots, vec![lift(p), lift(q)], None).unwrap()
+    })
+}
+
+/// What `faces` of `b` are, asked in both orders by one reader and each by a new one: one answer.
+fn asked(b: &Brep, faces: [FaceId; 2]) -> [String; 2] {
+    let say = |shape: StripShape| match shape {
+        StripShape::Chamfer(_) => EQUAL_OR_NOT.to_owned(),
+        shape => short(&shape),
+    };
+    let once = faces.map(|f| say(read(b, f)));
+    for order in [[0, 1], [1, 0]] {
+        let mut reader = ChamferShapes::new(b);
+        for k in [order[0], order[1], order[0]] {
+            let shape = reader.shape(faces[k], &mut Budget::unlimited(), &Stop::new());
+            assert_eq!(say(shape.unwrap()), once[k], "{order:?}, {k}");
+        }
+    }
+    once
+}
+
+/// Where what lies beyond the face's far edge doesn't count to its width, the face ends at that edge, and is as wide
+/// as the edge is sure. The top is 0.018 wide from the near strip's virtual edge to a far strip of 0.012, which is over
+/// the third of 0.03, or to a plain edge. Both limits, from both sides, with the far edge in its place and
+/// 3e-6 and 4.5e-6 off it, and the mirror image of each: the answer is that of the planes, or uncertain.
+#[test]
+fn a_width_that_ends_at_an_edge_is_as_sure_as_the_edge() {
+    let mut wrong = Vec::new();
+    for (strip, mirrored) in [(true, false), (true, true), (false, false), (false, true)] {
+        let wide = if strip { 0.03 } else { 0.018 };
+        for (a, right) in [
+            (0.006_005, EQUAL_OR_NOT),
+            (0.006_007, "wide"),
+            (0.009_008, "wide"),
+            (0.009_010, "other"),
+        ] {
+            let mut profile = vec![[0.0, 0.0], [wide, 0.0]];
+            if strip {
+                profile.extend([[wide, 0.088], [0.018, 0.1]]);
+            } else {
+                profile.push([wide, 0.1]);
+            }
+            profile.extend([[a, 0.1], [0.0, 0.1 - a]]);
+            if mirrored {
+                for p in &mut profile {
+                    p[0] = wide - p[0];
+                }
+                profile.reverse();
+            }
+            let b = along_x(&profile);
+            let y = |y: f64| if mirrored { wide - y } else { y };
+            let near = face_at(&b, [20.0, y(0.5 * a), 0.1 - 0.5 * a]);
+            let top = face_at(&b, [20.0, y(0.012), 0.1]);
+            let far = if strip {
+                face_at(&b, [20.0, y(0.024), 0.094])
+            } else {
+                face_at(&b, [20.0, y(wide), 0.05])
+            };
+            for off in [0.0, 3e-6, 4.5e-6, -3e-6, -4.5e-6] {
+                let side = if mirrored { -off } else { off };
+                let b = written_off(&b, between(&b, far, top), side, 0.0);
+                let [got, _] = asked(&b, [near, far]);
+                // further out the face reads wider: what is over a limit could fall under it
+                let over = matches!(a, 0.006_007 | 0.009_010);
+                let ok = if off == 0.0 {
+                    got == right
+                } else if over == (off > 0.0) {
+                    got == "uncertain"
+                } else {
+                    got == right
+                };
+                if !ok {
+                    wrong.push(format!("{strip} {mirrored} {a} {off:e}: {got}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A square bar 0.01 wide, its edges cut so that the cuts and the lands left between them are alike: no cut is a
+/// chamfer, wherever the edge beside it is written.
+#[test]
+fn strips_side_by_side_are_not_told_apart_by_an_edge_off_its_place() {
+    let (w, c) = (0.01, 0.002_928_5);
+    let b = along_x(&[
+        [c, 0.0],
+        [w - c, 0.0],
+        [w, c],
+        [w, w - c],
+        [w - c, w],
+        [c, w],
+        [0.0, w - c],
+        [0.0, c],
+    ]);
+    let cut = face_at(&b, [20.0, 0.5 * c, w - 0.5 * c]);
+    let land = face_at(&b, [20.0, 0.5 * w, w]);
+    for off in [0.0, 3e-6, 4.5e-6, -3e-6, -4.5e-6] {
+        let b = written_off(&b, between(&b, cut, land), off, 0.0);
+        for got in asked(&b, [cut, land]) {
+            assert_ne!(got, EQUAL_OR_NOT, "{off:e}");
+        }
+    }
+}
+
 /// A strip on the far edge of the top that can't be told leaves the near one untold too: it may be added to the top's
 /// width or not, and the near strip's share is 0.45 or 0.3 with it. Asked in either order, by one reader or by two.
 #[test]
@@ -898,11 +1004,7 @@ fn an_uncertain_strip_on_the_far_edge_leaves_the_near_one_uncertain() {
         let far = face_at(&b, [20.0, 0.024_994, 0.094_994]);
         let top = face_at(&b, [20.0, 0.015, 0.1]);
         let b = if lifted {
-            curved(&b, between(&b, far, top), |p, q| {
-                let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-                let lift = |p: Point3| [p.x, p.y + 4.5e-6, p.z + 1.8e-6];
-                NurbsCurve::new(knots, vec![lift(p), lift(q)], None).unwrap()
-            })
+            written_off(&b, between(&b, far, top), 4.5e-6, 1.8e-6)
         } else {
             b
         };
