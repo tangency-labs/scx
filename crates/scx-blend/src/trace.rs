@@ -5,6 +5,7 @@
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -5796,12 +5797,13 @@ fn law_held(law: &Law, end: f64, limit: f64, floor: f64) -> f64 {
 
 /// The box of each support, `[u, v]`, over which one pair of offsets is proved to be the chamfer
 /// asked by distances ([`crate::square_run::square_over`]), and the supports it is proved on.
+#[derive(Clone)]
 struct Proved {
     on: [Support; 2],
     boxes: [[[f64; 2]; 2]; 2],
-    /// Per support, the domain a net proved flat or swept is run over in place of its share's
-    /// ([`crate::square_run::carried_past`]).
-    flat: [Option<[[f64; 2]; 2]>; 2],
+    /// Where the walls are carried on ([`Carries::past`]): per support, the domain it is run over in
+    /// place of its share's. `None` where the whole share is ([`crate::runout::REACH`]).
+    carried: Option<[Option<[[f64; 2]; 2]>; 2]>,
 }
 
 impl Proved {
@@ -5815,11 +5817,79 @@ impl Proved {
     }
 }
 
+/// What tells whether the walls of a run carry it on past the share of their domains it is traced
+/// over, and how far (row `PF13931`, issue 4649).
+///
+/// A plane and a cylinder have no end along the run. Their spline copies were given one by the size
+/// they are written at: on a bar whose side widens past a bend, the contact line on the straight
+/// part must run past the bar's own width to where the widening side takes the blend over. It
+/// stopped at half that width, and the blend was built on the unfinished line.
+#[derive(Debug, Clone, Copy)]
+struct Carries {
+    /// The offsets it runs at, in its supports' order.
+    offsets: [f64; 2],
+    /// The distances a chamfer is asked by, in that order.
+    held: Option<[f64; 2]>,
+    /// Whether the one pair `offsets` stands for those distances: right only as long as the wedge
+    /// stays what it was measured at.
+    by_pair: bool,
+    /// The wedge they were measured at.
+    theta: f64,
+    /// How far from its edge its feet may stand.
+    room: f64,
+}
+
+impl Carries {
+    /// What is proved of `blend`'s walls `by` (3D) past their ends: `None` where neither is carried
+    /// on, or where a pair of offsets is not proved to stay the chamfer asked.
+    // perf: at a march come to the end of a support's domain with a rail still on its face
+    fn past(
+        &self,
+        blend: &Blend,
+        by: f64,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Proved>, TraceError> {
+        let on = blend.whole_supports();
+        let sine = fmath::sin(self.theta);
+        let sizes = (self.offsets[0].max(self.offsets[1]), sine, tol);
+        if self.by_pair
+            && !(self.held)
+                .is_some_and(|d| crate::square_run::offsets_hold(self.offsets, d, self.theta, tol))
+        {
+            return Ok(None);
+        }
+        let mut past = [None; 2];
+        for (slot, s) in past.iter_mut().zip(on) {
+            let by = RUN_ROOM * by + self.room;
+            *slot = crate::square_run::carried_past(s.surface(), by, sizes, budget, stop).map_err(
+                |x| match x {
+                    crate::square_run::Halted::Exhausted(x) => TraceError::Exhausted(x),
+                    crate::square_run::Halted::Stopped => TraceError::Stopped,
+                },
+            )?;
+        }
+        let walls = on.each_ref().map(Support::surface);
+        if past.iter().all(Option::is_none)
+            || (self.by_pair && !crate::square_run::one_wedge(walls, past, sizes))
+        {
+            return Ok(None);
+        }
+        let all = [[f64::NEG_INFINITY, f64::INFINITY]; 2];
+        Ok(Some(Proved {
+            on: on.clone(),
+            boxes: past.map(|x| x.map_or(all, |x| x.proved)),
+            carried: Some(past.map(|x| x.map(|x| x.run))),
+        }))
+    }
+}
+
 /// A leg as it stood at the bound of the shorter reach, and what is proved of the supports past it.
 struct Short<'a> {
     leg: Leg,
     dir: f64,
-    proved: &'a Proved,
+    proved: Cow<'a, Proved>,
 }
 
 impl Short<'_> {
@@ -6423,6 +6493,10 @@ struct Tracer<'a> {
     /// march that has come to the bound of `extension` goes on from there to all of its supports'
     /// domains, inside the boxes proved ([`Self::march`]).
     proved: [Option<&'a Proved>; 2],
+    /// What tells whether the supports carry the march on past any share of their domains, as the
+    /// planes and cylinders they are copies of would ([`Self::proved_past`]); `None` where that is
+    /// not asked.
+    carries: Option<Carries>,
     /// Whether the plan settles a stall after a rail left its face toward either end
     /// ([`closed::Rims::settles_stalls`], row `PF1602`): the march runs out there as toward
     /// `runs_out`'s ends, and the plan rolls on past the crossing or refuses the stall.
@@ -8787,28 +8861,24 @@ fn run<R: Reach>(
     // the shorter one refuses, so such a run keeps the shorter share unless the pair is proved
     // right over the box the longer one may use. Offsets asked as such, sizes held at every station and balls are right
     // wherever they run
+    let held = match asked {
+        Size::Chamfer(_) => (asked.held(e.named(), own_faces, theta, section))
+            .map_err(size_err)?
+            .map(|held| held.setbacks.map(Length::mm)),
+        _ => None,
+    };
+    // how far its walls may carry it on past the share of their domains, asked where it comes to
+    // the end of one ([`Carries::past`])
+    let carries = Carries {
+        offsets: at.offsets,
+        held,
+        by_pair: matches!(asked, Size::Chamfer(c) if !matches!(c, crate::Chamfer::Offsets { .. }))
+            && !matches!(size, DefSize::Setbacks(_))
+            && !size.from_edge(),
+        theta,
+        room: d_hi,
+    };
     let mut proved = None;
-    // a flat net is carried on as far as the trace is asked on, as the plane it lies in is, and one
-    // swept along the edge as the cylinder: the share of its domain falls short of that on a wall
-    // narrow beside how far the next one widens (issue 4649)
-    let asked_on = [(0, ta), (1, tb)].map(|(i, t)| {
-        let at = |t: f64| seed_blend.spine().jet::<0>(t, Approach::Above).point;
-        (on.get(i).copied().flatten()).map_or(0.0, |o| (at(o) - at(t)).length())
-    });
-    let asked_on = asked_on[0].max(asked_on[1]);
-    let mut flats: [Option<crate::square_run::CarriedPast>; 2] = [None; 2];
-    if asked_on > 0.0 && !reading.faces.iter().any(|f| past.contains(f)) {
-        let sizes = (at.offsets[0].max(at.offsets[1]), fmath::sin(theta), tol);
-        for (slot, s) in flats.iter_mut().zip(seed_blend.whole_supports()) {
-            let by = RUN_ROOM * asked_on + d_hi;
-            *slot = crate::square_run::carried_past(s.surface(), by, sizes, budget, stop).map_err(
-                |x| match x {
-                    crate::square_run::Halted::Exhausted(x) => TraceError::Exhausted(x),
-                    crate::square_run::Halted::Stopped => TraceError::Stopped,
-                },
-            )?;
-        }
-    }
     let short = match asked {
         _ if on.iter().all(Option::is_none)
             || matches!(size, DefSize::Setbacks(_))
@@ -8819,9 +8889,6 @@ fn run<R: Reach>(
         Size::Chamfer(crate::Chamfer::Offsets { .. }) => false,
         Size::Chamfer(_) => {
             let [r0, r1] = at.offsets;
-            let held = (asked.held(e.named(), own_faces, theta, section))
-                .map_err(size_err)?
-                .map(|held| held.setbacks.map(Length::mm));
             let measured = held.is_some_and(|[d0, d1]| {
                 (r1 - d0).abs() <= 0.5 * tol && (r0 - d1).abs() <= 0.5 * tol
             });
@@ -8837,27 +8904,8 @@ fn run<R: Reach>(
             .then(|| Proved {
                 on: seed_blend.whole_supports().clone(),
                 boxes,
-                flat: [None; 2],
+                carried: None,
             });
-            // or where both are planes, or keep their sections along the edge, or are nets proved
-            // to as far as the run is asked on: one wedge at whatever angle they meet
-            let sizes = (r0.max(r1), fmath::sin(theta), tol);
-            if flats.iter().any(Option::is_some)
-                && crate::square_run::one_wedge(
-                    seed_blend.whole_supports().each_ref().map(Support::surface),
-                    flats,
-                    sizes,
-                )
-                && held.is_some_and(|d| crate::square_run::offsets_hold(at.offsets, d, theta, tol))
-            {
-                let [b0, b1] = seed_blend.trace_domains(crate::runout::REACH);
-                let [f0, f1] = flats;
-                proved = Some(Proved {
-                    on: seed_blend.whole_supports().clone(),
-                    boxes: [f0.map_or(b0, |x| x.proved), f1.map_or(b1, |x| x.proved)],
-                    flat: [f0.map(|x| x.run), f1.map(|x| x.run)],
-                });
-            }
             true
         }
         _ => false,
@@ -8896,6 +8944,7 @@ fn run<R: Reach>(
             }
         }),
         proved: on.map(|o| proved.as_ref().filter(|_| o.is_some())),
+        carries: Some(carries),
         settles: false,
         passes_side: [false; 2],
         // a net with its period needs no unrolling, but its certified rails and net cost tens
@@ -8998,19 +9047,6 @@ fn run<R: Reach>(
             let by = search_reach(reach, crossing);
             for (d, s) in slot.iter_mut().zip(tracer.blend.whole_supports()) {
                 *d = room::flat_past(s.surface(), by, stop).map_err(|_| TraceError::Stopped)?;
-            }
-        }
-    }
-    // sizes right wherever they run take the longer domain from the start, a chamfer one pair of
-    // offsets stands for once it is come to the shorter one's end ([`Tracer::march`])
-    if !short {
-        let domains = tracer.blend.trace_domains(crate::runout::REACH);
-        for (slot, _) in (tracer.flat_past.iter_mut().zip(on)).filter(|(_, o)| o.is_some()) {
-            for ((d, x), own) in slot.iter_mut().zip(flats).zip(domains) {
-                if let Some(x) = x {
-                    let wide = |[a, b]: [f64; 2], [c, e]: [f64; 2]| [a.min(c), b.max(e)];
-                    *d = Some([wide(x.run[0], own[0]), wide(x.run[1], own[1])]);
-                }
             }
         }
     }
@@ -17550,27 +17586,32 @@ impl<'a> Tracer<'a> {
             {
                 let toward = usize::from(dir > 0.0);
                 if short.is_none()
-                    && let Some(&Some(proved)) = here.proved.get(toward)
-                    && proved.stands_for(&here.blend)
+                    && let Some(proved) = here.proved_past(toward, limit, budget, stop)?
                 {
                     let kept = Leg {
                         handed: true,
                         ..leg.clone()
                     };
+                    match proved.carried {
+                        Some(carried) => {
+                            if let Some(slot) = here.flat_past.get_mut(toward) {
+                                for (d, run) in slot.iter_mut().zip(carried) {
+                                    *d = run.or(*d);
+                                }
+                            }
+                        }
+                        None => {
+                            if let Some(x) = here.extension.get_mut(toward) {
+                                *x = crate::runout::REACH;
+                            }
+                        }
+                    }
                     *short = Some(Short {
                         leg: kept,
                         dir,
                         proved,
                     });
                     inside = leg.spans.len();
-                    if let Some(x) = here.extension.get_mut(toward) {
-                        *x = crate::runout::REACH;
-                    }
-                    if let Some(slot) = here.flat_past.get_mut(toward) {
-                        for (d, flat) in slot.iter_mut().zip(proved.flat) {
-                            *d = flat.or(*d);
-                        }
-                    }
                     at_bound = None;
                     continue;
                 }
@@ -18703,6 +18744,32 @@ impl<'a> Tracer<'a> {
         let [p, q] = st.uv();
         let at = [p.x, p.y, q.x, q.y].get(i).copied().unwrap_or(f64::NAN);
         Ok(((at - line).abs() <= LINE_CLEAR * arc).then_some(end))
+    }
+
+    /// What is proved of the supports past the end of the domains the march toward `toward` (the
+    /// spine's start or end) has come to, as far as `limit`: that they carry it on
+    /// ([`Carries::past`]), or that their whole share does ([`Self::proved`]).
+    fn proved_past(
+        &self,
+        toward: usize,
+        limit: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Cow<'a, Proved>>, TraceError> {
+        if let (Some(carries), Some(&end)) = (&self.carries, self.edge_t.get(toward))
+            && self.grown.is_none()
+            && self.swapped == [None; 2]
+            && self.past == [false; 2]
+        {
+            let at = |t: f64| self.blend.spine().jet::<0>(t, Approach::Above).point;
+            let by = (at(limit) - at(end)).length();
+            if let Some(proved) = carries.past(&self.blend, by, self.tol, budget, stop)? {
+                return Ok(Some(Cow::Owned(proved)));
+            }
+        }
+        Ok((self.proved.get(toward).copied().flatten())
+            .filter(|p| p.stands_for(&self.blend))
+            .map(Cow::Borrowed))
     }
 
     /// Whether the leg's `limit` is an end of the spine with no speed (row `PF1246`), past which
@@ -22115,6 +22182,7 @@ mod tests {
                 runs_out: [false; 2],
                 extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
                 proved: [None, None],
+                carries: None,
                 settles: false,
                 passes_side: [false; 2],
                 past: [true, true],
@@ -23605,6 +23673,7 @@ mod tests {
             runs_out: [false; 2],
             extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
             proved: [None, None],
+            carries: None,
             settles: false,
             passes_side: [false; 2],
             past: [false; 2],
@@ -23839,7 +23908,7 @@ mod tests {
         let proved = |on: [Support; 2], share: f64| Proved {
             on,
             boxes: blend.trace_domains(share),
-            flat: [None; 2],
+            carried: None,
         };
         let march = |proved: Option<&Proved>| {
             let mut t = bare(&body, faces[0].id(), blend.clone());
@@ -26421,6 +26490,7 @@ mod tests {
             runs_out: [false; 2],
             extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
             proved: [None, None],
+            carries: None,
             settles: false,
             passes_side: [false; 2],
             sampled: None,
@@ -26512,13 +26582,13 @@ mod tests {
         let everywhere = Proved {
             on: t.blend.whole_supports().clone(),
             boxes: [[[f64::NEG_INFINITY, f64::INFINITY]; 2]; 2],
-            flat: [None; 2],
+            carried: None,
         };
         let went_on = |on: Result<Leg, TraceError>| {
             Short {
                 leg: leg(long),
                 dir: 1.0,
-                proved: &everywhere,
+                proved: Cow::Borrowed(&everywhere),
             }
             .or_on(on)
         };
