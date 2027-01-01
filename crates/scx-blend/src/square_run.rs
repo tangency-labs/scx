@@ -10,8 +10,11 @@
 //! leans 0.056 three quarters of its length past it (t2 1257N). So nothing read or enclosed
 //! inside says what the longer run finds; it is proved over the box the run may use.
 
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::interval::{Ivl, round_up};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -58,6 +61,279 @@ pub(crate) fn square_over(
         .into_iter()
         .flatten()
         .any(|x| round_up(round_up(4.0 * reach) * x) <= tol)
+}
+
+/// A flat net, proved one over a box wider than the one a trace is let run over.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FlatPast {
+    /// The box `[u, v]` a run may go over.
+    pub(crate) run: [[f64; 2]; 2],
+    /// The box it is proved over, with room for the step cut at `run` that lands past it.
+    pub(crate) proved: [[f64; 2]; 2],
+}
+
+/// How far past `run`'s sides the proof reaches, of its growth ([`FlatPast::proved`]).
+const PROOF_ROOM: f64 = 1.25;
+
+/// The net `s` carried on `past` (3D) beyond each of its sides, or by all of its own size there
+/// where that is more, where it is proved a plane there: no foot at the offset `reach` from it, nor
+/// the line it meets another wall in at an angle of sine `sine`, stands `tol` from the plane's own.
+/// `None` for any other surface, and where nothing is proved.
+///
+/// A plane is its own continuation and has no bound; a flat net in its place is held to one by how
+/// it is written alone. A rail that needs more of it than the trace's share of its domain stopped
+/// short of its crossing, and the blend was built on the unfinished rail (issue 4649).
+///
+/// A side whose continuation runs to a point or folds (a wall that narrows, past where its sides
+/// meet) keeps its own end: each side is then asked alone, and those proved are asked together.
+// perf: at a run traced on past its end alone; one box, or five more where that is not proved
+pub(crate) fn flat_past(
+    s: &Surface,
+    past: f64,
+    (reach, sine, tol): (f64, f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FlatPast>, Halted> {
+    let Surface::Nurbs(net) = s else {
+        return Ok(None);
+    };
+    if [ParamAxis::U, ParamAxis::V]
+        .iter()
+        .any(|&a| net.period(a).is_some())
+    {
+        return Ok(None);
+    }
+    let Some(flat) = Flat::of(net, budget, stop)? else {
+        return Ok(None);
+    };
+    let d = net.domain();
+    let (lo, hi, m) = (d.min(), d.max(), d.mid());
+    let length = |p: [f64; 2], q: [f64; 2]| {
+        (s.point(Point2::new(p[0], p[1])) - s.point(Point2::new(q[0], q[1]))).length()
+    };
+    // the shortest of the lines across it: the same share of a longer one is a longer way
+    let least = |l: [f64; 3]| {
+        let mid = l[1];
+        l.into_iter()
+            .filter(|&x| x > SHORTEST * mid)
+            .fold(mid, f64::min)
+    };
+    let along = [
+        least([lo.y, m.y, hi.y].map(|v| length([lo.x, v], [hi.x, v]))),
+        least([lo.x, m.x, hi.x].map(|u| length([u, lo.y], [u, hi.y]))),
+    ];
+    if !along.iter().all(|l| l.is_finite() && *l > 0.0) {
+        return Ok(None);
+    }
+    let size = [hi.x - lo.x, hi.y - lo.y];
+    let by: [f64; 2] = core::array::from_fn(|i| size[i] * (past / along[i]).max(1.0));
+    let grown = |sides: [bool; 4], room: f64| {
+        let g = |on: bool, w: f64| if on { w * room } else { 0.0 };
+        let [a, b, c, e] = sides;
+        [
+            [lo.x - g(a, by[0]), hi.x + g(b, by[0])],
+            [lo.y - g(c, by[1]), hi.y + g(e, by[1])],
+        ]
+    };
+    let mut holds =
+        |sides: [bool; 4]| flat.holds(grown(sides, PROOF_ROOM), (reach, sine, tol), budget, stop);
+    let mut sides = [true; 4];
+    if !holds(sides)? {
+        for (i, side) in sides.iter_mut().enumerate() {
+            *side = holds(core::array::from_fn(|k| k == i))?;
+        }
+        if !sides.contains(&true) || !holds(sides)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(FlatPast {
+        run: grown(sides, 1.0),
+        proved: grown(sides, PROOF_ROOM),
+    }))
+}
+
+/// A line across a net shorter than this share of its middle one is a side that comes to a point,
+/// which says nothing of how far a share of the net reaches ([`flat_past`]).
+const SHORTEST: f64 = 1e-2;
+
+/// Whether one pair of offsets `got` (on `supports`, in their order) sets a chamfer back by
+/// `asked` wherever a run on them goes, each a plane or a net proved one ([`flat_past`]): the two
+/// planes meet at one angle, so the pair right at the wedge `theta` is right everywhere.
+pub(crate) fn offsets_hold(got: [f64; 2], asked: [f64; 2], theta: f64, tol: f64) -> bool {
+    let (s, c) = (fmath::sin(theta), fmath::cos(theta));
+    let [d0, d1] = asked;
+    // an offset off by `e` moves a foot by at most `2 e / s`
+    let want = [(d1 - d0 * c) / s, (d0 - d1 * c) / s];
+    (got.iter().zip(want)).all(|(r, w)| 2.0 * (r - w).abs() <= 0.5 * tol * s)
+}
+
+/// Why [`flat_past`] ended early.
+#[derive(Debug)]
+pub(crate) enum Halted {
+    Exhausted(Exhausted),
+    Stopped,
+}
+
+/// A net's poles read against the plane through three of them.
+struct Flat<'a> {
+    net: &'a NurbsSurface<3>,
+    surface: Surface,
+    /// Above the distance of every pole from the plane.
+    off: f64,
+    /// Per axis, above the rate that distance and the point itself change at over the domain.
+    rates: [[f64; 2]; 2],
+}
+
+impl<'a> Flat<'a> {
+    /// `None` for a net whose weights are not all one value above zero, or whose poles lie in one
+    /// line.
+    fn of(
+        net: &'a NurbsSurface<3>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, Halted> {
+        stop.check().map_err(|_| Halted::Stopped)?;
+        let poles = net.points();
+        let count = u64::try_from(poles.points().len()).unwrap_or(u64::MAX);
+        budget.charge(count).map_err(Halted::Exhausted)?;
+        if let Some(w) = net.weights() {
+            let first = w.points().first().copied().unwrap_or(0.0);
+            if !(first > 0.0 && w.points().iter().all(|x| *x == first)) {
+                return Ok(None);
+            }
+        }
+        let all = poles.points();
+        let at = |p: &[f64; 3]| Vec3::from(*p);
+        let Some(a) = all.first().map(at) else {
+            return Ok(None);
+        };
+        let farthest = |of: &dyn Fn(Vec3) -> f64| {
+            (all.iter().map(|p| at(p) - a)).max_by(|p, q| of(*p).total_cmp(&of(*q)))
+        };
+        let Some(b) = farthest(&|p| p.length()) else {
+            return Ok(None);
+        };
+        let Some(n) = farthest(&|p| b.cross(p).length()).and_then(|c| b.cross(c).normalized())
+        else {
+            return Ok(None);
+        };
+        let n = Vec3::from(n);
+        let over = |p: &[f64; 3]| {
+            let [x, y, z] = *p;
+            let part = |x: f64, a: f64, n: f64| (Ivl::from(x) - Ivl::from(a)) * Ivl::from(n);
+            part(x, a.x, n.x) + part(y, a.y, n.y) + part(z, a.z, n.z)
+        };
+        let off = all.iter().map(|p| over(p).mag()).fold(0.0, f64::max);
+        let Some([u, v]) = [ParamAxis::U, ParamAxis::V]
+            .map(|axis| {
+                let knots = net.knot_vector(axis);
+                let (p, all) = (knots.degree(), knots.knots());
+                let mut rate = [0.0_f64; 2];
+                for (i, row) in poles.rows().enumerate() {
+                    for (j, here) in row.iter().enumerate() {
+                        let (k, next) = match axis {
+                            ParamAxis::U => (i, poles.get(i + 1, j)),
+                            ParamAxis::V => (j, poles.get(i, j + 1)),
+                        };
+                        let Some(next) = next else { continue };
+                        let wide = *all.get(k + p + 1)? - *all.get(k + 1)?;
+                        if !(wide > 0.0) {
+                            return None;
+                        }
+                        #[allow(clippy::cast_precision_loss)]
+                        let by = Ivl::from(p as f64)
+                            / (Ivl::from(*all.get(k + p + 1)?) - Ivl::from(*all.get(k + 1)?));
+                        let step = Vec3::new(
+                            Ivl::from(next[0]) - Ivl::from(here[0]),
+                            Ivl::from(next[1]) - Ivl::from(here[1]),
+                            Ivl::from(next[2]) - Ivl::from(here[2]),
+                        );
+                        rate[0] = rate[0].max(((over(next) - over(here)) * by).mag());
+                        rate[1] = rate[1].max((length(step) * by).mag());
+                    }
+                }
+                Some(rate)
+            })
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .and_then(|x| <[[f64; 2]; 2]>::try_from(x).ok())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            net,
+            surface: Surface::Nurbs(std::sync::Arc::new(net.clone())),
+            off,
+            rates: [u, v],
+        }))
+    }
+
+    /// Whether over the box `over` the net stands so near its plane, its normal so near the plane's,
+    /// that no foot at the offset `reach` is `tol / 2` from where the plane's is, nor the line in
+    /// which two such nets at an angle of sine `sine` meet.
+    ///
+    /// Let every point lie within `off` of the plane and every normal within `tilt` of its. A
+    /// centre at the offset `r` is then between `r (1 - tilt^2) - off` and `r + off` above the plane,
+    /// and the foot's place in it within `r tilt` of the centre's. The distance from the line two
+    /// planes meet in is `(h1 + h0 cos) / sin` of the heights: off by `2 (off + r tilt) / sine + r
+    /// tilt` at most, under `4 (off + r tilt) / sine`.
+    fn holds(
+        &self,
+        over: [[f64; 2]; 2],
+        (reach, sine, tol): (f64, f64, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Halted> {
+        let [u, v] = over;
+        let (Some(gu), Some(gv)) = (
+            growth(self.net.knot_vector(ParamAxis::U), u),
+            growth(self.net.knot_vector(ParamAxis::V), v),
+        ) else {
+            return Ok(false);
+        };
+        let grows = Ivl::from(gu) * Ivl::from(gv);
+        let off = (Ivl::from(self.off) * grows).hi;
+        let [[nu, su], [nv, sv]] = self.rates.map(|r| r.map(|x| (Ivl::from(x) * grows).hi));
+        // the part of `S_u x S_v` along the plane: one factor of each product is a rate off it
+        let across = (Ivl::from(nu) * Ivl::from(sv) + Ivl::from(nv) * Ivl::from(su)).hi;
+        let room = (Ivl::from(0.5 * tol) * Ivl::from(sine) / Ivl::from(4.0) - Ivl::from(off)).lo;
+        if !(room > 0.0 && across.is_finite()) {
+            return Ok(false);
+        }
+        // the least normal for which `tilt <= 2 across / |S_u x S_v|` fits the room
+        let least = (Ivl::from(2.0 * reach) * Ivl::from(across) / Ivl::from(room)).hi;
+        let mut open = vec![over];
+        let mut asked = 0;
+        while let Some([u, v]) = open.pop() {
+            stop.check().map_err(|_| Halted::Stopped)?;
+            budget.charge(1).map_err(Halted::Exhausted)?;
+            asked += 1;
+            if asked > 2 * PIECES {
+                return Ok(false);
+            }
+            let normal = extent([u, v]).and_then(|b| self.surface.normal_direction_over(b));
+            if normal.is_some_and(|n| length(n).lo > least) {
+                continue;
+            }
+            let share = |[a, b]: [f64; 2], [lo, hi]: [f64; 2]| (b - a) / (hi - lo);
+            let halves = |[a, b]: [f64; 2]| {
+                let m = 0.5 * (a + b);
+                (a < m && m < b).then_some([[a, m], [m, b]])
+            };
+            if share(u, over[0]) >= share(v, over[1]) {
+                let Some([a, b]) = halves(u) else {
+                    return Ok(false);
+                };
+                open.extend([[a, v], [b, v]]);
+            } else {
+                let Some([a, b]) = halves(v) else {
+                    return Ok(false);
+                };
+                open.extend([[u, a], [u, b]]);
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// Whether a run whose spans keep to `cells` (per span and support a box in the support's own uv

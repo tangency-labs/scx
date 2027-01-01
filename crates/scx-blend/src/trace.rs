@@ -5799,6 +5799,9 @@ fn law_held(law: &Law, end: f64, limit: f64, floor: f64) -> f64 {
 struct Proved {
     on: [Support; 2],
     boxes: [[[f64; 2]; 2]; 2],
+    /// Per support, the domain a net proved flat is run over in place of its share's
+    /// ([`crate::square_run::flat_past`]).
+    flat: [Option<[[f64; 2]; 2]>; 2],
 }
 
 impl Proved {
@@ -8785,6 +8788,27 @@ fn run<R: Reach>(
     // right over the box the longer one may use. Offsets asked as such, sizes held at every station and balls are right
     // wherever they run
     let mut proved = None;
+    // a flat net is carried on as far as the trace is asked on, as the plane it lies in is: the
+    // share of its domain falls short of that on a wall narrow beside how far the next one widens
+    // (issue 4649)
+    let asked_on = [(0, ta), (1, tb)].map(|(i, t)| {
+        let at = |t: f64| seed_blend.spine().jet::<0>(t, Approach::Above).point;
+        (on.get(i).copied().flatten()).map_or(0.0, |o| (at(o) - at(t)).length())
+    });
+    let asked_on = asked_on[0].max(asked_on[1]);
+    let mut flats: [Option<crate::square_run::FlatPast>; 2] = [None; 2];
+    if asked_on > 0.0 && !reading.faces.iter().any(|f| past.contains(f)) {
+        let sizes = (at.offsets[0].max(at.offsets[1]), fmath::sin(theta), tol);
+        for (slot, s) in flats.iter_mut().zip(seed_blend.whole_supports()) {
+            let by = RUN_ROOM * asked_on + d_hi;
+            *slot = crate::square_run::flat_past(s.surface(), by, sizes, budget, stop).map_err(
+                |x| match x {
+                    crate::square_run::Halted::Exhausted(x) => TraceError::Exhausted(x),
+                    crate::square_run::Halted::Stopped => TraceError::Stopped,
+                },
+            )?;
+        }
+    }
     let short = match asked {
         _ if on.iter().all(Option::is_none)
             || matches!(size, DefSize::Setbacks(_))
@@ -8795,13 +8819,12 @@ fn run<R: Reach>(
         Size::Chamfer(crate::Chamfer::Offsets { .. }) => false,
         Size::Chamfer(_) => {
             let [r0, r1] = at.offsets;
-            let measured = asked
-                .held(e.named(), own_faces, theta, section)
+            let held = (asked.held(e.named(), own_faces, theta, section))
                 .map_err(size_err)?
-                .is_some_and(|held| {
-                    let [d0, d1] = held.setbacks.map(Length::mm);
-                    (r1 - d0).abs() <= 0.5 * tol && (r0 - d1).abs() <= 0.5 * tol
-                });
+                .map(|held| held.setbacks.map(Length::mm));
+            let measured = held.is_some_and(|[d0, d1]| {
+                (r1 - d0).abs() <= 0.5 * tol && (r0 - d1).abs() <= 0.5 * tol
+            });
             // the box is the longer run's own, with room for the step whose predicted feet are
             // cut there and land past it: the march is held to it ([`Tracer::march`]). A
             // support run on past its face from the start is not cut at any box
@@ -8814,7 +8837,25 @@ fn run<R: Reach>(
             .then(|| Proved {
                 on: seed_blend.whole_supports().clone(),
                 boxes,
+                flat: [None; 2],
             });
+            // or where both are planes, or nets proved ones as far as the run is asked on: one
+            // wedge at whatever angle they meet
+            let plane = |(s, x): (&Support, &Option<crate::square_run::FlatPast>)| {
+                x.is_some() || matches!(s.surface(), Surface::Plane(_))
+            };
+            if flats.iter().any(Option::is_some)
+                && seed_blend.whole_supports().iter().zip(&flats).all(plane)
+                && held.is_some_and(|d| crate::square_run::offsets_hold(at.offsets, d, theta, tol))
+            {
+                let [b0, b1] = seed_blend.trace_domains(crate::runout::REACH);
+                let [f0, f1] = flats;
+                proved = Some(Proved {
+                    on: seed_blend.whole_supports().clone(),
+                    boxes: [f0.map_or(b0, |x| x.proved), f1.map_or(b1, |x| x.proved)],
+                    flat: [f0.map(|x| x.run), f1.map(|x| x.run)],
+                });
+            }
             true
         }
         _ => false,
@@ -8955,6 +8996,19 @@ fn run<R: Reach>(
             let by = search_reach(reach, crossing);
             for (d, s) in slot.iter_mut().zip(tracer.blend.whole_supports()) {
                 *d = room::flat_past(s.surface(), by, stop).map_err(|_| TraceError::Stopped)?;
+            }
+        }
+    }
+    // sizes right wherever they run take the longer domain from the start, a chamfer one pair of
+    // offsets stands for once it is come to the shorter one's end ([`Tracer::march`])
+    if !short {
+        let domains = tracer.blend.trace_domains(crate::runout::REACH);
+        for (slot, _) in (tracer.flat_past.iter_mut().zip(on)).filter(|(_, o)| o.is_some()) {
+            for ((d, x), own) in slot.iter_mut().zip(flats).zip(domains) {
+                if let Some(x) = x {
+                    let wide = |[a, b]: [f64; 2], [c, e]: [f64; 2]| [a.min(c), b.max(e)];
+                    *d = Some([wide(x.run[0], own[0]), wide(x.run[1], own[1])]);
+                }
             }
         }
     }
@@ -17510,6 +17564,11 @@ impl<'a> Tracer<'a> {
                     if let Some(x) = here.extension.get_mut(toward) {
                         *x = crate::runout::REACH;
                     }
+                    if let Some(slot) = here.flat_past.get_mut(toward) {
+                        for (d, flat) in slot.iter_mut().zip(proved.flat) {
+                            *d = flat.or(*d);
+                        }
+                    }
                     at_bound = None;
                     continue;
                 }
@@ -23778,6 +23837,7 @@ mod tests {
         let proved = |on: [Support; 2], share: f64| Proved {
             on,
             boxes: blend.trace_domains(share),
+            flat: [None; 2],
         };
         let march = |proved: Option<&Proved>| {
             let mut t = bare(&body, faces[0].id(), blend.clone());
@@ -26450,6 +26510,7 @@ mod tests {
         let everywhere = Proved {
             on: t.blend.whole_supports().clone(),
             boxes: [[[f64::NEG_INFINITY, f64::INFINITY]; 2]; 2],
+            flat: [None; 2],
         };
         let went_on = |on: Result<Leg, TraceError>| {
             Short {
