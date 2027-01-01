@@ -1181,6 +1181,15 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: a station and a face's end at each corner, the boundaries within the resolution of the rims: 14 faces, 28 edges, Full clean.
 - Row: PF3349. Seen: pin a04dce878a; the source at bce254529d (`bridge.rs` `blend_between`) still spaces its stations evenly over the whole chain.
 
+### `blend-between-cuts-across-where-a-line-meets-an-arc`
+
+**A blend up to a rim on which lines run smoothly into arcs strays from it beside each joint and is sewn over the gap.**
+- Input: a round post of radius 8, 10 high, and a slot-shaped body 14 x 6 standing 5 above it, blended G1 between the two rims, 41 stations, stitched (#2637).
+- Truth: 3450.0782, an integral of the blend's own law with each rim followed exactly (`blend_to_slot.rs`, `skirt`).
+- solidcore: 3450.0805 (as #2637 gives it). One cubic through even stations has no knot where the curvature jumps. By hand such a cubic strays 3.8e-3 mm from the slot at 41 stations and 7.5e-5 at 401. `bridge.rs` `blend_between` sews within 1.05 times the gap it samples (by reading, pin f6b321b9ce; not run).
+- scx: a station, the exact tangent and a double knot at each jump, the border within the resolution of the rim: 3450.07816, Full clean.
+- Row: PF12059.
+
 ### `constant-law-corner-coons-patch`
 
 **Three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.**

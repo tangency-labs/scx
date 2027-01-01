@@ -183132,3 +183132,16 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - sampled: none. retries: none. slow-downs: two edge directions and two normals more at an end with one edge between its end faces. Not measured.
 - pin-shape: none.
 - Tests: `foot_past_own_round.rs`.
+
+## PF12059 as built (2027-01-01), issue #2637: a blend's border follows a rim where a line runs into an arc
+
+- **Was.** `blend_between` fitted one cubic through even stations. Where a line runs smoothly into an arc the curvature jumps, and a cubic without a knot there smooths the jump over, so its border strays as the square of the spacing. A 14 x 6 slot was still 7.5e-5 mm off at the most stations (401), and `stitch_blend` refused it, rightly by its rule. A tenth of that size came within 1e-5. The distance in the message, 1.99 mm, was the loose upper bound of a search that stops once the gap is decided past the zone.
+- **Ruled out.** `rows_gap` reading one edge at a time was the row's lead. It is not the cause: the measure was right that the border misses.
+- **Now.** `ChainLine::jumps` finds the places where a chain runs on smoothly and its curvature jumps, at joints of its edges and at knots inside a spline edge. `section_blend_held` holds each section to its exact tangent there and gives the surface a double knot. It stays one face with continuous first derivatives. Each stretch between two such places has its own even stations, and only stretches still past the zone are refined. Round a ring the seam is one of the places. What an end holds (direction, bend) takes the mean of the slopes its stations have on both sides.
+- **The stated distance.** A blend that stays past the zone is measured again, to a width of the gap's lower bound, before it is given back: a slot with ends of radius 3000 states 1.1e-5 to 2.1e-5 mm, where the first search stood at 182 mm.
+- **Unchanged:** a run without a jump keeps its stations and its fit. A circle, a circle in two halves and a rectangle over a round post have the same volume to every printed digit before and after.
+- **Changed:** blends with a jump that were built already have fewer stations. A slot at a tenth of the size has 40 (was 241) and its volume moves by 2.7e-6 of 3.45 mm3; at a twentieth 40 (was 321), 3.4e-7 of 0.43; a half circle with a flat back at a tenth 52 in two faces (was 382), 8.0e-7 of 3.16.
+- Pin: `bridge.rs` `blend_between` has the same misfit and sews within 1.05 times the gap it samples. That is not ported; docs/12 `blend-between-cuts-across-where-a-line-meets-an-arc`.
+- sampled: none added. retries: none. slow-downs: a blend that is refused for its gap is measured twice (that slot: 7.4 s after 4.4 s of searches, in a CI test build). A jump-free blend does the same work but for the look for jumps.
+- Not covered: a corner inside one spline edge is read as smooth, as before. Where the support faces' own curvature jumps along the leave direction, a G2 or G3 end takes one side's at the joint, as before; the tests have upright walls only. Offsetting such a blend was not tried.
+- Tests: `scx-surfacing/tests/blend_to_slot.rs`, `bridge::tests::stretches_share_their_spans_and_refine_where_asked`; `a_rim_of_tangent_lines_and_arcs_stays_one_face` asserted the refusal and now asserts the closed body.
