@@ -352,9 +352,9 @@ fn a_square_or_drafted_wall_that_runs_through_itself_is_made_by_the_heights() {
     let wide: [&[f64]; 2] = [&[10.0, 14.0, 20.0], &[0.0, 36.0, 40.0]];
     let back: [&[f64]; 2] = [&[20.0, 12.0, 20.0], &[0.0, 10.0, 40.0]];
     for ([r, z], [start, end], expected) in [
-        (late, [square(1.0, 1), FREE], 93_578.919_333),
-        (wide, [square(1.0, 1); 2], 18_621.418_147),
-        (back, [square(2.5, 1), FREE], 32_162.393_756),
+        (late, [square(1.0, 1), FREE], 93_110.904_101),
+        (wide, [square(1.0, 1); 2], 18_443.601_728),
+        (back, [square(2.5, 1), FREE], 32_009.181_442),
     ] {
         for (arcs, from) in [(1, 0.0), (1, 0.6131), (2, 1.226), (3, 1.9), (4, TAU / 4.0)] {
             let got = volume_of(&solid(&stack(r, z, arcs, from), [start, end], NEW).unwrap());

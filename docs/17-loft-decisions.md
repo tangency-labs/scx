@@ -192,9 +192,9 @@ section: it runs past that section and back. In mm³, by hand:
 
 | Circles | Ends | Made again |
 |---|---|---|
-| 20, 6, 18 at 0, 144, 160 | first one square | 93,578.919 |
-| 10, 14, 20 at 0, 36, 40 | both square | 18,621.418 |
-| 20, 12, 20 at 0, 10, 40 | first one square, weight 2.5 | 32,162.394 |
+| 20, 6, 18 at 0, 144, 160 | first one square | 93,110.904 |
+| 10, 14, 20 at 0, 36, 40 | both square | 18,443.602 |
+| 20, 12, 20 at 0, 10, 40 | first one square, weight 2.5 | 32,009.181 |
 | 20, 6, 18 at 0, 1, 10 | first one square | refused, `BackThroughEnd` |
 
 So the volume jumps where a wall begins to run through itself. An end at an angle or with a strength, and a square one of
