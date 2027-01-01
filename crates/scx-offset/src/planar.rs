@@ -2692,8 +2692,9 @@ impl Soup {
                 let ways = both_ways.then(|| ins.iter().map(|i| (Src::Face(i.id), i.d)).collect());
                 let told = went.told(ways.as_ref(), budget, stop)?;
                 let told = || went.gave.iter().zip(&told).filter(|g| *g.1);
-                // With none that ends level or is used up at the end a piece counted wrong has its back in the result, which is asked there
-                // ([`Self::gave_way`]). One thinner than the resolution is no part of the body.
+                // With none that ends level or has no width left at the end, a piece counted wrong has its back in the
+                // result, which is asked there ([`Self::gave_way`]). One thinner than the resolution is no part of the
+                // body.
                 let ends_level = |g: &again::Gave| {
                     !g.thin && (g.spent || g.faces.iter().any(|f| level.contains(f)))
                 };

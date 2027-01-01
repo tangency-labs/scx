@@ -19,7 +19,7 @@
 //! **What is told.** A piece counted wrong need not be refused: a roof run that goes up past the end of the falling run
 //! beside it left a tongue of stock under that one, turned over, without a word (row `PF12653`). Nor need it have the
 //! back of a face: where a run comes up level with another as a wall goes in, the lump looks the way they do (row
-//! `PF13231`). Nor has a face a back that is used up just at the end ([`Gave::spent`]). So where there is one, or two
+//! `PF13231`). Nor has a face a back that is used up by the end ([`Gave::spent`]). So where there is one, or two
 //! faces end on one plane from two places, what is told there is read from the start. Else the back of a face has to
 //! show first: a lip that is meant to stand may be told like a roof's end.
 //!
@@ -220,8 +220,8 @@ pub(super) struct Gave {
     pub ran: Ran,
     /// Whether the piece counted wrong there is thinner than the resolution ([`Net::too_thin`]).
     pub thin: bool,
-    /// Whether one of its faces is used up just at the end of the move: it has no width left there, so no back of it
-    /// shows.
+    /// Whether one of its faces is used up by the end of the move, on the way or just there: it has no width left, so no
+    /// back of it shows.
     pub spent: bool,
 }
 

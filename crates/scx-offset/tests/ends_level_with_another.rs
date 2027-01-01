@@ -3,7 +3,8 @@
 //! face beside it is used up.
 //!
 //! The bodies lie between y = 0 and a wall in runs, and between z = 0 and a roof in runs, or are blocks with such a
-//! space taken out. Right is the integral over x of the width times the height, with every face on its new plane.
+//! space taken out. Right is the integral over x of the width times the height, with every face on its new plane: no face
+//! stops at its neighbour's end ([`PastEnd::AsBefore`]).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
@@ -17,7 +18,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, PastEnd, offset_faces_with};
 use scx_planar::{Region, Segment};
 
 /// The corners of a wall in the plan, or of a roof from the side, from the first x to the last.
@@ -130,13 +131,20 @@ fn between(wall: Runs<'_>, roof: Runs<'_>) -> f64 {
 /// The volume of `body` with `asks` made, clean on the full check, and what it warns of, whichever face is named first
 /// and in both proof modes.
 #[track_caller]
-fn made(body: &Brep, asks: &[(FaceId, f64)], what: &str) -> (Brep, f64, Vec<String>) {
+fn made(
+    body: &Brep,
+    asks: &[(FaceId, f64)],
+    past: PastEnd,
+    what: &str,
+) -> (Brep, f64, Vec<String>) {
     let mut asks: Vec<_> = asks.iter().map(|&(f, d)| (f, Length::from_mm(d))).collect();
     let mut all = Vec::new();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         for _ in 0..2 {
             asks.reverse();
-            let done = run(proofs, |cx| offset_faces(body, &asks, Join::Extend, cx));
+            let done = run(proofs, |cx| {
+                offset_faces_with(body, &asks, Join::Extend, past, cx)
+            });
             let done = done.unwrap_or_else(|e| panic!("{what}: {e:?}"));
             let full = |cx: &mut Cx<'_>| scx_check::check(&done.body, cx, scx_check::Scope::Full);
             assert!(run(proofs, full).unwrap().is_clean(), "{what}");
@@ -176,7 +184,7 @@ fn made(body: &Brep, asks: &[(FaceId, f64)], what: &str) -> (Brep, f64, Vec<Stri
 
 #[track_caller]
 fn right(body: &Brep, asks: &[(FaceId, f64)], want: f64, what: &str) -> (Brep, Vec<String>) {
-    let (body, is, said) = made(body, asks, what);
+    let (body, is, said) = made(body, asks, PastEnd::AsBefore, what);
     assert!((is - want).abs() < 1e-6, "{what}: {is} for {want}");
     (body, said)
 }
@@ -232,6 +240,9 @@ fn a_roof_run_comes_up_level_with_another_as_the_wall_goes_in() {
                     let asks = [(picks[0], -by), (picks[1], up)];
                     let (body, _) = right(&given, &asks, between(wall, &roof), &what);
                     corners_stand(&body, lies, wall, &roof, &what);
+                    // No face here goes past an end at which it would stop.
+                    let (_, is, _) = made(&given, &asks, PastEnd::Stop, &what);
+                    assert!((is - between(wall, &roof)).abs() < 1e-6, "{what}: {is}");
                 }
             }
         }
@@ -337,7 +348,9 @@ fn a_wall_that_comes_out_level_at_a_corner_of_four_faces_leaves_no_lump() {
             }
             let asks = asks.map(|(f, d)| (f, Length::from_mm(d)));
             for proofs in [Proofs::Prove, Proofs::Sample] {
-                let made = run(proofs, |cx| offset_faces(&given, &asks, Join::Extend, cx));
+                let made = run(proofs, |cx| {
+                    offset_faces_with(&given, &asks, Join::Extend, PastEnd::AsBefore, cx)
+                });
                 let refused = matches!(
                     made,
                     Err(OffsetError::Unsupported(
