@@ -391,6 +391,43 @@ fn a_low_run_comes_up_level_with_the_high_one_past_a_corner_of_the_walls() {
     }
 }
 
+/// The wall y = 8 goes out past the end of the bar, where the slanted one is the wall all along, and the rising run of
+/// the roof comes up to a little short of the end too. A wedge stood there between the slanted wall and y = 10, under
+/// the level run: 0.0057 a tenth short, with the back of the rising run under it. At 0.3 and 0.5 none did.
+#[test]
+fn a_wall_used_up_as_the_roof_beside_it_nearly_is_leaves_no_wedge() {
+    let given_wall = [[-15., 8.], [0., 8.], [10., 6.8]];
+    let given_roof = [[-15., 10.], [-3., 10.], [2., 11.], [6., 9.], [10., 9.]];
+    let wall = [[-15., 9.8], [10., 6.8]];
+    for lies in LIES {
+        let given = lies.bar(&given_wall, &given_roof);
+        let lean = f64::sqrt(1.04);
+        let up = Vec3::new(-0.2, 0.0, 1.0) / lean;
+        let picks = [
+            lies.face(&given, Vec3::Y, 8.0),
+            lies.face(&given, up, 10.6 / lean),
+        ];
+        for short in [0.5, 0.3, 0.2, 0.1, 0.05, 0.01, 0.001] {
+            let by = 2.4 / lean - short;
+            let rise = by * lean;
+            let top = 2.0 - rise / 0.7;
+            let roof = [
+                [-15., 10.],
+                [-3.0 - 5.0 * rise, 10.],
+                [top, 12.0 - 0.5 * top],
+                [6., 9.],
+                [10., 9.],
+            ];
+            let what = format!("{lies:?} {short} short");
+            let asks = [(picks[0], 2.0), (picks[1], by)];
+            let (body, said) = right(&given, &asks, between(&wall, &roof), &what);
+            corners_stand(&body, lies, &wall, &roof, &what);
+            assert_eq!(body.faces().count(), 9, "{what}");
+            assert!(said.is_empty(), "{what}: {said:?}");
+        }
+    }
+}
+
 /// The bottom of a valley in the roof goes down as the wall goes in past it, until the bottom is used up between the two
 /// slopes, and a hair before. What was left of the wall's corner stood there: 1936.6426 for 1940.2521 in the bar.
 #[test]

@@ -1930,6 +1930,8 @@ impl Soup {
     /// back in the result all the same: what that bounds is counted wrong. Where the walk is not told to its end, only
     /// a face that closed whole counts. Either way this refuses or has the move read again, and lets nothing pass.
     ///
+    /// So it is where a face that was used up has a piece in the result, whichever way that looks ([`outlived`]).
+    ///
     /// Refused at once where a face that stays closed whole beside two that end level, and shows its back.
     ///
     /// # Errors
@@ -2027,7 +2029,7 @@ impl Soup {
                 risers.insert(*own);
             }
         }
-        Ok(went.gave.iter().zip(told).find_map(|(g, told)| {
+        let turned = went.gave.iter().zip(told).find_map(|(g, told)| {
             let two = two_of(&g.faces, &moved);
             // Of one that moved only where one of the two that meet past it stays: where both go, as in a shell, two walls
             // may well meet past one between them that has closed.
@@ -2045,7 +2047,11 @@ impl Soup {
             };
             let back = g.own().iter().filter(is_back).find(wrong)?;
             Some((g.pair, *back))
-        }))
+        });
+        if turned.is_some() {
+            return Ok(turned);
+        }
+        outlived(&went, &moved, outs, budget, stop)
     }
 
     /// Whether each back in the result has a corner where an edge that gave way ends, turned round as it is here: taken
@@ -3848,6 +3854,55 @@ fn two_of(faces: &[Src], moved: &BTreeSet<Src>) -> bool {
     let mut on = faces.iter().filter(|f| moved.contains(f));
     let first = on.next();
     on.any(|f| Some(f) != first)
+}
+
+/// A face that was used up on the way between those round it ([`again::Ran::Nobody`]), and has a piece in the result all
+/// the same, with the edge it closed at: nothing is left of it, so what the piece bounds is counted wrong. Asked where
+/// two faces that moved are at the edges that gave way there ([`again::Went::groups`]), and one of the two that meet
+/// past it stays. One face alone that moved on past one that stays closes so too, and stands out over that one as it is
+/// meant to; and where both go, as in a shell, two walls may well meet past one between them.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+fn outlived(
+    went: &again::Went,
+    moved: &BTreeSet<Src>,
+    outs: &[Out],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(again::Pair, Src)>, OffsetError> {
+    let used_up = |g: &again::Gave| g.whole && g.end_stays && g.ran == again::Ran::Nobody;
+    read(budget, went.gave.len(), stop)?;
+    if !went.gave.iter().any(used_up) {
+        return Ok(None);
+    }
+    let roots = went.groups(budget, stop)?;
+    let mut at: BTreeMap<usize, BTreeSet<Src>> = BTreeMap::new();
+    for (g, &root) in went.gave.iter().zip(&roots) {
+        read(budget, g.faces.len(), stop)?;
+        let on = g.faces.iter().filter(|f| moved.contains(f));
+        at.entry(root).or_default().extend(on);
+    }
+    read(budget, went.gave.len(), stop)?;
+    let mut closed: BTreeMap<Src, again::Pair> = BTreeMap::new();
+    for (g, root) in went.gave.iter().zip(&roots).filter(|g| used_up(g.0)) {
+        if at.get(root).is_some_and(|moved| moved.len() > 1)
+            && let Some(&own) = g.faces.first()
+        {
+            closed.insert(own, g.pair);
+        }
+    }
+    for o in outs {
+        read(budget, 1 + o.srcs.len(), stop)?;
+        if let Some(first) = o.srcs.first()
+            && o.srcs.iter().all(|s| closed.contains_key(s))
+            && let Some(&pair) = closed.get(first)
+        {
+            return Ok(Some((pair, *first)));
+        }
+    }
+    Ok(None)
 }
 
 /// The plane with its normal turned so its largest component is positive (ties to the
