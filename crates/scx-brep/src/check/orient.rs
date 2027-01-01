@@ -368,8 +368,8 @@ fn uses(rec: &FaceRecord) -> usize {
 /// step: a unit for each [`READ_PER_UNIT`] entries of a pass over faces, uses, knots or poles, or
 /// steps of a few sums, a point in closed form being [`READS_A_POINT`] of these; what a face's boundary,
 /// extent and box take to find, once a face; and for the integrals a unit for each point of a curve with
-/// stored poles, for each [`JETS_A_UNIT`] points of a net, and for each point of a surface that is found
-/// from its definition.
+/// stored poles, for each [`JETS_A_UNIT`] points of a net (fewer past bicubic, as [`jet_reads`] says), and
+/// for each point of a surface that is found from its definition.
 pub(super) fn check(
     t: &Tables,
     shells: Sel<'_, ShellId>,
@@ -2229,9 +2229,27 @@ const fn stores(curve: &Curve2) -> bool {
     matches!(curve, Curve2::Nurbs(_) | Curve2::OnChart(_))
 }
 
-/// How many points of a net, each with its partials, one unit pays for where a row of them is read at
-/// one `v`.
+/// How many points of a bicubic net, each with its partials, one unit pays for where a row of them is
+/// read at one `v`.
 const JETS_A_UNIT: usize = 8;
+
+/// The poles a point of a bicubic net is summed from.
+const BICUBIC: usize = 4 * 4;
+
+/// The [`Meter::reads`] of a point of `surface` in such a row: a unit for each [`JETS_A_UNIT`] of them up
+/// to a bicubic net's degrees. Where a degree is higher, in proportion to the poles the point is summed
+/// from or, where that is more, to the square of the order along `u`, whose basis is read at each point.
+/// A unit for each point that is solved for from the surface's definition.
+fn jet_reads(surface: &Surface) -> usize {
+    let least = READ_PER_UNIT / JETS_A_UNIT;
+    match surface {
+        Surface::Procedural(p) if p.exact_net().is_none() => READ_PER_UNIT,
+        _ => surface.net().map_or(least, |net| {
+            let [u, v] = [ParamAxis::U, ParamAxis::V].map(|axis| net.degree(axis) + 1);
+            (least * u * u.max(v)).div_ceil(BICUBIC).max(least)
+        }),
+    }
+}
 
 /// The integral of `h` over the face's uv domain, by Green's theorem and `rule`.
 fn curved_flux(
@@ -2243,13 +2261,7 @@ fn curved_flux(
 ) -> Option<f64> {
     let surface = &face.surface;
     let net = Net::new(surface, m)?;
-    // A surface read by its definition solves for each point.
-    let solved = matches!(surface, Surface::Procedural(p) if p.exact_net().is_none());
-    let reads = if solved {
-        READ_PER_UNIT
-    } else {
-        READ_PER_UNIT / JETS_A_UNIT
-    };
+    let reads = jet_reads(surface);
     // Every inner integral runs along `u` at one `v`: the basis or the profile at that `v` is
     // read once for all its nodes.
     let mut jets = surface.jets::<1>();
@@ -3116,6 +3128,32 @@ mod tests {
         let (before, last) = (ends(LEVELS[3]), ends(LEVELS[4]));
         assert!(before.iter().all(|e| last.contains(e)));
         assert!(last.len() > before.len());
+    }
+
+    /// A point of a net comes to an eighth of a unit up to degree 3 both ways, and to more with each
+    /// degree past it: 1 / 4 + 1 / 16 at 5 by 5, and eight units at 31, the highest, by 31.
+    #[test]
+    fn a_point_of_a_net_costs_more_past_degree_three() {
+        use scx_nurbs::{KnotVector, MAX_DEGREE};
+        use scx_nurbs_surface::{Net as Points, NurbsSurface};
+        let reads = |p: usize, q: usize| {
+            let [u, v] = [p, q].map(|n| {
+                let knots = [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
+                KnotVector::new(n, knots).unwrap()
+            });
+            let points = (0..=p)
+                .flat_map(|i| (0..=q).map(move |j| [i as f64, j as f64, 0.0]))
+                .collect();
+            let net = Points::new(p + 1, q + 1, points).unwrap();
+            let net = NurbsSurface::new(u, v, net, None).unwrap();
+            jet_reads(&Surface::Nurbs(std::sync::Arc::new(net)))
+        };
+        for (p, q) in [(1, 1), (1, 3), (3, 1), (2, 2), (3, 3)] {
+            assert_eq!(reads(p, q), READ_PER_UNIT / JETS_A_UNIT, "{p} by {q}");
+        }
+        assert_eq!(MAX_DEGREE, 31);
+        let past = [(3, 5), (5, 3), (5, 5), (1, 31), (31, 1), (31, 31)];
+        assert_eq!(past.map(|(p, q)| reads(p, q)), [3, 5, 5, 8, 128, 128]);
     }
 
     /// A face with no knots to add is read at the last level to the bit as at the level before: a
