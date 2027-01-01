@@ -264,7 +264,7 @@ fn shapes() -> Vec<Shape> {
     let half = with_cx(|cx| scx_make::cone(&at([0.0; 3]), [mm(20.0), mm(0.0)], mm(30.0), cx));
     let half = cut(
         &half.unwrap().body,
-        &block([-30.0, -30.0, -1.0], [30.0, 0.0, 40.0]),
+        &block([-30.0, -30.0, -1.0], [60.0, 30.0, 50.0]),
     );
     let half = chamfer(&half, &[[0.0; 3]], 1.5);
     all.push(shape("half a cone 1.5", half, [0.0, 0.75, 0.75]));

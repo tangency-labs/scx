@@ -5,7 +5,7 @@
 
 **Purpose:** Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2).
 
-**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 613 (613 with a doc comment)
+**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 623 (623 with a doc comment)
 
 ### Entry-point functions
 
@@ -25,6 +25,7 @@
 | `scx_bodyq::bores::bores` | `fn bores(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Bore>, BodyqError>` | [bores.rs](../../crates/scx-bodyq/src/recognize/bores.rs) | The bores of `body`: every round hole and obround slot, with its wall's extent (a countersink or chamfer at a hole's end counts towards it). |
 | `scx_bodyq::boundary_edges` | `fn boundary_edges(body: &Brep, face: FaceId) -> Result<Vec<EdgeId>, BodyqError>` | [wall_read.rs](../../crates/scx-bodyq/src/wall_read.rs) | The edges that bound face `f` (its edges with a curve), less its seams. |
 | `scx_bodyq::box_along` | `fn box_along(bx: Extent3d, d: Vec3) -> Ivl` | [range_along.rs](../../crates/scx-bodyq/src/range_along.rs) | The range of `bx` along `d`, rounded outward: the cheap first read where a face's box (`Face::bounding_box`, stored) already decides, before `face_range_along`. |
+| `scx_bodyq::chamfer_shape` | `fn chamfer_shape(body: &Brep, face: FaceId, budget: &mut Budget, stop: &Stop) -> Result<StripShape, BodyqError>` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | Whether face `face` of `body` has the shape of a chamfer (module docs), and between which faces. |
 | `scx_bodyq::chart_parameters` | `fn chart_parameters(body: &Brep, face: FaceId, p: Point3, near: Option<Point2>, tol: f64, budget: &mut Budget, stop: &Stop) -> Result<Option<Point2>, BodyqError>` | [face_chart.rs](../../crates/scx-bodyq/src/face_chart.rs) | The parameters of `p` on the surface of `face` (`scx_surface::Surface::chart_parameters`): its foot over the whole surface (from `near` when given), each periodic direction turned by whole periods to lie nearest `near`, when the foot is within `tol` of `p`; `None` farther. |
 | `scx_bodyq::circle_edge_projection` | `fn circle_edge_projection(body: &Brep, edge: EdgeId, target: &Frame, max_coord: f64, cx: &mut Cx<'_>) -> Result<Option<Vec<SketchImage>>, SketchProjectionError>` | [edge_projection.rs](../../crates/scx-bodyq/src/edge_projection.rs) | Edge `edge` projected as the circular arc it is proved to be (`scx_planar::circle_edge`); `Ok(None)` when it is no such arc. |
 | `scx_bodyq::circle_joint_bands` | `fn circle_joint_bands(c: &JointCircle, res: Resolution) -> Result<JointBands, BodyqError>` | [round_joint.rs](../../crates/scx-bodyq/src/round_joint.rs) | The regions circle joint `c` is made with, at `res`: the discs of the wall's outer radius, of the joint's and of the wall's inner radius, the rings from the inner radius to the joint's and to the outer radius, the ring a wall thickness wide just outside the wall, and the band a wall thickness wide just inside the bore. |
@@ -299,6 +300,11 @@
 | `ChainWalk::new` | `fn new(body: &'a Brep, passed_over: &[EdgeId], angles: ChainAngles) -> Result<Self, BodyqError>` | [edge_chain.rs](../../crates/scx-bodyq/src/edge_chain.rs) | A walk on `body` that never runs on into an edge of `passed_over`. |
 | `ChainWalk::read` | `const fn read(&self) -> u64` | [edge_chain.rs](../../crates/scx-bodyq/src/edge_chain.rs) | The edges read so far: those passed over, once, and each edge met at a vertex. A caller with many walks charges its budget by it. |
 | `ChainWalk::on_from` | `fn on_from(&mut self, e: EdgeId, seen: &BTreeSet<EdgeId>, budget: &mut Budget, stop: &Stop) -> Result<EdgeChain, BodyqError>` | [edge_chain.rs](../../crates/scx-bodyq/src/edge_chain.rs) | The edges that continue `e` itself, none of them `e` or in `seen`, in the order met; with those that are neither smooth nor proved not (or whose convexity is not read). |
+| `scx_bodyq::ChamferShape` | `struct ChamferShape` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | A strip and the two faces it runs between. |
+| `scx_bodyq::ChamferShapes` | `struct ChamferShapes<'a>` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | `chamfer_shape` for several faces of one body: what one answer reads of the body the next one does not pay for again. The answers are the same. |
+| `ChamferShapes::new` | `fn new(body: &'a Brep) -> Self` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | Nothing is read yet. |
+| `ChamferShapes::shape` | `fn shape(&mut self, face: FaceId, budget: &mut Budget, stop: &Stop) -> Result<StripShape, BodyqError>` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | As `chamfer_shape`. |
+| `scx_bodyq::ChamferSide` | `struct ChamferSide` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | A face beside a chamfer. |
 | `scx_bodyq::Chart` | `enum Chart` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | A chart of one surface, in millimetres. |
 | `Chart::place` | `fn place(&self, p: Point2) -> Point3` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | The point of the surface at chart point `p`. |
 | `scx_bodyq::CircleJoints` | `struct CircleJoints` | [round_joint.rs](../../crates/scx-bodyq/src/round_joint.rs) | A flat sheet with its circle joints made (`join_on_circles`). |
@@ -533,6 +539,7 @@
 | `scx_bodyq::Straight` | `enum Straight` | [mod.rs](../../crates/scx-bodyq/src/straight/mod.rs) | The direction a set of faces runs straight along, as `straight_direction` finds it. |
 | `scx_bodyq::StraightBy` | `enum StraightBy` | [search.rs](../../crates/scx-bodyq/src/straight/search.rs) | Where a candidate of `straight_candidates` comes from: indices into its `runs`. |
 | `scx_bodyq::StraightCandidates` | `struct StraightCandidates` | [search.rs](../../crates/scx-bodyq/src/straight/search.rs) | The directions faces with given runs may run straight along (`straight_candidates`). |
+| `scx_bodyq::StripShape` | `enum StripShape` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | What a face is, by its shape (`chamfer_shape`). |
 | `scx_bodyq::Tangency` | `enum Tangency` | [tangent.rs](../../crates/scx-bodyq/src/tangent.rs) | Whether an edge's faces meet within an angle all along it. |
 | `scx_bodyq::TangentFace` | `struct TangentFace` | [pull_side.rs](../../crates/scx-bodyq/src/pull_side.rs) | A face that another is tangent to. |
 | `scx_bodyq::ThinPlace` | `struct ThinPlace` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | Two faces of a body closer than the length asked about. |
@@ -557,6 +564,7 @@
 | `scx_bodyq::Turn` | `enum Turn` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | How far two edges turn at a shared vertex. |
 | `scx_bodyq::TurnFrom` | `struct TurnFrom` | [greatest_angle.rs](../../crates/scx-bodyq/src/greatest_angle.rs) | The axis of a turn and where the turn starts (`greatest_angle`). |
 | `scx_bodyq::Twin` | `struct Twin` | [twin.rs](../../crates/scx-bodyq/src/twin.rs) | A body's NURBS twin, and what it rewrote. |
+| `scx_bodyq::Unclear` | `enum Unclear` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | Why a strip that could be a chamfer is not read as one. |
 | `scx_bodyq::Undecided` | `struct Undecided` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | An edge of the chain's faces that the walk could neither cross nor rule out. |
 | `scx_bodyq::Under` | `enum Under` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | How a thin place's gap stands against `below`. |
 | `scx_bodyq::Unresolved` | `enum Unresolved` | [pull_side.rs](../../crates/scx-bodyq/src/pull_side.rs) | Why it is not told whether a face is tangent to another along an edge they share. |
@@ -628,6 +636,7 @@
 | `scx_bodyq::MAX_TUBE_HALVINGS` | `const MAX_TUBE_HALVINGS: u32` | [tube.rs](../../crates/scx-bodyq/src/tube.rs) | Halvings of one piece `tube_regularity` makes before leaving it undecided (the pin's). |
 | `scx_bodyq::MAX_TUBE_PIECES` | `const MAX_TUBE_PIECES: usize` | [tube.rs](../../crates/scx-bodyq/src/tube.rs) | Pieces `tube_regularity` decides on one edge: past it the rest are undecided (the pin's). |
 | `scx_bodyq::MOST_DRAFT` | `const MOST_DRAFT: f64` | [walls.rs](../../crates/scx-bodyq/src/walls.rs) | The largest draft `walls_draft` finds: 85 degrees, in radians (a wall leaning further nearly lies in the face). |
+| `scx_bodyq::NARROW` | `const NARROW: f64` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | A strip is a chamfer where each setback is at most this part of its face's full width (ruling D216), within `SAME` of it. |
 | `scx_bodyq::PENCIL_PARALLEL` | `const PENCIL_PARALLEL: f64` | [pencil.rs](../../crates/scx-bodyq/src/pencil.rs) | How far an axis may stray from parallel (radians, read as the sine) and still be taken as parallel: SolidCraft's `cylinder_clear::PARALLEL`. |
 | `scx_bodyq::RAYS` | `const RAYS: [Vec3; 13]` | [rays.rs](../../crates/scx-bodyq/src/rays.rs) | The ray directions, tried in this order (72 §12.4 row 2). |
 | `scx_bodyq::RIDGE` | `const RIDGE: f64` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | A step or neck is clear of the face's end when it is farther than this many coincidences. |
@@ -643,6 +652,7 @@
 | `scx_bodyq::WALL_MAX_LINES` | `const WALL_MAX_LINES: usize` | [wall_scan.rs](../../crates/scx-bodyq/src/wall_scan.rs) | The most scan lines one query takes (the pin's `MAX_LINES`). |
 | `scx_bodyq::WALL_MAX_POINTS` | `const WALL_MAX_POINTS: usize` | [wall_scan.rs](../../crates/scx-bodyq/src/wall_scan.rs) | The most points one query judges (the pin's `MAX_POINTS`). |
 | `scx_bodyq::WALL_MAX_REACH` | `const WALL_MAX_REACH: f64` | [wall_scan.rs](../../crates/scx-bodyq/src/wall_scan.rs) | The deepest a query looks past the face, mm (the pin's `MAX_REACH`). |
+| `scx_bodyq::WIDE` | `const WIDE: f64` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | Above this part, within `SAME` of it, it is none. |
 | `scx_bodyq::native_face::MAX_LOOPS` | `const MAX_LOOPS: usize` | [native_face.rs](../../crates/scx-bodyq/src/native_face.rs) | The most loops of a face, and uses of a loop (the pin's 4096). |
 
 ### Public modules
@@ -680,6 +690,9 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::Catch` | `Catch` | [pull_side.rs](../../crates/scx-bodyq/src/pull_side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::ChainAngles` | `ChainAngles` | [edge_chain.rs](../../crates/scx-bodyq/src/edge_chain.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::ChainWalk` | `ChainWalk` | [edge_chain.rs](../../crates/scx-bodyq/src/edge_chain.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::ChamferShape` | `ChamferShape` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::ChamferShapes` | `ChamferShapes` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::ChamferSide` | `ChamferSide` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Chart` | `Chart` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::CircleJoints` | `CircleJoints` | [round_joint.rs](../../crates/scx-bodyq/src/round_joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::ClassifiedPoint` | `ClassifiedPoint` | [measure.rs](../../crates/scx-bodyq/src/measure.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
@@ -781,6 +794,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::MoveLimits` | `MoveLimits` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::MoveWithin` | `MoveWithin` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Moved` | `Moved` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::NARROW` | `NARROW` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Near` | `Near` | [reach.rs](../../crates/scx-bodyq/src/reach.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::NearSeed` | `NearSeed` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Nearest` | `Nearest` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
@@ -886,6 +900,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::Straight` | `Straight` | [mod.rs](../../crates/scx-bodyq/src/straight/mod.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::StraightBy` | `StraightBy` | [search.rs](../../crates/scx-bodyq/src/straight/search.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::StraightCandidates` | `StraightCandidates` | [search.rs](../../crates/scx-bodyq/src/straight/search.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::StripShape` | `StripShape` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::SurfacePair` | `SurfacePair` | [section_nearest.rs](../../crates/scx-bodyq/src/section_nearest.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::TANGENT_STATIONS` | `STATIONS` | [tangent_sampled.rs](../../crates/scx-bodyq/src/tangent_sampled.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::TAPER_COS` | `TAPER_COS` | [wall_scan.rs](../../crates/scx-bodyq/src/wall_scan.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
@@ -904,6 +919,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::TurnFrom` | `TurnFrom` | [greatest_angle.rs](../../crates/scx-bodyq/src/greatest_angle.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Twin` | `Twin` | [twin.rs](../../crates/scx-bodyq/src/twin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::TwinError` | `TwinError` | [twin.rs](../../crates/scx-bodyq/src/twin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Unclear` | `Unclear` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Undecided` | `Undecided` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Under` | `Under` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Unresolved` | `Unresolved` | [pull_side.rs](../../crates/scx-bodyq/src/pull_side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
@@ -914,6 +930,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::WALL_MAX_LINES` | `WALL_MAX_LINES` | [wall_scan.rs](../../crates/scx-bodyq/src/wall_scan.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::WALL_MAX_POINTS` | `WALL_MAX_POINTS` | [wall_scan.rs](../../crates/scx-bodyq/src/wall_scan.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::WALL_MAX_REACH` | `WALL_MAX_REACH` | [wall_scan.rs](../../crates/scx-bodyq/src/wall_scan.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::WIDE` | `WIDE` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Wall` | `Wall` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::WallFrame` | `WallFrame` | [cylinder_wall.rs](../../crates/scx-bodyq/src/cylinder_wall.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::WallLimits` | `WallLimits` | [wall_read.rs](../../crates/scx-bodyq/src/wall_read.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
@@ -940,6 +957,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::beyond_shell` | `beyond_shell` | [shell_side.rs](../../crates/scx-bodyq/src/shell_side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::boundary_edges` | `boundary_edges` | [wall_read.rs](../../crates/scx-bodyq/src/wall_read.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::box_along` | `box_along` | [range_along.rs](../../crates/scx-bodyq/src/range_along.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::chamfer_shape` | `chamfer_shape` | [chamfer_shape.rs](../../crates/scx-bodyq/src/chamfer_shape.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::chart_parameters` | `chart_parameters` | [face_chart.rs](../../crates/scx-bodyq/src/face_chart.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::circle_edge_projection` | `circle_edge_projection` | [edge_projection.rs](../../crates/scx-bodyq/src/edge_projection.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::circle_joint_bands` | `circle_joint_bands` | [round_joint.rs](../../crates/scx-bodyq/src/round_joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
