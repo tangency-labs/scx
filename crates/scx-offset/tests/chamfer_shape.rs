@@ -8,7 +8,7 @@ use std::sync::Arc;
 use scx_blend::{Chamfer, Size};
 use scx_bodyq::{BodyqError, ChamferShapes, StripShape, Unclear, chamfer_shape};
 use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Line};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -18,9 +18,9 @@ use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_planar::{Corner, Region};
+use scx_planar::{Corner, Region, Segment};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_taper::{Span, Taper};
 
 use crate::sc_b11::{
@@ -232,6 +232,17 @@ fn shapes() -> Vec<Shape> {
         let round = fillet(&one, &[[20.0, 0.0, 0.0]], 1.4);
         all.push(shape(
             &format!("plate 3, {d} over a big round"),
+            round,
+            strip,
+        ));
+        let smooth = Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::EqualArea,
+        };
+        let low_edge = edges_at(&one, &[[20.0, 0.0, 0.0]]);
+        let round = blended(&one, low_edge, Size::Radius(mm(0.8)), smooth);
+        all.push(shape(
+            &format!("plate 3, {d} over a smooth round"),
             round,
             strip,
         ));
@@ -969,6 +980,102 @@ fn a_width_that_ends_at_an_edge_is_as_sure_as_the_edge() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The same as a line.
+fn line_off(b: &Brep, e: EdgeId, y: f64, z: f64) -> Brep {
+    let EdgeShape::Curve { curve, interval } = b.edge(e).unwrap().shape() else {
+        panic!("a curve");
+    };
+    let [p, q] = [interval.min(), interval.max()].map(|t| {
+        let p = curve.point(t);
+        Point3::new(p.x, p.y + y, p.z + z)
+    });
+    let line = Line::through(p, q).unwrap();
+    on_curve(b, e, Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap())
+}
+
+/// The edge where a round of 15.015 runs out into a wall 30 high, written 3e-6 and 2e-5 off along the wall, both ways, as a line
+/// and as a spline, in three sizes. A round counts to the wall up to half of it, 15.015 with the 1 in 1000: one
+/// 1e-6 smaller does, one 1e-6 bigger does not. The answer for the bevel above is that of the faces, or uncertain.
+#[test]
+fn a_round_ends_where_it_runs_into_the_face_and_not_where_its_edge_is_written() {
+    let (mut wrong, mut open) = (Vec::new(), 0);
+    for scale in [1.0, 0.1, 0.01] {
+        for (a, past, right) in [
+            (8.0, -1e-6, EQUAL_OR_NOT),
+            (8.0, 1e-6, "other"),
+            (6.0, -1e-6, EQUAL_OR_NOT),
+            (6.0, 1e-6, "wide"),
+        ] {
+            let (a, h) = (a * scale, 30.0 * scale);
+            let r = 15.015 * scale + past;
+            let bar = along_x(&[
+                [a, h],
+                [0.0, h - a],
+                [0.0, 0.0],
+                [2.0 * h, 0.0],
+                [2.0 * h, h],
+            ]);
+            let b = fillet(&bar, &[[20.0, 0.0, 0.0]], r);
+            let strip = face_at(&b, [20.0, 0.5 * a, h - 0.5 * a]);
+            let wall = face_at(&b, [20.0, 0.0, 0.5 * (r + h - a)]);
+            let s = r * (1.0 - 0.5f64.sqrt());
+            let e = between(&b, wall, face_at(&b, [20.0, s, s]));
+            for off in [0.0, 3e-6, -3e-6, 2e-5, -2e-5] {
+                for (how, b) in [
+                    ("line", line_off(&b, e, 0.0, off)),
+                    ("spline", written_off(&b, e, 0.0, off)),
+                ] {
+                    let [got, _] = asked(&b, [strip, wall]);
+                    open += usize::from(got == "uncertain");
+                    if got != right && (off == 0.0 || got != "uncertain") {
+                        wrong.push(format!("{scale} {a} {past:e} {off:e} {how}: {got}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // where the round could be on either side of the limit
+    assert!(open >= 24, "{open}");
+}
+
+/// A plate 10 thick whose end is one half round: its side runs out into the round 18 from the top, and there is no
+/// corner to add. A bevel 1 by `a` is known or not by that edge, written in its place or 3e-6 off.
+#[test]
+fn a_side_that_runs_out_into_a_half_round_ends_where_it_does() {
+    let mut wrong = Vec::new();
+    for (a, right) in [
+        (6.005_999, EQUAL_OR_NOT),
+        (6.006_001, "wide"),
+        (9.008_999, "wide"),
+        (9.009_001, "other"),
+    ] {
+        let at = [
+            [1.0, 23.0],
+            [0.0, 23.0 - a],
+            [0.0, 5.0],
+            [10.0, 5.0],
+            [10.0, 23.0],
+        ];
+        let mut profile = polygon(&at);
+        let p = |y: f64, z: f64| scx_num::vector2d::Point2::new(y, z);
+        profile[2] = Segment::arc(p(5.0, 5.0), p(0.0, 5.0), p(10.0, 5.0), Sense::Forward);
+        let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let b = extrude_in(&f, profile, Vec::new(), 0.0, 40.0);
+        let strip = face_at(&b, [20.0, 0.5, 23.0 - 0.5 * a]);
+        let side = face_at(&b, [20.0, 0.0, 8.0]);
+        let e = between(&b, side, face_at(&b, [20.0, 5.0, 0.0]));
+        for off in [0.0, 3e-6, -3e-6] {
+            let b = line_off(&b, e, 0.0, off);
+            let [got, _] = asked(&b, [strip, side]);
+            if got != right && (off == 0.0 || got != "uncertain") {
+                wrong.push(format!("{a} {off:e}: {got}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A square bar 0.01 wide, its edges cut so that the cuts and the lands left between them are alike: no cut is a
 /// chamfer, wherever the edge beside it is written.
 #[test]
@@ -1046,15 +1153,12 @@ fn curved(b: &Brep, e: EdgeId, make: impl Fn(Point3, Point3) -> NurbsCurve<3>) -
     };
     let new = make(curve.point(interval.min()), curve.point(interval.max()));
     let interval = new.domain();
-    on_curve(b, e, new, interval)
+    on_curve(b, e, Curve::Nurbs(Arc::new(new)), interval)
 }
 
-fn on_curve(b: &Brep, e: EdgeId, curve: NurbsCurve<3>, interval: Extent1d) -> Brep {
+fn on_curve(b: &Brep, e: EdgeId, curve: Curve, interval: Extent1d) -> Brep {
     let mut draft = b.edit();
-    draft.edge_mut(e).unwrap().shape = EdgeShape::Curve {
-        interval,
-        curve: Curve::Nurbs(Arc::new(curve)),
-    };
+    draft.edge_mut(e).unwrap().shape = EdgeShape::Curve { interval, curve };
     finished(draft, &b.edge_faces(e))
 }
 
@@ -1158,7 +1262,7 @@ fn only_the_knots_of_the_piece_are_walked() {
         let curve = if back { curve.reversed() } else { curve };
         let (lo, hi) = (curve.domain().min(), curve.domain().max());
         let part = Extent1d::new(lo + far, hi - far).unwrap();
-        on_curve(&b, top, curve, part)
+        on_curve(&b, top, Curve::Nurbs(Arc::new(curve)), part)
     };
     let look = |b: &Brep, grant: u64| {
         let mut budget = Budget::new(grant);

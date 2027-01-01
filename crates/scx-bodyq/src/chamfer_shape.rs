@@ -97,6 +97,10 @@ const EXACT: f64 = 1e-3;
 const ACROSS: [f64; 7] = [0.11, 0.26, 0.43, 0.5, 0.62, 0.79, 0.93];
 /// The sine of the angle from which on two straight edges run across each other.
 const ACROSS_EACH_OTHER: f64 = 0.05;
+/// Where two faces meet at an angle whose sine is at most this, a bend of one of them matters for where they meet.
+const SHALLOW: f64 = 0.05;
+/// How far from a tangent edge it is read how fast the faces turn away from each other, in resolutions.
+const AWAY: f64 = 10.0;
 /// Points, knots or places read between two payments.
 const BLOCK: usize = 64;
 /// Passes that halve the long pieces of an edge.
@@ -193,10 +197,11 @@ struct Place {
     /// The length of edge it stands for; 0 at an edge's ends.
     weight: f64,
     /// How far along the face it may lie from where the strip meets it: what the edge lies off the two, over
-    /// the sine of the angle between them.
+    /// the sine of the angle between them. Twice that where the angle is small ([`SHALLOW`]): a round that is met short
+    /// of its end or beyond it is off by half the sine times the way.
     off: f64,
-    /// The same for the end of a round: where the two run smoothly into each other they don't say where one ends, and
-    /// the edge as it is drawn does.
+    /// The same for the end of a round. Where the two run smoothly into each other, how far one lies off the other says next
+    /// to nothing of where that is, and their normals do ([`Work::contact`]).
     drawn: f64,
 }
 
@@ -908,6 +913,7 @@ impl<'a> Work<'a, '_> {
         let mut places = Vec::new();
         let mut whole = true;
         let (mut near, mut next) = (None, None);
+        let mut carried = None;
         for (t, weight) in self.cells(&run, inner)? {
             let jet = run.curve.jet::<1>(t, Approach::Above);
             let feet = (
@@ -934,12 +940,22 @@ impl<'a> Work<'a, '_> {
             };
             let sin = n.as_vec().cross(m.as_vec()).length();
             let lies = p.distance(jet.point) + q.distance(jet.point);
+            let off = if sin <= SHALLOW { 2.0 } else { 1.0 } * lies / sin;
+            let drawn = if sin <= SMOOTH {
+                if carried.is_none() {
+                    carried = Some(self.carried_by(face, 2.0 * AWAY * self.zone())?);
+                }
+                let own = carried.as_ref().unwrap_or(&own);
+                lies + self.contact(own, &other, jet.point, into.as_vec())?
+            } else {
+                off
+            };
             places.push(Place {
                 at: jet.point,
                 into: into.as_vec(),
                 weight,
-                off: lies / sin,
-                drawn: if sin <= SMOOTH { lies } else { lies / sin },
+                off,
+                drawn,
             });
         }
         Ok(Some(Rail {
@@ -947,6 +963,67 @@ impl<'a> Work<'a, '_> {
             places: places.into(),
             whole,
         }))
+    }
+
+    fn zone(&self) -> f64 {
+        self.body.resolution().zone().mm()
+    }
+
+    /// The surface of `face`, carried on by `margin` where it is a net.
+    fn carried_by(&mut self, face: FaceId, margin: f64) -> Result<Surface, BodyqError> {
+        let read = self.surface(face)?;
+        let Surface::Nurbs(net) = &read.surface else {
+            return Ok(read.surface);
+        };
+        // as in [`Work::carried`]
+        self.pay(8 * net.points().points().len())?;
+        Ok(extend_by_margin(&read.surface, read.over, margin).0)
+    }
+
+    /// How far along `own` the place `p` may lie from where the round `other` ends on it: there their normals agree. `into`
+    /// leads from `p` away from the round. What their normals differ by at `p` is held against how fast that
+    /// grows along the round. It grows with the way where the curvatures differ, and with a power of it where they
+    /// agree too. Infinite where it doesn't grow, as then nothing says where the round ends.
+    fn contact(
+        &mut self,
+        own: &Surface,
+        other: &Surface,
+        p: Point3,
+        into: Vec3,
+    ) -> Result<f64, BodyqError> {
+        let away = AWAY * self.zone();
+        let mut apart = [Vec3::ZERO; 3];
+        for (apart, part) in apart.iter_mut().zip([0.0, 0.5, 1.0]) {
+            let x = p - into * (part * away);
+            let (Some((_, uv)), Some((_, st))) =
+                (self.foot(own, None, x)?, self.foot(other, None, x)?)
+            else {
+                return Ok(f64::INFINITY);
+            };
+            let (Some(n), Some(m)) = (own.normal(uv, ABOVE), other.normal(st, ABOVE)) else {
+                return Ok(f64::INFINITY);
+            };
+            let (n, m) = (n.as_vec(), m.as_vec());
+            *apart = if n.dot(m) < 0.0 { n + m } else { n - m };
+        }
+        let [at, near, far] = apart;
+        let (here, half, whole) = (at.length(), (near - at).length(), (far - at).length());
+        // rounding
+        if whole <= 1e-12 {
+            return Ok(f64::INFINITY);
+        }
+        if whole <= 2.5 * half {
+            // the slope at `p` itself, from the two
+            return Ok(away * here / (4.0 * half - whole));
+        }
+        // the edge's own shift adds a part that grows with the way: at most twice as far
+        let q = here / whole;
+        let root = if whole <= 5.0 * half {
+            q.sqrt()
+        } else {
+            q.sqrt().sqrt()
+        };
+        Ok(2.0 * away * q.max(root))
     }
 
     /// Places along `run`: its two ends with no weight, and one in each of `inner` pieces of about the
@@ -1132,7 +1209,7 @@ impl<'a> Work<'a, '_> {
         let mut range = [f64::INFINITY, 0.0];
         let mut virtual_edge = [f64::INFINITY, 0.0];
         let approx = self.approx;
-        let resolution = self.body.resolution().zone().mm();
+        let resolution = self.zone();
         let same = |d: f64| (SAME * d).max(resolution);
         let mut sure = true;
         let (mut sections, mut all) = (Vec::new(), Vec::new());
@@ -1458,7 +1535,8 @@ impl<'a> Work<'a, '_> {
         })
     }
 
-    /// Whether `face` runs smoothly into `side`, which it meets along that side's rails: read at one place.
+    /// Whether `face` runs smoothly into `side`, which it meets along that side's rails: read at one place. Where
+    /// the edge lies off and the angle is small, it is read as far from there as the two may meet, too.
     fn smooth(&mut self, side: &Side<'_>, face: FaceId) -> Result<bool, BodyqError> {
         let (Some(at), Some(face)) = (
             side.places.iter().find(|p| p.weight > 0.0),
@@ -1466,18 +1544,27 @@ impl<'a> Work<'a, '_> {
         ) else {
             return Ok(false);
         };
-        let (Some((_, a)), Some((_, b))) = (
-            self.foot(&side.read.surface, None, at.at)?,
-            self.foot(&face, None, at.at)?,
-        ) else {
-            return Ok(false);
-        };
-        Ok(
-            match (side.read.surface.normal(a, ABOVE), face.normal(b, ABOVE)) {
-                (Some(a), Some(b)) => a.as_vec().cross(b.as_vec()).length() <= SMOOTH,
-                _ => false,
-            },
-        )
+        for way in [0.0, at.drawn, -at.drawn] {
+            let x = at.at + at.into * way;
+            let (Some((_, a)), Some((_, b))) = (
+                self.foot(&side.read.surface, None, x)?,
+                self.foot(&face, None, x)?,
+            ) else {
+                return Ok(false);
+            };
+            let (Some(a), Some(b)) = (side.read.surface.normal(a, ABOVE), face.normal(b, ABOVE))
+            else {
+                return Ok(false);
+            };
+            let sin = a.as_vec().cross(b.as_vec()).length();
+            if sin <= SMOOTH {
+                return Ok(true);
+            }
+            if sin > SHALLOW {
+                break;
+            }
+        }
+        Ok(false)
     }
 
     /// Whether the strip and `near`, a face beside it, are two strips side by side (module docs, 5): cut off the
