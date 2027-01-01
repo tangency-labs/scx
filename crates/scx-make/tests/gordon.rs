@@ -1016,6 +1016,50 @@ fn a_network_placed_again_does_not_read_the_order_of_its_curves() {
     }
 }
 
+const STRONG: [f64; 5] = [1.0, 0.3, 3.0, 0.3, 1.0];
+
+/// A network with one curve across that no refit of the whole family proved within the zone builds
+/// (#3843): the sections are split where they miss, and the certificate's nodes stand as close as
+/// the curves' pace bends.
+#[test]
+fn a_network_past_the_tolerance_is_refitted_finer() {
+    let mut four = narrow_four();
+    four[1] = weighted(8.0, 7.5, STRONG);
+    let across = cubic_across(&four, 0.5);
+    let (_, faces) = made(&four, &[across]);
+    all_within(&faces);
+}
+
+/// One whose curve across bends more tightly than an edge may, with a radius of less than 0.003 mm,
+/// is refused by that curve and the place on it, not refitted finer: the sheet would bend so too.
+#[test]
+fn a_network_past_the_tolerance_names_a_curve_that_bends_too_tightly() {
+    let four = close_pairs(STRONG, 1.2);
+    let across = cubic_across(&four, 0.5);
+    let why = refusal(&four, core::slice::from_ref(&across));
+    let PatchRefusal::CurveBends { curve: 4, at } = why else {
+        panic!("{why:?}");
+    };
+    let swapped = refusal(core::slice::from_ref(&across), &four);
+    assert!(
+        matches!(swapped, PatchRefusal::CurveBends { curve: 0, .. }),
+        "{swapped:?}"
+    );
+    let on = |t: f64| across.curve.point(t);
+    let near = (1..100_000).map(|i| f64::from(i) / 1e5);
+    let t = near
+        .min_by(|s, t| on(*s).distance(at).total_cmp(&on(*t).distance(at)))
+        .unwrap();
+    let least = (-200..=200)
+        .map(|i| {
+            let (h, t) = (1e-6, t + f64::from(i) * 1e-7);
+            let (a, b) = (on(t) - on(t - h), on(t + h) - on(t));
+            a.length() * b.length() * (a + b).length() / (2.0 * a.cross(b).length())
+        })
+        .fold(f64::INFINITY, f64::min);
+    assert!(least < 3e-3, "{least} at {t}");
+}
+
 /// A budget that ends while a network is placed again leaves it refused as one that turns back, both
 /// with one curve across and with two; one that ends before is exhausted.
 #[test]

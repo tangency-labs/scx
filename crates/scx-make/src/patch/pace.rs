@@ -567,33 +567,55 @@ impl Paced {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<(f64, f64)>, PatchError> {
-        pay(budget, stop, xs.len())?;
         let c = &self.form;
-        let given = |x: f64| self.places.at(c, along(x));
-        let mut out: Vec<(f64, f64)> = Vec::with_capacity(xs.len());
-        let mut open = Vec::new();
-        for w in xs.windows(2) {
-            let &[a, b] = w else {
-                return Err(defect("a pair of nodes"));
-            };
-            open.push((a, b, given(a)?, given(b)?, 0));
-            while let Some((a, b, ga, gb, cuts)) = open.pop() {
-                poll(stop)?;
-                let x = 0.5 * (a + b);
-                let mid = given(x)?;
-                let off = (mid - 0.5 * (ga + gb)).abs() * speed(c, mid, Approach::Above)?;
-                if off <= self.within || cuts == MOST_HALVINGS || x <= a || x >= b {
-                    out.push((a, along(a)));
-                } else {
-                    charge(budget, 1)?;
-                    open.push((x, b, mid, gb, cuts + 1));
-                    open.push((a, x, ga, mid, cuts + 1));
-                }
+        halved(
+            c,
+            xs,
+            along,
+            |s| self.places.at(c, s),
+            self.within,
+            budget,
+            stop,
+        )
+    }
+}
+
+/// The nodes `(x, along(x))` at the rising `xs`, each span halved until the curve `c`, at its unit
+/// parameter `own(along(x))`, is paired straight to `within` along itself.
+pub(super) fn halved(
+    c: &NurbsCurve<3>,
+    xs: &[f64],
+    along: impl Fn(f64) -> f64,
+    own: impl Fn(f64) -> Result<f64, PatchError>,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, f64)>, PatchError> {
+    pay(budget, stop, xs.len())?;
+    let given = |x: f64| own(along(x));
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(xs.len());
+    let mut open = Vec::new();
+    for w in xs.windows(2) {
+        let &[a, b] = w else {
+            return Err(defect("a pair of nodes"));
+        };
+        open.push((a, b, given(a)?, given(b)?, 0));
+        while let Some((a, b, ga, gb, cuts)) = open.pop() {
+            poll(stop)?;
+            let x = 0.5 * (a + b);
+            let mid = given(x)?;
+            let off = (mid - 0.5 * (ga + gb)).abs() * speed(c, mid, Approach::Above)?;
+            if off <= within || cuts == MOST_HALVINGS || x <= a || x >= b {
+                out.push((a, along(a)));
+            } else {
+                charge(budget, 1)?;
+                open.push((x, b, mid, gb, cuts + 1));
+                open.push((a, x, ga, mid, cuts + 1));
             }
         }
-        out.extend(xs.last().map(|&x| (x, along(x))));
-        Ok(out)
     }
+    out.extend(xs.last().map(|&x| (x, along(x))));
+    Ok(out)
 }
 
 /// Whether the curves of `family` are one curve moved without a turn, their points polynomial in
