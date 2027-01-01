@@ -6416,182 +6416,16 @@ impl Found {
         let mut arcs: Vec<Arc3> = Vec::with_capacity(t.branches.len());
         for mut b in t.branches {
             let contact = b.contact();
-            // The ends at a node on a side both surfaces share: a re-trace keeps them (PF7191).
-            let shared = general::shared_side_ends(&b.ends, &t.nodes, surfaces);
-            let c = &b.certificate;
-            // judged by what the pin's span test read where the sampled arm took the spans,
-            // unless the recorded bounds pass the zone (ruling 12-13 (A), row PF3824)
-            // A side the two cross along, past the bar and within the zone, is no solution of
-            // the two and has none to be re-traced to: it is the curve, at the distance its
-            // certificate proves (row PF7452: a loft's circle 7e-6 off a cone, `Uncertified`).
-            let side = is_far_side(c, res);
-            let loose = is_past_half(c, res) && !side;
-            // A speck (every control point within `tol` of its first, PF2728) whose pcurves
-            // both hold within `tol`, only its curve's bound loose: no span of a section at the
-            // resolution, nothing a refit could carry. It goes on as traced, stating its
-            // certificate: one met at a node or across a rim is dropped there (PF2118), and the
-            // sections drop one lying at a merged point. A speck with a pcurve off its surface
-            // is not known to lie on it, and goes to the refit as before (a blend's crease
-            // past a round's end, `bands_past_end`, has one 3.7 off).
-            let pcurves_hold = c.on_surface.iter().all(|o| match o {
-                OnSurface::Exact => true,
-                OnSurface::Within(w) => *w <= tol,
-            });
-            let speck = loose && pcurves_hold && is_speck(&b.curve, tol.mm());
-            // Whether the branch was re-traced as the pin's marcher emits it (PF4809).
-            let mut pin_form = false;
-            let sampled = if loose && !speck {
-                // Spans proved against the walls in a crossing strip stay as traced (PF3006,
-                // ruling 12-12 option (A)); the rest is re-traced between them.
-                let walls = c.walls.clone();
-                match refit_keeping(
-                    &b.curve,
-                    &b.pcurves,
-                    b.contact(),
-                    walls.as_deref().unwrap_or(&[]),
-                    surfaces,
-                    tol.mm(),
-                    None,
-                    // Under the march's sampled arm (`decided`) the pcurves are held to the
-                    // surfaces' bounded domains, as the pin holds each point (row PF3594). The
-                    // crossing may itself run past a side fitted to it, so the hold may leave
-                    // an image as far as the zone (row PF8770).
-                    decided.is_some().then(|| res.zone().mm()),
-                    shared,
-                    budget,
-                    stop,
-                )? {
-                    Some((curve, pcurves, mut dev)) => {
-                        // not brought within the bar, it states no less than it did as traced
-                        if dev.past {
-                            let stated = stated_dev(c);
-                            // a NaN is kept, refused below; `dev` is a number
-                            dev.dev = if stated.is_nan() {
-                                stated
-                            } else {
-                                stated.max(dev.dev)
-                            };
-                        }
-                        b.curve = Arc::new(curve);
-                        b.pcurves = pcurves;
-                        Some(dev)
-                    }
-                    // The Sample arm of the refit's decision (row PF3594): a branch that ends
-                    // at a node where the surfaces touch, whose refit finds no Hermite spans
-                    // (its end there, where the walls are tangent, does not solve onto them),
-                    // is kept as traced and recorded at what its certificate states, owing
-                    // the tangent proof. The pin keeps its marched curve there: a rod moved
-                    // `3e-6` down along the thread's start rim, seamed at the rim's top, has
-                    // both rim halves labelled crossing (`compute_curve_type`, under
-                    // `find_boundary_start_points_under`) and builds every operation from the
-                    // boundary route's curves. Its pcurves are held to the surfaces' bounded
-                    // domains as the pin holds every marched point
-                    // ([`general::held_as_traced`]); one whose image that moves past the zone is
-                    // refused (row PF6984). Taken only where the march's sampled arm
-                    // took the branch (`decided`, MarchCert's fork, PF3302); otherwise
-                    // refused as before.
-                    None if decided.is_some()
-                        && general::ends_at_touch(&b.ends, &t.nodes, surfaces) =>
-                    {
-                        let stated = stated_dev(c);
-                        let on = Stated::of(c).on_surface;
-                        let zone = res.zone().mm();
-                        let Some((held, off)) =
-                            general::held_as_traced(&b.curve, &b.pcurves, on, surfaces, zone)
-                        else {
-                            return Err(uncertified(&b.curve));
-                        };
-                        b.pcurves = held;
-                        Some(Taken {
-                            // a NaN is kept, refused below; `off` is a number
-                            dev: if stated.is_nan() {
-                                stated
-                            } else {
-                                stated.max(off)
-                            },
-                            owed: Owed::TangentContact,
-                            past: false,
-                        })
-                    }
-                    None => return Err(uncertified(&b.curve)),
-                }
-            } else if decided.is_some()
-                && !spaced
-                && contact == Contact::Transversal
-                && !speck
-                && !side
-                && !general::runs_along_seam(&b.pcurves, surfaces, res.zone().mm())
-                && !general::share_a_circle(surfaces, res)
-            {
-                // The march's sampled arm (MarchCert's fork, PF3302) emits the branch as the
-                // pin's marcher does: Hermite cubic spans within the approximation tolerance,
-                // judged by the pin's span test (`trace_curve_with`, `test_span_accuracy`; row
-                // PF4809, as PF4627 for a projection), where the march's chords keep within
-                // half of it (a coil's rim on a rod's end: 288 controls, now 136, the pin
-                // 109). The record stays the march's decision, at the refit's sampled
-                // deviation. Chosen up front from the geometry: a branch running within
-                // the zone of a seam along its whole length keeps the march's spans
-                // ([`general::runs_along_seam`], row PF5119), so it still reads along the
-                // seam's edge as under Prove.
-                // So does a crossing of two bends that share a circle
-                // ([`general::share_a_circle`], PF12532), whichever method traced it: a re-trace
-                // within the tolerance of both walls stood 1.06e-5 aside of it beside the circle,
-                // and the two walls crossed there.
-                // perf: one Hermite re-trace per branch under `Proofs::Sample` (row PF4809)
-                let walls = c.walls.clone();
-                match refit_keeping(
-                    &b.curve,
-                    &b.pcurves,
-                    contact,
-                    walls.as_deref().unwrap_or(&[]),
-                    surfaces,
-                    tol.mm(),
-                    None,
-                    Some(tol.mm()),
-                    shared,
-                    budget,
-                    stop,
-                )? {
-                    Some((curve, pcurves, dev)) => {
-                        b.curve = Arc::new(curve);
-                        b.pcurves = pcurves;
-                        pin_form = true;
-                        Some(dev)
-                    }
-                    // fallback (declared, PF4809): where the Hermite spans do not pass the
-                    // pin's test, the march's own spans, as before
-                    None => owed.map(|owed| Taken {
-                        dev: stated_dev(c),
-                        owed,
-                        past: false,
-                    }),
-                }
-            } else {
-                owed.map(|owed| Taken {
-                    dev: stated_dev(c),
-                    owed,
-                    past: false,
-                })
-            };
-            // A deviation that is no accuracy (NaN, infinite) is a branch the samples did
-            // not pass: refused as the refit's failure is, never recorded exact (PF1570).
-            let sampled = sampled
-                .map(|t| Measured::of(t).ok_or_else(|| uncertified(&b.curve)))
-                .transpose()?;
-            // A branch the march's sampled arm took (PF3302) records what its certificate
-            // states, read by samples, `Basis::Decided` owing `Owed::MarchCert`. Where its route
-            // owes a proof besides, the section keeps that debt's name and the decision is
-            // recorded beside it, never in its place (PF3627 D: `Imprint::decided`).
-            let sampled = match (decided, sampled) {
-                (Some(basis), Some(m)) if pin_form => Some(Measured { acc: m.acc, basis }),
-                (Some(_), Some(m)) => Some(m),
-                (Some(basis), None) => {
-                    let acc = Accuracy::new(Length::from_mm(stated_dev(c)))
-                        .ok_or_else(|| uncertified(&b.curve))?;
-                    Some(Measured { acc, basis })
-                }
-                (None, sampled) => sampled,
-            };
+            let sampled = Self::resolve_branch(
+                &mut b,
+                contact,
+                &t.nodes,
+                res,
+                surfaces,
+                (owed, decided, spaced),
+                budget,
+                stop,
+            )?;
             let node = |e: End| match e {
                 End::Node(k) => t.nodes.get(k).filter(|n| joins(n.kind)).map(|_| k),
                 End::Rim(_) => None,
@@ -6647,6 +6481,201 @@ impl Found {
             surfaces,
             tol.mm(),
         ))
+    }
+
+    /// What the traced branch `b` is recorded within, where it is taken by samples: re-traced in
+    /// place as the pin's Hermite spans, or kept as traced; `None` for one its certificate proves.
+    /// `contact` is the branch's own and `nodes` the tracing's; the rest is as in [`Found::traced`].
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Uncertified`] for a branch that neither its certificate nor its samples hold within
+    /// the bar, and [`refit_keeping`]'s.
+    fn resolve_branch(
+        b: &mut general::Branch,
+        contact: Contact,
+        nodes: &[general::Node],
+        res: Resolution,
+        surfaces: [&Surface; 2],
+        (owed, decided, spaced): (Option<Owed>, Option<Basis>, bool),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Measured>, SsiError> {
+        let tol = res.approx();
+        // The ends at a node on a side both surfaces share: a re-trace keeps them (PF7191).
+        let shared = general::shared_side_ends(&b.ends, nodes, surfaces);
+        let c = &b.certificate;
+        // judged by what the pin's span test read where the sampled arm took the spans,
+        // unless the recorded bounds pass the zone (ruling 12-13 (A), row PF3824)
+        // A side the two cross along, past the bar and within the zone, is no solution of
+        // the two and has none to be re-traced to: it is the curve, at the distance its
+        // certificate proves (row PF7452: a loft's circle 7e-6 off a cone, `Uncertified`).
+        let side = is_far_side(c, res);
+        let loose = is_past_half(c, res) && !side;
+        // A speck (every control point within `tol` of its first, PF2728) whose pcurves
+        // both hold within `tol`, only its curve's bound loose: no span of a section at the
+        // resolution, nothing a refit could carry. It goes on as traced, stating its
+        // certificate: one met at a node or across a rim is dropped there (PF2118), and the
+        // sections drop one lying at a merged point. A speck with a pcurve off its surface
+        // is not known to lie on it, and goes to the refit as before (a blend's crease
+        // past a round's end, `bands_past_end`, has one 3.7 off).
+        let pcurves_hold = c.on_surface.iter().all(|o| match o {
+            OnSurface::Exact => true,
+            OnSurface::Within(w) => *w <= tol,
+        });
+        let speck = loose && pcurves_hold && is_speck(&b.curve, tol.mm());
+        // Whether the branch was re-traced as the pin's marcher emits it (PF4809).
+        let mut pin_form = false;
+        let sampled = if loose && !speck {
+            // Spans proved against the walls in a crossing strip stay as traced (PF3006,
+            // ruling 12-12 option (A)); the rest is re-traced between them.
+            let walls = c.walls.clone();
+            match refit_keeping(
+                &b.curve,
+                &b.pcurves,
+                b.contact(),
+                walls.as_deref().unwrap_or(&[]),
+                surfaces,
+                tol.mm(),
+                None,
+                // Under the march's sampled arm (`decided`) the pcurves are held to the
+                // surfaces' bounded domains, as the pin holds each point (row PF3594). The
+                // crossing may itself run past a side fitted to it, so the hold may leave
+                // an image as far as the zone (row PF8770).
+                decided.is_some().then(|| res.zone().mm()),
+                shared,
+                budget,
+                stop,
+            )? {
+                Some((curve, pcurves, mut dev)) => {
+                    // not brought within the bar, it states no less than it did as traced
+                    if dev.past {
+                        let stated = stated_dev(c);
+                        // a NaN is kept, refused below; `dev` is a number
+                        dev.dev = if stated.is_nan() {
+                            stated
+                        } else {
+                            stated.max(dev.dev)
+                        };
+                    }
+                    b.curve = Arc::new(curve);
+                    b.pcurves = pcurves;
+                    Some(dev)
+                }
+                // The Sample arm of the refit's decision (row PF3594): a branch that ends
+                // at a node where the surfaces touch, whose refit finds no Hermite spans
+                // (its end there, where the walls are tangent, does not solve onto them),
+                // is kept as traced and recorded at what its certificate states, owing
+                // the tangent proof. The pin keeps its marched curve there: a rod moved
+                // `3e-6` down along the thread's start rim, seamed at the rim's top, has
+                // both rim halves labelled crossing (`compute_curve_type`, under
+                // `find_boundary_start_points_under`) and builds every operation from the
+                // boundary route's curves. Its pcurves are held to the surfaces' bounded
+                // domains as the pin holds every marched point
+                // ([`general::held_as_traced`]); one whose image that moves past the zone is
+                // refused (row PF6984). Taken only where the march's sampled arm
+                // took the branch (`decided`, MarchCert's fork, PF3302); otherwise
+                // refused as before.
+                None if decided.is_some() && general::ends_at_touch(&b.ends, nodes, surfaces) => {
+                    let stated = stated_dev(c);
+                    let on = Stated::of(c).on_surface;
+                    let zone = res.zone().mm();
+                    let Some((held, off)) =
+                        general::held_as_traced(&b.curve, &b.pcurves, on, surfaces, zone)
+                    else {
+                        return Err(uncertified(&b.curve));
+                    };
+                    b.pcurves = held;
+                    Some(Taken {
+                        // a NaN is kept, refused below; `off` is a number
+                        dev: if stated.is_nan() {
+                            stated
+                        } else {
+                            stated.max(off)
+                        },
+                        owed: Owed::TangentContact,
+                        past: false,
+                    })
+                }
+                None => return Err(uncertified(&b.curve)),
+            }
+        } else if decided.is_some()
+            && !spaced
+            && contact == Contact::Transversal
+            && !speck
+            && !side
+            && !general::runs_along_seam(&b.pcurves, surfaces, res.zone().mm())
+            && !general::share_a_circle(surfaces, res)
+        {
+            // The march's sampled arm (MarchCert's fork, PF3302) emits the branch as the
+            // pin's marcher does: Hermite cubic spans within the approximation tolerance,
+            // judged by the pin's span test (`trace_curve_with`, `test_span_accuracy`; row
+            // PF4809, as PF4627 for a projection), where the march's chords keep within
+            // half of it (a coil's rim on a rod's end: 288 controls, now 136, the pin
+            // 109). The record stays the march's decision, at the refit's sampled
+            // deviation. Chosen up front from the geometry: a branch running within
+            // the zone of a seam along its whole length keeps the march's spans
+            // ([`general::runs_along_seam`], row PF5119), so it still reads along the
+            // seam's edge as under Prove.
+            // So does a crossing of two bends that share a circle
+            // ([`general::share_a_circle`], PF12532), whichever method traced it: a re-trace
+            // within the tolerance of both walls stood 1.06e-5 aside of it beside the circle,
+            // and the two walls crossed there.
+            // perf: one Hermite re-trace per branch under `Proofs::Sample` (row PF4809)
+            let walls = c.walls.clone();
+            match refit_keeping(
+                &b.curve,
+                &b.pcurves,
+                contact,
+                walls.as_deref().unwrap_or(&[]),
+                surfaces,
+                tol.mm(),
+                None,
+                Some(tol.mm()),
+                shared,
+                budget,
+                stop,
+            )? {
+                Some((curve, pcurves, dev)) => {
+                    b.curve = Arc::new(curve);
+                    b.pcurves = pcurves;
+                    pin_form = true;
+                    Some(dev)
+                }
+                // fallback (declared, PF4809): where the Hermite spans do not pass the
+                // pin's test, the march's own spans, as before
+                None => owed.map(|owed| Taken {
+                    dev: stated_dev(c),
+                    owed,
+                    past: false,
+                }),
+            }
+        } else {
+            owed.map(|owed| Taken {
+                dev: stated_dev(c),
+                owed,
+                past: false,
+            })
+        };
+        // A deviation that is no accuracy (NaN, infinite) is a branch the samples did
+        // not pass: refused as the refit's failure is, never recorded exact (PF1570).
+        let sampled = sampled
+            .map(|t| Measured::of(t).ok_or_else(|| uncertified(&b.curve)))
+            .transpose()?;
+        // A branch the march's sampled arm took (PF3302) records what its certificate
+        // states, read by samples, `Basis::Decided` owing `Owed::MarchCert`. Where its route
+        // owes a proof besides, the section keeps that debt's name and the decision is
+        // recorded beside it, never in its place (PF3627 D: `Imprint::decided`).
+        Ok(match (decided, sampled) {
+            (Some(basis), Some(m)) if pin_form => Some(Measured { acc: m.acc, basis }),
+            (Some(_), Some(m)) => Some(m),
+            (Some(basis), None) => {
+                let acc = Accuracy::new(Length::from_mm(stated_dev(c)))
+                    .ok_or_else(|| uncertified(&b.curve))?;
+                Some(Measured { acc, basis })
+            }
+            (None, sampled) => sampled,
+        })
     }
 
     /// The answer made of the joined `arcs`, with the tracing's `nodes`, `touches` and `coincident`
