@@ -1956,6 +1956,8 @@ mod screw_meridian_tests;
 #[cfg(test)]
 mod screw_plane_tests;
 #[cfg(test)]
+mod screw_rows_tests;
+#[cfg(test)]
 mod screw_touch_tests;
 #[cfg(test)]
 mod tests;
