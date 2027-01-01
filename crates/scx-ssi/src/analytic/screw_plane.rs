@@ -96,6 +96,7 @@ use scx_surface::{
 
 use super::coaxial::{Form, Revolution};
 use super::screw::MAX_TURNS;
+use super::screw_gap::{self, Under};
 use super::section::Order;
 use super::{Contact, GivenPcurve, Intersection, IntersectionCurve, IntersectionPoint};
 
@@ -635,6 +636,8 @@ fn cut(
         v: [s0, s1],
         wall,
         n,
+        offset: level.c,
+        deviation: level.deviation,
         slack: tol - (wall.bound() + rounding + level.deviation),
         ext: Extent {
             cutter,
@@ -868,7 +871,7 @@ impl Placed {
             .map(|p| [p[0], p[1], p[2], 1.0])
             .collect();
         let (plane, _) = ext.plane()?;
-        let on_plane = on_plane(plane, &homogeneous, curve.knot_vector().clone())?;
+        let (on_plane, _) = on_plane(plane, &homogeneous, curve.knot_vector().clone())?;
         let on_wall = NurbsCurve::new(
             KnotVector::new(1, vec![d.min(), d.min(), d.max(), d.max()]).ok()?,
             vec![[self.u, d.min()], [self.u, d.max()]],
@@ -969,6 +972,10 @@ struct Ctx<'a> {
     wall: &'a Procedural,
     /// The level function's normal part: the plane's normal.
     n: Vec3,
+    /// Its constants on the rows at the places 0 and 1, and how far it may be off the cutter's
+    /// distance ([`Level`]).
+    offset: [f64; 2],
+    deviation: f64,
     /// What the tolerance leaves past the curves' own error (the net's bound, the rounding
     /// and the level's deviation): how far a curve's end may stand from the true one.
     slack: f64,
@@ -1174,7 +1181,7 @@ impl Ctx<'_> {
         points: &mut Vec<IntersectionPoint>,
     ) -> Option<()> {
         // A whole ruling on a cone (a flank of the cone's own slope): the general way.
-        self.plane()?;
+        let (plane, _) = self.plane()?;
         let side = if above {
             Approach::Above
         } else {
@@ -1236,11 +1243,19 @@ impl Ctx<'_> {
         }
         for [va, vb] in pieces {
             let (pa, pb) = (at(va), at(vb));
+            // The net's own ruling: off the wall by the net's bound, off the plane by the more of
+            // its ends' distances.
+            let normal = plane.frame().z().as_vec();
+            let off = [pa, pb]
+                .map(|p| (p - plane.frame().origin()).dot(normal).abs())
+                .into_iter()
+                .fold(self.wall.bound(), f64::max);
+            let near = off + self.ext.rounding;
             for [s0, s1] in self.ext.clip_line(pa, pb)? {
-                out.push(IntersectionCurve::new(
+                out.push(IntersectionCurve::beside(
                     Curve::Line(Line::through(pa, pb).ok()?),
                     Extent1d::new(s0, s1)?,
-                    Contact::Transversal,
+                    near,
                 ));
             }
         }
@@ -1310,6 +1325,10 @@ impl Ctx<'_> {
             .collect();
         let last = pieces.len().checked_sub(1)?;
         let (mut sign, mut wall_sign) = (0.0, 0.0);
+        // How far the pieces as written stand from the net at their pcurves and off the level
+        // function: each weight is small near a ruling in the cutter, and what the coefficients
+        // are rounded by is divided by it ([`screw_gap`]).
+        let (mut off_net, mut off_level) = (0.0_f64, 0.0_f64);
         for (i, s) in pieces.iter().enumerate() {
             let [ta, tb] = s.t;
             let (lo, hi) = (a.max(ta), b.min(tb));
@@ -1328,16 +1347,26 @@ impl Ctx<'_> {
                 return None;
             }
             let skip = usize::from(i > 0);
-            pts.extend(
-                part.iter()
-                    .skip(skip)
-                    .map(|p| [sign * p[0], sign * p[1], sign * p[2], sign * p[3]]),
-            );
-            on_wall.extend(
-                wall.iter()
-                    .skip(skip)
-                    .map(|p| [wall_sign * p[0], wall_sign * p[1], 0.0, wall_sign * p[3]]),
-            );
+            let part = part.iter().map(|p| p.map(|x| sign * x));
+            let wall = wall.iter().map(|p| p.map(|x| wall_sign * x));
+            pts.extend(part.skip(skip));
+            on_wall.extend(wall.skip(skip));
+            // Read as they are stored: a piece starts at the last one's end point.
+            let under = Under {
+                rows: [&s.oh, &s.dh],
+                w: &s.w,
+                t: s.t,
+                part: [lo, hi],
+                v: [self.line.range.min(), self.line.range.length()],
+            };
+            let off = screw_gap::off(
+                pts.last_chunk()?,
+                on_wall.last_chunk()?,
+                &under,
+                (self.n, self.offset),
+            )?;
+            off_net = off_net.max(off.wall);
+            off_level = off_level.max(off.level);
             knots.extend([hi; 4]);
             wall_knots.extend([hi; 3]);
         }
@@ -1365,14 +1394,32 @@ impl Ctx<'_> {
         let wall_knots: Vec<f64> = wall_knots.iter().map(|&k| (k - a) * scale).collect();
         let weights: Vec<f64> = pts.iter().map(|p| p[3]).collect();
         let weighted: Vec<[f64; 3]> = pts.iter().map(|p| [p[0], p[1], p[2]]).collect();
+        let rounding = self.ext.rounding;
+        // The pcurves' gaps, with the rounding of reading the curves at a parameter: the wall's
+        // lands on the net near the curve's point, the net within its bound of the definition;
+        // the plane's is the plane's own chart of the curve (a cone's is not given: module docs).
+        let wall_gap = self.wall.bound() + off_net + rounding;
         let on_plane = match self.plane() {
-            Some((plane, _)) => Some(on_plane(
-                plane,
-                &pts,
-                KnotVector::new(4, knots.clone()).ok()?,
-            )?),
+            Some((plane, _)) => {
+                let (chart, points) =
+                    on_plane(plane, &pts, KnotVector::new(4, knots.clone()).ok()?)?;
+                Some((
+                    chart,
+                    screw_gap::off_plane(plane, &pts, &points)? + rounding,
+                ))
+            }
             None => None,
         };
+        // How far the curve stands from the two surfaces. From the cone: what the level function
+        // reads at the curve, which is off the cone's distance by its deviation and by how far
+        // the curve stands from the wall's own profile.
+        let near = match &on_plane {
+            Some((_, gap)) => wall_gap.max(*gap),
+            None => wall_gap + off_level + self.deviation,
+        };
+        if !(near <= self.ext.tol) {
+            return None;
+        }
         let curve =
             NurbsCurve::from_homogeneous(KnotVector::new(4, knots).ok()?, weighted, weights)
                 .ok()?;
@@ -1401,20 +1448,17 @@ impl Ctx<'_> {
             (
                 curve.reversed(),
                 on_wall.reversed(),
-                on_plane.map(|c| c.reversed()),
+                on_plane.map(|(c, gap)| (c.reversed(), gap)),
             )
         };
         let curve = Arc::new(curve);
-        // The wall's pcurve lands on the net at the curve's point to rounding, the net within
-        // its bound of the definition; the plane's is the plane's own chart of the curve (a
-        // cone's is not given: module docs).
         let on_wall = Some(GivenPcurve {
             curve: on_wall,
-            gap: Length::from_mm(self.wall.bound() + self.ext.rounding),
+            gap: Length::from_mm(wall_gap),
         });
-        let on_plane = on_plane.map(|curve| GivenPcurve {
+        let on_plane = on_plane.map(|(curve, gap)| GivenPcurve {
             curve,
-            gap: Length::from_mm(self.ext.rounding),
+            gap: Length::from_mm(gap),
         });
         let pcurves = match self.order {
             Order::PlaneSecond => [on_wall, on_plane],
@@ -1428,7 +1472,7 @@ impl Ctx<'_> {
             };
             out.push(IntersectionCurve {
                 pcurves: pcurves.clone(),
-                ..IntersectionCurve::new(Curve::Nurbs(curve.clone()), span, Contact::Transversal)
+                ..IntersectionCurve::beside(Curve::Nurbs(curve.clone()), span, near)
             });
         }
         Some(())
@@ -1638,11 +1682,15 @@ fn local(plane: &Plane, p: Point3) -> [f64; 2] {
 
 /// The plane's pcurve of the section with homogeneous points `pts` on the curve's `knots`:
 /// the plane's uv of a point is affine in it, so the image of each homogeneous point
-/// `(P w, w)` is `((P w - o w) . x, (P w - o w) . y, w)`, exact to rounding.
-fn on_plane(plane: &Plane, pts: &[[f64; 4]], knots: KnotVector) -> Option<NurbsCurve<2>> {
+/// `(P w, w)` is `((P w - o w) . x, (P w - o w) . y, w)`. With the pcurve, its homogeneous points.
+fn on_plane(
+    plane: &Plane,
+    pts: &[[f64; 4]],
+    knots: KnotVector,
+) -> Option<(NurbsCurve<2>, Vec<[f64; 2]>)> {
     let f = plane.frame();
     let (o, x, y) = (f.origin().to_vec(), f.x().as_vec(), f.y().as_vec());
-    let weighted = pts
+    let weighted: Vec<[f64; 2]> = pts
         .iter()
         .map(|p| {
             let r = Vec3::new(p[0], p[1], p[2]) - o * p[3];
@@ -1650,7 +1698,8 @@ fn on_plane(plane: &Plane, pts: &[[f64; 4]], knots: KnotVector) -> Option<NurbsC
         })
         .collect();
     let weights = pts.iter().map(|p| p[3]).collect();
-    NurbsCurve::from_homogeneous(knots, weighted, weights).ok()
+    let curve = NurbsCurve::from_homogeneous(knots, weighted.clone(), weights).ok()?;
+    Some((curve, weighted))
 }
 
 /// Whether the curve with Bezier `spans` over the breakpoints `knots` moves strictly away

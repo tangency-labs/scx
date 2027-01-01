@@ -200,6 +200,7 @@ mod screw;
 mod screw_corner;
 mod screw_cross;
 mod screw_ends;
+mod screw_gap;
 mod screw_meridian;
 mod screw_plane;
 mod screw_touch;
@@ -354,6 +355,17 @@ impl IntersectionCurve {
             near: Length::ZERO,
             on_surfaces: None,
             pcurves: [None, None],
+        }
+    }
+
+    /// The curve over `span`, crossing, proved within `off` mm of both surfaces and no more: where
+    /// the true branch runs is not known ([`near`](Self::near)).
+    pub(crate) fn beside(curve: Curve, span: Extent1d, off: f64) -> Self {
+        let off = Length::from_mm(off);
+        Self {
+            near: off,
+            on_surfaces: Some(off),
+            ..Self::new(curve, span, Contact::Transversal)
         }
     }
 }

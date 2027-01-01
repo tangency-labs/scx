@@ -20,7 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Cone, Cylinder, Plane, Procedural, Screw, Surface, Sweep};
 
-use super::{Intersection, intersect};
+use super::{Intersection, IntersectionCurve, intersect};
 
 const TOL: f64 = 1e-5;
 const PITCH: f64 = 2.0;
@@ -146,6 +146,30 @@ fn off_flank(p: Point3) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+/// At least how far `p`, 4.9 mm and more from the axis, is from the exact flank: the height over
+/// it, by the most that height changes in a millimetre there, `sqrt(1 + 1/4 + 1 / (4.9 pi)^2)`.
+fn off_flank_at_least(p: Point3) -> f64 {
+    let rise = p.z - (fmath::hypot(p.x, p.y) - 5.0) / 2.0 - fmath::atan2(p.y, p.x) / PI;
+    (rise - PITCH * (rise / PITCH).round()).abs() / 1.13
+}
+
+/// The curve states one distance, from the two surfaces alone, and that holds both.
+fn states_both(c: &IntersectionCurve, cut: &Cut) {
+    let near = c.near.mm();
+    assert_eq!(c.on_surfaces, Some(c.near), "{}", cut.name);
+    assert!(near > 0.0 && near <= TOL, "{}: {near:e}", cut.name);
+    for i in 0..=128 {
+        let t = c.span.min() + c.span.length() * f64::from(i) / 128.0;
+        let p = c.curve.point(t);
+        let (flank, other) = (off_flank_at_least(p), (cut.off)(p));
+        assert!(
+            flank <= near && other <= near,
+            "{}: {flank:e} off the flank, {other:e} off the cut, {near:e} stated",
+            cut.name
+        );
+    }
+}
+
 /// The section of the flank stated by `s`, over `x` in `over`, by `cut`: how many curves, each
 /// checked against the exact faces.
 fn checked(s: Stated, over: [f64; 2], cut: &Cut) -> usize {
@@ -161,6 +185,14 @@ fn checked_part(s: Stated, whole: [f64; 2], over: [f64; 2], cut: &Cut) -> usize 
     let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
         panic!("{s:?} {over:?} {}: {got:?}", cut.name);
     };
+    let turned = intersect(&cut.surface, &cut.over, &w, &we, [a, a], res());
+    let Some(Intersection::Pieces { curves: other, .. }) = turned.as_solved() else {
+        panic!("{s:?} {over:?} {}, wall second: {turned:?}", cut.name);
+    };
+    assert_eq!(curves.len(), other.len(), "{s:?} {over:?} {}", cut.name);
+    for c in curves.iter().chain(other) {
+        states_both(c, cut);
+    }
     for c in curves {
         for i in 0..=64 {
             let t = c.span.min() + c.span.length() * f64::from(i) / 64.0;
@@ -242,6 +274,95 @@ fn a_short_part_of_a_long_flank_is_cut_by_a_long_cylinder_alike() {
             let alone = checked(PLAIN, over, &short);
             let part = checked_part(PLAIN, whole, over, &long);
             assert_eq!(part, alone, "{whole:?} {over:?}");
+        }
+    }
+}
+
+/// A line that passes the axis at a small distance: its profile bends off the straight one the
+/// cone's section is made with, by up to `0.0085^2 / 10` mm of radius over the millimetre, and the curve
+/// says so, from either side.
+#[test]
+fn a_bent_flanks_cut_by_a_cone_states_how_far_off_the_cone_it_is() {
+    let [.., cone] = cuts();
+    let turn = Extent1d::new(0.0, 2.0 * TAU).unwrap();
+    let m = Screw::new(Point3::ORIGIN, Vec3::Z, PITCH, turn, None, res()).unwrap();
+    let line = Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(1.0, 0.017, 0.5)).unwrap();
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let wall = Procedural::new(Sweep::new(&Curve::Line(line), range, m).unwrap()).unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, 2.0 * TAU, 1.0).unwrap();
+    let w = Surface::Procedural(Arc::new(wall));
+    let a = Accuracy::new(Length::from_mm(TOL)).unwrap();
+    for got in [
+        intersect(&w, &over, &cone.surface, &cone.over, [a, a], res()),
+        intersect(&cone.surface, &cone.over, &w, &over, [a, a], res()),
+    ] {
+        let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
+            panic!("{got:?}");
+        };
+        assert_eq!(curves.len(), 1);
+        for c in curves {
+            assert_eq!(c.on_surfaces, Some(c.near));
+            let most = (0..=512)
+                .map(|i| c.span.min() + c.span.length() * f64::from(i) / 512.0)
+                .map(|t| (cone.off)(c.curve.point(t)))
+                .fold(0.0, f64::max);
+            assert!(
+                most > 4e-6 && most <= c.near.mm() && c.near.mm() <= TOL,
+                "{most:e} off the cone, {:?} stated",
+                c.near
+            );
+        }
+    }
+}
+
+/// Planes nearly through the axis come near a ruling of the flank, where the section's weight
+/// is small and its rounding grows: each pcurve stays within the gap it states, whichever side is
+/// asked first.
+#[test]
+fn a_plane_beside_a_ruling_states_its_pcurves_gaps() {
+    let a = Accuracy::new(Length::from_mm(TOL)).unwrap();
+    for (stated, turns) in [(PLAIN, 24), (FAR[0], 24)] {
+        let (wall, we) = flank(stated, [0.0, 1.0], [0.0, 1.0]);
+        let w = Surface::Procedural(wall.clone());
+        let angles = (0..turns).map(|i| 0.1 + f64::from(i) * TAU / f64::from(turns));
+        for angle in [2.43428].into_iter().chain(angles) {
+            for off in [7e-5, 1e-3, -2e-2] {
+                let (s, c) = fmath::sin_cos(angle);
+                let n = Vec3::new(-s, c, 0.0);
+                let f = Frame::new(Point3::ORIGIN + n * off, n, Vec3::new(c, s, 0.0)).unwrap();
+                let plane = Surface::Plane(Plane::new(f));
+                let pe = Extent2d::from_bounds(-10.0, -10.0, 10.0, 10.0).unwrap();
+                for wall_first in [true, false] {
+                    let got = if wall_first {
+                        intersect(&w, &we, &plane, &pe, [a, a], res())
+                    } else {
+                        intersect(&plane, &pe, &w, &we, [a, a], res())
+                    };
+                    let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
+                        assert!(angle != 2.43428 || off != 7e-5, "{stated:?}: {got:?}");
+                        continue;
+                    };
+                    for k in curves {
+                        assert_eq!(k.on_surfaces, Some(k.near));
+                        let sides = [(&w, 0), (&plane, 1)];
+                        for (surface, i) in sides {
+                            let i = if wall_first { i } else { 1 - i };
+                            let on = k.pcurves[i].as_ref().unwrap();
+                            for j in 0..=128 {
+                                let t = k.span.min() + k.span.length() * f64::from(j) / 128.0;
+                                let p = k.curve.point(t);
+                                let uv = on.curve.point(t, Approach::Above).unwrap();
+                                let gap = surface.point(Point2::new(uv[0], uv[1])).distance(p);
+                                assert!(
+                                    gap <= on.gap.mm() && on.gap <= k.near,
+                                    "{stated:?} {angle} {off:e} side {i}: {gap:e}, {:?} stated",
+                                    on.gap
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

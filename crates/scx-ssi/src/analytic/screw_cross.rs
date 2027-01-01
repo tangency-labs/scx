@@ -40,7 +40,8 @@
 //! row's, however near the other root lies (a curve brushing a row, as a trimmed face's box
 //! row does at the trim's extreme). That bound
 //! times the rows' greatest distance apart is how far the curve stands from the net's
-//! section, its `near`. A piece whose bound is over the goal (half the room the net's bound
+//! section, which is on the cylinder; the curve states the more of that and the net's own
+//! distance from the wall ([`IntersectionCurve::on_surfaces`]). A piece whose bound is over the goal (half the room the net's bound
 //! and the rounding leave under the tolerance) is halved and fitted again: refinement by a
 //! stated error bound, decided by the certificate, at most [`DEPTH`] halvings deep.
 //!
@@ -73,7 +74,7 @@ use scx_surface::{Cylinder, Definition, Generator, Motion, Procedural, Surface};
 use super::coaxial::{Form, Revolution};
 use super::screw_plane::{Cutter, Ruled, clip_curve};
 use super::section::Order;
-use super::{Contact, GivenPcurve, Intersection, IntersectionCurve};
+use super::{GivenPcurve, Intersection, IntersectionCurve};
 
 /// The degree of each piece's `s~(t)`.
 const FIT: usize = 4;
@@ -198,6 +199,10 @@ fn section(
     let spans = spans_of(&line.rows(m)?, places, (rev.axes.o, rev.axes.z), r)?;
     // The rounding of the rows' points, as far as the screw carries them over the part asked for,
     // and of the wall's `v`, as large as the line is stated.
+    // How far the points themselves are off for an axis given by a point far away, a long lead or
+    // many turns is not in it: they are the net's own control points ([`Ruled`]), and
+    // `wall.bound()`, which each curve's stated distance holds too, covers it. Counted here as a
+    // plane's section counts it (`screw_plane`'s `cut`), times the turns, long screws would be refused.
     let cutter_reach = rev.reach + rev.axes.o.to_vec().length();
     let reach = spans
         .iter()
@@ -609,11 +614,14 @@ impl Ctx<'_> {
         };
         let curve = Arc::new(curve);
         // The wall's pcurve lands on the net at the curve's point to rounding, the net within
-        // its bound of the definition; the curve within `near` of the net's section.
+        // its bound of the definition; the curve within `near` of the net's section, which is on
+        // the cylinder. So the curve stands from the two surfaces by the more of the two.
+        let wall_gap = self.wall.bound() + self.rounding;
         let on_wall = Some(GivenPcurve {
             curve: on_wall,
-            gap: Length::from_mm(self.wall.bound() + self.rounding),
+            gap: Length::from_mm(wall_gap),
         });
+        let near = near.max(wall_gap);
         let pcurves = match self.order {
             Order::PlaneSecond => [on_wall, None],
             Order::PlaneFirst => [None, on_wall],
@@ -625,9 +633,8 @@ impl Ctx<'_> {
                 Extent1d::new(-s1, -s0)?
             };
             out.push(IntersectionCurve {
-                near: Length::from_mm(near),
                 pcurves: pcurves.clone(),
-                ..IntersectionCurve::new(Curve::Nurbs(curve.clone()), span, Contact::Transversal)
+                ..IntersectionCurve::beside(Curve::Nurbs(curve.clone()), span, near)
             });
         }
         Some(())
