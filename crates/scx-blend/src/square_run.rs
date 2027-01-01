@@ -50,7 +50,7 @@ pub(crate) fn square_over(
         else {
             return None;
         };
-        let Ok(swept) = Swept::of(w, *boxes.get(wall)?, &mut unpaid);
+        let Ok(swept) = Swept::of(w, *boxes.get(wall)?, &mut || Ok::<(), Infallible>(()));
         let swept = swept?;
         let d = swept.along;
         let n = supports
@@ -342,11 +342,6 @@ fn smooth_past(
     Ok(None)
 }
 
-/// The `tick` of a read no budget is given for.
-fn unpaid() -> Result<(), Infallible> {
-    Ok(())
-}
-
 /// Whether `holds` of `over`, or of every piece of it, halved across its longer side as often as it
 /// takes, in [`PIECES`] pieces at most.
 fn in_pieces(
@@ -479,7 +474,6 @@ pub(crate) enum Halted {
 struct Flat<'a> {
     net: &'a NurbsSurface<3>,
     surface: Surface,
-    normal: Vec3,
     /// Above the distance of every pole from the plane.
     off: f64,
     /// Per axis, above the rate that distance and the point itself change at over the domain.
@@ -567,7 +561,6 @@ impl<'a> Flat<'a> {
         Ok(Some(Self {
             net,
             surface: Surface::Nurbs(std::sync::Arc::new(net.clone())),
-            normal: n,
             off,
             rates: [u, v],
         }))
@@ -891,7 +884,7 @@ fn cut([lo, hi]: [f64; 2], n: usize) -> impl Iterator<Item = [f64; 2]> {
 
 /// [`regular`], at whatever length.
 fn regular_all(s: &Surface, swept: &Swept) -> bool {
-    regular(s, swept, 0.0, &mut unpaid).is_ok_and(|x| x)
+    regular(s, swept, 0.0, &mut || Ok::<(), Infallible>(())).is_ok_and(|x| x)
 }
 
 /// Whether the swept net keeps a normal over its box, in [`PIECES`] pieces along the sweep at
