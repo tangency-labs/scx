@@ -600,6 +600,36 @@ fn a_free_form_patch_decides_before_a_ring() {
     assert!(is_later_corner(&e), "{e:?}");
 }
 
+/// The upright of [`later_round_case`], in the free-form patch of a round of 1 at its foot, with another later round of 1 at
+/// its top: both come off with it and go back on the sharp edges, on a block, in a pocket, and with a patch at the top too.
+///
+/// By hand, `a = 1 - pi / 4`: [`PIN_BLOCK`] is `24000 - 1000 a - f`, its foot round `f = 15 a + pi / 2 (5 - c) a` along 15 of
+/// edge and a quarter turn of radius 5, `c` the distance of what a round takes from its edge. A ring at the top takes
+/// `60 a` less the corner it shares from the block, and `60 a` and that corner from the pocket's rim. With the top's front
+/// edge rounded by 5 like the bottom's, the top loses what the bottom does.
+#[test]
+fn a_free_form_patch_and_a_later_round_of_its_radius_come_off_together() {
+    let corner = added(1.0, 0.0, -1.0);
+    for (pocket, want) in [
+        (false, PIN_BLOCK - added(1.0, 60.0, 0.0) + corner),
+        (true, PIN_POCKET - added(1.0, 60.0, 0.0) - corner),
+    ] {
+        let (input, _, never) = later_round_case(pocket);
+        let input = with_chains(&input, &[p(0.0, 12.0, 30.0)], 1.0);
+        let never = with_chains(&never, &[p(0.0, 12.0, 30.0), p(20.0, 0.0, 30.0)], 1.0);
+        let round = face_near(&input, p(0.879, 0.879, 15.0));
+        let what = format!("a ring at the top, pocket {pocket}");
+        off(&what, &input, &[round], (faces(&never), want));
+    }
+    let both = [p(20.0, 0.0, 0.0), p(20.0, 0.0, 30.0)];
+    let sharp = fillet(&block([0.0; 3], [40.0, 20.0, 30.0]), &both, 5.0);
+    let feet = [p(0.0, 12.5, 0.0), p(0.0, 12.5, 30.0)];
+    let input = with_chains(&fillet(&sharp, &[p(0.0, 0.0, 15.0)], 3.0), &feet, 1.0);
+    let round = face_near(&input, p(0.879, 0.879, 15.0));
+    let want = 2.0 * PIN_BLOCK - 24_000.0;
+    off("a patch at the top too", &input, &[round], (14, want));
+}
+
 /// A round end of a long boss, and a flat side of a boss with rounded uprights, each over a rounded foot, are walls and no
 /// rounds under a later one: what [`delete_faces`] says of them stays.
 #[test]
