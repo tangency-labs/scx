@@ -270,7 +270,7 @@ fn gregory_surface_interpolates_outer_boundaries_and_is_g1_exact() {
     for (k, side) in input.sides.iter().enumerate() {
         // Test right half on sector k (u = 1, v in [0, 1]) -> side parameter s = 0.5 + 0.5*v.
         for step in 1..10 {
-            let v = (step as f64) / 10.0;
+            let v = f64::from(step) / 10.0;
             let s = 0.5 + 0.5 * v;
             let t = side.over.min() + s * (side.over.max() - side.over.min());
             let expected_pt = side.curve.point(t);
@@ -421,7 +421,7 @@ fn h2_sheet_exact_c0_outer_g1_and_spoke_g1_box_corner_1_2_3() {
         let s_prev = &built.surfaces[(k + n - 1) % n];
 
         for step in 1..20 {
-            let t_half = (step as f64) / 20.0;
+            let t_half = f64::from(step) / 20.0;
 
             // Right half (sector k, u = 1, v = t_half)
             let pr = Point3::from_array(
@@ -453,7 +453,7 @@ fn h2_sheet_exact_c0_outer_g1_and_spoke_g1_box_corner_1_2_3() {
         let s_k = &built.surfaces[k];
         let s_prev = &built.surfaces[(k + n - 1) % n];
         for step in 0..=20 {
-            let t = (step as f64) / 20.0;
+            let t = f64::from(step) / 20.0;
             let at = if t >= 1.0 {
                 Approach::Below
             } else {
@@ -616,13 +616,13 @@ fn h2_box_corner_1_2_3_stitched_in_body_check_full_g1_and_volume() {
     let gen_centre = gen_body
         .vertices()
         .find(|v| v.edges().count() == 6)
-        .map(|v| v.point());
+        .map(scx_brep::Vertex::point);
     let ref_centre = ref_setback
         .done
         .body
         .vertices()
         .find(|v| v.edges().count() == 6)
-        .map(|v| v.point());
+        .map(scx_brep::Vertex::point);
 
     eprintln!(
         "[H2 body] gen_vol={gen_vol:.6} mm^3, ref_setback_vol={ref_setback_vol:.6} mm^3, \
@@ -719,7 +719,7 @@ fn h2_box_corner_1_1_4_mild_dent_numbers_and_optional_svg() {
         let s_k = &built.surfaces[k];
         let s_prev = &built.surfaces[(k + n - 1) % n];
         for step in 1..20 {
-            let t = (step as f64) / 20.0;
+            let t = f64::from(step) / 20.0;
             let pr = Point3::from_array(
                 s_k.point([1.0, t], [Approach::Below, Approach::Above])
                     .unwrap(),
@@ -735,9 +735,9 @@ fn h2_box_corner_1_1_4_mild_dent_numbers_and_optional_svg() {
 
         // Sample interior curvature over 15 x 15 grid per sector.
         for iu in 1..16 {
-            let u = (iu as f64) / 16.0;
+            let u = f64::from(iu) / 16.0;
             for iv in 1..16 {
-                let v = (iv as f64) / 16.0;
+                let v = f64::from(iv) / 16.0;
                 let (kg, _k1, k2) = surface_curvatures(s_k, u, v, outward_hint);
                 min_k_gauss = min_k_gauss.min(kg);
                 max_k_gauss = max_k_gauss.max(kg);
@@ -756,10 +756,10 @@ fn h2_box_corner_1_1_4_mild_dent_numbers_and_optional_svg() {
     // behind the chord connecting two points on the same sector iso-line (u or v).
     for s in &built.surfaces {
         for fixed_i in 1..10 {
-            let f = (fixed_i as f64) / 10.0;
+            let f = f64::from(fixed_i) / 10.0;
             let mut line_pts = Vec::with_capacity(21);
             for j in 0..=20 {
-                let t = (j as f64) / 20.0;
+                let t = f64::from(j) / 20.0;
                 let a = if t >= 1.0 {
                     Approach::Below
                 } else {
@@ -774,10 +774,10 @@ fn h2_box_corner_1_1_4_mild_dent_numbers_and_optional_svg() {
                 for i1 in (i0 + 2)..line_pts.len() {
                     let p0 = line_pts[i0];
                     let p1 = line_pts[i1];
-                    for im in (i0 + 1)..i1 {
-                        let frac = ((im - i0) as f64) / ((i1 - i0) as f64);
+                    for (offset, &pt_mid) in line_pts[(i0 + 1)..i1].iter().enumerate() {
+                        let frac = ((offset + 1) as f64) / ((i1 - i0) as f64);
                         let chord = p0.lerp(p1, frac);
-                        let sag = (chord - line_pts[im]).dot(outward_hint);
+                        let sag = (chord - pt_mid).dot(outward_hint);
                         if sag > max_dent_depth {
                             max_dent_depth = sag;
                         }
@@ -906,6 +906,7 @@ fn render_114_svg(
     vol: f64,
 ) -> String {
     use core::fmt::Write as _;
+    type QuadCell = (f64, [(f64, f64); 4], f64, f64);
     let mut svg = String::with_capacity(64_000);
     let _ = writeln!(
         svg,
@@ -938,7 +939,7 @@ fn render_114_svg(
 
     // Collect quads across all 6 sectors (12x12 grid per sector), painter-sorted back-to-front.
     let grid = 12usize;
-    let mut quads: Vec<(f64, [(f64, f64); 4], f64, f64)> = Vec::new();
+    let mut quads: Vec<QuadCell> = Vec::new();
     let light = Vec3::new(0.4, 0.25, 0.88).normalized().unwrap().as_vec();
     for s in surfaces {
         for iu in 0..grid {
@@ -1033,7 +1034,7 @@ fn render_114_svg(
         ] {
             let mut path = String::new();
             for j in 0..=16 {
-                let t = (j as f64) / 16.0;
+                let t = f64::from(j) / 16.0;
                 let (u, v) = if is_u { (fixed, t) } else { (t, fixed) };
                 let au = if u >= 1.0 {
                     Approach::Below
@@ -1052,7 +1053,7 @@ fn render_114_svg(
             }
             let _ = writeln!(
                 svg,
-                r##"  <path d="{path}" fill="none" stroke="{color}" stroke-width="{width}" stroke-opacity="0.85"/>"##
+                r#"  <path d="{path}" fill="none" stroke="{color}" stroke-width="{width}" stroke-opacity="0.85"/>"#
             );
         }
     }
@@ -1104,7 +1105,7 @@ fn render_114_svg(
         let s_b = &surfaces[pair + 3];
         let mut pts_sh = Vec::new();
         for j in (0..=20).rev() {
-            let t = (j as f64) / 20.0;
+            let t = f64::from(j) / 20.0;
             let a = if t >= 1.0 {
                 Approach::Below
             } else {
@@ -1119,7 +1120,7 @@ fn render_114_svg(
             all_h.push(h);
         }
         for j in 1..=20 {
-            let t = (j as f64) / 20.0;
+            let t = f64::from(j) / 20.0;
             let a = if t >= 1.0 {
                 Approach::Below
             } else {
@@ -1172,7 +1173,7 @@ fn render_114_svg(
         let col = colors[idx];
         let _ = writeln!(
             svg,
-            r##"  <path d="{d_str}" fill="none" stroke="{col}" stroke-width="2.2"/>"##
+            r#"  <path d="{d_str}" fill="none" stroke="{col}" stroke-width="2.2"/>"#
         );
         let ly = 458 + idx * 17;
         let _ = writeln!(
@@ -1560,6 +1561,12 @@ fn review_5_refuses_gap_over_body_tolerance_with_locus() {
 /// Computes exact depth of each sample point below the 3D convex hull of `pts` using exact
 /// incremental 3D convex hull facets, returning `(max_depth, hollow_frac)`.
 fn measure_convex_hull_depth(pts: &[Point3]) -> (f64, f64) {
+    #[derive(Clone, Copy)]
+    struct Facet {
+        v: [usize; 3],
+        n: Vec3, // outward unit normal
+        d: f64,  // n . v0
+    }
     let n = pts.len();
     if n < 4 {
         return (0.0, 0.0);
@@ -1602,12 +1609,6 @@ fn measure_convex_hull_depth(pts: &[Point3]) -> (f64, f64) {
         })
         .unwrap();
 
-    #[derive(Clone, Copy)]
-    struct Facet {
-        v: [usize; 3],
-        n: Vec3, // outward unit normal
-        d: f64,  // n . v0
-    }
     let make_facet = |a: usize, b: usize, c: usize, inside: Vec3| -> Option<Facet> {
         let mut nrm = (rel[b] - rel[a])
             .cross(rel[c] - rel[a])
@@ -1632,11 +1633,10 @@ fn measure_convex_hull_depth(pts: &[Point3]) -> (f64, f64) {
         .collect();
 
     let eps = 1.0e-11;
-    for p_idx in 0..n {
+    for (p_idx, &p) in rel.iter().enumerate() {
         if p_idx == i0 || p_idx == i1 || p_idx == i2 || p_idx == i3 {
             continue;
         }
-        let p = rel[p_idx];
         let mut visible = Vec::new();
         for (fi, f) in facets.iter().enumerate() {
             if f.n.dot(p) - f.d > eps {
@@ -1710,9 +1710,9 @@ fn inspect_sheet_bulge(surfaces: &[NurbsSurface<3>]) -> (f64, f64, f64, f64) {
     let mut min_k = f64::INFINITY;
     for surf in surfaces {
         for iu in 0..25 {
-            let u = (iu as f64) / 24.0;
+            let u = f64::from(iu) / 24.0;
             for iv in 0..25 {
-                let v = (iv as f64) / 24.0;
+                let v = f64::from(iv) / 24.0;
                 let j = surf.jet::<2>([u, v], [Approach::Above; 2]).unwrap();
                 pts.push(Point3::from_array(j.point()));
                 if iu > 0 && iu < 24 && iv > 0 && iv < 24 {
@@ -1763,21 +1763,21 @@ fn measure_xy_diagonal_cut(
     let mut segs_z_x: Vec<(f64, f64, f64, f64)> = Vec::new();
     for surf in surfaces {
         let mut grid = vec![vec![Point3::ORIGIN; n_grid + 1]; n_grid + 1];
-        for iu in 0..=n_grid {
+        for (iu, row) in grid.iter_mut().enumerate() {
             let u = (iu as f64) / (n_grid as f64);
             let au = if iu == n_grid {
                 Approach::Below
             } else {
                 Approach::Above
             };
-            for iv in 0..=n_grid {
+            for (iv, slot) in row.iter_mut().enumerate() {
                 let v = (iv as f64) / (n_grid as f64);
                 let av = if iv == n_grid {
                     Approach::Below
                 } else {
                     Approach::Above
                 };
-                grid[iu][iv] = Point3::from_array(surf.point([u, v], [au, av]).unwrap());
+                *slot = Point3::from_array(surf.point([u, v], [au, av]).unwrap());
             }
         }
         for iu in 0..n_grid {
@@ -3219,15 +3219,14 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
     );
     // Dense independent measurement along all 4 sides (both halves).
     let mut max_tor_ang = 0.0_f64;
-    for k in 0..4 {
+    for surf in &torus_sheet.surfaces {
         for s_idx in 1..=19 {
-            let t = (s_idx as f64) / 20.0;
+            let t = f64::from(s_idx) / 20.0;
             let p_r = Point3::from_array(
-                torus_sheet.surfaces[k]
-                    .point([1.0, t], [Approach::Below, Approach::Above])
+                surf.point([1.0, t], [Approach::Below, Approach::Above])
                     .unwrap(),
             );
-            let n_s = nurbs_unit_normal(&torus_sheet.surfaces[k], 1.0, t);
+            let n_s = nurbs_unit_normal(surf, 1.0, t);
             let inv = torus_surf
                 .invert(p_r, None, None, &mut b_tor, &stop)
                 .unwrap();
@@ -3255,9 +3254,9 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
     let k3 = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
     let mut ctrl = Vec::with_capacity(16);
     for i in 0..4 {
-        let x = -2.0 + (4.0 * (i as f64)) / 3.0;
+        let x = -2.0 + (4.0 * f64::from(i)) / 3.0;
         for j in 0..4 {
-            let y = -2.0 + (4.0 * (j as f64)) / 3.0;
+            let y = -2.0 + (4.0 * f64::from(j)) / 3.0;
             let z = 0.05 * (x * x + y * y);
             ctrl.push([x, y, z]);
         }
@@ -3315,15 +3314,14 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
         "Doubly-curved NURBS continuous outer G^1 cert failed: {dome_outer:?}"
     );
     let mut max_dome_ang = 0.0_f64;
-    for k in 0..4 {
+    for surf in &dome_sheet.surfaces {
         for s_idx in 1..=19 {
-            let t = (s_idx as f64) / 20.0;
+            let t = f64::from(s_idx) / 20.0;
             let p_r = Point3::from_array(
-                dome_sheet.surfaces[k]
-                    .point([1.0, t], [Approach::Below, Approach::Above])
+                surf.point([1.0, t], [Approach::Below, Approach::Above])
                     .unwrap(),
             );
-            let n_s = nurbs_unit_normal(&dome_sheet.surfaces[k], 1.0, t);
+            let n_s = nurbs_unit_normal(surf, 1.0, t);
             let inv = dome_surf
                 .invert(p_r, Some(Point2::new(0.5, 0.5)), None, &mut b_dome, &stop)
                 .unwrap();
@@ -3347,6 +3345,8 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
     );
 }
 
+type WallRadiiCase = (f64, &'static [(f64, f64, f64)]);
+
 /// Review #3 Item #1: All 11 hollow-wall (`bite`) corners — a block with a quarter-cylinder
 /// cutout of radius `R in {20, 25, 6, 3}`, height `20` — where the flat side, concave cylinder
 /// wall, and top meet. Because the concave wall bends against the corner's convex edges, no
@@ -3364,7 +3364,7 @@ fn review3_1_all_11_hollow_bite_corners() {
     };
     let (s45, c45) = fmath::sin_cos(45.0_f64.to_radians());
 
-    let cases: &[(f64, &[(f64, f64, f64)])] = &[
+    let cases: &[WallRadiiCase] = &[
         (
             20.0,
             &[
@@ -3453,7 +3453,7 @@ fn review3_2_all_15_convex_disc_corners() {
     };
     let (s45, c45) = fmath::sin_cos(45.0_f64.to_radians());
 
-    let cases: &[(f64, &[(f64, f64, f64)])] = &[
+    let cases: &[WallRadiiCase] = &[
         (
             20.0,
             &[
