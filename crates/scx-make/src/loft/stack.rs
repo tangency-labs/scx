@@ -33,7 +33,8 @@
 //!
 //! **With held ends** ([`remade_held`]). A wall spaced by its curves with square or drafted ends is not
 //! read here first: it is made again only where [`super::crossing`] or [`super::slab`] shows it to run through
-//! itself or back through an end section, and then once, its ends as they are held.
+//! itself or back through an end section, and then once, its ends as they are held. It is taken only where it is proved
+//! to rise all the way ([`rises`]); that its contours are clear of themselves is read as above.
 //!
 //! **Paid.** Every loop of the reading and of the making again is paid from the caller's balance and
 //! polls the stop, a unit for [`A_UNIT`] visits. A wall of more than [`MOST_POINTS`] is not read, which
@@ -58,7 +59,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use super::crossing::spend;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::scale::{Scale, scale};
-use super::slices::apart;
+use super::slices::{apart, rises};
 
 /// How finely a wall is read.
 #[derive(Debug, Clone, Copy)]
@@ -1044,9 +1045,10 @@ pub(super) fn remade(
     Err(LoftError::Refused(LoftRefusal::NoSoundWall { place, seen }))
 }
 
-/// [`remade`]'s first wall for ends `held`, and what it owes. `None` where it is seen wrong too, cannot
-/// be made or was not read: a held end that goes farther than some three times the gap beside it runs
-/// past the next section and back.
+/// [`remade`]'s first wall for ends `held`, and what it owes. `None` where it cannot be made, is not
+/// proved to rise from the first section to the last ([`rises`]), is seen wrong too or was not read: a held
+/// end that goes farther than some three times the gap beside it runs past the next section and back,
+/// and no free end does.
 ///
 /// # Errors
 ///
@@ -1061,13 +1063,16 @@ pub(super) fn remade_held(
     let Ok(made) = cubics(wires, stack, 1.0, held) else {
         return Ok(None);
     };
-    if !matches!(read(&made.surface, stack, meter)?, Reading::Clear) {
+    let up = stack.unit * stack.last.signum();
+    if !rises(&made.surface, up, meter)?
+        || !matches!(read(&made.surface, stack, meter)?, Reading::Clear)
+    {
         meter.settle()?;
         return Ok(None);
     }
     meter.step(A_POINT * made.surface.points().points().len())?;
     meter.settle()?;
-    let level = apart(&made.surface, stack.unit * stack.last.signum());
+    let level = apart(&made.surface, up);
     Ok(Some((made, (!level).then_some(Owed::HeightSlices))))
 }
 

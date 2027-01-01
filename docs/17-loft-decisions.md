@@ -186,9 +186,10 @@ and is refused.
 
 **Square and drafted ends of order 1.** Where such a wall, spaced by its curves, runs through itself or back through
 an end section, no solid has it, and it is made again as a wall between free ends is: cubics from section to section at
-the planes' heights, the ends held as asked. Solidcore refuses these. Where the new wall is wrong too, the loft is
-refused for what the first one was. That is so wherever a held end goes some three times as far as the gap to the next
-section: it runs past that section and back. In mm³, by hand:
+the planes' heights, the ends held as asked. Solidcore refuses these. The new wall is taken only where it is proved to
+rise from the first section to the last, as one between free ends always does; otherwise the loft is refused for what
+the first wall was. A held end that goes more than some three to four times as far as the gap to the next section runs
+past that section and back, and a body that overshoots so isn't what was asked for. In mm³, by hand:
 
 | Circles | Ends | Made again |
 |---|---|---|
@@ -196,9 +197,16 @@ section: it runs past that section and back. In mm³, by hand:
 | 10, 14, 20 at 0, 36, 40 | both square | 18,443.602 |
 | 20, 12, 20 at 0, 10, 40 | first one square, weight 2.5 | 32,009.181 |
 | 20, 6, 18 at 0, 1, 10 | first one square | refused, `BackThroughEnd` |
+| 20, 6, 18 at 0, 4, 40 | first one square | refused, `BackThroughEnd` (made again it would run back by 0.15) |
 
-So the volume jumps where a wall begins to run through itself. An end at an angle or with a strength, and a square one of
+Whether a wall runs through itself is read from the answer of the proofs that look for it, those that refused the loft
+before. So the volume jumps where a wall is first found to. An end at an angle or with a strength, and a square one of
 order 2 or 3, is not made again.
+
+Walls alone (`loft_uncapped`) have no end faces, so a wall that comes back through an end circle's plane may cross
+nothing, and keeps its own shape, as it was built before. For circles 20, 12, 20 at 0, 10, 40 with the first end square,
+weight 2.5, the walls alone dip 0.33 below the first circle and have 5,263.407 mm²; the solid's wall has 4,520.505 mm².
+Where the walls themselves cross, both are made again and are the same.
 
 Circles 20, 10, 20 at 0, 5, 40, in mm³. By hand, apart from any kernel, the new column is the same to every digit shown:
 
