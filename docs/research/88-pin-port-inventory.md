@@ -183096,4 +183096,5 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 **Pin.** Its ruled wall (`create_edge_edge_blend`, `create_ruled_surface`) has no test of the weights; read in the source, not run on these sheets.
 
 - sampled: none. retries: none. splits: none. slow-downs: none known; the product is charged by the square of its side's points, on sheets that were refused before.
-- Tests: `scx-offset/tests/thicken_unlike_weights.rs`, `thicken_round_patch.rs` (a spline rim), and two of `level` in `spline_rim.rs`.
+- A test held the old refusal (`a_twisted_rim_of_unequal_end_weights_is_refused`). Its sheet is the saddle of the test beside it, drawn at another speed, and is held to that one's volume now.
+- Tests: `scx-offset/tests/thicken_unlike_weights.rs`, `thicken_round_patch.rs` (a spline rim), `thicken_spline.rs` (the saddle), and two of `level` in `spline_rim.rs`.
