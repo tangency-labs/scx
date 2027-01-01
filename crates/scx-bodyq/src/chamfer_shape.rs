@@ -1329,6 +1329,7 @@ impl<'a> Work<'a, '_> {
             }
             if own.0 == Room::Narrow
                 && let Some(it) = at.and_then(|i| beside.get(i))
+                && !crossing(it, behind)
                 && let Some(fit) = self.corner(it, behind)?
                 && self.straight(face, it, behind, &fit)?
             {
