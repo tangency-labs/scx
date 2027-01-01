@@ -21,7 +21,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use crate::boundary::{Boundary, Enclosed, UvSide};
+use crate::boundary::{Boundary, Enclosed, OnBoundary, UvSide, UvWay};
 use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box};
 use crate::content::{Pay, in_blocks};
 use crate::id::ShellId;
@@ -1178,6 +1178,42 @@ impl CellSides<'_> {
     ) -> Result<Option<UvSide>, E> {
         let kept = Some(&mut self.kept);
         Boundary::of(self.rec).side_cell_by(self.rec, cell, kept, &mut charge)
+    }
+
+    /// Where all of `way`, a cubic in uv with a tube about it, lies against the face's region:
+    /// [`UvSide::Inside`] or [`UvSide::Outside`] only where no piece of the boundary, each with its own
+    /// recorded bound, is within the tube; [`UvSide::Near`] where one may be, a way that touches or
+    /// starts on the boundary always; `None` where the side cannot be told. Unlike a cell
+    /// ([`CellSides::side_of`]), a way beside a curved edge is compared with the edge along it, so the
+    /// work does not grow as the gap over the way's bend does. `charge` is told before each step of the
+    /// look what it comes to.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn side_of_way_by<E>(
+        &mut self,
+        way: &UvWay,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        let kept = Some(&mut self.kept);
+        Boundary::of(self.rec).side_way_by(self.rec, way, kept, &mut charge)
+    }
+
+    /// Whether every point `way` stands for is proved as near the face's boundary as `within` asks: it
+    /// runs along one boundary curve, or from one to the next. `false` where that is not shown. `charge`
+    /// is told before each step of the look what it comes to.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the look.
+    pub fn is_way_on_boundary_by<E>(
+        &self,
+        way: &UvWay,
+        within: &OnBoundary,
+        mut charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        Boundary::of(self.rec).way_on_by(self.rec, way, within, &mut charge)
     }
 
     /// [`CellSides::side_of_point`], paid for as [`CellSides::side_of_by`] is.
