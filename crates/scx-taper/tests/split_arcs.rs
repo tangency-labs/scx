@@ -25,6 +25,8 @@ use scx_surface::Surface;
 use scx_taper::{Corner, Span, Taper, TaperError, extrude};
 
 type P = [f64; 2];
+/// An outline by the number of its round's pieces.
+type Outline = fn(u32, Off) -> Vec<Segment>;
 
 /// What is out in the drawing, and by how much.
 #[derive(Debug, Clone, Copy)]
@@ -338,6 +340,98 @@ fn a_keyhole_in_pieces_is_one_anywhere() {
                 // the coordinates' own rounding at 14 000 from the origin
                 right(&body, want, e + 1e-8, &what);
             }
+        }
+    }
+}
+
+/// Up to the resolution itself the pieces are drafted as arcs of one circle, which the sides
+/// touch where they did: the body has the faces of the one drawn exactly.
+#[test]
+fn pieces_out_by_up_to_the_resolution_are_one_round() {
+    let exact = Off::Centre([0.0; 2]);
+    let shapes: [(Outline, f64, f64, f64); 2] = [
+        (keyhole, 4.0, 30.0, volume(4.0, 2.25, keyhole_section)),
+        (posts, 3.0, -30.0, volume(3.0, 1.0, posts_section)),
+    ];
+    for (drawn, height, degrees, want) in shapes {
+        for pieces in [2, 3] {
+            let whole = raised(drawn(pieces, exact), height, degrees, Proofs::Prove).unwrap();
+            for e in [5.1e-6, 7e-6, 8.4e-6, 9.9e-6] {
+                for off in ways(e) {
+                    let what = format!("{degrees} degrees, {pieces} pieces, {off:?}");
+                    let outline = drawn(pieces, off);
+                    // an arc whose own ends are that far from one circle is no arc
+                    if Region::new(
+                        outline.clone(),
+                        Vec::new(),
+                        Document::default().resolution(),
+                    )
+                    .is_err()
+                    {
+                        assert!(matches!(off, Off::Centre(_) | Off::First(_)), "{what}");
+                        continue;
+                    }
+                    let body = raised(outline, height, degrees, Proofs::Prove)
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(body.faces().len(), whole.faces().len(), "{what}");
+                    right(&body, want, e, &what);
+                }
+            }
+        }
+    }
+}
+
+/// A plate 20 x 15 with a slot 0.8 wide from x = 1.6 to 2.4, open at the top, that ends in a half
+/// circle about (2, 6).
+fn slotted(n: u32, off: Off) -> Vec<Segment> {
+    let (round, [s, e]) = arc([2.0, 6.0], 0.4, [0.0, -PI], n, off);
+    let mut out = Vec::new();
+    chain(
+        &mut out,
+        &[[0.0, 0.0], [20.0, 0.0], [20.0, 15.0], [2.4, 15.0], s],
+    );
+    out.extend(round);
+    chain(&mut out, &[e, [1.6, 15.0], [0.0, 15.0], [0.0, 0.0]]);
+    out
+}
+
+/// The slotted plate's section with its walls moved in by `d`, the slot and its round cut at the
+/// plate's left side.
+fn slotted_section(d: f64) -> f64 {
+    let r = 0.4 + d;
+    let left = (d - 2.0).max(-r);
+    (20.0 - 2.0 * d) * (15.0 - 2.0 * d) - (r - left) * (9.0 - d) - (cap(r, r) - cap(r, left))
+}
+
+/// At a small draft the walls of arcs a few millionths off one circle cross far along them
+/// (#4693): the volume was right and the full check found faces that cross.
+#[test]
+fn a_thin_slot_in_halves_is_sound_at_any_draft() {
+    for (degrees, height, off) in [
+        (1.0, 132.305499, Off::Start([3e-6, 0.0])),
+        (1.0, 132.305499, Off::Start([4.9e-6, 0.0])),
+        (1.0, 132.305499, Off::Centre([0.0, 6e-6])),
+        (5.0, 26.396575, Off::Centre([0.0, 8e-6])),
+        // the side goes on along the round and comes to where its two halves meet (#4462)
+        (30.0, 4.0, Off::Joint([0.0, -8.3886e-6])),
+        (30.0, 4.0, Off::Joint([0.0, 8.3886e-6])),
+    ] {
+        // the round's wall reaches the side where the walls have moved 0.8
+        let t = fmath::tan(f64::to_radians(degrees));
+        let at = 0.8 / t;
+        let want = integral(0.0, at, |h| slotted_section(h * t))
+            + integral(at, height, |h| slotted_section(h * t));
+        let what = format!("{degrees} degrees, {off:?}");
+        let here = slotted(2, off);
+        let far = placed(&here, 37.0, [10_000.0, -10_000.0]);
+        for (outline, proofs) in [
+            (here.clone(), Proofs::Prove),
+            (here, Proofs::Sample),
+            (far, Proofs::Prove),
+        ] {
+            let body =
+                raised(outline, height, degrees, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+            right(&body, want, 1e-5, &what);
         }
     }
 }

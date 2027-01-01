@@ -302,6 +302,21 @@ fn drafted(
     // A drafted profile reads a cubic within the zone of its chord as that line, as the pin's
     // taper does (`prism::read`, #23378, #23598).
     let read = region.lines_within(floor.mm());
+    // Arcs within the resolution of one circle are drafted as arcs of it: one cone in pieces.
+    let mut budget = cx.budget();
+    let read = read.arcs_within(floor.mm(), &mut budget, cx.stop);
+    let read = match read {
+        Ok(read) => read,
+        Err(RegionBooleanError::Stopped) => return Err(Stopped.into()),
+        Err(why) => {
+            cx.scratch.note_charged(budget.used());
+            return Err(TaperError::Unsupported(TaperUnsupported::Past {
+                at: Length::ZERO,
+                point: frame.origin(),
+                why: PastError::Arrangement(why),
+            }));
+        }
+    };
     let region = &read;
     // PF10945: its walls in the planes of both ends, as the straight extrusion asks
     scx_make::stands_at(core::slice::from_ref(region), frame, [start, end], cx)
@@ -312,6 +327,7 @@ fn drafted(
         .chain(region.holes())
         .any(|l| l.segments().iter().any(Segment::is_general))
     {
+        cx.scratch.note_charged(budget.used());
         let mark = cx.scratch.owed_mark();
         let mut b = Build::new(doc, place, draft.slope(), apart, tol)?;
         let faces =
@@ -324,7 +340,6 @@ fn drafted(
         let _ = scx_brep::op::record_owed(&mut body, cx.scratch, mark);
         return Ok(Made { body, faces });
     }
-    let mut budget = cx.budget();
     let stages = plan(
         region,
         draft,

@@ -1335,7 +1335,8 @@ fn offset_d_area(o: f64, d: f64) -> f64 {
 /// three planes, two caps), the full check clean, the volume within 1e-11 of the section's
 /// integral, and the seam up the corner (a parabola, or its chord where the parabola is too
 /// narrow to hold: an offset below about 2e-5) through the corner at the base and on both
-/// walls to 1e-9. At 1e-3 the volume is below the tangent `D`'s by about `30 o^2 h / 40` =
+/// walls to 1e-9. An offset below the resolution is read as the tangent `D`, so its seam goes up
+/// from the tangent point. At 1e-3 the volume is below the tangent `D`'s by about `30 o^2 h / 40` =
 /// 7.5e-6 (the sliver the line cuts off, to 10%), which the tolerance resolves.
 #[test]
 fn a_line_leaving_a_circle_off_its_tangent_point_drafts_at_any_offset() {
@@ -1360,6 +1361,7 @@ fn a_line_leaving_a_circle_off_its_tangent_point_drafts_at_any_offset() {
             );
         }
         // the seam from the corner: on the line's plane and on the cone
+        let at = if o < 1e-5 { p(0.0, -10.0) } else { at };
         let base = Point3::new(at.x, at.y, 0.0);
         let (u, v) = (30.0 - at.x, -10.0 - at.y);
         let len = fmath::hypot(u, v);
