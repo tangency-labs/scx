@@ -50,13 +50,16 @@ pub enum OneSided {
     /// The joints are taken best first: the smallest distance, then the greatest length, then
     /// the place of the middle by x, y and z, then of the ends. Each is compared in whole steps
     /// of the resolution, so the sheets' order, their ids and which way each faces do not
-    /// matter, except between two pieces of equal reach whose middles lie in one place. Where distance and length are equal the place decides, and that follows the
-    /// frame: the same sheets turned in space can leave another joint open. So can a value that
-    /// lies close to the edge of a step.
+    /// matter, except between two pieces of equal reach whose middles lie in one place. Where
+    /// distance and length are equal the place decides, and that follows the frame: the same
+    /// sheets turned in space can leave another joint open. So can a value that lies close to the
+    /// edge of a step.
     ///
     /// The open joint's ends stay apart too, unless other joints bring them together. An edge
     /// of three or more sheets has no say, nor has a sheet that came in one-sided: its own edges
-    /// stay as they are.
+    /// stay as they are. Where a third sheet runs along only part of the joint, the three are
+    /// joined there and the rest stays open. The ring is then closed through that edge, as where
+    /// the third sheet runs along the whole joint, and that is meant.
     ///
     /// So the result has two corners in one place at each end of that joint. The full check
     /// says so (`VerticesWithinCoincidence`), and a Boolean refuses the body for it. Stitched

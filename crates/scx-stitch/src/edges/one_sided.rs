@@ -13,7 +13,9 @@
 //!   Where distance and length are equal the place decides, which follows the frame: a body that
 //!   is turned can leave another joint open, as can a value near the edge of a step.
 //! - **Who has a say.** An edge of three or more sheets, a solid's face and a set of faces that
-//!   came in one-sided say nothing about how faces are turned.
+//!   came in one-sided say nothing about how faces are turned. Where a third sheet's edge runs along
+//!   part of a joint left open, the three are one edge there and only the rest stays open: the ring is
+//!   then closed through the edge of three.
 //! - **The ends.** Nothing is joined in the pass that finds such a joint. The stitch is made
 //!   again, with the joint's ends one vertex only where edges that do join bring them together,
 //!   and with no cut made for the joint alone ([`Apart`]). So the sheets do not hang together at
@@ -25,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_base::union_find::Sets;
 use scx_brep::{Brep, EdgeId, VertexId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
@@ -38,8 +41,9 @@ use crate::stitch::{Build, Index};
 /// What a stitch made again keeps apart.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Apart {
-    /// The pairs of sheet edges that stay open, each edge with its sheet, the lesser first.
-    pub(crate) edges: BTreeSet<[(usize, EdgeId); 2]>,
+    /// The pairs of sheet edges that stay open, each edge with its sheet, the lesser first, and the
+    /// parts of the two that do: beside an edge of three sheets on the rest of them they join there.
+    edges: BTreeMap<[(usize, EdgeId); 2], Vec<[Extent1d; 2]>>,
     /// The items at the ends of those edges.
     at: BTreeMap<usize, Corner>,
     /// The sheet edges not cut at an item.
@@ -62,12 +66,30 @@ impl Apart {
 
     /// Adds what a pass made with this found besides.
     pub(crate) fn add(&mut self, more: Self) {
-        self.edges.extend(more.edges);
+        for (pair, parts) in more.edges {
+            self.edges.entry(pair).or_default().extend(parts);
+        }
         self.uncut.extend(more.uncut);
         for (k, new) in more.at {
             let corner = self.at.entry(k).or_insert(new);
             corner.vertex = new.vertex;
         }
+    }
+
+    /// Whether the whole sheet edges `a` and `b` stay open beside each other.
+    pub(super) fn keeps_open(&self, a: (usize, EdgeId), b: (usize, EdgeId)) -> bool {
+        self.edges.contains_key(&[a.min(b), a.max(b)])
+    }
+
+    /// Whether the parts `a` and `b` of two sheet edges stay open beside each other.
+    pub(super) fn parts_open(
+        &self,
+        a: ((usize, EdgeId), Extent1d),
+        b: ((usize, EdgeId), Extent1d),
+    ) -> bool {
+        let [a, b] = if b.0 < a.0 { [b, a] } else { [a, b] };
+        let open = self.edges.get(&[a.0, b.0]);
+        open.is_some_and(|all| all.iter().any(|&[x, y]| share(a.1, x) && share(b.1, y)))
     }
 
     /// Whether items `i` and `j`, within coincidence of each other, are one vertex.
@@ -166,6 +188,16 @@ impl Apart {
         }
         out
     }
+}
+
+/// A piece of a sheet's edge: its edge in the draft, its middle and where it is on the sheet's.
+type Part = (EdgeId, Point3, Extent1d);
+
+/// Whether the parts `a` and `b` of one edge, each from cut to cut, are the same or one in the other:
+/// two that only end at one cut are not, whatever its parameter was read as.
+fn share(a: Extent1d, b: Extent1d) -> bool {
+    let within = |t: f64, e: Extent1d| e.min() <= t && t <= e.max();
+    within(a.mid(), b) || within(b.mid(), a)
 }
 
 /// The parts of a step a distance is read to.
@@ -381,9 +413,10 @@ impl Build<'_> {
         let mut met: BTreeMap<VertexId, Sets<End>> = BTreeMap::new();
         for &(i, j) in open {
             let pair = [piece(edges, pieces, i)?, piece(edges, pieces, j)?];
-            let mut names = pair.map(|(e, _)| (e.sheet, e.id));
-            names.sort_unstable();
-            out.edges.insert(names);
+            let mut parts = pair.map(|(e, p)| ((e.sheet, e.id), p.interval));
+            parts.sort_unstable_by_key(|p| p.0);
+            let open = out.edges.entry(parts.map(|p| p.0)).or_default();
+            open.push(parts.map(|p| p.1));
             for v in pair[0].1.ends {
                 let here = met.entry(v).or_default();
                 for &k in items.get(&v).into_iter().flatten() {
@@ -425,34 +458,41 @@ impl Build<'_> {
     }
 
     /// Each pair kept apart as the report names it: of edges cut for other joints, the two pieces
-    /// beside each other, by their middles.
+    /// of the parts left open that are beside each other, by their middles.
     pub(super) fn left_open(&self, edges: &[SheetEdge<'_>], pieces: &[Piece]) -> Vec<Left> {
         if self.apart.edges.is_empty() {
             return Vec::new();
         }
-        let mut of: BTreeMap<(usize, EdgeId), Vec<(EdgeId, Point3)>> = BTreeMap::new();
+        let mut of: BTreeMap<(usize, EdgeId), Vec<Part>> = BTreeMap::new();
         for p in pieces {
             if let Some(e) = edges.get(p.edge) {
                 let middle = e.curve.point(p.interval.mid());
-                of.entry((e.sheet, e.id)).or_default().push((p.at, middle));
+                of.entry((e.sheet, e.id))
+                    .or_default()
+                    .push((p.at, middle, p.interval));
             }
         }
-        let parts = |name| of.get(name).map_or(&[][..], Vec::as_slice);
-        let mut out = Vec::new();
-        for [a, b] in &self.apart.edges {
-            let pairs = parts(a)
-                .iter()
-                .flat_map(|x| parts(b).iter().map(move |y| (x, y)));
-            let nearest = pairs.min_by(|(x, y), (z, w)| {
-                let (here, there) = (x.1.distance(y.1), z.1.distance(w.1));
-                here.total_cmp(&there).then((x.0, y.0).cmp(&(z.0, w.0)))
-            });
-            out.extend(nearest.map(|(x, y)| Left::OneSided {
-                edge: x.0.min(y.0),
-                with: x.0.max(y.0),
-            }));
+        let pieces = |name| of.get(name).map_or(&[][..], Vec::as_slice);
+        // Two parts left open can be one piece now, where the cut between them was for the joint.
+        let mut out: BTreeSet<[EdgeId; 2]> = BTreeSet::new();
+        for ([a, b], parts) in &self.apart.edges {
+            for &[on_a, on_b] in parts {
+                let pairs = pieces(a)
+                    .iter()
+                    .filter(|x| share(x.2, on_a))
+                    .flat_map(|x| pieces(b).iter().map(move |y| (x, y)))
+                    .filter(|(_, y)| share(y.2, on_b));
+                let nearest = pairs.min_by(|(x, y), (z, w)| {
+                    let (here, there) = (x.1.distance(y.1), z.1.distance(w.1));
+                    here.total_cmp(&there).then((x.0, y.0).cmp(&(z.0, w.0)))
+                });
+                out.extend(nearest.map(|(x, y)| [x.0.min(y.0), x.0.max(y.0)]));
+            }
         }
-        out
+        let named = out.into_iter();
+        named
+            .map(|[edge, with]| Left::OneSided { edge, with })
+            .collect()
     }
 
     /// How `e` comes to the draft's vertex `v`, which a piece of it ends at.

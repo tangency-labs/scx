@@ -367,6 +367,61 @@ fn an_edge_of_three_sheets_has_no_say() {
     assert_eq!((s.report.left.len(), s.report.joined.len()), (0, 10));
 }
 
+/// A rib on part of the joint that stays open: the three sheets are one edge along it, as with
+/// [`OneSided::Sew`], and each free part of the joint stays open beside it.
+#[test]
+fn a_rib_on_part_of_the_open_joint_is_joined() {
+    for (from, to, free) in [(0.0, 0.5, 1), (0.5, 1.0, 1), (0.25, 0.75, 2)] {
+        // The joint at rung 3 is the shortest.
+        let ring = rungs(10, 1.0, |k| if k == 3 { 3.0 } else { 4.0 });
+        let on = |t: f64| ring[3][0] + (ring[3][1] - ring[3][0]) * t;
+        let foot = [on(from), on(to)];
+        let rib = patch(foot, foot.map(|p| p + Vec3::new(1.0, 2.0, 3.0)));
+        for first in [false, true] {
+            let mut all = sheets(&ring);
+            all.insert(if first { 0 } else { all.len() }, rib.clone());
+            let what = format!("{from} to {to}, rib first: {first}");
+            let of_three = |s: &Stitched| {
+                let b = &s.done.body;
+                let on_it: Vec<Point3> = b
+                    .edges()
+                    .filter(|e| e.fins().len() == 3)
+                    .map(|e| at(b, e.id()))
+                    .collect();
+                one(&on_it)
+            };
+            let sewn = run(&all, Want::Sheets.one_sided(OneSided::Sew)).unwrap();
+            assert!(of_three(&sewn).distance(middle(foot)) < 1e-9, "{what}");
+
+            let s = run(&all, OPEN).unwrap();
+            assert!(of_three(&s).distance(middle(foot)) < 1e-9, "{what}");
+            assert_eq!(s.report.left.len(), free, "{what}: {:?}", s.report.left);
+            assert!(
+                s.report
+                    .left
+                    .iter()
+                    .all(|l| matches!(l, Left::OneSided { .. }))
+            );
+            let mut left = left_at(&s);
+            left.sort_by(|p, q| p.distance(on(0.0)).total_cmp(&q.distance(on(0.0))));
+            let parts = [(0.0, from), (to, 1.0)];
+            let want = parts.into_iter().filter(|(a, b)| a < b);
+            for (got, (a, b)) in left.iter().zip(want) {
+                assert!(
+                    got.distance(middle([on(a), on(b)])) < 1e-9,
+                    "{what}: {left:?}"
+                );
+            }
+
+            let again = with_cx(|cx| stitch(&[&s.done.body], OPEN, cx)).unwrap();
+            assert_eq!(again.report.left.len(), free, "{what}");
+            let count =
+                |s: &Stitched| (s.done.body.edges().count(), s.done.body.vertices().count());
+            assert_eq!(count(&again), count(&s), "{what}");
+        }
+    }
+}
+
 /// Along given seams, and for one body's loose pieces, the same joint stays open.
 #[test]
 fn every_way_to_stitch_takes_the_option() {

@@ -149,7 +149,7 @@ pub(crate) fn set_joined(met: &mut [Met], joins: &[bool]) {
 pub(crate) fn keep_open(met: &mut [Met], apart: &Apart) {
     for m in met {
         let [a, b] = m.seam.keys();
-        m.joins &= !apart.edges.contains(&[a.min(b), a.max(b)]);
+        m.joins &= !apart.keeps_open(a, b);
     }
 }
 
@@ -1858,13 +1858,13 @@ impl<'a> Build<'a> {
 
     /// Whether the edges of pieces `i` and `j` stay open beside each other ([`one_sided`]).
     fn stays_open(&self, edges: &[SheetEdge<'_>], pieces: &[Piece], i: usize, j: usize) -> bool {
-        let name = |k: usize| {
-            let e = edges.get(pieces.get(k)?.edge)?;
-            Some((e.sheet, e.id))
+        let part = |k: usize| {
+            let p = pieces.get(k)?;
+            let e = edges.get(p.edge)?;
+            Some(((e.sheet, e.id), p.interval))
         };
         !self.apart.is_empty()
-            && matches!((name(i), name(j)), (Some(a), Some(b))
-                if self.apart.edges.contains(&[a.min(b), a.max(b)]))
+            && matches!((part(i), part(j)), (Some(a), Some(b)) if self.apart.parts_open(a, b))
     }
 
     /// The groups of three or more pieces that become one edge (row PF6623): every pair of the
