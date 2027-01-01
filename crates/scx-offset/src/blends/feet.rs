@@ -62,7 +62,7 @@ pub(super) fn rims<'b>(
     Ok(out)
 }
 
-/// The faces across the edges of `f`, each once: a unit an edge.
+/// The faces across the edges of `f`, each once: a unit an edge and one for each face that meets there.
 ///
 /// # Errors
 ///
@@ -75,7 +75,12 @@ pub(super) fn beside(
     let mut out = BTreeSet::new();
     for u in body.face(f).into_iter().flat_map(Face::uses) {
         pay((&mut *budget, stop))?;
-        out.extend(u.edge().fins().map(|n| n.face).filter(|&g| g != f));
+        for n in u.edge().fins() {
+            pay((&mut *budget, stop))?;
+            if n.face != f {
+                out.insert(n.face);
+            }
+        }
     }
     Ok(out)
 }

@@ -343,6 +343,45 @@ pub(crate) fn charged_breaks(
     Ok(hull_breaks(curve, a, b))
 }
 
+/// Where the end tangents of a conic's piece over `[x, y]` meet, and the weight of that point beside
+/// ends of weight one: the cosine (a hyperbola's `cosh`) of half the piece, one for a parabola.
+/// `None` for a weight not above zero, and for any other kind.
+fn conic_corner(curve: &Curve, x: Ivl, y: Ivl) -> Option<(Point3<Ivl>, Ivl)> {
+    let half = Ivl::from(0.5);
+    let m = (x + y) * half;
+    let h = (y - x) * half;
+    let over = |centre: Point3, w: Ivl| {
+        if !above(w.lo, 0.0) {
+            return None;
+        }
+        let pm = curve.point_over(m);
+        let o = centre;
+        let f = |p: Ivl, c: f64| Ivl::from(c) + (p - Ivl::from(c)) / w;
+        Some((Point3::new(f(pm.x, o.x), f(pm.y, o.y), f(pm.z, o.z)), w))
+    };
+    match curve {
+        Curve::Circle(c) => over(c.frame().origin(), h.sin_cos().1),
+        Curve::Ellipse(c) => over(c.frame().origin(), h.sin_cos().1),
+        Curve::Hyperbola(c) => over(c.frame().origin(), h.sinh_cosh().1),
+        Curve::Parabola(_) => {
+            let (pa, pb, pm) = (
+                curve.point_over(x),
+                curve.point_over(y),
+                curve.point_over(m),
+            );
+            let two = Ivl::from(2.0);
+            let f = |m: Ivl, a: Ivl, b: Ivl| two * m - (a + b) * half;
+            let p = Point3::new(
+                f(pm.x, pa.x, pb.x),
+                f(pm.y, pa.y, pb.y),
+                f(pm.z, pa.z, pb.z),
+            );
+            Some((p, Ivl::from(1.0)))
+        }
+        Curve::Line(_) | Curve::Nurbs(_) => None,
+    }
+}
+
 /// Append the middles of the control boxes of one piece inside a break, and
 /// return the largest rounding along any coordinate. Keep a single list even
 /// across breaks, with both copies of each shared end.
@@ -359,37 +398,8 @@ fn append_piece(out: &mut Vec<Point3>, curve: &Curve, x: f64, y: f64) -> Option<
         push(curve.point_over(xi))?;
         return Some(e);
     }
-    let half = Ivl::from(0.5);
-    let m = (xi + yi) * half;
-    let h = (yi - xi) * half;
-    let over = |centre: Point3, w: Ivl| -> Option<Point3<Ivl>> {
-        if !above(w.lo, 0.0) {
-            return None;
-        }
-        let pm = curve.point_over(m);
-        let o = centre;
-        let f = |p: Ivl, c: f64| Ivl::from(c) + (p - Ivl::from(c)) / w;
-        Some(Point3::new(f(pm.x, o.x), f(pm.y, o.y), f(pm.z, o.z)))
-    };
     let middle = match curve {
         Curve::Line(_) => None,
-        Curve::Circle(c) => Some(over(c.frame().origin(), h.sin_cos().1)?),
-        Curve::Ellipse(c) => Some(over(c.frame().origin(), h.sin_cos().1)?),
-        Curve::Hyperbola(c) => Some(over(c.frame().origin(), h.sinh_cosh().1)?),
-        Curve::Parabola(_) => {
-            let (pa, pb, pm) = (
-                curve.point_over(xi),
-                curve.point_over(yi),
-                curve.point_over(m),
-            );
-            let two = Ivl::from(2.0);
-            let f = |m: Ivl, a: Ivl, b: Ivl| two * m - (a + b) * half;
-            Some(Point3::new(
-                f(pm.x, pa.x, pb.x),
-                f(pm.y, pa.y, pb.y),
-                f(pm.z, pa.z, pb.z),
-            ))
-        }
         Curve::Nurbs(n) => {
             let s = n.knot_vector().span(x, Approach::Above).ok()?;
             let pts = controls(n, s, x, y, None)?;
@@ -402,6 +412,7 @@ fn append_piece(out: &mut Vec<Point3>, curve: &Curve, x: f64, y: f64) -> Option<
             }
             return Some(e);
         }
+        _ => Some(conic_corner(curve, xi, yi)?.0),
     };
     push(curve.point_over(xi))?;
     if let Some(p) = middle {
@@ -1827,6 +1838,50 @@ impl Curve {
     #[must_use]
     pub fn hull_points(&self, a: f64, b: f64) -> Option<(Vec<Point3>, f64)> {
         hull_points(self, a, b)
+    }
+
+    /// The control points `(w (p - about), w)` of this curve over `[a, b]`, a piece between two of its
+    /// hull breaks ([`Self::hull_breaks`]), each enclosed: a NURBS curve's Bezier points there, a
+    /// conic's ends and its tangent corner, a line's ends. The piece is their Bezier curve and can be
+    /// halved as one by de Casteljau, with no parameter of this curve read. The parameter along it need
+    /// not be this curve's.
+    ///
+    /// Costs what [`enclosure_units`](crate::enclosure_units) says, and is not charged here. `None` for
+    /// `a` not below `b`, a range past the knot span `a` starts, a piece with no hull, and a weight that may not be above zero.
+    #[must_use]
+    pub fn hull_controls(&self, a: f64, b: f64, about: Point3) -> Option<Vec<([Ivl; 3], Ivl)>> {
+        // both comparisons are false for a NaN
+        if !(a < b && a.is_finite() && b.is_finite()) {
+            return None;
+        }
+        if let Self::Nurbs(n) = self {
+            let s = n.knot_vector().span(a, Approach::Above).ok()?;
+            // the span's own points say nothing past its end
+            if n.knots().get(s + 1).is_none_or(|&end| end < b) {
+                return None;
+            }
+            let held = controls(n, s, a, b, Some(about.to_array()))?;
+            let all = held.into_iter();
+            return all
+                .map(|c| above(c.w.lo, 0.0).then_some((c.p, c.w)))
+                .collect();
+        }
+        let one = Ivl::from(1.0);
+        let (x, y) = (Ivl::from(a), Ivl::from(b));
+        let mut held = vec![(self.point_over(x), one)];
+        if !matches!(self, Self::Line(_)) {
+            held.push(conic_corner(self, x, y)?);
+        }
+        held.push((self.point_over(y), one));
+        let from = |p: Point3<Ivl>, w: Ivl| {
+            let d = [
+                p.x - Ivl::from(about.x),
+                p.y - Ivl::from(about.y),
+                p.z - Ivl::from(about.z),
+            ];
+            (d.map(|x| x * w), w)
+        };
+        Some(held.into_iter().map(|(p, w)| from(p, w)).collect())
     }
 
     /// [`Self::hull_points`] piece by piece, each given to `piece` with its rounding as it is made and

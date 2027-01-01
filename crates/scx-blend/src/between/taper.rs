@@ -22,7 +22,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin, RegionId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -46,8 +46,8 @@ use super::wall::{
 };
 use super::wall::{first_face, material, outlines_paid, rim, turned_out};
 use super::{
-    Asked, BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, Placing, one,
-    operand_origins, placed, radius, rounds_asked, shared_edges, united,
+    Asked, BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, Placing, of_the_body, one,
+    placed, radius, rounds_asked, shared_edges, united,
 };
 use super::{apart, height};
 use crate::MadeBlend;
@@ -1120,10 +1120,14 @@ pub(super) fn fill(
             pair.reverse();
         }
     }
+    let mut work = Work {
+        budget,
+        stop: cx.stop,
+    };
+    let changes = of_the_body(united.changes, &mut work)?;
     Ok(Filled {
         body: united.body,
-        // the filling's faces stand for nothing of the body
-        changes: operand_origins(united.changes, |_| vec![Origin::Free]),
+        changes,
         made: out,
         warnings: united.report.warnings,
     })

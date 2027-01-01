@@ -15,7 +15,7 @@
 //!
 //! ```text
 //! testfloat_gen -seed 1 -level 1 f64_mulAdd > cases.txt
-//! SCX_TESTFLOAT_CASES=cases.txt cargo test --release -p scx-num --test testfloat_muladd -- --ignored
+//! SCX_TESTFLOAT_CASES=cases.txt cargo test --release -p scx-fmath --test testfloat_muladd -- --ignored
 //! ```
 
 #![allow(
@@ -25,7 +25,7 @@
     clippy::panic
 )]
 
-use scx_num::eft;
+use scx_fmath::eft;
 use scx_testkit::rat::Rat;
 
 /// `(a, b, c, result)` from one line `A B C RESULT FLAGS` (hex bit patterns).

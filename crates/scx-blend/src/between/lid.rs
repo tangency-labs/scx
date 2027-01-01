@@ -104,6 +104,41 @@ impl Work<'_> {
         self.stop.check()?;
         self.budget.charge(units).map_err(BetweenError::Exhausted)
     }
+
+    /// The faces of `body` in the order of their ids. The slots of its table are paid for a block
+    /// at a time, before they are read: one a deleted face left empty is read as any other, and a
+    /// body may hold many more of them than faces.
+    pub(super) fn faces(&mut self, body: &Brep) -> Result<Vec<FaceId>, BetweenError> {
+        let mut out = Vec::new();
+        self.slots(body.face_slots(), |i| {
+            out.extend(body.face(FaceId::from_raw(i)).map(scx_brep::Face::id));
+        })?;
+        Ok(out)
+    }
+
+    /// The edges of `body`, read and paid for as [`Self::faces`] are.
+    pub(super) fn edges(&mut self, body: &Brep) -> Result<Vec<EdgeId>, BetweenError> {
+        let mut out = Vec::new();
+        self.slots(body.edge_slots(), |i| {
+            out.extend(body.edge(EdgeId::from_raw(i)).map(scx_brep::Edge::id));
+        })?;
+        Ok(out)
+    }
+
+    /// `read` for each of the slots below `end`, a block paid for before its first is read.
+    fn slots(&mut self, end: usize, mut read: impl FnMut(u32)) -> Result<(), BetweenError> {
+        /// The most slots read on one payment.
+        const BLOCK: u32 = 256;
+        let end = u32::try_from(end).unwrap_or(u32::MAX);
+        let mut from = 0;
+        while from < end {
+            let to = end.min(from.saturating_add(BLOCK));
+            self.pay(u64::from(to - from))?;
+            (from..to).for_each(&mut read);
+            from = to;
+        }
+        Ok(())
+    }
 }
 
 /// How far a search for a least value goes.
@@ -1225,6 +1260,51 @@ mod tests {
     use super::super::section::Pair;
     use super::super::strips;
     use super::*;
+
+    /// The faces and edges of a body are the same whatever slots lie empty before or after them,
+    /// each slot costs a unit, a block of them is paid for before it is read, and a stop is heard
+    /// among them.
+    #[test]
+    fn empty_slots_are_paid_for_before_they_are_read() {
+        use scx_brep::{Draft, EntityKind};
+
+        let doc = Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mm = Length::from_mm;
+        let body = block(
+            &Frame::WORLD,
+            [mm(3.0), mm(2.0), mm(1.0)],
+            &mut plain.cx(&doc),
+        );
+        let body = body.unwrap().body;
+        let holes = 65_536;
+        for first in [false, true] {
+            let mut draft = if first { Draft::new() } else { body.edit() };
+            for kind in [EntityKind::Face, EntityKind::Edge] {
+                draft.skip(kind, holes).unwrap();
+            }
+            if first {
+                draft.append(&body).unwrap();
+            }
+            let sparse = draft.finish(&doc).unwrap().0;
+            let cost = crate::touching_rims::tests::paid_and_polled(&|budget, stop| {
+                let mut work = Work { budget, stop };
+                let faces = work.faces(&sparse).map_err(|e| e.kind())?;
+                let edges = work.edges(&sparse).map_err(|e| e.kind())?;
+                assert_eq!((faces.len(), edges.len()), (6, 12));
+                Ok(())
+            });
+            assert_eq!(cost, u64::from(holes) * 2 + 18, "{first}");
+            let mut budget = Budget::new(1000);
+            let mut work = Work {
+                budget: &mut budget,
+                stop: &Stop::new(),
+            };
+            assert!(work.faces(&sparse).is_err());
+            // no more than the block that is not paid for
+            assert!(budget.used() <= 1000 + 256, "{first}: {}", budget.used());
+        }
+    }
 
     /// The resolution the tests compare heights at.
     const ZONE: f64 = 1e-5;

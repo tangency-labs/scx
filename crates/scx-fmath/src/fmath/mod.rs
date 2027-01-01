@@ -26,8 +26,7 @@
 //! and each bound's proof.
 //! `cbrt` and `hypot` have one fast root. After it, an exact search (`exact_root`) decides.
 //!
-//! Depends on nothing in the crate but [`crate::eft`], so the two can move to a crate of
-//! their own.
+//! Depends on nothing but [`crate::eft`].
 //!
 //! # Accuracy
 //!
@@ -381,7 +380,7 @@ pub fn hypot(x: f64, y: f64) -> f64 {
 }
 
 /// `(x, y) / sqrt(x^2 + y^2)` with each component correctly rounded, for finite `x` and `y`
-/// not both zero (the core of [`Vec2::normalized`](crate::vector2d::Vec2::normalized)).
+/// not both zero (the core of `scx-num`'s `Vec2::normalized`).
 #[inline]
 #[must_use]
 pub(crate) fn unit2(x: f64, y: f64) -> (f64, f64) {

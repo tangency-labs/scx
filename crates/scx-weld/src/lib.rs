@@ -69,9 +69,10 @@ mod tee;
 
 pub use bead::{Bead, BeadFaces, Joint, NoItems, bead};
 pub use beads::{
-    BeadJoint, BeadsError, CornerBuild, HoleUnder, Leaning, Weld, beads, beads_with, holes_under,
+    BeadJoint, BeadsError, CornerBuild, HoleUnder, Leaning, Weld, Welds, beads, beads_at,
+    beads_with, holes_under,
 };
-pub use corner::{CornerWhy, OutsideCorner};
+pub use corner::{CornerRead, CornerWhy, OutsideCorner, OutsideCorners};
 pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported, JointFailure};
 pub use joint_run::{Beside, JointRun, RunPart};
 pub use joints::{

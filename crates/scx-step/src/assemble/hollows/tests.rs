@@ -192,6 +192,15 @@ fn the_asking_takes_no_more_than_its_half() {
         );
         assert_eq!(budget.used(), 7 + left / 2);
         assert_eq!(budget.remaining(), left - left / 2);
+        // A solid's voids are asked of on the same terms, and none is told that was not asked.
+        let mut budget = Budget::new(left);
+        let mut own = PlainCx::new();
+        let mut cx = own.cx_stopping(&doc, &stop);
+        let lie = voids(&body, &[shell], &[shell; 3], &mut budget, &mut cx).unwrap();
+        assert_eq!(budget.used(), left / 2);
+        if left <= 24 {
+            assert_eq!((lie, cx.scratch.overruns()), (vec![Void::Unasked; 3], 1));
+        }
     }
     stop.set();
     let mut budget = Budget::new(10);

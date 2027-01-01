@@ -1688,9 +1688,16 @@ pub enum SectionError {
         /// Half the angle between the radii.
         half_angle: f64,
     },
-    /// No weight gives this middle radius (it is not finite and above zero, or outside the
-    /// range the section's weights reach).
+    /// No weight gives this middle radius on the side where it falls as the weight rises (it is
+    /// not finite and above zero, or outside the range the section's weights reach there).
     MiddleRadiusUnreachable {
+        /// The radius asked for.
+        radius: Length,
+    },
+    /// The search for the weight of this middle radius ended before it was told whether there is
+    /// one: beside a least radius closer to it than the search tells apart, or at the last span
+    /// of weights it looks at.
+    MiddleRadiusUndecided {
         /// The radius asked for.
         radius: Length,
     },
@@ -1714,6 +1721,7 @@ impl SectionError {
             | Self::MiddleRadiusUnreachable { .. } => ErrorKind::Refused,
             Self::NoWedge { .. }
             | Self::WeightUndecided { .. }
+            | Self::MiddleRadiusUndecided { .. }
             | Self::NoJet { .. }
             | Self::NotFinite => ErrorKind::Unsupported,
         }
@@ -1728,6 +1736,7 @@ impl SectionError {
             Self::NoWedge { .. } => "section_no_wedge",
             Self::WeightUndecided { .. } => "section_weight_undecided",
             Self::MiddleRadiusUnreachable { .. } => "section_middle_radius_unreachable",
+            Self::MiddleRadiusUndecided { .. } => "section_middle_radius_undecided",
             Self::NoJet { .. } => "section_no_jet",
             Self::NotFinite => "section_not_finite",
         }
@@ -1752,6 +1761,11 @@ impl fmt::Display for SectionError {
             Self::MiddleRadiusUnreachable { radius } => {
                 write!(f, "no weight gives the middle radius {} mm", radius.mm())
             }
+            Self::MiddleRadiusUndecided { radius } => write!(
+                f,
+                "whether a weight gives the middle radius {} mm is not told",
+                radius.mm()
+            ),
             Self::NoJet { support: Some(s) } => {
                 write!(f, "support {s}'s jet at its foot is missing or not finite")
             }

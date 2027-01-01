@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_4, SQRT_2};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, CrossProof, CrossWhy, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::{CheckError, Finding, Findings, Scope, Taken, Undecided};
 use scx_curve::ParamShift;
@@ -348,6 +348,61 @@ fn a_small_budget_never_finds_a_false_crossing() {
                 assert!(f.list.len() <= 4, "{limit}: {:?}", f.list);
                 assert!(!f.is_clean(), "{limit}");
             }
+        }
+    }
+}
+
+/// `b` with every face on the exact spline copy of its surface.
+fn on_nets(b: &Brep) -> Brep {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let doc = Document::with_resolution(b.resolution());
+    let mut d = b.edit();
+    for f in b.faces() {
+        let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+        d.face_mut(f.id()).unwrap().surface = scx_surface::Surface::Nurbs(Arc::new(net));
+    }
+    for f in b.faces() {
+        d.write_pcurves_fitting(f.id(), &doc, Proofs::Prove, &mut budget, &stop)
+            .unwrap();
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The gate's search (row PF13293) finds on the work it tells what it finds without a limit, and tells
+/// the same work; one unit less ends it, as does any smaller budget, whatever was found by then.
+#[test]
+fn the_work_it_tells_is_the_work_it_needs() {
+    let (poked, _, _) = poking(10.0 * ACC);
+    let kinds = [
+        Kind::Cylinder,
+        Kind::Cone,
+        Kind::Sphere,
+        Kind::Torus,
+        Kind::Cavity,
+    ];
+    let mut bodies: Vec<Brep> = kinds
+        .map(|kind| finish(generate(kind, 1, 3).unwrap().draft))
+        .into();
+    // Two nets along a shared edge have a proof of their own kept for last.
+    bodies.push(on_nets(&bodies[0]));
+    bodies.push(on_nets(&bodies[4]));
+    bodies.push(poked);
+    for (i, b) in bodies.iter().enumerate() {
+        let on = |limit: u64| {
+            let doc = Document::with_resolution(b.resolution());
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::default(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_check::faces_cross(b, &mut cx)
+        };
+        let whole = on(u64::MAX).unwrap();
+        let work = whole.spent.work;
+        assert!(work > 1, "{i}");
+        for more in [0, 1, work, 15 * work] {
+            assert_eq!(on(work + more), Ok(whole.clone()), "{i}: {more}");
+        }
+        for limit in [0, 1, work / 4, work / 2, work - 1] {
+            assert_eq!(on(limit), Err(CheckError::Exhausted { limit }), "{i}");
         }
     }
 }

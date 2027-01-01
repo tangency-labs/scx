@@ -547,6 +547,8 @@ mod tests {
             swept: Vec::new(),
             ways: Vec::new(),
             given: None,
+            past: Vec::new(),
+            alone: Vec::new(),
             over: Vec::new(),
             trimmed: Vec::new(),
             looks: BTreeMap::new(),

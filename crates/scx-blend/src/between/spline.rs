@@ -12,6 +12,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_surface::Surface;
 
+use super::lid::Work;
 use super::{Asked, BetweenAsk, BetweenError, Filled};
 use crate::flat;
 
@@ -32,7 +33,11 @@ pub(super) fn fill(
     if let Some((on, changes)) = straight? {
         // Every asked face now has a cylinder. The rewrite kept their ids.
         let mut done = super::fill_as_asked(&on, sides, gap, asks, budget, cx)?;
-        done.changes = changes.then(done.changes, &done.body, |o| o);
+        let mut work = Work {
+            budget,
+            stop: cx.stop,
+        };
+        done.changes = super::then(changes, done.changes, &done.body, &mut work)?;
         return Ok(done);
     }
     // A law is a height along two cylinders.

@@ -81,6 +81,11 @@ pub(crate) struct Slot {
     section: Region,
     /// The filling's stretch along the run.
     levels: [f64; 2],
+    /// Where the opening's own blend ends along the run at each open end where the column goes on
+    /// past it; `None` at a closed or capped end.
+    cut_levels: [Option<f64>; 2],
+    /// The faces of the part that the opening comes out through at its open ends.
+    exits: BTreeSet<FaceId>,
     /// The faces it comes out through, each with a point of it.
     lids: Vec<(FaceId, Point3)>,
     /// The opening's flat faces across from its floors, or leaning to the run: the filling stops
@@ -658,7 +663,7 @@ impl Reader<'_> {
 
 /// How far each of `points` lies out of the material behind the form `q`, whose outward normal at
 /// `at` is `n`: the least and the greatest.
-fn out_of(q: &Quadric, (at, n): (Point3, Vec3), points: &[Point3]) -> [f64; 2] {
+pub(super) fn out_of(q: &Quadric, (at, n): (Point3, Vec3), points: &[Point3]) -> [f64; 2] {
     let far = |p: Point3| match *q {
         Quadric::Plane { origin, .. } => (p - origin).dot(n),
         Quadric::Cone {
@@ -1022,9 +1027,26 @@ fn thin_strip(body: &Brep, (at, r): (Point3, f64), cx: &Cx<'_>) -> Option<Thin> 
     })
 }
 
-/// The section of a face about the `axis` through `centre` of the edge's circle, whose outward normal
-/// at the edge is `n`: the plane through the axis cuts it in a line. `None` for any other face.
-fn round_side(q: &Quadric, (centre, axis): (Point3, Vec3), n: Vec3, near: f64) -> Option<Side> {
+/// The circle two faces meet in at `at` (along `onward`), where they do ([`Carrier::between`]).
+pub(super) fn circle_between(
+    faces: [Quadric; 2],
+    at: (Point3, Vec3),
+    near: f64,
+) -> Option<(Point3, Vec3, f64)> {
+    match Carrier::between(faces, at, |_| near)? {
+        Carrier::Circle(c, axis, r) => Some((c, axis, r)),
+        _ => None,
+    }
+}
+
+/// The section of `q` in the plane through the circle's axis: flat where `q` is round the axis or
+/// square to it.
+pub(super) fn round_side(
+    q: &Quadric,
+    (centre, axis): (Point3, Vec3),
+    n: Vec3,
+    near: f64,
+) -> Option<Side> {
     let about = match *q {
         Quadric::Plane { normal, .. } => normal.cross(axis).length() <= FIND,
         Quadric::Cone {
@@ -2160,10 +2182,18 @@ impl Reader<'_> {
         let mut straddles = 0;
         // an opening low over the face is on it, not under it
         let wholly_under = |[lo, hi]: [f64; 2]| hi <= near && hi <= fine.max(-lo);
-        for (q, n) in faces {
-            let [lo, hi] = out_of(q, (o, *n), &all);
+        let mut exit_sides: Vec<Sided> = Vec::new();
+        let mut exits: BTreeSet<FaceId> = BTreeSet::new();
+        for (&f, &(q, n)) in a.faces.iter().zip(faces) {
+            let [lo, hi] = out_of(&q, (o, n), &all);
             if wholly_under([lo, hi]) {
                 under += 1;
+                if n.dot(run).abs() > FIND
+                    && (bend == Bend::Concave || n.dot(run).abs() >= n.dot(up).abs())
+                {
+                    exit_sides.push((q, n));
+                    exits.insert(f);
+                }
                 continue;
             }
             if bend == Bend::Concave && lo < -fine {
@@ -2184,7 +2214,7 @@ impl Reader<'_> {
                 };
                 end.closed.push(0.0);
             } else if n.dot(run).abs() <= FIND && lid.is_none() {
-                lid = Some((o, *n));
+                lid = Some((o, n));
             } else {
                 return Ok(None);
             }
@@ -2218,6 +2248,9 @@ impl Reader<'_> {
                     s.same(&q, near, size) && lo >= -fine && hi <= fine
                 };
                 if faces.iter().any(goes_on) {
+                    if exit_sides.iter().any(goes_on) {
+                        exits.insert(g);
+                    }
                     continue;
                 }
                 let Some(&middle) = on.get(3) else {
@@ -2315,10 +2348,11 @@ impl Reader<'_> {
             })
         };
         let mut levels = [0.0; 2];
+        let mut cut_levels = [None; 2];
         let mut lids: Vec<(FaceId, Point3)> = mouth_lids;
         let mut caps: Vec<f64> = Vec::new();
         let ends = [(-1.0, low), (1.0, high)];
-        for ((end, need), (way, stop)) in levels.iter_mut().zip(need).zip(&ends) {
+        for ((k, (end, need)), (way, stop)) in levels.iter_mut().zip(need).enumerate().zip(&ends) {
             let farthest = all
                 .iter()
                 .map(|p| height(*p) * way)
@@ -2335,6 +2369,10 @@ impl Reader<'_> {
                 level
             } else {
                 lids.extend(stop.out.iter().chain(&stop.past).copied());
+                exits.extend(stop.out.iter().chain(&stop.past).map(|&(g, _)| g));
+                if let Some(slot) = cut_levels.get_mut(k) {
+                    *slot = Some(farthest * way);
+                }
                 (farthest + on_from(run * *way, farthest)) * way
             };
         }
@@ -2498,6 +2536,8 @@ impl Reader<'_> {
             frame,
             section,
             levels,
+            cut_levels,
+            exits,
             lids,
             behind,
             caps,
@@ -2549,6 +2589,8 @@ impl Slot {
             frame: self.frame,
             profile: self.section.clone(),
             levels: self.levels,
+            cut_levels: self.cut_levels,
+            exits: self.exits.clone(),
             stands: self
                 .behind
                 .iter()

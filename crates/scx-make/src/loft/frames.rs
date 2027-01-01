@@ -92,6 +92,7 @@ pub fn loft_end_frames(
     };
     let feet = [foot(0, at[0])?, foot(last, at[1])?];
     let to = Holds {
+        unguided: false,
         apex: None,
         connectors: &how.connectors,
         corners: &[],

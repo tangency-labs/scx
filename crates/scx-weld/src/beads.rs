@@ -36,8 +36,13 @@ use scx_nurbs::Approach;
 use scx_planar::PlanarError;
 use std::borrow::Cow;
 
+use scx_algo::point_grid::PointGrid;
+use scx_num::budget::Exhausted;
+
 use crate::bead::{Bead, Joint, NoItems, bead_cut};
-use crate::corner::{self, CornerEnd, CornerWhy, OutsideCorner, WallCut};
+use crate::corner::{
+    self, CornerEnd, CornerRead, CornerWhy, OutsideCorner, OutsideCorners, WallCut,
+};
 use crate::error::{BeadError, JointFailure};
 use crate::run::BeadRun;
 use crate::section::{Crown, Legs};
@@ -368,6 +373,25 @@ pub enum BeadsError {
         /// What failed (boxed: a boolean's error is large).
         cause: Box<CornerBuild>,
     },
+    /// A single corner is chosen ([`OutsideCorners::at`]) at a place that is no outside corner
+    /// of these beads.
+    NoOutsideCorner {
+        /// The place given.
+        at: Point3,
+    },
+    /// A single corner is chosen at a place within the weld's fit of two outside corners.
+    BetweenCorners {
+        /// The place given.
+        at: Point3,
+    },
+    /// Two of the single corners chosen are the same corner.
+    ChosenTwice {
+        /// The corner's point.
+        at: Point3,
+    },
+    /// Matching the single corners chosen to the beads' corners took more work than the caller
+    /// allows.
+    Exhausted(Exhausted),
     /// The caller stopped the work.
     Stopped,
 }
@@ -383,6 +407,10 @@ impl BeadsError {
             Self::Joints(_) => "joints",
             Self::Corner { .. } => "corner",
             Self::CornerBuild { .. } => "corner_build",
+            Self::NoOutsideCorner { .. } => "no_outside_corner",
+            Self::BetweenCorners { .. } => "between_corners",
+            Self::ChosenTwice { .. } => "chosen_twice",
+            Self::Exhausted(_) => "exhausted",
             Self::Stopped => "stopped",
         }
     }
@@ -441,12 +469,40 @@ impl core::fmt::Display for BeadsError {
                 "the beads' corner at ({}, {}, {}) did not build: {cause}",
                 at.x, at.y, at.z
             ),
+            Self::NoOutsideCorner { at } => write!(
+                f,
+                "a choice is given at ({}, {}, {}), where these beads have no outside corner",
+                at.x, at.y, at.z
+            ),
+            Self::BetweenCorners { at } => write!(
+                f,
+                "the choice at ({}, {}, {}) is within the weld's fit of two outside corners",
+                at.x, at.y, at.z
+            ),
+            Self::ChosenTwice { at } => write!(
+                f,
+                "two choices are given for the corner at ({}, {}, {})",
+                at.x, at.y, at.z
+            ),
+            Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
         }
     }
 }
 
 impl core::error::Error for BeadsError {}
+
+impl From<Exhausted> for BeadsError {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<scx_num::budget::Stopped> for BeadsError {
+    fn from(_: scx_num::budget::Stopped) -> Self {
+        Self::Stopped
+    }
+}
 
 /// The welds along `joints` on `parts`: a joint that meets no other at a corner is a
 /// [`Weld::Alone`] of its bead, built as [`bead`](crate::bead()) builds an edge's and by toes along its
@@ -503,6 +559,41 @@ pub fn beads_with(
     outside: OutsideCorner,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Weld>, BeadsError> {
+    beads_at(parts, joints, crown, run, &outside.into(), cx).map(|w| w.welds)
+}
+
+/// The welds of [`beads_at`], and how their outside corners were met.
+#[derive(Debug, Clone)]
+pub struct Welds {
+    /// The welds, as [`beads_with`] gives them.
+    pub welds: Vec<Weld>,
+    /// Every outside corner of the welds, by x, then y, then z.
+    pub corners: Vec<CornerRead>,
+}
+
+/// [`beads_with`] with a choice for each outside corner: `outside` says how all are met, and
+/// how single ones are, given by their place. The answer lists each outside corner, how it was
+/// met and whether a mitre builds there.
+///
+/// # Errors
+///
+/// Those of [`beads_with`]; [`BeadsError::NoOutsideCorner`] for a place that is no outside
+/// corner of these beads (also one their spans do not reach), [`BeadsError::BetweenCorners`]
+/// for a place within the weld's fit of two of them, [`BeadsError::ChosenTwice`] for a corner
+/// given twice, [`CornerWhy::WrapOfMany`] where a wrap is asked for one corner of three or
+/// more beads, and [`BeadsError::Exhausted`] where matching the places runs out of work.
+///
+/// The order of `outside.at` changes nothing: of several places refused alike the least by x,
+/// then y, then z is named, and a place in doubt before a corner that is refused. A place with a
+/// coordinate that is not finite is no outside corner, and is named before any other.
+pub fn beads_at(
+    parts: &[&Brep],
+    joints: &[BeadJoint],
+    crown: Crown,
+    run: &BeadRun,
+    outside: &OutsideCorners,
+    cx: &mut Cx<'_>,
+) -> Result<Welds, BeadsError> {
     if joints.is_empty() {
         return Err(BeadsError::NoJoints);
     }
@@ -528,7 +619,10 @@ pub fn beads_with(
     }
     let units = units(parts, joints);
     built(parts, &units, crown, run, outside, cx)
-        .map(|welds| over_welds(welds, &units))
+        .map(|w| Welds {
+            welds: over_welds(w.welds, &units),
+            corners: w.corners,
+        })
         .map_err(|e| over_error(e, &units))
 }
 
@@ -636,9 +730,9 @@ fn built(
     units: &[Unit],
     crown: Crown,
     run: &BeadRun,
-    outside: OutsideCorner,
+    outside: &OutsideCorners,
     cx: &mut Cx<'_>,
-) -> Result<Vec<Weld>, BeadsError> {
+) -> Result<Welds, BeadsError> {
     let approx = cx.doc.resolution().approx().mm();
     let corners = corners(parts, units, run)?;
     // a corner's ends refuse two halves (`foot`'s HalvesAlongToes) before any plan
@@ -654,6 +748,10 @@ fn built(
     let mut carried: Vec<[f64; 2]> = vec![[0.0; 2]; units.len()];
     let mut failed: Vec<JointFailure> = Vec::new();
     let mut refused: Option<(Point3, Vec<usize>, CornerWhy)> = None;
+    let mut picks = Picks::default();
+    picks.fill(outside, &corners, cx)?;
+    // per corner, how its outside pair is met, also where the corner is then refused
+    let mut reads: Vec<Option<CornerRead>> = vec![None; corners.len()];
     let mut planned: Vec<(Point3, Vec<CornerEnd>, Vec<corner::Wrap>)> = Vec::new();
     // beads that run on smoothly into each other at a corner (each end and its bead's
     // length), and the cuts at inside corners below 90° still to place: the cut bead's end,
@@ -664,7 +762,7 @@ fn built(
     // shape the run asks for its ends (the pin's Q286: the shaped ends go on the chain's
     // free ends)
     let mut square: Vec<[bool; 2]> = vec![[false; 2]; units.len()];
-    for c in &corners {
+    for (nth, c) in corners.iter().enumerate() {
         // the ends whose span reaches the corner (the pin's `corner_beads`); fewer than two
         // beads there: no corner, each end there is free, its own shape, and the beads are
         // joined as they are ([`weld_groups`] still unites the corner's group)
@@ -715,10 +813,26 @@ fn built(
                 }
             }
         }
+        let own = picks.only(nth, outside);
+        let how = own.unwrap_or(outside.all);
+        let mut plan = || {
+            let (met, plan) = corner::plan(c.at, &ends, sagitta, how);
+            if let (Some(met), Some(read)) = (met, reads.get_mut(nth)) {
+                *read = Some(CornerRead {
+                    at: c.at,
+                    how: met.how,
+                    mitre_builds: met.mitre_builds,
+                });
+                if own == Some(OutsideCorner::Wrap) && met.how == OutsideCorner::Mitre {
+                    return Err(CornerWhy::WrapOfMany);
+                }
+            }
+            plan
+        };
         let why = match why {
             Some(w) => Some(w),
             None if ends.len() != joined.len() => continue,
-            None => match corner::plan(c.at, &ends, sagitta, outside) {
+            None => match plan() {
                 Ok(plan) => {
                     let of = |e: &CornerEnd| ((e.joint, e.at_start), e.end.length);
                     for (e, cut, need) in plan.cuts {
@@ -808,9 +922,24 @@ fn built(
             }
         }
     }
+    // a choice in doubt was not taken as made, so it is refused before the corner it left as
+    // the others; a place without a corner only once every corner is read. A joint's end
+    // refused has no corner planned: its own refusal comes before both
+    if failed.is_empty()
+        && let Some(e) = picks.doubtful(outside, &reads)
+    {
+        return Err(e);
+    }
     if let Some((at, joints, why)) = refused {
         return Err(BeadsError::Corner { at, joints, why });
     }
+    if failed.is_empty()
+        && let Some(e) = picks.nowhere(outside, &reads)
+    {
+        return Err(e);
+    }
+    let mut reads: Vec<CornerRead> = reads.into_iter().flatten().collect();
+    reads.sort_by(|a, b| order(a.at, b.at));
     let mut made: Vec<Option<Bead>> = Vec::with_capacity(units.len());
     for (i, unit) in units.iter().enumerate() {
         if failed.iter().any(|f| f.joint == i) {
@@ -846,7 +975,126 @@ fn built(
         failed.sort_by_key(|f| f.joint);
         return Err(BeadsError::Joints(failed));
     }
-    weld_groups(units.len(), &corners, made, &cuts, &planned, cx)
+    let welds = weld_groups(units.len(), &corners, made, &cuts, &planned, cx)?;
+    Ok(Welds {
+        welds,
+        corners: reads,
+    })
+}
+
+/// The single corners chosen, matched to the corners once: planning a corner and judging a
+/// place read the same matches.
+#[derive(Default)]
+struct Picks {
+    /// Per corner of [`corners`], the choices whose place is within [`MEET`] of it; empty
+    /// without choices.
+    of: Vec<Vec<usize>>,
+    /// Per choice, the corners within [`MEET`] of its place.
+    near: Vec<Vec<usize>>,
+}
+
+impl Picks {
+    /// Matches the choices `outside` makes for single ones of `corners`: one unit of work for
+    /// each corner, each choice and each corner looked at for a choice. The lists grow only
+    /// with what is paid for, so a stop or a spent budget leaves them no longer than that.
+    ///
+    /// # Errors
+    ///
+    /// A stop, a spent budget, or [`BeadsError::NoOutsideCorner`] for the least place that is
+    /// not finite, after every choice is paid for.
+    fn fill(
+        &mut self,
+        outside: &OutsideCorners,
+        corners: &[Found],
+        cx: &mut Cx<'_>,
+    ) -> Result<(), BeadsError> {
+        if outside.at.is_empty() {
+            return Ok(());
+        }
+        let mut budget = cx.budget();
+        cx.stop.check()?;
+        budget.charge(corners.len() as u64)?;
+        self.of.resize_with(corners.len(), Vec::new);
+        let grid = PointGrid::new(corners.iter().map(|c| c.at), MEET);
+        let mut unreal: Option<Point3> = None;
+        for (i, &(place, _)) in outside.at.iter().enumerate() {
+            cx.stop.check()?;
+            budget.charge(1)?;
+            let mut mine = Vec::new();
+            if ![place.x, place.y, place.z].iter().all(|v| v.is_finite()) {
+                if unreal.is_none_or(|l| less(place, l)) {
+                    unreal = Some(place);
+                }
+                self.near.push(mine);
+                continue;
+            }
+            for c in grid.near(place) {
+                cx.stop.check()?;
+                budget.charge(1)?;
+                let (Some(corner), Some(of)) = (corners.get(c), self.of.get_mut(c)) else {
+                    continue;
+                };
+                if corner.at.distance(place) <= MEET {
+                    of.push(i);
+                    mine.push(c);
+                }
+            }
+            self.near.push(mine);
+        }
+        match unreal {
+            Some(at) => Err(BeadsError::NoOutsideCorner { at: unsigned(at) }),
+            None => Ok(()),
+        }
+    }
+
+    /// The one choice made for corner `c`; none where there are more, which
+    /// [`Self::doubtful`] refuses.
+    fn only(&self, c: usize, outside: &OutsideCorners) -> Option<OutsideCorner> {
+        let [i] = self.of.get(c)?[..] else {
+            return None;
+        };
+        outside.at.get(i).map(|p| p.1)
+    }
+
+    /// The least place that is two of the corners `read` as outside ones, or least such corner
+    /// that two places name.
+    fn doubtful(
+        &self,
+        outside: &OutsideCorners,
+        read: &[Option<CornerRead>],
+    ) -> Option<BeadsError> {
+        let mut least: Option<(Point3, BeadsError)> = None;
+        let mut taken = vec![false; read.len()];
+        for (&(at, _), near) in outside.at.iter().zip(&self.near) {
+            let mut mine = (near.iter()).filter_map(|&c| Some((c, read.get(c)?.as_ref()?)));
+            let Some((c, first)) = mine.next() else {
+                continue;
+            };
+            let fault = if mine.next().is_some() {
+                (at, BeadsError::BetweenCorners { at: unsigned(at) })
+            } else if taken
+                .get_mut(c)
+                .is_some_and(|t| core::mem::replace(t, true))
+            {
+                (first.at, BeadsError::ChosenTwice { at: first.at })
+            } else {
+                continue;
+            };
+            if least.as_ref().is_none_or(|(l, _)| less(fault.0, *l)) {
+                least = Some(fault);
+            }
+        }
+        least.map(|l| l.1)
+    }
+
+    /// The least place that is none of the corners `read` as outside ones.
+    fn nowhere(&self, outside: &OutsideCorners, read: &[Option<CornerRead>]) -> Option<BeadsError> {
+        (outside.at.iter().zip(&self.near))
+            .filter(|(_, near)| !near.iter().any(|&c| matches!(read.get(c), Some(Some(_)))))
+            .map(|(p, _)| p.0)
+            .reduce(|p, q| if less(q, p) { q } else { p })
+            .map(|at| BeadsError::NoOutsideCorner { at: unsigned(at) })
+    }
 }
 
 /// The welds: each corner group's beads (joints linked through corners) cut at the walls
@@ -990,9 +1238,23 @@ fn weld_groups(
     Ok(welds)
 }
 
+/// `p` with each zero positive: the one way a place is compared and named.
+fn unsigned(p: Point3) -> Point3 {
+    Point3::new(p.x + 0.0, p.y + 0.0, p.z + 0.0)
+}
+
+/// `p` against `q` by x, then y, then z; zero is one place, whatever its sign, and what is not
+/// a number has its place too, so the least of a list is the same in any order.
+fn order(p: Point3, q: Point3) -> core::cmp::Ordering {
+    let (p, q) = (unsigned(p), unsigned(q));
+    (p.x.total_cmp(&q.x))
+        .then(p.y.total_cmp(&q.y))
+        .then(p.z.total_cmp(&q.z))
+}
+
 /// Whether `p` comes before `q` by x, then y, then z.
 fn less(p: Point3, q: Point3) -> bool {
-    (p.x, p.y, p.z).partial_cmp(&(q.x, q.y, q.z)) == Some(core::cmp::Ordering::Less)
+    order(p, q).is_lt()
 }
 
 /// Ends that meet at a corner: its point (the least of them by x, then y, then z) and each
@@ -1361,9 +1623,12 @@ impl scx_brep::Located for BeadsError {
         match self {
             Self::TwiceListed { edge, .. } => edge.loci(),
             Self::Joints(c0) => c0.loci(),
-            Self::Corner { at, .. } => at.loci(),
+            Self::Corner { at, .. }
+            | Self::NoOutsideCorner { at }
+            | Self::BetweenCorners { at }
+            | Self::ChosenTwice { at } => at.loci(),
             Self::CornerBuild { at, cause, .. } => [at.loci(), cause.loci()].concat(),
-            Self::NoJoints | Self::NoPart { .. } | Self::Stopped => Vec::new(),
+            Self::NoJoints | Self::NoPart { .. } | Self::Exhausted(_) | Self::Stopped => Vec::new(),
         }
     }
 }
@@ -1375,5 +1640,62 @@ impl scx_brep::Located for CornerBuild {
             Self::Boolean(c0) => c0.loci(),
             Self::Frame | Self::Profile(..) => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+
+    /// What the matching holds after a stop or a spent budget depends on what was paid for, not
+    /// on how many choices follow: nothing before the first unit, `k` choices after `k` more.
+    #[test]
+    fn matching_holds_no_more_than_is_paid_for() {
+        let corners: Vec<Found> = (0..4)
+            .map(|i| Found {
+                at: Point3::new(f64::from(i), 0.0, 0.0),
+                ends: Vec::new(),
+            })
+            .collect();
+        let fill = |choices: usize, grant: u64, stop: &Stop| {
+            let d = Document::default();
+            let settings = Settings::new().with_budget(grant);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&d, &settings, &mut scratch, stop, &NoTrace);
+            let outside = OutsideCorners {
+                all: OutsideCorner::Wrap,
+                at: vec![(Point3::new(0.0, 9.0, 0.0), OutsideCorner::Mitre); choices],
+            };
+            let mut picks = Picks::default();
+            let end = picks.fill(&outside, &corners, &mut cx);
+            (
+                end,
+                picks.of.capacity(),
+                picks.near.len(),
+                picks.near.capacity(),
+            )
+        };
+        let set = Stop::new();
+        set.set();
+        for choices in [100, 10_000] {
+            let (end, of, _, near) = fill(choices, 1_000_000, &set);
+            assert!(matches!(end, Err(BeadsError::Stopped)), "{end:?}");
+            assert_eq!((of, near), (0, 0));
+            for grant in [0, 3] {
+                let (end, of, _, near) = fill(choices, grant, &Stop::new());
+                assert!(matches!(end, Err(BeadsError::Exhausted(_))), "{end:?}");
+                assert_eq!((of, near), (0, 0), "{grant}");
+            }
+            let (end, _, len, near) = fill(choices, 4 + 20, &Stop::new());
+            assert!(matches!(end, Err(BeadsError::Exhausted(_))), "{end:?}");
+            assert_eq!(len, 20);
+            assert!(near <= 40, "{near} of {choices}");
+        }
+        let (end, of, _, near) = fill(0, 0, &Stop::new());
+        assert!(end.is_ok(), "{end:?}");
+        assert_eq!((of, near), (0, 0));
     }
 }

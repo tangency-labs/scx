@@ -9,7 +9,9 @@
 //! The wall is met twice at the pick's end `v`: `W`, with a foot of the column there on one of the pick's
 //! faces, and `F`, which meets the pick's other face there and is what the blend on the cut part ends
 //! on. They are one face where the wall is whole, and several where it is divided at `v`. So `F` is
-//! looked for from `W` across the edges the wall's faces share at `v` ([`joined`]):
+//! looked for from `W` across the edges the wall's faces share at `v` ([`joined`]). Where their crease runs up
+//! from `v` in the plane of the pick's other face, `W` alone ends the blend and nothing here is asked
+//! ([`super::run_into`], row `PF13029`). Elsewhere:
 //!
 //! - no way there but over a crease: `F` is another wall, which does stop. The caller's choice stands;
 //! - one surface, a net read as the plane, cylinder or cone it is: the blend follows it;
@@ -106,7 +108,8 @@ struct At<'a> {
     reach: f64,
 }
 
-/// The ends of the blend of `found`, the images on `without` of the picks `each` of `body`.
+/// The ends of the blend of `found`, the images on `without` of the picks `each` of `body`, but those at
+/// `into`, where it runs on into the wall ([`super::run_into`]).
 ///
 /// # Errors
 ///
@@ -115,7 +118,7 @@ pub(super) fn ends_on_walls(
     (body, without): (&Brep, &Brep),
     columns: &[WallColumn],
     (each, found, reaches): (&[Pick], &[Vec<EdgeId>], &[f64]),
-    opts: &BlendOptions,
+    (opts, into): (&BlendOptions, &BTreeSet<VertexId>),
     tolerance: f64,
     (budget, cx): (&mut Budget, &Cx<'_>),
 ) -> Result<Ends, InsertError> {
@@ -147,6 +150,10 @@ pub(super) fn ends_on_walls(
             }
         }
         for v in ends(body, p.edge).into_iter().flatten() {
+            // (there the blend runs on into the wall)
+            if into.contains(&v) {
+                continue;
+            }
             let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
                 continue;
             };

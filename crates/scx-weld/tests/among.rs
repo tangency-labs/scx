@@ -34,7 +34,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
     BeadEnd, BeadJoint, BeadRun, BeadsError, CornerWhy, Crown, FaceJoint, Legs, OutsideCorner,
-    Weld, beads_with, between_angle, meet_angle,
+    OutsideCorners, Weld, beads_at, beads_with, between_angle, meet_angle,
 };
 
 const L: f64 = 6.0;
@@ -428,15 +428,9 @@ fn l_sheet(turned: bool) -> Brep {
     body
 }
 
-/// Pin T26 `an_l_of_sheets_welded_on_both_sides_mitres_outside_and_joins_inside` (Q285 C):
-/// an L of sheets on a plate welded on both sides, four beads at the L's corner (a part per
-/// side: the sheet and its turned copy). The inside pair is joined as it is (90 degrees); the
-/// outside pair is mitred to a sharp point, each bead carried past the corner and cut on the
-/// plane between the two; beads on the two sides of one sheet touch along it. Sound, every
-/// part unchanged; flat, the volume is the closed form `4 · 25 · L² / 2`: the inside pair's
-/// overlap at the corner (`L³ / 3`) is what the mitre adds.
-#[test]
-fn an_l_of_sheets_welded_on_both_sides_mitres_outside_and_joins_inside() {
+/// A plate and an L of sheets on it, a part per side, with a joint on both sides of each sheet:
+/// four beads at the L's corner.
+fn l_of_sheets() -> (Vec<Brep>, Vec<BeadJoint>) {
     let parts = vec![
         block([-40.0, -40.0, -6.0], [80.0, 80.0, 6.0]),
         l_sheet(false),
@@ -458,6 +452,19 @@ fn an_l_of_sheets_welded_on_both_sides_mitres_outside_and_joins_inside() {
             line([0.0, 25.0, 0.0], [0.0, 0.0, 0.0]),
         ));
     }
+    (parts, joints)
+}
+
+/// Pin T26 `an_l_of_sheets_welded_on_both_sides_mitres_outside_and_joins_inside` (Q285 C):
+/// an L of sheets on a plate welded on both sides, four beads at the L's corner (a part per
+/// side: the sheet and its turned copy). The inside pair is joined as it is (90 degrees); the
+/// outside pair is mitred to a sharp point, each bead carried past the corner and cut on the
+/// plane between the two; beads on the two sides of one sheet touch along it. Sound, every
+/// part unchanged; flat, the volume is the closed form `4 · 25 · L² / 2`: the inside pair's
+/// overlap at the corner (`L³ / 3`) is what the mitre adds.
+#[test]
+fn an_l_of_sheets_welded_on_both_sides_mitres_outside_and_joins_inside() {
+    let (parts, joints) = l_of_sheets();
     for h in [0.0, 1.0, -0.5] {
         let ws = welds(&parts, &joints, h).unwrap_or_else(|e| panic!("h {h}: {e:?}"));
         let [w] = &ws[..] else {
@@ -548,4 +555,46 @@ fn a_span_short_of_the_corner_leaves_that_bead_out_of_it() {
     assert!(square > 0.0 && square < beads, "{square} {beads}");
     let tapered = spanned(&parts, &joints, &[(0.0, 0.9)], [BeadEnd::Taper; 2]);
     assert!(tapered > 0.0 && tapered < square, "{tapered} {square}");
+}
+
+/// Four beads at an L of sheets' corner are mitred whichever is asked for the whole weld, and
+/// the corner is read back once, mitred. A wrap asked for that one corner is refused by name; a
+/// mitre asked for it is what it gets.
+#[test]
+fn a_wrap_picked_for_a_corner_of_four_beads_is_refused() {
+    let (parts, joints) = l_of_sheets();
+    let list: Vec<&Brep> = parts.iter().collect();
+    let run = BeadRun::whole();
+    let made = |outside: &OutsideCorners| {
+        let d = doc();
+        beads_at(
+            &list,
+            &joints,
+            Crown::Flat,
+            &run,
+            outside,
+            &mut PlainCx::new().cx(&d),
+        )
+    };
+    let picked = |how| OutsideCorners {
+        all: OutsideCorner::Wrap,
+        at: vec![(Point3::new(0.0, 0.0, 0.0), how)],
+    };
+    for outside in [
+        OutsideCorner::Wrap.into(),
+        OutsideCorner::Mitre.into(),
+        picked(OutsideCorner::Mitre),
+    ] {
+        let got = made(&outside).unwrap();
+        let [read] = got.corners[..] else {
+            panic!("{outside:?}: {} corners", got.corners.len())
+        };
+        assert!(read.at.distance(Point3::new(0.0, 0.0, 0.0)) < 1e-9);
+        assert_eq!(read.how, OutsideCorner::Mitre, "{outside:?}");
+        assert!(read.mitre_builds, "{outside:?}");
+    }
+    match made(&picked(OutsideCorner::Wrap)) {
+        Err(BeadsError::Corner { why, .. }) => assert_eq!(why, CornerWhy::WrapOfMany),
+        other => panic!("{other:?}"),
+    }
 }

@@ -1023,9 +1023,9 @@ fn charged<R>(cx: &mut Cx<'_>, f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> R) ->
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub struct Spent {
-    /// The units charged. Not a budget that suffices: each pair of faces is granted its share of
-    /// what is left, so a check given this many units can leave pairs undecided that this one
-    /// settled.
+    /// The units charged. Not a budget that suffices for a [`check`]: each pair of faces is granted its
+    /// share of what is left, so a check given this many units can leave pairs undecided that this one
+    /// settled. It is one for [`faces_cross`].
     pub work: u64,
 }
 
@@ -1147,18 +1147,25 @@ impl Findings {
 /// class. For a caller that reads nothing else (an offset's gate, whose result's gaps are its
 /// own closed forms): the structure, gap, clearance and radial parts are not run. Reads only.
 ///
-/// The work is charged to a fresh budget of `cx`'s settings as [`check`] charges the
-/// crossing part.
+/// The work is charged to a fresh budget of `cx`'s settings. Unlike in [`check`], no pair's part of it
+/// depends on what is left, so the work told ([`Findings::spent`]) is the budget to do it again on, and
+/// one unit less is too few (row `PF13293`).
 ///
 /// # Errors
 ///
-/// [`CheckError::Exhausted`] when the budget runs out, [`CheckError::Cancelled`] when
-/// `cx.stop` is set. Neither says anything about the body.
+/// [`CheckError::Exhausted`] when the budget runs out, whatever was found before;
+/// [`CheckError::Cancelled`] when `cx.stop` is set. Neither says anything about the body.
 pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     charged(cx, |cx, budget| {
         let (class, _) = classify(body);
-        let crossed = cross::run(body, Touching::Unasked, budget, cx.stop)?;
+        let crossed = cross::run_pairs_gated(
+            body,
+            &cross::pairs(body),
+            gaps::Lifts::SEARCHED,
+            budget,
+            cx.stop,
+        )?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1202,7 +1209,7 @@ pub fn faces_cross_new(
             .into_iter()
             .filter(|(a, b)| !(kept.contains(a) && kept.contains(b)))
             .collect();
-        let crossed = cross::run_pairs(body, &pairs, Touching::Unasked, budget, cx.stop)?;
+        let crossed = cross::run_pairs_gated(body, &pairs, gaps::Lifts::SEARCHED, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1431,15 +1438,7 @@ pub fn faces_cross_lifted(
             .into_iter()
             .filter(|&(a, b)| keep(a, b))
             .collect();
-        let crossed = cross::run_pairs_lifted(
-            body,
-            &pairs,
-            Touching::Unasked,
-            March::PROVED,
-            lifts,
-            budget,
-            cx.stop,
-        )?;
+        let crossed = cross::run_pairs_gated(body, &pairs, lifts, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);
@@ -1491,7 +1490,7 @@ pub fn faces_cross_except(
             .into_iter()
             .filter(|&(a, b)| !decided.contains(&(a, b)) && !decided.contains(&(b, a)))
             .collect();
-        let crossed = cross::run_pairs(body, &pairs, Touching::Unasked, budget, cx.stop)?;
+        let crossed = cross::run_pairs_gated(body, &pairs, gaps::Lifts::SEARCHED, budget, cx.stop)?;
         let mut list = crossed.list;
         let mut undecided = crossed.undecided;
         list.sort_by_key(gaps::finding_key);

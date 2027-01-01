@@ -413,13 +413,28 @@ pub enum LoftRefusal {
         /// Between which sections (`span` and `span + 1`).
         span: usize,
     },
-    /// Two rails that swap places round a closed loft meet on it between sections, at one point
-    /// of the station there, but ask for points farther apart than the loft's tolerance: no
-    /// station passes through both (`PF5446`).
+    /// Two rails pass each other round the sections between two of them: at one height both guide
+    /// the same point of the station, but ask for points farther apart than the loft's tolerance,
+    /// so no station passes through both (`PF5446`, `PF12938`). Rails that end on their own sides
+    /// of each other are lofted, and so are rails that pass while all run along the walls the loft
+    /// has without them; so are these with a section more between, where that keeps them from
+    /// passing.
     RailsMeetApart {
         /// Between which sections.
         span: usize,
         /// How far across the span they meet (`0` to `1`).
+        at: f64,
+        /// The two rails.
+        rails: [usize; 2],
+    },
+    /// Two rails cross at one point between two sections, off the walls the loft has without them,
+    /// and beside that point the stations through both would be sized and turned by how the two
+    /// draw apart alone: neither only moved with the rails nor sized about their own middle. How
+    /// large the loft is there is then nothing the rails say (`PF12938`).
+    CrossingUnsized {
+        /// Between which sections.
+        span: usize,
+        /// How far across the span they cross (`0` to `1`).
         at: f64,
         /// The two rails.
         rails: [usize; 2],
@@ -1018,6 +1033,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::TurnUndecided { .. }) => "loft_turn_undecided",
             Self::Refused(LoftRefusal::KeptPlanesLost { .. }) => "loft_kept_planes_lost",
             Self::Refused(LoftRefusal::RailsMeetApart { .. }) => "loft_rails_meet_apart",
+            Self::Refused(LoftRefusal::CrossingUnsized { .. }) => "loft_crossing_unsized",
             Self::Refused(LoftRefusal::OffApex { .. }) => "loft_rail_off_apex",
             Self::Refused(LoftRefusal::Turning { .. }) => "loft_sections_turn",
             Self::Refused(LoftRefusal::NotConvex { .. }) => "loft_hull_not_convex",
@@ -1329,7 +1345,15 @@ impl fmt::Display for LoftError {
                 rails: [a, b],
             }) => write!(
                 f,
-                "rails {a} and {b} meet on the loft {at} of the way across span {span} but ask for different points there"
+                "rails {a} and {b} pass each other round the sections {at} of the way across span {span}: both guide the same point there but are apart; start the rails so that they do not pass, or add a section between"
+            ),
+            Self::Refused(LoftRefusal::CrossingUnsized {
+                span,
+                at,
+                rails: [a, b],
+            }) => write!(
+                f,
+                "rails {a} and {b} cross {at} of the way across span {span}, and do not say how large the loft is there; draw them so that they do not cross, or add a section where they do"
             ),
             Self::Refused(LoftRefusal::StationFolds { span, at, rails }) => {
                 let [a, b] = rails;

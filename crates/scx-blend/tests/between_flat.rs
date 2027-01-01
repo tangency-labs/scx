@@ -412,9 +412,9 @@ fn a_wall_that_stops_before_the_ball_is_refused() {
     }
 }
 
-/// What is no such pair of walls stays refused by name: two flat walls, a groove whose floor
-/// one round would swallow, a plane that leans to the axis or lies square to it, a bore, a
-/// wall that faces away from the boss, and walls that cross.
+/// What is no such pair of walls stays refused by name: two flat walls side by side, a plane that
+/// leans to the axis or lies square to it, a bore, a wall that faces away from the boss, and
+/// walls that cross.
 #[test]
 fn other_flat_walls_are_refused() {
     let wall_of = |e: BetweenError, what: &str| {
@@ -431,33 +431,6 @@ fn other_flat_walls_are_refused() {
     let (one, other) = (flats(&two, 10.0), flats(&two, 20.0));
     let e = refused(&two, &one_ask([one.clone(), other], 5.0), "two flats");
     assert_eq!(wall_of(e, "two flats"), one[0]);
-
-    // a groove with a floor 4 wide and walls 30 degrees off upright, the ball on both walls
-    let (floor, up) = (2.0, 20.0 * fmath::tan(PI / 6.0));
-    let drawn = [
-        [-30.0, 0.0],
-        [30.0, 0.0],
-        [30.0, 30.0],
-        [floor + up, 30.0],
-        [floor, 10.0],
-        [-floor, 10.0],
-        [-floor - up, 30.0],
-        [-30.0, 30.0],
-    ];
-    let groove = extrude_on(&plane_xy(), polygon(&drawn), Vec::new(), 0.0, 30.0);
-    let leaning: Vec<FaceId> = groove
-        .faces()
-        .filter(|f| {
-            matches!(f.surface(), Surface::Plane(p) if (p.frame().z().y.abs() - 0.5).abs() < 1e-9)
-        })
-        .map(scx_brep::Face::id)
-        .collect();
-    let e = refused(
-        &groove,
-        &one_ask([vec![leaning[0]], vec![leaning[1]]], 10.0),
-        "a groove",
-    );
-    assert_eq!(wall_of(e, "a groove"), leaning[0]);
 
     let b = stood(&pair(STD, [[0.0, 30.0]; 2]));
     let [boss, flat] = sides(&b, STD);

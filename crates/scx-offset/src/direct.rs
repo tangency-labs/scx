@@ -152,6 +152,7 @@ fn moved(
         by,
     );
     let done = crate::shells_meet::apart(body, done, cx)?;
+    let done = crate::blends::no_foot_left(body, done, cx)?;
     let done = done.say_used_up(body, faces, || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)
     })?;
@@ -214,6 +215,7 @@ pub fn replace_faces(
     let request = Request::Supports(with);
     let done =
         crate::shells_meet::apart(body, edit(body, &ids, request, &mut Vec::new(), cx)?, cx)?;
+    let done = crate::blends::no_foot_left(body, done, cx)?;
     let done = done.say_used_up(body, &ids, || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)
     })?;
@@ -1592,6 +1594,7 @@ impl Prepared<'_> {
             aside.hold(noted, &mut Vec::new(), out, cx)
         })
         .and_then(|done| crate::shells_meet::apart(self.body, done, cx))
+        .and_then(|done| crate::blends::no_foot_left(self.body, done, cx))
         .and_then(|done| {
             let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
             let done = offset_noted(done, self.body, &self.faces, by);

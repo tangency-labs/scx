@@ -35,7 +35,7 @@
 //! points found with the margin below, `sinh` everywhere, `cosh` either side of zero, the
 //! angle over a box off the cut between its corners; the square root is IEEE's, moved out
 //! by [`Ivl::checked`]. A value that overflows to infinity is an end at `f64::MAX`. Research
-//! 70's bounds are written proofs, not machine-checked ones; `tests/fmath_worst.rs` checks
+//! 70's bounds are written proofs, not machine-checked ones; `scx-fmath`'s `tests/fmath_worst.rs` checks
 //! `fmath` at CORE-MATH's worst cases (0 misrounded) and `tests/trig_enclosure.rs` these
 //! enclosures against multi-precision references at the same inputs.
 //!

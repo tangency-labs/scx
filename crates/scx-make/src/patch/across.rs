@@ -212,7 +212,7 @@ fn loft_curves_across_within(
     if across.iter().flatten().any(|a| a.order == EndOrder::G3) {
         return Err(PatchError::Unsupported(PatchUnsupported::AcrossOrder));
     }
-    let (strands, v_at) = loft_strands(sides, *doc)?;
+    let (strands, v_at) = loft_strands(sides, *doc, budget, stop)?;
     let m = strands.len();
     for (e, a) in across.iter().enumerate() {
         if let Some(a) = a {
@@ -323,6 +323,9 @@ impl Joined {
 /// made as if no weight had a kink, and has the crease, which the full check can miss (scx#3934).
 /// That takes a high degree without a weight of its own, a polynomial spline: a weight of that
 /// degree is refused.
+///
+/// The curves here run by their lengths already ([`super::pace::by_length`]). Those refitted for it
+/// have no weights, so what is brought to one weight is two curves that keep pace as written.
 ///
 /// # Errors
 ///
@@ -749,6 +752,10 @@ fn held_skin(
     let works = strands.iter().map(|s| s.work.clone()).collect();
     let (mut curves, one) = one_weight(works, zone, budget, stop)?;
     let own = curves.clone();
+    let gap = one
+        .as_ref()
+        .map_or_else(|| joint_gap(&own, zone), |j| j.gap);
+    let along = Along::of(&own, gap, budget, stop)?;
     // For each held end: its order and the index of its first derivative curve in `curves`.
     let mut held: [Option<(usize, usize)>; 2] = [None, None];
     for ((end, a), slot) in across.iter().enumerate().zip(&mut held) {
@@ -771,10 +778,10 @@ fn held_skin(
             strength: a.strength,
             fix: None,
         };
-        let (fits, tol) = if let Some(one) = &one {
-            fields_across(&h, &[0.0, 1.0], k, one.gap, budget, stop)?
+        let (fits, tol) = if one.is_some() {
+            fields_across(&h, &[0.0, 1.0], k, &along, budget, stop)?
         } else {
-            fit_across(&h, &[0.0, 1.0], k, None, budget, stop)?
+            fit_across(&h, &[0.0, 1.0], k, &along, None, budget, stop)?
         };
         *tols.get_mut(end).ok_or(defect("a held end"))? = Some(tol);
         *slot = Some((fits.len(), curves.len()));
@@ -1343,6 +1350,52 @@ fn past(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     out
 }
 
+/// The inner knots of the curves a fit across is blended with, rising.
+struct Along {
+    knots: Vec<f64>,
+    /// How near to each other a break of the fit and a knot are one ([`joint_gap`]).
+    gap: f64,
+}
+
+impl Along {
+    fn of(
+        curves: &[NurbsCurve<4>],
+        gap: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, PatchError> {
+        let mut knots = Vec::new();
+        for c in curves {
+            super::pace::pay(budget, stop, c.points().len())?;
+            knots.extend(inner_knots(c.knot_vector()));
+        }
+        knots.sort_by(f64::total_cmp);
+        knots.dedup();
+        Ok(Self { knots, gap })
+    }
+
+    /// The rising `breaks` of a fit's mesh, each inner one that stands beside a knot on that knot:
+    /// the blend has the knots of both, and between two that are next to one it would have a span
+    /// that is none. The fit goes through its values at whatever breaks it is given, so nothing
+    /// else moves. No break moves by more than a quarter of a span beside it.
+    fn taken_by(&self, breaks: &[f64]) -> Vec<f64> {
+        let mut out = breaks.to_vec();
+        for (w, slot) in breaks.windows(3).zip(out.iter_mut().skip(1)) {
+            let &[before, x, after] = w else { continue };
+            let reach = self.gap.min(0.25 * (x - before).min(after - x));
+            let i = self.knots.partition_point(|k| *k < x);
+            let beside = [i.checked_sub(1), Some(i)].into_iter().flatten();
+            let nearest = beside
+                .filter_map(|i| self.knots.get(i).copied())
+                .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()));
+            if let Some(k) = nearest.filter(|k| (k - x).abs() <= reach) {
+                *slot = k;
+            }
+        }
+        out
+    }
+}
+
 /// The targets of a fit across: the homogeneous derivatives at a parameter, both orders.
 type Value<'v> = dyn FnMut(f64) -> Result<[[f64; 4]; 2], PatchError> + 'v;
 
@@ -1460,15 +1513,15 @@ fn fields_across(
     h: &Held<'_, '_>,
     base: &[f64],
     k: usize,
-    gap: f64,
+    along: &Along,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<NurbsCurve<4>>, f64), PatchError> {
     let heaviest = h.curve.points().iter().map(|p| p[3]).fold(0.0, f64::max);
-    let (fits, tol) = fit_across(h, base, k, Some(heaviest), budget, stop)?;
+    let (fits, tol) = fit_across(h, base, k, along, Some(heaviest), budget, stop)?;
     let fits = fits
         .iter()
-        .map(|f| times_weight(f, h.curve, gap, budget, stop))
+        .map(|f| times_weight(f, h.curve, along.gap, budget, stop))
         .collect::<Result<_, _>>()?;
     Ok((fits, tol))
 }
@@ -1553,6 +1606,8 @@ fn times_weight(
 /// that takes two derivatives do not arise: the curves here are exact, not fitted, and the
 /// fits take no end derivatives.
 ///
+/// A break beside a knot of the curves the fit is blended with stands on it ([`Along`]).
+///
 /// With `weighed`, the largest weight of the curve, the derivatives are fitted without the
 /// weight ([`fields_across`]), to the same tolerance once it is on them.
 ///
@@ -1563,6 +1618,7 @@ fn fit_across(
     h: &Held<'_, '_>,
     base: &[f64],
     k: usize,
+    along: &Along,
     weighed: Option<f64>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1617,7 +1673,7 @@ fn fit_across(
     let kink = 2.0 * KINK_QUARTER * scx_num::fmath::sin(TANGENT_TOL / 2.0);
     for _ in 0..=MAX_SPANS {
         stop.check().map_err(|_| PatchError::Stopped)?;
-        let breaks = mesh.breaks()?;
+        let breaks = along.taken_by(&mesh.breaks()?);
         let spans = breaks.len() - 1;
         let span = |i: usize| match (breaks.get(i), breaks.get(i + 1)) {
             (Some(&a), Some(&b)) => Ok((a, b)),
@@ -1785,6 +1841,7 @@ pub(super) fn network_holds(
     places: &[Vec<Option<Place>>; 2],
     first: [usize; 2],
     size: f64,
+    zone: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fields, PatchError> {
@@ -1792,6 +1849,10 @@ pub(super) fn network_holds(
     let [own, cross_first] = first;
     let p = CROSS_DEGREE.min(vs.len().saturating_sub(1)).max(1);
     let mut out = [None, None];
+    if across.iter().all(Option::is_none) {
+        return Ok(out);
+    }
+    let along = Along::of(us, joint_gap(us, zone), budget, stop)?;
     for ((end, a), slot) in across.iter().enumerate().zip(&mut out) {
         let Some(a) = a else { continue };
         stop.check().map_err(|_| PatchError::Stopped)?;
@@ -1860,7 +1921,7 @@ pub(super) fn network_holds(
         base.sort_by(f64::total_cmp);
         base.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
         h.fix = Some(fix);
-        *slot = Some(fit_across(&h, &base, own + k, None, budget, stop)?);
+        *slot = Some(fit_across(&h, &base, own + k, &along, None, budget, stop)?);
     }
     Ok(out)
 }

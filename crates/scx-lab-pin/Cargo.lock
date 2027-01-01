@@ -481,6 +481,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-fmath"
+version = "0.10.0"
+
+[[package]]
 name = "scx-forms"
 version = "0.10.0"
 dependencies = [
@@ -647,6 +651,7 @@ name = "scx-num"
 version = "0.10.0"
 dependencies = [
  "scx-base",
+ "scx-fmath",
 ]
 
 [[package]]

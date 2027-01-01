@@ -65,6 +65,7 @@ use scx_planar::{
     PlanarError, SegmentRef, loop_crossing_wider, region_of_curves,
 };
 use scx_stitch::{StitchError, Want, gather, sew_within, stitch};
+use scx_surface::certificate::SpanBound;
 use scx_surface::{Aim, Bracket, GapError, Surface, curve_curve_gap, partials_flat};
 
 /// The most stations a boundary of a patch may carry (the pin's `MAX_SAMPLES`).
@@ -2031,6 +2032,19 @@ pub struct BoundaryFace {
     /// on which a curve inside the network is not proved to stay in the loop, as where it leaves
     /// a side along it; `None` for any other at G0, every curve proved on the face.
     pub basis: Option<Basis>,
+    /// The largest proved distance of a curve given from the face: at most half the document's zone
+    /// where a curve was refitted to run by its length. The face's edge is then the refit and not
+    /// the curve: an arc opposite a line, or opposite an arc of another sweep, is no longer kept
+    /// exactly, and nothing else says so (no `basis`, no warning). `None` for a plane face.
+    pub off: Option<SpanBound>,
+}
+
+/// The largest of the curves' `bounds`; unbounded where one is.
+fn largest<'b>(bounds: impl IntoIterator<Item = &'b SpanBound>) -> Option<SpanBound> {
+    bounds.into_iter().copied().reduce(|a, b| match (a, b) {
+        (SpanBound::Bounded(x), SpanBound::Bounded(y)) => SpanBound::Bounded(x.max(y)),
+        _ => SpanBound::Unbounded,
+    })
 }
 
 /// Roles only: nothing to say ([`scx_make::Record`]).
@@ -2071,8 +2085,21 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// A sheet; its face and edges are new.
 ///
 /// The budget of `cx` is one for all of it, the making of the patch and the asking whether it
-/// folds: an answer was never charged more, and what a try that led nowhere spent counts. Not all
-/// reading of the input is charged: the look for corners goes over the curves' knots first.
+/// folds: an answer was never charged more, and what a try that led nowhere spent counts. The
+/// curves are paid for by what they store before they are read.
+///
+/// **By length** (scx#2841, the pin's rule). Every curve runs by its length: points of opposite
+/// curves are joined where they are at equal shares of their lengths (between two curves across,
+/// at equal shares between those), so how a curve is written (its knots, the pieces of a chain, its
+/// weights) is meant to change nothing. What is proved is the distance of the given curves from
+/// the face; between them, sheets of the same curves written otherwise were compared with their
+/// closed forms and came within two resolutions, and that is no bound. Curves that give that sheet
+/// as they are written keep their exact forms: lines, and alike arcs opposite each other with lines
+/// across.
+/// The others are refitted, and the face's edge is then the refit and not the curve: an arc opposite
+/// a line, or opposite an arc of another sweep, is no longer kept exactly.
+/// [`BoundaryFace::off`] states how far the face is from the curves given, at most half the
+/// resolution where one is refitted; where that can't be reached the sheet is refused.
 ///
 /// **Its side** follows the drawing (the pin's rule, solidcore 0.77.0): the face's normal is
 /// `u x v`, with `v` the way the first of the curves `v` is drawn and `u` the way the curve of
@@ -2135,6 +2162,42 @@ fn step<R>(
     Ok(made)
 }
 
+/// How many stored numbers of a curve one unit of the budget reads through.
+const NUMBERS_A_UNIT: u64 = 16;
+
+/// Pays for reading the `curves` given before they are read, each once for the closed ones and once
+/// for its side, by what they store: a curve's numbers, a list's points, a chain's edges. The stop is
+/// polled at each.
+fn pay_for_curves<'c>(
+    curves: impl Iterator<Item = &'c BoundaryCurve>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BridgeError> {
+    let edge = |body: &Brep, e: EdgeId| match body.edge(e).map(scx_brep::Edge::shape) {
+        Some(EdgeShape::Curve { curve, .. }) => numbers(curve).div_ceil(NUMBERS_A_UNIT),
+        _ => 1,
+    };
+    stop.check()?;
+    for c in curves {
+        stop.check()?;
+        match &c.source {
+            CurveSource::Side(s) => {
+                budget.charge(2 * numbers(&s.curve).div_ceil(NUMBERS_A_UNIT))?;
+            }
+            CurveSource::Points(p) => budget.charge(2 * p.len() as u64)?,
+            CurveSource::Edge { body, edge: e } => budget.charge(2 * edge(body, *e))?,
+            CurveSource::Chain { body, edges, .. } => {
+                for e in edges {
+                    stop.check()?;
+                    budget.charge(2 * edge(body, *e))?;
+                }
+            }
+            CurveSource::Point(_) => budget.charge(1)?,
+        }
+    }
+    Ok(())
+}
+
 /// [`boundary_surface`] under the caller's `budget`.
 fn boundary_surface_within(
     u: &[BoundaryCurve],
@@ -2142,8 +2205,13 @@ fn boundary_surface_within(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Made<BoundaryFace>, BridgeError> {
+    pay_for_curves(u.iter().chain(v), budget, cx.stop)?;
     let doc = cx.doc;
-    let plain = |face: FaceId| BoundaryFace { face, basis: None };
+    let plain = |face: FaceId, off| BoundaryFace {
+        face,
+        basis: None,
+        off,
+    };
     if let Some(curve) = u
         .iter()
         .chain(v)
@@ -2173,7 +2241,7 @@ fn boundary_surface_within(
             .enumerate()
             .map(|(k, c)| side_of(k, c, *doc))
             .collect::<Result<_, _>>()?;
-        refuse_corners(&sides, 0)?;
+        refuse_corners(&sides, 0, budget, cx.stop)?;
         let (Some((first, rest)), Some(end)) = (u.split_first(), u.last()) else {
             return Err(BridgeError::Curves { us: u.len(), vs: 0 });
         };
@@ -2195,7 +2263,7 @@ fn boundary_surface_within(
             })?;
             return Ok(Made {
                 body: m.body,
-                faces: plain(m.faces.face),
+                faces: plain(m.faces.face, largest(&m.faces.curves)),
             });
         }
         let across = held.each_ref().map(|(h, order, strength)| {
@@ -2214,6 +2282,7 @@ fn boundary_surface_within(
             faces: BoundaryFace {
                 face: m.faces.face,
                 basis: m.faces.basis,
+                off: largest(&m.faces.curves),
             },
         });
     }
@@ -2263,8 +2332,8 @@ fn boundary_surface_within(
     if closes && us.len() == 2 && vs.len() == 2 {
         // a network of two each way meets only at its ends: no joint inside a curve is at a
         // crossing
-        refuse_corners(&us, 0)?;
-        refuse_corners(&vs, u.len())?;
+        refuse_corners(&us, 0, budget, cx.stop)?;
+        refuse_corners(&vs, u.len(), budget, cx.stop)?;
     }
     let corner = if closes {
         flat_corner(&us, &vs, zone)
@@ -2293,11 +2362,11 @@ fn boundary_surface_within(
         // the curve each side is, the u-curves counted first
         let ids = [a, 2 + d, b, 2 + c];
         let m = step(budget, cx, |cx| {
-            scx_make::coons(&sides, cx).map_err(|e| missed(e, ids))
+            scx_make::coons_by_length(&sides, cx).map_err(|e| missed(e, ids))
         })?;
         let made = Made {
             body: m.body,
-            faces: plain(m.faces.face),
+            faces: plain(m.faces.face, largest(&m.faces.sides)),
         };
         let place = |side, id| Placed {
             side,
@@ -2323,7 +2392,7 @@ fn boundary_surface_within(
     })?;
     let made = Made {
         body: m.body,
-        faces: plain(m.faces.face),
+        faces: plain(m.faces.face, largest(m.faces.us.iter().chain(&m.faces.vs))),
     };
     network.unfolded(made, budget, cx)
 }
@@ -2394,7 +2463,7 @@ fn tube_of(
         (seamed.across(), seamed.across_order(), across_at),
     ] {
         for (s, k) in sides.iter().zip(order) {
-            refuse_corners(core::slice::from_ref(s), at + k)?;
+            refuse_corners(core::slice::from_ref(s), at + k, budget, cx.stop)?;
         }
     }
     let m = step(budget, cx, |cx| {
@@ -2405,6 +2474,7 @@ fn tube_of(
         faces: BoundaryFace {
             face: m.faces.face,
             basis: None,
+            off: largest(m.faces.us.iter().chain(&m.faces.vs)),
         },
     }))
 }
@@ -2414,8 +2484,15 @@ fn tube_of(
 /// inner knots of its NURBS form of full multiplicity inside its interval (where a chain's
 /// pieces meet, `scx_make::chain_side`); the turn is the angle between the one-sided
 /// tangents there (the pin's `breaks_at` on a curve, its `sharpest_joint` named).
-fn refuse_corners(sides: &[PatchSide], at: usize) -> Result<(), BridgeError> {
+/// The walk is paid for before it starts, and each joint whose tangents are read by a unit more.
+fn refuse_corners(
+    sides: &[PatchSide],
+    at: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BridgeError> {
     for (k, s) in sides.iter().enumerate() {
+        budget.charge(numbers(&s.curve).div_ceil(NUMBERS_A_UNIT))?;
         let Curve::Nurbs(form) = &s.curve else {
             continue;
         };
@@ -2423,9 +2500,11 @@ fn refuse_corners(sides: &[PatchSide], at: usize) -> Result<(), BridgeError> {
         let (lo, hi) = (s.interval.min(), s.interval.max());
         let mut sharpest: Option<(f64, Point3)> = None;
         for (t, m) in kv.breakpoints() {
+            stop.check()?;
             if t <= lo || t >= hi || m < kv.degree() {
                 continue;
             }
+            budget.charge(1)?;
             let (before, after) = (
                 s.curve.jet::<1>(t, Approach::Below),
                 s.curve.jet::<1>(t, Approach::Above),
@@ -2700,8 +2779,7 @@ struct PlaneLoop {
 impl PlaneLoop {
     /// The loop of `sides`, `None` for one that does not close within the `zone`, or one that no
     /// plane holds within it. The plane and the corners are read from every number the curves
-    /// store, so those are paid for before they are read here. The scan for sharp joints before it
-    /// ([`refuse_corners`]) reads the knots unpaid.
+    /// store, so those are paid for before they are read here.
     ///
     /// # Errors
     ///
@@ -2848,6 +2926,7 @@ impl PlaneLoop {
             faces: BoundaryFace {
                 face: *face,
                 basis: None,
+                off: None,
             },
         })
     }
@@ -3357,6 +3436,7 @@ fn held_network(
         faces: BoundaryFace {
             face: m.faces.face,
             basis: m.faces.basis,
+            off: largest(m.faces.us.iter().chain(&m.faces.vs)),
         },
     };
     network.unfolded(made, budget, cx)
@@ -3498,6 +3578,7 @@ mod tests {
                 faces: BoundaryFace {
                     face: m.faces.face,
                     basis: None,
+                    off: None,
                 },
             };
             if stopped {
@@ -3557,6 +3638,7 @@ mod tests {
         let faces = BoundaryFace {
             face: m.faces.face,
             basis: None,
+            off: None,
         };
         let patch = m.body.face(m.faces.face).unwrap().surface().clone();
         let Surface::Nurbs(net) = &patch else {

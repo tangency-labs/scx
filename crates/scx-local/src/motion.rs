@@ -345,6 +345,12 @@ pub enum MoveUnsupported {
         /// The block's top.
         face: FaceId,
     },
+    /// The round or chamfer round a post's foot would be left hanging over the edge of its plate, with an
+    /// underside of its own ([`hanging_foot`](crate::hanging_foot)).
+    HangingFoot {
+        /// The round or chamfer.
+        face: FaceId,
+    },
     /// A NURBS or procedural face with no bounded box to offset over.
     NurbsOffset {
         /// The face.
@@ -448,6 +454,7 @@ fn moved_and_said(
         .say_used_up(body, faces, || {
             cx.stop.check().map_err(|_| LocalError::Stopped)
         })?;
+    let done = no_hanging_foot(body, done, cx)?;
     let goes = |&f: &FaceId| Some((f, Goes::of(body.face(f)?, by)));
     let asks: Vec<_> = faces.iter().filter_map(goes).collect();
     let done = say_left_standing(done, body, &asks, cx);
@@ -457,6 +464,26 @@ fn moved_and_said(
         cx.scratch.note_unreported(work);
     }
     said
+}
+
+/// `done`, the move of `body`, with no foot blend left hanging ([`crate::hanging_foot`]).
+///
+/// # Errors
+///
+/// [`MoveUnsupported::HangingFoot`]; a stop and a spent budget.
+fn no_hanging_foot<K>(
+    body: &Brep,
+    mut done: Done<K>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<K>, LocalError> {
+    let mut budget = cx.budget();
+    let found = crate::hanging_foot(body, (&done.body, &done.changes), (&mut budget, cx.stop));
+    cx.scratch.note_charged(budget.used());
+    if let Some(face) = found? {
+        return Err(MoveUnsupported::HangingFoot { face }.into());
+    }
+    done.report = done.report.plus_work(budget.used());
+    Ok(done)
 }
 
 /// [`move_faces`] for a caller that reads the result's crossings itself (`scx-offset`'s direct
@@ -1862,6 +1889,7 @@ impl scx_brep::Located for MoveUnsupported {
             | Self::OffsetUnproven { face }
             | Self::ClipSection { face }
             | Self::StopAtPlate { face }
+            | Self::HangingFoot { face }
             | Self::ClipBudget { face }
             | Self::SpindleOffset { face } => face.loci(),
             Self::CarryExhausted => Vec::new(),

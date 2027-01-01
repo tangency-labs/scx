@@ -260,7 +260,7 @@ pub use meet::{Meet, MeetError, points_meet};
 pub use meet_curvature::meet_curvature;
 pub use net_crossing::{NetCrossing, NetRoot, net_crossing, net_root};
 pub use normal_angle::{ANGLE_SPLITS, FINE_ANGLE};
-pub use normal_past::{NormalPast, Trim};
+pub use normal_past::{NormalPast, PaidTrim, Trim};
 pub use nurbs_hits::{end_reach, net_normal};
 pub use offset::{Collapse, OffsetError};
 pub use on_plane::{net_on_plane, net_on_plane_by};

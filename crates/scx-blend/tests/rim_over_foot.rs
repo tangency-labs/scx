@@ -423,10 +423,11 @@ fn a_short_grant_is_a_spent_budget() {
         let settings = Settings::new().with_budget(limit);
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let made = blend(&b, &[ask(top_edge(&b), 2.0)], &mut cx);
-        (made.map(|m| m.done.body.faces().len()), cx.budget().used())
+        (made.map(|m| m.done.body.faces().len()), scratch.charged())
     };
     let (made, used) = run(u64::MAX);
     assert_eq!(made.unwrap(), b.faces().len() + 3);
+    assert!(used > 1000, "{used}");
     for k in 1..12 {
         let (short, _) = run(used * k / 12);
         assert!(

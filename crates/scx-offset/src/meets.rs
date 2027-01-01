@@ -297,7 +297,7 @@ fn taken_net(
     } else {
         o.proof().is_certified()
     };
-    // A net whose fit at `aim` was given up was fitted again at the coarsest aim
+    // A net whose fit at `aim` was given up or ended at its cap has the coarsest aim
     // (the pin's retry, #33805, [`crate::surface::refit_coarse`]): it is held to that aim, as
     // the pin raises the face's tolerance to the net's bound, and owes `Owed::PinRetry`.
     let refit = crate::surface::refit_coarse(&made.surface, aim);
@@ -2533,6 +2533,61 @@ mod tests {
         d.write_pcurves_fitting(wall, &doc, Proofs::Prove, &mut budget, &stop)
             .unwrap();
         (d.finish(&doc).map_err(|u| u.cause).unwrap().0, wall)
+    }
+
+    /// Issue #4013: a face of many spans whose fit ends at the search's cap meets the join by that
+    /// net where it is within the coarser aim (a ten-thousandth of the distance), and owes the
+    /// retry. A sheet wavy both ways, 40 spans each, moved by 0.5: refused as uncertified before.
+    #[test]
+    fn a_face_whose_fit_ends_at_the_cap_meets_by_that_net_and_owes_the_retry() {
+        let (n, p) = (40_u32, 5);
+        let mut knots = vec![0.0; p + 1];
+        knots.extend((1..n).map(f64::from));
+        knots.extend(vec![f64::from(n); p + 1]);
+        let k = KnotVector::new(p, knots).unwrap();
+        let count = k.point_count();
+        let at: Vec<f64> = (0..count)
+            .map(|i| k.knots()[i + 1..=i + p].iter().sum::<f64>() / 5.0)
+            .collect();
+        let c = |x: f64| scx_num::fmath::cos(core::f64::consts::FRAC_PI_2 * x);
+        let points = at
+            .iter()
+            .flat_map(|&x| at.iter().map(move |&y| [x, y, 0.15 * c(x) * c(y)]))
+            .collect();
+        let net = Net::new(count, count, points).unwrap();
+        let base = NurbsSurface::new(k.clone(), k, net, None).unwrap();
+        let body = scx_make::nurbs_sheet(base, None, &mut PlainCx::new().cx(&Document::default()))
+            .unwrap()
+            .body;
+        let face = body.faces().next().unwrap();
+        let aim = body.resolution().approx().mm();
+        let zone = body.resolution().zone().mm();
+        let meet = meet_surface(
+            face,
+            Length::from_mm(0.5),
+            &BTreeMap::from([(face.id(), 0.5)]),
+            (aim, Proofs::Sample),
+            (zone, false, SideMargins::default()),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let meet = match meet {
+            Meet::Ask(ask) => ask
+                .fit(
+                    face,
+                    (aim, Proofs::Sample),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap(),
+            met => met,
+        };
+        let Meet::Net { bound, owed, .. } = &meet else {
+            panic!("no net");
+        };
+        assert!(*bound > aim && *bound <= 0.5e-4, "{bound:e}");
+        assert!(owed.contains(&Owed::PinRetry));
     }
 
     /// Row PF1512 (the pin's `analytic_extended_sides`): a NURBS face its certificate proves a
