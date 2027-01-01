@@ -545,7 +545,7 @@ fn a_bar_of_equal_faces_has_no_chamfer() {
         ])
     };
     assert_eq!(square(10.0 / (2.0 + 2f64.sqrt())), ["side by side"; 8]);
-    for c in [1.0, 2.0, 2.9, 3.0, 3.3] {
+    for c in [1.0, 2.0, 2.92, 2.94, 3.0, 3.3] {
         let got = square(c);
         let land = (10.0 - 2.0 * c) / 2f64.sqrt();
         let back = if c * 2f64.sqrt() < 10.0 - 2.0 * c {
@@ -557,6 +557,16 @@ fn a_bar_of_equal_faces_has_no_chamfer() {
         let cuts = got.iter().filter(|g| **g == want).count();
         let parsed = got.iter().filter(|g| g.contains('.')).count();
         assert_eq!((cuts, parsed), (4, 4), "{c}: {got:?}");
+    }
+    // one edge cut alone is a chamfer on both sides of that place, to a third of the side
+    for (c, want) in [
+        (2.92, "2.9200 2.9200"),
+        (2.94, "2.9400 2.9400"),
+        (3.3, "3.3000 3.3000"),
+    ] {
+        let one = bar(&[[c, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, c]]);
+        let known: Vec<_> = one.iter().filter(|g| *g != "other").collect();
+        assert_eq!(known, [want], "{c}");
     }
 }
 

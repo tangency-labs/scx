@@ -26,8 +26,11 @@
 //!    read could turn the answer, [`DENSE`] places are read, and if that settles nothing it is unclear.
 //! 5. Where one of the two faces is itself cut off a corner together with the strip, the two are side by
 //!    side ([`Unclear::SideBySide`]), whichever of them is asked. So they are where that face is a chamfer by
-//!    1 to 4 too, with the strip as one of its faces, and the strip is not the narrower of the two: every
-//!    face of a regular hexagonal bar is such a strip between its neighbours.
+//!    1 to 4 too, with the strip as one of its faces, and the strip is not the narrower of the two. So on a regular
+//!    hexagonal or octagonal bar every face is unclear. On a square bar 10 wide with its four edges cut by `c` the
+//!    shape alone decides which faces are the chamfers, the narrower ones: to `c = 2.929` the cuts,
+//!    above that the lands left between them, `10 - 2 c` wide. There, and to `c = 3.333`, a cut is a chamfer
+//!    where it is the only one and unclear where all four edges are cut.
 //!
 //! Analytic faces and their spline copies are read alike: a net that is proved to be an analytic surface
 //! is read as that one ([`FaceSurface::recognized`](crate::FaceSurface::recognized)), any other is carried
