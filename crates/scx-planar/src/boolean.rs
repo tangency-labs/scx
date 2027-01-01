@@ -380,7 +380,7 @@ fn arrange_boolean(
                         cut_from: &mut cut_from,
                         beside: &touches.cuts,
                     };
-                    chorded_region(r, res, (other, read), &mut at)
+                    chorded_region(r, res, (other, read), &mut at, budget, stop)
                 })
                 .collect()
         };
@@ -1173,6 +1173,117 @@ fn spaced(seg: &Segment, cuts: Vec<Cut>, zone: f64) -> Vec<Cut> {
     kept
 }
 
+/// A segment of a loop as the chorded outline draws it: a curve by its chords, a line in the
+/// pieces [`read_lines`] gives it, or as it is.
+enum Drawn {
+    /// The chords of a curve, between consecutive cuts.
+    Chords(Vec<Cut>),
+    /// A line through the other operand's points.
+    Pieces(Vec<Cut>),
+    /// The segment itself.
+    Whole(Segment),
+}
+
+impl Drawn {
+    /// The `k`th piece counted from the segment's start, or from its end when `back`.
+    fn piece(&self, k: usize, back: bool) -> Option<Segment> {
+        match self {
+            Self::Chords(cuts) | Self::Pieces(cuts) => {
+                let (near, far) = (nth(cuts, k, back)?, nth(cuts, k + 1, back)?);
+                Some(Segment::line(near, far))
+            }
+            Self::Whole(seg) => (k == 0).then_some(*seg),
+        }
+    }
+
+    /// The first vertex inside a curve from its start, or from its end when `back`.
+    fn inner(&self, back: bool) -> Option<Point2> {
+        match self {
+            Self::Chords(cuts) if cuts.len() > 2 => nth(cuts, 1, back),
+            _ => None,
+        }
+    }
+
+    /// Without the vertex [`Drawn::inner`] gives.
+    fn drop_inner(&mut self, back: bool) {
+        if let Self::Chords(cuts) = self
+            && cuts.len() > 2
+        {
+            let k = if back { cuts.len() - 2 } else { 1 };
+            cuts.remove(k);
+        }
+    }
+}
+
+/// The `k`th of `cuts` from the front, or from the back.
+fn nth(cuts: &[Cut], k: usize, back: bool) -> Option<Point2> {
+    let k = if back {
+        cuts.len().checked_sub(k + 1)?
+    } else {
+        k
+    };
+    cuts.get(k).map(|c| c.1)
+}
+
+/// Drops the chord ends next to each joint of the loop `drawn` that are within the resolution
+/// of what is drawn on the joint's other side.
+///
+/// At a sharp corner a curve stays within the resolution of its neighbour for a while: for
+/// about `zone / sin` of the angle between them. A chord end there makes the chord after it,
+/// which is no neighbour of that segment, come within the resolution of it, and the chorded
+/// outline is no region though the given one is. So the chord at a corner reaches past that
+/// stretch. Both sides are measured as drawn, chord against chord, and lose a vertex in the
+/// same round, so the loop run the other way is drawn alike.
+///
+/// Two units and a look at the stop for each vertex measured, before it is: it is measured
+/// against two pieces at most. A vertex measured is dropped or is the last of its side.
+fn clear_corners(
+    drawn: &mut [Drawn],
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), RegionBooleanError> {
+    let n = drawn.len();
+    for after in 0..n {
+        let before = (after + n - 1) % n;
+        while let (Some(x), Some(y)) = (drawn.get(before), drawn.get(after)) {
+            let mut near = |p: Option<Point2>, other: &Drawn, back: bool| {
+                let Some(p) = p else {
+                    return Ok(false);
+                };
+                paid(2, budget, stop)?;
+                let close = (0..2)
+                    .filter_map(|k| other.piece(k, back))
+                    .any(|s| near_segment(p, &s, zone));
+                Ok::<bool, RegionBooleanError>(close)
+            };
+            let drop_before = near(x.inner(true), y, false)?;
+            let drop_after = near(y.inner(false), x, true)?;
+            if !drop_before && !drop_after {
+                break;
+            }
+            if drop_before && let Some(x) = drawn.get_mut(before) {
+                x.drop_inner(true);
+            }
+            if drop_after && let Some(y) = drawn.get_mut(after) {
+                y.drop_inner(false);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `p` is not proved clear of `s` at `zone`, its box asked first.
+fn near_segment(p: Point2, s: &Segment, zone: f64) -> bool {
+    let far = s
+        .bounds()
+        .and_then(|b| b.expanded(2.0 * zone))
+        .is_some_and(|b| {
+            p.x < b.x_min() || p.x > b.x_max() || p.y < b.y_min() || p.y > b.y_max()
+        });
+    !far && !point_clear(p, &Shape::new(s), zone)
+}
+
 /// `r` with each cubic and Bézier drawn as chords ([`chord_cuts`]: evenly, and where the
 /// other operand's chord ends `other` lie on it), each chord recorded in `rec.origins` under
 /// the piece number of its curve.
@@ -1181,63 +1292,79 @@ fn chorded_region(
     res: Resolution,
     (other, (lines, moved)): (&ChordEnds, Read<'_>),
     rec: &mut Chording<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Region, RegionBooleanError> {
     // A vertex read onto a line of the other moves to its foot there ([`read_lines`]).
     let mv = |p: Point2| moved.get(&point_key(p)).copied().unwrap_or(p);
-    let mut flat = |segs: &[Segment]| -> Vec<Segment> {
-        let mut out = Vec::with_capacity(segs.len());
-        for seg in segs {
-            let before = out.len();
+    let mut flat = |segs: &[Segment]| -> Result<Vec<Segment>, RegionBooleanError> {
+        // Each segment as drawn, its ends moved.
+        let mut drawn = Vec::with_capacity(segs.len());
+        for (seg, source) in segs.iter().zip(*rec.source as usize..) {
             // A line the other operand's curve or line lies along past the zone (PF4840) is
             // drawn as chords through the other's chord ends and the feet of its vertices
             // ([`read_lines`]), as a chorded curve is, and kept so: no exact run is put back
             // over them (they are no curve's chords, and each lies within the section
             // tolerance of the line, as the pin's glued vertices move its edges). Elsewhere
             // it stays the one line, between its vertices as moved.
-            let line = matches!(seg, Segment::Line { .. });
-            let cuts = match *seg {
-                Segment::Line { start, end } => lines.get(&line_key(start, end)).cloned(),
-                _ if chorded(seg) => {
-                    let beside = rec.beside.get(*rec.source as usize);
-                    Some(chord_cuts(seg, chords(seg), other, beside, res))
+            let ends_moved = |mut cuts: Vec<Cut>| {
+                if let Some(first) = cuts.first_mut() {
+                    first.1 = mv(seg.start());
                 }
-                _ => None,
+                for c in cuts.iter_mut().skip(1).filter(|c| c.0 >= 1.0) {
+                    c.1 = mv(c.1);
+                }
+                cuts
             };
-            if let Some(cuts) = cuts {
-                let mut from = mv(seg.start());
-                for (&(s0, _), &c1) in cuts.iter().zip(cuts.iter().skip(1)) {
-                    let (s1, to) = c1;
-                    let to = if s1 >= 1.0 { mv(to) } else { to };
-                    out.push(Segment::line(from, to));
-                    if line {
-                        from = to;
-                        continue;
-                    }
-                    rec.origins.push(Origin::Chord {
-                        piece: *rec.piece,
-                        seg: *seg,
-                        s0,
-                        s1,
-                        ends: [from, to],
-                    });
-                    from = to;
+            drawn.push(match *seg {
+                Segment::Line { start, end } => match lines.get(&line_key(start, end)) {
+                    Some(cuts) => Drawn::Pieces(ends_moved(cuts.clone())),
+                    None => Drawn::Whole(Segment::line(mv(start), mv(end))),
+                },
+                _ if chorded(seg) => {
+                    let beside = rec.beside.get(source);
+                    let cuts = chord_cuts(seg, chords(seg), other, beside, res);
+                    Drawn::Chords(ends_moved(cuts))
                 }
-                if !line {
+                _ => Drawn::Whole(*seg),
+            });
+        }
+        clear_corners(&mut drawn, res.zone().mm(), budget, stop)?;
+        let mut out = Vec::with_capacity(segs.len());
+        for (seg, drawn) in segs.iter().zip(&drawn) {
+            let before = out.len();
+            match drawn {
+                Drawn::Whole(s) => out.push(*s),
+                Drawn::Pieces(cuts) => {
+                    let to = cuts.iter().skip(1);
+                    out.extend(cuts.iter().zip(to).map(|(a, b)| Segment::line(a.1, b.1)));
+                }
+                Drawn::Chords(cuts) => {
+                    for (&(s0, from), &(s1, to)) in cuts.iter().zip(cuts.iter().skip(1)) {
+                        out.push(Segment::line(from, to));
+                        rec.origins.push(Origin::Chord {
+                            piece: *rec.piece,
+                            seg: *seg,
+                            s0,
+                            s1,
+                            ends: [from, to],
+                        });
+                    }
                     *rec.piece += 1;
                 }
-            } else if line && (mv(seg.start()) != seg.start() || mv(seg.end()) != seg.end()) {
-                out.push(Segment::line(mv(seg.start()), mv(seg.end())));
-            } else {
-                out.push(*seg);
             }
             rec.cut_from
                 .extend((before..out.len()).map(|_| *rec.source));
             *rec.source += 1;
         }
-        out
+        Ok(out)
     };
-    let outer = flat(r.outer().segments());
-    let holes = r.holes().iter().map(|h| flat(h.segments())).collect();
+    let outer = flat(r.outer().segments())?;
+    let holes = r
+        .holes()
+        .iter()
+        .map(|h| flat(h.segments()))
+        .collect::<Result<_, _>>()?;
     if r.pinches().is_empty() {
         Region::new(outer, holes, res)
     } else {
