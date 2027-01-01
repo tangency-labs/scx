@@ -2804,6 +2804,47 @@ fn a_mitre_written_before_the_angle_certificate_reads_as_written() {
     }
 }
 
+/// The certified net of such a mitre, whose spans are proved by today's certificate and by its
+/// writer's, is no net where the budget ends before the last proof of the last span: it is not
+/// handed on with the bound of the first.
+#[test]
+fn a_mitre_written_before_the_angle_certificate_is_not_proved_by_half() {
+    for (text, _) in BEFORE_THE_MITRE_CHART {
+        let s: Surface = from_txt(text).unwrap();
+        let Surface::Procedural(p) = &s else {
+            panic!("not a procedural face");
+        };
+        let Definition::Blend(face) = p.definition() else {
+            panic!("not a blend face");
+        };
+        let net = face.base();
+        let parts = NetParts {
+            blend: net.blend().clone(),
+            tolerance: net.tolerance(),
+            fit: net.fit(),
+            joints: net.joints().to_vec(),
+            claims: net.spans().iter().map(|s| s.proof().into()).collect(),
+            net: net.hermite().clone(),
+            revolved: net.revolved_run(),
+            reserve: None,
+        };
+        let read = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let back = BlendNet::from_parts_within(parts.clone(), &mut budget, &Stop::new());
+            (back, budget.used())
+        };
+        let (whole, used) = read(u64::MAX);
+        assert_eq!(whole.unwrap(), BlendNet::from_parts(parts.clone()).unwrap());
+        for limit in 0..used {
+            let back = read(limit).0;
+            assert!(
+                matches!(back, Err(NetError::Exhausted(_))),
+                "{limit} of {used}"
+            );
+        }
+    }
+}
+
 /// `s`'s exact NURBS image over `u` x `v`, in its own uv.
 fn image(s: &Surface, u: [f64; 2], v: [f64; 2]) -> Surface {
     let over = Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap();

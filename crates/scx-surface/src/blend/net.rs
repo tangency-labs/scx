@@ -6941,6 +6941,8 @@ impl BlendNet {
                 Ok((bound, true)) => bound,
                 _ if frame.is_some() => match verify(None, &mut previous) {
                     Ok((bound, true)) => bound,
+                    // which writer's rows they are is not told: no bound, not the current one
+                    Err(e @ (NetError::Exhausted(_) | NetError::Stopped)) => return Err(e),
                     old => current.or(old)?.0,
                 },
                 other => other?.0,
