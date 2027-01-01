@@ -300,7 +300,7 @@ impl Ivl {
         }
         let (least, most) = (self.mig(), self.mag());
         let s = Self::checked(product(least, least), product(most, most));
-        // (`f64::max`: a least square past the largest double leaves a NaN there, and 0 bounds it)
+        // (a least square past the largest double gives the whole line, and 0 still bounds it)
         Self::new(s.lo.max(0.0), s.hi)
     }
 
@@ -789,6 +789,15 @@ mod tests {
             ("root", Ivl::from(f64::INFINITY).sqrt()),
         ] {
             assert_eq!(x, Ivl::whole(), "{what}");
+        }
+    }
+
+    /// A square past the largest double still has a lower bound: 0, or that double by the ulp.
+    #[test]
+    fn squares_past_the_largest_double_keep_a_lower_bound() {
+        for x in [Ivl::new(1.0e200, 2.0e200), Ivl::new(-2.0e200, -1.0e200)] {
+            assert_eq!(x.square(), Ivl::new(0.0, f64::INFINITY));
+            assert_eq!(x.square_ulp(), Ivl::new(f64::MAX, f64::INFINITY));
         }
     }
 
