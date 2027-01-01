@@ -183093,7 +183093,7 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
 - Where the two differ (a rational rim beside a fitted image), `spline_rim::level` multiplies the weights and weighted points of the side of lower degree by a linear function. That moves no point and no parameter, so the rim keeps its pcurve; the degree goes up by one.
 - A circle's or ellipse's exact form with unlike end weights is ruled as it stands too, where it was fitted before.
 
-**Pin.** Its ruled wall (`create_edge_edge_blend`, `create_ruled_surface`) has no test of the weights; read in the source, not run on these sheets.
+**Pin.** Its ruled wall (`create_edge_edge_blend`, `create_ruled_surface`) has no test of the weights, and it builds such sheets: at ad0b97bd24 a saddle with corners 4 up and down, by 1, has 118.38355 to 118.38358 for the weights none, 1:2, 4:1 and 1:2:3:6 (118.38358 by hand), and a flat quarter ring between a circle of 8 and a chord, by 2, has 91.530963 to 91.530967 for three sets of weights (91.530965).
 
 - sampled: none. retries: none. splits: none. slow-downs: none known; the product is charged by the square of its side's points, on sheets that were refused before.
 - A test held the old refusal (`a_twisted_rim_of_unequal_end_weights_is_refused`). Its sheet is the saddle of the test beside it, drawn at another speed, and is held to that one's volume now.
