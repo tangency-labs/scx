@@ -343,6 +343,31 @@ fn a_second_finish_takes_as_many_units() {
     }
 }
 
+/// A face of a ball clear of both poles: a box of its loop that a read left would answer for the
+/// searches at the poles, and is not asked where somebody pays. Each draft is of a body of its own, as
+/// what a face keeps is shared with its copies.
+#[test]
+fn a_ball_read_before_takes_as_many_units() {
+    let mm = scx_num::units::Length::from_mm;
+    let frame = scx_num::frame::Frame::WORLD;
+    let new = || {
+        let made = scx_testkit::bodies::made::sphere_cap(&frame, mm(1.0), mm(0.6), &doc());
+        written(&made.unwrap().body)
+    };
+    let (cold, warm) = (new(), new());
+    for f in warm.faces() {
+        let _read = f.record().is_bounded_region();
+    }
+    let [(a, first), (b, read)] = [&cold, &warm].map(|d| within(&WAYS[0], d, u64::MAX));
+    same(&a, &b, "a cap");
+    assert_eq!(first, read);
+    for (d, label) in [(new(), "cold"), (warm, "warm")] {
+        let short = within(&WAYS[0], &d, first - 1).0.unwrap_err().cause;
+        assert!(matches!(short, FinishCause::Exhausted(_)), "{label}");
+        assert!(within(&WAYS[0], &d, first).0.is_ok(), "{label}");
+    }
+}
+
 /// Ids left unused are gone through, and paid for, like records.
 #[test]
 fn deleted_slots_are_paid_for() {

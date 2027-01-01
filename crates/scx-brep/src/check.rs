@@ -199,10 +199,12 @@ pub(crate) fn run(
     purse: &mut Purse<'_>,
 ) -> Result<Option<Owed>, FinishCause> {
     entry(t, pending, purse)?;
+    // What an earlier read left of a face may save work, but not where it would change what is paid.
+    let kept = purse.both().is_none();
     references(t, purse)?;
     structure(t, purse)?;
     let pay = &mut |points| purse.units::<FinishCause>(|| points);
-    geometry::check(t, res, Sel::All, Sel::All, pay)?;
+    geometry::check(t, res, Sel::All, Sel::All, kept, pay)?;
     let owed = radial::check(t, res, Sel::All, purse)?;
     if oriented {
         orient::check(t, Sel::All).map_err(FinishCause::Orientation)?;
@@ -224,6 +226,8 @@ pub(crate) fn run_touched(
     purse: &mut Purse<'_>,
 ) -> Result<(Vec<FaceId>, Option<Owed>), FinishCause> {
     entry(t, pending, purse)?;
+    // What an earlier read left of a face may save work, but not where it would change what is paid.
+    let kept = purse.both().is_none();
     purse.pass::<FinishCause>(|| touched.reads(t))?;
     let plan = touched.plan(t);
     let some_shells = plan.shells.as_deref().map_or(Sel::All, Sel::Only);
@@ -316,7 +320,7 @@ pub(crate) fn run_touched(
         geometry::grouped(t, res, &edges, &faces, schedule).map_err(FinishCause::Geometry)?;
     } else {
         let pay = &mut |points| purse.units::<FinishCause>(|| points);
-        geometry::check(t, res, Sel::Only(&edges), Sel::Only(&faces), pay)?;
+        geometry::check(t, res, Sel::Only(&edges), Sel::Only(&faces), kept, pay)?;
     }
     // The radial order reads an edge's curve and fins and its faces' surfaces and uses:
     // a write to any of them marks the edge (research 63 §6.15).

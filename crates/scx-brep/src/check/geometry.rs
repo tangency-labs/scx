@@ -446,12 +446,14 @@ fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
 /// Every check on the selected edges, then the selected faces. `pay` is told of each step before it is
 /// taken: a unit for each point of a curve or a surface evaluated, those of the samples as [`row`]
 /// says, and for each enclosure of one span of a curve, what [`boxed`] says for one of a surface, and one
-/// for each [`READ_PER_UNIT`] entries of a pass over samples, sides or poles.
+/// for each [`READ_PER_UNIT`] entries of a pass over samples, sides or poles. `kept` is whether a box that
+/// some read left of a loop may stand in for the searches at a pole ([`read_chain`]).
 pub(super) fn check<E: From<GeometryCause>>(
     t: &Tables,
     res: Resolution,
     edges: Sel<'_, EdgeId>,
     faces: Sel<'_, FaceId>,
+    kept: bool,
     pay: &mut Pay<'_, E>,
 ) -> Result<(), E> {
     // perf: a pass over the vertices, once a check, and only where an edge is about the resolution long.
@@ -470,7 +472,7 @@ pub(super) fn check<E: From<GeometryCause>>(
         edge_check(rows, t, res, id, edge, &at, pay)
     })?;
     each(&t.faces, faces, |id, face| {
-        face_from(rows, t, res, id, face, None, pay)
+        face_from(rows, t, res, id, face, None, kept, pay)
     })
 }
 
@@ -776,6 +778,7 @@ struct Joint {
     start_vertex: Option<Corner>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn face_from<E: From<GeometryCause>>(
     rows: Option<&Rows>,
     t: &Tables,
@@ -783,6 +786,7 @@ fn face_from<E: From<GeometryCause>>(
     id: FaceId,
     face: &FaceRecord,
     mut seed: Option<ChainPart>,
+    kept: bool,
     pay: &mut Pay<'_, E>,
 ) -> Result<(), E> {
     let surface = &face.surface;
@@ -802,7 +806,7 @@ fn face_from<E: From<GeometryCause>>(
             has_area,
         } = match seed.take() {
             Some(part) => part,
-            None => read_chain(rows, t, res, id, face, lp, &l.uses, pay)?,
+            None => read_chain(rows, t, res, id, face, lp, &l.uses, kept, pay)?,
         };
         pass(2 * (joints.len() + ring.len()), pay)?;
         for joint in &joints {
@@ -2955,20 +2959,18 @@ fn read_chain<E: From<GeometryCause>>(
     face: &FaceRecord,
     lp: usize,
     uses: &[EdgeUse],
+    kept: bool,
     pay: &mut Pay<'_, E>,
 ) -> Result<ChainPart, E> {
-    // Where the whole loop lies, if the face's cells tell: off a pole, none of its uses is
-    // asked about that pole ([`use_check`]).
+    // Where the whole loop lies, if the face's cells tell and nobody pays: off a pole, none of its
+    // uses is asked about that pole ([`use_check`]). A caller who pays has every search made, as
+    // what it comes to must not hang on what somebody read before.
     // perf: a box of the surface for each loop an edit kept, in place of a search along each of
     // its uses; none on a surface with no pole (#2478).
     let surface = &face.surface;
     pass(uses.len(), pay)?;
-    let poled = poles(surface).iter().any(Option::is_some);
-    if poled {
-        // The box of a loop goes through its pieces, which its knots part.
-        pass(uses.iter().map(stored).sum(), pay)?;
-    }
-    let around = poled
+    let poled = || poles(surface).iter().any(Option::is_some);
+    let around = (kept && poled())
         .then(|| surface.box_over_whole_arcs(face.cells.loop_box(lp)?))
         .flatten();
     let mut part = ChainPart::new(uses.len());
@@ -3024,9 +3026,11 @@ pub(super) fn grouped(
             edge_check(rows, t, res, id, edge, &at, &mut { free })
         })
         .map(|()| None),
-        Job::Face(id, f) => face_from(rows, t, res, id, f, None, &mut { free }).map(|()| None),
+        Job::Face(id, f) => {
+            face_from(rows, t, res, id, f, None, true, &mut { free }).map(|()| None)
+        }
         Job::Part(id, f, uses, _) => {
-            read_chain(rows, t, res, id, f, 0, uses, &mut { free }).map(Some)
+            read_chain(rows, t, res, id, f, 0, uses, true, &mut { free }).map(Some)
         }
     };
     let mut order: Vec<_> = (0..jobs.len()).collect();
@@ -3056,7 +3060,7 @@ pub(super) fn grouped(
                 })
                 .extend(part);
             if last {
-                face_from(rows, t, res, id, rec, chain.take(), &mut { free })?;
+                face_from(rows, t, res, id, rec, chain.take(), true, &mut { free })?;
             }
         }
     }
