@@ -2119,3 +2119,65 @@ fn the_sheet_proof_pays_for_the_knot_cells_it_reads() {
         assert_eq!(exact.used(), work);
     }
 }
+
+#[test]
+fn oblique_hulls_need_a_strict_gap_over_the_whole_net() {
+    let apart = |a: &Curve, b: &Curve, allowed: f64| {
+        lies(
+            (a, 0.0, 1.0),
+            (b, 0.0, 1.0),
+            FREE,
+            allowed * 0.5,
+            |_, pair, _| hulls_part(pair.a, pair.b, allowed),
+        )
+    };
+    for origin in [0.0, 630_000.0] {
+        let rail = |y: f64, mid: f64, reverse: bool| {
+            let mut points = vec![
+                [origin, y, 0.0],
+                [origin + 1.0, 1.0 + mid, 0.0],
+                [origin + 2.0, 2.0 + y, 0.0],
+            ];
+            if reverse {
+                points.reverse();
+            }
+            polyline(points)
+        };
+        let a = rail(0.0, 0.0, false);
+        for reverse in [true, false] {
+            let b = rail(0.25, 0.25, reverse);
+            assert!(apart(&a, &b, 0.17));
+            assert!(apart(&b, &a, 0.17));
+            assert!(!apart(&a, &b, 0.18));
+            for mid in [-0.25, 0.0, 0.01] {
+                assert!(!apart(&a, &rail(0.25, mid, reverse), 0.1));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_net_and_rational_weights_stay_on_the_general_path() {
+    let line =
+        |height: f64, n: u32| polyline((0..n).map(|k| [f64::from(k), height, 0.0]).collect());
+    let a = line(0.0, 4);
+    let b = line(1.0, u32::try_from(BLOCK).unwrap());
+    let c = Curve::Nurbs(
+        NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 1.0, 0.0], [3.0, 1.0, 0.0]],
+            Some(vec![1.0, 2.0]),
+        )
+        .unwrap()
+        .into(),
+    );
+    for other in [&b, &c] {
+        lies(
+            (&a, 0.0, 1.0),
+            (other, 0.0, 1.0),
+            FREE,
+            1e-5,
+            |_, pair, _| assert!(!hulls_part(pair.a, pair.b, pair.allowed)),
+        );
+    }
+}
