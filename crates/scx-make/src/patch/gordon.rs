@@ -107,10 +107,10 @@
 //! it.
 //! A network that turns back with its sections at their places by length is placed again ([`again`],
 //! issue #4531), unless it is held or a tube, and refused where it turns back from every place. A
-//! surface placed again is also passed over where it only bends by more than a right angle within a
-//! few 1/64 of a patch and its normal is not shown to keep to one side there: in such a bend the sheet
-//! can meet itself. It is a second fitting, proved against every curve as the first is, and a budget
-//! that ends in it is [`PatchError::Exhausted`].
+//! surface placed again is also passed over where it bends by more than a right angle from one 1/256 of
+//! it to the next, or runs through itself ([`open`]): no curve asked for such a sheet. Placing again is
+//! a second fitting, proved against every curve as the first is, and a budget that ends in it is
+//! [`PatchError::Exhausted`].
 
 use scx_brep::Document;
 use scx_brep::op::Cx;
@@ -130,13 +130,14 @@ use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 use std::sync::Arc;
 
 mod again;
+mod open;
 pub(super) mod rings;
 
 use super::across::{
     AcrossFace, BREAK_GAP, Fields, MAX_SPANS, Mesh, Place, SAMPLES, creased_corner, held_edges,
     network_holds, strength_out_of_range,
 };
-use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, Tight, check_folds, opposed};
+use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds, surface_turns_back};
 use super::monotone::Monotone;
 use super::pace::{self, Across, Paced, Run};
 use super::weighted::{self, Weighted};
@@ -573,7 +574,7 @@ fn lone(
         }
     };
     let (surface, bounds, fit) = placed(&v_at, None, budget)?;
-    let (surface, bounds, fit) = match runs_on(&surface, turned, Tight::Bend, zone, budget, stop) {
+    let (surface, bounds, fit) = match runs_on(&surface, turned, zone, budget, stop) {
         Err(e) if turns_back(&e) => {
             // perf: a network that turns back is fitted up to twice more
             let mut found = None;
@@ -584,7 +585,7 @@ fn lone(
                         return Ok(None);
                     };
                     let made = placed(&placing.at, placing.maps.first(), budget)?;
-                    runs_on(&made.0, turned, Tight::Turn, zone, budget, stop).map(|()| Some(made))
+                    runs_on_open(&made.0, turned, zone, budget, stop).map(|()| Some(made))
                 });
                 found = or_next(made)?;
                 if found.is_some() {
@@ -1213,7 +1214,7 @@ fn surface_face(
         }
     }
     let zone = cx.doc.resolution().zone().mm();
-    let (surface, bounds, fit) = match runs_on(&surface, turned, Tight::Bend, zone, budget, stop) {
+    let (surface, bounds, fit) = match runs_on(&surface, turned, zone, budget, stop) {
         Err(e) if turns_back(&e) && holds.is_none() && net.round.is_none() => {
             placed_again(net, accuracy, turned, zone, budget, stop)?.ok_or(e)?
         }
@@ -1237,12 +1238,10 @@ fn surface_face(
 
 /// Refuses a surface that turns back on itself ([`surface_turns_back`]): it runs through every curve and
 /// is no sheet a part can have. A flat one is not asked where the caller unfolds it
-/// ([`Turned::FlatKept`]). `tight` is [`Tight::Turn`] for a surface placed again, which no curve asked
-/// for: in a smooth bend the sheet can meet itself.
+/// ([`Turned::FlatKept`]).
 fn runs_on(
     surface: &NurbsSurface<3>,
     turned: Turned,
-    tight: Tight,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -1254,7 +1253,26 @@ fn runs_on(
             return Ok(());
         }
     }
-    match opposed(surface, tight, budget, stop)? {
+    match surface_turns_back(surface, budget, stop)? {
+        Some(uv) => Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv })),
+        None => Ok(()),
+    }
+}
+
+/// [`runs_on`] for a surface placed again, which no curve asked for: one that bends sharply back or
+/// runs through itself is refused too ([`open::closes`]).
+fn runs_on_open(
+    surface: &NurbsSurface<3>,
+    turned: Turned,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
+    runs_on(surface, turned, zone, budget, stop)?;
+    if turned == Turned::FlatKept && surface.is_planar(zone) {
+        return Ok(());
+    }
+    match open::closes(surface, budget, stop)? {
         Some(uv) => Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv })),
         None => Ok(()),
     }
@@ -1312,8 +1330,7 @@ fn placed_again(
             }
             let made =
                 build(&next, accuracy, None, budget, stop).and_then(|(s, bounds, fit, _)| {
-                    runs_on(&s, turned, Tight::Turn, zone, budget, stop)
-                        .map(|()| Some((s, bounds, fit)))
+                    runs_on_open(&s, turned, zone, budget, stop).map(|()| Some((s, bounds, fit)))
                 });
             if let Some(made) = or_next(made)? {
                 return Ok(Some(made));

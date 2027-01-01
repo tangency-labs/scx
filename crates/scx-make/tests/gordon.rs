@@ -1175,3 +1175,122 @@ fn a_network_placed_again_into_a_hairpin_stays_refused() {
         }
     }
 }
+
+/// `side` at `k` times its size.
+fn sized(side: &PatchSide, k: f64) -> PatchSide {
+    match &side.curve {
+        Curve::Nurbs(c) => {
+            let points = c.points().iter().map(|p| p.map(|x| x * k)).collect();
+            let weights = c.weights().map(<[f64]>::to_vec);
+            let c = NurbsCurve::new(c.knot_vector().clone(), points, weights).unwrap();
+            PatchSide::new(Curve::Nurbs(Arc::new(c)), side.interval)
+        }
+        Curve::Circle(c) => {
+            let (z, r) = (c.frame().origin().z * k, c.radius().mm() * k);
+            arc(z, r, side.interval.min(), side.interval.max())
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Networks whose surface, placed again, folds (the first), folds and runs through itself (the second)
+/// or runs through itself where the full check finds nothing (the third), each with the places of its
+/// curves across; and one of narrow sides, whose answer once depended on its size.
+fn placed_into_itself() -> [([PatchSide; 4], Vec<f64>); 4] {
+    let cubic = |z: f64, points: [[f64; 2]; 5], weights: [f64; 5]| {
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+        let c = NurbsCurve::new(
+            KnotVector::new(3, knots).unwrap(),
+            points.map(|[x, y]| [x, y, z]).to_vec(),
+            Some(weights.to_vec()),
+        );
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        PatchSide::new(Curve::Nurbs(Arc::new(c.unwrap())), whole)
+    };
+    let spline = |z: f64| weighted(8.0, z, MILD);
+    [
+        (
+            [
+                spline(0.0),
+                arc(2.0, 9.0, -1.2, 1.2),
+                arc(15.0, 9.0, -1.2, 1.2),
+                arc(16.0, 9.0, -1.2, 1.2),
+            ],
+            vec![0.5],
+        ),
+        (
+            [
+                arc(0.0, 9.0, -2.0, 2.0),
+                spline(2.0),
+                spline(15.0),
+                spline(16.0),
+            ],
+            vec![0.0, 1.0],
+        ),
+        (
+            [
+                cubic(
+                    0.0,
+                    [[5.5, -4.0], [5.5, -2.0], [6.0, 0.0], [7.5, 2.0], [8.0, 4.0]],
+                    [1.0, 1.0, 2.0, 1.0, 0.5],
+                ),
+                cubic(
+                    3.0,
+                    [[7.5, -4.0], [6.5, -2.0], [6.5, 0.0], [7.0, 2.0], [5.5, 4.0]],
+                    [0.5, 1.0, 1.0, 1.0, 1.0],
+                ),
+                cubic(
+                    14.0,
+                    [[7.5, -2.0], [6.0, -1.0], [6.5, 0.0], [7.5, 1.0], [5.5, 2.0]],
+                    [0.5, 2.0, 2.0, 1.0, 2.0],
+                ),
+                cubic(
+                    16.0,
+                    [[7.0, -6.0], [6.5, -3.0], [7.0, 0.0], [6.5, 3.0], [6.5, 6.0]],
+                    [1.0, 1.0, 2.0, 1.0, 1.0],
+                ),
+            ],
+            vec![1.0],
+        ),
+        (
+            [
+                arc(0.0, 9.0, -0.2, 0.2),
+                spline(2.0),
+                arc(15.0, 9.0, -0.2, 0.2),
+                arc(16.0, 9.0, -0.2, 0.2),
+            ],
+            vec![0.0, 1.0],
+        ),
+    ]
+}
+
+/// A surface placed again that folds or runs through itself is not handed out (#4531): these stay
+/// refused, at ten times the size too.
+#[test]
+fn a_network_placed_again_into_itself_stays_refused_at_every_size() {
+    for (i, (four, at)) in placed_into_itself().iter().enumerate() {
+        for k in [1.0, 10.0] {
+            let four = four.each_ref().map(|side| sized(side, k));
+            let vs: Vec<PatchSide> = at.iter().map(|&t| cubic_across(&four, t)).collect();
+            let why = refusal(&four, &vs);
+            assert!(
+                matches!(why, PatchRefusal::SurfaceTurnsBack { .. }),
+                "{i} at {k}: {why:?}"
+            );
+        }
+    }
+}
+
+/// One that is placed again and lies open is built at ten times the size too.
+#[test]
+fn a_network_is_placed_again_at_every_size() {
+    let wide = close_pairs(MILD, 1.2);
+    let vs = [0.0, 1.0].map(|t| cubic_across(&wide, t));
+    for k in [1.0, 10.0] {
+        let (us, vs) = (
+            wide.each_ref().map(|s| sized(s, k)),
+            vs.each_ref().map(|s| sized(s, k)),
+        );
+        all_within(&made(&us, &vs).1);
+    }
+}

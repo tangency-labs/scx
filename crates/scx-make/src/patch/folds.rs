@@ -435,28 +435,6 @@ pub fn surface_turns_back(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[f64; 2]>, PatchError> {
-    opposed(s, Tight::Bend, budget, stop)
-}
-
-/// What a last cell counts as where two normals about it oppose and its own are not shown to lie within
-/// a right angle of the one at its middle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Tight {
-    /// A bend where it is shown to be one ([`turn_in`]), a turn otherwise.
-    Bend,
-    /// A turn. A cell, or a whole patch, whose normals are shown to keep to one side passes here too,
-    /// though two of them may be more than a right angle apart: seen from that side it doesn't
-    /// lie over itself.
-    Turn,
-}
-
-/// The place of [`surface_turns_back`], a last cell whose normals oppose read as `tight` says.
-pub(super) fn opposed(
-    s: &NurbsSurface<3>,
-    tight: Tight,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<[f64; 2]>, PatchError> {
     let net = s.points().points();
     let knots = s.knots(ParamAxis::U).len() + s.knots(ParamAxis::V).len();
     // the net twice, its weights with it, and the knots
@@ -500,14 +478,7 @@ pub(super) fn opposed(
             cells.extend(cell.quarters());
             continue;
         }
-        let found = match tight {
-            Tight::Bend => turn_in(s, cell, size, budget, stop)?,
-            Tight::Turn => {
-                // each knot is read up to five times
-                pay(budget, stop, 5 * knots)?;
-                normals_oppose(s, &cell, size)?.then(|| middle(&cell))
-            }
-        };
+        let found = turn_in(s, cell, size, budget, stop)?;
         if found.is_some() {
             return Ok(found);
         }
