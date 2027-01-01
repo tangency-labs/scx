@@ -60,8 +60,8 @@ const BOW: f64 = 1e-3;
 const KNOWN: f64 = 0.02;
 /// Steps to the virtual edge. Planes take one, and the steps converge quadratically.
 const STEPS: usize = 24;
-/// Places read inside an edge that is no line, and on each span of a spline at least two.
-const PLACES: usize = 8;
+/// Places read inside an edge, and on each span of a spline at least two.
+const PLACES: usize = 16;
 /// The chord from a strip's edge to where its face ends runs along the face where the face is no
 /// farther from the chord's middle than this part of it. Across a bore it is half.
 const ALONG: f64 = 0.3;
@@ -405,10 +405,7 @@ impl<'a> Work<'a> {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Ok(None);
         };
-        let inner = match curve {
-            Curve::Line(_) => 3,
-            _ => PLACES.max(steps(curve, interval) / 2),
-        };
+        let inner = PLACES.max(steps(curve, interval) / 2);
         let length: f64 = rim
             .points
             .windows(2)
@@ -743,9 +740,9 @@ fn steps(curve: &Curve, interval: &Extent1d) -> usize {
             let spans = n.knots().windows(2).filter(
                 |k| matches!(k, [a, b] if a < b && *b > interval.min() && *a < interval.max()),
             );
-            (4 * spans.count()).max(2 * PLACES)
+            (4 * spans.count()).max(PLACES)
         }
-        _ => 2 * PLACES,
+        _ => PLACES,
     }
 }
 
