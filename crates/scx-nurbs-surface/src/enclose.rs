@@ -512,7 +512,7 @@ impl<const D: usize> NurbsSurface<D> {
         let key = BoxKey::new::<N>(span, at, point_at(uv, at), uv, about);
         let middles = self.middles();
         if let Some(kept) = middles.enclosure::<N>(&key) {
-            return Ok(kept);
+            return kept;
         }
         let (p, q) = (
             self.knot_vector(ParamAxis::U).degree(),
@@ -521,9 +521,9 @@ impl<const D: usize> NurbsSurface<D> {
         let lay = Layout::new(p, q, D);
         let jet = scratch(lay.total, |buf| {
             self.piece_in::<N>(span, uv, about, lay, buf)
-        })?;
-        middles.keep_enclosure(key, &jet);
-        Ok(jet)
+        });
+        middles.keep_answer(key, &jet);
+        jet
     }
 
     /// The expansion of the piece on the spans `span` at the middle `m` of the box `uv`
@@ -1231,7 +1231,7 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
         let key = BoxKey::new::<N>(self.span, self.at, self.flat, uv, self.about);
         let middles = self.surface.middles();
         if let Some(kept) = middles.enclosure::<N>(&key) {
-            return Ok(kept);
+            return kept;
         }
         let lay = self.lay;
         let jet = scratch(lay.work + lay.p + lay.q + 2, |buf| {
@@ -1246,9 +1246,9 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
                 work,
                 pows,
             )
-        })?;
-        middles.keep_enclosure(key, &jet);
-        Ok(jet)
+        });
+        middles.keep_answer(key, &jet);
+        jet
     }
 
     /// Whether the expansion serves the box `uv`: its ranges finite and in order, and the
@@ -1426,6 +1426,10 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
 /// middle and the box's bits alone, so a box asked again (a solve's box enclosed again by a
 /// later pass, about the same middle) reads the jet it gave before, bit for bit ([`BoxKey`]).
 ///
+/// A box the form cannot prove the weights positive over is kept too, with that refusal: a
+/// caller halves such a box and asks for the halves, and when it asks for the whole again it
+/// is refused again, which took as long as an enclosure each time.
+///
 /// Past [`BOXES_CAP`] enclosures that half of the memo is emptied and starts again (the pin's
 /// policy). The tables are evicted by use instead (row PF3429): past [`MIDDLES_CAP`] the
 /// tables kept become the previous generation, and a table read from it is kept again in the
@@ -1455,6 +1459,9 @@ struct Held<const D: usize> {
     old_tables: Vec<Ivl>,
     boxes: HashMap<BoxKey<D>, usize, FixedState>,
     jets: Vec<Ivl>,
+    /// The boxes whose weights were not proved positive, with the weight function's enclosure
+    /// there ([`EnclosureCause::WeightsNotPositive`]).
+    unproved: HashMap<BoxKey<D>, Ivl, FixedState>,
 }
 
 /// What [`NurbsSurface::taylor`] and the quotient read besides the net, for one box: the
@@ -1617,11 +1624,19 @@ impl<const D: usize> Middles<D> {
         }
     }
 
-    /// The enclosure kept for `key`, a box's of order `N`; `None` when none is kept (or the
-    /// lock is held).
-    fn enclosure<const N: usize>(&self, key: &BoxKey<D>) -> Option<SurfaceJet<[Ivl; D], N>> {
+    /// The enclosure kept for `key`, a box's of order `N`, or its refusal where the weights were
+    /// not proved positive; `None` when neither is kept (or the lock is held).
+    fn enclosure<const N: usize>(
+        &self,
+        key: &BoxKey<D>,
+    ) -> Option<Result<SurfaceJet<[Ivl; D], N>>> {
         let held = self.held.try_lock().ok()?;
-        let at = *held.boxes.get(key)?;
+        let Some(&at) = held.boxes.get(key) else {
+            let weight = *held.unproved.get(key)?;
+            return Some(Err(NurbsSurfaceError::Enclosure(
+                EnclosureCause::WeightsNotPositive { weight },
+            )));
+        };
         let kept = held.jets.get(at..at + partials(N) * D)?;
         // Laid out a by a, each b from 0 ([`Middles::keep_enclosure`]). The slots past `N`
         // are 0, as [`NurbsSurface::taylor`] and [`quotient`] leave them, so the jet is the
@@ -1636,7 +1651,34 @@ impl<const D: usize> Middles<D> {
                 k += D;
             }
         }
-        Some(jet)
+        Some(Ok(jet))
+    }
+
+    /// Keeps `answer` for `key`: the enclosure, or the refusal where the weights were not proved
+    /// positive. Any other refusal is not kept.
+    fn keep_answer<const N: usize>(
+        &self,
+        key: BoxKey<D>,
+        answer: &Result<SurfaceJet<[Ivl; D], N>>,
+    ) {
+        match answer {
+            Ok(jet) => self.keep_enclosure(key, jet),
+            Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { weight })) => {
+                self.keep_unproved(key, *weight);
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Keeps the refusal of the box of `key`, whose weight function encloses to `weight`; the
+    /// refusals are emptied first when they number [`BOXES_CAP`].
+    fn keep_unproved(&self, key: BoxKey<D>, weight: Ivl) {
+        if let Ok(mut held) = self.held.try_lock() {
+            if held.unproved.len() >= BOXES_CAP {
+                held.unproved.clear();
+            }
+            held.unproved.insert(key, weight);
+        }
     }
 
     /// Keeps `jet` for `key`, the enclosures emptied first when they number [`BOXES_CAP`].
