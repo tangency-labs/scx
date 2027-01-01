@@ -199,6 +199,91 @@ fn a_way_into_the_block_wider_than_the_walls_is_rounded_beside_the_pin() {
     }
 }
 
+/// A pin of radius 2.5 on (30, 23) from `z` to 23.
+fn deep(z: f64) -> Brep {
+    round([30.0, 23.0, z], 2.5, 23.0 - z, 0.0)
+}
+
+/// A pin twice the wall over the edge: its moved side touches the moved wall along a line, inside the way.
+#[test]
+fn a_moved_side_that_touches_the_moved_wall_lies_in_the_way() {
+    let (r, over, w) = (2.25, 1.0, 0.5);
+    for (z, turn) in [(12.0, 0.0), (15.0, PI / 2.0), (8.0, 3.0)] {
+        let pin = round([30.0, 25.0 - r + over, z], r, 23.0 - z, turn);
+        let b = op(&pocketed(), &pin, BooleanOp::Union);
+        let body = 45_600.0 + PI * r * r * (23.0 - z) - segment(r, over) * (20.0 - z);
+        let hollow = 59.0 * 39.5 * 19.0 - 21.0 * 11.0 * 12.0;
+        let own = PI * (r - w) * (r - w) * (22.0 - z);
+        let want = body - hollow - own - way(r, r - over, w) * (19.0 - z);
+        for proofs in MODES {
+            let what = format!("from {z}, seam {turn}, {proofs:?}");
+            let made = shelled(&b, w, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            sound(&made, proofs, &what);
+            let got = vol(&made);
+            assert!((got - want).abs() < 1e-7 * want, "{what}: {got}, {want}");
+        }
+    }
+}
+
+/// The same part turned in space, and as a spline copy of itself.
+#[test]
+fn a_way_is_the_same_turned_and_as_splines() {
+    let b = op(&pocketed(), &deep(15.0), BooleanOp::Union);
+    let front = on(&b, 1, 0.0);
+    let all: Vec<FaceId> = b.faces().map(Face::id).collect();
+    let twin = scx_bodyq::nurbs_twin_of(&b, &all).unwrap().body;
+    let doc = Document::default();
+    let mut draft = b.clone().edit();
+    let (about, axis) = (Point3::new(3.0, 1.0, 2.0), Vec3::new(1.0, 2.0, -0.7));
+    let turn = scx_num::math::Affine::rotation(about, axis, 0.83).unwrap();
+    draft.transform(&turn, &doc).unwrap();
+    let turned = draft.finish(&doc).unwrap().0;
+    let body = 45_600.0 + PI * 6.25 * 8.0 - segment(2.5, 0.5) * 5.0;
+    let hollow = 58.0 * 39.0 * 18.0 - 22.0 * 12.0 * 12.0 + PI * 2.25 * 6.0;
+    let want = body - hollow - way(2.5, 2.0, 1.0) * 3.0;
+    for (how, b) in [("splines", &twin), ("turned", &turned)] {
+        for proofs in MODES {
+            let what = format!("{how}, {proofs:?}");
+            let made = with_cx(proofs, |cx| {
+                shell(b, &front, Length::from_mm(-1.0), Join::Extend, cx).map(|d| d.body)
+            })
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            sound(&made, proofs, &what);
+            let got = vol(&made);
+            assert!((got - want).abs() < 1e-7 * want, "{what}: {got}, {want}");
+        }
+    }
+}
+
+/// A hole through the block behind the pin: with more than the wall between it and the way both stand, with
+/// less the hole's wall would reach into the way, and the shell is refused by name.
+#[test]
+fn a_hole_behind_the_way_is_left_its_wall() {
+    let b = op(&pocketed(), &deep(15.0), BooleanOp::Union);
+    for (gap, builds) in [(0.5, false), (0.99, false), (1.5, true), (3.0, true)] {
+        // the way ends at y = 26
+        let hole = round([30.0, 28.0 + gap, -1.0], 2.0, 30.0, 0.0);
+        let b = op(&b, &hole, BooleanOp::Subtract);
+        for proofs in MODES {
+            let made = shelled(&b, 1.0, proofs);
+            if !builds {
+                let named = matches!(made, Err(OffsetError::Unsupported(_)));
+                assert!(named, "{gap}, {proofs:?}: {made:?}");
+                continue;
+            }
+            let made = made.unwrap_or_else(|e| panic!("{gap}, {proofs:?}: {e:?}"));
+            sound(&made, proofs, "a hole behind");
+            let body = 45_600.0 + PI * 6.25 * 8.0 - segment(2.5, 0.5) * 5.0 - PI * 4.0 * 20.0;
+            let hollow = (58.0 * 39.0 - PI * 9.0) * 18.0 - 22.0 * 12.0 * 12.0 + PI * 2.25 * 6.0;
+            let (got, want) = (vol(&made), body - hollow - way(2.5, 2.0, 1.0) * 3.0);
+            assert!(
+                (got - want).abs() < 1e-7 * want,
+                "{gap}, {proofs:?}: {got}, {want}"
+            );
+        }
+    }
+}
+
 /// A post over the corner of a block and one over the corner of a pocket: the way runs round the corner.
 /// What is between the post's hollow and the block's is a polygon less three sectors.
 #[test]
@@ -550,13 +635,21 @@ fn hollows_that_touch_at_a_point_are_said() {
 /// What the shell says it did is enough to make it, one unit less is not, and a stop is a stop.
 #[test]
 fn the_work_is_counted_and_a_stop_is_heard() {
-    let b = op(&pocketed(), &pin(23.0, 0.0), BooleanOp::Union);
-    let front = on(&b, 1, 0.0);
+    let apart = op(&pocketed(), &pin(23.0, 0.0), BooleanOp::Union);
+    // at this one a way is made between the two hollows
+    let way = op(&pocketed(), &deep(15.0), BooleanOp::Union);
+    for (b, wall) in [(apart, 1.5), (way, 1.0)] {
+        counted(&b, wall);
+    }
+}
+
+fn counted(b: &Brep, wall: f64) {
+    let front = on(b, 1, 0.0);
     let run = |limit: Option<u64>, stop: &Stop| {
         let settings = Settings::new().with_proofs(Proofs::Sample);
         let settings = limit.map_or(settings, |n| settings.with_budget(n));
         with(settings, stop, |cx| {
-            shell(&b, &front, Length::from_mm(-1.5), Join::Extend, cx).map(|d| d.report.work)
+            shell(b, &front, Length::from_mm(-wall), Join::Extend, cx).map(|d| d.report.work)
         })
     };
     let all = run(None, &Stop::new()).unwrap();
@@ -571,198 +664,4 @@ fn the_work_is_counted_and_a_stop_is_heard() {
     let stop = Stop::new();
     stop.set();
     assert!(matches!(run(None, &stop), Err(OffsetError::Stopped)));
-}
-
-#[test]
-fn zz_sweep() {
-    let block = boxed([0.0; 3], [50.0, 36.0, 18.0]);
-    let pocket = boxed([14.0, 12.0, 4.0], [34.0, 24.0, 30.0]);
-    let base = op(&block, &pocket, BooleanOp::Subtract);
-    let (mut n, mut good) = (0, 0);
-    for r in [1.5_f64, 2.2, 3.0, 4.5] {
-        for over in [0.05_f64, 0.3, 0.8, 1.0, 1.7, 2.6, 4.0] {
-            for z in [4.5, 8.0, 12.0, 15.0, 17.0] {
-                for w in [0.3, 0.5, 0.8, 1.2, 1.5] {
-                    if over >= 2.0 * r || 24.0 + over - 2.0 * r < 12.0 + 2.0 * w {
-                        continue;
-                    }
-                    let c = r - over;
-                    let half = (r * r - c * c).max(0.0).sqrt();
-                    if r <= w || half <= w || over > 2.0 * w || 18.0 - z <= 2.0 * w {
-                        continue;
-                    }
-                    n += 1;
-                    let seam = [0.0, 0.6131, PI / 2.0, 3.0, fmath::acos(half / r)][n % 5];
-                    let (x, h) = ([24.0, 20.0, 28.7][n % 3], 23.0 - z);
-                    let pin = round([x, 24.0 - c, z], r, h, seam);
-                    let b = op(&base, &pin, BooleanOp::Union);
-                    let proofs = MODES[n % 2];
-                    let body = 50.0 * 36.0 * 18.0 - 20.0 * 12.0 * 14.0 + PI * r * r * h
-                        - segment(r, over) * (18.0 - z);
-                    let hollow = (50.0 - 2.0 * w) * (36.0 - w) * (18.0 - 2.0 * w)
-                        - (20.0 + 2.0 * w) * (12.0 + 2.0 * w) * 14.0;
-                    let want = body
-                        - hollow
-                        - PI * (r - w) * (r - w) * (h - 2.0 * w)
-                        - way(r, c, w) * (18.0 - z - 2.0 * w);
-                    let what =
-                        format!("SWEEP r {r} over {over} z {z} w {w} seam {seam:.3} {proofs:?}");
-                    match shelled(&b, w, proofs) {
-                        Ok(made) => {
-                            let clean = with_cx(proofs, |cx| check(&made, cx, Scope::Full))
-                                .unwrap()
-                                .is_clean();
-                            let d = vol(&made) - want;
-                            if clean && d.abs() < 1e-7 * want {
-                                good += 1;
-                            } else {
-                                println!("{what}: BAD clean {clean} by {d:.6}");
-                            }
-                        }
-                        Err(e) => println!(
-                            "{what}: {}",
-                            format!("{e:?}").chars().take(160).collect::<String>()
-                        ),
-                    }
-                }
-            }
-        }
-    }
-    println!("SWEEP {good} of {n} right");
-}
-
-#[test]
-fn zz_how() {
-    let deep = op(
-        &pocketed(),
-        &round([30.0, 23.0, 15.0], 2.5, 8.0, 0.0),
-        BooleanOp::Union,
-    );
-    let flat = op(&pocketed(), &pin(23.0, 0.0), BooleanOp::Union);
-    for (name, b) in [("deep", &deep), ("flat", &flat)] {
-        let front = on(b, 1, 0.0);
-        let all: Vec<FaceId> = b.faces().map(Face::id).collect();
-        let twin = scx_bodyq::nurbs_twin_of(b, &all).unwrap().body;
-        let doc = Document::default();
-        let mut draft = b.clone().edit();
-        let turn = scx_num::math::Affine::rotation(
-            Point3::new(3.0, 1.0, 2.0),
-            Vec3::new(1.0, 2.0, -0.7),
-            0.83,
-        )
-        .unwrap();
-        draft.transform(&turn, &doc).unwrap();
-        let turned = draft.finish(&doc).unwrap().0;
-        for (how, b) in [("splines", &twin), ("turned", &turned)] {
-            for proofs in MODES {
-                for promote in [false, true] {
-                    let settings = Settings::new()
-                        .with_proofs(proofs)
-                        .with_geometry_promotion_disabled(promote);
-                    let made = with(settings, &Stop::new(), |cx| {
-                        shell(b, &front, Length::from_mm(-1.0), Join::Extend, cx).map(|d| d.body)
-                    });
-                    match made {
-                        Ok(m) => println!(
-                            "HOW {name} {how} {proofs:?} {promote} {} clean {}",
-                            vol(&m),
-                            with_cx(proofs, |cx| check(&m, cx, Scope::Full))
-                                .unwrap()
-                                .is_clean()
-                        ),
-                        Err(e) => println!(
-                            "HOW {name} {how} {proofs:?} {promote} {}",
-                            format!("{e:?}").chars().take(200).collect::<String>()
-                        ),
-                    }
-                }
-            }
-        }
-    }
-    // a hole in the block near the pin, 0.5 to 3 behind the way
-    for gap in [0.5, 0.99, 1.0, 1.5, 3.0] {
-        let b = op(
-            &deep,
-            &round([30.0, 26.0 + gap + 2.0, -1.0], 2.0, 30.0, 0.0),
-            BooleanOp::Subtract,
-        );
-        let made = shelled(&b, 1.0, MODES[1]);
-        println!(
-            "HOLE {gap} {:?}",
-            made.map(|m| (
-                vol(&m),
-                vol(&b),
-                with_cx(MODES[1], |cx| check(&m, cx, Scope::Full))
-                    .unwrap()
-                    .is_clean()
-            ))
-            .map_err(|e| format!("{e:?}").chars().take(160).collect::<String>())
-        );
-    }
-}
-
-#[test]
-fn zz_seam() {
-    use scx_local::delete_faces;
-    let corner = fmath::acos(1.5 / 2.5);
-    for z in [15.0, 19.0] {
-        for (k, turn) in [
-            corner,
-            corner + 1e-9,
-            corner + 1e-7,
-            corner + 2e-6,
-            corner + 1e-5,
-            corner + 1e-4,
-            PI - corner,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let pin = round([30.0, 23.0, z], 2.5, 23.0 - z, turn);
-            let b = op(&pocketed(), &pin, BooleanOp::Union);
-            let own: Vec<FaceId> = b
-                .faces()
-                .filter(|f| {
-                    f.uses().all(|u| {
-                        let p = u.start().point();
-                        (p.x - 30.0).hypot(p.y - 23.0) < 2.6
-                    })
-                })
-                .map(Face::id)
-                .collect();
-            let short = |e: String| e.chars().take(200).collect::<String>();
-            let rest = with_cx(MODES[1], |cx| delete_faces(&b, &own, cx).map(|d| d.body));
-            println!(
-                "SEAM {z} {k} own {} faces {} rest {:?}",
-                own.len(),
-                b.faces().count(),
-                rest.as_ref().map(vol).map_err(|e| short(format!("{e:?}")))
-            );
-            let Ok(rest) = rest else { continue };
-            let took = op(&b, &rest, BooleanOp::Subtract);
-            let caps: Vec<FaceId> = took
-                .faces()
-                .filter(|f| {
-                    let flat = |k: usize, at: f64| {
-                        f.uses().all(|u| {
-                            let p = u.start().point();
-                            ([p.x, p.y, p.z][k] - at).abs() < 1e-6
-                        })
-                    };
-                    flat(1, 25.0) || flat(2, 20.0)
-                })
-                .map(Face::id)
-                .collect();
-            let alone = with_cx(MODES[1], |cx| {
-                delete_faces(&took, &caps, cx).map(|d| d.body)
-            });
-            println!(
-                "SEAM {z} {k} took {} faces {} caps {} alone {:?}",
-                vol(&took),
-                took.faces().count(),
-                caps.len(),
-                alone.as_ref().map(vol).map_err(|e| short(format!("{e:?}")))
-            );
-        }
-    }
 }
