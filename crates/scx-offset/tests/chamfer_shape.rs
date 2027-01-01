@@ -993,13 +993,13 @@ fn line_off(b: &Brep, e: EdgeId, y: f64, z: f64) -> Brep {
     on_curve(b, e, Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap())
 }
 
-/// The edge where a round of 15.015 runs out into a wall 30 high, written 3e-6 and 2e-5 off along the wall, both ways, as a line
+/// The edge where a round of 15.015 runs out into a wall 30 high, written 3e-6 and 1.5e-5 off along the wall, both ways, as a line
 /// and as a spline, in five sizes, on the exact part and on its spline copy. A round counts to the wall up to half of it, 15.015 with the 1 in 1000: one
 /// 1e-6 smaller does, one 1e-6 bigger does not. The answer for the bevel above is that of the faces, or uncertain.
 #[test]
 fn a_round_ends_where_it_runs_into_the_face_and_not_where_its_edge_is_written() {
     let (mut wrong, mut open) = (Vec::new(), 0);
-    for scale in [1.0, 0.1, 0.01, 1e-3, 1e-4] {
+    for scale in [1.0, 0.1, 0.01, 5e-4, 1e-4] {
         for (a, past, right) in [
             (8.0, -1e-6, EQUAL_OR_NOT),
             (8.0, 1e-6, "other"),
@@ -1022,8 +1022,8 @@ fn a_round_ends_where_it_runs_into_the_face_and_not_where_its_edge_is_written() 
                 let wall = face_at(&b, [20.0, 0.0, 0.5 * (r + h - a)]);
                 let s = r * (1.0 - 0.5f64.sqrt());
                 let e = between(&b, wall, face_at(&b, [20.0, s, s]));
-                // a net ends at the edge, and a pcurve on it is not fitted to one 2e-5 away
-                let offs = [0.0, 3e-6, -3e-6, 2e-5, -2e-5];
+                // a net ends at the edge, and a pcurve on it is not fitted to one 1.5e-5 away
+                let offs = [0.0, 3e-6, -3e-6, 1.5e-5, -1.5e-5];
                 let offs = if kind == "net" { &offs[..3] } else { &offs };
                 for &off in offs {
                     for (how, b) in [
