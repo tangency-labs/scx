@@ -550,8 +550,34 @@ pub fn refine_candidates(
                 continue;
             }
 
-            let face_width = edge_to_edge_lower_bound(body, info.edge, cliff_edge)
-                .unwrap_or_else(|| estimate_edge_to_edge_distance(body, info.edge, cliff_edge));
+            let shared_verts: Vec<Point3> = {
+                let mut pts = Vec::with_capacity(2);
+                if let (Some(be), Some(ce)) = (body.edge(info.edge), body.edge(cliff_edge)) {
+                    let be_ends = be.ends();
+                    let ce_ends = ce.ends();
+                    for &v in &be_ends {
+                        if (ce_ends[0] == v || ce_ends[1] == v)
+                            && let Some(vp) = body.vertex(v).map(scx_brep::Vertex::point)
+                        {
+                            pts.push(vp);
+                        }
+                    }
+                }
+                pts
+            };
+            let shares_vertex = !shared_verts.is_empty();
+            let (face_width, max_interior_width) = if shares_vertex {
+                let Some((min_in, max_in)) =
+                    interior_edge_to_edge_width(body, info.edge, cliff_edge, &shared_verts, res)
+                else {
+                    continue;
+                };
+                (min_in, max_in)
+            } else {
+                let w = edge_to_edge_lower_bound(body, info.edge, cliff_edge)
+                    .unwrap_or_else(|| estimate_edge_to_edge_distance(body, info.edge, cliff_edge));
+                (w, w)
+            };
             let remaining = face_width - face_reach;
             // D190: width `== eps_res` stays; only strictly `< eps_res` collapses or clamps.
             // Guard against normal/dihedral floating-point rounding (~64 ulp) so an exact
@@ -564,9 +590,15 @@ pub fn refine_candidates(
             budget.charge(16).map_err(InsertError::Exhausted)?;
 
             // D190 zero-width collapse: ONLY when the remaining strip width is strictly within
-            // `< Document::resolution()` (or the support face itself is narrower than resolution).
-            // Never misclassify a wide overflowed strip (e.g. 1..2 mm wide with r=4) as collapsed.
-            let is_exact_collapse = remaining.abs() + ulp_guard < res || face_width < res;
+            // `< Document::resolution()` (for non-vertex-sharing edges), or when the entire
+            // interior face width away from shared corners is `< Document::resolution()`.
+            // Never misclassify a wide overflowed strip, half-disc, returning cubic side, or
+            // 3-sided top as collapsed solely because it touches `info.edge` at a corner vertex.
+            let is_exact_collapse = if shares_vertex {
+                max_interior_width < res
+            } else {
+                remaining.abs() + ulp_guard < res || face_width < res
+            };
             if is_exact_collapse {
                 plan.collapsed_faces.push(CollapsedFaceEvent {
                     blend_edge: info.edge,
@@ -707,6 +739,41 @@ pub fn refine_candidates(
             event_owned_drop_faces.insert((collapsed.blend_edge, drop_face));
         }
     }
+    for rib in &plan.colliding_ribs {
+        if let (Some(ia), Some(ib)) = (edge_by_id.get(&rib.edge_a), edge_by_id.get(&rib.edge_b)) {
+            let outer_a = if ia.faces[0] == rib.consumed_face {
+                ia.faces[1]
+            } else {
+                ia.faces[0]
+            };
+            let outer_b = if ib.faces[0] == rib.consumed_face {
+                ib.faces[1]
+            } else {
+                ib.faces[0]
+            };
+            event_owned_drop_faces.insert((rib.edge_a, outer_b));
+            event_owned_drop_faces.insert((rib.edge_b, outer_a));
+        }
+    }
+    for step in &plan.low_step_pairs {
+        if let (Some(it), Some(ifoot)) = (
+            edge_by_id.get(&step.top_edge),
+            edge_by_id.get(&step.foot_edge),
+        ) {
+            let outer_t = if it.faces[0] == step.riser_face {
+                it.faces[1]
+            } else {
+                it.faces[0]
+            };
+            let outer_f = if ifoot.faces[0] == step.riser_face {
+                ifoot.faces[1]
+            } else {
+                ifoot.faces[0]
+            };
+            event_owned_drop_faces.insert((step.top_edge, outer_f));
+            event_owned_drop_faces.insert((step.foot_edge, outer_t));
+        }
+    }
 
     let mut seen_obs: BTreeSet<(EdgeId, FaceId)> = BTreeSet::new();
     for (&(sa, sb), seeds) in &pair_seeds {
@@ -757,19 +824,19 @@ pub fn refine_candidates(
             budget.charge(4).map_err(InsertError::Exhausted)?;
             let reach = info.footprint.r_eff_max.max(info.footprint.setback_reach);
             let _ = seeds;
-            if let Some(bounds) = obstacle_clearance_bounds(body, info.edge, *obs_face) {
-                if bounds.lower_bound >= reach - res {
-                    continue;
-                }
-                if let Some(confirmed) = bounds.confirmed
-                    && confirmed < reach - res
-                {
+            let Some(ask) = asks.get(info.ask_index) else {
+                continue;
+            };
+            match assess_obstacle_against_blend(body, info, ask, *obs_face, reach, res) {
+                ObstacleAssessment::ProvedClear => {}
+                ObstacleAssessment::Confirmed(clearance) => {
                     plan.foreign_obstructions.push(ForeignObstructionEvent {
                         blend_edge: info.edge,
                         obstacle_face: *obs_face,
-                        clearance: confirmed,
+                        clearance,
                     });
-                } else {
+                }
+                ObstacleAssessment::Undecided => {
                     let ev = UndecidedEvent {
                         blend_edge: info.edge,
                         face: Some(*obs_face),
@@ -801,32 +868,31 @@ pub fn refine_candidates(
             let Some(&info) = edge_by_id.get(&edge) else {
                 continue;
             };
+            let Some(ask) = asks.get(info.ask_index) else {
+                continue;
+            };
             let reach = info.footprint.r_eff_max.max(info.footprint.setback_reach);
             budget.charge(4).map_err(InsertError::Exhausted)?;
-            if let Some(bounds) = obstacle_clearance_bounds(body, edge, foreign_face) {
-                if bounds.lower_bound >= reach - res {
-                    // Proved clear by tighter exact surface bounds.
-                    continue;
-                }
-                if let Some(confirmed) = bounds.confirmed
-                    && confirmed < reach - res
-                {
+            match assess_obstacle_against_blend(body, info, ask, foreign_face, reach, res) {
+                ObstacleAssessment::ProvedClear => {}
+                ObstacleAssessment::Confirmed(clearance) => {
                     plan.foreign_obstructions.push(ForeignObstructionEvent {
                         blend_edge: edge,
                         obstacle_face: foreign_face,
-                        clearance: confirmed,
+                        clearance,
                     });
-                    continue;
                 }
-            }
-            let ev = UndecidedEvent {
-                blend_edge: edge,
-                face: Some(foreign_face),
-                boundary_edge: None,
-                reason: UndecidedReason::UnresolvedForeignInterference,
-            };
-            if !plan.undecided.contains(&ev) {
-                plan.undecided.push(ev);
+                ObstacleAssessment::Undecided => {
+                    let ev = UndecidedEvent {
+                        blend_edge: edge,
+                        face: Some(foreign_face),
+                        boundary_edge: None,
+                        reason: UndecidedReason::UnresolvedForeignInterference,
+                    };
+                    if !plan.undecided.contains(&ev) {
+                        plan.undecided.push(ev);
+                    }
+                }
             }
         }
     }
@@ -1432,23 +1498,277 @@ fn solve_single_hold_line_station(
     })
 }
 
-/// Proved lower bound and optional confirmed distance between a blend edge and an obstacle face.
+/// Verified closest-point witness lying on a trimmed obstacle face.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ConfirmedWitness {
+    pub distance: f64,
+    pub edge_t: f64,
+    pub face_point: Point3,
+}
+
+/// Proved lower bound and optional trimmed-face confirmed witness between a blend edge and an
+/// obstacle face.
 ///
 /// - `lower_bound` is mathematically proved `<= inf_{p in edge, q in face} dist(p, q)` and safe
 ///   for certifying clearance (`lower_bound >= reach`).
-/// - `confirmed` is `Some(d)` only when an exact analytic surface distance or an interior point
-///   on `obstacle_face` confirms the clearance `d`, preventing loose hull/AABB lower bounds from
-///   emitting spurious `ForeignObstructionEvent`s.
+/// - `confirmed` is `Some(witness)` ONLY when `witness.face_point` is verified to lie on the
+///   trimmed `obstacle_face` (inside its outer loop and outside inner hole loops, or on one of
+///   its boundary edges), preventing untrimmed surfaces or empty UV-box corners from emitting
+///   spurious `ForeignObstructionEvent`s.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ObstacleClearance {
     pub lower_bound: f64,
-    pub confirmed: Option<f64>,
+    pub confirmed: Option<ConfirmedWitness>,
+}
+
+/// Outcome of exact obstacle assessment against a blend's swept region.
+#[derive(Debug, Clone, Copy)]
+enum ObstacleAssessment {
+    /// Proved clear of the blend's swept region (either by proved distance lower bound or by
+    /// exact planar wedge/core separation).
+    ProvedClear,
+    /// Confirmed trimmed witness point entering the blend's swept region at Euclidean distance `d`
+    /// from the picked blend edge.
+    Confirmed(f64),
+    /// Could not be proved clear or confirmed on the trimmed face inside the swept region.
+    Undecided,
+}
+
+/// Interior strip width `(min_width, max_width)` between `blend_edge` and a corner-sharing
+/// `cliff_edge`, measured strictly away from shared corner vertices so touching at a corner
+/// (`distance == 0`) is never misclassified as a zero-width collapsed face.
+fn interior_edge_to_edge_width(
+    body: &Brep,
+    blend_edge: EdgeId,
+    cliff_edge: EdgeId,
+    shared_verts: &[Point3],
+    res: f64,
+) -> Option<(f64, f64)> {
+    let ce = body.edge(cliff_edge)?;
+    let EdgeShape::Curve { curve, interval } = ce.shape() else {
+        return None;
+    };
+    let lo = interval.min();
+    let span = interval.max() - lo;
+    if !lo.is_finite() || !span.is_finite() || span.abs() <= 1.0e-15 {
+        return None;
+    }
+    let corner_guard = (4.0 * res).max(1.0e-4);
+    let mut min_w = f64::INFINITY;
+    let mut max_w = 0.0_f64;
+    let mut count = 0_usize;
+    let steps = 18_u32;
+    for k in 1..steps {
+        let t = lo + span * (f64::from(k) / f64::from(steps));
+        let p = curve.point(t);
+        if shared_verts
+            .iter()
+            .any(|&vp| p.distance(vp) <= corner_guard)
+        {
+            continue;
+        }
+        let Some(d) = super::gear1::point_to_edge_lower_bound(body, blend_edge, p) else {
+            continue;
+        };
+        if d.is_finite() {
+            min_w = min_w.min(d);
+            max_w = max_w.max(d);
+            count += 1;
+        }
+    }
+    (count > 0 && min_w.is_finite()).then_some((min_w, max_w))
+}
+
+/// Exact closest parameters `(s_a, s_b)` in `[0, 1]^2` and distance between 3D line segments
+/// `[a0, a1]` and `[b0, b1]`.
+fn segment_to_segment_closest(
+    a0: Point3,
+    a1: Point3,
+    b0: Point3,
+    b1: Point3,
+) -> (f64, f64, Point3, Point3, f64) {
+    let d1 = a1 - a0;
+    let d2 = b1 - b0;
+    let r = a0 - b0;
+    let a = d1.dot(d1);
+    let e = d2.dot(d2);
+    let f = d2.dot(r);
+
+    let (s, t) = if a <= 1.0e-24 && e <= 1.0e-24 {
+        (0.0, 0.0)
+    } else if a <= 1.0e-24 {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = d1.dot(r);
+        if e <= 1.0e-24 {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            let mut s_val = if denom > 1.0e-24 {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mut t_val = (b * s_val + f) / e;
+            if t_val < 0.0 {
+                t_val = 0.0;
+                s_val = (-c / a).clamp(0.0, 1.0);
+            } else if t_val > 1.0 {
+                t_val = 1.0;
+                s_val = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            (s_val, t_val)
+        }
+    };
+    let pa = a0 + d1 * s;
+    let pb = b0 + d2 * t;
+    (s, t, pa, pb, pa.distance(pb))
+}
+
+/// Closest parameter `t` in `interval` on `curve` to point `q` (exact for `Line`, sampled for
+/// general curves), returning `(t, distance)`.
+fn closest_param_on_curve(
+    curve: &scx_curve::Curve,
+    interval: scx_num::extent1d::Extent1d,
+    q: Point3,
+) -> Option<(f64, f64)> {
+    let lo = interval.min();
+    let hi = interval.max();
+    if let scx_curve::Curve::Line(line) = curve {
+        let a = line.point(lo);
+        let b = line.point(hi);
+        let ab = b - a;
+        let ab2 = ab.dot(ab);
+        let u = if ab2 > 1.0e-24 {
+            ((q - a).dot(ab) / ab2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let t = lo + u * (hi - lo);
+        let p = a + ab * u;
+        let d = p.distance(q);
+        return d.is_finite().then_some((t, d));
+    }
+    let steps = 16_u32;
+    let span = hi - lo;
+    let mut best_t = lo;
+    let mut best_d = f64::INFINITY;
+    for k in 0..=steps {
+        let t = lo + span * (f64::from(k) / f64::from(steps));
+        let d = curve.point(t).distance(q);
+        if d < best_d {
+            best_d = d;
+            best_t = t;
+        }
+    }
+    best_d.is_finite().then_some((best_t, best_d))
+}
+
+/// Find the closest verified witness lying on any boundary edge of `obs` (guaranteed on the
+/// trimmed face), and also collect the exact proved lower bound across all boundary edges if every
+/// boundary edge has a valid lower bound.
+fn trimmed_boundary_bounds(
+    body: &Brep,
+    edge_id: EdgeId,
+    curve: &scx_curve::Curve,
+    interval: scx_num::extent1d::Extent1d,
+    obs: scx_brep::Face<'_>,
+) -> (Option<f64>, Option<ConfirmedWitness>) {
+    let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut min_lb = f64::INFINITY;
+    let mut all_lbs_valid = true;
+    let mut edge_count = 0_usize;
+    let mut best_w: Option<ConfirmedWitness> = None;
+
+    let line_seg = match curve {
+        scx_curve::Curve::Line(l) => Some((l.point(interval.min()), l.point(interval.max()))),
+        _ => None,
+    };
+
+    for u in obs.uses() {
+        let be = u.edge().id();
+        if !seen.insert(be) {
+            continue;
+        }
+        edge_count += 1;
+        if let Some(lb) = edge_to_edge_lower_bound(body, edge_id, be) {
+            min_lb = min_lb.min(lb);
+        } else {
+            all_lbs_valid = false;
+        }
+        let EdgeShape::Curve {
+            curve: b_curve,
+            interval: b_ivl,
+        } = u.edge().shape()
+        else {
+            continue;
+        };
+        if let (Some((a0, a1)), scx_curve::Curve::Line(bl)) = (line_seg, b_curve) {
+            let b0 = bl.point(b_ivl.min());
+            let b1 = bl.point(b_ivl.max());
+            let (s_a, _s_b, _pa, pb, dist) = segment_to_segment_closest(a0, a1, b0, b1);
+            let edge_t = interval.min() + s_a * (interval.max() - interval.min());
+            if dist.is_finite() && best_w.is_none_or(|w| dist < w.distance) {
+                best_w = Some(ConfirmedWitness {
+                    distance: dist,
+                    edge_t,
+                    face_point: pb,
+                });
+            }
+        } else {
+            let subs = 16_u32;
+            let blo = b_ivl.min();
+            let bspan = b_ivl.max() - blo;
+            for k in 0..=subs {
+                let bt = blo + bspan * (f64::from(k) / f64::from(subs));
+                let bp = b_curve.point(bt);
+                if let Some((et, dist)) = closest_param_on_curve(curve, interval, bp)
+                    && best_w.is_none_or(|w| dist < w.distance)
+                {
+                    best_w = Some(ConfirmedWitness {
+                        distance: dist,
+                        edge_t: et,
+                        face_point: bp,
+                    });
+                }
+            }
+        }
+    }
+
+    let boundary_lb = (edge_count > 0 && all_lbs_valid && min_lb.is_finite()).then_some(min_lb);
+    (boundary_lb, best_w)
+}
+
+/// Verify that `foot` from a closed-form analytic `invert` lies inside/on the trimmed face `obs`.
+fn verified_analytic_witness(
+    obs: scx_brep::Face<'_>,
+    edge_t: f64,
+    foot: &scx_num::invert::Foot<Point2, Point3>,
+) -> Option<ConfirmedWitness> {
+    if !foot.distance.is_finite() {
+        return None;
+    }
+    if matches!(
+        obs.contains_uv(foot.at),
+        Some(UvSide::Inside | UvSide::Near)
+    ) {
+        Some(ConfirmedWitness {
+            distance: foot.distance,
+            edge_t,
+            face_point: foot.point,
+        })
+    } else {
+        None
+    }
 }
 
 /// Proved, seam-invariant clearance bounds between `edge_id` and `obstacle_face`.
 ///
 /// Combines exact analytic surface lower bounds (`Cylinder`, `Sphere`, `Cone`, `Torus`, `Plane`,
-/// NURBS Bézier hulls) with the certified edge-to-face AABB lower bound via `max`.
+/// NURBS Bézier hulls) with the certified edge-to-face AABB lower bound via `max`. Every
+/// `confirmed` witness is verified to lie on the trimmed `obstacle_face` (inside its trim loops
+/// or on one of its boundary edges).
 pub(crate) fn obstacle_clearance_bounds(
     body: &Brep,
     edge_id: EdgeId,
@@ -1468,12 +1788,15 @@ pub(crate) fn obstacle_clearance_bounds(
         .bounding_box()
         .and_then(|fb| curve_to_box_lower_bound(curve, interval, fb.min(), fb.max()));
 
-    let (surf_lb, surf_confirmed): (Option<f64>, Option<f64>) = match obs.surface() {
+    let uvb_opt = obs.uv_box();
+    let uvb_ref = uvb_opt.as_ref();
+
+    let (surf_lb, surf_confirmed): (Option<f64>, Option<ConfirmedWitness>) = match obs.surface() {
         Surface::Cylinder(cyl) => {
             let o = cyl.frame().origin();
             let ax = cyl.frame().z().as_vec();
             let r = cyl.radius().mm();
-            let d_opt = if let Some(uvb) = obs.uv_box() {
+            let d_opt = if let Some(uvb) = uvb_opt {
                 let v_lo = uvb.min().y;
                 let v_hi = uvb.max().y;
                 let coaxial = if let scx_curve::Curve::Circle(circ) = curve
@@ -1504,20 +1827,56 @@ pub(crate) fn obstacle_clearance_bounds(
             } else {
                 curve_to_line_lower_bound(curve, interval, o, ax).map(|d| (d - r).max(0.0))
             };
-            (d_opt, d_opt)
+
+            let mut best_w = trimmed_boundary_bounds(body, edge_id, curve, interval, obs).1;
+            // Also check exact closest analytic foot on the cylinder, verifying `obs.contains_uv`.
+            let candidate_ts: Vec<f64> =
+                if let (scx_curve::Curve::Line(line), Some(uvb)) = (curve, uvb_opt) {
+                    let a0 = line.point(interval.min());
+                    let a1 = line.point(interval.max());
+                    let b0 = o + ax * uvb.min().y;
+                    let b1 = o + ax * uvb.max().y;
+                    let (s, _, _, _, _) = segment_to_segment_closest(a0, a1, b0, b1);
+                    vec![interval.min() + s * (interval.max() - interval.min())]
+                } else {
+                    let n = 16_u32;
+                    let lo = interval.min();
+                    let span = interval.max() - lo;
+                    (0..=n)
+                        .map(|k| lo + span * (f64::from(k) / f64::from(n)))
+                        .collect()
+                };
+            for t in candidate_ts {
+                let inv = cyl.invert(curve.point(t), uvb_ref);
+                if let Some(w) = verified_analytic_witness(obs, t, inv.foot())
+                    && best_w.is_none_or(|cur| w.distance < cur.distance)
+                {
+                    best_w = Some(w);
+                }
+            }
+            (d_opt, best_w)
         }
         Surface::Sphere(sph) => {
             let o = sph.frame().origin();
             let r = sph.radius().mm();
             let d = curve_to_point_lower_bound(curve, interval, o).map(|d| (d - r).max(0.0));
-            (d, d)
+            let mut best_w = trimmed_boundary_bounds(body, edge_id, curve, interval, obs).1;
+            if let Some((t_best, _)) = closest_param_on_curve(curve, interval, o) {
+                let inv = sph.invert(curve.point(t_best), uvb_ref);
+                if let Some(w) = verified_analytic_witness(obs, t_best, inv.foot())
+                    && best_w.is_none_or(|cur| w.distance < cur.distance)
+                {
+                    best_w = Some(w);
+                }
+            }
+            (d, best_w)
         }
         Surface::Cone(co) => {
             let o = co.frame().origin();
             let ax = co.frame().z().as_vec();
             let r0 = co.radius().mm();
             let slope = co.slope_along_z();
-            let d = obs.uv_box().and_then(|uvb| {
+            let d = uvb_opt.and_then(|uvb| {
                 let v_lo = uvb.min().y;
                 let v_hi = uvb.max().y;
                 let bands = 16_u32;
@@ -1532,35 +1891,110 @@ pub(crate) fn obstacle_clearance_bounds(
                 }
                 best.is_finite().then_some(best)
             });
-            (d, d)
+            let mut best_w = trimmed_boundary_bounds(body, edge_id, curve, interval, obs).1;
+            let n = 16_u32;
+            let lo = interval.min();
+            let span = interval.max() - lo;
+            for k in 0..=n {
+                let t = lo + span * (f64::from(k) / f64::from(n));
+                let inv = co.invert(curve.point(t), uvb_ref);
+                if let Some(w) = verified_analytic_witness(obs, t, inv.foot())
+                    && best_w.is_none_or(|cur| w.distance < cur.distance)
+                {
+                    best_w = Some(w);
+                }
+            }
+            (d, best_w)
         }
         Surface::Torus(tor) => {
             let o = tor.frame().origin();
             let ax = tor.frame().z().as_vec();
             let major = tor.major().mm();
             let minor = tor.minor().mm();
-            match curve_to_torus_bounds(curve, interval, o, ax, major, minor) {
-                Some((lb, ub)) => (Some(lb), Some(ub)),
-                None => (None, None),
+            let lb = curve_to_torus_bounds(curve, interval, o, ax, major, minor).map(|(l, _)| l);
+            let mut best_w = trimmed_boundary_bounds(body, edge_id, curve, interval, obs).1;
+            let n = 16_u32;
+            let lo = interval.min();
+            let span = interval.max() - lo;
+            for k in 0..=n {
+                let t = lo + span * (f64::from(k) / f64::from(n));
+                let inv = tor.invert(curve.point(t), uvb_ref);
+                if let Some(w) = verified_analytic_witness(obs, t, inv.foot())
+                    && best_w.is_none_or(|cur| w.distance < cur.distance)
+                {
+                    best_w = Some(w);
+                }
             }
+            (lb, best_w)
         }
         Surface::Plane(pl) => {
             let o = pl.frame().origin();
             let n = pl.frame().z().as_vec();
             let plane_lb = curve_to_plane_lower_bound(curve, interval, o, n);
-            let rect_lb = obs.uv_box().and_then(|uvb| {
+            let rect_lb = uvb_opt.and_then(|uvb| {
                 curve_to_plane_rect_lower_bound(curve, interval, pl.frame(), uvb.min(), uvb.max())
             });
-            let d = match (plane_lb, rect_lb) {
+            let mut base_lb = match (plane_lb, rect_lb) {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (Some(a), None) => Some(a),
                 (None, Some(b)) => Some(b),
                 (None, None) => None,
             };
-            (d, d)
+
+            let (boundary_lb, mut best_w) =
+                trimmed_boundary_bounds(body, edge_id, curve, interval, obs);
+
+            if let scx_curve::Curve::Line(line) = curve {
+                // Exact minimum-distance theorem for a line segment against a trimmed planar face:
+                // any strict interior minimum occurs at an endpoint or plane crossing whose
+                // orthogonal projection lies inside the trimmed face; otherwise the exact minimum
+                // is achieved on the face's boundary edges.
+                let t0 = interval.min();
+                let t1 = interval.max();
+                let p0 = line.point(t0);
+                let p1 = line.point(t1);
+                let d0 = (p0 - o).dot(n);
+                let d1 = (p1 - o).dot(n);
+                let mut interior_ts = Vec::with_capacity(3);
+                interior_ts.push(t0);
+                interior_ts.push(t1);
+                let denom = d1 - d0;
+                if denom.abs() > 1.0e-15 {
+                    let frac = (-d0 / denom).clamp(0.0, 1.0);
+                    interior_ts.push(t0 + frac * (t1 - t0));
+                }
+                let mut interior_min = f64::INFINITY;
+                for t in interior_ts {
+                    let inv = pl.invert(line.point(t), uvb_ref);
+                    if let Some(w) = verified_analytic_witness(obs, t, inv.foot()) {
+                        interior_min = interior_min.min(w.distance);
+                        if best_w.is_none_or(|cur| w.distance < cur.distance) {
+                            best_w = Some(w);
+                        }
+                    }
+                }
+                if let Some(blb) = boundary_lb {
+                    let exact_trimmed_lb = blb.min(interior_min);
+                    base_lb = Some(base_lb.map_or(exact_trimmed_lb, |b| b.max(exact_trimmed_lb)));
+                }
+            } else {
+                let subs = 16_u32;
+                let lo = interval.min();
+                let span = interval.max() - lo;
+                for k in 0..=subs {
+                    let t = lo + span * (f64::from(k) / f64::from(subs));
+                    let inv = pl.invert(curve.point(t), uvb_ref);
+                    if let Some(w) = verified_analytic_witness(obs, t, inv.foot())
+                        && best_w.is_none_or(|cur| w.distance < cur.distance)
+                    {
+                        best_w = Some(w);
+                    }
+                }
+            }
+            (base_lb, best_w)
         }
         Surface::Nurbs(ns) => {
-            let hull_lb = obs.uv_box().and_then(|uvb| {
+            let hull_lb = uvb_opt.and_then(|uvb| {
                 let mut best = f64::INFINITY;
                 let mut count = 0_usize;
                 let ok = ns.visit_hulls_over(&uvb, |hull| {
@@ -1577,10 +2011,8 @@ pub(crate) fn obstacle_clearance_bounds(
                 });
                 (ok.is_some() && best.is_finite()).then_some(best)
             });
-            // Confirm an upper bound via interior UV samples so loose Bézier hulls never emit
-            // a spurious ForeignObstructionEvent.
-            let confirmed_ub = obs.uv_box().and_then(|uvb| {
-                let mut best_ub = f64::INFINITY;
+            let mut best_w = trimmed_boundary_bounds(body, edge_id, curve, interval, obs).1;
+            if let Some(uvb) = uvb_opt {
                 let n = 4_u32;
                 let u_lo = uvb.min().x;
                 let u_span = uvb.max().x - u_lo;
@@ -1591,20 +2023,23 @@ pub(crate) fn obstacle_clearance_bounds(
                     for iv in 0..=n {
                         let v = v_lo + v_span * (f64::from(iv) / f64::from(n));
                         let uv = Point2::new(u, v);
-                        if matches!(obs.contains_uv(uv), Some(UvSide::Outside)) {
+                        if !matches!(obs.contains_uv(uv), Some(UvSide::Inside | UvSide::Near)) {
                             continue;
                         }
                         let pt = obs.surface().point(uv);
-                        if let Some(d) = super::gear1::point_to_edge_lower_bound(body, edge_id, pt)
-                            && d < best_ub
+                        if let Some((et, d)) = closest_param_on_curve(curve, interval, pt)
+                            && best_w.is_none_or(|cur| d < cur.distance)
                         {
-                            best_ub = d;
+                            best_w = Some(ConfirmedWitness {
+                                distance: d,
+                                edge_t: et,
+                                face_point: pt,
+                            });
                         }
                     }
                 }
-                best_ub.is_finite().then_some(best_ub)
-            });
-            (hull_lb, confirmed_ub)
+            }
+            (hull_lb, best_w)
         }
         _ => (None, None),
     };
@@ -1615,11 +2050,381 @@ pub(crate) fn obstacle_clearance_bounds(
         (None, Some(b)) => b,
         (None, None) => return None,
     };
-    let confirmed = surf_confirmed.map(|c| c.max(lower_bound));
+    let confirmed = surf_confirmed.map(|mut w| {
+        if w.distance < lower_bound {
+            w.distance = lower_bound;
+        }
+        w
+    });
     Some(ObstacleClearance {
         lower_bound,
         confirmed,
     })
+}
+
+/// Sutherland-Hodgman clip of a 3D polygon `poly` against the half-space `eval(p) >= 0.0`.
+fn clip_polygon_half_space(poly: &[Point3], eval: impl Fn(Point3) -> f64) -> Vec<Point3> {
+    if poly.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    let Some(&last) = poly.last() else {
+        return Vec::new();
+    };
+    let mut prev = last;
+    let mut prev_d = eval(prev);
+    for &curr in poly {
+        let curr_d = eval(curr);
+        let prev_in = prev_d >= 0.0;
+        let curr_in = curr_d >= 0.0;
+        if prev_in != curr_in {
+            let denom = prev_d - curr_d;
+            if denom.abs() > 1.0e-15 {
+                let t = (prev_d / denom).clamp(0.0, 1.0);
+                out.push(prev + (curr - prev) * t);
+            }
+        }
+        if curr_in {
+            out.push(curr);
+        }
+        prev = curr;
+        prev_d = curr_d;
+    }
+    out
+}
+
+/// Exact cross-section blend wedge & arc/chamfer geometry at parameter `edge_t` along `info.edge`.
+struct CrossSectionWedge {
+    edge_point: Point3,
+    edge_tangent: Vec3,
+    n0: Vec3,
+    n1: Vec3,
+    into0: Vec3,
+    into1: Vec3,
+    side_sign: f64,
+    ball_center_offset: Vec3,
+    radius: f64,
+    is_circle: bool,
+    is_chamfer: bool,
+    chamfer_q0: Vec3,
+    chamfer_normal: Vec3,
+}
+
+fn cross_section_wedge_at(
+    body: &Brep,
+    info: SelectedEdgeInfo,
+    ask: &BlendAsk,
+    edge_t: f64,
+) -> Option<CrossSectionWedge> {
+    let ev = body.edge(info.edge)?;
+    let EdgeShape::Curve { curve, .. } = ev.shape() else {
+        return None;
+    };
+    let f0 = body.face(info.faces[0])?;
+    let f1 = body.face(info.faces[1])?;
+    let uv0 = f0.uv_on_edge(info.edge, edge_t)?;
+    let uv1 = f1.uv_on_edge(info.edge, edge_t)?;
+    let n0 = face_outward_normal(body, info.faces[0], uv0)?;
+    let n1 = face_outward_normal(body, info.faces[1], uv1)?;
+    let t_unit = curve_tangent_unit(curve, edge_t)?;
+    let into0 = into_face_direction(f0, info.edge, edge_t, n0, t_unit);
+    let into1 = into_face_direction(f1, info.edge, edge_t, n1, t_unit);
+    if into0.length() <= 1.0e-9 || into1.length() <= 1.0e-9 {
+        return None;
+    }
+    let denom = 1.0 + n0.dot(n1);
+    if !denom.is_finite() || denom <= 1.0e-9 {
+        return None;
+    }
+    let side_sign = if info.is_convex { -1.0 } else { 1.0 };
+    let radius = info.footprint.r_eff_max;
+    let ball_center_offset = (n0 + n1) * (side_sign * radius / denom);
+    let is_chamfer = matches!(ask.size, crate::Size::Chamfer(_));
+    let is_circle = !is_chamfer && matches!(ask.section, scx_surface::blend::Section::Circle);
+    let chamfer_q0 = into0 * info.footprint.face_setbacks[0];
+    let chamfer_q1 = into1 * info.footprint.face_setbacks[1];
+    let chord = chamfer_q1 - chamfer_q0;
+    let raw_ch_n = chord.cross(t_unit);
+    let ch_len = raw_ch_n.length();
+    let chamfer_normal = if ch_len > 1.0e-12 {
+        let mut unit = Vec3::new(
+            raw_ch_n.x / ch_len,
+            raw_ch_n.y / ch_len,
+            raw_ch_n.z / ch_len,
+        );
+        // Orient chamfer chord normal toward the sharp edge (`0 - chamfer_q0`).
+        if (-chamfer_q0).dot(unit) < 0.0 {
+            unit = Vec3::new(-unit.x, -unit.y, -unit.z);
+        }
+        unit
+    } else {
+        Vec3::new(0.0, 0.0, 0.0)
+    };
+    Some(CrossSectionWedge {
+        edge_point: curve.point(edge_t),
+        edge_tangent: t_unit,
+        n0,
+        n1,
+        into0,
+        into1,
+        side_sign,
+        ball_center_offset,
+        radius,
+        is_circle,
+        is_chamfer,
+        chamfer_q0,
+        chamfer_normal,
+    })
+}
+
+impl CrossSectionWedge {
+    /// True iff 3D point `q` lies inside the blend's swept solid/arc region in this cross-section
+    /// (not across air on the wrong side of a support face, not past the contact setbacks, and
+    /// not strictly inside the uncut rolling-ball core behind a circular arc).
+    fn contains_point(&self, q: Point3, tol: f64) -> bool {
+        let v = q - self.edge_point;
+        let v_perp = v - self.edge_tangent * v.dot(self.edge_tangent);
+        // 1. Must lie on the active blend side of both support faces (not across air).
+        if self.side_sign * v_perp.dot(self.n0) < -tol
+            || self.side_sign * v_perp.dot(self.n1) < -tol
+        {
+            return false;
+        }
+        if self.is_chamfer {
+            if self.chamfer_normal.length() <= 1.0e-12 {
+                return true;
+            }
+            return (v_perp - self.chamfer_q0).dot(self.chamfer_normal) >= -tol;
+        }
+        // 2. Must lie within the contact-setback wedge.
+        let rel_c = v_perp - self.ball_center_offset;
+        if rel_c.dot(self.into0) > tol || rel_c.dot(self.into1) > tol {
+            return false;
+        }
+        // 3. For circular rounds, must lie on the corner side of the blend arc (outside uncut ball core).
+        if self.is_circle && rel_c.length() < self.radius - tol {
+            return false;
+        }
+        true
+    }
+}
+
+/// Exact Sutherland-Hodgman planar wedge-clipping proof for a planar obstacle face against a
+/// straight blend edge bounded by two planar support faces.
+fn planar_wedge_clip_assessment(
+    body: &Brep,
+    info: SelectedEdgeInfo,
+    ask: &BlendAsk,
+    obs: scx_brep::Face<'_>,
+    res: f64,
+) -> Option<ObstacleAssessment> {
+    let Surface::Plane(obs_pl) = obs.surface() else {
+        return None;
+    };
+    let f0 = body.face(info.faces[0])?;
+    let f1 = body.face(info.faces[1])?;
+    if !matches!(f0.surface(), Surface::Plane(_)) || !matches!(f1.surface(), Surface::Plane(_)) {
+        return None;
+    }
+    let ev = body.edge(info.edge)?;
+    let EdgeShape::Curve {
+        curve: scx_curve::Curve::Line(e_line),
+        interval,
+    } = ev.shape()
+    else {
+        return None;
+    };
+    let outer = obs.loops().next()?;
+    let mut poly: Vec<Point3> = Vec::new();
+    for u in outer.uses() {
+        match u.edge().shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Line(_),
+                ..
+            } => {
+                poly.push(obs.surface().point(u.start_uv()));
+            }
+            EdgeShape::Collapsed => {}
+            EdgeShape::Curve { .. } => return None,
+        }
+    }
+    if poly.len() < 3 {
+        return None;
+    }
+
+    let t_mid = 0.5 * (interval.min() + interval.max());
+    let wedge = cross_section_wedge_at(body, info, ask, t_mid)?;
+    let p0 = e_line.point(interval.min());
+    let p1 = e_line.point(interval.max());
+    let tol = (res * 4.0).max(1.0e-5);
+
+    // Clip outer polygon against the 2 blend end planes + 2 support-face half-spaces.
+    let mut clipped = clip_polygon_half_space(&poly, |q| (q - p0).dot(wedge.edge_tangent) + tol);
+    clipped = clip_polygon_half_space(&clipped, |q| (p1 - q).dot(wedge.edge_tangent) + tol);
+    clipped = clip_polygon_half_space(&clipped, |q| wedge.side_sign * (q - p0).dot(wedge.n0) + tol);
+    clipped = clip_polygon_half_space(&clipped, |q| wedge.side_sign * (q - p0).dot(wedge.n1) + tol);
+    if wedge.is_chamfer {
+        if wedge.chamfer_normal.length() > 1.0e-12 {
+            clipped = clip_polygon_half_space(&clipped, |q| {
+                let v = q - p0;
+                let v_perp = v - wedge.edge_tangent * v.dot(wedge.edge_tangent);
+                (v_perp - wedge.chamfer_q0).dot(wedge.chamfer_normal) + tol
+            });
+        }
+    } else {
+        clipped = clip_polygon_half_space(&clipped, |q| {
+            let v = q - p0;
+            let v_perp = v - wedge.edge_tangent * v.dot(wedge.edge_tangent);
+            let rel_c = v_perp - wedge.ball_center_offset;
+            tol - rel_c.dot(wedge.into0)
+        });
+        clipped = clip_polygon_half_space(&clipped, |q| {
+            let v = q - p0;
+            let v_perp = v - wedge.edge_tangent * v.dot(wedge.edge_tangent);
+            let rel_c = v_perp - wedge.ball_center_offset;
+            tol - rel_c.dot(wedge.into1)
+        });
+    }
+
+    if clipped.is_empty() {
+        return Some(ObstacleAssessment::ProvedClear);
+    }
+
+    let has_holes = obs.loops().len() > 1;
+    let uvb_opt = obs.uv_box();
+    let uvb_ref = uvb_opt.as_ref();
+    let mut any_in_crescent = false;
+    let mut min_trimmed_d = f64::INFINITY;
+    for &q in &clipped {
+        let in_crescent = if wedge.is_circle {
+            let v = q - p0;
+            let v_perp = v - wedge.edge_tangent * v.dot(wedge.edge_tangent);
+            (v_perp - wedge.ball_center_offset).length() >= wedge.radius - tol
+        } else {
+            true
+        };
+        if !in_crescent {
+            continue;
+        }
+        any_in_crescent = true;
+        let on_trimmed = if has_holes {
+            let inv = obs_pl.invert(q, uvb_ref);
+            matches!(
+                obs.contains_uv(inv.foot().at),
+                Some(UvSide::Inside | UvSide::Near)
+            )
+        } else {
+            true
+        };
+        if on_trimmed {
+            min_trimmed_d = min_trimmed_d.min(point_to_segment_distance(q, p0, p1));
+        }
+    }
+
+    if !any_in_crescent {
+        // Convexity of `||q_perp - C||^2`: every vertex of `outer ∩ wedge` lies strictly inside
+        // the uncut ball core, so every point of `obs ∩ wedge` misses the circular blend arc.
+        return Some(ObstacleAssessment::ProvedClear);
+    }
+    if min_trimmed_d.is_finite() {
+        Some(ObstacleAssessment::Confirmed(min_trimmed_d))
+    } else {
+        Some(ObstacleAssessment::Undecided)
+    }
+}
+
+/// Full obstacle assessment combining proved trimmed-face distance lower bounds, exact planar
+/// wedge/ball-core separation, and swept-crescent witness confirmation.
+fn assess_obstacle_against_blend(
+    body: &Brep,
+    info: SelectedEdgeInfo,
+    ask: &BlendAsk,
+    obs_face: FaceId,
+    reach: f64,
+    res: f64,
+) -> ObstacleAssessment {
+    let Some(bounds) = obstacle_clearance_bounds(body, info.edge, obs_face) else {
+        return ObstacleAssessment::Undecided;
+    };
+    if bounds.lower_bound >= reach - res {
+        return ObstacleAssessment::ProvedClear;
+    }
+    let Some(obs) = body.face(obs_face) else {
+        return ObstacleAssessment::Undecided;
+    };
+
+    // Exact planar wedge + convex ball-core proof for polygonal planar obstacles on straight edges.
+    if let Some(planar) = planar_wedge_clip_assessment(body, info, ask, obs, res) {
+        return match planar {
+            ObstacleAssessment::ProvedClear => ObstacleAssessment::ProvedClear,
+            ObstacleAssessment::Confirmed(d) => {
+                // Report the closest confirmed distance on the trimmed face inside the swept blend.
+                let reported = bounds
+                    .confirmed
+                    .filter(|w| {
+                        cross_section_wedge_at(body, info, ask, w.edge_t).is_some_and(|wg| {
+                            wg.contains_point(w.face_point, (res * 4.0).max(1.0e-5))
+                        })
+                    })
+                    .map_or(d, |w| w.distance.min(d));
+                ObstacleAssessment::Confirmed(reported.max(bounds.lower_bound))
+            }
+            ObstacleAssessment::Undecided => ObstacleAssessment::Undecided,
+        };
+    }
+
+    let tol = (res * 4.0).max(1.0e-5);
+    if let Some(w) = bounds.confirmed
+        && w.distance < reach - res
+    {
+        if let Some(wg) = cross_section_wedge_at(body, info, ask, w.edge_t) {
+            if wg.contains_point(w.face_point, tol) {
+                return ObstacleAssessment::Confirmed(w.distance);
+            }
+        } else {
+            return ObstacleAssessment::Confirmed(w.distance);
+        }
+    }
+
+    // Check trimmed boundary edges of `obs` for any witness entering the swept blend crescent.
+    if let Some(ev) = body.edge(info.edge)
+        && let EdgeShape::Curve { curve, interval } = ev.shape()
+    {
+        let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut best_in_crescent = f64::INFINITY;
+        for u in obs.uses() {
+            let be = u.edge().id();
+            if !seen.insert(be) {
+                continue;
+            }
+            let EdgeShape::Curve {
+                curve: b_curve,
+                interval: b_ivl,
+            } = u.edge().shape()
+            else {
+                continue;
+            };
+            let subs = 16_u32;
+            let blo = b_ivl.min();
+            let bspan = b_ivl.max() - blo;
+            for k in 0..=subs {
+                let bt = blo + bspan * (f64::from(k) / f64::from(subs));
+                let bp = b_curve.point(bt);
+                if let Some((et, dist)) = closest_param_on_curve(curve, *interval, bp)
+                    && dist < reach - res
+                    && cross_section_wedge_at(body, info, ask, et)
+                        .is_some_and(|wg| wg.contains_point(bp, tol))
+                {
+                    best_in_crescent = best_in_crescent.min(dist);
+                }
+            }
+        }
+        if best_in_crescent.is_finite() {
+            return ObstacleAssessment::Confirmed(best_in_crescent.max(bounds.lower_bound));
+        }
+    }
+
+    ObstacleAssessment::Undecided
 }
 
 fn axis_gap(lo: f64, hi: f64, b_lo: f64, b_hi: f64) -> f64 {

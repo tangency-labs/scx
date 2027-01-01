@@ -1076,6 +1076,11 @@ fn review_pt13_seam_invariant_obstacle_clearance_all_nine_seams() {
                 "seam={seam:.4}, r={r_mm}: expected seam-invariant clearance 5.000, got {:.6}",
                 cyl_obs.clearance
             );
+            assert!(
+                diag.refined.undecided.is_empty(),
+                "seam={seam:.4}, r={r_mm}: confirmed round-post obstruction must NOT also emit spurious UndecidedEvent, got {:?}",
+                diag.refined.undecided
+            );
         }
     }
 
@@ -1756,5 +1761,453 @@ fn review_pass2_pt6_three_sided_face_and_tube_outer_rim_never_empty() {
             diag.gear1
         );
         assert_eq!(diag.refined.verdict, PlanVerdict::ProvedClear);
+    }
+}
+
+/// Pass-3 Must-Fix #3 & Smaller Item #4: Through-block slit `(2, 18), (26, 22), (18, 22)` in
+/// `(y, z)` through a `100 x 30 x 20` block (mouth edges at `y = 10` and `y = 14` on `z = 20`,
+/// tip at `(2, 18)`):
+/// - Picking `y = 0` (`r = 8`) alone, OR together with either or BOTH mouth edges (`r = 0.1`),
+///   must NEVER return wrong `Clear`: `y = 0` must always confirm the slit walls as obstructions,
+///   while the `r = 0.1` mouth edges must NOT confirm the opposite slit wall across air.
+/// - Picking `y = 0` (`r = 4`) alone: tip `(2, 18)` lies inside the uncut rolling-ball core
+///   (`||(2,18)-(4,16)|| = 2.83 < 4.0`) -> must prove clear with zero confirmed obstructions.
+/// - Picking mouth edge `y = 10` (`r = 0.1`) alone: opposite slit wall lies across air ->
+///   must prove clear with zero confirmed obstructions.
+#[test]
+fn review_pass3_pt1_through_block_slit_with_mouth_edges_picked() {
+    let body = under(Proofs::Prove, |cx| {
+        let blk = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(100.0),
+                Length::from_mm(30.0),
+                Length::from_mm(20.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        // Triangular slit prism in the `(y, z)` plane extruded across `x in [-5, 105]`.
+        let yz_frame = Frame::from_axes(Point3::new(-5.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+        let slit_region = Region::new(
+            vec![
+                Segment::line(Point2::new(2.0, 18.0), Point2::new(26.0, 22.0)),
+                Segment::line(Point2::new(26.0, 22.0), Point2::new(18.0, 22.0)),
+                Segment::line(Point2::new(18.0, 22.0), Point2::new(2.0, 18.0)),
+            ],
+            vec![],
+            cx.doc.resolution(),
+        )
+        .unwrap();
+        let slit_prism = extrude(
+            &slit_region,
+            &yz_frame,
+            Span::new(Length::from_mm(0.0), Length::from_mm(110.0)),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&blk, &slit_prism, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+
+    let rot = double_turn();
+    let turned = transform_body(&body, &rot);
+
+    for (frame_label, b, xform) in [("axis", &body, None), ("turned", &turned, Some(&rot))] {
+        let pt = |x: f64, y: f64, z: f64| {
+            let p = Point3::new(x, y, z);
+            xform.map_or(p, |t| t.apply(p))
+        };
+        let e_main = edge_near(b, pt(50.0, 0.0, 20.0), 0.2);
+        let e_m10 = edge_near(b, pt(50.0, 10.0, 20.0), 0.2);
+        let e_m14 = edge_near(b, pt(50.0, 14.0, 20.0), 0.2);
+
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            // (a)-(d): y=0 (r=8) with none, y=10, y=14, and BOTH mouth edges (r=0.1).
+            let combos: [(&str, Vec<BlendAsk>); 4] = [
+                (
+                    "only_main",
+                    vec![BlendAsk {
+                        edges: vec![e_main],
+                        size: Size::Radius(Length::from_mm(8.0)),
+                        section: Section::Circle,
+                    }],
+                ),
+                (
+                    "main_plus_y10",
+                    vec![
+                        BlendAsk {
+                            edges: vec![e_main],
+                            size: Size::Radius(Length::from_mm(8.0)),
+                            section: Section::Circle,
+                        },
+                        BlendAsk {
+                            edges: vec![e_m10],
+                            size: Size::Radius(Length::from_mm(0.1)),
+                            section: Section::Circle,
+                        },
+                    ],
+                ),
+                (
+                    "main_plus_y14",
+                    vec![
+                        BlendAsk {
+                            edges: vec![e_main],
+                            size: Size::Radius(Length::from_mm(8.0)),
+                            section: Section::Circle,
+                        },
+                        BlendAsk {
+                            edges: vec![e_m14],
+                            size: Size::Radius(Length::from_mm(0.1)),
+                            section: Section::Circle,
+                        },
+                    ],
+                ),
+                (
+                    "main_plus_both_mouths",
+                    vec![
+                        BlendAsk {
+                            edges: vec![e_main],
+                            size: Size::Radius(Length::from_mm(8.0)),
+                            section: Section::Circle,
+                        },
+                        BlendAsk {
+                            edges: vec![e_m10, e_m14],
+                            size: Size::Radius(Length::from_mm(0.1)),
+                            section: Section::Circle,
+                        },
+                    ],
+                ),
+            ];
+            for (combo_label, asks) in combos {
+                let diag =
+                    under(proofs, |cx| diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)).unwrap();
+                assert!(
+                    !diag.gear1.is_clear(),
+                    "{frame_label}/{proofs:?}/{combo_label}: y=0 (r=8) cuts into slit tip (2,18) and must NOT clear Gear 1"
+                );
+                assert_eq!(
+                    diag.refined.verdict,
+                    PlanVerdict::EventsFound,
+                    "{frame_label}/{proofs:?}/{combo_label}: expected EventsFound, got {:?}",
+                    diag.refined
+                );
+                assert!(
+                    diag.refined
+                        .foreign_obstructions
+                        .iter()
+                        .any(|o| o.blend_edge == e_main),
+                    "{frame_label}/{proofs:?}/{combo_label}: expected confirmed ForeignObstructionEvent on main edge, got {:?}",
+                    diag.refined.foreign_obstructions
+                );
+                assert!(
+                    diag.refined
+                        .foreign_obstructions
+                        .iter()
+                        .all(|o| o.blend_edge != e_m10 && o.blend_edge != e_m14),
+                    "{frame_label}/{proofs:?}/{combo_label}: mouth edges (r=0.1) must NOT report opposite slit wall across air, got {:?}",
+                    diag.refined.foreign_obstructions
+                );
+            }
+
+            // (e) Item #4 Repro A: y=0 rounded with r=4 -> tip (2,18) is inside uncut ball core.
+            let r4_asks = vec![BlendAsk {
+                edges: vec![e_main],
+                size: Size::Radius(Length::from_mm(4.0)),
+                section: Section::Circle,
+            }];
+            let r4_diag = under(proofs, |cx| {
+                diagnose_tier3(b, &r4_asks, &CpuSpatialOracle, cx)
+            })
+            .unwrap();
+            assert!(
+                r4_diag.refined.foreign_obstructions.is_empty(),
+                "{frame_label}/{proofs:?}/r4_slit: r=4 round does not touch slit tip inside uncut ball core, got {:?}",
+                r4_diag.refined.foreign_obstructions
+            );
+            assert_eq!(
+                r4_diag.refined.verdict,
+                PlanVerdict::ProvedClear,
+                "{frame_label}/{proofs:?}/r4_slit: expected ProvedClear, got {:?}",
+                r4_diag.refined
+            );
+
+            // (f) Item #4 Repro B: mouth edge y=10 rounded with r=0.1 -> opposite slit wall is across air.
+            let m10_asks = vec![BlendAsk {
+                edges: vec![e_m10],
+                size: Size::Radius(Length::from_mm(0.1)),
+                section: Section::Circle,
+            }];
+            let m10_diag = under(proofs, |cx| {
+                diagnose_tier3(b, &m10_asks, &CpuSpatialOracle, cx)
+            })
+            .unwrap();
+            assert!(
+                m10_diag.refined.foreign_obstructions.is_empty(),
+                "{frame_label}/{proofs:?}/m10_r01: opposite slit wall across air must NOT be confirmed, got {:?}",
+                m10_diag.refined.foreign_obstructions
+            );
+            assert_eq!(
+                m10_diag.refined.verdict,
+                PlanVerdict::ProvedClear,
+                "{frame_label}/{proofs:?}/m10_r01: expected ProvedClear, got {:?}",
+                m10_diag.refined
+            );
+        }
+    }
+}
+
+/// Pass-3 Must-Fix #1: Corner-sharing edges must NEVER produce false `collapsed_faces` because
+/// they touch the picked edge at a shared corner vertex:
+/// (a) Half-disc (`R = 20, H = 10`, circular arc `r = 2`) -> clears Gear 1 (`ProvedClear`), 0 collapsed.
+/// (b) Returning cubic side (`1.17` pinch near `x = 19`, `20` wide elsewhere, `r = 4`) -> escalates, 0 collapsed.
+/// (c) Three-sided top (`20` long, `5` deep, `H = 12`, `r = 8`) -> escalates, 0 collapsed.
+#[test]
+fn review_pass3_pt2_no_false_collapsed_faces_on_corner_sharing_edges() {
+    let rot = double_turn();
+
+    // (a) Half-disc R = 20, H = 10 (cut away y < 0).
+    let half_disc = under(Proofs::Prove, |cx| {
+        let cyl = cylinder(
+            &Frame::WORLD,
+            Length::from_mm(20.0),
+            Length::from_mm(10.0),
+            cx,
+        )
+        .unwrap()
+        .body;
+        let cut_frame =
+            Frame::from_axes(Point3::new(-25.0, -25.0, -2.0), Vec3::X, Vec3::Z).unwrap();
+        let cut = block(
+            &cut_frame,
+            [
+                Length::from_mm(50.0),
+                Length::from_mm(25.0),
+                Length::from_mm(14.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&cyl, &cut, BooleanOp::Subtract, cx).unwrap().body
+    });
+    let turned_half_disc = transform_body(&half_disc, &rot);
+    for (label, b, pt) in [
+        ("axis_half_disc", &half_disc, Point3::new(0.0, 20.0, 10.0)),
+        (
+            "turned_half_disc",
+            &turned_half_disc,
+            rot.apply(Point3::new(0.0, 20.0, 10.0)),
+        ),
+    ] {
+        let arc_edge = edge_near(b, pt, 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![arc_edge],
+            size: Size::Radius(Length::from_mm(2.0)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(
+            diag.gear1.is_clear(),
+            "{label}: half-disc R=20 with r=2 must clear Gear 1, got {:?}",
+            diag.gear1
+        );
+        assert_eq!(diag.refined.verdict, PlanVerdict::ProvedClear);
+        assert!(
+            diag.refined.collapsed_faces.is_empty(),
+            "{label}: must NOT report collapsed_faces, got {:?}",
+            diag.refined.collapsed_faces
+        );
+    }
+
+    // (b) Plate with returning cubic side `(0,0),(100,0),(100,20),(28,20)` + cubic `(20,-30),(0,40)` to `(0,0)`.
+    let cubic_body = under(Proofs::Prove, |cx| {
+        let region = Region::new(
+            vec![
+                Segment::line(Point2::new(0.0, 0.0), Point2::new(100.0, 0.0)),
+                Segment::line(Point2::new(100.0, 0.0), Point2::new(100.0, 20.0)),
+                Segment::line(Point2::new(100.0, 20.0), Point2::new(28.0, 20.0)),
+                Segment::Cubic {
+                    start: Point2::new(28.0, 20.0),
+                    c1: Point2::new(20.0, -30.0),
+                    c2: Point2::new(0.0, 40.0),
+                    end: Point2::new(0.0, 0.0),
+                },
+            ],
+            vec![],
+            cx.doc.resolution(),
+        )
+        .unwrap();
+        extrude(
+            &region,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(12.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let turned_cubic = transform_body(&cubic_body, &rot);
+    for (label, b, pt) in [
+        ("axis_cubic", &cubic_body, Point3::new(50.0, 0.0, 12.0)),
+        (
+            "turned_cubic",
+            &turned_cubic,
+            rot.apply(Point3::new(50.0, 0.0, 12.0)),
+        ),
+    ] {
+        let e = edge_near(b, pt, 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(Length::from_mm(4.0)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(!diag.gear1.is_clear());
+        assert_ne!(diag.refined.verdict, PlanVerdict::ProvedClear);
+        assert!(
+            diag.refined.collapsed_faces.is_empty(),
+            "{label}: returning cubic side (1.17 mm pinch, 20 mm wide) must NOT be classified as collapsed_faces, got {:?}",
+            diag.refined.collapsed_faces
+        );
+    }
+
+    // (c) Three-sided top: 20 long, 5 deep, edge rounded r = 8.
+    let tri_body = under(Proofs::Prove, |cx| {
+        let tri = Region::new(
+            vec![
+                Segment::line(Point2::new(0.0, 0.0), Point2::new(20.0, 0.0)),
+                Segment::line(Point2::new(20.0, 0.0), Point2::new(10.0, 5.0)),
+                Segment::line(Point2::new(10.0, 5.0), Point2::new(0.0, 0.0)),
+            ],
+            vec![],
+            cx.doc.resolution(),
+        )
+        .unwrap();
+        extrude(
+            &tri,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(12.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let turned_tri = transform_body(&tri_body, &rot);
+    for (label, b, pt) in [
+        ("axis_tri", &tri_body, Point3::new(10.0, 0.0, 12.0)),
+        (
+            "turned_tri",
+            &turned_tri,
+            rot.apply(Point3::new(10.0, 0.0, 12.0)),
+        ),
+    ] {
+        let e = edge_near(b, pt, 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(Length::from_mm(8.0)),
+            section: Section::Circle,
+        }];
+        let diag = under(Proofs::Prove, |cx| {
+            diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)
+        })
+        .unwrap();
+        assert!(!diag.gear1.is_clear());
+        assert_ne!(diag.refined.verdict, PlanVerdict::ProvedClear);
+        assert!(
+            diag.refined.collapsed_faces.is_empty(),
+            "{label}: 20x5 three-sided top overflows r=8 but is NOT narrower than resolution, got {:?}",
+            diag.refined.collapsed_faces
+        );
+    }
+}
+
+/// Pass-3 Must-Fix #2: Plate `100 x 60 x 10` with edge `y = 0` rounded `r = 6`, plus a
+/// triangular-section slab from `x = 40` to `60` with `(y, z)` section `(20, 10), (30, 10), (3, 40)`
+/// leaning over the plate (nearest real point is `17.4` mm from the edge, while its end faces'
+/// UV-box corner `(y = 3, z = 10)` lies in empty air at `3.0` mm).
+/// Must report ZERO confirmed obstructions and prove clear (both axis-aligned & double-turned,
+/// in both `Proofs::Prove` and `Proofs::Sample`).
+#[test]
+fn review_pass3_pt3_leaning_triangular_slab_no_empty_air_obstruction() {
+    let body = under(Proofs::Prove, |cx| {
+        let plate = block(
+            &Frame::WORLD,
+            [
+                Length::from_mm(100.0),
+                Length::from_mm(60.0),
+                Length::from_mm(10.0),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        let yz_frame = Frame::from_axes(Point3::new(40.0, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap();
+        let slab_region = Region::new(
+            vec![
+                Segment::line(Point2::new(20.0, 10.0), Point2::new(30.0, 10.0)),
+                Segment::line(Point2::new(30.0, 10.0), Point2::new(3.0, 40.0)),
+                Segment::line(Point2::new(3.0, 40.0), Point2::new(20.0, 10.0)),
+            ],
+            vec![],
+            cx.doc.resolution(),
+        )
+        .unwrap();
+        let slab = extrude(
+            &slab_region,
+            &yz_frame,
+            Span::new(Length::from_mm(0.0), Length::from_mm(20.0)),
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&plate, &slab, BooleanOp::Union, cx).unwrap().body
+    });
+
+    let rot = double_turn();
+    let turned = transform_body(&body, &rot);
+
+    for (label, b, pt) in [
+        ("axis_slab", &body, Point3::new(50.0, 0.0, 10.0)),
+        (
+            "turned_slab",
+            &turned,
+            rot.apply(Point3::new(50.0, 0.0, 10.0)),
+        ),
+    ] {
+        let edge = edge_near(b, pt, 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(6.0)),
+            section: Section::Circle,
+        }];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let diag = under(proofs, |cx| diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)).unwrap();
+            assert!(
+                diag.refined.foreign_obstructions.is_empty(),
+                "{label}/{proofs:?}: leaning slab at 17.4 mm must NOT report empty-air obstructions for r=6, got {:?}",
+                diag.refined.foreign_obstructions
+            );
+            assert!(
+                diag.refined.undecided.is_empty(),
+                "{label}/{proofs:?}: leaning slab at 17.4 mm must NOT be Undecided for r=6, got {:?}",
+                diag.refined.undecided
+            );
+            assert_eq!(
+                diag.refined.verdict,
+                PlanVerdict::ProvedClear,
+                "{label}/{proofs:?}: expected ProvedClear, got {:?}",
+                diag.refined
+            );
+        }
     }
 }

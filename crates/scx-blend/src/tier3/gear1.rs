@@ -432,7 +432,7 @@ fn check_gear1_with_isolation(
                     stop.check().map_err(|_| InsertError::Stopped)?;
                     budget.charge(1).map_err(InsertError::Exhausted)?;
                     let fid = f.id();
-                    if neighbor_faces.contains(&fid) || face_to_selected.contains_key(&fid) {
+                    if neighbor_faces.contains(&fid) {
                         continue;
                     }
                     if face_uses_any_vertex(body, fid, &incident_verts) {
@@ -754,8 +754,9 @@ fn check_support_boundary_and_curvature(
             continue;
         };
         let remaining = edge_to_boundary_lb - face_reach;
-        // D190: strictly `< res` collapses; also flag if rail is outside UV loop.
-        if remaining < res || rail_outside_uv {
+        // D190: strictly `< res` collapses; rail-outside-UV fallback is handled after the loop
+        // only when no boundary edge itself is within `res`.
+        if remaining < res {
             let is_smooth = lookup_edge_is_smooth(body, be, memo);
             flags.push(Gear1Flag::BoundaryOverflow {
                 edge: info.edge,
@@ -1319,10 +1320,28 @@ pub fn edge_to_face_lower_bound(body: &Brep, edge: EdgeId, face_id: FaceId) -> O
 pub fn edge_to_box_lower_bound(body: &Brep, edge: EdgeId, fbox: &Extent3d) -> Option<f64> {
     let ev = body.edge(edge)?;
     if let Some((p0, p1)) = line_segment_of(ev) {
-        Some(segment_to_box_distance(p0, p1, fbox))
-    } else {
-        Some(extent3d_to_extent3d_distance(&ev.bounding_box()?, fbox))
+        return Some(segment_to_box_distance(p0, p1, fbox));
     }
+    let mut lb = extent3d_to_extent3d_distance(&ev.bounding_box()?, fbox);
+    if let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        ..
+    } = ev.shape()
+    {
+        let lo = fbox.min();
+        let hi = fbox.max();
+        let center = Point3::new(
+            0.5 * (lo.x + hi.x),
+            0.5 * (lo.y + hi.y),
+            0.5 * (lo.z + hi.z),
+        );
+        let half_diag = 0.5 * (hi - lo).length();
+        let circ_lb = (point_to_circle_distance(center, c) - half_diag).max(0.0);
+        if circ_lb.is_finite() {
+            lb = lb.max(circ_lb);
+        }
+    }
+    Some(lb)
 }
 
 /// Proved lower bound on the minimum 3D Euclidean distance from point `p` to `edge`.
@@ -1349,8 +1368,9 @@ pub fn point_to_edge_lower_bound(body: &Brep, edge: EdgeId, p: Point3) -> Option
 /// within `face_reach + res` (e.g. a 3-sided triangular face or a cubic Bézier side that curves
 /// back toward the picked edge between sample stations).
 ///
-/// Clean perpendicular or obtuse straight end edges return `Ok(false)` in O(1) without false
-/// positives; any edge whose clearance cannot be continuously proved returns `Ok(true)`.
+/// Clean perpendicular or obtuse straight end edges — including single-shared-end straight edges
+/// and both-ends-shared chord/diameter edges of arcs spanning `<= pi` — return `Ok(false)` in O(1)
+/// without false positives; any edge whose clearance cannot be continuously proved returns `Ok(true)`.
 #[allow(clippy::too_many_arguments)]
 fn shares_end_edge_encroaches(
     body: &Brep,
@@ -1382,8 +1402,11 @@ fn shares_end_edge_encroaches(
         return Ok(true);
     };
 
+    let is_straight_blend = matches!(e_curve, Curve::Line(_));
+    let blend_enc = (!is_straight_blend).then(|| e_curve.enclose_over(e_ivl.min(), e_ivl.max()));
+
     let b_ends = bv.ends();
-    let mut shared_ends: Vec<(Point3, Vec3)> = Vec::with_capacity(2);
+    let mut shared_ends: Vec<(Point3, Vec3, bool)> = Vec::with_capacity(2);
     let e0 = e_curve.point(e_ivl.min());
     let e1 = e_curve.point(e_ivl.max());
     for &sv in &end_verts {
@@ -1407,29 +1430,52 @@ fn shares_end_edge_encroaches(
             sign * d1.y / d1_len,
             sign * d1.z / d1_len,
         );
+        // Proved half-space check: does the entire `blend_edge` lie in `(p - vp) · u_in >= -res`?
+        // Always true for straight lines, and true for circular arcs of sweep <= pi (e.g. half-disc).
+        let blend_on_pos_side = if is_straight_blend {
+            true
+        } else if let Curve::Circle(circ) = e_curve {
+            let sweep = (e_ivl.max() - e_ivl.min()).abs();
+            // For any circular arc of sweep <= pi, every point on the arc lies on the `u_in`
+            // side of the end-tangent hyperplane at either endpoint (exact, rotation-invariant).
+            let _ = circ;
+            sweep <= PI + 1.0e-9
+        } else if let Some(enc) = blend_enc {
+            let cx = 0.5 * (enc.x.lo + enc.x.hi);
+            let cy = 0.5 * (enc.y.lo + enc.y.hi);
+            let cz = 0.5 * (enc.z.lo + enc.z.hi);
+            let hx = 0.5 * (enc.x.hi - enc.x.lo).abs();
+            let hy = 0.5 * (enc.y.hi - enc.y.lo).abs();
+            let hz = 0.5 * (enc.z.hi - enc.z.lo).abs();
+            let min_dot = (Point3::new(cx, cy, cz) - vp).dot(u_in)
+                - (hx * u_in.x.abs() + hy * u_in.y.abs() + hz * u_in.z.abs());
+            min_dot >= -res
+        } else {
+            false
+        };
         if shared_ends
             .iter()
-            .all(|(p, _)| p.distance(vp) > res.max(1.0e-9))
+            .all(|(p, _, _)| p.distance(vp) > res.max(1.0e-9))
         {
-            shared_ends.push((vp, u_in));
+            shared_ends.push((vp, u_in, blend_on_pos_side));
         }
     }
     if shared_ends.is_empty() {
         return Ok(true);
     }
 
-    let is_straight_blend = matches!(e_curve, Curve::Line(_));
-
-    // O(1) fast proof for straight perpendicular/obtuse end edges (`s_max <= res`).
-    if let Curve::Line(b_line) = b_curve
-        && shared_ends.len() == 1
-        && let Some(&(vp, u_in)) = shared_ends.first()
-    {
+    // O(1) fast proof for straight perpendicular/obtuse end edges (including a half-disc diameter
+    // sharing both endpoints with a semicircular arc) lying entirely behind a proved end plane.
+    if let Curve::Line(b_line) = b_curve {
         let q0 = b_line.point(b_ivl.min());
         let q1 = b_line.point(b_ivl.max());
-        let s_max = (q0 - vp).dot(u_in).max((q1 - vp).dot(u_in));
-        if s_max <= res {
-            return Ok(false);
+        for &(vp, u_in, blend_on_pos_side) in &shared_ends {
+            if blend_on_pos_side {
+                let s_max = (q0 - vp).dot(u_in).max((q1 - vp).dot(u_in));
+                if s_max <= res {
+                    return Ok(false);
+                }
+            }
         }
     }
 
@@ -1459,7 +1505,8 @@ fn shares_end_edge_encroaches(
             continue;
         }
 
-        // 2. Proved safe: entire sub-interval sits within `res` of a shared corner vertex.
+        // 2. Proved safe: entire sub-interval sits within `res` of a shared corner vertex or
+        //    behind a proved end-tangent hyperplane.
         let mut inside_shared_corner = false;
         let mut behind_end_plane = false;
         let c = Point3::new(
@@ -1470,7 +1517,7 @@ fn shares_end_edge_encroaches(
         let hx = 0.5 * (hi.x - lo.x).abs();
         let hy = 0.5 * (hi.y - lo.y).abs();
         let hz = 0.5 * (hi.z - lo.z).abs();
-        for &(vp, u_in) in &shared_ends {
+        for &(vp, u_in, blend_on_pos_side) in &shared_ends {
             let max_dx = (lo.x - vp.x).abs().max((hi.x - vp.x).abs());
             let max_dy = (lo.y - vp.y).abs().max((hi.y - vp.y).abs());
             let max_dz = (lo.z - vp.z).abs().max((hi.z - vp.z).abs());
@@ -1479,7 +1526,7 @@ fn shares_end_edge_encroaches(
                 inside_shared_corner = true;
                 break;
             }
-            if is_straight_blend && shared_ends.len() == 1 {
+            if blend_on_pos_side {
                 let s_ub =
                     (c - vp).dot(u_in) + hx * u_in.x.abs() + hy * u_in.y.abs() + hz * u_in.z.abs();
                 if s_ub <= res {
@@ -1498,9 +1545,9 @@ fn shares_end_edge_encroaches(
         if let Some(dm) = point_to_edge_lower_bound(body, blend_edge, pm)
             && dm < threshold
         {
-            let away_from_corners = shared_ends.iter().all(|&(vp, u_in)| {
+            let away_from_corners = shared_ends.iter().all(|&(vp, u_in, blend_on_pos_side)| {
                 pm.distance(vp) > res * 4.0
-                    && (!is_straight_blend || (pm - vp).dot(u_in) > res * 4.0)
+                    && (!blend_on_pos_side || (pm - vp).dot(u_in) > res * 4.0)
             });
             if away_from_corners {
                 return Ok(true);
