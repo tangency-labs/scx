@@ -1628,105 +1628,23 @@ fn judge(
     // common, the first sample's first.
     match (near, along) {
         (None, Some((side, held, first))) => {
-            // A held edge the merge holds both ends on comes first: a piece runs along an
-            // edge only with both ends on it (the pin's `curve_piece_runs_along_edge`). A piece
-            // no longer than the coincidence near a corner is within it of the edge across
-            // the corner too, and may be nearer that one (`PF983`: an arc 1e-3 long beside a
-            // line's end and the arc it meets there).
-            let both = |e: EdgeId| matches!(ends, [Some(p), Some(q)] if held_on(ops, p, side, e) && held_on(ops, q, side, e));
-            let nearest = held
-                .iter()
-                .min_by(|p, q| both(q.0).cmp(&both(p.0)).then(p.1.total_cmp(&q.1)))
-                .map_or(first, |&(e, _)| e);
-            // The samples stop short of the piece's ends: a piece from a point beyond
-            // coincidence of the edge to one on it (a stub the merge kept apart from the
-            // edge) has every sample within it. Such a piece does not run along the edge;
-            // its far end, placed against the faces, decides it (no cut lies inside it). An
-            // end at a point the merge holds on the edge is on it, with no foot to take.
-            // Where that end is itself on a boundary, see `across`.
-            // PF6253: a slice of a wall that crosses the wall `nearest` bounds does not run along
-            // it: no cut lies inside the piece, so the uv of its middle decides it (`across`).
-            let mut off = walls_cross(ops, ix, faces, from, (side, nearest), both(nearest));
-            let one_point = matches!(ends, [Some(p), Some(q)] if core::ptr::eq(p, q));
-            for (end, at) in [t.min(), t.max()].into_iter().zip(ends) {
-                if off {
-                    break;
-                }
-                if at.is_some_and(|q| held_on(ops, q, side, nearest)) {
-                    continue;
-                }
-                // the merged point the end is cut at, where there is one: the merge kept it
-                // apart from the points within its reach, so its own place decides
-                let p = at.map_or_else(|| curve.point(end), |q| q.at);
-                // A lying span closed at one point is read on the face at its end as its
-                // samples are ([`on_face`]): the loop has no second place to stand at. Between
-                // two points the merge kept apart, each end's own place in space decides
-                // (`seam_vertex_ball` 1.3e-5: a seam's piece 1.3e-5 long on a step face, its
-                // feet by the face's edge, joins the seam vertex to its crossing and is a cut).
-                let on = match faces.iter().find(|o| o.side == side) {
-                    Some(of) if one_point => on_face(*of, p, read, budget, stop)?,
-                    _ => p,
-                };
-                let pole = match at {
-                    Some(q) => pole_off_edge(ops, q, (side, nearest), budget, stop)?,
-                    None => false,
-                };
-                if pole || !on_rim(ops, ix, side, nearest, on, acc_at(on), budget, stop)? {
-                    if at.is_none()
-                        && let Some(read) = read
-                        && let Some(of) = faces.iter().find(|o| o.side == side)
-                        && left_at_rim(
-                            ops,
-                            ix,
-                            *of,
-                            nearest,
-                            curve,
-                            t,
-                            (end, ends.iter().any(Option::is_some)),
-                            read,
-                            acc_at(curve.point(end)),
-                            budget,
-                            stop,
-                        )?
-                    {
-                        continue;
-                    }
-                    if let Some(v) = settled(ops, ix, faces, p, acc_at(p), budget, stop)? {
-                        return Ok(v);
-                    }
-                    off = true;
-                }
-            }
-            // An end neither held on the edge nor within coincidence of it: the piece does not
-            // run along it (the pin's `curve_piece_runs_along_edge`, `PF1109`), whatever another
-            // edge holds; `across` decides it.
-            let (side, nearest) = if off {
-                match across(
-                    ops,
-                    ix,
-                    faces,
-                    curve,
-                    t,
-                    ends,
-                    (acc, from, flats),
-                    budget,
-                    stop,
-                )? {
-                    Verdict::Along(s, e) => (s, e),
-                    v => return Ok(v),
-                }
-            } else {
-                (side, nearest)
+            let (side, nearest) = match check_ends_on_rim(
+                ops,
+                ix,
+                faces,
+                (side, held, first),
+                curve,
+                t,
+                ends,
+                read,
+                (from, flats),
+                (acc, acc_at),
+                budget,
+                stop,
+            )? {
+                ControlFlow::Continue(edge) => edge,
+                ControlFlow::Break(v) => return Ok(v),
             };
-            // PF8672: a section's piece between the two crossings of a ball's or a ring's seam with a
-            // plane is not that seam: the two are farther apart than the coincidence, by
-            // less than the section's own accuracy where the crossings are only just told.
-            if read.is_none()
-                && let [Some(p), Some(q)] = ends
-                && passes_seam(ops, faces, (side, nearest), [p, q])
-            {
-                return Ok(Verdict::Keep);
-            }
             // The samples stop at eighths of the piece. Where the piece and the edge are a circle
             // and a line, or two circles, a point where the piece may bulge off the edge is one sample more,
             // placed as they are: a boss's foot circle over a block's edge by a hair more than
@@ -1961,6 +1879,130 @@ fn sample_faces<'f>(
         }
     }
     Ok(ControlFlow::Continue((near, along)))
+}
+
+/// [`judge`] by the ends of a piece whose every sample is within coincidence of an edge of `along`: the
+/// edge it may run along, where both ends are on it, or the verdict where an end is off it. `acc` is
+/// the piece's accuracy and `acc_at` that at a point of it.
+///
+/// # Errors
+///
+/// [`place`]'s, and the budget's and the stop flag's.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn check_ends_on_rim(
+    ops: Operands<'_>,
+    ix: &Index,
+    faces: &[Of<'_>],
+    (side, held, first): Along,
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<&Point>; 2],
+    read: Option<f64>,
+    (from, flats): (Option<Source<'_>>, Option<&Flats>),
+    (acc, acc_at): (Option<Accuracy>, impl Fn(Point3) -> Option<Accuracy>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ControlFlow<Verdict, (Side, EdgeId)>, BooleanError> {
+    // A held edge the merge holds both ends on comes first: a piece runs along an
+    // edge only with both ends on it (the pin's `curve_piece_runs_along_edge`). A piece
+    // no longer than the coincidence near a corner is within it of the edge across
+    // the corner too, and may be nearer that one (`PF983`: an arc 1e-3 long beside a
+    // line's end and the arc it meets there).
+    let both = |e: EdgeId| matches!(ends, [Some(p), Some(q)] if held_on(ops, p, side, e) && held_on(ops, q, side, e));
+    let nearest = held
+        .iter()
+        .min_by(|p, q| both(q.0).cmp(&both(p.0)).then(p.1.total_cmp(&q.1)))
+        .map_or(first, |&(e, _)| e);
+    // The samples stop short of the piece's ends: a piece from a point beyond
+    // coincidence of the edge to one on it (a stub the merge kept apart from the
+    // edge) has every sample within it. Such a piece does not run along the edge;
+    // its far end, placed against the faces, decides it (no cut lies inside it). An
+    // end at a point the merge holds on the edge is on it, with no foot to take.
+    // Where that end is itself on a boundary, see `across`.
+    // PF6253: a slice of a wall that crosses the wall `nearest` bounds does not run along
+    // it: no cut lies inside the piece, so the uv of its middle decides it (`across`).
+    let mut off = walls_cross(ops, ix, faces, from, (side, nearest), both(nearest));
+    let one_point = matches!(ends, [Some(p), Some(q)] if core::ptr::eq(p, q));
+    for (end, at) in [t.min(), t.max()].into_iter().zip(ends) {
+        if off {
+            break;
+        }
+        if at.is_some_and(|q| held_on(ops, q, side, nearest)) {
+            continue;
+        }
+        // the merged point the end is cut at, where there is one: the merge kept it
+        // apart from the points within its reach, so its own place decides
+        let p = at.map_or_else(|| curve.point(end), |q| q.at);
+        // A lying span closed at one point is read on the face at its end as its
+        // samples are ([`on_face`]): the loop has no second place to stand at. Between
+        // two points the merge kept apart, each end's own place in space decides
+        // (`seam_vertex_ball` 1.3e-5: a seam's piece 1.3e-5 long on a step face, its
+        // feet by the face's edge, joins the seam vertex to its crossing and is a cut).
+        let on = match faces.iter().find(|o| o.side == side) {
+            Some(of) if one_point => on_face(*of, p, read, budget, stop)?,
+            _ => p,
+        };
+        let pole = match at {
+            Some(q) => pole_off_edge(ops, q, (side, nearest), budget, stop)?,
+            None => false,
+        };
+        if pole || !on_rim(ops, ix, side, nearest, on, acc_at(on), budget, stop)? {
+            if at.is_none()
+                && let Some(read) = read
+                && let Some(of) = faces.iter().find(|o| o.side == side)
+                && left_at_rim(
+                    ops,
+                    ix,
+                    *of,
+                    nearest,
+                    curve,
+                    t,
+                    (end, ends.iter().any(Option::is_some)),
+                    read,
+                    acc_at(curve.point(end)),
+                    budget,
+                    stop,
+                )?
+            {
+                continue;
+            }
+            if let Some(v) = settled(ops, ix, faces, p, acc_at(p), budget, stop)? {
+                return Ok(ControlFlow::Break(v));
+            }
+            off = true;
+        }
+    }
+    // An end neither held on the edge nor within coincidence of it: the piece does not
+    // run along it (the pin's `curve_piece_runs_along_edge`, `PF1109`), whatever another
+    // edge holds; `across` decides it.
+    let (side, nearest) = if off {
+        match across(
+            ops,
+            ix,
+            faces,
+            curve,
+            t,
+            ends,
+            (acc, from, flats),
+            budget,
+            stop,
+        )? {
+            Verdict::Along(s, e) => (s, e),
+            v => return Ok(ControlFlow::Break(v)),
+        }
+    } else {
+        (side, nearest)
+    };
+    // PF8672: a section's piece between the two crossings of a ball's or a ring's seam with a
+    // plane is not that seam: the two are farther apart than the coincidence, by
+    // less than the section's own accuracy where the crossings are only just told.
+    if read.is_none()
+        && let [Some(p), Some(q)] = ends
+        && passes_seam(ops, faces, (side, nearest), [p, q])
+    {
+        return Ok(ControlFlow::Break(Verdict::Keep));
+    }
+    Ok(ControlFlow::Continue((side, nearest)))
 }
 
 /// One more point within the piece of `curve` over `t` to place, where it and `side`'s edge `e`
