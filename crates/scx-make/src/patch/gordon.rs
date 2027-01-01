@@ -97,6 +97,14 @@
 //! curve and at every inner knot of the curve (`mapped`), so the certificate never places a node
 //! by the line between two others. A surface not proved within the zone after the most points
 //! is [`PatchRefusal::PastTolerance`].
+//!
+//! **It runs on.** A surface can meet every curve and still turn back on itself between them: that
+//! one is [`PatchRefusal::SurfaceTurnsBack`] (issue #4531), on every way here to a network's
+//! surface. It is no proof of a sound sheet: one that runs through itself without turning back is
+//! returned, as is one that turns exactly on a knot line where it may have a crease. And a smooth
+//! bend of more than a right angle within a few 1/64 of a patch may be refused too.
+//! [`gordon_or_flat`] and [`gordon_across_or_flat`] leave a flat surface to a caller that unfolds
+//! it.
 
 use scx_brep::Document;
 use scx_brep::op::Cx;
@@ -120,7 +128,7 @@ use super::across::{
     AcrossFace, BREAK_GAP, Fields, MAX_SPANS, Mesh, Place, SAMPLES, creased_corner, held_edges,
     network_holds, strength_out_of_range,
 };
-use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
+use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds, surface_turns_back};
 use super::monotone::Monotone;
 use super::pace::{self, Across, Paced, Run};
 use super::weighted::{self, Weighted};
@@ -203,21 +211,50 @@ pub struct GordonFaces {
 /// partway (module docs, "One curve across"), a pair of curves not crossing exactly once
 /// within the zone (or running together), crossings out of order, a curve
 /// whose ends meet or an interval not finite or past its curve, and a surface not proved
-/// within the zone after the refit's most points ([`PatchRefusal::PastTolerance`]);
+/// within the zone after the refit's most points ([`PatchRefusal::PastTolerance`]), or one that
+/// turns back on itself ([`PatchRefusal::SurfaceTurnsBack`]);
 /// [`PatchError::Unsupported`] for a curve with no exact NURBS form, or rational curves whose
 /// net's weights are not all positive; [`PatchError::Compatible`] where the forms cannot be
 /// made compatible exactly; [`PatchError::Exhausted`] and [`PatchError::Stopped`] from the
-/// crossing search and the certificates; [`PatchError::Make`] where the face's constructor
-/// refuses. Per-curve refusals count the u-curves first, then the v-curves.
+/// crossing search, the certificates and the look for a turn; [`PatchError::Make`] where the
+/// face's constructor refuses. Per-curve refusals count the u-curves first, then the v-curves.
 pub fn gordon(
     us: &[PatchSide],
     vs: &[PatchSide],
     cx: &mut Cx<'_>,
 ) -> Result<Made<GordonFaces>, PatchError> {
     let mut budget = cx.budget();
-    let made = gordon_within(us, vs, cx, &mut budget);
+    let made = gordon_within(us, vs, Turned::Refused, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     made
+}
+
+/// [`gordon`], but a surface planar to the resolution's zone ([`NurbsSurface::is_planar`]) is
+/// returned though it turns back on itself. The caller has to unfold it or refuse it: ask
+/// [`NurbsSurface::planar_fold`] and put the plane region inside the outer curves in its place, or
+/// where there is none ask [`surface_turns_back`] and hand out no surface that does.
+///
+/// # Errors
+///
+/// [`gordon`]'s, [`PatchRefusal::SurfaceTurnsBack`] only for a surface that is not planar.
+pub fn gordon_or_flat(
+    us: &[PatchSide],
+    vs: &[PatchSide],
+    cx: &mut Cx<'_>,
+) -> Result<Made<GordonFaces>, PatchError> {
+    let mut budget = cx.budget();
+    let made = gordon_within(us, vs, Turned::FlatKept, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// What becomes of a surface that turns back on itself ([`runs_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turned {
+    /// It is refused.
+    Refused,
+    /// It is refused unless it is planar to the zone.
+    FlatKept,
 }
 
 /// [`gordon`] under the caller's `budget`.
@@ -225,6 +262,7 @@ pub fn gordon(
 fn gordon_within(
     us: &[PatchSide],
     vs: &[PatchSide],
+    turned: Turned,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<GordonFaces>, PatchError> {
@@ -233,15 +271,15 @@ fn gordon_within(
     let sizes = MIN_CURVES..=MAX_CURVES;
     match (us, vs) {
         ([one], sections) if sizes.contains(&sections.len()) => {
-            return lone(sections, one, true, cx, budget);
+            return lone(sections, one, true, turned, cx, budget);
         }
         (sections, [one]) if sizes.contains(&sections.len()) => {
-            return lone(sections, one, false, cx, budget);
+            return lone(sections, one, false, turned, cx, budget);
         }
         _ => {}
     }
     let (net, accuracy) = network_of(us, vs, [MIN_CURVES; 2], *doc, budget, stop)?;
-    let (made, fit) = surface_face(&net, accuracy, None, cx, budget, stop)?;
+    let (made, fit) = surface_face(&net, accuracy, None, turned, cx, budget, stop)?;
     Ok(Made {
         body: made.body,
         faces: GordonFaces {
@@ -307,6 +345,7 @@ fn lone(
     sections: &[PatchSide],
     one: &PatchSide,
     swapped: bool,
+    turned: Turned,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<GordonFaces>, PatchError> {
@@ -482,6 +521,7 @@ fn lone(
         .ok_or(defect("the one curve's bound"))?;
     let section_bounds = bounds.get(..m).ok_or(defect("the sections' bounds"))?;
     let section_bounds = as_given(section_bounds, &order);
+    runs_on(&surface, turned, zone, budget, stop)?;
     let domain = surface.domain();
     let made = face(&held(surface), &Bound::Box(domain), cx)?;
     let (us, vs) = if swapped {
@@ -573,7 +613,25 @@ pub fn gordon_across(
     cx: &mut Cx<'_>,
 ) -> Result<Made<HeldGordonFaces>, PatchError> {
     let mut budget = cx.budget();
-    let made = gordon_across_within(us, vs, across, cx, &mut budget);
+    let made = gordon_across_within(us, vs, across, Turned::Refused, cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    made
+}
+
+/// [`gordon_across`], but a surface planar to the resolution's zone is returned though it turns
+/// back on itself. The caller has to unfold it or refuse it, as with [`gordon_or_flat`].
+///
+/// # Errors
+///
+/// [`gordon_across`]'s, [`PatchRefusal::SurfaceTurnsBack`] only for a surface that is not planar.
+pub fn gordon_across_or_flat(
+    us: &[PatchSide],
+    vs: &[PatchSide],
+    across: [[Option<AcrossFace<'_>>; 2]; 2],
+    cx: &mut Cx<'_>,
+) -> Result<Made<HeldGordonFaces>, PatchError> {
+    let mut budget = cx.budget();
+    let made = gordon_across_within(us, vs, across, Turned::FlatKept, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     made
 }
@@ -584,6 +642,7 @@ fn gordon_across_within(
     us: &[PatchSide],
     vs: &[PatchSide],
     across: [[Option<AcrossFace<'_>>; 2]; 2],
+    turned: Turned,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<HeldGordonFaces>, PatchError> {
@@ -625,7 +684,7 @@ fn gordon_across_within(
     let (net, accuracy) = network_of(us, vs, [1, 1], *doc, budget, stop)?;
     // Each face goes with its curve to the end the curve is placed at.
     let across = placed_across(&net, across)?;
-    let (made, fit) = held_face(&net, accuracy, across, held, cx, budget, stop)
+    let (made, fit) = held_face(&net, accuracy, across, held, turned, cx, budget, stop)
         .map_err(|e| as_numbered(e, &net.order))?;
     Ok(Made {
         body: made.body,
@@ -736,6 +795,7 @@ fn as_numbered(e: PatchError, order: &[Vec<usize>; 2]) -> PatchError {
             | PatchRefusal::Neighbours { .. }
             | PatchRefusal::Neighbour(_)
             | PatchRefusal::StrengthOutOfRange { .. }
+            | PatchRefusal::SurfaceTurnsBack { .. }
             | PatchRefusal::PastTolerance { .. }
             | PatchRefusal::Domain(_)
             | PatchRefusal::CornerDerivative { .. }
@@ -814,6 +874,7 @@ fn held_face(
     accuracy: Accuracy,
     across: [[Option<AcrossFace<'_>>; 2]; 2],
     held: bool,
+    turned: Turned,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -846,7 +907,15 @@ fn held_face(
         size: net.size()?,
         zone: cx.doc.resolution().zone().mm(),
     };
-    surface_face(net, accuracy, held.then_some(&holds), cx, budget, stop)
+    surface_face(
+        net,
+        accuracy,
+        held.then_some(&holds),
+        turned,
+        cx,
+        budget,
+        stop,
+    )
 }
 
 /// What a held network holds: the faces beside the first and last curve of each family
@@ -1040,6 +1109,7 @@ fn surface_face(
     net: &Network,
     accuracy: Accuracy,
     holds: Option<&Holds<'_>>,
+    turned: Turned,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -1060,6 +1130,8 @@ fn surface_face(
             check_folds(&surface, &checks, &mut at_one, FOLD_EXTRA_CELLS, stop)?;
         }
     }
+    let zone = cx.doc.resolution().zone().mm();
+    runs_on(&surface, turned, zone, budget, stop)?;
     let [u_order, v_order] = &net.order;
     let vs_bounds = bounds.get(m..).ok_or(defect("the v-curves' bounds"))?;
     let vs_bounds = as_given(vs_bounds, v_order);
@@ -1074,6 +1146,25 @@ fn surface_face(
         },
         fit,
     ))
+}
+
+/// Refuses a surface that turns back on itself ([`surface_turns_back`]): it runs through every curve and
+/// is no sheet a part can have. A flat one is not asked where the caller unfolds it
+/// ([`Turned::FlatKept`]).
+fn runs_on(
+    surface: &NurbsSurface<3>,
+    turned: Turned,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
+    if turned == Turned::FlatKept && surface.is_planar(zone) {
+        return Ok(());
+    }
+    match surface_turns_back(surface, budget, stop)? {
+        Some(uv) => Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv })),
+        None => Ok(()),
+    }
 }
 
 /// The network's surface, exact where the crossings allow and no strength is other than 1

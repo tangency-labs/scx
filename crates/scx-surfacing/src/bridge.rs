@@ -44,8 +44,8 @@ use scx_curve::plane_of::plane_of;
 use scx_curve::{Curve, CurveError, Meeting};
 use scx_make::{
     AcrossFace, BlendError, Blended, ChainLine, ChainPoint, ChainWay as Way, CornerLeave, EndOrder,
-    Leave, LoopJoins, Made, MakeError, PatchError, PatchSide, SectionFrame, SheetBlendError,
-    nurbs_sheet, rings_run_against, section_blend, section_blend_closed,
+    Leave, LoopJoins, Made, MakeError, PatchError, PatchRefusal, PatchSide, SectionFrame,
+    SheetBlendError, nurbs_sheet, rings_run_against, section_blend, section_blend_closed,
 };
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -2380,6 +2380,7 @@ fn boundary_surface_within(
                 vec![place(s3, 2 + c), place(s1, 2 + d)],
             ],
             in_order: true,
+            or_flat: false,
         };
         return network.unfolded(made, budget, cx);
     }
@@ -2388,7 +2389,7 @@ fn boundary_surface_within(
     }
     let network = Network::given([&us, &vs], [0, u.len()], [[false; 2]; 2]);
     let m = step(budget, cx, |cx| {
-        scx_make::gordon(&us, &vs, cx).map_err(BridgeError::Patch)
+        scx_make::gordon_or_flat(&us, &vs, cx).map_err(BridgeError::Patch)
     })?;
     let made = Made {
         body: m.body,
@@ -3002,6 +3003,9 @@ struct Network<'a> {
     ways: [Vec<Placed<'a>>; 2],
     /// Whether they are listed in the order the patch has them, not as they were given.
     in_order: bool,
+    /// Whether the patch is from `scx_make::gordon_or_flat` or `gordon_across_or_flat`, which leave
+    /// it to be unfolded or refused here.
+    or_flat: bool,
 }
 
 impl<'a> Network<'a> {
@@ -3022,6 +3026,7 @@ impl<'a> Network<'a> {
         Self {
             ways: [list(us, at_u, held_u), list(vs, at_v, held_v)],
             in_order: false,
+            or_flat: true,
         }
     }
 
@@ -3070,7 +3075,8 @@ impl<'a> Network<'a> {
     /// does is what is not known here: the two need not cover the same, and their parameters
     /// differ. A loop that crosses itself, a curve that leaves the region or a held side turned
     /// back shows that the patch folds. Where no region stands in, a search cut short is made
-    /// again to its end; it can end undecided like any other, and then the patch stays, unsaid.
+    /// again to its end; it can end undecided like any other, and then the patch stays, unsaid,
+    /// unless it is a network's and turns back on itself (`scx_make::surface_turns_back`, #4531).
     ///
     /// Asked of the patch, not of its corners: a side that comes back on itself, a curve inside or
     /// a held side folds it where no corner shows. A net not planar to the zone is asked no more
@@ -3105,6 +3111,7 @@ impl<'a> Network<'a> {
             Some(PlanarFold::Folds([at, _])) => Err(BridgeError::Folds {
                 at: patch.point(at),
             }),
+            _ if self.or_flat => runs_on(net, budget, stop).map(|()| made),
             _ => Ok(made),
         };
         let ways = self.ordered(zone, budget, stop)?;
@@ -3134,6 +3141,16 @@ impl<'a> Network<'a> {
         let mut face = PlaneLoop::sheet(&one, &frame, true, budget, cx)?;
         face.faces.basis = join(made.faces.basis, inner.owes);
         Ok(face)
+    }
+}
+
+/// Refuses a network's patch that turns back on itself, as `scx_make::gordon` does.
+fn runs_on(net: &NurbsSurface<3>, budget: &mut Budget, stop: &Stop) -> Result<(), BridgeError> {
+    match scx_make::surface_turns_back(net, budget, stop).map_err(BridgeError::Patch)? {
+        Some(uv) => Err(BridgeError::Patch(PatchError::Refused(
+            PatchRefusal::SurfaceTurnsBack { uv },
+        ))),
+        None => Ok(()),
     }
 }
 
@@ -3429,7 +3446,7 @@ fn held_network(
     let held = across.map(|way| way.map(|a| a.is_some()));
     let network = Network::given([&us, &vs], [hu0, hv0], held);
     let m = step(budget, cx, |cx| {
-        scx_make::gordon_across(&us, &vs, across, cx).map_err(BridgeError::Patch)
+        scx_make::gordon_across_or_flat(&us, &vs, across, cx).map_err(BridgeError::Patch)
     })?;
     let made = Made {
         body: m.body,
@@ -3572,7 +3589,7 @@ mod tests {
             let (stop, mut scratch) = (Stop::new(), Scratch::new());
             let whole = Settings::new();
             let mut cx = Cx::new(&doc, &whole, &mut scratch, &stop, &NoTrace);
-            let m = scx_make::gordon(&us, &vs, &mut cx).unwrap();
+            let m = scx_make::gordon_or_flat(&us, &vs, &mut cx).unwrap();
             let made = Made {
                 body: m.body,
                 faces: BoundaryFace {
@@ -3656,6 +3673,7 @@ mod tests {
         let network = Network {
             ways: [vec![place(s0, 0), place(s2, 1)], vec![place(s1, 2)]],
             in_order: true,
+            or_flat: false,
         };
         let mut budget = Budget::new(grant);
         let made = Made {
@@ -3668,6 +3686,29 @@ mod tests {
             None
         });
         [(kept, budget.used()), (short, first.used())]
+    }
+
+    /// A network's flat patch whose fold is not decided, and for which no region stands in, is refused
+    /// where it turns back on itself, and kept where it does not.
+    #[test]
+    fn a_flat_patch_that_stays_does_not_turn_back() {
+        let doc = Document::default();
+        for (far, turns) in [([6.0, 6.0], true), ([18.0, 18.0], false)] {
+            let corners = [[0.0, 0.0], [0.0, 20.0], [20.0, 0.0], far];
+            let points = corners.map(|[x, y]| [x, y, 0.0]).to_vec();
+            let line = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
+            let net = NurbsSurface::new(line(), line(), net, None).unwrap();
+            assert!(net.is_planar(doc.resolution().zone().mm()));
+            let got = runs_on(&net, &mut Budget::new(1 << 20), &Stop::new());
+            let refused = matches!(
+                got,
+                Err(BridgeError::Patch(PatchError::Refused(
+                    PatchRefusal::SurfaceTurnsBack { .. }
+                )))
+            );
+            assert_eq!((refused, got.is_ok()), (turns, !turns), "{far:?}: {got:?}");
+        }
     }
 
     /// Only a search that was cut short is made again. One that ends undecided by itself is not: it

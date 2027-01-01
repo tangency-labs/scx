@@ -11,6 +11,7 @@
 //!   refused across opposite ends or an end and partway; two sections that meet at one end
 //!   (exactly or to rounding) and the curve across their other ends give the side where they
 //!   meet as that one point (#27655), the quarter disc of two radii and an arc its disc;
+//! - a network whose surface turns back on itself is refused by name (#4531);
 //! - a family's size, a pair not crossing or crossing twice and crossings out of order are
 //!   refused, as are curves running together; a curve past the outer curves is cut at its
 //!   outer crossings; the stop and the budget are honoured.
@@ -29,7 +30,8 @@ use std::sync::Arc;
 use scx_brep::{Brep, Document, FaceId};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::{
-    GordonFaces, GordonFit, PatchError, PatchRefusal, PatchSide, gordon, loft_curves, seamed, tube,
+    GordonFaces, GordonFit, PatchError, PatchRefusal, PatchSide, gordon, gordon_or_flat,
+    loft_curves, seamed, tube,
 };
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
@@ -836,4 +838,117 @@ fn an_open_curve_is_no_ring() {
         matches!(got, Err(PatchError::Refused(PatchRefusal::Open(1)))),
         "{got:?}"
     );
+}
+
+/// A flat network with an inward corner folds over itself: [`gordon`] refuses it, and
+/// [`gordon_or_flat`] hands it out for a caller that unfolds it. With that corner lifted it is a
+/// saddle that bends sharply, but its normal is nowhere shorter than 20: both build it.
+#[test]
+fn a_flat_network_that_turns_back_is_left_to_who_asks_for_it() {
+    for lift in [0.0, 1.0] {
+        let us = [
+            line(p(0.0, 0.0, 0.0), p(20.0, 0.0, 0.0)),
+            line(p(0.0, 8.0, 0.0), p(14.4, 2.4, 0.4 * lift)),
+            line(p(0.0, 20.0, 0.0), p(6.0, 6.0, lift)),
+        ];
+        let vs = [
+            line(p(0.0, 0.0, 0.0), p(0.0, 20.0, 0.0)),
+            line(p(20.0, 0.0, 0.0), p(6.0, 6.0, lift)),
+        ];
+        if lift == 0.0 {
+            let why = refusal(&us, &vs);
+            assert!(
+                matches!(why, PatchRefusal::SurfaceTurnsBack { .. }),
+                "{why:?}"
+            );
+        } else {
+            made(&us, &vs);
+        }
+        let got = gordon_or_flat(&us, &vs, &mut PlainCx::new().cx(&doc())).map(|m| m.faces.us);
+        assert!(got.is_ok(), "{lift}: {got:?}");
+    }
+}
+
+/// A cubic spline at height `z` with five points and weights.
+fn weighted(x: f64, z: f64, weights: [f64; 5]) -> PatchSide {
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0];
+    let points = [
+        (x - 3.0, -6.0),
+        (x, -4.0),
+        (x + 1.0, 0.0),
+        (x, 4.0),
+        (x - 3.0, 6.0),
+    ];
+    let c = NurbsCurve::new(
+        KnotVector::new(3, knots).unwrap(),
+        points.map(|(x, y)| [x, y, z]).to_vec(),
+        Some(weights.to_vec()),
+    );
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    PatchSide::new(Curve::Nurbs(Arc::new(c.unwrap())), whole)
+}
+
+/// The cubic through the points of `four` at the share `t` of each one's interval, at 0, 1/3, 2/3 and 1.
+fn cubic_across(four: &[PatchSide; 4], t: f64) -> PatchSide {
+    let [a, b, c, d] = four.each_ref().map(|s| {
+        let (lo, hi) = (s.interval.min(), s.interval.max());
+        s.curve.point(lo + (hi - lo) * t).to_array()
+    });
+    let each = |f: fn([f64; 4]) -> f64| core::array::from_fn(|k| f([a[k], b[k], c[k], d[k]]));
+    let second = each(|[a, b, c, d]| (-5.0 * a + 18.0 * b - 9.0 * c + 2.0 * d) / 6.0);
+    let third = each(|[a, b, c, d]| (2.0 * a - 9.0 * b + 18.0 * c - 5.0 * d) / 6.0);
+    let knots = [[0.0; 4], [1.0; 4]].concat();
+    let c = NurbsCurve::new(
+        KnotVector::new(3, knots).unwrap(),
+        vec![a, second, third, d],
+        None,
+    );
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    PatchSide::new(Curve::Nurbs(Arc::new(c.unwrap())), whole)
+}
+
+/// A network whose surface turns back on itself is refused by name (#4531): two weighted splines
+/// with an arc close over each, and one or two cubics across. With a third across it does not turn
+/// back, and builds. The second network's folds the full check left undecided.
+#[test]
+fn a_network_that_turns_back_is_refused() {
+    let mild = [1.0, 0.7, 1.3, 0.8, 1.0];
+    let wide = [
+        weighted(8.0, 0.0, mild),
+        arc(2.0, 9.0, -1.2, 1.2),
+        weighted(8.0, 15.0, mild),
+        arc(16.0, 9.0, -1.2, 1.2),
+    ];
+    let narrow = [
+        arc(0.0, 9.0, -0.2, 0.2),
+        weighted(8.0, 7.5, [1.0, 0.3, 3.0, 0.3, 1.0]),
+        arc(15.0, 9.0, -0.2, 0.2),
+        arc(22.0, 6.0, -0.2, 0.2),
+    ];
+    for (four, across) in [
+        (&wide, &[0.0][..]),
+        (&wide, &[1.0]),
+        (&wide, &[0.5]),
+        (&wide, &[0.0, 1.0]),
+        (&narrow, &[0.0, 0.5, 1.0]),
+    ] {
+        let vs: Vec<PatchSide> = across.iter().map(|&t| cubic_across(four, t)).collect();
+        let why = refusal(four, &vs);
+        assert!(
+            matches!(why, PatchRefusal::SurfaceTurnsBack { .. }),
+            "{across:?}: {why:?}"
+        );
+        let got = gordon_or_flat(four, &vs, &mut PlainCx::new().cx(&doc())).map(|m| m.faces.us);
+        let why = got.expect_err("only a flat one is handed out");
+        assert!(
+            matches!(
+                why,
+                PatchError::Refused(PatchRefusal::SurfaceTurnsBack { .. })
+            ),
+            "{across:?}: {why:?}"
+        );
+    }
+    let three = [0.0, 0.5, 1.0].map(|t| cubic_across(&wide, t));
+    let (_, faces) = made(&wide, &three);
+    all_within(&faces);
 }

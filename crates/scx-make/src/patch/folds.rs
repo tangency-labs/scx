@@ -34,10 +34,11 @@
 //! reads and [`FOLD_EXTRA_CELLS`] more, the stop polled at each.
 
 use scx_algo::bernstein::{Bernstein2, Bounded, Bounded3, Half, Poly3};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{above, gamma};
 use scx_num::extent2d::Extent2d;
 use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
 use scx_nurbs_surface::{CompatibleSurfaces, NurbsSurface, ParamAxis};
 
 use super::{PatchError, PatchRefusal, PatchUnsupported};
@@ -166,6 +167,26 @@ fn algebra(_: scx_num::NumError) -> PatchError {
 /// the extraction's knot insertions, at most `gamma(16 (p + q))` of the net's largest
 /// coordinate (the pin's count), plus `extra` (an earlier embedding's).
 fn patches(s: &NurbsSurface<3>, extra: f64) -> Result<Vec<Cell>, PatchError> {
+    let e0 = coefficient_error(s, extra)?;
+    let cuts = |axis: ParamAxis| {
+        let mut k: Vec<f64> = s.knots(axis).to_vec();
+        k.dedup();
+        k
+    };
+    let (us, vs) = (cuts(ParamAxis::U), cuts(ParamAxis::V));
+    let mut out = Vec::new();
+    for wu in us.windows(2) {
+        let [u0, u1] = *wu else { continue };
+        for wv in vs.windows(2) {
+            let [v0, v1] = *wv else { continue };
+            out.push(patch(s, [u0, u1, v0, v1], e0)?);
+        }
+    }
+    Ok(out)
+}
+
+/// How far a coefficient of a patch of `s` may be from the exact one ([`patches`]).
+fn coefficient_error(s: &NurbsSurface<3>, extra: f64) -> Result<f64, PatchError> {
     let (p, q) = (s.degree(ParamAxis::U), s.degree(ParamAxis::V));
     let size = match s.weighted_points() {
         Some(wp) => wp
@@ -187,62 +208,52 @@ fn patches(s: &NurbsSurface<3>, extra: f64) -> Result<Vec<Cell>, PatchError> {
     if !e0.is_finite() {
         return Err(super::defect("a net that is not finite"));
     }
-    let cuts = |axis: ParamAxis| {
-        let mut k: Vec<f64> = s.knots(axis).to_vec();
-        k.dedup();
-        k
+    Ok(e0)
+}
+
+/// The patch of `s` on the span `[u0, u1, v0, v1]`, each coefficient within `e0` ([`patches`]).
+fn patch(s: &NurbsSurface<3>, [u0, u1, v0, v1]: [f64; 4], e0: f64) -> Result<Cell, PatchError> {
+    let boxed = Extent2d::from_bounds(u0, v0, u1, v1).ok_or(super::defect("a patch's box"))?;
+    let form = s.bernstein_over(&boxed).map_err(PatchError::Surface)?;
+    let bounded = |f: &Bernstein2| Bounded {
+        f: f.clone(),
+        err: e0,
     };
-    let (us, vs) = (cuts(ParamAxis::U), cuts(ParamAxis::V));
-    let mut out = Vec::new();
-    for wu in us.windows(2) {
-        let [u0, u1] = *wu else { continue };
-        for wv in vs.windows(2) {
-            let [v0, v1] = *wv else { continue };
-            let boxed =
-                Extent2d::from_bounds(u0, v0, u1, v1).ok_or(super::defect("a patch's box"))?;
-            let form = s.bernstein_over(&boxed).map_err(PatchError::Surface)?;
-            let bounded = |f: &Bernstein2| Bounded {
-                f: f.clone(),
-                err: e0,
-            };
-            let [x, y, z] = form.coordinates() else {
-                return Err(super::defect("a patch's coordinates"));
-            };
-            let x = Poly3::new(bounded(x), bounded(y), bounded(z));
-            let d = match form.weight() {
-                None => Derivs {
-                    d: [x.deriv_u(), x.deriv_v()],
-                    w2: None,
-                },
-                Some(w) => {
-                    let w = bounded(w);
-                    let (wu, wv) = (w.deriv_u(), w.deriv_v());
-                    let du = x
-                        .deriv_u()
-                        .mul_each(&w)
-                        .and_then(|a| a.sub(&x.mul_each(&wu)?))
-                        .map_err(algebra)?;
-                    let dv = x
-                        .deriv_v()
-                        .mul_each(&w)
-                        .and_then(|a| a.sub(&x.mul_each(&wv)?))
-                        .map_err(algebra)?;
-                    Derivs {
-                        d: [du, dv],
-                        w2: Some(w.mul(&w).map_err(algebra)?),
-                    }
-                }
-            };
-            out.push(Cell {
-                rect: [u0, u1, v0, v1],
-                h: [u1 - u0, v1 - v0],
-                level: 0,
-                d,
-                one: None,
-            });
+    let [x, y, z] = form.coordinates() else {
+        return Err(super::defect("a patch's coordinates"));
+    };
+    let x = Poly3::new(bounded(x), bounded(y), bounded(z));
+    let d = match form.weight() {
+        None => Derivs {
+            d: [x.deriv_u(), x.deriv_v()],
+            w2: None,
+        },
+        Some(w) => {
+            let w = bounded(w);
+            let (wu, wv) = (w.deriv_u(), w.deriv_v());
+            let du = x
+                .deriv_u()
+                .mul_each(&w)
+                .and_then(|a| a.sub(&x.mul_each(&wu)?))
+                .map_err(algebra)?;
+            let dv = x
+                .deriv_v()
+                .mul_each(&w)
+                .and_then(|a| a.sub(&x.mul_each(&wv)?))
+                .map_err(algebra)?;
+            Derivs {
+                d: [du, dv],
+                w2: Some(w.mul(&w).map_err(algebra)?),
+            }
         }
-    }
-    Ok(out)
+    };
+    Ok(Cell {
+        rect: [u0, u1, v0, v1],
+        h: [u1 - u0, v1 - v0],
+        level: 0,
+        d,
+        one: None,
+    })
 }
 
 /// `S_s` on a cell: the derivative along the held curve, times `w^2` for a rational patch.
@@ -391,6 +402,227 @@ fn cell_sign(d: &Derivs, orients: &[(bool, f64)], h: [f64; 2]) -> Result<Sign, P
         }
     }
     Ok(out)
+}
+
+/// Where the surface `s` turns back on itself, its parameters there: about a cell 1/64 of a patch
+/// each way, on which the normal is not shown to keep to one side, two normals are more than a
+/// right angle apart. Each patch and each quarter of one is one unit of `budget` and polls `stop`.
+///
+/// `None` is no proof that the surface is sound. Not found are: a surface that runs through itself
+/// without turning back; one that turns exactly on a knot line where it may have a crease, or within
+/// less than a cell and back; and what is left where 65,536 quarters have been read. A crease on a
+/// knot line, however sharp, is no turn. A smooth bend of more than a right angle within three cells
+/// can be taken for one, where a cell of it is not shown to keep to one side.
+///
+/// # Errors
+///
+/// [`PatchError::Exhausted`] and [`PatchError::Stopped`] from `budget` and `stop`.
+// The control points clear nearly every patch (`steps_keep_to_one_side`); the others are read as in
+// `check_folds`, and a last cell by `normals_oppose`.
+pub fn surface_turns_back(
+    s: &NurbsSurface<3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, PatchError> {
+    let e0 = coefficient_error(s, 0.0)?;
+    let spans = |axis: ParamAxis| -> Vec<(usize, f64, f64)> {
+        let k = s.knots(axis);
+        let pairs = k.iter().zip(k.iter().skip(1)).enumerate();
+        pairs
+            .filter(|(_, (a, b))| a < b)
+            .map(|(i, (a, b))| (i, *a, *b))
+            .collect()
+    };
+    let (us, vs) = (spans(ParamAxis::U), spans(ParamAxis::V));
+    let mut cells = Vec::new();
+    for &(i, u0, u1) in &us {
+        for &(j, v0, v1) in &vs {
+            stop.check().map_err(|_| PatchError::Stopped)?;
+            budget.charge(1).map_err(PatchError::Exhausted)?;
+            if !steps_keep_to_one_side(s, [i, j]) {
+                cells.push(patch(s, [u0, u1, v0, v1], e0)?);
+            }
+        }
+    }
+    let mut work = Work {
+        left: cells.len() + FOLD_EXTRA_CELLS,
+        stop,
+    };
+    while let Some(cell) = cells.pop() {
+        if !work.spend()? {
+            return Ok(None);
+        }
+        let [du, dv] = &cell.d.d;
+        let n = du.cross(dv).map_err(algebra)?;
+        if regular_along(&n, du, 0.0, 1.0)? {
+            continue;
+        }
+        if cell.level < FOLD_LEVELS {
+            budget.charge(4).map_err(PatchError::Exhausted)?;
+            cells.extend(cell.quarters());
+            continue;
+        }
+        if normals_oppose(s, cell.rect)? {
+            let [u0, u1, v0, v1] = cell.rect;
+            return Ok(Some([f64::midpoint(u0, u1), f64::midpoint(v0, v1)]));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether two of the normals of `s` one cell beyond the corners of `rect` are more than a right
+/// angle apart: beyond, since a surface often turns on the line between two cells, where the corners
+/// of both have no normal. Over a knot it is a cell of the patch there, which may be far narrower.
+/// They stay in the domain and on this side of a knot where the surface may have a crease. A normal
+/// that rounding could make (beside a side drawn to a point) tells nothing.
+fn normals_oppose(s: &NurbsSurface<3>, [u0, u1, v0, v1]: [f64; 4]) -> Result<bool, PatchError> {
+    // the two places along `axis`, and the narrowest span they are in
+    let reach = |axis: ParamAxis, lo: f64, hi: f64| -> ([f64; 2], f64) {
+        let (k, p) = (s.knots(axis), s.degree(axis));
+        let crease = |t: f64| k.iter().filter(|x| **x == t).count() >= p;
+        let before = |t: f64| {
+            k.iter()
+                .copied()
+                .filter(|x| *x < t)
+                .fold(f64::NAN, f64::max)
+        };
+        let after = |t: f64| {
+            k.iter()
+                .copied()
+                .filter(|x| *x > t)
+                .fold(f64::NAN, f64::min)
+        };
+        let cell = hi - lo;
+        let mut span = 64.0 * cell;
+        let mut beyond = |edge: f64, next: f64| {
+            if crease(edge) || !next.is_finite() {
+                return edge;
+            }
+            span = span.min((next - edge).abs());
+            edge + (next - edge) / 64.0
+        };
+        let a = if k.contains(&lo) {
+            beyond(lo, before(lo))
+        } else {
+            lo - cell
+        };
+        let b = if k.contains(&hi) {
+            beyond(hi, after(hi))
+        } else {
+            hi + cell
+        };
+        ([a, b], span)
+    };
+    let ((us, span_u), (vs, span_v)) = (reach(ParamAxis::U, u0, u1), reach(ParamAxis::V, v0, v1));
+    let size = (s.points().points().iter().flatten()).fold(0.0_f64, |m, c| m.max(c.abs()));
+    // a derivative is made of steps of points over the span it is in
+    let noise = gamma(64) * size;
+    let (nu, nv) = (noise / span_u, noise / span_v);
+    let mut told: Vec<Vec3> = Vec::new();
+    for (u, side_u) in us.into_iter().zip([Approach::Above, Approach::Below]) {
+        for (v, side_v) in vs.into_iter().zip([Approach::Above, Approach::Below]) {
+            let j = s.jet::<1>([u, v], [side_u, side_v]);
+            let j = j.map_err(PatchError::Surface)?;
+            let (Some(du), Some(dv)) = (j.get(1, 0), j.get(0, 1)) else {
+                return Err(super::defect("a first partial"));
+            };
+            let (du, dv) = (Vec3::from_array(du), Vec3::from_array(dv));
+            let n = du.cross(dv);
+            let least = nu * dv.length() + nv * du.length() + nu * nv;
+            if above(n.length(), 8.0 * least) {
+                told.push(n);
+            }
+        }
+    }
+    Ok(told.iter().any(|a| told.iter().any(|b| a.dot(*b) < 0.0)))
+}
+
+/// Whether the steps between the control points of the span that starts at the knots `[i, j]` show
+/// that the normal keeps to one side there.
+///
+/// Without weights `S_u` is a sum of the steps `a` along u with factors of 0 or more, and `S_v` of
+/// those along v, `b`: where one direction `e` has `(a x b) . e > 0` for all of them, it has
+/// `(S_u x S_v) . e > 0`. With weights, all above 0, `S_u` is such a sum of steps between the means
+/// of the rows (`N_i N_k' - N_i' N_k >= 0` for `i < k`, a B-spline basis being totally positive), the
+/// mean of row `i` taken with the factors `l_ij = w_ij C_j / sum w_ij C_j`. Two rows' means differ by
+/// a mean of the steps along u and by steps along v, each times at most `r - 1`, where `r` is how far
+/// the ratio of the two rows' weights varies along them (1 for weights that are a product). So with
+/// `d_u`, `d_v` the greatest `r - 1` and `m`, `n` how many steps follow one another along u and v,
+/// `(S_u x S_v) . e` is above 0 where the least `(a x b) . e` is above
+/// `d_u n max |(b x b') . e| + d_v m max |(a x a') . e| + d_u d_v m n max |(a x b) . e|`.
+fn steps_keep_to_one_side(s: &NurbsSurface<3>, [i, j]: [usize; 2]) -> bool {
+    let (p, q) = (s.degree(ParamAxis::U), s.degree(ParamAxis::V));
+    let (Some(i0), Some(j0)) = (i.checked_sub(p), j.checked_sub(q)) else {
+        return false;
+    };
+    let net = s.points();
+    let cols = net.ncols();
+    let at = |k: usize, l: usize| {
+        let x = net.points().get(k * cols + l)?;
+        Some(Vec3::from_array(*x))
+    };
+    let weight = |k: usize, l: usize| match s.weights() {
+        None => Some(1.0),
+        Some(w) => w.points().get(k * cols + l).copied(),
+    };
+    // the steps along one way, and the greatest `r - 1` of two rows that follow one another
+    let steps = |along_u: bool| -> Option<(Vec<Vec3>, f64)> {
+        let (rows, across) = if along_u {
+            (i0..i, j0..=j)
+        } else {
+            (j0..j, i0..=i)
+        };
+        let place = |r: usize, c: usize| if along_u { (r, c) } else { (c, r) };
+        let (mut out, mut off) = (Vec::new(), 0.0_f64);
+        for r in rows {
+            let (mut lo, mut hi) = (f64::INFINITY, 0.0_f64);
+            for c in across.clone() {
+                let ((k, l), (k1, l1)) = (place(r, c), place(r + 1, c));
+                out.push(at(k1, l1)? - at(k, l)?);
+                let (w, w1) = (weight(k, l)?, weight(k1, l1)?);
+                if !(above(w, 0.0) && above(w1, 0.0)) {
+                    return None;
+                }
+                (lo, hi) = (lo.min(w1 / w), hi.max(w1 / w));
+            }
+            off = off.max((hi / lo) * (1.0 + gamma(4)) - 1.0);
+        }
+        Some((out, off))
+    };
+    let (Some((du, off_u)), Some((dv, off_v))) = (steps(true), steps(false)) else {
+        return false;
+    };
+    let sum = |d: &[Vec3]| d.iter().fold(Vec3::new(0.0, 0.0, 0.0), |a, b| a + *b);
+    let Some(e) = unit(sum(&du).cross(sum(&dv))) else {
+        return false;
+    };
+    // the least and the greatest `|(x x y) . e|`, the least with its sign
+    let sides = |xs: &[Vec3], ys: &[Vec3]| {
+        ys.iter().fold((f64::INFINITY, 0.0_f64), |m, y| {
+            let side = y.cross(e);
+            xs.iter().fold(m, |(lo, hi), x| {
+                let t = x.dot(side);
+                (lo.min(t), hi.max(t.abs()))
+            })
+        })
+    };
+    let (least, most) = sides(&du, &dv);
+    // a step is rounded by its points' size, a product by its factors' lengths
+    let size = (i0..=i)
+        .flat_map(|k| (j0..=j).map(move |l| (k, l)))
+        .filter_map(|(k, l)| at(k, l))
+        .fold(0.0_f64, |m, x| m.max(x.length()));
+    let longest = |d: &[Vec3]| d.iter().fold(0.0_f64, |m, a| m.max(a.length()));
+    let (lu, lv) = (longest(&du), longest(&dv));
+    let rounding = gamma(32) * (size + lu) * (size + lv);
+    if !above(least, rounding) {
+        return false;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let (m, n) = (off_v * p as f64, off_u * q as f64);
+    let same = |d: &[Vec3], l: f64| sides(d, d).1 + gamma(32) * (size + l) * (size + l);
+    let skew = n * same(&dv, lv) + m * same(&du, lu) + m * n * (most + rounding);
+    above(least - rounding, skew * (1.0 + gamma(16)))
 }
 
 /// The checks' orientations, each with the least tolerance of its checks (the predicate that
@@ -657,11 +889,13 @@ fn largest_fit(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
-    use scx_num::budget::Stop;
+    use scx_num::budget::{Budget, Stop};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
 
-    use super::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
+    use super::{
+        FOLD_EXTRA_CELLS, FoldCheck, check_folds, steps_keep_to_one_side, surface_turns_back,
+    };
     use crate::patch::{PatchError, PatchRefusal, PatchUnsupported};
 
     /// The loft of the pin's `a_strength_that_would_fold_a_loft_is_refused` as its closed
@@ -724,6 +958,96 @@ mod tests {
                 strength == sigma && largest < 2.0 && largest > 2.0 - 2e-3,
                 "{sigma}: {largest}"
             );
+        }
+    }
+
+    /// The loft's slope across is `10 (sigma + 2 (1 - sigma) v)`: it never turns below `sigma` 2, and past
+    /// it turns at `v = sigma / (2 (sigma - 1))`, 5/6 at 2.5 and 3/4 at 3. A triangle, one side of
+    /// it a point without a normal, doesn't turn.
+    #[test]
+    fn a_surface_that_turns_back_is_found_where_it_turns() {
+        let stop = Stop::new();
+        for sigma in [0.5, 1.0, 1.9, 2.0] {
+            let found = surface_turns_back(&loft(sigma), &mut Budget::new(1000), &stop).unwrap();
+            assert_eq!(found, None, "{sigma}");
+        }
+        for (sigma, v) in [(2.5, 5.0 / 6.0), (3.0, 0.75), (5.0, 0.625)] {
+            let found = surface_turns_back(&loft(sigma), &mut Budget::new(100_000), &stop);
+            let [_, found] = found.unwrap().unwrap();
+            assert!((found - v).abs() <= 1.0 / 64.0, "{sigma}: {found}");
+        }
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0; 3], [0.0; 3], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]];
+        let net = Net::new(2, 2, points).unwrap();
+        let triangle = NurbsSurface::new(line(), line(), net, None).unwrap();
+        let mut budget = Budget::new(100_000);
+        assert_eq!(
+            surface_turns_back(&triangle, &mut budget, &stop).unwrap(),
+            None
+        );
+        let out = surface_turns_back(&loft(3.0), &mut Budget::new(4), &stop);
+        assert!(matches!(out, Err(PatchError::Exhausted(_))), "{out:?}");
+        stop.set();
+        let stopped = surface_turns_back(&loft(1.0), &mut Budget::new(1000), &stop);
+        assert!(matches!(stopped, Err(PatchError::Stopped)), "{stopped:?}");
+    }
+
+    /// A cone from a point over a line that bends by 106 degrees in a patch 1/500 as wide as its
+    /// neighbours is no turn. Beside the point the normal is too short to be shown to keep to one
+    /// side, and a cell of a neighbour is wider than the whole bend.
+    #[test]
+    fn a_bend_in_a_narrow_patch_is_no_turn() {
+        let (sin, cos) = (0.96, -0.28);
+        let line = [
+            [-50.0, 0.0],
+            [-10.0, 0.0],
+            [0.0, 0.0],
+            [10.0 * cos, 10.0 * sin],
+            [50.0 * cos, 50.0 * sin],
+        ];
+        let points = line.map(|[x, y]| [[0.0, 0.0, 100.0], [x, y, 0.0]]).concat();
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.501, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let s = NurbsSurface::new(ku, kv, Net::new(5, 2, points).unwrap(), None).unwrap();
+        let found = surface_turns_back(&s, &mut Budget::new(100_000), &Stop::new()).unwrap();
+        assert_eq!(found, None);
+    }
+
+    /// A flat unit square of bilinear weights `[1, w], [1, 1]` keeps to one side whatever `w`; the control
+    /// points alone show it where `w` is near 1, and never for a square with a corner drawn past the
+    /// diagonal, which turns back.
+    #[test]
+    fn steps_of_weighted_points_clear_only_what_keeps_to_one_side() {
+        let square = |corner: f64, w: f64| {
+            let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![
+                [0.0; 3],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [corner, corner, 0.0],
+            ];
+            let weights = Net::new(2, 2, vec![1.0, w, 1.0, 1.0]).unwrap();
+            NurbsSurface::new(
+                line(),
+                line(),
+                Net::new(2, 2, points).unwrap(),
+                Some(weights),
+            )
+        };
+        let stop = Stop::new();
+        for (corner, w, cleared, turned) in [
+            (1.0, 1.0, true, false),
+            (1.0, 1.2, true, false),
+            (1.0, 0.8, true, false),
+            (1.0, 50.0, false, false),
+            (0.3, 1.0, false, true),
+            (0.3, 1.2, false, true),
+            (0.3, 50.0, false, true),
+        ] {
+            let s = square(corner, w).unwrap();
+            assert_eq!(steps_keep_to_one_side(&s, [1, 1]), cleared, "{corner} {w}");
+            let found = surface_turns_back(&s, &mut Budget::new(1_000_000), &stop).unwrap();
+            assert_eq!(found.is_some(), turned, "{corner} {w}: {found:?}");
         }
     }
 
