@@ -104,6 +104,31 @@ impl<'a> Cx<'a> {
         )))
     }
 
+    /// Runs `f`, unless `most` such `f` run already, one in another, on the same scratch: then `None`,
+    /// and `f` is not run. For a step that asks its own operation again on a changed body, where
+    /// nothing proves that this comes to an end: the stack is not run out of. The count is down again
+    /// however `f` ends.
+    pub fn nested<R>(&mut self, most: u8, f: impl FnOnce(&mut Cx<'_>) -> R) -> Option<R> {
+        struct Level<'s>(&'s mut Scratch);
+        impl Drop for Level<'_> {
+            fn drop(&mut self) {
+                self.0.nested = self.0.nested.saturating_sub(1);
+            }
+        }
+        if self.scratch.nested >= most {
+            return None;
+        }
+        self.scratch.nested = self.scratch.nested.checked_add(1)?;
+        let level = Level(&mut *self.scratch);
+        Some(f(&mut Cx::new(
+            self.doc,
+            self.settings,
+            &mut *level.0,
+            self.stop,
+            self.trace,
+        )))
+    }
+
     /// Runs `f` on this context with a budget of what `budget` has left, then charges `budget`
     /// the work the constructors inside charged: for a caller that meters its own budget across
     /// several calls. The scratch holds that work already, which `budget` keeps apart
@@ -658,6 +683,8 @@ pub struct Scratch {
     warned: Vec<Warning>,
     /// Whether a route that may not start inside itself is running ([`Cx::once`]).
     once: bool,
+    /// How many steps that ask their own operation again are running, one in another ([`Cx::nested`]).
+    nested: u8,
 }
 
 impl Default for Scratch {
@@ -988,6 +1015,7 @@ impl Scratch {
             settled: Vec::new(),
             warned: Vec::new(),
             once: false,
+            nested: 0,
         }
     }
 

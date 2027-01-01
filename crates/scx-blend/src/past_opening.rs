@@ -4517,6 +4517,10 @@ struct Made<'a> {
     mark: scx_brep::op::OwedMark,
 }
 
+/// How many blends on a filled part may be asked one within another. Two were the most seen, in rows of up
+/// to nine slots and bores, at about 195 KB of stack each in an optimised build; a thread has 2 MB.
+const MOST_NESTED: u8 = 6;
+
 /// Whether the step past every one of the `plans`' ends is still outside `filled`: one on its boundary, or
 /// not read, counts as filled.
 ///
@@ -5103,25 +5107,35 @@ fn built(
         },
         ..opts.clone()
     };
+    // no measure falls with every blend asked within another (a filling leaves as many picks, and
+    // longer ones), so how many may be is set: past that the route gives nothing
     let rounded = m.run(
         cx,
         |cx| {
-            // chosen before any blend, nothing yet judged the undrilled part: a round deeper than
-            // its face, say, is that part's own blend, so all of it is asked
-            if parted {
-                crate::insert::step_within(&filled, &asked, &whole, cx)
-            } else {
-                crate::insert::blend_seams_narrowing(
-                    &filled,
-                    &asked,
-                    &opts,
-                    crate::plan::Earlier::default(),
-                    cx,
-                )
-            }
+            cx.nested(MOST_NESTED, |cx| {
+                // chosen before any blend, nothing yet judged the undrilled part: a round deeper than
+                // its face, say, is that part's own blend, so all of it is asked
+                if parted {
+                    crate::insert::step_within(&filled, &asked, &whole, cx)
+                } else {
+                    crate::insert::blend_seams_narrowing(
+                        &filled,
+                        &asked,
+                        &opts,
+                        crate::plan::Earlier::default(),
+                        cx,
+                    )
+                }
+            })
         },
-        |r| r.as_ref().map_or(0, |b| b.done.report.work),
+        |r| match r {
+            Some(Ok(b)) => b.done.report.work,
+            _ => 0,
+        },
     )?;
+    let Some(rounded) = rounded else {
+        return Ok(None);
+    };
     let rounded = match rounded {
         Ok(done) => done,
         // a final error however wrapped, and on PF6211 a defect, is the answer
@@ -5867,6 +5881,64 @@ pub(crate) mod tests {
                     }
                 );
                 assert_eq!(read(&[left, right]).unwrap(), Unpicked::None);
+            }
+        });
+    }
+
+    /// A bore wider than the slot it comes out through takes two blends on a filled part, one in the
+    /// other. With room for both it is built; with room for one or none it is refused by name.
+    #[test]
+    fn blends_nested_as_deep_as_allowed_are_refused_by_name() {
+        fn within<R>(levels: u8, cx: &mut Cx<'_>, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+            if levels == 0 {
+                return f(cx);
+            }
+            cx.nested(u8::MAX, |cx| within(levels - 1, cx, f)).unwrap()
+        }
+        in_cx(|cx| {
+            let at = |x: f64, y: f64, z: f64| {
+                let (z_way, x_way) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+                Frame::new(Point3::new(x, y, z), z_way, x_way).unwrap()
+            };
+            let mm = Length::from_mm;
+            let plain =
+                scx_make::block(&at(0.0, 0.0, 0.0), [60.0, 30.0, 20.0].map(mm), cx).unwrap();
+            let slot =
+                scx_make::block(&at(29.0, -1.0, 19.0), [2.0, 32.0, 2.0].map(mm), cx).unwrap();
+            let bore = scx_make::cylinder(&at(30.0, 0.0, -1.0), mm(1.3), mm(25.0), cx).unwrap();
+            let less = |a: &Brep, b: &Brep, cx: &mut Cx<'_>| {
+                boolean(a, b, BooleanOp::Subtract, cx).unwrap().body
+            };
+            let slotted = less(&plain.body, &slot.body, cx);
+            let body = less(&slotted, &bore.body, cx);
+            let edges = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&e| {
+                    let mid = edge_middle(&body, e).unwrap();
+                    mid.y.abs() < 1e-6 && (mid.z - 20.0).abs() < 1e-6
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(edges.len(), 2);
+            let ask = BlendAsk {
+                edges,
+                size: Size::Radius(mm(2.5)),
+                section: Section::Circle,
+            };
+            for (levels, built) in [
+                (0, true),
+                (MOST_NESTED - 2, true),
+                (MOST_NESTED - 1, false),
+                (MOST_NESTED, false),
+            ] {
+                let got = within(levels, cx, |cx| {
+                    crate::blend_step(&body, &[ask.clone()], &BlendOptions::default(), cx)
+                });
+                match got {
+                    Ok(_) => assert!(built, "{levels}"),
+                    Err(InsertError::PastPartedEdge { .. }) => assert!(!built, "{levels}"),
+                    Err(e) => panic!("{levels}: {e:?}"),
+                }
             }
         });
     }
