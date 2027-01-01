@@ -3,15 +3,18 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_blend::{Chamfer, Size};
-use scx_bodyq::{BodyqError, StripShape, Unclear, chamfer_shape};
-use scx_brep::{Brep, Document, FaceId};
+use scx_bodyq::{BodyqError, ChamferShapes, StripShape, Unclear, chamfer_shape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, Net, NurbsCurve, NurbsSurface};
 use scx_planar::{Corner, Region};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -281,6 +284,10 @@ fn short(got: &StripShape) -> String {
             why: Unclear::Wide(_),
             ..
         } => "wide".to_owned(),
+        StripShape::Unclear {
+            why: Unclear::Uncertain,
+            ..
+        } => "uncertain".to_owned(),
         StripShape::Other => "other".to_owned(),
     }
 }
@@ -743,4 +750,215 @@ fn no_other_face_is_a_strip() {
         }
     }
     assert_eq!(seen, 14);
+}
+
+/// A strip cut by `d` whose setbacks change by `spread` over its 40 mm: the wedge runs across at a slant, and
+/// takes from the top at one end what it leaves at the other.
+fn small(d: f64, spread: f64) -> Brep {
+    let e = spread / 40.0;
+    let f = frame([20.0, 0.0, 0.0], [1.0, e, 0.0], [-e, 1.0, 0.0]);
+    let wedge = polygon(&[[d, 20.0], [d + 5.0, 25.0], [-5.0, 25.0], [-5.0, 15.0 - d]]);
+    let wedge = extrude_in(&f, wedge, Vec::new(), -50.0, 50.0);
+    cut(&block([0.0; 3], [40.0, 30.0, 20.0]), &wedge)
+}
+
+/// A setback of 0.005 may change by the resolution, 1e-5, and by no more, whichever way it widens, on the exact
+/// part, its mirror image and the spline copies of both: a part in a thousand of it would be less. One of 1.5
+/// may change by 0.0015.
+#[test]
+fn a_small_setback_may_change_by_the_resolution_alone() {
+    let mirror = Affine::reflection(Point3::new(3.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let mut wrong = Vec::new();
+    for (d, spread, known) in [
+        (0.005, 0.0, true),
+        (0.005, 0.000_009_9, true),
+        (0.005, 0.000_010_1, false),
+        (0.005, 0.000_035, false),
+        (0.005, 0.000_041, false),
+        (1.5, 0.001_45, true),
+        (1.5, 0.001_55, false),
+    ] {
+        for spread in [spread, -spread] {
+            let b = small(d, spread);
+            let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+            let m = put(&b, &mirror);
+            let net_m = put(&net, &mirror);
+            let z = 20.0 - 0.5 * d;
+            for (how, b, x) in [
+                ("exact", &b, 20.0),
+                ("spline", &net, 20.0),
+                ("mirrored", &m, -14.0),
+                ("mirrored spline", &net_m, -14.0),
+            ] {
+                let got = read(b, face_at(b, [x, 0.5 * d, z]));
+                let right = if known {
+                    matches!(got, StripShape::Chamfer(_))
+                } else {
+                    got == StripShape::Other
+                };
+                if !right {
+                    wrong.push(format!("{d}, {spread}, {how}: {got:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Where a strip's edge lies farther off its faces than the change that is asked for, nothing can be told.
+#[test]
+fn an_edge_off_its_faces_leaves_a_small_strip_uncertain() {
+    for (off, want) in [(0.0, "0.0050 0.0050"), (0.000_02, "uncertain")] {
+        let b = small(0.005, 0.0);
+        let strip = face_at(&b, [20.0, 0.0025, 19.9975]);
+        let top = face_at(&b, [20.0, 15.0, 20.0]);
+        let b = curved(&b, between(&b, strip, top), |p, q| {
+            let lift = |p: Point3| [p.x, p.y, p.z + off];
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            NurbsCurve::new(knots, vec![lift(p), lift(q)], None).unwrap()
+        });
+        assert_eq!(short(&read(&b, strip)), want, "{off}");
+    }
+}
+
+fn between(b: &Brep, f: FaceId, g: FaceId) -> EdgeId {
+    b.face(f)
+        .unwrap()
+        .uses()
+        .map(|u| u.edge().id())
+        .find(|e| b.edge_faces(*e).any(|h| h == g))
+        .unwrap()
+}
+
+/// `b` with the straight edge `e` on the curve that `make` draws from its start to its end.
+fn curved(b: &Brep, e: EdgeId, make: impl Fn(Point3, Point3) -> NurbsCurve<3>) -> Brep {
+    let edge = b.edge(e).unwrap();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        panic!("a curve");
+    };
+    let new = make(curve.point(interval.min()), curve.point(interval.max()));
+    let mut draft = b.edit();
+    draft.edge_mut(e).unwrap().shape = EdgeShape::Curve {
+        interval: new.domain(),
+        curve: Curve::Nurbs(Arc::new(new)),
+    };
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// A slot along the strip leaves 2.8 of the top over a part of the run: a strip of 1.5 is a chamfer where that is
+/// the last or the first 40 % of it, and none where it is 60 %. The strip's edges written as rational lines,
+/// whose parameter runs through that part in a seventh or in six sevenths of its way, say the same.
+#[test]
+fn the_greater_part_of_the_run_goes_by_length() {
+    for (x, want) in [
+        ([24.0, 50.0], EQUAL),
+        ([-10.0, 16.0], EQUAL),
+        ([16.0, 50.0], "other"),
+        ([-10.0, 24.0], "other"),
+    ] {
+        let slot = block([x[0], 2.8, 15.0], [x[1] - x[0], 4.0, 10.0]);
+        let b = cut(&bevelled(1.5, 1.5), &slot);
+        let strip = face_at(&b, [20.0, 0.75, 19.25]);
+        assert_eq!(short(&read(&b, strip)), want, "{x:?}");
+        let on = [[20.0, 2.0, 20.0], [20.0, 0.0, 9.0]].map(|p| face_at(&b, p));
+        for weights in [[1.0, 9.0], [9.0, 1.0], [1.0, 1e4]] {
+            let mut b = b.clone();
+            for f in on {
+                b = curved(&b, between(&b, strip, f), |p, q| {
+                    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                    let ends = [p, q].map(|p| [p.x, p.y, p.z]);
+                    NurbsCurve::new(knots, ends.to_vec(), Some(weights.to_vec())).unwrap()
+                });
+            }
+            let got = short(&read(&b, strip));
+            assert_eq!(got, want, "{x:?}, {weights:?}");
+        }
+    }
+}
+
+/// A strip whose section swings to both sides of the straight line, and crosses it in the middle, is none.
+#[test]
+fn a_strip_with_an_s_section_is_no_chamfer() {
+    let b = bevelled(1.5, 1.5);
+    let strip = face_at(&b, [20.0, 0.75, 19.25]);
+    for (swing, want) in [(0.0, EQUAL), (0.1, "other"), (-0.1, "other")] {
+        let across = [(1.5, 0.0), (1.0, swing), (0.5, -swing), (0.0, 0.0)];
+        let net = [0.0, 40.0]
+            .iter()
+            .flat_map(|&x| across.map(|(y, s)| [x, y - s, 18.5 + y + s]))
+            .collect();
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(ku, kv, Net::new(2, 4, net).unwrap(), None).unwrap();
+        let mut draft = b.edit();
+        draft.face_mut(strip).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        let b = draft.finish(&Document::default()).unwrap().0;
+        assert_eq!(short(&read(&b, strip)), want, "{swing}");
+    }
+}
+
+/// An edge that is a short piece of a spline with many knots costs what the piece has, and the knots inside an edge
+/// are paid for one by one: a grant that ends among them ends the look.
+#[test]
+fn only_the_knots_of_the_piece_are_walked() {
+    let b = bevelled(1.5, 1.5);
+    let strip = face_at(&b, [20.0, 0.75, 19.25]);
+    let top = between(&b, strip, face_at(&b, [20.0, 15.0, 20.0]));
+    let n = 100_000_u32;
+    // straight along x, `n` spans from `-far` to `40 + far`, of which the edge is the piece from 0 to 40
+    let with = |far: f64| {
+        let at = |k: u32| -far + (40.0 + 2.0 * far) * f64::from(k) / f64::from(n);
+        let mut knots = vec![at(0)];
+        knots.extend((0..=n).map(at));
+        knots.push(at(n));
+        let points = (0..=n).map(|k| [at(k), 1.5, 20.0]).collect();
+        let curve = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        let mut draft = b.edit();
+        let back = match b.edge(top).unwrap().shape() {
+            EdgeShape::Curve { curve, interval } => curve.point(interval.min()).x > 20.0,
+            _ => panic!("a curve"),
+        };
+        let curve = if back { curve.reversed() } else { curve };
+        let (lo, hi) = (curve.domain().min(), curve.domain().max());
+        let part = scx_num::extent1d::Extent1d::new(lo + far, hi - far).unwrap();
+        draft.edge_mut(top).unwrap().shape = EdgeShape::Curve {
+            interval: part,
+            curve: Curve::Nurbs(Arc::new(curve)),
+        };
+        draft.finish(&Document::default()).unwrap().0
+    };
+    let look = |b: &Brep, grant: u64| {
+        let mut budget = Budget::new(grant);
+        let got = chamfer_shape(b, strip, &mut budget, &Stop::new());
+        (got, budget.used())
+    };
+    let (got, used) = look(&with(1e6), 20_000);
+    assert_eq!(short(&got.unwrap()), EQUAL);
+    assert!(used < 20_000, "{used}");
+    let (got, used) = look(&with(0.0), 50_000);
+    assert!(matches!(got, Err(BodyqError::Exhausted { .. })), "{got:?}");
+    assert!(used > 20_000, "{used}");
+}
+
+/// Asked of every face of a part, one reader says what the single calls say for much less work.
+#[test]
+fn one_reader_for_all_faces_says_the_same_for_less() {
+    let mut parts: Vec<(String, Brep)> = shapes().into_iter().map(|s| (s.name, s.body)).collect();
+    parts.push(("holed".to_owned(), holed(20)));
+    for (name, b) in &parts {
+        for turned in [false, true] {
+            let mut faces: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+            if turned {
+                faces.reverse();
+            }
+            let (mut one, mut each) = (Budget::unlimited(), Budget::unlimited());
+            let mut shapes = ChamferShapes::new(b);
+            for f in faces {
+                let got = shapes.shape(f, &mut one, &Stop::new()).unwrap();
+                let alone = chamfer_shape(b, f, &mut each, &Stop::new()).unwrap();
+                assert_eq!(got, alone, "{name}, {f:?}");
+            }
+            assert!(one.used() < each.used(), "{name}");
+        }
+    }
 }
