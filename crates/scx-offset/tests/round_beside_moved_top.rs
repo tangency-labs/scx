@@ -108,12 +108,10 @@ fn taken(what: Cut, h: f64) -> f64 {
         };
         integral(at, -PI / 2.0, PI / 2.0)
     };
-    if to <= begins {
-        part(from, to)
-    } else if from >= begins {
-        part(from, to)
-    } else {
+    if from < begins && begins < to {
         part(from, begins) + part(begins, to)
+    } else {
+        part(from, to)
     }
 }
 
