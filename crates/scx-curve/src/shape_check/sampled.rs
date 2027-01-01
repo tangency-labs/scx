@@ -103,11 +103,11 @@ pub(super) struct Tests<'a> {
 }
 
 /// The scan's own answer to a failure ([`tests_12_14`]).
-type Fail<'a> =
-    dyn FnMut(ShapeTest, f64, bool, &mut Budget) -> Result<Option<[f64; 2]>, super::Ended> + 'a;
+type Fail<'a> = dyn FnMut(ShapeTest, f64, bool, [f64; 2], &mut Budget) -> Result<Option<[f64; 2]>, super::Ended>
+    + 'a;
 
-/// Tests 12 and 14 by the pin's sampled minimiser (module docs). `fail(test, at, kept)` is the
-/// scan's: `Err` is its answer; `Ok` where the failure was listed (`every`) or passed over, with
+/// Tests 12 and 14 by the pin's sampled minimiser (module docs). `fail(test, at, kept, over)`
+/// is the scan's, on what is read of the curve: `Err` is its answer; `Ok` where the failure was listed (`every`) or passed over, with
 /// the stretch it was passed over with, if with one ([`super::Pass`]).
 pub(super) fn tests_12_14(
     licence: &Licence<'_>,
@@ -164,7 +164,7 @@ pub(super) fn tests_12_14(
         if speed.is_ok_and(|s| s >= tests.tol) {
             continue;
         }
-        if let Err(v) = fail(ShapeTest::Speed, at, true, budget) {
+        if let Err(v) = fail(ShapeTest::Speed, at, true, [lo_t, hi_t], budget) {
             return v.answer().map(Some);
         }
         // listed: the pin reports one problem
@@ -186,7 +186,7 @@ pub(super) fn tests_12_14(
                 && check.stops_straight(end)
                 && check.tight_stop(end, tests.radius_tol)
             {
-                if let Err(v) = fail(ShapeTest::Radius, at, true, budget) {
+                if let Err(v) = fail(ShapeTest::Radius, at, true, [lo_t, hi_t], budget) {
                     return v.answer().map(Some);
                 }
                 // listed: the pin reports one problem
@@ -265,7 +265,7 @@ pub(super) fn tests_12_14(
         if radius >= tests.radius_tol {
             break;
         }
-        match fail(ShapeTest::Radius, at, true, budget) {
+        match fail(ShapeTest::Radius, at, true, [lo_t, hi_t], budget) {
             Ok(stretch) => passed.extend(stretch),
             Err(v) => return v.answer().map(Some),
         }
@@ -297,6 +297,7 @@ pub(super) fn tests_12_14(
         }
     }
     while let Some(over) = sides.pop() {
+        let side = [over.min(), over.max()];
         for (at, radius) in least(licence, &curve, Least::Radius, over, sep, budget, stop)? {
             if radius >= tests.radius_tol {
                 break;
@@ -304,13 +305,15 @@ pub(super) fn tests_12_14(
             if growth(at) {
                 continue;
             }
-            let stretch = match fail(ShapeTest::Radius, at, true, budget) {
+            let stretch = match fail(ShapeTest::Radius, at, true, side, budget) {
                 Ok(stretch) => stretch,
                 Err(v) => return v.answer().map(Some),
             };
             if let Some([from, to]) = stretch {
-                let beside = [(over.min(), from), (to, over.max())];
-                let real = beside.into_iter().filter(|(a, b)| a < b);
+                let [x, y] = side;
+                let real = [(x, y.min(from)), (x.max(to), y)]
+                    .into_iter()
+                    .filter(|(a, b)| a < b);
                 sides.extend(real.filter_map(|(a, b)| Extent1d::new(a, b)));
             }
         }
@@ -347,8 +350,7 @@ fn opened(
         return Ok(None);
     };
     let d = check.curve.domain();
-    let at = if end == 0 { d.min() } else { d.max() };
-    let past = ShapeCheck::cleared(&local, end, from, (at, d.length()), tol, budget, stop)?;
+    let past = ShapeCheck::cleared(&local, end, from, d.length(), tol, budget, stop)?;
     Ok(Some(Opened { from, past, local }))
 }
 
