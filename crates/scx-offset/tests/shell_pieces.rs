@@ -9,9 +9,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use core::f64::consts::PI;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, NotHonoured, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{
+    Cx, Event, NoTrace, NotHonoured, Proofs, Scratch, Settings, Trace, Warning, WarningKind,
+};
 use scx_brep::{Brep, Changes, Document, Entity, FaceId, Origin};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -582,6 +585,52 @@ fn pieces_that_touch_along_an_edge() {
                 let pinched = |w: &Warning| matches!(w.kind, WarningKind::Pinched { .. });
                 assert!(made.warnings.iter().any(pinched), "{:?}", made.warnings);
             }
+        }
+    }
+}
+
+/// Sets its stop when it has been told of `at` events.
+struct StopAt {
+    at: usize,
+    seen: AtomicUsize,
+    stop: Stop,
+}
+
+impl Trace for StopAt {
+    fn event(&self, _: Event) {
+        if self.seen.fetch_add(1, Ordering::Relaxed) + 1 == self.at {
+            self.stop.set();
+        }
+    }
+}
+
+/// A stop set on the way, at each event the shell of two boxes tells of, ends it as a stop.
+#[test]
+fn a_stop_on_the_way_ends_it() {
+    for (gap, wall) in [(10.0, -2.0), (1.5, 2.0)] {
+        let case = Case::of(&[(A, &[TOP]), (beside(gap), &[TOP])], wall);
+        let body = case.body();
+        let open = case.open(&body);
+        let run = |at: usize| {
+            let (doc, settings, mut scratch) =
+                (Document::default(), Settings::new(), Scratch::new());
+            let sink = StopAt {
+                at,
+                seen: AtomicUsize::new(0),
+                stop: Stop::new(),
+            };
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &sink.stop, &sink);
+            let made = shell(&body, &open, mm(wall), Join::Extend, &mut cx);
+            (
+                made.map(|_| ()).map_err(|e| e.kind()),
+                sink.seen.into_inner(),
+            )
+        };
+        let (made, events) = run(usize::MAX);
+        assert_eq!(made, Ok(()));
+        assert!(events > 1, "{events}");
+        for at in 1..=events {
+            assert_eq!(run(at).0, Err(ErrorKind::Cancelled), "{at} of {events}");
         }
     }
 }
