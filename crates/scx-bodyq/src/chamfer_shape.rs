@@ -43,8 +43,8 @@
 //!
 //! **Constant** is a setback whose least and greatest reading differ by at most 1 in 1000 of it, or by at most
 //! the body's resolution where that is more. Nothing else widens that. A place is known as well as its edge lies on the
-//! two faces it parts. Where that leaves the answer open, or a place could not be read at all, a strip that is
-//! narrow enough is [`Unclear::Uncertain`] and no chamfer.
+//! two faces it parts, and a width that ends at an edge is known as well as that edge. Where that leaves the answer open,
+//! or a place could not be read at all, a strip that is narrow enough is [`Unclear::Uncertain`] and no chamfer.
 //!
 //! **What is proved.** Between planes along straight edges a setback is linear along the edge, and both
 //! ends are read. Everything else is read at places ([`ChamferShape::sampled`]), each of which counts as the
@@ -1313,17 +1313,17 @@ impl<'a> Work<'a, '_> {
         fins.find(|f| *f != rim.face)
     }
 
-    /// How far along `side`'s own face the edge `rim` may lie from where the face behind it meets that one.
+    /// How far along the face that is measured its edge `rim` may lie from where the face behind it meets that one: the
+    /// most at any place read. At the tip of a cone an edge has no such place, and its others say it.
     fn lies(&mut self, rim: &Rim<'_>) -> Result<f64, BodyqError> {
         let rail = match self.across(rim) {
             Some(own) => self.rail(rim.edge, [rim.face, own], 0)?,
             None => None,
         };
-        let Some(rail) = rail else {
+        let Some(rail) = rail.filter(|r| !r.places.is_empty()) else {
             self.sure = false;
             return Ok(0.0);
         };
-        self.sure &= rail.whole;
         self.pay(rail.places.len())?;
         Ok(rail.places.iter().map(|p| p.drawn).fold(0.0, f64::max))
     }
