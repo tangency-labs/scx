@@ -521,8 +521,9 @@ fn bar(at: &[[f64; 2]]) -> Vec<String> {
 }
 
 /// On a regular hexagonal bar every face cuts a third off both of its neighbours, and so does each of them
-/// off it: none is a chamfer of the others. So it is on a square bar whose cuts are as wide as what
-/// they leave (0.2929 of its width) or wider. Narrower ones are chamfers, and what they leave is none.
+/// off it: none is a chamfer of the others, nor is one on a regular octagonal bar. On a square bar 10 wide
+/// with its edges cut by `c` the cuts are `c * 2^0.5` wide and the lands between them `10 - 2 c`, which is a
+/// cut by `(10 - 2 c) / 2^0.5` off the square turned by 45 degrees. The narrower ones of the two are the chamfers.
 #[test]
 fn a_bar_of_equal_faces_has_no_chamfer() {
     let hexagon: Vec<[f64; 2]> = (0..6)
@@ -543,12 +544,16 @@ fn a_bar_of_equal_faces_has_no_chamfer() {
             [0.0, c],
         ])
     };
-    for c in [10.0 / (2.0 + 2f64.sqrt()), 3.0, 3.3] {
-        assert_eq!(square(c), ["side by side"; 8], "{c}");
-    }
-    for c in [1.0, 2.0, 2.9] {
+    assert_eq!(square(10.0 / (2.0 + 2f64.sqrt())), ["side by side"; 8]);
+    for c in [1.0, 2.0, 2.9, 3.0, 3.3] {
         let got = square(c);
-        let want = format!("{c:.4} {c:.4}");
+        let land = (10.0 - 2.0 * c) / 2f64.sqrt();
+        let back = if c * 2f64.sqrt() < 10.0 - 2.0 * c {
+            c
+        } else {
+            land
+        };
+        let want = format!("{back:.4} {back:.4}");
         let cuts = got.iter().filter(|g| **g == want).count();
         let parsed = got.iter().filter(|g| g.contains('.')).count();
         assert_eq!((cuts, parsed), (4, 4), "{c}: {got:?}");
