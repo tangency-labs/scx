@@ -269,9 +269,18 @@ fn short(got: &StripShape) -> String {
             d.sort_by(f64::total_cmp);
             format!("{:.4} {:.4}", d[0], d[1])
         }
-        StripShape::Unclear(Unclear::Pairs(_)) => "pairs".to_owned(),
-        StripShape::Unclear(Unclear::SideBySide(_)) => "side by side".to_owned(),
-        StripShape::Unclear(Unclear::Wide(_)) => "wide".to_owned(),
+        StripShape::Unclear {
+            why: Unclear::Pairs,
+            ..
+        } => "pairs".to_owned(),
+        StripShape::Unclear {
+            why: Unclear::SideBySide(_),
+            ..
+        } => "side by side".to_owned(),
+        StripShape::Unclear {
+            why: Unclear::Wide(_),
+            ..
+        } => "wide".to_owned(),
         StripShape::Other => "other".to_owned(),
     }
 }
@@ -394,12 +403,18 @@ fn a_strip_beside_two_tops_is_unclear() {
             let side = face_at(&b, [5.0, 0.0, 9.0]);
             for x in [10.0, 30.0] {
                 let got = read(&b, face_at(&b, [x, 0.75, 19.25]));
-                let StripShape::Unclear(Unclear::Pairs(pairs)) = &got else {
+                let StripShape::Unclear {
+                    why: Unclear::Pairs,
+                    between: pairs,
+                } = &got
+                else {
                     panic!("{x}: {got:?}");
                 };
                 assert_eq!(pairs.len(), 2, "{pairs:?}");
                 for top in tops {
-                    let has = |p: &[FaceId; 2]| p.contains(&top) && p.contains(&side);
+                    let has = |p: &[Vec<FaceId>; 2]| {
+                        p.iter().any(|f| f.contains(&top)) && p.iter().any(|f| f.contains(&side))
+                    };
                     assert!(pairs.iter().any(has), "{top:?}, {side:?}: {pairs:?}");
                 }
             }
@@ -624,6 +639,24 @@ fn a_bar_of_equal_faces_has_no_chamfer() {
         .map(|a| [10.0 * fmath::cos(a), 10.0 * fmath::sin(a)])
         .collect();
     assert_eq!(bar(&hexagon), ["side by side"; 6]);
+    // each says between which two it lies, and the bar's ends are not among them
+    let b = along_x(&hexagon);
+    let ends = [0.0, 40.0].map(|x| face_at(&b, [x, 0.0, 0.0]));
+    for f in b.faces().filter(|f| !ends.contains(&f.id())) {
+        let StripShape::Unclear { between, .. } = read(&b, f.id()) else {
+            panic!("{:?}", f.id());
+        };
+        let beside: Vec<FaceId> = f
+            .uses()
+            .flat_map(|u| b.edge_faces(u.edge().id()))
+            .filter(|g| *g != f.id() && !ends.contains(g))
+            .collect();
+        let mut named = between.concat().concat();
+        named.sort_unstable();
+        let mut want = beside;
+        want.sort_unstable();
+        assert_eq!((between.len(), named), (1, want));
+    }
     let square = |c: f64| {
         let (w, v) = (10.0, 10.0 - c);
         bar(&[

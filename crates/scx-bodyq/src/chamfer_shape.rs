@@ -116,7 +116,7 @@ pub struct ChamferShape {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Unclear {
     /// More than one pair of faces beside it would do.
-    Pairs(Vec<[FaceId; 2]>),
+    Pairs,
     /// It and this face beside it cut off one corner together.
     SideBySide(FaceId),
     /// Its setback on this face is between [`NARROW`] and [`WIDE`] of the face's full width, or too near to
@@ -130,7 +130,13 @@ pub enum StripShape {
     /// A chamfer.
     Chamfer(ChamferShape),
     /// It could be one, and why it is not taken for one.
-    Unclear(Unclear),
+    Unclear {
+        /// The reason.
+        why: Unclear,
+        /// The two faces it would run between, each with its pieces; more than one such pair with
+        /// [`Unclear::Pairs`] alone.
+        between: Vec<[Vec<FaceId>; 2]>,
+    },
     /// Not a chamfer.
     Other,
 }
@@ -273,9 +279,11 @@ pub fn chamfer_shape(
         let close = read
             .iter()
             .any(|(.., spans)| spans.iter().all(|x| x.room < Room::Wide));
-        let pairs = read.iter().map(|(a, b, ..)| [a.name, b.name]).collect();
         return Ok(if close {
-            StripShape::Unclear(Unclear::Pairs(pairs))
+            StripShape::Unclear {
+                why: Unclear::Pairs,
+                between: read.iter().map(|(a, b, ..)| between(a, b)).collect(),
+            }
         } else {
             StripShape::Other
         });
@@ -283,18 +291,22 @@ pub fn chamfer_shape(
     let Some((a, b, fit, spans)) = read.pop() else {
         return Ok(StripShape::Other);
     };
+    let unclear = |why| StripShape::Unclear {
+        why,
+        between: vec![between(a, b)],
+    };
     let shares = [0, 1].map(|k| part(&fit, &spans, k));
     let room = spans[0].room.max(spans[1].room);
     for (near, far) in [(a, b), (b, a)] {
         if w.side_by_side(&strip, (room, shares), near, far)? {
-            return Ok(StripShape::Unclear(Unclear::SideBySide(near.name)));
+            return Ok(unclear(Unclear::SideBySide(near.name)));
         }
     }
     match room {
         Room::Narrow => {}
         Room::Unclear => {
             let on = if shares[0] >= shares[1] { a } else { b };
-            return Ok(StripShape::Unclear(Unclear::Wide(on.name)));
+            return Ok(unclear(Unclear::Wide(on.name)));
         }
         Room::Wide => return Ok(StripShape::Other),
     }
@@ -314,6 +326,12 @@ pub fn chamfer_shape(
         width: Length::from_mm(fit.width),
         sampled,
     }))
+}
+
+/// The pieces of two faces, the one with the smaller name first.
+fn between(a: &Side<'_>, b: &Side<'_>) -> [Vec<FaceId>; 2] {
+    let (a, b) = if b.name < a.name { (b, a) } else { (a, b) };
+    [a.faces.clone(), b.faces.clone()]
 }
 
 /// The part of its face's full width that setback `k` takes.
