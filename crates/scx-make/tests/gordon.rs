@@ -1016,26 +1016,28 @@ fn a_network_placed_again_does_not_read_the_order_of_its_curves() {
     }
 }
 
-/// A budget that ends while a network is placed again leaves it refused as one that turns back, both
-/// with one curve across and with two; one that ends before is exhausted.
+/// A budget that ends while a network is placed again is exhausted, not a network that turns back: with
+/// more it is built. Its cost is enough and one unit less is not, with one curve across, with two, and
+/// for a network that every place turns back.
 #[test]
-fn a_network_the_budget_does_not_place_again_turns_back() {
-    let four = close_pairs(MILD, 1.2);
-    for across in [&[0.5][..], &[0.0, 1.0]] {
+fn a_budget_that_ends_while_a_network_is_placed_again_is_exhausted() {
+    for (h, across) in [(1.2, &[0.5][..]), (1.2, &[0.0, 1.0]), (2.0, &[0.0])] {
+        let four = close_pairs(MILD, h);
         let vs: Vec<PatchSide> = across.iter().map(|&t| cubic_across(&four, t)).collect();
         let mut cx = PlainCx::new();
-        gordon(&four, &vs, &mut cx.cx(&doc())).unwrap();
+        let whole = gordon(&four, &vs, &mut cx.cx(&doc())).is_ok();
+        assert_eq!(whole, h < 2.0);
         let cost = cx.charged();
-        let mut turned = 0;
-        for grant in (1..8).map(|k| cost * k / 8).chain([cost - 1]) {
+        let enough = gordon(&four, &vs, &mut PlainCx::with_budget(cost).cx(&doc()));
+        assert_eq!(enough.is_ok(), whole);
+        for grant in (1..16).map(|k| cost * k / 16).chain([cost - 1]) {
             let got = gordon(&four, &vs, &mut PlainCx::with_budget(grant).cx(&doc()));
-            match got.map(|m| m.faces.us) {
-                Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { .. })) => turned += 1,
-                Err(PatchError::Exhausted(_)) => assert_eq!(turned, 0, "{across:?} {grant}"),
-                other => panic!("{across:?} {grant} of {cost}: {other:?}"),
-            }
+            let got = got.map(|m| m.faces.us);
+            assert!(
+                matches!(got, Err(PatchError::Exhausted(_))),
+                "{h} {across:?} {grant} of {cost}: {got:?}"
+            );
         }
-        assert!(turned > 0, "{across:?}");
     }
 }
 

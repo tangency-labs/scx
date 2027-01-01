@@ -77,17 +77,23 @@ impl Way {
     ) -> Result<Option<Placing>, PatchError> {
         match self {
             Self::Nearest => nearest(strands, at, budget, stop),
-            Self::EndsShorter => ends_shorter(strands, at),
+            Self::EndsShorter => ends_shorter(strands, at, budget, stop),
         }
     }
 }
 
 /// The sections at `at` with the first and the last interval at half their width, `None` where there
 /// are fewer than four sections: with three both are end intervals.
-fn ends_shorter(strands: &[Strand], at: &[f64]) -> Result<Option<Placing>, PatchError> {
+fn ends_shorter(
+    strands: &[Strand],
+    at: &[f64],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Placing>, PatchError> {
     let &[_, first, .., last, _] = at else {
         return Ok(None);
     };
+    pace::pay(budget, stop, (strands.len() + 1) * at.len())?;
     let (a, b) = (0.5 * first, 1.0 - 0.5 * (1.0 - last));
     let inner = at.iter().skip(1).take(at.len() - 2);
     let mut out = vec![0.0];
@@ -126,6 +132,7 @@ fn nearest(
     }
     let mut across = Vec::with_capacity(strands.len());
     for strand in strands {
+        pace::pay(budget, stop, 2 * at.len())?;
         let pace = Pace::new(&strand.rail, &strand.own, budget, stop)?;
         let points = strand
             .own
@@ -241,7 +248,8 @@ fn search(
             let slope = |(a, b): (&f64, &f64)| (b - a) / (2.0 * SLOPE_STEP);
             slopes.push(a.iter().zip(&b).map(slope).collect::<Vec<f64>>());
         }
-        pace::pay(budget, stop, count * count * across.len())?;
+        // every slope by every slope
+        pace::pay(budget, stop, count * count * now.len())?;
         let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
         let most = slopes.iter().map(|s| squares(s)).fold(0.0, f64::max);
         if most.is_nan() || most <= 0.0 {
@@ -254,6 +262,7 @@ fn search(
         let down: Vec<f64> = slopes.iter().map(|s| -dot(s, &now) / most).collect();
         let mut moved = 0.0;
         for _ in 0..SEARCH_DAMPINGS {
+            pace::pay(budget, stop, count * count * count)?;
             let mut a = normal.clone();
             for d in a.iter_mut().step_by(count + 1) {
                 *d += damping;
@@ -474,16 +483,20 @@ mod tests {
     #[test]
     fn end_intervals_are_halved() {
         let at = [0.0, 0.2, 0.5, 0.6, 1.0];
+        let (mut free, stop) = (Budget::new(1 << 10), Stop::new());
         let mut strand = swinging(1.0);
         strand.own = at.to_vec();
         let one = core::slice::from_ref(&strand);
-        let found = ends_shorter(one, &at).unwrap().unwrap();
+        let found = ends_shorter(one, &at, &mut free, &stop).unwrap().unwrap();
         for (x, want) in found.at.iter().zip([0.0, 0.1, 0.625, 0.8, 1.0]) {
             assert!((x - want).abs() < 1e-15, "{:?}", found.at);
         }
         for (x, own) in found.at.iter().zip(at) {
             assert!((found.maps[0].at(*x) - own).abs() < 1e-15);
         }
-        assert!(ends_shorter(one, &[0.0, 0.5, 1.0]).unwrap().is_none());
+        let three = ends_shorter(one, &[0.0, 0.5, 1.0], &mut free, &stop);
+        assert!(three.unwrap().is_none());
+        let got = ends_shorter(one, &at, &mut Budget::new(0), &stop).map(|found| found.is_some());
+        assert!(matches!(got, Err(PatchError::Exhausted(_))));
     }
 }

@@ -108,11 +108,14 @@
 //! A network that turns back with its sections at their places by length is placed again ([`again`],
 //! issue #4531), unless it is held or a tube, and refused where it turns back from every place. A
 //! surface placed again is also passed over where it only bends by more than a right angle within a
-//! few 1/64 of a patch: in such a bend the sheet can meet itself.
+//! few 1/64 of a patch and its normal is not shown to keep to one side there: in such a bend the sheet
+//! can meet itself. It is a second fitting, proved against every curve as the first is, and a budget
+//! that ends in it is [`PatchError::Exhausted`].
 
 use scx_brep::Document;
 use scx_brep::op::Cx;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
@@ -133,9 +136,7 @@ use super::across::{
     AcrossFace, BREAK_GAP, Fields, MAX_SPANS, Mesh, Place, SAMPLES, creased_corner, held_edges,
     network_holds, strength_out_of_range,
 };
-use super::folds::{
-    FOLD_EXTRA_CELLS, FoldCheck, check_folds, surface_turns_back, surface_turns_or_bends,
-};
+use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, Tight, check_folds, opposed};
 use super::monotone::Monotone;
 use super::pace::{self, Across, Paced, Run};
 use super::weighted::{self, Weighted};
@@ -220,12 +221,12 @@ pub struct GordonFaces {
 /// within the zone (or running together), crossings out of order, a curve
 /// whose ends meet or an interval not finite or past its curve, and a surface not proved
 /// within the zone after the refit's most points ([`PatchRefusal::PastTolerance`]), or one that
-/// turns back on itself wherever its sections are placed, or as far as the budget let it look
+/// turns back on itself from every place of its sections that is tried
 /// ([`PatchRefusal::SurfaceTurnsBack`]);
 /// [`PatchError::Unsupported`] for a curve with no exact NURBS form, or rational curves whose
 /// net's weights are not all positive; [`PatchError::Compatible`] where the forms cannot be
 /// made compatible exactly; [`PatchError::Exhausted`] and [`PatchError::Stopped`] from the
-/// crossing search, the certificates and the look for a turn; [`PatchError::Make`] where the
+/// crossing search, the certificates, the look for a turn and the placing again; [`PatchError::Make`] where the
 /// face's constructor refuses. Per-curve refusals count the u-curves first, then the v-curves.
 pub fn gordon(
     us: &[PatchSide],
@@ -496,6 +497,8 @@ fn lone(
                 Some(map) => {
                     let placed = Placed::new(&across, map, v_at, |k| crossed.get(k).copied())?;
                     Some(loop {
+                        // a point fitted and three looked at for each span
+                        pace::pay(budget, stop, 4 * mesh.len())?;
                         let sites = mesh.breaks()?;
                         let c = refitted(&placed, [None, None], &sites, ParamAxis::V)?;
                         let mut cut = vec![false; mesh.len()];
@@ -570,8 +573,9 @@ fn lone(
         }
     };
     let (surface, bounds, fit) = placed(&v_at, None, budget)?;
-    let (surface, bounds, fit) = match runs_on(&surface, turned, zone, budget, stop) {
+    let (surface, bounds, fit) = match runs_on(&surface, turned, Tight::Bend, zone, budget, stop) {
         Err(e) if turns_back(&e) => {
+            // perf: a network that turns back is fitted up to twice more
             let mut found = None;
             for way in again::Way::ALL {
                 let one = core::slice::from_ref(&across);
@@ -580,7 +584,7 @@ fn lone(
                         return Ok(None);
                     };
                     let made = placed(&placing.at, placing.maps.first(), budget)?;
-                    runs_on_open(&made.0, turned, zone, budget, stop).map(|()| Some(made))
+                    runs_on(&made.0, turned, Tight::Turn, zone, budget, stop).map(|()| Some(made))
                 });
                 found = or_next(made)?;
                 if found.is_some() {
@@ -1209,7 +1213,7 @@ fn surface_face(
         }
     }
     let zone = cx.doc.resolution().zone().mm();
-    let (surface, bounds, fit) = match runs_on(&surface, turned, zone, budget, stop) {
+    let (surface, bounds, fit) = match runs_on(&surface, turned, Tight::Bend, zone, budget, stop) {
         Err(e) if turns_back(&e) && holds.is_none() && net.round.is_none() => {
             placed_again(net, accuracy, turned, zone, budget, stop)?.ok_or(e)?
         }
@@ -1233,10 +1237,12 @@ fn surface_face(
 
 /// Refuses a surface that turns back on itself ([`surface_turns_back`]): it runs through every curve and
 /// is no sheet a part can have. A flat one is not asked where the caller unfolds it
-/// ([`Turned::FlatKept`]).
+/// ([`Turned::FlatKept`]). `tight` is [`Tight::Turn`] for a surface placed again, which no curve asked
+/// for: in a smooth bend the sheet can meet itself.
 fn runs_on(
     surface: &NurbsSurface<3>,
     turned: Turned,
+    tight: Tight,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -1248,27 +1254,9 @@ fn runs_on(
             return Ok(());
         }
     }
-    match surface_turns_back(surface, budget, stop)? {
+    match opposed(surface, tight, budget, stop)? {
         Some(uv) => Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv })),
         None => Ok(()),
-    }
-}
-
-/// [`runs_on`] for a surface placed again, which no curve asked for: a smooth bend of more than a right
-/// angle within a few 1/64 of a patch is refused too, as the sheet can meet itself in it.
-fn runs_on_open(
-    surface: &NurbsSurface<3>,
-    turned: Turned,
-    zone: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), PatchError> {
-    runs_on(surface, turned, zone, budget, stop)?;
-    match surface_turns_or_bends(surface, budget, stop)? {
-        Some(uv) if turned != Turned::FlatKept || !surface.is_planar(zone) => {
-            Err(PatchError::Refused(PatchRefusal::SurfaceTurnsBack { uv }))
-        }
-        _ => Ok(()),
     }
 }
 
@@ -1280,12 +1268,13 @@ const fn turns_back(e: &PatchError) -> bool {
     )
 }
 
-/// What a place of [`again`] gave: `None` where it gave no surface, for whatever reason but the
-/// stop. The network then stays what it was, one that turns back on itself.
+/// What a place of [`again`] gave: `None` where no surface can be made from it, and the network then
+/// stays what it was, one that turns back on itself. The stop, a budget that ended and a defect are no
+/// answer about the place and come out as themselves.
 fn or_next<T>(made: Result<Option<T>, PatchError>) -> Result<Option<T>, PatchError> {
     match made {
-        Err(PatchError::Stopped) => Err(PatchError::Stopped),
-        other => Ok(other.ok().flatten()),
+        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => Ok(None),
+        other => other,
     }
 }
 
@@ -1302,6 +1291,8 @@ fn placed_again(
 ) -> Result<Option<(NurbsSurface<3>, Vec<SpanBound>, GordonFit)>, PatchError> {
     for way in again::Way::ALL {
         for family in [1, 0] {
+            // perf: a network that turns back is fitted up to four times more
+            pace::pay(budget, stop, net.numbers())?;
             let mut next = net.clone();
             let (strands, at) = if family == 1 {
                 (&mut next.vs, &mut next.v_at)
@@ -1321,7 +1312,8 @@ fn placed_again(
             }
             let made =
                 build(&next, accuracy, None, budget, stop).and_then(|(s, bounds, fit, _)| {
-                    runs_on_open(&s, turned, zone, budget, stop).map(|()| Some((s, bounds, fit)))
+                    runs_on(&s, turned, Tight::Turn, zone, budget, stop)
+                        .map(|()| Some((s, bounds, fit)))
                 });
             if let Some(made) = or_next(made)? {
                 return Ok(Some(made));
@@ -3364,6 +3356,15 @@ fn within(bounds: &[SpanBound], zone: f64) -> bool {
 }
 
 impl Network {
+    /// How many numbers a copy of it reads, about: each strand's points twice and its crossings.
+    fn numbers(&self) -> usize {
+        let strands = self.us.iter().chain(&self.vs);
+        strands
+            .map(|s| 2 * s.work.points().len() + s.own.len())
+            .sum::<usize>()
+            + self.cross.iter().map(Vec::len).sum::<usize>()
+    }
+
     /// The network's size: the diagonal of the box of its curves' points at 17 samples each
     /// (the pin's `size`, which `CURVATURE_TOL` is a share of for flat faces).
     fn size(&self) -> Result<f64, PatchError> {

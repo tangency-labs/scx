@@ -438,27 +438,20 @@ pub fn surface_turns_back(
     opposed(s, Tight::Bend, budget, stop)
 }
 
-/// [`surface_turns_back`], a smooth bend too: two normals more than a right angle apart about a cell
-/// 1/64 of a patch each way are enough, whether or not the surface is seen to bend between them.
-pub(super) fn surface_turns_or_bends(
-    s: &NurbsSurface<3>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<[f64; 2]>, PatchError> {
-    opposed(s, Tight::Turn, budget, stop)
-}
-
-/// What a last cell whose normals oppose counts as.
+/// What a last cell counts as where two normals about it oppose and its own are not shown to lie within
+/// a right angle of the one at its middle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tight {
+pub(super) enum Tight {
     /// A bend where it is shown to be one ([`turn_in`]), a turn otherwise.
     Bend,
-    /// A turn.
+    /// A turn. A cell, or a whole patch, whose normals are shown to keep to one side passes here too,
+    /// though two of them may be more than a right angle apart: seen from that side it doesn't
+    /// lie over itself.
     Turn,
 }
 
 /// The place of [`surface_turns_back`], a last cell whose normals oppose read as `tight` says.
-fn opposed(
+pub(super) fn opposed(
     s: &NurbsSurface<3>,
     tight: Tight,
     budget: &mut Budget,
