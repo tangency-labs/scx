@@ -32,7 +32,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
-use super::{Boss, Span, ends, ids, joined, outward_plane, pay, pay_trims};
+use super::{Boss, PLACES, Span, ends, ids, joined, largest, outward_plane, pay, pay_trims};
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::{Offset, counted};
 use crate::shell::operands_as;
@@ -434,10 +434,10 @@ impl Way {
             let need = site.moves(f);
             let mut far = false;
             for &(u, [low, high]) in &ways {
-                let Some([a, b]) = along(face, u, o, budget, stop)? else {
+                let Some(([a, b], off)) = along(face, u, o, budget, stop)? else {
                     return Ok(false);
                 };
-                if a - high >= need || low - b >= need {
+                if a - high >= need - off || low - b >= need - off {
                     far = true;
                     break;
                 }
@@ -451,10 +451,10 @@ impl Way {
             let mut outside = 0;
             for s in sides {
                 let u = x * s.m.x + y * s.m.y;
-                let Some([_, b]) = along(face, u, o, budget, stop)? else {
+                let Some(([_, b], off)) = along(face, u, o, budget, stop)? else {
                     return Ok(false);
                 };
-                outside += usize::from(b <= s.c);
+                outside += usize::from(b <= s.c + off);
             }
             let open = match over {
                 Over::Wall | Over::Outer(_) => outside > 0,
@@ -507,7 +507,8 @@ impl Way {
     }
 }
 
-/// The heights over `o` along `u` between which `face` lies, rounding included: by its edges where it is ruled,
+/// The heights over `o` along `u` between which `face` lies, and what rounding may
+/// put them off by: by its edges where it is ruled,
 /// by its box otherwise. `None` where neither is read.
 fn along(
     face: Face<'_>,
@@ -515,7 +516,7 @@ fn along(
     o: Point3,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[f64; 2]>, OffsetError> {
+) -> Result<Option<([f64; 2], f64)>, OffsetError> {
     let ruled = matches!(
         face.surface(),
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
@@ -523,13 +524,14 @@ fn along(
     if ruled {
         let edges = face.uses().map(Use::edge);
         let span: Option<Span> = ends(edges, u, budget, stop)?;
-        return Ok(span.map(|s| s.about(o)));
+        return Ok(span.map(|s| (s.about(o), s.off + PLACES * largest(o))));
     }
     pay_trims(face, |n| pay(budget, stop, n))?;
     Ok(face.bounding_box().map(|b| {
         let (half, middle) = ((b.max() - b.min()) * 0.5, b.min() - o);
         let reach = half.x * u.x.abs() + half.y * u.y.abs() + half.z * u.z.abs();
         let at = u.dot(middle + half);
-        [at - reach, at + reach]
+        let off = PLACES * largest(b.min()).max(largest(b.max())).max(largest(o));
+        ([at - reach, at + reach], off)
     }))
 }
