@@ -437,11 +437,13 @@ impl Draft {
     ///   goes over;
     /// - the radial order: a unit for each face read at a sample of an edge with more than two fins, and before
     ///   that the edges and the uses of their fins' faces, as the records above;
+    /// - the side of each closed shell: one for each 16 faces, uses, knots and poles a pass goes over and for
+    ///   each 4 points in closed form, what the extent and the box of a face take to find, once a face, and
+    ///   for a volume no closed form gives, one for each point of a curve with stored poles, for each 8
+    ///   points of a net, and for each point of a surface that is found from its definition;
     /// - what follows the checks, the same way: the history of the edit, the boxes its faces keep, and the
     ///   contacts of the features left out. All of it is read before the body is written, so that the
     ///   draft stays whole.
-    ///
-    /// Not paid for yet, nor ended by `stop`: the orientation.
     ///
     /// # Errors
     ///
