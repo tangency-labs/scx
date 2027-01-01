@@ -1052,6 +1052,43 @@ impl Log {
         self.origins.entry(entity).or_default().extend(origins);
     }
 
+    /// `made` are parts taken off `from`: each origin `from` stands for ([`Log::resolve`]) goes to the
+    /// parts that `holds` it, and stays with `from` only where that does too. What an old entity absorbed
+    /// before is found by its merge, straight or through another: that leads to `from` where it stays
+    /// there, else to the first part that holds it.
+    pub(crate) fn parted(
+        &mut self,
+        from: Entity,
+        made: &[Entity],
+        mut holds: impl FnMut(Origin, Entity) -> bool,
+    ) {
+        let all = Origin::of(from).map_or_default(|o| self.resolve(o));
+        for &part in made {
+            let of = all.iter().copied().filter(|&o| holds(o, part)).collect();
+            self.derive(part, of);
+        }
+        let list = if self.started_with(from) {
+            self.held.get_mut(&from)
+        } else {
+            self.origins.get_mut(&from)
+        };
+        if let Some(list) = list {
+            list.retain(|&o| holds(o, from));
+        }
+        let merged_into = |e: &Entity| {
+            core::iter::successors(self.heirs.get(e), |e| self.heirs.get(e)).any(|&e| e == from)
+        };
+        let under: Vec<(Origin, Entity)> = (all.iter())
+            .filter_map(|&o| Some((o, o.part_of().filter(merged_into)?)))
+            .collect();
+        for (o, e) in under {
+            let mut parts = core::iter::once(&from).chain(made);
+            if let Some(&part) = parts.find(|&&part| holds(o, part)) {
+                self.heirs.insert(e, part);
+            }
+        }
+    }
+
     /// An operand's `entity` lies on `onto`.
     pub(crate) fn coincident(&mut self, operand: Operand, entity: Entity, onto: Entity) {
         self.coincident.push((operand, entity, onto));

@@ -1114,6 +1114,37 @@ impl Draft {
         Ok(())
     }
 
+    /// Records that the new entities `made` are parts taken off `from`, which may have taken others in by
+    /// merges: each of its origins, its own id among them where the draft started with it, goes to those
+    /// of the parts that `holds` it, and what it took in stays with it only where `holds` says so of it
+    /// too. [`Draft::derive`] would name every one of them on each part, and leave them all on `from`.
+    ///
+    /// # Errors
+    ///
+    /// [`LineageError::NotCreated`] when one of `made` is not live or the draft started with it;
+    /// [`LineageError::UnknownOrigin`] when the draft does not hold `from`.
+    pub fn derive_parts<I: Tracked>(
+        &mut self,
+        from: I,
+        made: &[I],
+        mut holds: impl FnMut(Origin, I) -> bool,
+    ) -> Result<(), LineageError> {
+        if !self.holds(from.into()) {
+            let origin = from.origin();
+            return Err(LineageError::UnknownOrigin { origin });
+        }
+        let parts: Vec<Entity> = made.iter().map(|&i| i.into()).collect();
+        for &entity in &parts {
+            if self.log.started_with(entity) || !self.holds(entity) {
+                return Err(LineageError::NotCreated { entity });
+            }
+        }
+        self.log.parted(from.into(), &parts, |o, e| {
+            I::of(e).is_some_and(|i| holds(o, i))
+        });
+        Ok(())
+    }
+
     /// Records that `operand`'s `entity` lies on `onto`, which takes its place.
     ///
     /// # Errors

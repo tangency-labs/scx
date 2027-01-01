@@ -308,6 +308,7 @@ mod touching_bevel;
 mod touching_cylinders_cut_meshes;
 mod touching_holes;
 mod touching_solids;
+mod touching_tops;
 mod tp_kernel_contact;
 mod tp_kernel_d;
 mod tp_kernel_lump;
