@@ -614,6 +614,14 @@ fn normal_along(
 /// is singular: such a station is carried, the edge moved ([`carried_station`]), as
 /// [`creases`] carries a stretch's.
 ///
+/// Just past the zone the solve is no better. At so small an angle `a` two faces a hair `g` apart on
+/// their edge, as a fitted side may be, have offsets that cross `g / a` beside it: 0.36 mm for 4.9e-6
+/// at 1.35e-5. The point on both moved tangent planes stands over the edge instead, off the offsets only
+/// by their bend over `h a / 2` and that hair. Where it is read on both offsets to the approximation
+/// tolerance, at every break of the edge and every middle between two, all stations are laid so.
+/// Decided for the edge as one, before anything is solved: the two ways of laying a station may stand
+/// apart along it. Read at those points only, not bounded between them (`Owed::CreaseStations`).
+///
 /// The meet lies past one offset's side or both by up to half their parting: the exact
 /// offsets are read there on their bases' end pieces run on, and the faces' nets `nets`
 /// continued past their sides. The record is the meet's own (its stations' fit and the nets'
@@ -635,12 +643,56 @@ pub(crate) fn near_tangent_meet(
 ) -> Result<Option<Stations>, OffsetError> {
     let tol = res.zone().mm();
     let breaks = moved_breaks(curve, faces, interval);
+    let (lo, hi) = (interval.min(), interval.max());
+    let cuts: Vec<f64> = core::iter::once(lo)
+        .chain(breaks.iter().copied())
+        .chain([hi])
+        .collect();
+    let middles = cuts.windows(2).filter_map(|w| match *w {
+        [a, b] => Some(0.5 * (a + b)),
+        _ => None,
+    });
+    let read: Vec<f64> = cuts.iter().copied().chain(middles).collect();
+    // the edge as the two faces have it, halfway between their own curves
+    let between = |t: f64| {
+        let [p, q] = faces.map(|(s, on)| s.point(on.point(t)));
+        p.lerp(q, 0.5)
+    };
+    // perf: two inversions at each break and span middle the faces part at, onto the exact offsets
+    let mut on_both = true;
+    for &t in &read {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+        let Some(moves) = faces_moved(faces, h, t) else {
+            on_both = false;
+            break;
+        };
+        if (moves.0 - moves.1).length() <= tol {
+            continue;
+        }
+        let Some((p, _)) = carried_station(between(t), moves, [h; 2], tol) else {
+            on_both = false;
+            break;
+        };
+        for s in [sa, sb] {
+            let Some(i) = inverted(s.invert(p, None, None, budget, stop))? else {
+                return Ok(None);
+            };
+            on_both &= i.foot().distance <= res.approx().mm();
+        }
+        if !on_both {
+            break;
+        }
+    }
     let carry = |t: f64| {
-        let (a, b) = faces_moved(faces, h, t)?;
-        if (a - b).length() > tol {
+        let moves = faces_moved(faces, h, t)?;
+        if on_both {
+            return carried_station(between(t), moves, [h; 2], tol).map(|(p, _)| p);
+        }
+        if (moves.0 - moves.1).length() > tol {
             return None;
         }
-        carried_station(curve.point(t), (a, b), [h; 2], tol).map(|(p, _)| p)
+        carried_station(curve.point(t), moves, [h; 2], tol).map(|(p, _)| p)
     };
     let Some(made) = station_meet_from(
         [sa, sb],
@@ -659,14 +711,8 @@ pub(crate) fn near_tangent_meet(
         return Ok(None);
     };
     // perf: two inversions at each break and span middle, onto the faces' nets
-    let (lo, hi) = (interval.min(), interval.max());
-    let cuts: Vec<f64> = core::iter::once(lo).chain(breaks).chain([hi]).collect();
     let mut off = made.record.acc.length().mm();
-    let middles = cuts.windows(2).filter_map(|w| match *w {
-        [a, b] => Some(0.5 * (a + b)),
-        _ => None,
-    });
-    for t in cuts.iter().copied().chain(middles) {
+    for t in read {
         let p = made.curve.point(t);
         for s in [na, nb] {
             let Some(i) = inverted(s.invert(p, None, None, budget, stop))? else {

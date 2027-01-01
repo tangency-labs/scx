@@ -1692,6 +1692,40 @@ fn parting_site(
         .unwrap_or_else(|never: core::convert::Infallible| match never {})
 }
 
+/// How far the moved faces of `e` may part for its image on one face's offset to be taken for the
+/// other's too. The image stands off the other offset by that parting, by what the two faces are apart on
+/// the edge itself and by the errors of the two offsets' nets: half of what the edge's own gap leaves
+/// of the `zone` is the parting's, half the nets'. The gap is read at the breaks and between them: it
+/// only says which way the image is made, and the finish holds the image to both faces.
+///
+/// Only between two NURBS faces, which have the other way, a line between the two offsets
+/// ([`near_tangent_meet`]). Any other pair keeps the whole zone.
+fn smooth_within(
+    e: scx_brep::Edge<'_>,
+    (curve, over): (&Curve, Extent1d),
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, OffsetError> {
+    let Some(faces @ [(Surface::Nurbs(_), _), (Surface::Nurbs(_), _)]) = edge_faces(e) else {
+        return Ok(zone);
+    };
+    let breaks = crate::stations::moved_breaks(curve, faces, over);
+    let mut own = 0.0_f64;
+    let mut last = over.min();
+    for t in core::iter::once(last).chain(breaks).chain([over.max()]) {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+        for t in [0.5 * (last + t), t] {
+            let [p, q] = faces.map(|(s, on)| s.point(on.point(t)));
+            own = own.max(p.distance(q));
+        }
+        last = t;
+    }
+    // an edge recorded wider than the zone is read as before
+    Ok(if own < zone { 0.5 * (zone - own) } else { zone })
+}
+
 /// The edge's two faces' surfaces and its pcurves on them; `None` for an edge without two
 /// uses that are both pcurves.
 fn edge_faces(e: scx_brep::Edge<'_>) -> Option<[(&Surface, &scx_curve::Curve2); 2]> {
@@ -1870,15 +1904,19 @@ impl Read {
                                 at_mid = [na, nb];
                             }
                         }
+                        let [ma, mb] = at_mid.map(|n| n * reach);
+                        // The middle is one point of the edge, and no more exact than the rest: a
+                        // face held tangent by a fit is so at the fit's own points, which need not
+                        // be there. Normals within the tangent sector leave it to the whole edge.
+                        let near_mid = agree[1] || crate::smooth::near_tangent(ma, mb, zone);
                         match agree {
-                            // tangent at the ends and the middle but parting between them
-                            // by more than the zone once moved (row `PF4144`): a near-G1
-                            // join, met as a crease tangent at its ends
-                            [true, true, true] => {
+                            // tangent at the ends and near it at the middle: smooth where the
+                            // moved faces part by no more than the zone anywhere; by more
+                            // (row `PF4144`), a near-G1 join, met as a crease tangent at its ends
+                            [true, _, true] if near_mid => {
                                 // Along a ruling to a cone's tip (row `PF9352`) both normals
                                 // stand still, and at the tip there is none to enclose.
                                 let read = if thick_tip::still(body, e, zone) {
-                                    let [ma, mb] = at_mid.map(|n| n * reach);
                                     let widest = (ma - mb).length();
                                     Some(Parting {
                                         smooth: widest <= zone,
@@ -1889,18 +1927,23 @@ impl Read {
                                     // The decision site PartingSamples: under Sample the
                                     // parting is read at the stations (the old read, owed);
                                     // otherwise it is proved over the whole edge.
+                                    let limit =
+                                        smooth_within(e, (curve, *interval), zone, budget, stop)?;
                                     let decided = parting_site(
                                         proofs,
                                         e,
                                         (curve, *interval),
-                                        (reach, zone),
+                                        (reach, limit),
                                         budget,
                                         stop,
                                     );
                                     decided.settle_with(|m| parted.push((id, m)))?
                                 };
-                                match read.filter(|p| !p.smooth) {
+                                match read {
+                                    // not read: as the middle says
+                                    None if !agree[1] => Kind::Crease([a.face, b.face]),
                                     None => Kind::Smooth(a.face),
+                                    Some(p) if p.smooth => Kind::Smooth(a.face),
                                     Some(p) => {
                                         if p.sector {
                                             near.insert(id, p.widest);
