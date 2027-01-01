@@ -6216,7 +6216,7 @@ fn ring(
     let mut grown = Vec::new();
     for (e, (c, i)) in extended {
         let prior = taken_before(plan, e, &c);
-        grown.extend(spoke_growth(body, work.held, e, &c, i, prior)?);
+        grown.extend(spoke_growth(work, e, &c, i, prior)?);
         plan.spokes.insert(e, (c, i));
     }
     let sides: Vec<FaceId> = b
@@ -6645,34 +6645,27 @@ fn rail_sense(body: &Brep, u: &EdgeUse, at: f64, curve: &Curve) -> Result<Sense,
 /// period: a periodic spoke (a sphere's meridian) may come back a whole period on, which
 /// compared as is would take in nearly the whole circle and meet faces the closure never
 /// reaches. The old interval is `prior` where an earlier closure ran the spoke on already
-/// ([`standing`]), else the body's. `None` when it gains nothing.
+/// ([`standing`]), else the body's. `None` when it gains nothing, or only within the tolerance at
+/// an end that stays ([`growth`]).
 fn spoke_growth(
-    body: &Brep,
-    held: Held,
+    work: &Work<'_, '_>,
     e: EdgeId,
     c: &Curve,
     i: Extent1d,
     prior: Option<Extent1d>,
 ) -> Result<Option<Extent3d>, LocalError> {
-    let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+    let edge = work.body.edge(e).ok_or_else(|| absent(e.into()))?;
     let EdgeShape::Curve { interval: own, .. } = &edge.geometry().shape else {
         return Err(absent(e.into()));
     };
-    let was = &prior.unwrap_or(*own);
+    let was = prior.unwrap_or(*own);
     let shift = c
         .domain()
         .period()
         .map_or(0.0, |per| ((was.mid() - i.mid()) / per).round() * per);
-    let (lo, hi) = (i.min() + shift, i.max() + shift);
-    let mut out: Option<Extent3d> = None;
-    if lo < was.min() {
-        out = Some(held.curve(c, lo, was.min())?);
-    }
-    if hi > was.max() {
-        let b = held.curve(c, was.max(), hi)?;
-        out = Some(out.map_or(b, |o| o.union(b)));
-    }
-    Ok(out)
+    let new = Extent1d::new(i.min() + shift, i.max() + shift).ok_or(LocalDefect::Boundary)?;
+    let parts = growth(work, c, new, was)?;
+    Ok(parts.into_iter().map(|(.., b)| b).reduce(Extent3d::union))
 }
 
 /// A ring's rail cut into several edges (#22985): the cycle `c` on one neighbour's loop,
@@ -6997,7 +6990,7 @@ fn ring_chain(
     let mut grown = Vec::new();
     for (e, (c, i)) in extended {
         let prior = taken_before(plan, e, &c);
-        grown.extend(spoke_growth(body, work.held, e, &c, i, prior)?);
+        grown.extend(spoke_growth(work, e, &c, i, prior)?);
         plan.spokes.insert(e, (c, i));
     }
     let sides: Vec<FaceId> = chain.rails.iter().flatten().map(|x| x.face).collect();

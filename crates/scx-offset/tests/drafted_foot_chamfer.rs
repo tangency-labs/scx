@@ -37,7 +37,12 @@ fn holds(degrees: f64, wall: f64, top_open: bool, want: f64) {
 
 /// The box of [`holds`] before its shell.
 fn chamfered(degrees: f64) -> Brep {
-    let (x, y, h) = (22.0, 15.0, 14.0);
+    tapered([22.0, 15.0, 14.0], degrees, 1.5)
+}
+
+/// A box `2x` by `2y` at its foot and `h` high, its walls leaning out by `degrees`, its uprights
+/// rounded by 4 and its foot chamfered by `bevel` along each side.
+fn tapered([x, y, h]: [f64; 3], degrees: f64, bevel: f64) -> Brep {
     let lean = fmath::tan(degrees * (PI / 180.0));
     let boxed = with_cx(|cx| {
         let outline = polygon(&[[-x, -y], [x, -y], [x, y], [-x, y]]);
@@ -52,14 +57,14 @@ fn chamfered(degrees: f64) -> Brep {
     let (a, b) = (x + lean * middle, y + lean * middle);
     let uprights = [[-a, -b], [a, -b], [a, b], [-a, b]].map(|[p, q]| [p, q, middle]);
     let rounded = fillet(&boxed, &uprights, 4.0);
-    chamfer(&rounded, &[[0.0, -y, 0.0]], 1.5)
+    chamfer(&rounded, &[[0.0, -y, 0.0]], bevel)
 }
 
 /// Judges what a check under Prove leaves open: the case, the body before and after its shell, and
 /// the findings.
 type MayLeave = fn(&str, (&Brep, &Brep), &Findings);
 
-/// `body`, a box of [`chamfered`], shelled and held to `want` as [`holds`] says, but that
+/// `body`, a box of [`tapered`], shelled and held to `want` as [`holds`] says, but that
 /// under Prove `may_leave`, where there is one, judges what stays open.
 fn shelled(
     body: &Brep,
@@ -67,7 +72,8 @@ fn shelled(
     want: f64,
     may_leave: Option<MayLeave>,
 ) {
-    let open = face_at(body, [0.0, 0.0, if top_open { 14.0 } else { 0.0 }]);
+    let top = body.vertices().map(|v| v.point().z).fold(0.0, f64::max);
+    let open = face_at(body, [0.0, 0.0, if top_open { top } else { 0.0 }]);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let case = format!("{degrees} degrees, wall {wall}, top {top_open}, {proofs:?}");
         let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
@@ -92,7 +98,18 @@ fn shelled(
 /// All that `report` leaves open is whether two moved pieces of the chamfer meet anywhere but at
 /// the edge they share, asked within the resolution of that edge: they are tangent along it as far
 /// as the chamfer went, and turn apart from there on.
-fn run_on_pairs(case: &str, (body, made): (&Brep, &Brep), report: &Findings) {
+fn run_on_pairs(case: &str, bodies: (&Brep, &Brep), report: &Findings) {
+    pairs_within(1e-3, case, bodies, report);
+}
+
+/// [`run_on_pairs`] on the plate under a wall of 1.2: asked 4.03e-3 beside the edge, at the same eight
+/// places as on the plate without the round.
+fn run_on_pairs_of_the_plate(case: &str, bodies: (&Brep, &Brep), report: &Findings) {
+    pairs_within(5e-3, case, bodies, report);
+}
+
+/// What [`run_on_pairs`] says, each spot no farther than `near` from the shared edge.
+fn pairs_within(near: f64, case: &str, (body, made): (&Brep, &Brep), report: &Findings) {
     let piece = |f: FaceId| {
         body.face(f).is_none() && matches!(made.face(f).unwrap().surface(), Surface::Nurbs(_))
     };
@@ -109,13 +126,13 @@ fn run_on_pairs(case: &str, (body, made): (&Brep, &Brep), report: &Findings) {
             piece(*a) && piece(*b) && size.mm() < 1e-5,
             "{case}: {open:?}"
         );
-        let beside = share_edge_at(made, [*a, *b], *at);
+        let beside = share_edge_at(made, [*a, *b], (*at, near));
         assert!(beside, "{case}: {open:?}");
     }
 }
 
-/// Whether the faces `pair` of `made` share an edge that passes `at`.
-fn share_edge_at(made: &Brep, mut pair: [FaceId; 2], at: Point3) -> bool {
+/// Whether the faces `pair` of `made` share an edge that passes `at` nearer than `near`.
+fn share_edge_at(made: &Brep, mut pair: [FaceId; 2], (at, near): (Point3, f64)) -> bool {
     pair.sort_unstable();
     made.edges().any(|e| {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -126,7 +143,7 @@ fn share_edge_at(made: &Brep, mut pair: [FaceId; 2], at: Point3) -> bool {
         faces == pair
             && (0..=4096).any(|k| {
                 let t = interval.min() + interval.length() * f64::from(k) / 4096.0;
-                (curve.point(t) - at).length() < 1e-3
+                (curve.point(t) - at).length() < near
             })
     })
 }
@@ -144,7 +161,7 @@ fn round_on_piece(case: &str, (body, made): (&Brep, &Brep), report: &Findings) {
             panic!("{case}: {open:?}");
         };
         let moved = body.face(*a).is_none() && body.face(*b).is_none();
-        let beside = share_edge_at(made, [*a, *b], *at);
+        let beside = share_edge_at(made, [*a, *b], (*at, 1e-3));
         assert!(moved && beside, "{case}: {open:?}");
     }
 }
@@ -180,4 +197,38 @@ fn a_round_under_a_foot_chamfer_is_moved_with_it() {
     let body = fillet(&chamfered(2.0), &[[0.0, 1.5 - 15.0, 0.0]], 0.5);
     shelled(&body, (2.0, 0.3, true), 942.190_50, Some(round_on_piece));
     shelled(&body, (2.0, 0.3, false), 1_020.300_50, Some(round_on_piece));
+}
+
+/// The same round of 0.5 under a chamfer of 1 on a plate, a wall as thick as the round or thicker:
+/// the round comes off first. With the walls leaning in, the box of a leaning upright reaches down
+/// past its foot, and the closed gap's box reached up to it, as the chamfer's corner edges were
+/// taken to gain a rounding at their upper ends, which stay (#4787).
+/// Open at the foot the chamfer's pieces run on past it, as without the round.
+#[test]
+fn a_round_comes_off_beside_uprights_that_lean_in() {
+    let plate = |degrees: f64| {
+        let bevelled = tapered([25.0, 18.0, 10.0], degrees, 1.0);
+        fillet(&bevelled, &[[0.0, 1.0 - 18.0, 0.0]], 0.5)
+    };
+    let inward = plate(-2.0);
+    for (wall, top, foot) in [
+        (0.5, 1_619.129_22, 1_666.513_85),
+        (1.2, 3_751.023_67, 3_852.088_00),
+    ] {
+        shelled(&inward, (-2.0, wall, true), top, None);
+        shelled(
+            &inward,
+            (-2.0, wall, false),
+            foot,
+            Some(run_on_pairs_of_the_plate),
+        );
+    }
+    let outward = plate(2.0);
+    shelled(&outward, (2.0, 0.5, true), 1_637.586_15, None);
+    shelled(
+        &outward,
+        (2.0, 0.5, false),
+        1_742.744_45,
+        Some(run_on_pairs),
+    );
 }
