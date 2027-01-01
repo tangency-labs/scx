@@ -33,7 +33,7 @@
 //! The work is a unit for every edge, place and foot read, paid before it is read. It grows with the
 //! edges of the faces beside the strip, and with the square of the number of those faces.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
@@ -56,6 +56,10 @@ use crate::one_surface::{face_covers, faces_on_one_surface};
 pub const NARROW: f64 = 0.5;
 /// A strip's section may bow by this part of its width and still be straight.
 const BOW: f64 = 1e-3;
+/// Two setbacks along the run are the same within this part of them ([`SAME_SIZE`](crate::SAME_SIZE), as
+/// a radius is). A chamfer that runs on past the end of a face it was made on, into the next one's, leaves the
+/// exact setback by some 1e-5 of it there.
+const SAME: f64 = crate::SAME_SIZE;
 /// A setback is known where its error bound is at most this part of it.
 const KNOWN: f64 = 0.02;
 /// Steps to the virtual edge. Planes take one, and the steps converge quadratically.
@@ -290,6 +294,7 @@ impl<'a> Work<'a> {
         but: &BTreeSet<FaceId>,
     ) -> Result<Vec<Side<'a>>, BodyqError> {
         let mut sides: Vec<Side<'a>> = Vec::new();
+        let mut known: BTreeMap<FaceId, usize> = BTreeMap::new();
         for (edge, _, other) in self.outline(strip)? {
             if but.contains(&other) {
                 continue;
@@ -297,8 +302,7 @@ impl<'a> Work<'a> {
             let Some((rail, places)) = self.rail(edge, other)? else {
                 continue;
             };
-            self.pay(sides.len())?;
-            let mut at = sides.iter().position(|s| s.faces.contains(&other));
+            let mut at = known.get(&other).copied();
             if at.is_none() {
                 for (i, s) in sides.iter().enumerate() {
                     if self.same(s, other, &rail)? {
@@ -307,9 +311,13 @@ impl<'a> Work<'a> {
                     }
                 }
                 // a piece of a face already met that shares no edge with it
-                if let Some(s) = at.and_then(|i| sides.get_mut(i)) {
-                    s.faces.extend(self.joined(other)?);
-                    s.name = s.faces.iter().copied().fold(s.name, FaceId::min);
+                if let Some(i) = at
+                    && let Some(s) = sides.get_mut(i)
+                {
+                    let more = self.joined(other)?;
+                    known.extend(more.iter().map(|&f| (f, i)));
+                    s.name = more.iter().copied().fold(s.name, FaceId::min);
+                    s.faces.extend(more);
                 }
             }
             if let Some(s) = at.and_then(|i| sides.get_mut(i)) {
@@ -319,6 +327,7 @@ impl<'a> Work<'a> {
             }
             let (surface, over) = self.surface(other)?;
             let faces = self.joined(other)?;
+            known.extend(faces.iter().map(|&f| (f, sides.len())));
             sides.push(Side {
                 name: faces.iter().copied().fold(other, FaceId::min),
                 faces,
@@ -519,7 +528,7 @@ impl<'a> Work<'a> {
         };
         let mut widths = Vec::new();
         for &(place, along) in &first {
-            self.pay(b.rails.len())?;
+            self.pay(count(&b.rails))?;
             let over = nearest(b, place.at, along);
             widths.extend(over.map(|q| (place.at.distance(q), place.weight)));
         }
@@ -562,7 +571,7 @@ impl<'a> Work<'a> {
         other: &Surface,
     ) -> Result<Option<(f64, Vec<(Place, Vec3)>)>, BodyqError> {
         let (mut least, mut most, mut error) = (f64::INFINITY, 0.0_f64, 0.0_f64);
-        let mut sections = Vec::new();
+        let (mut sections, mut all) = (Vec::new(), Vec::new());
         for &place in places {
             let Some((v, along, sin)) = self.meet(own, other, place.at)? else {
                 return Ok(None);
@@ -575,14 +584,15 @@ impl<'a> Work<'a> {
             }
             (least, most) = (least.min(d), most.max(d));
             error = error.max(2.0 * self.approx * (1.0 + 1.0 / sin));
-            if most - least > 2.0 * error || error > KNOWN * least {
+            if most - least > (2.0 * error).max(SAME * least) || error > KNOWN * least {
                 return Ok(None);
             }
             if place.weight > 0.0 {
                 sections.push((place, along));
+                all.push((d, place.weight));
             }
         }
-        Ok((!sections.is_empty()).then_some((0.5 * (least + most), sections)))
+        Ok(median(all).map(|d| (d, sections)))
     }
 
     /// Whether the strip's section is a straight line: the middle between its two edges is on it.
@@ -599,7 +609,7 @@ impl<'a> Work<'a> {
         for (from, to, sections) in [(a, b, &fit.sections[0]), (b, a, &fit.sections[1])] {
             debug_assert!(!from.faces.is_empty());
             for &(place, along) in sections {
-                self.pay(to.rails.len())?;
+                self.pay(count(&to.rails))?;
                 let Some(q) = nearest(to, place.at, along) else {
                     continue;
                 };
@@ -623,7 +633,7 @@ impl<'a> Work<'a> {
         }
         let mut widths = Vec::new();
         for &(place, along) in sections {
-            self.pay(rims.len())?;
+            self.pay(count(&rims))?;
             let mut found: Vec<Point3> = rims
                 .iter()
                 .flat_map(|r| r.cuts(place.at, along))
@@ -708,6 +718,11 @@ impl Rim<'_> {
         }
         out
     }
+}
+
+/// The points of `rims`, each read once for every section.
+fn count(rims: &[Rim<'_>]) -> usize {
+    rims.iter().map(|r| r.points.len()).sum()
 }
 
 /// The point of `side`'s edges with the strip nearest `p` in its section.
