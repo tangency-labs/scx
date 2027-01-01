@@ -2644,6 +2644,7 @@ fn past_arc(arc: &Piece, along: UnitVec3, mitre: UnitVec3, reach: f64) -> Option
 
 /// A profile with its asked straight runs merged ([`merged_straight`]).
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Straightened {
     /// The merged profile.
     pub region: Region,

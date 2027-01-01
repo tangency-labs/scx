@@ -347,6 +347,7 @@ impl From<MakeError> for PathSweepCause {
 
 /// What [`sweep_point_path`] made, besides the body.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct PathSwept {
     /// `Some(Basis::Sampled { owed: Owed::PathSkin })` for a free-form path; `None` for one of
     /// lines and arcs (exact).
