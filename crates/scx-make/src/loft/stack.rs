@@ -31,6 +31,10 @@
 //! the sections square to their planes, and if that one is, the loft is refused
 //! ([`LoftRefusal::NoSoundWall`]) with what was seen of the last wall tried.
 //!
+//! **With held ends** ([`remade_held`]). A wall spaced by its curves with square or drafted ends is not
+//! read here first: it is made again only where [`super::crossing`] or [`super::slab`] shows it to run through
+//! itself or back through an end section, and then once, its ends as they are held.
+//!
 //! **Paid.** Every loop of the reading and of the making again is paid from the caller's balance and
 //! polls the stop, a unit for [`A_UNIT`] visits. A wall of more than [`MOST_POINTS`] is not read, which
 //! is another answer than one read and found clear ([`Reading`]).

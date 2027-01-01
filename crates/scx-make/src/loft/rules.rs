@@ -186,6 +186,12 @@ pub struct LoftRules {
     /// [`LoftRefusal::WallsCross`](super::LoftRefusal::WallsCross),
     /// [`LoftRefusal::HeldTooSharp`](super::LoftRefusal::HeldTooSharp)). Where it would leave the space
     /// between the end planes it is taken by the planes' heights first, as without the rule.
+    ///
+    /// Between ends that are free, square or drafted of order 1, one that runs through itself or back
+    /// through an end section is made again as one between free ends is, of cubics from section to section at the
+    /// planes' heights, its ends held as asked. It is refused, for what it was, where that wall is
+    /// wrong too: a held end that goes some three times as far as the gap beside it runs past the next
+    /// section and back.
     pub curve_spacing_at_ends: bool,
 }
 

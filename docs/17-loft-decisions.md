@@ -184,6 +184,22 @@ A saved loft keeps the way it was made. Circles 20, 10, 20 at 0, 5, 40, the midd
 square of order 2, were 28,286.149 in 0.11.0 and are so again by its stored rules; new, the wall crosses itself
 and is refused.
 
+**Square and drafted ends of order 1.** Where such a wall, spaced by its curves, runs through itself or back through
+an end section, no solid has it, and it is made again as a wall between free ends is: cubics from section to section at
+the planes' heights, the ends held as asked. Solidcore refuses these. Where the new wall is wrong too, the loft is
+refused for what the first one was. That is so wherever a held end goes some three times as far as the gap to the next
+section: it runs past that section and back. In mm³, by hand:
+
+| Circles | Ends | Made again |
+|---|---|---|
+| 20, 6, 18 at 0, 144, 160 | first one square | 93,578.919 |
+| 10, 14, 20 at 0, 36, 40 | both square | 18,621.418 |
+| 20, 12, 20 at 0, 10, 40 | first one square, weight 2.5 | 32,162.394 |
+| 20, 6, 18 at 0, 1, 10 | first one square | refused, `BackThroughEnd` |
+
+So the volume jumps where a wall begins to run through itself. An end at an angle or with a strength, and a square one of
+order 2 or 3, is not made again.
+
 Circles 20, 10, 20 at 0, 5, 40, in mm³. By hand, apart from any kernel, the new column is the same to every digit shown:
 
 | First end | By control points | By the curves |
