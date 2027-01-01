@@ -59,7 +59,7 @@ use scx_nurbs::bezier::{bezier_spans, elevate};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 use super::square::ExtrusionRound;
-use super::{Blend, BlendNet, Hom, How, Laid, Layout, NetError, NetFit, SpanProof, station};
+use super::{Blend, BlendNet, Hom, How, Laid, Layout, NetError, NetFit, SpanProof, Spend, station};
 
 /// The share of the tolerance the plane foot's fit may take (the pin's `FIT_SHARE`): the
 /// pin's net must stay within a tenth of its tolerance to answer for its definition, and
@@ -393,7 +393,10 @@ const WEIGHT: f64 = core::f64::consts::FRAC_1_SQRT_2;
 impl BlendNet {
     /// Each span's certified bound on a walled net read back (module docs), with its
     /// allowance; `None` where the net is not one ([`Blend::walled`]).
-    pub(super) fn walled_proved(&self) -> Option<Result<Vec<Option<f64>>, NetError>> {
+    pub(super) fn walled_proved(
+        &self,
+        mut spend: Option<&mut Spend<'_>>,
+    ) -> Option<Result<Vec<Option<f64>>, NetError>> {
         let w = self.blend.walled(self.along)?;
         let pieces = w.pieces()?;
         let mid = station::solve(&self.blend, self.along.mid());
@@ -409,6 +412,9 @@ impl BlendNet {
                 .map(|span| {
                     if !matches!(span.proof, SpanProof::Certified { .. }) {
                         return Ok(None);
+                    }
+                    if let Some(spend) = spend.as_deref_mut() {
+                        spend.pay()?;
                     }
                     let allow =
                         self.fit

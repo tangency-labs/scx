@@ -145,8 +145,7 @@ pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, Read
 
 /// [`decode`] whose proofs and fits charge `budget` and end when `stop` is set: a record states
 /// surfaces that are proved, or built, again as they are read. Not yet within the budget nor ended
-/// by `stop`: path sweeps, canals, tapered walls, the check of a stored blend net
-/// ([`scx_surface::blend::BlendNet::from_parts`]) and the body's own finish. Reading the numbers
+/// by `stop`: path sweeps, canals, tapered walls and the body's own finish. Reading the numbers
 /// themselves charges nothing and does not look at `stop`.
 ///
 /// # Errors

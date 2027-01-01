@@ -1381,7 +1381,8 @@ fn take_parts<R: Source>(
     } else {
         None
     };
-    let net = BlendNet::from_parts(parts).map_err(net_refused(at))?;
+    let (budget, stop) = r.work();
+    let net = BlendNet::from_parts_within(parts, budget, stop).map_err(net_refused(at))?;
     stood(net.blend(), Some(net.along()), at_blend)?;
     let face = BlendSurface::placed_across(net, &place, flip, across).map_err(surface_at(at))?;
     let p = Procedural::new(face).map_err(face_refused(at))?;
