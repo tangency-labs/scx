@@ -129,8 +129,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The same reader, whose proofs and fits work within `budget` and end when `stop` is set.
-    /// Not yet within the budget nor ended by `stop`: path sweeps, tapered walls and the
-    /// check of a stored blend net ([`scx_surface::blend::BlendNet::from_parts`]). Reading the
+    /// Not yet within the budget nor ended by `stop`: path sweeps and tapered walls. Reading the
     /// numbers themselves charges nothing and does not look at `stop`.
     #[must_use]
     pub const fn within(mut self, budget: Budget, stop: &'a Stop) -> Self {
