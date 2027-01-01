@@ -39,7 +39,7 @@
 //! alike within [`SMOOTH_ANGLE`] neither is taken.
 //!
 //! - **Heights.** Walls of different heights cut the line into several edges. Two bends each of one
-//!   height are built. A bend of two unlike walls is refused, by itself as among others.
+//!   height are built. A bend of two unlike walls is taken apart again (`crate::uneven_bend`).
 //! - **The side.** A sheet stitched from walls has faces that look every way, by the order they were
 //!   given in, so a one-sided wall does not go by them. [`Thicken::Out`] is the side inside the bends,
 //!   where the faces' angle is less than a half turn, and [`Thicken::In`] the other. A part whose
@@ -90,7 +90,7 @@ use scx_surface::sweep_along::SMOOTH_ANGLE;
 
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, SharedWhy, SheetWhy};
 use crate::join::Join;
-use crate::thicken::{Thicken, Thickened, thicken};
+use crate::thicken::{Thicken, Thickened, UnevenBends, thicken_part};
 
 /// The union's second operand.
 const NEXT: Operand = Operand::from_raw(1);
@@ -121,7 +121,7 @@ fn pay_face(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetE
 
 /// `f` on what is left of `budget`; `nested` gains what it noted on the scratch itself, however it
 /// ends.
-fn nested_in<R>(
+pub(crate) fn nested_in<R>(
     budget: &mut Budget,
     nested: &mut u64,
     cx: &mut Cx<'_>,
@@ -143,8 +143,7 @@ pub(crate) fn shared(e: &Edge<'_>) -> bool {
 /// on it, which noted their own.
 pub(crate) fn thickened(
     body: &Brep,
-    how: Thicken,
-    join: Join,
+    (how, join, uneven): (Thicken, Join, UnevenBends),
     budget: &mut Budget,
     nested: &mut u64,
     cx: &mut Cx<'_>,
@@ -168,7 +167,9 @@ pub(crate) fn thickened(
         made = Some(match made {
             None => {
                 let (alone, taken) = without_others(body, part, budget, cx)?;
-                let mut first = nested_in(budget, nested, cx, |cx| thicken(&alone, how, join, cx))?;
+                let mut first = nested_in(budget, nested, cx, |cx| {
+                    thicken_part(&alone, how, join, uneven, cx)
+                })?;
                 pay(entries(&taken) + entries(&first.changes), budget, cx.stop)?;
                 first.changes = taken.then(first.changes, &first.body, |o| o);
                 first
@@ -176,15 +177,32 @@ pub(crate) fn thickened(
             Some(so_far) => {
                 // its history starts from the sheet: every id in it is the sheet's
                 let alone = copied(body, part, budget, cx)?;
-                let next = nested_in(budget, nested, cx, |cx| thicken(&alone, how, join, cx))?;
+                let next = nested_in(budget, nested, cx, |cx| {
+                    thicken_part(&alone, how, join, uneven, cx)
+                })?;
                 joined(so_far, next, budget, nested, cx)?
             }
         });
     }
     let mut made = made.ok_or_else(defect)?;
-    let left = Left::of(&made.changes, budget, cx.stop)?;
-    pay(body.face_slots(), budget, cx.stop)?;
-    for part in &split {
+    say_inside(body, &split, reach, &mut made, budget, cx.stop)?;
+    made.report = made.report.plus_work(budget.used().saturating_sub(*nested));
+    made.settle(cx.scratch, mark);
+    Ok(made)
+}
+
+/// Warns of each of `parts` that has no face left on the body `made`: it lies inside the others' wall.
+pub(crate) fn say_inside(
+    body: &Brep,
+    parts: &[Part],
+    reach: f64,
+    made: &mut Done<Thickened>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    let left = Left::of(&made.changes, budget, stop)?;
+    pay(body.face_slots(), budget, stop)?;
+    for part in parts {
         if part.faces.iter().all(|&f| !left.has(f))
             && let Some(&face) = part.faces.first()
         {
@@ -196,13 +214,11 @@ pub(crate) fn thickened(
             });
         }
     }
-    made.report = made.report.plus_work(budget.used().saturating_sub(*nested));
-    made.settle(cx.scratch, mark);
-    Ok(made)
+    Ok(())
 }
 
 /// The ids ever given of the kinds a part is taken out by.
-fn slots(body: &Brep) -> usize {
+pub(crate) fn slots(body: &Brep) -> usize {
     body.face_slots() + body.edge_slots() + body.vertex_slots()
 }
 
@@ -224,7 +240,7 @@ fn turned(draft: &mut Draft, part: &Part, cx: &Cx<'_>) -> Result<(), OffsetError
 }
 
 /// The first part: the sheet itself without its other faces, with that edit.
-fn without_others(
+pub(crate) fn without_others(
     body: &Brep,
     part: &Part,
     budget: &mut Budget,
@@ -252,7 +268,12 @@ fn without_others(
 /// the sheet's id, so that a refusal names what the caller gave. The ids the sheet gave to others
 /// stay unused, those past the part's last too. What the sheet's record says of the whole, the
 /// features left out of it and its notes, is with the first part.
-fn copied(body: &Brep, part: &Part, budget: &mut Budget, cx: &Cx<'_>) -> Result<Brep, OffsetError> {
+pub(crate) fn copied(
+    body: &Brep,
+    part: &Part,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Brep, OffsetError> {
     /// Leaves the ids of `kind` from `next` up to `to` unused.
     fn up_to(d: &mut Draft, kind: EntityKind, next: usize, to: usize) -> Result<(), OffsetError> {
         let count = u32::try_from(to.saturating_sub(next)).map_err(|_| defect())?;
@@ -311,8 +332,8 @@ fn copied(body: &Brep, part: &Part, budget: &mut Budget, cx: &Cx<'_>) -> Result<
 
 /// A part of the sheet (module docs).
 #[derive(Debug, Default)]
-struct Part {
-    faces: BTreeSet<FaceId>,
+pub(crate) struct Part {
+    pub(crate) faces: BTreeSet<FaceId>,
     /// Those that look the other way than the part does: into its bends, where it has any.
     turned: Vec<FaceId>,
     /// The first bend's two faces, the lower id first.
@@ -772,7 +793,7 @@ fn one_way(
 /// The union of `a` and `b`, two parts' solids, as one edit of the sheet both came from. Their
 /// reports and the union's are composed, every warning and raise of either on what its entity became
 /// (one whose entity is not on the body goes with it), and both bodies' notes stay.
-fn joined(
+pub(crate) fn joined(
     a: Done<Thickened>,
     b: Done<Thickened>,
     budget: &mut Budget,
@@ -822,7 +843,7 @@ fn joined(
 }
 
 /// How many entries `changes` lists: what composing it with another reads.
-fn entries(changes: &Changes) -> usize {
+pub(crate) fn entries(changes: &Changes) -> usize {
     fn of<I>(k: &EntityChanges<I>) -> usize {
         let listed = k.replaced.len() + k.created.len() + k.merged.len();
         listed + k.coincident.len() + k.removed.len() + k.split.len()

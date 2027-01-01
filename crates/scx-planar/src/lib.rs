@@ -170,7 +170,7 @@ pub use meeting_sine::meeting_sine;
 pub use nurbs_segments::{NurbsSegmentsError, nurbs_segments};
 pub use offset::{
     Above, Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PastError,
-    PieceCarrier, PlanPiece, PlanRef, PlanRing, Section, offset, offset_within,
+    PieceCarrier, PlanPiece, PlanRef, PlanRing, Section, offset, offset_charged, offset_within,
 };
 pub use placement::{
     LoopPlacement, MAX_PIECES as MAX_PLACEMENT_PIECES, PlacementError, carrier_crossings,

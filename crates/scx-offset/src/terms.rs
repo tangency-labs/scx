@@ -35,6 +35,17 @@
 //! the shell's cavity gives `None` (the stop and the budget are passed on); after a proved
 //! reading, [`inset`]'s failures are errors.
 //!
+//! **Terms with both sides of a concave edge.** Terms that cover the body need not, moved, cover its
+//! cavity. Under a post that hangs over a box's front, the hollow edge there chamfered, the post behind
+//! the front's plane is a term too: the body needs it not, as the box and the chamfer's term hold it, but moved
+//! by more than the chamfer it reaches where neither of them does (row PF13144). It holds the front's side and the
+//! post's, which meet in a concave edge, so no choice of one from each pair gives it. The terms that keep
+//! both sides of some pair are therefore tried on the cavity ([`Reading::cavity`]): one that would add to
+//! it is taken where it is proved inside the body, and the reading is given up where that is not decided. What
+//! such a term adds is as deep as the wall inside the body, as it is inside each of the term's sides.
+//! That the cavity then lacks nothing is not proved. All that these terms cost, the choice of them too, is on
+//! what the certificate and the cavity of the other terms leave of the budget.
+//!
 //! **More terms.** A shell every other route refused by name is read once more ([`by_more_terms`],
 //! [`Reach::More`]): with more concave pairs, whose terms are then those of the at most
 //! [`MAX_TERMS`] minimal vertex covers, and with open planes in concave pairs. No other caller
@@ -69,7 +80,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_boolean::{BooleanError, BooleanOp, NoItems};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, Event, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, Fin, Origin, UseGeom};
 use scx_curve::Curve2;
 use scx_make::{MakeError, block, cone, cylinder, sphere, torus};
@@ -93,6 +104,12 @@ const MAX_CONCAVE: usize = 4;
 
 /// The most minimal vertex covers (terms) enumerated for more concave side pairs than that.
 const MAX_TERMS: usize = 16;
+
+/// The phases of the terms with both sides of a concave pair: a set of sides is held against the points,
+/// a term is tried on the cavity, and one was tried. Each is told once what it starts with is paid.
+const SCREEN: &str = "terms with both: screen";
+const TRIAL: &str = "terms with both: trial";
+const TRIED: &str = "terms with both: tried";
 
 /// How far [`read`] goes (module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,11 +137,94 @@ fn choices(pairs: &[(usize, usize)]) -> BTreeSet<BTreeSet<usize>> {
         .collect()
 }
 
+/// The sides each term drops that keeps both sides of one concave pair or more.
+fn choices_with_both(pairs: &[(usize, usize)]) -> BTreeSet<BTreeSet<usize>> {
+    let mut all = BTreeSet::from([(BTreeSet::new(), false)]);
+    for &(a, b) in pairs {
+        all = (all.into_iter())
+            .flat_map(|(d, both): (BTreeSet<usize>, bool)| {
+                let with = |x| {
+                    let mut d = d.clone();
+                    d.insert(x);
+                    d
+                };
+                [(with(a), both), (with(b), both), (d, true)]
+            })
+            .collect();
+    }
+    (all.into_iter())
+        .filter(|(d, both)| *both && pairs.iter().any(|(a, b)| !d.contains(a) && !d.contains(b)))
+        .map(|(d, _)| d)
+        .collect()
+}
+
+/// Whether the numbers `few`, in order, are all among `ids`, in order too: a walk along both.
+fn within(few: &[usize], ids: &[usize]) -> bool {
+    let mut ids = ids.iter();
+    few.iter()
+        .all(|i| ids.by_ref().find(|&x| x >= i) == Some(i))
+}
+
+/// Whether one of the terms `held` has no side that `ids` lacks, so that the term of `ids` lies in it. Each is
+/// paid by the sides of both.
+fn holds_one<T: AsRef<[usize]>>(
+    held: &[T],
+    ids: &[usize],
+    purse: &mut Purse<'_>,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    for few in held {
+        let few = few.as_ref();
+        purse.pay(stop, few.len() + ids.len())?;
+        if within(few, ids) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A look at the stop, and `units` of the budget.
 pub(crate) fn pay(budget: &mut Budget, stop: &Stop, units: usize) -> Result<(), OffsetError> {
+    #[cfg(test)]
+    payments::made(stop);
     stop.check().map_err(|_| OffsetError::Stopped)?;
     let units = u64::try_from(units).unwrap_or(u64::MAX);
     budget.charge(units).map_err(|_| OffsetError::Exhausted)
+}
+
+/// A stop set at one of the payments of [`pay`], for tests.
+#[cfg(test)]
+pub(crate) mod payments {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, PoisonError};
+
+    use scx_num::budget::Stop;
+
+    /// How many more payments each stop, by its place, lets by.
+    static LEFT: Mutex<BTreeMap<usize, u64>> = Mutex::new(BTreeMap::new());
+
+    fn key(stop: &Stop) -> usize {
+        core::ptr::from_ref(stop).addr()
+    }
+
+    /// `f` with a stop that is set at the payment after `left` more.
+    pub(crate) fn stopped_after<T>(left: u64, f: impl FnOnce(&Stop) -> T) -> T {
+        let stop = Stop::new();
+        let all = || LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+        all().insert(key(&stop), left);
+        let got = f(&stop);
+        all().remove(&key(&stop));
+        got
+    }
+
+    pub(super) fn made(stop: &Stop) {
+        let mut all = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+        match all.get_mut(&key(stop)) {
+            Some(0) => stop.set(),
+            Some(n) => *n -= 1,
+            None => {}
+        }
+    }
 }
 
 /// What a reading spends on, and what its Booleans report.
@@ -200,6 +300,29 @@ impl<'b> Purse<'b> {
         let mut report = core::mem::replace(&mut self.report, Report::empty(0));
         report.work = work;
         report.kind()
+    }
+
+    /// `f` with a purse that has everything on one budget, on what is left of the limit after all that was
+    /// done with this one, and counted here. Its refusals are `f`'s, for the caller to read as any other.
+    ///
+    /// # Errors
+    ///
+    /// `f`'s; [`OffsetError::Exhausted`] once the limit is reached.
+    fn on_the_rest<T>(
+        &mut self,
+        cx: &mut Cx<'_>,
+        f: impl FnOnce(&mut Purse<'_>, &mut Cx<'_>) -> Result<T, OffsetError>,
+    ) -> Result<T, OffsetError> {
+        if self.one {
+            return f(self, cx);
+        }
+        let mut budget = cx.budget();
+        budget.record(self.spent());
+        let mut rest = Purse::new(&mut budget, true);
+        let made = f(&mut rest, cx);
+        self.steps = self.steps.saturating_add(rest.spent());
+        self.report.extend(rest.reported());
+        made
     }
 
     /// `units` of the budget and a look at the stop, where everything is on it.
@@ -1363,7 +1486,7 @@ fn two_apart(
 
 /// Pays for the first reading of `face`'s boxes, which takes its trims whole: each use, and the
 /// numbers its pcurve holds.
-fn pay_trims(
+pub(crate) fn pay_trims(
     face: Face<'_>,
     mut pay: impl FnMut(usize) -> Result<(), OffsetError>,
 ) -> Result<(), OffsetError> {
@@ -1730,7 +1853,7 @@ fn sampled(
         .collect();
     // No cavity: the wall fills the body; left to the caller's refusal, as is a cavity or
     // difference whose Boolean refuses (the stop and the budget are passed on).
-    let cavity = union_of(&moved, &reading.bx, reading.big, purse, cx);
+    let cavity = reading.cavity(body, &moved, &at, purse, cx);
     let Some(Some(cavity)) = purse.unproved(cavity)? else {
         return Ok(None);
     };
@@ -1768,6 +1891,119 @@ impl Reading {
                 },
             )
             .collect()
+    }
+
+    /// The union of the kept terms, `moved`, and of those with both sides of a concave pair that add to it,
+    /// their sides standing as `at` has them; `None` where there is nothing in it.
+    ///
+    /// # Errors
+    ///
+    /// As [`union_of`]; so too where the place in `body` of a term that would add to it is not decided.
+    fn cavity(
+        &self,
+        body: &Brep,
+        moved: &[Vec<Side>],
+        at: &[Option<Side>],
+        purse: &mut Purse<'_>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Brep>, OffsetError> {
+        let made = union_of(moved, &self.bx, self.big, purse, cx)?;
+        if self.pairs.is_empty() {
+            return Ok(made);
+        }
+        purse.on_the_rest(cx, |purse, cx| self.widened(made, body, at, purse, cx))
+    }
+
+    /// The cavity `acc` with the terms that keep both sides of a concave pair and add to it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::cavity`].
+    fn widened(
+        &self,
+        mut acc: Option<Brep>,
+        body: &Brep,
+        at: &[Option<Side>],
+        purse: &mut Purse<'_>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Brep>, OffsetError> {
+        let wider = self.wider(purse, cx)?;
+        let mut taken: Vec<&[usize]> = Vec::new();
+        // perf: a term of both sides of a pair costs its own Booleans and one against the cavity, also
+        // where it adds nothing.
+        for ids in &wider {
+            // Inside a taken term it is so moved as well.
+            if holds_one(&taken, ids, purse, cx.stop)? {
+                continue;
+            }
+            purse.pay(cx.stop, 1)?;
+            cx.trace.event(Event::Phase(TRIAL));
+            if self.adds(ids, &mut acc, body, at, purse, cx)? {
+                taken.push(ids);
+            }
+            cx.trace.event(Event::Phase(TRIED));
+        }
+        Ok(acc)
+    }
+
+    /// The terms with both sides of a concave pair that no point tried shows outside the body and that lie in
+    /// no kept one, the one of fewest sides first; not proved.
+    fn wider(&self, purse: &mut Purse<'_>, cx: &Cx<'_>) -> Result<Vec<Vec<usize>>, OffsetError> {
+        // At most 3^4 sets of sides.
+        let sets = (self.pairs.iter()).fold(1_usize, |n, _| n.saturating_mul(3));
+        purse.pay(cx.stop, sets)?;
+        let mut wider: Vec<Vec<usize>> = Vec::new();
+        for d in choices_with_both(&self.pairs) {
+            purse.pay(cx.stop, self.sides.len())?;
+            cx.trace.event(Event::Phase(SCREEN));
+            let held = self.sides.iter().copied().enumerate();
+            let (ids, list): (Vec<usize>, Vec<Side>) = held.filter(|(i, _)| !d.contains(i)).unzip();
+            // Inside a kept term it is so moved as well.
+            if !holds_one(&self.kept, &ids, purse, cx.stop)?
+                && !self.samples.leave(&list, purse, cx.stop)?
+            {
+                wider.push(ids);
+            }
+        }
+        wider.sort_by_key(Vec::len);
+        Ok(wider)
+    }
+
+    /// Whether the term of the sides `ids` adds to the cavity `acc` and is proved inside `body`; it is then in
+    /// `acc`.
+    fn adds(
+        &self,
+        ids: &[usize],
+        acc: &mut Option<Brep>,
+        body: &Brep,
+        at: &[Option<Side>],
+        purse: &mut Purse<'_>,
+        cx: &mut Cx<'_>,
+    ) -> Result<bool, OffsetError> {
+        let Some(solid) = term(&self.drawn(ids, at), &self.bx, self.big, purse, cx)? else {
+            return Ok(false);
+        };
+        if let Some(cavity) = &*acc {
+            let (more, _) = purse.boolean(&solid, cavity, BooleanOp::Subtract, cx)?;
+            if empty(&more) {
+                return Ok(false);
+            }
+        }
+        let stand: Vec<Side> = (ids.iter())
+            .filter_map(|&i| self.sides.get(i).copied())
+            .collect();
+        let Some(whole) = term(&stand, &self.bx, self.big, purse, cx)? else {
+            return Ok(false);
+        };
+        let (out, _) = purse.boolean(&whole, body, BooleanOp::Subtract, cx)?;
+        if !empty(&out) {
+            return Ok(false);
+        }
+        *acc = Some(match acc.take() {
+            None => solid,
+            Some(prev) => purse.boolean(&prev, &solid, BooleanOp::Union, cx)?.0,
+        });
+        Ok(true)
     }
 
     /// The sides `ids` where `at` has them.
@@ -1933,31 +2169,26 @@ fn cavity_with(
     purse: &mut Purse<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let Some(Reading {
-        sides,
-        of_face,
-        open,
-        kept,
-        bx,
-        big,
-        ..
-    }) = read(body, opened, (d, Reach::Few), Samples::of, purse, cx)?
-    else {
+    let Some(reading) = read(body, opened, (d, Reach::Few), Samples::of, purse, cx)? else {
         return Ok(None);
     };
-    let moved: Vec<Side> = sides
-        .iter()
-        .enumerate()
-        .map(|(i, s)| if open.contains(&i) { *s } else { s.moved(-d) })
+    let moved: Vec<Side> = (reading.sides.iter().enumerate())
+        .map(|(i, s)| {
+            if reading.open.contains(&i) {
+                *s
+            } else {
+                s.moved(-d)
+            }
+        })
         .collect();
-    let terms: Vec<Vec<Side>> = kept
-        .iter()
-        .map(|ids| ids.iter().filter_map(|&i| moved.get(i).copied()).collect())
+    let at: Vec<Option<Side>> = moved.iter().copied().map(Some).collect();
+    let terms: Vec<Vec<Side>> = (reading.kept.iter())
+        .map(|ids| reading.drawn(ids, &at))
         .collect();
-    let Some(made) = union_of(&terms, &bx, big, purse, cx)? else {
+    let Some(made) = reading.cavity(body, &terms, &at, purse, cx)? else {
         return Err(OffsetError::NoSolid);
     };
-    let (brep, changes) = derived(body, &made, &moved, &of_face, opened, cx)?;
+    let (brep, changes) = derived(body, &made, &moved, &reading.of_face, opened, cx)?;
     Ok(Some(Done::new(brep, changes, purse.reported())))
 }
 
@@ -2792,6 +3023,19 @@ mod tests {
         let mut budget = Budget::unlimited();
         let few = Purse::new(&mut budget, false);
         assert!(matches!(few.unproved(Err::<(), _>(unmade())), Ok(None)));
+    }
+
+    /// The walk along two lists in order finds the one in the other, wherever what is missing would stand.
+    #[test]
+    fn a_term_s_sides_are_found_among_another_s() {
+        let ids = [1, 3, 4, 7];
+        for few in [&[][..], &[1], &[7], &[3, 4], &[1, 7], &ids] {
+            assert!(within(few, &ids), "{few:?}");
+        }
+        for few in [&[0][..], &[2], &[8], &[1, 2], &[4, 8], &[0, 1, 3, 4, 7]] {
+            assert!(!within(few, &ids), "{few:?}");
+        }
+        assert!(!within(&[1], &[]));
     }
 
     /// The same where no edge tells it: two slabs crossed by a third block, where each edge of the

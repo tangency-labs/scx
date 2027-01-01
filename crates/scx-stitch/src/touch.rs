@@ -56,7 +56,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_base::union_find;
+use scx_base::union_find::{self, Sets};
 use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Fin, FinOrderError, FitCause, PcurveWriteError,
@@ -569,31 +569,17 @@ fn link(draft: &mut Draft, links: &[[ShellId; 2]]) -> Result<bool, StitchError> 
     if links.is_empty() {
         return Ok(true);
     }
-    let mut up: BTreeMap<ShellId, ShellId> = BTreeMap::new();
-    let root = |up: &BTreeMap<ShellId, ShellId>, mut s: ShellId| {
-        while let Some(&p) = up.get(&s) {
-            if p == s {
-                break;
-            }
-            s = p;
-        }
-        s
-    };
+    let mut sets: Sets<ShellId> = Sets::default();
     for &[a, b] in links {
         let region = |s: ShellId| draft.shell(s).map(|v| v.record().region);
         if region(a) != region(b) || region(a).is_none() {
             return Ok(false);
         }
-        let (ra, rb) = (root(&up, a), root(&up, b));
-        if ra != rb {
-            let (lo, hi) = (ra.min(rb), ra.max(rb));
-            up.insert(hi, lo);
-            up.entry(lo).or_insert(lo);
-        }
+        sets.join(a, b);
     }
-    let gone: Vec<(ShellId, ShellId)> = up
+    let gone: Vec<(ShellId, ShellId)> = sets
         .keys()
-        .map(|&s| (s, root(&up, s)))
+        .map(|s| (s, sets.root(s)))
         .filter(|(s, r)| s != r)
         .collect();
     let faces: Vec<FaceId> = draft.faces().map(scx_brep::Face::id).collect();
@@ -604,7 +590,7 @@ fn link(draft: &mut Draft, links: &[[ShellId; 2]]) -> Result<bool, StitchError> 
             .record()
             .sides;
         if sides.iter().any(|s| gone.iter().any(|(g, _)| g == s)) {
-            let new = sides.map(|s| root(&up, s));
+            let new = sides.map(|s| sets.root(s));
             draft
                 .face_mut(f)
                 .ok_or(StitchError::Defect(StitchDefect::Draft))?

@@ -62,6 +62,7 @@ use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::{Operands, Side, recorded, surface_foot};
 use crate::given::Given;
 use crate::one_crossing::one_crossing;
+use crate::rim_touch::seam_of;
 
 /// One merged point: where the operands meet, as one place.
 #[derive(Debug, Clone, PartialEq)]
@@ -700,8 +701,8 @@ pub(crate) struct Merged {
 /// corner through the point within their coincidence, and the section of the two faces ends at
 /// that corner, so the point is no crossing of theirs, only a place along that stretch, as
 /// [`touch_of_vertex`] reads for two edges: a second point there would cut a sliver no body
-/// holds (12-12 sub-resolution ruling). A vertex held on `f`'s inside only is no corner of the
-/// section: the section crosses the rim at the crossing itself, wherever the vertex lies (a
+/// holds (12-12 sub-resolution ruling). A vertex held on `f`'s inside only, a seam of `f` among it, is no
+/// corner of the section: the section crosses the rim at the crossing itself, wherever the vertex lies (a
 /// screw a few zones off its hole: the hole's rim crosses the shank's wall `1.5e-5` from the
 /// rim's seam vertex, which lies within the wall's coincidence, and the crescent ends at the
 /// crossing). That reading, not the edge's angle to the face, separates the two (the
@@ -1282,7 +1283,11 @@ fn piece_touches_face(
             && match member(k, other).on {
                 // on the face's inside only: no corner of the section
                 On::Face { .. } => false,
-                On::Edge { edge, .. } => parts.edges.contains(&edge),
+                // nor on its seam: the section runs on through that (#3604)
+                On::Edge { edge, .. } => {
+                    parts.edges.contains(&edge)
+                        && (ops.of(other).edge(edge)).and_then(seam_of) != Some(f)
+                }
                 On::Vertex(u) => parts.vertices.contains(&u),
             }
     });

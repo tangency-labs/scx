@@ -31,11 +31,13 @@
 //! | an angle past 90° is read as the angle's tangent (DOC-5) | [`OffsetError::AngleOutOfRange`] for `|θ| >= 90°` |
 
 use core::cmp::Ordering;
+use core::convert::Infallible;
 use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt;
 use core::ops::{Add, Mul, Neg, Sub};
 use std::collections::BinaryHeap;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::Verdict;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
@@ -43,12 +45,16 @@ use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 
+use crate::boolean::RegionBooleanError;
 use crate::cert::Iv;
 use crate::error::{LoopId, SegmentRef};
+use crate::general::SMOOTH;
 use crate::pinch::position;
 use crate::region::{Loop, Region};
 use crate::segment::Segment;
 
+#[cfg(test)]
+mod joint_work;
 mod past;
 
 pub use past::{Above, PastError, PlanRef};
@@ -207,6 +213,9 @@ pub enum Joint {
 }
 
 /// The joint at a piece's end: how it moves and where it starts.
+///
+/// Its two pieces' carriers pass through it within the resolution only;
+/// [`JointPlan::through`] gives the ones it moves on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JointPlan {
     /// How it moves.
@@ -214,6 +223,22 @@ pub struct JointPlan {
     /// Its place at height 0: the profile's corner (a corner rule's inserted pieces start
     /// there too, with no length).
     pub at: Point2,
+}
+
+impl JointPlan {
+    /// The carriers the joint moves on, of its pieces' `between` (the one before it and the one
+    /// after): their own where those meet at the joint within `res`; else their circles about the
+    /// same centres, through the joint itself; and where the two touch there within `res`,
+    /// touching.
+    #[must_use]
+    pub fn through(&self, between: [&PlanPiece; 2], res: Resolution) -> [PieceCarrier; 2] {
+        let cars = between.map(|p| Carrier::of(p.carrier));
+        // a piece put in at a corner has no length there
+        let span = between.map(|p| p.base.as_ref().map_or(0.0, span));
+        through(cars, V::of(self.at), span, res.zone().mm())
+            .0
+            .map(Carrier::plan)
+    }
 }
 
 /// One moved piece of a ring, in the ring's order.
@@ -365,6 +390,48 @@ pub fn offset(region: &Region, draft: Draft, corner: Corner) -> Offset {
 /// [`Offset::section`] and [`Offset::joints_at`] refuse heights there
 /// ([`OffsetError::PastReach`]). A `reach` not more than 0 (or NaN) is read as 0.
 pub fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) -> Offset {
+    match build(region, draft, corner, reach, &mut || {
+        Ok::<(), Infallible>(())
+    }) {
+        Ok(o) => o,
+        Err(never) => match never {},
+    }
+}
+
+/// The offset of `region` as [`offset_within`], its joints paid for: two units each before it is
+/// read, since the walls it moves on are read here and once more where its seam is written
+/// ([`JointPlan::through`]). `stop` is asked
+/// first, joints or none, and before each. The search for the first event is not
+/// charged.
+///
+/// # Errors
+///
+/// [`PastError::Arrangement`] where the budget or the stop ends the work.
+pub fn offset_charged(
+    region: &Region,
+    draft: Draft,
+    corner: Corner,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Offset, PastError> {
+    let ask = || stop.check().map_err(|_| RegionBooleanError::Stopped);
+    ask().map_err(PastError::Arrangement)?;
+    build(region, draft, corner, reach, &mut || {
+        ask()?;
+        budget.charge(2).map_err(RegionBooleanError::Exhausted)
+    })
+    .map_err(PastError::Arrangement)
+}
+
+/// The offset, with `pay` asked before each joint.
+fn build<E>(
+    region: &Region,
+    draft: Draft,
+    corner: Corner,
+    reach: f64,
+    pay: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Offset, E> {
     let reach = if reach > 0.0 { reach } else { 0.0 };
     let tol = region.resolution().zone().mm();
     let outer = region.outer().segments().to_vec();
@@ -389,18 +456,18 @@ pub fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) 
         general: general_segment(region),
     };
     if o.general.is_some() {
-        return o;
+        return Ok(o);
     }
     let dir = o.slope.signum();
     for ring in moving_loops(region, o.slope) {
-        o.add_ring(&ring, region.pinches(), corner, dir);
+        o.add_ring(&ring, region.pinches(), corner, dir, pay)?;
     }
     o.outer = outer;
     o.holes = holes;
     if o.slope != 0.0 && o.first.is_none() {
         o.first = o.find_first(64.0 * f64::EPSILON * big.max(1.0));
     }
-    o
+    Ok(o)
 }
 
 /// The loops the draft moves, each segment with the one it is in the region. Where loops meet
@@ -540,21 +607,7 @@ impl Offset {
                     .map(|pc| PlanPiece {
                         source: pc.src,
                         base: pc.base,
-                        carrier: match pc.car {
-                            Carrier::Line { n, c } => PieceCarrier::Line {
-                                normal: Vec2::new(n.x, n.y),
-                                offset: c,
-                            },
-                            Carrier::Circle { c, r, s } => PieceCarrier::Circle {
-                                centre: c.pt(),
-                                radius: r,
-                                sense: if s > 0.0 {
-                                    Sense::Forward
-                                } else {
-                                    Sense::Reversed
-                                },
-                            },
-                        },
+                        carrier: pc.car.plan(),
                         end: pc.to.and_then(|v| self.verts.get(v)).map(|v| JointPlan {
                             kind: match v.kind {
                                 Vert::Smooth { .. } => Joint::Smooth,
@@ -629,15 +682,16 @@ impl Offset {
         }
     }
 
-    fn add_ring(
+    fn add_ring<E>(
         &mut self,
         segs: &[(Segment, SegmentRef)],
         pinches: &[Point2],
         corner: Corner,
         dir: f64,
-    ) {
+        pay: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<(), E> {
         let Some(&(_, SegmentRef { in_loop, .. })) = segs.first() else {
-            return;
+            return Ok(());
         };
         let first = self.pieces.len();
         if let [
@@ -668,10 +722,10 @@ impl Offset {
                 first,
                 len: 1,
             });
-            return;
+            return Ok(());
         }
-        let ang_tol = self.tol / self.scale;
         for ((a, src), (b, src_b)) in segs.iter().zip(segs.iter().cycle().skip(1)) {
+            pay()?;
             let left = self.pieces.len();
             self.pieces.push(Piece {
                 car: carrier(a),
@@ -684,15 +738,24 @@ impl Offset {
             let t_in = tangent_at(a, true);
             let t_out = tangent_at(b, false);
             let (n_in, n_out) = (t_in.perp(), t_out.perp());
+            let car_b = carrier(b);
+            let (cars, touch) = through(
+                [self.piece_car(left), car_b],
+                p,
+                [span(a), span(b)],
+                self.tol,
+            );
+            let smooth = self.runs_on([self.piece_car(left), car_b], t_in, t_out);
             let mut turn = t_in.cross(t_out);
             // A cusp (the tangent reverses) has no turn to read by the cross product: it turns
             // a half turn, to the left where the region between the pieces is the wedge of
-            // angle 0 (a horn, convex) and to the right where it is all but that wedge.
-            let cusp = t_in.dot(t_out) < 0.0 && turn.abs() <= ang_tol;
+            // angle 0 (a horn, convex) and to the right where it is all but that wedge. Carriers
+            // that touch within the resolution of the joint are one too, whatever sliver their
+            // rounding draws there.
+            let cusp = t_in.dot(t_out) < 0.0 && (touch || turn.abs() <= self.tol / self.scale);
             if cusp {
                 turn = cusp_turn(a, b);
             }
-            let smooth = t_in.dot(t_out) > 0.0 && turn.abs() <= ang_tol;
             let gap = turn * dir < 0.0;
             // Two loops' corners tip to tip, and the wedge between them more than a half turn:
             // no corner rule says how the two tips go on past each other. A loop that keeps to
@@ -710,18 +773,12 @@ impl Offset {
                 });
             }
             let next = |o: &Self| o.pieces.len();
-            let car_b = carrier(b);
             if smooth {
                 self.push_vert(left, next(self), p, Vert::Smooth { n: n_in });
             } else if !gap || corner == Corner::Extend || (corner == Corner::Tangent && cusp) {
                 // A cusp under `Tangent` has two parallel straight pieces, which never meet:
                 // its carriers are read as `Extend`'s, whose parting at once is the event.
-                let kind = meet_kind(
-                    &self.piece_car(left),
-                    &car_b,
-                    p,
-                    cusp.then_some((t_out, gap)),
-                );
+                let kind = meet_kind(cars, p, touch, cusp.then_some((t_out, gap)));
                 self.push_vert(left, next(self), p, kind);
             } else if corner == Corner::Round {
                 let ins = next(self);
@@ -800,6 +857,29 @@ impl Offset {
             first,
             len,
         });
+        Ok(())
+    }
+
+    /// Whether two pieces on `cars` whose tangents at their joint are `t` and `u` run on
+    /// smoothly. A line meets a line or a circle in a seam of closed form at any turn, and does
+    /// so above the one that parts their ends by the resolution over the loop's own size. Two
+    /// circles that turn little are all but one: their ends, each moved along its own normal, are
+    /// `moved |t - u|` apart after the draft asked for, however far that is, and within the
+    /// resolution they run on as one, as [`smooth_joint_moved`](crate::smooth_joint_moved) reads a
+    /// joint of any two curves. Under a draft without an end only one direction is smooth.
+    fn runs_on(&self, cars: [Carrier; 2], t: V, u: V) -> bool {
+        if t.dot(u) <= 0.0 {
+            return false;
+        }
+        if let [Carrier::Circle { .. }, Carrier::Circle { .. }] = cars {
+            let (moved, gap) = (self.reach * self.slope.abs(), t.sub(u).norm());
+            return if moved.is_finite() {
+                moved * gap <= self.tol
+            } else {
+                gap <= SMOOTH
+            };
+        }
+        t.cross(u).abs() <= self.tol / self.scale
     }
 
     fn piece_car(&self, k: usize) -> Carrier {
@@ -840,8 +920,9 @@ impl Offset {
                     (lp.ay + d * lp.by) / lp.w,
                 ))
             }
-            Vert::Meet { sgn } => {
-                let (a, b) = (self.piece_car(vx.left), self.piece_car(vx.right));
+            Vert::Meet {
+                sgn, cars: [a, b], ..
+            } => {
                 let (m, h2, u) = meet_parts(&a, &b, d)?;
                 Some(m.add(u.scale(sgn * h2.max(0.0).sqrt())))
             }
@@ -867,10 +948,30 @@ impl Offset {
         }
     }
 
-    /// The three carriers' common point as a moving line point, and the carrier it must
-    /// lie on.
-    fn concur<T: Num>(&self, p: [usize; 3]) -> Option<(Lp<T>, Carrier)> {
-        let cars = p.map(|k| self.piece_car(k));
+    /// The carriers a vertex moves on, its left piece's and its right one's: a meet's own
+    /// ([`through`]).
+    fn cars_at(&self, v: usize) -> Option<[Carrier; 2]> {
+        let vx = self.verts.get(v)?;
+        Some(match vx.kind {
+            Vert::Meet { cars, .. } => cars,
+            _ => [self.piece_car(vx.left), self.piece_car(vx.right)],
+        })
+    }
+
+    /// The carrier `on` names.
+    fn car_of(&self, on: On) -> Option<Carrier> {
+        Some(match on {
+            On::Piece(k) => self.piece_car(k),
+            On::Before(v) => self.cars_at(v)?[0],
+            On::After(v) => self.cars_at(v)?[1],
+        })
+    }
+
+    /// The common point of vertex `v`'s carriers and `on` as a moving line point, and the
+    /// carrier it must lie on.
+    fn concur<T: Num>(&self, v: usize, on: On) -> Option<(Lp<T>, Carrier)> {
+        let [a, b] = self.cars_at(v)?;
+        let cars = [a, b, self.car_of(on)?];
         let (lines, circles): (Vec<Carrier>, Vec<Carrier>) =
             cars.iter().partition(|c| matches!(c, Carrier::Line { .. }));
         match (lines.as_slice(), circles.as_slice()) {
@@ -893,9 +994,7 @@ impl Offset {
 
     fn eval<T: Num>(&self, poly: Poly, d: T) -> Option<T> {
         match poly {
-            Poly::On { vert, piece } => {
-                Some(on_carrier(&self.lin::<T>(vert)?, &self.piece_car(piece), d))
-            }
+            Poly::On { vert, on } => Some(on_carrier(&self.lin::<T>(vert)?, &self.car_of(on)?, d)),
             Poly::Equal { u, v, y } => {
                 let (p, q) = (self.lin::<T>(u)?, self.lin::<T>(v)?);
                 Some(if y {
@@ -904,13 +1003,13 @@ impl Offset {
                     (p.ax + d * p.bx) * q.w - (q.ax + d * q.bx) * p.w
                 })
             }
-            Poly::Concur { p } => {
-                let (lp, car) = self.concur::<T>(p)?;
+            Poly::Concur { vert, on } => {
+                let (lp, car) = self.concur::<T>(vert, on)?;
                 Some(on_carrier(&lp, &car, d))
             }
             Poly::Chord { vert } => {
-                let vx = self.verts.get(vert)?;
-                chord(&self.piece_car(vx.left), &self.piece_car(vx.right), d)
+                let [a, b] = self.cars_at(vert)?;
+                chord(&a, &b, d)
             }
             Poly::Touch { a, b, mode } => touch(&self.piece_car(a), &self.piece_car(b), mode, d),
             Poly::Radius { piece } => match self.piece_car(piece) {
@@ -921,10 +1020,10 @@ impl Offset {
     }
 
     fn degree(&self, poly: Poly) -> u8 {
-        let circ = |k: usize| matches!(self.piece_car(k), Carrier::Circle { .. });
+        let circ = |on: On| matches!(self.car_of(on), Some(Carrier::Circle { .. }));
         match poly {
-            Poly::On { piece, .. } => 1 + u8::from(circ(piece)),
-            Poly::Concur { p } => self.concur::<f64>(p).map_or(1, |(_, c)| {
+            Poly::On { on, .. } => 1 + u8::from(circ(on)),
+            Poly::Concur { vert, on } => self.concur::<f64>(vert, on).map_or(1, |(_, c)| {
                 1 + u8::from(matches!(c, Carrier::Circle { .. }))
             }),
             Poly::Chord { .. } => 2,
@@ -964,21 +1063,18 @@ impl Offset {
                 }
                 (Some(_), None) => Poly::On {
                     vert: u,
-                    piece: self.verts.get(v).map_or(k, |x| x.right),
+                    on: On::After(v),
                 },
                 (None, Some(_)) => Poly::On {
                     vert: v,
-                    piece: self.verts.get(u).map_or(k, |x| x.left),
+                    on: On::Before(u),
                 },
                 (None, None) => {
-                    let (Some(a), Some(b)) = (self.verts.get(u), self.verts.get(v)) else {
-                        continue;
-                    };
-                    let p = [a.left, k, b.right];
-                    if !self.concur_ok(p) {
+                    let on = On::After(v);
+                    if !self.concur_ok(u, on) {
                         continue;
                     }
-                    Poly::Concur { p }
+                    Poly::Concur { vert: u, on }
                 }
             };
             out.push((poly, What::Collapse { piece: k }));
@@ -1000,13 +1096,16 @@ impl Offset {
             return;
         }
         let poly = if self.lin::<f64>(v).is_some() {
-            Poly::On { vert: v, piece: k }
+            Poly::On {
+                vert: v,
+                on: On::Piece(k),
+            }
         } else {
-            let p = [vx.left, vx.right, k];
-            if !self.concur_ok(p) {
+            let on = On::Piece(k);
+            if !self.concur_ok(v, on) {
                 return;
             }
-            Poly::Concur { p }
+            Poly::Concur { vert: v, on }
         };
         out.push((poly, What::Split { vert: v, piece: k }));
     }
@@ -1036,12 +1135,11 @@ impl Offset {
     /// The box a vertex sweeps while `d` runs from 0 to `e`, or `None` when unbounded.
     fn vert_box(&self, v: usize, e: f64) -> Option<Bx> {
         let vx = self.verts.get(v)?;
-        if let Vert::Meet { .. } = vx.kind {
+        if let Vert::Meet { cars: [a, b], .. } = vx.kind {
             // The meet lies on its first circle, or (clamped past its parting) at the
             // chord's midpoint; both distances from the centre are at most the larger of
             // the radius and the midpoint's offset, which move linearly in `d`, so their
             // ends bound them.
-            let (a, b) = (self.piece_car(vx.left), self.piece_car(vx.right));
             let ((Carrier::Circle { c, r, s }, _) | (_, Carrier::Circle { c, r, s })) = (a, b)
             else {
                 return None;
@@ -1165,8 +1263,8 @@ impl Offset {
         }
     }
 
-    fn concur_ok(&self, p: [usize; 3]) -> bool {
-        self.concur::<f64>(p).is_some_and(|(lp, _)| {
+    fn concur_ok(&self, v: usize, on: On) -> bool {
+        self.concur::<f64>(v, on).is_some_and(|(lp, _)| {
             let size = (lp.ax.abs() + lp.ay.abs()).max(self.scale) / self.scale;
             lp.w.abs() > 1e-12 * size
         })
@@ -1285,13 +1383,13 @@ impl Offset {
     fn parts_at_once(&self, dir: f64) -> Option<Event> {
         let step = 1e-6 * self.scale * dir;
         self.verts.iter().enumerate().find_map(|(v, vx)| {
-            if !matches!(vx.kind, Vert::Meet { .. }) {
+            let Vert::Meet { touch, .. } = vx.kind else {
                 return None;
-            }
+            };
             let poly = Poly::Chord { vert: v };
             let at = self.eval::<Iv>(poly, Iv::exact(0.0))?;
             let past = self.eval::<Iv>(poly, Iv::exact(step))?;
-            let holds = at.0.lo <= 0.0 && at.0.hi >= 0.0;
+            let holds = touch || (at.0.lo <= 0.0 && at.0.hi >= 0.0);
             (holds && past.neg_sign() == Verdict::Yes)
                 .then(|| self.event_at(poly, What::Apart { vert: v }, 0.0))
                 .flatten()
@@ -1566,9 +1664,17 @@ struct Vertex {
 /// or on the branch of two carriers' meet that starts at the joint.
 #[derive(Debug, Clone, Copy)]
 enum Vert {
-    Smooth { n: V },
+    Smooth {
+        n: V,
+    },
     LineLine,
-    Meet { sgn: f64 },
+    Meet {
+        sgn: f64,
+        /// The two pieces' carriers as they pass through the joint ([`through`]).
+        cars: [Carrier; 2],
+        /// Whether they touch there.
+        touch: bool,
+    },
 }
 
 /// A moved segment's carrier: `n·x = c + d`, or the circle about `c` of radius `r - s·d`.
@@ -1576,6 +1682,44 @@ enum Vert {
 enum Carrier {
     Line { n: V, c: f64 },
     Circle { c: V, r: f64, s: f64 },
+}
+
+impl Carrier {
+    const fn of(car: PieceCarrier) -> Self {
+        match car {
+            PieceCarrier::Line { normal, offset } => Self::Line {
+                n: V::new(normal.x, normal.y),
+                c: offset,
+            },
+            PieceCarrier::Circle {
+                centre,
+                radius,
+                sense,
+            } => Self::Circle {
+                c: V::of(centre),
+                r: radius,
+                s: sigma(sense),
+            },
+        }
+    }
+
+    fn plan(self) -> PieceCarrier {
+        match self {
+            Self::Line { n, c } => PieceCarrier::Line {
+                normal: Vec2::new(n.x, n.y),
+                offset: c,
+            },
+            Self::Circle { c, r, s } => PieceCarrier::Circle {
+                centre: c.pt(),
+                radius: r,
+                sense: if s > 0.0 {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                },
+            },
+        }
+    }
 }
 
 /// The boxes of the vertices and of the pieces over one window; `None` is unbounded.
@@ -1703,11 +1847,11 @@ impl Bx {
 #[derive(Debug, Clone, Copy)]
 enum Poly {
     /// A vertex moving on a line lies on a carrier.
-    On { vert: usize, piece: usize },
+    On { vert: usize, on: On },
     /// Two vertices moving on lines coincide (one coordinate).
     Equal { u: usize, v: usize, y: bool },
-    /// Three carriers through one point.
-    Concur { p: [usize; 3] },
+    /// A meet's two carriers and a third through one point.
+    Concur { vert: usize, on: On },
     /// A corner's meet has a zero half-chord.
     Chord { vert: usize },
     /// A line and a circle touch (`mode` 0, 1: either side), or two circles (0: outside,
@@ -1715,6 +1859,14 @@ enum Poly {
     Touch { a: usize, b: usize, mode: u8 },
     /// A radius is 0.
     Radius { piece: usize },
+}
+
+/// Which carrier: a piece's own, or the one a vertex moves on, of the piece before it or after.
+#[derive(Debug, Clone, Copy)]
+enum On {
+    Piece(usize),
+    Before(usize),
+    After(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1973,8 +2125,9 @@ fn meet_parts(a: &Carrier, b: &Carrier, d: f64) -> Option<(V, f64, V)> {
 /// into it, along `t`; where they part (a gap the carriers extend across) it moves back,
 /// along `-t`. The meet moves by `sqrt(h2)` along `±u`, so the branch is the sign of `u`
 /// on that direction.
-fn meet_kind(a: &Carrier, b: &Carrier, p: V, cusp: Option<(V, bool)>) -> Vert {
-    match meet_parts(a, b, 0.0) {
+fn meet_kind(cars: [Carrier; 2], p: V, touch: bool, cusp: Option<(V, bool)>) -> Vert {
+    let [a, b] = cars;
+    match meet_parts(&a, &b, 0.0) {
         Some((m, _, u)) => {
             let lean = match cusp {
                 Some((t, gap)) => u.dot(if gap { t.scale(-1.0) } else { t }),
@@ -1982,10 +2135,93 @@ fn meet_kind(a: &Carrier, b: &Carrier, p: V, cusp: Option<(V, bool)>) -> Vert {
             };
             Vert::Meet {
                 sgn: if lean < 0.0 { -1.0 } else { 1.0 },
+                cars,
+                touch,
             }
         }
         None => Vert::LineLine,
     }
+}
+
+/// `cars`, the carriers of the pieces before and after the joint `p`, as they pass through it,
+/// and whether they touch there.
+///
+/// An arc's ends lie on its circle within the resolution only, and its carrier's radius is the
+/// mean of theirs, so the carriers of two pieces need not meet at the joint they share. Where
+/// they cross well they do within the resolution, and the joint moves on them. Where they all but
+/// touch they miss each other by a rounding, or cross far to either side of it (`sqrt(2 r e)` for
+/// `e` across), as circles about all but one centre do: the joint then moves on circles through
+/// its own corner. Where the pieces run opposite ways there and the carriers' nearest point to a
+/// touch is within the resolution of the joint, they touch: the circle's radius is the line's
+/// distance, and two circles share what is between them. So they do where both pieces, `span`
+/// long from end to end, run from the joint towards that point and past it: they would cross
+/// again as far on the other side, with a sliver between that the resolution has no room for.
+fn through(cars: [Carrier; 2], p: V, span: [f64; 2], tol: f64) -> ([Carrier; 2], bool) {
+    let own = cars.map(|car| match car {
+        Carrier::Circle { c, s, .. } => Carrier::Circle {
+            c,
+            r: p.sub(c).norm(),
+            s,
+        },
+        Carrier::Line { .. } => car,
+    });
+    let [a, b] = own;
+    let heading = |car: Carrier| match car {
+        Carrier::Line { n, .. } => n.perp().scale(-1.0),
+        Carrier::Circle { c, s, .. } => p.sub(c).perp().scale(s),
+    };
+    let on = heading(b);
+    // the carriers as they are, where they meet at the joint
+    let given = meet_parts(&cars[0], &cars[1], 0.0).is_some_and(|(m, h2, u)| {
+        let to = p.sub(m);
+        let side = if to.dot(u) < 0.0 { -1.0 } else { 1.0 };
+        h2 >= 0.0 && to.sub(u.scale(side * h2.sqrt())).norm() <= tol
+    });
+    let crossing = (if given { cars } else { own }, false);
+    let Some((m, h2, _)) = meet_parts(&a, &b, 0.0).filter(|_| heading(a).dot(on) < 0.0) else {
+        return crossing;
+    };
+    let half = h2.max(0.0).sqrt();
+    let again = on.dot(m.sub(p)) > 0.0 && span[0].min(span[1]) > 2.0 * half;
+    // how far apart the two are between their crossings, at most: each arc's own height over
+    // the chord there
+    let sliver: f64 = own
+        .iter()
+        .map(|car| match car {
+            Carrier::Circle { r, .. } if *r > 0.0 => h2.max(0.0) / r,
+            _ => 0.0,
+        })
+        .sum();
+    if !(half <= tol || (again && sliver <= tol)) {
+        return crossing;
+    }
+    let set = |car: Carrier, r: f64| match car {
+        Carrier::Circle { c, s, .. } => Carrier::Circle { c, r, s },
+        Carrier::Line { .. } => car,
+    };
+    let to = match own {
+        [Carrier::Line { n, c }, Carrier::Circle { c: cc, .. }]
+        | [Carrier::Circle { c: cc, .. }, Carrier::Line { n, c }] => {
+            let r = (n.dot(cc) - c).abs();
+            [set(a, r), set(b, r)]
+        }
+        [
+            Carrier::Circle { c: c1, r: r1, .. },
+            Carrier::Circle { c: c2, r: r2, .. },
+        ] => {
+            let len = c2.sub(c1).norm();
+            // side by side, or one inside the other
+            let (beside, inside) = (len - (r1 + r2), len - (r1 - r2).abs());
+            if beside.abs() <= inside.abs() {
+                [set(a, r1 + 0.5 * beside), set(b, r2 + 0.5 * beside)]
+            } else {
+                let out = 0.5 * inside * if r1 > r2 { 1.0 } else { -1.0 };
+                [set(a, r1 + out), set(b, r2 - out)]
+            }
+        }
+        lines => lines,
+    };
+    (to, true)
 }
 
 /// The turn at a cusp where `a` ends and `b` starts, +1 or -1 (0 where the pieces agree to
@@ -2012,7 +2248,15 @@ fn cusp_turn(a: &Segment, b: &Segment) -> f64 {
     }
 }
 
-fn sigma(s: Sense) -> f64 {
+/// How far apart a segment's ends are, a whole circle's its diameter.
+fn span(s: &Segment) -> f64 {
+    match *s {
+        Segment::Circle { radius, .. } => 2.0 * radius,
+        _ => V::of(s.end()).sub(V::of(s.start())).norm(),
+    }
+}
+
+const fn sigma(s: Sense) -> f64 {
     match s {
         Sense::Forward => 1.0,
         Sense::Reversed => -1.0,

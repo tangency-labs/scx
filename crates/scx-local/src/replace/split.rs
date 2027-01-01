@@ -1060,7 +1060,7 @@ impl Work<'_, '_> {
     }
 
     /// The unit normal of face `f` as given, out of the solid, at the foot of `x`.
-    fn outward(&mut self, f: FaceId, x: Point3) -> Result<Option<Vec3>, LocalError> {
+    pub(super) fn outward(&mut self, f: FaceId, x: Point3) -> Result<Option<Vec3>, LocalError> {
         let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
         let Some(behind) = self.solid_behind(f) else {
             return Ok(None);

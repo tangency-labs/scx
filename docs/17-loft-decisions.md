@@ -14,6 +14,7 @@ circles about one axis with those radii at those heights.
 | Date | Question | Answer | What stands in the code |
 |---|---|---|---|
 | 2026-12-31 | How is a free loft through three or more curved sections spaced, and how do its ends leave? | As in solidcore, both, for a new loft. A saved one keeps the way it was made. | [`LoftRules::curve_spacing`, `LoftRules::cubic_ends`](#spacing-and-ends) |
+| 2026-12-31 | Does it change a loft how a section is drawn: where a circle is cut, or whether a side is one line or two? | No, in a new loft: it is made through the curves drawn whole. Where a whole circle starts can still count, [off one axis](#spacing-and-ends). A saved one keeps the way it was made. | [`LoftRules::whole_curves`](#sections-drawn-in-parts) |
 | 2026-12-28 | One rail beside sections that lean to each other: where does the middle run? | It bends along with the sections, in every loft, with no option. | [One rail in a bend](#one-rail-in-a-bend) |
 | 2026-12-24 | Is a typed angle held all along the edge? | Yes in a new loft. A saved one keeps its shape. | [`LeaveRule`](#a-typed-angle) |
 | 2026-12-22 | Corners that get very narrow swell far out. Which shape is the default? | The one that keeps the typed angle. Limited is an option. | [`Swell`](#corners-that-swell) |
@@ -62,7 +63,7 @@ In the third case both are sound. That is why this is a choice and not only a re
 - Some sound waists get narrower, as in the last two rows of circles.
 - A wide thin flange right under an end is refused, as before.
 
-**In the code.** `LoftRules::for_new_loft()` asks for both, `LoftRules::as_saved()` for neither. There is no
+**In the code.** `LoftRules::for_new_loft()` asks for both, and for `whole_curves` ([below](#sections-drawn-in-parts)), `LoftRules::as_saved()` for none of them. There is no
 default, so that nobody gets one of them by leaving something out. Each can be asked for by itself, for a
 loft made by solidcore for example. Two spacings together are refused by every operation that takes rules,
 before it looks at the sections.
@@ -85,11 +86,12 @@ An open surface loft of degree 2 keeps the degree it is asked for.
   included. An edit of a weight too small to see can therefore change the wall.
 
 **Two whole circles.** The rules say nothing about a loft through two sections, but they do change how the wall
-alone between two whole circles (`loft_uncapped`) is written. It is a cone with either of the two new rules and with no rule at all, and
+alone between two whole circles (`loft_uncapped`) is written. It is a cone with either of the two new rules or `whole_curves` and with no rule at all, and
 a spline when only an older rule such as `steady_halves` is stored, because those lofts were written so. The
 shape is the same.
 
-**Circles off one axis** still give another wall when they start elsewhere or are cut into another number of arcs.
+**Circles off one axis** give another wall when they start elsewhere, and by these two rules alone also when they
+are cut into another number of arcs.
 The spacing is a mean over points round the sections, the joint before the start counts twice in it, and the points
 go by the arcs. That is solidcore's rule, kept with the rest of its spacing. On one axis every point gives the same,
 so it makes no difference there. Circles 20, 10, 20 at 0, 5, 40, the middle one moved by (8, 3), each in quarters:
@@ -102,12 +104,44 @@ so it makes no difference there. Circles 20, 10, 20 at 0, 5, 40, the middle one 
 | 270 degrees | 18,889.560 | 17,905.767 |
 
 All begun at 0 degrees, by the curves: whole 17,341.842, halves 17,905.767, thirds 17,820.830, quarters 17,818.196,
-sixths 17,698.569. Solidcore gives the same volume in every one of these cases.
+sixths 17,698.569. Solidcore gives the same volume in every one of these cases. With `whole_curves` all of them give
+the 17,341.842 of the whole circle. Where a whole circle starts still counts: begun at 90, 180 and 270 degrees it gives
+17,649.414, 17,905.767 and 17,818.196. That is open.
 
-**Not settled by it.** Where a wall would leave the space between the end planes, scx compares it with the
-wall at the planes' heights, by the control points of both. That comparison still goes by where a circle
-starts. Circles 20, 40, 41 at 0, 1, 2 have one spacing, and yet a volume of 8,805.675 when they start on the
-x axis and 8,743.184 when they start at 45 degrees. Solidcore gives the same two. Issue 1497 is about this.
+## Sections drawn in parts
+
+**The question.** A side drawn as two lines, an arc cut by a smooth vertex or a circle drawn as four arcs is the
+same curve as the whole one. Should it give the same loft? On 2026-12-21 the answer was to keep solidcore's, where
+it doesn't, until there was a design of its own for it. Issue 1497 and pull request 2920 are that design.
+
+**2026-12-31, in force.** Yes. In a new loft neighbouring lines of one line, and arcs of one circle or one ellipse,
+are put together before the sections are matched, and the body is the one through the sections drawn whole, with the
+spacing and the ends above. Every part keeps a face of its own, but where the wall has no area and so no face.
+Each is a plane or a piece of the skin by its own corners and edges: of a wall twisted by a hair a short part can be a
+plane where the rest is not.
+A saved loft keeps the way it was made.
+
+This leaves solidcore on purpose in three cases:
+
+| Case | Solidcore | A new loft |
+|---|---|---|
+| circles 20, 40, 41 at 0, 1, 2, begun on the x axis, or at 45 degrees | 8,805.675, or 8,743.184 | 8,805.675 |
+| circles 20, 10, 20 off one axis, as above, whole, or in quarters | 17,341.842, or 17,818.196 | 17,341.842 |
+| a square of sides bowed in by 2 to a circle, the sides whole, or cut in the middle | 3,539.690, or 3,548.631 | 3,539.690 |
+
+In the first case scx compares the wall with the one at the planes' heights where it would leave the space between
+the end planes. It did so by the control points, which turn with the place a circle starts at. With `whole_curves` it
+measures the curves.
+
+**Known when it was decided**, and no reason to ask again by itself: where the whole section gives a poor loft, the
+cut one now gives it too. Squares 40, 12 and 36 wide at 0, 2 and 40 have 11,776.794 and are 0.21 wide at the
+narrowest place. With each side cut at 0.4 of its length they had 16,017.367 and were 12 wide. Of 1,835 trial lofts
+cut so, 35 got over a tenth narrower, 67 over a tenth wider, and 2 are refused as the whole ones are.
+
+**Not put together:** parts of a spline, all the arcs round an ellipse in a section of segments, and open sections of
+segments. In sections given curve by curve, arcs cut at other shares in one section than in the next stay apart,
+because the caller pairs them. `loft_piecewise` never puts parts together. What should run to a point inside a side is held
+there by a connector.
 
 ## One rail in a bend
 
@@ -124,6 +158,12 @@ at some places along each edge and drifted in between. With the square's sides b
 5,105.4 with the drift and 5,158.6 with the angle held. A new loft holds it at every point
 (`LeaveRule::AlongEnd`), even where a very narrow corner then makes the loft fail. A saved one asks for
 `LeaveRule::ControlPoints` and keeps its shape.
+
+solidcore has turned the control points in another way since its 0.72.0 where an end holds arcs or other
+curves with unequal weights. A 26 by 26 square with its sides bowed in by 3, lofted to a circle of 8 at a
+height of 17, at 12 and 25 degrees, is 7,276.2 by that way and 7,086.2 by the older one. A loft whose saved
+walls solidcore 0.72.0 or later made asks for `LeaveRule::ControlNormals` and keeps its shape too. It isn't
+for new lofts: between its control points the angle still drifts.
 
 ## Corners that swell
 

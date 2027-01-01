@@ -419,7 +419,11 @@ fn ridges(
                 } else {
                     (fits - crate::plan::FIT_MARGIN * accuracy).max(0.0)
                 };
-                let site = crate::FitSite { face, at: None };
+                let site = crate::FitSite {
+                    face,
+                    at: None,
+                    from: None,
+                };
                 lost = Some((part, InsertError::too_large_at(edge, named, Some(site))));
             }
             out.push((i, j, face));

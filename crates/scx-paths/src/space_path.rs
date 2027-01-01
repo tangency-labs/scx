@@ -33,6 +33,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3, sqrt};
 use scx_planar::Segment;
 use scx_profile::{Bezier, Seg2};
+use scx_surface::frames::radial_from_axis;
 
 /// The highest degree of a [`SpaceBezier`] (the record's).
 pub const MAX_BEZIER_DEGREE: usize = 9;
@@ -670,20 +671,43 @@ fn turn_chords(r: f64, angle: f64, tol: f64) -> usize {
     ((angle.abs() / chord_turn(r, tol)).ceil() as usize).clamp(1, MAX_TURN_CHORDS)
 }
 
-/// A helix's point turned `phi` from its start `a` about the unit `k` through `centre` and
-/// risen `rise * phi` along it, and its radial vector there (from the axis, square to it).
-/// The start's radial vector is turned and added to the start's own foot on the axis (as
-/// `scx_make::Piece`'s frames place it), so a `centre` far along an axis that is a coordinate
-/// axis costs no digits. On a tilted axis the start's radial projection still subtracts the
-/// centre's size (as `Piece`'s does): a centre 1e12 out moves a point by about 2e-4.
-fn helix_point(a: Point3, centre: Point3, k: Vec3, rise: f64, phi: f64) -> (Point3, Vec3) {
-    let d = a - centre;
-    let r0 = d - k * k.dot(d);
-    let foot = a - r0;
-    let (s, c) = fmath::sin_cos(phi);
-    // r0 is square to k: Rodrigues' turn without its axial term
-    let r = r0 * c + k.cross(r0) * s;
-    (foot + r + k * (rise * phi), r)
+/// A helix as it is evaluated: its start's radial vector (from the axis, square to it) and foot on
+/// the axis.
+///
+/// Both are read from the axis as it is given ([`radial_from_axis`]), so the point it is given by
+/// may lie anywhere on it: a point 1e12 out costs no digits.
+struct Winding {
+    k: Vec3,
+    foot: Point3,
+    r0: Vec3,
+    rise: f64,
+}
+
+impl Winding {
+    /// The helix from `a` about `axis` through `centre`, rising `rise` a radian; `None` where the
+    /// axis has no direction.
+    fn of(a: Point3, centre: Point3, axis: Vec3, rise: f64) -> Option<Self> {
+        let k = axis.normalized()?.as_vec();
+        let r0 = radial_from_axis(centre, axis, a);
+        Some(Self {
+            k,
+            foot: a - r0,
+            r0,
+            rise,
+        })
+    }
+
+    /// The radial vector turned `phi` from the start.
+    fn radial(&self, phi: f64) -> Vec3 {
+        let (s, c) = fmath::sin_cos(phi);
+        // r0 is square to k: Rodrigues' turn without its axial term
+        self.r0 * c + self.k.cross(self.r0) * s
+    }
+
+    /// The point turned `phi` from the start and risen `rise * phi`.
+    fn point(&self, phi: f64) -> Point3 {
+        self.foot + self.radial(phi) + self.k * (self.rise * phi)
+    }
 }
 
 /// The way a turn of `angle` runs round its axis, 1 or -1; `None` for a turn of 0, which runs
@@ -756,9 +780,7 @@ impl PathSeg {
                 axis,
                 angle,
                 rise,
-            } => axis
-                .normalized()
-                .map_or(a, |k| helix_point(a, centre, k.as_vec(), rise, angle).0),
+            } => Winding::of(a, centre, axis, rise).map_or(a, |w| w.point(angle)),
             Self::Bezier(b) => b.end(),
         }
     }
@@ -794,12 +816,10 @@ impl PathSeg {
                 angle,
                 rise,
             } => {
-                let k = axis.normalized()?.as_vec();
-                let (_, r0) = helix_point(a, centre, k, rise, 0.0);
-                let (_, r1) = helix_point(a, centre, k, rise, angle);
+                let w = Winding::of(a, centre, axis, rise)?;
                 Some((
-                    helix_tangent(k, r0, rise, angle)?,
-                    helix_tangent(k, r1, rise, angle)?,
+                    helix_tangent(w.k, w.r0, rise, angle)?,
+                    helix_tangent(w.k, w.radial(angle), rise, angle)?,
                 ))
             }
             Self::Bezier(b) => Some((
@@ -833,9 +853,9 @@ impl PathSeg {
                 angle,
                 rise,
             } => {
-                let k = axis.normalized()?.as_vec();
+                let w = Winding::of(a, centre, axis, rise)?;
                 let to = |phi: f64| {
-                    let (_, r) = helix_point(a, centre, k, rise, phi);
+                    let r = w.radial(phi);
                     r * (-1.0 / (r.dot(r) + rise * rise))
                 };
                 let k = (to(0.0), to(angle));
@@ -866,10 +886,13 @@ impl PathSeg {
                 angle,
                 rise,
             } => {
-                let k = axis.normalized()?.as_vec();
-                let (_, r) = helix_point(a, centre, k, rise, angle * f.clamp(0.0, 1.0));
+                let w = Winding::of(a, centre, axis, rise)?;
+                let r = w.radial(angle * f.clamp(0.0, 1.0));
                 let k = r * (-1.0 / (r.dot(r) + rise * rise));
-                Bend::of_radius(k, r.length(), centre.to_vec().length())
+                // read from the foot: of the centre's own distance only the square of a rounding
+                // is left ([`radial_from_axis`])
+                let world = w.foot.to_vec().length() + f64::EPSILON * (a - centre).length();
+                Bend::of_radius(k, r.length(), world)
             }
         }
     }
@@ -900,9 +923,8 @@ impl PathSeg {
                 angle,
                 rise,
             } => {
-                let k = axis.normalized()?.as_vec();
-                let (_, r) = helix_point(a, centre, k, rise, 0.0);
-                angle.abs() * fmath::hypot(r.length(), rise)
+                let w = Winding::of(a, centre, axis, rise)?;
+                angle.abs() * fmath::hypot(w.r0.length(), rise)
             }
             Self::Bezier(b) => b.length()?,
         };
@@ -939,9 +961,12 @@ impl PathSeg {
                 angle,
                 rise,
             } => {
-                let k = axis.normalized()?.as_vec();
-                let (p, r) = helix_point(a, centre, k, rise, angle * f);
-                Some((p, helix_tangent(k, r, rise, angle)?))
+                let w = Winding::of(a, centre, axis, rise)?;
+                let phi = angle * f;
+                Some((
+                    w.point(phi),
+                    helix_tangent(w.k, w.radial(phi), rise, angle)?,
+                ))
             }
             Self::Bezier(b) => b.along(f),
         }
@@ -1082,13 +1107,13 @@ impl PathSeg {
                 angle,
                 rise,
             } => {
-                let Some(k) = axis.normalized().map(UnitVec3::as_vec) else {
+                let Some(w) = Winding::of(a, centre, axis, rise) else {
                     return vec![self.end()];
                 };
-                let r = helix_point(a, centre, k, rise, 0.0).1.length().max(1e-12);
+                let r = w.r0.length().max(1e-12);
                 let n = turn_chords(r, angle, tol);
                 (1..=n)
-                    .map(|i| helix_point(a, centre, k, rise, angle * i as f64 / n as f64).0)
+                    .map(|i| w.point(angle * i as f64 / n as f64))
                     .collect()
             }
             Self::Bezier(b) => b.polyline(tol),
@@ -1122,11 +1147,10 @@ impl PathSeg {
                 ..
             } => (a, centre, axis, angle, true),
         };
-        let Some(k) = axis.normalized().map(UnitVec3::as_vec) else {
+        if axis.normalized().is_none() {
             return true;
-        };
-        let d = a - centre;
-        let r = (d - k * k.dot(d)).length();
+        }
+        let r = radial_from_axis(centre, axis, a).length();
         // the radius the chords are counted on, as `points_after_start` counts them
         let counted = if helix {
             r.max(1e-12)
@@ -1387,6 +1411,29 @@ pub mod catmull_rom {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How far a helix's bend may be off does not grow with the distance of its axis point.
+    #[test]
+    fn a_far_axis_point_leaves_the_bends_error() {
+        let axis = Vec3::new(1.0, 2.0, 3.0);
+        let bend = |along: f64| {
+            let seg = PathSeg::Helix {
+                a: Point3::new(5.0, 0.0, 0.1),
+                centre: Point3::ORIGIN + axis * along,
+                axis,
+                angle: 1.0,
+                rise: 1.0,
+            };
+            seg.bends().unwrap()[1]
+        };
+        let near = bend(0.0);
+        for along in [1e6, -1e12] {
+            let far = bend(along);
+            assert!((far.k - near.k).length() <= near.off, "{far:?} {near:?}");
+            assert!(far.off <= 1.1 * near.off, "{far:?} {near:?}");
+            assert!(far.along_off <= 1.1 * near.along_off, "{far:?} {near:?}");
+        }
+    }
 
     /// The inversion as it was before PF4917: sixty halvings of the table's piece.
     fn by_halving(b: &SpaceBezier, f: f64) -> f64 {

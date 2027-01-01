@@ -2510,6 +2510,44 @@ fn all_turn_first(
     Ok(Some(by_ball))
 }
 
+/// Row `PF12587`: whether the smooth crossing `l` of a rail of `run`, at `v` where the chain ends (no
+/// other run's edge meets `v`), ends the rail there: both supports run on into faces that go on tangent and bend away
+/// from the ball ([`crate::free_cap::FallsAway`]), the crossing is onto one of them, and the End is
+/// the cap on the two side lines, so nothing rolls on. A chamfer by the rule before D166, or asked to run on, has no such cap.
+/// Between planes and between their nets alike.
+fn ends_on_side_lines(
+    body: &Brep,
+    runs: &[Run],
+    run: &Run,
+    (l, v): (&Leave, VertexId),
+    (bend_of, stops_at): (&BTreeMap<EdgeId, Bend>, &dyn Fn(EdgeId, VertexId) -> bool),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let e = run.at_vertex(body, v);
+    let Some(&bend) = bend_of.get(&e) else {
+        return Ok(false);
+    };
+    let runs_on = run.blend().section() == Section::Chord && !stops_at(e, v);
+    if runs_on || !face_holds(body, l.onto(), v) || run.faces().contains(&l.onto()) {
+        return Ok(false);
+    }
+    for other in runs {
+        stop.check().map_err(|_| PlanError::Stopped)?;
+        budget.charge(1).map_err(PlanError::Exhausted)?;
+        if !other.covers(e) && stretch_ends(body, other.pieces())?.contains(&v) {
+            return Ok(false);
+        }
+    }
+    let sized = |wedge| crate::free_cap::set_back(run.blend(), wedge);
+    let at = crate::free_cap::FallsAway::at(body, (v, e, bend), run.faces(), sized, budget, stop)
+        .map_err(|halt| match halt {
+        Halt::Exhausted(x) => PlanError::Exhausted(x),
+        Halt::Stopped => PlanError::Stopped,
+    })?;
+    Ok(at.is_some())
+}
+
 /// Row `PF5638`: whether the smooth crossing `l` of a rail of `run`, past the End's plane at
 /// `v` where the chain ends (no other run's edge meets `v`), is cut by the end faces there:
 /// no edge continues the round's edge at `v` along a crease ([`unasked_run_on`]: only smooth
@@ -3668,6 +3706,9 @@ pub(crate) struct Earlier<'a> {
     /// The hole's rim and the straight edge beside it asked together (issue 3356): no pass of others
     /// has them.
     pub(crate) beside: Option<RimBesideEdge>,
+    /// Whether the blend is of some of the picks, made for another to be compared with
+    /// ([`crate::past_opening::standing`], row `PF13296`): it isn't compared itself.
+    pub(crate) compared: bool,
 }
 
 /// Equal chamfers of two whole rims that overlap and may be cut all the same (#649), decided before
@@ -3716,6 +3757,7 @@ impl<'a> Earlier<'a> {
             cut: CutEdges::none(),
             rims: None,
             beside: None,
+            compared: false,
         }
     }
 
@@ -3960,6 +4002,7 @@ impl Plan {
             cut: &self.rest.cut,
             rims: self.rest.rims,
             beside: self.rest.beside,
+            compared: false,
         }
     }
 
@@ -5917,6 +5960,15 @@ fn plan_body(
                                             || (earlier.stops
                                                 && rims.rolls_to_end(run.at_vertex(body, v), v)
                                                 && on_the_cap(body, run, v, l))
+                                            || ends_on_side_lines(
+                                                body,
+                                                t.runs(),
+                                                run,
+                                                (l, v),
+                                                (&bend_of, &stops_at),
+                                                budget,
+                                                stop,
+                                            )?
                                             || cut_by_end_faces(
                                                 body,
                                                 t.runs(),

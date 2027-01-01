@@ -1796,7 +1796,9 @@ fn knots_of(breaks: &[f64], p: usize, joints: &[f64], kinks: &[f64]) -> Vec<f64>
 }
 
 /// The Greville points of a clamped knot vector, `(t[i + 1] + ... + t[i + p]) / p`, the ends
-/// set to the domain's exactly; `None` unless they increase strictly.
+/// set to the domain's exactly, and so a knot taken `p` times: the mean of equal knots may be a
+/// rounding off them, and the fit asks for its knot by value ([`interpolate_level`]; row
+/// PF12559). `None` unless they increase strictly.
 fn greville(k: &KnotVector) -> Option<Vec<f64>> {
     let p = k.degree();
     let t = k.knots();
@@ -1809,7 +1811,11 @@ fn greville(k: &KnotVector) -> Option<Vec<f64>> {
         } else if i + 1 == n {
             hi
         } else {
-            t.get(i + 1..=i + p)?.iter().sum::<f64>() / p as f64
+            let own = t.get(i + 1..=i + p)?;
+            match (own.first(), own.last()) {
+                (Some(first), Some(last)) if first == last => *first,
+                _ => own.iter().sum::<f64>() / p as f64,
+            }
         };
         if out.last().is_some_and(|&l| l >= g) {
             return None;

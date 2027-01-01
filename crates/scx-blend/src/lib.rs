@@ -246,6 +246,7 @@ pub mod rolling_corner;
 mod rollover;
 mod room;
 mod round_into_wall;
+mod round_room;
 mod run_on;
 mod runout;
 mod saddle_mitre;

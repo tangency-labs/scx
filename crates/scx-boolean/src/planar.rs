@@ -548,6 +548,12 @@ fn overlay(
         stop,
     )
     .map_err(of_region)?;
+    // No face holds a loop that meets another, or itself, at one vertex.
+    if pieces.iter().any(|p| !p.region.pinches().is_empty()) {
+        return Err(BooleanError::Unsupported(
+            BooleanUnsupported::PlanarUndecided,
+        ));
+    }
     Ok(pieces
         .into_iter()
         .map(|p| {

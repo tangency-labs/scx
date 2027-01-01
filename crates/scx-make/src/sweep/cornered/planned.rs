@@ -1,14 +1,22 @@
 // Written for solidcorex. Apache-2.0.
-//! The runs of a cornered sweep planned, before any is built: each run's pieces and its two ends,
-//! the corners it is cut at there and how far its leads go on past them.
+//! The runs of a cornered sweep planned, before any is built: where a closed path with one corner is
+//! opened, each run's pieces and its two ends, the corners it is cut at there and how far its leads
+//! go on past them.
 
+use std::collections::BTreeMap;
+
+use scx_num::budget::Stop as Halt;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
-use super::{Cornered, Cuts, Mitre, Run, Section, arc_of, in_plane, meets, runs};
+use super::{
+    Cornered, Cuts, Located, Mitre, Run, Section, arc_of, carried, crossings, in_plane, locus,
+    meets, one_piece, runs,
+};
 use crate::error::{Defect, MakeError};
-use crate::frames::{Path, Piece};
+use crate::frames::{Path, Piece, Rotation};
 use crate::sweep::walls::Profile;
+use crate::sweep::walls::crossing::{self, Asks};
 use crate::sweep::within::{led, part as part_of};
 use crate::sweep::{bent, gap};
 
@@ -25,12 +33,13 @@ pub(super) struct Planned {
     pub(super) parted: bool,
 }
 
-/// Where a run starts or ends: at a corner of the path, or at an open path's own start or end.
+/// Where a run starts or ends: at a corner of the path, at an open path's own start or end, or where
+/// a closed path is opened ([`Cuts::opened`]).
 pub(super) struct RunEnd {
     /// Whether the run arrives here, and does not start here.
     pub(super) exit: bool,
-    /// The corner it is cut at here: none at the path's own end, nor where a chain's section
-    /// lies in the mitre plane.
+    /// The corner it is cut at here: none at the path's own end, nor where a closed path is
+    /// opened, nor where a chain's section lies in the mitre plane.
     pub(super) cut: Option<Mitre>,
     /// The section here, its origin and its axes, and the path's tangent.
     pub(super) at: (Point3, Vec3, Vec3),
@@ -135,7 +144,186 @@ impl Planned {
     }
 }
 
+/// Whether `a` comes before `b`, by the first coordinate they differ in by more than `zone`. That is an
+/// order of the points only where no coordinate of two of them is tied within `zone` without being the
+/// same: with such ties, even on points farther apart than `zone`, `a` can come before `b`, `b` before
+/// `c` and `c` before `a`, and which of them is first hangs on the order they are asked in.
+fn comes_first(a: Point3, b: Point3, zone: f64) -> bool {
+    let by = [b.x - a.x, b.y - a.y, b.z - a.z];
+    by.into_iter()
+        .find(|d| d.abs() > zone)
+        .is_some_and(|d| d > 0.0)
+}
+
+/// Where a point carried along `piece` to `p` at its end was at the piece's start.
+fn carried_back(piece: &Piece, p: Point3) -> Point3 {
+    match *piece {
+        Piece::Line { from, to } => p + (from - to),
+        Piece::Arc {
+            centre,
+            axis,
+            angle,
+            ..
+        } => centre + Rotation::about(axis, -angle).apply(p - centre),
+        // (a path with one is not cut at its corners)
+        Piece::Helix { .. } => p,
+    }
+}
+
 impl Cornered<'_> {
+    /// The joint, by the piece after it, where the closed path is opened besides at the one corner
+    /// `cuts` cuts it at, that corner next to an arc ([`Cuts::opened`]). Swept in one run the path
+    /// would have both its leads at that corner, one through the other: no operand of the cut.
+    ///
+    /// It is a smooth joint, not one inside a line or an arc drawn in two, that neither side's cut at
+    /// the corner reaches, so the two runs are cut as the one would be: of those the one farthest from
+    /// where the two cuts end, along the path. That is read from the corner, not from the path's start
+    /// or its way, and of two as far the first by its place is taken ([`comes_first`], with its limit).
+    ///
+    /// Where the two runs meet on their locus ([`Located`]) there is always one while the section keeps
+    /// short of the arcs' axes: what the cuts leave of the path, moved in as far as the section
+    /// reaches, closes on itself, and one line or one arc does not.
+    ///
+    /// `None` for any other path, for one that brings the section back turned, whose two runs would
+    /// not end on one section, and where every joint is within a cut: the sweep then goes on as one
+    /// run.
+    pub(super) fn opened(
+        &self,
+        cuts: &Cuts,
+        located: &BTreeMap<usize, Located>,
+        way_round: Option<Rotation>,
+        asks: &mut Asks<'_>,
+        stop: &Halt,
+    ) -> Result<Option<usize>, MakeError> {
+        if !self.closed {
+            return Ok(None);
+        }
+        let n = self.pieces.len();
+        let mut corners = Vec::new();
+        for i in 0..n {
+            crossing::charge(asks, 1, stop)?;
+            corners.extend(cuts.corner_at(i).map(|m| (i, m)));
+            if corners.len() > 1 {
+                return Ok(None);
+            }
+        }
+        let Some((first, m)) = corners.pop() else {
+            return Ok(None);
+        };
+        let piece = |i: usize| self.pieces.get(i).map(|p| &p.0);
+        let is_arc = |i: usize| matches!(piece(i), Some(Piece::Arc { .. }));
+        let beside_arc = is_arc(first) || self.before(first).is_some_and(is_arc);
+        if !beside_arc {
+            return Ok(None);
+        }
+        // (the section's reach four ways)
+        crossing::charge(asks, 4 * self.outer.len() as u64, stop)?;
+        if self.turned_round(way_round)? {
+            return Ok(None);
+        }
+        let taken = match located.get(&m.corner) {
+            Some(l) => {
+                [locus::Side::After, locus::Side::Before].map(|side| l.mitre.taken(side, l.inner))
+            }
+            None => [
+                self.taken_on_plane(first, &m, false, asks, stop)?,
+                self.taken_on_plane(first, &m, true, asks, stop)?,
+            ],
+        };
+        let [Some(after), Some(before)] = taken else {
+            return Ok(None);
+        };
+        // each piece is paid for before it is read, for the path's length and again at its joint
+        let mut whole = 0.0;
+        for (p, _) in &self.pieces {
+            crossing::charge(asks, 1, stop)?;
+            whole += p.length();
+        }
+        let mut joints: Vec<(f64, Point3, usize)> = Vec::new();
+        let mut most = 0.0_f64;
+        let (mut far, mut at) = (0.0, first);
+        while let (Some(a), Some(next)) = (piece(at), self.after(at).filter(|&k| k != first)) {
+            crossing::charge(asks, 2, stop)?;
+            far += a.length();
+            at = next;
+            let Some(b) = piece(next) else { break };
+            let room = (far - after).min(whole - far - before);
+            if room > self.zone && bent::goes_on(a, b) && !one_piece(a, b, self.zone) {
+                most = most.max(room);
+                joints.push((room, b.start(), next));
+            }
+        }
+        // the most room first, then the place among all that have as much, so the way the joints are
+        // walked says nothing where no coordinate of two places is tied within the zone
+        let mut best: Option<(Point3, usize)> = None;
+        for (room, place, k) in joints {
+            crossing::charge(asks, 1, stop)?;
+            if room >= most - self.zone
+                && best.is_none_or(|(first, _)| comes_first(place, first, self.zone))
+            {
+                best = Some((place, k));
+            }
+        }
+        Ok(best.map(|(_, k)| k))
+    }
+
+    /// How far along the path from the corner `m`, at the start of its piece `first`, the plane
+    /// halving that corner takes the run into it (`exit`) or out of it: where the section's farthest
+    /// point to the inside, at its top and at its foot, first crosses the plane, and as much more as
+    /// the section leans along the path. `None` where one does not by the next corner that way.
+    pub(super) fn taken_on_plane(
+        &self,
+        first: usize,
+        m: &Mitre,
+        exit: bool,
+        asks: &mut Asks<'_>,
+        stop: &Halt,
+    ) -> Result<Option<f64>, MakeError> {
+        // (the section's reach five ways)
+        crossing::charge(asks, 5 * self.outer.len() as u64, stop)?;
+        let (normal, axis, ..) = m.frame()?;
+        let sec = self.placed(first)?;
+        let inner = sec.reach(m.at, axis.cross(m.to.as_vec()));
+        let lean = self.pieces.get(first).map_or(0.0, |(p, _)| sec.lean(p));
+        let ups = [sec.reach(m.at, axis), -sec.reach(m.at, -axis)];
+        // (a stop met while the section was read is no reach)
+        sec.halted()?;
+        if inner <= self.zone {
+            return Ok(Some(lean));
+        }
+        let way = if exit { m.from } else { m.to };
+        let inside = m.at + axis.cross(way.as_vec()) * inner;
+        let on = |i: usize| if exit { self.before(i) } else { self.after(i) };
+        let smooth = |a: usize, b: usize| {
+            let (a, b) = if exit { (b, a) } else { (a, b) };
+            let ends = self.pieces.get(a).zip(self.pieces.get(b));
+            ends.is_some_and(|(a, b)| bent::goes_on(&a.0, &b.0))
+        };
+        let mut most = 0.0_f64;
+        for up in ups {
+            let (mut p, mut far) = (inside + axis * up, 0.0);
+            let mut at = if exit { on(first) } else { Some(first) };
+            let mut found = None;
+            while let Some((i, (piece, _))) = at.and_then(|i| Some((i, self.pieces.get(i)?))) {
+                crossing::charge(asks, 1, stop)?;
+                // (into the corner the path is walked back, each piece from its end)
+                let start = if exit { carried_back(piece, p) } else { p };
+                let met = crossings(piece, start, (m.at, normal), (0.0, 1.0));
+                let gone = met.into_iter().map(|s| if exit { 1.0 - s } else { s });
+                if let Some(s) = gone.min_by(f64::total_cmp) {
+                    found = Some(far + s.max(0.0) * piece.length());
+                    break;
+                }
+                far += piece.length();
+                p = if exit { start } else { carried(piece, p, 1.0) };
+                at = on(i).filter(|&k| k != first && smooth(i, k));
+            }
+            let Some(found) = found else { return Ok(None) };
+            most = most.max(found);
+        }
+        Ok(Some(most + lean))
+    }
+
     /// Every run planned before any is built, so a corner whose runs do not meet is refused
     /// at the cost of the plan alone.
     pub(super) fn planned(&self, c: &Cuts) -> Result<Vec<Planned>, MakeError> {

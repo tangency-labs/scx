@@ -490,6 +490,54 @@ pub(crate) fn stated_node(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<TouchEnd>, SsiError> {
+    stated_in(s, e, at, res, &[], &[1.0], budget, stop)
+}
+
+/// How many times the least disc ([`passes_by`]) the disc of a touch two curves cross through is
+/// asked for, the widest first ([`stated_touch`]).
+const ROOM: [f64; 3] = [4.0, 2.0, 1.0];
+
+/// [`stated_node`] for a touch the caller tells of ([`super::RimCrossing::Touch`]), where two curves
+/// cross and each is to run on along its own line, in a wider disc where one is proved.
+///
+/// The least disc's rim is a quarter past where the curves pass the end. There they are still turning
+/// from one arm onto the other, by up to a right angle, and may stand on the far side of a seam or
+/// of a knot line from the arm they belong to: no one span leads from such a point to the end within a
+/// cell of both surfaces (row PF13366: 1.8e-3 about a touch passed at 1.5e-3). At `n` times as far
+/// a hyperbola is off its arm's direction by about the inverse square of `n`. The surfaces are within
+/// the resolution of each other all over the disc, whichever it is. A disc is taken only where every end
+/// of the curves in it is counted, where it is clear of `others`, the other points told, and where a
+/// vertex at the end can hold the last span's run in its accuracy: no more than
+/// [`MAX_ACCURACY_RATIO`](scx_num::consts::MAX_ACCURACY_RATIO) times the resolution.
+// perf: the disc's proof up to three times, only at a touch told, beside which the survey ended.
+pub(crate) fn stated_touch(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    at: Point3,
+    res: f64,
+    others: &[Point3],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<TouchEnd>, SsiError> {
+    stated_in(s, e, at, res, others, &ROOM, budget, stop)
+}
+
+/// [`stated_node`] in the first of the discs `room` times the least that is proved, counted and clear
+/// of `others`; the last of them is taken as it is.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair, the point and the work"
+)]
+fn stated_in(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    at: Point3,
+    res: f64,
+    others: &[Point3],
+    room: &[f64],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<TouchEnd>, SsiError> {
     let Some((t, Contact::Crossing)) =
         touch_past(s, e, at, 0.0, res, Past::Resolution, budget, stop)?
     else {
@@ -513,7 +561,7 @@ pub(crate) fn stated_node(
     };
     // How the curves pass it is proved here, and the caller's edges end at it: no curve goes by.
     let end = TouchEnd { bend: None, ..end };
-    Ok(passes(s, &t, end.point, res, budget, stop)?.map(|over| {
+    let disc = |over: Over| {
         // The disc's own boxes, or those over the end's reach where that is wider.
         // perf: one more box a surface only there.
         let near = super::march::NEAR * end.err;
@@ -542,7 +590,26 @@ pub(crate) fn stated_node(
             crossed: crossed.unwrap_or(0),
             ..end
         }
-    }))
+    };
+    for (i, &wide) in room.iter().enumerate() {
+        let last = i + 1 == room.len();
+        let Some(end) = passes(s, &t, end.point, res, wide, budget, stop)?.map(disc) else {
+            continue;
+        };
+        budget.charge(others.len() as u64)?;
+        stop.check()?;
+        // the ball about the end its last span lies in, with the end's error and the span's
+        let node = end.held + end.err + res;
+        let fits = node <= scx_num::consts::MAX_ACCURACY_RATIO * res;
+        let clear = |p: &Point3| {
+            let away = (*p - end.point).length();
+            away <= super::march::NEAR * end.err || away > 2.0 * end.held
+        };
+        if last || (end.held > 0.0 && end.chart.is_some() && fits && others.iter().all(clear)) {
+            return Ok(Some(end));
+        }
+    }
+    Ok(None)
 }
 
 /// Whether each side of the extent `e` of `s` that crosses the box `chart` passes the end `t`,
@@ -603,13 +670,14 @@ fn passes(
     t: &TouchEnd,
     at: Point3,
     res: f64,
+    room: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Over>, SsiError> {
     let mut ended = None;
-    let over = passes_by(s, t, at, res, &mut || {
+    let over = passes_by(s, t, at, res, room, &mut |work| {
         budget
-            .charge(1)
+            .charge(work)
             .map_err(SsiError::from)
             .and_then(|()| stop.check().map_err(SsiError::from))
             .map_err(|e| ended = Some(e))
@@ -618,13 +686,16 @@ fn passes(
     ended.map_or(Ok(over), Err)
 }
 
-/// [`passes`], `go` asked before each disc is tried: `None` from it ends the search with none.
+/// [`passes`], `go` asked for the work of each disc before it is tried, and of the pieces its forms are
+/// enclosed in: `None` from it ends the search with none. The disc
+/// is `room` times the least one, `None` where that is not proved.
 fn passes_by(
     [a, b]: [&Surface; 2],
     t: &TouchEnd,
     at: Point3,
     res: f64,
-    go: &mut dyn FnMut() -> Option<()>,
+    room: f64,
+    go: &mut dyn FnMut(u64) -> Option<()>,
 ) -> Option<Over> {
     let (ta, tb) = (turn(a, t.uv[0])?, turn(b, t.uv[1])?);
     let e1 = Vec3::from(ta.su.normalized()?);
@@ -692,12 +763,20 @@ fn passes_by(
     let first = off.hi.max(1.25 * by);
     let (mut d, mut wide) = (first, first);
     while part(wide, h, tilt).hi <= res {
-        go()?;
+        go(1)?;
         if crossed(wide, h, tilt).is_some() {
             d = wide;
             break;
         }
         wide *= 2.0;
+    }
+    if room > 1.0 {
+        go(1)?;
+        d *= room;
+        crossed(d, h, tilt)?;
+        if part(d, h, tilt).hi > res {
+            return None;
+        }
     }
     // Half as wide as `pieces` makes them for a sign alone: at a disc a tenth past where the curve
     // passes, four_ways has to tell a sign of `f` from none within a tenth of `least`.
@@ -708,6 +787,8 @@ fn passes_by(
         pieces(&ta, over[0].over, most(ha).hi, 0.5 * least),
         pieces(&tb, over[1].over, most(hb).hi, 0.5 * least),
     ];
+    let of = |[u, v]: [u32; 2]| u64::from(u) * u64::from(v);
+    go(of(n[0]) + of(n[1]))?;
     let (own, other, h) = forms(&over, n)?;
     let slope = slope + most(other) * gap;
     let (_, by) = turned(h, slope).filter(|(_, by)| *by <= d)?;

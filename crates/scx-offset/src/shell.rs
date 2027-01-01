@@ -2829,7 +2829,14 @@ fn hollow_past(
                                                     &mut budget,
                                                     cx,
                                                 )?;
-                                                made.map(|done| refused.told(done, cx)).ok_or(e)
+                                                match made {
+                                                    Some(done) => Ok(refused.told(done, cx)),
+                                                    // A boss that stands over an edge (row `PF12020`).
+                                                    None => over_an_edge(
+                                                        body, opened, outer, t, &tried, looked, cx,
+                                                    )?
+                                                    .ok_or(e),
+                                                }
                                             }
                                             made => made,
                                         }
@@ -2860,9 +2867,19 @@ fn hollow_past(
                         shell_without_pins(body, opened, outer, thickness, None, look, cx)
                     })? {
                         Some(done) => Some(done),
-                        None => tried.next_if(cx, |cx| {
-                            shell_without_consumed(body, opened, outer, thickness, cx)
-                        })?,
+                        None => {
+                            match tried.next_if(cx, |cx| {
+                                shell_without_consumed(body, opened, outer, thickness, cx)
+                            })? {
+                                Some(done) => Some(done),
+                                // A pin that stands over an edge has two faces under it (`PF12020`).
+                                None if t < 0.0 && join == Join::Extend => {
+                                    let looked = look.used().saturating_sub(looked);
+                                    over_an_edge(body, opened, outer, t, &tried, looked, cx)?
+                                }
+                                None => None,
+                            }
+                        }
                     }
                 }
             };
@@ -3969,6 +3986,40 @@ pub(crate) fn solid_boolean(
     let done = boolean(a, b, op, cx)?;
     uncontacted(&done)?;
     Ok(done)
+}
+
+/// The shell of a body with a boss that stands over an edge ([`crate::straddle`]), after the attempts
+/// `tried` and `looked` readings, on one budget with them; `None` where there is no such boss, or a step
+/// refuses.
+fn over_an_edge(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
+    t: f64,
+    tried: &Tried,
+    looked: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Shelled>>, OffsetError> {
+    if t >= 0.0 {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let refused = tried.refused(cx);
+    budget.record(refused.spent.saturating_add(looked));
+    let Some(other) = crate::straddle::cavity(body, opened, -t, &mut budget, cx)? else {
+        return Ok(None);
+    };
+    let made = cx.metered(&mut budget, |cx| {
+        by_boolean(outer, &other, t, Report::empty(0), cx)
+    });
+    if made.is_err() {
+        let Report { work, .. } = other.report;
+        cx.scratch.note_unreported(work);
+    }
+    match made {
+        Err(e) => crate::features::kept(e),
+        Ok(done) => Ok(Some(refused.told(done, cx))),
+    }
 }
 
 /// The shell by the feature split (`crate::features`) where the offset's refusal `e` is a

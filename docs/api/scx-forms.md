@@ -291,6 +291,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_forms::cage::pull` | module of [`scx-forms-model`](scx-forms-model.md) | [pull.rs](../../crates/scx-forms-model/src/cage/pull.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
 | `scx_forms::cage::radial_box` | [`scx-forms-model`](scx-forms-model.md) `radial_box` | [mod.rs](../../crates/scx-forms-model/src/cage/mod.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
 | `scx_forms::cage::ruled_strip` | [`scx-forms-model`](scx-forms-model.md) `ruled_strip` | [mod.rs](../../crates/scx-forms-model/src/cage/mod.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
+| `scx_forms::cage::smooth` | module of [`scx-forms-model`](scx-forms-model.md) | [smooth.rs](../../crates/scx-forms-model/src/cage/smooth.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
 | `scx_forms::cage::transport` | [`scx-forms-model`](scx-forms-model.md) `transport` | [mod.rs](../../crates/scx-forms-model/src/cage/mod.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
 | `scx_forms::cage::validate` | [`scx-forms-model`](scx-forms-model.md) `validate` | [mod.rs](../../crates/scx-forms-model/src/cage/mod.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
 | `scx_forms::curves::chord_samples` | `chord_samples` | [sampling.rs](../../crates/scx-forms/src/curves/sampling.rs) | [mod.rs](../../crates/scx-forms/src/curves/mod.rs) |

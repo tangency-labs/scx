@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`).
 
-**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 651 (651 with a doc comment)
+**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 653 (653 with a doc comment)
 
 ### Entry-point functions
 
@@ -94,6 +94,7 @@
 | `scx_planar::moved_crossing` | `fn moved_crossing(curve: &Segment, from_start: bool, past: f64, line: &Segment, offset: f64) -> Option<MovedCrossing>` | [general.rs](../../crates/scx-planar/src/general.rs) | A sharp corner of `curve` and `line` whose moved segments cross (`CornerCut::Trimmed`, row `PF8846`): the proof that they cross at every offset from 0 to `offset` (to the left of both) exactly once over `curve`'s parameters from the joint to `past`, given that no offset of `curve` there folds. |
 | `scx_planar::nurbs_segments` | `fn nurbs_segments(curve: &NurbsCurve<2>) -> Result<Vec<Segment>, NurbsSegmentsError>` | [nurbs_segments.rs](../../crates/scx-planar/src/nurbs_segments.rs) | The planar NURBS curve `curve` as its Bézier spans, in order from its start, each the segment kind that holds it exactly: |
 | `scx_planar::offset` | `fn offset(region: &Region, draft: Draft, corner: Corner) -> Offset` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The offset of `region` under `draft`, its corners filled by `corner`, with its first event found. |
+| `scx_planar::offset_charged` | `fn offset_charged(region: &Region, draft: Draft, corner: Corner, reach: f64, budget: &mut Budget, stop: &Stop) -> Result<Offset, PastError>` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The offset of `region` as `offset_within`, its joints paid for: two units each before it is read, since the walls it moves on are read here and once more where its seam is written (`JointPlan::through`). |
 | `scx_planar::offset_loop` | `fn offset_loop(segs: &[Segment], distance: f64, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Vec<Vec<Segment>>, LoopOffsetError>` | [loop_offset.rs](../../crates/scx-planar/src/loop_offset.rs) | Each segment of the closed loop `segs` moved `distance` to its right (module docs), as the segments it becomes, in the loop's order: one for a line or an arc, a free curve's spans (with the straight piece carrying it to a corner it goes round), none for a line the offset swallows (its neighbours then meet at one point). |
 | `scx_planar::offset_within` | `fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) -> Offset` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The offset of `region` as `offset`, its first event looked for at heights up to `reach` only: a taper whose span ends there needs no event beyond it, and the search, which grows outward in height, stops sooner. |
 | `scx_planar::one_arc_chain` | `fn one_arc_chain(arcs: &[Seg2]) -> bool` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | Whether `arcs` are one chain of arcs on one circle: the same centre and radius, each starting where the one before ends (to `64 eps tau` of angle), all turning one way, at most a full turn in all. |
@@ -267,6 +268,7 @@
 | `scx_planar::Joined` | `struct Joined` | [join.rs](../../crates/scx-planar/src/join.rs) | What `join` made. |
 | `scx_planar::Joint` | `enum Joint` | [offset.rs](../../crates/scx-planar/src/offset.rs) | How the joint between two moved pieces moves as the draft grows. |
 | `scx_planar::JointPlan` | `struct JointPlan` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The joint at a piece's end: how it moves and where it starts. |
+| `JointPlan::through` | `fn through(&self, between: [&PlanPiece; 2], res: Resolution) -> [PieceCarrier; 2]` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The carriers the joint moves on, of its pieces' `between` (the one before it and the one after): their own where those meet at the joint within `res`; else their circles about the same centres, through the joint itself; and where the two touch there within `res`, touching. |
 | `scx_planar::LineEnd` | `enum LineEnd` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | Where an end of a line drawn on a region is held. |
 | `scx_planar::LinedStep` | `enum LinedStep` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | A step of a walk round a region with lines drawn on it, the region on its left. |
 | `scx_planar::LinedWalks` | `struct LinedWalks` | [drawn_lines.rs](../../crates/scx-planar/src/drawn_lines.rs) | The boundary of a face of a region with lines drawn on it (`Region::walks_along`). |
@@ -909,6 +911,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_planar::moved_crossing` | `moved_crossing` | [general.rs](../../crates/scx-planar/src/general.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::nurbs_segments` | `nurbs_segments` | [nurbs_segments.rs](../../crates/scx-planar/src/nurbs_segments.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::offset` | `offset` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::offset_charged` | `offset_charged` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::offset_loop` | `offset_loop` | [loop_offset.rs](../../crates/scx-planar/src/loop_offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::offset_within` | `offset_within` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 | `scx_planar::one_arc_chain` | `one_arc_chain` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |

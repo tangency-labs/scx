@@ -3960,6 +3960,7 @@ mod behind;
 mod corner_turns;
 mod cuts;
 mod divided;
+mod ended;
 mod feet;
 mod flat_end;
 mod hanging;
@@ -4117,7 +4118,7 @@ fn rebuild<K>(
             Some(Surface::Nurbs(_))
         )
     };
-    let was = Stood {
+    let mut was = Stood {
         body,
         carried,
         gone: &gone,
@@ -4125,6 +4126,7 @@ fn rebuild<K>(
             .iter()
             .map(|c| stretches_of(body, &removed, carried, c.supports))
             .collect(),
+        ended: ended::Ended::default(),
     };
     let Done {
         body: mut moved,
@@ -4138,6 +4140,9 @@ fn rebuild<K>(
         let done = Done::new(moved, changes, report).then(done);
         (moved, changes, report) = (done.body, done.changes, done.report);
     }
+    was.ended = tallied(cx, &mut budget, &mut styling, |budget, stop| {
+        ended::Ended::read(body, (&moved, &changes), carried, (budget, stop))
+    })?;
     let mut blend_asks: Vec<BlendAsk> = Vec::with_capacity(carried.len());
     let mut rounds = Vec::new();
     // the blends each asked edge is the edge of: several only where alike blends of one edge
@@ -4221,7 +4226,7 @@ fn rebuild<K>(
                 .filter(|o| o.supports.iter().all(|s| c.supports.contains(s)))
                 .map(|o| o.face)
                 .collect();
-            edges = own_piece(body, &moved, (c, &rivals), &gone, &edges).ok_or_else(no_edge)?;
+            edges = own_piece(&was, &moved, (c, &rivals), &edges).ok_or_else(no_edge)?;
         }
         // An edge the input already had beside neither the blend nor its supports' meet (a
         // sharp edge the move ran a support's edge on into: a tread raised flush with the top
@@ -4296,7 +4301,7 @@ fn rebuild<K>(
         let ids: Vec<FaceId> = peers.iter().map(|o| o.face).collect();
         if ids.len() > 1 {
             for o in peers {
-                let own = own_piece(body, &moved, (o, &ids), &gone, &edges);
+                let own = own_piece(&was, &moved, (o, &ids), &edges);
                 for e in own.into_iter().flatten() {
                     owners.insert(e, vec![o.face]);
                 }
@@ -4917,6 +4922,8 @@ struct Stood<'a> {
     /// For each blend, the edges its supports met in with the blends off and nothing moved yet
     /// ([`stretches_of`]).
     stretches: Vec<Vec<Run>>,
+    /// Where the seams that ended at each of them end after the move.
+    ended: ended::Ended,
 }
 
 /// A stretch of a line, circle or ellipse, and how near its ends are known (mm).
@@ -4993,7 +5000,10 @@ fn left_by(
             .iter()
             .zip(&was.stretches)
             .filter(|(c, _)| c.supports.iter().all(|s| supports.contains(s)))
-            .map(|(c, runs)| at_own_end(was, moved, changes, (c, runs), e))
+            .map(|(c, runs)| {
+                let by_seam = || was.ended.left(c.face, e);
+                at_own_end(was, moved, changes, (c, runs), e).or_else(by_seam)
+            })
             .collect();
         if own.contains(&Some(true)) {
             return true;
@@ -5009,7 +5019,8 @@ fn left_by(
 /// `c` was at. Round a support's loop `c` stood between two faces: at its own place the new edge
 /// comes between them the same way round, at the far end the other way round. Faces that go with
 /// the blend or are new to the loop are passed over. Where neither support tells (its loop has
-/// one other face, or none), an edge beside `c`'s own stretch is at its end ([`beside_own`]).
+/// one other face, or none), an edge beside `c`'s own stretch is at its end ([`beside_own`]);
+/// after that the caller asks the supports' seams ([`ended`]).
 /// `None` where that does not tell either, or the supports tell different things.
 fn at_own_end(
     was: &Stood<'_>,
@@ -5312,13 +5323,13 @@ fn own_stretch<K>(
 
 /// Of `edges`, the pieces of a parted edge of `moved` that the rounds `rivals` of `body` left,
 /// the one that the round `c` left: the piece ending on the faces that cap `c`, which the heal
-/// and the move keep. `None` unless exactly one round, `c`, matches that piece. The other rounds
+/// and the move keep, or for a round nothing caps the one the seams that ended at it end on
+/// ([`ended`]). `None` unless exactly one round, `c`, matches that piece. The other rounds
 /// must each match one piece, but two of them may match the same one.
 fn own_piece(
-    body: &Brep,
+    was: &Stood<'_>,
     moved: &Brep,
     (c, rivals): (&Carried, &[FaceId]),
-    gone: &[FaceId],
     edges: &[EdgeId],
 ) -> Option<Vec<EdgeId>> {
     let mut pieces = end_to_end(moved, edges)?;
@@ -5334,16 +5345,20 @@ fn own_piece(
                 .collect()
         })
         .collect();
+    let by_seam = was.ended.among(pieces.iter().map(|(of, _)| of.as_slice()));
     let left = |round: FaceId| -> Option<usize> {
-        let caps: BTreeSet<FaceId> = body
+        let caps: BTreeSet<FaceId> = was
+            .body
             .face(round)?
             .uses()
             .flat_map(|u| u.edge().fins().map(|f| f.face))
-            .filter(|f| !c.supports.contains(f) && !gone.contains(f))
+            .filter(|f| !c.supports.contains(f) && !was.gone.contains(f))
             .collect();
-        let mut on = (0..ends.len()).filter(|&i| {
-            !caps.is_empty() && ends.get(i).is_some_and(|faces| caps.is_subset(faces))
-        });
+        if caps.is_empty() {
+            return by_seam.get(&was.ended.piece(round)?).copied().flatten();
+        }
+        let mut on =
+            (0..ends.len()).filter(|&i| ends.get(i).is_some_and(|faces| caps.is_subset(faces)));
         on.next().filter(|_| on.next().is_none())
     };
     let mine = left(c.face)?;

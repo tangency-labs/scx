@@ -494,6 +494,23 @@ pub struct Assembled {
     /// Which of the faces given each face of the body came of: one for each it has a share of. A
     /// piece or wall is told from the face itself, which [`faces`](Self::faces) does not say.
     pub origins: Vec<FaceOrigin>,
+    /// Whether a rule that came after 0.8.0 had a part in the body
+    /// ([`Assembler::read_since_0_8`], or an edge of [`Self::kept_wide`]).
+    pub(crate) read_since_0_8: bool,
+    /// Whether a curve or surface asked for was nested past the reader's limit: the caller's to say.
+    pub(crate) met_nesting_limit: bool,
+}
+
+/// Which version's rules a body is assembled by.
+///
+/// A rule that changes which faces, edges or vertices a body has is asked of [`Rules::Current`]
+/// alone, and where it has a part in a body says so ([`Assembler::read_since_0_8`]). What
+/// `build/old.rs` says of it holds here too.
+#[derive(Clone, Copy, PartialEq)]
+enum Rules {
+    Current,
+    /// Those of 0.8.0 ([`Assembler::by_rules_of_0_8`]).
+    Of0_8,
 }
 
 /// An edge as the build holds it.
@@ -562,6 +579,8 @@ pub struct Assembler<'a> {
     /// Whether the body is a surface model's whose closed shells may be hollows of each other
     /// ([`hollows`]).
     of_model: bool,
+    /// The voids that the source lists again the other way round ([`Self::facing_both_ways`]).
+    both_ways: BTreeSet<usize>,
     shells: Vec<ShellSpec>,
     draft: Draft,
     vertices: ids::Vertices,
@@ -623,6 +642,10 @@ pub struct Assembler<'a> {
     unused_numbers: Vec<usize>,
     /// How many faces were given.
     given: usize,
+    /// The rules it is read by ([`Self::by_rules_of_0_8`]).
+    rules: Rules,
+    /// [`Assembled::read_since_0_8`].
+    read_since_0_8: bool,
 }
 
 /// A piece of an edge split at a pole it passes off it, on a sphere face: the sphere's
@@ -694,6 +717,7 @@ impl<'a> Assembler<'a> {
             turned_over: BTreeSet::new(),
             seated: BTreeMap::new(),
             of_model: false,
+            both_ways: BTreeSet::new(),
             shells,
             draft: Draft::new(),
             vertices: ids::Vertices::default(),
@@ -720,11 +744,23 @@ impl<'a> Assembler<'a> {
             turned_rims: BTreeSet::new(),
             unused_numbers: Vec::new(),
             given: 0,
+            rules: Rules::Current,
+            read_since_0_8: false,
             kept_past: None,
             kept_on_one: Vec::new(),
             kept_wide: Vec::new(),
             split: Vec::new(),
             body: None,
+        }
+    }
+
+    /// This assembly with the voids `shells`, by their places among its shells, given once though the
+    /// source lists each again with its faces the other way round: which way such a void faces is not
+    /// said, and nothing is left out for lying in it.
+    pub(crate) fn facing_both_ways(self, shells: BTreeSet<usize>) -> Self {
+        Self {
+            both_ways: shells,
+            ..self
         }
     }
 
@@ -778,6 +814,20 @@ impl<'a> Assembler<'a> {
     pub fn within_body(mut self, outer: Extent3d) -> Self {
         self.body = Some(outer);
         self
+    }
+
+    /// This assembly by the rules of 0.8.0: an edge with a wide gap ([`wide`]) refuses the body, one
+    /// over the gap of its curve is the whole curve ([`Self::over_the_gap`]), and a void outside
+    /// its solid or in another void stays ([`Self::idle_voids`]).
+    #[must_use]
+    pub(crate) const fn by_rules_of_0_8(mut self) -> Self {
+        self.rules = Rules::Of0_8;
+        self
+    }
+
+    /// Says that a rule that came after 0.8.0 had a part in how the faces given were read.
+    pub(crate) const fn read_since_0_8(&mut self) {
+        self.read_since_0_8 = true;
     }
 
     /// Whether a face of the body is a spline's or a procedural surface's (where
@@ -925,8 +975,10 @@ impl<'a> Assembler<'a> {
     /// the ends meet but for a rounding, a foot there may be at either of them and tells nothing,
     /// so the two points must also be no farther apart than twice the gap. Two points closer than
     /// that are read as the gap, as the file says, even where the gap is only a rounding.
+    ///
+    /// 0.8.0 did not ask: by its rules none is, and one that is now was read since.
     pub(crate) fn over_the_gap(
-        &self,
+        &mut self,
         curve: &Curve,
         [t0, t1]: [f64; 2],
         ends: [Point3; 2],
@@ -942,12 +994,18 @@ impl<'a> Assembler<'a> {
                     matches!(short, Ok(Some(true)))
                 })
         };
-        beside(t0, whole.max()) && beside(whole.min(), t1)
+        let over = beside(t0, whole.max()) && beside(whole.min(), t1);
+        self.read_since_0_8 |= over;
+        over
     }
 
     /// The domain of a bounded `curve` that closes within the allowance, where the two points are no
-    /// farther apart than twice the gap it leaves ([`Self::over_the_gap`]).
+    /// farther apart than twice the gap it leaves ([`Self::over_the_gap`]); `None` by the rules of
+    /// 0.8.0.
     fn gap_between(&self, curve: &Curve, ends: [Point3; 2]) -> Option<Extent1d> {
+        if self.rules == Rules::Of0_8 {
+            return None;
+        }
         let ParamDomain::Bounded(whole) = curve.domain() else {
             return None;
         };
@@ -958,7 +1016,7 @@ impl<'a> Assembler<'a> {
     /// [`Self::over_the_gap`] of an edge from `ends[0]` to `ends[1]`, its feet charged to
     /// `budget`: none is asked for where the curve or the two points already say no.
     pub(crate) fn is_over_the_gap(
-        &self,
+        &mut self,
         curve: &Curve,
         ends: [Point3; 2],
         curve_entity: u64,
@@ -1571,6 +1629,8 @@ impl<'a> Assembler<'a> {
             })
             .collect();
         let parts = Assembled {
+            read_since_0_8: self.read_since_0_8 || !self.kept_wide.is_empty(),
+            met_nesting_limit: false,
             recognized: self.recognized,
             raised: self.raised,
             notes: self.notes,
@@ -1928,6 +1988,7 @@ impl<'a> Assembler<'a> {
                 {
                     self.kept_on_one.push(past);
                 } else if gap > allowance
+                    && self.rules == Rules::Current
                     && self.keeps_wide(
                         &per,
                         (&curve, interval),
@@ -3378,6 +3439,7 @@ impl<'a> Assembler<'a> {
                     plan,
                     pair,
                     inward: turn.binary_search(&plan).is_ok(),
+                    both: false,
                 })
                 .collect()
         } else {
@@ -3401,13 +3463,13 @@ impl<'a> Assembler<'a> {
             }
         }
         self.notes.extend(within);
-        let outside = self.outside_voids(&body, shells, &turn, budget, cx)?;
-        turn.retain(|k| !hollow.contains(k) && !outside.contains(k));
-        if turn.is_empty() && hollow.is_empty() && outside.is_empty() {
+        let idle = self.idle_voids(&body, shells, &turn, budget, cx)?;
+        turn.retain(|k| !hollow.contains(k) && !idle.contains(k));
+        if turn.is_empty() && hollow.is_empty() && idle.is_empty() {
             return Ok(body);
         }
         let mut draft = body.into_draft();
-        self.leave_out(&mut draft, shells, &outside, budget, stop)?;
+        self.leave_out(&mut draft, shells, &idle, budget, stop)?;
         for &k in &turn {
             for f in self.faces.iter().filter(|f| f.shell == k) {
                 if let Some(r) = f.id.and_then(|id| draft.face_mut(id)) {
@@ -3442,10 +3504,13 @@ impl<'a> Assembler<'a> {
         Ok(body)
     }
 
-    /// The plan shells of a solid's voids that lie wholly outside it ([`hollows::voids`]), each with
-    /// its note, and a note for each void that is kept in doubt. `turn` has the shells whose faces
-    /// are the other way round than their role asks, ascending.
-    fn outside_voids(
+    /// The plan shells of a solid's voids that take nothing from it ([`hollows::voids`]): those wholly
+    /// outside it, in another void or listed again. Each has its note, and so has each void, and each
+    /// two of them, kept in doubt. `turn` has the shells whose faces
+    /// are the other way round than their role asks, ascending. By the rules of 0.8.0 there are none
+    /// to leave out. The body is not marked as [read since](Self::read_since_0_8): 0.8.0 read it with
+    /// the void's faces, whose numbers stay unused.
+    fn idle_voids(
         &mut self,
         body: &Brep,
         shells: &[ShellPair],
@@ -3454,7 +3519,7 @@ impl<'a> Assembler<'a> {
         cx: &mut Cx<'_>,
     ) -> Result<BTreeSet<usize>> {
         // Read as a sheet, the shells of a solid enclose nothing.
-        if self.kind == SolidOrSheet::Sheet {
+        if self.kind == SolidOrSheet::Sheet || self.rules == Rules::Of0_8 {
             return Ok(BTreeSet::new());
         }
         let (mut outer, mut voids) = (Vec::new(), Vec::new());
@@ -3465,38 +3530,28 @@ impl<'a> Assembler<'a> {
                 ShellRole::Outer => (&mut outer, turned),
                 _ => continue,
             };
-            list.push(hollows::Closed { plan, pair, inward });
-        }
-        let lie = hollows::voids(body, &outer, &voids, budget, cx)?;
-        let mut outside = BTreeSet::new();
-        let mut unasked = 0;
-        for (v, lie) in voids.iter().zip(lie) {
-            let shell = self.shell_entity(v.plan);
-            match lie {
-                hollows::Void::Kept => {}
-                hollows::Void::Unasked => unasked += 1,
-                hollows::Void::Outside => {
-                    outside.insert(v.plan);
-                    self.notes.push(Note::OutsideVoidLeftOut { shell });
-                }
-                hollows::Void::Doubt(k, why) => {
-                    if let Some(o) = outer.get(k) {
-                        let outer = self.shell_entity(o.plan);
-                        self.notes.push(Note::VoidNotInside { shell, outer, why });
-                    }
-                }
-            }
-        }
-        if let Some(o) = outer.first().filter(|_| unasked > 0) {
-            self.notes.push(Note::VoidsNotPlaced {
-                outer: self.shell_entity(o.plan),
-                voids: unasked,
+            let both = self.both_ways.contains(&plan);
+            list.push(hollows::Closed {
+                plan,
+                pair,
+                inward,
+                both,
             });
         }
-        Ok(outside)
+        let told = hollows::voids(body, &outer, &voids, budget, cx)?;
+        let entities = |of: &[hollows::Closed]| -> Vec<u64> {
+            of.iter().map(|s| self.shell_entity(s.plan)).collect()
+        };
+        let stop = cx.stop;
+        let poll = &mut || stop.check().map_err(|_| BuildError::Cancelled);
+        let (notes, gone) = told.notes(&entities(&outer), &entities(&voids), poll)?;
+        let plan = |k: usize| voids.get(k).map(|v| v.plan);
+        let idle = gone.into_iter().filter_map(plan).collect();
+        self.notes.extend(notes);
+        Ok(idle)
     }
 
-    /// Takes the plan shells `gone`, voids clear of the solid, out of `draft` and out of what is
+    /// Takes the plan shells `gone`, voids that take nothing from the solid, out of `draft` and out of what is
     /// told of the body: their faces, the edges and vertices only those use, and the space each
     /// encloses. The number of each such face stays unused ([`Self::number_unused`]).
     ///
@@ -4083,7 +4138,7 @@ fn one_surface(a: &Surface, b: &Surface) -> bool {
 }
 
 /// A box certified to hold `curve` over `interval`. `None` for one that is not finite.
-fn box_over(curve: &Curve, interval: Extent1d) -> Option<Extent3d> {
+pub(crate) fn box_over(curve: &Curve, interval: Extent1d) -> Option<Extent3d> {
     let (a, b) = (interval.min(), interval.max());
     if a >= b {
         return Extent3d::from_point(curve.point(a));

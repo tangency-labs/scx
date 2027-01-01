@@ -2930,6 +2930,48 @@ fn a_rib_between_two_nodes_is_part_of_the_section() {
     }
 }
 
+/// A length asked for again at the same station and foot is the one read before, to the bit and for no
+/// work; at another foot, another station or by another direction it is read anew, and after the work
+/// has ended it is not given.
+#[test]
+fn a_length_read_twice_at_one_foot_is_followed_once() {
+    let [_, net] = rib(0.2);
+    let side = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+    let side = Surface::Plane(Plane::new(side));
+    let b = Blend::new(
+        [net, side].map(|s| Support::new(Arc::new(s), Side::Front, rail())),
+        Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap()),
+        Size::Chords([1.0, 1.0].map(Length::from_mm)),
+        Section::Chord,
+    )
+    .unwrap();
+    let (o, up) = (Vec3::ZERO, Vec3::Z);
+    let leant = Vec3::new(0.0, 0.0, 2.0);
+    let feet = |x: f64| [Point2::new(x, 0.0); 2];
+    let alone = |t, d, uv| super::alone(|w| super::held_length(&b, 0, t, o, d, uv, w)).unwrap();
+    super::alone(|w| {
+        let first = super::held_length(&b, 0, 0.0, o, up, feet(1.0), w).unwrap();
+        let used = w.budget.used();
+        assert!(used > 0);
+        let again = super::held_length(&b, 0, 0.0, o, up, feet(1.0), w).unwrap();
+        assert_eq!((again, w.budget.used()), (first, used));
+        let mut used = used;
+        for (t, d, uv) in [
+            (0.0, up, feet(0.9)),
+            (0.5, up, feet(0.9)),
+            (0.5, leant, feet(0.9)),
+        ] {
+            let read = super::held_length(&b, 0, t, o, d, uv, w).unwrap();
+            assert_eq!(read, alone(t, d, uv), "{t}, {d:?}");
+            assert!(w.budget.used() > used, "{t}, {d:?}");
+            used = w.budget.used();
+        }
+        assert!(w.charge(u64::MAX).is_none());
+        let ended = super::held_length(&b, 0, 0.5, o, leant, feet(0.9), w);
+        assert_eq!(ended, Err(0));
+    });
+}
+
 /// t2 1245A point 1, a span entered and left again between two nodes: the face is flat up to its
 /// knot line and rises at `steep` beyond it, and its parameters are bent so that the section passes
 /// the line by 0.00064 over the 0.08 about its middle, where no node of the whole stands. Its length

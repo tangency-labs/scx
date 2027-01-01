@@ -2144,8 +2144,8 @@ fn without_corners(
     {
         return Ok(made);
     }
-    // A whole body whose faces are pieces of one round surface keeps the edges between them: no two of the
-    // new surfaces meet in one, and the face offset carries them.
+    // A whole body whose faces are pieces of one round surface keeps the edges between them, and one net its
+    // seam: no two of the new surfaces meet in one, and the face offset carries them.
     if let Some(asks) = &asks
         && pull::in_pieces(body, asks, &mut scx_local::Meter::new(remaining, cx.stop))
             .map_err(OffsetError::of_move)?

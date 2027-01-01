@@ -1363,7 +1363,7 @@ pub(super) fn clipped(
         .map(|&f| (f, crate::replace::Verdict::Holds))
         .collect();
 
-    crate::replace::loops_hold_read(body, &made, &ids, &read, cx)?;
+    crate::replace::loops_hold_read(body, &made, &ids, (&read, &BTreeMap::new()), cx)?;
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut done = Done::new(made, changes, Report::empty(0));
     let base = body.face(pl.fixed).ok_or(LocalRefusal::NoFace(pl.fixed))?;

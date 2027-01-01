@@ -57,11 +57,12 @@ fn twelve_millimetres_in_is_too_thin_a_wall() {
 /// The fold refuses before anything past the faces is read (row PF4465): the pin tests each
 /// face's offset for a fold as it is made (`refuse_singular_or_folding_offset`), so the shell
 /// asks face 0's fold first, ahead of the join's continuations ([`scx_offset`]'s `keeps_normal`
-/// and the nets). Within 4000 units of budget it names the same room; it needs more than 3000,
-/// its later tries counted, as a refusal has to be paid in full too (PF11994).
+/// and the nets). Within 6000 units of budget it names the same room; it needs more than 5800,
+/// its later tries counted, as a refusal has to be paid in full too (PF11994). Some 2500 of them are
+/// the points of the nets, which each try reads for an axis of revolution.
 #[test]
 fn twelve_millimetres_in_refuses_at_the_fold_before_the_continuations_are_read() {
-    let e = shelled_within(-12.0, 4_000).unwrap_err();
+    let e = shelled_within(-12.0, 6_000).unwrap_err();
     assert!(
         matches!(e, OffsetError::WallTooThin { face: Some(f), room, .. }
             if f == FaceId::from_raw(0) && (room.mm() - 7.184_398).abs() < 1e-5),

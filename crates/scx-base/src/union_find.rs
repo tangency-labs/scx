@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Disjoint sets of indices as a forest in a slice: `parent[i]` is the index above `i` in its
 //! set, and a root is its own parent. A caller starts from `(0..n).collect()`, each index a set
-//! of its own.
+//! of its own. The indices are of any integer type: `usize`, or `u32` where a list is long and
+//! half the memory counts.
 //!
 //! [`join`] keeps the lower of two roots, so where every join is by it a set's root is its
 //! lowest index, whatever the order of the joins and of their arguments. A caller that has to
@@ -12,16 +13,22 @@
 
 use std::collections::BTreeMap;
 
+/// Where `i` is in a list. One that no `usize` holds is outside every list.
+#[inline]
+fn place<T: TryInto<usize>>(i: T) -> usize {
+    i.try_into().unwrap_or(usize::MAX)
+}
+
 /// The root of `i`'s set, halving the path to it: each index passed is hung from the one two
 /// above it, which changes no set and no root. An index outside `parent` is its own root.
 #[inline]
-pub fn root(parent: &mut [usize], mut i: usize) -> usize {
-    while let Some(&p) = parent.get(i) {
+pub fn root<T: Copy + Eq + TryInto<usize>>(parent: &mut [T], mut i: T) -> T {
+    while let Some(&p) = parent.get(place(i)) {
         if p == i {
             break;
         }
-        let up = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(i) {
+        let up = parent.get(place(p)).copied().unwrap_or(p);
+        if let Some(slot) = parent.get_mut(place(i)) {
             *slot = up;
         }
         i = up;
@@ -32,10 +39,11 @@ pub fn root(parent: &mut [usize], mut i: usize) -> usize {
 /// Makes the sets of `a` and `b` one, under the lower of their roots. It joins nothing where a
 /// root is outside `parent`.
 #[inline]
-pub fn join(parent: &mut [usize], a: usize, b: usize) {
+pub fn join<T: Copy + Eq + TryInto<usize>>(parent: &mut [T], a: T, b: T) {
     let (a, b) = (root(parent, a), root(parent, b));
-    if let Some(slot) = parent.get_mut(a.max(b)) {
-        *slot = a.min(b);
+    let (low, high) = if place(a) < place(b) { (a, b) } else { (b, a) };
+    if let Some(slot) = parent.get_mut(place(high)) {
+        *slot = low;
     }
 }
 
@@ -197,6 +205,36 @@ mod tests {
             steps += 1;
         }
         assert_eq!(steps, 50);
+    }
+
+    /// The same joins and questions on a list of `u32`, some of them outside it: after each the
+    /// two lists are equal, so every root and every halved path is.
+    #[test]
+    fn a_list_of_u32_is_read_as_one_of_usize() {
+        let mut draw = Rng::new(13);
+        for n in [0_u32, 1, 2, 5, 40, 300] {
+            let mut short: Vec<u32> = (0..n).collect();
+            let mut long: Vec<usize> = (0..n as usize).collect();
+            for _ in 0..4 * n + 4 {
+                let mut one = || u32::try_from(draw.next_u64() % (u64::from(n) + 2)).unwrap_or(0);
+                let (a, b, c) = (one(), one(), one());
+                join(&mut short, a, b);
+                join(&mut long, a as usize, b as usize);
+                assert_eq!(root(&mut short, c) as usize, root(&mut long, c as usize));
+                assert!(short.iter().map(|&p| p as usize).eq(long.iter().copied()));
+            }
+            assert_eq!(root(&mut short, u32::MAX), u32::MAX);
+        }
+    }
+
+    /// An index that no `usize` holds is outside, as any other past the end.
+    #[test]
+    fn an_index_below_zero_is_outside() {
+        let mut parent = vec![0_i32, 0];
+        assert_eq!(root(&mut parent, -1), -1);
+        join(&mut parent, -1, 1);
+        join(&mut parent, 1, -1);
+        assert_eq!(parent, [0, 0]);
     }
 
     #[test]

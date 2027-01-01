@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_base::union_find;
+use scx_base::union_find::{self, Sets};
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{
     Brep, Changes, Draft, Drafting, EdgeId, EdgeShape, Entity, EntityKind, Face, FaceId, Fin,
@@ -351,6 +351,7 @@ fn named_back(stitched: &mut Stitched, names: &mut EdgeNames, held: &[Option<Hel
     for (op, f) in r.removed.iter_mut().chain(&mut r.inside) {
         *f = face(*op, *f);
     }
+    r.flush = (r.flush.take()).map(|e| Box::new(e.named(&|op, x| (op, named(held, op, x)))));
     for (op, e) in names.values_mut() {
         *e = edge(*op, *e);
     }
@@ -374,37 +375,13 @@ impl Slot {
 /// faces lies between: the two sides of a face go together, and faces that meet have a shell
 /// in common. A closed sheet inside another shares none with it. `None` for a face `body` does
 /// not hold.
-fn joined_shells(body: &Brep, faces: &[FaceId]) -> Option<BTreeMap<ShellId, ShellId>> {
-    // Each shell to one of its set, itself or a lesser one, the least of a set to itself.
-    let mut least: BTreeMap<ShellId, ShellId> = BTreeMap::new();
+fn joined_shells(body: &Brep, faces: &[FaceId]) -> Option<Sets<ShellId>> {
+    let mut least = Sets::default();
     for &f in faces {
-        let sides = body.face(f)?.record().sides;
-        for s in sides {
-            least.entry(s).or_insert(s);
-        }
-        let [a, b] = sides.map(|s| least_of(&mut least, s));
-        least.insert(a.max(b), a.min(b));
-    }
-    let shells: Vec<ShellId> = least.keys().copied().collect();
-    for s in shells {
-        least_of(&mut least, s);
+        let [a, b] = body.face(f)?.record().sides;
+        least.join(a, b);
     }
     Some(least)
-}
-
-/// The least shell of the set `s` is in by `up` ([`joined_shells`]), each shell passed on the
-/// way put straight to the one two above it, so that a long chain is walked once.
-fn least_of(up: &mut BTreeMap<ShellId, ShellId>, mut s: ShellId) -> ShellId {
-    let start = s;
-    while let Some(&above) = up.get(&s)
-        && above != s
-    {
-        let next = up.get(&above).copied().unwrap_or(above);
-        up.insert(s, next);
-        s = next;
-    }
-    up.insert(start, s);
-    s
 }
 
 /// The sheet of `faces` of `body`: those faces, the edges and vertices they use and the
@@ -442,7 +419,7 @@ pub(crate) fn piece(
     }
     let one = if sheet {
         let least = joined_shells(body, faces).ok_or_else(defect)?;
-        shells = least.values().copied().collect();
+        shells = least.keys().map(|s| least.root(s)).collect();
         Some(least)
     } else {
         None
@@ -514,7 +491,7 @@ pub(crate) fn piece(
     for &f in faces {
         let mut rec = body.face(f).ok_or_else(defect)?.record().clone();
         if let Some(least) = &one {
-            let s = *least.get(&rec.sides[0]).ok_or_else(defect)?;
+            let s = least.root(rec.sides[0]);
             rec.sides = [s, s];
         }
         for side in &mut rec.sides {
@@ -555,7 +532,7 @@ pub(crate) fn piece(
 fn kept_ids(
     body: &Brep,
     faces: &[FaceId],
-    one: Option<&BTreeMap<ShellId, ShellId>>,
+    one: Option<&Sets<ShellId>>,
     (regions, shells, vertices, edges): (
         &BTreeSet<RegionId>,
         &BTreeSet<ShellId>,
@@ -600,7 +577,7 @@ fn kept_ids(
         at.take(&mut d, EntityKind::Face, f.raw())?;
         let mut rec = body.face(f).ok_or_else(defect)?.record().clone();
         if let Some(least) = one {
-            let s = *least.get(&rec.sides[0]).ok_or_else(defect)?;
+            let s = least.root(rec.sides[0]);
             rec.sides = [s, s];
         }
         let new = d.add_face(rec).map_err(too_large)?;

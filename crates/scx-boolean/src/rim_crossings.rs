@@ -33,17 +33,22 @@
 
 use core::f64::consts::{PI, TAU};
 
-use scx_brep::{Brep, Edge, EdgeShape, Face};
-use scx_curve::{Circle, Curve, Line};
+use scx_brep::{Brep, Edge, EdgeShape, Face, UvSide};
+use scx_curve::{Circle, Curve, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, norm3_upper};
+use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Cylinder, NetCrossing, Surface, SurfaceError};
+use scx_surface::{
+    Contact, CurveSurfaceHit, Cylinder, NetCrossing, Surface, SurfaceError, intersect_curve_apart,
+};
 
+use crate::contact::{off_the_section, part_either_way};
 use crate::crescent;
 use crate::faceface::{LineDip, line_cylinder_roots, net_crossings};
 use crate::removed::leaning;
@@ -229,6 +234,160 @@ pub(crate) fn past_a_rim(
         _ => return None,
     };
     (interval.min() < at && at < interval.max()).then_some((at, Extent1d::new(a, b)?))
+}
+
+/// Where the seam `ed` of the ring `own` crosses the face `fc`, read as another ring `wall` over `over`, where the
+/// seam dips through that ring by less than the reach and is deepest past a rim of `fc` (#3604). Two
+/// rounds whose rails cross, the wider one's seam starting a hair inside the narrower one's rail: it goes
+/// through the narrower round, is past its rail 1e-3 on, and comes back through the rest of that ring.
+/// The dip is read as one touch at its deepest, off the face, or as nothing where that is out of the
+/// face's box.
+///
+/// The rings part to either side of each other there ([`part_either_way`]), so their section does not close
+/// round a lens about the touch. It goes through the seam at the one crossing on `fc`, and runs out over
+/// the rim. Each such crossing is given with the parameter of its touch. None is where the touch is not
+/// outside `fc`, where not just one of the two crossings is inside it, where that one is within the
+/// reach (`res`) of the touch or of an end of the seam, and where the section may come within the reach of an end
+/// ([`off_the_section`]). `gap` is how far the two faces' nets may be from the rings, 0 for faces that are
+/// rings themselves.
+///
+/// # Errors
+///
+/// The readings'.
+// perf: once per ring's own seam and ring face beside it: a reading of the seam; two more per touch
+// off the face; four closed-form feet per end for a crossing found.
+pub(crate) fn seam_past_a_rim(
+    (body, ed, own): (&Brep, Edge<'_>, &Surface),
+    (fc, wall, over): (Face<'_>, &Surface, &Extent2d),
+    (res, gap): (Resolution, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(f64, CurveSurfaceHit)>, SurfaceError> {
+    let EdgeShape::Curve {
+        curve: curve @ Curve::Circle(c),
+        interval,
+    } = ed.shape()
+    else {
+        return Ok(Vec::new());
+    };
+    let (Surface::Torus(_), Surface::Torus(_)) = (own, wall) else {
+        return Ok(Vec::new());
+    };
+    // The whole ring, from the sides of the face's box on.
+    let (lo, hi) = (over.min(), over.max());
+    let (right, top) = (hi.x.max(lo.x + 1.0), hi.y.max(lo.y + 1.0));
+    let Some(whole) = Extent2d::from_bounds(lo.x, lo.y, right, top) else {
+        return Ok(Vec::new());
+    };
+    let reach = res.zone().mm();
+    // An end within the reach of the ring is in the dip's run, and stands for none of its roots here.
+    let read = |over: &Extent1d, budget: &mut Budget| {
+        intersect_curve_apart(curve, over, wall, &whole, res, [true; 2], budget, stop)
+    };
+    let hits = read(interval, budget)?;
+    let near = |p: Point3| move |h: &CurveSurfaceHit| matches!(h, CurveSurfaceHit::Point { point, .. } if point.distance(p) <= reach);
+    let mut out = Vec::new();
+    for h in &hits {
+        let CurveSurfaceHit::Point {
+            t: touch,
+            uv,
+            point: deepest,
+            contact: Contact::Tangent,
+        } = *h
+        else {
+            continue;
+        };
+        if side_of(fc, (uv, deepest), reach, budget, stop)? != Some(UvSide::Outside) {
+            continue;
+        }
+        // Each side is read from the reach off the touch, so that the turn there is not in its run.
+        let off = reach / c.radius().mm();
+        let mut inside = Vec::with_capacity(2);
+        for (from, to) in [(interval.min(), touch - off), (touch + off, interval.max())] {
+            let Some(side) = Extent1d::new(from, to).filter(|_| from < to) else {
+                continue;
+            };
+            let nearest = read(&side, budget)?.into_iter().min_by(|x, y| {
+                let away = |h: &CurveSurfaceHit| match h {
+                    CurveSurfaceHit::Point { t, .. } => (t - touch).abs(),
+                    CurveSurfaceHit::Overlap { .. } => 0.0,
+                };
+                away(x).total_cmp(&away(y))
+            });
+            if let Some(
+                h @ CurveSurfaceHit::Point {
+                    uv,
+                    point,
+                    contact: Contact::Crossing,
+                    ..
+                },
+            ) = nearest
+                // one that is a hit of the whole seam is another run's
+                && !hits.iter().any(near(point))
+                && side_of(fc, (uv, point), reach, budget, stop)? == Some(UvSide::Inside)
+            {
+                inside.push((h, point));
+            }
+        }
+        if let [(h, point)] = inside[..]
+            && point.distance(deepest) > reach
+            && part_either_way(own, wall, deepest, budget, stop)
+        {
+            out.push((touch, h, point));
+        }
+    }
+    if out.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut ends = Vec::with_capacity(2);
+    for v in ed.ends() {
+        let Some(p) = body.vertex(v).map(scx_brep::Vertex::point) else {
+            return Ok(Vec::new());
+        };
+        if !off_the_section(own, wall, p, (reach, gap), budget, stop) {
+            return Ok(Vec::new());
+        }
+        ends.push(p);
+    }
+    out.retain(|(_, _, p)| ends.iter().all(|e| e.distance(*p) > reach));
+    Ok(out.into_iter().map(|(t, h, _)| (t, h)).collect())
+}
+
+/// Where the point `p` of a ring lies against the region of `f`: at `uv` where `f` is that ring itself, and at its
+/// foot where `f` is a net read as the ring. A net ends where its face does, so a point farther than `reach`
+/// from it is outside. The boundary and the look are paid for before they are read.
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop.
+fn side_of(
+    f: Face<'_>,
+    (uv, p): (Point2, Point3),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<UvSide>, SurfaceError> {
+    let uv = if matches!(f.surface(), Surface::Torus(_)) {
+        uv
+    } else {
+        let foot = (f.surface())
+            .invert(p, None, None, budget, stop)?
+            .into_foot();
+        if foot.point.distance(p) > reach {
+            return Ok(Some(UvSide::Outside));
+        }
+        foot.at
+    };
+    match f.read_region_within(budget, stop) {
+        Ok(()) => {}
+        Err(CurveError::Exhausted(x)) => return Err(SurfaceError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(SurfaceError::Stopped),
+        Err(_) => return Ok(None),
+    }
+    f.contains_uv_by(uv, |units| {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(units).map_err(SurfaceError::Exhausted)
+    })
 }
 
 /// Whether `a` and `b` are cylinders that lean to each other and lie no deeper than `reach` in each other, one

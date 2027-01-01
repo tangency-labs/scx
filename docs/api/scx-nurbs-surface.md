@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`.
 
-**Layer:** 2 · **Path:** `scx_nurbs_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 643 (643 with a doc comment)
+**Layer:** 2 · **Path:** `scx_nurbs_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 644 (644 with a doc comment)
 
 ### Entry-point functions
 
@@ -516,6 +516,7 @@
 | `scx_nurbs_surface::offset_field::OffsetField` | `struct OffsetField` | [offset_field.rs](../../crates/scx-nurbs-surface/src/offset_field.rs) | A displacement over a surface's normalised `[0, 1] x [0, 1]` parameter box (module docs): a B-spline of its degrees on its knots, its control points the displacement vectors, row `i` the vectors of u index `i`. |
 | `OffsetField::new` | `fn new(degrees: [usize; 2], knots: [Vec<f64>; 2], count: [usize; 2], vectors: &[[f64; 3]]) -> Result<Self, FieldError>` | [offset_field.rs](../../crates/scx-nurbs-surface/src/offset_field.rs) | The field from its plain parts, as a client keeps it: the u and v degrees, the u and v knots on `[0, 1]`, and `count[0] * count[1]` displacements row by row (the u index first). |
 | `OffsetField::from_moves` | `fn from_moves(base: &NurbsSurface<3>, moves: &[(Index, [f64; 3])], locks: Locks) -> Result<Self, FieldError>` | [offset_field.rs](../../crates/scx-nurbs-surface/src/offset_field.rs) | The field of control points of `base` moved by `moves` (net index, displacement), every other point still: on `base`'s own basis, so `Self::apply` to `base` gives exactly the moved net (a rational `base` its points moved, their weights kept). |
+| `OffsetField::plus` | `fn plus(&self, weights: &[(Index, f64)], by: [f64; 3], locks: Locks) -> Result<Self, FieldError>` | [offset_field.rs](../../crates/scx-nurbs-surface/src/offset_field.rs) | The field with the points `weights` names (net index, weight) moved by `by` more, each by its weight of it: 1 all the way, 0.5 half of it, below 0 the other way. |
 | `OffsetField::degrees` | `fn degrees(&self) -> [usize; 2]` | [offset_field.rs](../../crates/scx-nurbs-surface/src/offset_field.rs) | The u and v degrees. |
 | `OffsetField::knots` | `fn knots(&self, axis: ParamAxis) -> &[f64]` | [offset_field.rs](../../crates/scx-nurbs-surface/src/offset_field.rs) | The knots along `axis`, on `[0, 1]`. |
 | `OffsetField::vectors` | `const fn vectors(&self) -> &Net<[f64; 3]>` | [offset_field.rs](../../crates/scx-nurbs-surface/src/offset_field.rs) | The displacement vectors, row `i` the vectors of u index `i`. |

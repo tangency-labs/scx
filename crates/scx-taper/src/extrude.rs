@@ -35,7 +35,7 @@
 
 use core::f64::consts::TAU;
 use scx_brep::op::{Cx, Mm, Warning, WarningKind};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stopped};
 use scx_num::cert::Owed;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -52,7 +52,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{
     Corner, Draft, EventKind, Joint, LoopId, Offset, PastError, PieceCarrier, PlanPiece, PlanRef,
-    PlanRing, Region, RegionBooleanError, Segment, SegmentRef, offset_within,
+    PlanRing, Region, RegionBooleanError, Segment, SegmentRef, offset_charged,
 };
 use scx_ssi::analytic::{Intersection, section_by_plane};
 use scx_surface::{Closed, Cone, Cylinder, Plane, Surface};
@@ -440,9 +440,18 @@ fn plan(
 ) -> Result<Vec<Stage>, TaperError> {
     type Parent = Option<(usize, Vec<Vec<Vec<PlanRef>>>)>;
     let mut stages: Vec<Stage> = Vec::new();
-    let mut queue: VecDeque<(Region, f64, Parent)> = VecDeque::new();
-    queue.push_back((region.clone(), 0.0, None));
-    while let Some((r, h0, parent)) = queue.pop_front() {
+    // each region with its start and the number of events below it
+    let mut queue: VecDeque<(Region, f64, usize, Parent)> = VecDeque::new();
+    queue.push_back((region.clone(), 0.0, 0, None));
+    // Walls that touch at a joint out by nearly the resolution can meet anew just above every
+    // event there, without end. A section's events come from its walls' ends and meets, a few to
+    // a wall; more than this many one above the other are taken for such a touch.
+    let walls: usize = core::iter::once(region.outer())
+        .chain(region.holes())
+        .map(|l| l.segments().len())
+        .sum();
+    let most = walls.saturating_mul(8);
+    while let Some((r, h0, below, parent)) = queue.pop_front() {
         cx.stop.check()?;
         let me = stages.len();
         if let Some((p, _)) = &parent
@@ -466,7 +475,16 @@ fn plan(
             continue;
         }
         // Only events up to the span (and its resolution) matter: the search stops there.
-        let off = offset_within(&r, draft, corner, rest + tol);
+        let off = offset_charged(&r, draft, corner, rest + tol, budget, cx.stop).map_err(
+            |why| match why {
+                PastError::Arrangement(RegionBooleanError::Stopped) => TaperError::from(Stopped),
+                why => TaperError::Unsupported(TaperUnsupported::Past {
+                    at: Length::from_mm(h0),
+                    point: place.at(Point2::ORIGIN, h0),
+                    why,
+                }),
+            },
+        )?;
         let met = off.first_event().filter(|e| {
             rest >= e.height - tol && !ended::keeps_cap(&off, e, draft.slope() * rest, rest, tol)
         });
@@ -476,13 +494,17 @@ fn plan(
                 EventKind::Ridge { from, to } => (e.height, Top::Close(Closing::Ridge(from, to))),
                 EventKind::WallsMeet { at, .. } => {
                     let h = h0 + e.height;
-                    let above = off.past(budget, cx.stop).map_err(|why| {
+                    let past = |why| {
                         TaperError::Unsupported(TaperUnsupported::Past {
                             at: Length::from_mm(h),
                             point: place.at(at, h),
                             why,
                         })
-                    });
+                    };
+                    if below >= most {
+                        return Err(past(PastError::Arrangement(RegionBooleanError::Undecided)));
+                    }
+                    let above = off.past(budget, cx.stop).map_err(past);
                     if let Err(TaperError::Unsupported(TaperUnsupported::Past {
                         why: PastError::Arrangement(RegionBooleanError::Stopped),
                         ..
@@ -491,7 +513,7 @@ fn plan(
                         cx.stop.check()?;
                     }
                     for a in above? {
-                        queue.push_back((a.region, h, Some((me, a.sources))));
+                        queue.push_back((a.region, h, below + 1, Some((me, a.sources))));
                     }
                     (e.height, Top::Event)
                 }
@@ -1925,7 +1947,9 @@ impl Build<'_> {
 
     /// The seam of a joint where a line meets a circle or two circles meet: the section
     /// of a cone by the line's wall, or by the circles' radical plane, through the
-    /// joint's base and top.
+    /// joint's base and top. The circles are the ones the joint moves on
+    /// ([`JointPlan::through`](scx_planar::JointPlan::through)), each within the resolution of
+    /// its piece's.
     fn conic(
         &mut self,
         pieces: [&PlanPiece; 2],
@@ -1933,6 +1957,20 @@ impl Build<'_> {
         ends: [VertexId; 2],
     ) -> Result<(EdgeId, Sense), TaperError> {
         let between = [pieces[0].source, pieces[1].source];
+        // the walls the joint moves on, each its piece's own within the resolution
+        let joint = pieces[0].end.ok_or(TaperError::Defect(TaperDefect::Plan))?;
+        let on = joint.through(pieces, self.res);
+        let through = [
+            PlanPiece {
+                carrier: on[0],
+                ..*pieces[0]
+            },
+            PlanPiece {
+                carrier: on[1],
+                ..*pieces[1]
+            },
+        ];
+        let pieces = [&through[0], &through[1]];
         let pts = [self.w.point(ends[0])?, self.w.point(ends[1])?];
         let (cone, plane) = match walls {
             [Wall::Cone(_), Wall::Plane(_)] => {
@@ -1941,7 +1979,10 @@ impl Build<'_> {
             [Wall::Plane(_), Wall::Cone(_)] => {
                 return self.line_circle_seam(pieces, pts, ends, between);
             }
-            [Wall::Cone(c), Wall::Cone(_)] => (*c, self.radical(pieces, pts[0])?),
+            [Wall::Cone(_), Wall::Cone(_)] => match self.wall(pieces[0])? {
+                Wall::Cone(c) => (c, self.radical(pieces, pts[0])?),
+                _ => return Err(TaperError::Defect(TaperDefect::SeamMissing { between })),
+            },
             _ => return Err(TaperError::Defect(TaperDefect::SeamMissing { between })),
         };
         let ce = cone_extent(&cone, pts)?;

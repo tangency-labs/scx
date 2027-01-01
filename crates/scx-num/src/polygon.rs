@@ -1,10 +1,14 @@
 // Written for solidcorex. Apache-2.0.
 //! Measures of polygons given as point slices: the signed area of a plane ring (shoelace),
-//! even-odd containment, and the vector area of a ring in space (Newell).
+//! even-odd containment, and the vector area of a ring in space (Newell); and the convex hull
+//! of points seen in a plane.
 //!
 //! Not upstream: SolidCraft's `Ring::signed_area`, `Ring::contains` and `Ring::area_vector`
 //! (research 95 B16). A ring is closed implicitly: its last point joins its first.
 
+use std::cmp::Ordering;
+
+use crate::predicates::orient2d;
 use crate::vector2d::Point2;
 use crate::vector3d::{Point3, Vec3};
 
@@ -53,9 +57,136 @@ pub fn vector_area(ring: &[Point3]) -> Vec3 {
         * 0.5
 }
 
+/// The corners of the convex hull of `points`, each where `at` puts it in the plane:
+/// counter-clockwise from the least x (the least y among those), no three on a line. The two
+/// ends where all lie on one line, one point where they are one, none for none. Exact, by
+/// [`orient2d`], for finite places.
+///
+/// `-0` and `+0` are one coordinate. Each corner is given back as it came; of points at one
+/// place, the first.
+///
+/// Andrew's monotone chain, `O(n log n)`.
+#[must_use]
+pub fn convex_hull<P: Copy>(
+    points: impl IntoIterator<Item = P>,
+    at: impl Fn(P) -> Point2,
+) -> Vec<P> {
+    let mut seen: Vec<(Point2, P)> = points.into_iter().map(|p| (at(p), p)).collect();
+    seen.sort_by(|(a, _), (b, _)| {
+        // `+ 0.0`: `total_cmp` puts -0 before +0, and the chains need the order of the numbers
+        let [ax, ay, bx, by] = [a.x, a.y, b.x, b.y].map(|c| c + 0.0);
+        ax.total_cmp(&bx).then(ay.total_cmp(&by))
+    });
+    seen.dedup_by(|a, b| a.0 == b.0);
+    if seen.len() < 3 {
+        return seen.into_iter().map(|(_, p)| p).collect();
+    }
+    // the corners from the first point to the last, the hull on the left
+    let chain = |way: &mut dyn Iterator<Item = &(Point2, P)>| {
+        let mut kept: Vec<(Point2, P)> = Vec::new();
+        for &x in way {
+            while let [.., (a, _), (b, _)] = kept.as_slice()
+                && orient2d(*a, *b, x.0) != Ordering::Greater
+            {
+                kept.pop();
+            }
+            kept.push(x);
+        }
+        // the other chain starts there
+        kept.pop();
+        kept
+    };
+    let there = chain(&mut seen.iter());
+    let back = chain(&mut seen.iter().rev());
+    there.into_iter().chain(back).map(|(_, p)| p).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The corners of `points`' hull.
+    fn hull(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+        convex_hull(points.iter().copied(), Point2::from)
+    }
+
+    /// The corners alone are kept, whatever order the points come in: not a point inside, on a
+    /// side, or given twice.
+    #[test]
+    fn a_hull_is_its_corners() {
+        let square = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        let mut all = vec![[1.0, 1.0], [1.0, 0.0], [2.0, 2.0], [0.0, 1.0]];
+        all.extend(square);
+        for _ in 0..all.len() {
+            all.rotate_left(1);
+            assert_eq!(hull(&all), square);
+        }
+        // a segment, a point and nothing
+        let ends = [[0.0, 0.0], [2.0, 2.0]];
+        assert_eq!(hull(&[ends[1], [1.0, 1.0], ends[0], ends[1]]), ends);
+        assert_eq!(hull(&[ends[1]; 4]), [ends[1]]);
+        assert!(hull(&[]).is_empty());
+    }
+
+    /// `-0` and `+0` are one coordinate, along x and along y: with every choice of their signs
+    /// the hull has the same corners (#2962).
+    #[test]
+    fn a_hull_does_not_see_the_sign_of_a_zero() {
+        let line = [[0.0, -2.0], [0.0, 2.0], [0.0, -1.0]];
+        // corners on both axes, and points between them
+        let kite = [
+            [-2.0, 0.0],
+            [0.0, -2.0],
+            [2.0, 0.0],
+            [0.0, 2.0],
+            [0.0, -1.0],
+            [-1.0, 0.0],
+            [0.0, 0.0],
+        ];
+        for (points, corners) in [(&line[..], &line[..2]), (&kite[..], &kite[..4])] {
+            for signs in 0..1_u32 << (2 * points.len()) {
+                let sign = |k: usize, c: f64| {
+                    if c == 0.0 && signs >> k & 1 == 1 {
+                        -0.0
+                    } else {
+                        c
+                    }
+                };
+                let signed: Vec<[f64; 2]> = (0_usize..)
+                    .zip(points)
+                    .map(|(i, &[x, y])| [sign(2 * i, x), sign(2 * i + 1, y)])
+                    .collect();
+                assert_eq!(hull(&signed), corners, "{signed:?}");
+            }
+        }
+    }
+
+    /// The turns are exact: a corner a rounding step off a side is kept, and on the side it is
+    /// not.
+    #[test]
+    fn a_hull_keeps_a_corner_a_rounding_step_off_a_side() {
+        let (a, b) = ([0.1, 0.1], [0.3, 0.3]);
+        let on = [0.2, 0.2];
+        let off = [0.2, 0.2_f64.next_down()];
+        assert_eq!(hull(&[a, b, on]), [a, b]);
+        assert_eq!(hull(&[a, b, off]), [a, off, b]);
+    }
+
+    /// Points in space, seen from above: each corner comes back whole, the first of those at
+    /// one place.
+    #[test]
+    fn a_hull_gives_the_points_back() {
+        let p = |x, y, z| Point3::new(x, y, z);
+        let given = [
+            p(0.0, 0.0, 5.0),
+            p(1.0, 0.0, 6.0),
+            p(0.0, 1.0, 7.0),
+            p(1.0, 0.0, 8.0),
+            p(0.25, 0.25, 9.0),
+        ];
+        let seen = convex_hull(given, |q| Point2::new(q.x, q.y));
+        assert_eq!(seen, given[..3]);
+    }
 
     /// Fewer than three points have the area `+0`, however far out they are.
     #[test]

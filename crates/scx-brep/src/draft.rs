@@ -1244,6 +1244,12 @@ impl Draft {
         self.t.edges.slots()
     }
 
+    /// The slots of the draft's faces, edges and vertices, the deleted ones' included: what a copy of
+    /// its tables goes over.
+    pub(crate) fn slots(&self) -> usize {
+        self.t.faces.slots() + self.t.edges.slots() + self.t.vertices.slots()
+    }
+
     /// The live vertices in id order.
     pub fn vertices(
         &self,

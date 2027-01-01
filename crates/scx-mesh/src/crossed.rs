@@ -294,7 +294,7 @@ pub(crate) fn crossed_on(
                 Err(MakeError::Unsupported(Unsupported::Profile(_))) => {
                     return not(NotCrossed::Tool);
                 }
-                Err(e) => return Err(MeshError::Make(Box::new(e))),
+                Err(e) => return Err(MeshError::of_maker(e)),
             };
             match crate::parts::join_on(cx, budget, |step| {
                 boolean(&body, &tool.body, BooleanOp::Subtract, step)

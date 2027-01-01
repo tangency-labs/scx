@@ -443,6 +443,169 @@ fn the_jet_is_the_derivative_of_the_point() {
     }
 }
 
+/// Sweeps of one cubic in five spans: along a coil and a wire, twisted, scaled, run back, mirrored
+/// and placed.
+fn cubic_walls() -> Vec<Procedural> {
+    let points = [
+        [0.6, 0.1, 0.0],
+        [0.9, 0.4, 0.2],
+        [0.2, 0.9, 0.1],
+        [-0.7, 0.6, -0.1],
+        [-0.9, -0.5, 0.0],
+        [0.1, -1.1, 0.3],
+        [0.7, -0.6, 0.1],
+        [1.0, 0.2, 0.0],
+    ];
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.5, 3.0, 4.2, TAU, TAU, TAU, TAU];
+    let kv = KnotVector::new(3, knots).unwrap();
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::<3>::new(kv, points.to_vec(), None).unwrap(),
+    ));
+    let to = Affine::from_axes(
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 2.0),
+        p(1.0, -3.0, 7.0),
+    );
+    let mut out = Vec::new();
+    // and a chain of cubics with a corner, each knot held three times
+    let mut chained = points.to_vec();
+    chained.extend([[1.2, 0.5, 0.0], [0.9, 0.9, 0.1]]);
+    let knots = [0.0, 1.0, 2.5, TAU].map(|k| [k; 3]).concat();
+    let knots = [&[0.0][..], &knots, &[TAU]].concat();
+    let chain = Curve::Nurbs(Arc::new(
+        NurbsCurve::<3>::new(KnotVector::new(3, knots).unwrap(), chained, None).unwrap(),
+    ));
+    let post = || vec![line(p(0.0, 0.0, 0.0), p(0.0, 0.0, 9.0))];
+    for (pieces, c, twist, scale) in [
+        (coil(), &c, 0.4, 1.5),
+        (wire(), &c, 0.0, 1.0),
+        (wire(), &c, -1.1, 0.7),
+        (wire(), &chain, 0.8, 1.0),
+        (post(), &chain, 1.05, 1.0),
+        (post(), &c, -0.6, 1.0),
+    ] {
+        let s = sweep_of(path(&pieces), c, twist, scale);
+        out.push(s.reversed(ParamAxis::U).0);
+        out.push(s.reversed(ParamAxis::V).0);
+        out.push(s.transformed(&to).unwrap().0);
+        out.push(s);
+    }
+    out
+}
+
+/// A cubic's sweep read to the first order in a dual is bit for bit what the series give, at a joint
+/// and at a knot from either side too.
+#[test]
+fn a_first_order_jet_is_the_series_bit_for_bit() {
+    for s in cubic_walls() {
+        let Definition::Sweep(Sweep {
+            profile,
+            motion: Motion::Path(m),
+        }) = &s.def
+        else {
+            unreachable!()
+        };
+        assert!(profile.is_plain());
+        let mut all = grid(&s, 9, 11);
+        let mid = all.get(50).copied().unwrap();
+        all.extend(m.joints().into_iter().map(|u| Point2::new(u, mid.y)));
+        all.extend([1.0, 2.5, 3.0, 4.2].map(|v| Point2::new(mid.x, v)));
+        for uv in all {
+            for side in [Approach::Below, Approach::Above] {
+                let near = if side == Approach::Below {
+                    uv.y.next_down()
+                } else {
+                    uv.y
+                };
+                let at = crate::procedural::PathAt {
+                    m,
+                    profile,
+                    near,
+                    side,
+                };
+                let bits = |v: Vec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+                let (a, b) = (
+                    s.jet::<1>(uv, [side; 2]),
+                    crate::procedural::series::jet::<1>(&at, uv),
+                );
+                for (i, j) in [(0, 0), (1, 0), (0, 1)] {
+                    let (a, b) = (a.get(i, j).unwrap(), b.get(i, j).unwrap());
+                    assert_eq!(bits(a), bits(b), "{uv:?} {side:?} {i}{j}: {a:?} {b:?}");
+                }
+                let (a, b) = (s.jet::<0>(uv, [side; 2]), a.get(0, 0).unwrap());
+                assert_eq!(bits(a.get(0, 0).unwrap()), bits(b), "{uv:?} {side:?}");
+            }
+        }
+    }
+}
+
+/// The partials along two vectors over a box hold the jet's at every place in it, and are no wider
+/// than their change over it by much; a box over a joint or a knot has none.
+#[test]
+fn slopes_over_a_box_hold_the_jets() {
+    let along = [Vec3::new(0.3, -0.8, 0.5), Vec3::new(-0.6, 0.1, 0.9)];
+    let mut read = 0;
+    for s in cubic_walls() {
+        let Definition::Sweep(sweep) = &s.def else {
+            unreachable!()
+        };
+        let round = 1e-12 * size(&s);
+        for at in grid(&s, 9, 7) {
+            for half in [1e-3, 0.05] {
+                let [u, v] = [at.x, at.y].map(|x| Ivl::new(x - half, x + half));
+                let mid = 0.5 * (u.lo + u.hi);
+                let Some(got) = sweep.slopes_over([u, v], mid, along.map(|w| w.map(Ivl::from)))
+                else {
+                    continue;
+                };
+                read += 1;
+                let mut seen = [Ivl::new(f64::INFINITY, f64::NEG_INFINITY); 4];
+                for i in 0..=8 {
+                    for j in 0..=8 {
+                        let by = |x: Ivl, k: i32| x.lo + (x.hi - x.lo) * f64::from(k) / 8.0;
+                        let jet = s.jet::<1>(Point2::new(by(u, i), by(v, j)), ABOVE);
+                        let (su, sv) = (jet.get(1, 0).unwrap(), jet.get(0, 1).unwrap());
+                        let [d, e] = along;
+                        let real = [su.dot(d), sv.dot(d), su.dot(e), sv.dot(e)];
+                        for ((x, held), seen) in real.into_iter().zip(got).zip(&mut seen) {
+                            assert!(
+                                held.lo - round <= x && x <= held.hi + round,
+                                "{at:?} {half}: {x} {held:?}"
+                            );
+                            *seen = Ivl {
+                                lo: seen.lo.min(x),
+                                hi: seen.hi.max(x),
+                            };
+                        }
+                    }
+                }
+                for (held, seen) in got.into_iter().zip(seen) {
+                    let (held, seen) = (held.hi - held.lo, seen.hi - seen.lo);
+                    assert!(
+                        held <= seen + 40.0 * half * half + round + 9.0 * half,
+                        "{at:?} {half}: {held} {seen}"
+                    );
+                }
+            }
+        }
+        let over = |u: Ivl, v: Ivl| {
+            let mid = 0.5 * (u.lo + u.hi);
+            sweep.slopes_over([u, v], mid, along.map(|w| w.map(Ivl::from)))
+        };
+        let e = s.net().domain();
+        let inside = Ivl::new(e.min().x + 0.01, e.min().x + 0.02);
+        let k = if e.min().y < -1.0 { -1.0 } else { 1.0 };
+        assert!(over(inside, Ivl::new(k - 0.1, k + 0.1)).is_none());
+        for u in motion(&s).joints() {
+            if e.min().x < u && u < e.max().x {
+                assert!(over(Ivl::new(u - 0.1, u + 0.1), Ivl::new(k + 0.1, k + 0.2)).is_none());
+            }
+        }
+    }
+    assert!(read > 1000, "{read}");
+}
+
 #[test]
 fn boxes_hold_the_definition() {
     let s = tube(&wire());

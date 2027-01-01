@@ -257,9 +257,16 @@ mod tests {
             budget: &mut budget,
             stop: &Stop::new(),
         };
-        face_surface(s, &mut rec, &[], None, |_| bound.clone())
-            .unwrap()
-            .0
+        face_surface(
+            s,
+            &mut rec,
+            &[],
+            None,
+            crate::geom::Replicas::InTheirUnits,
+            |_| bound.clone(),
+        )
+        .unwrap()
+        .0
     }
 
     fn points(points: Vec<Point3>) -> FaceBound<'static> {

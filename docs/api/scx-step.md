@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 938 (938 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 941 (941 with a doc comment)
 
 ### Entry-point functions
 
@@ -109,6 +109,7 @@
 | `BodySource::listed` | `fn listed(&self) -> usize` | [places.rs](../../crates/scx-step/src/places.rs) | How many faces the body's solid or surface model lists: the numbers from here on are of faces the reader made. None for a solid the file gives by its construction. |
 | `scx_step::Built` | `struct Built` | [import.rs](../../crates/scx-step/src/import.rs) | One body built. |
 | `Built::face_numbers` | `fn face_numbers(&self) -> Vec<usize>` | [import.rs](../../crates/scx-step/src/import.rs) | The number of each face of `body`, in the order of `Brep::faces`, by the rule of `source`: for a caller that keeps a face by its number. |
+| `Built::face_of_0_8` | `fn face_of_0_8(&self, number: usize) -> Option<OldFace>` | [import.rs](../../crates/scx-step/src/import.rs) | The face that 0.8.0 gave the number `number`, under `Numbering::V0_8`; `None` under `Numbering::File`, where `find_face` answers. |
 | `Built::source_faces` | `fn source_faces(&self) -> Vec<SourceFace>` | [places.rs](../../crates/scx-step/src/places.rs) | Every face the file lists in this body, in the order of the numbers, and what became of it. |
 | `Built::saved_face` | `fn saved_face(&self, face: FaceId) -> Option<SavedFace>` | [places.rs](../../crates/scx-step/src/places.rs) | What to save of the face `face` of the body, to find it by `find_face`; `None` where the body has no such face. |
 | `Built::find_face` | `fn find_face(&self, saved: SavedFace) -> Option<FoundFace>` | [places.rs](../../crates/scx-step/src/places.rs) | What the face `saved` is in this body, under `Numbering::File`. `None` under `Numbering::V0_8`, which cannot tell. |
@@ -132,7 +133,7 @@
 | `scx_step::FreePoint` | `struct FreePoint` | [curves.rs](../../crates/scx-step/src/curves.rs) | A point of a set. |
 | `scx_step::GapKind` | `enum GapKind` | [report.rs](../../crates/scx-step/src/report.rs) | The gap an accuracy was raised to enclose (research 74 §6.3). |
 | `GapKind::name` | `const fn name(self) -> &'static str` | [report.rs](../../crates/scx-step/src/report.rs) | A word for the gap. |
-| `scx_step::HollowDoubt` | `enum HollowDoubt` | [import.rs](../../crates/scx-step/src/import.rs) | Why a closed shell of a surface model was not read as a hollow (`Note::ClosedShellWithin`), or a solid's void not found to be one (`Note::VoidNotInside`). |
+| `scx_step::HollowDoubt` | `enum HollowDoubt` | [import.rs](../../crates/scx-step/src/import.rs) | Why a closed shell of a surface model was not read as a hollow (`Note::ClosedShellWithin`), or a solid's void not found to be one (`Note::VoidNotInside`), or two of them not to go together (`Note::VoidsNotApart`). |
 | `scx_step::Import` | `struct Import` | [import.rs](../../crates/scx-step/src/import.rs) | A read and the build of each of its bodies. |
 | `Import::all_built` | `fn all_built(&self) -> Vec<&Built>` | [import.rs](../../crates/scx-step/src/import.rs) | Every body built, those of the layers and of the construction geometry in their places among the others: what `Import::built` was when these were bodies too, for a caller that kept places in it. |
 | `Import::unbuilt_numbers` | `fn unbuilt_numbers(&self) -> Vec<usize>` | [places.rs](../../crates/scx-step/src/places.rs) | The number of each body that was read and not built, of a part, a layer or construction geometry, ascending. |
@@ -161,6 +162,7 @@
 | `Numbering::code` | `const fn code(self) -> u32` | [places.rs](../../crates/scx-step/src/places.rs) | The number an application saves for the rule. It never changes. |
 | `Numbering::from_code` | `const fn from_code(code: u32) -> Option<Self>` | [places.rs](../../crates/scx-step/src/places.rs) | The rule of the saved number `code`; `None` for one this version doesn't know. |
 | `scx_step::Occurrence` | `struct Occurrence` | [places.rs](../../crates/scx-step/src/places.rs) | Which placement of a body or mesh one is: the way to it through the file's product structure, by the entities written there. |
+| `scx_step::OldFace` | `enum OldFace` | [places.rs](../../crates/scx-step/src/places.rs) | What a number 0.8.0 gave a face is now (`Built::face_of_0_8`). |
 | `scx_step::OldPlaces` | `enum OldPlaces` | [products.rs](../../crates/scx-step/src/products.rs) | How long the list was that `PlacedBody::number` gives the places of (`ProductTree::old_places`). |
 | `scx_step::Part` | `struct Part` | [products.rs](../../crates/scx-step/src/products.rs) | A product (`PRODUCT_DEFINITION` with its `PRODUCT`): a part or an assembly, defined once. |
 | `scx_step::PartShape` | `struct PartShape` | [shapes.rs](../../crates/scx-step/src/shapes.rs) | One representation of a part's shape that lists a body or a mesh, itself or through mapped items (`ProductTree::shapes`). |
@@ -204,6 +206,7 @@
 | `scx_step::Unbuilt` | `struct Unbuilt` | [import.rs](../../crates/scx-step/src/import.rs) | A body read but not built. |
 | `scx_step::Uncertainty` | `enum Uncertainty` | [units.rs](../../crates/scx-step/src/units.rs) | A context's distance uncertainty. |
 | `scx_step::Unplaced` | `enum Unplaced` | [products.rs](../../crates/scx-step/src/products.rs) | Why a placement is not known. |
+| `scx_step::Unresolved` | `enum Unresolved` | [places.rs](../../crates/scx-step/src/places.rs) | Why no face is known to be the one 0.8.0 gave a number (`OldFace::Unresolved`). |
 | `scx_step::Use` | `struct Use` | [products.rs](../../crates/scx-step/src/products.rs) | The assembly occurrence that places an `Instance` in its parent. |
 | `scx_step::UseFault` | `enum UseFault` | [products.rs](../../crates/scx-step/src/products.rs) | Why a use of a part has no instance (`ProductStructure::instances`). |
 | `scx_step::Waits` | `enum Waits` | [import.rs](../../crates/scx-step/src/import.rs) | What the analytic build leaves to a later task, by name (research 74 analytic first). |
@@ -1064,6 +1067,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::Note` | `Note` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Numbering` | `Numbering` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Occurrence` | `Occurrence` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::OldFace` | `OldFace` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::OldPlaces` | `OldPlaces` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Part` | `Part` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::PartShape` | `PartShape` | [shapes.rs](../../crates/scx-step/src/shapes.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
@@ -1091,6 +1095,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_step::Unbuilt` | `Unbuilt` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Uncertainty` | `Uncertainty` | [units.rs](../../crates/scx-step/src/units.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Unplaced` | `Unplaced` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
+| `scx_step::Unresolved` | `Unresolved` | [places.rs](../../crates/scx-step/src/places.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Use` | `Use` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::UseFault` | `UseFault` | [products.rs](../../crates/scx-step/src/products.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |
 | `scx_step::Waits` | `Waits` | [import.rs](../../crates/scx-step/src/import.rs) | [lib.rs](../../crates/scx-step/src/lib.rs) |

@@ -14,20 +14,21 @@
 //! The representations and the kinds of bodies counted are those [`representation_params`] and
 //! [`body_kind`] knew when this rule was made. What either learns later must be numbered after all
 //! of the places given here ([`BodyPlaces::listed`]), or the numbers of saved picks move.
+//! A body of several types is such a one: it was known by its first alone ([`BodyPlaces::add_all`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{Entity, EntityChanges, FaceId, Origin};
-use scx_num::budget::{Budget, Stop};
-use scx_p21::product::{BodyKind, body_kind, representation_params};
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_p21::product::{BodyKind, body_kind, body_of, representation_params};
 use scx_p21::{Exchange, Param};
 
 use crate::geom::poll;
 use crate::import::{BuildError, Built, Import};
 use crate::products::{PlacedBody, ProductTree};
 use crate::read::{Imported, ImportedBody};
-use crate::skeleton::ShellPlan;
+use crate::skeleton::{ShellPlan, is_apart, own};
 use crate::tessellated::PlacedMesh;
 
 /// The rule by which the bodies of a file and the faces of each are numbered
@@ -38,12 +39,12 @@ use crate::tessellated::PlacedMesh;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Numbering {
-    /// The numbers 0.8.0 gave: the bodies and faces that were read, counted. A face 0.8.0 did not
-    /// read has a number after all of those it did, and one it had that is left out now leaves its
-    /// number unused ([`Built::face_numbers`]).
-    ///
-    /// A body that 0.8.0 could only give as a sheet of some of its faces and that is built whole
-    /// since 0.9.0 is numbered as a whole, so its old numbers can name other faces.
+    /// The numbers 0.8.0 gave: the bodies and faces that were read, counted. A body 0.8.0 skipped, as
+    /// one written as several types, has a number after all of those it read. One it read by the
+    /// first of types that are not one body is left out now and leaves its number unused. A face
+    /// 0.8.0 did not read has a number after all of those it did, and one it had that is left out
+    /// now leaves its number unused ([`Built::face_numbers`]). Where it can't be told which face had
+    /// a number, no face has it ([`Built::face_of_0_8`]).
     V0_8,
     /// The places in the file's own lists. A body or face left out leaves its number unused, and
     /// what the reader makes itself (the pieces of a split face, a wall it adds) is numbered after
@@ -83,6 +84,9 @@ pub struct BodySource {
     own: Vec<usize>,
     /// The body's numbers. Until the file's are given out, the places of its shells in the model.
     numbers: Vec<usize>,
+    /// Whether the body is built by the rules of 0.8.0, to see which faces that kept
+    /// ([`Self::as_in_0_8`]).
+    as_in_0_8: bool,
 }
 
 impl BodySource {
@@ -113,6 +117,7 @@ impl BodySource {
                     listed: Arc::clone(&listed),
                     own,
                     numbers,
+                    as_in_0_8: false,
                 }
             })
             .collect()
@@ -174,7 +179,25 @@ impl BodySource {
             listed: Arc::clone(&self.listed),
             own,
             numbers,
+            as_in_0_8: self.as_in_0_8,
         }
+    }
+
+    /// This, of a body built by the rules of 0.8.0: what a later version reads is refused as it was
+    /// then. Only the numbers of its faces are looked at, never the body.
+    pub(crate) fn as_in_0_8(&self) -> Self {
+        Self {
+            numbering: self.numbering,
+            listed: Arc::clone(&self.listed),
+            own: Vec::new(),
+            numbers: Vec::new(),
+            as_in_0_8: true,
+        }
+    }
+
+    /// Whether the body is built so ([`Self::as_in_0_8`]).
+    pub(crate) const fn is_as_in_0_8(&self) -> bool {
+        self.as_in_0_8
     }
 
     /// This, of a body that is none of an [`Imported`] file's.
@@ -210,6 +233,8 @@ impl BodySource {
 pub(crate) struct BodyPlaces {
     of: BTreeMap<u64, (usize, usize)>,
     next: usize,
+    /// The bodies of several types met, which are numbered after all others ([`Self::add_all`]).
+    several: Vec<u64>,
 }
 
 impl BodyPlaces {
@@ -218,45 +243,78 @@ impl BodyPlaces {
     /// These places are given out for good. A kind of representation or of body that is read only
     /// later is left out of this walk, and numbered by a second one after it.
     pub(crate) fn listed(ex: &Exchange) -> Self {
-        let mut places = Self::default();
-        for (_, e) in ex.instances() {
+        let items = ex.instances().flat_map(|(_, e)| {
             let items = representation_params(e).and_then(|p| p.get(1)?.as_list());
-            for id in items.into_iter().flatten().filter_map(Param::as_ref_id) {
-                if ex.get(id).is_some_and(|e| body_kind(e.name()).is_some()) {
-                    places.add(ex, id);
-                }
-            }
-        }
+            items.into_iter().flatten().filter_map(Param::as_ref_id)
+        });
+        let mut places = Self::default();
+        places.add_all(
+            ex,
+            items.filter(|&id| ex.get(id).is_some_and(|e| body_of(e).is_some())),
+        );
         places
     }
 
-    /// Numbers `id` after the others, where it has no number yet.
-    pub(crate) fn add(&mut self, ex: &Exchange, id: u64) {
-        let Self { of, next } = self;
-        of.entry(id).or_insert_with(|| {
-            let shells = ex.get(id).and_then(|e| {
-                let models = matches!(
-                    body_kind(e.name())?,
-                    BodyKind::ShellBasedSurfaceModel | BodyKind::FaceBasedSurfaceModel
-                );
-                let list = e.params().get(1)?.as_list()?;
-                models.then_some(list.len())
-            });
-            let count = shells.unwrap_or(1).max(1);
-            let first = *next;
-            *next += count;
-            (first, count)
+    /// Numbers `ids`, in turn. When this rule was made, an instance of several types had one number,
+    /// whatever it lists, and none where its first type is no body's. The places of the others are
+    /// still counted so; one that needs more, or had none, is numbered after them all, those of the
+    /// file's unlisted topology with them ([`Self::number`]).
+    pub(crate) fn add_all(&mut self, ex: &Exchange, ids: impl Iterator<Item = u64>) {
+        for id in ids {
+            let Some(e) = ex.get(id).filter(|e| is_apart(e)) else {
+                self.add(ex, id);
+                continue;
+            };
+            if body_kind(e.name()).is_some() {
+                self.place(id, 1);
+            }
+            self.several.push(id);
+        }
+    }
+
+    /// Numbers `id` after the others, where it has no number yet, or fewer than it needs.
+    fn add(&mut self, ex: &Exchange, id: u64) {
+        let shells = ex.get(id).and_then(|e| {
+            // One whose first record has all the attributes was counted by it, whatever else it is.
+            let kind = if is_apart(e) {
+                body_of(e)
+            } else {
+                body_kind(e.name())
+            };
+            let model = match kind? {
+                BodyKind::ShellBasedSurfaceModel => "SHELL_BASED_SURFACE_MODEL",
+                BodyKind::FaceBasedSurfaceModel => "FACE_BASED_SURFACE_MODEL",
+                _ => return None,
+            };
+            let (own, at) = if is_apart(e) {
+                own(e, id, model, 1).ok()?
+            } else {
+                (e.params(), 1)
+            };
+            Some(own.get(at)?.as_list()?.len())
         });
+        self.place(id, shells.unwrap_or(1).max(1));
+    }
+
+    /// Gives `id` the next `count` numbers, unless it has as many.
+    fn place(&mut self, id: u64, count: usize) {
+        if self.of.get(&id).is_none_or(|&(_, had)| had < count) {
+            self.of.insert(id, (self.next, count));
+            self.next += count;
+        }
     }
 
     /// Gives every body of `lists` its numbers, and puts each list in their order.
     pub(crate) fn number(&mut self, ex: &Exchange, lists: [&mut Vec<ImportedBody>; 3]) {
+        for id in core::mem::take(&mut self.several) {
+            self.add(ex, id);
+        }
         for list in lists {
             for b in &mut *list {
                 self.add(ex, b.entity);
                 let source = Arc::make_mut(&mut b.source);
                 let (first, count) = self.of.get(&b.entity).copied().unwrap_or((0, 1));
-                let sets = ex.get(b.entity).and_then(|e| body_kind(e.name()));
+                let sets = ex.get(b.entity).and_then(body_of);
                 if sets == Some(BodyKind::FaceBasedSurfaceModel) {
                     // All its sets are the one shell.
                     source.numbers = (0..count).collect();
@@ -554,6 +612,10 @@ pub struct FaceOrigin {
 
 /// `origins` after `changes`: a face kept, cut, merged or made anew of others is followed to every
 /// face that has a share of it.
+///
+/// Where the body was made anew of `changes`' operands ([`Origin::Operand`]), as sewing does, a new face
+/// may have the id another one had before: it is that one only where its origins say so. An id that no
+/// new face has is not told from a kept one there: the caller drops those the body has not.
 pub(crate) fn followed(changes: &EntityChanges<FaceId>, origins: &[FaceOrigin]) -> Vec<FaceOrigin> {
     // Each face before, and those it is in now.
     let mut onto: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
@@ -589,10 +651,12 @@ pub(crate) fn followed(changes: &EntityChanges<FaceId>, origins: &[FaceOrigin]) 
         .collect();
     let mut out = Vec::with_capacity(origins.len());
     for &o in origins {
+        let is_new = changes.origins(o.face).is_some();
         match onto.get_mut(&o.face) {
+            None if is_new => {}
             None => out.push(o),
             Some(now) => {
-                if !gone.contains(&o.face) {
+                if !is_new && !gone.contains(&o.face) {
                     now.push(o.face);
                 }
                 now.sort_unstable();
@@ -725,6 +789,61 @@ pub enum FoundFace {
     /// No face: the file's lists do not go so far, or the body has no lists.
     None,
 }
+
+/// What a number 0.8.0 gave a face is now ([`Built::face_of_0_8`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum OldFace {
+    /// The face with that number.
+    Face(FaceId),
+    /// 0.8.0 had, or may have had, a face with that number, and no face of the body is known to be
+    /// that one: it has to be picked again.
+    Unresolved(Unresolved),
+    /// The body has no such number, and had none in 0.8.0.
+    None,
+}
+
+/// Why no face is known to be the one 0.8.0 gave a number ([`OldFace::Unresolved`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Unresolved {
+    /// That face is left out of the body now. It may be in another one of its model
+    /// ([`ImportWarning::ClosedShellsApart`](crate::ImportWarning::ClosedShellsApart)).
+    LeftOut,
+    /// The face the file lists is several faces, or one with others, now or in 0.8.0, and none of
+    /// them is the only one with that surface and boundary.
+    Cut,
+    /// A curve or surface of the body is nested deeper than the reader goes
+    /// ([`MAX_GEOM_DEPTH`](scx_p21::part42::read::MAX_GEOM_DEPTH)). 0.8.0 read some of those, by the
+    /// order the file lists them in, so it isn't known which faces it had. All numbers of the body are
+    /// unresolved.
+    TooDeep,
+    /// Which faces 0.8.0 gave was not found out: a build by its rules ran out of budget. All
+    /// numbers of the body are unresolved. With a larger budget they may not be.
+    OutOfBudget(Exhausted),
+    /// By the rules of 0.8.0 the body is not built, not as surfaces either, so that it should have
+    /// no numbers. All numbers of the body are unresolved.
+    Refused(Box<BuildError>),
+}
+
+/// The faces of a body that had numbers in 0.8.0.
+#[derive(Clone, Debug)]
+pub(crate) enum OldFaces {
+    /// Those it has, in their order, but for the ones left out.
+    Counted,
+    /// 0.8.0 gave `count`. What each of the file's faces that are in this body is now, by its number
+    /// there; the others are not in this body.
+    Given {
+        count: usize,
+        faces: BTreeMap<usize, OldFace>,
+    },
+    /// It isn't known which.
+    Unknown(Unresolved),
+}
+
+/// The first number of a body's faces where it isn't known which numbers 0.8.0 gave: past all of
+/// them, as no file has that many faces, and one a 32-bit integer holds.
+pub(crate) const NOT_OF_0_8: usize = 1 << 30;
 
 impl Built {
     /// The place, among the faces the file lists, of each face of the body and how many times it
@@ -927,6 +1046,27 @@ mod tests {
         assert_eq!(followed(&changes, &before), want);
         let touched: Vec<FaceId> = touched(&changes).into_iter().collect();
         assert_eq!(touched, [0, 1, 2, 3, 4, 5].map(id));
+    }
+
+    /// Four faces sewn without the second: the others are made anew, with the ids 0, 1 and 2. None of
+    /// them is the face that had its id before, and the second is no face.
+    #[test]
+    fn a_new_face_is_not_the_one_that_had_its_id() {
+        let mut changes = EntityChanges::<FaceId>::default();
+        changes.created = [0, 2, 3]
+            .into_iter()
+            .zip(0..)
+            .map(|(old, new)| {
+                let of = Origin::Operand(Operand::from_raw(0), Entity::Face(id(old)));
+                (id(new), Origins::new(vec![of]))
+            })
+            .collect();
+        let before: Vec<FaceOrigin> = (0..4).map(|k| whole(k as usize, k)).collect();
+        let want = [(0, 0), (2, 1), (3, 2)].map(|(place, face)| whole(place, face));
+        let mut got = followed(&changes, &before);
+        // The body has no fourth face.
+        got.retain(|o| o.face != id(3));
+        assert_eq!(got, want);
     }
 
     /// Following faces costs a unit for each origin, each change and each face a change names: that

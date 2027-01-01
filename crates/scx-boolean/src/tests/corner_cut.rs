@@ -18,11 +18,11 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::{Cylinder, Plane, Sphere, Surface};
+use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
 use super::{pt, unit};
-use crate::contact::{On, passes_beside};
+use crate::contact::{On, beside_a_crossing, crosses_past, off_the_section, passes_beside};
 use crate::faceface::passed_by;
 use crate::points::Point;
 
@@ -416,4 +416,91 @@ fn a_section_that_passes_on_an_unproved_search_owes_it() {
     assert_eq!(curve_passes(&curve, &[end], true), None);
     let (curve, end) = turning(0.9999 * REACH);
     assert_eq!(curve_passes(&curve, &[end], false), None);
+}
+
+/// #3604: two rounds of 0.5 whose rails cross at 17.5 degrees, on the top's plane, and a corner on the
+/// one's rail `e` past the other's, `e^2` over the other. The two cross about `e / 2` from it, at an
+/// angle of `2 e`. That is too flat to be told from a touch by the bends alone, but the corner is off
+/// the section all the same where `e / 2` is more than the coincidence. On a touch and on the section
+/// itself it is not.
+#[test]
+fn a_corner_beside_a_flat_crossing_is_off_the_section() {
+    let mm = Length::from_mm;
+    let turned = |x: f64, major: f64| {
+        let frame = Frame::new(pt([x, 0.0, -0.5]), Vec3::Z, Vec3::X).unwrap();
+        Surface::Torus(Torus::new(frame, mm(major), mm(0.5), Sense::Forward).unwrap())
+    };
+    let (disc, bore) = (turned(0.0, 14.5), turned(9.4, 5.5));
+    let crossing = (9.4_f64 * 9.4 + 14.5 * 14.5 - 5.5 * 5.5) / (2.0 * 9.4);
+    let at = fmath::acos((crossing - 9.4) / 5.5);
+    let read = |e: f64| {
+        // the way round the bore's rail that leaves the disc's by `e`
+        let (s, c) = fmath::sin_cos(at - e / (5.5 * fmath::sin(0.305)));
+        let p = pt([9.4 + 5.5 * c, 5.5 * s, 0.0]);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut ask = |f: fn(&_, &_, _, _, &mut _, &_) -> bool| {
+            f(&bore, &disc, p, (REACH, 0.0), &mut budget, &stop)
+        };
+        (ask(off_the_section), ask(passes_beside))
+    };
+    for e in [4e-3, 3e-3, 1e-3, 1e-4, 4e-5] {
+        assert_eq!(read(e), (true, false), "{e}");
+    }
+    for e in [1e-5, 1e-6, 0.0] {
+        assert_eq!(read(e), (false, false), "{e}");
+    }
+}
+
+/// #3604: the rounds part to either side of each other, so their section runs on past the corner. Two balls
+/// that dip into each other by 5e-6 bend apart every way: the corner is on their lens, 5e-3 from its rim. A rod's
+/// seam under a flat that rises through it 4.5 mm on, or 1e-4 on, is near it along a film, which is kept.
+/// Nor is a longer piece given up, over which the rounds bend by more than twice the coincidence.
+#[test]
+fn a_lens_and_a_film_are_not_beside_a_crossing() {
+    let mm = Length::from_mm;
+    let turned = |x: f64, major: f64| {
+        let frame = Frame::new(pt([x, 0.0, -0.5]), Vec3::Z, Vec3::X).unwrap();
+        Surface::Torus(Torus::new(frame, mm(major), mm(0.5), Sense::Forward).unwrap())
+    };
+    let read = |wall: &Surface, other: &Surface, p: Point3, q: Point3| {
+        let (mut budget, stop, reads) = (Budget::unlimited(), Stop::new(), (REACH, 0.0));
+        assert!(off_the_section(wall, other, p, reads, &mut budget, &stop));
+        (
+            crosses_past(wall, other, p, reads, &mut budget, &stop),
+            beside_a_crossing(wall, other, (p, q), reads, &mut budget, &stop),
+        )
+    };
+    let (disc, bore) = (turned(0.0, 14.5), turned(9.4, 5.5));
+    // on the bore's rail 2.88e-3 outside the disc's, and 1.47e-3 on down the bore's round
+    let (s, c) = fmath::sin_cos(27.492_165_f64.to_radians());
+    let on = |x: f64| {
+        let r = 5.5 - x;
+        pt([9.4 + r * c, r * s, (0.25 - x * x).sqrt() - 0.5])
+    };
+    assert_eq!(read(&bore, &disc, on(0.0), on(1.47e-3)), (true, true));
+    assert_eq!(read(&bore, &disc, on(0.0), on(4e-3)), (true, false));
+
+    let ball = |z: f64| {
+        let frame = Frame::new(pt([0.0, 0.0, z]), Vec3::Z, Vec3::X).unwrap();
+        Surface::Sphere(Sphere::new(frame, mm(5.0), Sense::Forward).unwrap())
+    };
+    let dip = 5e-6;
+    let (low, high) = (ball(-5.0), ball(5.0 - dip));
+    let near = 1e-3;
+    let place = |x: f64| pt([x, 0.0, (25.0 - x * x).sqrt() - 5.0]);
+    assert_eq!(
+        read(&low, &high, place(near), place((5.0 * dip).sqrt())),
+        (false, false)
+    );
+
+    let flat = Surface::Plane(Plane::new(Frame::WORLD));
+    for (under, rise) in [(9e-6, 2e-6), (1e-8, 1e-4)] {
+        let along = Vec3::new(1.0, 0.0, rise);
+        let up = Vec3::new(-rise, 0.0, 1.0) * (1.0 / along.length());
+        let foot = pt([0.0, 0.0, -under]);
+        let frame = Frame::new(foot - up * 3.0, along, up).unwrap();
+        let rod = Surface::Cylinder(Cylinder::new(frame, mm(3.0), Sense::Forward).unwrap());
+        let crossing = foot + along * (under / rise);
+        assert_eq!(read(&rod, &flat, foot, crossing), (false, false), "{under}");
+    }
 }

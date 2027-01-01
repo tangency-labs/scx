@@ -1,0 +1,168 @@
+// Written for solidcorex. Apache-2.0.
+//! The faces 0.8.0 gave of the files in `tests/numbers_of_0_8`, by their numbers, as that version
+//! was seen to give them, and what [`Numbering::V0_8`] makes of each number now. A line of [`FILES`]
+//! never changes in what 0.8.0 gave. Each file has a body that a rule of the reader reads otherwise
+//! since: a new rule of that kind gets a file here (`src/build/old.rs` says when). The files are our own,
+//! written entity by entity from formulas.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_num::budget::Stop;
+use scx_step::{Built, Numbering, OldFace, ReadOptions, SolidOrSheet, Unresolved, import};
+
+/// A file and what is known of it.
+struct Known {
+    name: &'static str,
+    text: &'static str,
+    /// Each closed or open shell's faces, as the file lists them.
+    shells: &'static [&'static [u64]],
+    /// The faces 0.8.0 had, in the order of the file.
+    had: &'static [u64],
+    /// Those of them that are in the body no more.
+    gone: &'static [u64],
+    kind: SolidOrSheet,
+    /// How many faces the body has now.
+    faces: usize,
+}
+
+const FILES: [Known; 4] = [
+    // A half rod with a wall of no width (#121) between two edges on one arc of a closed spline.
+    // 0.8.0 refused the solid and gave the sheet of all five faces.
+    Known {
+        name: "wall_on_a_closed_spline",
+        text: include_str!("numbers_of_0_8/wall_on_a_closed_spline.step"),
+        shells: &[&[93, 98, 107, 114, 121]],
+        had: &[93, 98, 107, 114, 121],
+        gone: &[121],
+        kind: SolidOrSheet::Solid,
+        faces: 4,
+    },
+    // A disk (#41) in a ring, the rim between them open by 2e-6 with an edge over the gap. 0.8.0 took
+    // that edge for the whole rim: the disk had no area, and the ring was face 0.
+    Known {
+        name: "open_rim_in_a_ring",
+        text: include_str!("numbers_of_0_8/open_rim_in_a_ring.step"),
+        shells: &[&[41, 42]],
+        had: &[42],
+        gone: &[],
+        kind: SolidOrSheet::Sheet,
+        faces: 2,
+    },
+    // A rod with two such rims. No face of it built alone: the sheet 0.8.0 gave was empty.
+    Known {
+        name: "rod_with_open_rims",
+        text: include_str!("numbers_of_0_8/rod_with_open_rims.step"),
+        shells: &[&[69, 70, 71]],
+        had: &[],
+        gone: &[],
+        kind: SolidOrSheet::Solid,
+        faces: 3,
+    },
+    // A box with one void beside it (#291 to #399) and one inside. 0.8.0 kept both. The top lies on
+    // a scaled replica, so the box is built by the rules of 0.8.0 again, and as a solid.
+    Known {
+        name: "void_beside_a_solid",
+        text: include_str!("numbers_of_0_8/void_beside_a_solid.step"),
+        shells: &[
+            &[139, 182, 204, 221, 238, 250],
+            &[291, 331, 353, 370, 387, 399],
+            &[441, 481, 503, 520, 537, 549],
+        ],
+        had: &[
+            139, 182, 204, 221, 238, 250, 291, 331, 353, 370, 387, 399, 441, 481, 503, 520, 537,
+            549,
+        ],
+        gone: &[291, 331, 353, 370, 387, 399],
+        kind: SolidOrSheet::Solid,
+        faces: 12,
+    },
+];
+
+fn opened(text: &str, opts: &ReadOptions, proofs: Proofs) -> Built {
+    let ex = scx_p21::parse(text).unwrap().exchange;
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut made = import(&ex, opts, &mut cx).unwrap();
+    assert!(made.unbuilt.is_empty(), "{:?}", made.unbuilt);
+    assert_eq!(made.built.len(), 1);
+    made.built.remove(0)
+}
+
+fn list(ids: &[u64]) -> String {
+    let ids: Vec<String> = ids.iter().map(|i| format!("#{i}")).collect();
+    format!("({})", ids.join(","))
+}
+
+/// Each number 0.8.0 gave names its face, or says that it is left out, and the numbers after them name
+/// none: under every set of options, both proof modes, and with the faces of each shell listed the other way
+/// round. The body is the one read by the file's numbers.
+#[test]
+fn a_number_of_0_8_names_its_face_or_none() {
+    let app = ReadOptions::default().healing().closing_gaps();
+    let options = [
+        ReadOptions::default(),
+        ReadOptions::default().closing_gaps(),
+        ReadOptions::default().keeping_refused_as_surfaces(),
+        app.keeping_refused_as_surfaces(),
+    ];
+    for file in &FILES {
+        for turned in [false, true] {
+            let (mut text, mut had) = (file.text.to_owned(), Vec::new());
+            for shell in file.shells {
+                let mut faces = shell.to_vec();
+                if turned {
+                    faces.reverse();
+                    let (from, to) = (list(shell), list(&faces));
+                    assert_eq!(text.matches(&from).count(), 1);
+                    text = text.replace(&from, &to);
+                }
+                faces.retain(|f| file.had.contains(f));
+                had.extend(faces);
+            }
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for opts in &options {
+                    let what = format!("{}, {turned}, {proofs:?}, {opts:?}", file.name);
+                    let now = opened(&text, opts, proofs);
+                    let old = opened(&text, &opts.numbering_by(Numbering::V0_8), proofs);
+                    let shape = |b: &Built| format!("{:?} {:?} {:?}", b.body, b.notes, b.findings);
+                    assert_eq!(shape(&now), shape(&old), "{what}");
+                    assert_eq!((old.kind, old.body.faces().len()), (file.kind, file.faces));
+                    named(&old, &had, file.gone, &what);
+                }
+            }
+        }
+    }
+}
+
+/// Asks `b` for each number of 0.8.0, whose faces were `had`, those in `gone` left out since.
+fn named(b: &Built, had: &[u64], gone: &[u64], what: &str) {
+    for (number, entity) in had.iter().enumerate() {
+        let got = b.face_of_0_8(number);
+        let want = if gone.contains(entity) {
+            OldFace::Unresolved(Unresolved::LeftOut)
+        } else {
+            OldFace::Face(b.faces.iter().find(|f| f.0 == *entity).unwrap().1)
+        };
+        assert_eq!(got, Some(want), "{what}: {number}");
+    }
+    // The faces 0.8.0 did not have come after its own.
+    let numbers = b.face_numbers();
+    assert_eq!(
+        numbers.iter().filter(|n| **n < had.len()).count(),
+        had.len() - gone.len(),
+        "{what}"
+    );
+    let past = b.face_of_0_8(had.len());
+    if had.is_empty() {
+        // An empty sheet is no body to the reader now, so that no number is known.
+        assert!(
+            matches!(past, Some(OldFace::Unresolved(_))),
+            "{what}: {past:?}"
+        );
+    } else {
+        assert_eq!(past, Some(OldFace::None), "{what}");
+    }
+}

@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use scx_base::hash::FixedState;
+use scx_base::union_find;
 use scx_brep::op::Cx;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -1020,27 +1021,6 @@ pub(crate) fn loops(
     zone: f64,
     stop: &Stop,
 ) -> Result<usize, BuildError> {
-    /// The first cell that is joined with `at`.
-    fn first(joined: &mut [usize], mut at: usize) -> usize {
-        while let Some(&next) = joined.get(at)
-            && next != at
-        {
-            let after = joined.get(next).copied().unwrap_or(next);
-            if let Some(cell) = joined.get_mut(at) {
-                *cell = after;
-            }
-            at = next;
-        }
-        at
-    }
-    /// Joins the cells `a` and `b`: whether they were apart.
-    fn join(joined: &mut [usize], a: usize, b: usize) -> bool {
-        let (a, b) = (first(joined, a), first(joined, b));
-        if let Some(cell) = joined.get_mut(a.max(b)) {
-            *cell = a.min(b);
-        }
-        a != b
-    }
     // Space in cells of a few zones. An end is in one, and joins that with those less than a zone
     // from it: the cell of any end it meets is among them.
     let size = 4.0 * zone;
@@ -1067,7 +1047,7 @@ pub(crate) fn loops(
             }
         }
         for other in others {
-            join(joined, own, other);
+            union_find::join(joined, own, other);
         }
         own
     };
@@ -1076,7 +1056,11 @@ pub(crate) fn loops(
         stop.check().map_err(|_| BuildError::Cancelled)?;
         placed.push(ends.map(|end| place(end, &mut joined)));
     }
-    let closes = placed.iter().filter(|[a, b]| !join(&mut joined, *a, *b));
+    let closes = placed.iter().filter(|ends| {
+        let [a, b] = ends.map(|cell| union_find::root(&mut joined, cell));
+        union_find::join(&mut joined, a, b);
+        a == b
+    });
     Ok(closes.count())
 }
 

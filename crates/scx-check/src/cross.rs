@@ -565,6 +565,9 @@
 //! the edge they share or scored, and no curve and no piece is none there. The surfaces are exact,
 //! so no accuracy enters; the allowance a crossing is held to is as it was.
 //!
+//! No angle is proved where the rails of two rounds cross, both of whose crowns lie in one plane: what the two share
+//! there is read from their closed form (module `crown`, #3604).
+//!
 //! Where the finer ask refuses, or names a shared piece again, the place is unsettled: the
 //! surfaces may cross in it, and a piece within the tolerance says that they are near, not which
 //! faces' insides a curve there runs in. The boundaries' scores prove nothing of it either way, so
@@ -930,6 +933,7 @@ mod conic_at;
 mod corner;
 #[cfg(test)]
 mod crease_end;
+mod crown;
 mod cusp;
 mod edge_hulls;
 mod fan;
@@ -3915,6 +3919,9 @@ fn pair<'n, 'b: 'n>(
     // Whether an ask whose surfaces are proved apart in direction is left with a shared piece
     // and no curve known (module doc, "Narrow asks across a crossing").
     let mut unsettled = false;
+    // The curves two rounds with one crown plane share in an ask that found a shared piece, by the
+    // answer they belong to (module `crown`).
+    let mut crowned: BTreeMap<usize, crown::Crowns> = BTreeMap::new();
     // The balls proved about places inside a shared edge ([`band::graze`]).
     let mut grazes: Vec<Local> = Vec::new();
     let (traced, runs, trims): (Vec<Traced>, Vec<f64>, band::Trims) = if closed.is_some() {
@@ -4980,6 +4987,23 @@ fn pair<'n, 'b: 'n>(
                     } else {
                         [sa.box_over(ea), sb.box_over(eb)]
                     };
+                    // perf: up to 512 chords, only for a shared piece of two tori.
+                    if !t.coincident.is_empty() {
+                        match crown::Crowns::of(
+                            [sa, sb],
+                            images,
+                            &t.coincident,
+                            allowed,
+                            budget,
+                            stop,
+                        ) {
+                            Ok(Some(c)) => {
+                                crowned.insert(all.len(), c);
+                            }
+                            Ok(None) => {}
+                            Err(h) => return halt(h, open, out),
+                        }
+                    }
                     scopes.push((images, pad_a + pad_b));
                     all.push(widened(t, pad_a + pad_b));
                 }
@@ -5334,15 +5358,40 @@ fn pair<'n, 'b: 'n>(
     // by an ask").
     let mut whole = coincident;
     let mut near: Vec<Scope> = Vec::new();
-    for (t, (images, pad)) in traced.iter().zip(&scopes) {
+    let (mut wedge, mut clear) = (false, Vec::new());
+    for (n, (t, (images, pad))) in traced.iter().zip(&scopes).enumerate() {
         if t.coincident.iter().any(wide) {
+            // Two rounds beside the crossing of their rails are no one surface (module `crown`).
+            let read = match crowned.get(&n) {
+                Some(c) => c.read(&pair, &shared_bounds, budget, stop)?,
+                None => crown::Reading::Open,
+            };
+            match read {
+                crown::Reading::Wedge => {
+                    wedge = true;
+                    continue;
+                }
+                crown::Reading::Clear => {
+                    clear.push((images, pad));
+                    continue;
+                }
+                crown::Reading::Open => {}
+            }
+            coincident = true;
             match Scope::of(images, pad + 2.0 * allowed) {
                 Some(x) => near.push(x),
                 None => whole = true,
             }
         }
     }
-    coincident |= traced.iter().any(|t| t.coincident.iter().any(wide));
+    // Beside no wedge of the pair, a shared piece they have no edge at is scored as any.
+    for (images, pad) in clear.iter().filter(|_| !wedge) {
+        coincident = true;
+        match Scope::of(images, *pad + 2.0 * allowed) {
+            Some(x) => near.push(x),
+            None => whole = true,
+        }
+    }
     let before = items.len();
     // Two faces the closed forms' tolerance reads as one surface may stand the resolution apart
     // (module doc, "Exactly the resolution").

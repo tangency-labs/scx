@@ -8,9 +8,10 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use scx_blend::{BetweenError, blend_between};
-use scx_brep::op::Outcome;
-use scx_brep::{Brep, FaceId};
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
 use scx_local::Motion;
+use scx_num::budget::Stop;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -197,11 +198,17 @@ fn a_feature_of_a_hair_in_the_gap_is_refused() {
     }
 }
 
-/// A wall held as a net is not read as the cylinder it follows: refused, naming its face.
+/// One wall held as a net beside one held as its cylinder is read as the cylinder it follows: the
+/// rounds are those between the two cylinders, and add the section worked out by hand times the
+/// height. Where nets may not be read so it is refused, naming its face.
 #[test]
-fn a_wall_held_as_a_net_is_refused() {
+fn a_wall_held_as_a_net_is_read_as_its_cylinder() {
     let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
     let sides = [walls(&b, [0.0, 0.0], 15.0), walls(&b, [40.0, 0.0], 15.0)];
+    let plain = run(&b, &[ask(sides.clone(), 10.0)]).unwrap();
+    full_clean(plain.body(), "both cylinders");
+    let want = 30.0 * by_columns([15.0, 15.0], 40.0, [10.0, 10.0]);
+    close(vol(plain.body()) - vol(&b), want, 1e-9, "both cylinders");
     for side in &sides {
         let face = side[0];
         let net = as_nurbs(&b, face);
@@ -209,7 +216,18 @@ fn a_wall_held_as_a_net_is_refused() {
             net.face(face).unwrap().surface(),
             Surface::Nurbs(_)
         ));
-        let e = run(&net, &[ask(sides.clone(), 10.0)]).unwrap_err();
+        let out = run(&net, &[ask(sides.clone(), 10.0)]).unwrap();
+        full_clean(out.body(), "beside a net");
+        close(vol(out.body()) - vol(&b), want, 1e-9, "beside a net");
+        assert_eq!(
+            out.body().faces().count(),
+            plain.body().faces().count(),
+            "beside a net"
+        );
+        let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+        let settings = Settings::new().with_geometry_promotion_disabled(true);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let e = blend_between(&net, &[ask(sides.clone(), 10.0)], &mut cx).unwrap_err();
         assert_eq!(e, BetweenError::Wall { face });
     }
 }
@@ -508,7 +526,7 @@ fn a_budget_that_ends_in_a_trial_names_no_size() {
     let b = bosses([15.0, 15.0], 40.0, [30.0, 30.0]);
     let sides = [walls(&b, [0.0, 0.0], 15.0), walls(&b, [40.0, 0.0], 15.0)];
     let asks = [ask(sides, 3.0)];
-    let (doc, stop) = (Document::default(), scx_num::budget::Stop::new());
+    let (doc, stop) = (Document::default(), Stop::new());
     let mut named = Vec::new();
     for limit in (0..24).map(|i| 1_u64 << i) {
         let (settings, mut scratch) = (Settings::new().with_budget(limit), Scratch::new());

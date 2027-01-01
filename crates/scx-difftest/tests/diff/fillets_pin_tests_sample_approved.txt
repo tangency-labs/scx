@@ -1640,7 +1640,7 @@ pt-f3add123c88749ed#0 built - pin=built -
 pt-f3d913601ada4a64#0 built - pin=refused -
 pt-f3e98520707d64ab#0 built sampled pin=built owed=BandCutSections
 pt-f41325a7bf81b370#0 built - pin=built -
-pt-f42bab1c55cb5bed#0 unsupported - pin=refused BL16: blend_unrolled Rollover
+pt-f42bab1c55cb5bed#0 refused - pin=refused blend_too_large
 pt-f482ed96b92bb0f4#0 built - pin=built - differs=1e-3
 pt-f4d3fea634469064#0 built - pin=built -
 pt-f4de676070187fd9#0 built - pin=built -

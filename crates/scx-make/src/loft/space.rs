@@ -720,7 +720,7 @@ fn held(
         }
         _ => Vec::new(),
     };
-    let lay = |curves: &CompatibleCurves<3>, _: &Rolled| -> Result<At, LoftError> {
+    let lay = |curves: &CompatibleCurves<3>, _: &Rolled, _: &mut Budget| -> Result<At, LoftError> {
         let v = chord_lengths(curves, false, rules, stop)?;
         let skin = skin_of(curves, &v, &[])?;
         Ok((v, skin, None))

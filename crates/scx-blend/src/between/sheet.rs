@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId};
-use scx_curve::{Circle, Curve, Curve2, Line2};
+use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -152,7 +152,7 @@ pub(super) struct Filling {
 /// What a filling is made in.
 pub(super) struct Shop<'a> {
     pub(super) seat: &'a Seat,
-    /// The two walls' surfaces, each with its normal away from its axis and its seam away from
+    /// The two walls' surfaces, each with its normal out of the material and its seam away from
     /// the gap: the body's own but for the seam, so that the union reads them as the same.
     pub(super) walls: &'a [Surface; 2],
     pub(super) doc: Document,
@@ -408,7 +408,7 @@ impl Parts {
         self.fronts.push(front);
     }
 
-    /// Adds the faces on the walls of A and of B, each within its circles and rails `edges`: the
+    /// Adds the faces on the walls of A and of B, each within its circles or lines and rails `edges`: the
     /// filling is outside them.
     pub(super) fn walls(
         &mut self,
@@ -421,12 +421,14 @@ impl Parts {
             let mut uses = Vec::with_capacity(ring.len());
             for (edge, sense) in ring {
                 let curve = self.edges.get(edge).map(|e| &e.curve);
-                uses.push(if matches!(curve, Some(Curve::Circle(_))) {
-                    free(edge, sense)
-                } else {
-                    let (pcurve, bound) = shop.pcurve(self, edge, surface)?;
-                    self.lies(edge, sense, pcurve, bound)?
-                });
+                uses.push(
+                    if matches!(curve, Some(Curve::Circle(_) | Curve::Line(_))) {
+                        free(edge, sense)
+                    } else {
+                        let (pcurve, bound) = shop.pcurve(self, edge, surface)?;
+                        self.lies(edge, sense, pcurve, bound)?
+                    },
+                );
             }
             self.face(surface.clone(), uses, Sense::Reversed);
         }
@@ -613,10 +615,14 @@ pub(super) fn row(v: f64) -> Option<Curve2> {
         .map(Curve2::Line)
 }
 
-/// Where `p` lies on a cylinder or cone, its `u` within the first turn.
+/// Where `p` lies on a plane, or on a cylinder or cone, its `u` within the first turn.
 fn on_wall(surface: &Surface, p: Point3) -> Option<[f64; 2]> {
     // `u` is a parameter of the turn's four arcs, up to a part in 400 of a turn off the angle
     let (frame, arcs) = match surface {
+        Surface::Plane(plane) => {
+            let (frame, d) = (plane.frame(), p - plane.frame().origin());
+            return Some([d.dot(frame.x().into()), d.dot(frame.y().into())]);
+        }
         Surface::Cylinder(c) => (c.frame(), c.arcs()),
         Surface::Cone(c) => (c.frame(), Cone::arcs()),
         _ => return None,
@@ -626,8 +632,8 @@ fn on_wall(surface: &Surface, p: Point3) -> Option<[f64; 2]> {
     Some([u, d.dot(frame.z().into())])
 }
 
-/// The circle of side `i`'s wall at the height `z`, and the part of it between the contacts in
-/// front and behind that faces the other wall, counter-clockwise.
+/// The circle of side `i`'s wall at the height `z`, or the line of a flat one, and the part of it
+/// between the contacts in front and behind that faces the other wall, counter-clockwise.
 pub(super) fn circle(
     shop: &Shop<'_>,
     rounds: &Rounds,
@@ -636,6 +642,17 @@ pub(super) fn circle(
 ) -> Option<(Curve, Extent1d)> {
     let (track, _) = rounds.of(0);
     let flank = track.flanks.get(i)?;
+    let (from, to) = if i == 0 {
+        (behind, front)
+    } else {
+        (front, behind)
+    };
+    if flank.flat {
+        let way = if i == 0 { shop.seat.y } else { -shop.seat.y };
+        let long = (to - from).length();
+        let line = Line::new(shop.at(from), way).ok()?;
+        return Some((Curve::Line(line), Extent1d::new(0.0, long)?));
+    }
     let (x, sign) = if i == 0 {
         (0.0, -1.0)
     } else {
@@ -656,15 +673,10 @@ pub(super) fn circle(
             t
         }
     };
-    let (from, to) = if i == 0 {
-        (behind, front)
-    } else {
-        (front, behind)
-    };
     Some((Curve::Circle(circle), Extent1d::new(turn(from), turn(to))?))
 }
 
-/// The direction along the circle of side `i`'s wall at the height `z`, where the round of
+/// The direction along the circle or line of side `i`'s wall at the height `z`, where the round of
 /// `half` leaves it: the round touches the wall, so its own curve at that height starts so.
 pub(super) fn along_wall(
     shop: &Shop<'_>,
@@ -672,8 +684,12 @@ pub(super) fn along_wall(
     (half, i): (usize, usize),
     z: f64,
 ) -> Option<Vec3> {
+    let track = rounds.of(half).0;
+    if track.flanks.get(i)?.flat {
+        return Some(if i == 0 { shop.seat.y } else { -shop.seat.y });
+    }
     let foot = rounds.level_point(half, *one(&END, i), z)?;
-    let apart = rounds.of(half).0.apart;
+    let apart = track.apart;
     let out = Vec2::new(foot.x - if i == 0 { 0.0 } else { apart }, foot.y).normalized()?;
     Some(shop.seat.y * out.x - shop.seat.x * out.y)
 }

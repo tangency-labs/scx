@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1111 (1111 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md), [`scx-fmath`](scx-fmath.md) · **Public items:** 1112 (1112 with a doc comment)
 
 ### Entry-point functions
 
@@ -111,6 +111,7 @@
 | `scx_num::mesh_edit::reverses_winding` | `fn reverses_winding(frame: &Affine, minimum: f64) -> Option<bool>` | [mesh_edit.rs](../../crates/scx-num/src/mesh_edit.rs) | Whether the placement `frame` reverses the winding of a polygon (its determinant is negative); `None` where the determinant is not finite or smaller in size than `minimum`, the importer's least scale. |
 | `scx_num::mesh_edit::snap_to_plane` | `fn snap_to_plane(mut point: [f64; 3], axis: usize, tolerance: f64) -> [f64; 3]` | [mesh_edit.rs](../../crates/scx-num/src/mesh_edit.rs) | `point` with its `axis` coordinate snapped to zero where it is within `tolerance` of the coordinate plane, on either side. |
 | `scx_num::polygon::contains` | `fn contains<P: Copy + Into<Point2>>(ring: &[P], p: Point2) -> bool` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | Even-odd containment: whether a ray from `p` along +x crosses the closed ring `ring` an odd number of times. |
+| `scx_num::polygon::convex_hull` | `fn convex_hull<P: Copy>(points: impl IntoIterator<Item = P>, at: impl Fn(P) -> Point2) -> Vec<P>` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | The corners of the convex hull of `points`, each where `at` puts it in the plane: counter-clockwise from the least x (the least y among those), no three on a line. |
 | `scx_num::polygon::signed_area` | `fn signed_area<P: Copy + Into<Point2>>(ring: &[P]) -> f64` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | The signed area of the closed ring `ring`: `½ Σ (p_i × p_{i+1})`, summed in the ring's order, positive when it runs counter-clockwise. 0 for fewer than three points. |
 | `scx_num::polygon::vector_area` | `fn vector_area(ring: &[Point3]) -> Vec3` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | The vector area of the closed ring `ring` in space (Newell's method): `½ Σ p_i × p_{i+1}`. |
 | `scx_num::predicates::angle_dot_sign` | `fn angle_dot_sign(origin: Point3, a: Point3, b: Point3) -> Ordering` | [predicates.rs](../../crates/scx-num/src/predicates.rs) | Exact sign of `(a - origin) · (b - origin)` for finite points. |
@@ -1176,7 +1177,7 @@
 | `scx_num::motion3` | [motion3.rs](../../crates/scx-num/src/motion3.rs) | Rigid motions of space compared and shown on the way: whether two placements differ by a turn about a line, how far apart they put the points of a part, and the pose part of the way from one to another. |
 | `scx_num::ordered_solve` | [ordered_solve.rs](../../crates/scx-num/src/ordered_solve.rs) | The normal equations of the Forms fill and their solve, in a fixed order: a symmetric band by Cholesky (`Band`), a dense matrix by Cholesky, or the patches of a fill about a centre by blocks (`Normal::blocks`): each patch's interior eliminated onto the shared unknowns by its Schur complement. |
 | `scx_num::periodic_extent1d` | [periodic_extent1d.rs](../../crates/scx-num/src/periodic_extent1d.rs) | Intervals on a periodic 1D domain `[0, period]` (closed-curve parameters, angles): seam-crossing intervals, full-period and empty extents, containment, disjointness and interval growth across the seam. |
-| `scx_num::polygon` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | Measures of polygons given as point slices: the signed area of a plane ring (shoelace), even-odd containment, and the vector area of a ring in space (Newell). |
+| `scx_num::polygon` | [polygon.rs](../../crates/scx-num/src/polygon.rs) | Measures of polygons given as point slices: the signed area of a plane ring (shoelace), even-odd containment, and the vector area of a ring in space (Newell); and the convex hull of points seen in a plane. |
 | `scx_num::predicates` | [predicates.rs](../../crates/scx-num/src/predicates.rs) | Exact predicates: the orientation of three points in the plane, whether a fourth lies inside the circle through three, and the orientation of four points in space, as signs that are exact for every finite double input. |
 | `scx_num::qp` | [qp.rs](../../crates/scx-num/src/qp.rs) | Strictly convex quadratic programmes, `min 1/2 y' G y + g' y` subject to `C y >= b`, by the dual active-set method of Goldfarb and Idnani: from the unconstrained minimum, the most violated row joins each step and rows whose multipliers would turn negative leave. |
 | `scx_num::rational` | [rational.rs](../../crates/scx-num/src/rational.rs) | `Rational`: exact rational numbers `(-1)^neg * (num / den) * 2^exp2` with a bounded size, for exact algebraic certificates where expansions cannot go (a quotient). |

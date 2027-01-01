@@ -69,12 +69,14 @@
 //! the record of cases, not as the method (research 80, "`OF3b` as built").
 //!
 //! **Bounds of this build.** Planes only; each face with solid on one side, each edge a line
-//! between two faces; a vertex where a face's two neighbours are parallel has three edges.
+//! between two faces; a vertex where a face's two neighbours are parallel has three edges, or five where a
+//! fold runs straight through it ([`fold_through`]).
 //! Anything else is `None` (not this path's input) or a typed refusal.
 
 mod again;
 mod cells;
 mod ends;
+mod fold_through;
 pub(crate) mod folds;
 mod idle;
 mod shown;
@@ -1812,6 +1814,8 @@ impl Soup {
         let mut cut_rim = false;
         // Each corner of four faces read once, so every face round it takes one split.
         let mut splits: BTreeMap<VertexId, Split> = BTreeMap::new();
+        // Each corner of five faces that a fold runs straight through ([`fold_through`]), read once as well.
+        let mut folds: BTreeMap<VertexId, fold_through::Corner> = BTreeMap::new();
         for face in body.faces() {
             let Some(me) = face_in(face.id()) else {
                 return Ok(None);
@@ -1864,10 +1868,36 @@ impl Soup {
                 }
                 // Corners at each use's start: one, or two where the neighbours are parallel.
                 let mut at_start: Vec<(usize, usize)> = Vec::with_capacity(k);
+                // A third one between them, by the use.
+                let mut between: BTreeMap<usize, usize> = BTreeMap::new();
                 for (i, u) in uses.iter().enumerate() {
                     budget.charge(1).map_err(exhausted)?;
                     let a = get(&across, (i + k - 1) % k, 0);
                     let bk = get(&across, i, 0);
+                    let five = !every && u.start().edges().nth(4).is_some();
+                    if five && !folds.contains_key(&u.start().id()) {
+                        let is = fold_through::read(body, u.start(), &planes, tol, budget, stop)?;
+                        folds.insert(u.start().id(), is);
+                    }
+                    let fold = folds.get(&u.start().id());
+                    if let Some(fold_through::Corner::Untold) = fold {
+                        return Err(topology(asks));
+                    }
+                    if let Some(fold_through::Corner::Parts(fold)) = fold {
+                        let prev = uses.get((i + k - 1) % k).map(|p| p.edge().id());
+                        let mut meet = |to: Option<[Pl; 3]>| {
+                            let [p, q, r] = to?.map(|p| b.plane(p));
+                            b.corner(p, q, r)
+                        };
+                        let first = meet(prev.and_then(|e| fold.end(e)));
+                        let second = meet(fold.end(u.edge().id()));
+                        let pair = first.zip(second).ok_or_else(|| topology(asks))?;
+                        if let Some((_, to)) = fold.far.filter(|far| far.0 == face.id()) {
+                            between.insert(i, meet(Some(to)).ok_or_else(|| topology(asks))?);
+                        }
+                        at_start.push(pair);
+                        continue;
+                    }
                     let through = ((every && b.parallel(a, bk)) || a == bk)
                         .then(|| over(u.start(), face.id()).and_then(face_in))
                         .flatten();
@@ -1952,17 +1982,20 @@ impl Soup {
                 let mut stands = Vec::with_capacity(2 * k);
                 for (i, u) in uses.iter().enumerate() {
                     let (first, second) = get(&at_start, i, (0, 0));
+                    let third = between.get(&i).copied();
+                    let corners = 2 + usize::from(third.is_some());
                     pts.push(first);
+                    pts.extend(third);
                     pts.push(second);
                     let v = u.start().point().to_vec();
-                    from.extend([v, v]);
+                    from.extend(std::iter::repeat_n(v, corners));
                     let off = *loose.entry(u.start().id()).or_insert_with(|| {
                         let mut round = u.start().edges().flat_map(|e| e.fins().map(|x| x.face));
                         let off = |i: In| (i.n.dot(v) - i.h).abs() > tol * ON;
                         u.start().edges().nth(3).is_some()
                             && round.any(|f| face_in(f).is_some_and(off))
                     });
-                    stands.extend([off, off]);
+                    stands.extend(std::iter::repeat_n(off, corners));
                     let end = get(&at_start, (i + 1) % k, (0, 0)).0;
                     let run = if turned { (end, second) } else { (second, end) };
                     ends.insert((u.edge().id(), face.id()), run);

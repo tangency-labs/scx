@@ -27,8 +27,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::{Exchange, parse};
 use scx_step::{
-    BuildError, Built, GapKind, Note, Numbering, ReadOptions, SolidOrSheet, Waits, build, import,
-    read,
+    BuildError, Built, GapKind, Note, Numbering, OldFace, ReadOptions, SolidOrSheet, Unresolved,
+    Waits, build, import, read,
 };
 
 #[path = "tp_step/places.rs"]
@@ -2736,8 +2736,8 @@ fn the_corners_of_a_face_without_a_surface_are_paid_for() {
 }
 
 /// Whatever the budget, a shell of both kinds of faces is refused as spent or is the solid with the
-/// right numbers, and more budget than one that is enough is enough. Which faces 0.8.0 read is paid
-/// for before the check, on which the body does not hang.
+/// right numbers, or by the rule of 0.8.0 none of its numbers, and more budget than one that is enough
+/// is enough.
 #[test]
 fn numbers_of_faces_do_not_hang_on_the_budget() {
     let (ex, _) = box_of_kinds(|k| {
@@ -2754,11 +2754,18 @@ fn numbers_of_faces_do_not_hang_on_the_budget() {
         let opts = ReadOptions::default().numbering_by(rule);
         let (made, took) = built_on_by(&ex, &opts, u64::MAX, false);
         assert_eq!(made.unwrap().face_numbers(), want);
-        let mut stands = false;
+        let (mut stands, mut was_known) = (false, false);
         for limit in 0..=took {
             match built_on_by(&ex, &opts, limit, false).0 {
                 Ok(s) => {
-                    assert_eq!(s.face_numbers(), want, "{rule:?} {limit}");
+                    // The numbers of 0.8.0 may be left unresolved for want of budget, never wrong.
+                    let unresolved = s.face_numbers()[0] >= 1 << 30;
+                    if unresolved {
+                        assert!(!was_known && rule == Numbering::V0_8, "{limit}");
+                    } else {
+                        assert_eq!(s.face_numbers(), want, "{rule:?} {limit}");
+                    }
+                    was_known |= !unresolved;
                     stands = true;
                 }
                 Err(e) => {
@@ -2767,7 +2774,7 @@ fn numbers_of_faces_do_not_hang_on_the_budget() {
                 }
             }
         }
-        assert!(stands);
+        assert!(stands && was_known);
     }
 }
 
@@ -9460,7 +9467,15 @@ fn a_sheet_with_a_sliver_is_sewn() {
         assert_eq!(numbers(&s), listed(&ex, &s), "{closed}");
         assert_eq!(s.face_numbers(), [0, 2, 3, 4, 5], "{closed}");
         let old = open(&ex, &app.numbering_by(Numbering::V0_8));
-        assert_eq!(old.face_numbers(), [0, 1, 2, 3, 4], "{closed}");
+        // 0.8.0 gave the sheet with these numbers, and for the solid nothing.
+        let first = if closed { 1 << 30 } else { 0 };
+        let all: Vec<usize> = (first..first + 5).collect();
+        assert_eq!(old.face_numbers(), all, "{closed}");
+        let refused = matches!(
+            old.face_of_0_8(0),
+            Some(OldFace::Unresolved(Unresolved::Refused(_)))
+        );
+        assert_eq!(refused, closed);
         assert!((sheet_area(&s) - 2000.0).abs() < 1e-5, "{closed}");
     }
 }
@@ -15176,4 +15191,507 @@ fn a_ball_cut_flat_with_a_trim_beside_its_pole_measures_as_asked() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// What the ball of [`ball_between_flats`] is written on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BallOn {
+    Sphere,
+    /// Its half circle turned about its axis.
+    Turned,
+    /// A rational spline closed round the axis, its two ends the poles.
+    Spline,
+}
+
+/// The surface of the ball of radius `r` round `mid`, its axis along x and its seam at y > 0.
+fn ball_surface(w: &mut W, on: BallOn, [x, y, z]: V, r: f64) -> u64 {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let profile = [(-1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)];
+    let heavy = |k: usize| if k.is_multiple_of(2) { 1.0 } else { half };
+    match on {
+        BallOn::Sphere => {
+            let frame = w.axis([x, y, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            w.add(format!("SPHERICAL_SURFACE('',#{frame},{})", real(r)))
+        }
+        BallOn::Turned => {
+            let pts = profile.map(|(h, o)| w.pt([x + r * h, y + r * o, z]));
+            let half = real(half);
+            let arc = w.add(format!(
+                "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.F.,.F.)\
+                 B_SPLINE_CURVE_WITH_KNOTS((3,2,3),(0.,1.,2.),.UNSPECIFIED.)\
+                 CURVE()GEOMETRIC_REPRESENTATION_ITEM()\
+                 RATIONAL_B_SPLINE_CURVE((1.,{half},1.,{half},1.))REPRESENTATION_ITEM(''))",
+                list(&pts)
+            ));
+            let (at, up) = (w.pt([x, y, z]), w.dir([1.0, 0.0, 0.0]));
+            let axis = w.add(format!("AXIS1_PLACEMENT('',#{at},#{up})"));
+            w.add(format!("SURFACE_OF_REVOLUTION('',#{arc},#{axis})"))
+        }
+        BallOn::Spline => {
+            let round = [
+                (1.0, 0.0),
+                (1.0, 1.0),
+                (0.0, 1.0),
+                (-1.0, 1.0),
+                (-1.0, 0.0),
+                (-1.0, -1.0),
+                (0.0, -1.0),
+                (1.0, -1.0),
+                (1.0, 0.0),
+            ];
+            let mut rows = Vec::new();
+            let mut heavies = Vec::new();
+            for (i, (c, s)) in round.into_iter().enumerate() {
+                let row = profile.map(|(h, o)| w.pt([x + r * h, y + r * o * c, z + r * o * s]));
+                rows.push(format!("({})", list(&row)));
+                let row: Vec<String> = (0..5).map(|k| real(heavy(i) * heavy(k))).collect();
+                heavies.push(format!("({})", row.join(",")));
+            }
+            w.add(format!(
+                "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({}),.UNSPECIFIED.,.T.,.F.,.F.)\
+                 B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(3,2,3),(0.,1.,2.,3.,4.),(0.,1.,2.),\
+                 .UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()\
+                 RATIONAL_B_SPLINE_SURFACE(({}))REPRESENTATION_ITEM('')SURFACE())",
+                rows.join(","),
+                heavies.join(",")
+            ))
+        }
+    }
+}
+
+/// A ball of radius 5 on `on`, its seam in the plane z = 0 written as two edges on one [`rim`], and
+/// a flat on each of the two: a half disc inside on the first, half a ring out to 7 on the second.
+/// The second edge is written against the first where `turned`; the faces are listed in `order`
+/// (0 the ball, 1 the half disc, 2 the half ring).
+fn ball_between_flats(on: BallOn, joint: Option<usize>, turned: bool, order: &[usize]) -> Exchange {
+    ball_between_flats_with_holes(on, joint, turned, order, 0)
+}
+
+/// [`ball_between_flats`] with `holes` round holes in the half disc.
+fn ball_between_flats_with_holes(
+    on: BallOn,
+    joint: Option<usize>,
+    turned: bool,
+    order: &[usize],
+    holes: usize,
+) -> Exchange {
+    let mut w = W::default();
+    let (r, out) = (5.0, 7.0);
+    let ends = [r, -r].map(|x| [x, 0.0, 0.0]);
+    let [a, b] = ends.map(|p| w.vertex(p));
+    let seam = rim(&mut w, r, 0.0, joint);
+    let up = w.add(format!("EDGE_CURVE('',#{a},#{b},#{seam},.T.)"));
+    let back = if turned {
+        w.add(format!("EDGE_CURVE('',#{b},#{a},#{seam},.F.)"))
+    } else {
+        w.add(format!("EDGE_CURVE('',#{a},#{b},#{seam},.T.)"))
+    };
+    let ball = ball_surface(&mut w, on, [0.0; 3], r);
+    let line = w.line_edge((a, ends[0]), (b, ends[1]), true);
+    let far = [out, -out].map(|x| [x, 0.0, 0.0]);
+    let [c, d] = far.map(|p| w.vertex(p));
+    let wide = rim(&mut w, out, 0.0, None);
+    let wide = w.add(format!("EDGE_CURVE('',#{c},#{d},#{wide},.T.)"));
+    let [near, off] = [
+        w.line_edge((b, ends[1]), (d, far[1]), true),
+        w.line_edge((c, far[0]), (a, ends[0]), true),
+    ];
+    let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let faces: Vec<u64> = order
+        .iter()
+        .map(|&k| {
+            let (surface, uses, sense) = match k {
+                0 => (ball, vec![(up, true), (back, turned)], true),
+                1 => (plane, vec![(up, false), (line, true)], false),
+                _ => (
+                    plane,
+                    vec![(back, !turned), (near, true), (wide, false), (off, true)],
+                    false,
+                ),
+            };
+            let uses: Vec<u64> = uses.into_iter().map(|(e, s)| w.oe(e, s)).collect();
+            let mut bounds = vec![w.bound(&uses, true, true)];
+            for h in 0..if k == 1 { holes } else { 0 } {
+                let (n, h) = (holes as f64, h as f64);
+                let (x, r) = (-2.0 + 4.0 * h / n, 1.0 / n);
+                let v = w.vertex([x + r, 2.0, 0.0]);
+                let ring = w.circle([x, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+                let ring = w.add(format!("EDGE_CURVE('',#{v},#{v},#{ring},.T.)"));
+                let ring = [w.oe(ring, true)];
+                bounds.push(w.bound(&ring, false, true));
+            }
+            w.face(&bounds, surface, sense)
+        })
+        .collect();
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+    let sheet = w.add(format!("SHELL_BASED_SURFACE_MODEL('ball',(#{shell}))"));
+    w.file_in(&[sheet], 0.01, false)
+}
+
+/// A rod of radius 3 from z = 0 to 4, its side in two halves, and between its top and the half of
+/// its side at y > 0 a face of no width: the half circle there as two edges, on `wall`. A sheet
+/// where `open`, and with no bottom where `floorless`.
+fn rod_with_a_wall_on_its_rim(
+    joint: Option<usize>,
+    turned: bool,
+    [open, floorless]: [bool; 2],
+    wall_first: bool,
+    wall: impl Fn(&mut W) -> (u64, bool),
+) -> Exchange {
+    let mut w = W::default();
+    let (r, h) = (3.0, 4.0);
+    let at = |x: f64, z: f64| [x, 0.0, z];
+    let low = [at(r, 0.0), at(-r, 0.0)].map(|p| (w.vertex(p), p));
+    let high = [at(r, h), at(-r, h)].map(|p| (w.vertex(p), p));
+    let [bottom, top] = [0.0, h].map(|z| rim(&mut w, r, z, joint));
+    let mut arc = |from: u64, to: u64, on: u64, against: bool| {
+        if against {
+            w.add(format!("EDGE_CURVE('',#{to},#{from},#{on},.F.)"))
+        } else {
+            w.add(format!("EDGE_CURVE('',#{from},#{to},#{on},.T.)"))
+        }
+    };
+    let b1 = arc(low[0].0, low[1].0, bottom, false);
+    let b2 = arc(low[1].0, low[0].0, bottom, false);
+    let t1 = arc(high[0].0, high[1].0, top, false);
+    let t2 = arc(high[1].0, high[0].0, top, false);
+    let twin = arc(high[0].0, high[1].0, top, turned);
+    let [right, left] = [0, 1].map(|k| w.line_edge(low[k], high[k], true));
+    let up = [0.0, 0.0, 1.0];
+    let frame = w.axis([0.0; 3], up, [1.0, 0.0, 0.0]);
+    let round = w.add(format!("CYLINDRICAL_SURFACE('',#{frame},{})", real(r)));
+    let floor = w.plane([0.0; 3], up, [1.0, 0.0, 0.0]);
+    let roof = w.plane([0.0, 0.0, h], up, [1.0, 0.0, 0.0]);
+    let (thin, sense) = wall(&mut w);
+    let mut outlines = vec![
+        (floor, false, vec![(b2, false), (b1, false)]),
+        (roof, true, vec![(t1, true), (t2, true)]),
+        (
+            round,
+            true,
+            vec![(b1, true), (left, true), (twin, turned), (right, false)],
+        ),
+        (
+            round,
+            true,
+            vec![(b2, true), (right, true), (t2, false), (left, false)],
+        ),
+    ];
+    let place = if wall_first { 0 } else { outlines.len() };
+    outlines.insert(place, (thin, sense, vec![(twin, !turned), (t1, false)]));
+    if floorless {
+        outlines.retain(|(on, ..)| *on != floor);
+    }
+    let faces: Vec<u64> = outlines
+        .into_iter()
+        .map(|(on, sense, uses)| {
+            let uses: Vec<u64> = uses.into_iter().map(|(e, s)| w.oe(e, s)).collect();
+            let bound = w.bound(&uses, true, true);
+            w.face(&[bound], on, sense)
+        })
+        .collect();
+    if open {
+        let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+        let sheet = w.add(format!("SHELL_BASED_SURFACE_MODEL('rod',(#{shell}))"));
+        return w.file_in(&[sheet], 0.01, false);
+    }
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('rod',#{shell})"));
+    w.file_in(&[solid], 0.01, false)
+}
+
+/// Half a ball of radius 5 over the plane z = 0, its rim two half circles and one of them written
+/// twice: between the two a face of no width on the ball itself.
+fn half_ball_with_a_wall_on_its_rim(joint: Option<usize>, own: bool, wall_first: bool) -> Exchange {
+    let mut w = W::default();
+    let r = 5.0;
+    let [a, b] = [r, -r].map(|x| w.vertex([x, 0.0, 0.0]));
+    let on = rim(&mut w, r, 0.0, joint);
+    let [first, twin] = [0, 1].map(|_| w.add(format!("EDGE_CURVE('',#{a},#{b},#{on},.T.)")));
+    let other = w.add(format!("EDGE_CURVE('',#{b},#{a},#{on},.T.)"));
+    let frame = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let ball = w.add(format!("SPHERICAL_SURFACE('',#{frame},{})", real(r)));
+    // the same ball, its axis elsewhere
+    let thin = if own {
+        ball
+    } else {
+        ball_surface(&mut w, BallOn::Sphere, [0.0; 3], r)
+    };
+    let floor = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let mut outlines = vec![
+        (ball, true, vec![(first, true), (other, true)]),
+        (floor, false, vec![(other, false), (twin, false)]),
+    ];
+    let place = if wall_first { 0 } else { 2 };
+    outlines.insert(place, (thin, true, vec![(twin, true), (first, false)]));
+    let faces: Vec<u64> = outlines
+        .into_iter()
+        .map(|(on, sense, uses)| {
+            let uses: Vec<u64> = uses.into_iter().map(|(e, s)| w.oe(e, s)).collect();
+            let bound = w.bound(&uses, true, true);
+            w.face(&[bound], on, sense)
+        })
+        .collect();
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('half',#{shell})"));
+    w.file_in(&[solid], 0.01, false)
+}
+
+/// The ball of [`the_rest_of_a_sphere_round_a_lens_is_not_left_out`] on `on`, the lens at z = -10
+/// away from its seam: `parts` of the rest round the lens (0) and the lens's two halves (1, 2), each
+/// narrower than the zone.
+fn ball_round_a_split_lens(on: BallOn, parts: &[usize]) -> Exchange {
+    let (rho, delta) = (10.0_f64, 1e-3_f64);
+    let turned = |[x, y, z]: V| [z, y, -x];
+    let mut w = W::default();
+    let p1 = [rho * fmath::cos(delta), -rho * fmath::sin(delta), 0.0];
+    let p2 = [p1[0], -p1[1], 0.0];
+    let (v1, v2) = (w.vertex(turned(p1)), w.vertex(turned(p2)));
+    let [a, c, b] = [-0.3, 0.0, 0.3].map(|tilt| {
+        let phi = std::f64::consts::FRAC_PI_2 + tilt;
+        let n = [fmath::cos(phi), 0.0, fmath::sin(phi)];
+        let d = n[0] * p1[0];
+        let centre = [d * n[0], 0.0, d * n[2]];
+        let to_mid = sub3([p1[0], 0.0, 0.0], centre);
+        let l = fmath::hypot(to_mid[0], to_mid[2]);
+        let x = to_mid.map(|c| c / l);
+        let circle = w.circle(
+            turned(centre),
+            turned(n),
+            turned(x),
+            (rho * rho - d * d).sqrt(),
+        );
+        w.add(format!("EDGE_CURVE('',#{v1},#{v2},#{circle},.T.)"))
+    });
+    let ball = ball_surface(&mut w, on, [0.0; 3], rho);
+    let faces: Vec<u64> = parts
+        .iter()
+        .map(|&k| {
+            let (out, back) = [(b, a), (a, c), (c, b)][k];
+            let uses = [w.oe(out, true), w.oe(back, false)];
+            let bound = w.bound(&uses, true, true);
+            w.face(&[bound], ball, true)
+        })
+        .collect();
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
+    w.file_in(&[solid], 1e-5, false)
+}
+
+/// A ball with a flat on each of the two edges of its seam is never left out: the two flats alone came
+/// out, and a note told of a sliver. The seam proves that its two edges lie on one another, not that the
+/// face between them has no area. The body is not built yet (more than two faces round one line) and is
+/// refused by that name, on every form of the ball, in every order of the faces, with gaps closed too.
+#[test]
+fn a_ball_with_a_flat_on_each_edge_of_its_seam_is_not_left_out() {
+    let all = ReadOptions::default().closing_gaps().healing();
+    for on in [BallOn::Sphere, BallOn::Turned, BallOn::Spline] {
+        for joint in [None, Some(0), Some(3)] {
+            for turned in [false, true] {
+                for order in [
+                    [0, 1, 2],
+                    [0, 2, 1],
+                    [1, 0, 2],
+                    [1, 2, 0],
+                    [2, 0, 1],
+                    [2, 1, 0],
+                ] {
+                    let what = format!("{on:?}, {joint:?}, {turned}, {order:?}");
+                    let ex = ball_between_flats(on, joint, turned, &order);
+                    for made in [try_built(&ex), made_as_read(&ex, &all)] {
+                        let e = made.map(|b| (counts(&b), b.notes)).expect_err(&what);
+                        assert_eq!(e.name(), "step_waits_non_manifold", "{what}: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Read as surfaces by the numbers of 0.8.0, the two flats beside that ball keep theirs, 0 and 1: 0.8.0 left
+/// the ball out as a wall of no width, so it has no number of 0.8.0. Whether the sheet has the ball is
+/// not asked here.
+#[test]
+fn the_flats_of_a_ball_left_out_in_0_8_keep_their_numbers() {
+    let opts = ReadOptions::default().keeping_refused_as_surfaces();
+    for turned in [false, true] {
+        for order in [[0, 1, 2], [1, 0, 2], [2, 1, 0]] {
+            let ex = ball_between_flats(BallOn::Sphere, None, turned, &order);
+            let read = |opts: &ReadOptions| {
+                let doc = Document::default();
+                let mut cx = scx_brep::op::PlainCx::new();
+                let mut made = import(&ex, opts, &mut cx.cx(&doc)).unwrap();
+                assert!(made.unbuilt.is_empty(), "{:?}", made.unbuilt);
+                made.built.remove(0)
+            };
+            let (now, old) = (read(&opts), read(&opts.numbering_by(Numbering::V0_8)));
+            let what = format!("{turned}, {order:?}, {:?}, {:?}", old.faces, old.notes);
+            assert_eq!(
+                format!("{:?}", now.body),
+                format!("{:?}", old.body),
+                "{what}"
+            );
+            let is_flat = |f: &(u64, scx_brep::FaceId)| {
+                matches!(
+                    old.body.face(f.1).unwrap().surface(),
+                    scx_surface::Surface::Plane(_)
+                )
+            };
+            let flats: Vec<_> = old.faces.iter().filter(|f| is_flat(f)).collect();
+            assert_eq!(flats.len(), 2, "{what}");
+            for (n, flat) in flats.iter().enumerate() {
+                assert_eq!(old.face_of_0_8(n), Some(OldFace::Face(flat.1)), "{what}");
+            }
+            assert_eq!(old.face_of_0_8(2), Some(OldFace::None), "{what}");
+        }
+    }
+}
+
+/// The one body of `ex` as [`import`] builds it under `opts`.
+fn made_as_read(ex: &Exchange, opts: &ReadOptions) -> Result<Built, BuildError> {
+    let r = read(ex, opts).unwrap();
+    let doc = Document::default();
+    let mut cx = scx_brep::op::PlainCx::new();
+    scx_step::build_body(ex, &r.bodies[0], opts, &mut cx.cx(&doc))
+}
+
+/// The closed surfaces through the top rim of [`rod_with_a_wall_on_its_rim`]: a ball the rod's top
+/// stands in, as a sphere and as a spline, a ball its side touches, and a ring its side touches.
+fn closed_through_the_rim(w: &mut W, k: usize) -> (u64, bool) {
+    let top = [0.0, 0.0, 4.0];
+    let on = match k {
+        0 => ball_surface(w, BallOn::Sphere, [0.0; 3], 5.0),
+        1 => ball_surface(w, BallOn::Spline, [0.0; 3], 5.0),
+        2 => ball_surface(w, BallOn::Sphere, top, 3.0),
+        _ => {
+            let frame = w.axis(top, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            w.add(format!("TOROIDAL_SURFACE('',#{frame},2.,1.)"))
+        }
+    };
+    (on, true)
+}
+
+/// A face of no width still goes where its surface is a whole ball or ring: all the rest of that
+/// surface would run through the rod's own faces, or lie along an edge of theirs. So it is in a solid, in
+/// a sheet that closes as one, and in one without a bottom.
+#[test]
+fn a_wall_on_a_closed_surface_round_a_rods_rim_is_left_out() {
+    for joint in [None, Some(0), Some(3)] {
+        for turned in [false, true] {
+            for wall_first in [false, true] {
+                for form in [[false; 2], [true, false], [true; 2]] {
+                    for k in 0..4 {
+                        let what = format!("{joint:?}, {turned}, {wall_first}, {form:?}, {k}");
+                        let wall = |w: &mut W| closed_through_the_rim(w, k);
+                        let ex = rod_with_a_wall_on_its_rim(joint, turned, form, wall_first, wall);
+                        let b = try_built(&ex).unwrap_or_else(|e| panic!("{what}: {e}"));
+                        assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+                        assert_eq!(slivers_dropped(&b), [1], "{what}: {:?}", b.notes);
+                        if form[1] {
+                            assert_eq!(counts(&b), [1, 1, 3, 6, 4], "{what}");
+                            near(sheet_area(&b), 33.0 * PI);
+                        } else {
+                            assert_eq!(counts(&b), [2, 2, 4, 6, 4], "{what}");
+                            near(vol(&b), 36.0 * PI);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A face of no width on the ball beside half that ball goes as well, on the same surface or on one
+/// written again: the half ball covers a part of what the rest of the ball would be.
+#[test]
+fn a_wall_on_a_ball_beside_half_the_ball_is_left_out() {
+    for joint in [None, Some(0), Some(3)] {
+        for own in [false, true] {
+            for wall_first in [false, true] {
+                let what = format!("{joint:?}, {own}, {wall_first}");
+                let b = built(&half_ball_with_a_wall_on_its_rim(joint, own, wall_first));
+                assert_eq!(slivers_dropped(&b), [1], "{what}: {:?}", b.notes);
+                assert_eq!(counts(&b)[2], 2, "{what}");
+                near(vol(&b), 250.0 * PI / 3.0);
+            }
+        }
+    }
+}
+
+/// The rest of a ball round a narrow lens stays on every form of the ball, not only on a
+/// `SPHERICAL_SURFACE`; the halves of the lens go. The spline ball is not built yet with a slit off its
+/// seam and is refused by that name.
+#[test]
+fn the_rest_of_a_turned_or_spline_ball_round_a_lens_is_not_left_out() {
+    for parts in [[0, 1, 2], [1, 0, 2], [2, 1, 0]] {
+        for on in [BallOn::Sphere, BallOn::Turned] {
+            let b = built(&ball_round_a_split_lens(on, &parts));
+            assert_eq!(slivers_dropped(&b), [1, 1], "{on:?}: {:?}", b.notes);
+            assert_eq!(counts(&b)[2], 1, "{on:?}: {:?}", b.notes);
+            near(vol(&b), 4000.0 * PI / 3.0);
+        }
+        let made = try_built(&ball_round_a_split_lens(BallOn::Spline, &parts));
+        let e = made.map(|b| (counts(&b), b.notes)).unwrap_err();
+        assert_eq!(e.name(), "step_waits_seamless", "{parts:?}: {e}");
+    }
+}
+
+/// Whether a face may be a whole ball is paid for and stops when asked: with less work than the read
+/// takes it ends as [`BuildError::Exhausted`], never as a body or as another refusal.
+#[test]
+fn a_wall_on_a_ball_is_judged_on_a_budget() {
+    let rod = rod_with_a_wall_on_its_rim(Some(0), false, [true; 2], false, |w| {
+        closed_through_the_rim(w, 2)
+    });
+    let ball = ball_between_flats(BallOn::Sphere, Some(0), false, &[0, 1, 2]);
+    for (ex, right) in [(&rod, "built"), (&ball, "step_waits_non_manifold")] {
+        let ends = |limit: u64| match built_on(ex, limit, false).0 {
+            Ok(_) => "built",
+            Err(e) if e.kind() == scx_num::error::ErrorKind::Exhausted => "spent",
+            Err(e) => e.name(),
+        };
+        assert_eq!(ends(u64::MAX), right);
+        let all = built_on(ex, u64::MAX, false).1;
+        // the least that is enough, by halves, then every one below it that is near
+        let (mut less, mut enough) = (0, all);
+        while enough - less > 1 {
+            let mid = less + (enough - less) / 2;
+            if ends(mid) == "spent" {
+                less = mid;
+            } else {
+                enough = mid;
+            }
+        }
+        assert_eq!(ends(enough), right);
+        let step = usize::try_from(less / 400 + 1).unwrap();
+        for limit in (0..=less)
+            .step_by(step)
+            .chain(less.saturating_sub(200)..=less)
+        {
+            assert_eq!(ends(limit), "spent", "{limit} of {enough}");
+        }
+        let e = built_on(ex, u64::MAX, true).0.map(|b| b.notes).unwrap_err();
+        assert!(matches!(e, BuildError::Cancelled), "{e}");
+    }
+}
+
+/// Holes in a face beside a ball cost the question whether the ball may go the same work each, however
+/// many there are, and a budget too short for them ends as spent.
+#[test]
+fn the_holes_beside_a_ball_are_walked_once() {
+    let took = [32usize, 128, 512].map(|n| {
+        let ex = ball_between_flats_with_holes(BallOn::Sphere, None, false, &[0, 1, 2], n);
+        let (made, took) = built_on(&ex, u64::MAX, false);
+        assert_eq!(made.unwrap_err().name(), "step_waits_non_manifold", "{n}");
+        for short in (0..took).step_by(1 + n / 8) {
+            let e = built_on(&ex, short, false).0.map(|b| b.notes).unwrap_err();
+            let right = e.kind() == scx_num::error::ErrorKind::Exhausted
+                || e.name() == "step_waits_non_manifold";
+            assert!(right, "{n}, {short} of {took}: {e}");
+        }
+        took
+    });
+    let [few, some, many] = took;
+    assert_eq!(many - some, 4 * (some - few), "{took:?}");
+    assert!(some - few <= 96 * 20, "{took:?}");
 }

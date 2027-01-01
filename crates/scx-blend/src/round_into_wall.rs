@@ -714,6 +714,8 @@ impl EndWall {
                 return Ok(Some(Vec::new()));
             }
             match scx_planar::boolean(&a, &[b], how, res, &mut budget, cx.stop) {
+                // a column whose walls touch along a line is no solid
+                Ok(pieces) if pieces.iter().any(|p| !p.region.pinches().is_empty()) => Ok(None),
                 Ok(pieces) => Ok(Some(pieces.into_iter().map(|p| p.region).collect())),
                 Err(RegionBooleanError::Exhausted(e)) => Err(InsertError::Exhausted(e)),
                 Err(RegionBooleanError::Stopped) => Err(InsertError::Stopped),

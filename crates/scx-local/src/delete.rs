@@ -128,6 +128,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::math::EFF_ZERO;
+use scx_num::polygon::convex_hull;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -3852,7 +3853,7 @@ fn skew(f: &Frame) -> f64 {
 /// `clear`, in intervals. `false` for a polygon holding the axis or a point not finite.
 fn outside_cylinder(f: &Frame, radius: f64, from: &[Vec3<Ivl>], clear: f64) -> bool {
     let (x, y) = (f.x().as_vec(), f.y().as_vec());
-    let mut pts: Vec<(f64, f64)> = from
+    let pts: Vec<(f64, f64)> = from
         .iter()
         .map(|q| {
             let q = Vec3::new(q.x.mid(), q.y.mid(), q.z.mid());
@@ -3862,7 +3863,7 @@ fn outside_cylinder(f: &Frame, radius: f64, from: &[Vec3<Ivl>], clear: f64) -> b
     if pts.iter().any(|p| !(p.0.is_finite() && p.1.is_finite())) {
         return false;
     }
-    let hull = convex_hull(&mut pts);
+    let hull = convex_hull(pts, |(x, y)| Point2::new(x, y));
     let Some(&last) = hull.last() else {
         return false;
     };
@@ -3890,34 +3891,6 @@ fn outside_cylinder(f: &Frame, radius: f64, from: &[Vec3<Ivl>], clear: f64) -> b
     let need = Ivl::from(norm3_upper([n.x.mag(), n.y.mag(), n.z.mag()]))
         * (Ivl::from(radius) + Ivl::from(clear));
     from.iter().all(|q| q.dot(n).lo > need.hi)
-}
-
-/// The convex hull of `pts`, counter-clockwise (Andrew's monotone chain), with no repeated
-/// or collinear points.
-fn convex_hull(pts: &mut [(f64, f64)]) -> Vec<(f64, f64)> {
-    pts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let turns_left = |h: &[(f64, f64)], p: (f64, f64)| match h {
-        [.., o, a] => (a.0 - o.0) * (p.1 - o.1) - (a.1 - o.1) * (p.0 - o.0) > 0.0,
-        _ => true,
-    };
-    let mut hull: Vec<(f64, f64)> = Vec::with_capacity(2 * pts.len());
-    let chain = |hull: &mut Vec<(f64, f64)>, p: (f64, f64), start: usize| {
-        while hull.len() >= start + 2 && !turns_left(hull.get(start..).unwrap_or_default(), p) {
-            hull.pop();
-        }
-        hull.push(p);
-    };
-    for &p in pts.iter() {
-        chain(&mut hull, p, 0);
-    }
-    hull.pop();
-    let start = hull.len();
-    for &p in pts.iter().rev() {
-        chain(&mut hull, p, start);
-    }
-    hull.pop();
-    hull.dedup();
-    hull
 }
 
 /// The point of the segment from `a` to `b` nearest the origin.

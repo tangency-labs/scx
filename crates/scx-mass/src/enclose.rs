@@ -79,9 +79,9 @@ use crate::flux::Flux;
 use crate::integrand::Set as Integral;
 use crate::kronrod::Meter;
 use crate::patch::{self, P3, PatchFail};
-use crate::rechart;
 use crate::sign_memo;
 use crate::tseries::{LEN, SMALL, SMALL_TOP, Ser, len};
+use crate::{rechart, screwed};
 
 /// The order a cell starts at.
 const FIRST_ORDER: usize = 3;
@@ -1834,8 +1834,9 @@ struct Engine<'a, 'm> {
     /// Each face's knot spans' ranges of `(z0 - z) J` read so far ([`span_g`]), by face and
     /// span: a bracketed cell's parts read them at every split.
     spans: BTreeMap<(usize, usize, usize), Option<Ivl>>,
-    /// The width asked for, where one is.
-    asked: Option<f64>,
+    /// The width asked for, where one is, and how much each end of the enclosure is moved out by
+    /// after the cells ([`net_pad`]).
+    asked: Option<(f64, f64)>,
     /// The strips' runs evaluated.
     #[cfg(test)]
     runs_read: usize,
@@ -3197,13 +3198,15 @@ impl<'a> Engine<'a, '_> {
         })
     }
 
-    /// Whether the corners' bound (the lines' slips and the slits in it) and the stuck cells (a
+    /// Whether what no split narrows (the corners' bound, the lines' slips and the slits in it; the
+    /// faces taken whole; the nets' `pad` at each end) and the stuck cells (a
     /// trim along a line that its rounding passes or over a slit, a corner of a moved pcurve at no
     /// float) are together wider than `asked`, and the rest is small beside them. Then little
     /// progress was observed, and an early stop is taken: no proof that more cells would not reach
-    /// the width.
-    fn floored(&self, asked: f64) -> bool {
-        let (mut fixed, mut rest) = (2.0 * self.set.corners, 0.0);
+    /// the width, but where the pad alone is over it.
+    fn floored(&self, (asked, pad): (f64, f64)) -> bool {
+        let whole = self.set.whole.hi - self.set.whole.lo;
+        let (mut fixed, mut rest) = (2.0 * (self.set.corners + pad) + whole, 0.0);
         for c in &self.cells {
             let sum = if c.stuck { &mut fixed } else { &mut rest };
             *sum += c.value.hi - c.value.lo;
@@ -4720,7 +4723,11 @@ fn speeds(face: Face<'_>, [u, v]: [Ivl; 2]) -> Result<[Ivl; 2], MassError> {
     Ok(out)
 }
 
-/// Sets up the enclosure of the weighted faces.
+/// Whether any of the faces is procedural.
+fn has_procedural(faces: &[(Face<'_>, f64)]) -> bool {
+    (faces.iter()).any(|(f, _)| matches!(f.surface(), Surface::Procedural(_)))
+}
+
 /// Refuses a procedural face [`net_pad`] refuses, under [`Nets::Refused`].
 fn refuse_procedural(faces: &[(Face<'_>, f64)], nets: Nets) -> Result<(), MassError> {
     if nets == Nets::Refused {
@@ -4882,10 +4889,22 @@ fn caps_bound(areas: Ivl, reach_all: f64) -> Ivl {
 
 /// The set of weighted faces, walked: the trims' points and the closed nets' lines are paid for.
 /// With `rechart`, the faces [`rechart`] takes are taken whole.
+#[cfg(test)]
 fn prepare<'a>(
     faces: &[(Face<'a>, f64)],
     nets: Nets,
     rechart: bool,
+    meter: &mut Meter<'_>,
+) -> Result<Set<'a>, MassError> {
+    prepare_beside(faces, nets, (rechart, None), meter)
+}
+
+/// [`prepare`] beside the faces already taken whole by their definition ([`screwed`]), whose
+/// value is in the set's and which are not walked.
+fn prepare_beside<'a>(
+    faces: &[(Face<'a>, f64)],
+    nets: Nets,
+    (rechart, screwed): (bool, Option<&screwed::Whole>),
     meter: &mut Meter<'_>,
 ) -> Result<Set<'a>, MassError> {
     balanced(faces)?;
@@ -4894,9 +4913,12 @@ fn prepare<'a>(
     let mut data = Vec::new();
     let mut areas = Ivl::from(0.0);
     let mut reach_all = 0.0_f64;
-    let mut whole = Ivl::from(0.0);
+    let mut whole = screwed.map_or_else(|| Ivl::from(0.0), |x| x.value);
     let mut recharted = false;
-    for &(f, w) in faces {
+    for (k, &(f, w)) in faces.iter().enumerate() {
+        if is_taken(screwed, k) {
+            continue;
+        }
         let slits = Slits::of(f, lines_paid(f, meter))?;
         let (pieces, strips, caps) = walk(f, flux, &slits, meter)?;
         let (between, far) = seams(f, flux, &slits, lines_paid(f, meter))?;
@@ -4941,14 +4963,30 @@ fn prepare<'a>(
     })
 }
 
+/// Whether face `k` of a set was taken whole by its definition.
+fn is_taken(screwed: Option<&screwed::Whole>, k: usize) -> bool {
+    screwed.is_some_and(|x| x.taken.get(k) == Some(&true))
+}
+
 fn engine<'a, 'm>(
     faces: &[(Face<'a>, f64)],
-    mut meter: Meter<'m>,
+    meter: Meter<'m>,
     nets: Nets,
     rechart: bool,
     start: Start,
 ) -> Result<Engine<'a, 'm>, MassError> {
-    let set = prepare(faces, nets, rechart, &mut meter)?;
+    engine_beside(faces, meter, nets, (rechart, None), start)
+}
+
+/// [`engine`] beside the faces already taken whole ([`prepare_beside`]).
+fn engine_beside<'a, 'm>(
+    faces: &[(Face<'a>, f64)],
+    mut meter: Meter<'m>,
+    nets: Nets,
+    whole: (bool, Option<&screwed::Whole>),
+    start: Start,
+) -> Result<Engine<'a, 'm>, MassError> {
+    let set = prepare_beside(faces, nets, whole, &mut meter)?;
     build(set, meter, start)
 }
 
@@ -4998,8 +5036,22 @@ fn settle(
     goal: Goal,
     done: impl Fn(Ivl) -> bool,
 ) -> Result<(Ivl, Settle, usize), MassError> {
+    // A width is asked of the volume with the definitions: the walls a screw sweeps are taken by
+    // theirs, and have no net to pad for.
+    let screwed = match (goal, nets) {
+        (Goal::Width(w), Nets::Refused) if has_procedural(faces) => {
+            let flux = Flux::of(set_box(faces)?);
+            screwed::whole(faces, flux, w, &mut Meter::new(budget, stop))?
+        }
+        _ => None,
+    };
+    let screwed = screwed.as_ref();
     let pad = if nets == Nets::Refused {
-        net_pad(faces)?
+        let left: Vec<_> = (faces.iter().enumerate())
+            .filter(|&(k, _)| !is_taken(screwed, k))
+            .map(|(_, f)| *f)
+            .collect();
+        net_pad(&left)?
     } else {
         0.0
     };
@@ -5007,7 +5059,7 @@ fn settle(
     let spent = |inner: Ivl, corners: f64| goal == Goal::Sign && signless(inner, corners, pad);
     let asked = match goal {
         // At zero, what is asked is the narrowest.
-        Goal::Width(w) if w > 0.0 => Some(w - 2.0 * pad),
+        Goal::Width(w) if w > 0.0 => Some((w, pad)),
         _ => None,
     };
     // At the cell cap a caller that asks for a sign takes any, firm or not.
@@ -5015,7 +5067,7 @@ fn settle(
         let x = padded(x, pad);
         matches!(goal, Goal::Width(_)) || x.lo > 0.0 || x.hi < 0.0
     };
-    let how = (nets, start, asked);
+    let how = (nets, start, asked, screwed);
     let (v, settle, cells) = settle_nets(faces, budget, stop, how, done, (spent, accepts))?;
     Ok((padded(v, pad), settle, cells))
 }
@@ -5025,12 +5077,13 @@ fn settle_nets(
     faces: &[(Face<'_>, f64)],
     budget: &mut Budget,
     stop: &Stop,
-    (nets, start, asked): (Nets, Start, Option<f64>),
+    (nets, start, asked, screwed): (Nets, Start, Option<(f64, f64)>, Option<&screwed::Whole>),
     done: impl Fn(Ivl) -> bool,
     (spent, accepts): (impl Fn(Ivl, f64) -> bool, impl Fn(Ivl) -> bool),
 ) -> Result<(Ivl, Settle, usize), MassError> {
     let (v, settle, cells, recharted) = {
-        let mut e = engine(faces, Meter::new(budget, stop), nets, true, start)?;
+        let whole = (true, screwed);
+        let mut e = engine_beside(faces, Meter::new(budget, stop), nets, whole, start)?;
         e.asked = asked;
         let (v, settle) = e.run_unless(&done, &spent, &accepts)?;
         (v, settle, e.cells.len(), e.set.recharted)
@@ -5038,7 +5091,8 @@ fn settle_nets(
     if done(v) || !recharted {
         return Ok((v, settle, cells));
     }
-    let mut e = engine(faces, Meter::new(budget, stop), nets, false, start)?;
+    let whole = (false, screwed);
+    let mut e = engine_beside(faces, Meter::new(budget, stop), nets, whole, start)?;
     e.asked = asked;
     let with = |w: Ivl| Ivl::new(v.lo.max(w.lo), v.hi.min(w.hi));
     let (w, settle) = e.run_unless(&done, &spent, |w| accepts(with(w)))?;

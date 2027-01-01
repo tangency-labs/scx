@@ -14,6 +14,7 @@ use scx_p21::units::Context;
 use scx_p21::{Exchange, Limit, P21Error};
 
 use super::{Copies, Duplicates, Listing, Related, Searches, Unsettled};
+use crate::complete::Later;
 use crate::products::{
     Lengths, MAX_LOOKED_AT, MAX_SEARCHED, ProductTree, TEMPLATE_WORK, World, tree, tree_within,
 };
@@ -374,7 +375,7 @@ fn walked_in(
 ) -> (ProductTree, Vec<ImportWarning>, usize) {
     let (ex, ps) = file;
     let related = Related::new(|e| ex.get(e), ps);
-    let alternatives = &kept_apart(ps, &related, alternatives);
+    let alternatives = &kept_apart(ps, &related, alternatives, &Later::NONE);
     let mut read_in = BTreeMap::new();
     for rep in &ps.representations {
         let bodies = rep.items.iter();
@@ -391,6 +392,7 @@ fn walked_in(
         bodies: all().collect(),
         meshes: all().collect(),
         others: BTreeMap::new(),
+        later: Later::NONE,
     };
     let mut holders = Holders::default();
     let (tree, warnings) = tree(

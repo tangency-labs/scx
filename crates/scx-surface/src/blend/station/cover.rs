@@ -94,7 +94,14 @@ pub(super) struct Graph<'a> {
     d: Vec3,
     from: Vec3,
     e: Vec3,
-    ee: f64,
+    pub(super) ee: f64,
+    /// Whether `s` is a swept wall ([`swept`]).
+    pub(super) swept: bool,
+}
+
+/// Whether `s` is a profile carried by a motion.
+pub(super) fn swept(s: &Surface) -> bool {
+    matches!(s, Surface::Procedural(p) if matches!(p.definition(), Definition::Sweep(_)))
 }
 
 /// A place on the section: its `tau`, the parameters and what is read there.
@@ -120,6 +127,7 @@ impl<'a> Graph<'a> {
             from,
             e,
             ee,
+            swept: swept(s),
         })
     }
 
@@ -140,6 +148,7 @@ impl<'a> Graph<'a> {
             from,
             e,
             ee,
+            swept: swept(s),
         };
         g.settled(near, 0.0).map(|(_, _, at)| at.p)
     }
@@ -171,19 +180,34 @@ impl<'a> Graph<'a> {
     /// Newton from `x` onto the node's point, and the system there; `None` where it does not settle.
     /// A step small beside the parameters ends it only on the section: where one parameter is large
     /// (a height on a cylinder whose frame stands far along its axis) it says nothing of the other.
+    ///
+    /// On a swept wall ([`swept`]) it also ends where the step after this one would be under the
+    /// parameters' rounding: Newton's steps fall by their square, `s'' / s'^2` near `s' / s^2`.
+    // perf: of the five reads a node of a swept wall took, one or two were of a place it had already
     pub(super) fn settled(&self, mut x: Point2, node: f64) -> Option<Place> {
+        let mut at = self.read(x, node, ABOVE)?;
+        let mut last = f64::INFINITY;
         for _ in 0..8 {
-            let Read { g, inv, .. } = self.read(x, node, ABOVE)?;
+            let Read { g, inv, .. } = at;
             let du = inv[0] * g[0] + inv[1] * g[1];
             let dv = inv[2] * g[0] + inv[3] * g[1];
             x = Point2::new(x.x - du, x.y - dv);
-            if du.abs() + dv.abs() <= f64::EPSILON * (1.0 + x.x.abs() + x.y.abs())
-                && let Some(at) = self.landed(x, node, self.read(x, node, ABOVE)?)
+            at = self.read(x, node, ABOVE)?;
+            let (step, fall) = (du.abs() + dv.abs(), (du.abs() + dv.abs()) / last);
+            let least = f64::EPSILON * (1.0 + x.x.abs() + x.y.abs());
+            let next = if self.swept && last.is_finite() {
+                fall * fall * step
+            } else {
+                step
+            };
+            if next.min(step) <= least
+                && let Some(there) = self.landed(x, node, at)
             {
-                return Some(at);
+                return Some(there);
             }
+            last = step;
         }
-        self.landed(x, node, self.read(x, node, ABOVE)?)
+        self.landed(x, node, at)
     }
 
     /// The place `at`, read at `x`, where its point is the node's.
@@ -574,6 +598,8 @@ pub(super) struct Cut {
     period: [Option<f64>; 2],
     /// The net the surface's points are exactly, where that is not the surface as given.
     net: Option<Surface>,
+    /// Whether the surface is a sweep, whose partials turn with its motion ([`stretch`]).
+    swept: bool,
 }
 
 impl Cut {
@@ -601,7 +627,7 @@ impl Cut {
             Generator::Nurbs(n) | Generator::Meridian { source: n, .. } => lines(n.knot_vector()),
             Generator::Line { .. } | Generator::Conic { .. } => Vec::new(),
         };
-        let (mut period, mut net) = ([None; 2], None);
+        let (mut period, mut net, mut swept) = ([None; 2], None, false);
         let lines = match s {
             Surface::Nurbs(n) => {
                 period = [ParamAxis::U, ParamAxis::V].map(|a| n.period(a));
@@ -622,15 +648,38 @@ impl Cut {
                     net = Some(Surface::Nurbs(b.shared_net().clone()));
                     both(b.net())
                 }
-                // their fits are cut at every line of what they are fits of
-                Definition::Sweep(_) | Definition::InVolume(_) | Definition::Offset(_) => {
-                    both(p.net())
+                // read from its definition, not from its fit: that has knots of its own, which are no
+                // lines of the surface, and none at the profile's
+                Definition::Sweep(s) => {
+                    swept = true;
+                    let with_ends = |own: Vec<f64>, axis| {
+                        let d = p.net().knot_vector(axis).domain();
+                        let own = own.into_iter().filter(|k| d.min() < *k && *k < d.max());
+                        let all = [d.min()].into_iter().chain(own).chain([d.max()]);
+                        all.map(|k| (k, GROWN)).collect()
+                    };
+                    let [joints, breaks] = s.breaks();
+                    let across = match s.generator() {
+                        g @ Generator::Nurbs(_) => along(&g),
+                        // its section is fitted: how smooth it is at a knot is not known
+                        Generator::Meridian { .. } => with_ends(breaks, ParamAxis::V),
+                        // a conic's arcs are one curve's
+                        Generator::Line { .. } | Generator::Conic { .. } => Vec::new(),
+                    };
+                    [with_ends(joints, ParamAxis::U), across]
                 }
+                // by the fit's own knots
+                Definition::InVolume(_) | Definition::Offset(_) => both(p.net()),
             },
             _ => return None,
         };
         let inside = lines.iter().any(|l| l.len() > 2) || period.iter().any(Option::is_some);
-        inside.then_some(Self { lines, period, net })
+        inside.then_some(Self {
+            lines,
+            period,
+            net,
+            swept,
+        })
     }
 
     /// The lines of `axis` strictly between `lo` and `hi`, increasing, each with the widths of the
@@ -778,6 +827,12 @@ impl Cut {
         (parts.into_iter())
             .map(|(u, v)| {
                 let at = Self::inside(u, v);
+                if let Surface::Procedural(p) = s
+                    && let Definition::Sweep(sweep) = p.definition()
+                    && let Some(slopes) = sweep.slopes_over([u, v], at.x, [d, e])
+                {
+                    return Some(slopes);
+                }
                 let patch = Patch::at(s, at)?;
                 let mid = patch.jet1(Ivl::from(at.x), Ivl::from(at.y))?;
                 let j = patch.jet(u, v)?;
@@ -1064,30 +1119,42 @@ fn stretch(
     });
     let back = Ivl::new(-step, 0.0);
     let reached = |[ru, rv]: [Ivl; 2]| [Ivl::from(a.1.x) + back * ru, Ivl::from(a.1.y) + back * rv];
-    let mut run = None;
-    for _ in 0..2 {
-        let rates = g.rates(cut, held, Slopes::Boxed, work)?;
-        let to = reached(rates);
-        let inside = to
-            .iter()
-            .zip(&held)
-            .all(|(t, h)| h.lo < t.lo && t.hi < h.hi);
-        if inside {
-            run = Some((rates, to));
-            break;
+    let first = held;
+    let mut proved = |by: Slopes, work: &mut Work<'_>| {
+        held = first;
+        for _ in 0..2 {
+            let rates = g.rates(cut, held, by, work)?;
+            let to = reached(rates);
+            let inside = (to.iter().zip(&held)).all(|(t, h)| h.lo < t.lo && t.hi < h.hi);
+            if inside {
+                return Some((held, rates, to));
+            }
+            // once more over the box the section may have reached
+            for (h, t) in held.iter_mut().zip(to) {
+                let room = 0.125 * (t.hi - t.lo);
+                *h = Ivl::new(h.lo.min(t.lo - room), h.hi.max(t.hi + room));
+            }
         }
-        // once more over the box the section may have reached
-        for (h, t) in held.iter_mut().zip(to) {
-            let room = 0.125 * (t.hi - t.lo);
-            *h = Ivl::new(h.lo.min(t.lo - room), h.hi.max(t.hi + room));
-        }
-    }
-    let (rates, to) = run?;
+        None
+    };
+    // perf: a sweep's partials turn with its motion, so over a box of any length the first way says
+    // little: on a wall twisted by 60 degrees two stretches in five were halved for it, and an eighth
+    // as many are asked for the second way
+    let centred = if cut.swept {
+        proved(Slopes::Centred, work)
+    } else {
+        None
+    };
+    let (held, rates, to) = match centred {
+        Some(run) => run,
+        None if work.ended() => return None,
+        None => proved(Slopes::Boxed, work)?,
+    };
     match lines_met(g, cut, [a, b], held, (rates, to), work)? {
         Lines::Met(crossed) => Some(crossed),
         // The box is proved to hold the section, so rates known better over it say better how far the
         // section comes. perf: a section 1e-6 of a turn beside a line of a ball's net took 4145 units of
-        // work a reading and takes 1073; the second partials are read only here
+        // work a reading and takes 1073; but for a sweep the second partials are read only here
         Lines::Unsure => {
             let rates = g.rates(cut, held, Slopes::Centred, work)?;
             match lines_met(g, cut, [a, b], held, (rates, reached(rates)), work)? {

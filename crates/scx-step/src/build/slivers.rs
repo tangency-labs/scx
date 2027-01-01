@@ -25,7 +25,6 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
-use scx_nurbs::Approach;
 use scx_stitch::{Run, alongside};
 use scx_surface::{Aim, curve_curve_gap};
 
@@ -33,8 +32,9 @@ use super::Reading;
 
 mod chained;
 mod hairpins;
+mod whole;
 use crate::import::Note;
-use crate::{FacePlan, ImportedBody};
+use crate::{FacePlan, ImportedBody, Numbering};
 
 /// One use of an `EDGE_CURVE` in a face's `EDGE_LOOP`: the edge and its `ORIENTED_EDGE`
 /// orientation.
@@ -471,7 +471,12 @@ impl Reading<'_> {
             // from the end of the domain to its start that the build takes for the whole curve, a
             // vertex being too far beside its end: the two edges would look like a wall, and the
             // face between them would go without a finding.
-            if s == hi && t == lo || self.asm.over_the_gap(&curve, [s, t], [from, to]) {
+            // 0.8.0 took both for the whole curve.
+            if self.asm.over_the_gap(&curve, [s, t], [from, to]) {
+                return None;
+            }
+            if s == hi && t == lo && !self.body.source.is_as_in_0_8() {
+                self.asm.read_since_0_8();
                 return None;
             }
             if s == hi {
@@ -619,7 +624,7 @@ impl Reading<'_> {
         // The two long edges of a pair lie within the zone of each other, both ways: certified
         // over their whole spans. Where that is not proved, the face is kept.
         let mut pairs = Vec::new();
-        for &((a, forward), b) in &matched {
+        for &((a, _), b) in &matched {
             let (ca, ia) = self.edge_span(a, budget, stop)?;
             let (cb, ib) = self.edge_span(b, budget, stop)?;
             let within =
@@ -632,19 +637,30 @@ impl Reading<'_> {
             if !(within(&ca, &ia, &cb, &ib, budget) && within(&cb, &ib, &ca, &ia, budget)) {
                 return None;
             }
-            // On a closed surface the loop bounds the strip or all the rest of the surface
-            // round it, as its sense says: the rest is no sliver.
-            if CLOSED_KINDS.contains(&face.kind.as_str())
-                && self.bounds_the_rest(face, a, forward, b, budget, stop) == Some(true)
-            {
-                return None;
-            }
             let ([ka, _], [kb, _]) = (self.ends_of(a)?, self.ends_of(b)?);
             pairs.push(Pair {
                 kept: a,
                 gone: b,
                 against: class(ka) != class(kb),
             });
+        }
+        // Two edges on each other bound no area between them, but on a closed surface the loop may
+        // bound all the rest round them, as its sense says: that is no sliver.
+        let old = self.body.source.is_as_in_0_8();
+        let whole = !old
+            && !matched.is_empty()
+            && self.may_be_whole(body, face, own, &matched, zone, budget, stop);
+        // 0.8.0 asked each pair for that sense alone, and only on a surface of a closed kind.
+        let rest = self.body.source.numbering() == Numbering::V0_8
+            && CLOSED_KINDS.contains(&face.kind.as_str())
+            && (matched.iter()).any(|&((a, forward), b)| {
+                self.bounds_the_rest(face, a, forward, b, budget, stop) == Some(true)
+            });
+        if !old && whole != rest {
+            self.asm.read_since_0_8();
+        }
+        if whole || old && rest {
+            return None;
         }
         Some(Collapse {
             face: face.entity,
@@ -684,47 +700,28 @@ impl Reading<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<bool> {
-        let (curve, [s, t], same) = self.edge_feet(a, budget, stop)?;
-        // The curve runs from the edge's start to its end where `same`; the loop runs the
-        // edge's way where `forward`, and its bound's where the bound's sense is true.
-        let along = (same == forward) == *face.loop_senses.first()?;
-        let jet = curve.jet::<1>(0.5 * (s + t), Approach::Above);
-        let (m, run) = (jet.point, if along { jet.d[0] } else { -jet.d[0] });
-        let read = self.surface(face.surface, budget, stop)?;
-        let (basis, turned) = crate::geom::untrimmed(&read);
-        let mut rec = crate::geom::Recognize {
-            accuracy: scx_num::units::Accuracy::ZERO,
-            hull: None,
+        let here = self.beside(
+            face,
+            *face.loop_senses.first()?,
+            (a, forward),
+            None,
             budget,
             stop,
-        };
-        let (surf, _) = crate::geom::surface(basis, &mut rec).ok()?;
-        let uv = surf
-            .invert(m, None, None, budget, stop)
-            .ok()?
-            .into_foot()
-            .at;
-        let normal = surf.normal(uv, [Approach::Above; 2])?;
-        let up = face.same_sense != turned;
-        let left = if up {
-            normal.cross(run)
-        } else {
-            run.cross(*normal)
-        };
+        )?;
+        let m = here.at;
         let (cb, [sb, tb], _) = self.edge_feet(b, budget, stop)?;
         let over = Extent1d::new(sb.min(tb), sb.max(tb))?;
         let q = match cb.invert_within(m, Some(&over), budget, stop).ok()? {
             scx_num::invert::Inversion::Inside(f) => cb.point(f.at),
             scx_num::invert::Inversion::Outside(_) => return None,
         };
-        let (len, dir) = left.length_and_unit()?;
-        let side = dir.dot(q - m);
+        let side = here.into.dot(q - m);
         let scale = [m, q]
             .iter()
             .flat_map(|p| [p.x, p.y, p.z])
             .fold(0.0_f64, |x, c| x.max(c.abs()));
         let err = SIDE_ULPS * f64::EPSILON * scale;
-        (len > 0.0 && side.abs() > err).then_some(side < 0.0)
+        (side.abs() > err).then_some(side < 0.0)
     }
 }
 

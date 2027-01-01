@@ -30,9 +30,10 @@
 
 use std::sync::Arc;
 
+use crate::flat::{Halt, pay};
 use crate::link_edge::LinkEdge;
 use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
-use scx_num::budget::{Stop, Stopped};
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
@@ -805,29 +806,123 @@ fn trim_tangent(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<scx_num::vec
     })
 }
 
-/// The pin's `oblique_end_reach` (`fillet_executive/session/trace_reach.rs`, its
-/// `trace_reach_along`): how far past an end vertex a rail can run along the edge `e` where a
-/// straight side edge of one of its `faces` leaves that vertex obliquely backward (an obtuse
-/// corner): twice the largest `d_rail cos / sin` of those sides' angles with the edge (the sine
-/// held at 1e-3 at least), plus `radius`; `0` where there is none or `e` is closed. `tol` reads a
-/// side as straight ([`crate::flat::line_of`]).
-pub(crate) fn along_reach(
+/// How far past each end of the edge `e` a rail beside it, `d_rail` from it, meets the straight side
+/// edges of `faces` that leave that end obliquely on past it: the largest `d_rail cos / sin` of their
+/// angles with the edge, `[of all, of those past the pin's tangency of an edge that is straight]`.
+/// `0` where there is none, and at both ends where `e` is closed.
+///
+/// An estimate with the largest setback: for unequal feet, or a size that runs by a law, the foot at
+/// that end can be nearer.
+/// `tol` reads a side as straight ([`crate::flat::line_of`]).
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn oblique_ends(
     body: &Brep,
     e: &LinkEdge<'_>,
     faces: [FaceId; 2],
-    [d_rail, radius]: [f64; 2],
+    d_rail: f64,
     tol: f64,
-) -> f64 {
-    // the pin's `MIN_SLOPE_SIN` and `EFF_ZERO_RAD` (1e-4 degrees)
-    const MIN_SLOPE_SIN: f64 = 1.0e-3;
-    let eff_zero_rad = 1.0e-4 * core::f64::consts::PI / 180.0;
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<[[f64; 2]; 2], Halt> {
+    let mut far = [[0.0; 2]; 2];
     let Ok([v0, v1]) = e.ends(body) else {
-        return 0.0;
+        return Ok(far);
     };
-    if v0 == v1 {
-        return 0.0;
+    if v0 != v1 {
+        for (far, v) in far.iter_mut().zip([v0, v1]) {
+            *far = past_oblique(body, e, faces, (v, d_rail), tol, (budget, stop))?;
+        }
     }
-    let leaving = |x: EdgeId, v| -> Option<Vec3> {
+    Ok(far)
+}
+
+/// The pin's `oblique_end_reach` (`fillet_executive/session/trace_reach.rs`, its
+/// `trace_reach_along`): twice the farthest a rail runs past either end of its edge to a straight
+/// side that leaves it obliquely ([`oblique_ends`]), plus `radius`; `0` where there is none.
+pub(crate) fn along_reach(ends: [[f64; 2]; 2], radius: f64) -> f64 {
+    let most = ends[0][0].max(ends[1][0]);
+    if most > 0.0 { 2.0 * most + radius } else { 0.0 }
+}
+
+/// How far past one end the trace has to run for its rails to meet the sides there, `at` as
+/// [`oblique_ends`] gives it: as far as [`along_reach`] counts it, where they meet no sooner than the
+/// trace's own `reach` ends, within `tol`; `0` where that reach is enough or no side is met (row
+/// `PF13303`).
+///
+/// A side within the pin's tangency of the edge's line, that angle included, carries the edge on, and a
+/// rail is not followed to it: the blend ends there by the rules of a smooth end.
+pub(crate) fn oblique_reach(at: [f64; 2], [reach, radius]: [f64; 2], tol: f64) -> f64 {
+    let far = at[1];
+    if far > 0.0 && far + tol > reach {
+        2.0 * far + radius
+    } else {
+        0.0
+    }
+}
+
+/// The edges at a vertex, or the control points of one, read for a unit.
+const BLOCK: usize = 256;
+
+/// Before reading `at` of a row of edges or control points: at the start of each [`BLOCK`] the stop is
+/// looked at, and a unit is paid for each but the first, which the trace's own work covers. So a common
+/// edge, with its few sides, costs no more than before.
+fn pay_block(at: usize, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    if at.is_multiple_of(BLOCK) {
+        pay(u64::from(at > 0), budget, stop)?;
+    }
+    Ok(())
+}
+
+/// Whether `curve` over `[t0, t1]` is a line within `tol`. A spline's control points are paid by
+/// [`pay_block`].
+fn runs_straight(
+    curve: &scx_curve::Curve,
+    [t0, t1]: [f64; 2],
+    tol: f64,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<bool, Halt> {
+    let Some(over) = scx_num::extent1d::Extent1d::new(t0, t1) else {
+        return Ok(false);
+    };
+    let mut read = 0_usize;
+    let line = curve.line_within_paid(over, tol, || {
+        let at = read;
+        read += 1;
+        pay_block(at, budget, stop)
+    })?;
+    Ok(line.is_some())
+}
+
+/// The farthest past `v` that a rail `d_rail` beside the edge `e`'s line meets a straight side edge of
+/// `faces` which leaves `v` obliquely on past it: `d_rail cos / sin`, the sine held at 1e-3 at least.
+/// Of all of them, and of those at an angle past the pin's tangency. `0` where there is none.
+///
+/// The second is `0` too where `e` itself is not straight: the line it would be told from is not its rail's.
+///
+/// The edges at `v` and the control points of one are paid by [`pay_block`].
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn past_oblique(
+    body: &Brep,
+    e: &LinkEdge<'_>,
+    faces: [FaceId; 2],
+    (v, d_rail): (scx_brep::VertexId, f64),
+    tol: f64,
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<[f64; 2], Halt> {
+    // the pin's `EFF_ZERO_RAD` (1e-4 degrees)
+    const LEAST: f64 = 1.0e-4 * core::f64::consts::PI / 180.0;
+    // the pin's `MIN_SLOPE_SIN`
+    const MIN_SLOPE_SIN: f64 = 1.0e-3;
+    let straight = |x: EdgeId, budget: &mut Budget| match crate::chain::curve_of(body, x) {
+        Ok((c, over)) => runs_straight(c, over, tol, (budget, stop)),
+        Err(_) => Ok(false),
+    };
+    let leaving = |x: EdgeId| -> Option<Vec3> {
         let (curve, [t0, t1]) = crate::chain::curve_of(body, x).ok()?;
         let ends = body.edge(x)?.ends();
         let (t, sign, side) = if ends[0] == v {
@@ -841,42 +936,44 @@ pub(crate) fn along_reach(
         let len = d.length();
         (len > 0.0).then(|| d * (1.0 / len))
     };
-    let mut most = 0.0_f64;
-    for v in [v0, v1] {
-        let Some(t_fil) = e.at_vertex(body, v).and_then(|e| leaving(e, v)) else {
+    let (Some(own), Some(vertex)) = (e.at_vertex(body, v), body.vertex(v)) else {
+        return Ok([0.0; 2]);
+    };
+    let Some(t_fil) = leaving(own) else {
+        return Ok([0.0; 2]);
+    };
+    let mut most = [0.0_f64; 2];
+    for (i, side) in vertex.edges().enumerate() {
+        pay_block(i, budget, stop)?;
+        let id = side.id();
+        let [a, b] = side.ends();
+        if e.covers(id) || a == b || !side.fins().any(|fin| faces.contains(&fin.face)) {
+            continue;
+        }
+        let Some(t_side) = leaving(id) else {
             continue;
         };
-        let Some(vertex) = body.vertex(v) else {
+        let cos_back = -t_side.dot(t_fil);
+        let sin = t_side.cross(t_fil).length();
+        if !(cos_back > 0.0 && sin > LEAST) {
             continue;
-        };
-        for side in vertex.edges() {
-            let id = side.id();
-            let [a, b] = side.ends();
-            if e.covers(id) || a == b || !side.fins().any(|fin| faces.contains(&fin.face)) {
-                continue;
-            }
-            let Some(t_side) = leaving(id, v) else {
-                continue;
-            };
-            let cos_back = -t_side.dot(t_fil);
-            let sin = t_side.cross(t_fil).length();
-            if !(cos_back > 0.0 && sin > eff_zero_rad) {
-                continue;
-            }
-            let straight = crate::chain::curve_of(body, id).is_ok_and(|(c, [t0, t1])| {
-                scx_num::extent1d::Extent1d::new(t0, t1)
-                    .is_some_and(|i| crate::flat::line_of(c, i, tol).is_some())
-            });
-            if !straight {
-                continue;
-            }
-            let proj = d_rail * (cos_back / sin.max(MIN_SLOPE_SIN));
-            if proj.is_finite() {
-                most = most.max(proj);
+        }
+        if !straight(id, budget)? {
+            continue;
+        }
+        let proj = d_rail * (cos_back / sin.max(MIN_SLOPE_SIN));
+        if proj.is_finite() {
+            most[0] = most[0].max(proj);
+            if !crate::chain::within_tangency(t_side, -t_fil) {
+                most[1] = most[1].max(proj);
             }
         }
     }
-    if most > 0.0 { 2.0 * most + radius } else { 0.0 }
+    // beside an edge that bends the rail leaves its tangent, and the cotangent doesn't say where it meets
+    if most[1] > 0.0 && !straight(own, budget)? {
+        most[1] = 0.0;
+    }
+    Ok(most)
 }
 
 /// Whether the side edge on `curve`, from the parameter `near` at a vertex to `far`, is proved to
@@ -1267,8 +1364,17 @@ mod tests {
         let mut fins = body.edge(e).unwrap().fins().map(|f| f.face);
         let faces = [fins.next().unwrap(), fins.next().unwrap()];
         let (d, r) = (1.0, 0.5);
-        let got = along_reach(&body, &e.into(), faces, [d, r], 1e-9);
+        let free = &mut Budget::unlimited();
+        let go = Stop::new();
+        let ends = oblique_ends(&body, &e.into(), faces, d, 1e-9, (free, &go)).unwrap();
+        let got = along_reach(ends, r);
         assert!((got - (2.0 * 0.4 * d + r)).abs() < 1e-12, "{got}");
+        // of the two ends only the oblique one has a side to meet
+        for (v, far) in body.edge(e).unwrap().ends().into_iter().zip(ends) {
+            let x = body.vertex(v).unwrap().point().x;
+            let want = if x > 5.0 { 0.4 * d } else { 0.0 };
+            assert!((far[0] - want).abs() < 1e-12, "at {x}: {far:?}");
+        }
         // the grown domains hold the feet at the edge's middle on both faces
         let blendless = Room {
             caps: [0.0, 0.0],
@@ -1277,6 +1383,98 @@ mod tests {
         };
         assert!(blendless.holds([Point2::new(0.5, -1.0), Point2::new(2.0, 0.0)]));
         assert!(!blendless.holds([Point2::new(0.5, -1.0), Point2::new(2.0 + 1e-12, 0.0)]));
+    }
+
+    /// Row `PF13303`: a side that leaves the end of an edge along x obliquely on past it is followed from
+    /// over the pin's tangency of 10 degrees on; up to it, it carries the edge's line on. Where the trace's
+    /// own reach gets there, it is left as it is.
+    #[test]
+    fn a_side_within_the_tangency_has_no_reach_of_its_own() {
+        use scx_testkit::bodies::made::{self, Region, Segment, Span};
+        for (degrees, met) in [
+            (5.0, false),
+            (9.99, false),
+            (10.01, true),
+            (18.0, true),
+            (30.0, false),
+        ] {
+            let slope = scx_num::fmath::tan(f64::to_radians(degrees));
+            let at = [
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [30.0, 20.0 * slope],
+                [0.0, 20.0 * slope],
+            ]
+            .map(|[x, y]| Point2::new(x, y));
+            let sides = (0..4)
+                .map(|i| Segment::line(at[i], at[(i + 1) % 4]))
+                .collect();
+            let doc = scx_brep::Document::default();
+            let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+            let body = made::extrude(&region, &Frame::WORLD, span, &doc)
+                .unwrap()
+                .body;
+            let e = body
+                .edges()
+                .find(|e| {
+                    let [a, b] = e.ends().map(|v| body.vertex(v).unwrap().point());
+                    let ends = [Point3::new(0.0, 0.0, 5.0), Point3::new(10.0, 0.0, 5.0)];
+                    ends.iter()
+                        .all(|p| (*p - a).length().min((*p - b).length()) < 1e-9)
+                })
+                .unwrap()
+                .id();
+            let ends = body.edge(e).unwrap().ends();
+            let far = ends.map(|v| body.vertex(v).unwrap().point().x > 5.0);
+            let mut fins = body.edge(e).unwrap().fins().map(|f| f.face);
+            let faces = [fins.next().unwrap(), fins.next().unwrap()];
+            let read = |budget: &mut Budget, stop: &Stop| {
+                oblique_ends(&body, &e.into(), faces, 1.0, 1e-9, (budget, stop))
+            };
+            let mut free = Budget::unlimited();
+            let got = read(&mut free, &Stop::new()).unwrap();
+            // a few edges are within the trace's own work
+            assert_eq!(free.used(), 0);
+            let stop = Stop::new();
+            stop.set();
+            let mut unread = Budget::unlimited();
+            assert!(matches!(read(&mut unread, &stop), Err(Halt::Stopped)));
+            assert_eq!(unread.used(), 0);
+            let want = if met { 2.0 / slope + 0.5 } else { 0.0 };
+            for (at, far) in got.into_iter().zip(far) {
+                let got = oblique_reach(at, [2.5, 0.5], 1e-9);
+                let want = if far { want } else { 0.0 };
+                assert!((got - want).abs() < 1e-9, "{degrees}: {got}, not {want}");
+            }
+        }
+    }
+
+    /// A spline of 600 control points on a line: 601 readings with its ends, a unit for each 256 past the
+    /// first.
+    #[test]
+    fn a_long_spline_is_paid_while_it_is_read() {
+        let points: Vec<_> = (0..600).map(|i| [f64::from(i), 0.0, 0.0]).collect();
+        let knots = core::iter::once(0.0)
+            .chain((0..600).map(f64::from))
+            .chain([599.0]);
+        let knots = scx_nurbs::KnotVector::new(1, knots.collect::<Vec<_>>()).unwrap();
+        let line = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+        let (line, over) = (scx_curve::Curve::from(line), [0.0, 599.0]);
+        let read =
+            |budget: &mut Budget, stop: &Stop| runs_straight(&line, over, 1e-9, (budget, stop));
+        let mut free = Budget::unlimited();
+        assert!(read(&mut free, &Stop::new()).unwrap());
+        assert_eq!(free.used(), 2);
+        let mut short = Budget::new(1);
+        assert!(matches!(
+            read(&mut short, &Stop::new()),
+            Err(Halt::Exhausted(_))
+        ));
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(read(&mut free, &stop), Err(Halt::Stopped)));
+        assert_eq!(free.used(), 2);
     }
 
     /// t2 1221zzRL: a span whose ends both lie inside but whose rail leaves between them is

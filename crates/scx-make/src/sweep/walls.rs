@@ -81,7 +81,9 @@
 //! near itself) is not seen while the walls are made. For a region square to a path with a corner
 //! or a closed one, the finished walls are asked (module `crossing`, issue 638); for an oblique
 //! plain profile `along` checks it (PF2805, module `clear`), and for a smooth open path `ends`
-//! does (PF4127). A chain's sheet and a framed chain's stay unchecked, as in the pin.
+//! does (PF4127). A chain's sheet and a framed chain's stay unchecked, as in the pin, but for an
+//! arc that carries a leaning chain back: its walls are asked against those of the pieces beside it
+//! ([`crossing::turned_back`]).
 
 pub(super) mod crossing;
 mod in_place;
@@ -2511,7 +2513,8 @@ fn nurbs_rim(
 ///
 /// A turn of less than a whole one about the axis sweeps each point round its circle, so
 /// the walls are embedded when no two points of the chain share a circle (the same axial
-/// height and radius) and none lies on the axis. Each circle meets the chain's plane at most
+/// height and radius) and none lies on the axis. The walls of the pieces beside it are not read:
+/// they are asked once the sheet is made ([`crossing::turned_back`]). Each circle meets the chain's plane at most
 /// twice, the two points mirror images across the line `F` where the turn carries points
 /// along the plane (the one-sign rule's zero rate): `F` holds the plane's points nearest the
 /// axis at each height. So the plane folded onto one side of `F` (the far side reflected
@@ -2635,6 +2638,78 @@ pub(super) fn unfolded(
         n.dot(at - centre).abs()
     };
     clear > zone
+}
+
+/// The arc pieces of `path` that carry the open sweep's `chain`, leaning in `plane`, across its
+/// carried plane other than one way with the pieces before them (`along::one_way`): [`unfolded`]
+/// alone let them through, and it reads the arc's own walls only (issue 3921). None for a chain
+/// square to the path.
+///
+/// The sign a run begins with after a corner is the way its line past the corner would carry the
+/// chain (a run is swept with such a lead), and so is a closed path's that has a corner: its first
+/// run may begin before the path's start.
+///
+/// `pay` takes the work: a unit for each piece, and one for each segment at each piece.
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place; as `pay`.
+pub(super) fn carried_back_at(
+    chain: &Polycurve,
+    plane: &Frame,
+    path: &Path,
+    res: Resolution,
+    pay: &mut dyn FnMut(u64) -> Result<(), MakeError>,
+) -> Result<Vec<usize>, MakeError> {
+    // square to the path, well within what the walls take for square: nothing more is read
+    let tilt = |t: Vec3| (*plane.z() - t).length();
+    if super::placed::start_of(path).is_some_and(|(_, t)| tilt(t) <= 0.5 * G1_TANGENTS) {
+        return Ok(Vec::new());
+    }
+    pay(1 + path.joints().count() as u64)?;
+    let stations = joint_stations(path)?;
+    let leans = |s: &Station| tilt(s.tangent.as_vec()) > G1_TANGENTS;
+    if !stations.first().is_some_and(leans) {
+        return Ok(Vec::new());
+    }
+    let round = path.is_closed(res) && path.joints().any(|(.., c)| c.is_some());
+    let segments = chain.segments();
+    let mut back = Vec::new();
+    let mut sign = 0.0;
+    for (i, ((piece, f, corner), station)) in path.joints().zip(&stations).enumerate() {
+        pay(segments.len() as u64)?;
+        let place = Place::station(station, *plane.x(), *plane.y());
+        let normal = place.ex.cross(place.ey);
+        // the sheet is made: what the rule refuses here is told by the answer alone
+        let line = |from: Point3, to: Point3| {
+            super::along::one_way(&Piece::Line { from, to }, normal, (&[], &[]), 0.0, f).ok()
+        };
+        if corner.is_some() || (i == 0 && round) {
+            sign = line(station.at, station.at + station.tangent.as_vec()).unwrap_or(0.0);
+        }
+        match *piece {
+            Piece::Line { from, to } => sign = line(from, to).unwrap_or(sign),
+            Piece::Arc { .. } => {
+                let mut hull = Vec::with_capacity(3 * segments.len());
+                for (k, s) in segments.iter().enumerate() {
+                    let at = given(LoopId::Outer, false, segments.len(), k);
+                    let c = nurbs_rim(&place, (s, None), at)?;
+                    hull.extend(c.points().iter().map(|&[x, y, z]| Point3::new(x, y, z)));
+                }
+                let tips: Vec<Point3> = match (chain.closed(), segments.first(), segments.last()) {
+                    (false, Some(a), Some(b)) => vec![place.point(a.start()), place.point(b.end())],
+                    _ => Vec::new(),
+                };
+                super::along::without_tips(&mut hull, &tips);
+                match super::along::one_way(piece, normal, (&hull, &tips), sign, f) {
+                    Ok(s) => sign = s,
+                    Err(_) => back.push(i),
+                }
+            }
+            Piece::Helix { .. } => {}
+        }
+    }
+    Ok(back)
 }
 
 /// The hull of the profile's loops placed by `place`: each line's ends and each curve's

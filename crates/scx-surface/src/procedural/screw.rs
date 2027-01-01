@@ -1763,7 +1763,7 @@ impl Span {
 
     /// The Taylor coefficients over `u` to order `n` of `(cos theta, sin theta)` and of `theta`
     /// on this span ([`Screw::coefficients`]).
-    fn turn_series(&self, u: Ivl, n: usize) -> (Vec<(Ivl, Ivl)>, Vec<Ivl>) {
+    pub(crate) fn turn_series(&self, u: Ivl, n: usize) -> (Vec<(Ivl, Ivl)>, Vec<Ivl>) {
         let one = Ivl::from(1.0);
         let two = Ivl::from(2.0);
         let (t0, t1) = (Ivl::from(self.t0), Ivl::from(self.t1));

@@ -3287,6 +3287,7 @@ fn contact_stays(
             } else {
                 None
             },
+            from: None,
         }),
     ))
 }

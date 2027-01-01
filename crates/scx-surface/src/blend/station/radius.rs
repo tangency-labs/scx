@@ -226,7 +226,7 @@ impl RadiusBand<'_> {
                 return None;
             }
         }
-        let (points, centre, v) = value_at(&current, t, x, c, d)?;
+        let (points, centre, v) = value_at(&current, t, x, c, d, &mut [None; 2])?;
         // The foot and its offset move by their respective partials
         // over the same region times the enclosed parameter change.
         let mut bound = 0.0_f64;

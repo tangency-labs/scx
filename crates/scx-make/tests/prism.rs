@@ -26,6 +26,7 @@
 )]
 
 use core::f64::consts::PI;
+use scx_base::error::ErrorKind;
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
@@ -772,6 +773,46 @@ fn prism_of(shapes: &[Shape], h: f64) -> Result<scx_make::Made<PrismFaces>, Make
     )
 }
 
+/// A union of the regions that ends on a spent budget, a set stop or its own fault is of that
+/// kind, and not an unsupported input: a caller that goes on past an unsupported input would go
+/// on past a stop.
+#[test]
+fn a_unions_limit_keeps_its_kind() {
+    use scx_num::error::ErrorKind;
+    use scx_planar::RegionBooleanError as Union;
+    let square = |d: f64| {
+        let q = [[d, d], [d + 2.0, d], [d + 2.0, d + 2.0], [d, d + 2.0]]
+            .map(|[x, y]| Point2::new(x, y));
+        let sides = (0..4)
+            .map(|i| Segment::line(q[i], q[(i + 1) % 4]))
+            .collect();
+        Region::new(sides, Vec::new(), doc().resolution()).unwrap()
+    };
+    let doc = doc();
+    let settings = scx_brep::op::Settings::new().with_budget(0);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx =
+        scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let span = Span::new(mm(0.0), mm(1.0));
+    let spent = prism(&[square(0.0), square(1.0)], &plain(), span, &mut cx).unwrap_err();
+    assert!(
+        matches!(
+            spent,
+            MakeError::Unsupported(Unsupported::RegionUnion(Union::Exhausted(_)))
+        ),
+        "{spent:?}"
+    );
+    assert_eq!(spent.kind(), ErrorKind::Exhausted);
+    for (cause, kind) in [
+        (Union::Stopped, ErrorKind::Cancelled),
+        (Union::Defect, ErrorKind::Defect),
+        (Union::Undecided, ErrorKind::Unsupported),
+    ] {
+        let e = MakeError::Unsupported(Unsupported::RegionUnion(cause));
+        assert_eq!(e.kind(), kind, "{e:?}");
+    }
+}
+
 /// The pin's `compound_planar_extrusion_normalizes_overlap_and_retains_islands`, whole:
 /// regions that meet are united in the plane before they are extruded, islands in a hole
 /// are kept as solids of their own, and pieces that touch are refused. Judged by closed-form
@@ -838,21 +879,13 @@ fn a_prism_refuses_pieces_that_touch_after_the_union() {
         touch(&[a.clone(), square([10.0, 10.0], [20.0, 20.0])]),
         Some((0, 1))
     );
-    // Two circles tangent at a point: the planar union cannot certify a tangency of two
-    // circles (its `Undecided`), so this is refused by the union rather than as touching
-    // pieces. The pin refuses it too (`is_err`).
+    // Two circles tangent at a point touch as the squares do. The pin refuses it too (`is_err`).
     assert_eq!(
-        prism_of(
-            &[
-                circle_shape([0.0, 0.0], 5.0),
-                circle_shape([10.0, 0.0], 5.0)
-            ],
-            2.0
-        )
-        .map(|m| m.faces.regions),
-        Err(MakeError::Unsupported(Unsupported::RegionUnion(
-            scx_planar::RegionBooleanError::Undecided
-        )))
+        touch(&[
+            circle_shape([0.0, 0.0], 5.0),
+            circle_shape([10.0, 0.0], 5.0)
+        ]),
+        Some((0, 1))
     );
     // An overlapping third region joins the first; the corner touch remains.
     assert_eq!(
@@ -872,4 +905,38 @@ fn a_prism_refuses_pieces_that_touch_after_the_union() {
     )
     .unwrap_err();
     assert_eq!(e.name(), "regions_touch");
+}
+
+/// A budget that runs out while the regions are united is a spent budget. Regions whose union is
+/// not decided, two circles that touch, are not supported whatever the budget.
+#[test]
+fn a_budget_spent_in_the_union_of_a_prisms_regions_is_told_as_itself() {
+    let kind = |shapes: &[Shape], limit: u64| {
+        let span = Span::new(mm(0.0), mm(1.0));
+        let (frame, mut cx) = (plain(), PlainCx::with_budget(limit));
+        let e = prism(&regions(shapes), &frame, span, &mut cx.cx(&doc())).unwrap_err();
+        assert_eq!(e.name(), "region_union", "{e:?}");
+        e.kind()
+    };
+    let squares = [0.0, 1.0].map(|at| square([at, at], [at + 2.0, at + 2.0]));
+    assert_eq!(kind(&squares, 0), ErrorKind::Exhausted);
+    // A tip 1.5e-5 past a side of the other region: where it stands is undecided at the resolution,
+    // as in scx-planar's `a_tip_past_a_line_under_twice_the_zone_is_cut_at_the_finer_band`.
+    let e = 1.5e-5;
+    let pts = [
+        [e - 6.0, -3.0],
+        [e, 0.0],
+        [e - 6.0, 3.0],
+        [e - 10.0, 3.0],
+        [e - 10.0, -3.0],
+    ];
+    let side = |i: usize| Seg::Line {
+        start: pts[i],
+        end: pts[(i + 1) % 5],
+    };
+    let tip = Shape {
+        loops: vec![(0..5).map(side).collect()],
+    };
+    let beside = [tip, square([0.0, -100.0], [100.0, 100.0])];
+    assert_eq!(kind(&beside, u64::MAX), ErrorKind::Unsupported);
 }

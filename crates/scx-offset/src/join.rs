@@ -784,31 +784,132 @@ fn offset_faces_as(
         let done = offset_faces_as(&step.body, own, asks, offsetting, join, cx)?;
         return Ok(done.after(|d| step.then(d)));
     }
+    // What the looks at a ring and at closed groups of revolutions read is on one balance with the way they
+    // choose, and in its report.
+    let mut budget = cx.budget();
+    let way = ring_way(body, asks, offsetting, &mut budget, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(budget.used()))?;
+    let looked = budget.used();
+    let step = |cx: &mut Cx<'_>| match way {
+        RingWay::OnTori(on) => offset_faces_as(&on, own, asks, offsetting, join, cx),
+        RingWay::Kept(made) => by_section_else(*made, body, asks, join, cx),
+        RingWay::Join(carried) => joined_or_smooth(body, own, asks, offsetting, join, *carried, cx),
+    };
+    let mut made = cx
+        .metered(&mut budget, step)
+        .inspect_err(|_| cx.scratch.note_unreported(looked))?;
+    let said = &mut made.done.report;
+    said.work = said.work.saturating_add(looked);
+    Ok(made)
+}
+
+/// The way an offset goes, told from its body ([`ring_way`]).
+enum RingWay {
+    /// A ring on splines, whole or in pieces, on its torus: this body, of the same ids, is offset.
+    OnTori(Brep),
+    /// A ring cut aside, offset with its pieces and their cuts, or its gate's refusal.
+    Kept(Box<Result<Gated, OffsetError>>),
+    /// The join, of what the closed groups of revolutions carried leave of the asks.
+    Join(Box<Result<Option<crate::revolved::Carried>, OffsetError>>),
+}
+
+/// The way the offset of `asks` goes. All that finding it takes is on `budget`, a refusal's too.
+fn ring_way(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<RingWay, OffsetError> {
+    let on = on_balance(budget, cx, |budget, cx| {
+        crate::revolved::on_tori(body, asks, budget, cx)
+    })?;
+    if let Some(on) = on {
+        return Ok(RingWay::OnTori(on));
+    }
+    // A ring on tori cut on curves the join doesn't build keeps its pieces and their cuts, told from the body
+    // (`crate::revolved::cut_aside`): no retry, so nothing is owed.
+    let aside = on_balance(budget, cx, |budget, cx| {
+        crate::revolved::cut_aside(body, asks, budget, cx.stop)
+    })?;
+    if aside {
+        let step = |cx: &mut Cx<'_>| {
+            let Some(mut c) = crate::smooth::carry(body, asks, cx)? else {
+                return Ok(None);
+            };
+            // on the balance with the looks, so its report leaves it out
+            cx.scratch.note_charged(c.work);
+            let made = gate_as(&mut c.body, offsetting, cx);
+            Ok::<_, OffsetError>(Some(
+                made.map(|()| Gated::passed(Done::new(c.body, c.changes, Report::empty(0)))),
+            ))
+        };
+        if let Some(made) = counted(budget, cx, step, |_| None::<&Report<Offset>>)?? {
+            return Ok(RingWay::Kept(Box::new(made)));
+        }
+    }
     // Closed groups of revolutions are offset whole first (research 74 §104, `CO22`); the
     // join takes the rest on the carried body, whose face ids stand.
-    let made = match crate::revolved::carry(body, asks, cx) {
+    let carried = on_balance(budget, cx, |budget, cx| {
+        crate::revolved::carry(body, asks, budget, cx)
+    });
+    Ok(RingWay::Join(Box::new(carried)))
+}
+
+/// Runs `look`, which charges `budget` itself, and notes in the scratch what it charged and no step in it noted
+/// there: a caller that keeps its own balance reads it from the scratch.
+fn on_balance<'d, T>(
+    budget: &mut Budget,
+    cx: &mut Cx<'d>,
+    look: impl FnOnce(&mut Budget, &mut Cx<'d>) -> T,
+) -> T {
+    let (used, charged) = (budget.used(), cx.scratch.charged());
+    let made = look(budget, cx);
+    let noted = cx.scratch.charged() - charged;
+    let spent = budget.used() - used;
+    cx.scratch.note_charged(spent.saturating_sub(noted));
+    made
+}
+
+/// The join of what `carried` left of the asks, or of all of them where nothing is carried, with the smooth carry
+/// and the meridian section after a refusal.
+fn joined_or_smooth(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    join: Join,
+    carried: Result<Option<crate::revolved::Carried>, OffsetError>,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    let made = match carried {
         Err(e) => Err(e),
         // A smooth body of closed-form faces asked whole at one distance keeps its topology
         // (row `PT16`, `crate::smooth`): read only where the face-by-face join refuses it.
-        Ok(None) => match joined(body, own, asks, offsetting, join, cx) {
-            // scx's own retry (RD54, PF1221): what the carry builds owes `Owed::ScxRetry`.
-            // Removal: decide the carry up front from the body's faces and the distances.
-            // A stop or a spent budget is the join's answer, no refusal to go past.
-            Err(e) if !e.spent() => match crate::smooth::carry(body, asks, cx)? {
-                Some(mut c) => gate_as(&mut c.body, offsetting, cx).map(|()| {
-                    cx.scratch.owe(Owed::ScxRetry, None);
-                    Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))
-                }),
-                None => Err(e),
-            },
-            made => made,
-        },
+        Ok(None) => {
+            let since = (cx.scratch.charged(), cx.scratch.unreported());
+            match joined(body, own, asks, offsetting, join, cx) {
+                Err(e) if smooth_may_follow(&e) => smoothed(body, asks, offsetting, e, since, cx),
+                made => made,
+            }
+        }
+        // the carry's work is on the caller's balance
         Ok(Some(mut c)) if c.rest.is_empty() => gate_as(&mut c.body, offsetting, cx)
-            .map(|()| Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))),
-        Ok(Some(c)) => joined(&c.body, own, &c.rest, offsetting, join, cx).map(|g| {
-            g.after(|done| Done::new(c.body, c.changes, Report::empty(c.work)).then(done))
-        }),
+            .map(|()| Gated::passed(Done::new(c.body, c.changes, Report::empty(0)))),
+        Ok(Some(c)) => joined(&c.body, own, &c.rest, offsetting, join, cx)
+            .map(|g| g.after(|done| Done::new(c.body, c.changes, Report::empty(0)).then(done))),
     };
+    by_section_else(made, body, asks, join, cx)
+}
+
+/// `made`, or after its refusal what the ball and the meridian section have to say of the body.
+fn by_section_else(
+    made: Result<Gated, OffsetError>,
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
     match made {
         // A ball offset inward by its radius or more leaves no solid (research 80 `OF10`).
         Err(e) if ball_reach(body, asks, &e).is_some() => Err(OffsetError::Collapses {
@@ -830,6 +931,43 @@ fn offset_faces_as(
         },
         made => made,
     }
+}
+
+/// Whether the smooth carry may be tried after the join's answer `e`: the join declines the body, and it is the
+/// body it declines, not the caller's grant that ran out in it. A stop and a defect are answers of their own.
+const fn smooth_may_follow(e: &OffsetError) -> bool {
+    e.declines() && !e.out_of_work()
+}
+
+/// The body the join declined with `refused`, carried smooth (`crate::smooth`) on what the join left of the
+/// grant; `refused` where it isn't carried. `since` is what the scratch had charged, and had unreported, before the join.
+///
+/// scx's own retry (RD54, PF1221): what the carry builds owes [`Owed::ScxRetry`]. Removal: decide the carry up
+/// front from the body's faces and the distances.
+fn smoothed(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    refused: OffsetError,
+    since: (u64, u64),
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    let mut left = cx.budget();
+    let charged = cx.scratch.charged().saturating_sub(since.0);
+    left.record(charged.max(cx.scratch.unreported().saturating_sub(since.1)));
+    within(&mut left)?;
+    cx.metered(&mut left, |cx| {
+        let Some(mut c) = crate::smooth::carry(body, asks, cx)? else {
+            return Err(refused);
+        };
+        gate_as(&mut c.body, offsetting, cx)?;
+        cx.scratch.owe(Owed::ScxRetry, None);
+        Ok(Gated::passed(Done::new(
+            c.body,
+            c.changes,
+            Report::empty(c.work),
+        )))
+    })
 }
 
 /// Whether `body` is one face on a torus whose tube, grown by `d`, passes the axis (the pin's
@@ -2864,7 +3002,7 @@ pub(crate) fn pairs_cross(
 
 /// The pair of faces `u` leaves open: whether they cross, a crease of theirs whose bends tie
 /// (the pair is then not asked), or an intersection of theirs the intersector refused.
-const fn left_open(u: &Undecided) -> Option<(FaceId, FaceId)> {
+pub(crate) const fn left_open(u: &Undecided) -> Option<(FaceId, FaceId)> {
     match *u {
         Undecided::FacesCross { a, b, .. }
         | Undecided::SsiRefused { a, b, .. }
@@ -4498,6 +4636,85 @@ mod tests {
             tol,
         );
         assert_eq!(whole, WallContact::RunAlong);
+    }
+
+    /// Only a refusal of the body, or a search that met its own limit, leaves the smooth carry to try. The
+    /// caller's grant, a stop and a defect stay the answer.
+    #[test]
+    fn the_smooth_carry_follows_a_refusal_alone() {
+        use scx_check::Why;
+        let left = |why| OffsetError::FacesUndecided {
+            a: FaceId::from_raw(1),
+            b: FaceId::from_raw(2),
+            why,
+        };
+        let changes = OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+            faces: vec![],
+            cause: None,
+        });
+        for (e, may) in [
+            (changes, true),
+            (left(Why::Ceiling), true),
+            (left(Why::Exhausted), false),
+            (OffsetError::Exhausted, false),
+            (OffsetError::Stopped, false),
+            (
+                OffsetError::Defect(crate::error::OffsetDefect::Geometry),
+                false,
+            ),
+        ] {
+            assert_eq!(smooth_may_follow(&e), may, "{e:?}");
+        }
+    }
+
+    /// The carry after the join works on what the join left: with the grant spent it ends so, and the refusal
+    /// isn't said; stopped, it is stopped; with enough it builds, and owes the retry.
+    #[test]
+    fn the_smooth_carry_has_only_what_the_join_left() {
+        use scx_brep::op::PlainCx;
+        use scx_num::frame::Frame;
+        use scx_num::vector3d::Vec3;
+        const PLENTY: u64 = 1 << 40;
+        let doc = scx_brep::Document::default();
+        let mut own = PlainCx::new();
+        let cx = &mut own.cx(&doc);
+        let mm = Length::from_mm;
+        let ring = scx_make::torus(&Frame::WORLD, mm(10.), mm(3.), cx);
+        let ring = ring.unwrap().body;
+        let at = Frame::new(Point3::new(2., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+        let faces: Vec<_> = ring.faces().map(Face::id).collect();
+        let tool = scx_boolean::Tool::Surface(&Surface::Plane(scx_surface::Plane::new(at)));
+        let b = scx_boolean::split_faces(&ring, &faces, &[tool], cx).unwrap();
+        let b = b.body;
+        let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(0.5))).collect();
+        let after = |grant: u64, spent: u64, stop: bool| {
+            let mut own = PlainCx::with_budget(grant);
+            let cx = &mut own.cx(&doc);
+            if stop {
+                cx.stop.set();
+            }
+            cx.scratch.note_charged(spent);
+            let mark = cx.scratch.owed_mark();
+            let made = smoothed(
+                &b,
+                &asks,
+                Offsetting::Faces,
+                OffsetError::NoSolid,
+                (0, 0),
+                cx,
+            );
+            made.map(|mut g| {
+                g.done.settle(cx.scratch, mark);
+                let owes = |w: &scx_brep::op::Warning| format!("{w:?}").contains("ScxRetry");
+                g.done.report.warnings.iter().any(owes)
+            })
+        };
+        assert!(after(PLENTY, 0, false).unwrap());
+        for spent in [PLENTY - 10, PLENTY, PLENTY + 1] {
+            let e = after(PLENTY, spent, false).unwrap_err();
+            assert_eq!(e, OffsetError::Exhausted, "{spent}");
+        }
+        assert_eq!(after(PLENTY, 0, true).unwrap_err(), OffsetError::Stopped);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::Sets;
 use scx_num::budget::Stop;
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
@@ -502,8 +503,8 @@ impl<'a> Graph<'a> {
                 contents: contents.clone(),
             })
             .collect();
-        // Union of the related occurrences, each to a lower one of its set.
-        let mut lower: BTreeMap<u64, u64> = BTreeMap::new();
+        // The related occurrences as sets, each named by its lowest one.
+        let mut lower: Sets<u64> = Sets::default();
         for (id, _) in self.occurrences.iter().filter(|o| !owned.contains(o.0)) {
             let shown = self.in_models.contains_key(id) || self.on_plane.contains_key(id);
             let restyles = self
@@ -520,24 +521,19 @@ impl<'a> Graph<'a> {
                     },
                 });
             } else {
-                lower.insert(*id, *id);
+                lower.add(*id);
             }
         }
-        let named = numbers(self.ex, lower.keys().copied());
+        let named = numbers(self.ex, lower.keys());
         for &(a, b) in &self.occurrence_relations {
-            if let (Some(x), Some(y)) = (root(&mut lower, a), root(&mut lower, b))
-                && x != y
-                && named.get(&a).is_some_and(|n| named.get(&b) == Some(n))
-            {
-                lower.insert(x.max(y), x.min(y));
+            // Only one that is held has a number here.
+            if named.get(&a).is_some_and(|n| named.get(&b) == Some(n)) {
+                lower.join(a, b);
             }
         }
-        let ids: Vec<u64> = lower.keys().copied().collect();
         let mut lone: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        for id in ids {
-            if let Some(r) = root(&mut lower, id) {
-                lone.entry(r).or_default().push(id);
-            }
+        for id in lower.keys() {
+            lone.entry(lower.root(id)).or_default().push(id);
         }
         out.extend(
             lone.into_iter()
@@ -561,19 +557,6 @@ pub(super) fn numbers(ex: &Exchange, ids: impl Iterator<Item = u64>) -> BTreeMap
         }
     }
     out
-}
-
-/// The lowest of `id`'s set, the way to it halved.
-fn root(lower: &mut BTreeMap<u64, u64>, mut id: u64) -> Option<u64> {
-    loop {
-        let up = *lower.get(&id)?;
-        if up == id {
-            return Some(id);
-        }
-        let next = *lower.get(&up)?;
-        lower.insert(id, next);
-        id = next;
-    }
 }
 
 /// The part 42 readers of the file's contexts, each made once.

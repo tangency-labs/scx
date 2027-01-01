@@ -275,8 +275,8 @@ fn a_disc_inside_a_disc_and_a_ring() {
 }
 
 /// A disc touching the plate's edge from inside: tangent circle against a line. The
-/// plate less the disc is a face whose hole touches its outer loop, which is no region
-/// of `scx-planar`: refused by name rather than built wrong.
+/// plate less the disc is a face whose hole touches its outer loop, which no face
+/// of a body holds: refused by name rather than built wrong.
 #[test]
 fn a_disc_tangent_to_an_edge() {
     let doc = Document::default();
@@ -297,21 +297,20 @@ fn a_disc_tangent_to_an_edge() {
     near(area(&ok(&plate, &d, BooleanOp::Union, &doc), &doc), 100.0);
 }
 
-/// Two discs touching from outside at one point: the certified crossings or the point
-/// test cannot settle the tangency yet, and the answer is the named refusal (open, 75 §13.8).
+/// Two discs touching from outside at one point stay two faces, as rectangles touching at a
+/// corner do, and share nothing.
 #[test]
-fn tangent_discs_are_undecided() {
+fn tangent_discs_stay_two_faces() {
     let doc = Document::default();
     let a = disc(0.0, 0.0, 2.0, &doc);
     let b = disc(4.0, 0.0, 2.0, &doc);
-    let e = run(&a, &b, BooleanOp::Union, &doc).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            BooleanError::Unsupported(BooleanUnsupported::PlanarUndecided)
-        ),
-        "{e:?}"
-    );
+    for (a, b) in [(&a, &b), (&b, &a)] {
+        let u = ok(a, b, BooleanOp::Union, &doc);
+        assert_eq!(u.faces().len(), 2);
+        near(area(&u, &doc), 8.0 * PI);
+        assert_eq!(ok(a, b, BooleanOp::Intersect, &doc).faces().len(), 0);
+        near(area(&ok(a, b, BooleanOp::Subtract, &doc), &doc), 4.0 * PI);
+    }
 }
 
 #[test]

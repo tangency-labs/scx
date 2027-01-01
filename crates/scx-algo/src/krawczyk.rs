@@ -780,7 +780,18 @@ pub enum Settle {
     /// rounding of `F`, where neither falls any more. A step that grows while `F` falls is
     /// Newton on its way in, and goes on (still at most [`NEWTON_STEPS`] steps).
     Residual,
+    /// As [`Settle::Residual`], and also after a step so much shorter than the one before it that
+    /// the next, shorter by as much again, would be under the rounding of the unknowns: near a root
+    /// Newton's steps fall ever faster, so what is left there is less than that. No step is counted
+    /// on to fall by more than [`FASTEST_FALL`]. The step is taken and the point it ends at is not
+    /// read.
+    Falling,
 }
+
+/// The most [`Settle::Falling`] counts on one step to be shorter than the last: an `F'` that is only
+/// near `F`'s own (a length's by quadrature is off by 3e-5 on a section turned by 2 rad) has steps
+/// that fall by what it is off by, however fast they fell before.
+const FASTEST_FALL: f64 = 1e-4;
 
 /// Newton's root of `F` from `start`, as [`newton`], settled by `settle`.
 ///
@@ -916,10 +927,16 @@ where
         // lies (no stop relative to `y`, which a part far from the origin never meets)
         let stalls = match settle {
             Settle::Step => true,
-            Settle::Residual => size_f >= last_f,
+            Settle::Residual | Settle::Falling => size_f >= last_f,
         };
         if size == 0.0 || (size >= last && stalls) {
             return Ok(Some(y));
+        }
+        if settle == Settle::Falling && last.is_finite() {
+            let far = y.iter().fold(1.0_f64, |m, x| m.max(x.abs()));
+            if size * (size / last).max(FASTEST_FALL) <= 0.25 * f64::EPSILON * far {
+                return Ok(Some(next));
+            }
         }
         from = Some(y);
         y = next;
@@ -1187,6 +1204,35 @@ mod tests {
             let near = newton_until([1.7, 1.0], settle, at).unwrap().unwrap();
             assert!(f(near) < 1e-14, "{settle:?} {near:?}");
         }
+    }
+
+    /// `F = x² − 2` from 1.5: [`Settle::Falling`] ends where [`Settle::Residual`] does, to the last
+    /// place, without the readings at the root itself; on a triple root, where each step is two
+    /// thirds of the last, it goes as far as [`Settle::Residual`].
+    #[test]
+    fn newton_stops_where_the_next_step_is_under_rounding() {
+        let run = |settle: Settle, start: f64, cubed: bool| {
+            let mut reads = 0;
+            let root = newton_until([start], settle, |[x]: [f64; 1]| {
+                reads += 1;
+                let y = x - 1.0;
+                let (f, d) = if cubed {
+                    (y * y * y, 3.0 * y * y)
+                } else {
+                    (x * x - 2.0, 2.0 * x)
+                };
+                Ok::<_, ()>(Some(([f], [[d]])))
+            });
+            (root.unwrap().unwrap()[0], reads)
+        };
+        let (far, all) = run(Settle::Residual, 1.5, false);
+        let (near, fewer) = run(Settle::Falling, 1.5, false);
+        assert!((near - core::f64::consts::SQRT_2).abs() <= f64::EPSILON);
+        assert!((near - far).abs() <= f64::EPSILON, "{near} {far}");
+        assert!(fewer < all, "{fewer} {all}");
+        let (far, _) = run(Settle::Residual, 1.5, true);
+        let (near, _) = run(Settle::Falling, 1.5, true);
+        assert!((near - 1.0).abs() < 1e-7 && (far - 1.0).abs() < 1e-7);
     }
 
     /// `F = (x − y², y)` about `(1e-4, 1e-2)`, preconditioned by `F′`'s inverse there: its
