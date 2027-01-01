@@ -86,12 +86,16 @@ impl Budget {
     /// A budget of `limit` units for a part of this one's work, which ends where this one's
     /// payer has no more ([`Budget::within`]).
     ///
-    /// Its work is recorded here afterwards: `whole.record(part.charged())` ([`record`],
-    /// [`charged`]). Its [`used`] would ask this one's payer for what was only set aside too
-    /// ([`hold`]), and says nothing more once it is at its end.
+    /// `limit` is what the step may take by itself, whatever is left here: not the least of that and
+    /// [`remaining`], which would hide whose end it was. Its work is charged here afterwards,
+    /// `whole.charge(part.charged().min(limit))`. Where that fails, this budget ran out, and the step
+    /// has no answer. Where it passes and the part ran out, the part's own limit ended it, as it would
+    /// on any budget that pays for the step. What a refused charge asked for past `limit` was not done.
     ///
-    /// [`record`]: Budget::record
-    /// [`charged`]: Budget::charged
+    /// Its [`used`] would ask this one's payer for what was only set aside too ([`hold`]), and says
+    /// nothing more once it is at its end.
+    ///
+    /// [`remaining`]: Budget::remaining
     /// [`used`]: Budget::used
     /// [`hold`]: Budget::hold
     #[must_use]
@@ -156,7 +160,9 @@ impl Budget {
         self.counted = work;
     }
 
-    /// The units left before the budget runs out: 0 once it has.
+    /// The units of the limit that are not used. Where the payer has less ([`within`](Budget::within))
+    /// the budget runs out with units remaining, and with 0 it may be used up and no more than that:
+    /// `charge(0)` tells whether it ran out.
     #[must_use]
     pub const fn remaining(&self) -> u64 {
         self.limit.saturating_sub(self.used)
@@ -462,6 +468,62 @@ mod tests {
         let mut b = Budget::new(10);
         assert_eq!(b.hold(10), Ok(()));
         assert_eq!(b.part(4), Budget::within(4, 0));
+    }
+
+    /// Only a charge tells whether a budget ran out: not what remains of its limit, nor a charge of more
+    /// than that, which one without end takes too.
+    #[test]
+    fn what_remains_does_not_tell_whether_a_budget_ran_out() {
+        let ran_out = |b: &Budget| { *b }.charge(0).is_err();
+        let mut full = Budget::new(10);
+        assert_eq!(full.charge(10), Ok(()));
+        assert_eq!((full.remaining(), ran_out(&full)), (0, false));
+        let mut b = Budget::within(100, 10);
+        assert_eq!(b.charge(11), Err(Exhausted { limit: 100 }));
+        assert_eq!((b.remaining(), b.used() > b.limit()), (89, false));
+        assert!(ran_out(&b));
+        let mut free = Budget::unlimited();
+        assert_eq!(free.charge(free.remaining().saturating_add(1)), Ok(()));
+        assert_eq!((free.used(), ran_out(&free)), (u64::MAX, false));
+    }
+
+    /// A step with a limit of its own, settled as [`Budget::part`] says, ends the same way on every budget
+    /// that holds the work it tells, and on a smaller one that budget ran out. So it does in a budget
+    /// whose payer has less than its limit, and with units set aside.
+    #[test]
+    fn a_part_settled_by_its_work_ends_the_same_on_every_budget_that_pays() {
+        const LIMIT: u64 = 20;
+        // whether the step came to its end, and whether `whole` holds what it took
+        let step = |whole: &mut Budget, aside: u64, charges: &[u64]| {
+            let mut part = whole.part(LIMIT);
+            let ended = part.hold(aside).is_ok() && charges.iter().all(|&n| part.charge(n).is_ok());
+            whole.charge(part.charged().min(LIMIT)).map(|()| ended)
+        };
+        let all: [(&[u64], u64, bool, u64); 6] = [
+            (&[5, 5, 5], 0, true, 15),
+            (&[5, 5, 10], 0, true, 20),
+            (&[5, 5, 11], 0, false, 20),
+            (&[5, 500], 0, false, 20),
+            (&[5, 5, 5], 5, true, 15),
+            (&[5, 5, 5], 6, false, 15),
+        ];
+        for (charges, aside, ends, work) in all {
+            let mut free = Budget::unlimited();
+            assert_eq!(step(&mut free, aside, charges), Ok(ends), "{charges:?}");
+            assert_eq!(free.used(), work, "{charges:?}");
+            for left in 0..=2 * LIMIT {
+                for mut whole in [Budget::new(left), Budget::within(1000, left)] {
+                    let limit = whole.limit();
+                    let got = step(&mut whole, aside, charges);
+                    let want = if left < work {
+                        Err(Exhausted { limit })
+                    } else {
+                        Ok(ends)
+                    };
+                    assert_eq!(got, want, "{charges:?} {aside} of {left}");
+                }
+            }
+        }
     }
 
     #[test]
