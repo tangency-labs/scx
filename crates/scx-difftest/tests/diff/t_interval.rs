@@ -29,9 +29,10 @@ const WHOLE: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
 fn widening(x: f64) -> f64 {
     x.abs() * 2.3e-16 + 1.0e-300
 }
-/// The ends `[a - widening, b + widening]`, the whole line for a NaN end.
+/// The ends `[a - widening, b + widening]`, the whole line for a NaN end and for one past the
+/// largest double, which no widening moves back: a lower end `inf`, an upper end `-inf`.
 fn widened(a: f64, b: f64) -> [f64; 2] {
-    if a.is_nan() || b.is_nan() {
+    if a.is_nan() || b.is_nan() || a == f64::INFINITY || b == f64::NEG_INFINITY {
         WHOLE
     } else {
         [a - widening(a), b + widening(b)]
