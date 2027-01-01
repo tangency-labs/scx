@@ -2692,6 +2692,62 @@ fn each_pair<'a>(
     Ok(())
 }
 
+/// A separating plane for short spline pieces, including oblique rails whose
+/// world boxes overlap. The chord only suggests the normal. On its knot
+/// domain a polynomial B-spline lies in the convex hull of all its poles,
+/// including when a trim clips a span. Enclose both projections relative to
+/// the same pole to keep the gap tight far from the origin.
+///
+/// Part of the whole-piece enclosure: at most one block of controls across
+/// both pieces. No span walk, subdivision or additional grant on a miss.
+fn hulls_part(a: &Bound<'_>, b: &Bound<'_>, allowed: f64) -> bool {
+    fn poles<'a>(e: &Bound<'a>) -> Option<&'a [[f64; 3]]> {
+        let Curve::Nurbs(n) = e.curve else {
+            return None;
+        };
+        let domain = n.domain();
+        (!n.is_rational()
+            && !n.knot_vector().is_periodic()
+            && e.lo >= domain.min()
+            && e.hi <= domain.max()
+            && e.lo < e.hi)
+            .then(|| n.points())
+    }
+    let (Some(p), Some(q)) = (poles(a), poles(b)) else {
+        return false;
+    };
+    if p.len().saturating_add(q.len()) > BLOCK {
+        return false;
+    }
+    let (Some(&o), Some(&end), Some(&other)) = (p.first(), p.last(), q.first()) else {
+        return false;
+    };
+    let origin = Vec3::from_array(o);
+    let chord = Vec3::from_array(end) - origin;
+    let axis = chord.cross(Vec3::from_array(other) - origin).cross(chord);
+    let distance = axis.map(Ivl::from).norm() * Ivl::from(allowed);
+    if !distance.is_finite() || distance.lo <= 0.0 {
+        return false;
+    }
+    let project = |points: &[[f64; 3]]| {
+        let mut values = points.iter().map(|&v| {
+            along(
+                axis,
+                Vec3::from_array(v).map(Ivl::from) - origin.map(Ivl::from),
+            )
+        });
+        let first = values.next()?;
+        if !first.is_finite() {
+            return None;
+        }
+        values.try_fold(first, |acc, t| t.is_finite().then(|| acc.hull(t)))
+    };
+    let (Some(x), Some(y)) = (project(p), project(q)) else {
+        return false;
+    };
+    round_down(y.lo - x.hi) > distance.hi
+}
+
 /// One pair of different edges of the face's `edges`.
 fn two<'a>(
     (body, far): (&Brep, &Extent<'_>),
@@ -2765,6 +2821,12 @@ fn two<'a>(
     }
     if budget.charge(2).is_err() {
         out.undecided.push(starved(f, a, b, mm));
+        return Ok(());
+    }
+    if matches!(lies, Lies::Off)
+        && !joint.into_iter().flatten().any(|same| same)
+        && hulls_part(a, b, allowed)
+    {
         return Ok(());
     }
     let (crossings, open) = pair.search(&(a.whole(), b.whole()), budget);
