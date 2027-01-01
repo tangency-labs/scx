@@ -507,6 +507,31 @@ impl Curve {
         }
     }
 
+    /// Whether the nearest point of the curve to `p` lies inside `domain` and within `d` of `p`: as
+    /// [`Curve::invert_within`]'s foot tells it, but for a distance within that foot's gap of `d`.
+    ///
+    /// perf: on a NURBS curve the search stops at the first point as near and passes by all that is
+    /// farther, so that it polishes no foot.
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::invert_within`].
+    pub fn comes_within(
+        &self,
+        p: Point3,
+        domain: &Extent1d,
+        d: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CurveError> {
+        match self {
+            Self::Nurbs(n) => crate::nurbs_invert::comes_within(n, p, domain, d, budget, stop),
+            other => Ok(
+                matches!(other.invert(p, Some(domain))?, Inversion::Inside(f) if f.distance <= d),
+            ),
+        }
+    }
+
     /// A point of the curve over `domain` near `p`, its parameter, found by a local or bounded calculation:
     /// on a NURBS curve by Newton from `start` alone (a local nearest only, or no nearest
     /// where Newton stops early), on a line, circle or ellipse the nearest point over `domain`

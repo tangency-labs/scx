@@ -1026,6 +1026,102 @@ pub(crate) fn invert(
     })
 }
 
+/// Whether a point of `curve` over `domain` lies within `d` of `p`: [`invert`]'s answer compared with `d`,
+/// but for a distance within the gap of it. A piece of the curve farther off than `d` is dropped at once and
+/// the first point found as near ends the search, where a foot is polished to the gap.
+///
+/// Paid and polled as [`invert`].
+pub(crate) fn comes_within(
+    curve: &NurbsCurve<3>,
+    p: Point3,
+    domain: &Extent1d,
+    d: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CurveError> {
+    stop.check().map_err(|_| CurveError::Stopped)?;
+    if curve.degree() == 1 {
+        let found = invert_linear(curve, p, Some(domain), &mut || Search::tick(budget, stop))?;
+        return Ok(matches!(found, Inversion::Inside(f) if f.distance <= d));
+    }
+    let Some((over, true)) = range(curve, p, Some(domain)) else {
+        return Ok(false);
+    };
+    let tree = Arc::clone(curve.span_tree());
+    let q = [p.x, p.y, p.z];
+    let mut search = Search {
+        curve,
+        q: p,
+        domain: over,
+        best_sq: f64::INFINITY,
+        best_t: over.min(),
+        eps: 0.0,
+    };
+    let walk = Walk {
+        tree: &tree,
+        knots: curve.knots(),
+        q,
+        range: over,
+    };
+    let reached = |search: &Search<'_>| search.best_sq.sqrt() <= d;
+    for t in [over.min(), over.max()] {
+        if let Some(sq) = search.sq_at(t) {
+            search.take(sq, t);
+        }
+    }
+    if reached(&search) {
+        return Ok(true);
+    }
+    // what is no nearer than this is passed by: as wide a gap as an inversion leaves
+    let size = q.iter().fold(d, |m, c| m.max(c.abs()));
+    let least = (d - (GAP_REL * d).max(NOISE * size)).max(0.0);
+    let far = |lb_sq: f64| lb_sq >= least * least && lb_sq > 0.0;
+    let floor = DEPTH_FLOOR * (over.max() - over.min());
+    let mut boxes: BinaryHeap<Boxed> = BinaryHeap::new();
+    if !tree.nodes().is_empty() {
+        boxes.push(Boxed {
+            key: 0.0,
+            item: Item::Node(0),
+        });
+    }
+    // the nearest box first
+    while let Some(Boxed { key, item }) = boxes.pop() {
+        if far(key) {
+            break;
+        }
+        Search::tick(budget, stop)?;
+        let s = match item {
+            Item::Node(i) => {
+                walk.open(curve, i, &mut boxes);
+                continue;
+            }
+            Item::Span(s) => s,
+        };
+        let Some((x, y)) = walk.part(s) else { continue };
+        let mut pieces = vec![build(curve, s, x, y, q)?];
+        while let Some(piece) = pieces.pop() {
+            if far(piece.lb_sq) {
+                continue;
+            }
+            Search::tick(budget, stop)?;
+            let [a, b] = piece.ends();
+            let (sq, t) = if b.0 < a.0 { b } else { a };
+            if sq < search.best_sq {
+                search.newton(t, budget, stop)?;
+                if reached(&search) {
+                    return Ok(true);
+                }
+            }
+            if let Some([l, r]) = piece.split(floor)? {
+                // the nearer half is read first
+                let halves = if l.lb_sq <= r.lb_sq { [r, l] } else { [l, r] };
+                pieces.extend(halves);
+            }
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -1465,6 +1561,94 @@ mod tests {
             assert!(f.distance >= best - 1e-6, "{p:?}: {} {best}", f.distance);
             println!("cubic {p:?}: work {used}");
             assert!(used < 1000, "{p:?}: work {used}");
+        }
+    }
+
+    /// The same answer as the certified foot's distance gives, near and far, a hair to either side of it,
+    /// over all of a curve and a part of it, for less work in all.
+    #[test]
+    fn comes_within_is_what_the_foot_says() {
+        let n = 60_u32;
+        let wave = |weights: Option<Vec<f64>>| {
+            let mut knots = vec![0.0; 4];
+            knots.extend((1..n - 3).map(f64::from));
+            knots.extend([f64::from(n - 3); 4]);
+            let points = (0..n)
+                .map(|i| {
+                    let x = 0.1 * f64::from(i);
+                    [
+                        x,
+                        scx_num::fmath::sin(x),
+                        0.3 * scx_num::fmath::cos(2.0 * x),
+                    ]
+                })
+                .collect();
+            NurbsCurve::<3>::new(KnotVector::new(3, knots).unwrap(), points, weights).unwrap()
+        };
+        let uneven = (0..n).map(|i| 1.0 + 0.3 * f64::from(i % 3)).collect();
+        let curves = [
+            (wave(None), [7.3, 31.0]),
+            (wave(Some(uneven)), [0.0, 57.0]),
+            (circle(2.0, [1.0, 0.0, 0.0]), [0.2, 0.7]),
+        ];
+        let (mut polished, mut told) = (0, 0);
+        for (c, part) in curves {
+            let (own, c) = (c.domain(), crate::Curve::Nurbs(Arc::new(c)));
+            let part = Extent1d::new(part[0], part[1]).unwrap();
+            for over in [own, part] {
+                for i in 0..40 {
+                    let t = over.min() + (over.max() - over.min()) * f64::from(i) / 39.0;
+                    for off in [0.0, 1e-7, 1e-5, 1e-2, 1.0] {
+                        let p = c.point(t) + scx_num::vector3d::Vec3::new(0.3, 0.5, -0.8) * off;
+                        let stop = Stop::new();
+                        let mut budget = Budget::unlimited();
+                        let foot = c.invert_within(p, Some(&over), &mut budget, &stop).unwrap();
+                        let Inversion::Inside(foot) = foot else {
+                            panic!("{t} {off:e}")
+                        };
+                        polished += budget.used();
+                        let gone = foot.distance;
+                        for d in [1e-5, gone + 1e-10, (gone - 1e-10).max(0.0), 0.5 * gone] {
+                            // (within the gap either answer is right)
+                            if (d - gone).abs() < 1e-11 {
+                                continue;
+                            }
+                            let mut budget = Budget::unlimited();
+                            let got = c.comes_within(p, &over, d, &mut budget, &stop).unwrap();
+                            assert_eq!(got, gone <= d, "{t} {off:e}: {gone:e} {d:e}");
+                            if d == 1e-5 {
+                                told += budget.used();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("feet {polished} units, within {told}");
+        assert!(told < polished, "{told} {polished}");
+    }
+
+    #[test]
+    fn comes_within_ends_with_the_budget_and_the_stop() {
+        let c = crate::Curve::Nurbs(Arc::new(circle(2.0, [0.0; 3])));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        for (p, d) in [
+            (Point3::new(1.0, 1.5, 0.0), 0.1),
+            (Point3::new(1.0, 1.5, 0.0), 0.3),
+        ] {
+            let ask = |budget: &mut Budget, stop: &Stop| c.comes_within(p, &over, d, budget, stop);
+            let mut free = Budget::unlimited();
+            let told = ask(&mut free, &Stop::new()).unwrap();
+            let whole = free.used();
+            assert!(whole > 0);
+            assert_eq!(ask(&mut Budget::new(whole), &Stop::new()), Ok(told));
+            for grant in 0..whole {
+                let got = ask(&mut Budget::new(grant), &Stop::new());
+                assert!(matches!(got, Err(CurveError::Exhausted(_))), "{grant}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(ask(&mut free, &stop), Err(CurveError::Stopped));
         }
     }
 

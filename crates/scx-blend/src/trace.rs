@@ -6737,9 +6737,9 @@ impl<'a> Own<'a> {
             }
             match self
                 .curve
-                .invert_within(p, Some(&self.over), budget, self.stop)
+                .comes_within(p, &self.over, self.accuracy, budget, self.stop)
             {
-                Ok(Inversion::Inside(f)) if f.distance <= self.accuracy => {}
+                Ok(true) => {}
                 Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
                 Err(CurveError::Stopped) => return Err(TraceError::Stopped),
                 Ok(_) | Err(_) => return Ok(false),
