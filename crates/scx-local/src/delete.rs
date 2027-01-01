@@ -150,6 +150,7 @@ use crate::replace::{
 };
 use crate::runs_on::Meter;
 use crate::turns::{from_on, holds_step, negligible, past, whole_turn};
+pub use cut_flat::delete_cut_flat;
 pub(crate) use held::Held;
 use slide::{Slid, Slide};
 
@@ -159,6 +160,7 @@ mod arms;
 mod ball_gap;
 mod chord;
 mod cut_edges;
+mod cut_flat;
 mod eaten;
 use eaten::{Bounds, bounds_region, eats_flat};
 mod end_panels;

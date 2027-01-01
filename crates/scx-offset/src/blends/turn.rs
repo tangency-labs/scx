@@ -1780,6 +1780,11 @@ pub(crate) fn heal_picked(
             &gone,
         )),
         Err(OffsetError::Local(error)) => {
+            // a dome or a tip on a flat rim is cut off there, the last way asked (row PF14092)
+            let error = match scx_local::delete_cut_flat(body, &picks, error, cx) {
+                Ok(done) => return Ok(ends.say(done)),
+                Err(error) => error,
+            };
             let error = ends.name(body, error);
             Err(OffsetError::Local(scx_blend::name_ends_left(
                 body, &picks, &gone, error, cx,

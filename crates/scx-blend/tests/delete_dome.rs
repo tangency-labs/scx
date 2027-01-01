@@ -1,0 +1,349 @@
+// Written for solidcorex. Apache-2.0.
+//! The dome or the tip on a pin deleted (row `PF14092`): the pin ends flat where it met the dome, or
+//! runs on to a point where it narrows. Every volume is a plate's, a cylinder's and cones' by hand.
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::disallowed_methods
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::delete_faces_past_later_round as delete;
+use scx_bodyq::nurbs_twin_of;
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::{Class, Scope};
+use scx_local::{DeleteRefusal, LocalError, LocalRefusal};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+
+const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
+const X: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+const PLATE: f64 = 6000.0;
+const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+
+fn run<R>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let (d, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    f(&mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn mm(v: f64) -> Length {
+    Length::from_mm(v)
+}
+
+fn at(x: f64, y: f64, z: f64, up: Vec3, along: Vec3) -> Frame {
+    Frame::new(Point3::new(x, y, z), up, along).unwrap()
+}
+
+fn both(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    run(Proofs::Prove, |cx| boolean(a, b, op, cx)).unwrap().body
+}
+
+fn join(a: &Brep, b: &Brep) -> Brep {
+    both(a, b, BooleanOp::Union)
+}
+
+/// 40 by 30 by 5, its corner at the origin.
+fn plate() -> Brep {
+    let f = at(0.0, 0.0, 0.0, UP, X);
+    run(Proofs::Prove, |cx| {
+        scx_make::block(&f, [40.0, 30.0, 5.0].map(mm), cx)
+    })
+    .unwrap()
+    .body
+}
+
+fn rod(f: &Frame, r: f64, h: f64) -> Brep {
+    run(Proofs::Prove, |cx| scx_make::cylinder(f, mm(r), mm(h), cx))
+        .unwrap()
+        .body
+}
+
+fn ball(x: f64, y: f64, z: f64, r: f64, axis: Vec3, along: Vec3) -> Brep {
+    let f = at(x, y, z, axis, along);
+    run(Proofs::Prove, |cx| scx_make::sphere(&f, mm(r), cx))
+        .unwrap()
+        .body
+}
+
+/// The plate and the pin of radius 5 on it up to z 15, its seam toward `along`.
+fn pin(along: Vec3) -> Brep {
+    join(&plate(), &rod(&at(20.0, 15.0, 5.0, UP, along), 5.0, 10.0))
+}
+
+/// `(radius, height)` turned about the pin's axis and joined to the plate.
+fn turned(outline: &[[f64; 2]]) -> Brep {
+    let n = outline.len();
+    let p = |i: usize| Point2::new(outline[i % n][0], outline[i % n][1]);
+    let sides = (0..n).map(|i| Segment::line(p(i), p(i + 1))).collect();
+    let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
+    let f = at(20.0, 15.0, 0.0, X.cross(UP), X);
+    let made = run(Proofs::Prove, |cx| {
+        scx_make::revolve(&region, &f, scx_make::Turn::Full, cx)
+    });
+    join(&plate(), &made.unwrap().body)
+}
+
+fn on(b: &Brep, kind: impl Fn(&Surface) -> bool) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| kind(f.surface()))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+fn balls(b: &Brep) -> Vec<FaceId> {
+    on(b, |s| matches!(s, Surface::Sphere(_)))
+}
+
+fn vol(b: &Brep) -> f64 {
+    let acc = RelAccuracy::new(1e-10).unwrap();
+    volume(
+        b,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// `gone` deleted in both modes: `want` mm3 and `faces` faces, every check clean.
+fn holds(b: &Brep, gone: &[FaceId], want: f64, faces: usize, why: &str) {
+    for mode in MODES {
+        let made = run(mode, |cx| delete(b, gone, cx))
+            .unwrap_or_else(|e| panic!("{why}, {mode:?}: {e:?}"))
+            .body;
+        let v = vol(&made);
+        assert!((v - want).abs() < 1e-8 * want, "{why}: {v} against {want}");
+        assert_eq!(made.faces().len(), faces, "{why}");
+        let report = run(mode, |cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "{why}, {mode:?}: {report:?}");
+        assert_eq!(report.class, Class::Solid, "{why}");
+    }
+}
+
+fn refused(b: &Brep, gone: &[FaceId], why: &str) {
+    for mode in MODES {
+        let e = run(mode, |cx| delete(b, gone, cx)).map(|d| vol(&d.body));
+        assert!(
+            matches!(
+                e,
+                Err(LocalError::Refused(LocalRefusal::Delete(
+                    DeleteRefusal::GapDoesNotClose { .. }
+                )))
+            ),
+            "{why}, {mode:?}: {e:?}"
+        );
+    }
+}
+
+/// The pin's rim under a ball of radius `r` about the middle of the pin's top: z 15 up to the pin's
+/// own radius, and lower where a wider ball comes down over the pin.
+fn rim(r: f64) -> f64 {
+    15.0 - (r * r - 25.0).max(0.0).sqrt()
+}
+
+/// Flatter than the pin, a half ball, and balls wider than the pin, the seams of ball and pin turned.
+#[test]
+fn a_pin_ends_flat_where_its_ball_met_it() {
+    for r in [4.0, 4.9, 5.0, 5.1, 6.0, 8.0] {
+        for (axis, along, seam) in [
+            (UP, X, X),
+            (UP, X, Vec3::new(0.818, 0.575, 0.0)),
+            (X, UP, X),
+            (UP.cross(X), X, UP.cross(X)),
+        ] {
+            let b = join(&pin(seam), &ball(20.0, 15.0, 15.0, r, axis, along));
+            let want = PLATE + 25.0 * PI * (rim(r) - 5.0);
+            let why = format!("ball {r} about {axis:?}, pin's seam {seam:?}");
+            holds(&b, &balls(&b), want, 8, &why);
+        }
+    }
+}
+
+/// A flat cap of a wide ball whose middle lies down in the pin.
+#[test]
+fn a_shallow_dome_is_cut_off_at_its_rim() {
+    for r in [7.0, 13.0, 50.0_f64] {
+        let low = 15.0 - (r * r - 25.0).sqrt();
+        let long = rod(&at(20.0, 15.0, 5.0, UP, X), 5.0, 60.0);
+        let round = ball(20.0, 15.0, low, r, UP, X);
+        let domed = both(&long, &round, BooleanOp::Intersect);
+        // a low ball would take the foot of the pin too, so its foot is joined again
+        let b = join(&pin(X), &domed);
+        holds(&b, &balls(&b), PLATE + 250.0 * PI, 8, &format!("dome {r}"));
+    }
+}
+
+/// A pin that widens up to its dome ends flat there; one that narrows runs on to its point.
+#[test]
+fn a_cone_below_ends_flat_or_runs_on_to_its_point() {
+    let cone = |low: f64, high: f64, h: f64| PI * h / 3.0 * (low * low + low * high + high * high);
+    let under = |top: f64| {
+        let b = turned(&[[0.0, 2.0], [5.0, 2.0], [5.0, 5.0], [top, 15.0], [0.0, 15.0]]);
+        join(&b, &ball(20.0, 15.0, 15.0, top, UP, X))
+    };
+    let wide = under(7.0);
+    // the ball is wider than the cone for a way down: 49 - d^2 = (7 - 0.2 d)^2
+    let d = 2.8 / 1.04;
+    let want = PLATE + cone(5.0, 7.0 - 0.2 * d, 10.0 - d);
+    holds(&wide, &balls(&wide), want, 8, "a cone that widens");
+    let narrow = under(3.0);
+    // from radius 5 at z 5 by 0.2 a millimetre: the point is at z 30
+    let want = PLATE + cone(5.0, 0.0, 25.0);
+    holds(&narrow, &balls(&narrow), want, 7, "a cone that narrows");
+}
+
+/// A neck between the pin and its ball, and a pointed tip, whose face is a cone.
+#[test]
+fn a_neck_and_a_pointed_tip_end_flat() {
+    let neck = join(
+        &join(&pin(X), &rod(&at(20.0, 15.0, 5.0, UP, X), 2.0, 15.0)),
+        &ball(20.0, 15.0, 20.0, 4.0, UP, X),
+    );
+    let low = 20.0 - 12.0_f64.sqrt();
+    let want = PLATE + 250.0 * PI + 4.0 * PI * (low - 15.0);
+    holds(&neck, &balls(&neck), want, 10, "a neck");
+    let tip = turned(&[[0.0, 2.0], [5.0, 2.0], [5.0, 15.0], [0.0, 19.0]]);
+    let cone = on(&tip, |s| matches!(s, Surface::Cone(_)));
+    holds(&tip, &cone, PLATE + 250.0 * PI, 8, "a tip");
+}
+
+/// A round between the pin and its dome stays, and the flat takes the dome's place on it. The round
+/// of radius 2 starts at z 15, and the dome touches it where it leans 45 degrees.
+#[test]
+fn a_round_between_stays_under_the_flat() {
+    // centre of the round's tube 3 from the axis; at 45 degrees its edge is 3 + sqrt 2 out
+    let s = core::f64::consts::SQRT_2;
+    let out = 3.0 + s;
+    let p = Point2::new;
+    let dome = out * s;
+    let middle = 15.0 + s - out;
+    let arc = |o: Point2, a: Point2, b: Point2| Segment::arc(o, a, b, Sense::Forward);
+    let joint = p(out, 15.0 + s);
+    let sides = vec![
+        Segment::line(p(0.0, 2.0), p(5.0, 2.0)),
+        Segment::line(p(5.0, 2.0), p(5.0, 15.0)),
+        arc(p(3.0, 15.0), p(5.0, 15.0), joint),
+        arc(p(0.0, middle), joint, p(0.0, middle + dome)),
+        Segment::line(p(0.0, middle + dome), p(0.0, 2.0)),
+    ];
+    let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
+    let f = at(20.0, 15.0, 0.0, X.cross(UP), X);
+    let made = run(Proofs::Prove, |cx| {
+        scx_make::revolve(&region, &f, scx_make::Turn::Full, cx)
+    });
+    let b = join(&plate(), &made.unwrap().body);
+    // discs of radius 3 + sqrt(4 - h^2) for h from 0 to sqrt 2
+    let band = 9.0 * s + 6.0 * (s * s / 2.0 + 2.0 * PI / 4.0) + 4.0 * s - s.powi(3) / 3.0;
+    holds(&b, &balls(&b), PLATE + 250.0 * PI + PI * band, 9, "a round");
+}
+
+/// Pins with a dome each, both picked at once, and a rod with a dome at both ends.
+#[test]
+fn two_domes_are_cut_off_together() {
+    let mut b = plate();
+    for x in [9.0, 31.0] {
+        b = join(&b, &rod(&at(x, 15.0, 5.0, UP, X), 5.0, 10.0));
+        b = join(&b, &ball(x, 15.0, 15.0, 5.0, UP, X));
+    }
+    holds(&b, &balls(&b), PLATE + 500.0 * PI, 10, "two pins");
+    let mut rounded = rod(&at(0.0, 0.0, 0.0, UP, X), 5.0, 10.0);
+    for z in [0.0, 10.0] {
+        rounded = join(&rounded, &ball(0.0, 0.0, z, 5.0, UP, X));
+    }
+    holds(&rounded, &balls(&rounded), 250.0 * PI, 3, "a capsule");
+}
+
+/// A spline copy of the dome, of the pin's wall and of both gives the same body.
+#[test]
+fn spline_copies_end_flat_too() {
+    let b = join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X));
+    let dome = balls(&b);
+    let wall = on(&b, |s| matches!(s, Surface::Cylinder(_)));
+    for nets in [dome.clone(), wall.clone(), [dome.clone(), wall].concat()] {
+        let twin = nurbs_twin_of(&b, &nets).unwrap().body;
+        let gone: Vec<FaceId> = twin
+            .faces()
+            .zip(b.faces())
+            .filter(|(_, f)| dome.contains(&f.id()))
+            .map(|(t, _)| t.id())
+            .collect();
+        holds(&twin, &gone, PLATE + 250.0 * PI, 8, &format!("{nets:?}"));
+    }
+}
+
+/// The flat top of a pin would come back as it was, and the round end of a blind hole would be
+/// filled: both stay refused.
+#[test]
+fn a_flat_top_and_the_round_end_of_a_hole_stay_refused() {
+    let plain = pin(X);
+    let top = on(
+        &plain,
+        |s| matches!(s, Surface::Plane(p) if (p.frame().origin().z - 15.0).abs() < 1e-9),
+    );
+    assert_eq!(top.len(), 1);
+    refused(&plain, &top, "a flat top");
+    let f = at(20.0, 15.0, 0.0, UP, X);
+    let thick = run(Proofs::Prove, |cx| {
+        scx_make::cylinder(&f, mm(20.0), mm(30.0), cx)
+    });
+    let drill = join(
+        &rod(&at(20.0, 15.0, 15.0, UP, X), 5.0, 20.0),
+        &ball(20.0, 15.0, 15.0, 5.0, UP, X),
+    );
+    let holed = both(&thick.unwrap().body, &drill, BooleanOp::Subtract);
+    refused(&holed, &balls(&holed), "the round end of a hole");
+}
+
+/// On no budget and with the stop set, each comes out as itself.
+#[test]
+fn a_spent_budget_and_a_stop_are_no_refusal() {
+    let b = join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X));
+    let gone = balls(&b);
+    let refused = || {
+        LocalError::from(DeleteRefusal::GapDoesNotClose {
+            faces: gone.clone(),
+            why: scx_local::NoClosure::NotEnclosed,
+        })
+    };
+    let d = Document::default();
+    let on = |limit: u64, stop: &Stop| {
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&d, &settings, &mut scratch, stop, &NoTrace);
+        scx_local::delete_cut_flat(&b, &gone, refused(), &mut cx).map(|_| ())
+    };
+    let free = Stop::new();
+    let (mut short, mut enough) = (0, 1);
+    while on(enough, &free).is_err() {
+        assert!(on(enough, &free).unwrap_err().spent(), "{enough}");
+        (short, enough) = (enough, 2 * enough);
+    }
+    while enough - short > 1 {
+        let mid = short.midpoint(enough);
+        match on(mid, &free) {
+            Ok(()) => enough = mid,
+            Err(e) => {
+                assert!(e.spent(), "{mid}: {e:?}");
+                short = mid;
+            }
+        }
+    }
+    assert!(on(short, &free).unwrap_err().spent());
+    let set = Stop::new();
+    set.set();
+    assert_eq!(on(u64::MAX, &set), Err(LocalError::Stopped));
+}

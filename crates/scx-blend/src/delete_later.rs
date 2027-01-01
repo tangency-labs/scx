@@ -63,8 +63,8 @@ use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin, Origins};
 use scx_curve::{Curve, CurveError};
 use scx_local::{
-    DeleteRefusal, DeleteUnsupported, Deleted, LocalCause, LocalDefect, LocalError, delete_faces,
-    delete_picks_alone,
+    DeleteRefusal, DeleteUnsupported, Deleted, LocalCause, LocalDefect, LocalError,
+    delete_cut_flat, delete_faces, delete_picks_alone,
 };
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::cert::Owed;
@@ -87,6 +87,9 @@ use crate::{
 /// because a deleted round ends in a later round's corner patch, the later round taken off,
 /// the faces deleted and the later round put back on the sharp edges (module docs).
 ///
+/// Where no later round is there, a dome or a tip that stands on one flat rim is cut off at it
+/// ([`delete_cut_flat`]), the last of the pin's order (row `PF14092`).
+///
 /// The second route runs only on the first's refusal: the pin's own order
 /// (`heal_selection_joining`: `delete_rounds`, then `heal_through_later_round`), recorded owing
 /// [`Owed::PinRetry`] where it builds (row `RD98`).
@@ -106,6 +109,12 @@ pub fn delete_faces_past_later_round(
     // a round's flat end goes with it (row PF9454)
     let picked = faces;
     let (faces, left) = &with_flat_ends_covered(body, faces, cx)?;
+    // The last way: cut off flat at the rim. Its refusal is the one it was given.
+    let cut_flat =
+        |refused: LocalError, cx: &mut Cx<'_>| match delete_cut_flat(body, faces, refused, cx) {
+            Ok(done) => Ok(say_ends_gone(done, body, picked, faces)),
+            Err(e) => Err(name_ends_left(body, picked, faces, e, cx)),
+        };
     let refused = match delete_faces(body, faces, cx) {
         Ok(done) => {
             return match ends_stay(left) {
@@ -128,7 +137,11 @@ pub fn delete_faces_past_later_round(
         ring,
     }) = patches.iter().find(|p| !p.ring).or_else(|| patches.first())
     else {
-        return Err(name_ends_left(body, picked, faces, refused, cx));
+        // an end that is not shown to close stays
+        if !left.is_empty() {
+            return Err(name_ends_left(body, picked, faces, refused, cx));
+        }
+        return cut_flat(refused, cx);
     };
     // The rounds of the one radius go off and back on as one.
     let later = rounds
@@ -159,8 +172,11 @@ pub fn delete_faces_past_later_round(
             Ok(say_ends_gone(done, body, picked, faces))
         }
         // a ring stands beside a wall as well, whose own refusal says more
-        None if ring => Err(name_ends_left(body, picked, faces, refused, cx)),
-        None => Err(DeleteRefusal::LaterRoundCorner { face: patch, by }.into()),
+        None if ring => cut_flat(refused, cx),
+        None => cut_flat(
+            DeleteRefusal::LaterRoundCorner { face: patch, by }.into(),
+            cx,
+        ),
     }
 }
 
