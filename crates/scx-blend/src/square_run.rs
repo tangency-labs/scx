@@ -583,15 +583,22 @@ impl<'a> Flat<'a> {
         stop: &Stop,
     ) -> Result<bool, Halted> {
         let [u, v] = over;
-        let (Some(gu), Some(gv)) = (
-            growth(self.net.knot_vector(ParamAxis::U), u),
-            growth(self.net.knot_vector(ParamAxis::V), v),
-        ) else {
+        // of the net's basis along each axis, and of its derivative's, one degree lower: on a run many
+        // times as long as the wall is wide the one is far above the other
+        let both = |axis, range| {
+            let knots = self.net.knot_vector(axis);
+            growth(knots, range, 0).zip(growth(knots, range, 1))
+        };
+        let (Some((gu, du)), Some((gv, dv))) = (both(ParamAxis::U, u), both(ParamAxis::V, v))
+        else {
             return Ok(false);
         };
-        let grows = Ivl::from(gu) * Ivl::from(gv);
-        let off = (Ivl::from(self.off) * grows).hi;
-        let [[nu, su], [nv, sv]] = self.rates.map(|r| r.map(|x| (Ivl::from(x) * grows).hi));
+        let off = (Ivl::from(self.off) * Ivl::from(gu) * Ivl::from(gv)).hi;
+        let [along_u, along_v] = self.rates;
+        let grown = |rate: [f64; 2], a: f64, b: f64| {
+            rate.map(|x| (Ivl::from(x) * Ivl::from(a) * Ivl::from(b)).hi)
+        };
+        let ([nu, su], [nv, sv]) = (grown(along_u, du, gv), grown(along_v, gu, dv));
         // the part of `S_u x S_v` along the plane: one factor of each product is a rate off it
         let across = (Ivl::from(nu) * Ivl::from(sv) + Ivl::from(nv) * Ivl::from(su)).hi;
         let room = (Ivl::from(0.5 * tol) * Ivl::from(sine) / Ivl::from(4.0) - Ivl::from(off)).lo;
@@ -712,7 +719,7 @@ impl Rulings {
         let grows = if net.period(axis).is_some() {
             1.0
         } else {
-            growth(net.knot_vector(axis), along_sweep(axis, over))?
+            growth(net.knot_vector(axis), along_sweep(axis, over), 0)?
         };
         Some(Self {
             along: along?,
@@ -811,11 +818,16 @@ impl Swept {
 /// domain. Inside it is one. Past an end, each of the `p` steps of de Boor's recursion takes `(1 -
 /// a) x + a y` with `a = (t - U_i) / (U_(i+p+1-r) - U_i)`, which grows the sum by at most `|a| +
 /// |1 - a|`; that is greatest at the range's own end.
-fn growth(knots: &KnotVector, [lo, hi]: [f64; 2]) -> Option<f64> {
-    let (p, u) = (knots.degree(), knots.knots());
+///
+/// With `lower` one it is that sum of the derivative's basis: one degree lower, on the same knots but for
+/// the first and the last.
+fn growth(knots: &KnotVector, [lo, hi]: [f64; 2], lower: usize) -> Option<f64> {
+    let p = knots.degree().checked_sub(lower)?;
+    let all = knots.knots();
+    let u = all.get(lower..all.len().checked_sub(lower)?)?;
     let (first, last) = knots.ends();
     let past = |t: f64, side: Approach, end: f64| -> Option<f64> {
-        let s = knots.span(end, side).ok()?;
+        let s = knots.span(end, side).ok()?.checked_sub(lower)?;
         let mut all = Ivl::from(1.0);
         for r in 1..=p {
             let mut worst = 1.0_f64;
@@ -1297,6 +1309,47 @@ mod tests {
             assert!(carried(&s, true).is_none());
             let got = carried(&s, false).unwrap();
             assert_eq!(got.keeps, Keeps::Side, "{got:?}");
+        }
+    }
+
+    /// A flat wall turned so that no pole lies in its plane to the last bit, on a run forty times as
+    /// long as it is wide beside a wall at a flat angle: still a plane.
+    #[test]
+    fn a_narrow_flat_wall_is_a_plane_far_past_its_sides() {
+        let turned = |[x, y]: [f64; 2]| {
+            let (s, c) = fmath::sin_cos(0.7);
+            let (t, d) = fmath::sin_cos(0.3);
+            Point3::new(
+                c * x - s * y + 31.7,
+                d * (s * x + c * y),
+                t * (s * x + c * y) - 9.1,
+            )
+        };
+        let wall = |x: f64, out: f64| [turned([x, -out]), turned([x, 5.0])];
+        for s in ways(vec![wall(0.0, 0.0), wall(15.5, 8.7)], None) {
+            let mut budget = Budget::unlimited();
+            let sizes = (113.0, fmath::sin(0.26), 1e-5);
+            let got = carried_past(&s, 200.0, true, sizes, &mut budget, &Stop::new());
+            assert!(got.unwrap().is_some_and(|x| x.keeps == Keeps::Normal));
+        }
+    }
+
+    /// The growth of a basis past its domain bounds the sum of its functions' sizes there, and that
+    /// of its derivative's: the sums of one quadratic span, written out.
+    #[test]
+    fn a_basis_grows_past_its_domain_by_no_more_than_its_bound() {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        for t in [1.5_f64, 4.0, 40.0] {
+            let r = t - 1.0;
+            let (sum, rate) = (r * r + 2.0 * t * r + t * t, r + t);
+            for range in [[0.0, t], [1.0 - t, 1.0]] {
+                let [own, lower] = [0, 1].map(|k| growth(&knots, range, k).unwrap());
+                assert!(own >= sum && own <= sum * (1.0 + 1e-12), "{own} {sum}");
+                assert!(
+                    lower >= rate && lower <= rate * (1.0 + 1e-12),
+                    "{lower} {rate}"
+                );
+            }
         }
     }
 

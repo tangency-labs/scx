@@ -229,6 +229,9 @@ fn a_blend_across_a_bend_of_a_narrow_bar_is_right_where_a_side_widens() {
     }
     holds(Bar::new(2.0, 45.0, 45.0), By::Chamfer(14.0), Proofs::Sample);
     holds(Bar::new(5.0, 30.0, 15.0), By::Chamfer(14.0), Proofs::Sample);
+    // a bottom that rises little: the chamfer's offsets are many times its distances, its run long
+    holds(Bar::new(5.0, 15.0, 15.0), By::Chamfer(14.0), Proofs::Sample);
+    holds(Bar::new(5.0, 15.0, 30.0), By::Chamfer(14.9), Proofs::Sample);
 }
 
 /// Turned and moved off, where no spline's points lie in one plane to the last bit.
@@ -245,6 +248,11 @@ fn a_blend_across_a_bend_of_a_turned_bar_is_right_where_a_side_widens() {
         };
         holds(bar, by, Proofs::Sample);
     }
+    let low = Bar {
+        turned: true,
+        ..Bar::new(5.0, 15.0, 30.0)
+    };
+    holds(low, By::Chamfer(14.9), Proofs::Sample);
 }
 
 /// Two distances, each along either wall, and a distance with an angle: as on the planes.
