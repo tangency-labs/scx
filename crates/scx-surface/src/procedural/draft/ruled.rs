@@ -44,7 +44,7 @@ use scx_curve::offset_hermite::{self, NoFit, Piece, Regular};
 use scx_curve::{
     BOUNDED_SCALE_PARTS, Curve, CurveError, OffsetError, bounded_radius_tol, plane_axes,
 };
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
@@ -110,6 +110,8 @@ pub(super) fn fit(
     g: &NurbsCurve<3>,
     over: Extent2d,
     within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
     let row_err = |e: CurveError| ProceduralError::DraftRow(e);
     let refused = |r| row_err(OffsetError::Hermite(r).into());
@@ -162,8 +164,9 @@ pub(super) fn fit(
             rows.push((plane.clone(), 0.0));
             continue;
         }
-        let fit = offset_hermite::fit_dense(&pieces, d, aim, known, &mut Budget::unlimited())
-            .map_err(|e| match e {
+        stop.check().map_err(|e| ProceduralError::Fit(e.into()))?;
+        let fit =
+            offset_hermite::fit_dense(&pieces, d, aim, known, budget).map_err(|e| match e {
                 NoFit::Refused(r) => refused(r),
                 NoFit::Exhausted(x) => row_err(CurveError::Exhausted(x)),
             })?;
@@ -181,7 +184,11 @@ pub(super) fn fit(
             laid.push(row);
             continue;
         }
+        stop.check().map_err(|e| ProceduralError::Fit(e.into()))?;
         let mut on = row.embed(&knots).map_err(|e| row_err(e.into()))?;
+        budget
+            .charge(on.points().len() as u64)
+            .map_err(|e| row_err(CurveError::Exhausted(e)))?;
         if closing {
             on = closed_row(&on).ok_or_else(|| refused(offset_hermite::Refusal::Profile))?;
         }
