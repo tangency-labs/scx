@@ -1645,75 +1645,21 @@ fn judge(
                 ControlFlow::Continue(edge) => edge,
                 ControlFlow::Break(v) => return Ok(v),
             };
-            // The samples stop at eighths of the piece. Where the piece and the edge are a circle
-            // and a line, or two circles, a point where the piece may bulge off the edge is one sample more,
-            // placed as they are: a boss's foot circle over a block's edge by a hair more than
-            // the coincidence, split by its seam vertex beside the overhang's top, was within
-            // the reach at every eighth and past it between two of them. The run proof below
-            // allows what the merge holds the seam vertex off by, so the sliver, a face for a
-            // seam anywhere else, was dropped onto the edge (PF4810). The point only adds a
-            // sample: the run proof is still what holds a piece along the edge.
-            // perf: one closed-form point and its place per face, only for a circle's piece along
-            // a line, a line's along a circle, or a circle's along another in a parallel plane.
-            if let Some(p) = bulge_candidate(ops, side, nearest, curve, t, budget, stop)? {
-                // Whether it is inside every face of `side`, and the faces of the other side whose
-                // boundary it is on.
-                let (mut inside, mut own_inside) = (true, true);
-                let mut on_other: Vec<Of<'_>> = Vec::new();
-                for of in faces {
-                    let at = on_face(*of, p, read, budget, stop)?;
-                    let acc = acc_at(at);
-                    let placed = match place(ops, ix, *of, at, acc, Want::First, budget, stop)? {
-                        Place::Inside if read.is_none() => {
-                            ruled_to_rim(ops, ix, *of, faces, at, acc, budget, stop)?
-                                .map_or(Place::Inside, Place::Boundary)
-                        }
-                        placed => placed,
-                    };
-                    match placed {
-                        Place::Outside => return Ok(Verdict::Drop),
-                        Place::Inside => {}
-                        Place::Boundary(_) if of.side != side => {
-                            inside = false;
-                            on_other.push(*of);
-                        }
-                        Place::Boundary(_) | Place::Near => {
-                            inside = false;
-                            own_inside = own_inside && of.side != side;
-                        }
-                    }
-                }
-                if inside {
-                    return Ok(Verdict::Keep);
-                }
-                // Inside `side`'s face there, on the other face's boundary: the piece has left `nearest`,
-                // and that boundary is the edge it may run along (PF12533: the lower cap's section with
-                // the upper bar's wall is the upper rim, however near the lower one its eighths are; kept
-                // beside the lower rim it cut the cap a second time where the upper rim does).
-                // Of two circles only: there the point is on the line of their centres, not just one more place.
-                let circles = matches!(curve, Curve::Circle(_))
-                    && matches!(
-                        ops.of(side).edge(nearest).map(Edge::shape),
-                        Some(EdgeShape::Curve {
-                            curve: Curve::Circle(_),
-                            ..
-                        })
-                    );
-                if circles && own_inside && !on_other.is_empty() && on_other.len() < faces.len() {
-                    return judge(
-                        ops,
-                        ix,
-                        &on_other,
-                        curve,
-                        t,
-                        ends,
-                        read,
-                        (from, flats),
-                        (acc, by_place),
-                        budget,
-                        stop,
-                    );
-                }
+            if let ControlFlow::Break(v) = check_bulge(
+                ops,
+                ix,
+                faces,
+                (side, nearest),
+                curve,
+                t,
+                ends,
+                read,
+                (from, flats),
+                (acc, by_place),
+                budget,
+                stop,
+            )? {
+                return Ok(v);
             }
             // The samples read the piece along the edge; the certificate proves it (the pin's
             // `classify_edge_interval`). Where it does not close, the pin classifies the
@@ -2003,6 +1949,103 @@ fn check_ends_on_rim(
         return Ok(ControlFlow::Break(Verdict::Keep));
     }
     Ok(ControlFlow::Continue((side, nearest)))
+}
+
+/// [`judge`] by one more sample of a piece read along `side`'s edge `nearest`, where the two are a
+/// circle and a line or two circles ([`bulge_candidate`]): the verdict where the piece is off the
+/// edge there. The arguments are [`judge`]'s.
+///
+/// # Errors
+///
+/// As [`judge`].
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn check_bulge(
+    ops: Operands<'_>,
+    ix: &Index,
+    faces: &[Of<'_>],
+    (side, nearest): (Side, EdgeId),
+    curve: &Curve,
+    t: Extent1d,
+    ends: [Option<&Point>; 2],
+    read: Option<f64>,
+    (from, flats): (Option<Source<'_>>, Option<&Flats>),
+    (acc, by_place): (Option<Accuracy>, Option<&ByPlace>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ControlFlow<Verdict>, BooleanError> {
+    let acc_at = |p: Point3| by_place.map_or(acc, |b| b.worst_at(ops, p));
+    // The samples stop at eighths of the piece. Where the piece and the edge are a circle
+    // and a line, or two circles, a point where the piece may bulge off the edge is one sample more,
+    // placed as they are: a boss's foot circle over a block's edge by a hair more than
+    // the coincidence, split by its seam vertex beside the overhang's top, was within
+    // the reach at every eighth and past it between two of them. The run proof below
+    // allows what the merge holds the seam vertex off by, so the sliver, a face for a
+    // seam anywhere else, was dropped onto the edge (PF4810). The point only adds a
+    // sample: the run proof is still what holds a piece along the edge.
+    // perf: one closed-form point and its place per face, only for a circle's piece along
+    // a line, a line's along a circle, or a circle's along another in a parallel plane.
+    if let Some(p) = bulge_candidate(ops, side, nearest, curve, t, budget, stop)? {
+        // Whether it is inside every face of `side`, and the faces of the other side whose
+        // boundary it is on.
+        let (mut inside, mut own_inside) = (true, true);
+        let mut on_other: Vec<Of<'_>> = Vec::new();
+        for of in faces {
+            let at = on_face(*of, p, read, budget, stop)?;
+            let acc = acc_at(at);
+            let placed = match place(ops, ix, *of, at, acc, Want::First, budget, stop)? {
+                Place::Inside if read.is_none() => {
+                    ruled_to_rim(ops, ix, *of, faces, at, acc, budget, stop)?
+                        .map_or(Place::Inside, Place::Boundary)
+                }
+                placed => placed,
+            };
+            match placed {
+                Place::Outside => return Ok(ControlFlow::Break(Verdict::Drop)),
+                Place::Inside => {}
+                Place::Boundary(_) if of.side != side => {
+                    inside = false;
+                    on_other.push(*of);
+                }
+                Place::Boundary(_) | Place::Near => {
+                    inside = false;
+                    own_inside = own_inside && of.side != side;
+                }
+            }
+        }
+        if inside {
+            return Ok(ControlFlow::Break(Verdict::Keep));
+        }
+        // Inside `side`'s face there, on the other face's boundary: the piece has left `nearest`,
+        // and that boundary is the edge it may run along (PF12533: the lower cap's section with
+        // the upper bar's wall is the upper rim, however near the lower one its eighths are; kept
+        // beside the lower rim it cut the cap a second time where the upper rim does).
+        // Of two circles only: there the point is on the line of their centres, not just one more place.
+        let circles = matches!(curve, Curve::Circle(_))
+            && matches!(
+                ops.of(side).edge(nearest).map(Edge::shape),
+                Some(EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                })
+            );
+        if circles && own_inside && !on_other.is_empty() && on_other.len() < faces.len() {
+            return judge(
+                ops,
+                ix,
+                &on_other,
+                curve,
+                t,
+                ends,
+                read,
+                (from, flats),
+                (acc, by_place),
+                budget,
+                stop,
+            )
+            .map(ControlFlow::Break);
+        }
+    }
+    Ok(ControlFlow::Continue(()))
 }
 
 /// One more point within the piece of `curve` over `t` to place, where it and `side`'s edge `e`
