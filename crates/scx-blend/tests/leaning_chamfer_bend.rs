@@ -30,10 +30,13 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Corner, Region, Segment};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_taper::{Span, Taper, extrude};
 
@@ -196,11 +199,22 @@ fn holds(b: &Block, r: f64, proofs: Proofs, takes: f64) {
 /// straight lengths times their section areas). Doubling 24 Gauss points changed the
 /// volumes by less than 1e-8. Check the removal separately from the spline chamfer.
 fn widening(upright: f64, proofs: Proofs, chamfered: f64, takes: [f64; 2]) {
+    widening_as(Brep::clone, upright, proofs, chamfered, takes);
+}
+
+/// [`widening`] on the chamfered block as `written` gives it.
+fn widening_as(
+    written: impl Fn(&Brep) -> Brep,
+    upright: f64,
+    proofs: Proofs,
+    chamfered: f64,
+    takes: [f64; 2],
+) {
     let b = Block {
         upright,
         ..block(-2.0, 1.0)
     };
-    let body = b.chamfered(proofs);
+    let body = written(&b.chamfered(proofs));
     let before = vol(&body);
     assert!(
         (before - chamfered).abs() < VOLUME_ERROR,
@@ -234,6 +248,57 @@ fn widening_block_both_chamfer_edges() {
 fn widening_block_both_chamfer_edges_with_tighter_bends() {
     for proofs in [Proofs::Sample, Proofs::Prove] {
         widening(2.0, proofs, 18184.4326120, [0.84445739, 0.81266202]);
+    }
+}
+
+/// The marches run the other way past the same bends on the mirrored block.
+#[test]
+fn widening_block_mirrored() {
+    let mirrored = |b: &Brep| {
+        let doc = Document::default();
+        let mut draft = b.edit();
+        let across = Affine::reflection(Point3::ORIGIN, Vec3::X).unwrap();
+        draft.transform(&across, &doc).unwrap();
+        draft.finish(&doc).unwrap().0
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        widening_as(
+            mirrored,
+            2.0,
+            proofs,
+            18184.4326120,
+            [0.84445739, 0.81266202],
+        );
+    }
+}
+
+/// The chamfered block with every face a spline. Those of the chamfer hold inner knots written as
+/// often as their degree: nothing in the knots says that the surface is smooth there.
+#[test]
+fn widening_block_as_splines() {
+    let splines = |b: &Brep| {
+        let b = scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+        let full = b.faces().filter(|f| {
+            let Surface::Nurbs(net) = f.surface() else {
+                panic!("{:?} is no spline", f.id());
+            };
+            [ParamAxis::U, ParamAxis::V].into_iter().any(|axis| {
+                let (degree, knots) = (net.degree(axis), net.knots(axis));
+                let inner = &knots[degree + 1..knots.len() - degree - 1];
+                inner.chunk_by(|a, b| a == b).any(|k| k.len() == degree)
+            })
+        });
+        assert_ne!(full.count(), 0);
+        b
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        widening_as(
+            splines,
+            2.0,
+            proofs,
+            18184.4326120,
+            [0.84445739, 0.81266202],
+        );
     }
 }
 
