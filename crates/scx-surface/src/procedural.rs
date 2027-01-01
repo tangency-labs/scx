@@ -2479,14 +2479,15 @@ impl Procedural {
 
     /// [`Self::new`] with the fit of a drafted wall's or a path sweep's net within `budget`, one
     /// unit for each evaluation of the definition, or for a polynomial curve's wall one for each
-    /// piece tried and each control point of a joined row, until `stop`. The other definitions take
-    /// neither: an in-volume surface's net is fitted under its own cap, as by [`Self::new`].
+    /// piece tried, each span or half of one its turn proofs read and each number of its
+    /// generator, its rows and its net before they are walked, until `stop`, which a wall's is
+    /// asked once more when its net is made. The other definitions take neither: an in-volume
+    /// surface's net is fitted under its own cap, as by [`Self::new`].
     ///
     /// # Errors
     ///
-    /// As [`Self::new`]; [`ProceduralError::Fit`] or [`ProceduralError::DraftRow`] of kind
-    /// `Exhausted` when the budget runs out, and [`ProceduralError::Fit`] of kind `Cancelled` when
-    /// `stop` is set.
+    /// As [`Self::new`]; [`ProceduralError::Fit`] of kind `Exhausted` when the budget runs out and
+    /// `Cancelled` when `stop` is set.
     pub fn new_within(
         def: impl Into<Definition>,
         budget: &mut Budget,
@@ -2513,10 +2514,14 @@ impl Procedural {
             if *w.place() != Affine::IDENTITY {
                 // As a record reads it back: the unplaced wall fitted, its net mapped once.
                 let base = Arc::new(Self::new_within(w.placed(Affine::IDENTITY), budget, stop)?);
-                return Self::placed_wall(base, w, *w.place()).map_err(map_error);
+                draft::pay(budget, stop, base.net.points().points().len())?;
+                let placed = Self::placed_wall(base, w, *w.place()).map_err(map_error)?;
+                draft::pay(budget, stop, 0)?;
+                return Ok(placed);
             }
             let (net, bound, ended) = draft::fit(w, budget, stop)?;
-            return Ok(Self {
+            draft::pay(budget, stop, net.points().points().len())?;
+            let made = Self {
                 reads: enclose::numbers_read(&def),
                 domain: domain_of(&def),
                 def,
@@ -2526,7 +2531,10 @@ impl Procedural {
                 rebuilt: Rebuilt::Fitted,
                 proved: Proved::default(),
             }
-            .with_net_periods());
+            .with_net_periods();
+            // a stop set since the last asking is no success either
+            draft::pay(budget, stop, 0)?;
+            return Ok(made);
         }
         let (net, bound) = build(&def, None, None)?;
         // A blend's unproven span has no `Ended` of its own: its cause is

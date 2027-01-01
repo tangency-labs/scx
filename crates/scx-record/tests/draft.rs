@@ -199,7 +199,8 @@ fn a_wall_is_built_again_within_the_readers_budget() {
             assert_eq!(back.unwrap(), face, "{name}");
             assert!(used > 1, "{name}: {used}");
             assert_eq!(read(used, &go).0.unwrap(), face, "{name}");
-            for limit in [0, used / 2, used - 1] {
+            let step = usize::try_from(used / 40).unwrap().max(1);
+            for limit in (0..used).step_by(step).chain([used - 1]) {
                 let e = read(limit, &go).0.unwrap_err();
                 assert_eq!(e.kind(), ErrorKind::Exhausted, "{name}, {limit}: {e:?}");
             }

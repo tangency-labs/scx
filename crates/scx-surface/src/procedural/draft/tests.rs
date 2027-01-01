@@ -8,6 +8,8 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, Ellipse, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -741,18 +743,77 @@ fn a_dense_row_near_its_fold_is_proved_within_its_work() {
     )
     .unwrap();
     assert_eq!(w.fold(), Fold::Clear);
-    let s = Procedural::new(w).unwrap();
+    let s = Procedural::new(w.clone()).unwrap();
     assert!(s.bound() <= 1e-8, "{}", s.bound());
+
+    // the turn proofs are the last it pays for: a budget that ends in them says nothing of the row
+    let within = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let s = Procedural::new_within(w.clone(), &mut budget, stop);
+        (s, budget.used())
+    };
+    let go = Stop::new();
+    let (made, used) = within(u64::MAX, &go);
+    assert_eq!(made.unwrap(), s);
+    assert!(used > 2 * 512 * 3, "{used}");
+    assert_eq!(within(used, &go).0.unwrap(), s);
+    for short in [1, 2, 3, 100, 700, 1500, 2500, used / 2, used] {
+        let e = within(used - short, &go).0.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{short} of {used}: {e:?}");
+    }
+
+    // a stop set in the work after any asking ends it at the next: in the fits of the two rows, in
+    // the turn proofs of the last one, and when the net is made
+    let halted = |at: usize| {
+        let stop = Arc::new(Stop::new());
+        // (the hook counts from one)
+        let after = at.checked_add(1).map(|n| (n, stop.clone()));
+        crate::blend::seen::within(after, || within(u64::MAX, &stop).0)
+    };
+    let (_, all) = halted(usize::MAX);
+    assert!(all > 2 * 512 * 3, "{all}");
+    let early = (0..all - 1).step_by(97);
+    for at in early.chain(all - 40..all - 1) {
+        let (made, n) = halted(at);
+        let e = made.unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{at} of {all}: {e:?}");
+        assert_eq!(n, at + 1, "{at} of {all}");
+    }
 
     let row = |k: f64| {
         let k2 = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         NurbsCurve::new(k2, vec![[-1.0, k], [0.0, -k], [1.0, k]], None).unwrap()
     };
-    assert!(ruled::holds_shape(&row(1.0), 1.0, &mut 100).is_ok());
+    let holds = |mut left: usize| {
+        let mut more = || scx_curve::offset_hermite::take_one(&mut left);
+        ruled::holds_shape(&row(1.0), 1.0, &mut more)
+    };
+    assert!(holds(100).is_ok());
     assert!(matches!(
-        ruled::holds_shape(&row(1.0), 1.0, &mut 1),
+        holds(1),
         Err(ProceduralError::TightRow { height: 1.0, .. })
     ));
+}
+
+/// An upright wall has both rows its generator's: nothing of them is fitted, and a stop ends it
+/// all the same.
+#[test]
+fn an_upright_walls_net_is_ended_by_the_stop() {
+    let side = [[0.0, 0.0], [1.0, 0.5], [2.0, 0.5], [3.0, 0.0]];
+    let w = DraftWall::new(
+        &joined(&[side]),
+        ext(0.0, 1.0),
+        UP,
+        0.0,
+        ext(0.0, 1.0),
+        Length::from_mm(1e-5),
+    )
+    .unwrap();
+    let set = Stop::new();
+    set.set();
+    assert!(Procedural::new_within(w.clone(), &mut Budget::unlimited(), &Stop::new()).is_ok());
+    let e = Procedural::new_within(w, &mut Budget::unlimited(), &set).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
 }
 
 /// The clamped cubic B-spline of the Béziers `spans`, one a unit of its parameter.

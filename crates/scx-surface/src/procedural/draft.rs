@@ -88,6 +88,25 @@ use scx_num::jet::SurfaceJet;
 /// range: a margin of `1e-6` about a thousand.
 pub const MAX_DRAFT_PIECES: usize = 1 << 12;
 
+/// Asks `stop`, then charges `n` to `budget`: before the work they are for.
+pub(super) fn pay(budget: &mut Budget, stop: &Stop, n: usize) -> Result<(), ProceduralError> {
+    stop.check().map_err(|e| ProceduralError::Fit(e.into()))?;
+    budget
+        .charge(n as u64)
+        .map_err(|e| ProceduralError::Fit(e.into()))?;
+    #[cfg(test)]
+    crate::blend::seen::one();
+    Ok(())
+}
+
+/// What a walk over a profile reads: the knots and control points of a NURBS generator.
+fn numbers(profile: &Profile) -> usize {
+    match &profile.shape {
+        Shape::Nurbs(n) => n.knots().len() + n.points().len(),
+        Shape::Closed(_) | Shape::Meridian(_) => 1,
+    }
+}
+
 /// A drafted wall: its generator, direction, slope and heights (module docs).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftWall {
@@ -161,8 +180,9 @@ impl DraftWall {
         Self::from_generator_within(generator, range, up, slope, heights, aim, budget, stop)
     }
 
-    /// [`DraftWall::from_generator`] within `budget`, a unit for each piece the fold check asks,
-    /// `stop` looked at before each.
+    /// [`DraftWall::from_generator`] within `budget`, ended by `stop`: a unit for each piece the
+    /// fold check asks, and for each knot and control point of a NURBS generator before it is cut
+    /// into them and again before its two ends are compared.
     ///
     /// # Errors
     ///
@@ -227,6 +247,7 @@ impl DraftWall {
     ) -> Result<Self, ProceduralError> {
         let cap = MAX_DRAFT_PIECES;
         let fold = fold(&profile, up, slope, heights, cap, budget, stop)?;
+        pay(budget, stop, numbers(&profile))?;
         let closes = closes(&profile, up);
         Ok(Self {
             profile,
@@ -829,7 +850,7 @@ fn tightest_near(
 }
 
 /// The fold check over the generator's range and the heights (module docs), a unit of `budget` a
-/// piece.
+/// piece and one for each number of the generator before it is cut at its breaks.
 fn fold(
     profile: &Profile,
     up: UnitVec3,
@@ -840,6 +861,7 @@ fn fold(
     stop: &Stop,
 ) -> Result<Fold, ProceduralError> {
     let (lo, hi) = (profile.range.min(), profile.range.max());
+    pay(budget, stop, numbers(profile))?;
     let mut cuts = vec![lo];
     cuts.extend(profile_breaks(profile));
     cuts.push(hi);
@@ -853,10 +875,7 @@ fn fold(
     let ends = [heights.min(), heights.max()];
     let mut pieces = 0_usize;
     while let Some([u0, u1]) = queue.pop_front() {
-        stop.check().map_err(|e| ProceduralError::Fit(e.into()))?;
-        budget
-            .charge(1)
-            .map_err(|e| ProceduralError::Fit(e.into()))?;
+        pay(budget, stop, 1)?;
         pieces += 1;
         let um = u0 + (u1 - u0) / 2.0;
         let at = shape_at(profile, up, um);
@@ -1007,6 +1026,7 @@ pub(super) fn fit_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
+    pay(budget, stop, numbers(&wall.profile))?;
     if let Some(g) = ruled::generator(wall) {
         return ruled::fit(wall, g, over, within, budget, stop);
     }

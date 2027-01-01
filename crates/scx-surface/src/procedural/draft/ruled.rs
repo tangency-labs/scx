@@ -40,7 +40,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::offset_hermite::{self, NoFit, Piece, Regular};
+use scx_curve::offset_hermite::{self, Piece, Regular};
 use scx_curve::{
     BOUNDED_SCALE_PARTS, Curve, CurveError, OffsetError, bounded_radius_tol, plane_axes,
 };
@@ -56,7 +56,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 
 use super::super::base::mapped_net;
 use super::super::{ProceduralError, Shape};
-use super::{DraftWall, Fold};
+use super::{DraftWall, Fold, pay};
 use crate::SurfaceError;
 use crate::approximate::Ended;
 
@@ -97,10 +97,13 @@ pub(super) fn polynomial(g: &NurbsCurve<3>) -> bool {
 
 /// The ruled net of `wall` over the box `over` of its parameters (inside its range and
 /// heights), its rows fitted within `within` (module docs): the net, its certified bound and
-/// [`Ended::Within`].
+/// [`Ended::Within`]. Within `budget` ([`pay`]): one for each piece a row's fit tries and each span
+/// or half a turn proof reads, and one for each number of a curve or a net before it is walked.
+/// `stop` is asked at each of these and before each span of a row is proved.
 ///
 /// # Errors
 ///
+/// [`ProceduralError::Fit`] of kind `Exhausted` or `Cancelled` where these end it;
 /// [`ProceduralError::DraftRow`] for a row with no proved fit within `within` (or `within`
 /// not above the rows' rounding); [`ProceduralError::TightRow`] for a row close to its fold and
 /// not proved to turn gently enough ([`holds_shape`]); [`ProceduralError::Net`] and [`ProceduralError::NotFinite`]
@@ -115,6 +118,10 @@ pub(super) fn fit(
 ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
     let row_err = |e: CurveError| ProceduralError::DraftRow(e);
     let refused = |r| row_err(OffsetError::Hermite(r).into());
+    let mut pay = |n: usize| pay(budget, stop, n);
+    let size = g.knots().len() + g.points().len();
+    // the generator cut to the box, and laid in the plane
+    pay(2 * size)?;
     let (u, v) = (over.x_interval(), over.y_interval());
     let form = Curve::Nurbs(Arc::new(g.clone()))
         .nurbs_form(u)
@@ -150,8 +157,8 @@ pub(super) fn fit(
     }
     let plane =
         NurbsCurve::new(curve.knot_vector().clone(), flat, None).map_err(|e| row_err(e.into()))?;
-    let pieces =
-        offset_hermite::pieces(&plane).ok_or_else(|| refused(offset_hermite::Refusal::Profile))?;
+    let pieces = offset_hermite::pieces_paid(&plane, &mut pay)?
+        .ok_or_else(|| refused(offset_hermite::Refusal::Profile))?;
     // the wall's own fold check has every section's offset regular, however near its fold
     let known = match wall.fold {
         Fold::Clear => Regular::Known,
@@ -164,14 +171,11 @@ pub(super) fn fit(
             rows.push((plane.clone(), 0.0));
             continue;
         }
-        stop.check().map_err(|e| ProceduralError::Fit(e.into()))?;
-        let fit =
-            offset_hermite::fit_dense(&pieces, d, aim, known, budget).map_err(|e| match e {
-                NoFit::Refused(r) => refused(r),
-                NoFit::Exhausted(x) => row_err(CurveError::Exhausted(x)),
-            })?;
+        let fit = offset_hermite::fit_dense(&pieces, d, aim, known, &mut pay)?.map_err(refused)?;
         rows.push((fit.curve, fit.bound));
     }
+    let written = rows.iter().map(|(r, _)| r.knots().len()).sum();
+    pay(written)?;
     let knots = union(rows.iter().map(|(r, _)| r)).map_err(|e| row_err(e.into()))?;
     // A wall that closes over its whole range has each row's end points closed
     // ([`closed_row`]), proved again as built.
@@ -184,18 +188,16 @@ pub(super) fn fit(
             laid.push(row);
             continue;
         }
-        stop.check().map_err(|e| ProceduralError::Fit(e.into()))?;
+        // the points the row has on `knots`
+        pay(knots.knots().len().saturating_sub(knots.degree() + 1))?;
         let mut on = row.embed(&knots).map_err(|e| row_err(e.into()))?;
-        budget
-            .charge(on.points().len() as u64)
-            .map_err(|e| row_err(CurveError::Exhausted(e)))?;
         if closing {
             on = closed_row(&on).ok_or_else(|| refused(offset_hermite::Refusal::Profile))?;
         }
         let b = if d == 0.0 {
-            generator_gap(&pieces, &on)
+            generator_gap(&pieces, &on, &mut pay)?
         } else {
-            offset_hermite::proved(&pieces, &on, d, aim, known)
+            offset_hermite::proved_paid(&pieces, &on, d, aim, known, &mut pay)?
         }
         .ok_or_else(|| refused(offset_hermite::Refusal::NotProved))?;
         bound = bound.max(b);
@@ -205,12 +207,32 @@ pub(super) fn fit(
     if bound.is_nan() || bound > within {
         return Err(refused(offset_hermite::Refusal::NotProved));
     }
-    // no balance reaches a wall's fit: the turn proofs of its rows share one of their own
+    // the turn proofs of its rows share one balance of their own, and each read is paid as well
     let mut left = offset_hermite::MAX_TURN_WORK;
     for ((row, &d), h) in laid.iter().zip(&distances).zip([h0, h1]) {
-        if known == Regular::Known && d != 0.0 && offset_hermite::near_fold(&plane, d, &mut left) {
-            holds_shape(row, h, &mut left)?;
+        if known != Regular::Known || d == 0.0 {
+            continue;
         }
+        let mut ended = None;
+        let mut more = || {
+            let read = offset_hermite::take_one(&mut left);
+            read && pay(1).map_err(|e| ended = Some(e)).is_ok()
+        };
+        let near = offset_hermite::near_fold(&plane, d, &mut more);
+        if let Some(e) = ended {
+            // what ended the proof tells nothing of the row
+            return Err(e);
+        }
+        if !near {
+            continue;
+        }
+        pay(row.points().len())?;
+        let mut more = || {
+            let read = offset_hermite::take_one(&mut left);
+            read && pay(1).map_err(|e| ended = Some(e)).is_ok()
+        };
+        let held = holds_shape(row, h, &mut more);
+        ended.map_or(held, Err)?;
     }
     let [lo, hi] = laid.as_slice() else {
         return Err(refused(offset_hermite::Refusal::Profile));
@@ -219,6 +241,7 @@ pub(super) fn fit(
         let q = o + ex * x + ey * y + k * h;
         [q.x, q.y, q.z]
     };
+    pay(2 * lo.points().len())?;
     let mut pts = Vec::with_capacity(2 * lo.points().len());
     for (p, q) in lo.points().iter().zip(hi.points()) {
         pts.push(lift(p, h0));
@@ -231,6 +254,7 @@ pub(super) fn fit(
     if wall.place == Affine::IDENTITY {
         return Ok((surface, bound, Ended::Within));
     }
+    pay(2 * rows_n)?;
     let (placed, grown) = mapped_net(&surface, bound, &wall.place).map_err(|e| match e {
         SurfaceError::Procedural(e) => e,
         SurfaceError::Nurbs(e) => ProceduralError::Net(e),
@@ -276,18 +300,18 @@ pub(super) fn across(points: &[[f64; 2]]) -> f64 {
 /// and no bound of its derivatives does.
 ///
 /// Asked only of a row close to its fold ([`offset_hermite::near_fold`]), where the row's bound,
-/// one of distance, says nothing of how it turns. `left` is the wall's
-/// ([`offset_hermite::MAX_TURN_WORK`]): a row it does not reach is refused.
+/// one of distance, says nothing of how it turns. `more` is asked before each read, as by
+/// [`offset_hermite::turns_no_tighter`]: a row it ends the proof of is refused.
 pub(super) fn holds_shape(
     row: &NurbsCurve<2>,
     h: f64,
-    left: &mut usize,
+    more: offset_hermite::More<'_>,
 ) -> Result<(), ProceduralError> {
     let size = 2f64.sqrt() * across(row.points());
     let len = row.domain().length();
     let least = bounded_radius_tol(size, len);
     let slowest = size / len / BOUNDED_SCALE_PARTS;
-    if offset_hermite::turns_no_tighter(row, least, slowest, left) {
+    if offset_hermite::turns_no_tighter(row, least, slowest, more) {
         Ok(())
     } else {
         Err(ProceduralError::TightRow { height: h, least })
@@ -325,13 +349,18 @@ fn union<'a>(
         let rise = p - r.degree();
         for (t, m) in r.knot_vector().breakpoints() {
             let m = if m > r.degree() { p + 1 } else { m + rise };
-            match mult.iter_mut().find(|(u, _)| *u == t) {
-                Some(e) => e.1 = e.1.max(m),
-                None => mult.push((t, m)),
-            }
+            mult.push((t, m));
         }
     }
+    // a breakpoint of more than one row stands beside itself then
     mult.sort_by(|a, b| a.0.total_cmp(&b.0));
+    mult.dedup_by(|next, kept| {
+        let same = next.0 == kept.0;
+        if same {
+            kept.1 = kept.1.max(next.1);
+        }
+        same
+    });
     let knots = mult
         .iter()
         .flat_map(|&(t, m)| core::iter::repeat_n(t, m))
@@ -342,25 +371,39 @@ fn union<'a>(
 /// The proved gap of the generator written on more knots (`on`) from the generator's own
 /// pieces: span by span, each piece cut to the span and raised to `on`'s degree, the largest
 /// control point gap (both polynomial on the span, so their control points bound it). `None`
-/// where the spans are not the pieces' cut.
-fn generator_gap(pieces: &[Piece], on: &NurbsCurve<2>) -> Option<f64> {
-    let stored = offset_hermite::pieces(on)?;
+/// where the spans are not the pieces' cut. `pay` as [`offset_hermite::proved_paid`]'s.
+fn generator_gap<E>(
+    pieces: &[Piece],
+    on: &NurbsCurve<2>,
+    pay: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<Option<f64>, E> {
+    let Some(stored) = offset_hermite::pieces_paid(on, pay)? else {
+        return Ok(None);
+    };
     let breaks: Vec<f64> = on.knot_vector().breakpoints().map(|(u, _)| u).collect();
-    let cut = offset_hermite::split_at(pieces, &breaks)?;
-    if stored.len() != cut.len() {
-        return None;
-    }
-    let mut gap = 0.0_f64;
-    for (s, c) in stored.iter().zip(&cut) {
+    let cut = offset_hermite::split_at(pieces, &breaks);
+    let Some(cut) = cut.filter(|c| c.len() == stored.len()) else {
+        return Ok(None);
+    };
+    let apart = |s: &Piece, c: &Piece| -> Option<f64> {
         let up = s.cps.len().checked_sub(c.cps.len())?;
         let exact = if up == 0 {
             c.cps.clone()
         } else {
             elevate(&c.cps, up).ok()?
         };
-        for (a, b) in s.cps.iter().zip(&exact) {
-            gap = gap.max(scx_num::fmath::hypot(a[0] - b[0], a[1] - b[1]));
-        }
+        let gaps = s.cps.iter().zip(&exact);
+        Some(gaps.fold(0.0_f64, |gap, (a, b)| {
+            gap.max(scx_num::fmath::hypot(a[0] - b[0], a[1] - b[1]))
+        }))
+    };
+    let mut gap = 0.0_f64;
+    for (s, c) in stored.iter().zip(&cut) {
+        pay(0)?;
+        let Some(g) = apart(s, c) else {
+            return Ok(None);
+        };
+        gap = gap.max(g);
     }
-    gap.is_finite().then_some(gap)
+    Ok(gap.is_finite().then_some(gap))
 }
