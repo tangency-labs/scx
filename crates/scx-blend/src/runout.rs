@@ -4184,29 +4184,43 @@ pub(crate) fn ends_on_two(body: &Brep, v: VertexId, e: EdgeId, supports: &[FaceI
     let Some(vertex) = body.vertex(v) else {
         return false;
     };
-    let mut beside = Vec::new();
-    let mut between = Vec::new();
-    for x in vertex.edges().filter(|x| x.id() != e) {
-        let fs: Vec<FaceId> = x.fins().map(|g| g.face).collect();
-        let [f, g] = fs[..] else {
+    let Some(others) = just::<_, 3>(vertex.edges().filter(|x| x.id() != e)) else {
+        return false;
+    };
+    let (mut first, mut second, mut between) = (None, None, None);
+    for x in others {
+        let Some([f, g]) = just(x.fins().map(|f| f.face)) else {
             return false;
         };
-        match (supports.contains(&f), supports.contains(&g)) {
-            (true, false) => beside.push((f, g, x.id())),
-            (false, true) => beside.push((g, f, x.id())),
-            (false, false) => between.push([f, g]),
+        let (s, end) = match (supports.contains(&f), supports.contains(&g)) {
+            (true, false) => (f, g),
+            (false, true) => (g, f),
+            (false, false) => {
+                between = Some([f, g]);
+                continue;
+            }
             (true, true) => return false,
-        }
+        };
+        let slot = if first.is_none() {
+            &mut first
+        } else {
+            &mut second
+        };
+        *slot = Some((s, end, x.id()));
     }
-    match (&beside[..], &between[..]) {
-        ([(s, f, x), (t, g, y)], [[a, b]]) => {
-            s != t
-                && f != g
-                && ((f, g) == (a, b) || (f, g) == (b, a))
-                && [*x, *y].into_iter().all(|x| proved_convex(body, x, v))
-        }
-        _ => false,
-    }
+    let (Some((s, f, x)), Some((t, g, y)), Some([a, b])) = (first, second, between) else {
+        return false;
+    };
+    s != t
+        && f != g
+        && ((f, g) == (a, b) || (f, g) == (b, a))
+        && [x, y].into_iter().all(|x| proved_convex(body, x, v))
+}
+
+/// The items of `it` where there are `N` of them and no more: at most one past the `N`th is read, however
+/// many there are.
+fn just<T, const N: usize>(it: impl Iterator<Item = T>) -> Option<[T; N]> {
+    it.take(N + 1).collect::<Vec<_>>().try_into().ok()
 }
 
 /// The edge at `v` other than `e` that bounds face `support`, and its curve: `None` unless
@@ -5446,6 +5460,93 @@ mod tests {
         stop.set();
         let stopped = ask(&mut Budget::unlimited(), &stop);
         assert!(matches!(stopped, Err(Missed::Stopped)));
+    }
+
+    /// A bar 20 wide whose bottom rises and whose side widens from x = 20 on, the edge across it there.
+    fn bent_bar() -> (Brep, EdgeId) {
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [0.0, 20.0, 0.0],
+            [0.0, 20.0, 34.0],
+            [0.0, 0.0, 34.0],
+            [20.0, 0.0, 0.0],
+            [20.0, 20.0, 0.0],
+            [20.0, 0.0, 34.0],
+            [35.0, -15.0, 15.0],
+            [35.0, 20.0, 15.0],
+            [35.0, 20.0, 34.0],
+            [35.0, -15.0, 34.0],
+        ]
+        .map(|[x, y, z]| Point3::new(x, y, z));
+        let rings = [
+            vec![3, 2, 1, 0],
+            vec![7, 8, 9, 10],
+            vec![0, 1, 5, 4],
+            vec![4, 5, 8, 7],
+            vec![1, 2, 9, 8, 5],
+            vec![3, 6, 10, 9, 2],
+            vec![0, 4, 6, 3],
+            vec![4, 7, 10, 6],
+        ];
+        let body = solid(&corners, &rings);
+        let across = [corners[4], corners[5]];
+        let e = (body.edges())
+            .find(|e| {
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| across.iter().any(|p| v.point().distance(*p) < 1e-9))
+            })
+            .unwrap()
+            .id();
+        (body, e)
+    }
+
+    fn solid(corners: &[Point3], rings: &[Vec<usize>]) -> Brep {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_make::polyhedron(corners, rings, &mut cx).unwrap().body
+    }
+
+    /// Issue 4649: at a bar's bend the edge ends on two faces that meet, at the widening side. At the
+    /// tip of a pyramid it does not, and however many edges meet there four of them are looked at, as
+    /// three faces are of an edge with a thousand.
+    #[test]
+    fn a_crowded_end_is_read_no_further_than_it_takes() {
+        let (body, e) = bent_bar();
+        let edge = body.edge(e).unwrap();
+        let supports: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let back = [supports[1], supports[0]];
+        for v in [edge.start(), edge.end()] {
+            let widens = v.point().y < 10.0;
+            let got = [&supports[..], &back].map(|s| ends_on_two(&body, v.id(), e, s));
+            assert_eq!(got, [widens; 2], "{:?}", v.point());
+        }
+        for n in [3, 4, 5, 400] {
+            let mut corners: Vec<Point3> = (0..n)
+                .map(|i| {
+                    let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
+                    Point3::new(10.0 * fmath::cos(a), 10.0 * fmath::sin(a), 0.0)
+                })
+                .collect();
+            corners.push(Point3::new(0.0, 0.0, 9.0));
+            let m = corners.len() - 1;
+            let mut rings: Vec<Vec<usize>> = vec![(0..m).rev().collect()];
+            rings.extend((0..m).map(|i| vec![i, (i + 1) % m, m]));
+            let body = solid(&corners, &rings);
+            let top = body.vertices().find(|v| v.point().z > 8.0).unwrap();
+            for spoke in top.edges().take(8) {
+                let on: Vec<FaceId> = spoke.fins().map(|f| f.face).collect();
+                // four spokes end on two faces that meet, as the bar's do; no other number does
+                assert_eq!(ends_on_two(&body, top.id(), spoke.id(), &on), n == 4, "{n}");
+            }
+            let mut read = 0;
+            let all = just::<_, 3>(top.edges().skip(1).inspect(|_| read += 1));
+            assert_eq!((all.is_some(), read), (n == 4, (m - 1).min(4)));
+        }
+        let mut read = 0;
+        assert!(just::<_, 2>((0..1000).inspect(|_| read += 1)).is_none());
+        assert_eq!(read, 3);
     }
 
     /// A rail of radius 48 beside a circle of radius 2 (row PF8629), run either way and in either

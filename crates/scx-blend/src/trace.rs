@@ -5858,7 +5858,8 @@ struct Carries {
 
 impl Carries {
     /// What is proved of `blend`'s walls `by` (3D) past their ends: `None` where neither is carried
-    /// on, or where a pair of offsets is not proved to stay the chamfer asked.
+    /// on, or where a pair of offsets is not proved to stay the chamfer asked: beside a wall not proved
+    /// flat it never is ([`crate::square_run::one_wedge`]).
     // perf: at a march come to the end of a support's domain with a rail still on its face
     fn past(
         &self,
@@ -5889,7 +5890,7 @@ impl Carries {
         }
         let walls = on.each_ref().map(Support::surface);
         if past.iter().all(Option::is_none)
-            || (self.by_pair && !crate::square_run::one_wedge(walls, past, by, sizes))
+            || (self.by_pair && !crate::square_run::one_wedge(walls, past))
         {
             return Ok(None);
         }
