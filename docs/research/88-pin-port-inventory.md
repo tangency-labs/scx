@@ -182517,3 +182517,20 @@ Tests: scx-offset `part_gone`, volumes, turns and places by hand.
 - **Left, as on the base.** Spline copies of two faces in one plane are refused by name, whichever of them moves. A boss or a pit that shares its hole with a level face goes along under `Stop` too, with the warnings `EndNotDecided` and `FaceUsedUp`; lowered short of it, `offset_faces` and `direct::move_faces` refuse by name and the local move builds. With a round face on the body, a move past a boss beside or near a level face is refused.
 - pin-shape: none. sampled: none new. retries: none. slow-downs: none expected; not measured.
 - Tests: `level_middle.rs`.
+## PF14082 as built (01-01): a rod whose seam isn't one straight line is drilled
+
+- **Was:** a rod of radius 10 whose seam runs up to z 5, round the wall by 2 rad and up again refused a bore that crosses the line of the
+  seam's foot, at any height ("a section of f0 and f0 ends at no merged point": the walls of the two operands), and one whose mouth crosses
+  the bend off its middle ("the result's draft did not close").
+- **Cause 1** (`faceface.rs`, `seams`): a section is worked in the wall's box of uv, one turn from its least u. Where a seam lay on that
+  side of the box, the section was cut there. The seam's foot lay on it, the rest of the seam elsewhere, so above the bend the cut was at no edge.
+  Now the side is the seam only where the seam edges on it hold every height that a seam edge off it runs over; else the two
+  pieces are joined, as for a seam that lies elsewhere altogether. The seam stays where it is.
+- **Cause 2** (`check/geometry.rs`): the bend bounds the wall's strip on both sides, a turn apart, in one row of uv. The proof that a face covers no
+  place twice moved each of the two outward by a rounding and read the row between them as covered twice (`FaceWraps`). Now
+  the two images of one edge a whole number of turns apart are taken as one for a line, an angle line, an angle wave and a B-spline too, not
+  for a chart's curve alone (`mated`), and an exact chord stays in its row (`Lane::of`).
+- **Measured:** 220 Booleans on rods with bends at 5, 20 and 35, by 2 and -2 rad, and on a straight one, the cuts on spline copies too: 47 refused
+  on the base (9a18bf7e7f), none now. 270 cuts round the bend: 151 refused with cause 1 alone cured, none now. All have the volume by hand and a clean full check.
+- pin-shape: none. sampled: none. retries: none. slow-downs: none expected; not measured.
+- Tests: `bent_seam.rs`, `a_stretch_is_held_by_runs_that_meet`, `images_whole_periods_apart_are_mates`, `an_exact_chord_along_a_row_crosses_none`.

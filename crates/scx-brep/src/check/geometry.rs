@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use scx_curve::Curve2;
+use scx_curve::{AngleAxis, Curve2};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
@@ -46,6 +46,7 @@ use scx_surface::{Definition, Pole, Surface};
 use super::{Sel, each};
 use crate::finish::GeometryCause;
 use crate::id::{EdgeId, FaceId, VertexId};
+use crate::pcurve::shifted;
 use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::tables::Tables;
 
@@ -840,8 +841,8 @@ const FOLLOWED_PAIRS: usize = 1 << 22;
 /// A loop's corners are taken where they are evaluated, as [`closure`] takes them.
 ///
 /// One edge that bounds the face on both sides, its two images whole periods apart ([`mated`]: a
-/// helix two walls touch along, the strip of the wall between two of its turns), is read by its
-/// chord on both. Each side moved outward on its own would read the strip as wider than the period
+/// helix two walls touch along, the strip of the wall between two of its turns; a seam), is read by
+/// its chord on both. Each side moved outward on its own would read the strip as wider than the period
 /// by twice the image's own bow, along rows it slants little across.
 fn held_to_one_place(face: &FaceRecord, k: usize, zone: f64) -> bool {
     let Some(period) = period_of(&face.surface, k) else {
@@ -947,31 +948,102 @@ impl<'a> Piece<'a> {
 }
 
 /// Whether the image `b` is `a` moved by whole periods of the closed direction `k` alone, one count
-/// of them all along, proved: both are one curve on one chart over one interval, and their lifts
-/// are held to one count there ([`scx_curve::OnChart::periods_on`]), none across `k`. The chart's
-/// period has to be `period`, the face's own, for a place and its image to be one place of it.
+/// of them all along, proved over one interval:
+///
+/// - both are one curve on one chart, and their lifts are held to one count there
+///   ([`scx_curve::OnChart::periods_on`]), none across `k`. The chart's period has to be `period`, the
+///   face's own, for a place and its image to be one place of it;
+/// - or `a` moved by that count ([`shifted`]) is `b`'s form, with the same numbers but for the
+///   rounding of the sum along `k` ([`same_but_rounding`]): a seam up a rod, round it and up again
+///   (row PF14082).
 ///
 /// Run opposite ways by the loops, the two then undo each other in how often a place is covered,
-/// and so do any other two curves a like count apart between the same ends, taken for them.
+/// and so do any other two curves a like count apart between the same ends, taken for them. What the
+/// rounding leaves between the two is no wider along `k` than that.
 fn mated(a: &UseGeom, b: &UseGeom, k: usize, period: f64) -> bool {
     let (
         UseGeom::Pcurve {
-            curve: Curve2::OnChart(ca),
+            curve: ca,
             interval: ia,
         },
         UseGeom::Pcurve {
-            curve: Curve2::OnChart(cb),
+            curve: cb,
             interval: ib,
         },
     ) = (a, b)
     else {
         return false;
     };
-    ia == ib
-        && ca.chart().periods().get(k) == Some(&Some(period))
-        && ca
-            .periods_on(cb, ia.min(), ia.max())
-            .is_some_and(|on| on.get(1 - k) == Some(&0.0))
+    if ia != ib {
+        return false;
+    }
+    if let (Curve2::OnChart(ca), Curve2::OnChart(cb)) = (ca, cb) {
+        return ca.chart().periods().get(k) == Some(&Some(period))
+            && ca
+                .periods_on(cb, ia.min(), ia.max())
+                .is_some_and(|on| on.get(1 - k) == Some(&0.0));
+    }
+    let (p, q) = (ca.point(ia.min()), cb.point(ib.min()));
+    let along = if k == 0 { q.x - p.x } else { q.y - p.y };
+    let n = (along / period).round();
+    let (turns, periods) = if k == 0 {
+        ([n, 0.0], [Some(period), None])
+    } else {
+        ([0.0, n], [None, Some(period)])
+    };
+    shifted(ca, turns, periods).is_some_and(|moved| same_but_rounding(&moved, cb, k, period))
+}
+
+/// Whether `a` and `b` are one form with the same numbers, those of their place along `k` to
+/// [`PLACE_GRAIN`] of it. `false` for a kind not read here.
+fn same_but_rounding(a: &Curve2, b: &Curve2, k: usize, period: f64) -> bool {
+    // `turn` is a whole period in the numbers' own unit.
+    let near = |x: f64, y: f64, turn: f64| (x - y).abs() <= PLACE_GRAIN * (x.abs() + turn);
+    let same = |[pu, pv]: [f64; 2], [qu, qv]: [f64; 2]| {
+        if k == 0 {
+            near(pu, qu, period) && pv == qv
+        } else {
+            pu == qu && near(pv, qv, period)
+        }
+    };
+    let tau = core::f64::consts::TAU;
+    match (a, b) {
+        (Curve2::Line(a), Curve2::Line(b)) => {
+            let (p, q) = (a.origin(), b.origin());
+            a.direction() == b.direction() && same([p.x, p.y], [q.x, q.y])
+        }
+        (Curve2::AngleLine(a), Curve2::AngleLine(b)) => {
+            let own = (a.axis() == AngleAxis::U) == (k == 0);
+            let angle = if own {
+                near(a.start(), b.start(), tau) && near(a.offset(), b.offset(), period)
+            } else {
+                a.start() == b.start() && a.offset() == b.offset()
+            };
+            let other = if own {
+                a.other() == b.other()
+            } else {
+                near(a.other(), b.other(), period)
+            };
+            let form = a.arcs() == b.arcs() && a.axis() == b.axis() && a.sense() == b.sense();
+            form && a.rate() == b.rate() && angle && other
+        }
+        (Curve2::AngleWave(a), Curve2::AngleWave(b)) => {
+            k == 0
+                && a.arcs() == b.arcs()
+                && a.sense() == b.sense()
+                && a.amplitudes() == b.amplitudes()
+                && a.mean() == b.mean()
+                && near(a.start(), b.start(), tau)
+        }
+        (Curve2::Nurbs(a), Curve2::Nurbs(b)) => {
+            a.degree() == b.degree()
+                && a.knots() == b.knots()
+                && a.weights() == b.weights()
+                && a.points().len() == b.points().len()
+                && a.points().iter().zip(b.points()).all(|(&p, &q)| same(p, q))
+        }
+        _ => false,
+    }
 }
 
 /// The loops of `face` in pieces, for the closed direction `k` of period `period`: each use broken at
@@ -1143,7 +1215,12 @@ impl Lane {
         let bounded = along.is_finite() && across.is_finite();
         if bounded && run.mig() > 4.0 * along && run.mig() >= rise.mag() {
             let slope = Ivl::from(rise.mag()) / Ivl::from(run.mig());
-            let by = (Ivl::from(across) + slope * Ivl::from(along)).hi;
+            // An exact chord's is nought, which the outward rounding of the sum would not give.
+            let by = if along == 0.0 && across == 0.0 {
+                0.0
+            } else {
+                (Ivl::from(across) + slope * Ivl::from(along)).hi
+            };
             let down = (pa < qa) != back;
             let moved = |r: f64| {
                 if down {
@@ -2776,6 +2853,49 @@ mod tests {
     use scx_num::vector2d::Vec2;
     use scx_surface::Sphere;
     use scx_testkit::topology::{dog_leg, passes_pole};
+
+    /// Row PF14082: the two images of a seam's piece are mates where they stand whole periods apart
+    /// along `k`, to rounding, and nowhere else: not shifted across, nor by part of a period, nor over
+    /// another stretch.
+    #[test]
+    fn images_whole_periods_apart_are_mates() {
+        let tau = core::f64::consts::TAU;
+        let line = |u: f64, v: f64, to: f64| UseGeom::Pcurve {
+            curve: Curve2::Line(Line2::new(Point2::new(u, v), Vec2::new(0.25, 0.5)).unwrap()),
+            interval: Extent1d::new(0.0, to).unwrap(),
+        };
+        let a = line(0.1, 3.0, 1.0);
+        assert!(mated(&a, &line(0.1 + tau, 3.0, 1.0), 0, tau));
+        assert!(mated(&a, &line(0.1 - 2.0 * tau, 3.0, 1.0), 0, tau));
+        assert!(!mated(&a, &line(0.1 + tau, 3.0 + 1e-9, 1.0), 0, tau));
+        assert!(!mated(&a, &line(0.1 + tau + 1e-9, 3.0, 1.0), 0, tau));
+        assert!(!mated(&a, &line(0.1 + tau, 3.0, 0.5), 0, tau));
+        assert!(mated(&a, &line(0.1, 3.0 + tau, 1.0), 1, tau));
+        let net = |u: f64, bow: f64| UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(
+                scx_nurbs::NurbsCurve::new(
+                    scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                    vec![[u, 0.0], [u + 0.5, bow], [u + 1.0, 0.0]],
+                    None,
+                )
+                .unwrap(),
+            )),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        assert!(mated(&net(0.3, 0.2), &net(0.3 + tau, 0.2), 0, tau));
+        assert!(!mated(&net(0.3, 0.2), &net(0.3 + tau, 0.3), 0, tau));
+        assert!(!mated(&net(0.3, 0.2), &a, 0, tau));
+    }
+
+    /// An exact chord along one row stays in it: it crosses no row, whichever side the face lies.
+    #[test]
+    fn an_exact_chord_along_a_row_crosses_none() {
+        let along = Piece::step(Point2::new(1.0, 5.0), Point2::new(9.0, 5.0));
+        for back in [false, true] {
+            let lanes = Lane::of(&along, 0, back, 0.0);
+            assert!(lanes.iter().all(Option::is_none));
+        }
+    }
 
     /// The first closed direction in which [`wrapped_along`] holds.
     fn wrapped(

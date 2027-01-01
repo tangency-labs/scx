@@ -7244,7 +7244,10 @@ const fn joins(kind: NodeKind) -> bool {
 /// curve crosses the rim at no point of the face's boundary: a face a Boolean made, whose
 /// seam was dropped, or one whose seam edge lies elsewhere than where the box starts (a
 /// torus band with its seam on the inner side). None for a seam edge on the rim, which cuts
-/// the curve there as any edge does.
+/// the curve there as any edge does. A seam that runs along the rim for a part of its way and
+/// then elsewhere (row PF14082: up a rod, round it, and up again) leaves the rest of the rim
+/// inside the face, so the period stands: a curve across the part that is the seam is cut at
+/// the seam's own merged points.
 pub(crate) fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
     let mut uses: Vec<_> = face
         .loops()
@@ -7257,28 +7260,62 @@ pub(crate) fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
         .flatten()
         .collect();
     let d = face.surface().domain();
-    let axis = |dom: ParamDomain, e: Extent1d, at: fn(Point2) -> f64| match dom {
+    let axis = |dom: ParamDomain, e: Extent1d, long: Extent1d, turned: bool| match dom {
         ParamDomain::Periodic { period, .. } if e.length() >= period => {
+            // (the place across the rim, the place along it)
+            let split = |p: Point2| if turned { (p.y, p.x) } else { (p.x, p.y) };
             let on_rim = |p: Point2| {
-                let turns = (at(p) - e.min()) / period;
+                let turns = (split(p).0 - e.min()) / period;
                 (turns - turns.round()).abs() <= SEAM_ON_RIM
             };
-            let along = kept.iter().any(|u| match &u.geom {
-                UseGeom::Pcurve { curve, interval } => {
-                    [interval.min(), interval.mid(), interval.max()]
-                        .into_iter()
-                        .all(|t| on_rim(curve.point(t)))
-                }
-                UseGeom::Point(p) => on_rim(*p),
-            });
+            // What each kept seam edge runs over in the rim's direction, on the rim and off it.
+            let (mut on, mut off) = (Vec::new(), Vec::new());
+            for u in &kept {
+                let (rim, ends) = match &u.geom {
+                    UseGeom::Pcurve { curve, interval } => {
+                        let [a, m, b] = [interval.min(), interval.mid(), interval.max()]
+                            .map(|t| curve.point(t));
+                        ([a, m, b].into_iter().all(on_rim), [split(a).1, split(b).1])
+                    }
+                    UseGeom::Point(p) => (on_rim(*p), [split(*p).1; 2]),
+                };
+                let run = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+                if rim { on.push(run) } else { off.push(run) }
+            }
+            let slack = 1e-12 * long.length();
+            let on = run_together(on, slack);
+            // An edge that stays at one place along the rim runs over none of it.
+            let along = !on.is_empty()
+                && (off.iter()).all(|&run| run.1 - run.0 <= slack || held(run, &on, slack));
             (!along).then_some(period)
         }
         _ => None,
     };
     [
-        axis(d.u, uv.x_interval(), |p| p.x),
-        axis(d.v, uv.y_interval(), |p| p.y),
+        axis(d.u, uv.x_interval(), uv.y_interval(), false),
+        axis(d.v, uv.y_interval(), uv.x_interval(), true),
     ]
+}
+
+/// The runs `of` with those that meet, to the rounding `slack`, made one, in order.
+pub(crate) fn run_together(mut of: Vec<(f64, f64)>, slack: f64) -> Vec<(f64, f64)> {
+    of.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    of.dedup_by(|next, last| {
+        let meet = next.0 <= last.1 + slack;
+        if meet {
+            last.1 = last.1.max(next.1);
+        }
+        meet
+    });
+    of
+}
+
+/// Whether one of the runs `by` ([`run_together`]) holds all of `run`, to the rounding `slack`.
+pub(crate) fn held(run: (f64, f64), by: &[(f64, f64)], slack: f64) -> bool {
+    let next = by.partition_point(|b| b.0 <= run.0 + slack);
+    next.checked_sub(1)
+        .and_then(|i| by.get(i))
+        .is_some_and(|b| run.1 <= b.1 + slack)
 }
 
 /// How near, in turns, a kept seam edge stands to the rim of the box a pair was worked in

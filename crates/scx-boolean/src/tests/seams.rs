@@ -70,6 +70,21 @@ fn a_torus_with_one_seam_keeps_the_other_period() {
     assert_eq!(of(&half, [0.75, 0.0], [1.25, 1.0]), [None, None]);
 }
 
+/// Row PF14082: what one seam holds of a rim, another beside it need not.
+#[test]
+fn a_stretch_is_held_by_runs_that_meet() {
+    use crate::faceface::{held, run_together};
+    let runs = run_together(vec![(2.0, 5.0), (0.0, 2.0), (1.0, 1.5), (7.0, 9.0)], 0.0);
+    assert_eq!(runs, [(0.0, 5.0), (7.0, 9.0)]);
+    assert!(held((0.0, 5.0), &runs, 0.0));
+    assert!(held((7.5, 8.0), &runs, 0.0));
+    assert!(!held((0.0, 6.0), &runs, 0.0));
+    assert!(!held((4.0, 8.0), &runs, 0.0));
+    assert!(!held((5.5, 6.5), &runs, 0.0));
+    assert!(held((0.0, 5.1), &runs, 0.2));
+    assert!(!held((5.0, 7.0), &[], 0.0));
+}
+
 /// Row PF9751: a block 10 x 10 x 4 in two parts, each drilled 1 in radius at (8.9, 5), lapping by less
 /// than the resolution. Their partitions are one plane, but where the bore meets them at a slant
 /// their edges in it stand farther apart than the resolution, up to twice the lap. United they were

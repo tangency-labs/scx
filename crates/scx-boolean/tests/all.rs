@@ -23,6 +23,7 @@ mod ball_on_its_turned_copy;
 mod ball_on_wall;
 mod band_less_debossed_sleeve;
 mod bars_end_to_end;
+mod bent_seam;
 mod beside_ruling;
 mod bevel_past_wall;
 mod bo29_operands;
