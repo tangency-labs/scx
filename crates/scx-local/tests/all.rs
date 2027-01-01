@@ -35,6 +35,7 @@ mod edge_edit;
 mod edge_in_line;
 mod end_on_another_wall;
 mod extend;
+mod extend_beside;
 mod extend_each_other;
 mod extend_flat;
 mod extend_rim;

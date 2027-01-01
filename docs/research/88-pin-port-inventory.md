@@ -136242,6 +136242,16 @@ exact cone class are unchanged.
 - The pin's `moved_edge_gap`, Prove arm: under Prove each offset piece's distance from the surface is bounded (`curve_surface_gap`, `Aim::Decide` at the tolerance, width the pin's `GAP_BOUND_FLOOR` hundredth); proved past it, `ExtendUnsupported::OffSurface`; undecided or not enclosed, taken on the measured gaps (the pin's `None`). Sample skips it, as the pin's uncertified kernel does.
 - Tests (scx-local sc_b23_extend.rs): the capped slanted half cylinder's ellipse between two arcs extended 1 (346.9169399, unrolled closed form by quadrature; 1 face, 8 edges; every continuation; Full clean); a quarter cylinder cut by z = 6 + y, its ellipse meeting the top arc at an acute corner, extended 1 adds the arc's carried piece and the moved end's after it (28.4826075, 1 face, 6 edges); the slanted top as two rational quarters (double knot) extended 5 grows as the ellipse (538.6268884); a thousandth kink at the joint is `Kinked`; the pin's shallow neighbour (z = 25 - 2y, d = 2) is `NeverMeets`.
 - sampled: the offset and geodesics still owe GeodesicOffset (44, pending); the Prove arm proves only the moved edge's distance from the surface. retries: none. slow-downs: Prove adds one gap search per offset piece (not measured).
+
+## PF14117 as built (2027-01-01, sheet-strip-1, #4819)
+- The pin's `trim_extend::ends` (`ended`, `own_end`, `rises`): a neighbour that runs along the picked edge at their corner is kept and the strip's side is an edge square to the edge there; one that leaves the edge outward is cut back to where it meets the moved edge. Here `scx_local::extend::beside`, in `Grow::vertex` (planes and cylinders) and in `curved`'s outline (a face grown by its trim within its surface). Was `ExtendRefusal::NeverMeets`.
+- As in the pin, a neighbour whose tangent meets the moved edge after all (an arc edge that bends away from it) is carried on as before.
+- Different from the pin: "along" is `TANGENT_ANGLE` (1e-8), the pin's is its session's half a degree; the way a neighbour leaves is the side on which it first stands farther than the tolerance from the edge's line or circle, read on its Bezier pieces' control points, where the pin also counts one that turns out of the half degree first; cylinders are served as well.
+- `mate_sheet_edge` at a slanted plane has no pin answer (the pin moves the edge parallel or through a point). A plane that crosses the neighbour itself cuts it there, as before; one that passes below the corner and the whole neighbour is refused (`NeverMeets`). Before, the neighbour was carried back along the picked edge, which left a part of that edge off the plane.
+- Not taken: an arc between two tangent sides moved past where those sides cross (the pin's `a_round_moved_past_where_its_sides_cross_ends_square`); an edge that is neither straight nor an arc beside a neighbour that leaves it outward stays `NeverMeets`.
+- A curved face's outline that `uv_loops` does not read is now told by `uv_boxes_apart` where a neighbour was cut back or a square side added; it was `Unchecked`.
+- Tests: scx-local `extend_beside.rs`.
+
 ## PF4576 as built, slice 2 (12-17, face-rebuild-2)
 
 `scx_local::edit_faces` gains the pin's followed-edge proof and continuity guard

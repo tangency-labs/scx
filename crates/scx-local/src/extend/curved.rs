@@ -27,6 +27,8 @@
 //! - A straight neighbour whose carried piece is straight too (a ruling) is lengthened to the
 //!   corner; any other (a circle round a cylinder, an ellipse, a NURBS curve) is kept and its
 //!   carried piece added as an edge of its own from its end to the corner.
+//! - A neighbour that runs along the picked edge where they meet, and does not leave it outward, is
+//!   kept, and the geodesic runs square to the picked edge instead ([`super::beside`]).
 //! - A grown trim crossing its own outline is [`ExtendRefusal::Crosses`]; an offset that folds
 //!   over itself (the distance past the edge's radius of curvature on the surface) is
 //!   [`ExtendRefusal::Folds`].
@@ -59,7 +61,7 @@
 
 use super::{
     Added, BTreeMap, BTreeSet, Basis, Boundary, Continuation, Curve, Definition, EdgeId, EdgeShape,
-    Entity, ExtendRefusal, ExtendUnsupported, Extent1d, FaceId, Grow, Leg, Length, Line,
+    Entity, ExtendRefusal, ExtendUnsupported, Extent1d, FaceId, Grow, Leaves, Leg, Length, Line,
     LocalDefect, LocalError, Owing, Plan, Point2, Point3, Sense, Surface, Vec3, VertexId, absent,
     slot,
 };
@@ -583,6 +585,10 @@ struct Outline {
     before: Run,
     after: Run,
     side: Side,
+    /// Whether the edge before, and the edge after, runs along the picked one where they meet and
+    /// does not leave it outward ([`super::beside`]): it is kept, and the trim's side leaves their
+    /// corner square to the picked edge.
+    square: [bool; 2],
 }
 
 /// A grown outline ([`Grow::trimmed`]): the plan, the new curves, and the kept ones the new
@@ -860,6 +866,20 @@ impl Grow<'_, '_> {
         } else {
             Side::Right
         };
+        let mut square = [false; 2];
+        for (on, (nb, v)) in square
+            .iter_mut()
+            .zip([(before.edge, picked_run.from), (after.edge, picked_run.to)])
+        {
+            if !self.shared(nb)
+                && self.tangent_at([e, nb], v)?
+                && let Some(o) = self.out_at(face, e, v)?
+                && !self.bends_in(e, v, o)?
+            {
+                let goes = self.goes([e, nb], v, o)?;
+                *on = goes.is_some_and(|g| g != Leaves::Outward);
+            }
+        }
         Ok(Outline {
             face,
             e,
@@ -868,6 +888,7 @@ impl Grow<'_, '_> {
             before,
             after,
             side,
+            square,
         })
     }
 
@@ -919,9 +940,11 @@ impl Grow<'_, '_> {
             (o.before.direction(true), o.before.edge),
             (o.after.direction(false).map(|x| x * -1.0), o.after.edge),
         ];
-        for (end, (dir, nb)) in ends.into_iter().zip(beside) {
+        for ((end, (dir, nb)), square) in ends.into_iter().zip(beside).zip(o.square) {
             // one with no direction is refused where its corner is looked for
-            let Some(along) = dir else { continue };
+            let Some(along) = (if square { Some(end.along) } else { dir }) else {
+                continue;
+            };
             let out = along.dot(end.along);
             let far = if out * REACH > 1.0 {
                 d / out
@@ -1043,13 +1066,34 @@ impl Grow<'_, '_> {
             Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
         };
         let (v0, v1) = (picked_run.from, picked_run.to);
-        let dir_before = before
-            .direction(true)
-            .ok_or(ExtendUnsupported::Vertex(v0))?;
-        let dir_after = after
-            .direction(false)
-            .ok_or(ExtendUnsupported::Vertex(v1))?
-            * -1.0;
+        let [dir_before, dir_after] = [
+            (o.square[0], t_start, before.direction(true), v0),
+            (
+                o.square[1],
+                t_end,
+                after.direction(false).map(|x| x * -1.0),
+                v1,
+            ),
+        ]
+        .map(|(square, t, dir, v)| {
+            if !square {
+                return dir.ok_or_else(|| LocalError::from(ExtendUnsupported::Vertex(v)));
+            }
+            geodesic_leaves(
+                s,
+                dom,
+                &picked_run.curve,
+                t,
+                picked_run.approach(t),
+                side,
+                Length::from_mm(0.1 * tol),
+                self.work.budget,
+                self.work.stop,
+            )
+            .map(|(_, along)| along)
+            .map_err(|err| offset_error(err, e))
+        });
+        let (dir_before, dir_after) = (dir_before?, dir_after?);
         let c0 = match self.corner(
             s,
             dom,
@@ -1096,12 +1140,13 @@ impl Grow<'_, '_> {
         // corner (the pin's `trimmed`). The moved edge's carried end is added from the corner.
         let mut fresh: Vec<(Curve, Extent1d)> = vec![(moved.clone(), piece)];
         let mut lines: BTreeMap<EdgeId, (Curve, Extent1d)> = BTreeMap::new();
-        for (run, c, v, far, m) in [
-            (before, &c0, v0, before.from, m0),
-            (after, &c1, v1, after.to, m1),
+        for (run, c, v, far, m, square) in [
+            (before, &c0, v0, before.from, m0, o.square[0]),
+            (after, &c1, v1, after.to, m1, o.square[1]),
         ] {
-            let grows_straight =
-                straight(&run.curve, run.over, tol) && straight(&c.carried.0, c.carried.1, tol);
+            let grows_straight = !square
+                && straight(&run.curve, run.over, tol)
+                && straight(&c.carried.0, c.carried.1, tol);
             let mut legs: Vec<Leg> = Vec::new();
             if grows_straight {
                 let other = point(far)?;
