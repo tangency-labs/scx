@@ -260,7 +260,7 @@ enum Room {
 struct Cut {
     back: f64,
     smooth: bool,
-    /// Whether every place on its edges was read.
+    /// Whether every place on its edges was read, and its setback is known to be constant.
     whole: bool,
 }
 
@@ -1173,6 +1173,7 @@ impl<'a> Work<'a, '_> {
             if whole && let Some(more) = self.setback(&places, on[0], on[1])? {
                 widths = self.widths(side, &rims, &more.sections, setback, &mut cuts)?;
                 found = room(&widths, setback);
+                self.sure &= more.sure;
             }
         }
         Ok(Span {
@@ -1264,9 +1265,9 @@ impl<'a> Work<'a, '_> {
                 continue;
             };
             let d = fit.setbacks[0];
-            whole &= own.whole && beyond.whole;
+            whole &= fit.sure;
             if found.is_some_and(|x| (x - d).abs() > SAME * x.max(d)) {
-                return Ok(Cut::NONE);
+                return Ok(Cut { whole, ..Cut::NONE });
             }
             found = Some(found.map_or(d, |x| x.min(d)));
         }
