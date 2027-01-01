@@ -182748,9 +182748,12 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Now, in the replacement:** a piece written the other way round whose neighbour past such a vertex keeps its way is refused as
   `EdgeVanishes`, naming the piece (`scx-local/src/replace/piece_back.rs`). A whole edge that turns, all its pieces with it, stays.
 - **Now, in the gate** (`scx-offset/src/runs_back.rs`): an edge that lies back along its neighbour in the loop, for more than ten times
-  what the two and their vertex are known to, is refused as a loop that crosses itself. Lying along it is meant to rounding, not to
-  the resolution: a wedge of a small angle is a face. Lines and conics; a spline, two edges between the same two vertices, and two
-  that stand a little apart are left to the Full check.
+  what the two and their vertex are known to, is refused as a loop that crosses itself. Lying along it is meant to the rounding of
+  the coordinates there (16 units in the last place of the largest), neither to the resolution nor to a share of the length: the two
+  sides of a wedge 50000 long and 5.000005e-5 wide at its end are two sides, and a Thicken of a face with such a wedge is made.
+  Lines and conics only. Not seen: a piece that runs back moved aside by more than that rounding (tried from 1e-12 to 3e-6 in a
+  body of 10), spline copies even where they lie on each other exactly, and two edges between the same two vertices. `Scope::Feature`
+  and the Full check name the first two as `EdgesOverlap` and do not pass the third as clean; without a check they go out unseen.
 - **Pin:** refuses the issue's shell (`WallFolds`, asked at 51e1cc2332 with the same body made by a Boolean).
 - sampled: none. retries: none. slow-downs: each edge and vertex of an inward shell's body is read once, and each corner of an
   offset body's faces, a unit of work each; the joins where there are any.
@@ -182760,4 +182763,5 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Still refused:** 15 degrees with a wall of 1.5 (`EndsPassed`: the hollow closes below the four small ends left on top), and spline
   copies of a frame whose corners run out to a point (the net at the point), as before.
 - Tests: `scx-offset/tests/ridge_frame_shell.rs`: five frames open and four closed, both modes, upright and tilted; a roof with a
-  split hip; the refusal by name. `draft/curve_join.rs`: a parabola on two records.
+  split hip; the refusal by name. `draft/curve_join.rs`: a parabola on two records. `runs_back/tests.rs`: what is seen and what
+  only the feature check has. `tests/thin_wedge_thicken.rs`: the clean sheets with a long wedge.

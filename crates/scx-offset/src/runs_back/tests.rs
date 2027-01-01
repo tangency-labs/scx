@@ -3,7 +3,11 @@
 use core::f64::consts::PI;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, RegionId, ShellRecord,
+    VertexRecord,
+};
+use scx_check::{Finding, Findings, Scope, check};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -11,6 +15,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Plane, Surface};
 
 use super::{lies_on, runs_back};
 use crate::OffsetError;
@@ -109,7 +114,7 @@ fn what_lies_on_a_stretch_is_told_on_lines_and_arcs() {
     let ask = |short: (&Curve, Extent1d), long: (&Curve, Extent1d), from: Point3| {
         let mut budget = Budget::unlimited();
         let (s, l) = ((short.0, &short.1), (long.0, &long.1));
-        lies_on(s, l, from, 1e-4, &mut budget, &Stop::new()).unwrap()
+        lies_on(s, l, from, [1e-4, 1e-5], &mut budget, &Stop::new()).unwrap()
     };
     let (o, unit) = (at(0.0, 0.0), over(0.0, 1.0));
     let along = line(o, at(10.0, 0.0));
@@ -122,8 +127,23 @@ fn what_lies_on_a_stretch_is_told_on_lines_and_arcs() {
     assert!(!ask((&line(o, at(4.0, 4e-5)), unit), (&along, unit), o));
     assert!(!ask((&line(o, at(4.0, 4e-6)), unit), (&along, unit), o));
     assert!(!ask((&line(o, at(4.0, 1e-8)), unit), (&along, unit), o));
+    assert!(!ask((&line(o, at(4.0, 1e-12)), unit), (&along, unit), o));
     // a hair of rounding is none
-    assert!(ask((&line(o, at(4.0, 1e-13)), unit), (&along, unit), o));
+    assert!(ask((&line(o, at(4.0, 1e-14)), unit), (&along, unit), o));
+    // nor is an angle one on a long edge, whichever of the two is the longer, nor far from the origin,
+    // where the last digit of a coordinate is worth more
+    for (by, far) in [(0.0, 5e4), (3e5, 5e4), (0.0, 1e6)] {
+        let v = at(by, by);
+        let (up, flat) = (line(v, at(by + far, by + 1e-8)), line(v, at(by + far, by)));
+        let half = over(0.0, 0.5);
+        assert!(!ask((&up, unit), (&flat, unit), v), "{by} {far}");
+        assert!(!ask((&up, half), (&flat, unit), v), "{by} {far}");
+        assert!(!ask((&flat, half), (&up, unit), v), "{by} {far}");
+        assert!(ask((&flat, half), (&line(v, at(by + far, by)), unit), v));
+    }
+    // never past the zone, whatever the last digits would excuse
+    let long = line(o, at(1e10, 0.0));
+    assert!(!ask((&line(o, at(1e10, 1.2e-5)), unit), (&long, unit), o));
     // arcs of one circle on two records, and of two that touch at the vertex
     let (one, other) = (circle(0.0, 5.0), circle(1.1, 5.0));
     let vertex = at(5.0, 0.0);
@@ -144,4 +164,88 @@ fn what_lies_on_a_stretch_is_told_on_lines_and_arcs() {
         (&one, over(0.0, 2.0)),
         vertex
     ));
+}
+
+/// The flat face inside `ring`, each side a line of its own or, with `splines`, its exact spline copy. A
+/// corner named twice is one vertex.
+fn flat(ring: &[[f64; 2]], splines: bool) -> Brep {
+    let (doc, mut d) = (Document::default(), Draft::new());
+    let at: Vec<_> = ring.iter().map(|p| Point3::new(p[0], p[1], 0.0)).collect();
+    let mut ids = Vec::new();
+    for (i, &p) in at.iter().enumerate() {
+        let met = at[..i].iter().position(|&q| q == p);
+        ids.push(met.map_or_else(|| d.add_vertex(VertexRecord::new(p)).unwrap(), |k| ids[k]));
+    }
+    let sides = (0..at.len()).map(|i| {
+        let j = (i + 1) % at.len();
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let mut curve = Curve::from(Line::new(at[i], at[j] - at[i]).unwrap());
+        if splines {
+            curve = Curve::from(curve.nurbs_over(interval).unwrap());
+        }
+        let shape = EdgeShape::Curve { curve, interval };
+        let edge = d.add_edge(EdgeGeom::new(shape, [ids[i], ids[j]])).unwrap();
+        (edge, Sense::Forward)
+    });
+    let sides: Vec<_> = sides.collect();
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let on = Surface::Plane(Plane::new(Frame::WORLD));
+    let loops = d.exact_loops(&on, &[sides], &doc).unwrap();
+    d.add_face(FaceRecord::new(on, [shell, shell], loops))
+        .unwrap();
+    d.finish(&doc).unwrap().0
+}
+
+fn feature(body: &Brep) -> Findings {
+    let (doc, settings) = (Document::default(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    check(body, cx, Scope::Feature).unwrap()
+}
+
+/// What the gate's question leaves to the check after a feature (module docs): a spike moved aside by
+/// more than rounding, and one of splines, are overlaps there; two edges that share both their ends are
+/// not clean there.
+#[test]
+fn what_is_not_seen_here_the_feature_check_has() {
+    for (aside, splines, here) in [
+        (0.0, false, 1),
+        (1e-12, false, 0),
+        (2.3e-9, false, 0),
+        (2.5e-9, false, 0),
+        (3e-6, false, 0),
+        (0.0, true, 0),
+        (2.5e-9, true, 0),
+    ] {
+        // up the side x = 10 and back down it to y = 4
+        let ring = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [10.0 + aside, 4.0],
+            [0.0, 4.0],
+        ];
+        let body = flat(&ring, splines);
+        let (found, _) = asked(&body, u64::MAX, &Stop::new());
+        assert_eq!(found, Ok(here), "{aside} {splines}");
+        let told = feature(&body);
+        assert!(
+            matches!(told.list[..], [Finding::EdgesOverlap { .. }]),
+            "{aside} {splines}: {told:?}"
+        );
+    }
+    // out from a corner for 5 and back to it
+    let ring = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [15.0, 10.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let body = flat(&ring, false);
+    let (found, _) = asked(&body, u64::MAX, &Stop::new());
+    assert_eq!(found, Ok(0));
+    let told = feature(&body);
+    assert!(!told.is_clean(), "{told:?}");
 }

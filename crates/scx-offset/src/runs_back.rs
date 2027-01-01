@@ -5,8 +5,20 @@
 //! The gate's other questions do not see it. Two edges with a vertex in common are not asked whether
 //! they cross, and the spike encloses nothing, so the face's region and the body's volume are right.
 //! The full check has it as [`Finding::EdgesOverlap`](scx_check::Finding::EdgesOverlap); this reads
-//! the neighbours alone, on lines and conics, whose place on each other is a closed form. Splines are
-//! left to that check.
+//! the neighbours alone, on lines and conics, whose place on each other is a closed form.
+//!
+//! "On each other" is to the rounding of the coordinates there, a few parts in 1e15 of them, never a
+//! share of an edge's length that a thin wedge could fit in: the two long sides of a wedge are sides,
+//! however small its angle. So this does not see
+//!
+//! - a piece that runs back beside its neighbour, moved aside by more than that (1e-12 in a body of 10):
+//!   it has the shape of a wedge;
+//! - a spline, also an exact copy of a line that is seen;
+//! - two edges between the same two vertices.
+//!
+//! A check after the feature ([`Scope::Feature`](scx_check::Scope::Feature), or the full one) asks all
+//! three: it names the first two as overlapping edges, up to its own allowance of the resolution, and
+//! does not pass the third as clean. Without a check they go out unseen.
 
 use core::mem::discriminant;
 
@@ -26,26 +38,31 @@ use crate::between::read as pay;
 /// any allowance of each other for some way.
 const LONG: f64 = 10.0;
 
-/// Two edges lie on each other where they part by no more than this share of the way from their vertex,
-/// and their coordinates' rounding. Not within the resolution: a sliver that wide at its far end, or a
-/// wedge of a small angle, is a face with two sides (a wall thickened to heights the resolution apart, a
-/// wall turned by 1e-4). Whether those stand far enough apart is the full check's to say.
-const PARTED: f64 = 1e-9;
-
-/// The rounding of a point and of its foot, in units in the last place of the largest coordinate.
+/// The rounding of a point and of its foot, in units in the last place of the largest coordinate at the
+/// place and at the vertex: an edge lies on another where the two part by no more than that. A wedge
+/// opens by more, however long its sides and however small its angle: it is a face with two sides, and
+/// whether those stand far enough apart is the full check's to say. A curve written from a centre far
+/// off (an ellipse cut almost along a cylinder's axis) is known less well than this, and a piece of one
+/// that runs back may be missed; what such a record's last digits excuse is no overlap shown.
 const ROUNDING: f64 = 16.0 * f64::EPSILON;
 
 /// A curve and the stretch of it that is an edge.
 type Piece<'a> = (&'a Curve, &'a Extent1d);
 
+/// The largest coordinate of `p`.
+fn size(p: Point3) -> f64 {
+    p.x.abs().max(p.y.abs()).max(p.z.abs())
+}
+
 /// Whether the whole of `short`, which ends at `from`, lies on the stretch `long` and reaches farther
-/// than `allow` from there: its far end and three places between are on it ([`PARTED`]). With the vertex
-/// those are five points, which two lines or two conics do not share unless they are one.
+/// than `longer` from there: its far end and three places between are on it, each to the rounding of its
+/// coordinates ([`ROUNDING`]), and never where it stands farther off than `zone`. So no
+/// angle between two lines is small enough to be taken for none unless their last digits allow it.
 fn lies_on(
     (short, run): Piece<'_>,
     (long, over): Piece<'_>,
     from: Point3,
-    allow: f64,
+    [longer, zone]: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, OffsetError> {
@@ -55,7 +72,7 @@ fn lies_on(
     } else {
         hi
     };
-    if short.point(far).distance(from) <= allow {
+    if short.point(far).distance(from) <= longer {
         return Ok(false);
     }
     let between = [0.5, 0.25, 0.75].map(|s| lo + s * (hi - lo));
@@ -71,8 +88,7 @@ fn lies_on(
             Err(CurveError::Exhausted(_)) => return Err(OffsetError::Exhausted),
             Err(_) => return Ok(false),
         };
-        let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
-        if off > PARTED * p.distance(from) + ROUNDING * size {
+        if off > (ROUNDING * size(p).max(size(from))).min(zone) {
             return Ok(false);
         }
     }
@@ -129,7 +145,7 @@ fn back_over(
     let known = [of(e.accuracy()), of(f.accuracy()), of(a.end().accuracy())]
         .into_iter()
         .fold(zone, f64::max);
-    let (from, by) = (a.end().point(), LONG * known);
+    let (from, by) = (a.end().point(), [LONG * known, zone]);
     Ok(lies_on((d, j), (c, i), from, by, budget, stop)?
         || lies_on((c, i), (d, j), from, by, budget, stop)?)
 }
