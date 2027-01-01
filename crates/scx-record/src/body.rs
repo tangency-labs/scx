@@ -144,8 +144,7 @@ pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, Read
 /// [`decode`] whose proofs and fits charge `budget` and end when `stop` is set: a record states
 /// surfaces that are proved, or built, again as they are read, and the body is finished within the same
 /// budget ([`scx_brep::Draft::finish_within`]). Not yet within the budget nor ended by `stop`: path
-/// sweeps and tapered walls. Reading the numbers themselves charges nothing and does not look at
-/// `stop`.
+/// sweeps. Reading the numbers themselves charges nothing and does not look at `stop`.
 ///
 /// # Errors
 ///

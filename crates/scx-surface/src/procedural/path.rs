@@ -1156,16 +1156,19 @@ pub(super) fn profile_breaks(profile: &Profile) -> Vec<f64> {
 ///
 /// # Errors
 ///
-/// [`ProceduralError::Fit`] over the fit's refusals (a definition not finite on the domain).
+/// [`ProceduralError::Fit`] over the fit's refusals (a definition not finite on the domain), its
+/// budget's end and its stop.
 pub(super) fn fit(
     profile: &Profile,
     motion: &Motion,
     m: &PathMotion,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
     let (u, v) = (m.turn(), profile.range);
     let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
         .ok_or(ProceduralError::NotFinite)?;
-    fit_over(profile, motion, over, m.aim(), NET_ALONG)
+    fit_over(profile, motion, over, m.aim(), NET_ALONG, budget, stop)
 }
 
 /// The certified distance of a given `net` from `profile` carried by `motion` (the path motion
@@ -1235,7 +1238,7 @@ pub(super) const WINDOW_ALONG: usize = 5;
 /// side, which the whole net, aimed at the resolution, holds only to its bound over its cells'
 /// size; a screw's net is the pin's, within the resolution's approximation tolerance), of
 /// degree `along` along the motion ([`NET_ALONG`] for the whole net, [`WINDOW_ALONG`] over a
-/// corner's window). The cap bounds the work; nothing else stops the fit.
+/// corner's window), within `budget` until `stop`.
 ///
 /// # Errors
 ///
@@ -1246,6 +1249,8 @@ pub(super) fn fit_over(
     over: Extent2d,
     within: f64,
     along: usize,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
     // A line's sweep is affine in `v` (`S(u, v)` is `R(a) k(a)` applied to a point affine in
     // `v`; a screw turns and lifts a point affine in `v` by maps affine in it): degree 1
@@ -1259,7 +1264,6 @@ pub(super) fn fit_over(
         within,
         degrees: (along, across),
     };
-    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
     // The certificate is decided from the definition before any fit: a polynomial profile or a
     // conic on a path is bounded by its control rows ([`rows`], rows PF4175 and PF8132),
     // anything else by the interval branch and bound.

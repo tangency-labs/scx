@@ -132,7 +132,9 @@ impl DraftWall {
             return Err(ProceduralError::NotFinite);
         }
         let up = up.normalized().ok_or(ProceduralError::ZeroDirection)?;
-        Self::stated(Profile::new(generator, range)?, up, slope, heights, aim)
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let profile = Profile::new(generator, range)?;
+        Self::stated(profile, up, slope, heights, aim, budget, stop)
     }
 
     /// The wall of a generator stated as its definition holds it ([`DraftWall::generator`]),
@@ -155,16 +157,36 @@ impl DraftWall {
         heights: Extent1d,
         aim: f64,
     ) -> Result<Self, ProceduralError> {
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        Self::from_generator_within(generator, range, up, slope, heights, aim, budget, stop)
+    }
+
+    /// [`DraftWall::from_generator`] within `budget`, a unit for each piece the fold check asks,
+    /// `stop` looked at before each.
+    ///
+    /// # Errors
+    ///
+    /// As [`DraftWall::from_generator`]; [`ProceduralError::Fit`] of kind `Exhausted` when the
+    /// budget runs out and `Cancelled` when `stop` is set.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the definition's parts, and the work"
+    )]
+    pub fn from_generator_within(
+        generator: &Generator,
+        range: Extent1d,
+        up: UnitVec3,
+        slope: f64,
+        heights: Extent1d,
+        aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, ProceduralError> {
         if !(aim.is_finite() && aim > 0.0) {
             return Err(ProceduralError::NotFinite);
         }
-        Self::stated(
-            Profile::of_generator(generator, range)?,
-            up,
-            slope,
-            heights,
-            aim,
-        )
+        let profile = Profile::of_generator(generator, range)?;
+        Self::stated(profile, up, slope, heights, aim, budget, stop)
     }
 
     /// The unplaced wall of `profile`, its slope and heights checked.
@@ -174,6 +196,8 @@ impl DraftWall {
         slope: f64,
         heights: Extent1d,
         aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Self, ProceduralError> {
         if !slope.is_finite() {
             return Err(ProceduralError::NotFinite);
@@ -182,19 +206,27 @@ impl DraftWall {
         if !(h0.is_finite() && h1.is_finite()) || h0 >= h1 {
             return Err(ProceduralError::Range { min: h0, max: h1 });
         }
-        Self::of(profile, up, slope, heights, aim, Affine::IDENTITY)
+        let place = Affine::IDENTITY;
+        Self::of(profile, up, slope, heights, aim, place, budget, stop)
     }
 
     /// The wall from its parts, after the fold check.
-    pub(super) fn of(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the definition's parts, and the work"
+    )]
+    fn of(
         profile: Profile,
         up: UnitVec3,
         slope: f64,
         heights: Extent1d,
         aim: f64,
         place: Affine,
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Self, ProceduralError> {
-        let fold = fold(&profile, up, slope, heights, MAX_DRAFT_PIECES)?;
+        let cap = MAX_DRAFT_PIECES;
+        let fold = fold(&profile, up, slope, heights, cap, budget, stop)?;
         let closes = closes(&profile, up);
         Ok(Self {
             profile,
@@ -608,8 +640,17 @@ impl DraftWall {
         } else {
             self.heights
         };
-        let w = Self::of(profile, self.up, self.slope, heights, self.aim, self.place)
-            .map_err(crate::SurfaceError::Procedural)?;
+        let w = Self::of(
+            profile,
+            self.up,
+            self.slope,
+            heights,
+            self.aim,
+            self.place,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .map_err(crate::SurfaceError::Procedural)?;
         Ok(Some((w, at)))
     }
 }
@@ -787,13 +828,16 @@ fn tightest_near(
     (best.0, 1.0 / best.1)
 }
 
-/// The fold check over the generator's range and the heights (module docs).
+/// The fold check over the generator's range and the heights (module docs), a unit of `budget` a
+/// piece.
 fn fold(
     profile: &Profile,
     up: UnitVec3,
     slope: f64,
     heights: Extent1d,
     cap: usize,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Fold, ProceduralError> {
     let (lo, hi) = (profile.range.min(), profile.range.max());
     let mut cuts = vec![lo];
@@ -809,6 +853,10 @@ fn fold(
     let ends = [heights.min(), heights.max()];
     let mut pieces = 0_usize;
     while let Some([u0, u1]) = queue.pop_front() {
+        stop.check().map_err(|e| ProceduralError::Fit(e.into()))?;
+        budget
+            .charge(1)
+            .map_err(|e| ProceduralError::Fit(e.into()))?;
         pieces += 1;
         let um = u0 + (u1 - u0) / 2.0;
         let at = shape_at(profile, up, um);
@@ -931,12 +979,17 @@ fn affine_in_v<const N: usize>(j: &SurfaceJet<[Ivl; 3], N>) -> SurfaceJet<[Ivl; 
 ///
 /// # Errors
 ///
-/// [`ProceduralError::Fit`] over the fit's refusals (a definition not finite on the domain).
-pub(super) fn fit(wall: &DraftWall) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
+/// [`ProceduralError::Fit`] over the fit's refusals (a definition not finite on the domain), its
+/// budget's end and its stop.
+pub(super) fn fit(
+    wall: &DraftWall,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
     let (u, v) = (wall.profile.range, wall.heights);
     let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
         .ok_or(ProceduralError::NotFinite)?;
-    fit_over(wall, over, wall.aim)
+    fit_over(wall, over, wall.aim, budget, stop)
 }
 
 /// [`fit`] over the box `over` of the wall's parameters (inside its range and heights) aimed
@@ -951,9 +1004,11 @@ pub(super) fn fit_over(
     wall: &DraftWall,
     over: Extent2d,
     within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
     if let Some(g) = ruled::generator(wall) {
-        return ruled::fit(wall, g, over, within);
+        return ruled::fit(wall, g, over, within, budget, stop);
     }
     let (lo, hi) = (over.x_interval().min(), over.x_interval().max());
     let breaks = profile_breaks(&wall.profile)
@@ -969,15 +1024,14 @@ pub(super) fn fit_over(
             false,
         ],
     };
-    // The cap bounds the work; nothing else stops the fit.
     let fit = approximate(
         &source,
         &SurfaceAim {
             within,
             degrees: (3, 1),
         },
-        &mut Budget::unlimited(),
-        &Stop::new(),
+        budget,
+        stop,
     )
     .map_err(ProceduralError::Fit)?;
     Ok((fit.surface, fit.bound.value(), fit.ended))
