@@ -630,7 +630,8 @@ fn notches(
             body.edge(e)
                 .is_some_and(|e| e.fins().any(|x| !piece.contains(&x.face)))
         });
-        if piece.len() < 2
+        let alone = piece.len() < 2 && !hollow_round(f);
+        if alone
             || piece.len() >= total
             || piece.iter().any(|g| taken.contains(g))
             || rim.is_empty()
