@@ -2473,7 +2473,7 @@ fn selected(
             if !shares.is_empty() {
                 mixed.extend(&p.faces);
             }
-            name_parts(&mut m, &mut kept, &mut absorbed, shares, &p)?;
+            name_parts(&mut m, &mut kept, &mut absorbed, shares, &p, budget, stop)?;
         }
     }
     drop(shares);
@@ -5812,7 +5812,13 @@ fn name_parts(
     absorbed: &mut Absorbed,
     shares: &[Share],
     p: &Parted,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<(), BooleanError> {
+    let mut charge = |n: u64| crate::geom::pay(n, budget, stop);
+    // each share with every part, once for what the parts are of and once for where the shares go
+    let pairs = shares.len().saturating_mul(2 * p.faces.len());
+    charge(u64::try_from(pairs).unwrap_or(u64::MAX))?;
     let (&f, made) = p.faces.split_first().ok_or_else(defect)?;
     let k = *kept.get(&f).ok_or_else(defect)?;
     let lies_in =
@@ -5841,7 +5847,7 @@ fn name_parts(
     }
     // an origin of no share is one of the whole face's
     let holds = |o: Origin, g: FaceId| named.get(&o).is_none_or(|on| on.contains(&g));
-    m.draft.derive_parts(f, made, holds).map_err(|_| defect())
+    (m.draft.derive_parts(f, made, holds, charge)?).map_err(|_| defect())
 }
 
 /// Names the new face `made`, a piece of the kept face `f`, and keeps it as `f` is.

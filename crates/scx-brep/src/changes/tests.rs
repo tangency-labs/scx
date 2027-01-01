@@ -502,6 +502,18 @@ fn a_face_goes_where_its_merged_pieces_went() {
     assert!(c.faces.kept(f).is_empty());
 }
 
+/// [`Draft::derive_parts`], its work not paid for.
+fn part(
+    d: &mut Draft,
+    from: FaceId,
+    made: &[FaceId],
+    holds: impl FnMut(Origin, FaceId) -> bool,
+) -> Result<(), LineageError> {
+    let free = |_| Ok::<(), std::convert::Infallible>(());
+    let Ok(done) = d.derive_parts(from, made, holds, free);
+    done
+}
+
 /// A face that took others in and is then parted hands each on to the part it lies in: the face of the
 /// body, an operand's, and its own id where a part holds some of it. What no part holds but the face
 /// itself stays with it, and so it is for a new face that took them in, and for a face that came to it
@@ -534,21 +546,18 @@ fn a_parted_face_hands_on_what_each_part_holds() {
         let (a, b) = (empty(&mut d), empty(&mut d));
         let in_a = [Origin::Face(f), Origin::Face(g), tool(0)];
         let in_b = [Origin::Face(f), tool(0), tool(1)];
-        d.derive_parts(from, &[a, b], |o, part| {
-            if part == a {
+        part(&mut d, from, &[a, b], |o, e| {
+            if e == a {
                 in_a.contains(&o)
-            } else if part == b {
+            } else if e == b {
                 in_b.contains(&o)
             } else {
                 [Origin::Face(f), Origin::Face(h), tool(2)].contains(&o)
             }
         })
         .unwrap();
-        assert!(
-            d.derive_parts(from, &[g], |_, _| true).is_err(),
-            "g is gone"
-        );
-        assert!(d.derive_parts(from, &[h], |_, _| true).is_err(), "h is old");
+        assert!(part(&mut d, from, &[g], |_, _| true).is_err(), "g is gone");
+        assert!(part(&mut d, from, &[h], |_, _| true).is_err(), "h is old");
         let (_, c) = done(d);
         let faces = &c.faces;
         assert_eq!(
@@ -578,6 +587,145 @@ fn a_parted_face_hands_on_what_each_part_holds() {
             "{new}, {chained}"
         );
     }
+}
+
+/// An origin that neither a part nor the face itself is said to hold stays with the face: none is lost,
+/// whether the face is the body's or a new one. And a refused call records nothing.
+#[test]
+fn an_origin_no_part_holds_stays_with_the_parted_face() {
+    let (s, _) = edit_of(3);
+    let [f, g, h] = [s.faces[0], s.faces[1], s.faces[2]];
+    let tool = Origin::Operand(Operand::from_raw(1), Entity::Face(g));
+    for new in [false, true] {
+        let mut d = s.draft.clone();
+        let mut empty = || {
+            let rec = FaceRecord::new(plane(0.0), [s.shell, s.shell], Vec::new());
+            d.add_face(rec).unwrap()
+        };
+        let [piece, new_one, n] = [empty(), empty(), empty()];
+        let from = if new { n } else { f };
+        d.derive(piece, tool).unwrap();
+        d.merge_face(piece, from).unwrap();
+        // `h` comes to it through `g`, which goes to the part
+        d.merge_face(h, g).unwrap();
+        d.merge_face(g, from).unwrap();
+        // the second of `made` is refused, and the first has got nothing
+        assert!(part(&mut d, from, &[new_one, f], |_, _| true).is_err());
+        let in_new = |o: Origin, e: FaceId| o == Origin::Face(g) && e == new_one;
+        part(&mut d, from, &[new_one], in_new).unwrap();
+        let (_, c) = done(d);
+        assert_eq!(
+            c.faces.origins(new_one).unwrap().as_slice(),
+            [Origin::Face(g)],
+            "{new}"
+        );
+        assert_eq!(c.faces.kept(g), [new_one], "{new}");
+        assert_eq!(c.faces.kept(h), [from], "{new}");
+        let tools: Vec<FaceId> = c.faces.from_operand(Operand::from_raw(1), g).collect();
+        assert_eq!(tools, [from], "{new}");
+    }
+}
+
+/// A face cut in two before: one piece went into `f`, and what was left of it, under its own id, into
+/// `h`. Parting `f` hands the piece on to the part it lies in, and leaves the other with `h`.
+#[test]
+fn a_part_takes_no_face_that_went_elsewhere() {
+    let (s, _) = edit_of(3);
+    let [f, g, h] = [s.faces[0], s.faces[1], s.faces[2]];
+    let mut d = s.draft.clone();
+    let mut empty = || {
+        let rec = FaceRecord::new(plane(0.0), [s.shell, s.shell], Vec::new());
+        d.add_face(rec).unwrap()
+    };
+    let [piece, new_one] = [empty(), empty()];
+    d.derive(piece, Origin::Face(g)).unwrap();
+    d.merge_face(piece, f).unwrap();
+    d.merge_face(g, h).unwrap();
+    let in_new = |o: Origin, e: FaceId| (o == Origin::Face(g)) == (e == new_one);
+    part(&mut d, f, &[new_one], in_new).unwrap();
+    let (_, c) = done(d);
+    let mut to = c.faces.kept(g);
+    to.sort_unstable();
+    assert_eq!(to, [h, new_one]);
+    assert_eq!(c.faces.kept(f), [f]);
+    let of = c.faces.origins(new_one).unwrap();
+    assert_eq!(of.as_slice(), [Origin::Face(g)]);
+}
+
+/// Three unit squares in a row made one, and the left one cut off again. Whether the middle one came to
+/// the right one straight or through the left, it stays there, and the new left one names the left alone.
+#[test]
+fn a_part_takes_nothing_along_that_came_through_it() {
+    for chained in [false, true] {
+        let (s, _) = edit_of(3);
+        let [a, b, c] = [s.faces[0], s.faces[1], s.faces[2]];
+        let mut d = s.draft;
+        d.merge_face(b, if chained { a } else { c }).unwrap();
+        d.merge_face(a, c).unwrap();
+        let (on, back) = (Sense::Forward, Sense::Reversed);
+        let round = [
+            (s.bottom[1], on),
+            (s.bottom[2], on),
+            (s.rungs[3], on),
+            (s.top[2], back),
+            (s.top[1], back),
+            (s.rungs[1], back),
+        ];
+        let round = LoopRecord::new(round.map(|(e, sense)| use_of(&d, e, sense)).to_vec());
+        d.edit_face(c, |face| face.loops = vec![round]).unwrap();
+        d.remove_edge(s.rungs[2]).unwrap();
+        let left = square(&d, [s.bottom[0], s.rungs[1], s.top[0], s.rungs[0]]);
+        let left = FaceRecord::new(plane(0.0), [s.shell, s.shell], vec![left]);
+        let left = d.add_face(left).unwrap();
+        let in_left = |o: Origin, e: FaceId| (o == Origin::Face(a)) == (e == left);
+        part(&mut d, c, &[left], in_left).unwrap();
+        let (_, log) = d.finish(&Document::default()).unwrap();
+        let of = log.faces.origins(left).unwrap();
+        assert_eq!(of.as_slice(), [Origin::Face(a)], "{chained}");
+        let went = [a, b, c].map(|f| log.faces.kept(f));
+        assert_eq!(went, [vec![left], vec![c], vec![c]], "{chained}");
+    }
+}
+
+/// What a face took in is paid for before it is read, and a short grant records nothing. Each merge is
+/// followed once: four times as many in one chain take at most four times the work.
+#[test]
+fn what_a_parted_face_took_in_is_paid_for() {
+    let work = |n: usize| {
+        let (s, _) = edit_of(n);
+        let mut d = s.draft;
+        for pair in s.faces.windows(2) {
+            d.merge_face(pair[0], pair[1]).unwrap();
+        }
+        let (from, first) = (s.faces[n - 1], s.faces[0]);
+        let rec = FaceRecord::new(plane(0.0), [s.shell, s.shell], Vec::new());
+        let new_one = d.add_face(rec).unwrap();
+        let in_new = |o: Origin, e: FaceId| (o == Origin::Face(first)) == (e == new_one);
+        let within = |d: &mut Draft, grant: u64| {
+            let mut used = 0;
+            let paid = d.derive_parts(from, &[new_one], in_new, |units| {
+                used += units;
+                if used <= grant { Ok(()) } else { Err(units) }
+            });
+            paid.map(|told| {
+                told.unwrap();
+                used
+            })
+        };
+        let all = within(&mut d.clone(), u64::MAX).unwrap();
+        for grant in 0..all {
+            let mut short = d.clone();
+            assert!(within(&mut short, grant).is_err(), "{grant} of {all}");
+            let (_, c) = done(short);
+            assert_eq!(c.faces.kept(first), [from], "{grant} of {all}");
+            let of = c.faces.origins(new_one).unwrap();
+            assert_eq!(of.as_slice(), [Origin::Free], "{grant} of {all}");
+        }
+        assert_eq!(within(&mut d, all), Ok(all));
+        all
+    };
+    let (few, many) = (work(8), work(32));
+    assert!(many > 3 * few && many <= 4 * few, "{few} and {many}");
 }
 
 /// An operand's face goes to every new face made of it, alone or with another operand's, then to
