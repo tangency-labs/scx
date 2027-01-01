@@ -252,8 +252,8 @@ struct Side<'b> {
 /// Where a pair's sections lie, and what they read.
 struct Fit {
     setbacks: [f64; 2],
-    /// The least and the greatest the first one can be.
-    range: [f64; 2],
+    /// The least and the greatest each of them can be.
+    ranges: [[f64; 2]; 2],
     width: f64,
     /// For each side and each of its places with a weight: the place, and the section's normal.
     sections: [Vec<Section>; 2],
@@ -310,14 +310,22 @@ impl Cut {
     }
 
     /// The least and the greatest that can count. A strip whose setback may not be constant may be none; a round is one
-    /// by how it runs into its faces, and only its size is in doubt.
+    /// by how it runs into its faces, and only its size is in doubt. Where the limit lies between the least and the
+    /// greatest a setback can be, it may count and may not.
     fn can_count(self, whole: f64) -> [f64; 2] {
         let own = self.counted(whole);
-        if self.sure {
-            return [own; 2];
-        }
-        let ends = self.range.map(|back| self.counted_as(back, whole));
-        let least = if self.smooth {
+        let ends = self.range.map(|back| {
+            if self.smooth {
+                return self.counted_as(back, whole);
+            }
+            // where the strip's edge lies further on, it takes from the face what the strip gains: the full width stays
+            if back <= NARROW * (1.0 + SAME) * (whole + self.back) {
+                self.back
+            } else {
+                0.0
+            }
+        });
+        let least = if self.smooth || self.sure {
             ends.iter().copied().fold(own, f64::min)
         } else {
             0.0
@@ -331,6 +339,15 @@ impl Cut {
 struct Span {
     width: f64,
     room: Room,
+    /// Whether every setback that its readings allow gives this answer.
+    told: bool,
+}
+
+impl Span {
+    /// Whether the setback takes no more than [`NARROW`], or may not.
+    fn may_be_narrow(&self) -> bool {
+        self.room == Room::Narrow || !self.told
+    }
 }
 
 /// What has been read of a body, each thing once.
@@ -528,7 +545,7 @@ impl<'a> Work<'a, '_> {
         if read.len() > 1 {
             let close = read
                 .iter()
-                .any(|(.., spans)| spans.iter().all(|x| x.room < Room::Wide));
+                .any(|(.., spans)| spans.iter().all(|x| x.room < Room::Wide || !x.told));
             return Ok(if close {
                 StripShape::Unclear {
                     why: Unclear::Pairs,
@@ -551,6 +568,11 @@ impl<'a> Work<'a, '_> {
             if self.side_by_side(&strip, (room, shares), near, far)? {
                 return Ok(unclear(Unclear::SideBySide(near.name)));
             }
+        }
+        // A side that takes too much leaves no doubt, whatever the other one does.
+        let none = spans.iter().any(|x| x.told && x.room == Room::Wide);
+        if !none && spans.iter().any(|x| !x.told) {
+            return Ok(unclear(Unclear::Uncertain));
         }
         match room {
             Room::Narrow if !(fit.sure && self.sure) => return Ok(unclear(Unclear::Uncertain)),
@@ -1046,7 +1068,7 @@ impl<'a> Work<'a, '_> {
         };
         Ok(Some(Fit {
             setbacks: [first.back, second.back],
-            range: first.range,
+            ranges: [first.range, second.range],
             width,
             sure: first.sure && second.sure && a.whole && b.whole,
             sections: [first.sections, second.sections],
@@ -1178,8 +1200,18 @@ impl<'a> Work<'a, '_> {
         let [da, db] = fit.setbacks;
         let [on_a, on_b] = &fit.on;
         Ok([
-            self.span(a, (da, &fit.sections[0]), [on_a, on_b], strip)?,
-            self.span(b, (db, &fit.sections[1]), [on_b, on_a], strip)?,
+            self.span(
+                a,
+                (da, fit.ranges[0], &fit.sections[0]),
+                [on_a, on_b],
+                strip,
+            )?,
+            self.span(
+                b,
+                (db, fit.ranges[1], &fit.sections[1]),
+                [on_b, on_a],
+                strip,
+            )?,
         ])
     }
 
@@ -1188,7 +1220,7 @@ impl<'a> Work<'a, '_> {
     fn span(
         &mut self,
         side: &Side<'_>,
-        (setback, sections): (f64, &[Section]),
+        (setback, mut ends, sections): (f64, [f64; 2], &[Section]),
         on: [&Read; 2],
         strip: &[FaceId],
     ) -> Result<Span, BodyqError> {
@@ -1199,7 +1231,7 @@ impl<'a> Work<'a, '_> {
         // a strip that ends the face on its far side too, as across a rod, is this one
         let this = Cut {
             back: setback,
-            range: [setback; 2],
+            range: ends,
             smooth: false,
             whole: true,
             sure: true,
@@ -1226,21 +1258,26 @@ impl<'a> Work<'a, '_> {
                 (widths, others) = self.widths(side, &rims, &more.sections, setback, &mut cuts)?;
                 found = room(&widths, setback);
                 self.sure &= more.sure;
+                ends = [ends[0].min(more.range[0]), ends[1].max(more.range[1])];
             }
         }
-        // What may count or not changes nothing, or nothing can be told.
-        if others.is_some_and(|other| other.iter().any(|w| room(w, setback) != found)) {
-            self.sure = false;
-        }
+        // Neither what may count or not changes the answer, nor the least or the greatest this setback can be (the full
+        // width stays where the strip's edge moves), or nothing can be told.
+        let same = |w: &Vec<Width>| {
+            let at = [setback, ends[0], ends[1]];
+            at.iter().all(|&s| room(w, s) == found)
+        };
+        let told = same(&widths) && others.is_none_or(|other| other.iter().all(same));
         Ok(Span {
             width: median(widths).unwrap_or(0.0),
             room: found.unwrap_or(Room::Unclear),
+            told,
         })
     }
 
     /// The full width of `side` on each of `sections`, with its weight. `cuts` holds the setbacks of what lies
     /// behind its edges `rims`, as far as they are read. Then the least and the greatest it can be, where
-    /// the setback of one of these isn't known to be constant.
+    /// what one of these takes isn't settled.
     fn widths(
         &mut self,
         side: &Side<'_>,
@@ -1280,10 +1317,9 @@ impl<'a> Work<'a, '_> {
                     self.sure &= back.whole;
                     let whole = setback + d;
                     wide = Some(whole + back.counted(whole));
-                    if !back.sure {
-                        can = Some(back.can_count(whole).map(|x| whole + x));
-                        unsure = true;
-                    }
+                    let counts = back.can_count(whole).map(|x| whole + x);
+                    unsure |= wide != Some(counts[0]) || wide != Some(counts[1]);
+                    can = Some(counts);
                     break;
                 }
             }
@@ -1336,7 +1372,8 @@ impl<'a> Work<'a, '_> {
             whole &= own.whole && beyond.whole;
             sure &= fit.sure;
             most = most.max(d);
-            range = [range[0].min(fit.range[0]), range[1].max(fit.range[1])];
+            let [[low, high], _] = fit.ranges;
+            range = [range[0].min(low), range[1].max(high)];
             found = Some(found.map_or(d, |x| x.min(d)));
         }
         // two that differ are no one setback, unless one of them may be none
@@ -1401,7 +1438,7 @@ impl<'a> Work<'a, '_> {
                 && let Some(fit) = self.corner(far, behind)?
             {
                 let spans = self.spans(far, behind, &fit, strip)?;
-                if spans.iter().all(|x| x.room == Room::Narrow) {
+                if spans.iter().all(Span::may_be_narrow) {
                     return Ok(true);
                 }
             }
@@ -1413,7 +1450,7 @@ impl<'a> Work<'a, '_> {
             {
                 let spans = self.spans(it, behind, &fit, &near.faces)?;
                 let shares = [0, 1].map(|k| part(&fit, &spans, k));
-                if spans.iter().all(|x| x.room == Room::Narrow) && !narrower(own.1, shares) {
+                if spans.iter().all(Span::may_be_narrow) && !narrower(own.1, shares) {
                     return Ok(true);
                 }
             }
