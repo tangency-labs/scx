@@ -218,6 +218,8 @@ struct Read {
 /// What a pair's places say of one setback.
 struct Setback {
     back: f64,
+    /// The least and the greatest it can be.
+    range: [f64; 2],
     sections: Vec<Section>,
     /// Whether it is known to be constant.
     sure: bool,
@@ -244,6 +246,8 @@ struct Side<'b> {
 /// Where a pair's sections lie, and what they read.
 struct Fit {
     setbacks: [f64; 2],
+    /// The least and the greatest the first one can be.
+    range: [f64; 2],
     width: f64,
     /// For each side and each of its places with a weight: the place, and the section's normal.
     sections: [Vec<Section>; 2],
@@ -265,16 +269,19 @@ enum Room {
 #[derive(Clone, Copy)]
 struct Cut {
     back: f64,
+    /// The least and the greatest it can be.
+    range: [f64; 2],
     smooth: bool,
     /// Whether every place on its edges was read.
     whole: bool,
-    /// Whether its setback is known to be constant. If it isn't, it counts to the width or it doesn't.
+    /// Whether its setback is known to be constant.
     sure: bool,
 }
 
 impl Cut {
     const NONE: Self = Self {
         back: 0.0,
+        range: [0.0; 2],
         smooth: false,
         whole: true,
         sure: true,
@@ -284,12 +291,32 @@ impl Cut {
     /// [`WIDE`]. A strip does where it could be a chamfer itself: any more is a face of its own, as
     /// the side of a square bar is behind a cut edge.
     fn counted(self, whole: f64) -> f64 {
+        self.counted_as(self.back, whole)
+    }
+
+    fn counted_as(self, back: f64, whole: f64) -> f64 {
         let most = if self.smooth { WIDE } else { NARROW };
-        if self.back <= most * (1.0 + SAME) * (whole + self.back) {
-            self.back
+        if back <= most * (1.0 + SAME) * (whole + back) {
+            back
         } else {
             0.0
         }
+    }
+
+    /// The least and the greatest that can count. A strip whose setback may not be constant may be none; a round is one
+    /// by how it runs into its faces, and only its size is in doubt.
+    fn can_count(self, whole: f64) -> [f64; 2] {
+        let own = self.counted(whole);
+        if self.sure {
+            return [own; 2];
+        }
+        let ends = self.range.map(|back| self.counted_as(back, whole));
+        let least = if self.smooth {
+            ends.iter().copied().fold(own, f64::min)
+        } else {
+            0.0
+        };
+        [least, ends.iter().copied().fold(own, f64::max)]
     }
 }
 
@@ -1011,6 +1038,7 @@ impl<'a> Work<'a, '_> {
         };
         Ok(Some(Fit {
             setbacks: [first.back, second.back],
+            range: first.range,
             width,
             sure: first.sure && second.sure && a.whole && b.whole,
             sections: [first.sections, second.sections],
@@ -1086,6 +1114,7 @@ impl<'a> Work<'a, '_> {
         sure = sure && high - low <= same(low);
         Ok(median(all).map(|back| Setback {
             back,
+            range: [low.max(0.0), high],
             sections,
             sure,
         }))
@@ -1158,13 +1187,13 @@ impl<'a> Work<'a, '_> {
         // a strip that ends the face on its far side too, as across a rod, is this one
         let this = Cut {
             back: setback,
+            range: [setback; 2],
             smooth: false,
             whole: true,
             sure: true,
         };
         let mut cuts: BTreeMap<FaceId, Cut> = strip.iter().map(|&f| (f, this)).collect();
-        let (mut widths, mut least_widths) =
-            self.widths(side, &rims, sections, setback, &mut cuts)?;
+        let (mut widths, mut others) = self.widths(side, &rims, sections, setback, &mut cuts)?;
         let mut found = room(&widths, setback);
         if found.is_none() {
             let least = DENSE.div_ceil(side.rails.len().max(1));
@@ -1182,14 +1211,13 @@ impl<'a> Work<'a, '_> {
                 }
             }
             if whole && let Some(more) = self.setback(&places, on[0], on[1])? {
-                (widths, least_widths) =
-                    self.widths(side, &rims, &more.sections, setback, &mut cuts)?;
+                (widths, others) = self.widths(side, &rims, &more.sections, setback, &mut cuts)?;
                 found = room(&widths, setback);
                 self.sure &= more.sure;
             }
         }
-        // What may not count changes nothing, or nothing can be told.
-        if least_widths.is_some_and(|least| room(&least, setback) != found) {
+        // What may count or not changes nothing, or nothing can be told.
+        if others.is_some_and(|other| other.iter().any(|w| room(w, setback) != found)) {
             self.sure = false;
         }
         Ok(Span {
@@ -1199,8 +1227,8 @@ impl<'a> Work<'a, '_> {
     }
 
     /// The full width of `side` on each of `sections`, with its weight. `cuts` holds the setbacks of what lies
-    /// behind its edges `rims`, as far as they are read. Then the same without the strips and rounds whose setback may
-    /// not be constant, if there are any.
+    /// behind its edges `rims`, as far as they are read. Then the least and the greatest it can be, where
+    /// the setback of one of these isn't known to be constant.
     fn widths(
         &mut self,
         side: &Side<'_>,
@@ -1208,9 +1236,9 @@ impl<'a> Work<'a, '_> {
         sections: &[Section],
         setback: f64,
         cuts: &mut BTreeMap<FaceId, Cut>,
-    ) -> Result<(Vec<Width>, Option<Vec<Width>>), BodyqError> {
+    ) -> Result<(Vec<Width>, Option<[Vec<Width>; 2]>), BodyqError> {
         let mut widths = Vec::new();
-        let mut least = Vec::new();
+        let mut others = [Vec::new(), Vec::new()];
         let mut unsure = false;
         for &(place, along) in sections {
             self.pay(count(rims))?;
@@ -1222,7 +1250,7 @@ impl<'a> Work<'a, '_> {
                 .collect();
             found.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.2.cmp(&q.2)));
             let mut wide = None;
-            let mut less = None;
+            let mut can = None;
             for (d, q, behind) in found {
                 let mid = place.at + (q - place.at) * 0.5;
                 let Some((on, _)) = self.foot(&side.read.surface, None, mid)? else {
@@ -1241,7 +1269,7 @@ impl<'a> Work<'a, '_> {
                     let whole = setback + d;
                     wide = Some(whole + back.counted(whole));
                     if !back.sure {
-                        less = Some(whole);
+                        can = Some(back.can_count(whole).map(|x| whole + x));
                         unsure = true;
                     }
                     break;
@@ -1256,9 +1284,11 @@ impl<'a> Work<'a, '_> {
                 setback + all().map(|(_, q)| q.distance(place.at)).fold(0.0, f64::max)
             };
             widths.push((wide, place.weight));
-            least.push((less.unwrap_or(wide), place.weight));
+            for (all, other) in others.iter_mut().zip(can.unwrap_or([wide; 2])) {
+                all.push((other, place.weight));
+            }
         }
-        Ok((widths, unsure.then_some(least)))
+        Ok((widths, unsure.then_some(others)))
     }
 
     /// How far `behind`, a strip or a round on an edge of `side`, has cut it back from its virtual edge with
@@ -1282,6 +1312,7 @@ impl<'a> Work<'a, '_> {
         };
         let mut found: Option<f64> = None;
         let (mut whole, mut sure, mut most) = (true, true, 0.0_f64);
+        let mut range = [f64::INFINITY, 0.0];
         for (i, beyond) in beside.iter().enumerate() {
             let Some(own) = beside.get(own).filter(|_| i != own) else {
                 continue;
@@ -1293,6 +1324,7 @@ impl<'a> Work<'a, '_> {
             whole &= own.whole && beyond.whole;
             sure &= fit.sure;
             most = most.max(d);
+            range = [range[0].min(fit.range[0]), range[1].max(fit.range[1])];
             found = Some(found.map_or(d, |x| x.min(d)));
         }
         // two that differ are no one setback, unless one of them may be none
@@ -1303,6 +1335,7 @@ impl<'a> Work<'a, '_> {
         let smooth = self.smooth(own, behind)?;
         Ok(Cut {
             back,
+            range,
             smooth,
             whole,
             sure,
