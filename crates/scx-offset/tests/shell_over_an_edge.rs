@@ -209,9 +209,9 @@ fn a_way_over_a_corner_goes_round_it() {
         let turn = fmath::atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]);
         0.5 * turn.abs() * (u[0] * u[0] + u[1] * u[1])
     };
-    let (r, w) = (4.0, 1.0);
+    let (r, w) = (4.0, 1.5);
     // the axis, as far outside both walls of the block's corner, and outside both of the pocket's
-    for (outer, off) in [(true, 0.5), (false, 1.5)] {
+    for (outer, off) in [(true, 1.2), (false, 1.5)] {
         let (body, at, h) = if outer {
             (
                 boxed([0.0; 3], [50.0, 36.0, 18.0]),
@@ -236,7 +236,7 @@ fn a_way_over_a_corner_goes_round_it() {
         } else {
             ([off, -far], off + w)
         };
-        let (a, t) = ([l[0] * 0.75, l[1] * 0.75], [l[0] + w, l[1]]);
+        let (a, t) = ([l[0] * 0.625, l[1] * 0.625], [l[0] + w, l[1]]);
         // half of it, by the diagonal
         let shoelace: f64 = [[0.0, 0.0], a, l, t, [k, k]]
             .windows(2)
@@ -252,16 +252,12 @@ fn a_way_over_a_corner_goes_round_it() {
         let between = 2.0 * half * (18.0 - 8.0 - 2.0 * w);
         // what the post covers of the block's section
         let corner = [off, off];
-        let covered = if outer {
-            2.0 * (sector([0.0; 2], l, [1.0, 1.0].map(|d| d * r / 2.0_f64.sqrt()))
-                - 0.5 * (l[0] * corner[1] - l[1] * corner[0]).abs())
-        } else {
-            2.0 * (sector([0.0; 2], l, [1.0, 1.0].map(|d| d * r / 2.0_f64.sqrt()))
-                - 0.5 * (l[0] * corner[1] - l[1] * corner[0]).abs())
-        };
+        let covered = 2.0
+            * (sector([0.0; 2], l, [1.0, 1.0].map(|d| d * r / 2.0_f64.sqrt()))
+                - 0.5 * (l[0] * corner[1] - l[1] * corner[0]).abs());
         let solid = vol(&body) + PI * r * r * h - covered * 10.0;
         let own = PI * (r - w) * (r - w) * (h - 2.0 * w);
-        let block = 48.0 * 35.0 * 16.0 - if outer { 0.0 } else { 22.0 * 15.0 * 14.0 };
+        let block = 47.0 * 34.5 * 15.0 - if outer { 0.0 } else { 23.0 * 16.0 * 14.0 };
         for proofs in MODES {
             let what = format!("outer {outer}, {proofs:?}");
             let made = shelled(&b, w, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
