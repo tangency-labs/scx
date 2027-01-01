@@ -90,7 +90,7 @@ pub use first_uses::FirstUses;
 pub use id::{EdgeId, Entity, EntityKind, FaceId, IdMap, RegionId, ShellId, VertexId};
 pub use line_piece::LinePiece;
 pub use locus::{Located, Locus};
-pub use meeting::{EdgeMeeting, MeetingOff};
+pub use meeting::{EdgeMeeting, EdgeSide, EdgeTurn, MeetingOff};
 pub use part::{Contact, PartError, RegionContact, compound};
 pub use pcurve::Start;
 pub use pcurve::{

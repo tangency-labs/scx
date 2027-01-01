@@ -26,7 +26,7 @@ use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 
 use crate::id::{EdgeId, FaceId, ShellId};
-use crate::meeting::Meetings;
+use crate::meeting::{Meetings, Sides};
 use crate::proof::ContractProof;
 use crate::record::{FaceRecord, FaceSide};
 use crate::table::Id;
@@ -51,6 +51,8 @@ pub(crate) struct BodyCells {
     proof: OnceLock<ContractProof>,
     /// The curves its edges' faces meet in ([`Brep::edge_meeting`](crate::Brep::edge_meeting)).
     meetings: Meetings,
+    /// The sides its edges' wedges keep ([`Brep::edge_side`](crate::Brep::edge_side)).
+    sides: Sides,
     /// Where the uses of a face of many are, by the face's slot: filled for a face whose edges ask
     /// for them. Here and not with the face's record, which a caller may copy, write and put into
     /// another body: a finished body's loops stay as they are.
@@ -108,6 +110,7 @@ impl fmt::Debug for BodyCells {
             .field("seed", &self.seed.lock().is_ok_and(|s| s.is_some()))
             .field("proof", &self.proof.get().is_some())
             .field("meetings", &self.meetings.lock().map_or(0, |m| m.len()))
+            .field("sides", &self.sides.lock().map_or(0, |s| s.len()))
             .field("uses", &self.uses.get().is_some())
             .field("rims", &self.rims.read().map_or(0, |r| r.len()))
             .finish()
@@ -159,6 +162,11 @@ impl BodyCells {
     /// The edges' meetings.
     pub(crate) const fn meetings(&self) -> &Meetings {
         &self.meetings
+    }
+
+    /// The sides its edges' wedges keep.
+    pub(crate) const fn sides(&self) -> &Sides {
+        &self.sides
     }
 
     /// Where the uses of the face `id` of `t` are, built on first read.

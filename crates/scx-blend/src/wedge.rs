@@ -22,7 +22,7 @@ use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use scx_brep::record::UseGeom;
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{Brep, EdgeId, EdgeSide, EdgeTurn, FaceId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -989,6 +989,9 @@ const LEAST_PIECE: f64 = 1.0 / 67_108_864.0;
 /// ([`Sides::closing`]), never by how short it is. Whether an end was: where none is, the faces
 /// are proved to cross at every point of the edge.
 ///
+/// perf: kept on `body` for the next that asks ([`Brep::edge_side`]), who is charged the same: a contact
+/// looked for station by station asks it of its edge again for every one.
+///
 /// # Errors
 ///
 /// [`TraceError::LeavesWedge`], `turns` where two pieces are proved of opposite signs, not
@@ -1000,13 +1003,31 @@ pub(crate) fn keeps_side(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
+    if let Some(kept) = body.edge_side(e) {
+        stop.check()?;
+        budget.charge(kept.work)?;
+        return kept.closes.map_err(|EdgeTurn { over, turns }| {
+            let t = over;
+            TraceError::LeavesWedge { edge: e, t, turns }
+        });
+    }
+    let before = budget.used();
     let sides = Sides::of(body, e)?;
     let (curve, _) = curve_of(body, e)?;
     let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
     // in the order of `Sides::t`: the edge's interval runs from its start to its end
     let ends = [edge.start().point(), edge.end().point()];
     let zone = body.resolution().zone().mm();
-    sides.keep_side(e, curve, (ends, zone), budget, stop)
+    let found = sides.keep_side(e, curve, (ends, zone), budget, stop);
+    let closes = match found {
+        Ok(closes) => Ok(closes),
+        Err(TraceError::LeavesWedge { t, turns, .. }) => Err(EdgeTurn { over: t, turns }),
+        // cut short: nothing is known
+        Err(_) => return found,
+    };
+    let work = budget.used() - before;
+    body.keep_edge_side(e, EdgeSide { closes, work });
+    found
 }
 
 /// Whether the two faces of the edges `[a, b]`, which a seam parts at the vertex `a` ends and `b`
@@ -2098,6 +2119,38 @@ mod tests {
                 .any(|g| matches!(g, Err(TraceError::LeavesWedge { turns: true, .. }))),
             "{got:?}"
         );
+    }
+
+    /// An edge's side is kept on the body: asked again it is the same answer for the same work, a turn as
+    /// well as a side kept; a question cut short keeps nothing (#2080).
+    #[test]
+    fn a_side_asked_again_is_the_same_for_the_same_work() {
+        let (b, turned) = mitred_tubes(Document::default());
+        let other = b.edges().map(scx_brep::Edge::id).find(|&e| {
+            let got = keeps_side(&b, e, &mut Budget::unlimited(), &Stop::new());
+            e != turned && got.is_ok()
+        });
+        for e in [turned, other.unwrap()] {
+            // (one body keeps nothing of another made alike)
+            let (b, _) = mitred_tubes(Document::default());
+            let stopped = Stop::new();
+            stopped.set();
+            let cut = keeps_side(&b, e, &mut Budget::unlimited(), &stopped);
+            assert_eq!(cut, Err(TraceError::Stopped));
+            let cut = keeps_side(&b, e, &mut Budget::new(0), &Stop::new());
+            assert!(matches!(cut, Err(TraceError::Exhausted(_))), "{cut:?}");
+            assert!(b.edge_side(e).is_none());
+            let (mut first, mut again) = (Budget::unlimited(), Budget::unlimited());
+            let got = keeps_side(&b, e, &mut first, &Stop::new());
+            assert!(b.edge_side(e).is_some());
+            assert_eq!(keeps_side(&b, e, &mut again, &Stop::new()), got);
+            assert!(first.used() > 0);
+            assert_eq!(first.used(), again.used());
+            let short = keeps_side(&b, e, &mut Budget::new(first.used() - 1), &Stop::new());
+            assert!(matches!(short, Err(TraceError::Exhausted(_))), "{short:?}");
+            let cut = keeps_side(&b, e, &mut Budget::unlimited(), &stopped);
+            assert_eq!(cut, Err(TraceError::Stopped));
+        }
     }
 
     /// Row `PF6216` (t2 1222aU): the zone is the body's own. The mitre cut 3e-6 mm past its closing
