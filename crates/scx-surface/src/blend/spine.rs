@@ -296,6 +296,17 @@ impl Spine {
         self.before.is_empty() && self.after.is_empty()
     }
 
+    /// The knots and control points the spine is stored with, and one for each piece of it: what a
+    /// copy or a walk over all its breaks reads.
+    pub(super) fn numbers(&self) -> usize {
+        let own = |c: &Curve| match c {
+            Curve::Nurbs(n) => 1 + n.knots().len() + n.points().len(),
+            _ => 1,
+        };
+        let joined = self.before.iter().chain(&self.after);
+        own(&self.own) + joined.map(|p| own(&p.curve)).sum::<usize>()
+    }
+
     /// The own curve where the spine is it alone, broken or not ([`Spine::broken_at`]): for the
     /// readers of a curve's own form (a line's, a circle's, a NURBS curve's points), which a spine
     /// joined to another curve has not.

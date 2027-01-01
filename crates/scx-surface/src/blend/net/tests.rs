@@ -1784,7 +1784,7 @@ fn a_line_crossed_and_crossed_back_cuts_each_region_to_its_own_side() {
     let at = super::JointsAt::of(run(0.0, 1.0), &[down, up])
         .unwrap()
         .unwrap();
-    let regions = at.regions(&b, run(0.0, 1.0)).unwrap();
+    let regions = at.regions(&b, run(0.0, 1.0), None).unwrap();
     let domains: Vec<[f64; 2]> = regions
         .iter()
         .map(|(r, _)| {
@@ -1796,6 +1796,56 @@ fn a_line_crossed_and_crossed_back_cuts_each_region_to_its_own_side() {
         })
         .collect();
     assert_eq!(domains, [[0.5, 1.0], [0.0, 0.5], [0.5, 1.0]]);
+
+    // of a line crossed `n` times each region is cut for the crossing beside it alone, two at most,
+    // so the work grows with their number; it is paid before the first
+    let used = [7_u32, 31].map(|n| {
+        let at = |i: u32| f64::from(i) / f64::from(n + 1);
+        let joints: Vec<NetJoint> = (1..=n)
+            .map(|k| {
+                let ts = i(at(k) - 1e-3, at(k) + 1e-3);
+                NetJoint::new(at(k), line, k % 2 == 0, ts, [i(0.0, 1.0); 4]).unwrap()
+            })
+            .collect();
+        let at = super::JointsAt::of(run(0.0, 1.0), &joints)
+            .unwrap()
+            .unwrap();
+        let (go, mut budget) = (Stop::new(), Budget::unlimited());
+        let mut spend = super::Spend::reading(&mut budget, &go);
+        let regions = at.regions(&b, run(0.0, 1.0), Some(&mut spend)).unwrap();
+        assert_eq!(regions.len(), joints.len() + 1);
+        for (k, (r, _)) in regions.iter().enumerate() {
+            let Surface::Nurbs(n) = r.supports()[0].surface() else {
+                panic!("{r:?}");
+            };
+            let low = n.knot_vector(ParamAxis::U).domain().min();
+            assert_eq!(low, if k % 2 == 0 { 0.5 } else { 0.0 }, "{k}");
+        }
+        let none = &mut Budget::new(0);
+        let ended = at.regions(
+            &b,
+            run(0.0, 1.0),
+            Some(&mut super::Spend::reading(none, &go)),
+        );
+        assert!(matches!(ended, Err(NetError::Exhausted(_))));
+        budget.used()
+    });
+    assert_eq!(used, [7 + 1 + 2 * 7, 31 + 1 + 2 * 31]);
+}
+
+/// The net of a ball of radius 0.1 on [`bent_wall`] and a plane over 0.2 to 0.8, its foot crossing
+/// the wall's line at 1/2, and that joint.
+fn crossed(b: &Blend, tol: f64) -> (BlendNet, NetJoint) {
+    let line = KnotLine {
+        support: 0,
+        axis: ParamAxis::U,
+        knot: 0.5,
+    };
+    let seed = [Point2::new(0.5, 1.1 / 3.0), Point2::new(0.5, -0.1)];
+    let j = b.rail_joint(line, 0.5, seed, 1.0).unwrap().net;
+    let (along, budget) = (run(0.2, 0.8), &mut Budget::unlimited());
+    let n = b.to_nurbs_across(along, &[j], &[], tol, NetFit::Exact, budget, &Stop::new());
+    (n.unwrap(), j)
 }
 
 /// Truth row (`PF790`): across a knot line of a support where only its second derivatives
@@ -1832,25 +1882,7 @@ fn a_bound_holds_on_both_sides_of_a_supports_knot_line() {
             section,
         )
         .unwrap();
-        let line = KnotLine {
-            support: 0,
-            axis: ParamAxis::U,
-            knot: 0.5,
-        };
-        let seed = [Point2::new(0.5, (R + 1.0) / 3.0), Point2::new(0.5, -R)];
-        let j = b.rail_joint(line, 0.5, seed, 1.0).unwrap();
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let n = b
-            .to_nurbs_across(
-                run(0.2, 0.8),
-                &[j.net],
-                &[],
-                tol,
-                NetFit::Exact,
-                &mut budget,
-                &stop,
-            )
-            .unwrap();
+        let (n, j) = crossed(&b, tol);
         let mut memo = super::SectionMemo::new();
         let mut sides = [0; 2];
         for s in n.spans() {
@@ -2817,10 +2849,26 @@ fn a_stored_net_reads_back_the_same() {
 /// least. One unit short of what it takes it is no net, nor is it one once the stop is set.
 #[test]
 fn a_stored_net_is_proved_again_within_the_budget() {
+    use crate::blend::seen;
     let b = square(1.0, Section::Circle, bent(1.0));
     let exact = net(&b, run(1.2, 1.8), 1e-7);
     let round = net(&rim(), run(0.0, 1.2), 1e-6);
-    for n in [&exact, &exact.coarsened(5e-8), &round] {
+    let wall = Arc::new(Surface::Nurbs(Arc::new(bent_wall())));
+    let (y, x) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    let floor = Plane::new(Frame::new(Point3::ORIGIN, y, x).unwrap());
+    let over_a_line = Blend::new(
+        [
+            Support::new(wall, Side::Front, edge_rail()),
+            Support::new(Arc::new(Surface::Plane(floor)), Side::Front, edge_rail()),
+        ],
+        Curve::Line(Line::new(Point3::new(0.0, 0.1, 0.1), x).unwrap()),
+        Size::Constant(mm(0.1)),
+        Section::Circle,
+    )
+    .unwrap();
+    let crossed = crossed(&over_a_line, 1e-7).0;
+    assert_eq!(crossed.joints().len(), 1);
+    for n in [&exact, &exact.coarsened(5e-8), &round, &crossed] {
         let read = |limit: u64, stop: &Stop| {
             let mut budget = Budget::new(limit);
             let back = BlendNet::from_parts_within(parts(n), &mut budget, stop);
@@ -2832,8 +2880,17 @@ fn a_stored_net_is_proved_again_within_the_budget() {
         assert_eq!(back.unwrap(), stored(n).unwrap());
         assert!(used >= u64::try_from(n.spans().len()).unwrap(), "{used}");
         assert!(read(used, &go).0.is_ok());
-        assert!(matches!(read(used - 1, &go).0, Err(NetError::Exhausted(_))));
+        for limit in [0, used / 3, used / 2, used - 1] {
+            assert!(matches!(read(limit, &go).0, Err(NetError::Exhausted(_))));
+        }
         assert!(matches!(read(u64::MAX, &set).0, Err(NetError::Stopped)));
+        // a stop set at any asking, or in the work after the last one
+        let (_, asked) = seen::within(None, || read(u64::MAX, &go));
+        for at in (1..asked).step_by(asked / 8 + 1).chain([asked]) {
+            let stop = Arc::new(Stop::new());
+            let (made, _) = seen::within(Some((at, stop.clone())), || read(u64::MAX, &stop));
+            assert!(matches!(made.0, Err(NetError::Stopped)), "{at} of {asked}");
+        }
     }
 }
 
@@ -4305,6 +4362,48 @@ fn a_revolved_round_a_hair_past_a_quarter_has_no_short_span() {
     assert_eq!(far.unwrap().unwrap().spans().len(), 2);
 }
 
+/// A revolution net read back pays its spans for each writer tried, and a run of more quarter
+/// turns than it claims spans for is told before its arcs are built: a billion here.
+#[test]
+fn a_revolution_net_read_back_pays_its_arcs_first() {
+    use core::f64::consts::FRAC_PI_2;
+    let b = post_rim();
+    let n = net(&b, run(0.0, 3.0), 1e-9);
+    let past = b.revolved_by(run(0.0, FRAC_PI_2 + 3e-8), 1e-9, Writer::SpanPastQuarter);
+    let old = past.unwrap().unwrap();
+    for (n, want) in [(&n, 2), (&old, 4)] {
+        let read = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let back = BlendNet::from_parts_within(parts(n), &mut budget, &Stop::new());
+            (back, budget.used())
+        };
+        let (back, used) = read(u64::MAX);
+        assert_eq!(back.unwrap(), stored(n).unwrap());
+        assert_eq!(used, want);
+        assert!(read(used).0.is_ok());
+        for limit in 0..used {
+            assert!(matches!(read(limit).0, Err(NetError::Exhausted(_))));
+        }
+    }
+    let wide = |claims: Vec<SpanClaim>| NetParts {
+        revolved: Some(run(0.0, 1.5e9)),
+        claims,
+        ..parts(&n)
+    };
+    for claims in [Vec::new(), parts(&n).claims] {
+        let (mut budget, go) = (Budget::new(0), Stop::new());
+        for back in [
+            BlendNet::from_parts(wide(claims.clone())),
+            BlendNet::from_parts_within(wide(claims.clone()), &mut budget, &go),
+        ] {
+            assert!(
+                matches!(back, Err(NetError::Parts(PartsCause::ProofCount))),
+                "{back:?}"
+            );
+        }
+    }
+}
+
 /// The revolution net is the class's alone: a round along a line or a bent spine between two
 /// planes has none, and a bore's rim (a ring torus) has one within its rounding of the torus.
 #[test]
@@ -4569,6 +4668,44 @@ fn a_walled_round_is_its_closed_form_within_its_bound() {
             );
         }
     }
+}
+
+/// A walled net read back pays for its spine before it is copied and cut, and finds each span's
+/// piece by halving: what it asks and reads grows with the spine's pieces, not with their square.
+/// The spine is `n` straight cubic pieces, three knots at each joint.
+#[test]
+fn a_walled_net_read_back_walks_in_step_with_its_spine() {
+    use crate::blend::seen;
+    let work = [16_u32, 64].map(|n| {
+        let pts: Vec<(f64, f64)> = (0..=3 * n).map(|i| (f64::from(i), 0.0)).collect();
+        let joints = (0..=n).flat_map(|i| [f64::from(i); 3]);
+        let knots = [0.0].into_iter().chain(joints).chain([f64::from(n)]);
+        let b = pushed(&pts, knots.collect(), Vec3::new(0.0, 0.0, 0.0));
+        let made = net(&b, run(0.0, f64::from(n)), 1e-3);
+        assert!(made.walled_foot().is_some());
+        let read = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let back = BlendNet::from_parts_within(parts(&made), &mut budget, stop);
+            (back, budget.used())
+        };
+        let go = Stop::new();
+        let ((back, used), seen_all) = seen::within(None, || read(u64::MAX, &go));
+        assert_eq!(back.unwrap().spans(), made.spans());
+        assert!(read(used, &go).0.is_ok());
+        for limit in [0, u64::from(n), used / 2, used - 1] {
+            assert!(matches!(read(limit, &go).0, Err(NetError::Exhausted(_))));
+        }
+        // on no grant nothing is read but the first asking
+        let ((back, _), first) = seen::within(None, || read(0, &go));
+        assert!(back.is_err() && first == 1, "{first}");
+        // a stop in the last span's work, after the last asking, is told too
+        let stop = Arc::new(Stop::new());
+        let ((back, _), _) = seen::within(Some((seen_all, stop.clone())), || read(u64::MAX, &stop));
+        assert!(matches!(back, Err(NetError::Stopped)));
+        (used, seen_all)
+    });
+    let [(few, little), (many, much)] = work;
+    assert!(many < 5 * few && much < 8 * little, "{work:?}");
 }
 
 /// The pin's `a_closed_form_round_is_proved_again_by_its_own_certificate`: the walled net

@@ -91,6 +91,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use core::fmt;
+use std::collections::BTreeSet;
 
 use scx_algo::krawczyk::{Invert, radii_in, scaled_contraction, solve4};
 use scx_curve::INNER_POLE_ZONE;
@@ -4904,7 +4905,7 @@ impl Blend {
         {
             return Err(NetError::ContactNeedsExact { fit, order });
         }
-        let regions = at.regions(self, along)?;
+        let regions = at.regions(self, along, None)?;
         let mut memo = SectionMemo::new();
         let mut layout = self.layout();
         if layout == Layout::Arc
@@ -4916,7 +4917,7 @@ impl Blend {
         }
         // a sampled net proves nothing across a joint: its spans owe no spread
         let owed = match how {
-            How::Certified => joints_owed(self, layout, at.all(), along)?,
+            How::Certified => joints_owed(self, layout, at.all(), along, None)?,
             How::Sampled | How::Deferred => Vec::new(),
         };
         let mut held = Vec::new();
@@ -5099,17 +5100,41 @@ impl JointsAt {
             .collect()
     }
 
-    /// The joints bounding region `k`: the one below it, then the one above.
-    fn beside(&self, k: usize) -> impl Iterator<Item = &NetJoint> {
-        let below = k
-            .checked_sub(1)
-            .map_or(self.start.as_ref(), |i| self.inside.get(i));
-        let above = if k == self.inside.len() {
-            self.end.as_ref()
-        } else {
-            self.inside.get(k)
-        };
-        below.into_iter().chain(above)
+    /// The places in [`Self::all`] of the joints bounding region `k`: the one below it and the
+    /// one above, where there are.
+    fn beside(&self, k: usize) -> core::ops::Range<usize> {
+        let above = usize::from(self.start.is_some()) + k;
+        let has = k < self.inside.len() || self.end.is_some();
+        above.saturating_sub(1)..above + usize::from(has)
+    }
+
+    /// For each joint inside the run, the one before it and the one after it on its own line.
+    fn on_their_lines(&self) -> Vec<[Option<usize>; 2]> {
+        let line = |i: usize| self.inside.get(i).map(|j| j.line);
+        let mut order: Vec<usize> = (0..self.inside.len()).collect();
+        order.sort_by(|&a, &b| {
+            let key = |i| line(i).map(|l| (l.support, l.axis == ParamAxis::V, l.knot + 0.0));
+            match (key(a), key(b)) {
+                (Some((s, v, x)), Some((t, w, y))) => {
+                    (s, v).cmp(&(t, w)).then(x.total_cmp(&y)).then(a.cmp(&b))
+                }
+                _ => a.cmp(&b),
+            }
+        });
+        let mut out = vec![[None; 2]; self.inside.len()];
+        for w in order.windows(2) {
+            let &[a, b] = w else { continue };
+            if line(a) != line(b) {
+                continue;
+            }
+            if let Some(slot) = out.get_mut(a) {
+                slot[1] = Some(b);
+            }
+            if let Some(slot) = out.get_mut(b) {
+                slot[0] = Some(a);
+            }
+        }
+        out
     }
 
     /// The run `along` cut at the joints inside it, each region with `blend` cut to the side
@@ -5120,46 +5145,59 @@ impl JointsAt {
     /// it (the side it crossed from). A rail may cross one line twice, down and back up (a
     /// foot that dips into a cluster of knots and out again, row PF2589): a farther joint on
     /// the same line names the side beyond the nearer one, not the region's.
-    fn regions(&self, blend: &Blend, along: Extent1d) -> Result<Vec<(Blend, Extent1d)>, NetError> {
-        let ends: Vec<f64> = core::iter::once(along.min())
-            .chain(self.inside.iter().map(|j| j.t))
-            .chain(core::iter::once(along.max()))
-            .collect();
-        ends.windows(2)
+    ///
+    /// The joints cut for are kept from one region to the next, so a region costs its own cuts:
+    /// each is a walk of one ([`Spend::walk`]) from `spend`.
+    fn regions(
+        &self,
+        blend: &Blend,
+        along: Extent1d,
+        mut spend: Option<&mut Spend<'_>>,
+    ) -> Result<Vec<(Blend, Extent1d)>, NetError> {
+        let lines = self.on_their_lines();
+        // the run's ends are cut for while no joint inside stands between them and the region
+        let first =
+            (self.start.as_ref()).and_then(|e| self.inside.iter().position(|j| j.line == e.line));
+        let last =
+            (self.end.as_ref()).and_then(|e| self.inside.iter().rposition(|j| j.line == e.line));
+        // the inside joints nearest the region on their lines: those no other stands before
+        let mut near: BTreeSet<usize> = lines
+            .iter()
             .enumerate()
-            .map(|(k, w)| {
-                // the joints in the order they are cut (the run's ends first, then the
-                // inside ones as they lie), each with whether the region lies above it
-                let order = self
-                    .start
-                    .iter()
-                    .map(|j| (j, true))
-                    .chain(self.end.iter().map(|j| (j, false)))
-                    .chain(self.inside.iter().enumerate().map(|(i, j)| (j, i < k)));
-                // the nearest joint on a line: past it toward the region, none on that line
-                let between = |j: &NetJoint, above: bool| {
-                    self.inside.iter().enumerate().any(|(i, o)| {
-                        o.line == j.line
-                            && if above {
-                                i < k && o.t > j.t
-                            } else {
-                                i >= k && o.t < j.t
-                            }
-                    })
-                };
-                let b = order.filter(|&(j, above)| !between(j, above)).try_fold(
-                    blend.clone(),
-                    |b, (j, above)| {
-                        let low = if above { !j.low_below } else { j.low_below };
-                        side(&b, j, low).ok_or(NetError::Joint { t: j.t })
-                    },
-                )?;
-                match w {
-                    [lo, hi] => Ok((b, Extent1d::new(*lo, *hi).ok_or(NetError::Refused)?)),
-                    _ => Err(NetError::Refused),
+            .filter_map(|(i, l)| l[0].is_none().then_some(i))
+            .collect();
+        let mut out = Vec::with_capacity(self.inside.len() + 1);
+        let mut lo = along.min();
+        for k in 0..=self.inside.len() {
+            if let Some(crossed) = k.checked_sub(1)
+                && let Some(&[before, after]) = lines.get(crossed)
+            {
+                // the joint just crossed hides the one before it on its line, and shows the next
+                if let Some(before) = before {
+                    near.remove(&before);
                 }
-            })
-            .collect()
+                near.extend(after);
+            }
+            // in the order they are cut (the run's ends first, then the inside ones as they
+            // lie), each with whether the region lies above it
+            let start = self.start.iter().filter(|_| first.is_none_or(|i| k <= i));
+            let end = self.end.iter().filter(|_| last.is_none_or(|i| k > i));
+            let inside = near
+                .iter()
+                .filter_map(|&i| self.inside.get(i).map(|j| (j, i < k)));
+            let order = start.map(|j| (j, true)).chain(end.map(|j| (j, false)));
+            walk(&mut spend, 1)?;
+            let mut b = blend.clone();
+            for (j, above) in order.chain(inside) {
+                walk(&mut spend, 1)?;
+                let low = if above { !j.low_below } else { j.low_below };
+                b = side(&b, j, low).ok_or(NetError::Joint { t: j.t })?;
+            }
+            let hi = self.inside.get(k).map_or_else(|| along.max(), |j| j.t);
+            out.push((b, Extent1d::new(lo, hi).ok_or(NetError::Refused)?));
+            lo = hi;
+        }
+        Ok(out)
     }
 }
 
@@ -5170,10 +5208,12 @@ fn joints_owed(
     layout: Layout,
     joints: Vec<NetJoint>,
     along: Extent1d,
+    mut spend: Option<&mut Spend<'_>>,
 ) -> Result<Vec<(NetJoint, f64)>, NetError> {
     joints
         .into_iter()
         .map(|j| {
+            walk(&mut spend, 1)?;
             crossing_owed(blend, layout, &j, along)
                 .map(|o| (j, o))
                 .ok_or(NetError::Joint { t: j.t })
@@ -5182,15 +5222,16 @@ fn joints_owed(
 }
 
 /// The certified `bound` of the span over `t` with what it owes the joints `beside` its
-/// region, rounded up.
-fn with_owed<'a>(
+/// region ([`JointsAt::beside`]), rounded up; `owed` is of every joint, in order.
+fn with_owed(
     bound: f64,
     [lo, hi]: [f64; 2],
-    beside: impl Iterator<Item = &'a NetJoint>,
+    beside: core::ops::Range<usize>,
     owed: &[(NetJoint, f64)],
 ) -> f64 {
-    beside
-        .filter_map(|b| owed.iter().find(|(j, _)| j.t == b.t))
+    owed.get(beside)
+        .unwrap_or_default()
+        .iter()
         .filter(|(j, _)| lo <= j.ts.hi && hi >= j.ts.lo)
         .fold(bound, |b, (_, o)| (Ivl::from(b) + Ivl::from(*o)).hi)
 }
@@ -5785,6 +5826,7 @@ fn decide(
         budget,
         stop,
         out: out_of_budget,
+        walks: false,
     };
     collapse_pole_spans(&tight, done, &ends, held, &mut spend, memo)
 }
@@ -5875,6 +5917,8 @@ struct Spend<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
     out: bool,
+    /// Whether the walks between the certificates are charged too ([`Self::walk`]).
+    walks: bool,
 }
 
 impl<'a> Spend<'a> {
@@ -5883,6 +5927,15 @@ impl<'a> Spend<'a> {
             budget,
             stop,
             out: false,
+            walks: false,
+        }
+    }
+
+    /// The same for a net read back, whose sizes are its record's: its walks are charged as well.
+    const fn reading(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self {
+            walks: true,
+            ..Self::new(budget, stop)
         }
     }
 
@@ -5896,9 +5949,32 @@ impl<'a> Spend<'a> {
 
     /// Asks the stop flag, then charges one certificate: for a proof that has no unproven form.
     fn pay(&mut self) -> Result<(), NetError> {
+        #[cfg(test)]
+        if self.walks {
+            super::walk::seen::one();
+        }
         self.stop.check()?;
         self.budget.charge(1).map_err(NetError::Exhausted)
     }
+
+    /// Asks the stop flag before a walk over `n` of a net's numbers, and charges them to a net read
+    /// back. The budget of a build or an edit counts certificates alone.
+    fn walk(&mut self, n: usize) -> Result<(), NetError> {
+        #[cfg(test)]
+        if self.walks {
+            super::walk::seen::one();
+        }
+        self.stop.check()?;
+        if self.walks {
+            self.budget.charge(n as u64).map_err(NetError::Exhausted)?;
+        }
+        Ok(())
+    }
+}
+
+/// [`Spend::walk`] where there is one to pay from.
+fn walk(spend: &mut Option<&mut Spend<'_>>, n: usize) -> Result<(), NetError> {
+    spend.as_deref_mut().map_or(Ok(()), |s| s.walk(n))
 }
 
 /// What a span merged by [`collapse_pole_spans`] is decided against: the net's own.
@@ -6790,8 +6866,11 @@ impl BlendNet {
         Self::from_parts_by(parts, None)
     }
 
-    /// [`Self::from_parts`] within `budget`, one unit a joint or a certificate proved again, and
-    /// ended by `stop`: the same net where both suffice, and none where they do not.
+    /// [`Self::from_parts`] within `budget`, ended by `stop`: the same net where both suffice, and
+    /// none where they do not. It takes one unit for each joint, certificate and station proved
+    /// again, for each span and joint read, for each cut of a support at a joint and each number of
+    /// the spine a walled net's proof or a merge of spans walks, and for each merge tried; a
+    /// revolution net one for each span built again, for each writer tried.
     ///
     /// # Errors
     ///
@@ -6801,7 +6880,10 @@ impl BlendNet {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NetError> {
-        Self::from_parts_by(parts, Some(&mut Spend::new(budget, stop)))
+        let made = Self::from_parts_by(parts, Some(&mut Spend::reading(budget, stop)))?;
+        // a stop set in the work since it was last asked is no success either
+        stop.check()?;
+        Ok(made)
     }
 
     fn from_parts_by(parts: NetParts, mut spend: Option<&mut Spend<'_>>) -> Result<Self, NetError> {
@@ -6815,14 +6897,21 @@ impl BlendNet {
             revolved,
             reserve,
         } = parts;
+        if let Some(spend) = &spend {
+            spend.stop.check()?;
+        }
         if let Some(along) = revolved {
-            // each span is written again, for the one writer or the other
-            if let Some(spend) = spend {
-                claims.iter().try_for_each(|_| spend.pay())?;
-            }
-            return Self::revolved_from(&blend, along, tolerance, fit, &joints, &claims, &net);
+            return Self::revolved_from(
+                &blend, along, tolerance, fit, &joints, &claims, &net, spend,
+            );
         }
         let ku = net.knot_vector(ParamAxis::U);
+        // the spans (`degree` knots each) and the joints, walked until the certificates
+        let spans = ku.knots().len() / ku.degree().max(1);
+        walk(&mut spend, spans + joints.len())?;
+        if ku.degree() == walled::DEGREE && fit == NetFit::Exact {
+            walk(&mut spend, blend.spine().numbers())?;
+        }
         // the Hermite net's degree, or the walled net's on a walled blend (decided from the
         // definition and the run, as the build decides it)
         let walled = |t0: f64, t1: f64| {
@@ -6908,12 +6997,13 @@ impl BlendNet {
         let open = n.open(along).ok_or(NetError::Parts(PartsCause::Proof))?;
         let at = JointsAt::of(open, &n.joints).map_err(|_| NetError::Parts(PartsCause::Joint))?;
         let kept = at.as_ref().map_or_else(Vec::new, JointsAt::all);
-        let placed = |j: &NetJoint| ends.contains(&j.t);
+        // (the ends rise: `span_ends`)
+        let placed = |j: &NetJoint| {
+            let at = ends.partition_point(|e| *e < j.t);
+            ends.get(at) == Some(&j.t)
+        };
         if kept != n.joints || !at.iter().flat_map(|a| &a.inside).all(placed) {
             return Err(NetError::Parts(PartsCause::Joint));
-        }
-        if let Some(spend) = spend.as_deref_mut() {
-            n.joints.iter().try_for_each(|_| spend.pay())?;
         }
         let bounds = n
             .proved(open, at.as_ref(), Radii::Common, spend.as_deref_mut())
@@ -6943,7 +7033,9 @@ impl BlendNet {
     /// with every span claimed certified; its bounds are the build's. Today's build and the
     /// one before row `PF9133` ([`revolve::Writer`]) are each tried by themselves, so a net of
     /// either writer reads back at any tolerance that writer kept; where neither is the net
-    /// read, the cause is today's.
+    /// read, the cause is today's. Each claimed span is paid from `spend` before a writer builds
+    /// it; what ends there is the cause.
+    #[expect(clippy::too_many_arguments, reason = "the net's parts, and the work")]
     fn revolved_from(
         blend: &Blend,
         along: Extent1d,
@@ -6952,11 +7044,21 @@ impl BlendNet {
         joints: &[NetJoint],
         claims: &[SpanClaim],
         net: &NurbsSurface<3>,
+        mut spend: Option<&mut Spend<'_>>,
     ) -> Result<Self, NetError> {
         if fit != NetFit::Exact || !joints.is_empty() {
             return Err(NetError::Parts(PartsCause::Section));
         }
-        let read = |writer| {
+        // A writer's spans are the quarter turns the run meets, but for one at each end it may run
+        // on. A run of more is told before its arcs are built, which no record's length bounds.
+        let quarters = along.length() / core::f64::consts::FRAC_PI_2;
+        if quarters > claims.len() as f64 + 2.0 && blend.revolves(along) {
+            return Err(NetError::Parts(PartsCause::ProofCount));
+        }
+        let mut read = |writer| {
+            if let Some(spend) = spend.as_deref_mut() {
+                claims.iter().try_for_each(|_| spend.pay())?;
+            }
             let mut built = blend
                 .revolved_by(along, tolerance, writer)?
                 .ok_or(NetError::Parts(PartsCause::Section))?;
@@ -6973,8 +7075,12 @@ impl BlendNet {
             built.net = net.clone();
             Ok(built)
         };
-        read(revolve::Writer::Now)
-            .or_else(|now| read(revolve::Writer::SpanPastQuarter).map_err(|_| now))
+        let ended = |e: &NetError| matches!(e, NetError::Exhausted(_) | NetError::Stopped);
+        match read(revolve::Writer::Now) {
+            Err(now) if !ended(&now) => read(revolve::Writer::SpanPastQuarter)
+                .map_err(|old| if ended(&old) { old } else { now }),
+            read => read,
+        }
     }
 
     /// The bound of each certified span, proved from the net's stored rows as its build did:
@@ -6996,19 +7102,24 @@ impl BlendNet {
         if self.degree() != HERMITE_DEGREE {
             // a walled net, proved by its closed form's certificate (from_parts routed it)
             return self
-                .walled_proved(spend)
-                .unwrap_or(Err(NetError::Parts(PartsCause::Spans)));
+                .walled_proved(spend)?
+                .ok_or(NetError::Parts(PartsCause::Spans));
         }
         let (regions, owed) = match at {
             Some(a) => {
                 let joints = a
                     .all()
                     .iter()
-                    .map(|j| joint_proved(&self.blend, j))
+                    .map(|j| {
+                        if let Some(spend) = spend.as_deref_mut() {
+                            spend.pay()?;
+                        }
+                        joint_proved(&self.blend, j)
+                    })
                     .collect::<Result<_, _>>()?;
                 (
-                    a.regions(&self.blend, open)?,
-                    joints_owed(&self.blend, self.layout, joints, open)?,
+                    a.regions(&self.blend, open, spend.as_deref_mut())?,
+                    joints_owed(&self.blend, self.layout, joints, open, spend.as_deref_mut())?,
                 )
             }
             None => (vec![(self.blend.clone(), open)], Vec::new()),
@@ -7023,11 +7134,9 @@ impl BlendNet {
             }
             let [a, b] = span.t;
             let over = |bound: f64| NetError::NotProved { t: [a, b], bound };
-            let k = regions
-                .iter()
-                .position(|(_, run)| run.min() <= a && b <= run.max())
-                .ok_or(NetError::Parts(PartsCause::Joint))?;
-            let Some((blend, run)) = regions.get(k) else {
+            // the first region that holds the span: they follow one another
+            let k = regions.partition_point(|(_, run)| run.max() < b);
+            let Some((blend, run)) = regions.get(k).filter(|(_, run)| run.min() <= a) else {
                 return Err(NetError::Parts(PartsCause::Joint));
             };
             let frame = mitre::frame(blend, self.layout);
@@ -7098,7 +7207,7 @@ impl BlendNet {
                 },
                 other => other?.0,
             };
-            let beside = at.into_iter().flat_map(|j| j.beside(k));
+            let beside = at.map_or(0..0, |j| j.beside(k));
             *slot = Some(with_owed(bound, span.t, beside, &owed));
         }
         Ok(out)
@@ -7253,7 +7362,11 @@ impl BlendNet {
     ///
     /// [`NetError::Stopped`] and [`NetError::Exhausted`], of `spend` alone: a net the geometry
     /// lets no span merge in is kept fine, and is no error.
-    fn coarsened_by(&self, reserve: f64, spend: Option<&mut Spend<'_>>) -> Result<Self, NetError> {
+    fn coarsened_by(
+        &self,
+        reserve: f64,
+        mut spend: Option<&mut Spend<'_>>,
+    ) -> Result<Self, NetError> {
         let mut out = Self {
             coarse: None,
             reserve: None,
@@ -7263,8 +7376,8 @@ impl BlendNet {
         if !(reserve >= 0.0) || !reserve.is_finite() || !self.blend.two_sided() {
             return Ok(out);
         }
-        out.coarse = match self.slack(reserve, spend)? {
-            Some(slack) => self.coarse_net(slack),
+        out.coarse = match self.slack(reserve, spend.as_deref_mut())? {
+            Some(slack) => self.coarse_net(slack, spend)?,
             None => None,
         };
         out.reserve = Some(reserve);
@@ -7327,35 +7440,51 @@ impl BlendNet {
     }
 
     /// The net's spans merged where that moves them no more than `slack`; `None` where none are.
-    fn coarse_net(&self, slack: f64) -> Option<coarse::Coarse> {
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::coarsened_by`].
+    fn coarse_net(
+        &self,
+        slack: f64,
+        mut spend: Option<&mut Spend<'_>>,
+    ) -> Result<Option<coarse::Coarse>, NetError> {
         if !(slack > 0.0) || !slack.is_finite() {
-            return None;
+            return Ok(None);
         }
         let spine = self.blend.spine();
-        let cut = cuts(spine, self.along);
-        let joint = |t: f64| self.joints.iter().any(|j| j.t == t);
+        let own = self.spans.len() + self.joints.len();
+        walk(&mut spend, spine.numbers() + own)?;
+        // the ends that stay, in order (every spine knot inside the run is among its cuts)
+        let mut stay = cuts(spine, self.along);
+        stay.extend(self.joints.iter().map(|j| j.t));
         let laid: Vec<Laid> = self.laid().collect();
         // a contact line that runs on straight with no step in its curvature keeps the span that
         // holds it so (row PF7661)
-        let smooth: Vec<f64> = laid
-            .windows(2)
-            .filter_map(|w| match w {
-                [a, b] => run_on::smooth_beside(a, b),
-                _ => None,
-            })
-            .collect();
+        stay.extend(laid.windows(2).filter_map(|w| match w {
+            [a, b] => run_on::smooth_beside(a, b),
+            _ => None,
+        }));
+        // (the two zeros are one end)
+        for t in &mut stay {
+            *t += 0.0;
+        }
+        stay.sort_by(f64::total_cmp);
         let keep = |t: f64| {
-            cut.contains(&t) || joint(t) || breaks::at_spine_knot(spine, t) || smooth.contains(&t)
+            let at = stay.partition_point(|s| *s < t);
+            stay.get(at) == Some(&t)
         };
-        let spans = coarse::coarsen(laid, slack, keep)?;
+        let Some(spans) = coarse::coarsen(laid, slack, keep, &mut || walk(&mut spend, 1))? else {
+            return Ok(None);
+        };
         if spans.len() == self.spans.len() {
-            return None;
+            return Ok(None);
         }
         let removed = spans.iter().fold(0.0_f64, |m, s| m.max(s.moved));
         let rows = spans.iter().map(|s| (s.t, s.rows.as_slice()));
         let sides = self.kept_sides(self.along);
-        let surface = surface_of(self.layout, HERMITE_DEGREE, rows, sides).ok()?;
-        Some(coarse::Coarse { surface, removed })
+        let surface = surface_of(self.layout, HERMITE_DEGREE, rows, sides).ok();
+        Ok(surface.map(|surface| coarse::Coarse { surface, removed }))
     }
 
     /// How the net's `u` runs along the spine: the spine parameter itself, or on a revolution
@@ -7417,10 +7546,9 @@ impl BlendNet {
             _ => (&[][..], &[][..]),
         };
         let row = move |i: usize| -> Vec<Hom<f64>> {
-            wp.iter()
-                .zip(w)
-                .skip(i * cols)
-                .take(cols)
+            let at = i * cols..(i + 1) * cols;
+            (wp.get(at.clone()).unwrap_or_default().iter())
+                .zip(w.get(at).unwrap_or_default())
                 .map(|(&[x, y, z], &w)| [x, y, z, w])
                 .collect()
         };
@@ -7758,7 +7886,7 @@ impl BlendNet {
                 if at.start.is_some() || at.end.is_some() {
                     return Err(NetError::Refused);
                 }
-                at.regions(&self.blend, self.along)?
+                at.regions(&self.blend, self.along, None)?
             }
             _ => Vec::new(),
         };
