@@ -37,6 +37,7 @@ mod end_on_another_wall;
 mod extend;
 mod extend_each_other;
 mod extend_flat;
+mod extend_rim;
 mod extend_round;
 mod extend_step;
 mod face_rebuild;

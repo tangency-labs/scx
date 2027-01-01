@@ -279,26 +279,15 @@ fn joined<'w, 'a>(
                 let (Some(a), Some(b)) = (walls.get(i), walls.get(j)) else {
                     continue;
                 };
-                let (ri, rj) = (
-                    union_find::root(&mut root, i),
-                    union_find::root(&mut root, j),
-                );
-                if ri != rj
+                if union_find::root(&mut root, i) != union_find::root(&mut root, j)
                     && one_cylinder(body, a, b)?
-                    && let Some(r) = root.get_mut(ri.max(rj))
                 {
-                    *r = ri.min(rj);
+                    union_find::join(&mut root, i, j);
                 }
             }
         }
     }
-    let mut sets: BTreeMap<usize, Vec<&Wall<'a>>> = BTreeMap::new();
-    for (i, w) in walls.iter().enumerate() {
-        sets.entry(union_find::root(&mut root, i))
-            .or_default()
-            .push(w);
-    }
-    Ok(sets.into_values().collect())
+    Ok(union_find::groups(&mut root, walls.iter().enumerate()))
 }
 
 /// Whether walls `a` and `b` lie on one cylinder, whichever is asked first: they face the same

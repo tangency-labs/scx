@@ -838,11 +838,25 @@ struct Carried {
     span: [f64; 2],
 }
 
+/// The axis of `cone`: its origin and unit direction of growing height.
+fn cone_axis(cone: &scx_surface::Cone) -> (Point3, Vec3) {
+    let f = cone.frame();
+    (f.origin(), *f.z() * cone.sense().sign())
+}
+
+/// Whether the material of a wall on `cone` is inside it, by its outward normal `n` at `p`; `None` where that does
+/// not tell.
+fn inside_cone(cone: &scx_surface::Cone, (p, n): (Point3, Vec3)) -> Option<bool> {
+    let (o, a) = cone_axis(cone);
+    let d = p - o;
+    let side = n.dot(d - a * d.dot(a));
+    (side != 0.0 && side.is_finite()).then_some(side > 0.0)
+}
+
 impl Carried {
-    /// The cone's axis: its origin and unit direction of growing height.
+    /// The cone's axis ([`cone_axis`]).
     fn axis(&self) -> (Point3, Vec3) {
-        let f = self.cone.frame();
-        (f.origin(), *f.z() * self.cone.sense().sign())
+        cone_axis(&self.cone)
     }
 
     /// The cone's radius at height `h` along [`Carried::axis`]; below zero past the apex.
@@ -982,8 +996,7 @@ fn edge_span(body: &Brep, e: EdgeId, o: Point3, a: Vec3, tol: f64) -> Option<[f6
 /// loops' readings, refined between them, [`edge_span`], t2's 1218zzCP). `None` for any other
 /// face.
 fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId, tol: f64) -> Option<Carried> {
-    let face = body.face(w)?;
-    let Surface::Cone(cone) = face.surface() else {
+    let Surface::Cone(cone) = body.face(w)?.surface() else {
         return None;
     };
     let p = edge_point(body, foot, 0.5)?;
@@ -991,17 +1004,11 @@ fn carried_wall(body: &Brep, w: FaceId, foot: EdgeId, tol: f64) -> Option<Carrie
     let n = scx_bodyq::outward_normal(body, w, uv).ok()??;
     let mut c = Carried {
         cone: *cone,
-        inside: true,
+        inside: inside_cone(cone, (p, n))?,
         span: [f64::INFINITY, f64::NEG_INFINITY],
     };
     let (o, a) = c.axis();
-    let d = p - o;
-    let radial = d - a * d.dot(a);
-    let side = n.dot(radial);
-    if side == 0.0 || !side.is_finite() {
-        return None;
-    }
-    c.inside = side > 0.0;
+    let face = body.face(w)?;
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
         let edge = u.edge();
         // each edge over its readings' span, each end refined to the extremum between its
@@ -3021,16 +3028,26 @@ fn leaning_solid(
     }
 }
 
-/// What `column`, not a wall's own solid, keeps of the face's material: the walls carried on through the
-/// face. `None` where a prism or a Boolean gives nothing.
+/// What `column` keeps of the face's material: the walls carried on through the face, a cone as its own solid.
+/// `None` where a prism or a Boolean gives nothing.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
 fn column_above(column: &WallColumn, cx: &mut Cx<'_>) -> Result<Option<Brep>, InsertError> {
-    match &column.leaning {
-        Some(leaning) => leaning_solid(column, &column.outer, leaning, cx),
-        None => prism(
+    match (&column.leaning, &column.carried) {
+        (Some(leaning), _) => leaning_solid(column, &column.outer, leaning, cx),
+        (None, Some(c)) => {
+            let under = WallColumn {
+                below: 0.0,
+                ..column.clone()
+            };
+            Ok(match carried_solid(&under, c, cx)? {
+                Some(Gave::Kept(solid)) => Some(solid),
+                _ => None,
+            })
+        }
+        (None, None) => prism(
             &column.frame,
             column.outer.clone(),
             column.holes.clone(),
@@ -3038,6 +3055,15 @@ fn column_above(column: &WallColumn, cx: &mut Cx<'_>) -> Result<Option<Brep>, In
             cx,
         ),
     }
+}
+
+/// Which cones' feet are planned as walls carried on as their own solids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cones {
+    None,
+    /// Those that a picked edge of the face ends at.
+    AtEnds,
+    Every,
 }
 
 /// How near a point some edges are ([`nearest`]).
@@ -3167,7 +3193,7 @@ fn clear_of_end_walls(
 fn plan(
     body: &Brep,
     picked: &[EdgeId],
-    (opts, size, carry, stand): (&BlendOptions, f64, bool, bool),
+    (opts, size, carry, stand): (&BlendOptions, f64, Cones, bool),
     judged: &[Reached],
     reach: impl Fn(EdgeId, FaceId, &mut Cx<'_>) -> Result<Deep, InsertError>,
     cx: &mut Cx<'_>,
@@ -3180,6 +3206,16 @@ fn plan(
     } else {
         Groups::default()
     };
+    // where the picks end, for the cones planned there alone
+    let mut tips = BTreeSet::new();
+    if carry == Cones::AtEnds {
+        let mut budget = cx.budget();
+        for &q in picked {
+            opening::pay(&mut budget, cx.stop)?;
+            tips.extend(ends(body, q).into_iter().flatten());
+        }
+        cx.scratch.note_charged(budget.used());
+    }
     // the body's box, read once the first wall loop is found (the pin's 28c70464da)
     let mut corners: Option<[Point3; 8]> = None;
     let resolution = cx.doc.resolution().approx().mm();
@@ -3266,7 +3302,11 @@ fn plan(
                     }
                     feet.push((g, reversed));
                     walls.push(wall);
-                } else if carry && let Some(c) = carried_wall(body, *w, g, tolerance) {
+                } else if (carry == Cones::Every
+                    || carry == Cones::AtEnds
+                        && ends(body, g).is_some_and(|vs| vs.iter().any(|v| tips.contains(v))))
+                    && let Some(c) = carried_wall(body, *w, g, tolerance)
+                {
                     // its own solid given back holds no standing pick
                     if !stand || !blended(body, *w, g, picked, size, cx)? {
                         cones.push((g, c));
@@ -5565,6 +5605,8 @@ pub(crate) enum Route<'a> {
     /// The pin's own retry after the blend's refusal (the pin's `blend_into_walls`, #3466):
     /// each face made owes [`Owed::PinRetry`] (RD row of PF5313).
     PinRetry,
+    /// Chosen before the blend, for an end beside a post that widens upwards ([`past_widening`], row PF13233).
+    Widens,
     /// The route chosen from the judgement before any overflow is built: a chamfer whose
     /// band holds a wall's foot under [`WallFoot::Stop`] (row PF5612, Brett D69), for the
     /// contact the judgement found ([`Reached`]), the first, and those of the request's other
@@ -5582,7 +5624,7 @@ impl<'a> Route<'a> {
     const fn reached(self) -> &'a [Reached] {
         match self {
             Self::Chosen(all) | Self::Over(all) => all,
-            Self::PinRetry => &[],
+            Self::PinRetry | Self::Widens => &[],
         }
     }
 }
@@ -5654,6 +5696,53 @@ pub(crate) fn blend_into_walls(
         made,
         corners,
     )))
+}
+
+/// The end beside a post that widens upwards, where a pick of `asks` ends at the foot of its cone
+/// ([`run_into::beside_widening`]). `None` where no pick does, or a blend may cut under the walls
+/// ([`WallFoot::CutUnder`]). Paid from `left`, and noted in the scratch.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF13233: the edges at each pick's ends are read; where a net stands there, whether it is a cone
+pub(crate) fn widening(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    left: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<run_into::Widening>, InsertError> {
+    if opts.wall_foot != WallFoot::Stop {
+        return Ok(None);
+    }
+    let before = left.used();
+    let found = run_into::beside_widening(body, asks, left, cx);
+    cx.scratch.note_charged(left.used().saturating_sub(before));
+    found
+}
+
+/// The blend `asks` with an end `at` a post that widens upwards ([`widening`]): it ends on the cone, carried on down.
+///
+/// The route is chosen before the blend, for the blend's own corner there builds a body with a fin that every check
+/// passes. A cone stored as a net has edges that are not carried on, so there it is refused.
+///
+/// # Errors
+///
+/// [`InsertError::IntoMaterial`] where that route gives nothing; a spent budget or a stop.
+pub(crate) fn past_widening(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    (edge, across, face, net): run_into::Widening,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let made = if net {
+        None
+    } else {
+        blend_into_walls(body, asks, opts, Route::Widens, None, cx)?
+    };
+    made.ok_or(InsertError::IntoMaterial { edge, across, face })
 }
 
 /// [`blend_into_walls`] on a body whose faces are read as they are: every pick at once
@@ -5864,7 +5953,13 @@ fn all_into_walls(
     // a wall carried on as its own solid (a cone's) only for a chamfer judged into it under
     // [`WallFoot::Stop`] (row PF5612): the pin's retry after a round's refusal plans the walls
     // it plans (a round into a leaning boss stays the pin's refusal naming its fit)
-    let carry = opts.wall_foot == WallFoot::Stop && route != Route::PinRetry;
+    // but where a picked edge ends at the foot of a cone that widens, which the blend runs on into (row PF13233)
+    let carry = match opts.wall_foot {
+        WallFoot::Stop if route == Route::PinRetry => Cones::None,
+        WallFoot::Stop if route == Route::Widens => Cones::AtEnds,
+        WallFoot::Stop => Cones::Every,
+        _ => Cones::None,
+    };
     let judged = route.reached();
     let over = matches!(route, Route::Over(_));
     let pick_at: BTreeMap<EdgeId, &Pick> = each.iter().map(|p| (p.edge, p)).collect();
@@ -5916,7 +6011,7 @@ fn all_into_walls(
         Route::Chosen(all) | Route::Over(all) => all
             .first()
             .is_some_and(|r| c.face == r.side && c.feet.contains(&r.foot)),
-        Route::PinRetry => at_end.is_none_or(|v| meets_end(c, v)),
+        Route::PinRetry | Route::Widens => at_end.is_none_or(|v| meets_end(c, v)),
     };
     let mut stood: Vec<EdgeId> = Vec::new();
     let mut competed = false;
@@ -5957,7 +6052,7 @@ fn all_into_walls(
         // the pick whose contact was judged is one blended into the walls, never one that stands
         let reached = match route {
             Route::Chosen(all) | Route::Over(all) => all.first().map(|r| r.pick),
-            Route::PinRetry => None,
+            Route::PinRetry | Route::Widens => None,
         };
         columns = Vec::new();
         // a column whose standing picks another taken one blends into its own wall, or whose own
@@ -6137,6 +6232,15 @@ fn all_into_walls(
             }
         }
     }
+    let into_at: BTreeMap<EdgeId, &run_into::Past> = runs.iter().map(|r| (r.foot, r)).collect();
+    let runs_into = |c: &WallColumn| c.feet.iter().find_map(|g| into_at.get(g).copied());
+    // a cone planned for a blend that runs on into it, where none does
+    if carry == Cones::AtEnds {
+        columns.retain(|c| c.carried.is_none() || runs_into(c).is_some());
+        if columns.is_empty() {
+            return Ok(None);
+        }
+    }
     let into: BTreeSet<VertexId> = runs.iter().map(|r| r.vertex).collect();
     let mut mids = Vec::with_capacity(picked.len());
     for &e in &picked {
@@ -6210,7 +6314,8 @@ fn all_into_walls(
         // wall's, and the face's under it). A column that holds nothing of the wall, or
         // does not hold the wall's material each protected band reaches, is no
         // construction for the contact (t2's 1218zzCP): the route is not taken
-        if let Some(c) = column.carried {
+        let run = runs_into(column);
+        if let (Some(c), None) = (column.carried, run) {
             // each cut whose band holds the column's foot, on a straight edge, read against
             // the column; a cut on any other edge is held by the band box alone
             let at_foot: Vec<bool> = bands
@@ -6296,7 +6401,11 @@ fn all_into_walls(
         out_faces = followed(&out_faces, &cut.changes, &cut.body);
         cuts = Some(then(cuts, cut.changes, &cut.body));
         without = cut.body;
-        let Some(above) = column_above(column, cx)? else {
+        let above = match run.and_then(|r| r.above.clone()) {
+            Some(above) => Some(above),
+            None => column_above(column, cx)?,
+        };
+        let Some(above) = above else {
             return Ok(None);
         };
         // what a round wall holds past a pick's end (row PF12540): taken away too, for it is given

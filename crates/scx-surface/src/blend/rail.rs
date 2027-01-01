@@ -50,6 +50,7 @@ use scx_num::error::ErrorKind;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::interval_box;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -3809,7 +3810,7 @@ impl Blend {
             // stations must still pass the ordinary branch test below.
             if joint.is_some()
                 || !(run.lo <= ts.lo && ts.hi <= run.hi)
-                || !breaks::within(mid.map(Ivl::from), over.region)
+                || !interval_box::within(&mid.map(Ivl::from), &over.region)
             {
                 return Err(RailError::NoBox { t });
             }
@@ -3832,7 +3833,10 @@ impl Blend {
         // the ends' stations on the run's branch: each proved inside the box the run's
         // test ran on, where the run's system has one root (its tight enclosure `root` can
         // be narrower than a station's own in a component that does not move)
-        if !(breaks::within(aproved, ov.region) && breaks::within(bproved, ov.region)) {
+        if ![aproved, bproved]
+            .iter()
+            .all(|at| interval_box::within(at, &ov.region))
+        {
             return Err(RailError::Branch { t });
         }
         let fourth = if let Some(family) = prepared {

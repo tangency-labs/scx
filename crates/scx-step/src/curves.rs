@@ -25,6 +25,7 @@ use scx_brep::op::Cx;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::key_bits;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_p21::error::{Counted, EntityCause, Limit};
@@ -1025,7 +1026,7 @@ pub(crate) fn loops(
     // from it: the cell of any end it meets is among them.
     let size = 4.0 * zone;
     // Without the sign of zero.
-    let cell = |c: f64| ((c / size).floor() + 0.0).to_bits();
+    let cell = |c: f64| key_bits((c / size).floor());
     let mut cells: HashMap<[u64; 3], usize, FixedState> = HashMap::with_hasher(FixedState);
     let mut joined = Vec::new();
     let mut place = |p: Point3, joined: &mut Vec<usize>| {

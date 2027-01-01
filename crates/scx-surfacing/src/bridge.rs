@@ -66,7 +66,11 @@ use scx_planar::{
 };
 use scx_stitch::{StitchError, Want, gather, sew_within, stitch};
 use scx_surface::certificate::SpanBound;
-use scx_surface::{Aim, Bracket, GapError, Surface, curve_curve_gap, partials_flat};
+use scx_surface::{
+    Aim, Bracket, Flaw, GapError, Surface, curve_curve_gap, nurbs_health, partials_flat,
+};
+
+use crate::drawn_past::{Drawn, drawn_past, failed, nearest_apart};
 
 /// The most stations a boundary of a patch may carry (the pin's `MAX_SAMPLES`).
 pub const MAX_SAMPLES: usize = 512;
@@ -220,7 +224,8 @@ pub enum BridgeError {
         a: usize,
         /// The other.
         b: usize,
-        /// How far apart their nearest ends are.
+        /// How far apart two points of them are, the nearest two that were found: an upper bound
+        /// of how near the curves come. They may come nearer.
         gap: Length,
     },
     /// The drawing of a network of two curves each way doesn't say which side the sheet faces,
@@ -292,6 +297,13 @@ pub enum BridgeError {
         /// A place where the patch lies over itself (shown, not proved: [`PlanarFold::Folds`]), or
         /// the middle of that held curve.
         at: Point3,
+    },
+    /// The surface between the crossings of curves drawn on past them has a flaw the full check
+    /// ([`nurbs_health`]) would name: most often it
+    /// finds the two opposite sides to overlap ([`Flaw::SidesOverlap`]).
+    Unfit {
+        /// The first flaw found.
+        flaw: Flaw,
     },
     /// The patch of a network in one plane lies over itself, and this curve inside the network
     /// leaves the plane region inside its loop, so that region does not hold it.
@@ -469,7 +481,7 @@ impl fmt::Display for BridgeError {
             ),
             Self::Miss { gap, .. } => write!(
                 f,
-                "two curves of the network don't meet: their ends are {} mm apart",
+                "two curves of the network don't meet: the nearest points found on them are {} mm apart",
                 gap.mm()
             ),
             Self::NoSide { .. } => f.write_str(
@@ -523,6 +535,19 @@ impl fmt::Display for BridgeError {
                 f,
                 "the flat surface through these curves lies over itself near ({}, {}, {})",
                 at.x, at.y, at.z
+            ),
+            Self::Unfit {
+                flaw: Flaw::SidesOverlap { .. },
+            } => f.write_str(
+                "the two sides of the surface between the crossings overlap: move the curves \
+                 further apart",
+            ),
+            Self::Unfit {
+                flaw: Flaw::Point | Flaw::Curve,
+            } => f.write_str("the crossings of the curves leave no surface between them"),
+            Self::Unfit { .. } => f.write_str(
+                "the surface between the crossings folds, or has a crease or a point where it has \
+                 no one direction: smooth the curves",
             ),
             Self::OutsideLoop { curve, at } => write!(
                 f,
@@ -2030,7 +2055,8 @@ pub struct BoundaryFace {
     /// `Some(Basis::Sampled { owed: Owed::BoundaryContinuity })` for a loft held G1 or G2
     /// against a face (`scx_make::loft_curves_across`); [`Owed::InnerMeetings`] for a flat face
     /// on which a curve inside the network is not proved to stay in the loop, as where it leaves
-    /// a side along it; `None` for any other at G0, every curve proved on the face.
+    /// a side along it, and for sides drawn on past a corner where two of them are not proved to
+    /// meet once; `None` for any other at G0, every curve proved on the face.
     pub basis: Option<Basis>,
     /// The largest proved distance of a curve given from the face: at most half the document's zone
     /// where a curve was refitted to run by its length. The face's edge is then the refit and not
@@ -2083,6 +2109,17 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// stays as it is made, also one not decided. The plane face is the one the outline, the curves
 /// inside and the held sides ask for: its parameters are not the patch's.
 /// A sheet; its face and edges are new.
+///
+/// Curves of a network may run on past the corners, however far and at either end or both: each
+/// runs from its first crossing to its last, and what lies outside counts for nothing. A u-curve
+/// and a v-curve that come within the resolution of each other more than once, or run together,
+/// have no one crossing and are refused ([`scx_make::PatchRefusal::Crossings`],
+/// [`scx_make::PatchRefusal::Touching`]). Of two each way that are cut so, a sheet
+/// that the health check finds to have overlapping sides, or another flaw, is refused
+/// ([`BridgeError::Unfit`]). Two each way whose ends meet are the loop of their ends wherever else
+/// they cross. Two curves cross once where they are within the resolution along one
+/// connected run, with however many roots in it. A crossing that is found where that run is not
+/// proved to be the only one, as where two sides touch, is on record ([`Owed::InnerMeetings`]).
 ///
 /// The budget of `cx` is one for all of it, the making of the patch and the asking whether it
 /// folds: an answer was never charged more, and what a try that led nowhere spent counts. The
@@ -2309,12 +2346,12 @@ fn boundary_surface_within(
     if u.len() < 2 && v.len() < 2 {
         return Err(count);
     }
-    let us: Vec<PatchSide> = u
+    let mut us: Vec<PatchSide> = u
         .iter()
         .enumerate()
         .map(|(k, c)| side_of(k, c, *doc))
         .collect::<Result<_, _>>()?;
-    let vs: Vec<PatchSide> = v
+    let mut vs: Vec<PatchSide> = v
         .iter()
         .enumerate()
         .map(|(k, c)| side_of(u.len() + k, c, *doc))
@@ -2322,13 +2359,27 @@ fn boundary_surface_within(
     let zone = doc.resolution().zone().mm();
     // The pin builds the network (refusing curves that miss) before it looks for a flat
     // corner: a network of two each way whose loop does not close is the patch's to refuse.
-    let closes = match (us.as_slice(), vs.as_slice()) {
+    let mut closes = match (us.as_slice(), vs.as_slice()) {
         ([u0, u1], [v0, v1]) => {
             let sides = [u0, v1, u1, v0];
             loop_runs(&sides, zone).is_some() || can_close(&sides, reach_of(&sides, zone))
         }
         _ => true,
     };
+    // Sides drawn on past the corners run from crossing to crossing, as `scx_make::gordon`'s do.
+    // Sides that don't cross are the patch's to refuse.
+    let mut apart = Vec::new();
+    let mut owes = None;
+    let mut past = false;
+    if let (false, [u0, u1], [v0, v1]) = (closes, us.as_slice(), vs.as_slice()) {
+        match drawn_past([u0, u1], [v0, v1], zone, budget, cx.stop)? {
+            Drawn::Past(cut) => {
+                (us, vs, owes) = (cut.us, cut.vs, cut.owes);
+                (closes, past) = (true, true);
+            }
+            Drawn::Apart(pairs) => apart = pairs,
+        }
+    }
     if closes && us.len() == 2 && vs.len() == 2 {
         // a network of two each way meets only at its ends: no joint inside a curve is at a
         // crossing
@@ -2351,19 +2402,28 @@ fn boundary_surface_within(
         };
         let of = |cs: &[PatchSide], k: usize| cs.get(k).cloned().ok_or_else(|| count.clone());
         let sides = [of(&us, a)?, of(&vs, d)?, of(&us, b)?, of(&vs, c)?];
+        let owing = |mut made: Made<BoundaryFace>| {
+            made.faces.basis = join(made.faces.basis, owes);
+            made
+        };
         if let Some(corner) = corner {
-            return flat_loop(&sides, corner, budget, cx);
+            return flat_loop(&sides, corner, budget, cx).map(owing);
         }
         if let Some(flat) = PlaneLoop::of(&sides, zone, budget, cx.stop)?
             && flat.points_in(zone) == Some(true)
         {
-            return flat.face(true, budget, cx);
+            return flat.face(true, budget, cx).map(owing);
         }
         // the curve each side is, the u-curves counted first
         let ids = [a, 2 + d, b, 2 + c];
-        let m = step(budget, cx, |cx| {
+        let m = match step(budget, cx, |cx| {
             scx_make::coons_by_length(&sides, cx).map_err(|e| missed(e, ids))
-        })?;
+        }) {
+            Err(BridgeError::Miss { a, b, gap }) => {
+                return Err(misses([a, b], gap, &apart, [&us, &vs], budget, cx.stop));
+            }
+            made => made?,
+        };
         let made = Made {
             body: m.body,
             faces: plain(m.faces.face, largest(&m.faces.sides)),
@@ -2381,7 +2441,11 @@ fn boundary_surface_within(
             ],
             in_order: true,
         };
-        return network.unfolded(made, budget, cx);
+        let made = network.unfolded(made, budget, cx)?;
+        if past {
+            fit(&made, budget, cx.stop)?;
+        }
+        return Ok(owing(made));
     }
     if let Some((u, v, at)) = corner {
         return Err(BridgeError::FlatCorner { u, v, at });
@@ -2688,6 +2752,62 @@ fn missed(e: PatchError, ids: [usize; 4]) -> BridgeError {
             gap,
         },
         other => BridgeError::Patch(other.with_sides(side)),
+    }
+}
+
+/// Refuses a sheet whose surface has a flaw, as the full check reads it. A flat corner is left to
+/// [`flat_corner`], which has refused or laid flat those of the sides.
+fn fit(made: &Made<BoundaryFace>, budget: &mut Budget, stop: &Stop) -> Result<(), BridgeError> {
+    let Some(face) = made.body.face(made.faces.face) else {
+        return Ok(());
+    };
+    let Surface::Nurbs(net) = face.surface() else {
+        return Ok(());
+    };
+    stop.check()?;
+    budget.charge(net.points().points().len() as u64)?;
+    let flaws = nurbs_health(net).flaws;
+    match flaws
+        .into_iter()
+        .find(|f| !matches!(f, Flaw::FlatCorner { .. }))
+    {
+        Some(flaw) => Err(BridgeError::Unfit { flaw }),
+        None => Ok(()),
+    }
+}
+
+/// The refusal of a network of two each way whose loop does not close at the join of the curves
+/// `ids`, `gap` apart at their ends (the u-curves `us` counted first). Where only others are
+/// `apart` (the pairs, each counted in its own direction), those two cross and it names the first
+/// that don't. The gap is how near the two are found to come ([`nearest_apart`]).
+fn misses(
+    ids: [usize; 2],
+    gap: Length,
+    apart: &[[usize; 2]],
+    [us, vs]: [&[PatchSide]; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> BridgeError {
+    let [mut a, mut b] = ids;
+    let named = [a.min(b), a.max(b).saturating_sub(us.len())];
+    let [i, j] = if apart.contains(&named) {
+        named
+    } else if let Some(&[i, j]) = apart.first() {
+        (a, b) = (i, us.len() + j);
+        [i, j]
+    } else {
+        return BridgeError::Miss { a, b, gap };
+    };
+    let (Some(u), Some(v)) = (us.get(i), vs.get(j)) else {
+        return BridgeError::Miss { a, b, gap };
+    };
+    match nearest_apart(u, v, budget, stop) {
+        Ok(near) => BridgeError::Miss {
+            a,
+            b,
+            gap: Length::from_mm(near),
+        },
+        Err(cause) => failed(a, cause, stop),
     }
 }
 
@@ -3337,7 +3457,7 @@ fn meets(
 }
 
 /// A side collapsed to a point within the `zone`: its ends and its middle meet.
-fn is_point(s: &PatchSide, zone: f64) -> bool {
+pub(crate) fn is_point(s: &PatchSide, zone: f64) -> bool {
     let (a, b) = (s.interval.min(), s.interval.max());
     s.curve.point(a).distance(s.curve.point(b)) <= zone
         && s.curve.point(0.5 * (a + b)).distance(s.curve.point(a)) <= zone
@@ -3529,6 +3649,7 @@ impl scx_brep::Located for BridgeError {
             | Self::Stopped(..)
             | Self::Region(..)
             | Self::Regions(..)
+            | Self::Unfit { .. }
             | Self::Inner { .. }
             | Self::Fold(..)
             | Self::Unsupported(..)

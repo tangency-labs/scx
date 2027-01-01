@@ -34,6 +34,7 @@
 //! no edge. Two walls whose tops ran along each other share that edge, a ridge.
 
 use core::f64::consts::TAU;
+use scx_base::union_find;
 use scx_brep::op::{Cx, Mm, Warning, WarningKind};
 use scx_num::budget::{Budget, Stopped};
 use scx_num::cert::Owed;
@@ -46,6 +47,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::key_bits;
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
@@ -1223,19 +1225,6 @@ impl Build<'_> {
         let index: BTreeMap<(usize, usize, usize), usize> =
             bands.iter().enumerate().map(|(i, b)| (b.0, i)).collect();
         let mut up: Vec<usize> = (0..bands.len()).collect();
-        let find = |up: &mut [usize], mut i: usize| -> usize {
-            while let Some(&p) = up.get(i) {
-                if p == i {
-                    break;
-                }
-                let gp = up.get(p).copied().unwrap_or(p);
-                if let Some(slot) = up.get_mut(i) {
-                    *slot = gp;
-                }
-                i = p;
-            }
-            i
-        };
         for (i, &((si, _, _), _, inserted, src)) in bands.iter().enumerate() {
             if inserted {
                 continue;
@@ -1251,18 +1240,14 @@ impl Build<'_> {
             };
             for r in refs {
                 if let Some(&j) = index.get(&(*p, r.ring, r.piece)) {
-                    let (a, b) = (find(&mut up, i), find(&mut up, j));
                     // The lower band's root stays the root: its surface is the wall's.
-                    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-                    if let Some(slot) = up.get_mut(hi) {
-                        *slot = lo;
-                    }
+                    union_find::join(&mut up, i, j);
                 }
             }
         }
         let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for i in 0..bands.len() {
-            let r = find(&mut up, i);
+            let r = union_find::root(&mut up, i);
             groups.entry(r).or_default().push(i);
         }
         for (root, members) in groups {
@@ -1748,7 +1733,7 @@ impl Build<'_> {
             return self.shared_vertex(ev, at, 0.0);
         }
         // the two zeros are one place
-        let key = ((at.x + 0.0).to_bits(), (at.y + 0.0).to_bits());
+        let key = (key_bits(at.x), key_bits(at.y));
         if let Some(&v) = base_at.get(&key) {
             return Ok(v);
         }

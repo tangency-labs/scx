@@ -1418,6 +1418,18 @@ pub enum WarningKind {
         /// What stays there.
         left: LeftUnderRise,
     },
+    /// The chamfer of the entity, a picked edge of the body the operation was given, cut off the corner where two
+    /// other picks met, and the short edge it left between their two ends stays sharp, or a part of it (row
+    /// `PF13019`): it is an edge of the new body alone, so it was not there to pick. Said once each corner, of
+    /// what is as long as the resolution.
+    BlendLeftLand {
+        /// The two picks that met there, edges of the body given.
+        between: [EdgeId; 2],
+        /// Whether each stops square to its own edge there; else it ends on the face across, the chamfer's.
+        square: [bool; 2],
+        /// How long what stays sharp is.
+        length: Mm,
+    },
     /// The entity, the vertex a round's rail ends at, is up to `by` from where the face the
     /// rail runs onto would end it: the rail runs past a crease between two end faces, and the
     /// round past it is thinner than the resolution everywhere, so it is left on the face before

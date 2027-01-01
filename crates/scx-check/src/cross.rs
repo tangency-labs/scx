@@ -635,6 +635,13 @@
 //! pair is as clean as one face over both regions would be: a face's self-intersection is
 //! not asked here (crate doc).
 //!
+//! **Faces that part slowly** (row `PF13385`). A wall that leaves a flat face at their shared edge by
+//! less than the allowance a millimetre lies within it of the face for a while: a shared piece, with
+//! the flat face's own rims in it. That is the tip of a wedge, not two faces laid on each other.
+//! Where the faces are proved to be within the allowance of each other only between such an edge and
+//! the place where they have parted by more ([`parting`]), the rims are not scored; what the surfaces
+//! cross along still is.
+//!
 //! **Tied folds on one surface** (row `PF2464`). A shared edge whose fold ties says only
 //! that the classifier cannot tell which face lies where near it. Where the closed forms
 //! prove the two surfaces one surface with width at the pair's reach (two planes closer
@@ -893,6 +900,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
+use scx_num::interval_box;
 use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
@@ -945,6 +953,7 @@ mod necked;
 mod node;
 mod opposite;
 mod parted;
+mod parting;
 mod rims;
 mod ruling;
 mod shallow;
@@ -1293,6 +1302,9 @@ pub(crate) fn run_pairs_capped(
     let mut spans = BTreeMap::new();
     // Each face's speeds over a box as the corner holes size it, kept for its other pairs.
     let mut kept_speeds = band::KeptSpeeds::default();
+    // Where each face's uses are, gone through and paid for at its first corner that asks and kept
+    // for its other corners and pairs ([`corner::KeptUses`]).
+    let uses = Arc::default();
     // Each face's cells over each box it is asked over, and their box tree, as the general
     // intersector reads them ([`general::KeptCells`], row PF3428), kept for its other pairs.
     let mut cells = general::KeptCells::marched(march);
@@ -1340,6 +1352,7 @@ pub(crate) fn run_pairs_capped(
             &bands,
             &mut spans,
             &mut kept_speeds,
+            &uses,
             &asked,
             &mut cells,
             &mut boxes,
@@ -3366,6 +3379,7 @@ fn pair<'n, 'b: 'n>(
     bands: &cone::Cache,
     spans: &mut BTreeMap<FaceId, band::crease::Kept<'b>>,
     kept_speeds: &mut band::KeptSpeeds,
+    uses: &Arc<corner::KeptUses>,
     asked: &'n AskedNets<'b>,
     cells: &mut general::KeptCells<'n>,
     boxes: &mut band::KeptBoxes,
@@ -4252,6 +4266,7 @@ fn pair<'n, 'b: 'n>(
         } = if general::in_closed_form(a.surface(), &ea, b.surface(), &eb, res, within) {
             band::Banded {
                 trims: band::Trims::of(body, &shared),
+                corner_reads: corner::KeptCorners::over(uses),
                 ..Default::default()
             }
         } else {
@@ -4279,6 +4294,7 @@ fn pair<'n, 'b: 'n>(
                 allowed,
                 refused.then_some(ia_box),
                 boxes,
+                uses,
                 lifts,
                 budget,
                 stop,
@@ -4529,13 +4545,26 @@ fn pair<'n, 'b: 'n>(
             // perf: one hull image enclosure per face here, and the ball's charts and holes of
             // the wider reach; touching_flat round and check fell (r14 124.8e9 -> 53.8e9
             // instructions, r16 214.5e9 -> 39.5e9), r3 unchanged (row PF2307).
+            let near = corner::least_ball(allowed).max(least);
+            let mut walk = corner::Walk::over(&corner_reads.uses, body, budget, stop);
             let reach = [(a, ea, 0), (b, eb, 1)]
                 .iter()
                 .filter_map(|&(f, uv, j)| {
                     let at = body.vertex(k.vertex)?.point();
-                    corner::reach_toward(f, charted.get(j)?, uv, k.vertex, at, towards.get(j)?)
+                    corner::reach_toward(
+                        &mut walk,
+                        f,
+                        charted.get(j)?,
+                        uv,
+                        (k.vertex, near),
+                        at,
+                        towards.get(j)?,
+                    )
                 })
                 .fold(least, f64::max);
+            if let Err(h) = walk.ended() {
+                return halt(h, open, out);
+            }
             let Local::Ball { at, r, .. } = corner::local(
                 &mut corner_reads,
                 body,
@@ -4573,9 +4602,11 @@ fn pair<'n, 'b: 'n>(
             // its hole lies in the ball, so one face's hole is taken out where the other's is
             // not found (row `PF2715`: a short edge of the other face's at the vertex lies in
             // the ball whole, and its passage is not read).
+            let mut walk = corner::Walk::over(&corner_reads.uses, body, budget, stop);
             let found = [
                 corner::hole(
                     &mut corner_reads,
+                    &mut walk,
                     a,
                     charted[0],
                     ea,
@@ -4587,6 +4618,7 @@ fn pair<'n, 'b: 'n>(
                 ),
                 corner::hole(
                     &mut corner_reads,
+                    &mut walk,
                     b,
                     charted[1],
                     eb,
@@ -4597,6 +4629,9 @@ fn pair<'n, 'b: 'n>(
                     kept_speeds,
                 ),
             ];
+            if let Err(h) = walk.ended() {
+                return halt(h, open, out);
+            }
             if found.iter().all(Option::is_none) {
                 continue;
             }
@@ -4615,22 +4650,31 @@ fn pair<'n, 'b: 'n>(
                     return Vec::new();
                 };
                 let h = charted.get(j).map_or(h, |s| {
-                    let sx = corner::seam_box(f, s, k.vertex, uv);
+                    let sx = corner::seam_box(&mut walk, f, s, (k.vertex, r), uv);
                     corner::grown(h, &corner::spent(f, s, sx, k.vertex, at, r, h), sx)
                 });
-                let run = towards
-                    .get(j)
-                    .and_then(|t| corner::run_hole(f, charted.get(j)?, uv, k.vertex, at, r, t));
+                let run = towards.get(j).and_then(|t| {
+                    corner::run_hole(&mut walk, f, charted.get(j)?, uv, k.vertex, at, r, t)
+                });
                 let mut hs = vec![h];
                 // perf: a seam's copies of the hole, only where a face's seam runs into the
                 // vertex (row PF2850).
                 if let Some(s) = charted.get(j) {
-                    hs.extend(corner::seam_copies(f, s, k.vertex, h));
+                    hs.extend(corner::seam_copies(&mut walk, f, s, (k.vertex, r), h));
                     // Only where both faces are collapsed to the vertex (row `PF2850`): beside
                     // a face that is not (11429 call 6's revolved face on its axis against a
                     // plane), the strip changed the asks and two pairs were refused.
                     if poles() {
-                        hs.extend(corner::pole_holes(f, s, uv, k.vertex, at, r, kept_speeds));
+                        hs.extend(corner::pole_holes(
+                            &mut walk,
+                            f,
+                            s,
+                            uv,
+                            k.vertex,
+                            at,
+                            r,
+                            kept_speeds,
+                        ));
                     }
                 }
                 hs.extend(run);
@@ -4641,6 +4685,9 @@ fn pair<'n, 'b: 'n>(
                 }
                 hs
             });
+            if let Err(h) = walk.ended() {
+                return halt(h, open, out);
+            }
             cuts.push(CornerCut::Holes(holes));
         }
         // The places inside a shared edge its bands do not decide where the faces turn tangent
@@ -5445,6 +5492,24 @@ fn pair<'n, 'b: 'n>(
             return Ok(());
         }
     }
+    // Two faces that part slowly from an edge they share: the shared piece is the tip of the wedge
+    // between them, and the rims in it cross nothing (module `parting`, row PF13385).
+    // perf: asked before the rims are scored, which for such a pair can take the whole budget.
+    if items.len() > before && !shared.is_empty() && !unsettled {
+        let part = parting::faces_only_part(
+            [a.surface(), b.surface()],
+            [&pair.bounds[0].list, &pair.bounds[1].list],
+            &shared,
+            allowed,
+            budget,
+            stop,
+        );
+        match part {
+            Err(h) => return halt(h, open, out),
+            Ok(false) => {}
+            Ok(true) => items.truncate(before),
+        }
+    }
     let branches = if unsettled { Some(before) } else { None };
     let crossed = pair.crossing(&items, branches, budget, stop)?;
     // A cap found to cross the wall its own wall touches: scored again without the stretch in
@@ -5757,18 +5822,13 @@ impl Scope {
 
     /// Whether `bx` meets both images.
     fn meets(&self, bx: &[Ivl; 3]) -> bool {
-        self.0
-            .iter()
-            .all(|x| x.iter().zip(bx).all(|(x, b)| b.lo <= x.hi && b.hi >= x.lo))
+        self.0.iter().all(|x| interval_box::meets(bx, x))
     }
 
     /// Whether `bx` lies in both images, or is no larger than they were widened by.
     fn settles(&self, bx: &[Ivl; 3]) -> bool {
         bx.iter().all(|b| b.hi - b.lo <= self.1)
-            || self
-                .0
-                .iter()
-                .all(|x| x.iter().zip(bx).all(|(x, b)| b.lo >= x.lo && b.hi <= x.hi))
+            || self.0.iter().all(|x| interval_box::within(bx, x))
     }
 }
 

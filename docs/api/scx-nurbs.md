@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: NURBS as plain data over `scx-num`.
 
-**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 412 (412 with a doc comment)
+**Layer:** 1 · **Path:** `scx_nurbs` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 414 (414 with a doc comment)
 
 ### Entry-point functions
 
@@ -180,7 +180,9 @@
 | `NurbsCurve::quartic_arc` | `fn quartic_arc(arc: &CircularArc, angle_tol: f64) -> ConicResult<Self>` | [conic.rs](../../crates/scx-nurbs/src/conic.rs) | The quartic form of a circular arc, quadruple interior knots, each quadratic segment reparameterised (`N_CreateQuarticArcTol`; module docs). |
 | `NurbsCurve::quintic_arc` | `fn quintic_arc(arc: &CircularArc, angle_tol: f64) -> ConicResult<Self>` | [conic.rs](../../crates/scx-nurbs/src/conic.rs) | The quintic form of a circular arc, one rational Bezier piece: the full quintic circle starting opposite the arc's middle, the arc extracted between its ends' parameters (`N_CreateQuinticArcTol`; module docs). |
 | `NurbsCurve::elliptical_arc` | `fn elliptical_arc(e: &EllipticalArc, angle_tol: f64, angle: EllipseAngle, degree: ConicDegree) -> ConicResult<Self>` | [conic.rs](../../crates/scx-nurbs/src/conic.rs) | The form of `degree` of an ellipse or elliptical arc: the circle of the major radius over the matching angles, scaled by `minor / major` towards the major axis (`N_CreateEllipticalArcAngTypeTol`; `N_CreateEllipticalArcTol` is `EllipseAngle::Circle` with `DEFAULT_ANGLE_TOL` for a tolerance that is not positive). |
-| `NurbsCurve::less` | `fn less(&self, c: [f64; 3]) -> Result<(Self, f64)>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The curve moved by `-c`, its stored numerators kept (`less_point`), and how far at most a point of it lies from its exact place: a point is a mean of the control points, so the most any of them is off. |
+| `NurbsCurve::less` | `fn less(&self, c: [f64; 3]) -> Result<(Self, f64)>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The curve moved by `-c`, its stored numerators kept (`less_point`), and how far at most a point of it on its domain lies from its exact place: a point there is a mean of the control points, so the most any of them is off. |
+| `NurbsCurve::spans_over` | `fn spans_over(&self, lo: f64, hi: f64) -> (usize, usize, usize)` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The first and last knot span that `[lo, hi]` lies in, the end ones standing for what is past the domain, and how many control points they read. |
+| `NurbsCurve::less_over` | `fn less_over(&self, c: [f64; 3], lo: f64, hi: f64) -> Result<(Self, f64)>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | `NurbsCurve::less` of the spans over `[lo, hi]` alone (`NurbsCurve::spans_over`): their knots and control points as they are stored, so the same curve there, and past the domain's end where they hold the end span. |
 | `NurbsCurve::new` | `fn new(knots: KnotVector, points: Vec<[f64; D]>, weights: Option<Vec<f64>>) -> Result<Self>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The curve with control points `points` on `knots`; rational with `weights`. |
 | `NurbsCurve::from_homogeneous` | `fn from_homogeneous(knots: KnotVector, weighted: Vec<[f64; D]>, weights: Vec<f64>) -> Result<Self>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The rational curve with homogeneous control points `(weighted[i], weights[i])`, that is `P[i] = weighted[i] / weights[i]`. |
 | `NurbsCurve::moved` | `fn moved(&self, by: [f64; D]) -> Result<Self>` | [curve.rs](../../crates/scx-nurbs/src/curve.rs) | The curve moved by `by`. Along an axis with no move the points and the numerators `w P` stay as they are stored, to the bit: a numerator made again from its point can differ by a rounding, and where large numerators cancel that is any distance of the curve. |

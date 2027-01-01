@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use core::fmt;
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Event, Outcome, marked, note_owed};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
@@ -873,15 +874,6 @@ fn corners(
         return Ok(vec![[0; 2]; ends.len()]);
     }
     let mut group: Vec<usize> = (0..ends.len()).collect();
-    let mut join = |a: usize, b: usize| {
-        if let (Some(&x), Some(&y)) = (group.get(a), group.get(b)) {
-            for g in &mut group {
-                if *g == x.max(y) {
-                    *g = x.min(y);
-                }
-            }
-        }
-    };
     let mut seen: BTreeMap<EdgeId, [usize; 2]> = BTreeMap::new();
     let mut opened: BTreeSet<VertexId> = BTreeSet::new();
     let mut at = Vec::with_capacity(ends.len());
@@ -893,16 +885,19 @@ fn corners(
             continue;
         }
         if matches!(geom.shape, EdgeShape::Collapsed) {
-            join(a, b);
+            union_find::join(&mut group, a, b);
         }
         if let Some([c, d]) = seen.insert(u.edge, [a, b]) {
-            join(a, c);
-            join(b, d);
+            union_find::join(&mut group, a, c);
+            union_find::join(&mut group, b, d);
         }
     }
-    let named = |v: VertexId, corner: usize| match group.get(corner) {
-        Some(g) if opened.contains(&v) => g + 1,
-        _ => 0,
+    let mut named = |v: VertexId, corner: usize| {
+        if opened.contains(&v) {
+            union_find::root(&mut group, corner) + 1
+        } else {
+            0
+        }
     };
     Ok(ends
         .iter()
@@ -1740,27 +1735,32 @@ mod tests {
         );
     }
 
-    /// The section of a cylinder of radius 100 m that leans by 0.0003, nearly round, so that the rounding
-    /// of its frame turns the axes its image is told from by 2.6e-10: an arc of it moved out by a tenth
-    /// starts and ends where the arc's own ends go. Read at the old angles the ends miss by 2.9e-5 mm.
+    /// The section of a cylinder of radius 100 m that leans by 0.0003, nearly round: an arc of it moved
+    /// out by a tenth starts and ends where the arc's own ends go. Told from its principal axes it keeps
+    /// its angles. Told from axes turned by 0.001 in its plane, a curve within 4.5e-6 mm of the cylinder,
+    /// its image is told from other axes, and the ends are right only at the shifted angles.
     #[test]
     fn an_ellipses_arc_keeps_its_ends_where_its_image_is_told_from_turned_axes() {
         use scx_surface::Cylinder;
         let (r, lean) = (1e5, 3e-4);
         let (s, c) = fmath::sin_cos(0.12);
         let normal = Vec3::new(-lean * c, -lean * s, 1.0);
-        let frame = Frame::new(Point3::ORIGIN, normal, Vec3::new(c, s, lean)).unwrap();
         let long = mm(r * (1.0 + lean * lean).sqrt());
-        let rim = Curve::Ellipse(Ellipse::new(frame, long, mm(r), Sense::Forward).unwrap());
         let wall = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(r), Sense::Forward).unwrap());
         let out = |p: Point3| Point3::new(p.x * 1.1, p.y * 1.1, p.z);
-        for (a, b) in [(0.0, 1.0), (1.3, 4.0), (0.0, core::f64::consts::TAU)] {
-            let over = Extent1d::new(a, b).unwrap();
-            let (image, iv) = certified_image(&wall, &rim, over, out(rim.point(a))).unwrap();
-            assert_ne!(iv, over, "the axes turn");
-            for (at, from) in [(iv.min(), a), (iv.mid(), over.mid()), (iv.max(), b)] {
-                let miss = (image.point(at) - out(rim.point(from))).length();
-                assert!(miss < 1e-9, "{a} to {b} at {from}: {miss:e}");
+        for turn in [0.0, 1e-3] {
+            let (sn, cs) = fmath::sin_cos(turn);
+            let x = Vec3::new(c, s, lean) * cs + Vec3::new(-s, c, 0.0) * sn;
+            let frame = Frame::new(Point3::ORIGIN, normal, x).unwrap();
+            let rim = Curve::Ellipse(Ellipse::new(frame, long, mm(r), Sense::Forward).unwrap());
+            for (a, b) in [(0.0, 1.0), (1.3, 4.0), (0.0, core::f64::consts::TAU)] {
+                let over = Extent1d::new(a, b).unwrap();
+                let (image, iv) = certified_image(&wall, &rim, over, out(rim.point(a))).unwrap();
+                assert_eq!(iv == over, turn == 0.0, "turn {turn}: {iv:?}");
+                for (at, from) in [(iv.min(), a), (iv.mid(), over.mid()), (iv.max(), b)] {
+                    let miss = (image.point(at) - out(rim.point(from))).length();
+                    assert!(miss < 1e-9, "{turn}, {a} to {b} at {from}: {miss:e}");
+                }
             }
         }
     }

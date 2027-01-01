@@ -16,7 +16,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, RegionId};
 use scx_curve::{Circle, Curve, Line};
-use scx_make::{EndOrder, PatchSide};
+use scx_make::{EndOrder, PatchError, PatchRefusal, PatchSide};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -578,7 +578,9 @@ fn four_curves_between_two_points_are_refused_in_every_order() {
 /// first of V runs from the one to the other, so its ends tell the two apart; both ends of the
 /// second of V lie halfway, `d` from both. Within the zone (1e-5) it could run either way, so the
 /// sheet is refused whichever of V is listed first, in every order, with U and V exchanged, drawn
-/// either way, flat and in space. At `d` past the zone the second of V meets neither.
+/// either way, flat and in space. At `d` past the zone the second of V ends at neither: the four
+/// close no loop, and as curves drawn on past their crossings they are none either, for two that
+/// run between the same places cross twice.
 #[test]
 fn a_curve_with_its_ends_between_two_others_is_refused_in_every_order() {
     const ZONE: f64 = 1e-5;
@@ -627,7 +629,15 @@ fn a_curve_with_its_ends_between_two_others_is_refused_in_every_order() {
             if meets {
                 assert_eq!(e, BridgeError::NoSide { a: 0, b: 2 }, "{what}");
             } else {
-                assert!(matches!(e, BridgeError::Miss { .. }), "{what}: {e:?}");
+                let named = matches!(
+                    e,
+                    BridgeError::Miss { .. }
+                        | BridgeError::Patch(PatchError::Refused(PatchRefusal::Crossings {
+                            count: 2,
+                            ..
+                        }))
+                );
+                assert!(named, "{what}: {e:?}");
             }
         }
     }
@@ -746,9 +756,9 @@ fn a_held_curve_keeps_its_face_in_every_order() {
             ramped[0] = rise(ys[0], false, back);
             assert_eq!(
                 build(&us, &ramped).unwrap_err(),
-                BridgeError::Patch(scx_make::PatchError::Refused(
-                    scx_make::PatchRefusal::CrossNotTangent { curve: 2 }
-                )),
+                BridgeError::Patch(PatchError::Refused(PatchRefusal::CrossNotTangent {
+                    curve: 2
+                })),
                 "{what}, the first across a ramp"
             );
         }

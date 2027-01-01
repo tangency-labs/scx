@@ -417,13 +417,30 @@ impl Aim {
 
     /// The width an inner search (a point's distance to a curve) aims for.
     fn inner(self, scale: f64) -> f64 {
-        let floor = point_floor(scale);
+        self.share().max(point_floor(scale))
+    }
+
+    /// [`Aim::inner`] with no floor.
+    fn share(self) -> f64 {
         match self {
-            Self::Width(w) => (w / 4.0).max(floor),
-            Self::Against(a) => (a * 1e-3).max(floor),
+            Self::Width(w) => w / 4.0,
+            Self::Against(a) => a * 1e-3,
             Self::Decide { allowance, width } | Self::Bound { allowance, width } => {
-                (allowance * 1e-3).min(width / 4.0).max(floor)
+                (allowance * 1e-3).min(width / 4.0)
             }
+        }
+    }
+
+    /// [`Aim::inner`] for the points of a curve pair. A width asked for is the width the
+    /// search has to end at, so its points are read to three quarters of it at least, down to
+    /// the rounding of their coordinates ([`rounding`]): at [`point_floor`], which passes `1e-9`
+    /// at 1,000 mm, the points' brackets alone could be as wide as the width asked, and no cut
+    /// met it then (row PF13336). Under three quarters the floor is kept: the rest is the pieces'.
+    fn pair_inner(self, scale: f64) -> f64 {
+        let inner = self.inner(scale);
+        match self {
+            Self::Width(w) => inner.min((0.75 * w).max(rounding(scale))),
+            Self::Against(_) | Self::Decide { .. } | Self::Bound { .. } => inner,
         }
     }
 }
@@ -433,6 +450,12 @@ impl Aim {
 /// Only a point that holds up a curve pair's decision is read finer ([`Field::refined`]).
 fn point_floor(scale: f64) -> f64 {
     1e-12 * (1.0 + scale)
+}
+
+/// About the narrowest a point's distance to a curve can be read at `scale`: 64 roundings of
+/// a coordinate there. Only a guide to what is asked: every bracket states its own rounding.
+fn rounding(scale: f64) -> f64 {
+    64.0 * f64::EPSILON * (1.0 + scale)
 }
 
 /// Why a gap search ended before its [`Aim`].
@@ -898,6 +921,30 @@ impl<M: Copy> Open<M> {
 /// whether its bracket still narrows ([`Search::run`], row PF7383).
 const LONG: u64 = 1 << 16;
 
+/// The cuts of a search since it was last asked whether its bracket narrows, and how many of them
+/// gained nothing: the larger bound of the two halves as far over the largest lower end as the
+/// whole piece's was, to a hundredth. A cut of a piece whose bound is its shape's lowers it; one of
+/// a piece whose bound is the rounding of its ends does not.
+#[derive(Clone, Copy, Default)]
+struct Cuts {
+    made: u64,
+    idle: u64,
+}
+
+impl Cuts {
+    /// Counts the cut of a piece `whole` over the lower end into halves at most `half` over it. A
+    /// bound that is not finite counts as no gain only where a finite one was cut.
+    fn add(&mut self, whole: f64, half: f64) {
+        self.made += 1;
+        self.idle += u64::from(half > 0.99 * whole);
+    }
+
+    /// Whether nine cuts in ten gained nothing.
+    fn idle(self) -> bool {
+        self.made > 0 && self.idle >= self.made - self.made / 10
+    }
+}
+
 /// The least extra work a search held by a point's own upper end is given to find a witness
 /// ([`Search::run`], row PF7383), in budget units: far more cuts than a peak past the allowance
 /// needs, each halving the piece it lies in.
@@ -1107,6 +1154,8 @@ impl<F: Field> Search<F> {
         let mut by_point: Option<Held> = None;
         let mut long = LONG;
         let mut last = f64::INFINITY;
+        let mut cuts = Cuts::default();
+        let mut closed_at: Option<u64> = None;
         let mut witness: Option<Held> = None;
         loop {
             let largest = heap.peek().map_or(f64::NEG_INFINITY, |p| p.upper);
@@ -1239,6 +1288,25 @@ impl<F: Field> Search<F> {
                 }
                 Aim::Width(_) | Aim::Bound { .. } => None,
             };
+            // A width is met only by a lower end that close under the points' upper end. Where the
+            // points' own brackets are wider than the width (row PF13336: points read to 1e-9 and
+            // asked to 1e-9), no cut meets it where no piece is bounded past that place; else the
+            // pieces are cut until their bounds add no more than a quarter to what the points
+            // leave open, and a lower end past it is looked for a little longer.
+            // perf: no work of its own; `WITNESS` units past that place. It ran on to the budget.
+            if let Aim::Width(width) = aim {
+                let near = round_down(upper_pts - width);
+                if lower.0 < near {
+                    let closed = now.width() <= 1.25 * (upper_pts - lower.0);
+                    let used = budget.used();
+                    if largest <= near || (closed && closed_at.is_some_and(|c| used >= c)) {
+                        return Err(undecided(Short::Precision));
+                    }
+                    if closed && closed_at.is_none() {
+                        closed_at = Some(used.saturating_add(WITNESS));
+                    }
+                }
+            }
             if let Some(a) = past {
                 let used = budget.used();
                 let held = match aim {
@@ -1263,15 +1331,30 @@ impl<F: Field> Search<F> {
                         });
                     }
                 }
-                let spent = used.saturating_sub(*began);
-                if matches!(aim, Aim::Against(_)) && spent >= long {
-                    let width = now.width();
-                    if !(width.is_finite() && width <= 0.75 * last) {
-                        return Err(undecided(Short::Precision));
+            }
+            // The same for a bracket the pieces hold, their bounds a rounding of the coordinates
+            // over the largest lower end (row PF13336). Under [`Aim::Against`] it must be a quarter
+            // narrower each time the work doubles. The other aims had no such end, and a long
+            // curve's bracket may stand still through a doubling while its many pieces are cut
+            // once: there nine cuts in ten must also have left a half bounded as the whole was
+            // ([`Cuts`]), which cutting does only at rounding or where it gains nothing.
+            // perf: two counts a cut; it ends a search within twice the work at which its
+            // bracket stopped, `LONG` at least.
+            let spent = budget.used().saturating_sub(*began);
+            if spent >= long {
+                let width = now.width();
+                let ends = match aim {
+                    Aim::Against(_) => !(width.is_finite() && width <= 0.75 * last),
+                    Aim::Width(_) | Aim::Decide { .. } | Aim::Bound { .. } => {
+                        width > 0.99 * last && cuts.idle()
                     }
-                    last = width;
-                    long = spent.saturating_mul(2);
+                };
+                if ends {
+                    return Err(undecided(Short::Precision));
                 }
+                last = width;
+                long = spent.saturating_mul(2);
+                cuts = Cuts::default();
             }
             // Where no piece left is bounded above `stuck`, the largest bound of a piece too
             // narrow to cut, no cut lowers the bracket's upper end: the search used to end
@@ -1337,12 +1420,15 @@ impl<F: Field> Search<F> {
             } else {
                 *firm = firm.max(bm.upper);
             }
+            let mut most = f64::NEG_INFINITY;
             for (x, y) in [(p.a, (m, mark)), ((m, mark), p.b)] {
                 let upper = field.over(x, y, budget, stop).map_err(undecided)?;
+                most = most.max(upper);
                 if upper > lower.0 {
                     heap.push(Piece { upper, a: x, b: y });
                 }
             }
+            cuts.add(p.upper - lower.0, most - lower.0);
         }
     }
 }
@@ -5206,6 +5292,8 @@ struct CurveCurve<'a> {
     b: &'a Curve,
     b_range: (f64, f64),
     width: f64,
+    /// Whether that width is below [`point_floor`] ([`Ask`]).
+    fine_point: bool,
     /// A point's distance at or under this needs no lower end ([`Aim::point_enough`]).
     enough: Option<f64>,
     /// Where a point is read only to a rounding wider than [`Aim::Decide`]'s width needs: the
@@ -5216,6 +5304,14 @@ struct CurveCurve<'a> {
 }
 
 impl CurveCurve<'_> {
+    /// What a point's own search is asked.
+    const fn ask(&self) -> Ask {
+        Ask {
+            fine_point: self.fine_point,
+            ..Ask::enough(self.width, self.enough)
+        }
+    }
+
     fn gap(&self, t: f64, s: f64) -> Ivl {
         norm(sub3(
             ivl3(self.a.point_over(Ivl::from(t))),
@@ -5229,15 +5325,7 @@ impl Field for CurveCurve<'_> {
 
     fn at(&self, t: f64, budget: &mut Budget, stop: &Stop) -> Result<(Bracket, f64), Short> {
         let p = ivl3(self.a.point_over(Ivl::from(t)));
-        nearest(
-            p,
-            self.b,
-            self.b_range,
-            Ask::enough(self.width, self.enough),
-            None,
-            budget,
-            stop,
-        )
+        nearest(p, self.b, self.b_range, self.ask(), None, budget, stop)
     }
 
     /// The inner search seeded with the nearest parameter of `a(t)` guessed from the
@@ -5254,15 +5342,7 @@ impl Field for CurveCurve<'_> {
     ) -> Result<(Bracket, f64), Short> {
         let p = ivl3(self.a.point_over(Ivl::from(t)));
         let seed = self.foot(t, sa + (sb - sa) * ((t - ta) / (tb - ta)));
-        nearest(
-            p,
-            self.b,
-            self.b_range,
-            Ask::enough(self.width, self.enough),
-            seed,
-            budget,
-            stop,
-        )
+        nearest(p, self.b, self.b_range, self.ask(), seed, budget, stop)
     }
 
     fn open(&self, b: Bracket) -> bool {
@@ -5555,6 +5635,60 @@ pub fn curve_curve_gap(
             upper: 0.0,
         });
     }
+    let (a_over, b_over) = ((lo, hi), b_range);
+    if let Some(found) = pair_by_form((a, a_over), (b, b_over), aim, budget, stop)? {
+        return Ok(found);
+    }
+    // Where a point is read only to a floor above the share of the aim it needs, both curves
+    // are moved together to the origin first: their distance is the same, and its rounding is
+    // that of their size, not of where they stand (row PF13336: a weld's two fits of one edge,
+    // asked to 1e-9, were searched without end from 1,500 mm on).
+    if point_floor(coordinates(a, a_over)) > aim.share()
+        && let Some(m) = moved::pair((a, a_over), (b, b_over), budget, stop)?
+    {
+        // the bracket is the moved curves', given back `off` wider at either end
+        let inner = match aim {
+            Aim::Width(w) => Aim::Width(round_down(w - 2.0 * m.off)),
+            Aim::Against(_) | Aim::Decide { .. } | Aim::Bound { .. } => aim,
+        };
+        if inner.check().is_ok() {
+            let (a, b) = ((&m.a, a_over), (&m.b, b_over));
+            let got = match pair_by_form(a, b, inner, budget, stop) {
+                Ok(Some(found)) => Ok(found),
+                Ok(None) => pair_search(a, b, inner, budget, stop),
+                Err(e) => Err(e),
+            };
+            let bracket = widened(got, m.off)?;
+            return if aim.met(bracket) {
+                Ok(bracket)
+            } else {
+                Err(GapError::Undecided {
+                    reached: bracket,
+                    why: Short::Precision,
+                })
+            };
+        }
+    }
+    pair_search((a, a_over), (b, b_over), aim, budget, stop)
+}
+
+/// The largest coordinate of the ends of `a` over `[lo, hi]`.
+fn coordinates(a: &Curve, (lo, hi): (f64, f64)) -> f64 {
+    [a.point(lo), a.point(hi)]
+        .iter()
+        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        .fold(0.0, f64::max)
+}
+
+/// [`curve_curve_gap`] where a closed form or a bound off the control points meets `aim`;
+/// `None` where none does.
+fn pair_by_form(
+    (a, (lo, hi)): (&Curve, (f64, f64)),
+    (b, b_range): (&Curve, (f64, f64)),
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Bracket>, GapError> {
     // The same curve over a range that overlaps `b_over` and runs past it at one end or
     // both (two pieces of one cut curve whose ends were found a rounding apart, PF2558's
     // sewn lamina, SD300): a point of the overlap is a point of `b`, and a point past `b`'s
@@ -5564,7 +5698,7 @@ pub fn curve_curve_gap(
     if let Some(upper) = same_curve_overhang(a, (lo, hi), b, b_range) {
         let bracket = Bracket { lower: 0.0, upper };
         if aim.met(bracket) {
-            return Ok(bracket);
+            return Ok(Some(bracket));
         }
     }
     // Two NURBS curves of one net shape (one knot vector and one set of weights, either way
@@ -5574,7 +5708,7 @@ pub fn curve_curve_gap(
     if let Some(upper) = shared_net_bound(a, (lo, hi), b, b_range) {
         let bracket = Bracket { lower: 0.0, upper };
         if aim.met(bracket) {
-            return Ok(bracket);
+            return Ok(Some(bracket));
         }
     }
     // Two fits of one edge where one is the other with knots inserted or the edge split in
@@ -5583,7 +5717,7 @@ pub fn curve_curve_gap(
     if let Some(upper) = refined_net_bound(a, (lo, hi), b, b_range) {
         let bracket = Bracket { lower: 0.0, upper };
         if aim.met(bracket) {
-            return Ok(bracket);
+            return Ok(Some(bracket));
         }
     }
     // Two fits of one edge span for span (knots that agree only to rounding, as a fit run
@@ -5592,7 +5726,7 @@ pub fn curve_curve_gap(
     if let Some(upper) = segment_bound(a, (lo, hi), b, b_range) {
         let bracket = Bracket { lower: 0.0, upper };
         if aim.met(bracket) {
-            return Ok(bracket);
+            return Ok(Some(bracket));
         }
     }
     // A line and a polynomial fit of it (PF5265): the same pairing, the line cut where the
@@ -5600,53 +5734,48 @@ pub fn curve_curve_gap(
     if let Some(upper) = line_segment_bound(a, (lo, hi), b, b_range) {
         let bracket = Bracket { lower: 0.0, upper };
         if aim.met(bracket) {
-            return Ok(bracket);
+            return Ok(Some(bracket));
         }
     }
-    // Two lines: the closed form, as narrow as the rounding allows, so what it does not
-    // meet no search would.
-    if let Some(bracket) = line_line_gap(a, (lo, hi), b, b_range) {
-        stop.check().map_err(|_| GapError::Undecided {
-            reached: bracket,
-            why: Short::Stopped,
-        })?;
-        budget.charge(1).map_err(|e| GapError::Undecided {
-            reached: bracket,
-            why: Short::Exhausted(e),
-        })?;
-        return if aim.met(bracket) {
-            Ok(bracket)
-        } else {
-            Err(GapError::Undecided {
-                reached: bracket,
-                why: Short::Precision,
-            })
-        };
+    // Two lines: the closed form, as narrow as the rounding allows. Two circles: the closed
+    // form, where the aim is met by it; tilted or offset axes are read more finely by the
+    // search.
+    let circles = || circle_circle_gap(a, b, b_range).filter(|&b| aim.met(b));
+    let Some(bracket) = line_line_gap(a, (lo, hi), b, b_range).or_else(circles) else {
+        return Ok(None);
+    };
+    stop.check().map_err(|_| GapError::Undecided {
+        reached: bracket,
+        why: Short::Stopped,
+    })?;
+    budget.charge(1).map_err(|e| GapError::Undecided {
+        reached: bracket,
+        why: Short::Exhausted(e),
+    })?;
+    Ok(aim.met(bracket).then_some(bracket))
+}
+
+/// [`curve_curve_gap`] where [`pair_by_form`] does not meet `aim`: the search, but for two
+/// lines, whose closed form no search would better.
+fn pair_search(
+    (a, (lo, hi)): (&Curve, (f64, f64)),
+    (b, b_range): (&Curve, (f64, f64)),
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Bracket, GapError> {
+    if let Some(reached) = line_line_gap(a, (lo, hi), b, b_range) {
+        let why = Short::Precision;
+        return Err(GapError::Undecided { reached, why });
     }
-    // Two circles: the closed form, where the aim is met by it. Tilted or offset axes are read
-    // more finely by the search.
-    if let Some(bracket) = circle_circle_gap(a, b, b_range)
-        && aim.met(bracket)
-    {
-        stop.check().map_err(|_| GapError::Undecided {
-            reached: bracket,
-            why: Short::Stopped,
-        })?;
-        budget.charge(1).map_err(|e| GapError::Undecided {
-            reached: bracket,
-            why: Short::Exhausted(e),
-        })?;
-        return Ok(bracket);
-    }
-    let scale = [a.point(lo), a.point(hi)]
-        .iter()
-        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
-        .fold(0.0, f64::max);
+    let scale = coordinates(a, (lo, hi));
+    let width = aim.pair_inner(scale);
     let field = CurveCurve {
         a,
         b,
         b_range,
-        width: aim.inner(scale),
+        width,
+        fine_point: width < point_floor(scale),
         enough: aim.point_enough(),
         finer: Ask::finer(aim, scale),
         fine: aim.fine(),
@@ -5757,12 +5886,14 @@ fn same_curve_overhang(
 /// `b_range`, read off the control points where both are NURBS curves of one net shape: one
 /// degree, and one knot vector and one set of weights (both polynomial, or both rational
 /// with the same positive weights), either as they stand or with `b` run backwards (its knots
-/// reflected about its domain, its weights and points reversed). At each parameter both
-/// points are then the same convex combination (the basis functions, weighted alike, are not
-/// negative and sum to one) of corresponding control points, so the farthest such pair
+/// reflected exactly about one place, [`reflected`], its weights and points reversed). At each
+/// parameter both points are then the same convex combination (the basis functions, weighted
+/// alike, are not negative and sum to one) of corresponding control points, so the farthest such pair
 /// bounds `|a(t) - b(t')|` with `t'` the corresponding parameter. Forwards `t' = t`, so
 /// `[lo, hi]` must lie within `b_range`; backwards `t'` is `t` reflected, so `b_range` must
-/// hold `b`'s whole domain. `None` for any other pair.
+/// hold `b`'s whole domain. `[lo, hi]` must lie within the domain: past it the end piece goes on
+/// and the basis functions are negative there, so the points bound nothing. `None` for any other
+/// pair.
 fn shared_net_bound(
     a: &Curve,
     (lo, hi): (f64, f64),
@@ -5775,15 +5906,14 @@ fn shared_net_bound(
     if a.degree() != b.degree() || a.points().len() != b.points().len() {
         return None;
     }
+    let own = a.domain();
+    if !(own.min() <= lo && hi <= own.max()) {
+        return None;
+    }
     let forwards =
         a.knots() == b.knots() && a.weights() == b.weights() && b_range.0 <= lo && hi <= b_range.1;
     let d = b.domain();
-    let ends = d.min() + d.max();
-    let backwards = a
-        .knots()
-        .iter()
-        .zip(b.knots().iter().rev())
-        .all(|(x, y)| *x == ends - *y)
+    let backwards = reflected(a.knots(), b.knots())
         && match (a.weights(), b.weights()) {
             (None, None) => true,
             (Some(x), Some(y)) => x.iter().eq(y.iter().rev()),
@@ -5794,9 +5924,15 @@ fn shared_net_bound(
     let n = b.points().len();
     let farthest = |reversed: bool| {
         let mut upper = 0.0_f64;
-        for (i, p) in a.points().iter().enumerate() {
-            let q = b.points().get(if reversed { n - 1 - i } else { i })?;
-            let d = |k: usize| Some(Ivl::from(*p.get(k)?) - Ivl::from(*q.get(k)?));
+        // a rational curve is evaluated from its stored `w P`, which its rounded `P` is not
+        let net = |c: &NurbsCurve<3>, i: usize| match c.weighted_points() {
+            Some(h) => h.get(i).copied(),
+            None => c.points().get(i).copied(),
+        };
+        for i in 0..n {
+            let (p, q) = (net(a, i)?, net(b, if reversed { n - 1 - i } else { i })?);
+            let w = Ivl::from(a.weights().map_or(Some(1.0), |w| w.get(i).copied())?);
+            let d = |k: usize| Some((Ivl::from(*p.get(k)?) - Ivl::from(*q.get(k)?)) / w);
             let (x, y, z) = (d(0)?, d(1)?, d(2)?);
             let r = (x * x + y * y + z * z).sqrt();
             if !r.is_finite() {
@@ -5813,6 +5949,21 @@ fn shared_net_bound(
         (Some(x), Some(y)) => Some(x.min(y)),
         (x, y) => x.or(y),
     }
+}
+
+/// Whether the knots `b` read backwards are `a` reflected about one place, exactly: each knot and
+/// its counterpart have one sum, its rounding error with it. A reflection rounded to the nearest
+/// number is not enough: it takes spans of 1.1e-16 and of 0.8e-16 at the end of `[0, 1]` for one
+/// another, and the curves on them for copies.
+fn reflected(a: &[f64], b: &[f64]) -> bool {
+    let mut sums = a
+        .iter()
+        .zip(b.iter().rev())
+        .map(|(&x, &y)| scx_num::eft::two_sum(x, y));
+    let Some(first) = sums.next() else {
+        return false;
+    };
+    a.len() == b.len() && first.0.is_finite() && sums.all(|s| s == first)
 }
 
 /// [`shared_net_bound`] for two polynomial NURBS curves of one degree, each over a piece
@@ -6367,6 +6518,7 @@ pub use sampled::{
 mod chart;
 mod compose;
 mod cubic;
+mod moved;
 mod nurbs;
 mod sampled;
 mod seam;

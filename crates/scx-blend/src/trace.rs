@@ -2110,6 +2110,51 @@ pub(crate) fn piece_folds(
     })
 }
 
+/// The refusal of the round of `run` whose ball folds over itself past an end of its edge, on the part
+/// that its face keeps (row `PF13604`): `edge` where the edge runs, `kept` where the face holds whole
+/// sections. The scan before the march ([`ball_regular::irregular`]) and [`crease_marched`] read the ball
+/// beside the edge alone, for most of what is marched past an end is cut off again. Where the round
+/// goes round another one that leans, its foot leaves that one well past the edge's end, and the centre may
+/// turn more tightly there than the ball is wide: the envelope folds, and the face with it.
+///
+/// `None` for a run cut along its crease, whose fold is known and dealt with. No such cut is
+/// made for a fold past the end: it reaches the next round, whose face the crease would run on into.
+///
+/// Read as a piece is ([`ball_regular::piece`]): sampled, three sections a span kept past an end.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+pub(crate) fn folds_past_end(
+    run: &Run,
+    [ta, tb]: [f64; 2],
+    [lo, hi]: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<TraceError>, TraceError> {
+    if run.creased().is_some() {
+        return Ok(None);
+    }
+    for over in [[lo, hi.min(ta)], [lo.max(tb), hi]] {
+        let [from, to] = over;
+        if !(from < to) {
+            continue;
+        }
+        stop.check()?;
+        budget.charge(run.spans().len().div_ceil(ball_regular::WALKED) as u64)?;
+        let folds = ball_regular::piece(run.blend(), run.spans(), (over, None), tol, budget, stop)?;
+        if let Some(ball_regular::Irregular::Folds { radius, fits }) = folds {
+            return Ok(Some(TraceError::BallFolds {
+                edge: run.lead(),
+                radius,
+                fits,
+            }));
+        }
+    }
+    Ok(None)
+}
+
 /// The crease a round is cut along whose ball of `radius` folds over itself, one of `fits` not (rows
 /// `PF7108`, `PF12538`).
 ///

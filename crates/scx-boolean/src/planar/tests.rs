@@ -17,15 +17,18 @@ use core::f64::consts::PI;
 use scx_brep::UseGeom;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity, Origin};
+use scx_curve::Curve;
 use scx_num::budget::Stop;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
 
-use super::{Built, Pair, Piece, PlanarOp, planar, read, sheet};
+use super::{Built, OperandCubic, Pair, Piece, PlanarOp, place, planar, read, segment_key, sheet};
 use crate::geom::Side;
 use crate::{BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported};
 
@@ -60,9 +63,30 @@ fn sheet_of(faces: Vec<(Vec<Segment>, Vec<Vec<Segment>>)>, frame: &Frame, doc: &
             basis: None,
         })
         .collect();
-    sheet(&built, &Pair::default(), &[], frame, &[], *doc)
+    let cubics: Vec<OperandCubic> = built
+        .iter()
+        .flat_map(|b| core::iter::once(b.region.outer()).chain(b.region.holes()))
+        .flat_map(scx_planar::Loop::segments)
+        .filter_map(|s| cubic_of(s, frame))
+        .collect();
+    sheet(&built, &Pair::default(), &cubics, frame, &[], *doc)
         .unwrap()
         .0
+}
+
+/// A cubic segment as the spline an edge of a sheet in `frame` lies on.
+fn cubic_of(s: &Segment, frame: &Frame) -> Option<OperandCubic> {
+    let Segment::Cubic { start, c1, c2, end } = *s else {
+        return None;
+    };
+    let controls = [start, c1, c2, end];
+    let knots = KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+    let points = controls.map(|q| place(frame, q).to_array()).to_vec();
+    Some(OperandCubic {
+        curve: Curve::from(NurbsCurve::new(knots, points, None).unwrap()),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+        controls,
+    })
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64, doc: &Document) -> Brep {
@@ -589,7 +613,7 @@ fn a_disc_cut_from_a_plate_leaves_an_arc_of_the_disc() {
             matches!(
                 x.shape(),
                 scx_brep::EdgeShape::Curve {
-                    curve: scx_curve::Curve::Line(_),
+                    curve: Curve::Line(_),
                     ..
                 }
             )
@@ -731,4 +755,73 @@ fn merge_keeps_every_cell_as_its_own_face() {
     );
     near(area(&r, &doc), 28.0);
     assert_eq!((r.faces().len(), r.shells().len()), (2, 2));
+}
+
+/// A square and a sheet with a corner at the square's corner (0, 0), from where a cubic runs,
+/// its zeros there `zero`. The answer keeps the ends of the cubic as they are and takes the
+/// square's corner from the square, so the corner is there with both zeros when `zero` is -0.
+#[test]
+fn a_corner_is_one_vertex_whatever_the_signs_of_its_zeros() {
+    let doc = Document::default();
+    let counts = |b: &Brep| {
+        (
+            b.faces().len(),
+            b.edges().len(),
+            b.vertices().count(),
+            b.shells().len(),
+        )
+    };
+    let a = rect(0.0, 0.0, 4.0, 4.0, &doc);
+    for zero in [0.0, -0.0] {
+        // the origin of this frame keeps the corner's zeros in space as they are in the plane
+        let frame = Frame::new(
+            Point3::new(zero, zero, zero),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let o = p(zero, zero);
+        // Under the square, along its whole side: the side is one edge of both faces.
+        let under = vec![
+            Segment::line(p(0.0, -4.0), p(4.0, -4.0)),
+            Segment::line(p(4.0, -4.0), p(4.0, 0.0)),
+            Segment::line(p(4.0, 0.0), o),
+            Segment::cubic(o, p(-1.0, -1.0), p(-1.0, -3.0), p(0.0, -4.0)),
+        ];
+        let b = sheet_of(vec![(under, vec![])], &frame, &doc);
+        let r = ok2(&a, &b, PlanarOp::Merge, &doc);
+        assert_eq!(counts(&r), (2, 7, 6, 1), "merge, {zero:?}");
+        // Across the corner from the square: the two faces share the corner alone.
+        let across = vec![
+            Segment::line(p(-4.0, -4.0), p(0.0, -4.0)),
+            Segment::line(p(0.0, -4.0), o),
+            Segment::cubic(o, p(-1.0, -1.0), p(-3.0, -1.0), p(-4.0, 0.0)),
+            Segment::line(p(-4.0, 0.0), p(-4.0, -4.0)),
+        ];
+        let b = sheet_of(vec![(across, vec![])], &frame, &doc);
+        let r = ok(&a, &b, BooleanOp::Union, &doc);
+        assert_eq!(counts(&r), (2, 8, 7, 2), "union, {zero:?}");
+    }
+}
+
+/// One key for a segment run either way, whatever the signs of the zeros in its ends, its
+/// centre and its control points.
+#[test]
+fn a_segment_has_one_key_whatever_the_signs_of_its_zeros() {
+    let of = |z: f64| {
+        [
+            Segment::line(p(z, 3.0), p(z, z)),
+            Segment::arc(p(z, z), p(3.0, z), p(z, 3.0), Sense::Forward),
+            Segment::cubic(p(z, z), p(z, 1.0), p(1.0, z), p(3.0, z)),
+        ]
+    };
+    for (plus, minus) in of(0.0).iter().zip(&of(-0.0)) {
+        let key = segment_key(plus);
+        assert!(key.is_some());
+        for s in [plus.reversed(), *minus, minus.reversed()] {
+            assert_eq!(segment_key(&s), key, "{s:?}");
+        }
+    }
+    let circle = |z: f64| segment_key(&Segment::circle(p(z, z), 2.0, Sense::Forward));
+    assert_eq!(circle(-0.0), circle(0.0));
 }

@@ -69,15 +69,27 @@ impl Gaps {
 
     /// `more` with the others. The tree is made anew.
     // perf: each of `n` stretches goes to `log2(n)` nodes at most. Paid in blocks of [`PIECE`]; fewer are
-    // paid by what measured them, and [`Walk::arcs`] pays for a cut at every end of them after.
+    // paid by what measured them, and [`Walk::arcs`] pays for a cut at every end of them after. The stop is
+    // looked at before anything is set up and on both sides of each sort: set at the start, it leaves the
+    // index as it was; set later, it ends the reading, and the index is not asked again.
     pub(super) fn add(
         &mut self,
         more: Vec<Measured>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), Halt> {
+        let go_on = || {
+            if stop.is_set() {
+                Err(Halt::Stopped)
+            } else {
+                Ok(())
+            }
+        };
+        go_on()?;
         self.all.extend(more);
+        go_on()?;
         self.all.sort_by(|(p, _), (q, _)| p[0].total_cmp(&q[0]));
+        go_on()?;
         let n = self.all.len();
         let mut falling: Vec<(usize, [f64; 2])> = self
             .all
@@ -85,7 +97,9 @@ impl Gaps {
             .enumerate()
             .map(|(i, ([_, y], g))| (i + 1, [*y, *g]))
             .collect();
+        go_on()?;
         falling.sort_by(|(_, p), (_, q)| q[0].total_cmp(&p[0]));
+        go_on()?;
         self.nodes = vec![Vec::new(); n + 1];
         for block in falling.chunks(PIECE) {
             if block.len() == PIECE {
@@ -108,6 +122,25 @@ impl Gaps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stop set before stretches are added ends it there, fewer than a paid block too: the index is as
+    /// it was.
+    #[test]
+    fn a_stop_set_at_the_start_adds_nothing() {
+        let mut gaps = Gaps::default();
+        gaps.add(
+            vec![([0.0, 2.0], 0.5)],
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|_| panic!("no limit"));
+        let stop = Stop::new();
+        stop.set();
+        let made = gaps.add(vec![([0.0, 2.0], 0.25)], &mut Budget::unlimited(), &stop);
+        assert!(matches!(made, Err(Halt::Stopped)));
+        assert_eq!(gaps.all().len(), 1);
+        assert_eq!(gaps.least(0.5, 1.0, 3.0).to_bits(), 0.5_f64.to_bits());
+    }
 
     /// Stretches in each other, side by side, overlapping, with ends and bounds alike, added in rounds: the
     /// least bound over any stretch is the one a look at all of them gives.

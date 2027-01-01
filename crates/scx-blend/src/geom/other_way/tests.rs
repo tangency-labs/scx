@@ -101,6 +101,7 @@ fn told(e: &super::EndAt) -> String {
         E::OpenCut(v, f) => format!("open cut {v:?} {f:?}"),
         E::OpenHermite(v, d) => format!("open hermite {v:?} {d:?}"),
         E::Square(v, f, p) => format!("square {v:?} {f:?} {p:?}"),
+        E::Swept(v, f, p) => format!("swept {v:?} {f:?} {p:?}"),
         E::Seam(v, t) => format!("seam {v:?} {t:?}"),
         E::JoinCut(v, p) => format!("join cut {v:?} {p:?}"),
         E::Lens(v, f, l) => format!("lens {v:?} {f:?} {:?}", l.1),

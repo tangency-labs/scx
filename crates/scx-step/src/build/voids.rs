@@ -24,6 +24,7 @@ use std::rc::Rc;
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::key_bits;
 use scx_num::vector3d::{Point3, UnitVec3};
 use scx_p21::part42::geom as file;
 use scx_p21::part42::read::{MAX_GEOM_DEPTH, Reader};
@@ -820,7 +821,7 @@ fn made_from(e: &Instance) -> impl Iterator<Item = u64> + '_ {
 
 /// The key of a triangle with corners `p` ([`TriangleKey`]).
 fn triangle_key(p: [Point3; 3]) -> TriangleKey {
-    let mut key = p.map(|q| q.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() }));
+    let mut key = p.map(|q| q.to_array().map(key_bits));
     key.sort_unstable();
     key
 }

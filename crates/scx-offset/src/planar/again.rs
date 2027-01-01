@@ -174,6 +174,11 @@ pub(super) struct Gave {
     pub pair: Pair,
     /// Whether a face closed whole with it.
     pub whole: bool,
+    /// Whether that face lay between two that run into one another, as a run of a roof does. The riser of a step lies
+    /// between two that run level.
+    pub runs_together: bool,
+    /// Whether one of the two faces that end the edge stays: those that meet once it has given way.
+    pub end_stays: bool,
     /// The faces round it: the one that closed whole, or its own two; then those beside.
     pub faces: Vec<Src>,
     /// Its corners, those at the far ends of the edges beside it, and those that came.
@@ -484,6 +489,8 @@ impl Net<'_> {
             let mut one = Gave {
                 pair,
                 whole: gone.is_some(),
+                runs_together: gone.is_some() && !self.planes.parallel(it.ends[0], it.ends[1]),
+                end_stays: it.ends.iter().any(|&k| !self.moves(k)),
                 faces: self.beside(&it, gone.as_ref(), &edges),
                 corners: BTreeSet::from([u, v, a, b, c, d]),
                 ran: match &gone {

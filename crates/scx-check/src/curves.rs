@@ -14,7 +14,12 @@
 //! sides). Nor is the piece cut at the interval itself: an interval that ends a rounding off a
 //! knot (a sweep's or a boolean's edge on a traced curve) would leave a sliver span whose
 //! control points coincide, failing tests 3, 4 or 15 for a cut the check made. The piece is
-//! the smallest run of the curve's own spans holding the interval: no knot added.
+//! the smallest run of the curve's own spans holding the interval: no knot added. A radius below
+//! test 14's tolerance on such a span but past the edge's end is not the edge's: the part of the
+//! piece past that end is passed over, and the test reads on up to the end (row PF13658: two rounds
+//! at a degree to each other cross in a lobe about 140 mm long that turns on about 0.009 mm at its far
+//! tip; the crease is the first 22 mm of it). The tolerance stays the whole piece's. The repair
+//! reading ([`run_on`] without `sections`) lists it still.
 //!
 //! **Tangent ends.** The pin's `edge_ends` tells the check which ends of the curve are
 //! vertices of its edge at which the edge's faces are tangent (WR-668): an end of the piece is
@@ -95,7 +100,8 @@ pub(crate) fn as_before(
         return Ok(Some(radius));
     };
     Ok(
-        match passed_at(edge, ShapeTest::Radius, at, zone, budget, stop) {
+        // the conic's test reads the edge's own interval alone
+        match passed_at(edge, None, ShapeTest::Radius, at, zone, budget, stop) {
             Ok(None) => Some(radius),
             Ok(Some(_)) => None,
             Err(PropertyError::Stopped) => return Err(CheckError::Cancelled),
@@ -362,7 +368,7 @@ fn read(
                     // that now would is no answer of the kept one's
                     let mut none = Budget::new(0);
                     if scan.asks.iter().all(|&(test, at, k)| {
-                        passed_at(edge, test, at, zone, &mut none, stop)
+                        passed_at(edge, Some(interval), test, at, zone, &mut none, stop)
                             .is_ok_and(|now| same(now, k))
                     }) {
                         kept = Some((scan, work));
@@ -380,21 +386,30 @@ fn read(
             let asked: Vec<(ShapeTest, f64, Knee)> = scan
                 .asks
                 .iter()
-                .filter_map(|&(test, at, k)| k.map(|(k, _)| (test, at, Knee { edge: id, ..k })))
+                .filter_map(|&(test, at, k)| {
+                    Some((
+                        test,
+                        at,
+                        Knee {
+                            edge: id,
+                            ..k?.knee()?
+                        },
+                    ))
+                })
                 .collect();
             (Ok((scan.verdict, scan.passed)), asked)
         } else {
             let (mut asks, mut paid) = (Vec::new(), false);
             let mut pass = |test: ShapeTest, at: f64, budget: &mut Budget| {
                 let before = budget.used();
-                let k = passed_at(edge, test, at, zone, budget, stop);
+                let k = passed_at(edge, Some(interval), test, at, zone, budget, stop);
                 paid |= k.is_err() || budget.used() != before;
                 let k = k?;
                 asks.push((test, at, k));
                 Ok(match k {
                     None => Pass::No,
-                    Some((_, None)) => Pass::Run,
-                    Some((_, Some(over))) => Pass::Stretch(over),
+                    Some(Passed::Knee(_)) => Pass::Run,
+                    Some(Passed::Corner(_, over) | Passed::Outside(over)) => Pass::Stretch(over),
                 })
             };
             let decision = if conic {
@@ -417,7 +432,7 @@ fn read(
             }
             let asked = asks
                 .into_iter()
-                .filter_map(|(test, at, k)| k.map(|(k, _)| (test, at, k)))
+                .filter_map(|(test, at, k)| Some((test, at, k?.knee()?)))
                 .collect();
             (scanned, asked)
         };
@@ -507,21 +522,51 @@ fn kept_bits(
 fn same(now: Option<Passed>, kept: Option<Passed>) -> bool {
     match (now, kept) {
         (None, None) => true,
-        (Some((a, over)), Some((b, was))) => {
-            (a.face, a.at, a.reading, a.radius, over) == (b.face, b.at, b.reading, b.radius, was)
+        (Some(now), Some(kept)) => {
+            let read = |k: Knee| (k.face, k.at, k.reading, k.radius);
+            now.stretch() == kept.stretch() && now.knee().map(read) == kept.knee().map(read)
         }
         _ => false,
     }
 }
 
-/// A failure passed over, and the stretch it stands for where that is a crease's.
-type Passed = (Knee, Option<[f64; 2]>);
+/// What a failure is passed over for ([`passed_at`]).
+#[derive(Clone, Copy)]
+enum Passed {
+    /// A true knee: its whole run is passed over.
+    Knee(Knee),
+    /// The corner of a crease, and the stretch it stands for.
+    Corner(Knee, [f64; 2]),
+    /// The part of the piece past an end of the edge.
+    Outside([f64; 2]),
+}
+
+impl Passed {
+    /// The turn it is of the edge's own, if it is one.
+    const fn knee(self) -> Option<Knee> {
+        match self {
+            Self::Knee(k) | Self::Corner(k, _) => Some(k),
+            Self::Outside(_) => None,
+        }
+    }
+
+    /// The stretch it stands for; test 14 reads on beside it.
+    const fn stretch(self) -> Option<[f64; 2]> {
+        match self {
+            Self::Knee(_) => None,
+            Self::Corner(_, over) | Self::Outside(over) => Some(over),
+        }
+    }
+}
 
 /// What a failure of `edge`'s curve at `at` is passed over for, on a body of resolution `res`:
 /// a true knee ([`knee_at`]), or the corner the crossing of the edge's faces turns on a crease of
-/// one (`crate::crease_turn`, tests 8 and 14), whose work is charged to `budget`.
+/// one (`crate::crease_turn`, tests 8 and 14), whose work is charged to `budget`. Else a radius read
+/// outside `interval`, the stretch of the curve that is asked about, is not the edge's: the piece's
+/// part past that end is passed over, and test 14 reads on within (row PF13658).
 fn passed_at(
     edge: Edge<'_>,
+    interval: Option<Extent1d>,
     test: ShapeTest,
     at: f64,
     res: f64,
@@ -529,7 +574,7 @@ fn passed_at(
     stop: &Stop,
 ) -> Result<Option<Passed>, PropertyError> {
     if let Some(k) = knee_at(edge, test, at) {
-        return Ok(Some((k, None)));
+        return Ok(Some(Passed::Knee(k)));
     }
     let EdgeShape::Curve { curve, .. } = edge.shape() else {
         return Ok(None);
@@ -550,7 +595,8 @@ fn passed_at(
     let Some(round) =
         crease_turn::round(edge, &read, res, budget, stop).map_err(crease_turn::cut_off)?
     else {
-        return Ok(None);
+        let outside = interval.filter(|_| test == ShapeTest::Radius);
+        return Ok(outside.and_then(|i| outside_of(curve, i, at)));
     };
     let knee = Knee {
         edge: edge.id(),
@@ -559,7 +605,23 @@ fn passed_at(
         reading,
         radius: 0.0,
     };
-    Ok(Some((knee, Some(round.over))))
+    Ok(Some(Passed::Corner(knee, round.over)))
+}
+
+/// The part of the piece the check reads of `curve` ([`spans_over`]) that holds `at` and lies past an
+/// end of `interval`; `None` where `at` is within it, its ends included.
+fn outside_of(curve: &Curve, interval: Extent1d, at: f64) -> Option<Passed> {
+    let Curve::Nurbs(c) = curve else {
+        return None;
+    };
+    let (lo, hi) = spans_over(c, interval);
+    if at < interval.min() {
+        Some(Passed::Outside([lo, interval.min()]))
+    } else if at > interval.max() {
+        Some(Passed::Outside([interval.max(), hi]))
+    } else {
+        None
+    }
 }
 
 /// The true knee ([`crate::knee`]) a test 14 failure of `edge`'s curve at `at` is, if it is

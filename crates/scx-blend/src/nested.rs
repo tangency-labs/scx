@@ -35,6 +35,7 @@
 
 use std::collections::BTreeSet;
 
+use scx_base::union_find::Sets;
 use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_brep::op::Cx;
 use scx_brep::{
@@ -50,32 +51,6 @@ use crate::pole_fault::unfinished;
 use crate::room::Breaker;
 use crate::{Blended, InsertError};
 
-/// The sets of `0..n` joined so far.
-struct Joined(Vec<usize>);
-
-impl Joined {
-    fn new(n: usize) -> Self {
-        Self((0..n).collect())
-    }
-
-    fn of(&self, mut i: usize) -> usize {
-        while let Some(&up) = self.0.get(i)
-            && up != i
-        {
-            i = up;
-        }
-        i
-    }
-
-    /// The least of the two sets' names is their one name.
-    fn join(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.of(a), self.of(b));
-        if let Some(up) = self.0.get_mut(a.max(b)) {
-            *up = a.min(b);
-        }
-    }
-}
-
 /// A connected piece of a body's boundary.
 struct Skin {
     shells: Vec<ShellId>,
@@ -86,7 +61,7 @@ struct Skin {
 fn skins(body: &Brep) -> Vec<Skin> {
     let ids: Vec<ShellId> = body.shells().map(Shell::id).collect();
     let at = |s: ShellId| ids.binary_search(&s).unwrap_or(0);
-    let mut joined = Joined::new(ids.len());
+    let mut joined: Sets<usize> = (0..ids.len()).collect();
     for f in body.faces() {
         let [a, b] = FaceSide::BOTH.map(|side| at(f.shell(side).id()));
         joined.join(a, b);
@@ -99,12 +74,12 @@ fn skins(body: &Brep) -> Vec<Skin> {
         })
         .collect();
     for (i, &s) in ids.iter().enumerate() {
-        if let Some(skin) = all.get_mut(joined.of(i)) {
+        if let Some(skin) = all.get_mut(joined.root(i)) {
             skin.shells.push(s);
         }
     }
     for f in body.faces() {
-        if let Some(skin) = all.get_mut(joined.of(at(f.shell(FaceSide::Front).id()))) {
+        if let Some(skin) = all.get_mut(joined.root(at(f.shell(FaceSide::Front).id()))) {
             skin.faces.insert(f.id());
         }
     }
@@ -116,7 +91,7 @@ fn skins(body: &Brep) -> Vec<Skin> {
 /// outside for those joined to it, else the first of those joined.
 struct Without {
     ids: Vec<RegionId>,
-    joined: Joined,
+    joined: Sets<usize>,
 }
 
 impl Without {
@@ -129,7 +104,7 @@ impl Without {
                 .filter(|&r| r != RegionId::OUTSIDE),
         );
         let mut it = Self {
-            joined: Joined::new(ids.len()),
+            joined: (0..ids.len()).collect(),
             ids,
         };
         for (_, skin) in skins.iter().enumerate().filter(|&(i, _)| i != but) {
@@ -155,7 +130,7 @@ impl Without {
 
     fn name(&self, r: RegionId) -> RegionId {
         self.ids
-            .get(self.joined.of(self.at(r)))
+            .get(self.joined.root(self.at(r)))
             .copied()
             .unwrap_or(RegionId::OUTSIDE)
     }

@@ -59,6 +59,11 @@ pub enum EndStyle {
     /// ([`EndsNow`] tells which). Where only a support's seam parts the edge, the
     /// edge picked is all of it, over the seam.
     ///
+    /// At 10 degrees the two change over, that angle itself still square, so what the blend takes makes a jump
+    /// there. Where the chamfer of an upright edge picked with it parts two picks (row `PF13019`), each new
+    /// end is read so on the part with the upright cut, by itself; the short edge between two square ends stays
+    /// sharp, and the blend says so ([`WarningKind::BlendLeftLand`]).
+    ///
     /// A wall across the end holds the blend on its whole plane, at every angle and also past where the
     /// wall itself ends (Brett D193). Beside a shelf that leans over the edge at a small angle the blend so
     /// fades in past the shelf's end, over the stations the shelf's plane is still within it, where
@@ -1018,7 +1023,8 @@ impl End<'_> {
                 Halt::Exhausted(x) => PlanError::Exhausted(x),
                 Halt::Stopped => PlanError::Stopped,
             })?;
-        Ok(at.map(|at| Foot {
+        // over side edges that curve the cut on over the rounds is not built (row `PF13441`)
+        Ok(at.filter(|at| !at.bent).map(|at| Foot {
             face,
             normal: at.normal(),
         }))

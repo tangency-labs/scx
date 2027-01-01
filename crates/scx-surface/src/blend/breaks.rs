@@ -726,14 +726,6 @@ pub(super) fn carried(
     Some((x, dx))
 }
 
-/// Whether the box `inner` lies in `outer`.
-pub(super) fn within(inner: [Ivl; 4], outer: [Ivl; 4]) -> bool {
-    inner
-        .iter()
-        .zip(&outer)
-        .all(|(i, o)| o.lo <= i.lo && i.hi <= o.hi)
-}
-
 /// An end foot placed on the knot line its run arrives at ([`Blend::end_on_line`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EndOnLine {

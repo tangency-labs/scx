@@ -16,6 +16,7 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod bridge;
+mod drawn_past;
 mod error;
 mod exit;
 pub mod fair;

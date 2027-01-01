@@ -55,9 +55,9 @@ pub(super) fn runs_back(
     made: &Brep,
     faces: &BTreeSet<FaceId>,
     proofs: Proofs,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(), LocalError> {
-    let mut budget = cx.budget();
     for &f in faces {
         let was = sheet.face(f).ok_or_else(|| absent(f.into()))?;
         let now = made.face(f).ok_or_else(|| absent(f.into()))?;
@@ -65,7 +65,7 @@ pub(super) fn runs_back(
             continue;
         }
         let verdict = match Grown::of(was, now) {
-            Some(g) => g.verdict(cx.doc.resolution(), &mut budget, cx.stop)?,
+            Some(g) => g.verdict(cx.doc.resolution(), budget, cx.stop)?,
             None => Verdict::Undecided,
         };
         match (verdict, proofs) {

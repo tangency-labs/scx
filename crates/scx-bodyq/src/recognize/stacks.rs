@@ -412,7 +412,7 @@ pub fn stack_bores(
     // Each line of round holes, and the slots its axis runs through.
     let mut threaded = vec![false; refs.len()];
     let mut lines: Vec<Line> = Vec::new();
-    for members in groups(&mut parent, &rounds) {
+    for members in union_find::groups(&mut parent, rounds.iter().map(|&i| (i, i))) {
         let Some(first) = members.first().and_then(|&i| bore(i)) else {
             continue;
         };
@@ -457,12 +457,7 @@ pub fn stack_bores(
                 }
             }
         }
-        let places: Vec<usize> = (0..members.len()).collect();
-        let runs = groups(&mut held, &places).into_iter().map(|run| {
-            let of = run.iter().filter_map(|&k| members.get(k).copied());
-            of.collect()
-        });
-        let runs = runs.collect();
+        let runs = union_find::groups(&mut held, members.into_iter().enumerate());
         lines.push(Line {
             point: p,
             axis,
@@ -486,7 +481,7 @@ pub fn stack_bores(
             }
         }
     }
-    for members in groups(&mut parent, &free) {
+    for members in union_find::groups(&mut parent, free.iter().map(|&i| (i, i))) {
         let Some(first) = members.first().and_then(|&i| bore(i)) else {
             continue;
         };
@@ -1060,16 +1055,6 @@ fn neighbour([x, y, z]: [i64; 3], k: i64) -> Option<[i64; 3]> {
 /// only collides with the other coordinates out there, which the exact tests then reject.
 fn bucket(x: f64, cell: f64) -> i64 {
     (x / cell).floor() as i64
-}
-
-/// The groups of a union-find, each with its members in id order, the groups in root order.
-fn groups(parent: &mut [usize], ids: &[usize]) -> Vec<Vec<usize>> {
-    let mut by_root: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for &i in ids {
-        let root = union_find::root(parent, i);
-        by_root.entry(root).or_default().push(i);
-    }
-    by_root.into_values().collect()
 }
 
 /// The distance, across `axis`, from the axis line through `p` to a bore's centre line (a

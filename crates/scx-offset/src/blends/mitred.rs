@@ -290,7 +290,8 @@ fn is_stored(body: &Brep, f: FaceId) -> bool {
         body.face(f).map(Face::surface),
         Some(Surface::Procedural(p)) if matches!(
             p.definition(),
-            Definition::Blend(b) if b.base().blend().section() == Section::Circle
+            Definition::Blend(b) if b.base().blend().two_sided()
+                && b.base().blend().section() == Section::Circle
                 && matches!(b.base().blend().size(), Size::Constant(_))
         )
     )

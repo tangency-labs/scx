@@ -131,6 +131,7 @@ fn volumes(sides: &Sides, scale: f64) -> [f64; 2] {
 fn splits(place: Place, body: &Brep, by: &Surface, want: [f64; 2]) {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let sides = under(proofs, |cx| split_carried(body, by, cx)).unwrap();
+        assert!(sides.clear.is_empty(), "{proofs:?}: {:?}", sides.clear);
         let mut got = volumes(&sides, place.scale);
         got.sort_by(f64::total_cmp);
         let mut want = want;
@@ -191,6 +192,30 @@ fn a_block_is_split_by_a_spline_wall_that_ends_inside_it() {
         // out through the top and floor; inside on all four sides; one side out, one on the top
         for z in [[-2.0, 12.0], [3.0, 7.0], [-1.0, 10.0]] {
             splits(place, &block, &place.wall(&STEP, z), [2280.0, 2040.0]);
+        }
+    }
+}
+
+#[test]
+fn a_box_the_carried_wall_does_not_reach_is_given_apart() {
+    // The block and the wall above, carried on along y = 8 and y = 11, and a box from y = 30 on.
+    let place = at_origin();
+    let block = place.block([0.0; 3], [24.0, 18.0, 10.0]);
+    let far = place.block([0.0, 30.0, 0.0], [5.0, 10.0, 10.0]);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let body = under(proofs, |cx| boolean(&block, &far, BooleanOp::Union, cx)).unwrap();
+        let by = place.wall(&STEP, [3.0, 7.0]);
+        let mut sides = under(proofs, |cx| split_carried(&body.body, &by, cx)).unwrap();
+        let counts = [&sides.front, &sides.back, &sides.clear].map(Vec::len);
+        assert_eq!(counts, [1, 1, 1], "{proofs:?}");
+        assert!(sides.all_on_a_side().is_err());
+        let mut got = volumes(&sides, 1.0).to_vec();
+        got.sort_by(f64::total_cmp);
+        // the box alone, as a side of its own
+        sides.front = core::mem::take(&mut sides.clear);
+        got.push(volumes(&sides, 1.0)[0]);
+        for (g, w) in got.iter().zip([2040.0, 2280.0, 500.0]) {
+            assert!((g - w).abs() < 1e-5 * w, "{proofs:?}: {got:?}");
         }
     }
 }

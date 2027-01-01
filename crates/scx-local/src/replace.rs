@@ -599,6 +599,42 @@ fn replaced(
     Ok((done, least))
 }
 
+/// `done` with a hole that breaks out at a plane face, through a wall it is open through already,
+/// cut there ([`crate::crossing::broken_out`]): before any check of the faces' loops, each of
+/// which crosses itself or another until all three edges at the two crossings are cut. A seam whose
+/// ends passed each other there ([`Work::seam_passes`]) goes with its stretch of the wall; one that is
+/// left is refused as vanished.
+// perf: the uses of each plane face of two loops or more met again and of the faces round it are
+// looked at, once more after each breakout built there. Only loops whose walls share an edge have their
+// curves read and met.
+fn broken_out(
+    done: Done<Replaced>,
+    met: &mut Met,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
+    let done = match crate::crossing::broken_out(&done.body, &met.faces, cx)? {
+        Some(r) => {
+            met.cut.clear();
+            // the replacement's report stands with the breakout's (row `PF3482`), and says all its work:
+            // the check of the cut body takes less than the replacement did, so a grant of what is told
+            // would not make it again
+            let mut done = done.then(r.kind());
+            done.report = done.report.plus_work(core::mem::take(&mut met.untold));
+            done
+        }
+        None => done,
+    };
+    // A seam written the other way round lies in the stretch of its wall that a breakout takes.
+    for &e in &met.passed {
+        if let Some(edge) = done.body.edge(e) {
+            let faces = edge.fins().map(|x| x.face).collect::<BTreeSet<_>>();
+            let faces = faces.into_iter().collect();
+            return Err(gap(faces, GapCause::EdgeVanishes { edge: e }).into());
+        }
+    }
+    Ok(done)
+}
+
 /// `done` with each curved face of one loop among `touched` whose loop crosses itself (a
 /// boss's wall whose foot rises past its own top rim, PF1998) rebuilt with the lens cut off by
 /// its walls' meet ([`crate::crossing::resolve_loops_crossing_themselves`]), and the faces so
@@ -872,7 +908,7 @@ fn replace_judged(
     } else {
         None
     };
-    let known = Known {
+    let mut known = Known {
         carry,
         given,
         records,
@@ -890,9 +926,16 @@ fn replace_judged(
         keep_pieces: false,
         moves,
         spent: 0,
+        untold: 0,
         cut: SeamsCut::new(),
     };
-    replace_open(body, with, known, cx)
+    if pinches != Pinches::Part {
+        return replace_open(body, with, known, cx);
+    }
+    known.moves.passed = Some(BTreeSet::new());
+    let (done, mut met) = replace_open(body, with, known, cx)?;
+    let done = broken_out(done, &mut met, cx)?;
+    Ok((done, met))
 }
 
 /// A rigid image of a single cylindrical wall, including the two
@@ -1044,24 +1087,10 @@ pub fn replace_faces_given(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
     let known = Known {
-        carry: None,
         given,
-        records: BTreeMap::new(),
-        fits: BTreeMap::new(),
-        images: BTreeMap::new(),
-        moves: Moves::default(),
-        finish: Finish::Oriented,
-        open: BTreeSet::new(),
-        inverts: false,
         passing: true,
-        stage: Stage::Final,
-        reaches: BTreeMap::new(),
-        walls: BTreeMap::new(),
-        pinches: Pinches::Part,
-        definitions: Vec::new(),
         keep_pieces: true,
-        spent: 0,
-        cut: SeamsCut::new(),
+        ..Known::default()
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
@@ -1108,6 +1137,9 @@ pub(crate) struct Known {
     pub(crate) moves: Moves,
     /// The work the replacement's tries did so far, whatever came of them.
     pub(crate) spent: u64,
+    /// The work of the last try that made a body, less what its report says: a replacement reports the
+    /// meetings it asked for and not what each took.
+    pub(crate) untold: u64,
     /// The faces the last try cut the seam of.
     pub(crate) cut: SeamsCut,
 }
@@ -1129,6 +1161,10 @@ pub(crate) struct Met {
     pub(crate) faces: BTreeSet<FaceId>,
     /// Those whose seam was cut, until a face is rebuilt.
     pub(crate) cut: SeamsCut,
+    /// The seams written the other way round, their ends past each other ([`Work::seam_passes`]).
+    passed: BTreeSet<EdgeId>,
+    /// The work the replacement's report leaves out ([`Known::untold`]).
+    untold: u64,
 }
 
 /// Whether a replacement parts a replaced face's touches before it moves anything
@@ -1195,31 +1231,18 @@ pub(crate) fn replace_carrying(
     carry: Option<Carry>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    let known = Known {
+    let mut known = Known {
         carry,
-        given: BTreeMap::new(),
-        records: BTreeMap::new(),
-        fits: BTreeMap::new(),
-        images: BTreeMap::new(),
-        moves: Moves::default(),
-        finish: Finish::Oriented,
-        open: BTreeSet::new(),
-        inverts: false,
         passing: true,
-        stage: Stage::Final,
-        reaches: BTreeMap::new(),
-        walls: BTreeMap::new(),
-        pinches: Pinches::Part,
-        definitions: Vec::new(),
-        keep_pieces: false,
-        spent: 0,
-        cut: SeamsCut::new(),
+        ..Known::default()
     };
+    known.moves.passed = Some(BTreeSet::new());
     let (done, mut met) = replace_open(body, with, known, cx)?;
     // The pin's local operation resolves the crossing loops of the faces it met again
     // (`resolve_crossing_loops`, #32203: a bore's wall moved through a side), as
     // [`replace_faces`] does; the asked faces are the ones it moves.
     let moved: BTreeSet<FaceId> = with.iter().map(|(f, _)| *f).collect();
+    let done = broken_out(done, &mut met, cx)?;
     let done = match crate::crossing::resolve_crossing_loops(&done.body, &met.faces, &moved, cx)? {
         Some(r) => {
             met.cut.clear();
@@ -1243,8 +1266,13 @@ pub(crate) fn replace_open(
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, Met), LocalError> {
     let (done, faces) = replace_opening(body, with, &mut known, cx)?;
-    let cut = known.cut;
-    Ok((done, Met { faces, cut }))
+    let met = Met {
+        faces,
+        cut: known.cut,
+        passed: known.moves.passed.unwrap_or_default(),
+        untold: known.untold,
+    };
+    Ok((done, met))
 }
 
 /// [`replace_open`], what it learns left in `known`.
@@ -1834,7 +1862,9 @@ fn replace_core(
     let mut budget = cx.budget();
     let made = replace_once(body, with, known, &mut budget, cx);
     known.spent = known.spent.saturating_add(budget.used());
-    if made.is_err() {
+    if let Ok((done, _)) = &made {
+        known.untold = budget.used().saturating_sub(done.report.work);
+    } else {
         let spent = budget.used().min(budget.limit());
         cx.scratch.note_unreported(spent);
     }
@@ -1856,6 +1886,9 @@ fn replace_once(
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     // nothing of a try before this one holds of its faces
     known.cut.clear();
+    if let Some(passed) = &mut known.moves.passed {
+        passed.clear();
+    }
     // a test's forced section error in this run ([`retry_tests`])
     #[cfg(test)]
     if let Some(e) = retry_tests::enter(body, budget, cx.stop) {
@@ -4800,6 +4833,16 @@ impl Work<'_, '_> {
                     Ok((p, apex)) => {
                         at_apex.extend(apex);
                         self.cut.insert(v);
+                        // On every face within the tolerance and off an edge, it is no corner of
+                        // them all: it came apart (#2996, [`split`]).
+                        if let Some(c) = &corners
+                            && let Some(s) = self.came_apart(v, p, &curves, c)?
+                        {
+                            let p = s.a;
+                            splits.push(s);
+                            vertices.insert(v, p);
+                            continue;
+                        }
                         // A given edge whose curve misses the faces' meet is linked to it
                         // there (row `PF2667`, [`split`]).
                         if let Some(c) = &corners {
@@ -8160,6 +8203,57 @@ impl Work<'_, '_> {
             && faces.iter().any(|&f| self.bounds_open(f))
     }
 
+    /// Whether edge `e` is a wall's seam from a flat face to an edge the wall shares with another
+    /// wall on that face, for a caller that cuts breakouts ([`crate::crossing::broken_out`]). When
+    /// its ends come in the other order the edge between the walls has gone past the flat face
+    /// there: either it crosses that face, and the seam lies in the stretch of the wall that goes,
+    /// or it lies past it whole, and the caller refuses the seam left over.
+    fn seam_passes(&mut self, e: EdgeId) -> Result<bool, LocalError> {
+        if self.moves.passed.is_none() {
+            return Ok(false);
+        }
+        let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let mut sides = edge.fins().map(|x| x.face);
+        let (Some(wall), Some(same), None) = (sides.next(), sides.next(), sides.next()) else {
+            return Ok(false);
+        };
+        if wall != same {
+            return Ok(false);
+        }
+        // The faces across the wall at each end.
+        let mut across: [BTreeSet<FaceId>; 2] = Default::default();
+        for (found, v) in across.iter_mut().zip([edge.start(), edge.end()]) {
+            for x in v.edges() {
+                Meter::new(self.budget, self.stop).spend(1)?;
+                if x.fins().any(|fin| fin.face == wall) {
+                    found.extend(x.fins().map(|fin| fin.face).filter(|&g| g != wall));
+                }
+            }
+        }
+        for [flat, other] in [[0, 1], [1, 0]] {
+            let (Some(flats), Some(others)) = (across.get(flat), across.get(other)) else {
+                continue;
+            };
+            for &p in flats {
+                if !matches!(self.surface(p), Some(Surface::Plane(_))) {
+                    continue;
+                }
+                for &o in others.iter().filter(|&&o| o != p) {
+                    let Some(o) = self.body.face(o) else {
+                        continue;
+                    };
+                    for u in o.uses() {
+                        Meter::new(self.budget, self.stop).spend(1)?;
+                        if u.edge().fins().any(|fin| fin.face == p) {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether face `f` shares an edge with an open face of the shell: the faces turned
     /// inside out beside a turned edge are rebuilt only as the cavity's floor under an
     /// opening (`crate::resolve_plane_loops_crossing_themselves`, the pin's
@@ -8670,6 +8764,20 @@ impl Work<'_, '_> {
                         .invert(&curve, p1, None, self.budget, self.stop)?
                         .foot()
                         .at;
+                }
+                // So does a seam both of whose ends lie past the face a hole breaks out of, of a wall
+                // that moves or of one that stays.
+                if end < t0 && closure(&curve, self.tol).is_none() && self.seam_passes(e)? {
+                    curve = curve.reversed();
+                    let mut at = |p| -> Result<f64, LocalError> {
+                        let feet = &mut self.feet;
+                        let read = feet.invert(&curve, p, None, self.budget, self.stop)?;
+                        Ok(read.foot().at)
+                    };
+                    (t0, end) = (at(p0)?, at(p1)?);
+                    if let Some(passed) = &mut self.moves.passed {
+                        passed.insert(e);
+                    }
                 }
                 // An open edge whose run goes on round a traced section's closure point, its
                 // own arc across where the section starts (a pin's side moved in across a

@@ -729,6 +729,10 @@ pub struct BlendOptions {
     /// The style at single ends, over [`BlendOptions::ends`]. Each is a pick: one that can't be
     /// taken is refused before anything is built ([`crate::InsertError::EndStyle`]).
     pub end_at: Vec<crate::EndAt>,
+    /// The ends that keep the rule before D166 in a request that asks another style at some end, each a
+    /// picked edge and its vertex. The blend sets it itself; what a caller gives is not read.
+    #[doc(hidden)]
+    pub old_ends: Vec<(EdgeId, VertexId)>,
     /// How near the net of a blend's face is fitted to the blend. The blend sets it; not for
     /// callers.
     #[doc(hidden)]

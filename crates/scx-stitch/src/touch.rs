@@ -21,9 +21,8 @@
 //!
 //! The join is all or nothing:
 //!
-//! 1. Vertices within coincidence of each other (the Boolean's rule,
-//!    [`coincidence_reach_3d`] of their accuracies, the rounding of copies read at the
-//!    vertices' largest coordinate) form classes, which must be pairwise within it; a
+//! 1. Vertices within coincidence of each other ([`coincident`] of their accuracies, with no
+//!    rounding of the coordinates added) form classes, which must be pairwise within it; a
 //!    vertex with none is a class of its own.
 //! 2. Two curve edges are copies when each has two fins, they share no face, their ends lie
 //!    in the same two classes and their Hausdorff distance is proved within the pair's
@@ -47,7 +46,7 @@
 //!
 //! | solidcore at the pin (`api_brep.rs`) | here |
 //! |---|---|
-//! | `split_end_joins`: a grid of vertices per `tolerance_scale` (`power_of_two`, `grid_cell`), close pairs by distance to the least tolerance, classes by `join_root` | one sweep along the vertices' widest axis at the largest coincidence, pairs by [`coincidence_reach_3d`] (the Boolean's own rule), classes by union-find |
+//! | `split_end_joins`: a grid of vertices per `tolerance_scale` (`power_of_two`, `grid_cell`), close pairs by distance to the least tolerance, classes by `join_root` | one sweep along the vertices' widest axis at the largest coincidence, pairs by [`coincident`] (the Boolean's rule without its rounding), classes by union-find |
 //! | `classes_coincide` | the same: every pair of a class within coincidence |
 //! | copy pairs: `edge_faces`, `copy_of` (same curve kind, coincident ends, body tolerance), `coincidence_bound` (a pair it does not bound is not joined) | two fins each, no shared face, the same end classes (any curve kinds); the same bound ([`Curve::coincident_within`](scx_curve::Curve::coincident_within)), then, where it does not prove the pair and no stretch is proved farther, both certified directed gaps within coincidence |
 //! | `copies_all_glued`, else restore and glue only copies already sharing ends | all or nothing: the body is returned untouched |
@@ -65,8 +64,7 @@ use scx_brep::{
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::frame::Sense;
-use scx_num::tol::coincidence_reach_3d;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
@@ -102,16 +100,11 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
     let mut budget = cx.budget();
     let res = cx.doc.resolution();
     let zone = res.zone().mm();
-    // The rounding of copies is read at the largest coordinate of the places compared: the
-    // vertices (the body's box would fill every face box and the box tree for a term of
-    // about 1e-14 of the size).
-    let size = body
-        .vertices()
-        .map(scx_brep::Vertex::point)
-        .flat_map(|p| [p.x, p.y, p.z])
-        .fold(0.0, |m: f64, x| m.max(x.abs()));
     let acc = |r: Option<&Recorded>| r.map_or(Accuracy::ZERO, |r| r.acc);
-    let reach = |a: Accuracy, b: Accuracy| coincidence_reach_3d(res, a, b, size).mm();
+    // Without the rounding of the coordinates: copies differ by a few last digits, far inside the
+    // tolerance, and a gap's bracket states its own. With it, 960 km from the origin, two rims
+    // 1.29e-5 apart were one edge, and a third body's vertex that far off was merged with a line's.
+    let reach = |a: Accuracy, b: Accuracy| coincident(res, a, b).mm();
     // 1. Vertex classes.
     let verts: Vec<(VertexId, Point3, Accuracy)> = body
         .vertices()

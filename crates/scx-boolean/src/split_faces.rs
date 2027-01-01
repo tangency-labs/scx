@@ -64,6 +64,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::circle_gap::{conic_terms, distance_range, same_circle};
@@ -1481,15 +1482,6 @@ fn shared_pieces(
 ) -> Result<Vec<Cut>, BooleanError> {
     // Each piece's class, by the least piece in it (a union-find, the root the least).
     let mut root: Vec<usize> = (0..out.len()).collect();
-    let find = |root: &[usize], mut q: usize| -> Result<usize, BooleanError> {
-        loop {
-            let r = *root.get(q).ok_or_else(defect)?;
-            if r == q {
-                return Ok(q);
-            }
-            q = r;
-        }
-    };
     for &(i, j, tools, face) in partial {
         let mut merged = false;
         for q in (0..out.len()).filter(|&q| from.get(q) == Some(&j)) {
@@ -1501,9 +1493,7 @@ fn shared_pieces(
                     continue;
                 }
                 merged = true;
-                let (a, b) = (find(&root, p)?, find(&root, q)?);
-                let (lo, hi) = (a.min(b), a.max(b));
-                *root.get_mut(hi).ok_or_else(defect)? = lo;
+                union_find::join(&mut root, p, q);
                 break;
             }
         }
@@ -1514,7 +1504,7 @@ fn shared_pieces(
     // Each piece not its class's first gives its tools to that first piece.
     let mut more: BTreeMap<usize, Vec<(usize, FaceId)>> = BTreeMap::new();
     for q in 0..out.len() {
-        let r = find(&root, q)?;
+        let r = union_find::root(&mut root, q);
         if r != q {
             let y = out.get(q).ok_or_else(defect)?;
             let to = more.entry(r).or_default();
@@ -1524,7 +1514,7 @@ fn shared_pieces(
     }
     let mut kept = Vec::with_capacity(out.len());
     for (q, mut c) in out.into_iter().enumerate() {
-        if find(&root, q)? != q {
+        if union_find::root(&mut root, q) != q {
             continue;
         }
         for t in more.remove(&q).into_iter().flatten() {

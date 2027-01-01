@@ -75,6 +75,7 @@ impl Blend {
             opens: Opens { into, over },
             uncut,
             creases,
+            hold_line,
         } = self;
         Self {
             supports: swap(supports.clone()),
@@ -89,6 +90,14 @@ impl Blend {
             },
             uncut: uncut.as_deref().map(|u| Arc::new(u.other_way())),
             creases: *creases,
+            hold_line: hold_line.as_deref().map(|hl| {
+                Arc::new(super::HoldLine {
+                    kept_support: 1 - hl.kept_support,
+                    cliff_curve: hl.cliff_curve.clone(),
+                    cliff_span: hl.cliff_span,
+                    min_effective_r: hl.min_effective_r,
+                })
+            }),
         }
     }
 }

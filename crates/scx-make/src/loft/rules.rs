@@ -87,7 +87,7 @@ pub struct LoftRules {
     /// It is for a loft between free ends on parallel planes, solid or walls alone, whose sections
     /// are closed. Two sections are at 0 and 1 either way, sections of straight lines and splines
     /// without weights are spaced by their control points either way, and it changes nothing along
-    /// rails, with motions, corners, folds or an end condition, to a point, or on a surface loft
+    /// rails (but for which walls [`Self::own_walls`] finds them on), with motions, corners, folds or an end condition, to a point, or on a surface loft
     /// ([`loft_sheet`](super::loft_sheet)).
     ///
     /// **A section's weights count by their ratios alone**: all of one section multiplied by one number
@@ -122,11 +122,32 @@ pub struct LoftRules {
     /// What should run to a point inside a side is held there by a connector
     /// ([`loft_connectors`](super::loft_connectors)).
     pub whole_curves: bool,
+    /// Whether a loft along two rails or more that all run along the walls its sections have without
+    /// rails is that loft, however far round the sections the rails go. **A new loft should ask for
+    /// it.**
+    /// Whether a loft along two rails or more that all run on the walls of the loft without rails is
+    /// that loft, however far round the sections the rails go. That loft is the one made of the same
+    /// sections by the same rules, spaced and ended as they say. **A new loft should ask for it.**
+    ///
+    /// Without it each rail guides one point of the sections, which goes evenly from where the rail
+    /// meets one to where it meets the next, the shorter way unless the rails would pass, and smooth
+    /// sections begin where the first rail meets them. A rail that goes round the sections by another
+    /// way or at another pace then pulls the loft off the walls it lies on: a tube of radius 8 along
+    /// two rails that go a quarter round it is 2.3 too narrow half way up by the stretch fit.
+    ///
+    /// Off those walls the rails still guide the loft. Each is then asked which way round it goes, also
+    /// where the shorter way keeps the rails apart, and a loft whose rails don't tell is refused
+    /// ([`LoftRefusal::TurnUndecided`](super::LoftRefusal::TurnUndecided)).
+    ///
+    /// It changes nothing where the loft follows its rails with no station between its sections;
+    /// nothing along one rail, and nothing on a surface loft or one through curves in space. Two rails
+    /// that would be refused without it are asked whether they run on the walls either way.
+    pub own_walls: bool,
 }
 
 impl LoftRules {
     /// The rules for a loft that is made for the first time: [`Self::steady_halves`],
-    /// [`Self::curve_spacing`], [`Self::cubic_ends`] and [`Self::whole_curves`].
+    /// [`Self::curve_spacing`], [`Self::cubic_ends`], [`Self::whole_curves`] and [`Self::own_walls`].
     #[must_use]
     pub const fn for_new_loft() -> Self {
         Self::as_saved()
@@ -134,6 +155,7 @@ impl LoftRules {
             .with_curve_spacing(true)
             .with_cubic_ends(true)
             .with_whole_curves(true)
+            .with_own_walls(true)
     }
 
     /// None asked for: the rules of a loft that was made before and has none stored with it.
@@ -150,6 +172,7 @@ impl LoftRules {
             curve_spacing: false,
             cubic_ends: false,
             whole_curves: false,
+            own_walls: false,
         }
     }
 
@@ -219,6 +242,12 @@ impl LoftRules {
             whole_curves,
             ..self
         }
+    }
+
+    /// With [`Self::own_walls`] as given.
+    #[must_use]
+    pub const fn with_own_walls(self, own_walls: bool) -> Self {
+        Self { own_walls, ..self }
     }
 
     /// Which of `lengths` is the longest one, the last of equal ones, equal as

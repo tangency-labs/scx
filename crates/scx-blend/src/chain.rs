@@ -1364,7 +1364,8 @@ fn rolled_along(body: &Brep, e: EdgeId, r: &Reading) -> bool {
             return false;
         };
         let blend = b.base().blend();
-        if blend.section() == Section::Chord {
+        // nor is one held on an edge tangent there
+        if blend.section() == Section::Chord || !blend.two_sided() {
             return false;
         }
         let mut uses = round.uses().filter(|u| u.edge().id() == e);

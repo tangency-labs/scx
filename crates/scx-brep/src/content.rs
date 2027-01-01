@@ -670,7 +670,9 @@ fn edge_use(w: &mut dyn Words, u: &EdgeUse) {
 
 /// Whether two surfaces have the same content (module doc), as a face's content holds it.
 pub(crate) fn same_surface(a: &Surface, b: &Surface) -> bool {
-    core::ptr::eq(a, b) || same_words(a, b, surface)
+    core::ptr::eq(a, b)
+        || matches!((a,b),(Surface::Nurbs(p),Surface::Nurbs(q)) if core::ptr::eq(p.as_ref(), q.as_ref()))
+        || same_words(a, b, surface)
 }
 
 /// [`same_surface`] for a caller that pays, as [`same_face_by`].
@@ -755,6 +757,32 @@ pub(crate) fn same_edge(a: &EdgeGeom, b: &EdgeGeom) -> bool {
     }
     if cells_differ(a.cells.content().get(), b.cells.content().get()) {
         return false;
+    }
+    // A changed span or endpoint already disproves equality, without
+    // serializing every pole of a long shared curve. For identical
+    // immutable splines only the interval and accuracy remain to read.
+    if let (
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(x),
+            interval: u,
+        },
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(y),
+            interval: v,
+        },
+    ) = (&a.shape, &b.shape)
+    {
+        if u.min().to_bits() != v.min().to_bits()
+            || u.max().to_bits() != v.max().to_bits()
+            || x.points().len() != y.points().len()
+            || x.points().first() != y.points().first()
+            || x.points().last() != y.points().last()
+        {
+            return false;
+        }
+        if core::ptr::eq(x.as_ref(), y.as_ref()) {
+            return same_words(a, b, |w, g| recorded(w, g.accuracy.as_deref()));
+        }
     }
     same_words(a, b, edge)
 }

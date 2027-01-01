@@ -44,9 +44,10 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{
-    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, KnotLine, Law, LawRound, LeadIn, Measure,
-    NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff, SavedFullness,
-    SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, Spine, Support, Undecided,
+    ArcLengthMap, Blend, BlendError, BlendNet, Fullness, HoldLine, KnotLine, Law, LawRound, LeadIn,
+    Measure, NetError, NetFit, NetJoint, NetParts, PartsCause, Piece, Rho, RolledOff,
+    SavedFullness, SeamVertex, Section, Side, Size, SmoothOrder, SpanClaim, Spine, Support,
+    Undecided,
 };
 use scx_surface::{BlendSurface, Procedural, ProceduralError, StandIn, Surface, SurfaceError};
 
@@ -976,6 +977,10 @@ impl Record for Blend {
         if !self.spine().is_single() {
             return Err(no_record(w, "blend_spine"));
         }
+        // it is written with its face alone
+        if !self.two_sided() {
+            return Err(no_record(w, "blend_hold_line"));
+        }
         stands(w, self, None)?;
         put_fields(w, self)
     }
@@ -1382,6 +1387,79 @@ fn take_parts<R: Source>(
         None
     };
     let net = BlendNet::from_parts(parts).map_err(net_refused(at))?;
+    stood(net.blend(), Some(net.along()), at_blend)?;
+    let face = BlendSurface::placed_across(net, &place, flip, across).map_err(surface_at(at))?;
+    let p = Procedural::new(face).map_err(face_refused(at))?;
+    Ok(Surface::Procedural(Arc::new(p)))
+}
+
+/// The face of a round held on an edge (the `blend_hold_line` kind, format version 41): its blend's
+/// fields; the edge, its curve, its run, the kept support and the least radius; the net's run,
+/// tolerance and net; the placing; and the part of the section it is over, where that is not all
+/// of it. What the net was measured at is measured again on reading.
+pub(crate) fn put_hold_line<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
+    let base = b.base();
+    let Some(hl) = base.blend().hold_line() else {
+        return Err(no_record(w, "blend_hold_line"));
+    };
+    stands(w, base.blend(), Some(base.along()))?;
+    put_fields(w, base.blend())?;
+    w.line();
+    w.bool(hl.kept_support != 0);
+    hl.cliff_curve.put(w)?;
+    w.f64(hl.cliff_span[0])?;
+    w.f64(hl.cliff_span[1])?;
+    w.f64(hl.min_effective_r.mm())?;
+    w.line();
+    w.f64(base.along().min())?;
+    w.f64(base.along().max())?;
+    w.f64(base.tolerance())?;
+    w.line();
+    base.hermite().put(w)?;
+    w.line();
+    put_placing(w, b)?;
+    w.bool(b.across().is_some());
+    if let Some(across) = b.across() {
+        w.f64(across.min())?;
+        w.f64(across.max())?;
+    }
+    Ok(())
+}
+
+/// The face [`put_hold_line`] wrote, asked what one newly made is asked
+/// ([`Blend::with_hold_line`], [`BlendNet::from_hold_line`]), within the reader's budget
+/// ([`Source::work`]).
+pub(crate) fn take_hold_line<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
+    let run = |r: &mut R| -> Result<Extent1d, ReadError> {
+        let (lo, hi) = (r.f64()?, r.f64()?);
+        Extent1d::new(lo, hi).ok_or_else(|| face_refused(at)(ProceduralError::NotFinite))
+    };
+    let at_blend = r.at();
+    // (its supports have no leads, so none was read without its side)
+    let (blend, _) = take_blend(r)?;
+    r.line();
+    let at_edge = r.at();
+    let hold_line = HoldLine {
+        kept_support: usize::from(r.bool()?),
+        cliff_curve: Curve::take(r)?,
+        cliff_span: [r.f64()?, r.f64()?],
+        min_effective_r: Length::from_mm(r.f64()?),
+    };
+    let (budget, stop) = r.work();
+    let blend = blend
+        .with_hold_line(hold_line, budget, stop)
+        .map_err(|e| ReadError::new(at_edge, ReadCause::Blend(Box::new(e))))?;
+    r.line();
+    let along = run(r)?;
+    let tolerance = r.f64()?;
+    r.line();
+    let net = NurbsSurface::take(r)?;
+    r.line();
+    let (place, flip) = take_placing(r)?;
+    let across = if r.bool()? { Some(run(r)?) } else { None };
+    let (budget, stop) = r.work();
+    let net = BlendNet::from_hold_line(blend, along, tolerance, net, budget, stop)
+        .map_err(net_refused(at))?;
     stood(net.blend(), Some(net.along()), at_blend)?;
     let face = BlendSurface::placed_across(net, &place, flip, across).map_err(surface_at(at))?;
     let p = Procedural::new(face).map_err(face_refused(at))?;

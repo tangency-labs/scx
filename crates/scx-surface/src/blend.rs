@@ -58,6 +58,7 @@ use crate::{SpindleView, StandIn, Surface};
 pub use arc_length::{ArcLengthMap, LAW_RUN_ON, Unmapped};
 pub use close::TangentClose;
 pub use exact::{ExactRound, SectionMotion, SpindleRound, Still, linear, sections_exact};
+pub use hold_line::{HoldLine, HoldLineError, HoldLineEval};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
 pub(crate) use net::Ser;
@@ -82,6 +83,7 @@ mod breaks;
 mod close;
 mod corrected;
 mod exact;
+mod hold_line;
 mod law;
 mod lead;
 mod narrow;
@@ -916,6 +918,8 @@ pub struct Blend {
     /// march whose step turns back across one goes on on the whole supports
     /// ([`Blend::turned_back`], row PF2589).
     uncut: Option<Arc<Uncut>>,
+    /// The edge one side of the round is held on ([`Blend::with_hold_line`]).
+    hold_line: Option<Arc<HoldLine>>,
 }
 
 /// Equal data, and between planes and on rims also a saved smooth section and the new one of its
@@ -932,6 +936,7 @@ impl PartialEq for Blend {
             opens,
             creases,
             uncut,
+            hold_line,
         } = self;
         let sections = *section == other.section
             || section.weighed() == other.section.weighed() && exact::straight_across(self);
@@ -944,6 +949,7 @@ impl PartialEq for Blend {
             && *opens == other.opens
             && *creases == other.creases
             && *uncut == other.uncut
+            && *hold_line == other.hold_line
     }
 }
 
@@ -1097,6 +1103,7 @@ impl Blend {
             opens: Opens::default(),
             creases: KeepCreases::default(),
             uncut: None,
+            hold_line: None,
         };
         // one wall for every proof of this blend (row PF6407): the corrected one where a varying
         // ball's fold test may cross its lines, else the stored one. Nothing proved of a
@@ -1646,6 +1653,8 @@ pub enum BlendError {
         /// Why.
         cause: JoinError,
     },
+    /// The edge a round is to be held on does not fit the blend ([`Blend::with_hold_line`]).
+    HoldLine(HoldLineError),
 }
 
 impl BlendError {
@@ -1659,6 +1668,7 @@ impl BlendError {
             | Self::BallsFold { .. }
             | Self::FoldUndecided { .. }
             | Self::Spine { .. } => ErrorKind::Refused,
+            Self::HoldLine(e) => e.kind(),
             Self::RollingBallLaw => ErrorKind::Unsupported,
         }
     }
@@ -1674,6 +1684,7 @@ impl BlendError {
             Self::BallsFold { .. } => "blend_balls_fold",
             Self::FoldUndecided { .. } => "blend_fold_undecided",
             Self::Spine { .. } => "blend_spine",
+            Self::HoldLine(e) => e.name(),
         }
     }
 }
@@ -1711,6 +1722,7 @@ impl fmt::Display for BlendError {
                  radius is {radius}"
             ),
             Self::Spine { cause } => write!(f, "the blend's spine pieces do not join: {cause}"),
+            Self::HoldLine(e) => write!(f, "the round is not held on that edge: {e}"),
             Self::RollingBallLaw => write!(
                 f,
                 "a varying law's rolling-ball round (the envelope of the balls) takes a \
@@ -1912,6 +1924,12 @@ pub enum StationError {
         /// no foot is on or near a crease.
         support: Option<usize>,
     },
+    /// The blend is held on an edge ([`Blend::with_hold_line`]): its ball touches one support, and
+    /// its stations are [`Blend::hold_line_station`]'s.
+    HeldOnEdge {
+        /// The spine parameter.
+        t: f64,
+    },
 }
 
 impl StationError {
@@ -1919,7 +1937,7 @@ impl StationError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::ParamNotFinite { .. } => ErrorKind::Refused,
+            Self::ParamNotFinite { .. } | Self::HeldOnEdge { .. } => ErrorKind::Refused,
             Self::Exhausted { .. } => ErrorKind::Exhausted,
             Self::NoFoot { .. }
             | Self::NoSection { .. }
@@ -1940,6 +1958,7 @@ impl StationError {
             Self::NotEnclosed { .. } => "station_not_enclosed",
             Self::Undecided { .. } => "station_undecided",
             Self::SideOffPiece { .. } => "station_side_off_piece",
+            Self::HeldOnEdge { .. } => "station_held_on_edge",
         }
     }
 }
@@ -1948,6 +1967,10 @@ impl fmt::Display for StationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ParamNotFinite { t } => write!(f, "the spine parameter {t} is not finite"),
+            Self::HeldOnEdge { t } => write!(
+                f,
+                "the round is held on an edge, so no ball touches both supports at t = {t}"
+            ),
             Self::NoFoot { t, support } => {
                 write!(f, "support {support} has no normal at its foot at t = {t}")
             }

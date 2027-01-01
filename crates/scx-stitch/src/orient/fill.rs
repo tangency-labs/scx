@@ -268,15 +268,10 @@ impl Build<'_> {
     fn parted(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Parted>, StitchError> {
         let d = &self.draft;
         let mut set = connected(d, budget, stop)?;
-        let mut sets: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
-        for f in d.faces() {
-            sets.entry(union_find::root(&mut set, f.id().index()))
-                .or_default()
-                .push(f.id());
-        }
+        let ids = d.faces().map(|f| (f.id().index(), f.id()));
         let mut class = None;
         let mut out = Vec::new();
-        for faces in sets.into_values() {
+        for faces in union_find::groups(&mut set, ids) {
             let (mut sheet, mut solid) = (false, false);
             for &f in &faces {
                 if is_sheet(d, f)? {
@@ -289,21 +284,18 @@ impl Build<'_> {
                 continue;
             }
             let class = class.get_or_insert_with(|| sectors(d));
-            let mut classes: BTreeMap<usize, Vec<Side>> = BTreeMap::new();
+            let mut outside: Vec<Side> = Vec::new();
             for &f in &faces {
                 for side in FaceSide::BOTH {
                     if region_of(d, (f, side))? == RegionId::OUTSIDE {
-                        classes
-                            .entry(union_find::root(class, slot((f, side))))
-                            .or_default()
-                            .push((f, side));
+                        outside.push((f, side));
                     }
                 }
             }
+            let mut classes = union_find::groups(class, outside.into_iter().map(|s| (slot(s), s)));
             if classes.len() < 2 {
                 continue;
             }
-            let mut classes: Vec<_> = classes.into_values().collect();
             // The largest is most likely the outside, whose sign is then never taken.
             classes.sort_by_key(|c| core::cmp::Reverse(c.len()));
             out.push(Parted { faces, classes });

@@ -3201,13 +3201,9 @@ fn merge(
             grown.insert(survivor, on);
         }
     }
-    let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-    for &f in kept.keys() {
-        groups.entry(set.root(f)).or_default().push(f);
-    }
     let mut absorbed = Absorbed::new();
     let mut joined = Vec::new();
-    for faces in groups.into_values().filter(|g| g.len() > 1) {
+    for faces in set.groups().into_iter().filter(|g| g.len() > 1) {
         stop.check()?;
         let survivor = survivor_of(m, kept, &faces).ok_or_else(defect)?;
         if let Some(on) = grown.remove(&survivor) {
@@ -7048,14 +7044,11 @@ fn shells(
             set.join(f.face, g.face);
         }
     }
-    let mut comps: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-    for &f in &live {
-        comps.entry(set.root(f)).or_default().push(f);
-    }
+    let comps = set.groups();
     let mut claimed: BTreeSet<ShellId> = BTreeSet::new();
     // Each set's material shell and void shell.
     let mut pairs: Vec<(ShellId, ShellId)> = Vec::new();
-    for faces in comps.values() {
+    for faces in &comps {
         let reuse = faces
             .iter()
             .find(|f| kept.get(f).is_some_and(|k| k.side == Side::A))
@@ -7131,7 +7124,7 @@ fn shells(
         // `pairs` is in `comps`' order: each set beside its shells.
         let whole: Vec<Option<Sign>> = pairs
             .iter()
-            .zip(comps.values())
+            .zip(&comps)
             .map(|(_, faces)| whole_shell(ops, m, kept, absorbed, faces))
             .collect();
         let mut known: BTreeMap<ShellId, Sign> = BTreeMap::new();

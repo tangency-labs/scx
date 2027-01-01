@@ -1686,7 +1686,19 @@ pub(crate) fn feet_passed(
             // another pick that names the blend of both, this one having none of its own (two
             // pieces parted by an opening, row PF8894)
             let alone = made.iter().any(|m| m.edge == e);
-            let own = |x: EdgeId| x == e || !(asked(x) && alone) && one_curve(body, x, e);
+            // or the larger round of a flat corner's two picks, in the smaller one's place (row PF13149)
+            let corner = warned.iter().find_map(|w| match (w.entity, w.kind) {
+                (
+                    Entity::Edge(x),
+                    WarningKind::PickNotHonoured {
+                        why: NotHonoured::CornerAtLarger { by, .. },
+                    },
+                ) if x == e => Some(by),
+                _ => None,
+            });
+            let own = |x: EdgeId| {
+                x == e || corner == Some(x) || !(asked(x) && alone) && one_curve(body, x, e)
+            };
             // a round names the edge its ball rests on, a chamfer the edge its distance stops at
             let rests = made.iter().any(|m| {
                 own(m.edge)

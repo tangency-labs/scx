@@ -15,6 +15,7 @@ circles about one axis with those radii at those heights.
 |---|---|---|---|
 | 2026-12-31 | How is a free loft through three or more curved sections spaced, and how do its ends leave? | As in solidcore, both, for a new loft. A saved one keeps the way it was made. | [`LoftRules::curve_spacing`, `LoftRules::cubic_ends`](#spacing-and-ends) |
 | 2026-12-31 | Does it change a loft how a section is drawn: where a circle is cut, or whether a side is one line or two? | No, in a new loft: it is made through the curves drawn whole. Where a whole circle starts can still count, [off one axis](#spacing-and-ends). A saved one keeps the way it was made. | [`LoftRules::whole_curves`](#sections-drawn-in-parts) |
+| 2026-12-31 | Two rails or more run on the walls that the loft has without them, but far round it or at their own pace. What do they do to it? | Nothing, in a new loft. A saved one keeps the way it was made. | [`LoftRules::own_walls`](#rails-on-the-lofts-own-walls) |
 | 2026-12-28 | One rail beside sections that lean to each other: where does the middle run? | It bends along with the sections, in every loft, with no option. | [One rail in a bend](#one-rail-in-a-bend) |
 | 2026-12-24 | Is a typed angle held all along the edge? | Yes in a new loft. A saved one keeps its shape. | [`LeaveRule`](#a-typed-angle) |
 | 2026-12-22 | Corners that get very narrow swell far out. Which shape is the default? | The one that keeps the typed angle. Limited is an option. | [`Swell`](#corners-that-swell) |
@@ -73,7 +74,7 @@ for no others. A rule that isn't stored is off. Never take one from another: tha
 says nothing of `cubic_ends` or `steady_halves`. So store all of them with every loft.
 
 They are for free ends and closed sections on parallel planes. Sections of straight lines keep their
-spacing. Rails, given stations, motions, end conditions, corners, points and surface lofts are not touched.
+spacing. Rails (but for [the walls they are compared with](#rails-on-the-lofts-own-walls)), given stations, motions, end conditions, corners, points and surface lofts are not touched.
 An open surface loft of degree 2 keeps the degree it is asked for.
 
 **How a section is written.** With `curve_spacing`:
@@ -142,6 +143,40 @@ cut so, 35 got over a tenth narrower, 67 over a tenth wider, and 2 are refused a
 segments. In sections given curve by curve, arcs cut at other shares in one section than in the next stay apart,
 because the caller pairs them. `loft_piecewise` never puts parts together. What should run to a point inside a side is held
 there by a connector.
+
+## Rails on the loft's own walls
+
+**The question.** A rail guides one point of the sections, which goes evenly from where the rail meets one to
+where it meets the next, by the shorter way. A rail that lies on the wall but goes round it at another pace,
+or by the longer way, then pulls the wall off itself.
+
+**2026-12-31, in force.** This is a repair and no choice between two sound shapes: rails that lie on the walls of
+a loft say nothing against it, so it stays as it is. It has a rule only so that a saved loft keeps the body it
+was saved with. The walls the rails are compared with are those of the same loft without rails, **by the
+same rules**: a new loft's with its spacing and ends, a saved one's with its own.
+
+The cases, two circles of 8 or two squares of 16, 30 apart:
+
+| Rails | Saved | New |
+|---|---|---|
+| a quarter round the cylinder, side by side, stretch | 4,895.55 | 6,031.86 |
+| 170 degrees round, side by side, stretch | 3,084.64 | 6,031.86 |
+| 225 degrees round, past one that stays at 100 degrees | 2,002.47 | 6,031.86 |
+| 2.4 and 2 sides round the prism, scale and stretch | 8,521.92 and 7,987.18 | 7,680 |
+
+A rail counts as on the walls only if that is proved over its whole length, within the loft's tolerance. One that
+leaves them for a short way between two sections guides the loft, so two rails up the prism that go 0.2 out and
+back over 1.875 of its height give 7,686 and not 7,680.
+
+Off those walls the rails guide the loft as before, but by this rule each is asked which way round it goes.
+
+**Known, and no reason to ask again by itself:** the stretch fit widens a section only along the line between its
+two rails. Two rails that swell out with a barrel and don't turn give less than the barrel (6,836.11 of
+7,769.03), as in solidcore.
+
+**Open:** by the stretch fit, two rails that turn round walls that swell give a loft that is narrower still (two
+thirds of the barrel at 120 degrees, half of it at 200), because the sections begin where the first rail
+meets them and the loft between them is drawn in. solidcore's is as narrow in most of them.
 
 ## One rail in a bend
 

@@ -11,6 +11,7 @@ use scx_algo::krawczyk::{
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_down, round_up};
+use scx_num::interval_box::within;
 use scx_num::jet::CurveJet;
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
@@ -2433,6 +2434,9 @@ fn root_near(
     settle: Settle,
     work: &mut Work<'_>,
 ) -> Result<[f64; 4], StationError> {
+    if !blend.two_sided() {
+        return Err(StationError::HeldOnEdge { t });
+    }
     let size = blend.size();
     // row PF5145: a chamfer held from the edge reads its held distances at each iterate
     // ([`held_at`]); its Newton settles at its residual, as the pin's plane solve iterates (row
@@ -3149,11 +3153,6 @@ fn same_root(blend: &Blend, a: &Solved, b: &Solved) -> bool {
     let [s1, s2] = blend.supports();
     let ([a1, a2], [b1, b2]) = (a.station.uv, b.station.uv);
     same(s1, a1, b1) && same(s2, a2, b2) && within(&b.station.proved, &a.region)
-}
-
-/// Whether the box `a` lies in `b`.
-fn within(a: &[Ivl; 4], b: &[Ivl; 4]) -> bool {
-    a.iter().zip(b).all(|(a, b)| a.lo >= b.lo && a.hi <= b.hi)
 }
 
 /// Whether `x` lies in `root`, to its rounding ([`SETTLED`]).

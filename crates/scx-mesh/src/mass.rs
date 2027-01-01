@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use scx_base::hash::FixedState;
 use scx_mass::{Mass, MassErrors, Sym3};
+use scx_num::key_bits;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{Corner, MeshError, MeshRefusal};
@@ -131,8 +132,8 @@ fn open_edge(corners: &[[Point3; 3]], triangles: &[[u32; 3]]) -> Option<[VertexI
     for (at, tri) in corners.iter().zip(triangles) {
         let mut place = [0_u32; 3];
         for ((slot, p), &index) in place.iter_mut().zip(at).zip(tri) {
-            // `+ 0.0` makes a -0 a 0: they are one coordinate.
-            let key = p.to_array().map(|x| (x + 0.0).to_bits());
+            // -0 and 0 are one coordinate.
+            let key = p.to_array().map(key_bits);
             let next = u32::try_from(places.len()).unwrap_or(u32::MAX);
             *slot = *places.entry(key).or_insert_with(|| {
                 names.push(index);

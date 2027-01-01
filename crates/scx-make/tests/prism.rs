@@ -907,8 +907,8 @@ fn a_prism_refuses_pieces_that_touch_after_the_union() {
     assert_eq!(e.name(), "regions_touch");
 }
 
-/// A budget that runs out while the regions are united is a spent budget. Regions whose union is
-/// not decided, two circles that touch, are not supported whatever the budget.
+/// A short grant for the union of two squares that overlap is exhausted. The union of a narrow tip
+/// with the region it ends beside is not decided, and that is unsupported whatever the budget.
 #[test]
 fn a_budget_spent_in_the_union_of_a_prisms_regions_is_told_as_itself() {
     let kind = |shapes: &[Shape], limit: u64| {

@@ -44,7 +44,8 @@ use std::sync::Arc;
 use scx_brep::op::{Raise, Removal, Removed, Warning, WarningKind};
 use scx_brep::seam::turn_seam_through_fitting;
 use scx_brep::{
-    Document, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, LoopRecord, UseGeom, UvSide, VertexId,
+    Document, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, LoopRecord, Refusal, UseGeom, UvSide,
+    VertexId,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
@@ -692,8 +693,11 @@ fn unseam(
     };
     // The two pieces now run on in `g`'s uv (the seam is off `v`): joined as they stand,
     // their faces' pcurves kept; else written anew where they are exact.
-    let Ok(j) = m.draft.join_edges_at_fitting(v, &doc, budget, stop) else {
-        return Err(refused(m, f, g));
+    let j = match m.draft.join_edges_at_fitting(v, &doc, budget, stop) {
+        Ok(j) => j,
+        Err(Refusal::Exhausted(x)) => return Err(x.into()),
+        Err(Refusal::Stopped) => return Err(BooleanError::Cancelled),
+        Err(_) => return Err(refused(m, f, g)),
     };
     let r = reaches
         .bar(j.absorbed, 0.0)

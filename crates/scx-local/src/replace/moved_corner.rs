@@ -73,7 +73,7 @@
 //! rule for the corners of a rounded thread alone (`thread_land_end_on_original_turn`: "use this
 //! end instead of a root on another turn").
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{EdgeId, EdgeShape, FaceId, VertexId};
@@ -137,6 +137,10 @@ pub(crate) struct Moves {
     pub(super) looked: BTreeMap<FaceId, usize>,
     /// Where the moves point each corner, read once.
     pointed: BTreeMap<(VertexId, [FaceId; 3]), Option<Point3>>,
+    /// The seams whose ends passed each other below a face a hole breaks out of
+    /// ([`super::Work::seam_passes`]), written the other way round for the caller to cut the
+    /// breakout; `None` where the caller cuts none, and such an edge is refused.
+    pub(super) passed: Option<BTreeSet<EdgeId>>,
 }
 
 impl Moves {
@@ -150,6 +154,7 @@ impl Moves {
             looked: BTreeMap::new(),
             places: BTreeMap::new(),
             pointed: BTreeMap::new(),
+            passed: None,
         }
     }
 }

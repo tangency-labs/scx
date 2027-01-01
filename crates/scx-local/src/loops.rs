@@ -11,7 +11,7 @@ use core::ops::RangeInclusive;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::{Drafting, EdgeId, EdgeShape, Face, FaceSide, Stage, Use, UseGeom, VertexId};
+use scx_brep::{Drafting, EdgeId, EdgeShape, Face, FaceSide, Loop, Stage, Use, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Stop, Stopped};
 use scx_num::eft::two_prod;
@@ -418,74 +418,96 @@ fn held_ends(u: Use<'_>, held: bool) -> Ends<'_> {
 fn pieces_with<'a, S: Stage, E>(
     face: Face<'a, S>,
     fr: &Frame,
-    Reading { arcs, every }: Reading,
+    read: Reading,
     ends: impl Fn(Use<'a, S>) -> Option<Ends<'a>>,
     toll: Toll<'_, E>,
 ) -> Result<Option<Vec<Vec<Vec<Segment>>>>, E> {
     let mut loops = Vec::new();
     for lp in face.loops() {
-        toll(1)?;
-        let mut uses = Vec::new();
-        for u in lp.uses() {
-            toll(1)?;
-            let Some((shape, points, closed, allow)) = ends(u) else {
-                return Ok(None);
-            };
-            let EdgeShape::Curve { curve, interval } = shape else {
-                return Ok(None);
-            };
-            let read = match curve {
-                Curve::Nurbs(n) => {
-                    let mut read = None;
-                    if let Some(tol) = arcs
-                        && n.is_rational()
-                    {
-                        stored(n, toll)?;
-                        read = curve.as_arc(*interval, tol).and_then(|(circle, _)| {
-                            let arc = Curve::Circle(circle);
-                            let seg = use_segment(&arc, u.sense(), points, closed, fr)?;
-                            Some(vec![seg.held_on_circle(allow[0].max(allow[1]))])
-                        });
-                    }
-                    if read.is_none() {
-                        // (a line, before spans: at a high degree the one reading there is)
-                        let line = match arcs {
-                            Some(tol) if every && (n.is_rational() || n.degree() > 3) => {
-                                straight(n, *interval, fr, tol, toll)?
-                            }
-                            _ => None,
-                        };
-                        let spans = match line {
-                            Some(line) if u.sense() == Sense::Reversed => {
-                                Some(vec![line.reversed()])
-                            }
-                            Some(line) => Some(vec![line]),
-                            None => paid_spans(n, *interval, u.sense(), fr, every, toll)?,
-                        };
-                        read = spans.map(|s| ended(s, points.map(|p| plane_point(fr, p)), allow));
-                    }
-                    read
-                }
-                // A whole ellipse is two arcs (`Segment::Ellipse`): from the use's vertex to
-                // the point half its parameter round, and back.
-                Curve::Ellipse(_) if closed => {
-                    let half = curve.point(interval.mid());
-                    let [s, e] = points;
-                    let arc = |ends| use_segment(curve, u.sense(), ends, false, fr);
-                    arc([s, half]).zip(arc([half, e])).map(|(a, b)| vec![a, b])
-                }
-                // An arc read through its ends where they carry a record (ruling A).
-                _ => use_segment(curve, u.sense(), points, closed, fr)
-                    .map(|seg| vec![seg.held_on_circle(allow[0].max(allow[1]))]),
-            };
-            let Some(piece) = read else {
-                return Ok(None);
-            };
-            uses.push(piece);
-        }
+        let Some(uses) = loop_pieces_with(lp, fr, read, &ends, toll)? else {
+            return Ok(None);
+        };
         loops.push(uses);
     }
     Ok(Some(loops))
+}
+
+/// One loop's part of [`plane_use_pieces`], in the plane frame `fr`, `toll` asked before the loop, each
+/// use and each block of a spline: for a caller that needs a few of a face's loops.
+pub(crate) fn paid_loop_pieces<E>(
+    lp: Loop<'_>,
+    fr: &Frame,
+    toll: Toll<'_, E>,
+) -> Result<Option<Vec<Vec<Segment>>>, E> {
+    loop_pieces_with(lp, fr, Reading::PLAIN, &|u| Some(held_ends(u, false)), toll)
+}
+
+/// [`pieces_with`] of one loop.
+fn loop_pieces_with<'a, S: Stage, E>(
+    lp: Loop<'a, S>,
+    fr: &Frame,
+    Reading { arcs, every }: Reading,
+    ends: &impl Fn(Use<'a, S>) -> Option<Ends<'a>>,
+    toll: Toll<'_, E>,
+) -> Result<Option<Vec<Vec<Segment>>>, E> {
+    toll(1)?;
+    let mut uses = Vec::new();
+    for u in lp.uses() {
+        toll(1)?;
+        let Some((shape, points, closed, allow)) = ends(u) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { curve, interval } = shape else {
+            return Ok(None);
+        };
+        let read = match curve {
+            Curve::Nurbs(n) => {
+                let mut read = None;
+                if let Some(tol) = arcs
+                    && n.is_rational()
+                {
+                    stored(n, toll)?;
+                    read = curve.as_arc(*interval, tol).and_then(|(circle, _)| {
+                        let arc = Curve::Circle(circle);
+                        let seg = use_segment(&arc, u.sense(), points, closed, fr)?;
+                        Some(vec![seg.held_on_circle(allow[0].max(allow[1]))])
+                    });
+                }
+                if read.is_none() {
+                    // (a line, before spans: at a high degree the one reading there is)
+                    let line = match arcs {
+                        Some(tol) if every && (n.is_rational() || n.degree() > 3) => {
+                            straight(n, *interval, fr, tol, toll)?
+                        }
+                        _ => None,
+                    };
+                    let spans = match line {
+                        Some(line) if u.sense() == Sense::Reversed => Some(vec![line.reversed()]),
+                        Some(line) => Some(vec![line]),
+                        None => paid_spans(n, *interval, u.sense(), fr, every, toll)?,
+                    };
+                    read = spans.map(|s| ended(s, points.map(|p| plane_point(fr, p)), allow));
+                }
+                read
+            }
+            // A whole ellipse is two arcs (`Segment::Ellipse`): from the use's vertex to
+            // the point half its parameter round, and back.
+            Curve::Ellipse(_) if closed => {
+                let half = curve.point(interval.mid());
+                let [s, e] = points;
+                let arc = |ends| use_segment(curve, u.sense(), ends, false, fr);
+                arc([s, half]).zip(arc([half, e])).map(|(a, b)| vec![a, b])
+            }
+            // An arc read through its ends where they carry a record (ruling A).
+            _ => use_segment(curve, u.sense(), points, closed, fr)
+                .map(|seg| vec![seg.held_on_circle(allow[0].max(allow[1]))]),
+        };
+        let Some(piece) = read else {
+            return Ok(None);
+        };
+        uses.push(piece);
+    }
+    Ok(Some(uses))
 }
 
 /// A spline's `spans`, the first's start and the last's end moved onto the use's ends `[a, b]`

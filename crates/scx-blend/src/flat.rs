@@ -211,6 +211,19 @@ pub(crate) fn reach_paid(
     f.uv_reach_by(paid)
 }
 
+/// [`cover`], `paid` told before each step what it reads: the uses and their stored numbers ([`pay_boundary`]), then
+/// as [`reach_paid`], which on a closed net may read every use again for each side of the box.
+pub(crate) fn cover_paid(
+    f: Face<'_>,
+    mut paid: impl FnMut(u64) -> Result<(), Halt>,
+) -> Result<Option<Extent2d>, Halt> {
+    for u in f.uses() {
+        paid(1 + u.geom().stored_points())?;
+    }
+    let reach = reach_paid(f, paid)?;
+    Ok(reach.and_then(|b| clipped(f.surface(), b)))
+}
+
 /// The normal of the plane `face`'s surface is, a net's proved within `acc` of it over the face's box
 /// ([`cover`], cut at the ends of the net), and whether it may be taken for the whole face's own side: always a
 /// plane's, and a net's where every normal over that box is proved on that side and no part of the face
@@ -998,6 +1011,34 @@ fn named(
         Err(SurfaceError::Stopped) => Err(Halt::Stopped),
         Err(_) => Ok(None),
     }
+}
+
+/// The cone the NURBS face `face` is proved to be over the whole face, within the approximation tolerance; `None` where
+/// it is not, or that is not told. Its edges are not asked, so the face may not be one to put there ([`Flats::wall`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn cone_named(
+    body: &Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<scx_surface::Cone>, InsertError> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
+    pay(1, budget, cx.stop)?;
+    let over = cover_paid(f, |n| pay(n, budget, cx.stop))?;
+    let (Some(over), Some(acc)) = (over, Accuracy::new(cx.doc.resolution().approx())) else {
+        return Ok(None);
+    };
+    let kinds = RecognizeKinds::UpToCone;
+    let found = named(f.surface(), &over, acc, kinds, budget, cx.stop)?;
+    Ok(found.and_then(|r| match r.surface {
+        Surface::Cone(c) if r.owed.is_empty() => Some(c),
+        _ => None,
+    }))
 }
 
 /// The kinds a wall is put on beside a rim that stays on its faces ([`Flats::wall`]).

@@ -284,6 +284,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_forms::cage::MAX_PATH_POINTS` | [`scx-forms-model`](scx-forms-model.md) `MAX_PATH_POINTS` | [mod.rs](../../crates/scx-forms-model/src/cage/mod.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
 | `scx_forms::cage::MAX_POINTS` | [`scx-forms-model`](scx-forms-model.md) `MAX_POINTS` | [mod.rs](../../crates/scx-forms-model/src/cage/mod.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
 | `scx_forms::cage::Primitive` | [`scx-forms-model`](scx-forms-model.md) `Primitive` | [mod.rs](../../crates/scx-forms-model/src/cage/mod.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
+| `scx_forms::cage::bridge` | module of [`scx-forms-model`](scx-forms-model.md) | [bridge.rs](../../crates/scx-forms-model/src/cage/bridge.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
 | `scx_forms::cage::build` | [`scx-forms-model`](scx-forms-model.md) `build` | [mod.rs](../../crates/scx-forms-model/src/cage/mod.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
 | `scx_forms::cage::extrusion` | module of [`scx-forms-model`](scx-forms-model.md) | [extrusion.rs](../../crates/scx-forms-model/src/cage/extrusion.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |
 | `scx_forms::cage::offset_controls` | [`scx-forms-model`](scx-forms-model.md) `offset_controls` | [mod.rs](../../crates/scx-forms-model/src/cage/mod.rs) | [cage.rs](../../crates/scx-forms/src/cage.rs) |

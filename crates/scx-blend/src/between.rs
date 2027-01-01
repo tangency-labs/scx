@@ -1465,6 +1465,7 @@ impl Cut<'_> {
         cx: &mut Cx<'_>,
     ) -> Result<Filling, BetweenError> {
         let by = Tool::Surface(&self.lid.by);
+        let union = |e| BetweenError::Union(Box::new(e));
         let front = self.lid.filling_in_front(self.upper);
         let body = match self.parted {
             None => {
@@ -1474,6 +1475,7 @@ impl Cut<'_> {
                     |cx| split(&filling.body, &by, cx),
                     |s| s.done.report.work,
                 )?;
+                sides.all_on_a_side().map_err(union)?;
                 let kept = if front { &sides.front } else { &sides.back };
                 let lump = match kept.as_slice() {
                     [one] => *one,
@@ -1506,6 +1508,7 @@ impl Cut<'_> {
                     |cx| split(&slab, &by, cx),
                     |s| s.done.report.work,
                 )?;
+                sides.all_on_a_side().map_err(union)?;
                 let past = if front { &sides.back } else { &sides.front };
                 let part = sides.done.body.part(past, cx.doc);
                 let (past, _) = part.map_err(|_| self.lid.refused())?;

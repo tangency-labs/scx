@@ -1,5 +1,5 @@
 // Written for solidcorex (docs/research/92-forms.md). Apache-2.0.
-//! A Forms control cage as plain data (PF2556), on scx-num only, so an application can build,
+//! A Forms control cage as plain data (PF2556), on scx-num and scx-algo only, so an application can build,
 //! edit and refine a cage without linking scx's NURBS, surface or topology crates:
 //!
 //! - [`cage`]: primitive control cages (box, plane, quadball, cylinder, sphere, torus, tube,

@@ -2569,6 +2569,7 @@ pub(crate) fn resolve(
             Err(e) if changes(&e) && !changes(&refused) => Err(refused),
             other => other,
         },
+        Ok(Some(Planar::Parts { at })) => crate::planar::folds::parted(body, asks, at, budget, cx),
         Ok(Some(Planar::Empty)) => Err(match convex_reach(body, asks, budget) {
             Ok(Some(Reach::Empty { short })) => OffsetError::Collapses { short },
             Ok(_) => OffsetError::NoSolid,
@@ -2663,7 +2664,7 @@ pub(crate) fn staged(
             }
             Some(Planar::Solid(built)) => solid(from, &now, *built, budget, cx).map_err(named)?,
             Some(Planar::Empty) => return Err(OffsetError::NoSolid),
-            Some(Planar::Closes { .. }) | None => return Err(refuse()),
+            Some(Planar::Closes { .. } | Planar::Parts { .. }) | None => return Err(refuse()),
         };
         let rest = match at {
             Some(k) => going_on(&made, &part(&left, 1. - k)).ok_or_else(refuse)?,

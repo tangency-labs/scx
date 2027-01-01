@@ -108,6 +108,7 @@ use crate::loops::{
 };
 use crate::replace::{NewCurve, ReplaceRefusal, Work};
 
+mod breakout;
 mod chain;
 mod itself;
 mod past_opening;
@@ -115,6 +116,7 @@ mod plane_itself;
 mod through;
 mod touching;
 
+pub(crate) use breakout::broken_out;
 pub(crate) use itself::{Itself, resolve_loops_crossing_themselves};
 pub use past_opening::cut_past_opening;
 pub use plane_itself::{Cavity, resolve_plane_loops_crossing_themselves};

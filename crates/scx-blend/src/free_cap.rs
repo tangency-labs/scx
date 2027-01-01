@@ -298,6 +298,9 @@ pub(crate) struct FallsAway {
     normal: Vec3,
     /// Whether that plane is square to the edge.
     square: bool,
+    /// Whether a side edge curves: the plane is then the one its and the other's tangents span, and the
+    /// end is the surface swept from one to the other ([`swept`], row `PF13441`).
+    pub(crate) bent: bool,
 }
 
 impl FallsAway {
@@ -353,6 +356,7 @@ impl FallsAway {
             Bend::Concave => -1.0,
         };
         let tol = body.resolution().approx().mm();
+        let mut bent = false;
         for (((s, (side, tau)), (n, into)), back) in
             supports.into_iter().zip(sides).zip(read).zip(back)
         {
@@ -364,13 +368,22 @@ impl FallsAway {
                 return Ok(None);
             };
             let aside = tau.dot(into);
-            if aside <= ALONG || !is_line_paid(g, tol, &mut meter)? {
+            if aside <= ALONG {
                 return Ok(None);
             }
-            // how far along the side line its rail comes to it
+            // where its rail comes to the side edge, and the edge's direction there
             let wide = back / aside;
+            let far = if is_line_paid(g, tol, &mut meter)? {
+                (at.point() + tau * wide, tau)
+            } else {
+                bent = true;
+                match swept::reached(g, at, into, back, tol, &mut meter)? {
+                    Some(to) => (to.point, to.tangent),
+                    None => return Ok(None),
+                }
+            };
             // the edge is a line to within the tolerance, so its far point may lie that much off the face
-            for (p, slack) in [(at.point(), tol), (at.point() + tau * wide, 2.0 * tol)] {
+            for ((p, tau), slack) in [((at.point(), tau), tol), (far, 2.0 * tol)] {
                 meter.pay(flat_work(body, [end]))?;
                 let Some((m, falls)) =
                     bend_across(body, end, (p, slack), n.cross(tau), &mut meter)?
@@ -391,6 +404,7 @@ impl FallsAway {
         Ok((normal.dot(out) > ALONG).then(|| Self {
             normal,
             square: normal.cross(out).length() <= corner::FLUSH,
+            bent,
         }))
     }
 
@@ -519,6 +533,9 @@ fn falling_away(
     let Some(at) = at else {
         return Ok(None);
     };
+    if at.bent {
+        return swept::cap(body, plan, (v, e, bend), supports, &at, meter);
+    }
     let on = if at.square {
         corner::CapOn::Square
     } else {
@@ -586,6 +603,8 @@ fn bend_across(
     };
     Ok(Some((n * out, bend.along * out)))
 }
+
+mod swept;
 
 /// The points, knots or sides of one scan read for a unit of work.
 const BLOCK: usize = 256;
@@ -5564,6 +5583,13 @@ struct Footprint {
     /// The farthest the region reaches from `o`.
     reach: f64,
     tol: f64,
+    /// How far the region reaches along `n` either way: nowhere for a cap on the plane.
+    rise: [f64; 2],
+    /// The walls the first of `sides` stand on, in their order. A face that shares an edge with one is read
+    /// past it without the face's accuracy: the edge holds that already.
+    walls: Vec<FaceId>,
+    /// The chords of the curved side edges the region is between, which are no sides of it.
+    chords: usize,
 }
 
 impl Footprint {
@@ -5618,6 +5644,9 @@ impl Footprint {
             bx,
             reach: far + sag,
             tol,
+            rise: [0.0; 2],
+            walls: Vec::new(),
+            chords: 0,
         }))
     }
 
@@ -5678,9 +5707,20 @@ impl Footprint {
         let from = |m: Vec3, along: Ivl| along - reach_along(m, self.o, Point3::ORIGIN);
         let mut place = f.cell_sides();
         let mut cells = vec![uv];
+        let mut touches = Vec::with_capacity(self.walls.len());
+        if !self.walls.is_empty() {
+            for &w in &self.walls {
+                let mut beside = false;
+                for u in f.uses() {
+                    meter.unit()?;
+                    beside |= u.edge().fins().any(|x| x.face == w);
+                }
+                touches.push(beside && w != f.id());
+            }
+        }
         // perf: a face that ends on a curved spoke is cut to about the length of its chords, each a
-        // side here, so the limit goes with them
-        let mut left = CELLS + CELLS_A_SIDE * self.sides.len();
+        // side here or counted as one, so the limit goes with them
+        let mut left = CELLS + CELLS_A_SIDE * (self.sides.len() + self.chords);
         while let Some(cell) = cells.pop() {
             if left == 0 {
                 return Ok(false);
@@ -5701,13 +5741,32 @@ impl Footprint {
                 return Ok(false);
             };
             let h = from(self.n, up.range);
-            if (h - grow).lo > 0.0 || (h + grow).hi < 0.0 {
+            if (h - grow).lo > self.rise[1] || (h + grow).hi < self.rise[0] {
                 continue;
             }
             // the side the cell's middle is farthest past
             meter.scan(self.sides.len())?;
             let mid = s.point(cell.mid()) - self.o;
             let past = |&(m, give): &(Vec3, f64)| mid.dot(m) - give;
+            // a face that touches a wall is read past that wall first: beside the edge they share the cell's
+            // middle may be farther past another side by less than the face's accuracy, which counts there
+            let mut clear = false;
+            for (k, &(m, give)) in self.sides.iter().enumerate().take(touches.len()) {
+                if touches.get(k) != Some(&true) {
+                    continue;
+                }
+                meter.pay(parts)?;
+                let Some(into) = form.along(m) else {
+                    return Ok(false);
+                };
+                if from(m, into.range).hi <= give {
+                    clear = true;
+                    break;
+                }
+            }
+            if clear {
+                continue;
+            }
             let Some(&(m, give)) = self.sides.iter().min_by(|a, b| past(a).total_cmp(&past(b)))
             else {
                 return Ok(false);
@@ -5726,7 +5785,9 @@ impl Footprint {
             if side == Some(scx_brep::UvSide::Inside) && self.holds(&form, parts, meter)? {
                 let at = [(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)]
                     .map(|(x, y)| (s.point(Point2::new(x, y)) - self.o).dot(self.n));
-                if at.iter().any(|&d| d > self.tol) && at.iter().any(|&d| d < -self.tol) {
+                if at.iter().any(|&d| d > self.rise[1] + self.tol)
+                    && at.iter().any(|&d| d < self.rise[0] - self.tol)
+                {
                     return Ok(false);
                 }
             }
@@ -6072,7 +6133,7 @@ enum Sweep {
 /// The uv cells one face is given in [`Frame::face`] before it is left unproven.
 const CELLS: usize = 1024;
 
-/// The uv cells one face is given more for each side of a [`Footprint`].
+/// The uv cells one face is given more for each side of a [`Footprint`] and each chord of its side edges.
 const CELLS_A_SIDE: usize = 8;
 
 /// The most knot-span patches of a face's net read over one cell ([`Footprint::clear_of`]).
@@ -9551,6 +9612,9 @@ mod tests {
             })
             .collect();
         let region = Footprint {
+            rise: [0.0; 2],
+            walls: Vec::new(),
+            chords: 0,
             o: Point3::ORIGIN,
             n: Vec3::Z,
             sides,
@@ -9653,6 +9717,9 @@ mod tests {
             Definition, InVolume, MapChain, PathMotion, Plane, Procedural, Sweep, Twist, VolumeMap,
         };
         let region = Footprint {
+            rise: [0.0; 2],
+            walls: Vec::new(),
+            chords: 0,
             o: Point3::ORIGIN,
             n: Vec3::Z,
             sides: vec![(Vec3::X, -20.0), (-Vec3::X, -20.0)],
@@ -9706,6 +9773,9 @@ mod tests {
         use scx_nurbs::KnotVector;
         use scx_nurbs_surface::{Net, NurbsSurface};
         let region = Footprint {
+            rise: [0.0; 2],
+            walls: Vec::new(),
+            chords: 0,
             o: Point3::ORIGIN,
             n: Vec3::Z,
             sides: vec![(Vec3::X, -20.0), (-Vec3::X, -20.0)],
@@ -10088,6 +10158,9 @@ mod tests {
         };
         let h = 0.5_f64.sqrt();
         let region = Footprint {
+            rise: [0.0; 2],
+            walls: Vec::new(),
+            chords: 0,
             o,
             n: Vec3::Z,
             sides: vec![

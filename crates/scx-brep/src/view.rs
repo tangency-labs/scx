@@ -462,7 +462,8 @@ impl<'a, S: Stage> Face<'a, S> {
     }
 
     /// The use at `position` of the loop `index`, with no walk.
-    pub(crate) fn use_at(self, [index, position]: [usize; 2]) -> Option<Use<'a, S>> {
+    #[must_use]
+    pub fn use_at(self, [index, position]: [usize; 2]) -> Option<Use<'a, S>> {
         let rec = self.rec.loops.get(index)?;
         let lp = Loop {
             face: self,

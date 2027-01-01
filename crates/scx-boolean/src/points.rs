@@ -42,6 +42,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Stage, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::cert::EdgeEnd;
@@ -145,19 +146,6 @@ impl Point {
     }
 }
 
-/// A union-find over contact indices; the root of a set is its lowest index.
-struct Sets(Vec<usize>);
-
-impl Sets {
-    fn find(&mut self, i: usize) -> usize {
-        scx_base::union_find::root(&mut self.0, i)
-    }
-
-    fn join(&mut self, i: usize, j: usize) {
-        scx_base::union_find::join(&mut self.0, i, j);
-    }
-}
-
 /// Whether `c` and `d` are two places however near: one is on a seam, or at its end, that is
 /// apart from a wall of the other side (PF6253, [`crate::own_crossing::OwnCrossings`]), and the other
 /// on what bounds that wall. Two seams inside the lens of two crossing walls stand nearer
@@ -211,7 +199,7 @@ fn components(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Vec<usize>>, BooleanError> {
-    let mut sets = Sets((0..contacts.len()).collect());
+    let mut sets: Vec<usize> = (0..contacts.len()).collect();
     // Shared vertices, each member read as step 1 reads it ([`as_vertex`]): a contact on an
     // edge within coincidence of its end is on that vertex, and a vertex holds every point
     // within its own reach, however far the contacts' midpoints stand apart (the pin's
@@ -223,7 +211,7 @@ fn components(
         for side in Side::BOTH {
             if let Some(v) = as_vertex(ops, side, c) {
                 match first.get(&(side, v)) {
-                    Some(&j) => sets.join(i, j),
+                    Some(&j) => union_find::join(&mut sets, i, j),
                     None => {
                         first.insert((side, v), i);
                     }
@@ -254,7 +242,7 @@ fn components(
                 break;
             }
             if pi.distance(*pj) <= ci.reach.max(cj.reach) && !seams_apart(ops, touched, ci, cj) {
-                sets.join(i, j);
+                union_find::join(&mut sets, i, j);
             }
         }
     }
@@ -286,7 +274,7 @@ fn components(
                 };
                 let d = member(ci, *side).point.distance(member(cj, *side).point);
                 if d <= ci.reach.max(cj.reach) {
-                    sets.join(i, j);
+                    union_find::join(&mut sets, i, j);
                 }
             }
         }
@@ -299,18 +287,17 @@ fn components(
         }
         for (j, d) in contacts.iter().enumerate() {
             if i != j
-                && sets.find(i) != sets.find(j)
+                && union_find::root(&mut sets, i) != union_find::root(&mut sets, j)
                 && one_touch(ops, contacts, c, d, budget, stop)?
             {
-                sets.join(i, j);
+                union_find::join(&mut sets, i, j);
             }
         }
     }
-    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..contacts.len() {
-        groups.entry(sets.find(i)).or_default().push(i);
-    }
-    Ok(groups.into_values().collect())
+    Ok(union_find::groups(
+        &mut sets,
+        (0..contacts.len()).map(|i| (i, i)),
+    ))
 }
 
 /// Whether the tangent contact `c` of two edges and the contact `d` are one touch: `d` holds

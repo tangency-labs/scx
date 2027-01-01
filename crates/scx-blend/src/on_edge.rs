@@ -3447,6 +3447,9 @@ pub(crate) fn cut_ends<'c>(
             Ok(sides) => sides,
             Err(e) => return refused(e.kind(), cx),
         };
+        if let Err(e) = sides.all_on_a_side() {
+            return refused(e.kind(), cx);
+        }
         let body = sides.done.body;
         // the region's side; of several lumps there, the one holding the region's own point
         let side = if c.front { &sides.front } else { &sides.back };

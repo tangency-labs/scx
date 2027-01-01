@@ -26,7 +26,7 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, Draft, FaceSide, ShellId};
 use scx_mass::{
     MassError, MassRefusal, MassSpec, MassUnsupported, RelAccuracy, Settle, Sign, enclose_shell,
-    enclose_volume, mass, outward, solid_sign, volume, volume_sign,
+    enclose_volume, mass, outer_shell, outward, solid_sign, volume, volume_sign,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
@@ -427,6 +427,63 @@ fn a_sheet_shell_is_zero() {
             Ok(Sign::Zero)
         );
     }
+}
+
+/// A block with a void: the outer shell is told from the lining in either order. A single shell
+/// is the outer one unread, a lining too. Shells the signs do not tell apart have none: no
+/// shell, linings alone, a second positive one, or a sheet's, whose sign is zero.
+#[test]
+fn the_outer_shell_is_the_only_positive_one() {
+    let b = finish(mapped_draft(Kind::Cavity, 1, EYE, [0.0; 3]));
+    let solid = b.regions().find(|r| r.is_solid()).unwrap();
+    let shells: Vec<_> = solid.shells().collect();
+    assert_eq!(shells.len(), 2);
+    let stop = Stop::new();
+    let sign = |s: ShellId| {
+        let mut budget = Budget::unlimited();
+        let sign = volume_sign(&b, s, &mut Scratch::new(), &mut budget, &stop).unwrap();
+        (sign, budget.used())
+    };
+    let is = |want: Sign| shells.iter().copied().find(|s| sign(s.id()).0 == want);
+    let (o, l) = (is(Sign::Positive).unwrap(), is(Sign::Negative).unwrap());
+    let (whole, hollow) = (sign(o.id()).1, sign(l.id()).1);
+    assert!(whole > 0 && hollow > 0);
+    let flat = finish(mapped_draft(Kind::QuadSheet, 1, EYE, [0.0; 3]));
+    let s = flat.shells().next().unwrap();
+    // What is given, the outer shell and the voids found, and what reading the signs costs: none
+    // is read after the one that shows there is no answer.
+    for (body, given, want, cost) in [
+        (&b, vec![o, l], Some((o, vec![l])), whole + hollow),
+        (&b, vec![l, o], Some((o, vec![l])), whole + hollow),
+        (&b, vec![l, o, l], Some((o, vec![l, l])), whole + 2 * hollow),
+        (&b, vec![o], Some((o, vec![])), 0),
+        (&b, vec![l], Some((l, vec![])), 0),
+        (&b, vec![], None, 0),
+        (&b, vec![l, l], None, 2 * hollow),
+        (&b, vec![o, o, l], None, 2 * whole),
+        (&flat, vec![s], Some((s, vec![])), 0),
+        (&flat, vec![s, s], None, 0),
+    ] {
+        let mut budget = Budget::unlimited();
+        let got = outer_shell(body, &given, &mut budget, &stop).unwrap();
+        let ids = |s: &[scx_brep::Shell<'_>]| s.iter().map(|s| s.id()).collect::<Vec<_>>();
+        let what = ids(&given);
+        assert_eq!(
+            got.map(|(outer, voids)| (outer.id(), ids(&voids))),
+            want.map(|(outer, voids)| (outer.id(), ids(&voids))),
+            "{what:?}"
+        );
+        assert_eq!(budget.used(), cost, "{what:?}");
+    }
+    // A sign that is not decided is an error, not a missing answer.
+    let set = Stop::new();
+    set.set();
+    let ask = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        outer_shell(&b, &shells, &mut budget, stop).unwrap_err()
+    };
+    assert_eq!(ask(0, &stop), MassError::Exhausted { limit: 0 });
+    assert_eq!(ask(whole + hollow, &set), MassError::Cancelled);
 }
 
 /// The pin's `a_budget_of_zero_refines_nothing` and `a_spent_budget_leaves_the_sign_undecided`:

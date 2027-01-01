@@ -436,10 +436,7 @@ fn loop_start(segments: &[Segment]) -> usize {
     segments
         .iter()
         .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            let (a, b) = (a.start(), b.start());
-            a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
-        })
+        .min_by(|(_, a), (_, b)| a.start().value_cmp(b.start()))
         .map_or(0, |(i, _)| i)
 }
 

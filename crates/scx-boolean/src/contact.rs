@@ -5494,6 +5494,25 @@ fn on_face(
             crossings_on(curve, &at, &surface, &over, reach, budget, stop).map_err(on_surface)?;
         by_section = true;
     }
+    // PF13623: a straight edge that would touch a round wall past the wall's end meets it where its own
+    // flat wall's section with it runs ([`crate::touch_past_end`]).
+    if let (Curve::Line(l), Surface::Cylinder(k), []) = (curve, &*surface, &hits[..])
+        && given.edge(side, e, f).is_none()
+    {
+        let (reach, edge) = (reach + gap, (l, *interval));
+        let at = crate::touch_past_end::met_at(
+            ops,
+            (side, ed),
+            edge,
+            fc,
+            (k, &over),
+            reach,
+            budget,
+            stop,
+        )?;
+        hits =
+            crossings_on(curve, &at, &surface, &over, reach, budget, stop).map_err(on_surface)?;
+    }
     // PF2882: an end of the edge at a sphere's pole apart from the face (its sphere crosses
     // the face beyond the reach, `pole_apart`) stands for no crossing: the run's root is the
     // crossing, and the end is no hit (a ball's seam from a pole in the band of a shallow

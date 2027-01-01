@@ -21,9 +21,9 @@ use scx_boolean::{
     BooleanDefect, BooleanError, BooleanOp, NoItems, Tool, boolean, boolean_all, split,
 };
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Document, EdgeShape};
+use scx_brep::{Brep, Document, EdgeShape, TransformError};
 use scx_curve::Curve;
-use scx_num::budget::{Budget, Exhausted};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -769,7 +769,11 @@ pub(super) fn build(
                 Some(Space::Body(body)) => {
                     left.charge_copy(body)
                         .map_err(|e| of_boolean(entity, e.into()))?;
-                    let made = copy(body, &by, *cx.doc);
+                    let made = copy(body, &by, *cx.doc, cx.stop);
+                    // Where the stop came while it was made, the copy isn't handed on.
+                    if cx.stop.is_set() {
+                        return Err(BuildError::Cancelled);
+                    }
                     Some(Space::Body(
                         made.map_err(|why| BuildError::tree(entity, why))?,
                     ))
@@ -885,10 +889,17 @@ fn own_points(body: &Brep) -> u64 {
     faces.chain(edges).fold(0, u64::saturating_add)
 }
 
-/// `body` moved by `by`, which may mirror and scale it.
-fn copy(body: &Brep, by: &Affine, doc: Document) -> Result<Brep, TreeFault> {
+/// `body` moved by `by`, which may mirror and scale it. Once `stop` is set the move ends
+/// ([`TransformError::Stopped`]), and one that is whole by then isn't finished. The finish itself
+/// doesn't ask `stop`.
+fn copy(body: &Brep, by: &Affine, doc: Document, stop: &Stop) -> Result<Brep, TreeFault> {
     let mut draft = body.edit();
-    draft.transform(by, &doc).map_err(TreeFault::Copy)?;
+    draft
+        .transform_until(by, &doc, stop)
+        .map_err(TreeFault::Copy)?;
+    if stop.is_set() {
+        return Err(TreeFault::Copy(TransformError::Stopped));
+    }
     let made = draft.finish(&doc);
     made.map(|(body, _)| body)
         .map_err(|why| TreeFault::Unfinished(why.cause))
@@ -999,8 +1010,12 @@ fn side_of(
 ) -> Result<Done, BooleanError> {
     let doc = *cx.doc;
     let sides = split(body, &Tool::Surface(surface), cx)?;
-    let kept = if behind { sides.back } else { sides.front };
     let work = sides.done.report.work;
+    if let Err(e) = sides.all_on_a_side() {
+        cx.scratch.note_unreported(work);
+        return Err(e);
+    }
+    let kept = if behind { sides.back } else { sides.front };
     if kept.is_empty() {
         return Ok((None, work));
     }
@@ -1325,6 +1340,25 @@ mod tests {
         assert_eq!(charged(whole, counted), (true, counted));
         assert!(!charged(whole - 1, counted).0);
         assert!(!charged(whole, counted - 1).0);
+    }
+
+    /// A copy is not made once the build is stopped.
+    #[test]
+    fn a_stopped_copy_is_not_made() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (text, of) = block();
+        let ex = scx_p21::parse(&text).unwrap().exchange;
+        let body = crate::build(&ex, &of, &mut cx).unwrap().body;
+        let by = Affine::translation(Vec3::new(20.0, 0.0, 0.0));
+        assert_eq!(copy(&body, &by, doc, &stop).unwrap().faces().len(), 6);
+        stop.set();
+        let why = copy(&body, &by, doc, &stop).unwrap_err();
+        assert!(
+            matches!(why, TreeFault::Copy(TransformError::Stopped)),
+            "{why:?}"
+        );
     }
 
     /// A file of one block, and the block read of it.

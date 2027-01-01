@@ -132,6 +132,9 @@ pub enum LocalCause {
     Boundary(MakeError),
     /// No box of the face's uv could be found to put the outer loop back on.
     NoUvBox(FaceId),
+    /// The whole of a torus whose tube touches its own axis ([`crate::Untrim::Whole`]): the face would run through that
+    /// one point, the surface's pole, which has to be a vertex.
+    WholeThroughPole(FaceId),
     /// The face is a sheet's and its outer boundary is shared with another face, so
     /// replacing it would tear the sheet.
     SharedBoundary {
@@ -540,6 +543,11 @@ impl fmt::Display for LocalError {
                 write!(f, "the face's natural boundary is not made: {}", e.name())
             }
             Self::Unsupported(LocalCause::NoUvBox(face)) => write!(f, "{face}: no box of its uv"),
+            Self::Unsupported(LocalCause::WholeThroughPole(face)) => write!(
+                f,
+                "face {face} is on a ring whose tube touches its own axis at one point, and all of such a \
+                 ring can't be made as one face yet; untrim it to its own outline's span instead"
+            ),
             Self::Unsupported(LocalCause::SharedBoundary { face, edge }) => {
                 write!(
                     f,
@@ -1273,7 +1281,7 @@ impl scx_brep::Located for LocalCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Boundary(c0) => c0.loci(),
-            Self::NoUvBox(c0) => c0.loci(),
+            Self::NoUvBox(c0) | Self::WholeThroughPole(c0) => c0.loci(),
             Self::SharedBoundary { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::Dome(c0) => c0.loci(),
             Self::Replace(c0) => c0.loci(),

@@ -24,6 +24,7 @@
 //! `scx_boolean`, one [`Weld`]; a joint that meets no other is a [`Weld`] of its own bead.
 //! A corner none of these builds is refused as [`BeadsError::Corner`] with its cause.
 
+use scx_base::union_find;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId};
@@ -939,7 +940,7 @@ fn built(
         return Err(e);
     }
     let mut reads: Vec<CornerRead> = reads.into_iter().flatten().collect();
-    reads.sort_by(|a, b| order(a.at, b.at));
+    reads.sort_by(|a, b| a.at.value_cmp(b.at));
     let mut made: Vec<Option<Bead>> = Vec::with_capacity(units.len());
     for (i, unit) in units.iter().enumerate() {
         if failed.iter().any(|f| f.joint == i) {
@@ -1108,29 +1109,20 @@ fn weld_groups(
     planned: &[(Point3, Vec<CornerEnd>, Vec<corner::Wrap>)],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Weld>, BeadsError> {
-    // each joint takes the smallest joint index it is linked to through a corner
     let mut group: Vec<usize> = (0..count).collect();
     for c in corners {
-        let js = c.joints();
-        let Some(low) = js.iter().filter_map(|&j| group.get(j).copied()).min() else {
-            continue;
-        };
-        let highs: Vec<usize> = js.iter().filter_map(|&j| group.get(j).copied()).collect();
-        for g in &mut group {
-            if highs.contains(g) {
-                *g = low;
+        for two in c.joints().windows(2) {
+            if let [a, b] = *two {
+                union_find::join(&mut group, a, b);
             }
         }
     }
     let mut beads: Vec<Option<Bead>> = made;
     let mut welds = Vec::new();
-    for lead in 0..count {
-        if group.get(lead) != Some(&lead) {
+    for members in union_find::groups(&mut group, (0..count).map(|j| (j, j))) {
+        let Some(&lead) = members.first() else {
             continue;
-        }
-        let members: Vec<usize> = (0..count)
-            .filter(|&j| group.get(j) == Some(&lead))
-            .collect();
+        };
         let Some(first) = beads.get_mut(lead).and_then(Option::take) else {
             continue;
         };
@@ -1190,10 +1182,14 @@ fn weld_groups(
             });
         }
         let mut leaning = Vec::new();
-        for (at, ends, wraps) in planned.iter().filter(|(_, ends, _)| {
-            ends.first()
-                .is_some_and(|e| group.get(e.joint) == Some(&lead))
-        }) {
+        for (at, ends, wraps) in planned
+            .iter()
+            // the group lists its joints in ascending order
+            .filter(|(_, ends, _)| {
+                ends.first()
+                    .is_some_and(|e| members.binary_search(&e.joint).is_ok())
+            })
+        {
             for w in wraps {
                 let (Some(e), Some(other)) = (ends.get(w.end), ends.get(w.other)) else {
                     continue;
@@ -1238,23 +1234,15 @@ fn weld_groups(
     Ok(welds)
 }
 
-/// `p` with each zero positive: the one way a place is compared and named.
+/// `p` with each zero positive: the one way a place is named.
 fn unsigned(p: Point3) -> Point3 {
     Point3::new(p.x + 0.0, p.y + 0.0, p.z + 0.0)
 }
 
-/// `p` against `q` by x, then y, then z; zero is one place, whatever its sign, and what is not
-/// a number has its place too, so the least of a list is the same in any order.
-fn order(p: Point3, q: Point3) -> core::cmp::Ordering {
-    let (p, q) = (unsigned(p), unsigned(q));
-    (p.x.total_cmp(&q.x))
-        .then(p.y.total_cmp(&q.y))
-        .then(p.z.total_cmp(&q.z))
-}
-
-/// Whether `p` comes before `q` by x, then y, then z.
+/// Whether `p` comes before `q` by x, then y, then z ([`Point3::value_cmp`]); what is not a number
+/// has its place too, so the least of a list is the same in any order.
 fn less(p: Point3, q: Point3) -> bool {
-    order(p, q).is_lt()
+    p.value_cmp(q).is_lt()
 }
 
 /// Ends that meet at a corner: its point (the least of them by x, then y, then z) and each
@@ -1302,42 +1290,17 @@ fn corners(parts: &[&Brep], units: &[Unit], run: &BeadRun) -> Result<Vec<Found>,
             });
         }
     }
-    // each end takes the smallest group number it is linked to
     let mut group: Vec<usize> = (0..ends.len()).collect();
-    loop {
-        let mut changed = false;
-        for (a, ea) in ends.iter().enumerate() {
-            for (b, eb) in ends.iter().enumerate().skip(a + 1) {
-                let (Some(&ga), Some(&gb)) = (group.get(a), group.get(b)) else {
-                    continue;
-                };
-                if ga != gb && ea.at.distance(eb.at) <= MEET {
-                    let low = ga.min(gb);
-                    for g in &mut group {
-                        if *g == ga || *g == gb {
-                            *g = low;
-                        }
-                    }
-                    changed = true;
-                }
+    for (a, ea) in ends.iter().enumerate() {
+        for (b, eb) in ends.iter().enumerate().skip(a + 1) {
+            if ea.at.distance(eb.at) <= MEET {
+                union_find::join(&mut group, a, b);
             }
         }
-        if !changed {
-            break;
-        }
     }
-    let mut numbers = group.clone();
-    numbers.sort_unstable();
-    numbers.dedup();
     let mut found = Vec::new();
     let mut refused: Option<(Point3, Vec<usize>, CornerWhy)> = None;
-    for n in numbers {
-        let members: Vec<End> = ends
-            .iter()
-            .zip(&group)
-            .filter(|&(_, &g)| g == n)
-            .map(|(&e, _)| e)
-            .collect();
+    for members in union_find::groups(&mut group, ends.into_iter().enumerate()) {
         let c = Found {
             at: members
                 .iter()

@@ -60,6 +60,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use scx_algo::cdt::{CdtError, triangulate};
+use scx_base::union_find;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean_all};
 use scx_brep::op::{Cx, Done, Outcome, Warning};
 use scx_make::{Made, PrismFaces, Span};
@@ -839,14 +840,14 @@ pub(crate) fn pieces(
     for g in uses.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
         if let Some((first, rest)) = g.split_first() {
             for u in rest {
-                join(&mut parent, first.2, u.2);
+                union_find::join(&mut parent, first.2, u.2);
             }
         }
     }
     let mut piece_of: BTreeMap<u32, usize> = BTreeMap::new();
     let mut built: Vec<Building> = Vec::new();
     for (i, t) in (0_u32..).zip(triangles) {
-        let root = find(&mut parent, i);
+        let root = union_find::root(&mut parent, i);
         let k = *piece_of.entry(root).or_insert_with(|| {
             built.push((Vec::new(), Vec::new(), BTreeMap::new()));
             built.len() - 1
@@ -869,28 +870,6 @@ pub(crate) fn pieces(
         out.push(m);
     }
     Ok(out)
-}
-
-fn find(parent: &mut [u32], mut s: u32) -> u32 {
-    while let Some(&p) = parent.get(s as usize) {
-        if p == s {
-            break;
-        }
-        let gp = parent.get(p as usize).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(s as usize) {
-            *slot = gp;
-        }
-        s = gp;
-    }
-    s
-}
-
-fn join(parent: &mut [u32], a: u32, b: u32) {
-    let (ra, rb) = (find(parent, a), find(parent, b));
-    let (lo, hi) = (ra.min(rb), ra.max(rb));
-    if let Some(slot) = parent.get_mut(hi as usize) {
-        *slot = lo;
-    }
 }
 
 /// The bodies combined by the n-ary Boolean `op`, its work charged to `budget`, with what it said

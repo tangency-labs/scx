@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! [`merge_faces`] and [`join_lines`] on solids built face by face, so that each piece of a wall has the surface the
-//! test gives it.
+//! test gives it; and [`join_touching`] on such solids side by side in one body.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -28,7 +28,9 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_stitch::{MergeLeft, Merged, NotOneLine, NotOneSurface, join_lines, merge_faces};
+use scx_stitch::{
+    MergeLeft, Merged, NotOneLine, NotOneSurface, join_lines, join_touching, merge_faces,
+};
 use scx_surface::{Cylinder, Plane, Surface};
 
 /// A face by its corners, anticlockwise from outside, and its surface: the plane through its first two corners and its
@@ -580,4 +582,57 @@ fn an_arc_in_two_is_joined() {
     assert_eq!(b.body.edges().len(), 10);
     let m = run(|cx| join_lines(&b.body, cx)).unwrap();
     assert_counts(&m, [5, 9], core::f64::consts::FRAC_PI_4, "an arc in two");
+}
+
+/// The block from `lo` to `hi`.
+fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    let points: Vec<[f64; 3]> = (0..8_usize)
+        .map(|i| [0, 1, 2].map(|k| if i >> k & 1 == 0 { lo[k] } else { hi[k] }))
+        .collect();
+    let rings: [Ring<'_>; 6] = [
+        (&[0, 2, 3, 1], None),
+        (&[4, 5, 7, 6], None),
+        (&[0, 1, 5, 4], None),
+        (&[2, 6, 7, 3], None),
+        (&[0, 4, 6, 2], None),
+        (&[1, 3, 7, 5], None),
+    ];
+    solid(&points, &rings, |_, _| None).body
+}
+
+/// Two blocks 960 km up that touch along a line, each with its own copy of it, and a third whose
+/// corner stands 108 last digits, 1.287e-5, over the line's upper end: more than the resolution, so
+/// the two copies are one edge and the third block keeps its corner where it is.
+#[test]
+fn a_third_block_near_a_joined_line_keeps_its_own_corner() {
+    let z = 960_000_000.0;
+    let (top, over) = (z + 1.0, z + 1.0 + 108.0 / 8_388_608.0);
+    let parts = [
+        cuboid([-1.0, -1.0, z], [0.0, 0.0, top]),
+        cuboid([0.0, 0.0, z], [1.0, 1.0, top]),
+        cuboid([-2.0, 0.0, over], [0.0, 2.0, over + 2.0]),
+    ];
+    let mut d = Draft::new();
+    for p in &parts {
+        d.append(p).unwrap();
+    }
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let touching = join_touching(&body, &mut cx).unwrap().unwrap();
+    assert_eq!(touching.joined.len(), 1);
+    let joined = &touching.done.body;
+    let line = joined.edge(touching.joined[0].0).unwrap();
+    assert_eq!(line.fins().len(), 4);
+    assert_eq!(
+        (joined.edges().count(), joined.vertices().count()),
+        (35, 22)
+    );
+    let corner = |at: f64| {
+        let p = Point3::new(0.0, 0.0, at);
+        joined.vertices().filter(|v| v.point() == p).count()
+    };
+    assert_eq!([z, top, over].map(corner), [1, 1, 1]);
+    assert!(touching.done.report.raised.is_empty());
 }

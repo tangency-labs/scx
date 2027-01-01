@@ -131,6 +131,7 @@ mod tangent_ball;
 mod tangent_wall;
 mod three_spindles;
 mod together;
+mod touch_past_end;
 mod touch_place;
 mod trim;
 mod trim_dropped;

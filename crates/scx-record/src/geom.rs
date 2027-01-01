@@ -140,6 +140,7 @@ tags! {
         BlendRevolved = 14, "blend_revolved";
         BlendCoarse = 15, "blend_coarse";
         BlendSpined = 16, "blend_spined";
+        BlendHoldLine = 17, "blend_hold_line";
     }
 }
 
@@ -1129,6 +1130,11 @@ fn put_surface<S: Sink>(surface: &Surface, w: &mut S) -> Result<(), WriteError> 
             n.put(w)
         }
         Surface::Procedural(p) => match p.definition() {
+            Definition::Blend(b) if !b.base().blend().two_sided() => {
+                w.tag(SurfaceKind::BlendHoldLine);
+                w.line();
+                crate::blend::put_hold_line(w, b)
+            }
             Definition::Blend(b) if !b.base().blend().spine().is_single() => {
                 w.tag(SurfaceKind::BlendSpined);
                 w.line();
@@ -1244,6 +1250,19 @@ fn take_surface<R: Source>(r: &mut R) -> Result<Surface, ReadError> {
                 ));
             }
             take_blend_face(r, inner, at, Some(pieces))
+        }
+        SurfaceKind::BlendHoldLine => {
+            if r.version().is_some_and(|v| v < 41) {
+                return Err(ReadError::new(
+                    at,
+                    ReadCause::BadTag {
+                        record: SurfaceKind::RECORD,
+                        found: SurfaceKind::BlendHoldLine.code(),
+                    },
+                ));
+            }
+            r.line();
+            crate::blend::take_hold_line(r, at)
         }
         SurfaceKind::Sweep => {
             r.line();

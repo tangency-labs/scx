@@ -158,7 +158,7 @@ const PARTS: f64 = 4.0;
 const DIPS: usize = 3;
 
 /// The spans walked over for a unit.
-const WALKED: usize = 64;
+pub(super) const WALKED: usize = 64;
 
 impl Scanned {
     /// The spans of a march, in order up the spine, that say what this scan did not see over `over`: of

@@ -10182,7 +10182,7 @@ pub(crate) fn carry_made(
 /// # Errors
 ///
 /// The one `pay` gives; some of the corners may be carried then.
-fn carry_made_by<E>(
+pub(crate) fn carry_made_by<E>(
     made: &mut Vec<MadeFace>,
     corners: &mut [crate::MadeCorner],
     c: &Changes,

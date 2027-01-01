@@ -1020,6 +1020,8 @@ struct Read {
     /// The edges whose image is on a spline face's net, each with its place (an iso line or
     /// its pcurve) on the face its kind names.
     places: BTreeMap<EdgeId, Place>,
+    /// Where the pcurves of the loose rims may run past their nets.
+    loose: BTreeMap<EdgeId, spline_rim::Reach>,
     chains: Vec<Chain>,
     /// The wall plane through a rim vertex where sharp edges end inside one wall.
     walls_at: BTreeMap<VertexId, Surface>,
@@ -1799,14 +1801,21 @@ impl Read {
                 tips.insert(v.id(), tip);
             }
         }
+        // the wall that stands on the sheet's own rims: none where both layers move off it
+        let wall = (low == 0.0 || high == 0.0).then_some(reach);
         let mut kinds = BTreeMap::new();
         let mut places = BTreeMap::new();
+        let mut loose = BTreeMap::new();
         let mut parting_uv: Vec<[FaceId; 2]> = Vec::new();
         for e in body.edges() {
             let id = e.id();
             let bad = || sheet(SheetWhy::Edge { edge: id });
             let fins: Vec<Fin> = e.fins().collect();
-            let image = spline_rim::image_of(e, body.resolution().zone()).map_err(|()| bad())?;
+            let image =
+                spline_rim::image_of(e, body.resolution().zone(), wall).map_err(|()| bad())?;
+            if let Some(reach) = spline_rim::reach_of(e, body.resolution().zone(), budget, stop)? {
+                loose.insert(id, reach);
+            }
             let on_pole = |f: FaceId| e.ends().map(|v| poles.contains(&(v, f)));
             let kind = match (e.shape(), fins.as_slice()) {
                 (EdgeShape::Collapsed, [_, ..]) => Kind::Collapsed,
@@ -1969,6 +1978,7 @@ impl Read {
             tips,
             kinds,
             places,
+            loose,
             chains: Vec::new(),
             walls_at: BTreeMap::new(),
             skewed: BTreeMap::new(),
@@ -2535,8 +2545,20 @@ impl Read {
                 };
             }
             let at = ts.iter().copied().zip(ups);
+            // The plane has to hold the rim's images too, which are made from its pcurve: a rim that lies
+            // off its face in the plane of the normals may have a pcurve that leaves that plane, and
+            // is ruled then. Read at the four samples; [`Read::layer`] holds the images to the plane.
+            let aim = body.resolution().approx().mm();
+            let holds = |p: &Plane| {
+                let (o, z) = (p.frame().origin(), p.frame().z().as_vec());
+                let off = |t: f64| (surface.point(place.uv(t)) - o).dot(z).abs();
+                ts.iter().all(|&t| off(t) <= aim)
+            };
             match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
-                Some(p) => return Ok(Wall::On(Surface::Plane(p))),
+                Some(p) if holds(&p) || !spline_rim::rules(curve, *interval) => {
+                    return Ok(Wall::On(Surface::Plane(p)));
+                }
+                Some(_) => return Ok(Wall::Ruled),
                 // A circle on a revolution (a parallel) has its image on each layer in closed
                 // form, a circle about the axis (`certified_image`, as in `crate::sheets`), so
                 // its normals sweep a cylinder or cone, read below as on a surface of
@@ -2934,6 +2956,13 @@ impl Read {
             // its neighbours the first is their crease, the other its twin.
             if collapse.closed.contains(&id) || collapse.same.contains_key(&id) {
                 continue;
+            }
+            // the layer's edge keeps the pcurve of a loose rim and no record of its gap
+            if let Some(reach) = self.loose.get(&id)
+                && let Some(surface) = faces.get(&reach.face)
+                && !reach.held_on(surface, zone, budget, stop)?
+            {
+                return Err(sheet(SheetWhy::Edge { edge: id }));
             }
             if let Some(&[f, g]) = collapse.mated.get(&id) {
                 let (Some(sf), Some(sg), Some(EdgeShape::Curve { curve, interval })) =

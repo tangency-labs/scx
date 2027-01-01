@@ -17,15 +17,16 @@ use scx_curve::{Curve, Curve2, Line2};
 use scx_make::{BodyKind, Bound, SplineBody, SplineEdge, SplineFace, SplinePcurve};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
-use scx_offset::{Join, Thicken, thicken};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, SheetWhy, Thicken, thicken};
 use scx_surface::{Plane, Surface};
 
 /// `z = f(x, y)` over `[0, 10]^2`, `x = 10 u` and `y = 10 v` exactly: one bicubic Bézier
@@ -53,6 +54,23 @@ fn hill() -> NurbsSurface<3> {
 /// that line (a cubic B-spline along it at the same speed where `spline`) and its curve the
 /// net along it, exactly. Every pcurve is stated.
 fn quad(s: &NurbsSurface<3>, spline: bool) -> Brep {
+    quad_off(s, spline, Vec3::ZERO, Loose::Between)
+}
+
+/// How the diagonal of [`quad_off`] is off the hill.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Loose {
+    /// Between its ends alone.
+    Between,
+    /// Its curve all along: it ends off its vertices, which record that too.
+    Curve,
+    /// Its pcurve, whose ends are off the vertices along the hill; its curve is the net's.
+    Pcurve,
+}
+
+/// [`quad`] with the diagonal `loose` by no more than `off`, which it records: the control points of
+/// its curve moved by it, or its pcurve moved so far along the hill.
+fn quad_off(s: &NurbsSurface<3>, spline: bool, off: Vec3, loose: Loose) -> Brep {
     let corners =
         [(0.0, 0.0), (1.0, 0.0), (1.0, 0.25), (0.0, 0.75)].map(|(u, v)| Point2::new(u, v));
     let surface = Surface::Nurbs(Arc::new(s.clone()));
@@ -69,11 +87,17 @@ fn quad(s: &NurbsSurface<3>, spline: bool) -> Brep {
             &mut Budget::unlimited(),
         )
         .unwrap();
+        let bowed = i == 2 && off != Vec3::ZERO;
+        let curve = if bowed && loose != Loose::Pcurve {
+            bow(&curve, off, loose == Loose::Curve)
+        } else {
+            curve
+        };
         edges.push(SplineEdge {
             curve: Curve::Nurbs(Arc::new(curve)),
             interval: unit,
             ends: [i, (i + 1) % 4],
-            accuracy: None,
+            accuracy: bowed.then(|| gap(off)),
         });
         let pcurve = if spline && i == 2 {
             let at = |k: f64| [a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k];
@@ -84,6 +108,10 @@ fn quad(s: &NurbsSurface<3>, spline: bool) -> Brep {
             )
             .unwrap();
             Curve2::Nurbs(Arc::new(cubic))
+        } else if bowed && loose == Loose::Pcurve {
+            // the hill is 10 across for 1 in uv
+            let by = Vec2::new(0.0, off.length() / 20.0);
+            Curve2::Line(Line2::new(a + by, b - a).unwrap())
         } else {
             Curve2::Line(line)
         };
@@ -106,9 +134,44 @@ fn quad(s: &NurbsSurface<3>, spline: bool) -> Brep {
         }],
         kind: BodyKind::Sheet,
     };
-    scx_make::spline_body(&body, &PlainCx::new().cx(&Document::default()))
+    let doc = Document::default();
+    let body = scx_make::spline_body(&body, &PlainCx::new().cx(&doc))
         .unwrap()
-        .body
+        .body;
+    if loose == Loose::Between || off == Vec3::ZERO {
+        return body;
+    }
+    let ends = body
+        .edges()
+        .find(|e| e.accuracy().is_some())
+        .unwrap()
+        .ends();
+    let mut draft = body.edit();
+    for v in ends {
+        draft.vertex_mut(v).unwrap().accuracy = Some(gap(off));
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// The length of `off`, recorded.
+fn gap(off: Vec3) -> Arc<Recorded> {
+    Arc::new(Recorded::measured(Length::from_mm(off.length())).unwrap())
+}
+
+/// `c` with its control points moved by `off`, those at its ends only where `whole`.
+fn bow(c: &NurbsCurve<3>, off: Vec3, whole: bool) -> NurbsCurve<3> {
+    let last = c.points().len() - 1;
+    let points = c.points().iter().enumerate().map(|(i, p)| {
+        let stays = !whole && (i == 0 || i == last);
+        let d = if stays { Vec3::ZERO } else { off };
+        [p[0] + d.x, p[1] + d.y, p[2] + d.z]
+    });
+    NurbsCurve::new(
+        KnotVector::new(c.degree(), c.knots().to_vec()).unwrap(),
+        points.collect(),
+        None,
+    )
+    .unwrap()
 }
 
 fn thick(sheet: &Brep, how: Thicken) -> Brep {
@@ -342,5 +405,127 @@ fn a_hill_cut_by_a_plane_thickens_out_and_in() {
         assert_eq!(made.faces().len(), 6, "{name}");
         let want = steiner(&s, t, cut, 16);
         close(name, vol(&made), want, 1e-6 * 60.0);
+    }
+}
+
+/// A rim whose curve lies off the sheet by more than the resolution and records it, as an
+/// imported face's or a patch's does: up off the hill, or along it. The offset's rim is made from
+/// the pcurve, the sheet's own rim keeps its gap, and the volume is the hill's to within the gap
+/// over the one wall that stands on it.
+#[test]
+fn a_rim_that_records_a_gap_thickens() {
+    let s = hill();
+    let diagonal = |u: f64| 0.75 - 0.5 * u;
+    let m = Length::from_mm;
+    for off in [
+        Vec3::new(0.0, 0.0, 0.003),
+        Vec3::new(0.002, 0.002, 0.0),
+        Vec3::new(0.0, 0.0, 0.0099),
+    ] {
+        let sheet = quad_off(&s, false, off, Loose::Between);
+        let gap = off.length();
+        let loose = |b: &Brep| {
+            b.edges()
+                .filter(|e| e.accuracy().is_some_and(|r| r.acc.length().mm() >= gap))
+                .count()
+        };
+        assert_eq!(loose(&sheet), 1);
+        // the thinnest is twice the largest gap
+        for t in [0.5, 0.1, 0.02] {
+            // the wall on the diagonal, less than 12 long and as wide as the thickness
+            let near = 12.0 * t * gap;
+            let [up, down] = [t, -t].map(|t| steiner(&s, t, diagonal, 16));
+            let both = Thicken::Both {
+                out: m(t),
+                inside: m(t),
+            };
+            for (name, how, right, kept) in [
+                ("out", Thicken::Out(m(t)), up, 1),
+                ("in", Thicken::In(m(t)), down, 1),
+                // the sheet's own rim is in the middle of the wall: neither layer has it
+                ("both", both, up + down, 0),
+            ] {
+                let name = format!("{name} {t}, off {off:?}");
+                let made = thick(&sheet, how);
+                sound(&name, &made);
+                assert_eq!(made.faces().len(), 6, "{name}");
+                assert_eq!(loose(&made), kept, "{name}: edges with the gap");
+                close(&name, vol(&made), right, near);
+            }
+        }
+    }
+}
+
+/// Past the gap at which the full check calls an edge too wide, 0.01, the rim is refused; so is one
+/// whose curve ends off its vertices, where the walls beside it would part.
+#[test]
+fn a_rim_too_wide_or_off_its_vertices_is_refused() {
+    let m = Length::from_mm;
+    for (off, how_loose) in [
+        (Vec3::new(0.0, 0.0, 0.0101), Loose::Between),
+        (Vec3::new(0.0, 0.0, 0.003), Loose::Curve),
+        (Vec3::new(0.002, 0.002, 0.0), Loose::Curve),
+        (Vec3::new(0.0, 0.0, 0.000_02), Loose::Curve),
+        (Vec3::new(0.0, 0.0, 0.003), Loose::Pcurve),
+    ] {
+        let sheet = quad_off(&hill(), false, off, how_loose);
+        let loose = sheet.edges().find(|e| e.accuracy().is_some());
+        let loose = loose.unwrap().id();
+        let doc = Document::default();
+        for how in [
+            Thicken::Out(m(0.5)),
+            Thicken::In(m(0.5)),
+            Thicken::Both {
+                out: m(0.5),
+                inside: m(0.5),
+            },
+        ] {
+            let made = thicken(&sheet, how, Join::Extend, &mut PlainCx::new().cx(&doc));
+            let e = made.unwrap_err();
+            let OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Edge { edge })) = e
+            else {
+                panic!("{off:?}: {e:?}");
+            };
+            assert_eq!(edge, loose, "{off:?}");
+        }
+    }
+}
+
+/// A wall on the sheet's own rim that is no thicker than the rim's gap is refused: that curve may lie
+/// past the wall's other side. To both sides alike neither layer has the rim, and it builds.
+#[test]
+fn a_wall_no_thicker_than_its_rim_s_gap_is_refused() {
+    let m = Length::from_mm;
+    let s = hill();
+    let sheet = quad_off(&s, false, Vec3::new(0.0, 0.0, 0.0099), Loose::Between);
+    let doc = Document::default();
+    for t in [0.0099, 0.005] {
+        for how in [
+            Thicken::Out(m(t)),
+            Thicken::In(m(t)),
+            Thicken::Both {
+                out: m(t),
+                inside: m(0.0),
+            },
+        ] {
+            let made = thicken(&sheet, how, Join::Extend, &mut PlainCx::new().cx(&doc));
+            let refused = matches!(
+                made,
+                Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(
+                    SheetWhy::Edge { .. }
+                )))
+            );
+            assert!(refused, "{how:?}");
+        }
+        let both = Thicken::Both {
+            out: m(t),
+            inside: m(t),
+        };
+        let diagonal = |u: f64| 0.75 - 0.5 * u;
+        let right = steiner(&s, t, diagonal, 16) + steiner(&s, -t, diagonal, 16);
+        let name = format!("both {t}");
+        let made = thick(&sheet, both);
+        sound(&name, &made);
+        close(&name, vol(&made), right, 12.0 * t * 0.0099);
     }
 }

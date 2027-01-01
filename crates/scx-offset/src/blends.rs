@@ -1964,6 +1964,10 @@ fn matched(
     f: FaceId,
     surface: &BlendSurface,
 ) -> Result<Option<[(FaceId, On); 2]>, OffsetError> {
+    // a round held on an edge is tangent to one of them: an ordinary face too
+    if !surface.base().blend().two_sided() {
+        return Ok(None);
+    }
     match beside(body, own, (f, surface), &mut |_| Ok(()))? {
         Some(walls) => one_each(f, &walls),
         None => Ok(None),

@@ -3949,8 +3949,10 @@ fn a_long_smooth_chain_proves_each_seam_once_and_runs_out_by_name() {
     let least = |measure: Measure| {
         let on_a_seam =
             |limit| matches!(grow(measure, limit), Err(LocalError::SeamProofExhausted(_)));
-        let (mut short, mut enough) = (0_u64, 1_u64 << 40);
-        assert!(on_a_seam(short) && !on_a_seam(enough));
+        // before the first seam the pick is asked whether it is an arc of a rim, on a few units
+        let first = (0..1000).find(|&limit| on_a_seam(limit)).unwrap();
+        let (mut short, mut enough) = (first, 1_u64 << 40);
+        assert!(!on_a_seam(enough));
         while enough - short > 1 {
             let mid = short.midpoint(enough);
             if on_a_seam(mid) {
@@ -3959,14 +3961,23 @@ fn a_long_smooth_chain_proves_each_seam_once_and_runs_out_by_name() {
                 enough = mid;
             }
         }
-        enough
+        (first, enough)
     };
-    let all = least(Measure::AllAlong);
-    assert_eq!(all, least(Measure::AtMiddle));
+    let (first, all) = least(Measure::AllAlong);
+    assert_eq!((first, all), least(Measure::AtMiddle));
+    // what comes before the first seam is on the same grant
+    for limit in 0..first {
+        let err = grow(Measure::AllAlong, limit).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            ErrorKind::Exhausted,
+            "{limit} of {first}: {err}"
+        );
+    }
     // eleven seams, a unit at least each
-    assert!(all >= 11, "{all}");
+    assert!(all >= first + 11, "{first} {all}");
     for part in 0..16 {
-        let limit = all * part / 16;
+        let limit = first + (all - first) * part / 16;
         let err = grow(Measure::AllAlong, limit).unwrap_err();
         assert!(
             matches!(err, LocalError::SeamProofExhausted(_)),

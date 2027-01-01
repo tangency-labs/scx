@@ -162,6 +162,8 @@ use crate::tables::{Along, Stood, surfaces_at};
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum TransformError {
+    /// The caller stopped it ([`Draft::transform_until`]).
+    Stopped,
     /// The map has an entry that is not finite.
     MapNotFinite,
     /// The map is not proved regular: it may flatten a direction.
@@ -237,6 +239,7 @@ impl TransformError {
             Self::Curve { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
             Self::PcurveKind { .. } => ErrorKind::Unsupported,
+            Self::Stopped => ErrorKind::Cancelled,
             Self::MapNotFinite
             | Self::MapSingular
             | Self::Pending { .. }
@@ -251,6 +254,7 @@ impl TransformError {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
+            Self::Stopped => "stopped",
             Self::MapNotFinite => "map_not_finite",
             Self::MapSingular => "map_singular",
             Self::Pending { .. } => "edge_pending",
@@ -267,6 +271,7 @@ impl TransformError {
 impl fmt::Display for TransformError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Stopped => f.write_str("transform: the caller stopped it"),
             Self::MapNotFinite => f.write_str("transform: the map is not finite"),
             Self::MapSingular => f.write_str("transform: the map is not proved regular"),
             Self::Pending { edge } => write!(f, "transform: edge {edge} has no curve yet"),
@@ -1197,7 +1202,25 @@ impl Draft {
     /// a procedural revolution under a map that is not a similarity (`map_not_similar`,
     /// unsupported).
     pub fn transform(&mut self, a: &Affine, doc: &Document) -> Result<()> {
-        self.transform_records(a, *doc, None)
+        self.transform_records(a, *doc, None, &|| Ok(()))
+    }
+
+    /// [`Self::transform`], asking `stop` before each vertex, edge, face and edge use of a face: the
+    /// move of a large body can be stopped while the new records are made. Each of them is made
+    /// whole, and once all are made they are written without another question.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::transform`], and [`TransformError::Stopped`] once `stop` is set. The draft is
+    /// unchanged then too.
+    pub fn transform_until(&mut self, a: &Affine, doc: &Document, stop: &Stop) -> Result<()> {
+        self.transform_records(a, *doc, None, &|| {
+            if stop.is_set() {
+                Err(TransformError::Stopped)
+            } else {
+                Ok(())
+            }
+        })
     }
 
     /// Translate the given faces and their bounding edges and vertices once.
@@ -1227,7 +1250,9 @@ impl Draft {
                 }
             }
         }
-        self.transform_records(&Affine::translation(delta), *doc, Some(&selected))
+        self.transform_records(&Affine::translation(delta), *doc, Some(&selected), &|| {
+            Ok(())
+        })
     }
 
     // Certificates read ALL incident edges, even across a moving
@@ -1263,12 +1288,16 @@ impl Draft {
         reaches
     }
 
+    /// The records of `patch`, or all, mapped by `a`. `go_on` is asked before each is made, and what
+    /// it refuses ends the move with the draft unchanged.
     fn transform_records(
         &mut self,
         a: &Affine,
         doc: Document,
         patch: Option<&Patch>,
+        go_on: &dyn Fn() -> Result<()>,
     ) -> Result<()> {
+        go_on()?;
         if *a == Affine::IDENTITY {
             return Ok(());
         }
@@ -1303,9 +1332,12 @@ impl Draft {
             let incident: Option<BTreeSet<_>> =
                 patch.map(|p| p.edges.iter().flat_map(|&e| faces_of(e)).collect());
             records(&self.t.faces, incident.as_ref())
-                .filter(|(_, f)| exact_image(&f.surface, a))
-                .map(|(id, _)| id)
-                .collect()
+                .map(|(id, f)| {
+                    go_on()?;
+                    Ok(exact_image(&f.surface, a).then_some(id))
+                })
+                .filter_map(Result::transpose)
+                .collect::<Result<_>>()?
         } else {
             BTreeSet::new()
         };
@@ -1313,6 +1345,7 @@ impl Draft {
         // Make every new record first: nothing is written unless all are made.
         let mut edges = records(&self.t.edges, patch.map(|p| &p.edges))
             .map(|(id, g)| {
+                go_on()?;
                 let overflow = || TransformError::Overflow { entity: id.into() };
                 let (shape, shift, moved, ends_moved) = match &g.shape {
                     EdgeShape::Curve { curve, interval } => {
@@ -1388,6 +1421,7 @@ impl Draft {
         let mut open = Vec::new();
         let mut vertices = records(&self.t.vertices, patch.map(|p| &p.vertices))
             .map(|(id, v)| {
+                go_on()?;
                 let overflow = || TransformError::Overflow { entity: id.into() };
                 let point = a.apply(v.point);
                 if !point.is_finite() {
@@ -1424,6 +1458,7 @@ impl Draft {
         let mut seen = BTreeMap::<EdgeId, Vec<(f64, Reach)>>::new();
         let faces = records(&self.t.faces, patch.map(|p| &p.faces))
             .map(|(id, f)| {
+                go_on()?;
                 // A surface of revolution under a map that is not a similarity: its exact
                 // NURBS image over the box of its uses, in the same uv (module docs, Refit).
                 let (surface, uv, refit) = match f.surface.transformed(a) {
@@ -1452,6 +1487,7 @@ impl Draft {
                             .uses
                             .iter()
                             .map(|u| {
+                                go_on()?;
                                 let image =
                                     edge_image(u.edge).ok_or(TransformError::MissingEdge {
                                         face: id,
@@ -1621,6 +1657,7 @@ impl Draft {
         // The vertices' gaps, from the ends of every edge there, read before the edges change.
         let mut gaps = BTreeMap::<VertexId, f64>::new();
         for e in self.touched.star(&self.t, &open) {
+            go_on()?;
             let (Some(image), Some(g)) = (edge_image(e), self.t.edges.get(e)) else {
                 continue;
             };
@@ -1703,7 +1740,9 @@ impl Draft {
             });
         let before = self.short_before(doc.resolution());
 
-        // Write them, through the writes that log each record and reset its cells.
+        // Write them, through the writes that log each record and reset its cells. Nothing ends the
+        // move from here on.
+        go_on()?;
         for (id, point, accuracy, runs) in vertices {
             if let Some(v) = self.vertex_mut(id) {
                 v.point = point;
@@ -2450,7 +2489,10 @@ impl crate::Located for TransformError {
             | Self::PcurveKind { face, edge }
             | Self::MissingEdge { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::Overflow { entity } => entity.loci(),
-            Self::MapNotFinite | Self::MapSingular | Self::RemovedOverflow { .. } => Vec::new(),
+            Self::Stopped
+            | Self::MapNotFinite
+            | Self::MapSingular
+            | Self::RemovedOverflow { .. } => Vec::new(),
         }
     }
 }
@@ -2946,5 +2988,101 @@ mod tests {
             }
         }
         assert!(told > 50_000 && refused > 50_000, "{told} {refused}");
+    }
+
+    /// A draft of a cylinder of radius 2 and height 10: two vertices, three edges, and three faces
+    /// with six uses of them.
+    fn cylinder(doc: Document) -> Draft {
+        use crate::{EdgeGeom, RegionId, ShellRecord, VertexRecord};
+        use Sense::{Forward, Reversed};
+        use core::f64::consts::TAU;
+        use scx_curve::{Circle, Line};
+        use scx_num::budget::Budget;
+        use scx_num::cert::Proofs;
+        use scx_num::frame::Frame;
+        use scx_surface::{Cylinder, Plane};
+
+        let mut d = Draft::new();
+        let solid = d.add_region(true).unwrap();
+        let inner = d.add_shell(ShellRecord::new(solid)).unwrap();
+        let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let frame = |z, up| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z * up, Vec3::X).unwrap();
+        let point = |z| Point3::new(2.0, 0.0, z);
+        let bottom = d.add_vertex(VertexRecord::new(point(0.0))).unwrap();
+        let top = d.add_vertex(VertexRecord::new(point(10.0))).unwrap();
+        let radius = Length::from_mm(2.0);
+        let rim = |z| Curve::Circle(Circle::new(frame(z, 1.0), radius, Forward).unwrap());
+        let mut edge = |curve, end, ends| {
+            let interval = Extent1d::new(0.0, end).unwrap();
+            d.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+                .unwrap()
+        };
+        let low = edge(rim(0.0), TAU, [bottom, bottom]);
+        let high = edge(rim(10.0), TAU, [top, top]);
+        let line = Curve::Line(Line::new(point(0.0), Vec3::Z * 10.0).unwrap());
+        let seam = edge(line, 1.0, [bottom, top]);
+        let wall = Cylinder::new(frame(0.0, 1.0), radius, Forward).unwrap();
+        let around = vec![
+            (low, Forward),
+            (seam, Forward),
+            (high, Reversed),
+            (seam, Reversed),
+        ];
+        let cap = |z, up| Surface::Plane(Plane::new(frame(z, up)));
+        for (surface, uses) in [
+            (Surface::Cylinder(wall), around),
+            (cap(0.0, -1.0), vec![(low, Reversed)]),
+            (cap(10.0, 1.0), vec![(high, Forward)]),
+        ] {
+            let (proofs, mut all, stop) = (Proofs::Prove, Budget::unlimited(), Stop::new());
+            let (loops, _) = d
+                .fitted_loops(&surface, &[uses], &[], &doc, proofs, &mut all, &stop)
+                .unwrap();
+            d.add_face(FaceRecord::new(surface, [outer, inner], loops))
+                .unwrap();
+        }
+        d
+    }
+
+    /// A move stopped at any of its questions asks no other, and leaves the draft as it was: moved
+    /// after that it is the body it would have been.
+    #[test]
+    fn a_move_stopped_on_the_way_writes_nothing() {
+        use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        let doc = Document::default();
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74).unwrap();
+        // The second keeps the axes, so the faces are looked at once more.
+        for a in [turn, Affine::translation(Vec3::new(3.0, -2.0, 5.0))] {
+            let text = |d: Draft| format!("{:?}", d.finish(&doc).unwrap().0.tables());
+            let mut whole = cylinder(doc);
+            whole.transform(&a, &doc).unwrap();
+            let (was, whole) = (text(cylinder(doc)), text(whole));
+            assert_ne!(was, whole);
+            let on = |d: &mut Draft, at: usize| {
+                let asked = AtomicUsize::new(0);
+                let made = d.transform_records(&a, doc, None, &|| {
+                    if asked.fetch_add(1, Relaxed) + 1 == at {
+                        Err(TransformError::Stopped)
+                    } else {
+                        Ok(())
+                    }
+                });
+                (made, asked.into_inner())
+            };
+            let mut d = cylinder(doc);
+            let (made, all) = on(&mut d, usize::MAX);
+            assert_eq!(made, Ok(()));
+            assert_eq!(text(d), whole);
+            // Two vertices, three edges, three faces and six uses, and once before and after.
+            assert!(all >= 16, "{all}");
+            for at in 1..=all {
+                let mut d = cylinder(doc);
+                assert_eq!(on(&mut d, at), (Err(TransformError::Stopped), at));
+                assert_eq!(text(d.clone()), was, "{at}");
+                d.transform(&a, &doc).unwrap();
+                assert_eq!(text(d), whole, "{at}");
+            }
+        }
     }
 }

@@ -40,27 +40,15 @@ pub(super) fn gather(
     let mut group: Vec<usize> = (0..finds.len()).collect();
     let boxes: Vec<Extent3d> = finds.iter().map(first_box).collect();
     for (i, j) in BoxTree::new(&boxes).self_pairs_until(near + off, &mut go_on)? {
-        let (a, b) = (
-            union_find::root(&mut group, i),
-            union_find::root(&mut group, j),
-        );
-        if a != b
+        if union_find::root(&mut group, i) != union_find::root(&mut group, j)
             && let (Some(f), Some(g)) = (finds.get(i), finds.get(j))
             && touch(f, g, closures, near)
-            && let Some(x) = group.get_mut(a.max(b))
         {
-            *x = a.min(b);
+            union_find::join(&mut group, i, j);
         }
     }
-    let mut members: BTreeMap<usize, Vec<Find>> = BTreeMap::new();
-    for (i, f) in finds.into_iter().enumerate() {
-        members
-            .entry(union_find::root(&mut group, i))
-            .or_default()
-            .push(f);
-    }
     let mut places = Vec::new();
-    for m in members.into_values() {
+    for m in union_find::groups(&mut group, finds.into_iter().enumerate()) {
         places.extend(place(m, near, &mut go_on)?);
     }
     in_order(&mut places);

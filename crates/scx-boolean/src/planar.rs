@@ -43,6 +43,7 @@ use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::key_bits;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -682,9 +683,10 @@ const fn flipped(s: Sense) -> Sense {
 }
 
 /// A segment's key, the same for it run either way: its kind and its exact data, run from
-/// its lesser end (a circle forward). `None` for a kind the sheet builds no edge of.
+/// its lesser end (a circle forward), each zero the same with either sign. `None` for a kind
+/// the sheet builds no edge of.
 fn segment_key(s: &Segment) -> Option<Vec<u64>> {
-    let bits = |p: Point2| [p.x.to_bits(), p.y.to_bits()];
+    let bits = |p: Point2| [p.x, p.y].map(key_bits);
     let (start, end) = match *s {
         Segment::Line { start, end }
         | Segment::Arc { start, end, .. }
@@ -725,7 +727,7 @@ fn segment_key(s: &Segment) -> Option<Vec<u64>> {
         Segment::Circle { centre, radius, .. } => {
             k.push(3);
             k.extend(bits(centre));
-            k.push(radius.to_bits());
+            k.push(key_bits(radius));
         }
         _ => return None,
     }
@@ -1004,13 +1006,16 @@ fn place(frame: &Frame, p: Point2) -> Point3 {
     frame.origin() + (*frame.x() * p.x + *frame.y() * p.y)
 }
 
+/// The vertex at `p`: the one made there before, or a new one.
 fn vertex(
     draft: &mut Draft,
     vertices: &mut BTreeMap<(u64, u64), VertexId>,
     frame: &Frame,
     p: Point2,
 ) -> Option<VertexId> {
-    let key = (p.x.to_bits(), p.y.to_bits());
+    // A cubic put back keeps its own ends, so two regions can write one corner with zeros of
+    // either sign.
+    let key = (key_bits(p.x), key_bits(p.y));
     if let Some(&v) = vertices.get(&key) {
         return Some(v);
     }

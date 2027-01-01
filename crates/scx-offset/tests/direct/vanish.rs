@@ -3070,19 +3070,29 @@ fn a_recess_that_only_touches_a_ridge_or_a_wall_is_refused() {
     }
 }
 
-/// A hole that opens into the recess is part of its wall: nothing is healed over it.
+/// A hole that opens into the recess is part of its wall: nothing is healed over it, so the recess is
+/// not drawn back from the ridge. Grown across it, the recess is cut at the ridge and keeps the hole:
+/// it is the part made with the larger ball.
 #[test]
-fn a_recess_with_a_bore_in_it_is_not_filled_across_a_ridge() {
+fn a_recess_with_a_bore_in_it_is_cut_at_a_ridge_and_not_filled_across_it() {
     let doc = Document::default();
     let mut scratch = PlainCx::new();
     let cx = &mut scratch.cx(&doc);
     let bore = scx_make::cylinder(&frame(15., 15., -1.), mm(2.), mm(22.), cx)
         .unwrap()
         .body;
-    for (from, to) in [(7.5, 6.), (6., 7.5)] {
-        let (body, id) = recessed(from, std::slice::from_ref(&bore), cx);
-        let out = direct::move_faces(&body, &[id], Motion::Offset(mm(from - to)), cx);
-        assert!(out.is_err(), "{from} -> {to}");
+    let bore = std::slice::from_ref(&bore);
+    let (body, id) = recessed(7.5, bore, cx);
+    let out = direct::move_faces(&body, &[id], Motion::Offset(mm(1.5)), cx);
+    assert!(out.is_err(), "7.5 -> 6: {out:?}");
+    for to in [7.08, 7.5, 8.] {
+        let (body, id) = recessed(6., bore, cx);
+        let out = direct::move_faces(&body, &[id], Motion::Offset(mm(6. - to)), cx).unwrap();
+        let (want, _) = recessed(to, bore, cx);
+        let gap = valid(&out.body, cx) - valid(&want, cx);
+        assert!(gap.abs() < 1e-6, "6 -> {to}: {gap}");
+        assert_eq!(out.body.faces().count(), want.faces().count(), "6 -> {to}");
+        assert_eq!(out.body.edges().count(), want.edges().count(), "6 -> {to}");
     }
 }
 

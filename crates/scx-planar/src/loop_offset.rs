@@ -39,7 +39,6 @@
 //! | crossings found on 48 samples per free curve (`MEET_SAMPLES`), a miss taking the tangents' meet | the crossing proved; a pair not decided is refused ([`LoopOffsetError::Undecided`]) |
 //! | an ellipse arc is no kind of `Seg2` | refused by name ([`LoopOffsetError::Ellipse`]) |
 
-use core::f64::consts::TAU;
 use core::fmt;
 use std::collections::BTreeSet;
 
@@ -53,6 +52,7 @@ use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 use crate::cert::IP;
@@ -482,17 +482,6 @@ fn angle(c: Point2, p: Point2) -> f64 {
     fmath::atan2(p.y - c.y, p.x - c.x)
 }
 
-/// `x` wrapped into `(-π, π]`.
-fn wrapped(x: f64) -> f64 {
-    let mut y = x % TAU;
-    if y > core::f64::consts::PI {
-        y -= TAU;
-    } else if y <= -core::f64::consts::PI {
-        y += TAU;
-    }
-    y
-}
-
 /// The least sweep a moved arc keeps (the pin's `1e-9`).
 const LEAST_SWEEP: f64 = 1e-9;
 
@@ -554,8 +543,8 @@ fn arc_loop(segs: &[Segment], d: f64, res: Resolution) -> Result<Vec<Segment>, L
         .map(|(s, &(c, _, sense, a, b))| {
             // the same turning sense: the old sweep plus how far each end moved round
             let old = crate::general::sweep(angle(c, s.start()), angle(c, s.end()), sense);
-            let ds = wrapped(angle(c, a) - angle(c, s.start()));
-            let de = wrapped(angle(c, b) - angle(c, s.end()));
+            let ds = wrap_angle(angle(c, a) - angle(c, s.start()));
+            let de = wrap_angle(angle(c, b) - angle(c, s.end()));
             let new = old + de - ds;
             if new * old <= 0.0 || new.abs() < LEAST_SWEEP {
                 return Err(LoopOffsetError::Closes);

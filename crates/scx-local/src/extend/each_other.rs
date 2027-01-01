@@ -34,6 +34,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::Sets;
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
 use scx_boolean::{BooleanError, Imprint, imprint};
 use scx_brep::op::{Cx, Done, Report};
@@ -410,7 +411,8 @@ impl Meet<'_> {
         cx: &mut Cx<'_>,
     ) -> Result<Met, LocalError> {
         let alone = self.alone(f, cx)?;
-        if meeting(&alone, tool, cx)? {
+        let mut budget = cx.budget();
+        if meeting(&alone, tool, &mut budget, cx)? {
             return Err(MeetRefusal::Behind(f).into());
         }
         let far: BTreeSet<EdgeId> = far_edges(long, &alone).into_iter().collect();
@@ -423,7 +425,7 @@ impl Meet<'_> {
         };
         let done = imprint(long, tool, Imprint::Edges, cx).map_err(boolean)?;
         if done.changes.is_empty() {
-            return Ok(Met::Short(short(meeting(long, tool, cx)?)));
+            return Ok(Met::Short(short(meeting(long, tool, &mut budget, cx)?)));
         }
         self.add(done.report);
         let (cut, changes) = (done.body, done.changes);
@@ -443,7 +445,7 @@ impl Meet<'_> {
             .map(scx_brep::Face::id)
             .collect();
         let [keep] = kept.as_slice() else {
-            return Ok(Met::Short(short(meeting(long, tool, cx)?)));
+            return Ok(Met::Short(short(meeting(long, tool, &mut budget, cx)?)));
         };
         let of_far = |e: EdgeId| match changes.edges.origins(e) {
             None => far.contains(&e),
@@ -458,7 +460,7 @@ impl Meet<'_> {
                 .any(of_far)
         });
         if holds_far {
-            return Ok(Met::Short(short(meeting(long, tool, cx)?)));
+            return Ok(Met::Short(short(meeting(long, tool, &mut budget, cx)?)));
         }
         let off: Vec<FaceId> = cut
             .faces()
@@ -491,7 +493,7 @@ impl Meet<'_> {
             let other = self.alone(h, cx)?;
             let shared = self.sheet.shared_edges(f, h);
             let crosses = if shared.is_empty() {
-                meeting(piece, &other, cx)?
+                meeting(piece, &other, &mut budget, cx)?
             } else {
                 meets_off_shared(self.sheet, piece, &other, &shared, &mut budget, cx)?
             };
@@ -608,20 +610,9 @@ fn shared_end(body: &Brep, a: EdgeId, b: EdgeId) -> Option<VertexId> {
 /// one: each face taken alone, a face it shares edges with read off those edges
 /// ([`meets_off_shared`]), any other wherever they meet ([`meeting`]). One of the faces `cut`
 /// (grown with a neighbour cut back at an inner corner) may not touch another face either, but
-/// along the edges and at the corners they share ([`touches_off_shared`]).
+/// along the edges and at the corners they share ([`touches_off_shared`]). The search, the copies and
+/// the intersections are paid from `budget`.
 pub(super) fn crosses_nothing_now(
-    out: &Brep,
-    free: &BTreeSet<FaceId>,
-    cut: &BTreeSet<FaceId>,
-    cx: &mut Cx<'_>,
-) -> Result<(), LocalError> {
-    // one allowance for the search and every meeting edge proved to lie along a shared one
-    let mut budget = cx.budget();
-    crosses_within(out, free, cut, &mut budget, cx)
-}
-
-/// [`crosses_nothing_now`], its search and its copies charged to `budget`.
-fn crosses_within(
     out: &Brep,
     free: &BTreeSet<FaceId>,
     cut: &BTreeSet<FaceId>,
@@ -645,7 +636,7 @@ fn crosses_within(
                 let corners = (&beside.corners, *h);
                 touches_off_shared(out, (piece, other), corners, shared, budget, cx)?
             } else if shared.is_empty() {
-                meeting(piece, other, cx)?
+                meeting(piece, other, budget, cx)?
             } else {
                 meets_off_shared(out, piece, other, shared, budget, cx)?
             };
@@ -729,29 +720,17 @@ impl Beside {
 
 /// The faces of `body` in groups joined by edges, each ascending, the groups by their least.
 fn connected_faces(body: &Brep) -> Vec<Vec<FaceId>> {
-    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
-    let mut group: BTreeMap<FaceId, usize> =
-        faces.iter().enumerate().map(|(i, f)| (*f, i)).collect();
-    let find = |group: &BTreeMap<FaceId, usize>, f: FaceId| group.get(&f).copied();
+    let mut group: Sets<FaceId> = Sets::default();
     for e in body.edges() {
-        let fs: Vec<FaceId> = e.fins().map(|x| x.face).collect();
-        let Some(&first) = fs.first() else { continue };
-        for &other in &fs {
-            if let (Some(a), Some(b)) = (find(&group, first), find(&group, other))
-                && a != b
-            {
-                let (lo, hi) = (a.min(b), a.max(b));
-                for v in group.values_mut() {
-                    if *v == hi {
-                        *v = lo;
-                    }
-                }
-            }
+        let mut fs = e.fins().map(|x| x.face);
+        let Some(first) = fs.next() else { continue };
+        for other in fs {
+            group.join(first, other);
         }
     }
-    let mut out: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
-    for (f, g) in group {
-        out.entry(g).or_default().push(f);
+    let mut out: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    for f in body.faces().map(scx_brep::Face::id) {
+        out.entry(group.root(f)).or_default().push(f);
     }
     out.into_values().collect()
 }
@@ -899,14 +878,16 @@ fn far_edges(long: &Brep, original: &Brep) -> Vec<EdgeId> {
 
 /// The meeting edges of `a` and `b` (scx's intersection), less those that are an edge of both
 /// (where they are sewn already) or lie on a line edge of each (the pin's imprint each way
-/// makes no new edge in either there): what the pin's imprint each way finds anew in either.
+/// makes no new edge in either there): what the pin's imprint each way finds anew in either. The
+/// intersection has what `budget` has left, and its work is taken off it.
 fn meeting_edges(
     a: &Brep,
     b: &Brep,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<(Curve, [f64; 2])>, LocalError> {
     let tol = cx.doc.resolution().zone().mm();
-    let done = scx_boolean::intersect(a, b, cx).map_err(boolean)?;
+    let done = met_within(a, b, budget, cx)?;
     let (on_a, on_b) = (
         line_edges(a, a.edges().map(scx_brep::Edge::id)),
         line_edges(b, b.edges().map(scx_brep::Edge::id)),
@@ -938,9 +919,25 @@ fn meeting_edges(
     Ok(out)
 }
 
+/// The intersection of `a` and `b` on what `budget` has left, its work taken off it.
+fn met_within(
+    a: &Brep,
+    b: &Brep,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_boolean::NoItems>, LocalError> {
+    let done = cx
+        .metered(budget, |cx| scx_boolean::intersect(a, b, cx))
+        .map_err(boolean)?;
+    budget
+        .charge(done.report.work)
+        .map_err(CurveError::Exhausted)?;
+    Ok(done)
+}
+
 /// Whether `a` and `b` meet anywhere they are not sewn already ([`meeting_edges`]).
-fn meeting(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
-    Ok(!meeting_edges(a, b, cx)?.is_empty())
+fn meeting(a: &Brep, b: &Brep, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<bool, LocalError> {
+    Ok(!meeting_edges(a, b, budget, cx)?.is_empty())
 }
 
 /// The pin's `meets_off_shared`: whether `piece` meets `other` (a face it is sewn to along
@@ -956,7 +953,7 @@ fn meets_off_shared(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, LocalError> {
-    let edges = meeting_edges(piece, other, cx)?;
+    let edges = meeting_edges(piece, other, budget, cx)?;
     any_off_shared(edges, sheet, shared, budget, cx)
 }
 
@@ -973,9 +970,7 @@ fn touches_off_shared(
     cx: &mut Cx<'_>,
 ) -> Result<bool, LocalError> {
     let tol = cx.doc.resolution().zone().mm();
-    let met = scx_boolean::intersect(piece, other, cx)
-        .map_err(boolean)?
-        .body;
+    let met = met_within(piece, other, budget, cx)?.body;
     let mut common: Vec<Point3> = Vec::new();
     for u in sheet.face(h).ok_or(LocalDefect::Boundary)?.uses() {
         pay(budget, cx.stop, 1)?;
@@ -1272,19 +1267,37 @@ mod tests {
     }
 
     /// The search of the first face of `body`, of `uses` boundary edges, against the others costs
-    /// `want`: with that grant it finds no crossing, with one less it runs out, and a stop at any of its
+    /// `want`, and what its intersections with those `near` cost by themselves: with that grant it finds no crossing, with one less it runs out, and a stop at any of its
     /// payments ends it there.
     fn costs(body: &Brep, uses: usize, near: usize, want: usize) {
         let doc = scx_brep::Document::default();
         let first = body.faces().max_by_key(|f| f.uses().count()).unwrap();
         assert_eq!(first.uses().count(), uses);
         let cut = BTreeSet::from([first.id()]);
+        let all = Beside::of(body, first.id(), &mut |_| Ok(())).unwrap();
+        assert_eq!(all.near.len(), near);
+        assert!(all.near.iter().all(|(_, shared)| shared.is_empty()));
+        let alone = |f: FaceId| {
+            let others: Vec<FaceId> = body
+                .faces()
+                .map(scx_brep::Face::id)
+                .filter(|&g| g != f)
+                .collect();
+            let taken = remove_faces(body, &others, &mut PlainCx::new().cx(&doc));
+            taken.unwrap().done.body
+        };
+        let piece = alone(first.id());
+        let met = |h: FaceId| {
+            let done = scx_boolean::intersect(&piece, &alone(h), &mut PlainCx::new().cx(&doc));
+            usize::try_from(done.unwrap().report.work).unwrap()
+        };
+        let want = want + all.near.iter().map(|&(h, _)| met(h)).sum::<usize>();
         let run = |grant: u64, stop: &Stop| {
             let mut budget = Budget::new(grant);
             let settings = scx_brep::op::Settings::new();
             let mut scratch = scx_brep::op::Scratch::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &scx_brep::op::NoTrace);
-            let got = crosses_within(body, &BTreeSet::new(), &cut, &mut budget, &mut cx);
+            let got = crosses_nothing_now(body, &BTreeSet::new(), &cut, &mut budget, &mut cx);
             (got, budget.used())
         };
         let (got, used) = run(u64::MAX, &Stop::new());
@@ -1312,9 +1325,6 @@ mod tests {
             assert!(matches!(got, Err(LocalError::Stopped)), "{at}");
             assert_eq!(paid, at);
         }
-        let all = Beside::of(body, first.id(), &mut |_| Ok(())).unwrap();
-        assert_eq!(all.near.len(), near);
-        assert!(all.near.iter().all(|(_, shared)| shared.is_empty()));
     }
 
     /// Many faces far off: one copy of the sheet, one walk of the L's six edges and a look at each face.

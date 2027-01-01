@@ -543,7 +543,9 @@ pub struct LoftCertificate {
     /// there moved it. For a wall written as a cone this includes the move to the
     /// cone and its two circular trims.
     pub through: f64,
-    /// The wires skinned: the sections and the stations added between them.
+    /// The wires skinned: the sections and the stations added between them; for a loft that is the one
+    /// without its rails ([`LoftRules::own_walls`](super::LoftRules::own_walls)), the sections and the
+    /// rows its rails are proved on it between.
     pub wires: usize,
     /// Each rail's proved bound on each span between neighbouring wires (a guided loft's);
     /// none for a plain one.

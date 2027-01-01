@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4).
 
-**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1839 (1839 with a doc comment)
+**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1850 (1850 with a doc comment)
 
 ### Entry-point functions
 
@@ -1181,6 +1181,11 @@
 | `Blend::rounding` | `fn rounding(&self) -> Option<Length>` | [exact.rs](../../crates/scx-surface/src/blend/exact.rs) | The length within which this blend's class takes two lengths of its section as one (`Blend::exact`): rounding at the scale of its supports' points, radii and its size, so it goes with how far from the origin they are. |
 | `Blend::still` | `fn still(&self, slack: Length) -> Option<Still>` | [exact.rs](../../crates/scx-surface/src/blend/exact.rs) | The still ball of a circular section of constant radius where one support is a cylinder or torus as wide as the ball, to `slack` or rounding, and its axis or core circle crosses the other support's offset (module docs, "A ball that does not move"). |
 | `Blend::stand_ins_hold` | `fn stand_ins_hold(&self, range: Option<Extent1d>) -> Result<(), StandInError>` | [exact.rs](../../crates/scx-surface/src/blend/exact.rs) | Whether each support standing for an analytic surface (`Support::standing_for`) is used only where that was proved (`StandIn::over`): its rail's point at the station the class is read at (`Blend::exact`), and its rail over `range` (a face's own spine range) where one is given. |
+| `Blend::two_sided` | `const fn two_sided(&self) -> bool` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | Whether the blend's ball touches both its supports at the size it states, as every blend's does but one held on an edge (`Self::with_hold_line`). |
+| `Blend::with_hold_line` | `fn with_hold_line(mut self, hold_line: HoldLine, budget: &mut Budget, stop: &Stop) -> Result<Self, BlendError>` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | This blend held on an edge (`HoldLine`): tangent to one support only, its ball touching the edge in place of the other. The size stays what was asked, and is no longer the ball's radius. |
+| `Blend::least_hold_radius` | `fn least_hold_radius(&self, kept_support: usize, cliff_curve: &Curve, cliff_span: [f64; 2], budget: &mut Budget, stop: &Stop) -> Result<Length, HoldLineError>` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | What `HoldLine::min_effective_r` is for this blend held on `cliff_curve` over `cliff_span`, tangent to `kept_support`: the least radius at 65 stations evenly along the run, each paid from `budget` and `stop` asked before it is read. |
+| `Blend::hold_line` | `fn hold_line(&self) -> Option<&HoldLine>` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | The edge the blend is held on, `None` for a blend of two tangent supports. |
+| `Blend::hold_line_station` | `fn hold_line_station(&self, t: f64) -> Result<HoldLineEval, HoldLineError>` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | The ball at `t` of a round held on an edge (module docs), to rounding. |
 | `Blend::section_circle` | `fn section_circle(&self, s: &Station, side: Approach) -> Result<(Point3, f64), StationError>` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | The circle the circular section at station `s` lies on, its centre and radius: the ball's great circle, or for a rolling ball of varying radius the circle it touches the envelope along (row `PF1092`, the pin's touch circle), its centre moved along the centres' tangent `c'` to the plane through both feet square to it. |
 | `Blend::balls_fold` | `fn balls_fold(&self, along: Extent1d, tol: f64, tangent: [bool; 2], stop: &Stop) -> Result<Folding, Stopped>` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | Whether the balls of a rolling ball of varying radius (`Blend::touches`) fold over one another over `along` (row `PF1092`; the pin's `ball_regular`, `BallsFold`): the envelope is regular where every point `p` of every touch circle's arc is progressive, `\|c'\|^2 - r'^2 - r r'' - (p - c) . |
 | `Blend::progress` | `fn progress(&self, s: &FeetNear, arc: bool) -> Option<f64>` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | The least progress `\|c'\|^2 - r'^2 - r r'' - (p - c) . |
@@ -1251,6 +1256,7 @@
 | `Blend::radius_band_over` | `fn radius_band_over(&self, ts: Ivl, seed: [Point2; 2], radii: Ivl) -> Option<RadiusBand<'_>>` | [radius.rs](../../crates/scx-surface/src/blend/station/radius.rs) | Prove the same branch over both spine parameter and radius. |
 | `scx_surface::blend::BlendNet` | `struct BlendNet` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | A blend's net over a run of spine parameters, with its spans' certificates (module docs). |
 | `BlendNet::from_parts` | `fn from_parts(parts: NetParts) -> Result<Self, NetError>` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | The net of `parts`, for a record's reader: the same net, to the bit, as the one the parts were read from. |
+| `BlendNet::from_hold_line` | `fn from_hold_line(blend: Blend, along: Extent1d, tolerance: f64, net: NurbsSurface<3>, budget: &mut Budget, stop: &Stop) -> Result<Self, NetError>` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | The net of a round held on an edge (`Blend::with_hold_line`), `net` made elsewhere: along the edge's parameter over `along` by 0 to 1 across, the first support's side at 0. |
 | `BlendNet::blend` | `const fn blend(&self) -> &Blend` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | The blend. |
 | `BlendNet::along` | `const fn along(&self) -> Extent1d` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | The run of spine parameters. |
 | `BlendNet::tolerance` | `const fn tolerance(&self) -> f64` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | The tolerance asked. |
@@ -1309,6 +1315,8 @@
 | `scx_surface::blend::Fullness` | `enum Fullness` | [blend.rs](../../crates/scx-surface/src/blend.rs) | How full a Gⁿ section is between its feet. |
 | `Fullness::weighed` | `const fn weighed(self) -> Self` | [blend.rs](../../crates/scx-surface/src/blend.rs) | The fullness whose weight the section has: its own, and for a saved one what it was then. |
 | `scx_surface::blend::GreatArc` | `struct GreatArc` | [lune.rs](../../crates/scx-surface/src/blend/rail/lune.rs) | A great arc of the ball's sphere: the point at angle `u` in `[0, span]` is `centre + radius (x cos u + y sin u)`. |
+| `scx_surface::blend::HoldLine` | `struct HoldLine` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | The edge a round is held on, and which of the blend's supports it stays tangent to (`Blend::with_hold_line`). |
+| `scx_surface::blend::HoldLineEval` | `struct HoldLineEval` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | The ball of a round held on an edge, at one parameter (`Blend::hold_line_station`). |
 | `scx_surface::blend::JointContact` | `enum JointContact` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | How a `RailJoint`'s contact passes from the near piece to the far one (row PF5338, t2 1218zzBI), read from each piece's own stations (its one-sided solution on its own polynomial piece), each foot's side of the knot line to the knot solver's residual (`1e-12 (1 + \|k\|)`, the pin's) and with the march's direction. |
 | `scx_surface::blend::JointEnd` | `struct JointEnd` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | What a span with one end at a `RailJoint` owes it (`Blend::rail_span_at`): the joint's parameter, the deviation it adds per unknown (`u1, v1, u2, v2`), and the crossed unknown with the sign its rate must keep over the span. |
 | `scx_surface::blend::KnotCrossing` | `struct KnotCrossing` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | Where the rails cross a `KnotLine`, proved by Krawczyk's test on the pinned system (research 80, `BL45b`, `BL45c`): the station's equations with the line's support's foot held on the line, unknowns the spine parameter and the three other feet's parameters. |
@@ -1762,6 +1770,9 @@
 | `scx_surface::blend::ChordError` | `enum ChordError` | [blend.rs](../../crates/scx-surface/src/blend.rs) | Why `Blend::chord_crosses` has no answer. |
 | `ChordError::kind` | `const fn kind(&self) -> ErrorKind` | [blend.rs](../../crates/scx-surface/src/blend.rs) | The cause's kind (research 62 §10). |
 | `ChordError::name` | `const fn name(&self) -> &'static str` | [blend.rs](../../crates/scx-surface/src/blend.rs) | A stable name. |
+| `scx_surface::blend::HoldLineError` | `enum HoldLineError` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | Why a blend is not held on an edge, or a net is not such a blend's. |
+| `HoldLineError::kind` | `const fn kind(&self) -> ErrorKind` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | The cause's kind. |
+| `HoldLineError::name` | `const fn name(&self) -> &'static str` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | A stable name. |
 | `scx_surface::blend::JoinError` | `enum JoinError` | [spine.rs](../../crates/scx-surface/src/blend/spine.rs) | Why a piece was not joined. |
 | `scx_surface::blend::LawError` | `enum LawError` | [law.rs](../../crates/scx-surface/src/blend/law.rs) | Why a `Law` cannot be made. |
 | `LawError::kind` | `const fn kind(&self) -> ErrorKind` | [law.rs](../../crates/scx-surface/src/blend/law.rs) | The cause's kind (research 62 §10): a refused request. |
@@ -2189,6 +2200,9 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_surface::blend::ExtrusionRound` | `ExtrusionRound` | [square.rs](../../crates/scx-surface/src/blend/net/square.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::blend::Folding` | `Folding` | [net.rs](../../crates/scx-surface/src/blend/net.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::blend::GreatArc` | `GreatArc` | [lune.rs](../../crates/scx-surface/src/blend/rail/lune.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
+| `scx_surface::blend::HoldLine` | `HoldLine` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
+| `scx_surface::blend::HoldLineError` | `HoldLineError` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
+| `scx_surface::blend::HoldLineEval` | `HoldLineEval` | [hold_line.rs](../../crates/scx-surface/src/blend/hold_line.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::blend::JoinError` | `JoinError` | [spine.rs](../../crates/scx-surface/src/blend/spine.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::blend::JointContact` | `JointContact` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::blend::JointEnd` | `JointEnd` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |

@@ -380,3 +380,42 @@ fn a_kinked_tunnel_is_shelled_turned_and_as_splines() {
         );
     }
 }
+
+/// The wall and the round take the flat ceiling strip away: exactly, by less than its width and by
+/// more. Then the moved side of the block meets the moved rounds, and no ceiling is left (#4204).
+#[test]
+fn a_rising_tunnel_that_loses_its_ceiling_strip_is_shelled() {
+    shells(
+        &[
+            (Tunnel::once(0.25, 2.9), &[0.05, 0.1, 0.5], &ENDS),
+            (Tunnel::once(0.25, 2.5), &[1.0], &[Open::Near, Open::Top]),
+            (Tunnel::once(0.05, 2.9), &[0.2], &ENDS),
+            (Tunnel::once(1.0, 2.9), &[0.2], &ENDS),
+            (Tunnel::once(0.5, 2.0), &[1.0], &[Open::Near, Open::Top]),
+        ],
+        As::Made,
+    );
+}
+
+/// The same falling, which was shelled before, by the same rule.
+#[test]
+fn a_falling_tunnel_loses_its_ceiling_strip_alike() {
+    shells(
+        &[
+            (Tunnel::once(-0.25, 2.9), &[0.1, 0.2], &ENDS),
+            (Tunnel::once(-1.0, 2.9), &[0.2], &[Open::Near, Open::Top]),
+        ],
+        As::Made,
+    );
+}
+
+/// The same with another side open or none, turned in space, and as spline copies.
+#[test]
+fn a_lost_ceiling_strip_is_the_same_turned_and_as_splines() {
+    let rising = Tunnel::once(0.25, 2.9);
+    let opens = [Open::Back, Open::Closed];
+    shells(&[(rising.clone(), &[0.5], &opens)], As::Made);
+    for how in [As::Turned, As::Splines] {
+        shells(&[(rising.clone(), &[0.1, 0.5], &ENDS)], how);
+    }
+}

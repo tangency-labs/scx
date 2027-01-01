@@ -196,8 +196,31 @@ fn parted(
     Ok(Some(InsertError::too_large(rim, 0.0)))
 }
 
-/// `made`, the chamfer of [`closed_mouth`]'s rim on `given`, each point at which it touches itself
-/// and `given` did not said ([`WarningKind::Pinched`](scx_brep::op::WarningKind::Pinched)). Asked of
+/// Whether `asks` are three to six whole circles, as the crease trim cuts together (#649): from both ends
+/// of a low disc and of its bore the cuts may leave the thin wall between them holding at one point.
+fn many_rims(body: &Brep, asks: &[BlendAsk]) -> bool {
+    let whole = |e: &EdgeId| {
+        body.edge(*e).is_some_and(|e| {
+            let [a, b] = e.ends();
+            a == b
+                && matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        ..
+                    }
+                )
+        })
+    };
+    let most = crate::crease::MOST_RIMS;
+    asks.len() <= most
+        && (3..=most).contains(&asks.iter().map(|a| a.edges.len()).sum::<usize>())
+        && asks.iter().flat_map(|a| &a.edges).all(whole)
+}
+
+/// `made`, the chamfer of [`closed_mouth`]'s rim on `given` or the blends of [`many_rims`], each point at
+/// which it touches itself and `given` did not said
+/// ([`WarningKind::Pinched`](scx_brep::op::WarningKind::Pinched)). Asked of
 /// the finished operation, as a route that edits the body first drops what its steps say. `spent` is
 /// the operation's work before this.
 pub(crate) fn touches_said(
@@ -207,7 +230,7 @@ pub(crate) fn touches_said(
     spent: u64,
     cx: &mut Cx<'_>,
 ) -> Result<crate::Blended, InsertError> {
-    if closed_mouth(given, asks).is_none() {
+    if closed_mouth(given, asks).is_none() && !many_rims(given, asks) {
         return Ok(made);
     }
     let mut budget = cx.budget();

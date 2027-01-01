@@ -314,6 +314,11 @@ impl Draft {
     /// and so is one whose side the volume cannot decide ([`Draft::finish_unoriented`] skips
     /// the check).
     ///
+    /// A shell that holds nothing to the arithmetic's precision (two coincident passes) has no
+    /// side, and is let through either way round. So is one with less than `1e-12` of the cube
+    /// of its length inside if no flat face of it has all of it on one side and its volume does
+    /// not stand clear of rounding. [`Draft::shells_enclose`] says `None` of both.
+    ///
     /// # Errors
     ///
     /// [`Unfinished`], holding the draft unchanged and the [`FinishCause`](crate::FinishCause).
@@ -347,11 +352,34 @@ impl Draft {
         res: Resolution,
         sides: Sides,
     ) -> Result<(Brep, Changes), Box<Unfinished>> {
+        self.finish_active(res, sides, None)
+    }
+
+    /// Check a touched edit with independent geometry groups. The caller
+    /// provides a scoped dispatcher. Dropped work is completed on return.
+    ///
+    /// # Errors
+    ///
+    /// As in [`Self::finish`], in the same order.
+    pub fn finish_scheduled(
+        self,
+        doc: &Document,
+        schedule: &check::Schedule<'_>,
+    ) -> Result<(Brep, Changes), Box<Unfinished>> {
+        self.finish_active(doc.resolution(), Sides::Checked, Some(schedule))
+    }
+
+    fn finish_active(
+        self,
+        res: Resolution,
+        sides: Sides,
+        schedule: Option<&check::Schedule<'_>>,
+    ) -> Result<(Brep, Changes), Box<Unfinished>> {
         if !self.touched.applies(res) {
             return self.finish_whole(res, sides);
         }
         let check = matches!(sides, Sides::Checked);
-        match check::run_touched(&self.t, &self.pending, res, &self.touched, check) {
+        match check::run_touched(&self.t, &self.pending, res, &self.touched, check, schedule) {
             Ok((dirty, owed)) => {
                 let seed = self.touched.seed(dirty);
                 let written = self.log.written_faces();

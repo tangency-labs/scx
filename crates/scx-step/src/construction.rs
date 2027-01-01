@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_num::key_bits;
 use scx_num::math::Affine;
 use scx_p21::error::Limit;
 use scx_p21::product::{
@@ -265,7 +266,7 @@ fn place(world: &World) -> Place {
     let numbers = columns.iter().flat_map(|v| [v.x, v.y, v.z]);
     for (key, n) in key.iter_mut().zip(numbers) {
         // `-0.0` is `0.0`.
-        *key = (n + 0.0).to_bits();
+        *key = key_bits(n);
     }
     Some(key)
 }

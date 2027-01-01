@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! What the radius of exact conics costs beside the kept scans, and what is open without a grant.
+//! What the radius of exact conics costs beside the kept scans, what is open without a grant, and a
+//! turn past the end of an edge.
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId,
     ShellRecord, UseGeom, VertexRecord,
 };
-use scx_curve::{Curve, Curve2, Ellipse, Ellipse2, Line, Line2};
+use scx_curve::{Curve, Curve2, Ellipse, Ellipse2, Line, Line2, ShapeTest};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::hypot;
@@ -22,7 +23,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Plane, Surface};
 
 use super::{Found, passes_as_an_edge, run, section::Sections};
-use crate::{CheckError, ShapeOpen, Undecided};
+use crate::{CheckError, Finding, ShapeOpen, Undecided};
 
 /// A side of a flat sheet: its curve in space and in the plane, and the interval of both.
 type Side = (Curve, Curve2, Extent1d);
@@ -271,5 +272,80 @@ fn a_curve_is_told_an_edge_by_the_checks_own_tests() {
             ask(c, over, &mut Budget::unlimited(), &stop),
             Err(CheckError::Cancelled)
         );
+    }
+}
+
+/// Row `PF13658` (#4329): a turn too tight for test 14 on a span its edge runs over in part is found
+/// where the edge has it, its very end included, and not where the curve turns past the edge's end.
+/// The flat cubic turns back at 0.5 on a radius of 0.00094, a fortieth of the tolerance of its box,
+/// and nowhere else. In each mode, cold and out of a scratch that holds the scans of the other
+/// stretches of the same curve.
+#[test]
+fn a_turn_past_the_end_of_an_edge_is_not_the_edge_s() {
+    let net = [[0.0, 0.0], [400.0, 0.0], [400.0, 1.0], [0.0, 1.0]];
+    let knots = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let space = net.map(|[x, y]| [x, y, 0.0]).to_vec();
+    let space = Arc::new(NurbsCurve::new(knots(), space, None).unwrap());
+    let flat = Arc::new(NurbsCurve::new(knots(), net.to_vec(), None).unwrap());
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let mut warm = Scratch::new();
+        for ([from, to], turns) in [
+            ([0.0, 0.4], false),
+            ([0.0, 0.6], true),
+            ([0.6, 1.0], false),
+            ([0.4, 1.0], true),
+            ([0.1, 0.4], false),
+            ([0.0, 0.5], true),
+            ([0.5, 1.0], true),
+            ([0.0, 1.0], true),
+            ([0.0, 0.4], false),
+        ] {
+            let what = format!("{from} to {to}, {proofs:?}");
+            let over = ext(from, to);
+            let turn = (
+                Curve::Nurbs(Arc::clone(&space)),
+                Curve2::Nurbs(Arc::clone(&flat)),
+                over,
+            );
+            let back = straight(&turn, &turn);
+            let (body, edges) = sheet(&[turn, back], &[0, 1]);
+            let look = |scratch: &mut Scratch| {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let mut sections = Sections::new(&body);
+                let knees = &mut Vec::new();
+                let found = run(
+                    &body,
+                    scratch,
+                    &mut sections,
+                    proofs,
+                    knees,
+                    &mut budget,
+                    &stop,
+                );
+                let found = found.unwrap();
+                assert!(
+                    found.undecided.is_empty() && knees.is_empty(),
+                    "{what}: {:?}",
+                    found.undecided
+                );
+                (found.list, budget.used())
+            };
+            let cold = look(&mut Scratch::new());
+            match cold.0[..] {
+                [] => assert!(!turns, "{what}: not found"),
+                [
+                    Finding::CurveShape {
+                        edge,
+                        test: ShapeTest::Radius,
+                        at,
+                    },
+                ] => assert!(
+                    turns && edge == edges[0] && from <= at && at <= to,
+                    "{what}: at {at}"
+                ),
+                _ => panic!("{what}: {:?}", cold.0),
+            }
+            assert_eq!(cold, look(&mut warm), "{what}: out of the kept scans");
+        }
     }
 }

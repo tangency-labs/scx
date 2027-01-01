@@ -2429,7 +2429,7 @@ fn beside(within: &Brep, by: &Surface, front: bool, m: &mut Meter, cx: &mut Cx<'
         |cx| split(within, &Tool::Surface(by), cx),
         |r| r.as_ref().map_or(0, |s| s.done.report.work),
     )?;
-    let sides = match sides {
+    let sides = match sides.and_then(|s| s.all_on_a_side().map(|()| s)) {
         Ok(s) => s,
         Err(e) => return m.failed(e.kind(), || crate::insert::OverOpeningWhy::Boolean(e), cx),
     };

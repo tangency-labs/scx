@@ -455,13 +455,16 @@ fn a_corner_a_bevel_ends_off_says_how_far() {
 /// chamfer of one wall's rim bends over two small turns of it when it is asked alone; made for the
 /// union it keeps an edge at each, as the two bevels cross within 2e-3 of the slit's plane, and over
 /// one face of the whole turn the crossing is refused where both bevels begin (row `PF6109`).
-/// Face by face the crossing certifies; the check leaves one pair of faces open at 0.99 and two at 1.01,
-/// at that same place.
+/// Face by face the crossing certifies; the check leaves one pair of faces open, at that same place.
+/// At 1.01 it left a second open there until it read a corner with a seam right beside it: the next
+/// face of the first bevel, which stands square to the other bevel along the edge they share. That edge
+/// ends 2.1e-5 from the seam, and the two meet nowhere else: at 21577 places on the one, down to 3e-7
+/// from the edge, its distance from the other is 0.996 of the way to the edge or more, all to one side.
 ///
 /// Truth: `union_truth.py` at 400 2000, within 3e-4 of 200 1000.
 #[test]
 fn a_barely_turned_slits_bevels_are_united_face_by_face() {
-    for (share, want, open) in [(0.99, 69_020.260_401, 1), (1.01, 69_017.558_354, 2)] {
+    for (share, want) in [(0.99, 69_020.260_401), (1.01, 69_017.558_354)] {
         let s = share * 16.15 * fmath::tan(f64::to_radians(5.0));
         let body = grooved_turned(true, 6.15, 5.0, 0.01, Proofs::Prove);
         let (out, _) = chamfer_under(&body, &rims(&body), s, Proofs::Prove).unwrap();
@@ -474,7 +477,7 @@ fn a_barely_turned_slits_bevels_are_united_face_by_face() {
             matches!(u, scx_check::Undecided::SsiRefused { cause: SsiError::Stalled { at, .. }, .. }
                 if at.x.abs() < 0.01 && at.z.abs() < 0.1 && (at.y - 9.12).abs() < 0.05)
         };
-        assert_eq!(report.undecided.len(), open, "{:?}", report.undecided);
+        assert_eq!(report.undecided.len(), 1, "{:?}", report.undecided);
         assert!(
             report.undecided.iter().all(begins),
             "{:?}",
