@@ -579,8 +579,8 @@ fn zz_sweep() {
     let pocket = boxed([14.0, 12.0, 4.0], [34.0, 24.0, 30.0]);
     let base = op(&block, &pocket, BooleanOp::Subtract);
     let (mut n, mut good) = (0, 0);
-    for r in [1.5, 2.2, 3.0, 4.5] {
-        for over in [0.05, 0.3, 0.8, 1.0, 1.7, 2.6, 4.0] {
+    for r in [1.5_f64, 2.2, 3.0, 4.5] {
+        for over in [0.05_f64, 0.3, 0.8, 1.0, 1.7, 2.6, 4.0] {
             for z in [4.5, 8.0, 12.0, 15.0, 17.0] {
                 for w in [0.3, 0.5, 0.8, 1.2, 1.5] {
                     if over >= 2.0 * r || 24.0 + over - 2.0 * r < 12.0 + 2.0 * w {
