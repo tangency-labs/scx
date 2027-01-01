@@ -299,8 +299,8 @@ struct Known<'a> {
     runs: BTreeMap<EdgeId, Option<Arc<Run<'a>>>>,
     /// By the edge and the face beside the strip.
     rails: BTreeMap<(EdgeId, FaceId), Option<Rail<'a>>>,
-    /// By the first of the faces asked, which are all pieces of one.
-    beside: BTreeMap<FaceId, Arc<[Side<'a>]>>,
+    /// By the faces asked: a face is asked with other pieces of it or without.
+    beside: BTreeMap<Vec<FaceId>, Arc<[Side<'a>]>>,
     /// By the name of the face that is cut back, and the face behind its edge.
     cuts: BTreeMap<(FaceId, FaceId), Cut>,
 }
@@ -579,14 +579,11 @@ impl<'a> Work<'a, '_> {
     /// The faces beside `strip`, each joined with its pieces.
     fn beside(&mut self, strip: &[FaceId]) -> Result<Arc<[Side<'a>]>, BodyqError> {
         self.pay(1)?;
-        let Some(&first) = strip.first() else {
-            return Ok(Arc::new([]));
-        };
-        if let Some(known) = self.known.beside.get(&first) {
+        if let Some(known) = self.known.beside.get(strip) {
             return Ok(Arc::clone(known));
         }
         let sides: Arc<[Side<'a>]> = self.beside_read(strip)?.into();
-        self.known.beside.insert(first, Arc::clone(&sides));
+        self.known.beside.insert(strip.to_vec(), Arc::clone(&sides));
         Ok(sides)
     }
 
