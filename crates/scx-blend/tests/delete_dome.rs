@@ -173,6 +173,76 @@ fn a_pin_ends_flat_where_its_ball_met_it() {
     }
 }
 
+/// A rod along X with a ball at its end, its seam at the places a seam is often found, small, big and far
+/// out.
+#[test]
+fn the_size_the_place_and_the_seam_change_nothing() {
+    for (scale, out) in [(1.0, 0.0), (0.01, 0.0), (1000.0, 0.0), (1.0, 1e4)] {
+        for turn in [0.0, 0.613_1, 1.226, 1.9] {
+            let along = Vec3::new(0.0, f64::cos(turn), f64::sin(turn));
+            let stock = rod(&at(out, out, out, X, along), 5.0 * scale, 10.0 * scale);
+            for r in [5.0, 6.0] {
+                let round = ball(out + 10.0 * scale, out, out, r * scale, UP, X);
+                let b = join(&stock, &round);
+                let long = 10.0 - (r * r - 25.0_f64).sqrt();
+                let why = format!("scale {scale} out {out} turn {turn} ball {r}");
+                let want = 25.0 * PI * long * scale.powi(3);
+                holds(&b, &balls(&b), want, 3, &why);
+            }
+        }
+    }
+}
+
+/// A square post whose tip is a pyramid: its four upright walls never meet over the gap.
+#[test]
+fn a_pyramid_on_a_post_is_cut_off() {
+    let house = |side: Vec3, along: Vec3| {
+        let p = Point2::new;
+        let o = [
+            p(-4.0, 0.0),
+            p(4.0, 0.0),
+            p(4.0, 10.0),
+            p(0.0, 13.0),
+            p(-4.0, 10.0),
+        ];
+        let sides = (0..5)
+            .map(|i| Segment::line(o[i], o[(i + 1) % 5]))
+            .collect();
+        let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
+        let start = Point3::ORIGIN - along * 4.0;
+        let f = Frame::new(start, along, side).unwrap();
+        run(Proofs::Prove, |cx| {
+            scx_make::extrude(&region, &f, scx_make::Span::new(mm(0.0), mm(8.0)), cx)
+        })
+        .unwrap()
+        .body
+    };
+    // the frame's second axis is up in both
+    let b = both(
+        &house(X, X.cross(UP)),
+        &house(UP.cross(X), X),
+        BooleanOp::Intersect,
+    );
+    let slant = on(
+        &b,
+        |s| matches!(s, Surface::Plane(p) if (p.frame().z().z.abs() - 0.8).abs() < 1e-9),
+    );
+    assert_eq!(slant.len(), 4);
+    holds(&b, &slant, 640.0, 6, "a pyramid");
+}
+
+/// A hole down through the dome and the pin has a rim of its own that lies in no plane.
+#[test]
+fn a_dome_with_a_hole_through_it_stays_refused() {
+    let whole = join(&pin(X), &ball(20.0, 15.0, 15.0, 5.0, UP, X));
+    let drill = rod(&at(21.0, 15.0, -1.0, UP, X), 1.0, 30.0);
+    let b = both(&whole, &drill, BooleanOp::Subtract);
+    for mode in MODES {
+        let e = run(mode, |cx| delete(&b, &balls(&b), cx)).unwrap_err();
+        assert!(!e.spent(), "{mode:?}: {e:?}");
+    }
+}
+
 /// A flat cap of a wide ball whose middle lies down in the pin.
 #[test]
 fn a_shallow_dome_is_cut_off_at_its_rim() {

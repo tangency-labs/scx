@@ -121,22 +121,42 @@ pub fn delete_cut_flat(
         }
         Err(e) => return Err(e),
     };
-    for rim in &found {
-        let flat = done.body.edge(rim.edge).and_then(|e| {
-            e.fins()
-                .map(|fin| fin.face)
-                .find(|&f| body.face(f).is_none())
-        });
-        let out = flat.and_then(|f| underside::outward(&done.body, f));
-        if !out.is_some_and(|(_, n)| n.dot(rim.toward) > 0.0) {
-            cx.scratch.take_owed(mark);
-            return Err(refused);
-        }
+    let cut = counted(&mut budget, cx, |b, stop| {
+        cut_off(body, &done, &found, b, stop)
+    })?;
+    if !cut {
+        cx.scratch.take_owed(mark);
+        return Err(refused);
     }
     // retry: the pin's flat cap after its other heals refused (RD116)
     cx.scratch.owe(Owed::PinRetry, None);
     done.settle(cx.scratch, mark);
     Ok(done)
+}
+
+/// Whether the flat on every one of `rims` looks toward the faces that stood there, so that they were
+/// cut off and no hollow was filled.
+fn cut_off(
+    body: &Brep,
+    done: &Done<Deleted>,
+    rims: &[Rim],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let kept = done.changes.edges.kept_index(|n| pay(budget, stop, n))?;
+    for rim in rims {
+        pay(budget, stop, 1)?;
+        // where a seam of the deleted faces cut the rim, its pieces are one edge now
+        let flat = (kept.of(rim.edge))
+            .filter_map(|e| done.body.edge(e))
+            .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
+            .find(|&f| body.face(f).is_none());
+        let out = flat.and_then(|f| underside::outward(&done.body, f));
+        if !out.is_some_and(|(_, n)| n.dot(rim.toward) > 0.0) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The deletion of `faces` with the rims of `caps` capped and every other closed by its neighbours.
