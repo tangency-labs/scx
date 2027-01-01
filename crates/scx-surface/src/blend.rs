@@ -99,6 +99,9 @@ mod station;
 mod tests;
 mod walk;
 
+#[cfg(test)]
+pub(crate) use walk::seen;
+
 pub use section::{SectionCurve, SectionMemo};
 pub use spine::{JoinError, Piece, Spine, takes_a_fold};
 pub use station::radius::{RadiusBand, RadiusKnots};
@@ -452,7 +455,7 @@ impl Support {
             for (a, b) in w.iter().zip(w.iter().skip(1)) {
                 walk.step(1)?;
                 #[cfg(test)]
-                walk::seen::one();
+                seen::one();
                 let mid = 0.5 * (a + b);
                 if a < b && n.turns_across(axis, knot, mid) {
                     // the normals read the net's four sides for its poles

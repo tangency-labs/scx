@@ -66,7 +66,9 @@
 use scx_num::budget::{Budget, Exhausted};
 use scx_num::fmath::hypot;
 use scx_num::interval::Ivl;
-use scx_nurbs::bezier::{bezier_spans, binomial, elevate, product_matrix, split};
+use scx_nurbs::bezier::{
+    HomogeneousSpan, bezier_spans_paid, binomial, elevate, product_matrix, split,
+};
 use scx_nurbs::fit::{HeldKnot, fit_shared_knots};
 use scx_nurbs::{KnotVector, NurbsCurve};
 
@@ -185,10 +187,28 @@ impl From<Exhausted> for NoFit {
 /// rational curve, one not clamped, or a span of no length.
 #[must_use]
 pub fn pieces(c: &NurbsCurve<2>) -> Option<Vec<Piece>> {
+    let Ok(pieces) = pieces_paid(c, &mut |_| Ok::<_, core::convert::Infallible>(()));
+    pieces
+}
+
+/// [`pieces`], `pay` asked for the numbers the curve is cut with before it is
+/// ([`bezier_spans_paid`]).
+///
+/// # Errors
+///
+/// What `pay` answers, at once.
+pub fn pieces_paid<E>(
+    c: &NurbsCurve<2>,
+    pay: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<Option<Vec<Piece>>, E> {
     if c.weights().is_some() {
-        return None;
+        return Ok(None);
     }
-    let spans = bezier_spans(c)?;
+    Ok(bezier_spans_paid(c, pay)?.and_then(|spans| pieces_of(c, spans)))
+}
+
+/// The Bezier spans of `c`, each with its ends.
+fn pieces_of(c: &NurbsCurve<2>, spans: Vec<HomogeneousSpan<2>>) -> Option<Vec<Piece>> {
     let mut breaks: Vec<f64> = c.knot_vector().breakpoints().map(|(u, _)| u).collect();
     breaks.dedup();
     if breaks.len() != spans.len() + 1 {
