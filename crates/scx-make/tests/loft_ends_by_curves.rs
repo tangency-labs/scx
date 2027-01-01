@@ -385,8 +385,9 @@ fn a_square_or_drafted_wall_that_runs_through_itself_is_made_by_the_heights() {
         assert_eq!(nets(&body), nets(&walls.body));
         // and they leave the first circle straight up
         for net in nets(&body) {
-            let rows: Vec<_> = net.rows().take(2).collect();
-            for (p, q) in rows[0].iter().zip(rows[1]) {
+            // (a row of the net runs from the first section to the last)
+            for row in net.rows() {
+                let (p, q) = (row[0], row[1]);
                 let aside = fmath::hypot(q[0] - p[0], q[1] - p[1]);
                 assert!(aside < 1e-9 && q[2] > p[2], "{p:?} {q:?}");
             }
