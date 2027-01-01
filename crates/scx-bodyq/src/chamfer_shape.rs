@@ -19,7 +19,8 @@
 //! 3. The pair must be the only one.
 //! 4. Each setback is compared with the full width of its face, counted along the section between its
 //!    virtual edges: the setback, the face to where it first ends, and there the setback of a strip or a round
-//!    that takes off its far edge ([`Work::cut_back`]). So a cut on the far edge changes nothing. Up to
+//!    that takes off its far edge ([`Work::cut_back`]), a strip's up to [`NARROW`] of the whole and a round's up
+//!    to [`WIDE`]. So a cut on the far edge changes nothing. Up to
 //!    [`NARROW`] of it the strip is a chamfer, up to [`WIDE`] it is unclear, above it is none. That is asked on
 //!    every section, and the greater part of the run decides: a hole or a slot across less than half of it does
 //!    not count, one that runs all along does. Where the parts are so near to half each that the places
@@ -66,6 +67,8 @@ use crate::one_surface::{face_covers, faces_on_one_surface};
 pub const NARROW: f64 = 1.0 / 3.0;
 /// Above this part, within [`SAME`] of it, it is none.
 pub const WIDE: f64 = 0.5;
+/// Two faces run smoothly into each other where the sine of the angle between their normals is at most this.
+const SMOOTH: f64 = 1e-3;
 /// Places read along a run where fewer could turn the answer.
 const DENSE: usize = 2048;
 /// A strip's section may bow by this part of its width and still be straight.
@@ -181,6 +184,32 @@ enum Room {
     Narrow,
     Unclear,
     Wide,
+}
+
+/// What lies behind a far edge of a face: how far it has cut the face back, and whether it is a round.
+#[derive(Clone, Copy)]
+struct Cut {
+    back: f64,
+    smooth: bool,
+}
+
+impl Cut {
+    const NONE: Self = Self {
+        back: 0.0,
+        smooth: false,
+    };
+
+    /// What of it counts to the full width of a face that is `whole` wide without it. A round does up to
+    /// [`WIDE`]. A strip does where it could be a chamfer itself: any more is a face of its own, as
+    /// the side of a square bar is behind a cut edge.
+    fn counted(self, whole: f64) -> f64 {
+        let most = if self.smooth { WIDE } else { NARROW };
+        if self.back <= most * (1.0 + SAME) * (whole + self.back) {
+            self.back
+        } else {
+            0.0
+        }
+    }
 }
 
 /// A face's full width, and the room a setback has on it.
@@ -756,7 +785,11 @@ impl<'a> Work<'a> {
             rims.extend(self.rim(edge, behind)?);
         }
         // a strip that ends the face on its far side too, as across a rod, is this one
-        let mut cuts: BTreeMap<FaceId, f64> = strip.iter().map(|&f| (f, setback)).collect();
+        let this = Cut {
+            back: setback,
+            smooth: false,
+        };
+        let mut cuts: BTreeMap<FaceId, Cut> = strip.iter().map(|&f| (f, this)).collect();
         let mut widths = self.widths(side, &rims, sections, setback, &mut cuts)?;
         let mut found = room(&widths, setback);
         if found.is_none() {
@@ -785,7 +818,7 @@ impl<'a> Work<'a> {
         rims: &[Rim<'_>],
         sections: &[Section],
         setback: f64,
-        cuts: &mut BTreeMap<FaceId, f64>,
+        cuts: &mut BTreeMap<FaceId, Cut>,
     ) -> Result<Vec<(f64, f64)>, BodyqError> {
         let mut widths = Vec::new();
         for &(place, along) in sections {
@@ -811,13 +844,7 @@ impl<'a> Work<'a> {
                         back
                     };
                     let whole = setback + d;
-                    // a slope that takes more than that off is a face of its own
-                    let back = if back <= WIDE * (whole + back) {
-                        back
-                    } else {
-                        0.0
-                    };
-                    wide = Some(whole + back);
+                    wide = Some(whole + back.counted(whole));
                     break;
                 }
             }
@@ -836,12 +863,12 @@ impl<'a> Work<'a> {
 
     /// How far `behind`, a strip or a round on an edge of `side`, has cut it back from its virtual edge with
     /// the face beyond: 0 where there is no such edge, or more than one.
-    fn cut_back(&mut self, side: &Side<'_>, behind: FaceId) -> Result<f64, BodyqError> {
+    fn cut_back(&mut self, side: &Side<'_>, behind: FaceId) -> Result<Cut, BodyqError> {
         let faces = self.joined(behind)?;
         let beside = self.beside(&faces, &BTreeSet::new())?;
         self.pay(beside.len())?;
         let Some(own) = beside.iter().position(|s| side.faces.contains(&s.name)) else {
-            return Ok(0.0);
+            return Ok(Cut::NONE);
         };
         let mut found: Option<f64> = None;
         for (i, beyond) in beside.iter().enumerate() {
@@ -853,11 +880,37 @@ impl<'a> Work<'a> {
             };
             let d = fit.setbacks[0];
             if found.is_some_and(|x| (x - d).abs() > SAME * x.max(d)) {
-                return Ok(0.0);
+                return Ok(Cut::NONE);
             }
             found = Some(found.map_or(d, |x| x.min(d)));
         }
-        Ok(found.unwrap_or(0.0))
+        let (Some(back), Some(own)) = (found, beside.get(own)) else {
+            return Ok(Cut::NONE);
+        };
+        let smooth = self.smooth(own, behind)?;
+        Ok(Cut { back, smooth })
+    }
+
+    /// Whether `face` runs smoothly into `side`, which it meets along that side's rails: read at one place.
+    fn smooth(&mut self, side: &Side<'_>, face: FaceId) -> Result<bool, BodyqError> {
+        let (Some(at), Some(face)) = (
+            side.places.iter().find(|p| p.weight > 0.0),
+            self.body.face(face).map(|f| drawn(f.surface())),
+        ) else {
+            return Ok(false);
+        };
+        let (Some((_, a)), Some((_, b))) = (
+            self.foot(&side.surface, None, at.at)?,
+            self.foot(&face, None, at.at)?,
+        ) else {
+            return Ok(false);
+        };
+        Ok(
+            match (side.surface.normal(a, ABOVE), face.normal(b, ABOVE)) {
+                (Some(a), Some(b)) => a.as_vec().cross(b.as_vec()).length() <= SMOOTH,
+                _ => false,
+            },
+        )
     }
 
     /// Whether the strip and `near`, a face beside it, are two strips side by side (module docs, 5): cut off the

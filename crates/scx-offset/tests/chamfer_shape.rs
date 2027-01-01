@@ -220,6 +220,13 @@ fn shapes() -> Vec<Shape> {
         all.push(shape(&format!("plate 3, {d} once"), one.clone(), strip));
         let round = fillet(&one, &[[20.0, 0.0, 0.0]], 0.8);
         all.push(shape(&format!("plate 3, {d} over a round"), round, strip));
+        // a round that leaves less of the edge than it takes
+        let round = fillet(&one, &[[20.0, 0.0, 0.0]], 1.4);
+        all.push(shape(
+            &format!("plate 3, {d} over a big round"),
+            round,
+            strip,
+        ));
         let low = [
             [d, 3.0],
             [0.0, 3.0 - d],
@@ -554,12 +561,14 @@ fn a_bar_of_equal_faces_has_no_chamfer() {
             land
         };
         let want = format!("{back:.4} {back:.4}");
-        let cuts = got.iter().filter(|g| **g == want).count();
-        let parsed = got.iter().filter(|g| g.contains('.')).count();
-        assert_eq!((cuts, parsed), (4, 4), "{c}: {got:?}");
+        // beside a cut of less than 2.5 a land is over a third of it, and no strip at all
+        let rest = if c < 2.5 { "other" } else { "side by side" };
+        let count = |x: &str| got.iter().filter(|g| *g == x).count();
+        assert_eq!((count(&want), count(rest)), (4, 4), "{c}: {got:?}");
     }
-    // one edge cut alone is a chamfer on both sides of that place, to a third of the side
+    // one edge cut alone is a chamfer on both sides of that place, and no other face is taken for a strip
     for (c, want) in [
+        (0.5, "0.5000 0.5000"),
         (2.92, "2.9200 2.9200"),
         (2.94, "2.9400 2.9400"),
         (3.3, "3.3000 3.3000"),
@@ -588,4 +597,31 @@ fn a_seam_changes_nothing_close_to_the_limit() {
             assert_eq!(short(&read(&b, f)), want, "{d}, {turn}");
         }
     }
+}
+
+/// On a part with one chamfer no other face is taken for one, or said to be unclear.
+#[test]
+fn no_other_face_is_a_strip() {
+    let mut seen = 0;
+    for s in shapes() {
+        let once =
+            s.name.starts_with("plate 3, 0.8 once") || s.name.starts_with("plate 3, 0.3 once");
+        let one =
+            s.name.starts_with("box") || s.name.ends_with("rim") || s.name.starts_with("inside");
+        if !(once || one) {
+            continue;
+        }
+        seen += 1;
+        let StripShape::Chamfer(c) = read(&s.body, face_at(&s.body, s.strip)) else {
+            panic!("{}", s.name);
+        };
+        for f in s.body.faces().filter(|f| !c.strip.contains(&f.id())) {
+            let got = short(&read(&s.body, f.id()));
+            // the slot and the hole at the edge part the strip: each piece is the chamfer
+            let parted =
+                ["box 1.5, slot", "box 1.5, hole"].contains(&s.name.as_str()) && got == EQUAL;
+            assert!(got == "other" || parted, "{}, {:?}: {got}", s.name, f.id());
+        }
+    }
+    assert_eq!(seen, 14);
 }
