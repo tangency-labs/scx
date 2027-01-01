@@ -9,15 +9,17 @@ use scx_bodyq::{BodyqError, StripShape, Unclear, chamfer_shape};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::frame::Sense;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Corner, Region};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_taper::{Span, Taper};
 
 use crate::sc_b11::{
     at, blended, block, chamfer, circle, cut, cylinder, edges_at, extrude_in, face_at, fillet,
-    frame, mm, polygon, with_cx,
+    frame, mm, polygon, union, with_cx,
 };
 
 struct Shape {
@@ -344,6 +346,67 @@ fn a_chamfer_is_known_by_its_shape() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Every shape mirrored, exact and as splines: the surfaces look the other way, the answers stay.
+#[test]
+fn a_mirrored_part_says_the_same() {
+    let mirror = Affine::reflection(Point3::new(3.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let mut reversed = 0;
+    for s in shapes() {
+        let net = scx_bodyq::nurbs_twin(&s.body, &[]).unwrap().body;
+        for (how, b) in [("exact", &s.body), ("spline", &net)] {
+            let b = put(b, &mirror);
+            reversed += b
+                .faces()
+                .filter(|f| match f.surface() {
+                    Surface::Cylinder(c) => c.sense() == Sense::Reversed,
+                    Surface::Cone(c) => c.sense() == Sense::Reversed,
+                    _ => false,
+                })
+                .count();
+            let [x, y, z] = s.strip;
+            let got = short(&read(&b, face_at(&b, [6.0 - x, y, z])));
+            assert_eq!(got, expected(&s.name), "{}, {how}", s.name);
+        }
+    }
+    assert!(reversed > 0);
+}
+
+/// One plane strip along an edge 40 long whose top is flat to x 20 and from there on slopes up by 1 in 10
+/// from the strip's own edge: it runs between the side and either top, by 1.5 and 1.5 or by 1.5 and
+/// 1.35, and nothing says which pair is meant.
+#[test]
+fn a_strip_beside_two_tops_is_unclear() {
+    let run = |x: [f64; 2], back: f64| {
+        let f = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let at = [
+            [1.5, 20.0],
+            [0.0, 18.5],
+            [0.0, 0.0],
+            [30.0, 0.0],
+            [30.0, back],
+        ];
+        extrude_in(&f, polygon(&at), Vec::new(), x[0], x[1])
+    };
+    let (flat, sloped) = (run([0.0, 20.0], 20.0), run([20.0, 40.0], 22.85));
+    for b in [union(&flat, &sloped), union(&sloped, &flat)] {
+        for b in [scx_bodyq::nurbs_twin(&b, &[]).unwrap().body, b] {
+            let tops = [[10.0, 15.0, 20.0], [30.0, 15.0, 21.35]].map(|p| face_at(&b, p));
+            let side = face_at(&b, [5.0, 0.0, 9.0]);
+            for x in [10.0, 30.0] {
+                let got = read(&b, face_at(&b, [x, 0.75, 19.25]));
+                let StripShape::Unclear(Unclear::Pairs(pairs)) = &got else {
+                    panic!("{x}: {got:?}");
+                };
+                assert_eq!(pairs.len(), 2, "{pairs:?}");
+                for top in tops {
+                    let has = |p: &[FaceId; 2]| p.contains(&top) && p.contains(&side);
+                    assert!(pairs.iter().any(has), "{top:?}, {side:?}: {pairs:?}");
+                }
+            }
+        }
+    }
+}
+
 /// All round the foot of a box with rounded uprights, its walls upright or leaning: each piece of the
 /// chamfer is known, the ones round the uprights too, and nothing else of the box is.
 #[test]
@@ -491,6 +554,29 @@ fn the_look_is_paid_for_and_can_be_stopped() {
         matches!(got, Err(BodyqError::Cancelled)) && used == 0,
         "{got:?} {used}"
     );
+    // and one set on the way, from another thread: a stop, or too late. One at least falls inside.
+    let inside = (0..2000).any(|i| {
+        let stop = Stop::new();
+        let (got, used) = std::thread::scope(|on| {
+            on.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_micros(20 * i));
+                stop.set();
+            });
+            look(&many, u64::MAX, &stop)
+        });
+        match got {
+            Ok(got) => {
+                assert_eq!((short(&got).as_str(), used), (EQUAL, more));
+                false
+            }
+            Err(BodyqError::Cancelled) => {
+                assert!(used < more, "{used} {more}");
+                used > 0
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    });
+    assert!(inside);
 }
 
 /// Whichever piece of a split strip is asked, the two faces and their sizes are the same.
