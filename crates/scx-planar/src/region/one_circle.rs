@@ -124,12 +124,18 @@ impl Arc {
 
     /// How far its points are from the circle of `radius` about `centre`, at most. Their
     /// distance from `centre` is greatest and least at its ends, or on the line of the two
-    /// centres where the arc crosses it.
+    /// centres where the arc crosses it. Just inside an end it runs at its mean radius, which is
+    /// not where the end itself is if the two ends are not as far from its centre: both count.
     fn off(&self, centre: Point2, radius: f64) -> f64 {
         let ends = self.ends.map(|p| ((p - centre).length() - radius).abs());
         let apart = self.centre - centre;
         let d = apart.length();
         let mut off = ends[0].max(ends[1]);
+        for p in self.ends {
+            let v = p - self.centre;
+            let inside = apart + v * (self.radius / v.length());
+            off = off.max((inside.length() - radius).abs());
+        }
         if d > 0.0 {
             for side in [1.0, -1.0] {
                 let p = self.centre + apart * (side * self.radius / d);

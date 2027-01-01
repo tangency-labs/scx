@@ -403,6 +403,35 @@ fn slotted_section(d: f64) -> f64 {
     (20.0 - 2.0 * d) * (15.0 - 2.0 * d) - (r - left) * (9.0 - d) - (cap(r, r) - cap(r, left))
 }
 
+/// Three arcs of a half disc of 10 whose joints are within the resolution of one circle, while one
+/// of them runs further out just inside its end: they are not read as one circle.
+#[test]
+fn arcs_further_out_than_their_ends_draft_as_drawn() {
+    let s = 10.0 * core::f64::consts::FRAC_1_SQRT_2;
+    let at = [[10.0, 0.0], [s, s], [0.0, 10.0], [-10.0, 0.0]].map(|[x, y]| Point2::new(x, y));
+    let about = [[4e-6, -7e-6], [10e-6, -9e-6], [2e-6, -10e-6]];
+    let mut drawn: Vec<Segment> = about
+        .iter()
+        .zip(at.windows(2))
+        .map(|(c, w)| Segment::arc(Point2::new(c[0], c[1]), w[0], w[1], Sense::Forward))
+        .collect();
+    drawn.push(Segment::line(at[3], at[0]));
+    for (degrees, height) in [(30.0, 2.0), (-30.0, 2.0), (1.0, 2.0)] {
+        let t = fmath::tan(f64::to_radians(degrees));
+        // the disc's radius and its flat side both move in
+        let want = integral(0.0, height, |h| {
+            let (d, r) = (h * t, 10.0 - h * t);
+            2.0 * (cap(r, r) - cap(r, d))
+        });
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{degrees} degrees, {proofs:?}");
+            let body = raised(drawn.clone(), height, degrees, proofs)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            right(&body, want, 1e-5, &what);
+        }
+    }
+}
+
 /// A plate 20 x 15 with a slot 6 wide from its top that ends in a half circle about (5, 6).
 fn wide_slot(n: u32, off: Off) -> Vec<Segment> {
     let (round, [s, e]) = arc([5.0, 6.0], 3.0, [0.0, -PI], n, off);

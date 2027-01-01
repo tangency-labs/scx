@@ -206,6 +206,47 @@ fn what_is_exact_or_further_out_stays() {
     assert_eq!(read(&was), was);
 }
 
+/// An arc whose ends are not as far from its centre runs at their mean distance, so just inside
+/// an end it can be further out than the end itself: here 1.14e-5 from the circle whose joints are
+/// all within 9.4e-6. The run stays, from every start, as an outer loop and as a hole.
+#[test]
+fn an_arc_further_out_than_its_ends_stays() {
+    for (x, y) in [(0.0, 0.0), (10_000.0, -10_000.0), (9e6, -9e6)] {
+        let s = 10.0 * core::f64::consts::FRAC_1_SQRT_2;
+        let at = [[10.0, 0.0], [s, s], [0.0, 10.0], [-10.0, 0.0]].map(|[u, v]| pt(x + u, y + v));
+        let about = [[4e-6, -7e-6], [10e-6, -9e-6], [2e-6, -10e-6]].map(|[u, v]| pt(x + u, y + v));
+        let mut drawn: Vec<Segment> = about
+            .iter()
+            .zip(at.windows(2))
+            .map(|(c, w)| Segment::arc(*c, w[0], w[1], Sense::Forward))
+            .collect();
+        drawn.push(Segment::line(at[3], at[0]));
+        let back: Vec<Segment> = drawn
+            .iter()
+            .rev()
+            .map(|s| match *s {
+                Segment::Arc {
+                    centre, start, end, ..
+                } => Segment::arc(centre, end, start, Sense::Reversed),
+                ref line => Segment::line(line.end(), line.start()),
+            })
+            .collect();
+        let plate = [[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]]
+            .map(|[u, v]| pt(x + u, y + v));
+        let plate: Vec<Segment> = (0..4)
+            .map(|k| Segment::line(plate[k], plate[(k + 1) % 4]))
+            .collect();
+        for start in 0..drawn.len() {
+            let (mut outer, mut hole) = (drawn.clone(), back.clone());
+            outer.rotate_left(start);
+            hole.rotate_left(start);
+            for was in [region(outer, Vec::new()), region(plate.clone(), vec![hole])] {
+                assert_eq!(read(&was), was, "({x}, {y}) from {start}");
+            }
+        }
+    }
+}
+
 /// A line that ends past where the arc touches it by more than the zone leaves the arc's two ends
 /// a hair further from its centre and nearer to it. That is no other circle: the arc stays, in
 /// one piece and in two.
