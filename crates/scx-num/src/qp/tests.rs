@@ -8,6 +8,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{DenseRows, LANES, QpOutcome, QpRows, Solve, dual_qp, kept, scan, violation};
+use crate::budget::Stop;
+use crate::error::ErrorKind;
 use crate::matrix::Matrix;
 
 /// Every other slot holds no row, so slots and dense rows differ.
@@ -376,6 +378,78 @@ fn the_working_set_takes_blocks_of_two_thousand_and_continues() {
         &scans[2][2000..],
         &(4002..8002).step_by(2).collect::<Vec<_>>()
     );
+}
+
+/// Rows that set a stop while the programme runs, and count what is asked of them after it.
+struct Stopping<'a> {
+    dense: DenseRows<'a>,
+    stop: &'a Stop,
+    /// The call, a scan or a row built, that sets the stop, counted from 1.
+    at: usize,
+    calls: AtomicUsize,
+    after: AtomicUsize,
+}
+
+impl Stopping<'_> {
+    fn count(&self) {
+        if self.stop.is_set() {
+            self.after.fetch_add(1, Ordering::Relaxed);
+        }
+        if self.calls.fetch_add(1, Ordering::Relaxed) + 1 == self.at {
+            self.stop.set();
+        }
+    }
+}
+
+impl QpRows for Stopping<'_> {
+    fn slot_count(&self) -> usize {
+        self.dense.slot_count()
+    }
+
+    fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        self.count();
+        self.dense.row(slot, scratch)
+    }
+
+    fn violated(&self, y: &[f64], tol: f64, taken: &[bool]) -> super::Result<Vec<(f64, usize)>> {
+        self.count();
+        self.dense.violated(y, tol, taken)
+    }
+}
+
+/// `y_k >= 1` for 40 unknowns, each row joining at a step of its own: a scan, the 40 rows built,
+/// the steps, and the scan that finds all met. A stop set before the solve ends it before the first
+/// scan, and one set by the last row built ends it in the steps, before the last scan. Neither is
+/// an answer about the programme, and a clear one changes nothing.
+#[test]
+fn a_stop_set_while_the_programme_runs_ends_it() {
+    let n = 40;
+    let unit: Vec<f64> = (0..n * n).map(|i| f64::from(i % (n + 1) == 0)).collect();
+    let gm = square(n, &unit);
+    let (b, g) = (vec![1.0; n], vec![0.0; n]);
+    let dense = DenseRows::new(&gm, &b).unwrap();
+    let run = |stop: &Stop, at| {
+        let rows = Stopping {
+            dense,
+            stop,
+            at,
+            calls: AtomicUsize::new(0),
+            after: AtomicUsize::new(0),
+        };
+        let out = super::dual_qp_until(&gm, &g, &rows, 1.0e-13, stop);
+        (out, rows.calls.into_inner(), rows.after.into_inner())
+    };
+    let (clear, calls, _) = run(&Stop::new(), 0);
+    assert_eq!(clear, dual_qp(&gm, &g, &dense, 1.0e-13));
+    let Solve { outcome, work } = clear.unwrap();
+    assert_eq!(outcome, QpOutcome::Solved(vec![1.0; n]));
+    assert_eq!((work.steps, calls), (n + 2, n + 2));
+    let stopped = Err(super::QpError::Stopped);
+    let set = Stop::new();
+    set.set();
+    assert_eq!(run(&set, 0), (stopped.clone(), 0, 0));
+    assert_eq!(run(&Stop::new(), n + 1), (stopped, n + 1, 0));
+    assert_eq!(super::QpError::Stopped.kind(), ErrorKind::Cancelled);
 }
 
 #[test]

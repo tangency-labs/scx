@@ -3,6 +3,7 @@
 //! `blend_setback/saddle.rs`).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use scx_make::PatchError;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -421,6 +422,21 @@ fn the_box_corner_s_sides_on_its_faces_keep_off_the_rails_and_turn_one_way() {
             }
         }
     }
+}
+
+/// The stop ends the programme that keeps the sides on the wall side of their rails as a stop, not
+/// as a degree with no map: nothing else in [`super::fair`] asks it.
+#[test]
+fn a_stop_in_the_programme_of_the_rails_is_a_stop() {
+    let sides = box_corner([2.0; 3], [2.5; 3]);
+    let rows = super::round_rows(&sides, TOLERANCE).unwrap();
+    let maps = super::maps(&rows, &super::Polygon::new(3), super::ACROSS).unwrap();
+    let stop = Stop::new();
+    let nets = super::fair(&sides, &maps, TOLERANCE, &stop).unwrap();
+    assert_eq!(nets.unwrap().len(), 6);
+    stop.set();
+    let out = super::fair(&sides, &maps, TOLERANCE, &stop);
+    assert!(matches!(out, Err(FillError::Patch(PatchError::Stopped))));
 }
 
 /// The tolerance of a body of the default resolution.

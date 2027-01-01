@@ -17,7 +17,8 @@
 //! [`dual_qp`] solves over a source of many rows of which few bind ([`QpRows`]): on a working
 //! set, the rows violated at its solution added (the most violated first, up to [`BLOCK`] at a
 //! time) until none is. Its answer is the full programme's: a solution meets every row, and a
-//! working set with no solution is one the full set has none of either.
+//! working set with no solution is one the full set has none of either. [`dual_qp_until`] is the
+//! same solve, which a [`Stop`] ends.
 //!
 //! | Rust | solidcore (`blend::blend_setback::qp`) |
 //! |---|---|
@@ -29,6 +30,7 @@
 
 use core::fmt;
 
+use crate::budget::Stop;
 use crate::dense::{CholeskyError, cholesky_factor};
 use crate::error::ErrorKind;
 use crate::fmath;
@@ -103,6 +105,8 @@ pub enum QpError {
     Dimensions,
     /// A table read past its end: the solver's own fault.
     Defect,
+    /// The caller's [`Stop`] was set ([`dual_qp_until`]): it says nothing of the programme.
+    Stopped,
 }
 
 impl QpError {
@@ -112,6 +116,7 @@ impl QpError {
         match self {
             Self::Dimensions => ErrorKind::Refused,
             Self::Defect => ErrorKind::Defect,
+            Self::Stopped => ErrorKind::Cancelled,
         }
     }
 }
@@ -121,6 +126,7 @@ impl fmt::Display for QpError {
         f.write_str(match self {
             Self::Dimensions => "a quadratic programme's dimensions do not match",
             Self::Defect => "a quadratic programme read past a table's end",
+            Self::Stopped => "the caller stopped a quadratic programme",
         })
     }
 }
@@ -357,9 +363,17 @@ fn largest(v: &[f64]) -> f64 {
 
 impl State {
     /// The method's steps over the held rows `C y >= b` (`C` `m x n`, row-major), a row taken as
-    /// violated only past its own rounding bound ([`violation`]).
+    /// violated only past its own rounding bound ([`violation`]). `stop` is asked once a scan of
+    /// them and once a row that leaves.
     #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // the pin's one function
-    fn run(&mut self, cm: &[f64], b: &[f64], tol: f64, steps: &mut usize) -> Result<QpOutcome> {
+    fn run(
+        &mut self,
+        cm: &[f64],
+        b: &[f64],
+        tol: f64,
+        steps: &mut usize,
+        stop: &Stop,
+    ) -> Result<QpOutcome> {
         let n = self.n;
         let m = b.len();
         let Self {
@@ -409,6 +423,7 @@ impl State {
             }
             let mut up = 0.0;
             loop {
+                stop.check().map_err(|_| QpError::Stopped)?;
                 let q = active.len();
                 for (c, dc) in d.iter_mut().enumerate() {
                     let mut s = 0.0;
@@ -570,13 +585,28 @@ impl State {
 /// [`QpError::Dimensions`] where `G` is not square, `g` not as long as its side, or a row not
 /// as long as `g`; [`QpError::Defect`] for the solver's own fault.
 pub fn dual_qp(gm: &Matrix, g: &[f64], rows: &impl QpRows, tol: f64) -> Result<Solve> {
+    dual_qp_until(gm, g, rows, tol, &Stop::new())
+}
+
+/// [`dual_qp`], asking `stop` before each scan of `rows` and at each step of the dual method: the
+/// same bits while it is clear.
+///
+/// # Errors
+/// As for [`dual_qp`], and [`QpError::Stopped`] where `stop` is found set.
+pub fn dual_qp_until(
+    gm: &Matrix,
+    g: &[f64],
+    rows: &impl QpRows,
+    tol: f64,
+    stop: &Stop,
+) -> Result<Solve> {
     let n = g.len();
     if gm.num_rows() != n || gm.num_columns() != n {
         return Err(QpError::Dimensions);
     }
     let before = rows.rows_built();
     let mut work = QpWork::default();
-    let outcome = solve(gm.as_slice(), g, rows, n, tol, &mut work)?;
+    let outcome = solve(gm.as_slice(), g, rows, n, tol, &mut work, stop)?;
     work.rows_built = rows.rows_built().saturating_sub(before);
     Ok(Solve { outcome, work })
 }
@@ -642,6 +672,7 @@ fn solve(
     n: usize,
     tol: f64,
     work: &mut QpWork,
+    stop: &Stop,
 ) -> Result<QpOutcome> {
     let mut taken = vec![false; rows.slot_count()];
     let mut held = 0;
@@ -655,6 +686,7 @@ fn solve(
     let mut sb: Vec<f64> = Vec::new();
     let mut row = Vec::new();
     for _ in 0..ROUNDS {
+        stop.check().map_err(|_| QpError::Stopped)?;
         let mut violated = rows.violated(&y, tol, &taken)?;
         if violated.is_empty() {
             // an infinite `y` can meet a row, a NaN `tol` compares with no slack, and the rounding
@@ -679,7 +711,7 @@ fn solve(
             sb.push(b);
         }
         work.peak_rows_held = work.peak_rows_held.max(held);
-        match state.run(&sc, &sb, tol, &mut work.steps)? {
+        match state.run(&sc, &sb, tol, &mut work.steps, stop)? {
             QpOutcome::Solved(next) => y = next,
             other => return Ok(other),
         }
