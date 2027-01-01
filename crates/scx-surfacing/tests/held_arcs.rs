@@ -494,6 +494,54 @@ fn a_knot_beside_the_arcs_own_is_put_on_it() {
     }
 }
 
+/// Five arcs over the angle `turn` on a pipe, at heights 0, 1/4, 1/2, 3/4 and 1 of it, the fourth
+/// moved by `3 off` of the height, and a line up it at each of `lines`, a cubic in two pieces that
+/// meet in the middle.
+fn five_arcs(turn: f64, lines: &[f64], off: f64) -> [Vec<BoundaryCurve>; 2] {
+    let u = [0.0, 0.25, 0.5, 0.75 + 3.0 * off, 1.0].map(|t| {
+        let ring = Circle::new(frame(t * UP), Length::from_mm(R), Sense::Forward).unwrap();
+        free(Curve::Circle(ring), extent(0.0, turn))
+    });
+    let v = lines.iter().map(|a| {
+        let (y, x) = a.sin_cos();
+        let heights = [0.0, 1.0 / 6.0, 0.5, 5.0 / 6.0, 1.0];
+        let points = heights.map(|t| [R * x, R * y, UP * t]).to_vec();
+        let knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+        let c = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+        free(Curve::Nurbs(Arc::new(c)), extent(0.0, 1.0))
+    });
+    [u.to_vec(), v.collect()]
+}
+
+/// The lines' knot is taken too where the arcs are whole rings and where one line crosses them: the
+/// middle knot across five arcs is the mean of three of their heights, and beside the lines' own
+/// knot it left a thin span, which the full check could not decide on a tube. Up to 1e-7 apart the
+/// surface has the lines' knot only, and it is the pipe, `10 turn 15`.
+#[test]
+fn five_arcs_round_a_pipe_take_the_knot_of_the_lines_up_it() {
+    for (turn, lines) in [(2.0 * PI, &[0.6, 2.7, 4.8][..]), (2.0, &[0.9])] {
+        for off in [4e-15, 1e-14, 1e-13, 1e-9, 9.9e-8, 1.01e-7] {
+            let [u, v] = five_arcs(turn, lines, off);
+            let what = format!("{turn} round, {off} beside");
+            let got = clean_area(&u, &v, &what);
+            let want = turn * R * UP;
+            assert!(
+                (got - want).abs() < 1e-5 * want,
+                "{what}: {got}, not {want}"
+            );
+            let doc = Document::default();
+            let made = boundary_surface(&u, &v, &mut PlainCx::new().cx(&doc)).unwrap();
+            let Surface::Nurbs(n) = made.body.face(made.faces.face).unwrap().surface() else {
+                panic!("{what}: a spline surface");
+            };
+            let up = n.knot_vector(ParamAxis::V).breakpoints();
+            let up: Vec<f64> = up.map(|b| b.0).collect();
+            let both = up.windows(2).any(|w| w[1] - w[0] < 2e-7);
+            assert_eq!(both, off > 1e-7, "{what}: {up:?}");
+        }
+    }
+}
+
 /// Of the surfaces whose two knots became one (#4463), the one that moved most: half angle 0.35, held
 /// G2, the knots 1e-12 apart. The points are 0.11.0's surface there, with both knots; it was the
 /// one that was off, by 0.0000122 mm along the pipe from the surface with the knots 1e-9 apart.

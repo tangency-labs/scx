@@ -571,7 +571,8 @@ fn across_one(
     }
     let q = CROSS_DEGREE.min(rows.len() - 1);
     let compatible = CompatibleCurves::from_curves(&scaled_rows).map_err(PatchError::Compatible)?;
-    let l1 = interpolate_rows(&compatible, v_at, q, &Edge::Point, &Edge::Point)
+    let kv = knots_beside(v_at, q, [0, 0], [across], budget, stop)?;
+    let l1 = interpolate_rows_on(&compatible, &kv, v_at, &Edge::Point, &Edge::Point)
         .map_err(PatchError::Fit)?;
     let t = l1.iso(ParamAxis::U, u0).map_err(PatchError::Surface)?;
     let flat = |c: &NurbsCurve<4>| -> Result<NurbsSurface<4>, PatchError> {
@@ -2519,8 +2520,9 @@ fn blend_round(
     let (m, n) = (us.len(), vs.len());
     let q = CROSS_DEGREE.min(m - 1);
     let rows = CompatibleCurves::from_curves(us).map_err(PatchError::Compatible)?;
-    let l1 =
-        interpolate_rows(&rows, v_at, q, &Edge::Point, &Edge::Point).map_err(PatchError::Fit)?;
+    let kv = knots_beside(v_at, q, [0, 0], vs, budget, stop)?;
+    let l1 = interpolate_rows_on(&rows, &kv, v_at, &Edge::Point, &Edge::Point)
+        .map_err(PatchError::Fit)?;
     let mut parts = vec![l1];
     if n > 0 {
         let cols = CompatibleCurves::from_curves(vs).map_err(PatchError::Compatible)?;
@@ -2533,7 +2535,7 @@ fn blend_round(
                 .map(|k| grid.get(k * n + l).copied())
                 .collect::<Option<_>>()
                 .ok_or(defect("a crossing of the grid"))?;
-            let c = fit::interpolate(&column, v_at, q, &End::Point, &End::Point)
+            let c = fit::interpolate_on(&kv, &column, v_at, &End::Point, &End::Point)
                 .map_err(|cause| {
                     PatchError::Fit(SurfaceFitError::Fit {
                         axis: ParamAxis::V,
