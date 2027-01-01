@@ -159,10 +159,12 @@ pub const ABOVE: f64 = 3.0;
 /// at one size (row `PF5378`).
 pub const GROW: f64 = REACH + 1.0;
 
-/// Samples along each piece of a loop for the distance to a picked edge (the pin's
-/// `SAMPLES`; a filter only: a loop planned that the blend does not reach gives back
-/// nothing).
+/// Samples along each piece of a loop (the pin's `SAMPLES`). Whether a wall is near enough to
+/// be planned is not read from them: a long foot's nearest place can lie between two.
 const SAMPLES: u32 = 16;
+
+/// How closely the distances of columns that compete are found, in sizes ([`near_run`]).
+const NEAR_FINE: f64 = 1.0 / 1024.0;
 
 /// How a wall stands on the face: its foot a line, an arc of the cylinder whose axis runs
 /// through `origin`, or a curve of a surface of extrusion.
@@ -1094,8 +1096,42 @@ fn lowest_pick<'a>(
     lowest
 }
 
-/// The least distance from the readings of the edges `run` to the picked edges `on_face`; one
-/// that cannot be read is not near, so the run is not planned for it alone.
+/// Whether all of each edge of `run` is farther than `off` from all of each picked edge `on_face`.
+/// `true` only where that is proved ([`proved_far`]): a run that is not proved so may be near, so
+/// its wall is kept (as a pick near a wall that cannot be proved clear, row PF6516). The ends and the
+/// middle of each edge are read first, for a run that is near there needs no search.
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect.
+fn far_run(
+    body: &Brep,
+    run: &[EdgeId],
+    on_face: &[EdgeId],
+    off: f64,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    for &g in run {
+        for p in [0.0, 0.5, 1.0]
+            .into_iter()
+            .filter_map(|s| edge_point(body, g, s))
+        {
+            if nearest(body, on_face, p, cx)?.least <= off {
+                return Ok(false);
+            }
+        }
+    }
+    let mut budget = cx.budget();
+    let far = proved_far(body, run, on_face, off, &mut budget, cx);
+    // what a stopped or spent search read is charged too
+    cx.scratch.note_charged(budget.uncounted());
+    far
+}
+
+/// The least distance from the edges `run` to the picked edges `on_face`, to within `fine`: the
+/// least reading at [`SAMPLES`] spans of each, and where the run is not proved to come no nearer
+/// ([`proved_far`]), the largest distance that is proved, found by halving. A run of which nothing
+/// is read is not near.
 ///
 /// # Errors
 ///
@@ -1104,6 +1140,7 @@ fn near_run(
     body: &Brep,
     run: &[EdgeId],
     on_face: &[EdgeId],
+    fine: f64,
     cx: &mut Cx<'_>,
 ) -> Result<f64, InsertError> {
     let mut near = f64::INFINITY;
@@ -1115,7 +1152,44 @@ fn near_run(
             near = near.min(nearest(body, on_face, p, cx)?.least);
         }
     }
-    Ok(near)
+    if !near.is_finite() {
+        return Ok(near);
+    }
+    let mut budget = cx.budget();
+    let least = largest(near, fine, |off| {
+        proved_far(body, run, on_face, off, &mut budget, cx)
+    });
+    cx.scratch.note_charged(budget.uncounted());
+    least
+}
+
+/// The largest distance up to `read` that `holds`, to within `fine`: `read` itself where the one
+/// `fine` less does, 0 where none does.
+///
+/// # Errors
+///
+/// `holds`'s.
+fn largest(
+    read: f64,
+    fine: f64,
+    mut holds: impl FnMut(f64) -> Result<bool, InsertError>,
+) -> Result<f64, InsertError> {
+    if read <= fine || holds(read - fine)? {
+        return Ok(read);
+    }
+    let (mut lo, mut hi) = (0.0, read - fine);
+    while hi - lo > fine {
+        let mid = 0.5 * (lo + hi);
+        if !(lo < mid && mid < hi) {
+            break;
+        }
+        if holds(mid)? {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(lo)
 }
 
 /// The axis-aligned rectangle in `frame` around the readings of `edges`, grown by `grow`:
@@ -2777,7 +2851,7 @@ fn carried_run(
                     break;
                 }
                 opening::pay(budget, cx.stop)?;
-                near = near_run(body, &[g], &[q], cx)? <= deep.max(size);
+                near = !far_run(body, &[g], &[q], deep.max(size), cx)?;
             }
             if near {
                 kept.push(foot);
@@ -3484,7 +3558,7 @@ fn plan(
             // the column above, in the wall's solid; not where a pick lies inside that solid
             // (it would be given back unblended)
             for &(g, c) in &cones {
-                if near_run(body, &[g], &on_face, cx)? > REACH * size {
+                if far_run(body, &[g], &on_face, REACH * size, cx)? {
                     continue;
                 }
                 let (Some(a), Some(b)) = (
@@ -3636,19 +3710,8 @@ fn plan(
                 {
                     continue;
                 }
-                if near_run(body, &feet, &on_face, cx)? > REACH * size {
-                    // (between the places read an arc could come nearer: a run with rounds is left out
-                    // only where it is proved to be that far)
-                    let mut budget = cx.budget();
-                    let far = if rounds.is_empty() {
-                        Ok(true)
-                    } else {
-                        proved_far(body, &feet, &on_face, REACH * size, &mut budget, cx)
-                    };
-                    cx.scratch.note_charged(budget.uncounted());
-                    if far? {
-                        continue;
-                    }
+                if far_run(body, &feet, &on_face, REACH * size, cx)? {
+                    continue;
                 }
                 let read = if read.is_some() {
                     read
@@ -3944,7 +4007,7 @@ fn plan(
                 if run.iter().any(|g| leant.contains(g)) {
                     continue;
                 }
-                if near_run(body, &run, &on_face, cx)? > REACH * size {
+                if far_run(body, &run, &on_face, REACH * size, cx)? {
                     continue;
                 }
                 // an open run: a wall whose foot runs off the face where the part falls away
@@ -6265,10 +6328,11 @@ fn all_into_walls(
             for c in group {
                 let mut near = f64::INFINITY;
                 // perf: PF6819: read only where columns compete: 17 inversions of each foot on
-                // each pick of its face
+                // each pick of its face, and the proof that no place between them is nearer
                 for p in each.iter().filter(|_| !alone) {
                     if faces_of(body, p.edge).contains(&c.face) {
-                        near = near.min(near_run(body, &c.feet, &[p.edge], cx)? / p.reach);
+                        let fine = p.reach * NEAR_FINE;
+                        near = near.min(near_run(body, &c.feet, &[p.edge], fine, cx)? / p.reach);
                     }
                 }
                 order.push((rank, near, c));
@@ -7134,7 +7198,8 @@ fn all_into_walls(
             cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(m.face)));
         }
     }
-    // columns that competed were ordered by distances read at points of their feet
+    // columns that competed were ordered by distances known to [`NEAR_FINE`] of a size: two that
+    // differ by less are not told apart
     if competed {
         for m in &faces {
             let at = Some(Entity::Face(m.face));
@@ -7159,9 +7224,9 @@ pub(crate) mod tests {
     use super::{
         BodyqError, Boxed, Carried, Covered, Cut, Foot, Gave, Hull, InsertError, Near, Over,
         PicksOn, Reached, Rim, Rounded, Segment, beyond_open_run, carried_run, closes_to_point,
-        corner_beyond, covered_until, edge_point, faces_of, farthest, feet_of_run, given,
-        goes_round, leaning_walls, less_others, lowest_over, lowest_pick, nearest_by,
-        outline_rounds, past_ends_read, picks_beside, proved_far, rounded_runs, runs,
+        corner_beyond, covered_until, edge_point, faces_of, far_run, farthest, feet_of_run, given,
+        goes_round, largest, leaning_walls, less_others, lowest_over, lowest_pick, near_run,
+        nearest_by, outline_rounds, past_ends_read, picks_beside, proved_far, rounded_runs, runs,
         short_of_station, straightened, within,
     };
     use crate::flat::Halt;
@@ -7998,6 +8063,96 @@ pub(crate) mod tests {
             (along.x + 1.0).abs() < 1e-12 && (far - 8.0).abs() < 1e-12,
             "{far}"
         );
+    }
+
+    /// A plate 200 by 20 with a hole of radius 3 through it, 0.5 from its side at y = 0 and `x` along
+    /// it: the body, that side's edge and the hole's rim.
+    fn holed(x: f64) -> (Brep, EdgeId, EdgeId) {
+        let doc = Document::default();
+        let c = |x: f64, y: f64| Point2::new(x, y);
+        let p = [c(0.0, 0.0), c(200.0, 0.0), c(200.0, 20.0), c(0.0, 20.0)];
+        let line = |(a, b): (&Point2, &Point2)| Segment::line(*a, *b);
+        let outer = p.iter().zip(p.iter().cycle().skip(1)).map(line).collect();
+        let hole = vec![Segment::circle(c(x, 3.5), 3.0, Sense::Forward)];
+        let region = scx_planar::Region::new(outer, vec![hole], doc.resolution()).unwrap();
+        let span = made::Span::new(Length::from_mm(-5.0), Length::from_mm(0.0));
+        let body = made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body;
+        let side = through(&body, [100.0, 0.0, 0.0]);
+        let rim = body.edges().find(|e| {
+            let Some(p) = edge_point(&body, e.id(), 0.3) else {
+                return false;
+            };
+            p.z.abs() < 1e-9 && (p.distance(Point3::new(x, 3.5, 0.0)) - 3.0).abs() < 1e-9
+        });
+        let rim = rim.unwrap().id();
+        (body, side, rim)
+    }
+
+    /// A foot 200 long 0.5 from a rim is that near wherever along it the rim lies: at one of the 17
+    /// places that are read, and between two of them, where the nearest reading is 4.16 off.
+    #[test]
+    fn a_foot_is_as_near_between_the_places_read_as_at_them() {
+        let (doc, settings) = (Document::default(), Settings::new());
+        for x in [100.0, 103.125, 106.25, 41.0, 196.0] {
+            let (body, side, rim) = holed(x);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            for (run, on) in [([side], [rim]), ([rim], [side])] {
+                let mut far = |off: f64| far_run(&body, &run, &on, off, &mut cx).unwrap();
+                assert!(far(0.499_999) && !far(0.500_001) && !far(3.0), "{x}");
+                let fine = 1.0 / 1024.0;
+                let near = near_run(&body, &run, &on, fine, &mut cx).unwrap();
+                assert!((near - 0.5).abs() <= fine, "{x}: {near}");
+            }
+        }
+    }
+
+    /// Both searches are on the call's budget, charged and stopped: a short one is no answer.
+    #[test]
+    fn how_near_a_foot_is_is_paid_for_and_can_be_stopped() {
+        let (body, side, rim) = holed(106.25);
+        let doc = Document::default();
+        let asked = |limit: u64, stopped: bool, far: bool| {
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let read = if far {
+                far_run(&body, &[side], &[rim], 0.49, &mut cx).map(|far| assert!(far))
+            } else {
+                near_run(&body, &[side], &[rim], 0.01, &mut cx).map(|_| ())
+            };
+            (read, scratch.charged())
+        };
+        for far in [true, false] {
+            let (read, work) = asked(u64::MAX, false, far);
+            // more than the readings alone: one each at 3 places, or 17
+            assert!(read.is_ok() && work > if far { 3 } else { 17 }, "{work}");
+            let (read, _) = asked(1, false, far);
+            assert!(matches!(read, Err(InsertError::Exhausted(_))), "{read:?}");
+            let (read, _) = asked(u64::MAX, true, far);
+            assert!(matches!(read, Err(InsertError::Stopped)), "{read:?}");
+        }
+    }
+
+    /// The largest distance that holds: the one read where no less is, and the edge of what holds,
+    /// to the fineness asked, where it is.
+    #[test]
+    fn the_largest_distance_that_holds_is_closed_on() {
+        let up_to = |read: f64, edge: f64| largest(read, 1e-3, |off| Ok(off <= edge)).unwrap();
+        assert_eq!(up_to(4.0, 4.0), 4.0);
+        assert_eq!(up_to(4.0, 3.9995), 4.0);
+        assert_eq!(up_to(0.0, 0.0), 0.0);
+        for edge in [0.0, 0.25, 0.5, 3.0, 3.99] {
+            let found = up_to(4.0, edge);
+            assert!(found <= edge && edge - found <= 1e-3, "{edge}: {found}");
+        }
+        let failed = largest(4.0, 1e-3, |_| Err(InsertError::Stopped));
+        assert!(matches!(failed, Err(InsertError::Stopped)));
     }
 
     /// A round holds a foot only where all of it is proved to lie within: an arc that leaves it between its
