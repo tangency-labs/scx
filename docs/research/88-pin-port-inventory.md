@@ -182722,3 +182722,22 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+## PF14092 as built (01-01): a pin whose dome or tip is deleted ends flat at its rim
+
+- **Was.** With a ball of the pin's own radius or wider on it, the ball's one neighbour is the pin's wall. A cylinder runs on without end, so
+  `extended::lone_turn` proved that it closes nothing and the deletion was refused (`GapDoesNotClose`, `NotEnclosed`). A narrower ball leaves a flat
+  rim, which covered the gap already.
+- **Now** (`scx-local`, `delete/cut_flat.rs`, `delete_cut_flat`): once the neighbours are refused, deleted faces that stand on one closed rim in a
+  plane are cut off there. The rim keeps its edges and takes a flat face, by the `Rebuild::PlanarCap` that was there for `defeature`. Asked last by
+  both Delete Faces for a person's picks (`scx_blend::delete_faces_past_later_round`, `scx_offset::delete_faces`); operations built on a deletion
+  (`delete_picks_alone`, `delete_once`) keep the refusal they read.
+- **Not for** a deleted or kept face in the rim's plane, deleted faces on both sides of it, a group of picks with more than one rim, or a hollow (the
+  round end of a blind hole). Each keeps its own refusal.
+- **Ported:** `heal_by_flat_cap` (`kernel-solidcore/src/delete_face.rs`) and `slab` (`solidcore-local/src/flat_cap.rs`), the rule and its place in the
+  order. Not ported: the cut by a box over the rim. It refuses deleted faces that reach more than a hundredth of the rim past it, and other material
+  in the box. Here no Boolean is made, a ball wider than its pin is cut off too, and each of several picked domes has its own rim.
+- **Sampled:** which picks the rule is for (corners and a few points inside each face, as the pin reads corners and one point). The closed body does
+  not rest on it: its flat lies in a plane proved to hold the rim, and passes the gate every cap passes.
+- retries: the cap after the refusal, `Owed::PinRetry` (the pin's own order). slow-downs: a refused deletion now also reads its rims, and one on a
+  flat rim is planned a second time; with several groups of picks each that stands on a flat rim is tried alone. Not measured.
+- Tests: `scx-blend/tests/delete_dome.rs`, `scx-offset/tests/flat_ends.rs` (`a_dome_on_a_pin_is_cut_off_flat`).

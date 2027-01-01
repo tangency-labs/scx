@@ -128,7 +128,7 @@ pub fn delete_cut_flat(
         cx.scratch.take_owed(mark);
         return Err(refused);
     }
-    // retry: the pin's flat cap after its other heals refused (RD116)
+    // retry: the pin's flat cap after its other heals refused
     cx.scratch.owe(Owed::PinRetry, None);
     done.settle(cx.scratch, mark);
     Ok(done)
