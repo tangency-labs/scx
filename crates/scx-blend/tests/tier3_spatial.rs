@@ -2477,3 +2477,276 @@ fn review_pass4_pt1_and_pt2_outward_leaning_ends_shaft_post_both_ends_and_chamfe
         }
     }
 }
+
+/// Pass-5 Review Point 1: Rounded-corner plate `100 x 60 x 10` (`R = 10`), all 8 top-rim edges
+/// picked with `r = 4`, both plain and with four `r = 3` holes at the corner arc centers (7 mm
+/// from the rim). Smooth G1 continuation onto another picked edge must NOT mark the end unbounded;
+/// both bodies must clear Gear 1 and report `PlanVerdict::ProvedClear` (axis & double-turned,
+/// `Proofs::Prove` & `Proofs::Sample`).
+#[test]
+fn review_pass5_pt1_rounded_corner_plate_smooth_continuation_clears() {
+    let outer = vec![
+        Segment::line(Point2::new(10.0, 0.0), Point2::new(90.0, 0.0)),
+        Segment::Arc {
+            centre: Point2::new(90.0, 10.0),
+            start: Point2::new(90.0, 0.0),
+            end: Point2::new(100.0, 10.0),
+            sense: Sense::Forward,
+        },
+        Segment::line(Point2::new(100.0, 10.0), Point2::new(100.0, 50.0)),
+        Segment::Arc {
+            centre: Point2::new(90.0, 50.0),
+            start: Point2::new(100.0, 50.0),
+            end: Point2::new(90.0, 60.0),
+            sense: Sense::Forward,
+        },
+        Segment::line(Point2::new(90.0, 60.0), Point2::new(10.0, 60.0)),
+        Segment::Arc {
+            centre: Point2::new(10.0, 50.0),
+            start: Point2::new(10.0, 60.0),
+            end: Point2::new(0.0, 50.0),
+            sense: Sense::Forward,
+        },
+        Segment::line(Point2::new(0.0, 50.0), Point2::new(0.0, 10.0)),
+        Segment::Arc {
+            centre: Point2::new(10.0, 10.0),
+            start: Point2::new(0.0, 10.0),
+            end: Point2::new(10.0, 0.0),
+            sense: Sense::Forward,
+        },
+    ];
+    let plain = under(Proofs::Prove, |cx| {
+        let reg = Region::new(outer.clone(), Vec::new(), cx.doc.resolution()).unwrap();
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let with_holes = under(Proofs::Prove, |cx| {
+        let hole_centres = [
+            Point2::new(10.0, 10.0),
+            Point2::new(90.0, 10.0),
+            Point2::new(90.0, 50.0),
+            Point2::new(10.0, 50.0),
+        ];
+        let holes: Vec<Vec<Segment>> = hole_centres
+            .iter()
+            .map(|&c| vec![Segment::circle(c, 3.0, Sense::Reversed)])
+            .collect();
+        let reg = Region::new(outer, holes, cx.doc.resolution()).unwrap();
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+
+    let c45 = 10.0 * (PI / 4.0).cos();
+    let rim_mids = [
+        Point3::new(50.0, 0.0, 10.0),
+        Point3::new(90.0 + c45, 10.0 - c45, 10.0),
+        Point3::new(100.0, 30.0, 10.0),
+        Point3::new(90.0 + c45, 50.0 + c45, 10.0),
+        Point3::new(50.0, 60.0, 10.0),
+        Point3::new(10.0 - c45, 50.0 + c45, 10.0),
+        Point3::new(0.0, 30.0, 10.0),
+        Point3::new(10.0 - c45, 10.0 - c45, 10.0),
+    ];
+
+    let rot = double_turn();
+    for (case_name, body_axis) in [("plain", &plain), ("with_4_holes", &with_holes)] {
+        let body_turned = transform_body(body_axis, &rot);
+        let frames: [(&str, &Brep, Option<&Affine>); 2] = [
+            ("axis", body_axis, None),
+            ("turned", &body_turned, Some(&rot)),
+        ];
+        for (frame_label, b, xform) in frames {
+            let picked: Vec<EdgeId> = rim_mids
+                .iter()
+                .map(|&p| {
+                    let q = xform.map_or(p, |xf| xf.apply(p));
+                    edge_near(b, q, 0.2)
+                })
+                .collect();
+            assert_eq!(picked.len(), 8);
+            let asks = vec![BlendAsk {
+                edges: picked,
+                size: Size::Radius(Length::from_mm(4.0)),
+                section: Section::Circle,
+            }];
+
+            // Verify none of the 8 smoothly-chained edges gets a spurious end extension.
+            let mut budget = Budget::unlimited();
+            let stop = Stop::new();
+            let infos =
+                scx_blend::tier3::gear1::collect_selected_edges(b, &asks, &mut budget, &stop)
+                    .unwrap();
+            assert_eq!(infos.len(), 8);
+            for info in &infos {
+                assert!(
+                    !info.end_extension.has_extension() && !info.end_extension.is_unbounded(),
+                    "{case_name}/{frame_label}: smooth G1 chain edge {:?} must have zero end extension, got {:?}",
+                    info.edge,
+                    info.end_extension
+                );
+            }
+
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let diag =
+                    under(proofs, |cx| diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)).unwrap();
+                assert!(
+                    diag.gear1.is_clear(),
+                    "{case_name}/{frame_label}/{proofs:?}: rounded-corner plate rim r=4 must clear Gear 1, got {:?}",
+                    diag.gear1
+                );
+                assert_eq!(
+                    diag.refined.verdict,
+                    PlanVerdict::ProvedClear,
+                    "{case_name}/{frame_label}/{proofs:?}: expected ProvedClear, got {:?}",
+                    diag.refined
+                );
+                assert!(diag.refined.foreign_obstructions.is_empty());
+                assert!(diag.refined.undecided.is_empty());
+            }
+        }
+    }
+}
+
+/// Pass-5 Review Point 2: Curved edge (`R = 120` circular arc) whose end leans 3:1 outward.
+/// A blind shaft from below at `x = 113.3..113.9, y = -17.6..-16.8, z <= 9.95` lies `4.75` inside
+/// the continued `R = 120` circle (past the straight tangent `x = 120`). Carrying the circular arc
+/// outward onto the flat end plane catches the shaft in Gear 1, broadphase, and refine while
+/// keeping the plain `R = 120` plate without the shaft `Clear` / `ProvedClear`.
+#[test]
+fn review_pass5_pt2_curved_arc_outward_leaning_end_catches_shaft() {
+    let a40 = 40.0_f64.to_radians();
+    let p_arc_end = Point2::new(120.0 * a40.cos(), 120.0 * a40.sin());
+    let plain_arc = under(Proofs::Prove, |cx| {
+        let segs = vec![
+            Segment::Arc {
+                centre: Point2::ORIGIN,
+                start: Point2::new(120.0, 0.0),
+                end: p_arc_end,
+                sense: Sense::Forward,
+            },
+            Segment::line(p_arc_end, Point2::ORIGIN),
+            Segment::line(Point2::ORIGIN, Point2::new(0.0, -60.0)),
+            Segment::line(Point2::new(0.0, -60.0), Point2::new(100.0, -60.0)),
+            Segment::line(Point2::new(100.0, -60.0), Point2::new(120.0, 0.0)),
+        ];
+        let reg = Region::new(segs, Vec::new(), cx.doc.resolution()).unwrap();
+        extrude(
+            &reg,
+            &Frame::WORLD,
+            Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+            cx,
+        )
+        .unwrap()
+        .body
+    });
+    let with_shaft = under(Proofs::Prove, |cx| {
+        let sf = Frame::from_axes(Point3::new(113.3, -17.6, -2.0), Vec3::X, Vec3::Z).unwrap();
+        let shaft = block(
+            &sf,
+            [
+                Length::from_mm(0.6),
+                Length::from_mm(0.8),
+                Length::from_mm(11.95),
+            ],
+            cx,
+        )
+        .unwrap()
+        .body;
+        boolean(&plain_arc, &shaft, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+
+    let a20 = 20.0_f64.to_radians();
+    let arc_mid = Point3::new(120.0 * a20.cos(), 120.0 * a20.sin(), 10.0);
+    let rot = double_turn();
+
+    // 1. Plain R=120 plate without shaft stays Clear / ProvedClear (axis + double-turned).
+    let plain_turned = transform_body(&plain_arc, &rot);
+    for (frame_label, b, pt) in [
+        ("axis_plain", &plain_arc, arc_mid),
+        ("turned_plain", &plain_turned, rot.apply(arc_mid)),
+    ] {
+        let edge = edge_near(b, pt, 0.2);
+        let asks = vec![BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(Length::from_mm(6.0)),
+            section: Section::Circle,
+        }];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let diag = under(proofs, |cx| diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)).unwrap();
+            assert!(
+                diag.gear1.is_clear(),
+                "{frame_label}/{proofs:?}: plain R=120 outward-end plate must clear Gear 1, got {:?}",
+                diag.gear1
+            );
+            assert_eq!(
+                diag.refined.verdict,
+                PlanVerdict::ProvedClear,
+                "{frame_label}/{proofs:?}: expected ProvedClear, got {:?}",
+                diag.refined
+            );
+        }
+    }
+
+    // 2. With blind shaft in the curved continuation: must NOT clear Gear 1 or return ProvedClear
+    //    (both round r=6 and chamfer 6, axis + double-turned, Prove + Sample).
+    let shaft_turned = transform_body(&with_shaft, &rot);
+    for (frame_label, b, pt) in [
+        ("axis_shaft", &with_shaft, arc_mid),
+        ("turned_shaft", &shaft_turned, rot.apply(arc_mid)),
+    ] {
+        let edge = edge_near(b, pt, 0.2);
+        let ask_variants = [
+            (
+                "round_r6",
+                vec![BlendAsk {
+                    edges: vec![edge],
+                    size: Size::Radius(Length::from_mm(6.0)),
+                    section: Section::Circle,
+                }],
+            ),
+            (
+                "chamfer_6",
+                vec![BlendAsk {
+                    edges: vec![edge],
+                    size: Size::Chamfer(Chamfer::Equal(Length::from_mm(6.0))),
+                    section: Section::Circle,
+                }],
+            ),
+        ];
+        for (kind_label, asks) in ask_variants {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let diag =
+                    under(proofs, |cx| diagnose_tier3(b, &asks, &CpuSpatialOracle, cx)).unwrap();
+                assert!(
+                    !diag.gear1.is_clear(),
+                    "{frame_label}/{kind_label}/{proofs:?}: curved outward-end shaft must NOT clear Gear 1"
+                );
+                assert_ne!(
+                    diag.refined.verdict,
+                    PlanVerdict::ProvedClear,
+                    "{frame_label}/{kind_label}/{proofs:?}: curved outward-end shaft must NOT return ProvedClear, got {:?}",
+                    diag.refined
+                );
+                assert!(
+                    !diag.refined.foreign_obstructions.is_empty(),
+                    "{frame_label}/{kind_label}/{proofs:?}: expected confirmed ForeignObstructionEvent in curved continuation, got {:?}",
+                    diag.refined
+                );
+            }
+        }
+    }
+}

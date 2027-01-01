@@ -1639,8 +1639,8 @@ fn segment_to_segment_closest(
     (s, t, pa, pb, pa.distance(pb))
 }
 
-/// Closest parameter `t` in `interval` on `curve` to point `q` (exact for `Line`, sampled for
-/// general curves), returning `(t, distance)`.
+/// Closest parameter `t` in `interval` on `curve` to point `q` (exact for `Line` and `Circle`,
+/// sampled for general curves), returning `(t, distance)`.
 fn closest_param_on_curve(
     curve: &scx_curve::Curve,
     interval: scx_num::extent1d::Extent1d,
@@ -1662,6 +1662,39 @@ fn closest_param_on_curve(
         let p = a + ab * u;
         let d = p.distance(q);
         return d.is_finite().then_some((t, d));
+    }
+    if let scx_curve::Curve::Circle(circ) = curve {
+        let o = circ.frame().origin();
+        let r = circ.radius().mm();
+        if r.is_finite() && r > 1.0e-12 {
+            // Oriented basis matching `circ.point(t)` directly (sense-invariant).
+            let u_x = (circ.point(0.0) - o) * (1.0 / r);
+            let u_y = (circ.point(0.5 * std::f64::consts::PI) - o) * (1.0 / r);
+            let v = q - o;
+            let px = v.dot(u_x);
+            let py = v.dot(u_y);
+            let mut best_t = lo;
+            let mut best_d = circ.point(lo).distance(q);
+            let d_hi = circ.point(hi).distance(q);
+            if d_hi < best_d {
+                best_d = d_hi;
+                best_t = hi;
+            }
+            if scx_num::fmath::hypot(px, py) > 1.0e-15 {
+                let two_pi = 2.0 * std::f64::consts::PI;
+                let theta = scx_num::fmath::atan2(py, px);
+                let cand = theta + ((lo - theta) / two_pi).ceil() * two_pi;
+                if cand <= hi + 1.0e-12 {
+                    let t_c = cand.clamp(lo, hi);
+                    let d_c = circ.point(t_c).distance(q);
+                    if d_c < best_d {
+                        best_d = d_c;
+                        best_t = t_c;
+                    }
+                }
+            }
+            return best_d.is_finite().then_some((best_t, best_d));
+        }
     }
     let steps = 16_u32;
     let span = hi - lo;
@@ -1709,6 +1742,14 @@ fn trimmed_boundary_bounds(
             edge_to_edge_lower_bound(body, eid, be)
         } else if let Some((a0, a1)) = line_seg {
             super::gear1::segment_to_edge_lower_bound(body, a0, a1, be)
+        } else if let scx_curve::Curve::Circle(circ) = curve {
+            super::gear1::circle_arc_to_edge_lower_bound(
+                body,
+                circ,
+                interval.min(),
+                interval.max(),
+                be,
+            )
         } else {
             None
         };
@@ -1841,6 +1882,11 @@ pub(crate) fn obstacle_clearance_bounds_extended(
                 return obstacle_clearance_bounds_on_curve(body, None, curve, ext_ivl, obs);
             }
         }
+    }
+    if let Some((_, ext_min, ext_max)) = super::gear1::extended_circle_interval(body, &info)
+        && let Some(ext_ivl) = scx_num::extent1d::Extent1d::new(ext_min, ext_max)
+    {
+        return obstacle_clearance_bounds_on_curve(body, None, curve, ext_ivl, obs);
     }
 
     let mut combined =
@@ -2224,21 +2270,59 @@ fn cross_section_wedge_at(
     edge_t: f64,
 ) -> Option<CrossSectionWedge> {
     let ev = body.edge(info.edge)?;
-    let EdgeShape::Curve { curve, .. } = ev.shape() else {
+    let EdgeShape::Curve { curve, interval } = ev.shape() else {
         return None;
     };
+    let t_ref = edge_t.clamp(interval.min(), interval.max());
     let f0 = body.face(info.faces[0])?;
     let f1 = body.face(info.faces[1])?;
-    let uv0 = f0.uv_on_edge(info.edge, edge_t)?;
-    let uv1 = f1.uv_on_edge(info.edge, edge_t)?;
-    let n0 = face_outward_normal(body, info.faces[0], uv0)?;
-    let n1 = face_outward_normal(body, info.faces[1], uv1)?;
-    let t_unit = curve_tangent_unit(curve, edge_t)?;
-    let into0 = into_face_direction(f0, info.edge, edge_t, n0, t_unit);
-    let into1 = into_face_direction(f1, info.edge, edge_t, n1, t_unit);
+    let uv0 = f0.uv_on_edge(info.edge, t_ref)?;
+    let uv1 = f1.uv_on_edge(info.edge, t_ref)?;
+    let mut n0 = face_outward_normal(body, info.faces[0], uv0)?;
+    let mut n1 = face_outward_normal(body, info.faces[1], uv1)?;
+    let mut t_unit = curve_tangent_unit(curve, t_ref)?;
+    let mut into0 = into_face_direction(f0, info.edge, t_ref, n0, t_unit);
+    let mut into1 = into_face_direction(f1, info.edge, t_ref, n1, t_unit);
     if into0.length() <= 1.0e-9 || into1.length() <= 1.0e-9 {
         return None;
     }
+
+    let edge_point = if (edge_t - t_ref).abs() <= 1.0e-12 {
+        curve.point(edge_t)
+    } else {
+        match curve {
+            scx_curve::Curve::Line(_) => curve.point(edge_t),
+            scx_curve::Curve::Circle(circ) => {
+                let o = circ.frame().origin();
+                let r = circ.radius().mm();
+                if !r.is_finite() || r <= 1.0e-12 {
+                    return None;
+                }
+                let u_x = (circ.point(0.0) - o) * (1.0 / r);
+                let u_y = (circ.point(0.5 * std::f64::consts::PI) - o) * (1.0 / r);
+                let axis_raw = u_x.cross(u_y);
+                let axis_len = axis_raw.length();
+                if !axis_len.is_finite() || axis_len <= 1.0e-12 {
+                    return None;
+                }
+                let k = axis_raw * (1.0 / axis_len);
+                let delta = edge_t - t_ref;
+                let cos_d = scx_num::fmath::cos(delta);
+                let sin_d = scx_num::fmath::sin(delta);
+                let rot = |v: Vec3| -> Vec3 {
+                    v * cos_d + k.cross(v) * sin_d + k * (k.dot(v) * (1.0 - cos_d))
+                };
+                n0 = rot(n0);
+                n1 = rot(n1);
+                into0 = rot(into0);
+                into1 = rot(into1);
+                t_unit = curve_tangent_unit(curve, edge_t)?;
+                curve.point(edge_t)
+            }
+            _ => return None,
+        }
+    };
+
     let denom = 1.0 + n0.dot(n1);
     if !denom.is_finite() || denom <= 1.0e-9 {
         return None;
@@ -2268,7 +2352,7 @@ fn cross_section_wedge_at(
         Vec3::new(0.0, 0.0, 0.0)
     };
     Some(CrossSectionWedge {
-        edge_point: curve.point(edge_t),
+        edge_point,
         edge_tangent: t_unit,
         n0,
         n1,
@@ -2482,11 +2566,6 @@ fn assess_obstacle_against_blend(
         return ObstacleAssessment::Undecided;
     };
 
-    let edge_ivl = body.edge(info.edge).and_then(|ev| match ev.shape() {
-        EdgeShape::Curve { interval, .. } => Some(*interval),
-        EdgeShape::Collapsed => None,
-    });
-    let clamp_t = |t: f64| -> f64 { edge_ivl.map_or(t, |ivl| t.clamp(ivl.min(), ivl.max())) };
     let tol = (res * 4.0).max(1.0e-5);
     let inside_end_planes = |q: Point3| -> bool {
         if let Some((vp_s, n_s)) = info.end_extension.start.end_plane
@@ -2512,7 +2591,7 @@ fn assess_obstacle_against_blend(
                     .confirmed
                     .filter(|w| {
                         inside_end_planes(w.face_point)
-                            && cross_section_wedge_at(body, info, ask, clamp_t(w.edge_t))
+                            && cross_section_wedge_at(body, info, ask, w.edge_t)
                                 .is_some_and(|wg| wg.contains_point(w.face_point, tol))
                     })
                     .map_or(d, |w| w.distance.min(d));
@@ -2526,7 +2605,7 @@ fn assess_obstacle_against_blend(
         && w.distance < reach - res
         && inside_end_planes(w.face_point)
     {
-        if let Some(wg) = cross_section_wedge_at(body, info, ask, clamp_t(w.edge_t)) {
+        if let Some(wg) = cross_section_wedge_at(body, info, ask, w.edge_t) {
             if wg.contains_point(w.face_point, tol) {
                 return if info.end_extension.is_unbounded() {
                     ObstacleAssessment::Undecided
@@ -2535,7 +2614,11 @@ fn assess_obstacle_against_blend(
                 };
             }
         } else {
-            return ObstacleAssessment::Confirmed(w.distance);
+            return if info.end_extension.is_unbounded() {
+                ObstacleAssessment::Undecided
+            } else {
+                ObstacleAssessment::Confirmed(w.distance)
+            };
         }
     }
 
@@ -2543,22 +2626,28 @@ fn assess_obstacle_against_blend(
     if let Some(ev) = body.edge(info.edge)
         && let EdgeShape::Curve { curve, interval } = ev.shape()
     {
-        let query_ivl = if info.end_extension.has_extension()
-            && let scx_curve::Curve::Line(line) = curve
-        {
-            let span = interval.max() - interval.min();
-            let len = (line.point(interval.max()) - line.point(interval.min())).length();
-            let speed = if span.abs() > 1.0e-15 {
-                len / span
-            } else {
-                1.0
-            };
-            if speed.is_finite() && speed > 1.0e-12 {
-                scx_num::extent1d::Extent1d::new(
-                    interval.min() - info.end_extension.start.run_on / speed,
-                    interval.max() + info.end_extension.end.run_on / speed,
-                )
-                .unwrap_or(*interval)
+        let query_ivl = if info.end_extension.has_extension() {
+            if let scx_curve::Curve::Line(line) = curve {
+                let span = interval.max() - interval.min();
+                let len = (line.point(interval.max()) - line.point(interval.min())).length();
+                let speed = if span.abs() > 1.0e-15 {
+                    len / span
+                } else {
+                    1.0
+                };
+                if speed.is_finite() && speed > 1.0e-12 {
+                    scx_num::extent1d::Extent1d::new(
+                        interval.min() - info.end_extension.start.run_on / speed,
+                        interval.max() + info.end_extension.end.run_on / speed,
+                    )
+                    .unwrap_or(*interval)
+                } else {
+                    *interval
+                }
+            } else if let Some((_, ext_min, ext_max)) =
+                super::gear1::extended_circle_interval(body, &info)
+            {
+                scx_num::extent1d::Extent1d::new(ext_min, ext_max).unwrap_or(*interval)
             } else {
                 *interval
             }
@@ -2588,7 +2677,7 @@ fn assess_obstacle_against_blend(
                 if let Some((et, dist)) = closest_param_on_curve(curve, query_ivl, bp)
                     && dist < reach - res
                     && inside_end_planes(bp)
-                    && cross_section_wedge_at(body, info, ask, clamp_t(et))
+                    && cross_section_wedge_at(body, info, ask, et)
                         .is_some_and(|wg| wg.contains_point(bp, tol))
                 {
                     best_in_crescent = best_in_crescent.min(dist);

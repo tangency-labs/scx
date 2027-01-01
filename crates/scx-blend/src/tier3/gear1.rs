@@ -39,22 +39,28 @@ pub(crate) const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SingleEndExtension {
     /// Non-negative distance the blend can run past this end vertex along its outward tangent
-    /// due to an outward-leaning end face (`0.0` for square or inward-leaning ends).
+    /// due to an outward-leaning end face (`0.0` for square, inward-leaning, or smoothly
+    /// continued picked ends).
     pub run_on: f64,
+    /// Non-negative angular run-on in radians past this end along the same `Curve::Circle`
+    /// (`0.0` for non-circle edges or non-extending ends).
+    pub circle_angle_run_on: f64,
     /// Exact outward-facing planar end half-space `(vertex_point, unit_outward_normal)` when a
     /// single planar end face terminates the edge at this vertex with
     /// `unit_outward_normal · out_t > 1e-6`. Points inside the solid satisfy
     /// `(q - vertex_point) · unit_outward_normal <= tol`.
     pub end_plane: Option<(Point3, Vec3)>,
-    /// True when the end leans outward along a curved/non-planar end face or grazing angle
-    /// without a proved finite linear run-on bound (requires conservative escalation / `Undecided`).
+    /// True when the end leans outward along a curved/non-planar end face, non-circle curved
+    /// spine, or grazing angle without a proved finite bound (requires conservative escalation /
+    /// `Undecided`).
     pub unbounded: bool,
 }
 
 impl SingleEndExtension {
-    /// Zero-extension end (square or inward-leaning end).
+    /// Zero-extension end (square, inward-leaning, or smoothly continued picked end).
     pub const ZERO: Self = Self {
         run_on: 0.0,
+        circle_angle_run_on: 0.0,
         end_plane: None,
         unbounded: false,
     };
@@ -80,7 +86,11 @@ impl EdgeEndExtension {
     /// Whether either end extends outward past the edge's perpendicular end plane.
     #[must_use]
     pub fn has_extension(&self) -> bool {
-        self.start.run_on > 0.0 || self.end.run_on > 0.0 || self.is_unbounded()
+        self.start.run_on > 0.0
+            || self.end.run_on > 0.0
+            || self.start.circle_angle_run_on > 0.0
+            || self.end.circle_angle_run_on > 0.0
+            || self.is_unbounded()
     }
 
     /// Whether either end has an unproved curved/grazing outward extension.
@@ -590,6 +600,13 @@ fn collect_selected_edges_with_memo(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<SelectedEdgeInfo>, InsertError> {
+    let mut all_selected: BTreeSet<EdgeId> = BTreeSet::new();
+    for ask in asks {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        for &edge in &ask.edges {
+            all_selected.insert(edge);
+        }
+    }
     let mut by_edge: BTreeMap<EdgeId, SelectedEdgeInfo> = BTreeMap::new();
     let mut seen_edges: BTreeSet<EdgeId> = BTreeSet::new();
     for (ask_index, ask) in asks.iter().enumerate() {
@@ -637,8 +654,17 @@ fn collect_selected_edges_with_memo(
             };
             let footprint = FootprintRange::from_ask_for_faces(ask, faces, dihedral_rad);
             let is_chamfer = matches!(ask.size, crate::Size::Chamfer(_));
-            let end_extension =
-                compute_edge_end_extension(body, edge, faces, is_convex, footprint, is_chamfer);
+            let end_extension = compute_edge_end_extension(
+                body,
+                edge,
+                faces,
+                is_convex,
+                footprint,
+                is_chamfer,
+                &all_selected,
+                budget,
+                stop,
+            )?;
             by_edge.insert(
                 edge,
                 SelectedEdgeInfo {
@@ -816,16 +842,30 @@ fn check_support_boundary_and_curvature(
             continue;
         };
         if info.end_extension.has_extension() {
-            for (t0, t1) in extended_tangent_tails(body, info) {
-                let Some(tail_lb) = segment_to_edge_lower_bound(body, t0, t1, be) else {
+            if let Some((circ, ext_min, ext_max)) = extended_circle_interval(body, info) {
+                let Some(ext_lb) =
+                    circle_arc_to_edge_lower_bound(body, &circ, ext_min, ext_max, be)
+                else {
                     flags.push(Gear1Flag::UnreadGeometry {
                         edge: info.edge,
                         reason: UnreadReason::MissingBounds,
                     });
                     flagged_face_boundary = true;
-                    break;
+                    continue;
                 };
-                edge_to_boundary_lb = edge_to_boundary_lb.min(tail_lb);
+                edge_to_boundary_lb = edge_to_boundary_lb.min(ext_lb);
+            } else {
+                for (t0, t1) in extended_tangent_tails(body, info) {
+                    let Some(tail_lb) = segment_to_edge_lower_bound(body, t0, t1, be) else {
+                        flags.push(Gear1Flag::UnreadGeometry {
+                            edge: info.edge,
+                            reason: UnreadReason::MissingBounds,
+                        });
+                        flagged_face_boundary = true;
+                        break;
+                    };
+                    edge_to_boundary_lb = edge_to_boundary_lb.min(tail_lb);
+                }
             }
         }
         let remaining = edge_to_boundary_lb - face_reach;
@@ -1969,9 +2009,18 @@ fn box_projection_past(ext: &Extent3d, vp: Point3, dir: Vec3) -> f64 {
 }
 
 /// Compute outward-leaning end extensions for both ends (`interval.min()`, `interval.max()`) of a
-/// selected edge, accounting for face-specific setbacks (rounds and chamfers), compound-angle flat
-/// end faces, and curved/grazing end faces.
-#[must_use]
+/// selected edge, accounting for smooth continuation onto another picked edge, face-specific
+/// setbacks (rounds and chamfers), compound-angle flat end faces, exact circular-arc continuation,
+/// and curved/grazing end faces.
+///
+/// Walks only edges incident to each end vertex (never scanning whole faces), charging `budget`
+/// and polling `stop`.
+///
+/// # Errors
+///
+/// Returns [`InsertError::Exhausted`] if `budget` runs out or [`InsertError::Stopped`] if
+/// `stop` is triggered.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_edge_end_extension(
     body: &Brep,
     edge: EdgeId,
@@ -1979,17 +2028,22 @@ pub fn compute_edge_end_extension(
     is_convex: bool,
     footprint: FootprintRange,
     is_chamfer: bool,
-) -> EdgeEndExtension {
+    selected_set: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<EdgeEndExtension, InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    budget.charge(1).map_err(InsertError::Exhausted)?;
     let Some(ev) = body.edge(edge) else {
-        return EdgeEndExtension::ZERO;
+        return Ok(EdgeEndExtension::ZERO);
     };
     let EdgeShape::Curve { curve, interval } = ev.shape() else {
-        return EdgeEndExtension::ZERO;
+        return Ok(EdgeEndExtension::ZERO);
     };
     let [v0, v1] = ev.ends();
     if v0 == v1 {
         // Closed edge (e.g. full circle) has no terminal end faces.
-        return EdgeEndExtension::ZERO;
+        return Ok(EdgeEndExtension::ZERO);
     }
     let p_min = curve.point(interval.min());
     let p_max = curve.point(interval.max());
@@ -2001,13 +2055,13 @@ pub fn compute_edge_end_extension(
                 (v1, v0)
             }
         }
-        _ => return EdgeEndExtension::ZERO,
+        _ => return Ok(EdgeEndExtension::ZERO),
     };
     let Some(t_min_unit) = curve_tangent_unit(curve, interval.min()) else {
-        return EdgeEndExtension::ZERO;
+        return Ok(EdgeEndExtension::ZERO);
     };
     let Some(t_max_unit) = curve_tangent_unit(curve, interval.max()) else {
-        return EdgeEndExtension::ZERO;
+        return Ok(EdgeEndExtension::ZERO);
     };
     let out_start = Vec3::new(-t_min_unit.x, -t_min_unit.y, -t_min_unit.z);
     let out_end = t_max_unit;
@@ -2015,54 +2069,216 @@ pub fn compute_edge_end_extension(
     let start = compute_single_end_extension(
         body,
         edge,
+        curve,
         faces,
         is_convex,
         footprint,
         is_chamfer,
         interval.min(),
+        -1.0,
         t_min_unit,
         out_start,
         v_start,
         p_min,
-    );
+        selected_set,
+        budget,
+        stop,
+    )?;
     let end = compute_single_end_extension(
         body,
         edge,
+        curve,
         faces,
         is_convex,
         footprint,
         is_chamfer,
         interval.max(),
+        1.0,
         t_max_unit,
         out_end,
         v_end,
         p_max,
+        selected_set,
+        budget,
+        stop,
+    )?;
+    Ok(EdgeEndExtension { start, end })
+}
+
+/// Exact angular run-on (in radians) past `t_at` moving in parameter direction `dt_sign`
+/// (`-1.0` at `interval.min()`, `+1.0` at `interval.max()`) along `circ` until the cross-section
+/// envelope bounded by `wedge_corners` clears the flat end plane `(q - vp) · n_end = 0`.
+///
+/// Returns `(theta_ext, unbounded)`: if the circle stays within the envelope of the end plane for
+/// `>= PI` or never exits the plane, returns `(conservative_theta, true)`.
+fn circle_plane_angular_run_on(
+    circ: &scx_curve::Circle,
+    t_at: f64,
+    dt_sign: f64,
+    vp: Point3,
+    n_end: Vec3,
+    wedge_corners: &[Vec3],
+) -> (f64, bool) {
+    let o = circ.frame().origin();
+    let r = circ.radius().mm();
+    if !r.is_finite() || r <= 1.0e-12 {
+        return (0.0, true);
+    }
+    let u_x = (circ.point(0.0) - o) * (1.0 / r);
+    let u_y = (circ.point(0.5 * PI) - o) * (1.0 / r);
+    let rot_axis = u_x.cross(u_y);
+    let ax_len = rot_axis.length();
+    if !ax_len.is_finite() || ax_len <= 1.0e-12 {
+        return (0.0, true);
+    }
+    let rot_axis = Vec3::new(
+        rot_axis.x / ax_len,
+        rot_axis.y / ax_len,
+        rot_axis.z / ax_len,
     );
-    EdgeEndExtension { start, end }
+
+    let n_ax = n_end.dot(rot_axis).abs();
+    let n_rad = (n_end - rot_axis * n_end.dot(rot_axis)).length();
+    let mut m_exact = 0.0_f64;
+    for &vc in wedge_corners {
+        let vc_ax = vc.dot(rot_axis).abs();
+        let vc_rad = (vc - rot_axis * vc.dot(rot_axis)).length();
+        m_exact = m_exact.max(vc_rad * n_rad + vc_ax * n_ax);
+    }
+
+    let c_0 = (o - vp).dot(n_end);
+    let c_x = r * u_x.dot(n_end);
+    let c_y = r * u_y.dot(n_end);
+    let amp = fmath::hypot(c_x, c_y);
+    if !amp.is_finite() || amp <= 1.0e-12 {
+        return if c_0 <= m_exact {
+            (PI, true)
+        } else {
+            (0.0, false)
+        };
+    }
+    let rhs = (m_exact - c_0) / amp;
+    if rhs >= 1.0 - 1.0e-9 {
+        // Circle never reaches `+m_exact` past the end plane (tangent or enclosed).
+        return (PI, true);
+    }
+    if rhs <= -1.0 {
+        return (0.0, false);
+    }
+    let phi = fmath::atan2(c_y, c_x);
+    let alpha = fmath::acos(rhs);
+    let tau = 2.0 * PI;
+    let mut best_theta = f64::INFINITY;
+    for t_cross in [phi + alpha, phi - alpha] {
+        // Derivative of `c_0 + amp * cos(t - phi)` along `dt_sign`:
+        let deriv = -dt_sign * amp * fmath::sin(t_cross - phi);
+        if deriv <= 1.0e-12 {
+            continue;
+        }
+        let step = (dt_sign * (t_cross - t_at)).rem_euclid(tau);
+        if step > 1.0e-12 && step < best_theta {
+            best_theta = step;
+        }
+    }
+    if !best_theta.is_finite() || best_theta >= PI {
+        (PI, true)
+    } else {
+        (best_theta, false)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn compute_single_end_extension(
     body: &Brep,
     edge: EdgeId,
+    edge_curve: &Curve,
     faces: [FaceId; 2],
     is_convex: bool,
     footprint: FootprintRange,
     is_chamfer: bool,
     t_at: f64,
+    dt_sign: f64,
     t_unit: Vec3,
     out_t: Vec3,
     v_id: VertexId,
     vp: Point3,
-) -> SingleEndExtension {
+    selected_set: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SingleEndExtension, InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    budget.charge(1).map_err(InsertError::Exhausted)?;
     let Some(v_view) = body.vertex(v_id) else {
-        return SingleEndExtension::ZERO;
+        return Ok(SingleEndExtension::ZERO);
     };
+
+    // 0. Check in O(vertex degree) whether another picked edge leaves `v_id` smoothly
+    //    (G1-tangent along `+out_t`, e.g. a rounded-corner plate rim where lines meet corner
+    //    arcs). When the blend continues smoothly onto another picked edge, there is no end-cap
+    //    run-on past `v_id`.
+    let smooth_cos = fmath::cos(SMOOTH_G1_ANGLE_RAD);
+    let mut end_faces: BTreeSet<FaceId> = BTreeSet::new();
+    let mut support_inc_edges: Vec<(EdgeId, usize)> = Vec::new();
+    let mut seen_inc: BTreeSet<EdgeId> = BTreeSet::new();
+
+    for inc_edge in v_view.edges() {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        let inc_id = inc_edge.id();
+        if inc_id == edge || !seen_inc.insert(inc_id) {
+            continue;
+        }
+        let mut bounds_f0 = false;
+        let mut bounds_f1 = false;
+        for fin in inc_edge.fins() {
+            if fin.face == faces[0] {
+                bounds_f0 = true;
+            } else if fin.face == faces[1] {
+                bounds_f1 = true;
+            } else {
+                end_faces.insert(fin.face);
+            }
+        }
+
+        if selected_set.contains(&inc_id)
+            && let EdgeShape::Curve {
+                curve: next_curve,
+                interval: next_ivl,
+            } = inc_edge.shape()
+        {
+            let p0 = next_curve.point(next_ivl.min());
+            let p1 = next_curve.point(next_ivl.max());
+            let at_min = vp.distance(p0) <= vp.distance(p1);
+            let tb = if at_min {
+                next_ivl.min()
+            } else {
+                next_ivl.max()
+            };
+            let sign = if at_min { 1.0 } else { -1.0 };
+            if let Some(raw_t) = curve_tangent_unit(next_curve, tb) {
+                let d_next = Vec3::new(sign * raw_t.x, sign * raw_t.y, sign * raw_t.z);
+                if d_next.dot(out_t) >= smooth_cos {
+                    return Ok(SingleEndExtension::ZERO);
+                }
+            }
+        }
+
+        if body.edge_face_pair(inc_id).is_some_and(|[fa, fb]| fa == fb) {
+            continue;
+        }
+        if bounds_f0 {
+            support_inc_edges.push((inc_id, 0));
+        }
+        if bounds_f1 {
+            support_inc_edges.push((inc_id, 1));
+        }
+    }
+
     let mut run_on = 0.0_f64;
+    let mut circle_angle_run_on = 0.0_f64;
     let mut unbounded = false;
 
-    // 1. Evaluate support face normals and inward directions at `t_at`, and check every boundary
-    //    edge on each support face leaving `v_id`.
+    // 1. Evaluate support face normals and inward directions at `t_at`.
     let mut sup_normals = [None::<Vec3>; 2];
     let mut sup_intos = [None::<Vec3>; 2];
     for (s_idx, &fid) in faces.iter().enumerate() {
@@ -2084,73 +2300,63 @@ fn compute_single_end_extension(
         {
             *slot = Some(in_dir);
         }
-        let w_s = footprint.setback_for_face(fid, faces);
-        let mut seen_be: BTreeSet<EdgeId> = BTreeSet::new();
-        for u in f_view.uses() {
-            let be_view = u.edge();
-            let be_id = be_view.id();
-            if be_id == edge || !seen_be.insert(be_id) {
-                continue;
-            }
-            if body.edge_face_pair(be_id).is_some_and(|[fa, fb]| fa == fb) {
-                continue;
-            }
-            let [b0, b1] = be_view.ends();
-            if b0 != v_id && b1 != v_id {
-                continue;
-            }
-            let EdgeShape::Curve {
-                curve: b_curve,
-                interval: b_ivl,
-            } = be_view.shape()
-            else {
-                continue;
-            };
-            let p0 = b_curve.point(b_ivl.min());
-            let p1 = b_curve.point(b_ivl.max());
-            let at_min = vp.distance(p0) <= vp.distance(p1);
-            let tb = if at_min { b_ivl.min() } else { b_ivl.max() };
-            let sign = if at_min { 1.0 } else { -1.0 };
-            let Some(raw_t) = curve_tangent_unit(b_curve, tb) else {
-                continue;
-            };
-            let d_b = Vec3::new(sign * raw_t.x, sign * raw_t.y, sign * raw_t.z);
-            let out_comp = d_b.dot(out_t);
-            let in_comp = d_b.dot(in_dir);
-            let box_ext = be_view
-                .bounding_box()
-                .map_or(0.0, |b| box_projection_past(&b, vp, out_t));
+    }
 
-            if matches!(b_curve, Curve::Line(_)) {
-                if out_comp > 1.0e-9 {
-                    if in_comp > 1.0e-6 {
-                        let linear_ext = w_s * (out_comp / in_comp);
-                        if linear_ext.is_finite() && linear_ext > 0.0 {
-                            run_on = run_on.max(linear_ext);
-                        }
-                    } else {
-                        unbounded = true;
-                        run_on = run_on.max(box_ext);
+    // Check only the O(vertex degree) support-face boundary edges incident to `v_id`.
+    for (be_id, s_idx) in support_inc_edges {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        let Some(in_dir) = sup_intos.get(s_idx).copied().flatten() else {
+            continue;
+        };
+        let Some(be_view) = body.edge(be_id) else {
+            continue;
+        };
+        let EdgeShape::Curve {
+            curve: b_curve,
+            interval: b_ivl,
+        } = be_view.shape()
+        else {
+            continue;
+        };
+        let p0 = b_curve.point(b_ivl.min());
+        let p1 = b_curve.point(b_ivl.max());
+        let at_min = vp.distance(p0) <= vp.distance(p1);
+        let tb = if at_min { b_ivl.min() } else { b_ivl.max() };
+        let sign = if at_min { 1.0 } else { -1.0 };
+        let Some(raw_t) = curve_tangent_unit(b_curve, tb) else {
+            continue;
+        };
+        let d_b = Vec3::new(sign * raw_t.x, sign * raw_t.y, sign * raw_t.z);
+        let out_comp = d_b.dot(out_t);
+        let in_comp = d_b.dot(in_dir);
+        let box_ext = be_view
+            .bounding_box()
+            .map_or(0.0, |b| box_projection_past(&b, vp, out_t));
+        let Some(support_face) = faces.get(s_idx).copied() else {
+            continue;
+        };
+        let w_s = footprint.setback_for_face(support_face, faces);
+
+        if matches!(b_curve, Curve::Line(_)) {
+            if out_comp > 1.0e-9 {
+                if in_comp > 1.0e-6 {
+                    let linear_ext = w_s * (out_comp / in_comp);
+                    if linear_ext.is_finite() && linear_ext > 0.0 {
+                        run_on = run_on.max(linear_ext);
                     }
+                } else {
+                    unbounded = true;
+                    run_on = run_on.max(box_ext);
                 }
-            } else if box_ext > 1.0e-9 || out_comp > 1.0e-9 {
-                unbounded = true;
-                run_on = run_on.max(box_ext);
             }
+        } else if box_ext > 1.0e-9 || out_comp > 1.0e-9 {
+            unbounded = true;
+            run_on = run_on.max(box_ext);
         }
     }
 
-    // 2. Inspect every non-support end face incident to `v_id`.
-    let mut end_faces: BTreeSet<FaceId> = BTreeSet::new();
-    for inc_edge in v_view.edges() {
-        for fin in inc_edge.fins() {
-            if fin.face != faces[0] && fin.face != faces[1] {
-                end_faces.insert(fin.face);
-            }
-        }
-    }
-
-    // Cross-section wedge corner vectors for exact compound-angle flat end-plane run-on.
+    // 2. Cross-section wedge corner vectors for exact compound-angle flat end-plane run-on.
     let mut wedge_corners: Vec<Vec3> = Vec::with_capacity(3);
     if let Some(in0) = sup_intos[0] {
         wedge_corners.push(in0 * footprint.face_setbacks[0]);
@@ -2166,8 +2372,11 @@ fn compute_single_end_extension(
         }
     }
 
+    // 3. Inspect every non-support end face incident to `v_id`.
     let mut single_end_plane: Option<(Point3, Vec3)> = None;
     for &ef_id in &end_faces {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        budget.charge(1).map_err(InsertError::Exhausted)?;
         let Some(ef) = body.face(ef_id) else {
             continue;
         };
@@ -2179,10 +2388,29 @@ fn compute_single_end_extension(
             if let Some(n_end) = face_outward_normal(body, ef_id, uv_ef) {
                 let denom = n_end.dot(out_t);
                 if denom > 1.0e-6 {
+                    let mut plane_ext = 0.0_f64;
                     for &vc in &wedge_corners {
                         let ext_k = -vc.dot(n_end) / denom;
                         if ext_k.is_finite() && ext_k > 0.0 {
-                            run_on = run_on.max(ext_k);
+                            plane_ext = plane_ext.max(ext_k);
+                        }
+                    }
+                    run_on = run_on.max(plane_ext);
+                    if let Curve::Circle(circ) = edge_curve
+                        && (plane_ext > 0.0 || run_on > 0.0)
+                    {
+                        let (theta_ext, circ_unbounded) = circle_plane_angular_run_on(
+                            circ,
+                            t_at,
+                            dt_sign,
+                            vp,
+                            n_end,
+                            &wedge_corners,
+                        );
+                        circle_angle_run_on = circle_angle_run_on.max(theta_ext);
+                        run_on = run_on.max(theta_ext * circ.radius().mm());
+                        if circ_unbounded {
+                            unbounded = true;
                         }
                     }
                     if end_faces.len() == 1 {
@@ -2202,16 +2430,72 @@ fn compute_single_end_extension(
         }
     }
 
+    // 4. For curved edges that lean outward:
+    //    - Circle: ensure `circle_angle_run_on` covers at least `run_on / R` (capped at PI).
+    //    - Any non-Line, non-Circle curve: mark `unbounded = true` conservatively.
+    if run_on > 0.0 {
+        match edge_curve {
+            Curve::Line(_) => {}
+            Curve::Circle(circ) => {
+                let r = circ.radius().mm();
+                if r.is_finite() && r > 1.0e-12 {
+                    circle_angle_run_on = circle_angle_run_on.max((run_on / r).min(PI));
+                } else {
+                    unbounded = true;
+                }
+            }
+            _ => {
+                unbounded = true;
+            }
+        }
+    }
+
     let end_plane = if unbounded { None } else { single_end_plane };
-    SingleEndExtension {
+    Ok(SingleEndExtension {
         run_on: if run_on.is_finite() {
             run_on.max(0.0)
         } else {
             0.0
         },
+        circle_angle_run_on: if circle_angle_run_on.is_finite() {
+            circle_angle_run_on.clamp(0.0, PI)
+        } else {
+            0.0
+        },
         end_plane,
         unbounded,
+    })
+}
+
+/// Extended circular parameter interval `(circle, ext_min, ext_max)` for a `Curve::Circle` edge
+/// whose start and/or end leans outward. Returns `None` for non-circles or non-extending edges.
+#[must_use]
+pub fn extended_circle_interval(
+    body: &Brep,
+    info: &SelectedEdgeInfo,
+) -> Option<(scx_curve::Circle, f64, f64)> {
+    let ev = body.edge(info.edge)?;
+    let EdgeShape::Curve {
+        curve: Curve::Circle(circ),
+        interval,
+    } = ev.shape()
+    else {
+        return None;
+    };
+    let a_ext = info.end_extension.start.circle_angle_run_on;
+    let b_ext = info.end_extension.end.circle_angle_run_on;
+    if a_ext <= 0.0 && b_ext <= 0.0 {
+        return None;
     }
+    let ext_min = interval.min() - a_ext;
+    let ext_max = interval.max() + b_ext;
+    let max_span = 2.0 * PI;
+    let (lo, hi) = if ext_max - ext_min > max_span {
+        (interval.min(), interval.min() + max_span)
+    } else {
+        (ext_min, ext_max)
+    };
+    Some((*circ, lo, hi))
 }
 
 /// Outward tangent tail segments `(endpoint, extended_tip)` past each outward-leaning end of
@@ -2245,7 +2529,8 @@ pub fn extended_tangent_tails(body: &Brep, info: &SelectedEdgeInfo) -> Vec<(Poin
     tails
 }
 
-/// Edge 3D bounding box extended to include any outward-leaning end tangent tails.
+/// Edge 3D bounding box extended to include any outward-leaning end continuation (exact arc
+/// enclosure for `Curve::Circle`, tangent tails for `Curve::Line` / general curves).
 #[must_use]
 pub fn extended_edge_bounding_box(body: &Brep, info: &SelectedEdgeInfo) -> Option<Extent3d> {
     let ev = body.edge(info.edge)?;
@@ -2255,6 +2540,12 @@ pub fn extended_edge_bounding_box(body: &Brep, info: &SelectedEdgeInfo) -> Optio
     }
     let mut lo = eb.min();
     let mut hi = eb.max();
+    if let Some((circ, ext_min, ext_max)) = extended_circle_interval(body, info) {
+        let enc = Curve::Circle(circ).enclose_over(ext_min, ext_max);
+        lo = Point3::new(lo.x.min(enc.x.lo), lo.y.min(enc.y.lo), lo.z.min(enc.z.lo));
+        hi = Point3::new(hi.x.max(enc.x.hi), hi.y.max(enc.y.hi), hi.z.max(enc.z.hi));
+        return Extent3d::from_corners(lo, hi);
+    }
     for (p0, p1) in extended_tangent_tails(body, info) {
         for p in [p0, p1] {
             lo = Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
@@ -2262,6 +2553,50 @@ pub fn extended_edge_bounding_box(body: &Brep, info: &SelectedEdgeInfo) -> Optio
         }
     }
     Extent3d::from_corners(lo, hi)
+}
+
+/// Proved lower bound on the minimum 3D Euclidean distance between circular arc `circ` on
+/// `[ext_min, ext_max]` and edge `be`.
+#[must_use]
+pub fn circle_arc_to_edge_lower_bound(
+    body: &Brep,
+    circ: &scx_curve::Circle,
+    ext_min: f64,
+    ext_max: f64,
+    be: EdgeId,
+) -> Option<f64> {
+    let eb = body.edge(be)?;
+    let enc = Curve::Circle(*circ).enclose_over(ext_min, ext_max);
+    let arc_box = Extent3d::from_corners(
+        Point3::new(enc.x.lo, enc.y.lo, enc.z.lo),
+        Point3::new(enc.x.hi, enc.y.hi, enc.z.hi),
+    )?;
+    let mut lb = if let Some((b0, b1)) = line_segment_of(eb) {
+        segment_to_box_distance(b0, b1, &arc_box)
+    } else {
+        extent3d_to_extent3d_distance(&arc_box, &eb.bounding_box()?)
+    };
+    if let EdgeShape::Curve {
+        curve: b_curve,
+        interval: b_ivl,
+    } = eb.shape()
+    {
+        match b_curve {
+            Curve::Circle(ccb) => {
+                if let Some(circ_lb) = circle_to_circle_lower_bound(circ, ccb) {
+                    lb = lb.max(circ_lb);
+                }
+            }
+            other => {
+                if let Some(circ_lb) =
+                    curve_to_circle_lower_bound(other, b_ivl.min(), b_ivl.max(), circ)
+                {
+                    lb = lb.max(circ_lb);
+                }
+            }
+        }
+    }
+    lb.is_finite().then_some(lb)
 }
 
 /// Proved lower bound on the minimum 3D Euclidean distance between 3D line segment `[p0, p1]` and
@@ -2332,7 +2667,7 @@ fn segment_to_circle_lower_bound(p0: Point3, p1: Point3, circ: &scx_curve::Circl
     final_lb.is_finite().then_some(final_lb)
 }
 
-/// Proved lower bound on distance from `info.edge` (including any outward-leaning end tangent
+/// Proved lower bound on distance from `info.edge` (including any outward-leaning end
 /// extensions) to `face_id`.
 #[must_use]
 pub fn extended_edge_to_face_lower_bound(

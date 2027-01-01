@@ -289,10 +289,12 @@ pub fn build_tier3_scene(
     let mut unread_faces: Vec<FaceId> = Vec::new();
     let mut unread_edges: Vec<EdgeId> = Vec::new();
 
-    // Map primary face -> (group_id, SelectedEdgeInfo) cleanly in FaceId order.
+    // Map primary face -> (group_id, SelectedEdgeInfo) cleanly in FaceId order (O(n log n)).
+    let selected_by_edge: BTreeMap<EdgeId, SelectedEdgeInfo> =
+        selected_edges.iter().map(|&e| (e.edge, e)).collect();
     let mut primary_info: BTreeMap<FaceId, (u32, SelectedEdgeInfo)> = BTreeMap::new();
     for g in &smooth_groups {
-        if let Some(info) = selected_edges.iter().find(|e| e.edge == g.blend_edge) {
+        if let Some(info) = selected_by_edge.get(&g.blend_edge) {
             primary_info
                 .entry(g.primary_face)
                 .or_insert((g.group_id, *info));
