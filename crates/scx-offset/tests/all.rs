@@ -400,6 +400,7 @@ mod thicken_plane_rim;
 mod thicken_round_patch;
 mod thicken_sculpted;
 mod thicken_shared_edge;
+mod thicken_slanted_bend;
 mod thicken_sphere_rim;
 mod thicken_spline;
 mod thicken_spot_mark;
