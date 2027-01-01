@@ -45,7 +45,7 @@ use scx_surface::{Definition, Pole, Surface};
 
 use super::{Sel, each};
 use crate::boundary::{Boundary, part_work, undone_work};
-use crate::content::Pay;
+use crate::content::{BLOCK, Pay};
 use crate::finish::GeometryCause;
 use crate::id::{EdgeId, FaceId, VertexId};
 use crate::paying::{READ_PER_UNIT, net};
@@ -2087,11 +2087,15 @@ fn all_crossings<E>(
         }
         return Ok(true);
     }
-    pass(near.len(), pay)?;
-    Ok(near
-        .into_iter()
-        .filter_map(|(i, j)| sides.get(i).zip(sides.get(j)))
-        .all(|(a, b)| crossings(a, b, period, out, left)))
+    // A block at a time, so that a stop is heard on the way.
+    for some in near.chunks(BLOCK) {
+        pass(some.len(), pay)?;
+        let mut pairs = (some.iter()).filter_map(|&(i, j)| sides.get(i).zip(sides.get(j)));
+        if !pairs.all(|(a, b)| crossings(a, b, period, out, left)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The most pairs [`may_cross`] holds: 16 MiB of them, and as they grow into that the 8 MiB they
@@ -2280,16 +2284,20 @@ fn self_reverse<E>(l: &LoopRecord, pay: &mut Pay<'_, E>) -> Result<bool, E> {
             continue;
         }
         pass(2 * (l.uses.len() - i), pay)?;
-        // Its image is compared with that of each later use of its edge.
-        let same = l.uses.iter().skip(i + 1).filter(|w| w.edge == u.edge);
-        pass(same.count().saturating_mul(stored(u)), pay)?;
-        let partner = l.uses.iter().enumerate().skip(i + 1).find(|(j, w)| {
-            paired.get(*j) == Some(&false)
-                && w.edge == u.edge
-                && w.sense == u.sense.reversed()
-                && w.geom == u.geom
-        });
-        let Some((j, _)) = partner else {
+        // Its image is compared with that of each later use of its edge the other way, each paid for
+        // before it is read.
+        let mut partner = None;
+        for (j, w) in l.uses.iter().enumerate().skip(i + 1) {
+            if paired.get(j) != Some(&false) || w.edge != u.edge || w.sense != u.sense.reversed() {
+                continue;
+            }
+            pass(stored(u), pay)?;
+            if w.geom == u.geom {
+                partner = Some(j);
+                break;
+            }
+        }
+        let Some(j) = partner else {
             return Ok(false);
         };
         for k in [i, j] {
@@ -5138,6 +5146,53 @@ mod tests {
         // The whole reading: a side running 1e9 turns between two rows.
         let ring = vec![p(0.0, 0.0), p(1.0, 0.0), p(1e9, 1.0), p(0.5, 1.0)];
         assert!(overlaps(&[ring], 0, 1.0).widest.width.is_infinite());
+    }
+
+    /// Crossings are asked for a block of pairs at a time, and a use's image is compared with one other
+    /// at a time, so that a stop is heard on the way; nothing more is paid for once it is.
+    #[test]
+    fn a_stop_is_heard_within_many_crossings_and_compares() {
+        let run = |read: &dyn Fn(&mut Pay<'_, usize>) -> Result<bool, usize>, end: usize| {
+            let mut paid: Vec<usize> = Vec::new();
+            let got = read(&mut |units| {
+                paid.push(units);
+                if paid.len() == end { Err(end) } else { Ok(()) }
+            });
+            (got, paid)
+        };
+        let sides: Vec<Side> = (0..200)
+            .map(|i| {
+                let x = f64::from(i) / 200.0;
+                let (at, start) = ([x, x + 0.9], i % 2 == 0);
+                Side { at, start }
+            })
+            .collect();
+        let crossed = |pay: &mut Pay<'_, usize>| {
+            let (mut out, mut left) = (vec![], CROSSINGS);
+            super::all_crossings(&sides, 1.0, &mut out, &mut left, pay)
+        };
+        // One use and nine the other way, of which the last alone has its image.
+        let image = |k: u32| uv_line((0.3, 0.5), (0.1 * f64::from(k), 0.0));
+        let mut uses = vec![use_of(0, Sense::Forward, image(9))];
+        uses.extend((1..=9).map(|k| use_of(0, Sense::Reversed, image(k))));
+        let slit = LoopRecord::new(uses);
+        let reversed = |pay: &mut Pay<'_, usize>| super::self_reverse(&slit, pay);
+        let most = BLOCK / READ_PER_UNIT;
+        for (read, steps) in [
+            (
+                &crossed as &dyn Fn(&mut Pay<'_, usize>) -> Result<bool, usize>,
+                200 + 10,
+            ),
+            (&reversed, 1 + 9),
+        ] {
+            let (_, paid) = run(read, usize::MAX);
+            assert!(paid.len() >= steps, "{}", paid.len());
+            assert!(paid.iter().all(|&units| units <= most));
+            for end in 1..=paid.len() {
+                let (got, heard) = run(read, end);
+                assert_eq!((got, heard.len()), (Err(end), end));
+            }
+        }
     }
 
     /// What two images are compared by, and what a surface is enclosed by, is in the price: poles and
