@@ -51,7 +51,7 @@ pub(crate) fn square_over(
             .get(floor)?
             .normal_direction_over(extent(on_domain(f, *boxes.get(floor)?)?)?)?;
         let square = length(n);
-        if !(square.lo > 0.0 && regular(supports.get(wall)?, &swept)) {
+        if !(square.lo > 0.0 && regular_all(supports.get(wall)?, &swept)) {
             return None;
         }
         let off = length(n.cross(d)) / (square * length(d));
@@ -63,17 +63,159 @@ pub(crate) fn square_over(
         .any(|x| round_up(round_up(4.0 * reach) * x) <= tol)
 }
 
-/// A flat net, proved one over a box wider than the one a trace is let run over.
+/// What a wall keeps all along a run.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct FlatPast {
+enum Keeps {
+    /// Its one normal: a plane, or a net proved one.
+    Normal(Vec3),
+    /// Its section across this direction: a cylinder, or a net proved swept along it.
+    Along(Vec3),
+}
+
+/// A net proved flat, or swept along one direction, over a box wider than the one a trace is let
+/// run over ([`carried_past`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CarriedPast {
+    keeps: Keeps,
     /// The box `[u, v]` a run may go over.
     pub(crate) run: [[f64; 2]; 2],
     /// The box it is proved over, with room for the step cut at `run` that lands past it.
     pub(crate) proved: [[f64; 2]; 2],
 }
 
-/// How far past `run`'s sides the proof reaches, of its growth ([`FlatPast::proved`]).
+/// How far past `run`'s sides the proof reaches, of its growth ([`CarriedPast::proved`]).
 const PROOF_ROOM: f64 = 1.25;
+
+/// The net `s` carried on `past` (3D) beyond its sides where it is proved a plane there
+/// ([`flat_past`]), or else along its rulings where it is proved swept along them ([`swept_past`]).
+pub(crate) fn carried_past(
+    s: &Surface,
+    past: f64,
+    sizes: (f64, f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<CarriedPast>, Halted> {
+    Ok(match flat_past(s, past, sizes, budget, stop)? {
+        Some(flat) => Some(flat),
+        None => swept_past(s, past, sizes, budget, stop)?,
+    })
+}
+
+/// Whether the two walls meet at one angle wherever a run along their edge goes, to what moves no
+/// foot at the offset `reach` by `tol / 2`, their wedge of sine `sine`: two planes do, and two
+/// walls that keep their sections along one direction. `past` what each net is proved to be.
+pub(crate) fn one_wedge(
+    supports: [&Surface; 2],
+    past: [Option<CarriedPast>; 2],
+    (reach, sine, tol): (f64, f64, f64),
+) -> bool {
+    let keeps = |s: &Surface, x: Option<CarriedPast>| match s {
+        Surface::Plane(p) => Some(Keeps::Normal(p.frame().z().as_vec())),
+        Surface::Cylinder(c) => Some(Keeps::Along(c.frame().z().as_vec())),
+        _ => x.map(|x| x.keeps),
+    };
+    let lift = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+    let unit = |v: Vec3| {
+        let (v, l) = (lift(v), length(lift(v)));
+        Vec3::new(v.x / l, v.y / l, v.z / l)
+    };
+    let ([a, b], [x, y]) = (supports, past);
+    let off = match (keeps(a, x), keeps(b, y)) {
+        (Some(Keeps::Normal(_)), Some(Keeps::Normal(_))) => 0.0,
+        (Some(Keeps::Along(d)), Some(Keeps::Along(e))) => length(unit(d).cross(unit(e))).hi,
+        (Some(Keeps::Normal(n)), Some(Keeps::Along(d)))
+        | (Some(Keeps::Along(d)), Some(Keeps::Normal(n))) => {
+            let (n, d) = (unit(n), unit(d));
+            (n.x * d.x + n.y * d.y + n.z * d.z).mag()
+        }
+        _ => return false,
+    };
+    round_up(round_up(8.0 * reach) * off) <= 0.5 * tol * sine
+}
+
+/// The net `s` of one row of rulings carried on `past` (3D) beyond both their ends, where it is
+/// proved to keep its section there: no normal turns along a ruling by as much as moves a foot at
+/// the offset `reach` by `tol / 2` beside a wall at an angle of sine `sine`. Across the rulings it
+/// keeps its own domain. A cylinder is its own continuation; its spline copy is that along its
+/// axis.
+///
+/// The point at `t` along the sweep and `h` along the ruling is `C(t) + h D(t)`, the normal
+/// `(C' + h D') x D`. `D'` is `sum R_i' (D_i - D_0)` of the rational basis `R_i`, whose rates sum
+/// to zero, so the normal turns along the whole ruling by at most `H |D'| |D|` over its length.
+// perf: at a run traced on past its end alone, on a wall not flat
+fn swept_past(
+    s: &Surface,
+    past: f64,
+    (reach, sine, tol): (f64, f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<CarriedPast>, Halted> {
+    let Surface::Nurbs(net) = s else {
+        return Ok(None);
+    };
+    stop.check().map_err(|_| Halted::Stopped)?;
+    let count = u64::try_from(net.points().points().len()).unwrap_or(u64::MAX);
+    budget.charge(count).map_err(Halted::Exhausted)?;
+    let d = net.domain();
+    let own = [[d.min().x, d.max().x], [d.min().y, d.max().y]];
+    let Some(at_home) = Swept::of(net, own) else {
+        return Ok(None);
+    };
+    let long = length(at_home.along).lo;
+    let grown = |room: f64| {
+        let [u, v] = own;
+        let wide = |[a, b]: [f64; 2]| {
+            let by = room * (b - a) * (past / long).max(1.0);
+            [a - by, b + by]
+        };
+        match at_home.axis {
+            ParamAxis::U => [u, wide(v)],
+            ParamAxis::V => [wide(u), v],
+        }
+    };
+    let (run, proved) = (grown(1.0), grown(PROOF_ROOM));
+    let Some(swept) = Swept::of(net, proved) else {
+        return Ok(None);
+    };
+    let (rulings, [a, b]) = match swept.axis {
+        ParamAxis::U => (own[1], proved[1]),
+        ParamAxis::V => (own[0], proved[0]),
+    };
+    let share = (Ivl::from(b) - Ivl::from(a)) / (Ivl::from(rulings[1]) - Ivl::from(rulings[0]));
+    let Some(rate) = swept.rate(net) else {
+        return Ok(None);
+    };
+    // the normal enclosed is by the net's own parameters, whose ruling runs over `rulings`
+    let wide = Ivl::from(rulings[1]) - Ivl::from(rulings[0]);
+    let turned = share * Ivl::from(rate) * Ivl::from(length(swept.along).hi) / wide;
+    let room = Ivl::from(0.5 * tol) * Ivl::from(sine) / Ivl::from(8.0 * reach);
+    let lean = Ivl::from(swept.lean);
+    if !((room - lean).lo > 0.0) {
+        return Ok(None);
+    }
+    let least = (turned / (room - lean)).hi;
+    if !(least.is_finite()
+        && regular(s, &swept, least, &mut || {
+            stop.check().map_err(|_| Halted::Stopped)?;
+            budget.charge(1).map_err(Halted::Exhausted)
+        })?)
+    {
+        return Ok(None);
+    }
+    let Some(along) = mid(swept.along).normalized() else {
+        return Ok(None);
+    };
+    Ok(Some(CarriedPast {
+        keeps: Keeps::Along(along.into()),
+        run,
+        proved,
+    }))
+}
+
+fn mid(v: Vec3<Ivl>) -> Vec3 {
+    let m = |x: Ivl| 0.5 * (x.lo + x.hi);
+    Vec3::new(m(v.x), m(v.y), m(v.z))
+}
 
 /// The net `s` carried on `past` (3D) beyond each of its sides, or by all of its own size there
 /// where that is more, where it is proved a plane there: no foot at the offset `reach` from it, nor
@@ -87,13 +229,13 @@ const PROOF_ROOM: f64 = 1.25;
 /// A side whose continuation runs to a point or folds (a wall that narrows, past where its sides
 /// meet) keeps its own end: each side is then asked alone, and those proved are asked together.
 // perf: at a run traced on past its end alone; one box, or five more where that is not proved
-pub(crate) fn flat_past(
+fn flat_past(
     s: &Surface,
     past: f64,
     (reach, sine, tol): (f64, f64, f64),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<FlatPast>, Halted> {
+) -> Result<Option<CarriedPast>, Halted> {
     let Surface::Nurbs(net) = s else {
         return Ok(None);
     };
@@ -146,7 +288,8 @@ pub(crate) fn flat_past(
             return Ok(None);
         }
     }
-    Ok(Some(FlatPast {
+    Ok(Some(CarriedPast {
+        keeps: Keeps::Normal(flat.normal),
         run: grown(sides, 1.0),
         proved: grown(sides, PROOF_ROOM),
     }))
@@ -157,8 +300,7 @@ pub(crate) fn flat_past(
 const SHORTEST: f64 = 1e-2;
 
 /// Whether one pair of offsets `got` (on `supports`, in their order) sets a chamfer back by
-/// `asked` wherever a run on them goes, each a plane or a net proved one ([`flat_past`]): the two
-/// planes meet at one angle, so the pair right at the wedge `theta` is right everywhere.
+/// `asked` at the wedge `theta`: everywhere, then, where the two walls keep it ([`one_wedge`]).
 pub(crate) fn offsets_hold(got: [f64; 2], asked: [f64; 2], theta: f64, tol: f64) -> bool {
     let (s, c) = (fmath::sin(theta), fmath::cos(theta));
     let [d0, d1] = asked;
@@ -167,7 +309,7 @@ pub(crate) fn offsets_hold(got: [f64; 2], asked: [f64; 2], theta: f64, tol: f64)
     (got.iter().zip(want)).all(|(r, w)| 2.0 * (r - w).abs() <= 0.5 * tol * s)
 }
 
-/// Why [`flat_past`] ended early.
+/// Why [`carried_past`] ended early.
 #[derive(Debug)]
 pub(crate) enum Halted {
     Exhausted(Exhausted),
@@ -178,6 +320,7 @@ pub(crate) enum Halted {
 struct Flat<'a> {
     net: &'a NurbsSurface<3>,
     surface: Surface,
+    normal: Vec3,
     /// Above the distance of every pole from the plane.
     off: f64,
     /// Per axis, above the rate that distance and the point itself change at over the domain.
@@ -263,6 +406,7 @@ impl<'a> Flat<'a> {
         Ok(Some(Self {
             net,
             surface: Surface::Nurbs(std::sync::Arc::new(net.clone())),
+            normal: n,
             off,
             rates: [u, v],
         }))
@@ -385,6 +529,11 @@ struct Swept {
     over: [[f64; 2]; 2],
     /// The axis the rulings are swept along.
     axis: ParamAxis,
+    /// The most a ruling's translation is off the first one's.
+    off: f64,
+    /// Above `sum |N_i|` over the box, and a lower and an upper bound on the weight's.
+    grows: f64,
+    weights: [f64; 2],
 }
 
 impl Swept {
@@ -438,6 +587,8 @@ impl Swept {
         } else {
             growth(knots, range)?
         };
+        let heaviest = weights.iter().fold(0.0_f64, |m, [w]| m.max(*w));
+        let lightest = weights.iter().fold(f64::INFINITY, |m, [w]| m.min(*w));
         let least = least_weight(knots, weights, range)?;
         let lean = (Ivl::from(grows) * Ivl::from(most)
             / (Ivl::from(least) * Ivl::from(length(along).lo)))
@@ -447,7 +598,35 @@ impl Swept {
             lean,
             over,
             axis,
+            off: (Ivl::from(most) / Ivl::from(lightest)).hi,
+            grows,
+            weights: [least, heaviest],
         })
+    }
+
+    /// Above the rate the ruling's translation changes at along the sweep over the box
+    /// ([`swept_past`]).
+    ///
+    /// With `w` between `a` and `b` and `k` above `sum |N_i'|`, each `R_i' = (N_i' w_i w - N_i w_i
+    /// w') / w^2`, so `sum |R_i'| <= (b / a) k + (b / a)^2 sum |N_i| k`.
+    fn rate(&self, net: &NurbsSurface<3>) -> Option<f64> {
+        let knots = net.knot_vector(self.axis);
+        let (p, u) = (knots.degree(), knots.knots());
+        let narrowest = (u.iter().skip(1))
+            .zip(u.iter().skip(p + 1))
+            .take(u.len().checked_sub(p + 2)?)
+            .map(|(a, b)| (Ivl::from(*b) - Ivl::from(*a)).lo)
+            .fold(f64::INFINITY, f64::min);
+        if !(narrowest > 0.0) {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let k = Ivl::from(2.0 * p as f64) * Ivl::from(self.grows) / Ivl::from(narrowest);
+        let [a, b] = self.weights;
+        let ratio = Ivl::from(b) / Ivl::from(a);
+        let sum = ratio * k + ratio * ratio * Ivl::from(self.grows) * k;
+        let rate = (Ivl::from(self.off) * sum).hi;
+        rate.is_finite().then_some(rate)
     }
 }
 
@@ -519,6 +698,14 @@ fn cut([lo, hi]: [f64; 2], n: usize) -> impl Iterator<Item = [f64; 2]> {
     (0..n).map(move |k| [at(k), at(k + 1)])
 }
 
+/// [`regular`], at whatever length.
+fn regular_all(s: &Surface, swept: &Swept) -> bool {
+    regular(s, swept, 0.0, &mut || {
+        Ok::<(), core::convert::Infallible>(())
+    })
+    .is_ok_and(|x| x)
+}
+
 /// Whether the swept net keeps a normal over its box, in [`PIECES`] pieces along the sweep at
 /// most. The enclosure behind it stands only where the weights are positive.
 ///
@@ -526,7 +713,14 @@ fn cut([lo, hi]: [f64; 2], n: usize) -> impl Iterator<Item = [f64; 2]> {
 /// normal `(C' + h D') x D` is, at each `t`, a mean of the ones at the two ends of the `h` range:
 /// a box that holds both ends' and not zero holds every height's. Over the whole range at once
 /// the enclosure of a wall stood at an angle holds zero, however short the piece.
-fn regular(s: &Surface, swept: &Swept) -> bool {
+///
+/// The normal is longer than `least` all over it; `tick` is asked before each piece is read.
+fn regular<E>(
+    s: &Surface,
+    swept: &Swept,
+    least: f64,
+    tick: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<bool, E> {
     let [u, v] = swept.over;
     let clear = |piece: [f64; 2]| {
         let normal = |end: usize| {
@@ -538,7 +732,7 @@ fn regular(s: &Surface, swept: &Swept) -> bool {
         };
         let hull = |a: Ivl, b: Ivl| Ivl::new(a.lo.min(b.lo), a.hi.max(b.hi));
         normal(0).zip(normal(1)).is_some_and(|(a, b)| {
-            length(Vec3::new(hull(a.x, b.x), hull(a.y, b.y), hull(a.z, b.z))).lo > 0.0
+            length(Vec3::new(hull(a.x, b.x), hull(a.y, b.y), hull(a.z, b.z))).lo > least
         })
     };
     let range = match swept.axis {
@@ -548,19 +742,20 @@ fn regular(s: &Surface, swept: &Swept) -> bool {
     let mut open = vec![range];
     let mut asked = 0;
     while let Some([a, b]) = open.pop() {
+        tick()?;
         asked += 1;
         if asked > 2 * PIECES {
-            return false;
+            return Ok(false);
         }
         if !clear([a, b]) {
             let m = 0.5 * (a + b);
             if !(a < m && m < b) {
-                return false;
+                return Ok(false);
             }
             open.extend([[a, m], [m, b]]);
         }
     }
-    true
+    Ok(true)
 }
 
 #[cfg(test)]

@@ -821,6 +821,7 @@ mod sphere_rim_beside_seam;
 mod sphere_rim_seam;
 mod spindle_band_rim;
 mod spindle_round;
+mod spline_bend_reach;
 mod spline_edge_speed;
 mod spline_groove_chamfer;
 mod spline_nose;

@@ -5799,8 +5799,8 @@ fn law_held(law: &Law, end: f64, limit: f64, floor: f64) -> f64 {
 struct Proved {
     on: [Support; 2],
     boxes: [[[f64; 2]; 2]; 2],
-    /// Per support, the domain a net proved flat is run over in place of its share's
-    /// ([`crate::square_run::flat_past`]).
+    /// Per support, the domain a net proved flat or swept is run over in place of its share's
+    /// ([`crate::square_run::carried_past`]).
     flat: [Option<[[f64; 2]; 2]>; 2],
 }
 
@@ -8788,20 +8788,20 @@ fn run<R: Reach>(
     // right over the box the longer one may use. Offsets asked as such, sizes held at every station and balls are right
     // wherever they run
     let mut proved = None;
-    // a flat net is carried on as far as the trace is asked on, as the plane it lies in is: the
-    // share of its domain falls short of that on a wall narrow beside how far the next one widens
-    // (issue 4649)
+    // a flat net is carried on as far as the trace is asked on, as the plane it lies in is, and one
+    // swept along the edge as the cylinder: the share of its domain falls short of that on a wall
+    // narrow beside how far the next one widens (issue 4649)
     let asked_on = [(0, ta), (1, tb)].map(|(i, t)| {
         let at = |t: f64| seed_blend.spine().jet::<0>(t, Approach::Above).point;
         (on.get(i).copied().flatten()).map_or(0.0, |o| (at(o) - at(t)).length())
     });
     let asked_on = asked_on[0].max(asked_on[1]);
-    let mut flats: [Option<crate::square_run::FlatPast>; 2] = [None; 2];
+    let mut flats: [Option<crate::square_run::CarriedPast>; 2] = [None; 2];
     if asked_on > 0.0 && !reading.faces.iter().any(|f| past.contains(f)) {
         let sizes = (at.offsets[0].max(at.offsets[1]), fmath::sin(theta), tol);
         for (slot, s) in flats.iter_mut().zip(seed_blend.whole_supports()) {
             let by = RUN_ROOM * asked_on + d_hi;
-            *slot = crate::square_run::flat_past(s.surface(), by, sizes, budget, stop).map_err(
+            *slot = crate::square_run::carried_past(s.surface(), by, sizes, budget, stop).map_err(
                 |x| match x {
                     crate::square_run::Halted::Exhausted(x) => TraceError::Exhausted(x),
                     crate::square_run::Halted::Stopped => TraceError::Stopped,
@@ -8839,13 +8839,15 @@ fn run<R: Reach>(
                 boxes,
                 flat: [None; 2],
             });
-            // or where both are planes, or nets proved ones as far as the run is asked on: one
-            // wedge at whatever angle they meet
-            let plane = |(s, x): (&Support, &Option<crate::square_run::FlatPast>)| {
-                x.is_some() || matches!(s.surface(), Surface::Plane(_))
-            };
+            // or where both are planes, or keep their sections along the edge, or are nets proved
+            // to as far as the run is asked on: one wedge at whatever angle they meet
+            let sizes = (r0.max(r1), fmath::sin(theta), tol);
             if flats.iter().any(Option::is_some)
-                && seed_blend.whole_supports().iter().zip(&flats).all(plane)
+                && crate::square_run::one_wedge(
+                    seed_blend.whole_supports().each_ref().map(Support::surface),
+                    flats,
+                    sizes,
+                )
                 && held.is_some_and(|d| crate::square_run::offsets_hold(at.offsets, d, theta, tol))
             {
                 let [b0, b1] = seed_blend.trace_domains(crate::runout::REACH);

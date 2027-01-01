@@ -1,0 +1,276 @@
+// Written for solidcorex. Apache-2.0.
+//! A blend across a bend where a side widens (row `PF13931`, issue 4649): its contact line on the
+//! straight part runs past the side that widens, farther the wider and the bigger the blend. On a
+//! spline wall the trace stopped at a share of the wall's own domain, short of the place where the
+//! side's wall takes the blend over, and the blend was built on the unfinished line: a solid with
+//! too much left and crossing outlines. Each wall may be a plane, a cylinder or its spline copy.
+//! The volumes on flat walls are worked out without the kernel.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::{Class, Scope};
+use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
+use scx_num::budget::Stop;
+use scx_num::fmath::{cos, sin, tan};
+
+use scx_surface::blend::Section;
+
+use crate::plan::as_nurbs;
+use crate::sc::{edges_at, frame, mm, polygon, union, vol, with_cx};
+
+const HEIGHT: f64 = 34.0;
+const KINK: f64 = 20.0;
+const LONG: f64 = 15.0;
+
+/// A bar 34 high from x = 0 to 35, its bottom rising and its side at y = 0 widening from x = 20 on.
+#[derive(Debug, Clone, Copy)]
+struct Bar {
+    wide: f64,
+    rise: f64,
+    widen: f64,
+    /// Turned about a leaning axis and moved off the origin.
+    turned: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum By {
+    Round(f64),
+    Chamfer(f64),
+}
+
+impl Bar {
+    const fn new(wide: f64, rise: f64, widen: f64) -> Self {
+        Self {
+            wide,
+            rise,
+            widen,
+            turned: false,
+        }
+    }
+
+    fn way(&self, [x, y, z]: [f64; 3]) -> [f64; 3] {
+        if !self.turned {
+            return [x, y, z];
+        }
+        let ((s, c), (t, k)) = ((sin(0.7), cos(0.7)), (sin(0.3), cos(0.3)));
+        let (x, y) = (c * x - s * y, s * x + c * y);
+        [x, k * y - t * z, t * y + k * z]
+    }
+
+    fn place(&self, p: [f64; 3]) -> [f64; 3] {
+        let [x, y, z] = self.way(p);
+        let by = if self.turned { 300.0 } else { 0.0 };
+        [x + by, y - 0.5 * by, z + 0.25 * by]
+    }
+
+    fn body(&self) -> Brep {
+        let (up, out) = (tan(self.rise.to_radians()), tan(self.widen.to_radians()));
+        let section = |x: f64| {
+            let s = (x - KINK).max(0.0);
+            let (n, u) = (-s * out, s * up);
+            LoftSection::new(
+                frame(
+                    self.place([x, 0.0, 0.0]),
+                    self.way([1.0, 0.0, 0.0]),
+                    self.way([0.0, 1.0, 0.0]),
+                ),
+                polygon(&[[n, u], [self.wide, u], [self.wide, HEIGHT], [n, HEIGHT]]),
+            )
+        };
+        let piece = |a: f64, b: f64| {
+            let ends = [section(a), section(b)];
+            with_cx(|cx| {
+                loft(&ends, &Loft::new(LoftRules::as_saved()), cx)
+                    .unwrap()
+                    .body
+            })
+        };
+        union(&piece(0.0, KINK), &piece(KINK, KINK + LONG))
+    }
+
+    fn edge(&self) -> [f64; 3] {
+        self.place([KINK, 0.5 * self.wide, 0.0])
+    }
+
+    /// What is left under the blend: over each x the height between the walls and the blend's own
+    /// section, times the bar's width there.
+    fn left(&self, by: By) -> f64 {
+        let (turn, out) = (self.rise.to_radians(), tan(self.widen.to_radians()));
+        let (up, w) = (tan(turn), self.wide);
+        let sharp =
+            w * HEIGHT * KINK + w * HEIGHT * LONG + 0.5 * LONG * LONG * (out * HEIGHT - up * w)
+                - out * up * LONG * LONG * LONG / 3.0;
+        let off = match by {
+            By::Chamfer(d) => {
+                // `k (s + d) - s up` from `s = 0`, where it is `k d`, down to none at `d cos turn`
+                let (k, e) = (tan(0.5 * turn), d * cos(turn));
+                k * d * (0.5 * w * d + 0.5 * w * e + out * e * e / 6.0)
+            }
+            By::Round(r) => {
+                let back = r * tan(0.5 * turn);
+                let over = |s: f64| r - (r * r - (s + back) * (s + back)).sqrt();
+                simpson(&|s| w * over(s), [-back, 0.0])
+                    + simpson(
+                        &|s| (w + s * out) * (over(s) - s * up),
+                        [0.0, back * cos(turn)],
+                    )
+            }
+        };
+        sharp - off
+    }
+}
+
+fn simpson(f: &dyn Fn(f64) -> f64, [a, b]: [f64; 2]) -> f64 {
+    let n = 2000;
+    let h = (b - a) / f64::from(n);
+    let sum: f64 = (1..n)
+        .map(|i| f(a + h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+        .sum();
+    (f(a) + f(b) + sum) * h / 3.0
+}
+
+/// `f` with no spline read as the plane it is.
+fn within<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn blended(b: &Brep, at: [f64; 3], size: Size, proofs: Proofs) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: edges_at(b, &[at]),
+        section: match size {
+            Size::Chamfer(_) => Section::Chord,
+            _ => Section::Circle,
+        },
+        size,
+    };
+    within(proofs, |cx| blend(b, &[ask], cx).map(|d| d.done.body))
+}
+
+fn size(by: By) -> Size {
+    match by {
+        By::Round(r) => Size::Radius(mm(r)),
+        By::Chamfer(d) => Size::Chamfer(Chamfer::Equal(mm(d))),
+    }
+}
+
+/// `b` is a clean solid of `faces` faces, and its volume.
+fn clean(case: &str, b: &Brep, faces: usize, proofs: Proofs) -> f64 {
+    let report = within(proofs, |cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert!(
+        report.is_clean() && report.class == Class::Solid,
+        "{case}: {report:?}"
+    );
+    assert_eq!(b.faces().len(), faces, "{case}");
+    vol(b)
+}
+
+fn nets(b: &Brep, faces: &[FaceId]) -> Brep {
+    faces.iter().fold(b.clone(), |b, f| as_nurbs(&b, *f))
+}
+
+/// The copies of `b` asked: every wall a spline, and each of the two at the edge `at` alone.
+fn copies(b: &Brep, at: [f64; 3]) -> Vec<(String, Brep)> {
+    let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    let edge = edges_at(b, &[at])[0];
+    let beside = b.edge(edge).unwrap().uses().map(|u| u.face().id());
+    let mut out = vec![("as made".into(), b.clone()), ("all".into(), nets(b, &all))];
+    out.extend(beside.map(|f| (format!("{f:?} alone"), nets(b, &[f]))));
+    out
+}
+
+fn holds(bar: Bar, by: By, proofs: Proofs) {
+    let want = bar.left(by);
+    for (copy, b) in copies(&bar.body(), bar.edge()) {
+        let case = format!("{bar:?} {by:?} {proofs:?}, {copy}");
+        let got =
+            blended(&b, bar.edge(), size(by), proofs).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let v = clean(&case, &got, 9, proofs);
+        assert!((v - want).abs() < 1e-6, "{case}: {v}, {want}");
+    }
+}
+
+/// The issue's bars, each size past the place where half the wall's width ran out.
+#[test]
+fn a_chamfer_across_a_bend_is_right_where_a_side_widens() {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        holds(Bar::new(20.0, 45.0, 45.0), By::Chamfer(14.9), proofs);
+        holds(Bar::new(20.0, 30.0, 45.0), By::Chamfer(13.0), proofs);
+    }
+    for (rise, d) in [(45.0, 14.1), (45.0, 14.2), (45.0, 16.0), (20.0, 13.9)] {
+        holds(Bar::new(20.0, rise, 45.0), By::Chamfer(d), Proofs::Sample);
+    }
+}
+
+/// On a bar narrow beside how far the side widens, where all of the wall's width ran out too, for
+/// a round as well.
+#[test]
+fn a_blend_across_a_bend_of_a_narrow_bar_is_right_where_a_side_widens() {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        holds(Bar::new(5.0, 45.0, 45.0), By::Chamfer(14.0), proofs);
+        holds(Bar::new(5.0, 45.0, 45.0), By::Round(14.0), proofs);
+    }
+    holds(Bar::new(2.0, 45.0, 45.0), By::Chamfer(14.0), Proofs::Sample);
+    holds(Bar::new(5.0, 30.0, 15.0), By::Chamfer(14.0), Proofs::Sample);
+}
+
+/// Turned and moved off, where no spline's points lie in one plane to the last bit.
+#[test]
+fn a_blend_across_a_bend_of_a_turned_bar_is_right_where_a_side_widens() {
+    for (wide, by) in [
+        (20.0, By::Chamfer(14.9)),
+        (5.0, By::Chamfer(9.0)),
+        (5.0, By::Round(14.0)),
+    ] {
+        let bar = Bar {
+            turned: true,
+            ..Bar::new(wide, 45.0, 45.0)
+        };
+        holds(bar, by, Proofs::Sample);
+    }
+}
+
+/// Two distances, each along either wall, and a distance with an angle: as on the planes.
+#[test]
+fn an_uneven_chamfer_across_a_bend_is_the_same_on_splines() {
+    let bar = Bar::new(5.0, 45.0, 45.0);
+    let b = bar.body();
+    let edge = edges_at(&b, &[bar.edge()])[0];
+    let beside: Vec<FaceId> = (b.edge(edge).unwrap().uses().map(|u| u.face().id())).collect();
+    for along in beside {
+        for chamfer in [
+            Chamfer::Distances {
+                first: mm(9.0),
+                second: mm(12.0),
+                along,
+            },
+            Chamfer::DistanceAngle {
+                distance: mm(9.0),
+                angle: 0.3,
+                along,
+            },
+        ] {
+            let mut want = None;
+            for (copy, b) in copies(&b, bar.edge()) {
+                let case = format!("{chamfer:?}, {copy}");
+                let got = blended(&b, bar.edge(), Size::Chamfer(chamfer), Proofs::Sample)
+                    .unwrap_or_else(|e| panic!("{case}: {e}"));
+                let v = clean(&case, &got, 9, Proofs::Sample);
+                let want = *want.get_or_insert(v);
+                assert!((v - want).abs() < 1e-6, "{case}: {v}, {want}");
+            }
+        }
+    }
+}
