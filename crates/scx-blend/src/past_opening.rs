@@ -376,7 +376,7 @@ struct PastOpening {
     lids: Vec<Support>,
     /// Lids that meet each other at inside corners, a slot's walls and floor the opening comes out
     /// through: the part there is what lies behind any one of them, not behind all.
-    either: Vec<Vec<Support>>,
+    either: Vec<Support>,
     /// A point on the edge's line just past its end, inside the opening.
     beyond: Point3,
     /// The part's tolerance for finding the edges again.
@@ -2083,7 +2083,9 @@ fn plan_over_at(
 
 /// The `lids` on `faces` parted: those the part lies behind all of, and the runs of them that meet each
 /// other at inside corners only (a slot's two walls and its floor), behind any one of which it lies.
-/// A lid that meets one at an outside corner, or smoothly, stays among the first.
+/// A lid that meets one at an outside corner, or smoothly, stays among the first. So do all where there is
+/// more than one run, two slots side by side: what stands between them was gone in the opening, and a fill
+/// behind each lid of the one for each lid of the other would leave its edge there, which nobody picked.
 ///
 /// # Errors
 ///
@@ -2095,7 +2097,7 @@ fn inside_corners(
     reach: f64,
     m: &mut Meter,
     cx: &mut Cx<'_>,
-) -> Result<(Vec<Support>, Vec<Vec<Support>>), InsertError> {
+) -> Result<(Vec<Support>, Vec<Support>), InsertError> {
     let n = faces.len();
     if n < 2 {
         return Ok((lids, Vec::new()));
@@ -2143,21 +2145,28 @@ fn inside_corners(
             }
         }
     }
-    let mut all = Vec::new();
-    let mut runs: BTreeMap<usize, Vec<Support>> = BTreeMap::new();
     let mixed: BTreeSet<usize> = run
         .iter()
         .zip(&other)
         .filter_map(|(r, o)| o.then_some(*r))
         .collect();
-    for (r, lid) in run.iter().zip(lids) {
-        if mixed.contains(r) || run.iter().filter(|x| *x == r).count() == 1 {
-            all.push(lid);
+    let mut many: BTreeMap<usize, usize> = BTreeMap::new();
+    for r in run.iter().filter(|r| !mixed.contains(r)) {
+        *many.entry(*r).or_default() += 1;
+    }
+    let mut runs = many.into_iter().filter(|x| x.1 > 1).map(|x| x.0);
+    let (Some(one), None) = (runs.next(), runs.next()) else {
+        return Ok((lids, Vec::new()));
+    };
+    let (mut all, mut either) = (Vec::new(), Vec::new());
+    for (r, lid) in run.into_iter().zip(lids) {
+        if r == one {
+            either.push(lid);
         } else {
-            runs.entry(*r).or_default().push(lid);
+            all.push(lid);
         }
     }
-    Ok((all, runs.into_values().collect()))
+    Ok((all, either))
 }
 
 /// Where the rounds of `radius` along `edges` end on the wall of an opening cut through the
@@ -2284,11 +2293,24 @@ pub(crate) fn parted_picks(
     let Some((size, _, reach)) = one_size(asks, opts) else {
         return Ok(None);
     };
-    // each end of a picked edge that lies on one cylinder besides the edge's two faces
+    let ends = parted_ends(body, asks);
+    for (i, a) in ends.iter().enumerate() {
+        for b in ends.iter().skip(i + 1) {
+            if a.faces_across(b, body, reach) && a.passes_beside(body, (&size, reach), cx)? {
+                return Ok(Some((a.edge, a.wall)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Each end of an edge `asks` picks that lies on one cylinder besides the edge's two faces; none where
+/// a pick is no edge.
+fn parted_ends(body: &Brep, asks: &[BlendAsk]) -> Vec<Parted> {
     let mut ends: Vec<Parted> = Vec::new();
     for e in asks.iter().flat_map(|a| a.edges.iter().copied()) {
         let Some(edge) = body.edge(e) else {
-            return Ok(None);
+            return Vec::new();
         };
         let [s0, s1] = faces_of(body, e)[..] else {
             continue;
@@ -2321,14 +2343,75 @@ pub(crate) fn parted_picks(
             });
         }
     }
+    ends
+}
+
+/// Whether the blend `out` of picks parted by an opening ([`parted_picks`]) leaves some of the
+/// opening's mouth between them that the whole edge's blend takes away: an edge of `out` with its
+/// middle on the wall's cylinder and in one of the edge's two flat faces, nearer to the edge's line than the
+/// rail there. Where more openings come out into this one, what stands beside it has an edge that
+/// nobody could pick, and the two blends may end on either side of it.
+///
+/// One point of each edge is read: a screen for what is left standing, no proof that nothing is. Beside a
+/// curved face nothing is read.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn mouth_left(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    out: &Brep,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some((size, _, reach)) = one_size(asks, opts) else {
+        return Ok(false);
+    };
+    let flat = |f| matches!(Quadric::of(body, f), Some(Quadric::Plane { .. }));
+    let ends = parted_ends(body, asks);
     for (i, a) in ends.iter().enumerate() {
+        pay((ends.len() - i) as u64, budget, cx)?;
         for b in ends.iter().skip(i + 1) {
-            if a.faces_across(b, body, reach) && a.passes_beside(body, (&size, reach), cx)? {
-                return Ok(Some((a.edge, a.wall)));
+            if !(a.faces_across(b, body, reach) && a.faces.into_iter().all(flat)) {
+                continue;
+            }
+            let away = match character(body, a.edge, reach, budget, cx.stop) {
+                Ok(Character::Sharp(Bend::Convex)) => -1.0,
+                Ok(Character::Sharp(_)) => 1.0,
+                Err(e) if stops(e.kind()) => return Err(InsertError::Plan(e)),
+                Ok(_) | Err(_) => continue,
+            };
+            let Some(rails) = a.rails(body, (&size, reach), away) else {
+                continue;
+            };
+            let (origin, axis, radius) = a.axis;
+            let near = FIND * radius;
+            let gap = (b.at - a.at).dot(a.onward);
+            for e in out.edges() {
+                pay(1, budget, cx)?;
+                let Some(p) = edge_middle(out, e.id()) else {
+                    continue;
+                };
+                let from = p - a.at;
+                let along = from.dot(a.onward);
+                let off_wall = ((p - origin).cross(axis).length() - radius).abs();
+                if !(0.0..=gap).contains(&along) || off_wall > near {
+                    continue;
+                }
+                let short = |(into, back): (Vec3, f64)| {
+                    let deep = from.dot(into);
+                    let off_face = (from - a.onward * along - into * deep).length();
+                    off_face <= near && (-near..back - near).contains(&deep)
+                };
+                if rails.into_iter().any(short) {
+                    return Ok(true);
+                }
             }
         }
     }
-    Ok(None)
+    Ok(false)
 }
 
 /// Whether nothing of the part is seen to stand in the opening of the wall
@@ -2481,31 +2564,38 @@ impl Parted {
 
     /// Whether a rail of the blend, on one of the edge's two flat faces, runs past the wall: farther from its
     /// axis along `off` than its radius. The rails run into the faces the way `away` says, -1 at a convex edge.
-    fn rails_pass(&self, body: &Brep, off: Vec3, (size, reach): (&Size, f64), away: f64) -> bool {
+    fn rails_pass(&self, body: &Brep, off: Vec3, sized: (&Size, f64), away: f64) -> bool {
         let (origin, _, radius) = self.axis;
+        let past = |p: Point3| (p - origin).dot(off).abs() > radius * (1.0 - FIND);
+        self.rails(body, sized, away)
+            .is_some_and(|rails| rails.into_iter().any(|(d, back)| past(self.at + d * back)))
+    }
+
+    /// The way from the edge into each of its two flat faces, square to it, and how far from the edge the
+    /// rail of the blend runs there; `away` as [`Self::rails_pass`] has it.
+    fn rails(
+        &self,
+        body: &Brep,
+        (size, reach): (&Size, f64),
+        away: f64,
+    ) -> Option<[(Vec3, f64); 2]> {
         let [f0, f1] = self.faces;
-        let (Some(n0), Some(n1)) = (
-            crate::cliff::outward_at(body, f0, self.at),
-            crate::cliff::outward_at(body, f1, self.at),
-        ) else {
-            return false;
-        };
+        let (n0, n1) = (
+            crate::cliff::outward_at(body, f0, self.at)?,
+            crate::cliff::outward_at(body, f1, self.at)?,
+        );
         // from the edge into each face, square to the edge
         let into = |n: Vec3, m: Vec3| -> Option<Vec3> {
             Some(Vec3::from((m - n * m.dot(n)).normalized()?) * away)
         };
-        let (Some(d0), Some(d1)) = (into(n0, n1), into(n1, n0)) else {
-            return false;
-        };
+        let (d0, d1) = (into(n0, n1)?, into(n1, n0)?);
         let half = 0.5 * fmath::atan2(d0.cross(d1).length(), d0.dot(d1));
-        // how far from the edge the rails run
         let back = match size {
             Size::Radius(_) => reach / fmath::tan(half),
             Size::ChordWidth(_) => 0.5 * reach / fmath::sin(half),
             _ => reach,
         };
-        let past = |p: Point3| (p - origin).dot(off).abs() > radius * (1.0 - FIND);
-        past(self.at + d0 * back) || past(self.at + d1 * back)
+        Some([(d0, back), (d1, back)])
     }
 }
 
@@ -3591,13 +3681,6 @@ fn columns_as(
 ) -> Result<Columns, InsertError> {
     let mut out = Vec::with_capacity(plans.len());
     for p in plans {
-        // two slots that open into one column leave a piece of the edge between them, on the filled part,
-        // that nobody picked: the blend would end on either side of it, and not run on past the opening
-        let either = match p.either.as_slice() {
-            [] => None,
-            [one] => Some(one),
-            _ => return Ok(Columns::Failed),
-        };
         let Some(col) = column(p, m, cx)? else {
             return Ok(Columns::Failed);
         };
@@ -3629,19 +3712,16 @@ fn columns_as(
             // and behind any one of the lids that meet at inside corners, a fill each: where they
             // lie over each other their union is the part's material there
             // perf: PF14011: one Boolean per such lid, at a slot the opening comes out through
-            let parts = match either {
-                None => vec![fill],
-                Some(lids) => {
-                    let mut each = Vec::with_capacity(lids.len());
-                    for s in lids {
-                        let Some(under) = within(&fill, s, m, cx)? else {
-                            return Ok(Columns::Failed);
-                        };
-                        each.push(under);
-                    }
-                    each
-                }
-            };
+            let mut parts = Vec::with_capacity(p.either.len().max(1));
+            for s in &p.either {
+                let Some(under) = within(&fill, s, m, cx)? else {
+                    return Ok(Columns::Failed);
+                };
+                parts.push(under);
+            }
+            if parts.is_empty() {
+                parts.push(fill);
+            }
             for fill in parts {
                 if apart != Apart::No {
                     // perf: PF6211: one Boolean per fill, on this route only
@@ -3650,7 +3730,7 @@ fn columns_as(
                     };
                     if meet.body.faces().len() > 0 {
                         // one fill where it is both faces' material and no lid parts it
-                        if !(apart == Apart::Round && p.both && either.is_none()) {
+                        if !(apart == Apart::Round && p.both && p.either.is_empty()) {
                             return Ok(Columns::Inapplicable);
                         }
                         stands = Some(meet.body);
@@ -5932,7 +6012,12 @@ pub(crate) mod tests {
                 (MOST_NESTED, false),
             ] {
                 let got = within(levels, cx, |cx| {
-                    crate::blend_step(&body, &[ask.clone()], &BlendOptions::default(), cx)
+                    crate::blend_step(
+                        &body,
+                        core::slice::from_ref(&ask),
+                        &BlendOptions::default(),
+                        cx,
+                    )
                 });
                 match got {
                     Ok(_) => assert!(built, "{levels}"),
@@ -6025,6 +6110,7 @@ pub(crate) mod tests {
                     col: inside.clone(),
                     fills: vec![inside.clone()],
                     tool: inside,
+                    stands: None,
                 }],
                 notches: &[],
                 near: 0.0,

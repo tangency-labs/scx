@@ -709,6 +709,7 @@ impl core::fmt::Debug for Scratch {
             .field("settled", &self.settled.len())
             .field("warned", &self.warned.len())
             .field("once", &self.once)
+            .field("nested", &self.nested)
             .finish()
     }
 }

@@ -10489,10 +10489,24 @@ fn blend_ends_read(
         let spent = cx.scratch.charged().saturating_sub(charged);
         match over_opening(body, asks, opts, at, spent, true, cx)? {
             crate::past_opening::Over::Planned(made) => {
-                return made.map(|m| *m).ok_or(InsertError::PastPartedEdge {
+                let refused = || InsertError::PastPartedEdge {
                     edge: at.0,
                     wall: at.1,
-                });
+                };
+                let mut made = *made.ok_or_else(refused)?;
+                // perf: PF14011: for every parted pair, one point of each of the result's edges
+                let mut left = cx.budget();
+                left.charge(made.done.report.work)?;
+                let before = left.used();
+                let out = &made.done.body;
+                let short = crate::past_opening::mouth_left(body, asks, opts, out, &mut left, cx);
+                let read = left.used().saturating_sub(before);
+                cx.scratch.note_charged(read);
+                if short? {
+                    return Err(refused());
+                }
+                made.done.report.work += read;
+                return Ok(made);
             }
             crate::past_opening::Over::NotPlanned => {}
         }
