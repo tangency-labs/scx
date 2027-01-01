@@ -64,7 +64,8 @@ const SAME: f64 = crate::SAME_SIZE;
 const KNOWN: f64 = 0.02;
 /// Steps to the virtual edge. Planes take one, and the steps converge quadratically.
 const STEPS: usize = 24;
-/// Places read inside an edge, and on each span of a spline at least two.
+/// Places read inside a straight edge; four times as many on any other, and on each span of a spline at
+/// least two.
 const PLACES: usize = 16;
 /// The chord from a strip's edge to where its face ends runs along the face where the face is no
 /// farther from the chord's middle than this part of it. Across a bore it is half.
@@ -420,7 +421,7 @@ impl<'a> Work<'a> {
         };
         let inner = match curve {
             Curve::Line(_) => PLACES,
-            _ => (2 * PLACES).max(steps(curve, interval) / 2),
+            _ => (4 * PLACES).max(steps(curve, interval) / 2),
         };
         let length: f64 = rim
             .points
