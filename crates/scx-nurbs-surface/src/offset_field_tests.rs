@@ -131,6 +131,18 @@ fn a_field_follows_the_surface_after_its_net_changes_upstream() {
             "({u}, {v})"
         );
     }
+    // the surface on the sum's net is the surface still, and the net's size was told before
+    let [still, sum] = field.apply_on_joint_net(&other).unwrap();
+    assert_eq!(sum, again);
+    for (u, v) in grid() {
+        assert!(dist(at(&still, u, v), at(&s, u, v)) < 1e-9, "({u}, {v})");
+    }
+    for surface in [&s, &other] {
+        let [a, b] = field.apply_on_joint_net(surface).unwrap();
+        let dims = [b.points().nrows(), b.points().ncols()];
+        assert_eq!(dims, [a.points().nrows(), a.points().ncols()]);
+        assert_eq!(field.joint_dims(surface), Some(dims));
+    }
     // a changed shape upstream (a point of the surface moved) on another box, [2, 7] by
     // [-1, 3]: the field is added in that box's own normalised parameters
     let mut net = s.points().clone();
@@ -286,8 +298,11 @@ fn moves_of_held_points_rational_surfaces_and_bad_input_are_refused() {
             field.vectors().points(),
         )
     };
+    // the plain parts hold no range; with the field's own given too it is the field again
+    let again = parts(false, [7, 7]).unwrap();
+    assert_eq!(again.range(), None);
     assert_eq!(
-        parts(false, [7, 7]).as_ref(),
+        again.with_range(field.range().unwrap()).as_ref(),
         Ok(&field),
         "its own parts make it again"
     );

@@ -11,8 +11,8 @@
 use core::f64::consts::PI;
 
 use crate::common::{doc, mm, plain, with_cx};
-use scx_brep::op::PlainCx;
-use scx_brep::{Brep, FaceId};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Scope};
 use scx_local::{
     LocalCause, LocalError, LocalRefusal, NetRefusal, NetUnsupported, face_net, field_face,
@@ -20,7 +20,11 @@ use scx_local::{
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::net_edit::NetEditError;
 use scx_nurbs_surface::offset_field::{FieldError, Lock, Locks, OffsetField};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
@@ -29,7 +33,7 @@ fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-12).unwrap(),
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -207,15 +211,307 @@ fn a_field_on_a_face_whose_net_changed_upstream_is_added_on_its_box() {
     for (v, w) in other.vertices().zip(r.vertices()) {
         assert_eq!(v.point(), w.point());
     }
-    // a field made on the finer net that moves a side cannot be carried back onto the coarser
-    // face: the sum is on another net than the face's, whose sides' points the neighbours follow
-    let side =
-        with_cx(|cx| field_of_moves(&other, g, &[((0, 1), by)], Locks::default(), cx).unwrap());
-    let refused = with_cx(|cx| field_face(&b, f, &side, cx).unwrap_err());
+}
+
+/// The panel's upper neighbour: it stands on the panel's top side, `z` 20 to 40, and leans out.
+fn upper_surface() -> NurbsSurface<3> {
+    let cubic = [[0.0, 0.0], [10.0, 10.0], [20.0, -10.0], [30.0, 0.0]];
+    let pts: Vec<[f64; 3]> = cubic
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 20.0], [x, y + 1.0, 30.0], [x, y + 4.0, 40.0]])
+        .collect();
+    panel_surface(20.0)
+        .with_points(Net::new(4, 3, pts).unwrap())
+        .unwrap()
+}
+
+/// The panel on a finer net: a knot more along u, one degree higher along v (5 by 4 points, not 4
+/// by 3), the same surface.
+fn finer(s: &NurbsSurface<3>) -> NurbsSurface<3> {
+    s.insert_knot(ParamAxis::U, 0.4, 1)
+        .unwrap()
+        .elevate(ParamAxis::V, 1)
+        .unwrap()
+}
+
+/// Turned about a slanted axis and carried far from the origin.
+fn far_off() -> Affine {
+    let turn =
+        Affine::rotation(Point3::new(3.0, 4.0, 5.0), Vec3::new(1.0, -2.0, 0.5), 0.7).unwrap();
+    Affine::translation(Vec3::new(20_000.0, -7_000.0, 31_000.0)) * turn
+}
+
+fn carried(b: &Brep, by: &Affine) -> Brep {
+    let mut draft = b.edit();
+    draft.transform(by, &doc()).unwrap();
+    draft.finish(&doc()).unwrap().0
+}
+
+/// The face of `b` whose surface starts at `p`.
+fn face_from(b: &Brep, p: [f64; 3]) -> FaceId {
+    b.faces()
+        .map(scx_brep::Face::id)
+        .find(|&f| near(nurbs_of(b, f).points().row(0).unwrap()[0], p, 1e-6))
+        .unwrap()
+}
+
+/// `r`'s face `f` is `want` at every place of its box, its sides with it, and so are its edges: each
+/// edge's points are the face's own side and its vertices `want`'s corners. Full clean.
+fn is_everywhere(r: &Brep, f: FaceId, want: &NurbsSurface<3>, tol: f64, what: &str) {
+    full(r, Class::Sheet);
+    let now = nurbs_of(r, f);
+    let at = |x: &NurbsSurface<3>, u: f64, v: f64| x.point([u, v], [Approach::Above; 2]).unwrap();
+    let ticks = || (0..=40_u32).map(|k| f64::from(k) / 40.0);
+    for u in ticks() {
+        for v in ticks() {
+            let (p, q) = (at(&now, u, v), at(want, u, v));
+            assert!(near(p, q, tol), "{what} ({u}, {v}): {p:?} {q:?}");
+        }
+    }
+    for u in r.face(f).unwrap().uses() {
+        let e = r.edge(u.record().edge).unwrap();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("{what}: an edge with no curve");
+        };
+        let UseGeom::Pcurve { curve: along, .. } = u.geom() else {
+            panic!("{what}: a use with no curve");
+        };
+        for k in ticks() {
+            let t = interval.min() + k * (interval.max() - interval.min());
+            let on = curve.point(t).to_array();
+            let uv = along.point(t);
+            assert!(near(on, at(want, uv.x, uv.y), tol), "{what}: edge at {t}");
+        }
+        let [a, b] = e.ends().map(|v| r.vertex(v).unwrap().point().to_array());
+        let ends = [interval.min(), interval.max()].map(|t| curve.point(t).to_array());
+        assert!(
+            near(a, ends[0], tol) && near(b, ends[1], tol),
+            "{what}: ends"
+        );
+    }
+}
+
+/// A side moved by an edit made on another net (#4815): the field is the displacement saved for
+/// each place, so the face is `S + D`, its sides with it, where no other face has to follow. The
+/// panel alone, and the same panel with another standing on its top side; as they stand, and
+/// turned and far off. The fields: an inner point of the free side `u = 0`; that side's lower
+/// corner with its neighbours on both free sides. The panel above stays as it was.
+#[test]
+fn a_free_side_moves_by_what_was_saved_for_each_place_on_another_net() {
+    let (low, high) = (panel_surface(20.0), upper_surface());
+    let pair = with_cx(|cx| {
+        scx_stitch::stitch(
+            &[&sheet(low.clone()), &sheet(high)],
+            scx_stitch::Want::Sheets,
+            cx,
+        )
+        .unwrap()
+    });
+    let pair = pair.done.body;
+    assert_eq!((pair.faces().count(), pair.edges().count()), (2, 7));
+    let by = Vec3::new(1.0, 2.0, -3.0);
+    for (place, tol) in [(Affine::IDENTITY, 1e-9), (far_off(), 1e-7)] {
+        let saved = carried(&sheet(finer(&low)), &place);
+        let on = only_face(&saved);
+        let by = place.apply_vec(by).to_array();
+        for picks in [&[(0, 1)][..], &[(0, 0), (0, 1), (1, 0)]] {
+            let moves: Vec<_> = picks.iter().map(|&p| (p, by)).collect();
+            let field =
+                with_cx(|cx| field_of_moves(&saved, on, &moves, Locks::default(), cx).unwrap());
+            let want = nurbs_of(&edited(&saved, on, &moves, Locks::default()), on);
+            for body in [&sheet(low.clone()), &pair] {
+                let body = carried(body, &place);
+                let f = face_from(&body, place.apply(Point3::ORIGIN).to_array());
+                let what = format!("{} faces, {picks:?}", body.faces().count());
+                let r = with_cx(|cx| field_face(&body, f, &field, cx).unwrap()).body;
+                is_everywhere(&r, f, &want, tol, &what);
+                for g in body.faces().map(scx_brep::Face::id).filter(|&g| g != f) {
+                    assert_eq!(nurbs_of(&r, g), nurbs_of(&body, g), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// On another net a side that another face shares may not move, its ends included: a point inside
+/// the shared side, and the free side's point on the shared corner, are refused as before. The same
+/// moves made on the face's own net are taken, the face above following.
+#[test]
+fn a_shared_side_keeps_the_refusal_on_another_net_to_its_ends() {
+    let low = panel_surface(20.0);
+    let pair = with_cx(|cx| {
+        scx_stitch::stitch(
+            &[&sheet(low.clone()), &sheet(upper_surface())],
+            scx_stitch::Want::Sheets,
+            cx,
+        )
+        .unwrap()
+    });
+    let pair = pair.done.body;
+    let f = face_from(&pair, [0.0; 3]);
+    let saved = sheet(finer(&low));
+    let on = only_face(&saved);
+    let by = [0.5, 1.0, 0.5];
+    for (other, own) in [((2, 3), (1, 2)), ((0, 3), (0, 2))] {
+        let field =
+            with_cx(|cx| field_of_moves(&saved, on, &[(other, by)], Locks::default(), cx).unwrap());
+        let refused = with_cx(|cx| field_face(&pair, f, &field, cx).unwrap_err());
+        assert!(
+            matches!(refused, LocalError::Unsupported(LocalCause::Net(NetUnsupported::NetChanged(h))) if h == f),
+            "{other:?}: {refused:?}"
+        );
+        full(
+            &edited(&pair, f, &[(own, by)], Locks::default()),
+            Class::Sheet,
+        );
+    }
+}
+
+/// A field is read in fractions of the face's range (#4815). The panel on a range of its own, `u`
+/// from 2 to 7 and `v` from -1 to 3, with the field of the panel on `[0, 1]`: a field that holds no
+/// range moves the free side by what was saved at the same fraction; one that holds its range is
+/// refused where it moves the side, and named where it moves the inside alone. On the range it was
+/// made on neither is said, whether or not that is `[0, 1]`.
+#[test]
+fn a_field_stretches_with_a_face_whose_range_changed_and_says_so_where_it_can() {
+    let low = panel_surface(20.0);
+    let on = |s: &NurbsSurface<3>, u: [f64; 2], v: [f64; 2]| {
+        let knots = |a: ParamAxis, [lo, hi]: [f64; 2]| {
+            let k = s.knot_vector(a);
+            let to = k.knots().iter().map(|t| lo + t * (hi - lo)).collect();
+            KnotVector::new(k.degree(), to).unwrap()
+        };
+        let (ku, kv) = (knots(ParamAxis::U, u), knots(ParamAxis::V, v));
+        NurbsSurface::new(ku, kv, s.points().clone(), None).unwrap()
+    };
+    let (u, v) = ([2.0, 7.0], [-1.0, 3.0]);
+    let (unit, wide) = (sheet(low.clone()), sheet(on(&low, u, v)));
+    let by = [1.0, 2.0, -3.0];
+    let bare = |f: &OffsetField| {
+        let k = [ParamAxis::U, ParamAxis::V].map(|a| f.knots(a).to_vec());
+        let net = f.vectors();
+        let count = [net.nrows(), net.ncols()];
+        OffsetField::new(f.degrees(), k, count, net.points()).unwrap()
+    };
+    let face = only_face(&wide);
+    for at in [(0, 1), (1, 1)] {
+        for s in [finer(&low), low.clone()] {
+            let saved = sheet(s.clone());
+            let g = only_face(&saved);
+            let field =
+                with_cx(|cx| field_of_moves(&saved, g, &[(at, by)], Locks::default(), cx).unwrap());
+            assert_eq!(field.range(), Some([[0.0, 1.0]; 2]));
+            let want = nurbs_of(&edited(&saved, g, &[(at, by)], Locks::default()), g);
+            let is_want = |r: &Brep, f: FaceId, [u0, u1]: [f64; 2], [v0, v1]: [f64; 2]| {
+                full(r, Class::Sheet);
+                let now = nurbs_of(r, f);
+                for (a, b) in (0..=10_u32).flat_map(|a| (0..=10_u32).map(move |b| (a, b))) {
+                    let (a, b) = (f64::from(a) / 10.0, f64::from(b) / 10.0);
+                    let uv = [u0 + a * (u1 - u0), v0 + b * (v1 - v0)];
+                    let p = now.point(uv, [Approach::Above; 2]).unwrap();
+                    let q = want.point([a, b], [Approach::Above; 2]).unwrap();
+                    assert!(near(p, q, 1e-9), "{at:?} ({a}, {b}): {p:?} {q:?}");
+                }
+            };
+            let said = |r: &[Warning]| {
+                let kind = WarningKind::EditStretched;
+                r.iter().filter(|w| w.kind == kind).count()
+            };
+            // The range it was made on: taken, and nothing said.
+            let same = with_cx(|cx| field_face(&unit, only_face(&unit), &field, cx).unwrap());
+            is_want(&same.body, only_face(&unit), [0.0, 1.0], [0.0, 1.0]);
+            assert_eq!(said(&same.report.warnings), 0);
+            let named = bare(&field).with_range([u, v]).unwrap();
+            let same = with_cx(|cx| field_face(&wide, face, &named, cx).unwrap());
+            is_want(&same.body, face, u, v);
+            assert_eq!(said(&same.report.warnings), 0);
+            // Another range, and the field holds none: in fractions, and nothing can be said.
+            let none = with_cx(|cx| field_face(&wide, face, &bare(&field), cx).unwrap());
+            is_want(&none.body, face, u, v);
+            assert_eq!(said(&none.report.warnings), 0);
+            // Another range, and the field holds its own.
+            let held = with_cx(|cx| field_face(&wide, face, &field, cx));
+            if at == (0, 1) {
+                assert!(
+                    matches!(
+                        held.unwrap_err(),
+                        LocalError::Refused(LocalRefusal::Net(NetRefusal::RangeChanged { face: f, made_on }))
+                            if f == face && made_on == [[0.0, 1.0]; 2]
+                    ),
+                    "{at:?}"
+                );
+            } else {
+                let held = held.unwrap();
+                is_want(&held.body, face, u, v);
+                assert_eq!(said(&held.report.warnings), 1);
+            }
+        }
+    }
+    let field = bare(&OffsetField::from_moves(&low, &[((1, 1), by)], Locks::default()).unwrap());
+    for bad in [[[1.0, 1.0], v], [u, [3.0, -1.0]], [[0.0, f64::NAN], v]] {
+        assert_eq!(field.clone().with_range(bad), Err(FieldError::Shape));
+    }
+}
+
+/// The net of both is counted and paid for before it is built: over the cap it is refused by its
+/// size, and a budget smaller than it ends the edit. A strip of 2 by 1,025 points and a field of
+/// 1,025 by 2 make 1,025 by 1,025, more than 2^20; one of 1,000 by 2 makes 1,025,000, which the
+/// cap takes.
+#[test]
+fn the_net_of_both_is_paid_for_before_it_is_built() {
+    let ticks = |n: u32| (0..n).map(move |k| f64::from(k) / f64::from(n - 1));
+    let knots = |n: u32| {
+        let k = [vec![0.0], ticks(n).collect(), vec![1.0]].concat();
+        KnotVector::new(1, k).unwrap()
+    };
+    let strip = |n: u32| {
+        let pts: Vec<[f64; 3]> = [0.0, 10.0]
+            .into_iter()
+            .flat_map(|x| ticks(n).map(move |y| [x, 1000.0 * y, 0.0]))
+            .collect();
+        let net = Net::new(2, n as usize, pts).unwrap();
+        NurbsSurface::new(knots(2), knots(n), net, None).unwrap()
+    };
+    let field = |n: u32| {
+        let count = [n as usize, 2];
+        let mut by = vec![[0.0; 3]; 2 * n as usize];
+        by[3] = [0.0, 0.0, 1.0];
+        let k = [knots(n).knots().to_vec(), knots(2).knots().to_vec()];
+        OffsetField::new([1, 1], k, count, &by).unwrap()
+    };
+    let b = sheet(strip(1025));
+    let f = only_face(&b);
+    let refused = with_cx(|cx| field_face(&b, f, &field(1025), cx).unwrap_err());
     assert!(
-        matches!(refused, LocalError::Unsupported(LocalCause::Net(NetUnsupported::NetChanged(h))) if h == f),
+        matches!(
+            refused,
+            LocalError::Refused(LocalRefusal::Net(NetRefusal::Edit(NetEditError::NetSize {
+                rows: 1025,
+                cols: 1025
+            })))
+        ),
         "{refused:?}"
     );
+    assert_eq!(field(1000).joint_dims(&nurbs_of(&b, f)), Some([1000, 1025]));
+    let small = sheet(strip(30));
+    let g = only_face(&small);
+    let run = |grant: u64| {
+        let (d, settings, mut scratch, stop) = (
+            doc(),
+            Settings::new().with_budget(grant),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let made = field_face(&small, g, &field(20), &mut cx);
+        (made, scratch.charged())
+    };
+    let (ended, _) = run(20 * 30 - 1);
+    assert_eq!(ended.unwrap_err().kind(), ErrorKind::Exhausted);
+    let (made, charged) = run(u64::MAX);
+    let net = nurbs_of(&made.unwrap().body, g);
+    assert_eq!((net.points().nrows(), net.points().ncols()), (20, 30));
+    assert!(charged >= 20 * 30, "{charged}");
 }
 
 /// A cylinder of radius 10 and height 20 on the plain frame.

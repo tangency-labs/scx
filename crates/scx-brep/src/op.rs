@@ -1604,6 +1604,10 @@ pub enum WarningKind {
     /// whose walls just meet, the cavity flat (row `PF3289`). With a face open, each open
     /// face is named instead ([`NotHonoured::ShellCavityGone`], [`NotHonoured::ShellWallsMeet`]).
     CavityGone,
+    /// The entity, a face displaced by a saved edit (an Edit Face), has another parameter range now
+    /// than when the edit was made. The edit is read in fractions of the range, so it has stretched
+    /// with the face. Said only where the edit holds the range it was made on.
+    EditStretched,
     /// A cylinder round asked open in a shell went all the way across: the walls beside it are so
     /// thick that they meet each other before either reaches the round, and each ends square
     /// where the round begins. Under that thickness each wall runs on to the round and leaves a
