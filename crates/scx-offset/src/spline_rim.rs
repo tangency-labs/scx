@@ -664,8 +664,8 @@ pub(crate) fn plane(
     (off_plane(curve, interval, &plane) <= same * size).then_some(plane)
 }
 
-/// Whether a ruled wall can stand on a rim `curve`: a line, a NURBS curve whose weights at
-/// the ends of `interval` are one, so that the wall's ends are run at even speed, or an
+/// Whether a ruled wall can stand on a rim `curve`: a line, a NURBS curve of any weights (the
+/// wall's two sides are brought to the same weights at their ends, [`level`]), or an
 /// ellipse or a circle, by its exact form ([`Curve::nurbs_form`]: a plane's tilted section of a
 /// cylinder, row `PF5880`) or a fit on its angle ([`on_own_parameter`]: a net's round rim, row
 /// `PF12208`).
@@ -677,7 +677,7 @@ pub(crate) fn rules(curve: &Curve, interval: Extent1d) -> bool {
     }
 }
 
-/// A side of a ruled wall: `curve` over an interval as a NURBS curve, its end weights 1, and
+/// A side of a ruled wall: `curve` over an interval as a NURBS curve, its first weight 1, and
 /// the map from the curve's parameter to the form's (the same parameter but for an ellipse or a
 /// circle, whose form runs on its angle's quarter-arc parameter), and how far the form is from
 /// the curve where it is a fit ([`on_own_parameter`]).
@@ -706,11 +706,11 @@ fn side(curve: &Curve, interval: Extent1d) -> Option<Side> {
             )
             .ok()?,
         ),
-        Curve::Nurbs(c) => same(even_ends(c.trimmed(interval).ok()?.clamped().ok()?)?),
+        Curve::Nurbs(c) => same(from_one(c.trimmed(interval).ok()?.clamped().ok()?)?),
         Curve::Ellipse(_) | Curve::Circle(_) => {
             let form = curve.nurbs_form(interval).ok()?;
             Some(Side {
-                nurbs: even_ends(Arc::unwrap_or_clone(form.curve))?,
+                nurbs: from_one(Arc::unwrap_or_clone(form.curve))?,
                 map: form.map,
                 bound: None,
             })
@@ -737,17 +737,67 @@ fn on_own_parameter(
     }))
 }
 
-/// `c` with its weights scaled to make its end weights 1; `None` where they differ.
-fn even_ends(c: NurbsCurve<3>) -> Option<NurbsCurve<3>> {
+/// `c` with its weights scaled to make the first of them 1: the same curve at every parameter.
+fn from_one(c: NurbsCurve<3>) -> Option<NurbsCurve<3>> {
     let Some(w) = c.weights() else {
         return Some(c);
     };
-    let (first, last) = (*w.first()?, *w.last()?);
-    if (first - last).abs() > 8.0 * f64::EPSILON * first {
-        return None;
-    }
+    let first = *w.first()?;
     let w = w.iter().map(|x| x / first).collect();
     NurbsCurve::new(c.knot_vector().clone(), c.points().to_vec(), Some(w)).ok()
+}
+
+/// The weight at the end of `c`, whose first is 1 ([`from_one`]).
+fn last_weight(c: &NurbsCurve<3>) -> Option<f64> {
+    c.weights().map_or(Some(1.0), |w| w.last().copied())
+}
+
+/// The two sides of a wall with one weight at their ends, so that the wall runs from one to the
+/// other at even speed along its up edges; `None` where a product has no form.
+///
+/// A rim and its image under an affine map have the same weights, whatever they are, and stay as
+/// they are. A fitted image has none, and beside it a rim whose end weights differ is brought to
+/// its side's: the weights and the weighted points of one side times a linear function, 1 at the
+/// start and the quotient of the two end weights at the end. That moves no point and no
+/// parameter, so the rim's pcurve on the wall stays as it is. It raises the degree by one, and so
+/// is done to the side of the lower degree.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
+fn level(
+    [mut low, mut high]: [Side; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Side; 2]>, OffsetError> {
+    let ends = (last_weight(&low.nurbs), last_weight(&high.nurbs));
+    let (Some(a), Some(b)) = ends else {
+        return Ok(None);
+    };
+    if (a - b).abs() <= 8.0 * f64::EPSILON * a {
+        return Ok(Some([low, high]));
+    }
+    let (side, rate) = if low.nurbs.degree() <= high.nurbs.degree() {
+        (&mut low, b / a)
+    } else {
+        (&mut high, a / b)
+    };
+    let c = &side.nurbs;
+    stop.check().map_err(|_| OffsetError::Stopped)?;
+    // The product puts each of the curve's knots into the linear function, past those there.
+    let n = c.points().len() as u64;
+    budget
+        .charge(n.saturating_mul(n))
+        .map_err(|_| OffsetError::Exhausted)?;
+    let (from, to) = (c.domain().min(), c.domain().max());
+    let product = KnotVector::new(1, vec![from, from, to, to])
+        .and_then(|k| NurbsCurve::new(k, vec![[1.0], [rate]], None))
+        .and_then(|f| c.reweighted(&f));
+    let Ok(product) = product else {
+        return Ok(None);
+    };
+    side.nurbs = product;
+    Ok(Some([low, high]))
 }
 
 /// A ruled wall's edges: the rim's on the low and high layers, and the up edges at the run's
@@ -787,19 +837,18 @@ const READS_A_UNIT: usize = 32;
 /// The surface's `u` is the rim's form's parameter (the rim's own but for an ellipse's or a
 /// circle's, the quarter-arc parameter of its angle, where the rim's pcurve is an
 /// [`AngleLine2`]; and the rim's own again where the other side's image runs on the angle
-/// itself or the form's end weights differ, the conic's side fitted on it `within`,
-/// [`on_own_parameter`]) and its
+/// itself, the conic's side fitted on it `within`, [`on_own_parameter`]) and its
 /// `v` runs over `[0, 1]`: up where `travel` is forward and down where it is reversed, which
-/// keeps the front out. Each row's ends weigh one, so the wall is linear in `v` along its up
-/// edges, and all along where one side is an apex: `(1 - v) rim(u) + v apex`. `None` where a side
-/// has no form.
+/// keeps the front out. The two rows weigh the same at each end ([`level`]), so the wall is linear
+/// in `v` along its up edges, and all along where one side is an apex: `(1 - v) rim(u) + v apex`.
+/// `None` where a side has no form.
 ///
 /// Knots of the two images that are one place are made one ([`SAME_PLACE`]): kept as two, the wall had
 /// spans 1e-14 long, in which the full check read a crease (#2769).
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], from a conic's fit.
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], from a conic's fit and from [`level`].
 pub(crate) fn ruled(
     [low, high]: [Ruled<'_>; 2],
     interval: Extent1d,
@@ -823,7 +872,7 @@ pub(crate) fn ruled(
     };
     let (l, h) = match (low, high, exact(low), exact(high)) {
         (_, _, Some(l), Some(h)) if l.map == h.map => (Some(l), Some(h)),
-        // a conic beside an image that runs on its angle, or whose form has uneven end weights
+        // a conic beside an image that runs on its angle
         (Ruled::Rim(_), Ruled::Rim(_), ..) => (own(low)?, own(high)?),
         (_, Ruled::Apex(p), l, _) => {
             let l = if l.is_some() { l } else { own(low)? };
@@ -846,6 +895,9 @@ pub(crate) fn ruled(
             pay(reads.div_ceil(READS_A_UNIT) as u64, budget, stop)
         })?;
     }
+    let Some([l, h]) = level([l, h], budget, stop)? else {
+        return Ok(None);
+    };
     Ok(ruled_between((low, l), (high, h), interval, travel, edges))
 }
 
@@ -1069,5 +1121,83 @@ mod tests {
         stop.set();
         let stopped = made(&[&own, &own], u64::MAX, &stop);
         assert!(matches!(stopped, Err(OffsetError::Stopped)));
+    }
+
+    /// A spline of `degree` with `n` control points on `[2, 5]`, its weights running evenly from 1
+    /// to `last`, or with none.
+    fn row(degree: usize, n: u32, z: f64, last: Option<f64>) -> Side {
+        let inner = n as usize - degree;
+        let at = |i: usize| 2.0 + 3.0 * i as f64 / inner as f64;
+        let mut knots = vec![2.0; degree];
+        knots.extend((0..=inner).map(at));
+        knots.extend(vec![5.0; degree]);
+        let along = |i: u32| f64::from(i) / f64::from(n - 1);
+        let points = (0..n).map(|i| [9.0 * along(i), (f64::from(i) * 1.3) % 4.0, z]);
+        let weights = last.map(|k| (0..n).map(|i| 1.0 + (k - 1.0) * along(i)).collect());
+        let knots = KnotVector::new(degree, knots).unwrap();
+        Side {
+            nurbs: NurbsCurve::new(knots, points.collect(), weights).unwrap(),
+            map: FormMap::Same,
+            bound: None,
+        }
+    }
+
+    /// Two sides whose end weights differ weigh the same at their ends after [`level`], and each
+    /// runs through the same point at every parameter; two whose end weights are alike, whatever
+    /// they are, are left as they are.
+    #[test]
+    fn leveled_sides_keep_every_point_at_its_parameter() {
+        let clear = Stop::new();
+        let level = |two: [Side; 2]| {
+            let made = level(two, &mut Budget::unlimited(), &clear);
+            made.unwrap().unwrap().map(|s| s.nurbs)
+        };
+        for k in [0.01, 0.25, 1.001, 4.0, 100.0] {
+            // the lower degree on either side, and alike
+            for (p, q) in [(2, 3), (3, 2), (3, 3)] {
+                for (a, b) in [(Some(k), None), (None, Some(k)), (Some(k), Some(3.0))] {
+                    let two = || [row(p, 7, 0.0, a), row(q, 9, 2.0, b)];
+                    let [l, h] = level(two());
+                    let (x, y) = (last_weight(&l).unwrap(), last_weight(&h).unwrap());
+                    assert!((x - y).abs() <= 1e-14 * x, "{k} {p} {q}: {x} {y}");
+                    for (was, is) in two().iter().zip([l, h]) {
+                        assert!(is.degree() <= was.nurbs.degree() + 1);
+                        for i in 0..=60 {
+                            let t = 2.0 + 0.05 * f64::from(i);
+                            let gap = Curve::Nurbs(Arc::new(was.nurbs.clone())).point(t)
+                                - Curve::Nurbs(Arc::new(is.clone())).point(t);
+                            assert!(gap.length() < 1e-12, "{k} {p} {q} at {t}: {gap:?}");
+                        }
+                    }
+                }
+            }
+            let alike = || [row(2, 7, 0.0, Some(k)), row(2, 7, 2.0, Some(k))];
+            let [l, h] = level(alike());
+            let [a, b] = alike();
+            assert!(l == a.nurbs && h == b.nurbs, "{k}");
+        }
+    }
+
+    /// The product is paid before it is made, by the square of its side's points, and a stop comes
+    /// before both; sides with like ends ask for neither.
+    #[test]
+    fn leveling_is_paid_and_stopped_before_it_runs() {
+        let clear = Stop::new();
+        for n in [5_u32, 20] {
+            let two = || [row(2, n, 0.0, Some(2.0)), row(3, 2 * n, 2.0, None)];
+            let price = u64::from(n * n);
+            let mut exact = Budget::new(price);
+            assert!(level(two(), &mut exact, &clear).unwrap().is_some());
+            assert_eq!(exact.used(), price);
+            let short = level(two(), &mut Budget::new(price - 1), &clear);
+            assert!(matches!(short, Err(OffsetError::Exhausted)));
+            let stop = Stop::new();
+            stop.set();
+            let mut budget = Budget::new(0);
+            let stopped = level(two(), &mut budget, &stop);
+            assert!(matches!(stopped, Err(OffsetError::Stopped)));
+            let alike = [row(2, n, 0.0, Some(2.0)), row(2, n, 2.0, Some(2.0))];
+            assert!(level(alike, &mut budget, &stop).unwrap().is_some());
+        }
     }
 }

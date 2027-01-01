@@ -183081,3 +183081,19 @@ The rule is #4765's `one_knot_for_one_place`, now in `scx_nurbs` for both. A sid
   more; at a hollow one's ends the edges there, and four planes and the part's boxes at such a corner; two planes at an end whose rail
   crosses a hollow fold. Not measured.
 - Tests: `scx-blend/tests/two_flats_at_inner_corner.rs`.
+
+## PF13442 as built (2027-01-01): a thickened sheet whose rim has unlike weights at its ends (#4157)
+
+**Seen.** A flat sheet with an edge that is a rational spline, weighted 1, 1, 2 for a quarter circle, say: `Unsupported(Sheet(Wall))`. With the weights 1, `sqrt(1/2)`, 1, which draw the same circle, it built. A bent sheet and a crowned spline patch were refused the same way. The pieces `imprint_curves` makes of a longer curve have such weights.
+
+**Cause.** The wall on such a rim is ruled between the rim and its image. `spline_rim::even_ends` took a rational side only if its two end weights were equal, so that the wall runs at even speed along its two upright edges.
+
+**Cure.** That needs no equal weights along a side, only that the two sides weigh the same at each end.
+- A rim and its image under an affine map (on a plane, cylinder or sphere) have the same weights: they are ruled as they stand.
+- Where the two differ (a rational rim beside a fitted image), `spline_rim::level` multiplies the weights and weighted points of the side of lower degree by a linear function. That moves no point and no parameter, so the rim keeps its pcurve; the degree goes up by one.
+- A circle's or ellipse's exact form with unlike end weights is ruled as it stands too, where it was fitted before.
+
+**Pin.** Its ruled wall (`create_edge_edge_blend`, `create_ruled_surface`) has no test of the weights; read in the source, not run on these sheets.
+
+- sampled: none. retries: none. splits: none. slow-downs: none known; the product is charged by the square of its side's points, on sheets that were refused before.
+- Tests: `scx-offset/tests/thicken_unlike_weights.rs`, `thicken_round_patch.rs` (a spline rim), and two of `level` in `spline_rim.rs`.
