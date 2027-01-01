@@ -231,6 +231,9 @@ struct Setback {
 /// A full width, and the weight of the place it was read at.
 type Width = (f64, f64);
 
+/// The widths, and the least and the greatest they can be where a setback isn't known to be constant.
+type Widths = (Vec<Width>, Option<[Vec<Width>; 2]>);
+
 /// A place, and the normal of the section through it.
 type Section = (Place, Vec3);
 
@@ -1245,7 +1248,7 @@ impl<'a> Work<'a, '_> {
         sections: &[Section],
         setback: f64,
         cuts: &mut BTreeMap<FaceId, Cut>,
-    ) -> Result<(Vec<Width>, Option<[Vec<Width>; 2]>), BodyqError> {
+    ) -> Result<Widths, BodyqError> {
         let mut widths = Vec::new();
         let mut others = [Vec::new(), Vec::new()];
         let mut unsure = false;
