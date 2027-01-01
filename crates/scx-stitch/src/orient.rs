@@ -79,7 +79,7 @@ use crate::error::{
     NestingPending, SignPending, SolidFault, StitchDefect, StitchError, StitchRefusal,
     StitchUnsupported, too_large,
 };
-use crate::report::Left;
+use crate::report::{Left, OneSided};
 use crate::runs_on::FaceSet;
 use crate::stitch::Build;
 
@@ -120,6 +120,9 @@ impl Plan {
         self.flipped.iter().all(|f| !f) && self.parent.iter().all(Option::is_none)
     }
 }
+
+/// Faces, each with its connected set and whether it faces apart from the set's least face.
+pub(crate) type InSets = BTreeMap<FaceId, (usize, bool)>;
 
 /// A finish failure on a draft the stitch labelled: a bug.
 fn finish_defect(u: Box<scx_brep::Unfinished>) -> StitchError {
@@ -259,7 +262,7 @@ impl Build<'_> {
         let (operand, edge) = self.name_edge(e);
         let undecided = left.iter().any(|l| match l {
             Left::Undecided { edge: x, with, .. } => *x == e || *with == Entity::Edge(e),
-            Left::Ambiguous { .. } => false,
+            Left::Ambiguous { .. } | Left::OneSided { .. } => false,
         });
         if undecided {
             StitchError::Unsupported(StitchUnsupported::Undecided { operand, edge })
@@ -504,7 +507,8 @@ impl Build<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), StitchError> {
-        let turn = self.facing_apart(budget, stop)?;
+        let (turn, one_sided) = self.facing_apart(budget, stop)?;
+        self.one_sided_sets = one_sided;
         if turn.is_empty() {
             return Ok(());
         }
@@ -525,19 +529,16 @@ impl Build<'_> {
     }
 
     /// The faces [`Build::face_one_way`] turns over, ascending.
-    fn facing_apart(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<FaceId>, StitchError> {
+    /// With [`OneSided::Sew`] a set that takes both sides of a face is not gathered again: its
+    /// faces keep their sides, and it is among the sets given second.
+    fn facing_apart(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<FaceId>, Vec<Vec<FaceId>>), StitchError> {
         let d = &self.draft;
-        let sheet = |sides: [ShellId; 2]| {
-            sides[0] == sides[1]
-                && d.shell(sides[0])
-                    .and_then(|s| d.region(s.record().region))
-                    .is_some_and(|r| !r.record().solid)
-        };
-        let faces: BTreeSet<FaceId> = d
-            .faces()
-            .filter(|f| sheet(f.record().sides))
-            .map(Face::id)
-            .collect();
+        let faces = self.sheet_faces();
+        let mut one_sided = Vec::new();
         // Whether each face faces apart from its set's least face.
         let mut apart: BTreeMap<FaceId, bool> = BTreeMap::new();
         let mut turn = BTreeSet::new();
@@ -550,6 +551,12 @@ impl Build<'_> {
             let whole = matches!(met, Met::OneWay);
             let units = match met {
                 Met::OneWay => vec![unit.clone()],
+                Met::BothSides(_) if self.one_sided == OneSided::Sew => {
+                    let mut set = unit.clone();
+                    set.sort_unstable();
+                    one_sided.push(set);
+                    Vec::new()
+                }
                 // The pin's `orient_body`: a gather of more face uses than faces are left
                 // took both sides of a face; it gathers again from the same use, crossing
                 // only edges whose face uses' normals at the edge's ends and middle lie
@@ -596,7 +603,51 @@ impl Build<'_> {
             sets.push(FaceSet { faces: unit, whole });
         }
         self.run_on(&sets, &mut turn, budget, stop)?;
-        Ok(turn.into_iter().collect())
+        one_sided.sort_unstable();
+        Ok((turn.into_iter().collect(), one_sided))
+    }
+
+    /// The draft's faces with one shell, of no solid, on both sides.
+    fn sheet_faces(&self) -> BTreeSet<FaceId> {
+        let d = &self.draft;
+        let sheet = |sides: [ShellId; 2]| {
+            sides[0] == sides[1]
+                && d.shell(sides[0])
+                    .and_then(|s| d.region(s.record().region))
+                    .is_some_and(|r| !r.record().solid)
+        };
+        d.faces()
+            .filter(|f| sheet(f.record().sides))
+            .map(Face::id)
+            .collect()
+    }
+
+    /// Each sheet face with its connected set (across edges of two fins) and whether it faces
+    /// apart from the set's least face, and the number of sets. The faces of a one-sided set are
+    /// left out.
+    pub(crate) fn faces_in_sets(&self) -> Result<(InSets, usize), StitchError> {
+        let faces = self.sheet_faces();
+        let mut apart: BTreeMap<FaceId, bool> = BTreeMap::new();
+        let mut out = BTreeMap::new();
+        let mut n = 0;
+        for &seed in &faces {
+            if apart.contains_key(&seed) {
+                continue;
+            }
+            let (unit, met) = gather(&self.draft, &faces, seed, None, &mut apart)?;
+            if matches!(met, Met::OneWay) {
+                for f in unit {
+                    out.insert(f, (n, apart.get(&f).copied().ok_or_else(lost)?));
+                }
+                n += 1;
+            }
+        }
+        Ok((out, n))
+    }
+
+    /// Whether a connected set of the sheet faces is one-sided.
+    pub(crate) fn is_one_sided(&self) -> Result<bool, StitchError> {
+        Ok(self.faces_in_sets()?.0.len() < self.sheet_faces().len())
     }
 
     /// The sheet and sheet edge a draft edge stands for (a piece names the edge it was
@@ -768,6 +819,10 @@ fn first_told(
                 if let Entity::Edge(x) = with {
                     untold.insert(*x);
                 }
+            }
+            // told: both of its edges stay open
+            Left::OneSided { with, .. } => {
+                untold.insert(*with);
             }
         }
     }
