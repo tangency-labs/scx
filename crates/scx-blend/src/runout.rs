@@ -4180,17 +4180,29 @@ pub(crate) fn runs_out_onto(
 /// across. A rail on one support then runs on past its own end face, to where the other one takes
 /// the blend over. Where an end face stands up from its support instead, as a boss's wall does, the
 /// rail runs into it and has no open stretch to cross.
-pub(crate) fn ends_on_two(body: &Brep, v: VertexId, e: EdgeId, supports: &[FaceId]) -> bool {
+///
+/// # Errors
+///
+/// [`Halt`] before a step of the two readings of convexity that the budget does not cover, or a set
+/// `stop`: that is no answer about the end.
+pub(crate) fn ends_on_two(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    supports: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
     let Some(vertex) = body.vertex(v) else {
-        return false;
+        return Ok(false);
     };
     let Some(others) = just::<_, 3>(vertex.edges().filter(|x| x.id() != e)) else {
-        return false;
+        return Ok(false);
     };
     let (mut first, mut second, mut between) = (None, None, None);
     for x in others {
         let Some([f, g]) = just(x.fins().map(|f| f.face)) else {
-            return false;
+            return Ok(false);
         };
         let (s, end) = match (supports.contains(&f), supports.contains(&g)) {
             (true, false) => (f, g),
@@ -4199,7 +4211,7 @@ pub(crate) fn ends_on_two(body: &Brep, v: VertexId, e: EdgeId, supports: &[FaceI
                 between = Some([f, g]);
                 continue;
             }
-            (true, true) => return false,
+            (true, true) => return Ok(false),
         };
         let slot = if first.is_none() {
             &mut first
@@ -4209,12 +4221,24 @@ pub(crate) fn ends_on_two(body: &Brep, v: VertexId, e: EdgeId, supports: &[FaceI
         *slot = Some((s, end, x.id()));
     }
     let (Some((s, f, x)), Some((t, g, y)), Some([a, b])) = (first, second, between) else {
-        return false;
+        return Ok(false);
     };
-    s != t
-        && f != g
-        && ((f, g) == (a, b) || (f, g) == (b, a))
-        && [x, y].into_iter().all(|x| proved_convex(body, x, v))
+    if s == t || f == g || ((f, g) != (a, b) && (f, g) != (b, a)) {
+        return Ok(false);
+    }
+    for x in [x, y] {
+        let sine = crate::turned_back::RUN_ON_SIN;
+        match scx_bodyq::convex_at_metered(body, x, v, sine, budget, stop) {
+            Ok(scx_bodyq::Convexity::Convex) => {}
+            Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+                return Err(Halt::Exhausted(Exhausted { limit }));
+            }
+            Err(scx_bodyq::BodyqError::Cancelled) => return Err(Halt::Stopped),
+            // not proved convex
+            Ok(_) | Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// The items of `it` where there are `N` of them and no more: at most one past the `N`th is read, however
@@ -5462,19 +5486,19 @@ mod tests {
         assert!(matches!(stopped, Err(Missed::Stopped)));
     }
 
-    /// A bar 20 wide whose bottom rises and whose side widens from x = 20 on, the edge across it there.
-    fn bent_bar() -> (Brep, EdgeId) {
+    /// A bar `wide` wide whose bottom rises and whose side widens from x = 20 on, the edge across it there.
+    fn bent_bar(wide: f64) -> (Brep, EdgeId) {
         let corners = [
             [0.0, 0.0, 0.0],
-            [0.0, 20.0, 0.0],
-            [0.0, 20.0, 34.0],
+            [0.0, wide, 0.0],
+            [0.0, wide, 34.0],
             [0.0, 0.0, 34.0],
             [20.0, 0.0, 0.0],
-            [20.0, 20.0, 0.0],
+            [20.0, wide, 0.0],
             [20.0, 0.0, 34.0],
             [35.0, -15.0, 15.0],
-            [35.0, 20.0, 15.0],
-            [35.0, 20.0, 34.0],
+            [35.0, wide, 15.0],
+            [35.0, wide, 34.0],
             [35.0, -15.0, 34.0],
         ]
         .map(|[x, y, z]| Point3::new(x, y, z));
@@ -5513,13 +5537,16 @@ mod tests {
     /// three faces are of an edge with a thousand.
     #[test]
     fn a_crowded_end_is_read_no_further_than_it_takes() {
-        let (body, e) = bent_bar();
+        let on_two = |body: &Brep, v: VertexId, e: EdgeId, on: &[FaceId]| {
+            ends_on_two(body, v, e, on, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        let (body, e) = bent_bar(20.0);
         let edge = body.edge(e).unwrap();
         let supports: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         let back = [supports[1], supports[0]];
         for v in [edge.start(), edge.end()] {
             let widens = v.point().y < 10.0;
-            let got = [&supports[..], &back].map(|s| ends_on_two(&body, v.id(), e, s));
+            let got = [&supports[..], &back].map(|s| on_two(&body, v.id(), e, s));
             assert_eq!(got, [widens; 2], "{:?}", v.point());
         }
         for n in [3, 4, 5, 400] {
@@ -5538,7 +5565,7 @@ mod tests {
             for spoke in top.edges().take(8) {
                 let on: Vec<FaceId> = spoke.fins().map(|f| f.face).collect();
                 // four spokes end on two faces that meet, as the bar's do; no other number does
-                assert_eq!(ends_on_two(&body, top.id(), spoke.id(), &on), n == 4, "{n}");
+                assert_eq!(on_two(&body, top.id(), spoke.id(), &on), n == 4, "{n}");
             }
             let mut read = 0;
             let all = just::<_, 3>(top.edges().skip(1).inspect(|_| read += 1));
@@ -5547,6 +5574,82 @@ mod tests {
         let mut read = 0;
         assert!(just::<_, 2>((0..1000).inspect(|_| read += 1)).is_none());
         assert_eq!(read, 3);
+    }
+
+    /// The bar with every wall a spline, and the pcurves of one of the two side edges where `e` ends in `n`
+    /// equal straight spans each: both readings of whether it is convex look through them, paid for as they go.
+    /// A grant one short is spent and a stop is a stop, neither another kind of end.
+    #[test]
+    fn a_side_edge_in_many_spans_is_paid_for_and_stops() {
+        let (body, e) = bent_bar(5.0);
+        let doc = Document::default();
+        let supports: Vec<FaceId> = body.edge(e).unwrap().fins().map(|f| f.face).collect();
+        let v = body.edge(e).unwrap();
+        let v = [v.start(), v.end()]
+            .into_iter()
+            .find(|v| v.point().y < 1.0)
+            .unwrap()
+            .id();
+        let mut draft = body.clone().into_draft();
+        for f in body.faces() {
+            let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+            draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        }
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let beside = body.vertex(v).unwrap().edges().filter(|x| {
+            x.id() != e && x.fins().filter(|f| supports.contains(&f.face)).count() == 1
+        });
+        let sides: Vec<EdgeId> = beside.map(scx_brep::Edge::id).collect();
+        assert_eq!(sides.len(), 2);
+        for side in sides {
+            let mut costs = Vec::new();
+            for n in [4_u32, 64, 1024] {
+                let mut draft = body.clone().into_draft();
+                for f in body.edge(side).unwrap().fins().map(|f| f.face) {
+                    let record = draft.face_mut(f).unwrap();
+                    let uses = record.loops.iter_mut().flat_map(|l| &mut l.uses);
+                    for u in uses.filter(|u| u.edge == side) {
+                        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                            panic!("a curve")
+                        };
+                        let at = |i: u32| {
+                            let s = f64::from(i) / f64::from(n);
+                            interval.min() + s * (interval.max() - interval.min())
+                        };
+                        let knots = [0].into_iter().chain(0..=n).chain([n]).map(at).collect();
+                        let points = (0..=n).map(|i| curve.point(at(i))).map(|p| [p.x, p.y]);
+                        let spans = scx_nurbs::NurbsCurve::<2>::new(
+                            KnotVector::new(1, knots).unwrap(),
+                            points.collect(),
+                            None,
+                        );
+                        let curve = Curve2::Nurbs(Arc::new(spans.unwrap()));
+                        let interval = *interval;
+                        u.geom = UseGeom::Pcurve { curve, interval };
+                    }
+                }
+                let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+                let ask = |budget: &mut Budget, stop: &Stop| {
+                    ends_on_two(&body, v, e, &supports, budget, stop)
+                };
+                let mut all = Budget::unlimited();
+                assert_eq!(ask(&mut all, &Stop::new()), Ok(true));
+                let cost = all.used();
+                assert!(cost > 2 * u64::from(n), "{n}: {cost}");
+                assert_eq!(ask(&mut Budget::new(cost), &Stop::new()), Ok(true));
+                for short in [0, 1, cost / 2, cost - 1] {
+                    let got = ask(&mut Budget::new(short), &Stop::new());
+                    assert!(matches!(got, Err(Halt::Exhausted(_))), "{short}: {got:?}");
+                }
+                let stop = Stop::new();
+                stop.set();
+                let mut none = Budget::unlimited();
+                assert_eq!(ask(&mut none, &stop), Err(Halt::Stopped));
+                assert_eq!(none.used(), 0);
+                costs.push(cost);
+            }
+            assert!(costs[2] > 8 * costs[1], "{costs:?}");
+        }
     }
 
     /// A rail of radius 48 beside a circle of radius 2 (row PF8629), run either way and in either

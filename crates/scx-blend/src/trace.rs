@@ -8887,6 +8887,13 @@ fn run<R: Reach>(
     };
     // how far its walls may carry it on past the share of their domains, asked where it comes to
     // the end of one ([`Carries::past`])
+    let mut on_two = [false; 2];
+    if let Ok(ends) = e.ends(body) {
+        for (end, (slot, v)) in on_two.iter_mut().zip(ends).enumerate() {
+            let x = e.at_end(end);
+            *slot = crate::runout::ends_on_two(body, v, x, &own_faces, budget, stop)?;
+        }
+    }
     let carries = Carries {
         offsets: at.offsets,
         held,
@@ -8895,10 +8902,7 @@ fn run<R: Reach>(
             && !size.from_edge(),
         theta,
         room: d_hi,
-        ends: e.ends(body).map_or([false; 2], |[a, b]| {
-            [(e.at_end(0), a), (e.at_end(1), b)]
-                .map(|(x, v)| crate::runout::ends_on_two(body, v, x, &own_faces))
-        }),
+        ends: on_two,
     };
     let mut proved = None;
     let short = match asked {

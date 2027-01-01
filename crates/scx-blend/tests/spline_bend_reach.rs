@@ -13,13 +13,17 @@
     clippy::indexing_slicing
 )]
 
+use std::sync::Arc;
+
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, FaceId, UseGeom};
 use scx_check::{Class, Scope};
+use scx_curve::Curve2;
 use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
 use scx_num::budget::Stop;
 use scx_num::fmath::{cos, sin, tan};
+use scx_nurbs::{KnotVector, NurbsCurve};
 
 use scx_surface::Surface;
 use scx_surface::blend::{Rho, Section};
@@ -373,5 +377,77 @@ fn a_conic_chamfer_beside_a_curved_wall_is_the_same_on_its_spline_or_refused() {
             Ok(v) => assert!(reaches && (v - want).abs() < 1e-6, "{case}"),
             Err(_) => assert!(!reaches && case.contains("WallEnds"), "{case}"),
         }
+    }
+}
+
+/// `b` with the pcurves of the edge at `at` in `n` equal straight spans each.
+fn in_spans(b: &Brep, at: [f64; 3], n: u32) -> Brep {
+    let edge = edges_at(b, &[at])[0];
+    let mut draft = b.clone().into_draft();
+    for f in b.edge(edge).unwrap().fins().map(|f| f.face) {
+        let record = draft.face_mut(f).unwrap();
+        let uses = record.loops.iter_mut().flat_map(|l| &mut l.uses);
+        for u in uses.filter(|u| u.edge == edge) {
+            let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                panic!("a curve")
+            };
+            let at = |i: u32| {
+                let s = f64::from(i) / f64::from(n);
+                interval.min() + s * (interval.max() - interval.min())
+            };
+            let knots = [0].into_iter().chain(0..=n).chain([n]).map(at).collect();
+            let points = (0..=n).map(|i| curve.point(at(i))).map(|p| [p.x, p.y]);
+            let knots = KnotVector::new(1, knots).unwrap();
+            let spans = NurbsCurve::<2>::new(knots, points.collect(), None).unwrap();
+            let (curve, interval) = (Curve2::Nurbs(Arc::new(spans)), *interval);
+            u.geom = UseGeom::Pcurve { curve, interval };
+        }
+    }
+    let made = draft.finish(&Document::default());
+    made.map_err(|u| u.cause).unwrap().0
+}
+
+/// A side edge at the bend in many spans: what is read of it there is paid for, in the trace, and in the
+/// plan too where the blend is refused for its wall's end. A grant that ends anywhere before that ends the
+/// blend as spent, never as a body or another refusal.
+#[test]
+fn a_blend_beside_a_side_edge_in_many_spans_is_spent_on_any_short_grant() {
+    for (twist, refused) in [(0.0, false), (3.0, true)] {
+        let bar = Bar {
+            twist,
+            ..Bar::new(5.0, 45.0, 45.0)
+        };
+        let all: Vec<FaceId> = bar.body().faces().map(scx_brep::Face::id).collect();
+        let b = nets(&bar.body(), &all);
+        let [few, many] = [4, 1024].map(|n| {
+            let b = in_spans(&b, [10.0, 0.0, 0.0], n);
+            let asked = |limit: u64| {
+                let doc = Document::default();
+                let settings = Settings::new()
+                    .with_proofs(Proofs::Sample)
+                    .with_geometry_promotion_disabled(true)
+                    .with_budget(limit);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let ask = BlendAsk {
+                    edges: edges_at(&b, &[bar.edge()]),
+                    section: Section::Chord,
+                    size: size(By::Chamfer(9.0)),
+                };
+                blend(&b, &[ask], &mut cx).map(|d| d.done.body)
+            };
+            let mut limit = 0;
+            loop {
+                match asked(limit) {
+                    Err(InsertError::Exhausted(_)) => limit += 1499,
+                    Ok(_) if !refused => break limit,
+                    Err(e) if refused && format!("{e:?}").contains("WallEnds") => break limit,
+                    got => panic!("{n} spans, {limit}: {:?}", got.map(|b| vol(&b))),
+                }
+            }
+        });
+        // a reading of the edge takes ten units a span or more, and there are two: where the blend is
+        // refused, the trace's and the plan's
+        assert!(many > few + 2 * 10 * 1024, "{twist}: {few} {many}");
     }
 }
