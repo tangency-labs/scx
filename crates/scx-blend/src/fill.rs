@@ -89,11 +89,13 @@ use crate::corner::curved::{
 };
 use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, Order2Fill, ask_of, room_and_cut, smooth_planar};
-use crate::general_hole::certify::{certify_sheet_bulge, certify_sheet_no_fold};
+use crate::general_hole::certify::{
+    certify_outer_seams, certify_sheet_bulge, certify_sheet_no_fold,
+};
 use crate::general_hole::eval::HoleEvaluator;
 use crate::general_hole::sheet::build_sheet;
 use crate::general_hole::{
-    BulgeCert, BulgeOutcome, GeneralHoleError, GeneralHoleInput, NoFoldCert, SideOrder,
+    BulgeCert, BulgeOutcome, GeneralHoleError, GeneralHoleInput, NoFoldCert, OuterSeamCert,
 };
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::{common_point, graph_fill};
@@ -155,8 +157,11 @@ pub struct GeneralHoleMade {
     /// The same-sign bulge / convexity certificate proved directly on the built rational NURBS
     /// sector nets (`None` on mixed-sign corners or chamfers where only no-fold applies).
     pub bulge: Option<BulgeCert>,
-    /// Whether every side of the hole held a `G1` or `G2` tangent constraint (false whenever any
-    /// side is `G0`, such as a chamfer chord).
+    /// The post-build continuous outer seam certificate (`C0` gap on fitted boundaries and `G1`
+    /// tangency against every `G1`/`G2` neighbour surface within [`scx_make::G1_ANGLE`]).
+    pub outer_seams: OuterSeamCert,
+    /// Whether every side of the hole requested `G1`/`G2` and passed continuous post-build
+    /// tangency certification (false whenever any side is `G0`, such as a chamfer chord).
     pub all_g1: bool,
 }
 
@@ -175,14 +180,14 @@ pub struct GraphMade {
 impl SetbackFill {
     /// Whether the fill is G1 at every side, to the rounds and faces and between its own
     /// faces: the graph fill by construction, the n-sided patch where every side, outer and
-    /// inner, is proved, and the general hole fill where every side holds G1/G2 and the built
-    /// NURBS nets are certified fold-free.
+    /// inner, is proved, and the general hole fill where every side is continuously certified
+    /// tangent within [`scx_make::G1_ANGLE`] and the built NURBS nets are certified fold-free.
     #[must_use]
     pub fn is_g1(&self) -> bool {
         match &self.made {
             FillMade::Graph(_) => true,
             FillMade::Tangent(t) => t.is_g1(),
-            FillMade::GeneralHole(g) => g.all_g1 && g.cert.proved,
+            FillMade::GeneralHole(g) => g.all_g1 && g.outer_seams.all_g1 && g.cert.proved,
         }
     }
 
@@ -1040,7 +1045,6 @@ pub fn general_hole_fill(
     stop: &Stop,
 ) -> Result<SetbackFill, FillError> {
     let input = GeneralHoleInput::from_setback_hole(body, &hole, budget, stop)?;
-    let all_g1 = input.sides.iter().all(|s| s.order != SideOrder::G0);
     let eval = HoleEvaluator::new(&input)?;
     let doc = Document::with_resolution(body.resolution());
     let built = build_sheet(&input, &eval, doc, budget, stop)?;
@@ -1052,6 +1056,8 @@ pub fn general_hole_fill(
         }
         .into());
     }
+    let outer_seams =
+        certify_outer_seams(&input, &built.surfaces, &built.side_c0_exact, budget, stop)?;
     let bulge = if let Some(bulge_axis) = input.bulge_away_from {
         let hollow_limit = input.hollow_limit.mm();
         let bcert = certify_sheet_bulge(&built.surfaces, bulge_axis, hollow_limit, budget, stop)?;
@@ -1089,7 +1095,8 @@ pub fn general_hole_fill(
             rims: built.rims,
             cert,
             bulge,
-            all_g1,
+            outer_seams,
+            all_g1: outer_seams.all_g1,
         }),
         retried: None,
     })
@@ -1142,8 +1149,8 @@ pub fn blend_with_general_hole(
     }
     let made =
         *crate::insert::once_general_hole(body, &plan, asks, &routes, opts, &mut budget, cx)?;
-    crate::room::room(&made.0, &made.1, &made.2, &made.3, &mut budget, cx)?;
-    let work = budget.used();
+    crate::room::room(&made.0, &made.2, &made.3, &mut budget, cx)?;
+    let work = budget.uncounted();
     cx.scratch.note_charged(work);
     let report = scx_brep::op::Report::new(Vec::new(), Vec::new(), Vec::new(), work);
     Ok(crate::Blended::new(

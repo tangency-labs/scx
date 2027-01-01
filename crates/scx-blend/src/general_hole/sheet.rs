@@ -95,6 +95,10 @@ pub struct GeneralHoleSheet {
     pub spokes: Vec<EdgeId>,
     /// The `N` sector surfaces (for direct geometric inspection and testing).
     pub surfaces: Vec<NurbsSurface<3>>,
+    /// For each side `k \in 0..N`, `true` if the built outer boundary iso-curves are an exact
+    /// rational representation of `input.sides[k].curve`, `false` if approximated via quintic
+    /// Hermite interpolation (requiring post-build continuous `C^0` gap verification).
+    pub side_c0_exact: Vec<bool>,
 }
 
 /// Outer tangency constraint kind for a side of the hole.
@@ -145,15 +149,17 @@ pub fn build_sheet(
     let mut left_halves = Vec::with_capacity(n);
     let mut right_halves = Vec::with_capacity(n);
     let mut outer_kind = Vec::with_capacity(n);
+    let mut side_c0_exact = Vec::with_capacity(n);
 
     for (k, side) in input.sides.iter().enumerate() {
         stop.check()?;
         budget.charge(1)?;
-        let (lh, rh) = side_degree5_halves(side, k)?;
+        let (lh, rh, exact_c0) = side_degree5_halves(side, k)?;
         let kind = classify_outer_constraint(side, eval, k, &lh, &rh, budget, stop)?;
         left_halves.push(lh);
         right_halves.push(rh);
         outer_kind.push(kind);
+        side_c0_exact.push(exact_c0);
     }
 
     // 2. Initialize the N 6x6 point nets and weight nets.
@@ -261,15 +267,16 @@ pub fn build_sheet(
     }
 
     // 5. Assemble the topological B-rep sheet.
-    assemble_sheet(surfaces, doc, budget, stop)
+    assemble_sheet(surfaces, side_c0_exact, doc, budget, stop)
 }
 
-/// Converts a single [`HoleSide`] into its exact left (`V_{k-1} \to M_k`) and right
-/// (`M_k \to V_k`) degree-5 rational Bézier halves.
+/// Converts a single [`HoleSide`] into its left (`V_{k-1} \to M_k`) and right (`M_k \to V_k`)
+/// degree-5 rational Bézier halves, together with `exact_c0 == true` iff the conversion is an
+/// exact algebraic representation of `side.curve` (`false` when fitted via quintic Hermite).
 fn side_degree5_halves(
     side: &HoleSide,
     idx: usize,
-) -> Result<([Hom4; 6], [Hom4; 6]), GeneralHoleError> {
+) -> Result<([Hom4; 6], [Hom4; 6], bool), GeneralHoleError> {
     let t0 = side.over.min();
     let t1 = side.over.max();
     let tm = side.over.mid();
@@ -290,6 +297,7 @@ fn side_degree5_halves(
             return Ok((
                 elevate_arc_2_to_5_unit_ends(left),
                 elevate_arc_2_to_5_unit_ends(right),
+                true,
             ));
         }
         Curve::Parabola(_) => {
@@ -322,17 +330,19 @@ fn side_degree5_halves(
             (left, right)
         }
         Curve::Nurbs(nc) => {
-            if let Some(halves) = exact_nurbs_degree5_halves(nc, t0, t1) {
-                return Ok(halves);
+            if let Some((lh, rh)) = exact_nurbs_degree5_halves(nc, t0, t1) {
+                return Ok((lh, rh, true));
             }
-            return Ok(quintic_hermite_halves(&side.curve, t0, tm, t1));
+            let (lh, rh) = quintic_hermite_halves(&side.curve, t0, tm, t1);
+            return Ok((lh, rh, false));
         }
         _ => {
-            return Ok(quintic_hermite_halves(&side.curve, t0, tm, t1));
+            let (lh, rh) = quintic_hermite_halves(&side.curve, t0, tm, t1);
+            return Ok((lh, rh, false));
         }
     };
 
-    Ok((elevate_2_to_5(q_left), elevate_2_to_5(q_right)))
+    Ok((elevate_2_to_5(q_left), elevate_2_to_5(q_right), true))
 }
 
 /// Exact `C^2` quintic Hermite halves over `[t0, tm]` and `[tm, t1]` for general curves
@@ -2718,6 +2728,11 @@ struct ConvexSample {
     side: f64,
     base: [f64; 3],
     grad: Vec<(usize, [f64; 3])>,
+    /// Symmetric 3x3 physical control-point sensitivity Gram matrix
+    /// `[c00, c01, c02, c11, c12, c22] = sum_{(i,j) movable} d_lmn_{ij} d_lmn_{ij}^T`.
+    /// Strictly independent of the `dz` basis ordering and invariant under cyclic permutation
+    /// and mirror reflection of the corner.
+    ctrl_gram: [f64; 6],
     margin: f64,
     scale: f64,
 }
@@ -2785,11 +2800,22 @@ impl QpRows for PointConvexRows {
         if dmax <= 1.0e-11 * sample.scale || !dmax.is_finite() {
             return None;
         }
-        if sample.margin > 0.0
+        // Cap the soft convexity margin by the basis-independent physical control-point
+        // sensitivity `sqrt(w^T ctrl_gram w)` (invariant under every edge permutation and
+        // reflection, and surface-agnostic): frozen/unmovable boundary directions (planes,
+        // developable cylinder/cone rulings, corner points) never pin global `t` down to ~0,
+        // while movable interior and cross-boundary curvatures keep the full positive margin.
+        let [c00, c01, c02, c11, c12, c22] = sample.ctrl_gram;
+        let phys_sq = (w0 * (c00 * w0 + 2.0 * c01 * w1 + 2.0 * c02 * w2)
+            + w1 * (c11 * w1 + 2.0 * c12 * w2)
+            + w2 * c22 * w2)
+            .max(0.0);
+        let row_margin = sample.margin.min(2.6e-3 * sqrt(phys_sq));
+        if row_margin > 0.0
             && let Some(slot_t) = scratch.get_mut(self.t_var)
         {
-            *slot_t = -sample.margin;
-            dmax = dmax.max(sample.margin);
+            *slot_t = -row_margin;
+            dmax = dmax.max(row_margin);
         }
         for v in scratch.iter_mut() {
             *v /= dmax;
@@ -2823,8 +2849,9 @@ impl QpRows for PointConvexRows {
                 mag[2] += t2.abs();
             }
             let eff_margin = t_val * sample.margin;
-            // Fast exact 2x2 minimum-eigenvalue skip: if `lambda_min(side * Q) > eff_margin + bound`,
-            // every direction at this sample is guaranteed strictly satisfied.
+            // Fast exact 2x2 minimum-eigenvalue skip: since `row_margin <= sample.margin`, when
+            // `t_val >= 0` we have `t_val * row_margin <= eff_margin`, so
+            // `lambda_min(side * Q) > eff_margin + bound` guarantees every direction is satisfied.
             let sl = sample.side * lmn[0];
             let sm = sample.side * lmn[1];
             let sn = sample.side * lmn[2];
@@ -2833,7 +2860,11 @@ impl QpRows for PointConvexRows {
             let rad = sqrt(diff * diff + 4.0 * sm * sm);
             let lam_min = 0.5 * (tr - rad) - eff_margin;
             let mag_sum = mag[0] + 2.0 * mag[1] + mag[2] + eff_margin.abs();
-            if lam_min.is_finite() && mag_sum.is_finite() && lam_min > 1.0e-8 * mag_sum {
+            if t_val >= 0.0
+                && lam_min.is_finite()
+                && mag_sum.is_finite()
+                && lam_min > 1.0e-8 * mag_sum
+            {
                 continue;
             }
 
@@ -2846,7 +2877,7 @@ impl QpRows for PointConvexRows {
                 let val = sample.side * (w0 * lmn[0] + w1 * lmn[1] + w2 * lmn[2]) - eff_margin;
                 let size =
                     w0.abs() * mag[0] + w1.abs() * mag[1] + w2.abs() * mag[2] + eff_margin.abs();
-                if val.is_finite() && size.is_finite() && val > 1.0e-9 * size {
+                if t_val >= 0.0 && val.is_finite() && size.is_finite() && val > 1.0e-9 * size {
                     continue;
                 }
                 let Some(b) = self.row(slot, &mut scratch) else {
@@ -3059,6 +3090,7 @@ fn build_convex_sample_from_jets(
     ];
 
     let mut scale = base[0].abs().max(base[1].abs()).max(base[2].abs());
+    let mut ctrl_gram = [0.0_f64; 6];
     touched.clear();
     for i in 0..m {
         let bi = bu.get(i).copied().unwrap_or(0.0);
@@ -3089,6 +3121,12 @@ fn build_convex_sample_from_jets(
                 .max(d_lmn[0].abs())
                 .max(d_lmn[1].abs())
                 .max(d_lmn[2].abs());
+            ctrl_gram[0] += d_lmn[0] * d_lmn[0];
+            ctrl_gram[1] += d_lmn[0] * d_lmn[1];
+            ctrl_gram[2] += d_lmn[0] * d_lmn[2];
+            ctrl_gram[3] += d_lmn[1] * d_lmn[1];
+            ctrl_gram[4] += d_lmn[1] * d_lmn[2];
+            ctrl_gram[5] += d_lmn[2] * d_lmn[2];
             for &(var, coeff) in &z_lin.terms {
                 if let Some(slot) = accum.get_mut(var) {
                     if let Some(flag) = seen.get_mut(var)
@@ -3116,14 +3154,17 @@ fn build_convex_sample_from_jets(
             grad.push((var, g));
         }
     }
-    let dist_u = if is_plane_u { 1.0 - u } else { 1.0 };
-    let dist_v = if is_plane_v { 1.0 - v } else { 1.0 };
-    let margin = 2.6e-3 * scale * dist_u * dist_v;
+    // Uniform base convexity margin; `PointConvexRows::row` caps each directional constraint's
+    // margin by `2.6e-3 * sqrt(w^T ctrl_gram w)` so frozen/unmovable boundary directions never
+    // pin `t` while movable interior and cross-boundary curvatures retain full positive margin.
+    let _ = (is_plane_u, is_plane_v, u, v);
+    let margin = 2.6e-3 * scale;
     Some((
         ConvexSample {
             side: sign,
             base,
             grad,
+            ctrl_gram,
             margin,
             scale: scale.max(1.0e-12),
         },
@@ -3246,6 +3287,7 @@ fn build_point_convex_rows(
 /// Assembles the `N` sector surfaces into a single manifold B-rep sheet.
 fn assemble_sheet(
     surfaces: Vec<NurbsSurface<3>>,
+    side_c0_exact: Vec<bool>,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -3364,6 +3406,7 @@ fn assemble_sheet(
         rims,
         spokes,
         surfaces,
+        side_c0_exact,
     })
 }
 

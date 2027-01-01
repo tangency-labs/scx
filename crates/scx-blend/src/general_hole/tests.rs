@@ -2864,6 +2864,18 @@ fn all_surface_types_quarter_disc_cylinder_and_nurbs_twin() {
             nf.proved,
             "all-NURBS-neighbour qdisc {radii:?} sheet must certify fold-free"
         );
+        let outer_cert = super::certify::certify_outer_seams(
+            &inp,
+            &sheet.surfaces,
+            &sheet.side_c0_exact,
+            &mut b,
+            &stop,
+        )
+        .unwrap();
+        assert!(
+            outer_cert.all_g1 && outer_cert.max_g1_angle <= scx_make::G1_ANGLE,
+            "all-NURBS-neighbour qdisc {radii:?} outer G^1 cert failed: {outer_cert:?}"
+        );
         let bg = super::certify::certify_sheet_bulge(
             &sheet.surfaces,
             inp.bulge_away_from.unwrap(),
@@ -2877,16 +2889,17 @@ fn all_surface_types_quarter_disc_cylinder_and_nurbs_twin() {
             "all-NURBS-neighbour qdisc {radii:?} sheet must certify convex bulge: {bg:?}"
         );
         eprintln!(
-            "[AllSurfaces] qdisc all-NURBS-neighbour {radii:?} (swapped={swapped}, curved_cyl={swapped_cyl}): no_fold_steps={} bulge_steps={}",
-            nf.steps, bg.steps
+            "[AllSurfaces] qdisc all-NURBS-neighbour {radii:?} (swapped={swapped}, curved_cyl={swapped_cyl}): no_fold_steps={} bulge_steps={} max_g1={:.3e} rad",
+            nf.steps, bg.steps, outer_cert.max_g1_angle
         );
     }
 }
 
 /// Complete surface-type coverage (part 2): stitched `Surface::Cone` frustum quarter and
 /// `Surface::Sphere` eighth-sphere corners via `blend_with_general_hole` (`Scope::Full` 0 faults),
-/// plus direct `build_sheet` + `certify_sheet_no_fold` + `< 1e-3 rad` `G^1` tangency verification
-/// on `Surface::Torus` and a genuinely doubly-curved bicubic `Surface::Nurbs` patch.
+/// plus direct `build_sheet` + `certify_sheet_no_fold` + continuous `certify_outer_seams` +
+/// measured `G^1` angles on a non-top curved `Surface::Torus` patch (where the normal genuinely
+/// turns in both azimuth and elevation) and a genuinely doubly-curved bicubic `Surface::Nurbs`.
 #[test]
 fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
     use scx_curve::Circle;
@@ -2934,6 +2947,39 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
             section: Section::Circle,
         },
     ];
+    let mut b_cone_fill = Budget::unlimited();
+    let cone_plan = plan(
+        &qcone,
+        &cone_asks,
+        doc.resolution().approx(),
+        &mut b_cone_fill,
+        &stop,
+    )
+    .unwrap();
+    let cone_corner = cone_plan
+        .corners()
+        .iter()
+        .find(|c| c.blended().len() == 3)
+        .unwrap();
+    let cone_hole = setback_hole(
+        &qcone,
+        &cone_plan,
+        &cone_asks,
+        cone_corner,
+        &setback_opts,
+        &mut b_cone_fill,
+        &stop,
+    )
+    .unwrap();
+    let cone_fill = general_hole_fill(&qcone, cone_hole, &mut b_cone_fill, &stop).unwrap();
+    assert!(
+        cone_fill.is_g1(),
+        "Cone frustum quarter fill must certify G^1"
+    );
+    let cone_g1 = match &cone_fill.made {
+        FillMade::GeneralHole(g) => g.outer_seams.max_g1_angle,
+        _ => unreachable!(),
+    };
     let mut b_cone = Budget::unlimited();
     let cone_bl = PlainCx::metered(&mut b_cone, &doc, &stop, |cx| {
         blend_with_general_hole(&qcone, &cone_asks, &setback_opts, cx)
@@ -2949,7 +2995,10 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
         "Cone frustum quarter (1,2,3) Scope::Full faults: {:?}",
         cone_rep.list
     );
-    eprintln!("[AllSurfaces] Cone frustum quarter (1,2,3): BUILT, Scope::Full faults=0!");
+    eprintln!(
+        "[AllSurfaces] Cone frustum quarter (1,2,3): BUILT, faults=0, certified max_g1={cone_g1:.3e} rad ({:.4} deg)",
+        cone_g1.to_degrees()
+    );
 
     // 2. Eighth-sphere (Surface::Sphere face beside the corner).
     let sph = made::sphere(&Frame::WORLD, mm(25.0), &doc).unwrap().body;
@@ -2976,6 +3025,39 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
             section: Section::Circle,
         },
     ];
+    let mut b_sph_fill = Budget::unlimited();
+    let sph_plan = plan(
+        &qsph,
+        &sph_asks,
+        doc.resolution().approx(),
+        &mut b_sph_fill,
+        &stop,
+    )
+    .unwrap();
+    let sph_corner = sph_plan
+        .corners()
+        .iter()
+        .find(|c| c.blended().len() == 3)
+        .unwrap();
+    let sph_hole = setback_hole(
+        &qsph,
+        &sph_plan,
+        &sph_asks,
+        sph_corner,
+        &setback_opts,
+        &mut b_sph_fill,
+        &stop,
+    )
+    .unwrap();
+    let sph_fill = general_hole_fill(&qsph, sph_hole, &mut b_sph_fill, &stop).unwrap();
+    assert!(
+        sph_fill.is_g1(),
+        "Sphere eighth-sphere fill must certify G^1"
+    );
+    let sph_g1 = match &sph_fill.made {
+        FillMade::GeneralHole(g) => g.outer_seams.max_g1_angle,
+        _ => unreachable!(),
+    };
     let mut b_sph = Budget::unlimited();
     let sph_bl = PlainCx::metered(&mut b_sph, &doc, &stop, |cx| {
         blend_with_general_hole(&qsph, &sph_asks, &setback_opts, cx)
@@ -2991,29 +3073,83 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
         "Sphere eighth-sphere (1,2,3) Scope::Full faults: {:?}",
         sph_rep.list
     );
-    eprintln!("[AllSurfaces] Sphere eighth-sphere (1,2,3): BUILT, Scope::Full faults=0!");
+    eprintln!(
+        "[AllSurfaces] Sphere eighth-sphere (1,2,3): BUILT, faults=0, certified max_g1={sph_g1:.3e} rad ({:.4} deg)",
+        sph_g1.to_degrees()
+    );
 
-    // 3. Direct G^1 sheet build + no-fold certification + normal-angle check on Surface::Torus.
+    // 3. Direct G^1 sheet build + no-fold + continuous outer-seam certification on a genuine
+    //    NON-TOP curved patch on Surface::Torus (major R=10, minor r=4, phi in [0, pi/6],
+    //    tube angle theta in [pi/6, pi/3] — NOT the flat top circle z=4!). Along all 4 sides
+    //    the torus normal turns by ~26-30 degrees in azimuth and elevation.
+    let big_r = 10.0_f64;
+    let small_r = 4.0_f64;
     let torus_surf =
-        Surface::Torus(Torus::new(Frame::WORLD, mm(10.0), mm(4.0), Sense::Forward).unwrap());
-    // Top parallel circle of the torus: radius 10 at z = 4; take arc phi in [0, pi/4].
-    let top_circ = Circle::new(
-        Frame::new(pt(0.0, 0.0, 4.0), Vec3::Z, Vec3::X).unwrap(),
-        mm(10.0),
+        Surface::Torus(Torus::new(Frame::WORLD, mm(big_r), mm(small_r), Sense::Forward).unwrap());
+    let phi1 = core::f64::consts::FRAC_PI_6;
+    let th0 = core::f64::consts::FRAC_PI_6;
+    let th1 = core::f64::consts::FRAC_PI_3;
+    let (s_th0, c_th0) = fmath::sin_cos(th0);
+    let (s_th1, c_th1) = fmath::sin_cos(th1);
+    let (s_phi1, c_phi1) = fmath::sin_cos(phi1);
+
+    // Side 0: lower non-top parallel circle theta = pi/6, phi: 0 -> pi/6.
+    let par_lo = Circle::new(
+        Frame::new(pt(0.0, 0.0, small_r * s_th0), Vec3::Z, Vec3::X).unwrap(),
+        mm(big_r + small_r * c_th0),
         Sense::Forward,
     )
     .unwrap();
-    let phi1 = core::f64::consts::FRAC_PI_4;
-    let t_a = top_circ.point(0.0);
-    let t_b = top_circ.point(phi1);
-    let t_c = pt(t_b.x * 0.65, t_b.y * 0.65, 4.0);
-    let t_d = pt(t_a.x * 0.65, t_a.y * 0.65, 4.0);
-    let top_plane = Surface::Plane(Plane::new(
-        Frame::new(pt(0.0, 0.0, 4.0), Vec3::Z, Vec3::X).unwrap(),
-    ));
+    // Side 1: meridian circle at phi = pi/6, theta: pi/6 -> pi/3.
+    let rad_phi1 = Vec3::new(c_phi1, s_phi1, 0.0);
+    let tan_phi1 = Vec3::new(-s_phi1, c_phi1, 0.0);
+    let mer_hi = Circle::new(
+        Frame::new(pt(big_r * c_phi1, big_r * s_phi1, 0.0), -tan_phi1, rad_phi1).unwrap(),
+        mm(small_r),
+        Sense::Forward,
+    )
+    .unwrap();
+    // Side 2: upper non-top parallel circle theta = pi/3, phi: pi/6 -> 0 (Sense::Reversed so
+    // parameter runs forward from phi = pi/6 to phi = 0).
+    let par_hi = Circle::new(
+        Frame::new(pt(0.0, 0.0, small_r * s_th1), -Vec3::Z, rad_phi1).unwrap(),
+        mm(big_r + small_r * c_th1),
+        Sense::Forward,
+    )
+    .unwrap();
+    // Side 3: meridian circle at phi = 0, theta: pi/3 -> pi/6.
+    let mer_lo = Circle::new(
+        Frame::new(pt(big_r, 0.0, 0.0), Vec3::Y, Vec3::X).unwrap(),
+        mm(small_r),
+        Sense::Forward,
+    )
+    .unwrap();
+
+    // Verify endpoints close cleanly and torus normal turns significantly (> 20 deg) along side 0.
+    let mut b_tor = Budget::unlimited();
+    let inv_s0 = torus_surf
+        .invert(par_lo.point(0.0), None, None, &mut b_tor, &stop)
+        .unwrap();
+    let inv_e0 = torus_surf
+        .invert(par_lo.point(phi1), None, None, &mut b_tor, &stop)
+        .unwrap();
+    let n_s0 = torus_surf
+        .normal(inv_s0.foot().at, [Approach::Above; 2])
+        .unwrap()
+        .as_vec();
+    let n_e0 = torus_surf
+        .normal(inv_e0.foot().at, [Approach::Above; 2])
+        .unwrap()
+        .as_vec();
+    let tor_turn_deg = fmath::acos(n_s0.dot(n_e0).clamp(-1.0, 1.0)).to_degrees();
+    assert!(
+        tor_turn_deg > 20.0,
+        "non-top torus side 0 normal must turn genuinely (> 20 deg), got {tor_turn_deg:.2} deg"
+    );
+
     let torus_sides = vec![
         HoleSide {
-            curve: Curve::Circle(top_circ),
+            curve: Curve::Circle(par_lo),
             over: Extent1d::new(0.0, phi1).unwrap(),
             neighbour: torus_surf.clone(),
             outward_flip: false,
@@ -3022,36 +3158,42 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
             proved_normal: None,
         },
         HoleSide {
-            curve: Curve::Line(Line::new(t_b, *(t_c - t_b).normalized().unwrap()).unwrap()),
-            over: Extent1d::new(0.0, (t_c - t_b).length()).unwrap(),
-            neighbour: top_plane.clone(),
+            curve: Curve::Circle(mer_hi),
+            over: Extent1d::new(th0, th1).unwrap(),
+            neighbour: torus_surf.clone(),
             outward_flip: false,
             order: SideOrder::G1,
             face: None,
             proved_normal: None,
         },
         HoleSide {
-            curve: Curve::Line(Line::new(t_c, *(t_d - t_c).normalized().unwrap()).unwrap()),
-            over: Extent1d::new(0.0, (t_d - t_c).length()).unwrap(),
-            neighbour: top_plane.clone(),
+            curve: Curve::Circle(par_hi),
+            over: Extent1d::new(0.0, phi1).unwrap(),
+            neighbour: torus_surf.clone(),
             outward_flip: false,
             order: SideOrder::G1,
             face: None,
             proved_normal: None,
         },
         HoleSide {
-            curve: Curve::Line(Line::new(t_d, *(t_a - t_d).normalized().unwrap()).unwrap()),
-            over: Extent1d::new(0.0, (t_a - t_d).length()).unwrap(),
-            neighbour: top_plane,
+            curve: Curve::Circle(mer_lo),
+            over: Extent1d::new(core::f64::consts::TAU - th1, core::f64::consts::TAU - th0)
+                .unwrap(),
+            neighbour: torus_surf.clone(),
             outward_flip: false,
             order: SideOrder::G1,
             face: None,
             proved_normal: None,
         },
     ];
+    let (s_phim, c_phim) = fmath::sin_cos(0.5 * phi1);
+    let (s_thm, c_thm) = fmath::sin_cos(0.5 * (th0 + th1));
+    let torus_axis = Vec3::new(c_phim * c_thm, s_phim * c_thm, s_thm)
+        .normalized()
+        .unwrap();
     let torus_input = GeneralHoleInput {
         sides: torus_sides,
-        axis: Vec3::Z.normalized().unwrap(),
+        axis: torus_axis,
         tolerance: doc.resolution().approx(),
         hollow_limit: Length::from_mm(BULGE_HOLLOW_LIMIT),
         bulge_away_from: None,
@@ -3059,40 +3201,56 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
         radii: Vec::new(),
     };
     let torus_eval = HoleEvaluator::new(&torus_input).unwrap();
-    let mut b_tor = Budget::unlimited();
     let torus_sheet = build_sheet(&torus_input, &torus_eval, doc, &mut b_tor, &stop).unwrap();
     let torus_cert =
         certify_sheet_no_fold(&torus_sheet.surfaces, torus_input.axis, &mut b_tor, &stop).unwrap();
     assert!(torus_cert.proved, "Torus G^1 sheet must certify fold-free");
-    // Measure max G^1 angle along both halves of the torus outer side (side 0).
+    let torus_outer = super::certify::certify_outer_seams(
+        &torus_input,
+        &torus_sheet.surfaces,
+        &torus_sheet.side_c0_exact,
+        &mut b_tor,
+        &stop,
+    )
+    .unwrap();
+    assert!(
+        torus_outer.all_g1 && torus_outer.max_g1_angle <= scx_make::G1_ANGLE,
+        "Non-top Torus continuous outer G^1 cert failed: {torus_outer:?}"
+    );
+    // Dense independent measurement along all 4 sides (both halves).
     let mut max_tor_ang = 0.0_f64;
-    for s_idx in 1..=9 {
-        let t = (s_idx as f64) / 10.0;
-        let p_r = Point3::from_array(
-            torus_sheet.surfaces[0]
-                .point([1.0, t], [Approach::Below, Approach::Above])
-                .unwrap(),
-        );
-        let n_s = nurbs_unit_normal(&torus_sheet.surfaces[0], 1.0, t);
-        let inv = torus_surf
-            .invert(p_r, None, None, &mut b_tor, &stop)
-            .unwrap();
-        let n_t = torus_surf
-            .normal(inv.foot().at, [Approach::Above; 2])
-            .unwrap()
-            .as_vec();
-        let ang = fmath::acos(n_s.dot(n_t).abs().clamp(0.0, 1.0));
-        max_tor_ang = max_tor_ang.max(ang);
+    for k in 0..4 {
+        for s_idx in 1..=19 {
+            let t = (s_idx as f64) / 20.0;
+            let p_r = Point3::from_array(
+                torus_sheet.surfaces[k]
+                    .point([1.0, t], [Approach::Below, Approach::Above])
+                    .unwrap(),
+            );
+            let n_s = nurbs_unit_normal(&torus_sheet.surfaces[k], 1.0, t);
+            let inv = torus_surf
+                .invert(p_r, None, None, &mut b_tor, &stop)
+                .unwrap();
+            let n_t = torus_surf
+                .normal(inv.foot().at, [Approach::Above; 2])
+                .unwrap()
+                .as_vec();
+            let ang = fmath::atan2(n_s.cross(n_t).length(), n_s.dot(n_t));
+            max_tor_ang = max_tor_ang.max(ang);
+        }
     }
     assert!(
         max_tor_ang < 1.0e-3,
-        "Torus outer G^1 angle must be < 1e-3 rad, got {max_tor_ang:.3e} rad"
+        "Non-top Torus outer G^1 angle must be < 1e-3 rad, got {max_tor_ang:.3e} rad"
     );
     eprintln!(
-        "[AllSurfaces] Torus G^1 sheet: proved fold-free, max_g1_angle={max_tor_ang:.3e} rad"
+        "[AllSurfaces] Non-top Torus (turn={tor_turn_deg:.1} deg): fold-free, measured max_g1={max_tor_ang:.3e} rad ({:.4} deg), cert_hi={:.3e} rad ({} steps)",
+        max_tor_ang.to_degrees(),
+        torus_outer.max_g1_angle,
+        torus_outer.steps
     );
 
-    // 4. Direct G^1 sheet build + no-fold certification + normal-angle check on a genuinely
+    // 4. Direct G^1 sheet build + no-fold + continuous outer-seam certification on a genuinely
     //    doubly-curved bicubic Surface::Nurbs patch (z = 0.05 * (x^2 + y^2)).
     let k3 = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
     let mut ctrl = Vec::with_capacity(16);
@@ -3107,7 +3265,6 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
     let dome_nurbs =
         NurbsSurface::new(k3.clone(), k3, Net::new(4, 4, ctrl).unwrap(), None).unwrap();
     let dome_surf = Surface::Nurbs(std::sync::Arc::new(dome_nurbs.clone()));
-    // Build a 4-sided hole directly from the 4 boundary iso-curves of the doubly-curved NURBS!
     let c0 = dome_nurbs.iso(ParamAxis::V, 0.0).unwrap();
     let c1 = dome_nurbs.iso(ParamAxis::U, 1.0).unwrap();
     let c2 = dome_nurbs.iso(ParamAxis::V, 1.0).unwrap().reversed();
@@ -3145,10 +3302,22 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
         dome_cert.proved,
         "Doubly-curved bicubic NURBS G^1 sheet must certify fold-free"
     );
+    let dome_outer = super::certify::certify_outer_seams(
+        &dome_input,
+        &dome_sheet.surfaces,
+        &dome_sheet.side_c0_exact,
+        &mut b_dome,
+        &stop,
+    )
+    .unwrap();
+    assert!(
+        dome_outer.all_g1 && dome_outer.max_g1_angle <= scx_make::G1_ANGLE,
+        "Doubly-curved NURBS continuous outer G^1 cert failed: {dome_outer:?}"
+    );
     let mut max_dome_ang = 0.0_f64;
     for k in 0..4 {
-        for s_idx in 1..=9 {
-            let t = (s_idx as f64) / 10.0;
+        for s_idx in 1..=19 {
+            let t = (s_idx as f64) / 20.0;
             let p_r = Point3::from_array(
                 dome_sheet.surfaces[k]
                     .point([1.0, t], [Approach::Below, Approach::Above])
@@ -3162,7 +3331,7 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
                 .normal(inv.foot().at, [Approach::Above; 2])
                 .unwrap()
                 .as_vec();
-            let ang = fmath::acos(n_s.dot(n_d).abs().clamp(0.0, 1.0));
+            let ang = fmath::atan2(n_s.cross(n_d).length(), n_s.dot(n_d));
             max_dome_ang = max_dome_ang.max(ang);
         }
     }
@@ -3171,8 +3340,362 @@ fn all_surface_types_cone_sphere_torus_and_curved_nurbs() {
         "Doubly-curved NURBS outer G^1 angle must be < 1e-3 rad, got {max_dome_ang:.3e} rad"
     );
     eprintln!(
-        "[AllSurfaces] Doubly-curved bicubic NURBS G^1 sheet: proved fold-free, max_g1_angle={max_dome_ang:.3e} rad"
+        "[AllSurfaces] Doubly-curved bicubic NURBS: fold-free, measured max_g1={max_dome_ang:.3e} rad ({:.4} deg), cert_hi={:.3e} rad ({} steps)",
+        max_dome_ang.to_degrees(),
+        dome_outer.max_g1_angle,
+        dome_outer.steps
     );
+}
+
+/// Review #3 Item #1: All 11 hollow-wall (`bite`) corners — a block with a quarter-cylinder
+/// cutout of radius `R in {20, 25, 6, 3}`, height `20` — where the flat side, concave cylinder
+/// wall, and top meet. Because the concave wall bends against the corner's convex edges, no
+/// `G^1`-tangent fill can bulge everywhere; the general hole detects the opposite-curving
+/// neighbour natively via `Surface::jet::<2>`, skips the impossible all-convex bulge demand
+/// while retaining the full no-fold and outer-seam certificates, and builds all 11 cleanly with
+/// 0 `Scope::Full` faults.
+#[test]
+fn review3_1_all_11_hollow_bite_corners() {
+    let doc = Document::default();
+    let stop = Stop::new();
+    let setback_opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+    let (s45, c45) = fmath::sin_cos(45.0_f64.to_radians());
+
+    let cases: &[(f64, &[(f64, f64, f64)])] = &[
+        (
+            20.0,
+            &[
+                (1.0, 2.0, 3.0),
+                (1.0, 1.0, 4.0),
+                (3.0, 1.0, 2.0),
+                (2.0, 2.0, 2.0),
+            ],
+        ),
+        (25.0, &[(1.0, 2.0, 3.0), (1.0, 1.0, 4.0)]),
+        (6.0, &[(1.0, 1.0, 1.0), (1.0, 1.0, 2.0), (0.5, 1.0, 1.5)]),
+        (3.0, &[(0.5, 0.5, 0.5), (0.5, 0.5, 1.0)]),
+    ];
+
+    let mut total = 0usize;
+    for &(wall_r, triples) in cases {
+        let block_w = wall_r + 15.0;
+        let blk = made::block(&Frame::WORLD, [mm(block_w), mm(block_w), mm(20.0)], &doc)
+            .unwrap()
+            .body;
+        let cut_frame = Frame::new(pt(0.0, 0.0, -2.0), Vec3::Z, Vec3::X).unwrap();
+        let cut_cyl = made::cylinder(&cut_frame, mm(wall_r), mm(24.0), &doc)
+            .unwrap()
+            .body;
+        let mut b_bool = Budget::unlimited();
+        let bite = PlainCx::metered(&mut b_bool, &doc, &stop, |cx| {
+            scx_boolean::boolean(&blk, &cut_cyl, scx_boolean::BooleanOp::Subtract, cx)
+        })
+        .unwrap()
+        .body;
+
+        for &(r_str, r_arc, r_up) in triples {
+            let asks = vec![
+                BlendAsk {
+                    edges: vec![edge_at(&bite, pt(wall_r + 7.5, 0.0, 20.0))],
+                    size: Size::Radius(mm(r_str)),
+                    section: Section::Circle,
+                },
+                BlendAsk {
+                    edges: vec![edge_at(&bite, pt(wall_r * c45, wall_r * s45, 20.0))],
+                    size: Size::Radius(mm(r_arc)),
+                    section: Section::Circle,
+                },
+                BlendAsk {
+                    edges: vec![edge_at(&bite, pt(wall_r, 0.0, 10.0))],
+                    size: Size::Radius(mm(r_up)),
+                    section: Section::Circle,
+                },
+            ];
+            let mut b = Budget::unlimited();
+            let bl = PlainCx::metered(&mut b, &doc, &stop, |cx| {
+                blend_with_general_hole(&bite, &asks, &setback_opts, cx)
+            })
+            .unwrap_or_else(|e| panic!("bite R={wall_r} ({r_str},{r_arc},{r_up}) failed: {e}"));
+            let mut b_chk = Budget::unlimited();
+            let rep = PlainCx::metered(&mut b_chk, &doc, &stop, |cx| {
+                scx_check::check(&bl.done.body, cx, Scope::Full)
+            })
+            .unwrap();
+            assert!(
+                rep.list.is_empty() && rep.class == Class::Solid,
+                "bite R={wall_r} ({r_str},{r_arc},{r_up}) Scope::Full faults: {:?}",
+                rep.list
+            );
+            total += 1;
+            eprintln!(
+                "[Review3 #1 bite] R={wall_r:<2} ({r_str},{r_arc},{r_up}): BUILT, faults=0, budget={}",
+                b.used()
+            );
+        }
+    }
+    assert_eq!(total, 11);
+}
+
+/// Review #3 Item #2: All 15 convex quarter-disc (`disc`) corners across `R in {20, 25, 6, 3}`,
+/// including all 7 cases with the largest radius on the upright edge (`(1,2,3)` and `(1,1,4)` at
+/// `R=20, 25`; `(1,1,2)` and `(0.5,1,1.5)` at `R=6`; `(0.5,0.5,1)` at `R=3`) with sizes
+/// `(top straight, top arc, upright edge)`.
+#[test]
+fn review3_2_all_15_convex_disc_corners() {
+    let doc = Document::default();
+    let stop = Stop::new();
+    let setback_opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+    let (s45, c45) = fmath::sin_cos(45.0_f64.to_radians());
+
+    let cases: &[(f64, &[(f64, f64, f64)])] = &[
+        (
+            20.0,
+            &[
+                (2.0, 2.0, 2.0),
+                (1.0, 2.0, 3.0),
+                (3.0, 1.0, 2.0),
+                (1.0, 1.0, 4.0),
+                (4.0, 1.0, 1.0),
+            ],
+        ),
+        (
+            25.0,
+            &[
+                (1.0, 2.0, 3.0),
+                (1.0, 1.0, 4.0),
+                (3.0, 1.0, 2.0),
+                (2.0, 2.0, 2.0),
+            ],
+        ),
+        (
+            6.0,
+            &[
+                (1.0, 1.0, 1.0),
+                (1.0, 1.0, 2.0),
+                (0.5, 1.0, 1.5),
+                (2.0, 1.0, 1.0),
+            ],
+        ),
+        (3.0, &[(0.5, 0.5, 0.5), (0.5, 0.5, 1.0)]),
+    ];
+
+    let mut total = 0usize;
+    for &(wall_r, triples) in cases {
+        let cyl = made::cylinder(&Frame::WORLD, mm(wall_r), mm(20.0), &doc)
+            .unwrap()
+            .body;
+        let oct = made::block(
+            &Frame::WORLD,
+            [mm(wall_r + 5.0), mm(wall_r + 5.0), mm(25.0)],
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let mut b_bool = Budget::unlimited();
+        let disc = PlainCx::metered(&mut b_bool, &doc, &stop, |cx| {
+            scx_boolean::boolean(&cyl, &oct, scx_boolean::BooleanOp::Intersect, cx)
+        })
+        .unwrap()
+        .body;
+
+        for &(r_str, r_arc, r_up) in triples {
+            let asks = vec![
+                BlendAsk {
+                    edges: vec![edge_at(&disc, pt(0.5 * wall_r, 0.0, 20.0))],
+                    size: Size::Radius(mm(r_str)),
+                    section: Section::Circle,
+                },
+                BlendAsk {
+                    edges: vec![edge_at(&disc, pt(wall_r * c45, wall_r * s45, 20.0))],
+                    size: Size::Radius(mm(r_arc)),
+                    section: Section::Circle,
+                },
+                BlendAsk {
+                    edges: vec![edge_at(&disc, pt(wall_r, 0.0, 10.0))],
+                    size: Size::Radius(mm(r_up)),
+                    section: Section::Circle,
+                },
+            ];
+            let mut b = Budget::unlimited();
+            let bl = PlainCx::metered(&mut b, &doc, &stop, |cx| {
+                blend_with_general_hole(&disc, &asks, &setback_opts, cx)
+            })
+            .unwrap_or_else(|e| panic!("disc R={wall_r} ({r_str},{r_arc},{r_up}) failed: {e}"));
+            let mut b_chk = Budget::unlimited();
+            let rep = PlainCx::metered(&mut b_chk, &doc, &stop, |cx| {
+                scx_check::check(&bl.done.body, cx, Scope::Full)
+            })
+            .unwrap();
+            assert!(
+                rep.list.is_empty() && rep.class == Class::Solid,
+                "disc R={wall_r} ({r_str},{r_arc},{r_up}) Scope::Full faults: {:?}",
+                rep.list
+            );
+            total += 1;
+            eprintln!(
+                "[Review3 #2 disc] R={wall_r:<2} ({r_str},{r_arc},{r_up}): BUILT, faults=0, budget={}",
+                b.used()
+            );
+        }
+    }
+    assert_eq!(total, 15);
+}
+
+/// Review #3 Item #3: Post-build continuous `G^1` tangency and `C^0` fitted-boundary verification.
+/// Verifies that:
+/// 1. A tilted outer `G^1` neighbour (> `G1_ANGLE`) is refused by name with `OuterTangencyExceeded`
+///    and a `Located` point.
+/// 2. A high-frequency multi-span NURBS boundary that `quintic_hermite_halves` cannot fit within
+///    body resolution is refused by name with `OuterBoundaryGapExceeded` and a `Located` point.
+/// 3. `SetbackFill::is_g1()` reflects actual verified `G^1` certification.
+#[test]
+fn review3_3_post_build_outer_c0_and_g1_refusals() {
+    use scx_brep::Located;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    let doc = Document::default();
+    let stop = Stop::new();
+    let mut b = Budget::unlimited();
+
+    let make_square = || -> GeneralHoleInput {
+        let z_plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let corners = [
+            pt(0.0, 0.0, 0.0),
+            pt(4.0, 0.0, 0.0),
+            pt(4.0, 4.0, 0.0),
+            pt(0.0, 4.0, 0.0),
+        ];
+        let mut sides = Vec::with_capacity(4);
+        for k in 0..4 {
+            let a = corners[k];
+            let b_pt = corners[(k + 1) % 4];
+            let dir = (b_pt - a).normalized().unwrap();
+            sides.push(HoleSide {
+                curve: Curve::Line(Line::new(a, *dir).unwrap()),
+                over: Extent1d::new(0.0, (b_pt - a).length()).unwrap(),
+                neighbour: z_plane.clone(),
+                outward_flip: false,
+                order: SideOrder::G1,
+                face: None,
+                proved_normal: None,
+            });
+        }
+        GeneralHoleInput {
+            sides,
+            axis: Vec3::Z.normalized().unwrap(),
+            tolerance: doc.resolution().approx(),
+            hollow_limit: Length::from_mm(BULGE_HOLLOW_LIMIT),
+            bulge_away_from: None,
+            vertex: None,
+            radii: Vec::new(),
+        }
+    };
+
+    // 1. Build a valid flat square G^1 sheet, then tilt side 0's neighbour plane by 5 degrees so
+    //    the built sheet's outer seam breaks G^1; certify_outer_seams must refuse by name.
+    let mut sq = make_square();
+    let eval = HoleEvaluator::new(&sq).unwrap();
+    let sheet = build_sheet(&sq, &eval, doc, &mut b, &stop).unwrap();
+    let ok_cert = super::certify::certify_outer_seams(
+        &sq,
+        &sheet.surfaces,
+        &sheet.side_c0_exact,
+        &mut b,
+        &stop,
+    )
+    .unwrap();
+    assert!(ok_cert.all_g1 && ok_cert.max_g1_angle <= scx_make::G1_ANGLE);
+
+    let (s5, c5) = fmath::sin_cos(5.0_f64.to_radians());
+    let tilted =
+        Plane::new(Frame::new(pt(0.0, 0.0, 0.0), Vec3::new(0.0, s5, c5), Vec3::X).unwrap());
+    sq.sides[0].neighbour = Surface::Plane(tilted);
+    let err_g1 = super::certify::certify_outer_seams(
+        &sq,
+        &sheet.surfaces,
+        &sheet.side_c0_exact,
+        &mut b,
+        &stop,
+    )
+    .unwrap_err();
+    assert_eq!(err_g1.name(), "general_hole_outer_tangency_exceeded");
+    assert_eq!(err_g1.kind(), scx_base::error::ErrorKind::Refused);
+    assert!(
+        !err_g1.loci().is_empty(),
+        "OuterTangencyExceeded must be Located"
+    );
+    assert!(
+        matches!(
+            err_g1,
+            GeneralHoleError::OuterTangencyExceeded { side: 0, .. }
+        ),
+        "expected side 0 OuterTangencyExceeded, got {err_g1:?}"
+    );
+
+    // 2. Replace side 0 of the square with a multi-span cubic NURBS carrying a 0.25 mm bump at
+    //    t = 0.25 and -0.25 mm at t = 0.75 (endpoints & midpoint untouched at y = 0 with zero
+    //    1st/2nd derivatives!), so quintic_hermite_halves produces a flat line (side_c0_exact[0]
+    //    == false) that misses the curve by ~0.25 mm >> resolution; certify_outer_seams must
+    //    refuse by name with OuterBoundaryGapExceeded.
+    let mut sq_wig = make_square();
+    // Cubic B-spline with 9 control points over [0, 1] (5 interior knots -> multi-span):
+    // Flat at t=0, t=0.5, t=1, with localized bumps at x ~ 1.0 and x ~ 3.0.
+    let kv = KnotVector::new(
+        3,
+        vec![
+            0.0, 0.0, 0.0, 0.0, 0.2, 0.4, 0.5, 0.6, 0.8, 1.0, 1.0, 1.0, 1.0,
+        ],
+    )
+    .unwrap();
+    let wpts = vec![
+        [0.0, 0.0, 0.0],
+        [0.4, 0.0, 0.0],
+        [1.0, 0.5, 0.0],
+        [1.6, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.4, 0.0, 0.0],
+        [3.0, -0.5, 0.0],
+        [3.6, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+    ];
+    let wig_crv = NurbsCurve::new(kv, wpts, None).unwrap();
+    let dom = wig_crv.domain();
+    sq_wig.sides[0].curve = Curve::Nurbs(std::sync::Arc::new(wig_crv));
+    sq_wig.sides[0].over = dom;
+    let wig_eval = HoleEvaluator::new(&sq_wig).unwrap();
+    let wig_sheet = build_sheet(&sq_wig, &wig_eval, doc, &mut b, &stop).unwrap();
+    assert!(
+        !wig_sheet.side_c0_exact[0],
+        "multi-span NURBS side must be flagged as non-exact C^0"
+    );
+    let err_c0 = super::certify::certify_outer_seams(
+        &sq_wig,
+        &wig_sheet.surfaces,
+        &wig_sheet.side_c0_exact,
+        &mut b,
+        &stop,
+    )
+    .unwrap_err();
+    assert_eq!(err_c0.name(), "general_hole_outer_boundary_gap_exceeded");
+    assert_eq!(err_c0.kind(), scx_base::error::ErrorKind::Refused);
+    assert!(
+        !err_c0.loci().is_empty(),
+        "OuterBoundaryGapExceeded must be Located"
+    );
+    assert!(
+        matches!(
+            err_c0,
+            GeneralHoleError::OuterBoundaryGapExceeded { side: 0, .. }
+        ),
+        "expected side 0 OuterBoundaryGapExceeded, got {err_c0:?}"
+    );
+    eprintln!("[Review3 #3] Refusals verified: G1='{err_g1}', C0='{err_c0}'");
 }
 
 /// Review #2 Point 5: Bernstein polynomial subdivision inside `certify_sheet_bulge` charges

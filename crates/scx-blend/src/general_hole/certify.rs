@@ -27,18 +27,31 @@
 //! exact homogeneous control nets via outward-rounded de Casteljau subdivision and Bernstein
 //! convex-hull bounds.
 
-use scx_algo::bernstein::{Bernstein2, Bounded, Half, Nonneg};
+use std::sync::Arc;
+
+use scx_algo::bernstein::{Bernstein2, Bounded, Half, Nonneg, binomial};
+use scx_curve::Curve;
+use scx_make::G1_ANGLE;
 use scx_num::budget::{Budget, Stop};
-use scx_num::interval::Ivl;
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::interval::{Ivl, round_up};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_surface::{Aim, GapError, Short, Surface, SurfaceError, curve_curve_gap};
 
 use crate::planar_fill::HomNet;
 use crate::planar_fill::certify::fundamentals;
 
 use super::eval::{HoleEvaluator, enclose_ratio_v_over_uv, pow_ivl, vec3_ivl};
-use super::{BulgeCert, BulgeOutcome, GeneralHoleError, GeneralHoleInput, NoFoldCert};
+use super::{
+    BulgeCert, BulgeOutcome, GeneralHoleError, GeneralHoleInput, HoleSide, NoFoldCert,
+    OuterSeamCert, SideOrder,
+};
 
 /// Minimum subdivision box width before declaring the no-fold proof inconclusive.
 const MIN_BOX_WIDTH: f64 = 1.0e-10;
@@ -1770,11 +1783,11 @@ fn points_coplanar(pts: &[Vec3]) -> bool {
 }
 
 /// Zeros the last `u`-row (`i = p`) of a [`Bounded`] Bernstein polynomial when those
-/// coefficients are pure rounding noise (`<= 1e-11 * max_abs`).
+/// coefficients are pure rounding noise (`<= CURVATURE_REL_SLACK * max_abs`, i.e. `1e-12`).
 pub(super) fn zero_last_row(b: &mut Bounded) {
     let (p, q) = b.f.degrees();
     let max_c = b.f.max_abs_coefficient();
-    let tol = (1.0e-11 * max_c).max(b.err);
+    let tol = (CURVATURE_REL_SLACK * max_c).max(b.err);
     let mut c = b.f.coefficients().to_vec();
     let start = p * (q + 1);
     let Some(row) = c.get_mut(start..start + q + 1) else {
@@ -1789,11 +1802,11 @@ pub(super) fn zero_last_row(b: &mut Bounded) {
 }
 
 /// Zeros the last `v`-column (`j = q`) of a [`Bounded`] Bernstein polynomial when those
-/// coefficients are pure rounding noise (`<= 1e-11 * max_abs`).
+/// coefficients are pure rounding noise (`<= CURVATURE_REL_SLACK * max_abs`, i.e. `1e-12`).
 pub(super) fn zero_last_col(b: &mut Bounded) {
     let (p, q) = b.f.degrees();
     let max_c = b.f.max_abs_coefficient();
-    let tol = (1.0e-11 * max_c).max(b.err);
+    let tol = (CURVATURE_REL_SLACK * max_c).max(b.err);
     let mut c = b.f.coefficients().to_vec();
     let all_small = (0..=p).all(|i| c.get(i * (q + 1) + q).is_some_and(|x| x.abs() <= tol));
     if all_small {
@@ -1994,4 +2007,1055 @@ fn prove_global_support_bound(
         }
     }
     Ok(worst)
+}
+
+/// Maximum bisection depth along an outer half-side during continuous `G1` seam certification.
+const MAX_G1_DEPTH: u8 = 12;
+
+/// Maximum UV reach-box doublings when proving that all local neighbour feet over `[a, b]`
+/// stay inside the certified UV box `B` via Weyl's singular-value inequality.
+const MAX_UV_GROWTHS: u8 = 4;
+
+/// Certifies every outer seam of the built `N`-sector sheet continuously along both halves:
+///
+/// 1. **Continuous `C0` boundary check** (for every side `k` where `!side_c0_exact[k]`, i.e.
+///    boundaries fitted via quintic Hermite interpolation rather than exact rational degree
+///    `<= 5` curves): proves via [`curve_curve_gap`] in both directions that the built outer
+///    iso-curves stay within `input.tolerance` of `input.sides[k].curve`, refusing with
+///    [`GeneralHoleError::OuterBoundaryGapExceeded`] otherwise.
+/// 2. **Continuous `G1` tangency check** (for every side `k` with `order != SideOrder::G0`):
+///    proves via outward-rounded 1D interval Bernstein / [`Surface::jet1_over`] +
+///    [`Surface::normal_direction_over`] subdivision that the directed angle between the built
+///    sector surface's normal and the neighbour surface's outward normal stays within
+///    [`G1_ANGLE`] at every parameter `t \in [0, 1]` along both halves (not merely at fit
+///    stations), refusing with [`GeneralHoleError::OuterTangencyExceeded`] on any violation or
+///    inconclusive interval.
+///
+/// Every piece charges `budget` and polls `stop`.
+pub fn certify_outer_seams(
+    input: &GeneralHoleInput,
+    surfaces: &[NurbsSurface<3>],
+    side_c0_exact: &[bool],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<OuterSeamCert, GeneralHoleError> {
+    let n = input.sides.len();
+    if n < 3 || surfaces.len() != n || side_c0_exact.len() != n {
+        return Err(GeneralHoleError::TooFewSides { count: n });
+    }
+
+    let tol = input.tolerance.mm();
+    let all_g1_requested = input.sides.iter().all(|s| s.order != SideOrder::G0);
+    let mut max_g1_angle = 0.0_f64;
+    let mut max_c0_gap = 0.0_f64;
+    let mut steps = 0_u64;
+
+    // The sheet's parameterization satisfies `input.axis . (S_u x S_v) > 0` across all sectors
+    // (`certify_sheet_no_fold`), while `input.axis` aligns with the boundary loop's signed-area
+    // normal (which can be either `+outward` or `-outward` on the solid; `add_fill` orients the
+    // stitched sheet accordingly). Determine ONE global sign (`+1` or `-1`) for the whole sheet so
+    // a consistently oriented sheet verifies to `0 deg`, while any single flipped or tilted side
+    // still fails immediately.
+    let mut align_sum = 0.0_f64;
+    for side in &input.sides {
+        if side.order == SideOrder::G0 {
+            continue;
+        }
+        let s_out = if side.outward_flip { -1.0 } else { 1.0 };
+        let n_out = if let Some(n) = side.proved_normal {
+            n.normalized().map(|u| u.as_vec() * s_out)
+        } else if let Surface::Plane(pl) = &side.neighbour {
+            Some(pl.frame().z().as_vec() * s_out)
+        } else {
+            let p_mid = side.curve.point(side.over.mid());
+            side.neighbour
+                .invert(p_mid, None, None, budget, stop)
+                .ok()
+                .and_then(|inv| side.neighbour.normal(inv.foot().at, [Approach::Above; 2]))
+                .map(|u| u.as_vec() * s_out)
+        };
+        if let Some(n) = n_out {
+            align_sum += n.dot(input.axis.as_vec());
+        }
+    }
+    let sheet_sign = if align_sum >= 0.0 { 1.0 } else { -1.0 };
+
+    for (k, side) in input.sides.iter().enumerate() {
+        stop.check()?;
+        let prev = (k + n - 1) % n;
+        let s_curr = surfaces
+            .get(k)
+            .ok_or(GeneralHoleError::TooFewSides { count: n })?;
+        let s_prev = surfaces
+            .get(prev)
+            .ok_or(GeneralHoleError::TooFewSides { count: n })?;
+        let exact_c0 = side_c0_exact.get(k).copied().unwrap_or(false);
+
+        if !exact_c0 {
+            let gap = verify_side_c0_gap(side, k, s_prev, s_curr, tol, &mut steps, budget, stop)?;
+            max_c0_gap = max_c0_gap.max(gap);
+        }
+
+        if side.order != SideOrder::G0 {
+            let sign = sheet_sign * if side.outward_flip { -1.0 } else { 1.0 };
+            let next_is_g0 = input
+                .sides
+                .get((k + 1) % n)
+                .is_some_and(|s| s.order == SideOrder::G0);
+            let prev_is_g0 = input
+                .sides
+                .get(prev)
+                .is_some_and(|s| s.order == SideOrder::G0);
+            // A half-side meeting a `G0` chamfer/sharp side at its outer corner cannot
+            // simultaneously be tangent to two faces meeting at an angle (`BL14g`); every other
+            // `G1`/`G2` half-side (and 100% of halves when all sides are `G1`/`G2`) is certified.
+            if !next_is_g0 {
+                let right_ang = verify_half_g1(
+                    s_curr, true, side, k, sign, G1_ANGLE, &mut steps, budget, stop,
+                )?;
+                max_g1_angle = max_g1_angle.max(right_ang);
+            }
+            if !prev_is_g0 {
+                let left_ang = verify_half_g1(
+                    s_prev, false, side, k, sign, G1_ANGLE, &mut steps, budget, stop,
+                )?;
+                max_g1_angle = max_g1_angle.max(left_ang);
+            }
+        }
+    }
+
+    Ok(OuterSeamCert {
+        all_g1: all_g1_requested,
+        max_g1_angle,
+        max_c0_gap,
+        steps,
+    })
+}
+
+/// Proves continuously via [`curve_curve_gap`] (in both directions on each half) that the built
+/// outer iso-curves along side `side_idx` stay within `tol` of `side.curve`.
+#[allow(clippy::too_many_arguments)]
+fn verify_side_c0_gap(
+    side: &HoleSide,
+    side_idx: usize,
+    s_prev: &NurbsSurface<3>,
+    s_curr: &NurbsSurface<3>,
+    tol: f64,
+    steps: &mut u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, GeneralHoleError> {
+    let t0 = side.over.min();
+    let tm = side.over.mid();
+    let t1 = side.over.max();
+    let at_mid = side.curve.point(tm);
+    let unit =
+        Extent1d::new(0.0, 1.0).ok_or(GeneralHoleError::DegenerateBoundary { side: side_idx })?;
+    let left_over =
+        Extent1d::new(t0, tm).ok_or(GeneralHoleError::DegenerateBoundary { side: side_idx })?;
+    let right_over =
+        Extent1d::new(tm, t1).ok_or(GeneralHoleError::DegenerateBoundary { side: side_idx })?;
+
+    let left_iso = Curve::Nurbs(Arc::new(s_prev.iso(ParamAxis::V, 1.0)?));
+    let right_iso = Curve::Nurbs(Arc::new(s_curr.iso(ParamAxis::U, 1.0)?));
+    let aim = Aim::Against(tol);
+
+    let mut worst = 0.0_f64;
+    let pairs: [(&Curve, &Extent1d, &Curve, &Extent1d); 4] = [
+        (&left_iso, &unit, &side.curve, &left_over),
+        (&side.curve, &left_over, &left_iso, &unit),
+        (&right_iso, &unit, &side.curve, &right_over),
+        (&side.curve, &right_over, &right_iso, &unit),
+    ];
+    for (a, a_over, b, b_over) in pairs {
+        stop.check()?;
+        budget.charge(1)?;
+        *steps += 1;
+        match curve_curve_gap(a, a_over, b, b_over, aim, budget, stop) {
+            Ok(bracket) => {
+                if bracket.exceeds(tol) == Some(false) {
+                    worst = worst.max(bracket.upper());
+                } else {
+                    return Err(GeneralHoleError::OuterBoundaryGapExceeded {
+                        side: side_idx,
+                        face: side.face,
+                        gap: bracket.lower().max(bracket.upper()),
+                        limit: tol,
+                        at: at_mid,
+                    });
+                }
+            }
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(GeneralHoleError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(GeneralHoleError::Stopped),
+            Err(GapError::Undecided { reached, .. }) => {
+                return Err(GeneralHoleError::OuterBoundaryGapExceeded {
+                    side: side_idx,
+                    face: side.face,
+                    gap: reached.upper().max(reached.lower()),
+                    limit: tol,
+                    at: at_mid,
+                });
+            }
+            Err(_) => {
+                return Err(GeneralHoleError::OuterBoundaryGapExceeded {
+                    side: side_idx,
+                    face: side.face,
+                    gap: f64::INFINITY,
+                    limit: tol,
+                    at: at_mid,
+                });
+            }
+        }
+    }
+    Ok(worst)
+}
+
+/// Certifies `G1` tangency along one outer half-edge of `surface`:
+/// - `is_u1 == true`: `u = 1`, `v \in [0, 1]` (right half of side `side_idx`),
+/// - `is_u1 == false`: `v = 1`, `u \in [0, 1]` (left half of side `side_idx`).
+#[allow(clippy::too_many_arguments)]
+fn verify_half_g1(
+    surface: &NurbsSurface<3>,
+    is_u1: bool,
+    side: &HoleSide,
+    side_idx: usize,
+    sign: f64,
+    limit: f64,
+    steps: &mut u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, GeneralHoleError> {
+    let net = extract_shifted_bezier_net(surface, Point3::ORIGIN)
+        .ok_or(GeneralHoleError::DegenerateBoundary { side: side_idx })?;
+    let (h_edge, h_in, cross_deg) = extract_edge_rows(&net, is_u1)
+        .ok_or(GeneralHoleError::DegenerateBoundary { side: side_idx })?;
+    let n_patch = edge_normal_poly_ivl(&h_edge, &h_in, cross_deg, is_u1)
+        .ok_or(GeneralHoleError::DegenerateBoundary { side: side_idx })?;
+
+    // Exact polynomial neighbour normal path for Plane, constant-normal NURBS (`proved_normal`),
+    // Cylinder, and Sphere: shared normal turning cancels algebraically inside `N_patch x N_nb`.
+    let mid_uv = if is_u1 { [1.0, 0.5] } else { [0.5, 1.0] };
+    let p_mid_hint = Point3::from_array(surface.point(mid_uv, [Approach::Above; 2])?);
+    if let Some(n_nb_poly) = exact_neighbour_normal_poly(side, &h_edge, p_mid_hint, sign) {
+        return certify_half_g1_poly(
+            surface, is_u1, side, side_idx, sign, limit, &n_patch, &n_nb_poly, steps, budget, stop,
+        );
+    }
+
+    // General surface path (Cone, Torus, curved Surface::Nurbs, Surface::Procedural):
+    // certified via outward-rounded UV reach box (`Surface::jet1_over`) +
+    // `Surface::normal_direction_over` + interval de Casteljau halving.
+    certify_half_g1_general(
+        surface, is_u1, side, side_idx, sign, limit, h_edge, n_patch, steps, budget, stop,
+    )
+}
+
+/// Outer boundary homogeneous row, adjacent interior row, and cross-boundary degree.
+type EdgeRows = (Vec<HomIvl>, Vec<HomIvl>, f64);
+
+/// Extracts the outer boundary homogeneous row `h_edge` and adjacent interior row `h_in`, plus
+/// the cross-boundary degree `cross_deg`, for `u = 1` (`is_u1 == true`) or `v = 1` (`false`).
+fn extract_edge_rows(net: &BezierIvlNet, is_u1: bool) -> Option<EdgeRows> {
+    let p = net.p;
+    let q = net.q;
+    if p == 0 || q == 0 {
+        return None;
+    }
+    let cols = q + 1;
+    if is_u1 {
+        let mut edge = Vec::with_capacity(cols);
+        let mut inner = Vec::with_capacity(cols);
+        for j in 0..=q {
+            edge.push(*net.pts.get(p * cols + j)?);
+            inner.push(*net.pts.get((p - 1) * cols + j)?);
+        }
+        Some((edge, inner, p as f64))
+    } else {
+        let mut edge = Vec::with_capacity(p + 1);
+        let mut inner = Vec::with_capacity(p + 1);
+        for i in 0..=p {
+            edge.push(*net.pts.get(i * cols + q)?);
+            inner.push(*net.pts.get(i * cols + (q - 1))?);
+        }
+        Some((edge, inner, q as f64))
+    }
+}
+
+/// Exact 1D interval Bernstein polynomial of `W (X_u x X_v) + W_v (X x X_u) + W_u (X_v x X)`
+/// along the outer edge `u = 1` (`is_u1 == true`) or `v = 1` (`false`), which is a strictly
+/// positive multiple (`W^3 > 0`) of the patch normal `S_u x S_v`.
+fn edge_normal_poly_ivl(
+    h_edge: &[[Ivl; 4]],
+    h_in: &[[Ivl; 4]],
+    cross_deg: f64,
+    is_u1: bool,
+) -> Option<Vec<Vec3<Ivl>>> {
+    let d = h_edge.len().checked_sub(1)?;
+    if d == 0 || h_in.len() != d + 1 {
+        return None;
+    }
+    let x: Vec<Vec3<Ivl>> = h_edge.iter().map(|h| Vec3::new(h[0], h[1], h[2])).collect();
+    let w: Vec<Ivl> = h_edge.iter().map(|h| h[3]).collect();
+
+    let c_scale = Ivl::from(cross_deg);
+    let mut x_cross = Vec::with_capacity(d + 1);
+    let mut w_cross = Vec::with_capacity(d + 1);
+    for (he, hi) in h_edge.iter().zip(h_in) {
+        x_cross.push(Vec3::new(
+            c_scale * (he[0] - hi[0]),
+            c_scale * (he[1] - hi[1]),
+            c_scale * (he[2] - hi[2]),
+        ));
+        w_cross.push(c_scale * (he[3] - hi[3]));
+    }
+
+    let d_scale = Ivl::from(d as f64);
+    let mut x_along = Vec::with_capacity(d);
+    let mut w_along = Vec::with_capacity(d);
+    for pair in h_edge.windows(2) {
+        let [a, b] = *pair else {
+            return None;
+        };
+        x_along.push(Vec3::new(
+            d_scale * (b[0] - a[0]),
+            d_scale * (b[1] - a[1]),
+            d_scale * (b[2] - a[2]),
+        ));
+        w_along.push(d_scale * (b[3] - a[3]));
+    }
+
+    let (xu, wu, xv, wv) = if is_u1 {
+        (x_cross, w_cross, x_along, w_along)
+    } else {
+        (x_along, w_along, x_cross, w_cross)
+    };
+
+    let t1 = mul_scalar_vec_bern1(&w, &cross_vec_bern1(&xu, &xv));
+    let t2 = mul_scalar_vec_bern1(&wv, &cross_vec_bern1(&x, &xu));
+    let t3 = mul_scalar_vec_bern1(&wu, &cross_vec_bern1(&xv, &x));
+    add_vec_bern1(&add_vec_bern1(&t1, &t2)?, &t3)
+}
+
+/// Closed-form exact 1D interval Bernstein polynomial for a positive multiple of the outward
+/// normal of `side.neighbour` evaluated at `X(t) / W(t)`, for constant-normal, cylindrical, and
+/// spherical neighbours (`None` for Cone, Torus, curved NURBS, and Procedural).
+fn exact_neighbour_normal_poly(
+    side: &HoleSide,
+    h_edge: &[[Ivl; 4]],
+    p_mid_hint: Point3,
+    sign: f64,
+) -> Option<Vec<Vec3<Ivl>>> {
+    if let Some(n) = side.proved_normal {
+        let u = n.normalized()?.as_vec() * sign;
+        return Some(vec![vec3_ivl(u)]);
+    }
+    match &side.neighbour {
+        Surface::Plane(pl) => {
+            let u = pl.frame().z().as_vec() * sign;
+            Some(vec![vec3_ivl(u)])
+        }
+        Surface::Cylinder(cyl) => {
+            let o = cyl.frame().origin();
+            let z = cyl.frame().z().as_vec();
+            // Shift the axis origin to the point on the cylinder axis closest to `p_mid_hint`
+            // so `X - W O_near` stays O(radius) even when the hole lies thousands of mm away.
+            let h0 = (p_mid_hint - o).dot(z);
+            let z_ivl = vec3_ivl(z);
+            let o_near =
+                Vec3::new(Ivl::from(o.x), Ivl::from(o.y), Ivl::from(o.z)) + z_ivl * Ivl::from(h0);
+            let s_ivl = Ivl::from(cyl.sense().sign() * sign);
+            let mut out = Vec::with_capacity(h_edge.len());
+            for h in h_edge {
+                let x = Vec3::new(h[0], h[1], h[2]);
+                let w = h[3];
+                let y = x - o_near * w;
+                let proj = y.x * z_ivl.x + y.y * z_ivl.y + y.z * z_ivl.z;
+                let rad = y - z_ivl * proj;
+                out.push(rad * s_ivl);
+            }
+            Some(out)
+        }
+        Surface::Sphere(sph) => {
+            let c = sph.frame().origin();
+            let c_ivl = Vec3::new(Ivl::from(c.x), Ivl::from(c.y), Ivl::from(c.z));
+            let s_ivl = Ivl::from(sph.sense().sign() * sign);
+            let mut out = Vec::with_capacity(h_edge.len());
+            for h in h_edge {
+                let x = Vec3::new(h[0], h[1], h[2]);
+                let w = h[3];
+                out.push((x - c_ivl * w) * s_ivl);
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+struct PolyG1Piece {
+    a: f64,
+    b: f64,
+    depth: u8,
+    cr_poly: Vec<Vec3<Ivl>>,
+    dot_poly: Vec<Ivl>,
+}
+
+struct GeneralG1Piece {
+    a: f64,
+    b: f64,
+    depth: u8,
+    h_sub: Vec<HomIvl>,
+    np_sub: Vec<Vec3<Ivl>>,
+    uv_hint: Option<Point2>,
+}
+
+/// Polynomial `G1` outer-seam proof where `n_patch(t)` and `n_nb_poly(t)` are both exact 1D
+/// interval Bernstein polynomials (`cross_poly = n_patch x n_nb`, `dot_poly = n_patch . n_nb`).
+#[allow(clippy::too_many_arguments)]
+fn certify_half_g1_poly(
+    surface: &NurbsSurface<3>,
+    is_u1: bool,
+    side: &HoleSide,
+    side_idx: usize,
+    sign: f64,
+    limit: f64,
+    n_patch: &[Vec3<Ivl>],
+    n_nb: &[Vec3<Ivl>],
+    steps: &mut u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, GeneralHoleError> {
+    let cross_root = cross_vec_bern1(n_patch, n_nb);
+    let dot_root = dot_vec_bern1(n_patch, n_nb);
+
+    let mut stack = vec![PolyG1Piece {
+        a: 0.0,
+        b: 1.0,
+        depth: 0,
+        cr_poly: cross_root,
+        dot_poly: dot_root,
+    }];
+    let mut proved_max = 0.0_f64;
+    let mut worst_measured = 0.0_f64;
+    let mut worst_at = side.curve.point(side.over.mid());
+
+    while let Some(PolyG1Piece {
+        a,
+        b,
+        depth,
+        cr_poly,
+        dot_poly,
+    }) = stack.pop()
+    {
+        stop.check()?;
+        budget.charge(1)?;
+        *steps += 1;
+
+        let m = 0.5 * (a + b);
+        let (theta_m, p_m, _) = measure_outer_normal_angle(
+            surface, is_u1, m, side, side_idx, sign, None, budget, stop,
+        )?;
+        if theta_m >= worst_measured {
+            worst_measured = theta_m;
+            worst_at = p_m;
+        }
+        if theta_m > limit {
+            return Err(GeneralHoleError::OuterTangencyExceeded {
+                side: side_idx,
+                face: side.face,
+                angle_rad: theta_m,
+                limit_rad: limit,
+                at: p_m,
+            });
+        }
+
+        let cr_box = hull_vec_bern1(&cr_poly);
+        let dot_ivl = hull_scalar_bern1(&dot_poly);
+        if let Some(angle_hi) = cross_dot_angle_hi(cr_box, dot_ivl)
+            && angle_hi <= limit
+        {
+            proved_max = proved_max.max(angle_hi);
+            continue;
+        }
+
+        if depth < MAX_G1_DEPTH && a < m && m < b {
+            let (cr_l, cr_r) = split_vec_bern1(&cr_poly);
+            let (dot_l, dot_r) = split_scalar_bern1(&dot_poly);
+            stack.push(PolyG1Piece {
+                a: m,
+                b,
+                depth: depth + 1,
+                cr_poly: cr_r,
+                dot_poly: dot_r,
+            });
+            stack.push(PolyG1Piece {
+                a,
+                b: m,
+                depth: depth + 1,
+                cr_poly: cr_l,
+                dot_poly: dot_l,
+            });
+        } else {
+            return Err(GeneralHoleError::OuterTangencyExceeded {
+                side: side_idx,
+                face: side.face,
+                angle_rad: worst_measured,
+                limit_rad: limit,
+                at: worst_at,
+            });
+        }
+    }
+
+    Ok(proved_max)
+}
+
+/// General surface-agnostic `G1` outer-seam proof (works natively for `Cone`, `Torus`, curved
+/// `Surface::Nurbs`, `Surface::Procedural`, etc.) using certified UV reach boxes via
+/// [`Surface::jet1_over`] and [`Surface::normal_direction_over`].
+#[allow(clippy::too_many_arguments)]
+fn certify_half_g1_general(
+    surface: &NurbsSurface<3>,
+    is_u1: bool,
+    side: &HoleSide,
+    side_idx: usize,
+    sign: f64,
+    limit: f64,
+    h_root: Vec<HomIvl>,
+    n_patch_root: Vec<Vec3<Ivl>>,
+    steps: &mut u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, GeneralHoleError> {
+    let domain = side.neighbour.domain();
+    let sign_ivl = Ivl::from(sign);
+    let mut stack = vec![GeneralG1Piece {
+        a: 0.0,
+        b: 1.0,
+        depth: 0,
+        h_sub: h_root,
+        np_sub: n_patch_root,
+        uv_hint: None,
+    }];
+    let mut proved_max = 0.0_f64;
+    let mut worst_measured = 0.0_f64;
+    let mut worst_at = side.curve.point(side.over.mid());
+
+    while let Some(GeneralG1Piece {
+        a,
+        b,
+        depth,
+        h_sub,
+        np_sub,
+        uv_hint,
+    }) = stack.pop()
+    {
+        stop.check()?;
+        budget.charge(1)?;
+        *steps += 1;
+
+        let m = 0.5 * (a + b);
+        let (theta_m, p_m, uv_m) = measure_outer_normal_angle(
+            surface, is_u1, m, side, side_idx, sign, uv_hint, budget, stop,
+        )?;
+        if theta_m >= worst_measured {
+            worst_measured = theta_m;
+            worst_at = p_m;
+        }
+        if theta_m > limit {
+            return Err(GeneralHoleError::OuterTangencyExceeded {
+                side: side_idx,
+                face: side.face,
+                angle_rad: theta_m,
+                limit_rad: limit,
+                at: p_m,
+            });
+        }
+
+        if let Some(uv_m) = uv_m
+            && let Some(p_box) = hom_curve_point_box(&h_sub)
+            && let Some(n_nb_box) =
+                enclose_neighbour_normal_over_box(&side.neighbour, &domain, uv_m, p_box, sign_ivl)
+        {
+            let n_p_box = hull_vec_bern1(&np_sub);
+            let cr_box = n_p_box.cross(n_nb_box);
+            let dot_ivl = n_p_box.x * n_nb_box.x + n_p_box.y * n_nb_box.y + n_p_box.z * n_nb_box.z;
+            if let Some(angle_hi) = cross_dot_angle_hi(cr_box, dot_ivl)
+                && angle_hi <= limit
+            {
+                proved_max = proved_max.max(angle_hi);
+                continue;
+            }
+        }
+
+        if depth < MAX_G1_DEPTH && a < m && m < b {
+            let (hl, hr) = split_hom_bern1(&h_sub);
+            let (nl, nr) = split_vec_bern1(&np_sub);
+            stack.push(GeneralG1Piece {
+                a: m,
+                b,
+                depth: depth + 1,
+                h_sub: hr,
+                np_sub: nr,
+                uv_hint: uv_m,
+            });
+            stack.push(GeneralG1Piece {
+                a,
+                b: m,
+                depth: depth + 1,
+                h_sub: hl,
+                np_sub: nl,
+                uv_hint: uv_m,
+            });
+        } else {
+            return Err(GeneralHoleError::OuterTangencyExceeded {
+                side: side_idx,
+                face: side.face,
+                angle_rad: worst_measured,
+                limit_rad: limit,
+                at: worst_at,
+            });
+        }
+    }
+
+    Ok(proved_max)
+}
+
+/// Evaluates the exact directed normal angle between `surface` and `side.neighbour` at parameter
+/// `t \in [0, 1]` along the outer edge `u = 1` (`is_u1 == true`) or `v = 1` (`false`).
+#[allow(clippy::too_many_arguments)]
+fn measure_outer_normal_angle(
+    surface: &NurbsSurface<3>,
+    is_u1: bool,
+    t: f64,
+    side: &HoleSide,
+    side_idx: usize,
+    sign: f64,
+    uv_hint: Option<Point2>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(f64, Point3, Option<Point2>), GeneralHoleError> {
+    let (uv, approach) = if is_u1 {
+        ([1.0, t], [Approach::Below, Approach::Above])
+    } else {
+        ([t, 1.0], [Approach::Above, Approach::Below])
+    };
+    let jet = surface.jet::<1>(uv, approach)?;
+    let p_m = Point3::from_array(
+        jet.get(0, 0)
+            .ok_or(GeneralHoleError::DegenerateBoundary { side: side_idx })?,
+    );
+    let su = Vec3::from_array(
+        jet.get(1, 0)
+            .ok_or(GeneralHoleError::DegenerateBoundary { side: side_idx })?,
+    );
+    let sv = Vec3::from_array(
+        jet.get(0, 1)
+            .ok_or(GeneralHoleError::DegenerateBoundary { side: side_idx })?,
+    );
+    let n_p = su.cross(sv);
+    if !(n_p.length().is_finite() && n_p.length() > 0.0) {
+        return Ok((core::f64::consts::PI, p_m, None));
+    }
+
+    let (n_nb, uv_m) = if let Some(n) = side.proved_normal {
+        (n * sign, None)
+    } else if let Surface::Plane(pl) = &side.neighbour {
+        (pl.frame().z().as_vec() * sign, None)
+    } else {
+        let inv = side
+            .neighbour
+            .invert(p_m, uv_hint, None, budget, stop)
+            .map_err(|e| match e {
+                SurfaceError::Exhausted(x) => GeneralHoleError::Exhausted(x),
+                SurfaceError::Stopped => GeneralHoleError::Stopped,
+                _ => GeneralHoleError::OuterTangencyExceeded {
+                    side: side_idx,
+                    face: side.face,
+                    angle_rad: core::f64::consts::PI,
+                    limit_rad: G1_ANGLE,
+                    at: p_m,
+                },
+            })?;
+        let uv_foot = inv.foot().at;
+        let Some(n_nat) = side.neighbour.normal(uv_foot, [Approach::Above; 2]) else {
+            return Ok((core::f64::consts::PI, p_m, Some(uv_foot)));
+        };
+        (n_nat.as_vec() * sign, Some(uv_foot))
+    };
+
+    let angle = fmath::atan2(n_p.cross(n_nb).length(), n_p.dot(n_nb));
+    Ok((angle, p_m, uv_m))
+}
+
+/// Proves via Weyl's singular-value inequality and [`Surface::jet1_over`] that every local
+/// nearest point on `neighbour` to any point in `p_box` lies inside a certified UV box `B` around
+/// `uv_m`, and returns the outward-rounded outward normal enclosure over `B`.
+fn enclose_neighbour_normal_over_box(
+    neighbour: &Surface,
+    domain: &scx_num::domain::UvDomain,
+    uv_m: Point2,
+    p_box: Vec3<Ivl>,
+    sign_ivl: Ivl,
+) -> Option<Vec3<Ivl>> {
+    let foot_m = neighbour.point(uv_m);
+    let foot_ivl = Vec3::new(
+        Ivl::from(foot_m.x),
+        Ivl::from(foot_m.y),
+        Ivl::from(foot_m.z),
+    );
+    let r_box = (p_box - foot_ivl).norm().hi;
+    if !(r_box.is_finite() && r_box >= 0.0) {
+        return None;
+    }
+
+    let j1_m = neighbour.jet::<1>(uv_m, [Approach::Above; 2]);
+    let su_m = j1_m.get(1, 0)?;
+    let sv_m = j1_m.get(0, 1)?;
+    let lu = su_m.length();
+    let lv = sv_m.length();
+    if !(lu.is_finite() && lv.is_finite() && lu > 1.0e-15 && lv > 1.0e-15) {
+        return None;
+    }
+    let s_u = 1.0 / lu;
+    let s_v = 1.0 / lv;
+    let sigma0 = sigma_min_2col(su_m * s_u, sv_m * s_v);
+    if !(sigma0.is_finite() && sigma0 > 1.0e-8) {
+        return None;
+    }
+
+    let mut rho = (2.5 * r_box / sigma0).max(1.0e-9);
+    let su_scale = Ivl::from(s_u);
+    let sv_scale = Ivl::from(s_v);
+
+    for _ in 0..MAX_UV_GROWTHS {
+        let uv_box = uv_reach_box(domain, uv_m, s_u * rho, s_v * rho)?;
+        let jet1 = neighbour.jet1_over(uv_box)?;
+        let sigma_lo = sigma_min_ivl_lower_bound(jet1.su * su_scale, jet1.sv * sv_scale);
+        let reach_hi = (Ivl::from(2.0) * Ivl::from(r_box) / Ivl::from(sigma_lo)).hi;
+        if sigma_lo > 0.0 && reach_hi.is_finite() && reach_hi < rho {
+            let n_nat = neighbour.normal_direction_over(uv_box)?;
+            return Some(n_nat * sign_ivl);
+        }
+        rho *= 2.0;
+    }
+    None
+}
+
+/// Builds a UV box `[u_m - du, u_m + du] x [v_m - dv, v_m + dv]` respecting bounded and periodic
+/// axes of `domain`. Returns `None` if a periodic axis span would exceed `0.45 * period`.
+fn uv_reach_box(
+    domain: &scx_num::domain::UvDomain,
+    uv_m: Point2,
+    du: f64,
+    dv: f64,
+) -> Option<Extent2d> {
+    let clamp_axis = |axis: ParamDomain, mid: f64, half: f64| -> Option<(f64, f64)> {
+        if !(half.is_finite() && half >= 0.0) {
+            return None;
+        }
+        let lo = mid - half;
+        let hi = mid + half;
+        match axis {
+            ParamDomain::Bounded(ext) => {
+                let a = lo.max(ext.min()).min(ext.max());
+                let b = hi.min(ext.max()).max(a);
+                Some((a, b))
+            }
+            ParamDomain::AtLeast { from, .. } => {
+                let a = lo.max(from);
+                Some((a, hi.max(a)))
+            }
+            ParamDomain::AtMost { to, .. } => {
+                let b = hi.min(to);
+                Some((lo.min(b), b))
+            }
+            ParamDomain::Periodic { period, .. } => {
+                if hi - lo >= 0.45 * period {
+                    None
+                } else {
+                    Some((lo, hi))
+                }
+            }
+            ParamDomain::Unbounded => Some((lo, hi)),
+        }
+    };
+    let (u0, u1) = clamp_axis(domain.u, uv_m.x, du)?;
+    let (v0, v1) = clamp_axis(domain.v, uv_m.y, dv)?;
+    Extent2d::from_bounds(u0, v0, u1, v1)
+}
+
+/// Minimum singular value of a 3x2 matrix `[a, b]` via its 2x2 Gram matrix.
+fn sigma_min_2col(a: Vec3, b: Vec3) -> f64 {
+    let g11 = a.dot(a);
+    let g22 = b.dot(b);
+    let g12 = a.dot(b);
+    let tr = g11 + g22;
+    let diff = g11 - g22;
+    let disc = scx_num::vector3d::sqrt((diff * diff + 4.0 * g12 * g12).max(0.0));
+    let lam_min = (0.5 * (tr - disc)).max(0.0);
+    scx_num::vector3d::sqrt(lam_min)
+}
+
+/// Outward-rounded Weyl lower bound on the minimum singular value of a 3x2 interval Jacobian
+/// `[a, b]`: `sigma_min(mid([a, b])) - ||rad([a, b])||_F`.
+fn sigma_min_ivl_lower_bound(a: Vec3<Ivl>, b: Vec3<Ivl>) -> f64 {
+    if !([a.x, a.y, a.z, b.x, b.y, b.z].iter().all(|c| c.is_finite())) {
+        return 0.0;
+    }
+    let am = Vec3::new(a.x.mid(), a.y.mid(), a.z.mid());
+    let bm = Vec3::new(b.x.mid(), b.y.mid(), b.z.mid());
+    let mut frob_sq = Ivl::from(0.0);
+    for c in [a.x, a.y, a.z, b.x, b.y, b.z] {
+        let r = (Ivl::from(c.hi) - Ivl::from(c.lo)) * Ivl::from(0.5);
+        frob_sq = frob_sq + r * r;
+    }
+    let frob = Ivl::new(frob_sq.lo.max(0.0), frob_sq.hi.max(0.0)).sqrt();
+    let am_ivl = vec3_ivl(am);
+    let bm_ivl = vec3_ivl(bm);
+    let g11 = am_ivl.x * am_ivl.x + am_ivl.y * am_ivl.y + am_ivl.z * am_ivl.z;
+    let g22 = bm_ivl.x * bm_ivl.x + bm_ivl.y * bm_ivl.y + bm_ivl.z * bm_ivl.z;
+    let g12 = am_ivl.x * bm_ivl.x + am_ivl.y * bm_ivl.y + am_ivl.z * bm_ivl.z;
+    let tr = g11 + g22;
+    let diff = g11 - g22;
+    let disc_sq = diff * diff + Ivl::from(4.0) * g12 * g12;
+    let disc = Ivl::new(disc_sq.lo.max(0.0), disc_sq.hi.max(0.0)).sqrt();
+    let lam_lo = (Ivl::from(0.5) * (tr - disc)).lo.max(0.0);
+    let sig_mid = Ivl::from(lam_lo).sqrt();
+    (sig_mid - frob).lo.max(0.0)
+}
+
+/// Outward-rounded upper bound on the directed angle `atan(|cross| / dot)` when `dot.lo > 0`.
+fn cross_dot_angle_hi(cr: Vec3<Ivl>, dot: Ivl) -> Option<f64> {
+    if !(dot.lo > 0.0
+        && dot.is_finite()
+        && cr.x.is_finite()
+        && cr.y.is_finite()
+        && cr.z.is_finite())
+    {
+        return None;
+    }
+    let cr_hi = cr.norm().hi;
+    if !cr_hi.is_finite() {
+        return None;
+    }
+    let tan_hi = round_up(cr_hi / dot.lo);
+    if !tan_hi.is_finite() {
+        return None;
+    }
+    Some(round_up(fmath::atan(tan_hi)))
+}
+
+/// Convex-hull 3D point box of a homogeneous 1D interval Bézier curve `h[i] = [wx, wy, wz, w]`.
+fn hom_curve_point_box(h: &[[Ivl; 4]]) -> Option<Vec3<Ivl>> {
+    let first = h.first()?;
+    if !(first[3].lo > 0.0 && first[3].is_finite()) {
+        return None;
+    }
+    let mut bx = first[0] / first[3];
+    let mut by = first[1] / first[3];
+    let mut bz = first[2] / first[3];
+    for pt in h.iter().skip(1) {
+        if !(pt[3].lo > 0.0 && pt[3].is_finite()) {
+            return None;
+        }
+        bx = bx.hull(pt[0] / pt[3]);
+        by = by.hull(pt[1] / pt[3]);
+        bz = bz.hull(pt[2] / pt[3]);
+    }
+    Some(Vec3::new(bx, by, bz))
+}
+
+/// Exact 1D interval Bernstein product of two scalar polynomials `a` (deg `m`) and `b` (deg `n`).
+fn mul_scalar_bern1(a: &[Ivl], b: &[Ivl]) -> Vec<Ivl> {
+    let (Some(m), Some(n)) = (a.len().checked_sub(1), b.len().checked_sub(1)) else {
+        return Vec::new();
+    };
+    let deg = m + n;
+    let mut out = vec![Ivl::from(0.0); deg + 1];
+    for (k, slot) in out.iter_mut().enumerate() {
+        let i_lo = k.saturating_sub(n);
+        let i_hi = k.min(m);
+        let denom = Ivl::from(binomial(deg, k));
+        let mut acc = Ivl::from(0.0);
+        for i in i_lo..=i_hi {
+            let j = k - i;
+            if let (Some(&ai), Some(&bj)) = (a.get(i), b.get(j)) {
+                let c = Ivl::from(binomial(m, i)) * Ivl::from(binomial(n, j));
+                acc = acc + c * ai * bj;
+            }
+        }
+        *slot = acc / denom;
+    }
+    out
+}
+
+/// Exact 1D interval Bernstein product of scalar `s` and vector `v`.
+fn mul_scalar_vec_bern1(s: &[Ivl], v: &[Vec3<Ivl>]) -> Vec<Vec3<Ivl>> {
+    let vx: Vec<Ivl> = v.iter().map(|p| p.x).collect();
+    let vy: Vec<Ivl> = v.iter().map(|p| p.y).collect();
+    let vz: Vec<Ivl> = v.iter().map(|p| p.z).collect();
+    let rx = mul_scalar_bern1(s, &vx);
+    let ry = mul_scalar_bern1(s, &vy);
+    let rz = mul_scalar_bern1(s, &vz);
+    rx.into_iter()
+        .zip(ry)
+        .zip(rz)
+        .map(|((x, y), z)| Vec3::new(x, y, z))
+        .collect()
+}
+
+/// Exact 1D interval Bernstein cross product `a(t) x b(t)`.
+fn cross_vec_bern1(a: &[Vec3<Ivl>], b: &[Vec3<Ivl>]) -> Vec<Vec3<Ivl>> {
+    let ax: Vec<Ivl> = a.iter().map(|p| p.x).collect();
+    let ay: Vec<Ivl> = a.iter().map(|p| p.y).collect();
+    let az: Vec<Ivl> = a.iter().map(|p| p.z).collect();
+    let bx: Vec<Ivl> = b.iter().map(|p| p.x).collect();
+    let by: Vec<Ivl> = b.iter().map(|p| p.y).collect();
+    let bz: Vec<Ivl> = b.iter().map(|p| p.z).collect();
+
+    let rx = sub_scalar_bern1(&mul_scalar_bern1(&ay, &bz), &mul_scalar_bern1(&az, &by));
+    let ry = sub_scalar_bern1(&mul_scalar_bern1(&az, &bx), &mul_scalar_bern1(&ax, &bz));
+    let rz = sub_scalar_bern1(&mul_scalar_bern1(&ax, &by), &mul_scalar_bern1(&ay, &bx));
+    rx.into_iter()
+        .zip(ry)
+        .zip(rz)
+        .map(|((x, y), z)| Vec3::new(x, y, z))
+        .collect()
+}
+
+/// Exact 1D interval Bernstein dot product `a(t) . b(t)`.
+fn dot_vec_bern1(a: &[Vec3<Ivl>], b: &[Vec3<Ivl>]) -> Vec<Ivl> {
+    let ax: Vec<Ivl> = a.iter().map(|p| p.x).collect();
+    let ay: Vec<Ivl> = a.iter().map(|p| p.y).collect();
+    let az: Vec<Ivl> = a.iter().map(|p| p.z).collect();
+    let bx: Vec<Ivl> = b.iter().map(|p| p.x).collect();
+    let by: Vec<Ivl> = b.iter().map(|p| p.y).collect();
+    let bz: Vec<Ivl> = b.iter().map(|p| p.z).collect();
+
+    let px = mul_scalar_bern1(&ax, &bx);
+    let py = mul_scalar_bern1(&ay, &by);
+    let pz = mul_scalar_bern1(&az, &bz);
+    px.into_iter()
+        .zip(py)
+        .zip(pz)
+        .map(|((x, y), z)| x + y + z)
+        .collect()
+}
+
+fn sub_scalar_bern1(a: &[Ivl], b: &[Ivl]) -> Vec<Ivl> {
+    a.iter().zip(b).map(|(&x, &y)| x - y).collect()
+}
+
+fn add_vec_bern1(a: &[Vec3<Ivl>], b: &[Vec3<Ivl>]) -> Option<Vec<Vec3<Ivl>>> {
+    if a.len() != b.len() {
+        return None;
+    }
+    Some(a.iter().zip(b).map(|(&x, &y)| x + y).collect())
+}
+
+fn hull_scalar_bern1(c: &[Ivl]) -> Ivl {
+    let mut it = c.iter().copied();
+    let Some(mut acc) = it.next() else {
+        return Ivl::whole();
+    };
+    for v in it {
+        acc = acc.hull(v);
+    }
+    acc
+}
+
+fn hull_vec_bern1(c: &[Vec3<Ivl>]) -> Vec3<Ivl> {
+    let mut it = c.iter().copied();
+    let Some(mut acc) = it.next() else {
+        return Vec3::new(Ivl::whole(), Ivl::whole(), Ivl::whole());
+    };
+    for v in it {
+        acc = Vec3::new(acc.x.hull(v.x), acc.y.hull(v.y), acc.z.hull(v.z));
+    }
+    acc
+}
+
+/// Exact outward-rounded midpoint de Casteljau split for a scalar 1D interval Bézier curve.
+fn split_scalar_bern1(c: &[Ivl]) -> (Vec<Ivl>, Vec<Ivl>) {
+    let m = c.len();
+    let half = Ivl::from(0.5);
+    let mut work = c.to_vec();
+    let mut left = Vec::with_capacity(m);
+    let mut right = vec![Ivl::from(0.0); m];
+    if let Some(&first) = work.first() {
+        left.push(first);
+    }
+    if let (Some(dst), Some(&last)) = (right.last_mut(), work.last()) {
+        *dst = last;
+    }
+    for r in 1..m {
+        let len = m - r;
+        for i in 0..len {
+            if let (Some(&a), Some(&b)) = (work.get(i), work.get(i + 1))
+                && let Some(slot) = work.get_mut(i)
+            {
+                *slot = (a + b) * half;
+            }
+        }
+        if let Some(&first) = work.first() {
+            left.push(first);
+        }
+        if let (Some(dst), Some(&last)) = (right.get_mut(m - 1 - r), work.get(len - 1)) {
+            *dst = last;
+        }
+    }
+    (left, right)
+}
+
+/// Exact outward-rounded midpoint de Casteljau split for a 3D vector 1D interval Bézier curve.
+fn split_vec_bern1(c: &[Vec3<Ivl>]) -> (Vec<Vec3<Ivl>>, Vec<Vec3<Ivl>>) {
+    let cx: Vec<Ivl> = c.iter().map(|p| p.x).collect();
+    let cy: Vec<Ivl> = c.iter().map(|p| p.y).collect();
+    let cz: Vec<Ivl> = c.iter().map(|p| p.z).collect();
+    let (lx, rx) = split_scalar_bern1(&cx);
+    let (ly, ry) = split_scalar_bern1(&cy);
+    let (lz, rz) = split_scalar_bern1(&cz);
+    let left = lx
+        .into_iter()
+        .zip(ly)
+        .zip(lz)
+        .map(|((x, y), z)| Vec3::new(x, y, z))
+        .collect();
+    let right = rx
+        .into_iter()
+        .zip(ry)
+        .zip(rz)
+        .map(|((x, y), z)| Vec3::new(x, y, z))
+        .collect();
+    (left, right)
+}
+
+/// Exact outward-rounded midpoint de Casteljau split for a homogeneous 1D interval Bézier curve.
+fn split_hom_bern1(c: &[[Ivl; 4]]) -> (Vec<[Ivl; 4]>, Vec<[Ivl; 4]>) {
+    let c0: Vec<Ivl> = c.iter().map(|p| p[0]).collect();
+    let c1: Vec<Ivl> = c.iter().map(|p| p[1]).collect();
+    let c2: Vec<Ivl> = c.iter().map(|p| p[2]).collect();
+    let c3: Vec<Ivl> = c.iter().map(|p| p[3]).collect();
+    let (l0, r0) = split_scalar_bern1(&c0);
+    let (l1, r1) = split_scalar_bern1(&c1);
+    let (l2, r2) = split_scalar_bern1(&c2);
+    let (l3, r3) = split_scalar_bern1(&c3);
+    let left = l0
+        .into_iter()
+        .zip(l1)
+        .zip(l2.into_iter().zip(l3))
+        .map(|((a, b), (c, d))| [a, b, c, d])
+        .collect();
+    let right = r0
+        .into_iter()
+        .zip(r1)
+        .zip(r2.into_iter().zip(r3))
+        .map(|((a, b), (c, d))| [a, b, c, d])
+        .collect();
+    (left, right)
 }

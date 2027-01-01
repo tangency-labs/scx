@@ -155,6 +155,23 @@ pub struct BulgeCert {
     pub worst_at: Point3,
 }
 
+/// Result of post-build continuous outer seam certification ([`certify::certify_outer_seams`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OuterSeamCert {
+    /// `true` iff every side requested `G1`/`G2` and every such side was certified tangent to
+    /// its neighbour within [`scx_make::G1_ANGLE`] continuously along both halves.
+    pub all_g1: bool,
+    /// Largest certified upper bound on the `G1` normal angle across all `G1`/`G2` sides
+    /// (radians; `0.0` if every side is `G0`).
+    pub max_g1_angle: f64,
+    /// Largest certified upper bound on the `C0` boundary gap across all approximated
+    /// (`!exact_c0`) sides (mm; `0.0` if every outer boundary curve was exact rational
+    /// degree `<= 5`).
+    pub max_c0_gap: f64,
+    /// Total number of metered outer-seam certification steps performed.
+    pub steps: u64,
+}
+
 /// Why a general hole input, certificate, or sheet could not be built.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -237,6 +254,34 @@ pub enum GeneralHoleError {
         /// Model-space location of the undecided sub-patch.
         at: Point3,
     },
+    /// Post-build continuous `G1` verification along an outer side failed to certify the built
+    /// sheet tangent to its neighbour surface within [`scx_make::G1_ANGLE`].
+    OuterTangencyExceeded {
+        /// Index of the side whose outer tangency exceeded or failed to certify within the limit.
+        side: usize,
+        /// Body face of the neighbour, when built from a `Brep`.
+        face: Option<FaceId>,
+        /// Measured normal angle at the worst point, in radians.
+        angle_rad: f64,
+        /// Maximum allowed tangency angle, in radians ([`scx_make::G1_ANGLE`]).
+        limit_rad: f64,
+        /// Model-space location of the worst tangency discrepancy.
+        at: Point3,
+    },
+    /// Post-build continuous `C0` verification along a fitted (non-exact) outer boundary side
+    /// failed to prove the built edge within the hole's continuity tolerance of the input curve.
+    OuterBoundaryGapExceeded {
+        /// Index of the side whose fitted outer edge exceeded tolerance.
+        side: usize,
+        /// Body face of the neighbour, when built from a `Brep`.
+        face: Option<FaceId>,
+        /// Measured or bounded boundary gap, in mm.
+        gap: f64,
+        /// Continuity tolerance that was exceeded, in mm.
+        limit: f64,
+        /// Model-space location on the side.
+        at: Point3,
+    },
     /// Failed to construct one of the sector NURBS surfaces.
     Surface(Box<NurbsSurfaceError>),
     /// Failed to assemble the topological sheet B-rep.
@@ -258,7 +303,9 @@ impl GeneralHoleError {
             | Self::NoCommonAxis
             | Self::NotProved { .. }
             | Self::HollowCorner { .. }
-            | Self::BulgeUndecided { .. } => ErrorKind::Refused,
+            | Self::BulgeUndecided { .. }
+            | Self::OuterTangencyExceeded { .. }
+            | Self::OuterBoundaryGapExceeded { .. } => ErrorKind::Refused,
             Self::G2NeedsFourSides { .. }
             | Self::UnsupportedSide { .. }
             | Self::UnsupportedSideSurface { .. } => ErrorKind::Unsupported,
@@ -282,6 +329,8 @@ impl GeneralHoleError {
             Self::NotProved { .. } => "general_hole_not_proved",
             Self::HollowCorner { .. } => "general_hole_hollow_corner",
             Self::BulgeUndecided { .. } => "general_hole_bulge_undecided",
+            Self::OuterTangencyExceeded { .. } => "general_hole_outer_tangency_exceeded",
+            Self::OuterBoundaryGapExceeded { .. } => "general_hole_outer_boundary_gap_exceeded",
             Self::Surface(_) => "general_hole_surface",
             Self::Sheet(_) => "general_hole_sheet",
             Self::Exhausted(_) => "general_hole_exhausted",
@@ -371,6 +420,34 @@ impl fmt::Display for GeneralHoleError {
                     " bulge bound undecided after {steps} steps (limit {limit:.3e} mm)"
                 )
             }
+            Self::OuterTangencyExceeded {
+                side,
+                angle_rad,
+                limit_rad,
+                ..
+            } => {
+                let deg = angle_rad.to_degrees();
+                let lim_deg = limit_rad.to_degrees();
+                if *angle_rad > *limit_rad {
+                    write!(
+                        f,
+                        "general hole: side {side} outer tangency {deg:.3} deg exceeds limit {lim_deg:.3} deg"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "general hole: side {side} outer tangency could not be certified within {lim_deg:.3} deg (measured {deg:.3} deg)"
+                    )
+                }
+            }
+            Self::OuterBoundaryGapExceeded {
+                side, gap, limit, ..
+            } => {
+                write!(
+                    f,
+                    "general hole: side {side} outer boundary gap {gap:.3e} mm exceeds tolerance {limit:.3e} mm"
+                )
+            }
             Self::Surface(e) => write!(f, "general hole: sector surface: {e}"),
             Self::Sheet(e) => write!(f, "general hole: sheet build: {e}"),
             Self::Exhausted(e) => write!(f, "general hole: {e}"),
@@ -385,7 +462,9 @@ impl Located for GeneralHoleError {
     fn loci(&self) -> Vec<Locus> {
         match self {
             Self::DiscontinuousCorner { at, .. } => vec![Locus::Point(*at)],
-            Self::UnsupportedSideSurface { face, at, .. } => match face {
+            Self::UnsupportedSideSurface { face, at, .. }
+            | Self::OuterTangencyExceeded { face, at, .. }
+            | Self::OuterBoundaryGapExceeded { face, at, .. } => match face {
                 Some(id) => vec![Locus::Entity(Entity::Face(*id)), Locus::Point(*at)],
                 None => vec![Locus::Point(*at)],
             },
@@ -810,15 +889,28 @@ impl GeneralHoleInput {
             .ok_or(GeneralHoleError::NoCommonAxis)?;
 
         // Same-sign curved corners must bend away from `bulge_away_from` (into material at an
-        // all-convex corner, out of material at an all-concave corner); mixed-sign corners and
-        // chamfers leave `bulge_away_from = None` (only no-fold applies).
-        let bulge_away_from = if has_convex && !has_concave && !has_chord {
+        // all-convex corner, out of material at an all-concave corner); mixed-sign corners,
+        // chamfers, and corners meeting a hollow/opposite-curving neighbour face (where no G^1
+        // surface can bend one way everywhere) leave `bulge_away_from = None` (no-fold + outer
+        // G^1/C^0 checks still apply).
+        let mut bulge_away_from = if has_convex && !has_concave && !has_chord {
             (-outward_axis.as_vec()).normalized()
         } else if has_concave && !has_convex && !has_chord {
             Some(outward_axis)
         } else {
             None
         };
+        if bulge_away_from.is_some() {
+            let all_convex = has_convex && !has_concave;
+            for side in &sides {
+                if side.order != SideOrder::G0
+                    && side_bends_against_corner(side, all_convex, budget, stop)?
+                {
+                    bulge_away_from = None;
+                    break;
+                }
+            }
+        }
 
         Ok(Self {
             sides,
@@ -830,4 +922,91 @@ impl GeneralHoleInput {
             radii,
         })
     }
+}
+
+/// Checks natively via [`Surface::invert`] and [`Surface::jet`] (order 2) whether `side.neighbour`
+/// curves opposite to the corner's edge sign along `side.curve` (e.g. a hollow/concave wall beside
+/// a convex corner, or a convex wall beside a concave pocket). Works uniformly across all
+/// [`Surface`] variants (`Cylinder`, `Cone`, `Sphere`, `Torus`, `Nurbs`, `Procedural`) without
+/// analytic type matching.
+fn side_bends_against_corner(
+    side: &HoleSide,
+    all_convex: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GeneralHoleError> {
+    // Threshold for opposite normal curvature (radius < 1e6 mm).
+    const OPPOSITE_KAPPA_TOL: f64 = 1.0e-6;
+    if matches!(side.neighbour, Surface::Plane(_)) || side.proved_normal.is_some() {
+        return Ok(false);
+    }
+    let t0 = side.over.min();
+    let t1 = side.over.max();
+    let mut near = None;
+    for frac in [0.25_f64, 0.5, 0.75] {
+        stop.check()?;
+        budget.charge(1)?;
+        let t = t0 + frac * (t1 - t0);
+        let pt = side.curve.point(t);
+        let inv = match side.neighbour.invert(pt, near, None, budget, stop) {
+            Ok(inv) => inv,
+            Err(SurfaceError::Exhausted(x)) => return Err(GeneralHoleError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(GeneralHoleError::Stopped),
+            Err(_) => continue,
+        };
+        let uv = inv.foot().at;
+        near = Some(uv);
+        let jet = side.neighbour.jet::<2>(uv, [Approach::Above; 2]);
+        let (Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) = (
+            jet.get(1, 0),
+            jet.get(0, 1),
+            jet.get(2, 0),
+            jet.get(1, 1),
+            jet.get(0, 2),
+        ) else {
+            continue;
+        };
+        let Some(n_nat) = su.cross(sv).normalized() else {
+            continue;
+        };
+        let n_out = if side.outward_flip {
+            -n_nat.as_vec()
+        } else {
+            n_nat.as_vec()
+        };
+        let e1 = su.dot(su);
+        let f1 = su.dot(sv);
+        let g1 = sv.dot(sv);
+        let det1 = e1 * g1 - f1 * f1;
+        if det1.is_finite() && det1 > 1.0e-20 {
+            let l2 = suu.dot(n_out);
+            let m2 = suv.dot(n_out);
+            let n2 = svv.dot(n_out);
+            let tr = (e1 * n2 - 2.0 * f1 * m2 + g1 * l2) / det1;
+            let det = (l2 * n2 - m2 * m2) / det1;
+            let disc = (tr * tr - 4.0 * det).max(0.0);
+            let root = scx_num::vector3d::sqrt(disc);
+            let k_max = 0.5 * (tr + root);
+            let k_min = 0.5 * (tr - root);
+            if all_convex && k_max > OPPOSITE_KAPPA_TOL {
+                return Ok(true);
+            }
+            if !all_convex && k_min < -OPPOSITE_KAPPA_TOL {
+                return Ok(true);
+            }
+        }
+        // Also check the boundary curve's own normal curvature directly against `n_out`.
+        let cj = side.curve.jet::<2>(t, Approach::Above);
+        let speed_sq = cj.d[0].dot(cj.d[0]);
+        if speed_sq.is_finite() && speed_sq > 1.0e-20 {
+            let k_curve = cj.d[1].dot(n_out) / speed_sq;
+            if all_convex && k_curve > OPPOSITE_KAPPA_TOL {
+                return Ok(true);
+            }
+            if !all_convex && k_curve < -OPPOSITE_KAPPA_TOL {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
