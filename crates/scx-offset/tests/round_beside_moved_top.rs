@@ -271,15 +271,24 @@ fn a_round_with_a_hole_inside_it_keeps_its_radius() {
 /// ends about 1e-13 from a knot, and one body is right but the full check does not decide it.
 #[test]
 fn rounds_along_all_four_edges_keep_their_radius() {
-    for (name, what) in [("rim", Cut::None), ("rim and hole", ACROSS)] {
-        let bad = wrong(
-            name,
-            &block_with(&RIM, what),
-            |h| four_rounds(0.0, what, h),
-            |(_, off)| off,
-        );
-        assert!(bad.is_empty(), "{bad:#?}");
-    }
+    let bad = wrong(
+        "rim",
+        &block_with(&RIM, Cut::None),
+        |h| four_rounds(0.0, Cut::None, h),
+        |(_, off)| off,
+    );
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn four_rounds_with_a_hole_across_one_keep_their_radius() {
+    let bad = wrong(
+        "rim and hole",
+        &block_with(&RIM, ACROSS),
+        |h| four_rounds(0.0, ACROSS, h),
+        |(_, off)| off,
+    );
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 #[test]
