@@ -182722,3 +182722,32 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+
+## PF13947 as built (01-01), issue #4667: a frame that closes to ridges, its ridges split on the way
+- **What was wrong:** a tapered extrusion that closes to ridges is made in stages, one for each height where a part of it closes. Each
+  stage leaves a vertex on every edge that runs on through it, where nothing else ends. An inward wall moves the top of such an edge
+  down, and where the top passes the split the piece above it has its ends in the other order. Between two planes beside an open face
+  `Work::inverted` wrote that piece the other way round: it ran back over the piece below it. 40 x 34 with corners of 3, a hole
+  10 x 10 with corners of 2, 29 high, narrowing by 25 degrees, wall 1.5, open at the drawn end: 3929.912825, the right volume, with
+  four such spikes.
+- **Why nobody noticed:** the result's gate asks whether faces and loops cross. The two pieces share the split vertex and touch from
+  there on, which is no crossing. Only the Full check asks for edges that overlap.
+- **Now, in the shell:** the cavity's source has each edge split where nothing else ends joined to one
+  (`scx-offset/src/unsplit.rs`), up front, where the two pieces are one curve running on, or lie on one line or one
+  conic that each has written for itself: in a tilted frame the stages' parabolas differ in the last digit. For those
+  `Draft::join_curves_at` runs the kept parabola on, its move bounded (`draft/curve_join.rs`, `onto_parabola`); it made a spline of
+  them, which has no exact trim on a cone, and the join was refused. Pieces of a hyperbola still are. An open face's edges keep their splits, and
+  so does a closed edge in two halves. The outer skin keeps the body's own edges. The cavity has fewer edges than before where the
+  body has such splits; its faces and its volume are the same.
+- **Now, in the replacement:** a piece written the other way round whose neighbour past such a vertex keeps its way is refused as
+  `EdgeVanishes`, naming the piece (`scx-local/src/replace/piece_back.rs`). A whole edge that turns, all its pieces with it, stays.
+- **Pin:** refuses the issue's shell (`WallFolds`, asked at 51e1cc2332 with the same body made by a Boolean).
+- sampled: none. retries: none. slow-downs: the star of each vertex of an inward shell's body is read once, a unit of work each; the
+  joins where there are any.
+- **Tables** against 51e1cc2332, volumes by an integral over the height with no kernel in it: 3600 shells of six frames (5 to 25
+  degrees either way, 12 and 29 high, walls 0.5 to 3, open at either end and closed, both modes): 8 faulty, 126 refused and 12 made by
+  a second try now right, none lost, 952 refused on both. 1008 in a tilted frame: 8 faulty and 44 refused now right, none lost.
+- **Still refused:** 15 degrees with a wall of 1.5 (`EndsPassed`: the hollow closes below the four small ends left on top), and spline
+  copies of a frame whose corners run out to a point (the net at the point), as before.
+- Tests: `scx-offset/tests/ridge_frame_shell.rs`: five frames open and four closed, both modes, upright and tilted; a roof with a
+  split hip; the refusal by name. `draft/curve_join.rs`: a parabola on two records.

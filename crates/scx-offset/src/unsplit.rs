@@ -25,13 +25,29 @@
 //! own `==`, before anything is offset; only the cavity's source changes, so the outer skin
 //! keeps the body's faces. A pair the draft refuses to merge, or a vertex it refuses to join
 //! at, is left split, as the body was; nothing is retried.
+//!
+//! An edge split where nothing else ends is one edge there too (row PF13947, #4667). A tapered
+//! extrusion that closes to ridges splits its ridges and the edges beside them at each height where
+//! some other part of it closes. The wall moves the top of such an edge down past a split, and the
+//! split, which no face holds, has no place on what is left: the piece above it came out running
+//! back over the piece below, or its faces were refused. So each vertex that only two edges end
+//! at, both between the same two faces ([`between_two`]), is joined where the two are one curve
+//! running on, or lie on one line or one conic, and do not close on each other. An edge of an open face keeps its splits: the rim is compared with the body's own
+//! loop, edge for edge.
 
+use core::mem::discriminant;
 use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, Face, FaceId, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, VertexId};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::units::Resolution;
+
+use crate::OffsetError;
+use crate::between::read as pay;
 
 /// Whether two faces on one surface meet across its parameter seam: in a periodic direction
 /// one face's extent ends on a seam value (`base` plus whole periods) and the other's starts
@@ -94,7 +110,7 @@ fn splits(body: &Brep, open: &BTreeSet<FaceId>) -> Vec<EdgeId> {
             .uses()
             .map(scx_brep::Use::edge)
             .filter(|x| x.fins().any(|fin| fin.face == g))
-            .map(scx_brep::Edge::id)
+            .map(Edge::id)
             .collect::<BTreeSet<_>>();
         if shared.len() == 1 {
             out.push(e.id());
@@ -103,35 +119,141 @@ fn splits(body: &Brep, open: &BTreeSet<FaceId>) -> Vec<EdgeId> {
     out
 }
 
-/// `body` with its faces split on one surface made one (module docs); `None` where there are
-/// none to merge.
-pub(crate) fn unsplit(body: &Brep, open: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Option<Brep> {
-    let edges = splits(body, open);
-    if edges.is_empty() {
+/// The vertices of `body` that part one edge: two edges end there and no more, each between the
+/// same two faces, neither of them in `open` (module docs). A vertex costs a unit of `look`.
+// perf: the star of every vertex of an inward shell's body, up to its third edge.
+fn between_two(
+    body: &Brep,
+    open: &BTreeSet<FaceId>,
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<VertexId>, OffsetError> {
+    let mut out = Vec::new();
+    for v in body.vertices() {
+        pay(look, 1, stop)?;
+        let mut star = v.edges();
+        let (Some(a), Some(b), None) = (star.next(), star.next(), star.next()) else {
+            continue;
+        };
+        let (Some(f), Some(g)) = (sides(a), sides(b)) else {
+            continue;
+        };
+        if f == g && f.iter().all(|x| !open.contains(x)) {
+            out.push(v.id());
+        }
+    }
+    Ok(out)
+}
+
+/// The two faces an edge lies between, the lower id first; `None` for a seam, an edge of one face
+/// or of three, and a closed edge.
+fn sides(e: Edge<'_>) -> Option<[FaceId; 2]> {
+    let mut fins = e.fins();
+    let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
         return None;
+    };
+    let [v, w] = e.ends();
+    (a.face != b.face && v != w).then(|| [a.face.min(b.face), a.face.max(b.face)])
+}
+
+/// Whether two pieces that meet in a vertex lie on one line, or on one conic that each has written
+/// for itself: the same kind of curve, the middle and both ends of either piece on the other's whole
+/// curve to within the resolution. Five points give a conic, and the two share the vertex and the
+/// four others. So two halves of a mitre, which are tangent where they meet but lie on two ellipses,
+/// stay two. A spline says nothing here.
+fn one_carrier(
+    pieces: [&EdgeShape; 2],
+    res: Resolution,
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let [
+        EdgeShape::Curve {
+            curve: a,
+            interval: i,
+        },
+        EdgeShape::Curve {
+            curve: b,
+            interval: j,
+        },
+    ] = pieces
+    else {
+        return Ok(false);
+    };
+    if matches!(a, Curve::Nurbs(_)) || discriminant(a) != discriminant(b) {
+        return Ok(false);
+    }
+    for (whole, piece, run) in [(a, b, j), (b, a, i)] {
+        for t in [run.min(), run.mid(), run.max()] {
+            pay(look, 1, stop)?;
+            // closed forms: nothing to search, and no budget to run out of
+            let Ok(met) = whole.invert(piece.point(t), None) else {
+                return Ok(false);
+            };
+            if met.foot().distance > res.zone().mm() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// `body` with its faces split on one surface made one, and its edges split where nothing else
+/// ends (module docs); `None` where there are none to join.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] where `look` runs out, and the stop.
+pub(crate) fn unsplit(
+    body: &Brep,
+    open: &BTreeSet<FaceId>,
+    look: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    let edges = splits(body, open);
+    let parted = between_two(body, open, look, cx.stop)?;
+    if edges.is_empty() && parted.is_empty() {
+        return Ok(None);
     }
     let mut draft = body.edit();
     let none = BTreeSet::new();
-    let mut freed: BTreeSet<VertexId> = BTreeSet::new();
-    let mut merged = false;
+    let parted: BTreeSet<VertexId> = parted.into_iter().collect();
+    let mut freed = parted.clone();
+    let mut changed = false;
     for e in edges {
-        let Some(ends) = draft.edge(e).map(scx_brep::Edge::ends) else {
+        let Some(ends) = draft.edge(e).map(Edge::ends) else {
             continue;
         };
         // A refused merge writes nothing: the pair stays split.
         if draft.merge_faces_across(e, &none, cx.doc).is_ok() {
-            merged = true;
+            changed = true;
             freed.extend(ends);
         }
     }
-    if !merged {
-        return None;
-    }
     for v in freed {
-        if draft.vertex(v).is_some() {
-            // A refused join writes nothing: the vertex stays.
-            let _left = draft.join_edges_at_anew(v, cx.doc);
-        }
+        pay(look, 1, cx.stop)?;
+        let Some(vertex) = draft.vertex(v) else {
+            continue;
+        };
+        let star: Vec<_> = (vertex.edges().take(3))
+            .filter_map(|e| Some((BTreeSet::from(e.ends()), e.shape()?.clone())))
+            .collect();
+        let one = match &star[..] {
+            [a, b] if parted.contains(&v) => {
+                // Two halves of a closed edge stay two: each has the other's ends.
+                if a.0 == b.0 {
+                    continue;
+                }
+                one_carrier([&a.1, &b.1], body.resolution(), look, cx.stop)?
+            }
+            _ => false,
+        };
+        // A refused join writes nothing: the vertex stays.
+        changed |= draft.join_edges_at_anew(v, cx.doc).is_ok()
+            || (one && draft.join_curves_at(v, cx.doc).is_ok());
     }
-    draft.finish(cx.doc).ok().map(|(made, _)| made)
+    if !changed {
+        return Ok(None);
+    }
+    Ok(draft.finish(cx.doc).ok().map(|(made, _)| made))
 }

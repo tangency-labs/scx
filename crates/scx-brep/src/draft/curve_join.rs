@@ -13,6 +13,9 @@
 //! - **a circle or ellipse** takes an arc of the same conic: the conic is kept, run on to
 //!   the other's far end (`Ellipse::join_with`: radii, centre, normal and, for an ellipse,
 //!   axes within the gap); any other curve is not joined;
+//! - **a parabola** takes a piece of the same parabola on another record, a rounding apart: the
+//!   pieces a tapered extrusion's stages write (scx's own, row `PF13947`: on a cone or a plane the
+//!   kept parabola has exact pcurves, and a spline of it has none). Any other curve goes on as next;
 //! - **any other kind** (a NURBS curve, and the open conics, which are B-spline kinds
 //!   there) is joined as B-splines: both curves' exact nets over their edges joined end to
 //!   start, the joint knot taken out where the two pieces are one span, and a joined curve
@@ -30,7 +33,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Curve, Line, enclosure_units};
+use scx_curve::{Curve, Line, Parabola, enclosure_units};
 use scx_num::cert::Method;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
@@ -103,6 +106,10 @@ pub(super) fn join(
         Curve::Circle(_) | Curve::Ellipse(_) => {
             onto_conic(keep, other, into, gap, recorded, closes)
         }
+        Curve::Parabola(k) => match onto_parabola((k, keep), other, into, gap, recorded) {
+            Some(joined) => Ok(joined),
+            None => as_splines(first, second, gap, recorded),
+        },
         _ => as_splines(first, second, gap, recorded),
     }
 }
@@ -335,6 +342,72 @@ fn onto_conic(
     })
 }
 
+/// The parabola `k` of `keep` run on over a piece of the same parabola, `other`. `into` says `keep`
+/// runs into the vertex. `None` where the two are not shown to be one: within `gap`, or without a
+/// recorded accuracy within the share of it a joint may take ([`JOINT`]).
+///
+/// A parabola's point is `o + t^2 u + t w`. At one `t` of `other`'s run, `|t| <= m`, the two are at
+/// most `|o - o'| + m^2 |u - u'| + m |w - w'|` apart. Where the pieces meet their parameters differ by
+/// a little, and that stretch moves by the greatest speed there, `2 m |u| + |w|`, times it. The
+/// origins are taken off each other, so the rounding is of the arms, wherever the curves stand.
+fn onto_parabola(
+    (k, keep): (&Parabola, Piece),
+    other: Piece,
+    into: bool,
+    gap: f64,
+    recorded: bool,
+) -> Option<Joined> {
+    const U: f64 = f64::EPSILON / 2.0;
+    let Curve::Parabola(o) = other.curve else {
+        return None;
+    };
+    let arms = |p: &Parabola| {
+        let f = p.focal().mm();
+        let side = if p.sense() == Sense::Forward {
+            1.0
+        } else {
+            -1.0
+        };
+        (*p.frame().x() * f, *p.frame().y() * (2.0 * f * side))
+    };
+    let ((u, w), (v, z)) = (arms(k), arms(o));
+    let (kept, was) = (keep.interval, other.interval);
+    let (interval, apart) = if into {
+        (
+            Extent1d::new(kept.min(), was.max())?,
+            was.min() - kept.max(),
+        )
+    } else {
+        (
+            Extent1d::new(was.min(), kept.max())?,
+            kept.min() - was.max(),
+        )
+    };
+    let runs_on = if into {
+        was.max() > kept.max()
+    } else {
+        was.min() < kept.min()
+    };
+    let most = [kept, was]
+        .iter()
+        .flat_map(|i| [i.min().abs(), i.max().abs()])
+        .fold(0.0, f64::max);
+    let reach = |a: Vec3, b: Vec3| most * most * a.length() + most * b.length();
+    let speed = 2.0 * most * u.length().max(v.length()) + w.length().max(z.length());
+    let still = (k.frame().origin() - o.frame().origin()).length() + reach(u - v, w - z);
+    let rounding = 16.0 * U * (reach(u, w) + reach(v, z) + speed * most);
+    let grown = (still + speed * apart.abs() + rounding) * (1.0 + 16.0 * U);
+    let allowed = if recorded { gap } else { JOINT * gap };
+    // not `>`: a bound that is no number shows nothing
+    (runs_on && grown <= allowed).then(|| Joined {
+        curve: keep.curve.clone(),
+        interval,
+        grown,
+        removed: grown,
+        method: Method::Interval,
+    })
+}
+
 /// How far conic `a` over `over` and conic `b` over `was` stand apart, run together from start to
 /// end, and how much of that is the arc between their ends at the vertex, at `over`'s start where
 /// `into`, else its end.
@@ -552,6 +625,56 @@ mod tests {
 
     fn over(a: f64, b: f64) -> Extent1d {
         Extent1d::new(a, b).unwrap()
+    }
+
+    /// `curve` from `a` to `b`.
+    fn run_of(curve: &Curve, a: f64, b: f64) -> Piece<'_> {
+        Piece {
+            curve,
+            interval: over(a, b),
+        }
+    }
+
+    /// Two pieces of a parabola written a rounding apart, either piece the longer: one parabola runs
+    /// over both, and its bound covers where it stands. One moved, turned, of another focal distance or
+    /// run the other way is not taken for it, nor are pieces that stand apart along it.
+    #[test]
+    fn a_parabola_runs_on_over_the_same_parabola_on_another_record() {
+        let at = |x: f64, lean: f64, focal: f64, sense: Sense| {
+            let o = Point3::new(31.0 + x, -12.0, 7.0);
+            let axis = Vec3::new(0.3 + lean, -0.5, 0.8);
+            let frame = Frame::new(o, axis, Vec3::new(0.7, 0.6, 0.1)).unwrap();
+            let focal = Length::from_mm(focal);
+            Curve::Parabola(Parabola::new(frame, focal, sense).unwrap())
+        };
+        let first = at(0.0, 0.0, 2.736, Sense::Forward);
+        for (a, m, b) in [(0.0, 1.27, 1.58), (-0.2, 0.1, 1.5), (-3.0, -2.5, -0.5)] {
+            let same = at(4e-15, 1e-16, 2.736, Sense::Forward);
+            let (one, two) = (run_of(&first, a, m), run_of(&same, m + 2e-16, b));
+            let j = join(one, two, GAP, false, false).ok().unwrap();
+            assert!(matches!(j.curve, Curve::Parabola(_)), "{a} {m} {b}");
+            assert_eq!([j.interval.min(), j.interval.max()], [a, b]);
+            assert!(j.grown < 1e-12, "{a} {m} {b}: {}", j.grown);
+            // the points are written to a rounding of their place, 36 from the origin
+            assert!(truth(one, two, &j) <= j.grown + 1e-13, "{a} {m} {b}");
+            for unlike in [
+                at(1e-7, 0.0, 2.736, Sense::Forward),
+                at(0.0, 1e-7, 2.736, Sense::Forward),
+                at(0.0, 0.0, 2.736 + 1e-7, Sense::Forward),
+                at(0.0, 0.0, 2.736, Sense::Reversed),
+            ] {
+                let two = run_of(&unlike, m, b);
+                let Curve::Parabola(k) = &first else {
+                    panic!("a parabola")
+                };
+                assert!(onto_parabola((k, one), two, true, GAP, false).is_none());
+            }
+            let Curve::Parabola(k) = &first else {
+                panic!("a parabola")
+            };
+            let later = run_of(&same, m + 1e-7, b);
+            assert!(onto_parabola((k, one), later, true, GAP, false).is_none());
+        }
     }
 
     /// The most a point of the joined curve stands from the nearer piece, and a point of the

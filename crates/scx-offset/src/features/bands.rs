@@ -97,8 +97,9 @@ fn a_miss_is_paid_for_and_reported() {
     let (open, join) = (&[][..], Join::Extend);
     let mut look = Budget::unlimited();
     let alone = hollow_on(&body, open, mm(-WALL), join, landed, None, &mut look, cx).unwrap();
-    // and a look at each of its edges for one it touches itself along
-    let took = took + body.edge_slots() as u64;
+    // and a look at each of its edges for one it touches itself along, and at each of its corners for
+    // an edge split there (`crate::unsplit`)
+    let took = took + (body.edge_slots() + body.vertices().count()) as u64;
     assert_eq!(look.used(), took);
     let whole = crate::shell::hollow(&body, open, mm(-WALL), join, None, cx).unwrap();
     let with = alone.report.then(Report::empty(took));
@@ -258,7 +259,14 @@ fn a_miss_and_the_split_after_it_spend_one_balance() {
         // of its edges are still looked up.
         let gone = if pins { left.edge_slots() } else { 0 };
         let touch = (body.edge_slots() - gone) as u64;
-        assert_eq!(both.used(), miss.used() + split.used() + touch, "{pins}");
+        // It looks at the corners for a split edge as well, where the pin is not taken off first.
+        let corners = if pins {
+            0
+        } else {
+            body.vertices().count() as u64
+        };
+        let sum = miss.used() + split.used() + touch + corners;
+        assert_eq!(both.used(), sum, "{pins}");
         assert!(shelled(&mut Budget::new(both.used()), cx).unwrap());
         let short = shelled(&mut Budget::new(both.used() - 1), cx);
         assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");

@@ -269,6 +269,7 @@ mod replaced_beside_a_notch;
 mod replaced_past_a_bevel;
 mod rib_in_a_hole;
 mod ridge_ends;
+mod ridge_frame_shell;
 mod rim_beside_upright;
 mod rim_tangent_chamfer;
 mod rim_through_holes;
