@@ -20,6 +20,8 @@ use crate::segment::{Moved, Segment};
 use crate::sources::SourceMap;
 use crate::winding::{orientation, signed_area, winding, winding_paid};
 
+mod one_circle;
+
 /// A closed loop: each segment ends exactly where the next (cyclically) starts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loop {
