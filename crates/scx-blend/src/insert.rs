@@ -3866,6 +3866,7 @@ pub(crate) fn step_within(
         // no style asked: the rule before D166, at its own cost, its ends recorded for the caller
         let before = cx.scratch.charged();
         let done = blend_unplaced(body, asks, opts, cx)?;
+        let done = past_bends(body, asks, opts, done, before, cx)?;
         let mut done = placed_whole(body, asks, opts, done, before, cx)?;
         within_budget(before, cx)?;
         done.ends = crate::ends::records_as_before(body, asks, &done.made, cx.stop);
@@ -4081,18 +4082,50 @@ fn step_read(
         }
         done
     };
-    let done = if up.is_empty() {
-        done
+    let done = if by_rule {
+        past_bends(body, asks, opts, done, since, cx)?
     } else {
+        done
+    };
+    // an end that keeps the rule before goes up where that can be built, and else stays as it is
+    let kept = |r: &Rise| {
+        let at = |x: &crate::BlendEnd| {
+            x.capped == crate::ends::Capped::Yes && (x.edge, x.vertex) == (r.edge, r.v)
+        };
+        let ends = first.iter().flatten();
+        (ends.into_iter()).any(|(x, s)| *s == crate::EndStyle::AsBefore && at(x))
+    };
+    let (may, must): (Vec<Rise>, Vec<Rise>) = up.iter().cloned().partition(kept);
+    let mut done = done;
+    for (rises, optional) in [(must, false), (may, true)] {
+        if rises.is_empty() {
+            continue;
+        }
         let stated = done.done.report.work;
+        let back = optional.then(|| done.clone());
+        let (began, mut spent) = (Began::now(cx), 0);
+        let charged = cx.scratch.charged();
         let join = |cx: &mut Cx<'_>| {
             let mut left = cx.budget();
-            crate::crease::rising::join(&up, body, done, &mut left, cx)
+            let made = crate::crease::rising::join(&rises, body, done, &mut left, cx);
+            spent = left.used();
+            made
         };
-        noted(since, cx, join, |m| {
+        let made = noted(since, cx, join, |m| {
             m.done.report.work.saturating_sub(stated)
-        })?
-    };
+        });
+        done = match (made, back) {
+            (Err(e), Some(mut back))
+                if !began.halted(&e, cx) && !matches!(e.kind(), ErrorKind::Defect) =>
+            {
+                let noted = cx.scratch.charged().saturating_sub(charged);
+                cx.scratch.note_charged(spent.saturating_sub(noted));
+                back.done.report.work += spent.max(noted);
+                back
+            }
+            (made, _) => made?,
+        };
+    }
     let ends = match first {
         Some(ends) => ends,
         None => counted((since, &mut *read), cx, asked)?,
@@ -4177,6 +4210,111 @@ fn step_read(
         done.done.report.warnings.sort();
     }
     done.ends = crate::ends::records(ends, &done.made);
+    Ok(done)
+}
+
+/// `done`, the blend of `asks` by the rule before the styles in an operation that began at `since`, or where that
+/// rule capped it square to the edge at the bend of an end wall, by neither style, the blend that runs on there
+/// (#3610, [`crate::crease::rising::bends`]). It says nothing of that, as the rule says nothing of its ends. Where
+/// that one is refused the blend stays as it is.
+///
+/// # Errors
+///
+/// A spent budget, a stop and a defect.
+// perf: #3610: the corners at each picked edge's ends; only where an end wall bends out there the finished body's
+// faces; only where one is the cap the ends read, and the whole blend built once more
+fn past_bends(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    mut done: Blended,
+    since: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let mut bends = Vec::new();
+    for &e in asks.iter().flat_map(|a| &a.edges) {
+        cx.stop.check()?;
+        for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+            let found = crate::crease::rising::bends(body, e, v, tol);
+            if !found.is_empty() {
+                bends.push((e, v, found));
+            }
+        }
+    }
+    if bends.is_empty() {
+        return Ok(done);
+    }
+    let mut capped = BTreeSet::new();
+    let looked = reading(since, cx, |b, cx| {
+        let before = b.used();
+        for (e, v, bends) in &bends {
+            let of = (body, &done.done.body);
+            if crate::crease::rising::is_capped(bends, of, tol, || spend(b, cx.stop))? {
+                capped.insert((*e, *v));
+            }
+        }
+        Ok(b.used() - before)
+    })?;
+    done.done.report.work += looked;
+    if capped.is_empty() {
+        return Ok(done);
+    }
+    // what only the blend's report carries is spent too
+    let own = cx.scratch.charged().saturating_sub(since);
+    cx.scratch
+        .note_charged(done.done.report.work.saturating_sub(own));
+    let (began, charged) = (Began::now(cx), cx.scratch.charged());
+    let unreported = cx.scratch.unreported();
+    // a corner between two picks is no end, and a wall that goes on along the edge, which a net tells only when it
+    // is read, is a step
+    let ends = reading(since, cx, |b, cx| {
+        crate::ends::asked(body, asks, opts, crate::ends::Openings::Read, b, cx)
+    });
+    let ends = match ends {
+        Err(e) if began.halted(&e, cx) || matches!(e.kind(), ErrorKind::Defect) => return Err(e),
+        ends => ends.unwrap_or_default(),
+    };
+    let bent: BTreeSet<(EdgeId, VertexId)> = (ends.iter())
+        .filter(|(x, s)| x.capped != crate::ends::Capped::No && !s.stops())
+        .map(|(x, _)| (x.edge, x.vertex))
+        .collect();
+    capped.retain(|at| bent.contains(at));
+    if capped.is_empty() {
+        done.done.report.work += cx.scratch.charged().saturating_sub(charged);
+        return Ok(done);
+    }
+    let others = (opts.end_at.iter().copied()).filter(|x| !capped.contains(&(x.edge, x.vertex)));
+    let on = capped.iter().map(|&(edge, vertex)| crate::EndAt {
+        edge,
+        vertex,
+        style: crate::EndStyle::RunOn,
+    });
+    let up = BlendOptions {
+        end_at: others.chain(on).collect(),
+        ..opts.clone()
+    };
+    let run = |cx: &mut Cx<'_>| step_within(body, asks, &up, cx);
+    let made = noted(since, cx, run, |m| m.done.report.work);
+    if let Err(e) = &made
+        && (began.halted(e, cx) || matches!(e.kind(), ErrorKind::Defect))
+    {
+        return made;
+    }
+    let lost = cx.scratch.take_unreported(unreported);
+    cx.scratch.note_charged(lost);
+    let work = done.done.report.work + cx.scratch.charged().saturating_sub(charged);
+    if let Ok(made) = made {
+        done = made;
+        let ran = |w: &Warning| match (w.entity, w.kind) {
+            (Entity::Edge(e), WarningKind::BlendRanPastEnd { end, .. }) => {
+                capped.contains(&(e, end))
+            }
+            _ => false,
+        };
+        done.done.report.warnings.retain(|w| !ran(w));
+    }
+    done.done.report.work = work;
     Ok(done)
 }
 

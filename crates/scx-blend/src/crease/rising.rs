@@ -11,7 +11,8 @@
 //! ([`WarningKind::BlendStoppedUnderRise`](scx_brep::op::WarningKind::BlendStoppedUnderRise)).
 //! [`crate::EndStyle::RunOn`] goes on: over each point of its section the blend goes as far as the top beside it
 //! goes, to the level face up to the bend and to the next face's plane past it, or is refused by name.
-//! [`crate::EndStyle::AsBefore`] is left as it was, and nothing here is read for it.
+//! [`crate::EndStyle::AsBefore`] is left as it was, but for the one end at which it capped the blend by neither
+//! style: at the bend of a wall that leans out it is built as a run-on (#3610, [`capped`]).
 //!
 //! A top that falls ends the blend sooner under every style: that is the ordinary blend's.
 //!
@@ -40,8 +41,10 @@
 //! other end on several faces that are not one plane is not read: the blend follows each of them, under
 //! every style.
 
+mod capped;
 mod whole;
 
+pub(crate) use capped::{bends, is_capped};
 pub(crate) use whole::whole;
 
 use std::collections::{BTreeMap, BTreeSet};
