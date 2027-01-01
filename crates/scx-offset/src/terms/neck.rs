@@ -1,0 +1,434 @@
+// Written for solidcorex. Apache-2.0.
+//! The way between two terms whose moved sides no longer meet at a concave edge.
+//!
+//! Two parts of a body meet in a concave edge: two rings stacked about one axis, a ball on a
+//! plate, two posts side by side. Moved by the wall, their sides meet in a sharp edge as long as
+//! they cross. Once the wall has pulled them apart the union of the moved terms is two cavities
+//! with material between them that is thicker than the wall. What is missing there is the
+//! space at least the wall away from the old edge.
+//!
+//! **The region.** In a section square to the edge the sides are circles, or a circle and a line,
+//! and the edge is a point `P`. The two normals at `P` run to the circles' centres (from a
+//! line, straight down). Between the normals the nearest point of either side's surface lies past
+//! `P`, in the other part, so the nearest point of the boundary is `P` itself. The region there is the
+//! polygon of `P` and the two centres less the disc of the wall about `P`, and its round ends
+//! on the moved sides where the normals meet them, tangent to both.
+//!
+//! **What has such a section**: sides of revolution about one axis (rings, balls, a plane across
+//! it), and cylinders along one direction with each other or with a plane along it. The region
+//! is turned or drawn, and held to the other sides of each term as they stand moved, so it
+//! ends flat where the cavity does.
+//!
+//! **Any other pair** that parts (crossing cylinders, a ball on a post's side) has an edge that is no
+//! circle and no line. It is told from how many pieces the two sides have in common before the move
+//! and after ([`lost`]), and the reading is given up: the shell is refused.
+
+use scx_boolean::BooleanOp;
+use scx_brep::Brep;
+use scx_brep::op::Cx;
+use scx_make::{Span, Turn, extrude, revolve};
+use scx_num::extent3d::Extent3d;
+use scx_num::fmath::hypot;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_planar::{Region, RegionOp, Segment};
+
+use super::{Piece, Purse, Reading, Side, along, empty, frame_along, side_solid, term};
+use crate::error::OffsetError;
+use crate::regions::{planar_err, ring, unpinched};
+
+/// A side in the section.
+#[derive(Debug, Clone, Copy)]
+enum Cut {
+    /// The inside of the circle.
+    Disc { c: [f64; 2], r: f64 },
+    /// At or under the height `y` for `up`, else at or above it.
+    Half { y: f64, up: bool },
+}
+
+/// Two sides of a concave edge in the plane `frame`'s `x, y`, turned about its `y` axis or
+/// drawn along its `z`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Section {
+    frame: Frame,
+    turned: bool,
+    cuts: [Cut; 2],
+}
+
+impl Section {
+    /// The section of `a` and `b`; `None` where they have none (module docs). `fine` is how far the
+    /// coordinates' rounding may put a centre off the axis.
+    pub(super) fn of(a: &Side, b: &Side, fine: f64) -> Option<Self> {
+        Self::turned(a, b, fine).or_else(|| Self::drawn(a, b))
+    }
+
+    fn turned(a: &Side, b: &Side, fine: f64) -> Option<Self> {
+        let (o, z) = match (*a, *b) {
+            (Side::Ring { o, z, .. }, _) | (_, Side::Ring { o, z, .. }) => (o, z),
+            (Side::Ball { o, .. }, Side::Ball { o: q, .. }) => {
+                let d = q - o;
+                let l = d.length();
+                (o, (l > fine).then(|| d * (1.0 / l))?)
+            }
+            (Side::Ball { o, .. }, Side::Plane { n, .. })
+            | (Side::Plane { n, .. }, Side::Ball { o, .. }) => (o, n),
+            _ => return None,
+        };
+        let on_axis = |q: Point3| {
+            let d = q - o;
+            let h = d.dot(z);
+            ((d - z * h).length() <= fine).then_some(h)
+        };
+        let cut = |s: &Side| match *s {
+            Side::Ball {
+                o: q,
+                r,
+                inside: true,
+                ..
+            } => Some(Cut::Disc {
+                c: [0.0, on_axis(q)?],
+                r,
+            }),
+            Side::Ring {
+                o: q,
+                z: y,
+                major,
+                minor,
+                inside: true,
+                ..
+            } if along(y, z) => Some(Cut::Disc {
+                c: [major, on_axis(q)?],
+                r: minor,
+            }),
+            Side::Plane { p, n } if along(n, z) => Some(Cut::Half {
+                y: (p - o).dot(z),
+                up: n.dot(z) > 0.0,
+            }),
+            _ => None,
+        };
+        let cuts = [cut(a)?, cut(b)?];
+        let x = frame_along(o, z)?.x().as_vec();
+        Some(Self {
+            frame: Frame::new(o, x.cross(z), x)?,
+            turned: true,
+            cuts,
+        })
+    }
+
+    fn drawn(a: &Side, b: &Side) -> Option<Self> {
+        let post = |s: &Side| match *s {
+            Side::Round {
+                o,
+                z,
+                r0,
+                k: 0.0,
+                inside: true,
+                ..
+            } => Some((o, z, r0)),
+            _ => None,
+        };
+        let (frame, cuts) = match (post(a), post(b)) {
+            (Some((o, z, r)), Some((q, y, s))) if along(z, y) => {
+                let d = q - o;
+                let d = d - z * d.dot(z);
+                let l = d.length();
+                let frame = Frame::new(o, z, (l > 0.0).then(|| d * (1.0 / l))?)?;
+                let disc = |x, r| Cut::Disc { c: [x, 0.0], r };
+                (frame, [disc(0.0, r), disc(l, s)])
+            }
+            (Some((o, z, r)), None) | (None, Some((o, z, r))) => {
+                let ((Side::Plane { p, n }, _) | (_, Side::Plane { p, n })) = (*a, *b) else {
+                    return None;
+                };
+                if n.dot(z).abs() > 1e-12 {
+                    return None;
+                }
+                let frame = Frame::new(o, z, n.cross(z))?;
+                let half = Cut::Half {
+                    y: (p - o).dot(frame.y().as_vec()),
+                    up: n.dot(frame.y().as_vec()) > 0.0,
+                };
+                let disc = Cut::Disc { c: [0.0, 0.0], r };
+                (
+                    frame,
+                    if post(a).is_some() {
+                        [disc, half]
+                    } else {
+                        [half, disc]
+                    },
+                )
+            }
+            _ => return None,
+        };
+        Some(Self {
+            frame,
+            turned: false,
+            cuts,
+        })
+    }
+
+    /// Whether the sides moved by `w` have less than `least` in common, each still there.
+    pub(super) fn parts(&self, w: f64, least: f64) -> bool {
+        match self.cuts {
+            [Cut::Disc { c, r }, Cut::Disc { c: d, r: s }] => {
+                r > w && s > w && (r - w) + (s - w) - hypot(c[0] - d[0], c[1] - d[1]) < least
+            }
+            [Cut::Disc { c, r }, Cut::Half { y, up }]
+            | [Cut::Half { y, up }, Cut::Disc { c, r }] => {
+                let over = if up { c[1] - y } else { y - c[1] };
+                r > w && (r - w) - (over + w) < least
+            }
+            _ => false,
+        }
+    }
+
+    /// Each edge point `P` with the polygon between its normals, the depth under a line being past
+    /// the wall `w` and the circle's centre.
+    fn polygons(&self, w: f64) -> Vec<([f64; 2], Vec<[f64; 2]>)> {
+        let mut out = Vec::new();
+        match self.cuts {
+            [Cut::Disc { c, r }, Cut::Disc { c: d, r: s }] => {
+                let v = [d[0] - c[0], d[1] - c[1]];
+                let l = hypot(v[0], v[1]);
+                let u = [v[0] / l, v[1] / l];
+                let m = 0.5 * (l + (r - s) * (r + s) / l);
+                let h = ((r - m) * (r + m)).max(0.0).sqrt();
+                for h in [h, -h] {
+                    let p = [c[0] + u[0] * m - u[1] * h, c[1] + u[1] * m + u[0] * h];
+                    out.push((p, vec![p, c, d]));
+                }
+            }
+            [Cut::Disc { c, r }, Cut::Half { y, up }]
+            | [Cut::Half { y, up }, Cut::Disc { c, r }] => {
+                let over = c[1] - y;
+                let h = ((r - over) * (r + over)).max(0.0).sqrt();
+                let deep = w + w.max(over.abs());
+                let low = if up { y - deep } else { y + deep };
+                for x in [c[0] - h, c[0] + h] {
+                    let p = [x, y];
+                    out.push((p, vec![p, c, [c[0], low], [x, low]]));
+                }
+            }
+            _ => {}
+        }
+        if self.turned {
+            out.retain(|(p, _)| p[0] > 0.0);
+        }
+        out
+    }
+
+    /// The point of the section, turned by the `i`-th eighth of a turn or drawn to `h`.
+    fn at(&self, [x, y]: [f64; 2], i: u32, h: f64) -> Point3 {
+        let f = &self.frame;
+        let (a, b, n) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+        if self.turned {
+            let t = f64::from(i) * core::f64::consts::FRAC_PI_4;
+            let out = a * scx_num::fmath::cos(t) + n * scx_num::fmath::sin(t);
+            f.origin() + out * x + b * y
+        } else {
+            f.origin() + a * x + b * y + n * h
+        }
+    }
+
+    /// The solid of `region`, drawn past the box `bx`.
+    fn solid(
+        &self,
+        region: &Region,
+        bx: &Extent3d,
+        big: f64,
+        purse: &mut Purse<'_>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Brep, OffsetError> {
+        let f = self.frame;
+        if self.turned {
+            return purse.make(cx, |cx| revolve(region, &f, Turn::Full, cx).map(|m| m.body));
+        }
+        let mid = bx.min() + (bx.max() - bx.min()) * 0.5;
+        let h = (mid - f.origin()).dot(f.z().as_vec());
+        let span = Span::new(Length::from_mm(h - big), Length::from_mm(h + big));
+        purse.make(cx, |cx| extrude(region, &f, span, cx).map(|m| m.body))
+    }
+}
+
+/// The disc of radius `r` about `c`.
+fn disc(c: [f64; 2], r: f64, res: Resolution) -> Option<Region> {
+    let circle = Segment::Circle {
+        centre: Point2::new(c[0], c[1]),
+        radius: r,
+        seam: scx_num::vector2d::UnitVec2::X,
+        sense: Sense::Forward,
+    };
+    Region::new(vec![circle], Vec::new(), res).ok()
+}
+
+/// `a` with `b` by `op`; `None` where the planar Boolean has no answer.
+fn planar(
+    a: &[Region],
+    b: &Region,
+    op: RegionOp,
+    res: Resolution,
+    purse: &mut Purse<'_>,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<Region>>, OffsetError> {
+    let a: Vec<&Region> = a.iter().collect();
+    match unpinched(&a, &[b], op, res, purse.budget, cx.stop) {
+        Ok(made) => Ok(Some(made.into_iter().map(|p| p.region).collect())),
+        Err(e) => planar_err(e).map_or(Ok(None), Err),
+    }
+}
+
+/// How many pieces the sides `a` and `b` have in common in the box; `None` where one of them is not there.
+fn in_common(
+    a: Side,
+    b: Side,
+    bx: &Extent3d,
+    big: f64,
+    purse: &mut Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<usize>, OffsetError> {
+    for s in [a, b] {
+        if matches!(side_solid(s, bx, big, purse, cx)?, Piece::Empty) {
+            return Ok(None);
+        }
+    }
+    let both = term(&[a, b], bx, big, purse, cx)?;
+    Ok(Some(both.map_or(0, |b| b.shells().len())))
+}
+
+/// Whether the sides `a` and `b`, which have no [`Section`], lose a piece of what they have in
+/// common when both are moved by `w`: an edge they meet in is then gone. Each piece only
+/// shrinks, so none can join another.
+///
+/// # Errors
+///
+/// As [`term`].
+// perf: up to six Booleans of two sides each for such a pair of curved sides.
+pub(super) fn lost(
+    a: Side,
+    b: Side,
+    w: f64,
+    bx: &Extent3d,
+    big: f64,
+    purse: &mut Purse<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    // a post standing square on a plane keeps its foot
+    if let (Side::Plane { n, .. }, Side::Round { z, .. })
+    | (Side::Round { z, .. }, Side::Plane { n, .. }) = (a, b)
+        && along(n, z)
+    {
+        return Ok(false);
+    }
+    let Some(after) = in_common(a.moved(w), b.moved(w), bx, big, purse, cx)? else {
+        return Ok(false);
+    };
+    let before = in_common(a, b, bx, big, purse, cx)?;
+    Ok(before.is_some_and(|n| after < n))
+}
+
+impl Reading {
+    /// `cavity` with the way round each concave edge in `necks`, where the moved sides part. `None`
+    /// where one is not built: an edge point that lies inside another term, a region that is not
+    /// inside `body`, or a planar Boolean without an answer.
+    ///
+    /// # Errors
+    ///
+    /// As [`term`] and the Booleans'.
+    pub(super) fn with_necks(
+        &self,
+        mut cavity: Brep,
+        body: &Brep,
+        at: &[Option<Side>],
+        purse: &mut Purse<'_>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Brep>, OffsetError> {
+        let w = self.wall;
+        let res = body.resolution();
+        let tol = res.zone().mm();
+        for &(p, q, section) in &self.necks {
+            let mid = self.bx.min() + (self.bx.max() - self.bx.min()) * 0.5;
+            let h = (mid - section.frame.origin()).dot(section.frame.z().as_vec());
+            let (mut whole, mut discs) = (Vec::<Region>::new(), Vec::new());
+            for (edge, mut polygon) in section.polygons(w) {
+                for ids in &self.kept {
+                    purse.pay(cx.stop, 8 * ids.len())?;
+                    let inside = |i| {
+                        let x = section.at(edge, i, h);
+                        let mut sides = ids.iter().filter_map(|&s| self.sides.get(s));
+                        sides.all(|s| s.depth(x) > tol)
+                    };
+                    if (0..8).any(inside) {
+                        return Ok(None);
+                    }
+                }
+                let area: f64 = (polygon.iter().zip(polygon.iter().cycle().skip(1)))
+                    .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+                    .sum();
+                if area < 0.0 {
+                    polygon.reverse();
+                }
+                let Ok(one) = Region::new(ring(&polygon), Vec::new(), res) else {
+                    return Ok(None);
+                };
+                whole = if whole.is_empty() {
+                    vec![one]
+                } else {
+                    let Some(both) = planar(&whole, &one, RegionOp::Union, res, purse, cx)? else {
+                        return Ok(None);
+                    };
+                    both
+                };
+                let Some(round) = disc(edge, w, res) else {
+                    return Ok(None);
+                };
+                discs.push(round);
+            }
+            let mut left = whole.clone();
+            for round in &discs {
+                let Some(less) = planar(&left, round, RegionOp::Subtract, res, purse, cx)? else {
+                    return Ok(None);
+                };
+                left = less;
+            }
+            for ids in &self.kept {
+                if ids.contains(&p) == ids.contains(&q) {
+                    continue;
+                }
+                let rest: Vec<usize> = (ids.iter().copied())
+                    .filter(|i| ![p, q].contains(i))
+                    .collect();
+                let stand: Vec<Side> = (rest.iter())
+                    .filter_map(|&i| self.sides.get(i).copied())
+                    .collect();
+                let Some(held) = term(&stand, &self.bx, self.big, purse, cx)? else {
+                    continue;
+                };
+                for region in &whole {
+                    let solid = section.solid(region, &self.bx, self.big, purse, cx)?;
+                    let (part, _) = purse.boolean(&solid, &held, BooleanOp::Intersect, cx)?;
+                    if empty(&part) {
+                        continue;
+                    }
+                    let (out, _) = purse.boolean(&part, body, BooleanOp::Subtract, cx)?;
+                    if !empty(&out) {
+                        return Ok(None);
+                    }
+                }
+                let Some(held) = term(&self.drawn(&rest, at), &self.bx, self.big, purse, cx)?
+                else {
+                    continue;
+                };
+                for region in &left {
+                    let solid = section.solid(region, &self.bx, self.big, purse, cx)?;
+                    let (part, _) = purse.boolean(&solid, &held, BooleanOp::Intersect, cx)?;
+                    if !empty(&part) {
+                        cavity = purse.boolean(&cavity, &part, BooleanOp::Union, cx)?.0;
+                    }
+                }
+            }
+        }
+        Ok(Some(cavity))
+    }
+}

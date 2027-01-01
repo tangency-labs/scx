@@ -207,19 +207,14 @@ fn bosses() -> Brep {
     union(&union(&block, &boss(9.0)), &boss(-9.0))
 }
 
-/// PF1700: shelled closed by -2, the two bosses' walls move to r 8 with axes 18 apart, so
-/// they part: the sharp wall has no face across the creases, and the two r 8 cavities with a
-/// fin between them (thicker than the wall) are not the shell. The refusal names the
-/// parting bosses as the pin's does (`BossInsetsPart`, PF4420): a wall under
-/// (10 + 10 - 18) / 2 = 1 keeps the insets crossing.
+/// PF1700: shelled closed by -2, the two bosses' walls move to r 8 with axes 18 apart, so they
+/// part. The two r 8 cavities with a fin between them (thicker than the wall) are not the shell: the
+/// way between them is rounded about the crease (issue #4671). By hand, as in
+/// `sc_b11_shells`.
 #[test]
-fn pf1700_bosses_whose_walls_part_refuse() {
+fn pf1700_bosses_whose_walls_part_have_one_cavity() {
     let body = bosses();
-    let r = with_cx(|cx| shell(&body, &[], mm(-2.0), Join::Extend, cx));
-    match r {
-        Err(scx_offset::OffsetError::BossInsetsPart { below, .. }) => {
-            assert!((below.mm() - 1.0).abs() < 1e-9, "{below:?}");
-        }
-        r => panic!("{:?}", r.map(|d| d.body.faces().len())),
-    }
+    let made = with_cx(|cx| shell(&body, &[], mm(-2.0), Join::Extend, cx)).unwrap();
+    let got = crate::sc_b11::vol(&made.body);
+    assert!((got - 80_117.578_013).abs() < 1e-3, "{got}");
 }

@@ -259,6 +259,13 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Local`],
 ///   [`OffsetError::Defect`].
 ///
+/// Where two parts of a body meet in an inner edge and the wall is so thick that their moved walls no
+/// longer meet there (two rings stacked about one axis, a ball on a plate, two posts side by side),
+/// the hollow goes on from part to part and is rounded about the edge, so the wall is as thick as
+/// asked for (issue #4671). As long as the moved walls meet, their corner is sharp. This is built where the
+/// edge is a circle about an axis both faces share, or a line along posts. Any other such edge (crossing
+/// cylinders) is refused.
+///
 /// A solid with closed cavities shelled inward (no open face on a cavity's wall) is shelled
 /// shell by shell: the outer shell's solid shelled alone, a skin of the wall round each
 /// cavity as far as that solid reaches, and every cavity empty (the pin's `shell_by_shell`,
