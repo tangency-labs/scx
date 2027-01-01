@@ -4297,23 +4297,24 @@ fn step_read(
             *style = crate::EndStyle::Square;
         }
     }
-    // of an end that keeps the rule before only what it is by itself tells whether it goes up
-    let old: BTreeSet<(EdgeId, VertexId)> = if up.is_empty() {
+    // where the rule before may cap an end that keeps it, only what it is by itself tells whether it goes up; any other
+    // that is run on here did so by that rule
+    let bent: BTreeSet<(EdgeId, VertexId)> = if up.is_empty() {
         BTreeSet::new()
     } else {
         counted((since, &mut *read), cx, |b, cx| {
-            let mut old = BTreeSet::new();
+            let mut bent = BTreeSet::new();
             for (x, style) in first.iter().flatten() {
                 spend(b, cx.stop)?;
-                if !style.stops() {
-                    old.insert((x.edge, x.vertex));
+                if !style.stops() && x.capped == crate::ends::Capped::Yes {
+                    bent.insert((x.edge, x.vertex));
                 }
             }
-            Ok(old)
+            Ok(bent)
         })?
     };
     let (may, up): (Vec<Rise>, Vec<Rise>) =
-        (up.into_iter()).partition(|r| old.contains(&(r.edge, r.v)));
+        (up.into_iter()).partition(|r| bent.contains(&(r.edge, r.v)));
     let runs = |(_, s): &&(crate::BlendEnd, crate::EndStyle)| *s == crate::EndStyle::RunOn;
     let on = built.iter().filter(runs).find(|(x, _)| !over(x));
     if on.is_some()
@@ -4542,11 +4543,17 @@ fn past_bends(
             .filter(|(x, _)| capped.contains_key(&(x.edge, x.vertex)))
             .collect();
         let rises = rises(body, asks, &bent, of, b, cx)?;
-        let from = |r: Rise| {
-            let bend = *capped.get(&(r.edge, r.v))?;
-            Some((r.begun_at_cap(body, bend, tol)?, bend))
-        };
-        Ok(rises.into_iter().filter_map(from).collect())
+        let mut begun = Vec::new();
+        for r in rises {
+            let Some(&bend) = capped.get(&(r.edge, r.v)) else {
+                continue;
+            };
+            let paid = |n| spend_units(b, cx.stop, n);
+            if let Some(r) = r.begun_at_cap(body, bend, tol, paid)? {
+                begun.push((r, bend));
+            }
+        }
+        Ok(begun)
     })?;
     done.done.report.work += cx.scratch.charged().saturating_sub(before);
     for (rise, bend) in rises {

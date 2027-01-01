@@ -723,6 +723,40 @@ fn the_rule_before_is_as_it_was() {
     }
 }
 
+/// A fill whose level top is split at the corner followed the slope by the rule before, and does so too where its
+/// other end is asked to stop.
+#[test]
+fn the_rule_before_follows_a_split_top_beside_an_end_asked_to_stop() {
+    let top = rise(2.7, 0.6);
+    let (body, v) = inside(&top, true);
+    let edge = upright(&body);
+    let foot = |v: &scx_brep::VertexId| body.vertex(*v).unwrap().point().z == 0.0;
+    let ends = body.edge(edge).unwrap().ends();
+    let opts = BlendOptions {
+        end_at: vec![EndAt {
+            edge,
+            vertex: ends.into_iter().find(foot).unwrap(),
+            style: EndStyle::Square,
+        }],
+        ..BlendOptions::default()
+    };
+    for round in [true, false] {
+        for proofs in PROOFS {
+            let asks = [ask(&body, round)];
+            let made = under(proofs, |cx| blend_with(&body, &asks, &opts, cx)).unwrap();
+            clean(&made.done.body, proofs, "split, one end asked");
+            let (got, want) = (
+                measured(&made.done.body),
+                v + under_top(&top, depth(round), SIZE),
+            );
+            assert!(
+                (got - want).abs() < 1e-5,
+                "{round} {proofs:?}: {got}, not {want}"
+            );
+        }
+    }
+}
+
 /// A top that falls ends the blend sooner whatever is asked: nothing stands above it, and nothing is said.
 #[test]
 fn a_top_that_falls_ends_the_blend_sooner() {

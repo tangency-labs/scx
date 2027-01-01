@@ -113,21 +113,40 @@ impl Rise {
     /// Where the lower part's plane is the farther one somewhere past the cap, what the blend has under it is a piece
     /// of its own: a lower part turned across the edge, one in two faces, capped at their line, or an upper part that
     /// turns back in again.
-    pub(crate) fn begun_at_cap(mut self, body: &Brep, bend: Bend, tol: f64) -> Option<Self> {
-        let v = body.vertex(self.v)?.point();
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s, which is asked before the tops are read, and for each place they are all held against.
+    pub(crate) fn begun_at_cap<E>(
+        mut self,
+        body: &Brep,
+        bend: Bend,
+        tol: f64,
+        mut pay: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<Self>, E> {
         let feet = self.feet;
-        let follow = self.follow.as_mut()?;
+        let (Some(v), Some(follow)) = (body.vertex(self.v), self.follow.as_mut()) else {
+            return Ok(None);
+        };
+        let v = v.point();
+        pay(follow.runs.len() as u64)?;
+        let held = follow
+            .runs
+            .iter()
+            .map(|r| 1 + r.tops.len() as u64)
+            .sum::<u64>();
+        pay(4 * held)?;
         let from = (bend.at - v).dot(follow.out);
         let (level, out) = (follow.level, follow.out);
         let past = |w: Vec3| level.over(v, w, out) - from;
         // over each side of the section's triangle: where the lower part's plane crosses the cap or a top, and between
-        let corners = [Vec3::new(0.0, 0.0, 0.0), feet[0], feet[1]];
+        let [p, q] = feet;
+        let o = Vec3::new(0.0, 0.0, 0.0);
         let tops: Vec<Top> = (follow.runs.iter().flat_map(|r| &r.tops).copied())
             .filter(|t| t.lie == Lie::Over)
             .collect();
         let mut places = Vec::new();
-        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-            let (a, b) = (*corners.get(a)?, *corners.get(b)?);
+        for (a, b) in [(o, p), (p, q), (q, o)] {
             let mut at = vec![0.0, 1.0];
             let mut crossed = |height: &dyn Fn(Vec3) -> f64| {
                 let (ha, hb) = (height(a), height(b));
@@ -151,13 +170,21 @@ impl Rise {
             };
             follow.runs.iter().map(run).fold(from, f64::max)
         };
-        if (places.iter()).any(|w| level.over(v, *w, out) > above(*w) + tol) {
+        let mut lower = false;
+        for w in places {
+            pay(held)?;
+            lower = level.over(v, w, out) > above(w) + tol;
+            if lower {
+                break;
+            }
+        }
+        if lower {
             follow.runs.push(Run {
                 tops: vec![level],
                 low: false,
             });
         }
         follow.from = Some(from);
-        Some(self)
+        Ok(Some(self))
     }
 }
