@@ -288,12 +288,19 @@ fn a_foot_chamfer_past_its_offsets_apex_alone_is_not_cut() {
     shelled_from(&leaning_in, LARGE.height, ask, &both[1..], 11_550.826_20);
 }
 
-/// Leaning in by 1 and 1.3 degrees, at a wall of 3.2, a net cut back where it had no normal folds all the
+/// Between the two refused below, at 1.3 degrees: refused under Prove as well until a margin was read
+/// from its own edge (#2713). No net folds here.
+#[test]
+fn leaning_in_by_1_3_at_a_wall_of_3_2() {
+    shelled(&LARGE, -1.3, 3.2, true, 16_853.944_84);
+}
+
+/// Leaning in by 1 and 1.4 degrees, at a wall of 3.2, a net cut back where it had no normal folds all the
 /// same past the hollow's chamfer. The shell is refused by name under Prove, as with no cut, and no
 /// folded body is given out.
 #[test]
 fn a_net_that_folds_though_it_was_cut_back_is_refused() {
-    for degrees in [-1.0, -1.3] {
+    for degrees in [-1.0, -1.4] {
         let body = made(&LARGE, degrees);
         let top = face_at(&body, [0.0, 0.0, LARGE.height]);
         let (doc, settings) = (

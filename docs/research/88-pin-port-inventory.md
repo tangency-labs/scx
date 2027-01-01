@@ -182722,3 +182722,31 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+
+## PF14085 as built (01-01): a low loft shelled with thicker walls (#2713, most of #3889)
+
+- **Was.** A square of 16 lofted 8 up to a circle of radius 10 shelled inward from a wall of 1.2 up was refused: "the walls offset
+  from this body do not close into a solid". The outline of a loft's section is one curve over all its sides. At an edge's end
+  the margins (`margin.rs`) read its tangent past the corner, from the next side. The two reach lines there came out nearly
+  parallel, and three of the four like walls were asked for 9.6 walls of margin in place of 2. Their continuation was refused that
+  far, they were not continued at all, and the corners past their ends lay off them.
+- **Now** the tangent is read from inside the edge (`stations::edge_tangent`, as PF12506 reads a crease's). All four get one margin.
+- **Measured** against 9a18bf7e7f, under Sample with a full check under Prove, volumes by two integrals of their own for the regular outlines.
+  The tables are in the hand-over note; the one of this loft holds 12 walls from 0.5 to 3, each open at both ends, at either and at none: 22
+  more of its 48 shells are clean. Of #3889's walls, the square of 20 on radius 5 builds at 2.5, 2.7 and 2.9.
+- **The run-on past a touch** (`stations.rs`). With the right margins a 24 x 20 on radius 6, 20 high, lost its wall of 2.7, and a triangle's
+  walls stayed refused: behind a crease's touch end the offsets were met for 5.7 mm where the open cap needed about 1, and farther on they
+  part, or meet elsewhere. The crease now runs on as far as the planes round its vertex need by the end tangent, and half the walls' move
+  more (`TOUCH_SHARE`, a length to try); where those planes come before the end, not at all.
+- **Past a touch.** Between the height where two walls touch at the circle and the open end they are met past their own ends. There scx
+  goes on round the arc and solidcore along its tangent, as before this row. The volumes differ by up to 0.05 (square of 16, circle of 6, 8 high, 2.7
+  in: 914.284 against 914.239). Going on along the tangent was tried: it cures the first fold below, but of 20 steeper shells three that build are
+  refused and one gets a finding, as the straight lines cross inside the margin.
+- **Left.** That shell of 2.7, and the 30 x 20 on radius 5 at 2.5, were refused and are built with a finding: their walls' nets fold or read a crease,
+  on the first past the face with its `MarginFolds` warning. Walls of 0.05 to 0.5 open at the circle keep their question open where two walls
+  are nearly tangent, as on the base; at 0.1 and 0.5 one more each has it. The square of 20 on radius 5, 8 high, is still refused at 2.
+  Lofts of 16 m are still refused (#3890).
+- pin-shape: none. sampled: none new (`PartedSampled` is the margins' own). retries: none. splits: none. slow-downs: none.
+- **Beside lofts.** A tapered box of 60 x 40 x 20 leaning in by 1.3 degrees, its foot chamfered by 2, builds at a wall of 3.2 under Prove too
+  (PF12647 refused it): 16,853.944818, by an integral without a kernel 16,853.944843, the full check clean. 1, 1.2, 1.4 and 1.5 degrees stay refused there.
+- Tests: `shell_square_loft.rs`, `drafted_foot_chamfer.rs`, `margin.rs` (`like_walls_of_a_loft_get_one_margin`).

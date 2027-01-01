@@ -44,10 +44,15 @@ fn level(z: f64) -> Frame {
     Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap()
 }
 
-/// The regular polygon of `n` sides with corners `r` from the axis on XY, a side towards -y,
-/// lofted to the circle of radius 5 on the plane `h` above, each segment a curve drawn on its own
-/// ([`Section::with_joins`]).
+/// [`polygon_to`] the circle of radius 5, by a saved loft's rules.
 fn polygon_to_circle(n: usize, r: f64, h: f64) -> Brep {
+    polygon_to(5.0, n, r, h, LoftRules::as_saved())
+}
+
+/// The regular polygon of `n` sides with corners `r` from the axis on XY, a side towards -y,
+/// lofted by `rules` to the circle of radius `round` on the plane `h` above, each segment a curve
+/// drawn on its own ([`Section::with_joins`]).
+fn polygon_to(round: f64, n: usize, r: f64, h: f64, rules: LoftRules) -> Brep {
     let corner = |i: usize| {
         let turn = std::f64::consts::TAU * (i as f64 + 0.5) / n as f64;
         Point2::new(
@@ -56,12 +61,12 @@ fn polygon_to_circle(n: usize, r: f64, h: f64) -> Brep {
         )
     };
     let sides = (0..n).map(|i| Segment::line(corner(i), corner((i + 1) % n)));
-    let circle = Segment::circle(Point2::new(0.0, 0.0), 5.0, Sense::Forward);
+    let circle = Segment::circle(Point2::new(0.0, 0.0), round, Sense::Forward);
     let sections = [
         Section::new(level(0.0), sides.collect()).with_joins(vec![false; n]),
         Section::new(level(h), vec![circle]).with_joins(vec![false]),
     ];
-    with_cx(|cx| loft(&sections, &Loft::new(LoftRules::as_saved()), cx))
+    with_cx(|cx| loft(&sections, &Loft::new(rules), cx))
         .unwrap()
         .body
 }
@@ -73,9 +78,19 @@ fn square_to_circle() -> Brep {
 
 /// `b` shelled `t` thick inward, both caps `open` or none.
 fn shell_of(b: &Brep, t: f64, open: bool, cx: &mut Cx<'_>) -> Result<Brep, OffsetError> {
+    shell_at(b, t, |_| open, cx)
+}
+
+/// `b` shelled `t` thick inward (outward below 0), open at the caps whose height `open` picks.
+fn shell_at(
+    b: &Brep,
+    t: f64,
+    open: impl Fn(f64) -> bool,
+    cx: &mut Cx<'_>,
+) -> Result<Brep, OffsetError> {
     let caps: Vec<FaceId> = b
         .faces()
-        .filter(|f| open && matches!(f.surface(), Surface::Plane(_)))
+        .filter(|f| matches!(f.surface(), Surface::Plane(p) if open(p.frame().origin().z)))
         .map(scx_brep::Face::id)
         .collect();
     shell(b, &caps, Length::from_mm(-t), Join::Extend, cx).map(|made| made.body)
@@ -99,7 +114,12 @@ fn shelled(t: f64, open: bool, by_hand: f64) {
 
 /// `b` shelled is a solid with no Full-check finding and has the volume `by_hand`.
 fn solid(b: &Brep, t: f64, open: bool, by_hand: f64) {
-    let made = with_cx(|cx| shell_of(b, t, open, cx)).unwrap_or_else(|e| panic!("t {t}: {e:?}"));
+    solid_at(b, t, |_| open, by_hand);
+}
+
+/// [`solid`], open at the caps whose height `open` picks.
+fn solid_at(b: &Brep, t: f64, open: impl Fn(f64) -> bool, by_hand: f64) {
+    let made = with_cx(|cx| shell_at(b, t, open, cx)).unwrap_or_else(|e| panic!("t {t}: {e:?}"));
     let found = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
     assert_eq!(found.class, Class::Solid, "t {t}");
     assert!(found.list.is_empty(), "t {t}: {:?}", found.list);
@@ -129,9 +149,13 @@ fn closed_2_thick() {
 
 /// The longer run-ons of two of the creases stop short once more as their stations close up: the
 /// shell was refused where the end was brought in once only.
+///
+/// Between the height where two walls touch and the open end they are met past their own ends, and
+/// there scx goes on round the arc, not along its end tangent: by hand so, 2222.311905 in place of
+/// 2222.310501. The thicker the wall, the more that is.
 #[test]
 fn open_at_both_ends_2_3_thick() {
-    shelled(2.3, true, 2_222.310_501);
+    shelled(2.3, true, 2_222.311_905);
 }
 
 /// The loft standing askew, closed: at 2.3 the first long steps past two creases' ends landed on
@@ -185,22 +209,133 @@ fn a_hexagon_3_thick() {
 
 /// Where a crease's run-on doesn't come to a cap on both walls, no corner stands there, and the
 /// shell is refused at the crease, not after the walls are fitted: on the loft 8 high the run
-/// stops .22 under the circle's plane (a defect without the test for it), 2.5 in it leaves the
-/// walls below it.
+/// stops .22 under the circle's plane (a defect without the test for it).
 #[test]
 fn a_run_that_misses_a_cap_is_refused_at_the_crease() {
-    for (h, t) in [(8.0, 2.0), (20.0, 2.5)] {
-        let b = polygon_to_circle(4, 200.0_f64.sqrt(), h);
-        let refused = with_cx(|cx| shell_of(&b, t, true, cx)).unwrap_err();
-        assert!(
-            matches!(
-                refused,
-                OffsetError::Unsupported(OffsetUnsupported::Join {
-                    edge: Some(_),
-                    why: JoinWhy::Crease,
-                })
-            ),
-            "{h} high, {t} in: {refused:?}"
-        );
+    let b = polygon_to_circle(4, 200.0_f64.sqrt(), 8.0);
+    let refused = with_cx(|cx| shell_of(&b, 2.0, true, cx)).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            OffsetError::Unsupported(OffsetUnsupported::Join {
+                edge: Some(_),
+                why: JoinWhy::Crease,
+            })
+        ),
+        "{refused:?}"
+    );
+}
+
+/// The square of 16 lofted 8 up to the circle of radius 10 (#2713, second shape). By hand as in
+/// [`shelled`], the curves integrated by Gauss's rule.
+fn low_loft(rules: LoftRules) -> Brep {
+    polygon_to(10.0, 4, 128.0_f64.sqrt(), 8.0, rules)
+}
+
+/// Refused from a wall of 1.2 up with both ends open or the square's alone, and from 2.2 up with
+/// the circle's: three of the four walls were not continued at all.
+#[test]
+fn a_low_loft_open_at_both_ends_or_either() {
+    let b = low_loft(LoftRules::for_new_loft());
+    for (t, by_hand) in [
+        (1.2, [567.043_206, 853.462_288, 793.779_086]),
+        (2.0, [901.367_129, 1_289.109_597, 1_202.568_055]),
+        (2.4, [1_055.405_339, 1_470.803_817, 1_375.096_699]),
+    ] {
+        let [both, square, circle] = by_hand;
+        solid_at(&b, t, |_| true, both);
+        solid_at(&b, t, |z| z < 4.0, square);
+        solid_at(&b, t, |z| z > 4.0, circle);
     }
+}
+
+/// The same made by a saved loft's rules.
+#[test]
+fn a_saved_low_loft_open_at_both_ends() {
+    solid(&low_loft(LoftRules::as_saved()), 2.0, true, 901.367_129);
+}
+
+/// On exact spline copies of all its faces, the caps with them.
+#[test]
+fn a_spline_copy_of_a_low_loft() {
+    use scx_num::cert::Proofs;
+    let body = low_loft(LoftRules::for_new_loft());
+    let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
+    let mut d = body.edit();
+    for f in body.faces() {
+        let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+        d.face_mut(f.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    }
+    for f in body.faces() {
+        d.write_pcurves_fitting(f.id(), &doc, Proofs::Prove, &mut budget, &stop)
+            .unwrap();
+    }
+    let copy = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let caps: Vec<FaceId> = body
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    for (open, by_hand) in [(&caps[..], 901.367_129), (&[], 1_590.310_523)] {
+        let made = with_cx(|cx| shell(&copy, open, Length::from_mm(-2.0), Join::Extend, cx))
+            .unwrap()
+            .body;
+        let found = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+        assert!(found.list.is_empty(), "{:?}", found.list);
+        assert!((vol(&made) - by_hand).abs() < 1e-3, "{}", vol(&made));
+    }
+}
+
+/// Outward, open at the square's end alone: refused before. Here the walls are met where they run
+/// on past their corners, which scx does along the straight lines of the net's own weighted rows;
+/// the volume by hand is of walls continued so.
+#[test]
+fn a_low_loft_2_thick_outward() {
+    let b = low_loft(LoftRules::for_new_loft());
+    solid_at(&b, -2.0, |z| z < 4.0, 2_047.743_987);
+}
+
+/// Walls too thick for the first loft until its run-ons had their length (#3889). Open at both
+/// ends by hand with the arc gone on with, as at 2.3; along its tangent it is 2525.361220.
+#[test]
+fn thicker_walls_of_the_square_of_20() {
+    shelled(2.7, true, 2_525.367_146);
+    shelled(2.9, false, 3_229.735_928);
+}
+
+/// A hexagon on the circle through its corners: its creases stand upright and end on the circle's
+/// plane, where an open cap asks for nothing past them. By hand as in [`low_loft`].
+#[test]
+fn a_hexagon_on_the_circle_of_its_corners() {
+    let b = polygon_to(10.0, 6, 10.0, 8.0, LoftRules::for_new_loft());
+    solid(&b, 1.2, true, 552.040_667);
+    solid_at(&b, 2.0, |z| z > 4.0, 1_196.328_831);
+}
+
+/// 24 x 20 lofted 20 up to the circle of radius 6. Past the height where two walls touch, their
+/// offsets part for good: the crease runs on only as far as the circle's plane needs. The volumes
+/// are scx's own (the walls of a rectangle have no mirror plane at their corners to work one out
+/// by); within .21 of solidcore's, which pairs the outlines in its own way.
+#[test]
+fn a_rectangle_2_7_thick() {
+    let p = Point2::new;
+    let c = [
+        p(-12.0, -10.0),
+        p(12.0, -10.0),
+        p(12.0, 10.0),
+        p(-12.0, 10.0),
+    ];
+    let sides = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    let circle = Segment::circle(p(0.0, 0.0), 6.0, Sense::Forward);
+    let sections = [
+        Section::new(level(0.0), sides).with_joins(vec![false; 4]),
+        Section::new(level(20.0), vec![circle]).with_joins(vec![false]),
+    ];
+    let b = with_cx(|cx| loft(&sections, &Loft::new(LoftRules::for_new_loft()), cx))
+        .unwrap()
+        .body;
+    solid(&b, 2.7, true, 2_924.216_290);
+    solid_at(&b, 2.7, |z| z < 10.0, 3_033.995_824);
 }
