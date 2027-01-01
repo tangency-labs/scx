@@ -213,10 +213,10 @@ impl<'a> Itself<'a> {
                         }
                     }
                     // Touching both ways round a closed surface, no one box holds all they share.
-                    if let [parts] = touching.as_slice() {
-                        if injective_over(self.s, parts.clone(), TOGETHER, budget, stop)? {
-                            continue;
-                        }
+                    if let [parts] = touching.as_slice()
+                        && injective_over(self.s, parts.clone(), TOGETHER, budget, stop)?
+                    {
+                        continue;
                     }
                     asks.extend(self.parted(a, b)?);
                 }
