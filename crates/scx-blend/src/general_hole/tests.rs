@@ -16,7 +16,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Located, Locus};
 use scx_check::{Class, Scope};
 use scx_curve::{Curve, Line};
 use scx_mass::{RelAccuracy, volume};
@@ -29,14 +29,14 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::blend::Section;
-use scx_surface::{Plane, Surface};
+use scx_surface::{Plane, Sphere, Surface};
 use scx_testkit::bodies::made;
 
-use super::certify::certify_no_fold;
+use super::certify::{certify_no_fold, certify_sheet_no_fold};
 use super::eval::HoleEvaluator;
 use super::sheet::build_sheet;
 use super::{GeneralHoleError, GeneralHoleInput, HoleSide, SideOrder};
-use crate::fill::{FillMade, general_hole_fill};
+use crate::fill::{FillError, FillMade, general_hole_fill};
 use crate::setback::{SetbackHole, setback_hole};
 use crate::{
     BlendAsk, BlendOptions, CornerChoice, Size, blend, blend_with, blend_with_general_hole, plan,
@@ -240,12 +240,17 @@ fn analytic_derivatives_match_central_finite_differences_g2_and_g2_requires_4_si
                 neighbour: plane.clone(),
                 outward_flip: false,
                 order: SideOrder::G2,
+                face: None,
             }
         })
         .collect();
     let tri = GeneralHoleInput {
         sides,
         axis: Vec3::new(0.0, 0.0, 1.0).normalized().unwrap(),
+        tolerance: Document::default().resolution().approx(),
+        bulge_away_from: None,
+        vertex: None,
+        radii: Vec::new(),
     };
     let err = HoleEvaluator::new(&tri).unwrap_err();
     assert_eq!(err, GeneralHoleError::G2NeedsFourSides { count: 3 });
@@ -307,7 +312,11 @@ fn h1_certify_no_fold_box_corner_1_2_3_and_refute_folded() {
         "H1 gate: expected cert.steps < 5_000 (vs 317,000 baseline), got {}",
         cert.steps
     );
-    assert_eq!(budget.used(), cert.steps, "every step must charge budget");
+    assert_eq!(
+        budget.used(),
+        cert.steps * (input.sides.len() as u64),
+        "every step must charge budget proportionally to side count"
+    );
 
     // 1. Deliberately inverted orientation (flipped viewing axis): refuted immediately.
     let mut inverted = input.clone();
@@ -345,12 +354,17 @@ fn h1_certify_no_fold_box_corner_1_2_3_and_refute_folded() {
                 neighbour: plane.clone(),
                 outward_flip: false,
                 order: SideOrder::G0,
+                face: None,
             }
         })
         .collect();
     let folded_input = GeneralHoleInput {
         sides: folded_sides,
         axis: Vec3::new(0.0, 0.0, 1.0).normalized().unwrap(),
+        tolerance: Document::default().resolution().approx(),
+        bulge_away_from: None,
+        vertex: None,
+        radii: Vec::new(),
     };
     let mut budget_fold = Budget::new(1_000);
     let cert_fold = certify_no_fold(&folded_input, &mut budget_fold, &stop).unwrap();
@@ -377,7 +391,14 @@ fn h1_certify_no_fold_box_corner_1_2_3_and_refute_folded() {
 fn h2_sheet_exact_c0_outer_g1_and_spoke_g1_box_corner_1_2_3() {
     let (_, _, _, input) = box_corner_hole([1.0, 2.0, 3.0]);
     let eval = HoleEvaluator::new(&input).unwrap();
-    let built = build_sheet(&input, &eval, Document::default()).unwrap();
+    let built = build_sheet(
+        &input,
+        &eval,
+        Document::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let n = input.sides.len();
     assert_eq!(built.surfaces.len(), n);
     assert_eq!(built.faces.len(), n);
@@ -675,7 +696,7 @@ fn h2_box_corner_1_1_4_mild_dent_numbers_and_optional_svg() {
 
     // 2. Build sheet & inspect outer/spoke G1 + Gaussian / principal curvatures.
     let eval = HoleEvaluator::new(&input).unwrap();
-    let built = build_sheet(&input, &eval, doc).unwrap();
+    let built = build_sheet(&input, &eval, doc, &mut Budget::unlimited(), &stop).unwrap();
     let n = input.sides.len();
     let outward_hint = Vec3::new(1.0, 1.0, 1.0).normalized().unwrap().as_vec();
 
@@ -1158,4 +1179,1176 @@ fn render_114_svg(
 
     let _ = writeln!(svg, "</svg>");
     svg
+}
+
+/// Review #1: Direct interval/Bernstein certification of `a . (S_u x S_v) > 0` on the built
+/// rational degree-`(5, 5)` NURBS nets (plus `(0.5, 0.5, 8)` diagnostic check).
+#[test]
+fn review_1_direct_nurbs_net_certification_and_extreme_05_05_8() {
+    let stop = Stop::new();
+
+    for radii in [[1.0, 2.0, 3.0], [1.0, 1.0, 4.0], [0.5, 0.5, 8.0]] {
+        let (body, _, hole, input) = box_corner_hole(radii);
+        let mut budget = Budget::new(200_000);
+        let fill_res = general_hole_fill(&body, hole, &mut budget, &stop);
+        match &fill_res {
+            Ok(sf) => {
+                let FillMade::GeneralHole(gh) = &sf.made else {
+                    panic!("expected FillMade::GeneralHole");
+                };
+                eprintln!(
+                    "[Review #1 net cert] radii={radii:?}: proved={}, steps={}, min_dot_lo={:.6e}, \
+                     budget_used={}, is_g1={}",
+                    gh.cert.proved,
+                    gh.cert.steps,
+                    gh.cert.min_dot_lo,
+                    budget.used(),
+                    sf.is_g1()
+                );
+                assert!(gh.cert.proved);
+                assert!(gh.cert.min_dot_lo > 0.0);
+                assert!(sf.is_g1());
+
+                // Flipping the axis must refute the built NURBS nets immediately in 1 step.
+                let eval = HoleEvaluator::new(&input).unwrap();
+                let built = build_sheet(
+                    &input,
+                    &eval,
+                    Document::default(),
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+                .unwrap();
+                let mut b_inv = Budget::new(100);
+                let inv_cert =
+                    certify_sheet_no_fold(&built.surfaces, -input.axis, &mut b_inv, &stop).unwrap();
+                assert!(!inv_cert.proved, "inverted axis on NURBS nets must refute");
+                assert_eq!(
+                    inv_cert.steps, 1,
+                    "inverted axis must fail on first midpoint"
+                );
+            }
+            Err(err) => {
+                eprintln!(
+                    "[Review #1 net cert] radii={radii:?}: refused cleanly with {err} \
+                     (budget_used={})",
+                    budget.used()
+                );
+                // (1, 2, 3) and (1, 1, 4) MUST prove; (0.5, 0.5, 8) may prove or refuse cleanly.
+                assert!(
+                    radii == [0.5, 0.5, 8.0],
+                    "expected radii={radii:?} to certify directly on NURBS nets, got {err}"
+                );
+            }
+        }
+    }
+}
+
+/// Review #2: Refuse unsupported `G1`/`G2` neighbour surfaces by name (with `Located`), and
+/// return `is_g1() == false` whenever a hole contains a `G0` (chamfer) side.
+#[test]
+fn review_2_refuses_unsupported_g1_neighbour_and_g0_is_not_g1() {
+    let stop = Stop::new();
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let sphere = Surface::Sphere(
+        Sphere::new(Frame::WORLD, mm(5.0), scx_num::frame::Sense::Forward).unwrap(),
+    );
+
+    // 1. 4-sided square with side 1 asking for G1 against a Sphere -> refused by name!
+    let sq = [
+        pt(0.0, 0.0, 0.0),
+        pt(2.0, 0.0, 0.0),
+        pt(2.0, 2.0, 0.0),
+        pt(0.0, 2.0, 0.0),
+    ];
+    let sides: Vec<HoleSide> = (0..4)
+        .map(|i| {
+            let a = sq[i];
+            let b = sq[(i + 1) % 4];
+            let dir = (b - a).normalized().unwrap();
+            let line = Line::new(a, *dir).unwrap();
+            HoleSide {
+                curve: Curve::Line(line),
+                over: Extent1d::new(0.0, (b - a).length()).unwrap(),
+                neighbour: if i == 1 {
+                    sphere.clone()
+                } else {
+                    plane.clone()
+                },
+                outward_flip: false,
+                order: SideOrder::G1,
+                face: None,
+            }
+        })
+        .collect();
+    let input = GeneralHoleInput {
+        sides,
+        axis: Vec3::new(0.0, 0.0, 1.0).normalized().unwrap(),
+        tolerance: Document::default().resolution().approx(),
+        bulge_away_from: None,
+        vertex: None,
+        radii: Vec::new(),
+    };
+    let eval = HoleEvaluator::new(&input).unwrap();
+    let err = build_sheet(
+        &input,
+        &eval,
+        Document::default(),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            GeneralHoleError::UnsupportedSideSurface { side: 1, .. }
+        ),
+        "expected UnsupportedSideSurface on side 1, got {err:?}"
+    );
+    assert!(
+        !err.loci().is_empty(),
+        "UnsupportedSideSurface must carry a Located locus"
+    );
+
+    // 2. A SetbackHole with a chamfer chord section (SideOrder::G0) builds cleanly and
+    //    reports is_g1() == false!
+    let (body, _, mut hole, _) = box_corner_hole([2.0, 2.0, 2.0]);
+    let s0 = &mut hole.sections[0];
+    let a = s0.ends[0];
+    let b = s0.ends[1];
+    let chord_dir = (b - a).normalized().unwrap();
+    let chord_len = (b - a).length();
+    let chord_normal = s0.along.cross(*chord_dir).normalized().unwrap();
+    s0.form = crate::setback::SectionForm::Chord {
+        normal: *chord_normal,
+    };
+    s0.curve = Curve::Line(Line::new(a, *chord_dir).unwrap());
+    s0.over = Extent1d::new(0.0, chord_len).unwrap();
+
+    let mut budget = Budget::new(200_000);
+    let sf = general_hole_fill(&body, hole, &mut budget, &stop).unwrap();
+    assert!(
+        !sf.is_g1(),
+        "general_hole_fill with a G0 chamfer side must report is_g1() == false"
+    );
+    let FillMade::GeneralHole(gh) = &sf.made else {
+        panic!("expected FillMade::GeneralHole");
+    };
+    assert!(gh.cert.proved);
+    assert!(!gh.all_g1);
+}
+
+/// Review #3: Flat `N = 3` triangles (both equilateral and scalene) certify cleanly on both
+/// the Charrot–Gregory interpolant and the built degree-`(5, 5)` rational NURBS nets.
+#[test]
+fn review_3_flat_triangle_n3_certifies_cleanly() {
+    let stop = Stop::new();
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let axis = Vec3::new(0.0, 0.0, 1.0).normalized().unwrap();
+    let tol = Document::default().resolution().approx();
+
+    let triangles = [
+        (
+            "equilateral",
+            [
+                pt(0.0, 0.0, 0.0),
+                pt(2.0, 0.0, 0.0),
+                pt(1.0, 1.732_050_807_568_877_2, 0.0),
+            ],
+        ),
+        (
+            "scalene",
+            [pt(0.0, 0.0, 0.0), pt(5.0, 0.0, 0.0), pt(1.2, 3.4, 0.0)],
+        ),
+    ];
+
+    for (label, verts) in triangles {
+        let sides: Vec<HoleSide> = (0..3)
+            .map(|i| {
+                let a = verts[i];
+                let b = verts[(i + 1) % 3];
+                let dir = (b - a).normalized().unwrap();
+                let line = Line::new(a, *dir).unwrap();
+                HoleSide {
+                    curve: Curve::Line(line),
+                    over: Extent1d::new(0.0, (b - a).length()).unwrap(),
+                    neighbour: plane.clone(),
+                    outward_flip: false,
+                    order: SideOrder::G1,
+                    face: None,
+                }
+            })
+            .collect();
+        let input = GeneralHoleInput {
+            sides,
+            axis,
+            tolerance: tol,
+            bulge_away_from: None,
+            vertex: None,
+            radii: Vec::new(),
+        };
+
+        let mut b_eval = Budget::new(50_000);
+        let cert = certify_no_fold(&input, &mut b_eval, &stop).unwrap();
+        eprintln!(
+            "[Review #3 N=3 {label}] eval cert: proved={}, steps={}, min_dot_lo={:.6e}, budget={}",
+            cert.proved,
+            cert.steps,
+            cert.min_dot_lo,
+            b_eval.used()
+        );
+        assert!(
+            cert.proved,
+            "N=3 {label} triangle must certify fold-free: {cert:?}"
+        );
+        assert!(cert.min_dot_lo > 0.0 && cert.min_dot_lo.is_finite());
+
+        // Also certify the built 3-sector NURBS sheet directly!
+        let eval = HoleEvaluator::new(&input).unwrap();
+        let mut b_sheet = Budget::new(50_000);
+        let built = build_sheet(&input, &eval, Document::default(), &mut b_sheet, &stop).unwrap();
+        let net_cert = certify_sheet_no_fold(&built.surfaces, axis, &mut b_sheet, &stop).unwrap();
+        eprintln!(
+            "[Review #3 N=3 {label}] net cert: proved={}, steps={}, min_dot_lo={:.6e}",
+            net_cert.proved, net_cert.steps, net_cert.min_dot_lo
+        );
+        assert!(
+            net_cert.proved,
+            "N=3 {label} NURBS sheet must certify fold-free: {net_cert:?}"
+        );
+        assert!(net_cert.min_dot_lo > 0.0 && net_cert.min_dot_lo.is_finite());
+    }
+}
+
+/// Review #4: `certify_no_fold` charges proportionally to `N`, and `build_sheet` honours both
+/// `Budget` and `Stop`.
+#[test]
+fn review_4_proportional_budget_and_build_sheet_stop_budget() {
+    let (_, _, _, input) = box_corner_hole([1.0, 2.0, 3.0]);
+    let eval = HoleEvaluator::new(&input).unwrap();
+
+    // build_sheet honours Stop immediately.
+    let cancelled = Stop::new();
+    cancelled.set();
+    let err_stop = build_sheet(
+        &input,
+        &eval,
+        Document::default(),
+        &mut Budget::new(10_000),
+        &cancelled,
+    )
+    .unwrap_err();
+    assert_eq!(err_stop, GeneralHoleError::Stopped);
+
+    // build_sheet honours tight Budget (6 sides requires > 5 units).
+    let stop = Stop::new();
+    let err_budget = build_sheet(
+        &input,
+        &eval,
+        Document::default(),
+        &mut Budget::new(5),
+        &stop,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err_budget, GeneralHoleError::Exhausted(_)),
+        "expected Exhausted on tiny build_sheet budget, got {err_budget:?}"
+    );
+}
+
+/// Review #5: A `500 x 500` square whose side ends `0.4` mm short of the next is refused against
+/// the body's own tolerance (`1e-5` mm) with a named, `Located` error.
+#[test]
+fn review_5_refuses_gap_over_body_tolerance_with_locus() {
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let tol = Document::default().resolution().approx();
+    let sq = [
+        pt(0.0, 0.0, 0.0),
+        pt(500.0, 0.0, 0.0),
+        pt(500.0, 500.0, 0.0),
+        pt(0.0, 500.0, 0.0),
+    ];
+    let sides: Vec<HoleSide> = (0..4)
+        .map(|i| {
+            let a = sq[i];
+            let b = sq[(i + 1) % 4];
+            let dir = (b - a).normalized().unwrap();
+            let full_len = (b - a).length();
+            // Side 0 stops 0.4 mm short of corner (500, 0, 0).
+            let len = if i == 0 { full_len - 0.4 } else { full_len };
+            HoleSide {
+                curve: Curve::Line(Line::new(a, *dir).unwrap()),
+                over: Extent1d::new(0.0, len).unwrap(),
+                neighbour: plane.clone(),
+                outward_flip: false,
+                order: SideOrder::G1,
+                face: None,
+            }
+        })
+        .collect();
+    let input = GeneralHoleInput {
+        sides,
+        axis: Vec3::new(0.0, 0.0, 1.0).normalized().unwrap(),
+        tolerance: tol,
+        bulge_away_from: None,
+        vertex: None,
+        radii: Vec::new(),
+    };
+
+    let err = certify_no_fold(&input, &mut Budget::new(10_000), &Stop::new()).unwrap_err();
+    match &err {
+        GeneralHoleError::DiscontinuousCorner {
+            side,
+            gap,
+            tolerance,
+            at,
+        } => {
+            assert_eq!(*side, 0);
+            assert!(
+                (*gap - 0.4).abs() < 1.0e-9,
+                "expected 0.4 mm gap, got {gap}"
+            );
+            assert!((*tolerance - tol.mm()).abs() < 1.0e-12);
+            assert!((*at - pt(499.8, 0.0, 0.0)).length() < 1.0e-9);
+            assert_eq!(err.loci(), vec![Locus::Point(*at)]);
+        }
+        other => panic!("expected DiscontinuousCorner, got {other:?}"),
+    }
+    // Also verify FillError::from preserves Located loci.
+    let fe = FillError::from(err);
+    assert_eq!(fe.loci(), vec![Locus::Point(pt(499.8, 0.0, 0.0))]);
+}
+
+/// Computes exact depth of each sample point below the 3D convex hull of `pts` using exact
+/// incremental 3D convex hull facets, returning `(max_depth, hollow_frac)`.
+fn measure_convex_hull_depth(pts: &[Point3]) -> (f64, f64) {
+    let n = pts.len();
+    if n < 4 {
+        return (0.0, 0.0);
+    }
+    // Build 3D convex hull via incremental beneath-beyond on a compact subset of extreme points
+    // + all points.
+    let mut sum = Vec3::ZERO;
+    for &p in pts {
+        sum += p.to_vec();
+    }
+    let center = Point3::ORIGIN + sum * (1.0 / (n as f64));
+    let rel: Vec<Vec3> = pts.iter().map(|&p| p - center).collect();
+
+    // Find 4 non-coplanar initial vertices (extremes along x, -x, farthest from line, farthest from plane).
+    let i0 = (0..n)
+        .max_by(|&a, &b| rel[a].x.total_cmp(&rel[b].x))
+        .unwrap();
+    let i1 = (0..n)
+        .max_by(|&a, &b| {
+            (rel[a] - rel[i0])
+                .length()
+                .total_cmp(&(rel[b] - rel[i0]).length())
+        })
+        .unwrap();
+    let d01 = rel[i1] - rel[i0];
+    let i2 = (0..n)
+        .max_by(|&a, &b| {
+            d01.cross(rel[a] - rel[i0])
+                .length()
+                .total_cmp(&d01.cross(rel[b] - rel[i0]).length())
+        })
+        .unwrap();
+    let n012 = d01.cross(rel[i2] - rel[i0]);
+    let i3 = (0..n)
+        .max_by(|&a, &b| {
+            (rel[a] - rel[i0])
+                .dot(n012)
+                .abs()
+                .total_cmp(&(rel[b] - rel[i0]).dot(n012).abs())
+        })
+        .unwrap();
+
+    #[derive(Clone, Copy)]
+    struct Facet {
+        v: [usize; 3],
+        n: Vec3, // outward unit normal
+        d: f64,  // n . v0
+    }
+    let make_facet = |a: usize, b: usize, c: usize, inside: Vec3| -> Option<Facet> {
+        let mut nrm = (rel[b] - rel[a])
+            .cross(rel[c] - rel[a])
+            .normalized()?
+            .as_vec();
+        let mut tri = [a, b, c];
+        if (inside - rel[a]).dot(nrm) > 0.0 {
+            nrm = -nrm;
+            tri.swap(1, 2);
+        }
+        Some(Facet {
+            v: tri,
+            n: nrm,
+            d: nrm.dot(rel[tri[0]]),
+        })
+    };
+
+    let tet_c = (rel[i0] + rel[i1] + rel[i2] + rel[i3]) * 0.25;
+    let mut facets: Vec<Facet> = [(i0, i1, i2), (i0, i1, i3), (i0, i2, i3), (i1, i2, i3)]
+        .into_iter()
+        .filter_map(|(a, b, c)| make_facet(a, b, c, tet_c))
+        .collect();
+
+    let eps = 1.0e-11;
+    for p_idx in 0..n {
+        if p_idx == i0 || p_idx == i1 || p_idx == i2 || p_idx == i3 {
+            continue;
+        }
+        let p = rel[p_idx];
+        let mut visible = Vec::new();
+        for (fi, f) in facets.iter().enumerate() {
+            if f.n.dot(p) - f.d > eps {
+                visible.push(fi);
+            }
+        }
+        if visible.is_empty() {
+            continue;
+        }
+        let mut is_vis = vec![false; facets.len()];
+        for &fi in &visible {
+            is_vis[fi] = true;
+        }
+        // Horizon edges: directed edges (u, v) of visible facets whose reverse (v, u) is not in
+        // another visible facet.
+        let mut edge_counts: std::collections::BTreeMap<(usize, usize), usize> =
+            std::collections::BTreeMap::new();
+        let mut dir_edges: Vec<(usize, usize)> = Vec::new();
+        for &fi in &visible {
+            let [a, b, c] = facets[fi].v;
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                *edge_counts.entry(key).or_insert(0) += 1;
+                dir_edges.push((u, v));
+            }
+        }
+        let mut next_facets: Vec<Facet> = facets
+            .iter()
+            .enumerate()
+            .filter(|(fi, _)| !is_vis[*fi])
+            .map(|(_, &f)| f)
+            .collect();
+        for (u, v) in dir_edges {
+            let key = if u < v { (u, v) } else { (v, u) };
+            if edge_counts.get(&key).copied() == Some(1)
+                && let Some(nf) = make_facet(u, v, p_idx, tet_c)
+            {
+                next_facets.push(nf);
+            }
+        }
+        facets = next_facets;
+    }
+
+    // Distance of each point p inside conv(pts) to its nearest hull facet:
+    //   depth(p) = min_f (f.d - f.n . p).max(0.0).
+    let mut max_depth = 0.0_f64;
+    let mut hollow_count = 0usize;
+    for &p in &rel {
+        let mut d_min = f64::INFINITY;
+        for f in &facets {
+            let dist = (f.d - f.n.dot(p)).max(0.0);
+            if dist < d_min {
+                d_min = dist;
+            }
+        }
+        if d_min.is_finite() {
+            max_depth = max_depth.max(d_min);
+            if d_min > 1.0e-7 {
+                hollow_count += 1;
+            }
+        }
+    }
+    (max_depth, (hollow_count as f64) / (n as f64))
+}
+
+/// Evaluates Gaussian curvature K on a 25 x 25 grid per sector, plus exact convex-hull depth.
+fn inspect_sheet_bulge(surfaces: &[NurbsSurface<3>]) -> (f64, f64, f64, f64) {
+    let mut pts = Vec::with_capacity(surfaces.len() * 625);
+    let mut neg_k = 0usize;
+    let mut total_k = 0usize;
+    let mut min_k = f64::INFINITY;
+    for surf in surfaces {
+        for iu in 0..25 {
+            let u = (iu as f64) / 24.0;
+            for iv in 0..25 {
+                let v = (iv as f64) / 24.0;
+                let j = surf.jet::<2>([u, v], [Approach::Above; 2]).unwrap();
+                pts.push(Point3::from_array(j.point()));
+                if iu > 0 && iu < 24 && iv > 0 && iv < 24 {
+                    let su = Vec3::from_array(j.get(1, 0).unwrap());
+                    let sv = Vec3::from_array(j.get(0, 1).unwrap());
+                    let suu = Vec3::from_array(j.get(2, 0).unwrap());
+                    let suv = Vec3::from_array(j.get(1, 1).unwrap());
+                    let svv = Vec3::from_array(j.get(0, 2).unwrap());
+                    let n_vec = su.cross(sv);
+                    let n_len = n_vec.length();
+                    if n_len > 1.0e-12 {
+                        let e_ff = su.dot(su);
+                        let f_ff = su.dot(sv);
+                        let g_ff = sv.dot(sv);
+                        let denom = (e_ff * g_ff - f_ff * f_ff) * n_len * n_len;
+                        if denom > 1.0e-20 {
+                            let l_ff = suu.dot(n_vec);
+                            let m_ff = suv.dot(n_vec);
+                            let n_ff = svv.dot(n_vec);
+                            let k_gauss = (l_ff * n_ff - m_ff * m_ff) / denom;
+                            min_k = min_k.min(k_gauss);
+                            total_k += 1;
+                            if k_gauss < -1.0e-6 {
+                                neg_k += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let (max_depth, hollow_frac) = measure_convex_hull_depth(&pts);
+    let neg_k_frac = (neg_k as f64) / (total_k.max(1) as f64);
+    (max_depth, hollow_frac, neg_k_frac, min_k)
+}
+
+/// Computes the diagonal `x = y` cut profile of the stitched general-hole sheet on the
+/// `[0, 20]^3` corner: for each `below_top` (`z = 20 - below_top`), finds points on the sheet
+/// near the plane `x = y` and returns the horizontal reach `x` (so `20 - x` is the inset from the
+/// corner edge; on a convex non-overhanging corner, `x` increases strictly monotonically as
+/// `below_top` increases, i.e., zero lean-back!).
+fn measure_xy_diagonal_cut(
+    surfaces: &[NurbsSurface<3>],
+    below_tops: &[f64],
+) -> Vec<(f64, Option<f64>)> {
+    // Dense 65x65 triangulation per sector to intersect with `x = y` and `z = 20 - below_top`.
+    let n_grid = 64usize;
+    let mut segs_z_x: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for surf in surfaces {
+        let mut grid = vec![vec![Point3::ORIGIN; n_grid + 1]; n_grid + 1];
+        for iu in 0..=n_grid {
+            let u = (iu as f64) / (n_grid as f64);
+            let au = if iu == n_grid {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            for iv in 0..=n_grid {
+                let v = (iv as f64) / (n_grid as f64);
+                let av = if iv == n_grid {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                };
+                grid[iu][iv] = Point3::from_array(surf.point([u, v], [au, av]).unwrap());
+            }
+        }
+        for iu in 0..n_grid {
+            for iv in 0..n_grid {
+                let tris = [
+                    [grid[iu][iv], grid[iu + 1][iv], grid[iu + 1][iv + 1]],
+                    [grid[iu][iv], grid[iu + 1][iv + 1], grid[iu][iv + 1]],
+                ];
+                for [a, b, c] in tris {
+                    let fa = a.x - a.y;
+                    let fb = b.x - b.y;
+                    let fc = c.x - c.y;
+                    let mut hits: Vec<Point3> = Vec::with_capacity(3);
+                    for (p0, f0, p1, f1) in [(a, fa, b, fb), (b, fb, c, fc), (c, fc, a, fa)] {
+                        if (f0 <= 0.0 && f1 >= 0.0) || (f0 >= 0.0 && f1 <= 0.0) {
+                            let denom = f1 - f0;
+                            if denom.abs() > 1.0e-14 {
+                                let t = (-f0 / denom).clamp(0.0, 1.0);
+                                hits.push(p0.lerp(p1, t));
+                            }
+                        }
+                    }
+                    if hits.len() >= 2 {
+                        let p0 = hits[0];
+                        let p1 = hits[1];
+                        segs_z_x.push((p0.z, 0.5 * (p0.x + p0.y), p1.z, 0.5 * (p1.x + p1.y)));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(below_tops.len());
+    for &bt in below_tops {
+        let z_target = 20.0 - bt;
+        let mut best_x = None;
+        for &(z0, x0, z1, x1) in &segs_z_x {
+            if (z0 <= z_target && z1 >= z_target) || (z0 >= z_target && z1 <= z_target) {
+                let denom = z1 - z0;
+                if denom.abs() > 1.0e-14 {
+                    let t = ((z_target - z0) / denom).clamp(0.0, 1.0);
+                    let x_val = x0 + t * (x1 - x0);
+                    best_x = Some(best_x.map_or(x_val, |cur: f64| cur.max(x_val)));
+                }
+            }
+        }
+        out.push((bt, best_x));
+    }
+    out
+}
+
+#[test]
+fn option_b_bulge_table_five_sets() {
+    let stop = Stop::new();
+    let doc = Document::default();
+    let setback_opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+    let cases = [
+        [2.0, 2.0, 2.0],
+        [1.0, 2.0, 3.0],
+        [3.0, 3.0, 1.0],
+        [1.0, 1.0, 4.0],
+        [1.0, 1.0, 6.0],
+    ];
+    let below_tops = [0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0];
+
+    for radii in cases {
+        let (body, asks, hole, input) = box_corner_hole(radii);
+        let eval = HoleEvaluator::new(&input).unwrap();
+        let mut budget = Budget::new(500_000);
+        let built = build_sheet(
+            &input,
+            &eval,
+            Document::with_resolution(body.resolution()),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let nf = certify_sheet_no_fold(&built.surfaces, input.axis, &mut budget, &stop).unwrap();
+        let bulge = crate::general_hole::certify::certify_sheet_bulge(
+            &built.surfaces,
+            input.bulge_away_from.unwrap(),
+            input.tolerance.mm(),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let (hull_depth, hollow_frac, neg_k_frac, min_k) = inspect_sheet_bulge(&built.surfaces);
+        let cut = measure_xy_diagonal_cut(&built.surfaces, &below_tops);
+
+        // Full body stitch & Scope::Full check.
+        let mut b_gen = Budget::unlimited();
+        let gen_blended = PlainCx::metered(&mut b_gen, &doc, &stop, |cx| {
+            blend_with_general_hole(&body, &asks, &setback_opts, cx)
+        })
+        .unwrap();
+        let mut b_chk = Budget::unlimited();
+        let report = PlainCx::metered(&mut b_chk, &doc, &stop, |cx| {
+            scx_check::check(&gen_blended.done.body, cx, Scope::Full)
+        })
+        .unwrap();
+
+        eprintln!(
+            "[Option B table] radii={radii:?}: no_fold=({}, {}), bulge=({}, steps={}, depth={:.3e}), 25x25 hull_depth={:.6e} mm, hollow={:.2}%, neg_K={:.2}%, min_K={:.3e}, faults={}",
+            nf.proved,
+            nf.steps,
+            bulge.proved,
+            bulge.steps,
+            bulge.max_hollow_depth,
+            hull_depth,
+            100.0 * hollow_frac,
+            100.0 * neg_k_frac,
+            min_k,
+            report.list.len(),
+        );
+        let cut_str: Vec<String> = cut
+            .iter()
+            .map(|(bt, x)| match x {
+                Some(xv) => format!("bt={bt}:x={xv:.4}"),
+                None => format!("bt={bt}:-"),
+            })
+            .collect();
+        eprintln!("  x=y cut: {}", cut_str.join(", "));
+
+        assert!(nf.proved, "no_fold failed on {radii:?}");
+        assert!(bulge.proved, "bulge proof failed on {radii:?}: {bulge:?}");
+        assert!(
+            bulge.max_hollow_depth < 1.0e-5,
+            "bulge depth >= 1e-5 on {radii:?}: {}",
+            bulge.max_hollow_depth
+        );
+        assert!(
+            hull_depth < 1.0e-5,
+            "25x25 hull_depth >= 1e-5 on {radii:?}: {hull_depth}"
+        );
+        assert!(
+            report.list.is_empty() && report.class == Class::Solid,
+            "Scope::Full failed on {radii:?}: {:?}",
+            report.list
+        );
+        // Verify x=y cut has zero overhang (x strictly non-decreasing as below_top increases).
+        let mut prev_x: Option<f64> = None;
+        for &(_, x_opt) in &cut {
+            if let Some(xv) = x_opt {
+                if let Some(px) = prev_x {
+                    assert!(
+                        xv >= px - 1.0e-4,
+                        "overhang detected on x=y cut for {radii:?}: prev_x={px}, x={xv}"
+                    );
+                }
+                prev_x = Some(xv);
+            }
+        }
+        let _ = hole;
+    }
+}
+
+#[test]
+fn option_b_all_16_permutations_and_double_turned() {
+    let stop = Stop::new();
+    let doc = Document::default();
+    let setback_opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+
+    // Every distinct permutation of the 5 radius triples (1 + 6 + 3 + 3 + 3 = 16).
+    let perms: [[f64; 3]; 16] = [
+        [2.0, 2.0, 2.0],
+        [1.0, 2.0, 3.0],
+        [1.0, 3.0, 2.0],
+        [2.0, 1.0, 3.0],
+        [2.0, 3.0, 1.0],
+        [3.0, 1.0, 2.0],
+        [3.0, 2.0, 1.0],
+        [3.0, 3.0, 1.0],
+        [3.0, 1.0, 3.0],
+        [1.0, 3.0, 3.0],
+        [1.0, 1.0, 4.0],
+        [1.0, 4.0, 1.0],
+        [4.0, 1.0, 1.0],
+        [1.0, 1.0, 6.0],
+        [1.0, 6.0, 1.0],
+        [6.0, 1.0, 1.0],
+    ];
+
+    let body = box_20();
+    let acc = RelAccuracy::new(1.0e-6).unwrap();
+    let mut ref_vols: std::collections::BTreeMap<[i32; 3], f64> = std::collections::BTreeMap::new();
+
+    for radii in perms {
+        let asks = corner_asks_20(&body, radii);
+        let mut b_gen = Budget::unlimited();
+        let gen_blended = PlainCx::metered(&mut b_gen, &doc, &stop, |cx| {
+            blend_with_general_hole(&body, &asks, &setback_opts, cx)
+        })
+        .unwrap_or_else(|e| panic!("perm {radii:?} failed: {e}"));
+
+        let mut b_chk = Budget::unlimited();
+        let report = PlainCx::metered(&mut b_chk, &doc, &stop, |cx| {
+            scx_check::check(&gen_blended.done.body, cx, Scope::Full)
+        })
+        .unwrap();
+        assert!(
+            report.list.is_empty() && report.class == Class::Solid,
+            "perm {radii:?} Scope::Full faults: {:?}",
+            report.list
+        );
+        assert_eq!(gen_blended.fills().len(), 1);
+        assert_eq!(gen_blended.fills()[0].faces.len(), 6);
+
+        let mut key = [
+            (radii[0] * 10.0) as i32,
+            (radii[1] * 10.0) as i32,
+            (radii[2] * 10.0) as i32,
+        ];
+        key.sort_unstable();
+        let vol = volume(
+            &gen_blended.done.body,
+            acc,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap()
+        .value;
+        if let Some(&first_vol) = ref_vols.get(&key) {
+            assert!(
+                (vol - first_vol).abs() < 1.0e-2,
+                "permutation volume mismatch on {radii:?}: {vol} vs {first_vol}"
+            );
+        } else {
+            ref_vols.insert(key, vol);
+        }
+    }
+    eprintln!("[Option B perms] all 16 permutations passed Scope::Full + continuous bulge proof!");
+
+    // Double-turned about two axes (37 deg about X, then 53 deg about Y) + translated.
+    let (sx, cx_a) = fmath::sin_cos(37.0_f64.to_radians());
+    let (sy, cy_a) = fmath::sin_cos(53.0_f64.to_radians());
+    let rot = |v: Vec3| -> Vec3 {
+        // Rotate around X by 37 deg, then around Y by 53 deg.
+        let vx = Vec3::new(v.x, cx_a * v.y - sx * v.z, sx * v.y + cx_a * v.z);
+        Vec3::new(cy_a * vx.x + sy * vx.z, vx.y, -sy * vx.x + cy_a * vx.z)
+    };
+    let origin = pt(117.0, -43.0, 68.0);
+    let x_dir = rot(Vec3::X);
+    let y_dir = rot(Vec3::Y);
+    let z_dir = rot(Vec3::Z);
+    let frame = Frame::new(origin, z_dir, x_dir).unwrap();
+    let turned_body = made::block(&frame, [mm(20.0); 3], &doc).unwrap().body;
+    let to_world = |lx: f64, ly: f64, lz: f64| origin + x_dir * lx + y_dir * ly + z_dir * lz;
+
+    for radii in [
+        [1.0, 2.0, 3.0],
+        [3.0, 3.0, 1.0],
+        [1.0, 1.0, 4.0],
+        [1.0, 1.0, 6.0],
+    ] {
+        let mids = [
+            to_world(10.0, 20.0, 20.0),
+            to_world(20.0, 10.0, 20.0),
+            to_world(20.0, 20.0, 10.0),
+        ];
+        let asks: Vec<BlendAsk> = mids
+            .iter()
+            .zip(radii)
+            .map(|(&q, r)| BlendAsk {
+                edges: vec![edge_at(&turned_body, q)],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            })
+            .collect();
+        let mut b_gen = Budget::unlimited();
+        let gen_blended = PlainCx::metered(&mut b_gen, &doc, &stop, |cx| {
+            blend_with_general_hole(&turned_body, &asks, &setback_opts, cx)
+        })
+        .unwrap_or_else(|e| panic!("double-turned {radii:?} failed: {e}"));
+
+        let mut b_chk = Budget::unlimited();
+        let report = PlainCx::metered(&mut b_chk, &doc, &stop, |cx| {
+            scx_check::check(&gen_blended.done.body, cx, Scope::Full)
+        })
+        .unwrap();
+        assert!(
+            report.list.is_empty() && report.class == Class::Solid,
+            "double-turned {radii:?} Scope::Full faults: {:?}",
+            report.list
+        );
+        assert_eq!(gen_blended.fills().len(), 1);
+        assert_eq!(gen_blended.fills()[0].faces.len(), 6);
+
+        let vol = volume(
+            &gen_blended.done.body,
+            acc,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap()
+        .value;
+        let mut key = [
+            (radii[0] * 10.0) as i32,
+            (radii[1] * 10.0) as i32,
+            (radii[2] * 10.0) as i32,
+        ];
+        key.sort_unstable();
+        let ref_v = ref_vols[&key];
+        assert!(
+            (vol - ref_v).abs() < 1.0e-2,
+            "double-turned volume mismatch on {radii:?}: {vol} vs {ref_v}"
+        );
+    }
+    eprintln!("[Option B turned] all 4 double-turned + translated cases matched volumes & passed!");
+}
+
+#[test]
+fn option_b_150_deg_wedge_1_1_4() {
+    use scx_num::vector2d::Point2;
+    use scx_testkit::bodies::made::{Region, Segment, Span};
+
+    let stop = Stop::new();
+    let doc = Document::default();
+    // 150-degree interior corner at (0, 0) in XY: edges along +X (0 deg) and 150 deg.
+    let (s30, c30) = fmath::sin_cos(30.0_f64.to_radians());
+    let p0 = Point2::new(0.0, 0.0);
+    let p1 = Point2::new(25.0, 0.0);
+    let p2 = Point2::new(25.0, 25.0);
+    let p3 = Point2::new(-25.0, 25.0);
+    let p4 = Point2::new(-25.0 * c30, 25.0 * s30);
+    let segs = vec![
+        Segment::line(p0, p1),
+        Segment::line(p1, p2),
+        Segment::line(p2, p3),
+        Segment::line(p3, p4),
+        Segment::line(p4, p0),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let wedge = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(20.0)), &doc)
+        .unwrap()
+        .body;
+
+    // Corner at (0, 0, 20): two top edges (r=1, r=1) and vertical edge (r=4).
+    let asks = vec![
+        BlendAsk {
+            edges: vec![edge_at(&wedge, pt(12.5, 0.0, 20.0))],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&wedge, pt(-12.5 * c30, 12.5 * s30, 20.0))],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&wedge, pt(0.0, 0.0, 10.0))],
+            size: Size::Radius(mm(4.0)),
+            section: Section::Circle,
+        },
+    ];
+    let setback_opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+    let mut b_gen = Budget::unlimited();
+    let gen_blended = PlainCx::metered(&mut b_gen, &doc, &stop, |cx| {
+        blend_with_general_hole(&wedge, &asks, &setback_opts, cx)
+    })
+    .unwrap();
+    let mut b_chk = Budget::unlimited();
+    let report = PlainCx::metered(&mut b_chk, &doc, &stop, |cx| {
+        scx_check::check(&gen_blended.done.body, cx, Scope::Full)
+    })
+    .unwrap();
+    assert!(
+        report.list.is_empty() && report.class == Class::Solid,
+        "150-deg wedge (1,1,4) Scope::Full faults: {:?}",
+        report.list
+    );
+    assert_eq!(gen_blended.fills().len(), 1);
+    assert_eq!(gen_blended.fills()[0].faces.len(), 6);
+    eprintln!("[Option B 150-deg wedge (1,1,4)] built + proved bulge + Scope::Full faults=0!");
+}
+
+#[test]
+fn option_b_concave_pocket_and_mixed_sign() {
+    let stop = Stop::new();
+    let doc = Document::default();
+    let setback_opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..Default::default()
+    };
+
+    // 1. Inner concave pocket corner at (8, 8, 8): [0, 20]^3 minus [8, 22]^3.
+    let big = box_20();
+    let cut_frame = Frame::new(pt(8.0, 8.0, 8.0), Vec3::Z, Vec3::X).unwrap();
+    let cutout = made::block(&cut_frame, [mm(14.0); 3], &doc).unwrap().body;
+    let mut b_bool = Budget::unlimited();
+    let pocket = PlainCx::metered(&mut b_bool, &doc, &stop, |cx| {
+        scx_boolean::boolean(&big, &cutout, scx_boolean::BooleanOp::Subtract, cx)
+    })
+    .unwrap()
+    .body;
+
+    let concave_asks = vec![
+        BlendAsk {
+            edges: vec![edge_at(&pocket, pt(14.0, 8.0, 8.0))],
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&pocket, pt(8.0, 14.0, 8.0))],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&pocket, pt(8.0, 8.0, 14.0))],
+            size: Size::Radius(mm(3.0)),
+            section: Section::Circle,
+        },
+    ];
+    let mut b_gen = Budget::unlimited();
+    let concave_blended = PlainCx::metered(&mut b_gen, &doc, &stop, |cx| {
+        blend_with_general_hole(&pocket, &concave_asks, &setback_opts, cx)
+    })
+    .unwrap();
+    let mut b_chk = Budget::unlimited();
+    let report = PlainCx::metered(&mut b_chk, &doc, &stop, |cx| {
+        scx_check::check(&concave_blended.done.body, cx, Scope::Full)
+    })
+    .unwrap();
+    assert!(
+        report.list.is_empty() && report.class == Class::Solid,
+        "concave pocket (1,2,3) Scope::Full faults: {:?}",
+        report.list
+    );
+    assert_eq!(concave_blended.fills().len(), 1);
+    assert_eq!(concave_blended.fills()[0].faces.len(), 6);
+    eprintln!("[Option B concave pocket (1,2,3)] built + proved bulge + Scope::Full faults=0!");
+
+    // 2. Mixed-sign corner on the same L-pocket at (8, 8, 20): vertical edge is concave,
+    //    the two top edges along x=8 and y=8 are convex -> `bulge_away_from == None` so the
+    //    bulge check is bypassed and only no-fold applies.
+    let mixed_asks = vec![
+        BlendAsk {
+            edges: vec![edge_at(&pocket, pt(8.0, 8.0, 14.0))],
+            size: Size::Radius(mm(1.5)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&pocket, pt(8.0, 14.0, 20.0))],
+            size: Size::Radius(mm(1.5)),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![edge_at(&pocket, pt(14.0, 8.0, 20.0))],
+            size: Size::Radius(mm(1.5)),
+            section: Section::Circle,
+        },
+    ];
+    let mut b_pl = Budget::unlimited();
+    let pl = plan(
+        &pocket,
+        &mixed_asks,
+        doc.resolution().approx(),
+        &mut b_pl,
+        &stop,
+    )
+    .unwrap();
+    if let Some(corner) = pl.corners().iter().find(|c| {
+        pocket
+            .vertex(c.vertex())
+            .is_some_and(|v| (v.point() - pt(8.0, 8.0, 20.0)).length() < 1.0e-6)
+    }) {
+        let hole = setback_hole(
+            &pocket,
+            &pl,
+            &mixed_asks,
+            corner,
+            &setback_opts,
+            &mut b_pl,
+            &stop,
+        )
+        .unwrap();
+        let input = GeneralHoleInput::from_setback_hole(&pocket, &hole).unwrap();
+        assert!(
+            input.bulge_away_from.is_none(),
+            "mixed-sign corner must set bulge_away_from = None"
+        );
+    }
+}
+
+#[test]
+fn option_b_hollow_refusal_located_and_budget_stop() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, ParamAxis};
+
+    let stop = Stop::new();
+    let (body, _, _, input) = box_corner_hole([2.0, 2.0, 2.0]);
+    let eval = HoleEvaluator::new(&input).unwrap();
+    let mut budget = Budget::new(500_000);
+    let built = build_sheet(
+        &input,
+        &eval,
+        Document::with_resolution(body.resolution()),
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    let e_away = input.bulge_away_from.unwrap();
+
+    // Deliberately push the interior control points of every sector inward along `e_away` by
+    // 0.5 mm to create a pronounced hollow dent, while keeping the outer boundaries fixed.
+    let mut dented_surfaces = Vec::with_capacity(built.surfaces.len());
+    for s in &built.surfaces {
+        let p = s.degree(ParamAxis::U);
+        let q = s.degree(ParamAxis::V);
+        let rows = p + 1;
+        let cols = q + 1;
+        let wp = s.weighted_points().unwrap();
+        let ws = s.weights().unwrap();
+        let mut new_wp = Vec::with_capacity(rows * cols);
+        let mut new_ws = Vec::with_capacity(rows * cols);
+        for i in 0..rows {
+            for j in 0..cols {
+                let mut h = *wp.get(i, j).unwrap();
+                let w = *ws.get(i, j).unwrap();
+                if i <= 3 && j <= 3 {
+                    let fade = (1.0 - (i as f64) / 4.0) * (1.0 - (j as f64) / 4.0);
+                    let shift = 0.5 * fade * w;
+                    h[0] += shift * e_away.as_vec().x;
+                    h[1] += shift * e_away.as_vec().y;
+                    h[2] += shift * e_away.as_vec().z;
+                }
+                new_wp.push(h);
+                new_ws.push(w);
+            }
+        }
+        let ku = KnotVector::new(p, s.knots(ParamAxis::U).to_vec()).unwrap();
+        let kv = KnotVector::new(q, s.knots(ParamAxis::V).to_vec()).unwrap();
+        dented_surfaces.push(
+            NurbsSurface::from_homogeneous(
+                ku,
+                kv,
+                Net::new(rows, cols, new_wp).unwrap(),
+                Net::new(rows, cols, new_ws).unwrap(),
+            )
+            .unwrap(),
+        );
+    }
+
+    let mut b_dent = Budget::new(200_000);
+    let cert = crate::general_hole::certify::certify_sheet_bulge(
+        &dented_surfaces,
+        e_away,
+        input.tolerance.mm(),
+        &mut b_dent,
+        &stop,
+    )
+    .unwrap();
+    assert!(
+        !cert.proved && cert.max_hollow_depth >= input.tolerance.mm(),
+        "deliberately dented sheet must be refuted as hollow: {cert:?}"
+    );
+    assert!(
+        cert.worst_at.x.is_finite() && cert.worst_at.y.is_finite() && cert.worst_at.z.is_finite()
+    );
+
+    // Check HollowCorner error formatting & Located implementation.
+    let err = GeneralHoleError::HollowCorner {
+        vertex: input.vertex,
+        radii: input.radii.clone(),
+        depth: cert.max_hollow_depth,
+        tolerance: input.tolerance.mm(),
+        at: cert.worst_at,
+    };
+    assert_eq!(err.kind(), scx_base::error::ErrorKind::Refused);
+    assert_eq!(err.name(), "general_hole_hollow_corner");
+    let msg = format!("{err}");
+    assert!(msg.contains("hollow") && !msg.contains("VertexId("));
+    let loci = err.loci();
+    assert_eq!(loci.len(), 2, "expected [Vertex, Point] loci: {loci:?}");
+    assert!(matches!(loci[1], Locus::Point(_)));
+
+    // Check Budget enforcement on certify_sheet_bulge.
+    let mut tiny_budget = Budget::new(2);
+    let b_err = crate::general_hole::certify::certify_sheet_bulge(
+        &built.surfaces,
+        e_away,
+        input.tolerance.mm(),
+        &mut tiny_budget,
+        &stop,
+    )
+    .unwrap_err();
+    assert!(matches!(b_err, GeneralHoleError::Exhausted(_)));
+
+    // Check Stop cancellation enforcement on certify_sheet_bulge.
+    let cancelled = Stop::new();
+    cancelled.set();
+    let mut b_cancel = Budget::new(100_000);
+    let s_err = crate::general_hole::certify::certify_sheet_bulge(
+        &built.surfaces,
+        e_away,
+        input.tolerance.mm(),
+        &mut b_cancel,
+        &cancelled,
+    )
+    .unwrap_err();
+    assert_eq!(s_err, GeneralHoleError::Stopped);
 }

@@ -89,10 +89,10 @@ use crate::corner::curved::{
 };
 use crate::corner::quadric_ball::Quadric;
 use crate::corner::{BlendOptions, Order2Fill, ask_of, room_and_cut, smooth_planar};
-use crate::general_hole::certify::certify_evaluator;
+use crate::general_hole::certify::{certify_sheet_bulge, certify_sheet_no_fold};
 use crate::general_hole::eval::HoleEvaluator;
 use crate::general_hole::sheet::build_sheet;
-use crate::general_hole::{GeneralHoleError, GeneralHoleInput, NoFoldCert};
+use crate::general_hole::{BulgeCert, GeneralHoleError, GeneralHoleInput, NoFoldCert, SideOrder};
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::{common_point, graph_fill};
 use crate::planar_fill::mvs::mvs_fill_g2;
@@ -139,16 +139,23 @@ pub enum FillMade {
     GeneralHole(GeneralHoleMade),
 }
 
-/// The general hole fill's faces and no-fold certificate ([`FillMade::GeneralHole`]).
+/// The general hole fill's faces and certificates ([`FillMade::GeneralHole`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GeneralHoleMade {
-    /// The $N$ sector quad faces around the centre.
+    /// The `N` sector quad faces around the centre.
     pub faces: Vec<FaceId>,
     /// For each side of the hole (side `2i` section `i`, side `2i + 1` spring `i`), its two
     /// outer half-edges in the sheet, in loop order.
     pub rims: Vec<Vec<EdgeId>>,
-    /// The interval-arithmetic no-fold certificate for the underlying Gregory surface.
+    /// The interval-arithmetic no-fold certificate proved directly on the built degree-`(5, 5)`
+    /// rational NURBS sector nets.
     pub cert: NoFoldCert,
+    /// The same-sign bulge / convexity certificate proved directly on the built rational NURBS
+    /// sector nets (`None` on mixed-sign corners or chamfers where only no-fold applies).
+    pub bulge: Option<BulgeCert>,
+    /// Whether every side of the hole held a `G1` or `G2` tangent constraint (false whenever any
+    /// side is `G0`, such as a chamfer chord).
+    pub all_g1: bool,
 }
 
 /// The graph fill's faces ([`FillMade::Graph`]).
@@ -166,13 +173,14 @@ pub struct GraphMade {
 impl SetbackFill {
     /// Whether the fill is G1 at every side, to the rounds and faces and between its own
     /// faces: the graph fill by construction, the n-sided patch where every side, outer and
-    /// inner, is proved, and the general hole fill where certified fold-free.
+    /// inner, is proved, and the general hole fill where every side holds G1/G2 and the built
+    /// NURBS nets are certified fold-free.
     #[must_use]
     pub fn is_g1(&self) -> bool {
         match &self.made {
             FillMade::Graph(_) => true,
             FillMade::Tangent(t) => t.is_g1(),
-            FillMade::GeneralHole(g) => g.cert.proved,
+            FillMade::GeneralHole(g) => g.all_g1 && g.cert.proved,
         }
     }
 
@@ -1016,10 +1024,10 @@ impl From<SetbackFill> for CornerFill {
 
 /// Builds a Path B general hole fill ([`crate::general_hole`]) for `hole` on `body`.
 ///
-/// Certifies the Várady–Rockwood–Salvi / Charrot–Gregory $N$-sided corner interpolant
-/// fold-free via rounded interval arithmetic (`H1`), then builds the watertight $N$-sector
-/// degree-`(5, 5)` rational NURBS sheet (`H2`) wrapped in [`SetbackFill`] with
-/// [`FillMade::GeneralHole`].
+/// Builds the Várady–Rockwood–Salvi / Charrot–Gregory `N`-sided corner interpolant, fits the
+/// watertight `N`-sector degree-`(5, 5)` rational NURBS sheet (`H2`) within `budget` and `stop`,
+/// and certifies `axis . (S_u x S_v) > 0` directly on the built rational NURBS nets via rounded
+/// interval arithmetic before returning [`SetbackFill`] with [`FillMade::GeneralHole`].
 ///
 /// Reads no [`Plan`], no [`BlendAsk`], and no blend rules; existing [`FillMade::Graph`]
 /// routes remain unchanged.
@@ -1030,8 +1038,11 @@ pub fn general_hole_fill(
     stop: &Stop,
 ) -> Result<SetbackFill, FillError> {
     let input = GeneralHoleInput::from_setback_hole(body, &hole)?;
+    let all_g1 = input.sides.iter().all(|s| s.order != SideOrder::G0);
     let eval = HoleEvaluator::new(&input)?;
-    let cert = certify_evaluator(&eval, budget, stop)?;
+    let doc = Document::with_resolution(body.resolution());
+    let built = build_sheet(&input, &eval, doc, budget, stop)?;
+    let cert = certify_sheet_no_fold(&built.surfaces, input.axis, budget, stop)?;
     if !cert.proved {
         return Err(GeneralHoleError::NotProved {
             steps: cert.steps,
@@ -1039,8 +1050,28 @@ pub fn general_hole_fill(
         }
         .into());
     }
-    let doc = Document::with_resolution(body.resolution());
-    let built = build_sheet(&input, &eval, doc)?;
+    let bulge = if let Some(bulge_axis) = input.bulge_away_from {
+        let bcert = certify_sheet_bulge(
+            &built.surfaces,
+            bulge_axis,
+            input.tolerance.mm(),
+            budget,
+            stop,
+        )?;
+        if !bcert.proved {
+            return Err(GeneralHoleError::HollowCorner {
+                vertex: input.vertex,
+                radii: input.radii,
+                depth: bcert.max_hollow_depth,
+                tolerance: input.tolerance.mm(),
+                at: bcert.worst_at,
+            }
+            .into());
+        }
+        Some(bcert)
+    } else {
+        None
+    };
     Ok(SetbackFill {
         hole,
         sheet: built.body,
@@ -1048,6 +1079,8 @@ pub fn general_hole_fill(
             faces: built.faces,
             rims: built.rims,
             cert,
+            bulge,
+            all_g1,
         }),
         retried: None,
     })

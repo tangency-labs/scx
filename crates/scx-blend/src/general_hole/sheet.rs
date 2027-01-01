@@ -1,42 +1,61 @@
 // Written for solidcorex. Apache-2.0.
-//! Milestone `H2` — `N`-sector degree-`(5, 5)` rational NURBS sheet builder.
+//! Milestone `H2` — `N`-sector rational NURBS sheet builder.
 //!
-//! Partitions the regular `N`-gon `\Omega_N` into `N` quad sectors
-//! `Q_k = (O, M_k, V_k, M_{k+1})` (`k = 0, \dots, N - 1`) and represents each sector as a
-//! single degree-`(5, 5)` rational Bézier [`NurbsSurface<3>`]:
+//! Partitions the `N`-sided hole into `N` quad sectors `Q_k = (O, M_k, V_k, M_{k+1})`
+//! (`k = 0, \dots, N - 1`) and represents each sector as a single rational Bézier
+//! [`NurbsSurface<3>`] (degree `(5, 5)` for mixed-sign/chamfer corners; elevated identically
+//! to degree `(7, 7)` for Stage 2 convexity optimization on same-sign corners):
 //!
 //! - Outer boundaries (`u = 1`: `M_k \to V_k` and `v = 1`: `M_{k+1} \to V_k`) are exact
-//!   degree-5 elevated rational halves of the boundary curves (`Circle` arcs in normal
-//!   rational quadratic form `[1, \cos(\theta/4), 1]`, `Parabola` springs, or `Line` chords),
-//!   giving **exact `C^0` watertightness** to all outer seams.
-//! - First interior rows (`u`-row `4` and `v`-row `4`) are constrained to the exact neighbour
-//!   tangent planes (for planes, projected onto the face plane; for circular cylinder
-//!   sections, `w_{4,j} = w_{5,j}` with displacements strictly along the cylinder axis),
-//!   giving **exact `G^1` outer tangency**.
-//! - Internal spokes (`O \to M_k`, shared as `v = 0` on sector `k` and `u = 0` on sector
-//!   `k - 1`) carry shared centre 2nd-order Taylor jets and coupled Hermite cross-spoke
-//!   constraints `S^{(k-1)}_u(0, t) + S^{(k)}_v(t, 0) = \alpha_k(t) S'_k(t)`, giving smooth
-//!   `G^1` internal joins and centre continuity.
-//! - The four strictly interior control points `(2..=3, 2..=3)` per sector are fitted by
-//!   least squares to the certified transfinite surface `P(p_k(u, v))`.
+//!   degree-elevated rational halves of the boundary curves (`Circle` arcs in normal
+//!   rational quadratic form with `w_0 = w_1 = w_4 = w_5 = 1`, `Parabola` springs, or `Line`
+//!   chords), giving **exact `C^0` watertightness** to all outer seams.
+//! - First interior rows (`u`-row `deg - 1` and `v`-row `deg - 1`) lie in the exact neighbour
+//!   tangent planes (planes in-plane; circular cylinders along the cylinder ruling with matching
+//!   weights), giving **exact `G^1` outer tangency**.
+//! - Internal spokes (`O \to M_k`) and the centre `O` lie in the exact linear `G^1` subspace
+//!   `S^{(k-1)}_u(0, t) + S^{(k)}_v(t, 0) = c_N (1 - t) S'_k(t)`.
+//! - **Stage 1 (3D thin-plate energy solve):** minimizes the exact degree-`(5, 5)` thin-plate
+//!   bending + light membrane energy over all free `G^1` control-net degrees of freedom (in
+//!   shifted, normalized coordinates for exact translation/rotation/scale invariance), subject
+//!   to positive cylinder inward steps and supporting face half-spaces on same-sign corners.
+//! - **Stage 2 (same-sign convexity height QP + SIP exchange):** on same-sign corners
+//!   (`bulge_away_from`), elevates the Stage 1 nets identically to degree `(7, 7)`, freezes
+//!   Stage 1's smooth transverse parameterization and outer rows `6..=7`, and solves a strictly
+//!   convex interior height QP (`scx_num::qp::dual_qp` over exact affine second-fundamental-form
+//!   rows with deterministic Bernstein SIP cutting-plane refinement) so every sector bends
+//!   strictly one way with zero hollow and zero overhang.
 
+use core::f64::consts::PI;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use scx_algo::bernstein::{Bernstein2, Bounded, Nonneg, binomial};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord,
     RegionId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2, Line2};
 use scx_make::{Defect, MakeError, PatchError};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::matrix::Matrix;
+use scx_num::qp::{DenseRows, QpError, QpOutcome, QpRows, dual_qp};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::{Point3, Vec3, sqrt};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3, sqrt};
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use super::eval::HoleEvaluator;
+use crate::planar_fill::HomNet;
+use crate::planar_fill::certify::fundamentals;
+
+use super::certify::{
+    BULGE_BERNSTEIN_DEPTH, cols_coplanar, rows_coplanar, zero_last_col, zero_last_row,
+};
+use super::eval::{HoleEvaluator, RibbonMode};
 use super::{GeneralHoleError, GeneralHoleInput, HoleSide, SideOrder};
 
 /// Homogeneous 4D Bézier control point `[w*x, w*y, w*z, w]`.
@@ -69,18 +88,22 @@ enum OuterConstraint {
     Cylinder { axis: Vec3 },
 }
 
-/// Builds the `N`-sector degree-`(5, 5)` rational NURBS sheet for `input` and `eval`.
+/// Builds the `N`-sector degree-`(5, 5)` rational NURBS sheet for `input` and `eval`,
+/// charging `budget` and polling `stop` across every per-side and per-sector step.
 pub fn build_sheet(
     input: &GeneralHoleInput,
     eval: &HoleEvaluator,
     doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<GeneralHoleSheet, GeneralHoleError> {
     let n = input.sides.len();
     if n < 3 {
         return Err(GeneralHoleError::TooFewSides { count: n });
     }
 
-    // 1. Exact degree-5 rational Bézier halves for every outer side k = 0..N-1.
+    // 1. Validate outer tangency constraints and build exact degree-5 rational Bézier halves
+    //    for every outer side k = 0..N-1.
     //    left[k]: V_{k-1} -> M_k (first half of side k)
     //    right[k]: M_k -> V_k (second half of side k)
     let mut left_halves = Vec::with_capacity(n);
@@ -88,10 +111,13 @@ pub fn build_sheet(
     let mut outer_kind = Vec::with_capacity(n);
 
     for (k, side) in input.sides.iter().enumerate() {
+        stop.check()?;
+        budget.charge(1)?;
+        let kind = classify_outer_constraint(side, eval, k)?;
         let (lh, rh) = side_degree5_halves(side, k)?;
         left_halves.push(lh);
         right_halves.push(rh);
-        outer_kind.push(classify_outer_constraint(side, eval, k));
+        outer_kind.push(kind);
     }
 
     // 2. Initialize the N 6x6 point nets and weight nets.
@@ -148,295 +174,35 @@ pub fn build_sheet(
         }
     }
 
-    // 3. Build shared spoke curves S^{(k)}_0..=5 (O -> M_k) for k = 0..N-1.
-    let centre_ev = eval.eval([0.0, 0.0]);
-    let p_centre = centre_ev.point;
-    let mut spokes_pts: Vec<[Point3; 6]> = Vec::with_capacity(n);
+    // 3. Solve all interior and first-interior-row control points via the 2-stage exact-G1
+    //    thin-plate + same-sign convexity-QP solver (in shifted, normalized coordinates).
+    let hom_nets = solve_control_nets(input, &outer_kind, &wts, &pts, budget, stop)?;
 
-    for k in 0..n {
-        let mk_hom = right_halves
-            .get(k)
-            .ok_or(GeneralHoleError::TooFewSides { count: n })?[0];
-        let mk = hom_to_pw(mk_hom).0;
-        let s0 = eval.eval_sector(k, 0.0, 0.0);
-        let s1 = eval.eval_sector(k, 1.0, 0.0);
-
-        let p0 = p_centre;
-        let p1 = p_centre + s0.pu * 0.2;
-        let p5 = mk;
-
-        let raw_inward = -s1.pu * 0.2;
-        let p4 = match outer_kind.get(k).copied().unwrap_or(OuterConstraint::Free) {
-            OuterConstraint::Cylinder { axis } => {
-                let lam = raw_inward.dot(axis).max(1e-6);
-                mk + axis * lam
-            }
-            OuterConstraint::Plane { point, normal } => {
-                project_to_plane(mk + raw_inward, point, normal)
-            }
-            OuterConstraint::Free => mk + raw_inward,
-        };
-
-        let (p2, p3) = fit_spoke_interior(eval, k, p0, p1, p4, p5);
-        spokes_pts.push([p0, p1, p2, p3, p4, p5]);
-    }
-
-    let dom = eval.domain();
-    let c_n = dom.spoke_factor;
-
-    // Enforce even-N alternating sum compatibility on S^{(k)}_2 so the centre twist system
-    // (P^{(k)}_{1,1} + P^{(k-1)}_{1,1}) / 2 = S^{(k)}_1 + (4 c_N / 10)(S^{(k)}_2 - S^{(k)}_1)
-    // is exact (zero residual at i = 1 along every spoke!).
-    if n.is_multiple_of(2) {
-        let mut alt_sum = Vec3::ZERO;
-        for (k, sp) in spokes_pts.iter().enumerate() {
-            let sign = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
-            alt_sum += sp[2].to_vec() * sign;
-        }
-        let corr = alt_sum * (1.0 / (n as f64));
-        for (k, sp) in spokes_pts.iter_mut().enumerate() {
-            let sign = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
-            sp[2] -= corr * sign;
-        }
-    }
-
-    // Copy shared spokes into sectors k (col j = 0) and k - 1 (row i = 0).
-    for k in 0..n {
-        let sp = spokes_pts
-            .get(k)
-            .copied()
-            .ok_or(GeneralHoleError::TooFewSides { count: n })?;
-        if let Some(pnet) = pts.get_mut(k) {
-            for (row, &pt) in pnet.iter_mut().zip(&sp) {
-                row[0] = pt;
-            }
-        }
-        let prev = (k + n - 1) % n;
-        if let Some(pnet) = pts.get_mut(prev) {
-            pnet[0] = sp;
-        }
-    }
-
-    // 4. Outer G1 first interior rows: cylinder sides first (fixes (4, 4) cleanly), then planes.
-    for k in 0..n {
-        let OuterConstraint::Cylinder { axis } =
-            outer_kind.get(k).copied().unwrap_or(OuterConstraint::Free)
-        else {
-            continue;
-        };
-        let prev = (k + n - 1) % n;
-
-        let (Some(p_k), Some(w_k)) = (pts.get(k), wts.get(k)) else {
-            return Err(GeneralHoleError::TooFewSides { count: n });
-        };
-        let (Some(p_prev), Some(w_prev)) = (pts.get(prev), wts.get(prev)) else {
-            return Err(GeneralHoleError::TooFewSides { count: n });
-        };
-
-        let lam_right = fit_cylinder_row_u1(eval, k, p_k, w_k, axis);
-        let lam_left = fit_cylinder_col_v1(eval, prev, p_prev, w_prev, axis);
-
-        // Exact spoke G1 twist compatibility at t = 1 for alpha_k(t) = c_N (1 - t):
-        //   F'(1) = 50 nu_5 (lam_0 - lam_1) axis == -c_N S'_k(1) = 5 c_N lam_0 axis
-        //   => lam_1 = lam_0 * (1 - c_N / (10 nu_5)).
-        let lam0 = lam_right[0];
-        let nu5 = w_k[5][1];
-        let lam1_exact = lam0 * (1.0 - c_n / (10.0 * nu5));
-
-        if let Some(pnet) = pts.get_mut(k) {
-            let lams = [lam1_exact, lam_right[2], lam_right[3], lam_right[4]];
-            let outer = [pnet[5][1], pnet[5][2], pnet[5][3], pnet[5][4]];
-            pnet[4][1] = outer[0] + axis * lams[0];
-            pnet[4][2] = outer[1] + axis * lams[1];
-            pnet[4][3] = outer[2] + axis * lams[2];
-            pnet[4][4] = outer[3] + axis * lams[3];
-        }
-        if let Some(pnet) = pts.get_mut(prev) {
-            let lams = [lam1_exact, lam_left[2], lam_left[3], lam_left[4]];
-            pnet[1][4] = pnet[1][5] + axis * lams[0];
-            pnet[2][4] = pnet[2][5] + axis * lams[1];
-            pnet[3][4] = pnet[3][5] + axis * lams[2];
-            pnet[4][4] = pnet[4][5] + axis * lams[3];
-        }
-    }
-
-    // Plane (and Free) outer G1 rows.
-    for k in 0..n {
-        let kind = outer_kind.get(k).copied().unwrap_or(OuterConstraint::Free);
-        if matches!(kind, OuterConstraint::Cylinder { .. }) {
-            continue;
-        }
-        let prev = (k + n - 1) % n;
-        let next_is_cyl = matches!(
-            outer_kind.get((k + 1) % n).copied(),
-            Some(OuterConstraint::Cylinder { .. })
-        );
-        let prev_is_cyl = matches!(
-            outer_kind.get((k + n - 1) % n).copied(),
-            Some(OuterConstraint::Cylinder { .. })
-        );
-
-        let (Some(p_k), Some(w_k)) = (pts.get(k), wts.get(k)) else {
-            return Err(GeneralHoleError::TooFewSides { count: n });
-        };
-        let fitted_r = fit_plane_row_u1(eval, k, p_k, w_k, !next_is_cyl, kind);
-        if let Some(pnet) = pts.get_mut(k) {
-            pnet[4][1] = fitted_r[1];
-            pnet[4][2] = fitted_r[2];
-            pnet[4][3] = fitted_r[3];
-            if !next_is_cyl {
-                pnet[4][4] = fitted_r[4];
-            }
-        }
-
-        let (Some(p_prev), Some(w_prev)) = (pts.get(prev), wts.get(prev)) else {
-            return Err(GeneralHoleError::TooFewSides { count: n });
-        };
-        let fitted_l = fit_plane_col_v1(eval, prev, p_prev, w_prev, !prev_is_cyl, kind);
-        if let Some(pnet) = pts.get_mut(prev) {
-            pnet[1][4] = fitted_l[1];
-            pnet[2][4] = fitted_l[2];
-            pnet[3][4] = fitted_l[3];
-            if !prev_is_cyl {
-                pnet[4][4] = fitted_l[4];
-            }
-        }
-
-        // Exact spoke k G1 twist compatibility at i = 4 for alpha_k(t) = c_N (1 - t):
-        //   (P^{(k)}_{4,1} + P^{(prev)}_{1,4}) / 2 = S^{(k)}_4 + (c_N / 10)(S^{(k)}_5 - S^{(k)}_4),
-        // which lies strictly in the face plane because both S^{(k)}_4 and S^{(k)}_5 do!
-        let sp = spokes_pts
-            .get(k)
-            .ok_or(GeneralHoleError::TooFewSides { count: n })?;
-        let target_mid = sp[4] + (sp[5] - sp[4]) * (0.1 * c_n);
-        let pr = pts
-            .get(k)
-            .ok_or(GeneralHoleError::TooFewSides { count: n })?[4][1];
-        let pl = pts
-            .get(prev)
-            .ok_or(GeneralHoleError::TooFewSides { count: n })?[1][4];
-        let shift = target_mid - pr.midpoint(pl);
-        if let Some(pnet) = pts.get_mut(k) {
-            pnet[4][1] += shift;
-            if let OuterConstraint::Plane { point, normal } = kind {
-                pnet[4][1] = project_to_plane(pnet[4][1], point, normal);
-            }
-        }
-        if let Some(pnet) = pts.get_mut(prev) {
-            pnet[1][4] += shift;
-            if let OuterConstraint::Plane { point, normal } = kind {
-                pnet[1][4] = project_to_plane(pnet[1][4], point, normal);
-            }
-        }
-    }
-
-    // 5. Centre twist points P^{(k)}_{1, 1}: project the exact Hessian targets onto the
-    //    exact cyclic G1 system (P^{(k)}_{1,1} + P^{(k-1)}_{1,1}) / 2 = r_k.
-    let (pxx, pxy, pyy) = centre_hessian(eval);
-    let mut hess_11 = Vec::with_capacity(n);
-    let mut r_targets = Vec::with_capacity(n);
-    for k in 0..n {
-        let mk = dom.midpoints.get(k).copied().unwrap_or([0.0; 2]);
-        let mk1 = dom.midpoints.get((k + 1) % n).copied().unwrap_or([0.0; 2]);
-        let vk = dom.corners.get(k).copied().unwrap_or([0.0; 2]);
-        let bil = [vk[0] - mk[0] - mk1[0], vk[1] - mk[1] - mk1[1]];
-        let p_uv = centre_ev.px * bil[0]
-            + centre_ev.py * bil[1]
-            + pxx * (mk[0] * mk1[0])
-            + pxy * (mk[0] * mk1[1] + mk[1] * mk1[0])
-            + pyy * (mk[1] * mk1[1]);
-        let pnet = pts
-            .get(k)
-            .ok_or(GeneralHoleError::TooFewSides { count: n })?;
-        let p10 = pnet[1][0];
-        let p01 = pnet[0][1];
-        hess_11.push(p_centre + (p10 - p_centre) + (p01 - p_centre) + p_uv * 0.04);
-
-        let sp = spokes_pts
-            .get(k)
-            .ok_or(GeneralHoleError::TooFewSides { count: n })?;
-        r_targets.push(sp[1] + (sp[2] - sp[1]) * (0.4 * c_n));
-    }
-
-    let exact_11 = solve_cyclic_midpoints(&r_targets, &hess_11);
-    for (k, &pt11) in exact_11.iter().enumerate() {
-        if let Some(pnet) = pts.get_mut(k) {
-            pnet[1][1] = pt11;
-        }
-    }
-
-    // 6. Coupled G1 cross-spoke control points (P^{(k)}_{i, 1}, P^{(prev)}_{1, i}) for i = 2, 3.
-    for k in 0..n {
-        let prev = (k + n - 1) % n;
-        let sp = spokes_pts
-            .get(k)
-            .copied()
-            .ok_or(GeneralHoleError::TooFewSides { count: n })?;
-        let (Some(p_k), Some(w_k), Some(p_prev)) = (pts.get(k), wts.get(k), pts.get(prev)) else {
-            return Err(GeneralHoleError::TooFewSides { count: n });
-        };
-        let nu = [
-            w_k[0][1], w_k[1][1], w_k[2][1], w_k[3][1], w_k[4][1], w_k[5][1],
-        ];
-        let p_pos = [
-            p_k[0][1],
-            p_k[1][1],
-            Point3::ORIGIN,
-            Point3::ORIGIN,
-            p_k[4][1],
-            p_k[5][1],
-        ];
-        let p_neg = [
-            p_prev[1][0],
-            p_prev[1][1],
-            Point3::ORIGIN,
-            Point3::ORIGIN,
-            p_prev[1][4],
-            p_prev[1][5],
-        ];
-        let (pos_23, neg_23) = solve_spoke_g1_rows(eval, k, prev, &sp, &nu, &p_pos, &p_neg, c_n);
-        if let Some(pnet) = pts.get_mut(k) {
-            pnet[2][1] = pos_23[0];
-            pnet[3][1] = pos_23[1];
-        }
-        if let Some(pnet) = pts.get_mut(prev) {
-            pnet[1][2] = neg_23[0];
-            pnet[1][3] = neg_23[1];
-        }
-    }
-
-    // 7. Least-squares interior fit for the 4 free interior points (2..=3, 2..=3) per sector.
-    for k in 0..n {
-        let (Some(p_k), Some(w_k)) = (pts.get(k), wts.get(k)) else {
-            return Err(GeneralHoleError::TooFewSides { count: n });
-        };
-        let interior = fit_sector_interior(eval, k, p_k, w_k);
-        if let Some(pnet) = pts.get_mut(k) {
-            pnet[2][2] = interior[0];
-            pnet[3][2] = interior[1];
-            pnet[2][3] = interior[2];
-            pnet[3][3] = interior[3];
-        }
-    }
-
-    // 8. Construct the N rational degree-(5, 5) NurbsSurface<3> patches.
-    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    // 4. Construct the N rational single-span Bézier NurbsSurface<3> patches.
     let mut surfaces = Vec::with_capacity(n);
-    for (k, (pnet, wnet)) in pts.iter().zip(&wts).enumerate() {
-        let ku = KnotVector::new(5, knots.clone())
+    for (k, hnet) in hom_nets.iter().enumerate() {
+        stop.check()?;
+        budget.charge(1)?;
+        let mut knots_u = Vec::with_capacity(2 * (hnet.p + 1));
+        knots_u.resize(hnet.p + 1, 0.0);
+        knots_u.resize(2 * (hnet.p + 1), 1.0);
+        let mut knots_v = Vec::with_capacity(2 * (hnet.q + 1));
+        knots_v.resize(hnet.q + 1, 0.0);
+        knots_v.resize(2 * (hnet.q + 1), 1.0);
+        let ku = KnotVector::new(hnet.p, knots_u)
             .map_err(|_| GeneralHoleError::DegenerateBoundary { side: k })?;
-        let kv = KnotVector::new(5, knots.clone())
+        let kv = KnotVector::new(hnet.q, knots_v)
             .map_err(|_| GeneralHoleError::DegenerateBoundary { side: k })?;
-        let mut weighted_vec = Vec::with_capacity(36);
-        let mut weight_vec = Vec::with_capacity(36);
-        for (p_row, w_row) in pnet.iter().zip(wnet) {
-            for (&pt, &w) in p_row.iter().zip(w_row) {
-                weighted_vec.push([pt.x * w, pt.y * w, pt.z * w]);
-                weight_vec.push(w);
-            }
+        let rows = hnet.p + 1;
+        let cols = hnet.q + 1;
+        let mut weighted_vec = Vec::with_capacity(rows * cols);
+        let mut weight_vec = Vec::with_capacity(rows * cols);
+        for &[wx, wy, wz, w] in &hnet.pts {
+            weighted_vec.push([wx, wy, wz]);
+            weight_vec.push(w);
         }
-        let weighted_net = Net::new(6, 6, weighted_vec)?;
-        let weight_net = Net::new(6, 6, weight_vec)?;
+        let weighted_net = Net::new(rows, cols, weighted_vec)?;
+        let weight_net = Net::new(rows, cols, weight_vec)?;
         surfaces.push(NurbsSurface::from_homogeneous(
             ku,
             kv,
@@ -445,8 +211,8 @@ pub fn build_sheet(
         )?);
     }
 
-    // 9. Assemble the topological B-rep sheet.
-    assemble_sheet(surfaces, doc)
+    // 5. Assemble the topological B-rep sheet.
+    assemble_sheet(surfaces, doc, budget, stop)
 }
 
 /// Converts a single [`HoleSide`] into its exact left (`V_{k-1} \to M_k`) and right
@@ -621,20 +387,30 @@ fn hom_to_pw(h: Hom4) -> (Point3, f64) {
     (Point3::new(h[0] / w, h[1] / w, h[2] / w), w)
 }
 
-/// Classifies the outer tangency constraint for side `k`.
-fn classify_outer_constraint(side: &HoleSide, eval: &HoleEvaluator, k: usize) -> OuterConstraint {
+/// Classifies the outer tangency constraint for side `k`, refusing any `G1`/`G2` side whose
+/// neighbour surface is not yet held by the sheet builder.
+fn classify_outer_constraint(
+    side: &HoleSide,
+    eval: &HoleEvaluator,
+    k: usize,
+) -> Result<OuterConstraint, GeneralHoleError> {
     if side.order == SideOrder::G0 {
-        return OuterConstraint::Free;
+        return Ok(OuterConstraint::Free);
     }
     match &side.neighbour {
         Surface::Plane(pl) => {
             let n = pl.frame().z().as_vec();
-            OuterConstraint::Plane {
+            Ok(OuterConstraint::Plane {
                 point: pl.frame().origin(),
                 normal: if side.outward_flip { -n } else { n },
-            }
+            })
         }
-        Surface::Cylinder(cyl) => {
+        Surface::Cylinder(cyl)
+            if eval
+                .sides()
+                .get(k)
+                .is_some_and(|s| matches!(s.mode, RibbonMode::Linear)) =>
+        {
             let raw_axis = cyl.frame().z().as_vec();
             let s1 = eval.eval_sector(k, 1.0, 0.0);
             let axis = if (-s1.pu).dot(raw_axis) >= 0.0 {
@@ -642,575 +418,2124 @@ fn classify_outer_constraint(side: &HoleSide, eval: &HoleEvaluator, k: usize) ->
             } else {
                 -raw_axis
             };
-            OuterConstraint::Cylinder { axis }
+            Ok(OuterConstraint::Cylinder { axis })
         }
-        _ => OuterConstraint::Free,
+        _ => Err(GeneralHoleError::UnsupportedSideSurface {
+            side: k,
+            face: side.face,
+            at: side.curve.point(side.over.mid()),
+        }),
     }
 }
 
-/// Projects `pt` orthogonally onto the plane through `plane_pt` with unit normal `normal`.
-#[inline]
-fn project_to_plane(pt: Point3, plane_pt: Point3, normal: Vec3) -> Point3 {
-    let off = (pt - plane_pt).dot(normal);
-    pt - normal * off
+/// Sparse affine 3D control point `base + sum_i coeff_i * x_{var_i}`.
+#[derive(Clone, Default)]
+struct AffinePt {
+    base: Vec3,
+    terms: Vec<(usize, Vec3)>,
 }
 
-/// Evaluates the degree-5 Bernstein basis `B_0^5(t), \dots, B_5^5(t)`.
-#[inline]
-fn bernstein5(t: f64) -> [f64; 6] {
-    let u = 1.0 - t;
-    let u2 = u * u;
-    let u3 = u2 * u;
-    let u4 = u3 * u;
-    let u5 = u4 * u;
-    let t2 = t * t;
-    let t3 = t2 * t;
-    let t4 = t3 * t;
-    let t5 = t4 * t;
-    [
-        u5,
-        5.0 * u4 * t,
-        10.0 * u3 * t2,
-        10.0 * u2 * t3,
-        5.0 * u * t4,
-        t5,
-    ]
-}
-
-/// Evaluates the degree-4 Bernstein basis `B_0^4(t), \dots, B_4^4(t)`.
-#[inline]
-fn bernstein4(t: f64) -> [f64; 5] {
-    let u = 1.0 - t;
-    let u2 = u * u;
-    let u3 = u2 * u;
-    let u4 = u3 * u;
-    let t2 = t * t;
-    let t3 = t2 * t;
-    let t4 = t3 * t;
-    [u4, 4.0 * u3 * t, 6.0 * u2 * t2, 4.0 * u * t3, t4]
-}
-
-/// Accumulates `a += row^T * row` and `b += row^T * rhs` for a `K`-variable normal equation.
-#[inline]
-fn accum_normal<const K: usize>(a: &mut [[f64; K]; K], b: &mut [f64; K], row: &[f64; K], rhs: f64) {
-    for ((a_row, b_val), &r_val) in a.iter_mut().zip(b.iter_mut()).zip(row) {
-        for (a_cell, &c_val) in a_row.iter_mut().zip(row) {
-            *a_cell += r_val * c_val;
+impl AffinePt {
+    fn constant(base: Vec3) -> Self {
+        Self {
+            base,
+            terms: Vec::new(),
         }
-        *b_val += r_val * rhs;
     }
-}
 
-/// Accumulates 3D RHS vectors into normal equations for a `K`-variable least-squares fit.
-#[inline]
-fn accum_normal_3d<const K: usize>(
-    a: &mut [[f64; K]; K],
-    bx: &mut [f64; K],
-    by: &mut [f64; K],
-    bz: &mut [f64; K],
-    row: &[f64; K],
-    rhs: Vec3,
-) {
-    for ((((a_row, vx), vy), vz), &r_val) in a
-        .iter_mut()
-        .zip(bx.iter_mut())
-        .zip(by.iter_mut())
-        .zip(bz.iter_mut())
-        .zip(row)
-    {
-        for (a_cell, &c_val) in a_row.iter_mut().zip(row) {
-            *a_cell += r_val * c_val;
+    fn add_term(&mut self, var: usize, coeff: Vec3) {
+        if coeff.dot(coeff) == 0.0 {
+            return;
         }
-        *vx += r_val * rhs.x;
-        *vy += r_val * rhs.y;
-        *vz += r_val * rhs.z;
-    }
-}
-
-/// Fits the two interior spoke control points `(p2, p3)` to `P(p_k(t, 0))`.
-fn fit_spoke_interior(
-    eval: &HoleEvaluator,
-    k: usize,
-    p0: Point3,
-    p1: Point3,
-    p4: Point3,
-    p5: Point3,
-) -> (Point3, Point3) {
-    const SAMPLES: [f64; 5] = [0.2, 0.35, 0.5, 0.65, 0.8];
-    let mut a = [[0.0; 2]; 2];
-    let mut bx = [0.0; 2];
-    let mut by = [0.0; 2];
-    let mut bz = [0.0; 2];
-
-    for &t in &SAMPLES {
-        let b = bernstein5(t);
-        let target = eval.eval_sector(k, t, 0.0).point;
-        let known =
-            p0.to_vec() * b[0] + p1.to_vec() * b[1] + p4.to_vec() * b[4] + p5.to_vec() * b[5];
-        let rhs = target.to_vec() - known;
-        accum_normal_3d(&mut a, &mut bx, &mut by, &mut bz, &[b[2], b[3]], rhs);
-    }
-
-    let x = solve_2x2(a, bx);
-    let y = solve_2x2(a, by);
-    let z = solve_2x2(a, bz);
-    (Point3::new(x[0], y[0], z[0]), Point3::new(x[1], y[1], z[1]))
-}
-
-/// Fits scalar cylinder-axis displacements `\lambda_1..=\lambda_4` along row `i = 4` (`u = 1`)
-/// of sector `k`.
-fn fit_cylinder_row_u1(
-    eval: &HoleEvaluator,
-    k: usize,
-    pnet: &[[Point3; 6]; 6],
-    wnet: &[[f64; 6]; 6],
-    axis: Vec3,
-) -> [f64; 6] {
-    const SAMPLES: [f64; 7] = [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9];
-    let lam0 = (pnet[4][0] - pnet[5][0]).dot(axis);
-    let lam5 = (pnet[4][5] - pnet[5][5]).dot(axis);
-
-    let mut a = [[0.0; 4]; 4];
-    let mut rhs = [0.0; 4];
-
-    for &v in &SAMPLES {
-        let bv = bernstein5(v);
-        let w_edge: f64 = bv.iter().zip(&wnet[5]).map(|(&b, &w)| b * w).sum();
-        let target_pu = eval.eval_sector(k, 1.0, v).pu;
-        let target_val = (w_edge * 0.2) * (-target_pu.dot(axis));
-        let known = bv[0] * wnet[5][0] * lam0 + bv[5] * wnet[5][5] * lam5;
-        let coeffs = [
-            bv[1] * wnet[5][1],
-            bv[2] * wnet[5][2],
-            bv[3] * wnet[5][3],
-            bv[4] * wnet[5][4],
-        ];
-        accum_normal(&mut a, &mut rhs, &coeffs, target_val - known);
-    }
-
-    let sol = solve_4x4(a, rhs);
-    [lam0, sol[0], sol[1], sol[2], sol[3], lam5]
-}
-
-/// Fits scalar cylinder-axis displacements `lam_1..=lam_4` along col `j = 4` (`v = 1`)
-/// of sector `prev`.
-fn fit_cylinder_col_v1(
-    eval: &HoleEvaluator,
-    prev: usize,
-    pnet: &[[Point3; 6]; 6],
-    wnet: &[[f64; 6]; 6],
-    axis: Vec3,
-) -> [f64; 6] {
-    const SAMPLES: [f64; 7] = [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9];
-    let lam0 = (pnet[0][4] - pnet[0][5]).dot(axis);
-    let lam5 = (pnet[5][4] - pnet[5][5]).dot(axis);
-
-    let mut a = [[0.0; 4]; 4];
-    let mut rhs = [0.0; 4];
-
-    for &u in &SAMPLES {
-        let bu = bernstein5(u);
-        let w_edge: f64 = bu.iter().zip(wnet.iter()).map(|(&b, wr)| b * wr[5]).sum();
-        let target_pv = eval.eval_sector(prev, u, 1.0).pv;
-        let target_val = (w_edge * 0.2) * (-target_pv.dot(axis));
-        let known = bu[0] * wnet[0][5] * lam0 + bu[5] * wnet[5][5] * lam5;
-        let coeffs = [
-            bu[1] * wnet[1][5],
-            bu[2] * wnet[2][5],
-            bu[3] * wnet[3][5],
-            bu[4] * wnet[4][5],
-        ];
-        accum_normal(&mut a, &mut rhs, &coeffs, target_val - known);
-    }
-
-    let sol = solve_4x4(a, rhs);
-    [lam0, sol[0], sol[1], sol[2], sol[3], lam5]
-}
-
-/// Fits plane/free row `i = 4` (`u = 1`) of sector `k` to `d_u (P o p_k)(1, v)`.
-fn fit_plane_row_u1(
-    eval: &HoleEvaluator,
-    k: usize,
-    pnet: &[[Point3; 6]; 6],
-    wnet: &[[f64; 6]; 6],
-    fit_j4: bool,
-    kind: OuterConstraint,
-) -> [Point3; 6] {
-    const SAMPLES: [f64; 7] = [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9];
-    let mut a4 = [[0.0; 4]; 4];
-    let mut bx4 = [0.0; 4];
-    let mut by4 = [0.0; 4];
-    let mut bz4 = [0.0; 4];
-    let mut a3 = [[0.0; 3]; 3];
-    let mut bx3 = [0.0; 3];
-    let mut by3 = [0.0; 3];
-    let mut bz3 = [0.0; 3];
-
-    for &v in &SAMPLES {
-        let bv = bernstein5(v);
-        let mut w_edge = 0.0;
-        let mut s_edge = Vec3::ZERO;
-        for ((&b, &pt), &w) in bv.iter().zip(&pnet[5]).zip(&wnet[5]) {
-            w_edge += b * w;
-            s_edge += pt.to_vec() * (b * w);
-        }
-        s_edge *= 1.0 / w_edge;
-
-        let w4_sum: f64 = bv.iter().zip(&wnet[4]).map(|(&b, &w)| b * w).sum();
-        let target_pu = eval.eval_sector(k, 1.0, v).pu;
-        let mut rhs = s_edge * w4_sum - target_pu * (w_edge * 0.2);
-
-        rhs -= pnet[4][0].to_vec() * (bv[0] * wnet[4][0]);
-        rhs -= pnet[4][5].to_vec() * (bv[5] * wnet[4][5]);
-        if !fit_j4 {
-            rhs -= pnet[4][4].to_vec() * (bv[4] * wnet[4][4]);
-        }
-
-        if fit_j4 {
-            let coeffs = [
-                bv[1] * wnet[4][1],
-                bv[2] * wnet[4][2],
-                bv[3] * wnet[4][3],
-                bv[4] * wnet[4][4],
-            ];
-            accum_normal_3d(&mut a4, &mut bx4, &mut by4, &mut bz4, &coeffs, rhs);
+        if let Some((_, existing)) = self.terms.iter_mut().find(|(v, _)| *v == var) {
+            *existing += coeff;
         } else {
-            let coeffs = [bv[1] * wnet[4][1], bv[2] * wnet[4][2], bv[3] * wnet[4][3]];
-            accum_normal_3d(&mut a3, &mut bx3, &mut by3, &mut bz3, &coeffs, rhs);
+            self.terms.push((var, coeff));
         }
     }
 
-    let proj = |pt: Point3| match kind {
-        OuterConstraint::Plane { point, normal } => project_to_plane(pt, point, normal),
-        _ => pt,
-    };
-
-    let mut out = [Point3::ORIGIN; 6];
-    out[0] = pnet[4][0];
-    out[4] = pnet[4][4];
-    out[5] = pnet[4][5];
-    if fit_j4 {
-        let sx = solve_4x4(a4, bx4);
-        let sy = solve_4x4(a4, by4);
-        let sz = solve_4x4(a4, bz4);
-        out[1] = proj(Point3::new(sx[0], sy[0], sz[0]));
-        out[2] = proj(Point3::new(sx[1], sy[1], sz[1]));
-        out[3] = proj(Point3::new(sx[2], sy[2], sz[2]));
-        out[4] = proj(Point3::new(sx[3], sy[3], sz[3]));
-    } else {
-        let sx = solve_3x3(a3, bx3);
-        let sy = solve_3x3(a3, by3);
-        let sz = solve_3x3(a3, bz3);
-        out[1] = proj(Point3::new(sx[0], sy[0], sz[0]));
-        out[2] = proj(Point3::new(sx[1], sy[1], sz[1]));
-        out[3] = proj(Point3::new(sx[2], sy[2], sz[2]));
+    fn add_scaled(&mut self, other: &Self, s: f64) {
+        if s == 0.0 {
+            return;
+        }
+        self.base += other.base * s;
+        for &(var, c) in &other.terms {
+            self.add_term(var, c * s);
+        }
     }
-    out
+
+    fn eval(&self, x: &[f64]) -> Vec3 {
+        let mut p = self.base;
+        for &(var, c) in &self.terms {
+            if let Some(&xv) = x.get(var) {
+                p += c * xv;
+            }
+        }
+        p
+    }
 }
 
-/// Fits plane/free col `j = 4` (`v = 1`) of sector `prev` to `\partial_v (P \circ p_{\text{prev}})(u, 1)`.
-fn fit_plane_col_v1(
-    eval: &HoleEvaluator,
-    prev: usize,
-    pnet: &[[Point3; 6]; 6],
-    wnet: &[[f64; 6]; 6],
-    fit_i4: bool,
-    kind: OuterConstraint,
-) -> [Point3; 6] {
-    const SAMPLES: [f64; 7] = [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9];
-    let mut a4 = [[0.0; 4]; 4];
-    let mut bx4 = [0.0; 4];
-    let mut by4 = [0.0; 4];
-    let mut bz4 = [0.0; 4];
-    let mut a3 = [[0.0; 3]; 3];
-    let mut bx3 = [0.0; 3];
-    let mut by3 = [0.0; 3];
-    let mut bz3 = [0.0; 3];
+/// Sparse linear combination of scalar height unknowns `sum_i coeff_i * dz_{var_i}`.
+#[derive(Clone, Default)]
+struct LinScalar {
+    terms: Vec<(usize, f64)>,
+}
 
-    for &u in &SAMPLES {
-        let bu = bernstein5(u);
-        let mut w_edge = 0.0;
-        let mut s_edge = Vec3::ZERO;
-        for ((&b, p_row), w_row) in bu.iter().zip(pnet.iter()).zip(wnet.iter()) {
-            w_edge += b * w_row[5];
-            s_edge += p_row[5].to_vec() * (b * w_row[5]);
+impl LinScalar {
+    fn single(var: usize, coeff: f64) -> Self {
+        Self {
+            terms: vec![(var, coeff)],
         }
-        s_edge *= 1.0 / w_edge;
+    }
 
-        let w4_sum: f64 = bu.iter().zip(wnet.iter()).map(|(&b, wr)| b * wr[4]).sum();
-        let target_pv = eval.eval_sector(prev, u, 1.0).pv;
-        let mut rhs = s_edge * w4_sum - target_pv * (w_edge * 0.2);
-
-        rhs -= pnet[0][4].to_vec() * (bu[0] * wnet[0][4]);
-        rhs -= pnet[5][4].to_vec() * (bu[5] * wnet[5][4]);
-        if !fit_i4 {
-            rhs -= pnet[4][4].to_vec() * (bu[4] * wnet[4][4]);
+    fn add_term(&mut self, var: usize, coeff: f64) {
+        if coeff == 0.0 {
+            return;
         }
-
-        if fit_i4 {
-            let coeffs = [
-                bu[1] * wnet[1][4],
-                bu[2] * wnet[2][4],
-                bu[3] * wnet[3][4],
-                bu[4] * wnet[4][4],
-            ];
-            accum_normal_3d(&mut a4, &mut bx4, &mut by4, &mut bz4, &coeffs, rhs);
+        if let Some((_, existing)) = self.terms.iter_mut().find(|(v, _)| *v == var) {
+            *existing += coeff;
         } else {
-            let coeffs = [bu[1] * wnet[1][4], bu[2] * wnet[2][4], bu[3] * wnet[3][4]];
-            accum_normal_3d(&mut a3, &mut bx3, &mut by3, &mut bz3, &coeffs, rhs);
+            self.terms.push((var, coeff));
         }
     }
 
-    let proj = |pt: Point3| match kind {
-        OuterConstraint::Plane { point, normal } => project_to_plane(pt, point, normal),
-        _ => pt,
-    };
+    fn add_scaled(&mut self, other: &Self, s: f64) {
+        if s == 0.0 {
+            return;
+        }
+        for &(var, c) in &other.terms {
+            self.add_term(var, c * s);
+        }
+    }
+}
 
-    let mut out = [Point3::ORIGIN; 6];
-    out[0] = pnet[0][4];
-    out[4] = pnet[4][4];
-    out[5] = pnet[5][4];
-    if fit_i4 {
-        let sx = solve_4x4(a4, bx4);
-        let sy = solve_4x4(a4, by4);
-        let sz = solve_4x4(a4, bz4);
-        out[1] = proj(Point3::new(sx[0], sy[0], sz[0]));
-        out[2] = proj(Point3::new(sx[1], sy[1], sz[1]));
-        out[3] = proj(Point3::new(sx[2], sy[2], sz[2]));
-        out[4] = proj(Point3::new(sx[3], sy[3], sz[3]));
+/// Allocates one free scalar variable index.
+fn alloc_scalar(n_vars: &mut usize) -> usize {
+    let idx = *n_vars;
+    *n_vars += 1;
+    idx
+}
+
+/// Allocates a free 3D point offset around `base` (3 consecutive scalar variables).
+fn alloc_pt3(n_vars: &mut usize, base: Vec3) -> AffinePt {
+    let vx = alloc_scalar(n_vars);
+    let vy = alloc_scalar(n_vars);
+    let vz = alloc_scalar(n_vars);
+    AffinePt {
+        base,
+        terms: vec![(vx, Vec3::X), (vy, Vec3::Y), (vz, Vec3::Z)],
+    }
+}
+
+/// Allocates a free 2D in-plane offset around `base` along orthonormal `(e1, e2)`.
+fn alloc_pt2(n_vars: &mut usize, base: Vec3, e1: Vec3, e2: Vec3) -> AffinePt {
+    let v1 = alloc_scalar(n_vars);
+    let v2 = alloc_scalar(n_vars);
+    AffinePt {
+        base,
+        terms: vec![(v1, e1), (v2, e2)],
+    }
+}
+
+/// Builds an orthonormal in-plane basis `(e1, e2)` perpendicular to unit `normal`.
+fn plane_basis(normal: Vec3) -> (Vec3, Vec3) {
+    let hint = if normal.x.abs() <= normal.y.abs() && normal.x.abs() <= normal.z.abs() {
+        Vec3::X
+    } else if normal.y.abs() <= normal.z.abs() {
+        Vec3::Y
     } else {
-        let sx = solve_3x3(a3, bx3);
-        let sy = solve_3x3(a3, by3);
-        let sz = solve_3x3(a3, bz3);
-        out[1] = proj(Point3::new(sx[0], sy[0], sz[0]));
-        out[2] = proj(Point3::new(sx[1], sy[1], sz[1]));
-        out[3] = proj(Point3::new(sx[2], sy[2], sz[2]));
-    }
-    out
-}
-
-/// Computes the 2nd partial derivatives `(P_xx, P_xy, P_yy)` at the centre `O = (0, 0)`
-/// via central differences of the exact analytic gradient `(P_x, P_y)`.
-fn centre_hessian(eval: &HoleEvaluator) -> (Vec3, Vec3, Vec3) {
-    const H: f64 = 1.0e-6;
-    let inv_2h = 0.5 / H;
-    let ex_p = eval.eval([H, 0.0]);
-    let ex_m = eval.eval([-H, 0.0]);
-    let ey_p = eval.eval([0.0, H]);
-    let ey_m = eval.eval([0.0, -H]);
-
-    let pxx = (ex_p.px - ex_m.px) * inv_2h;
-    let pxy = ((ex_p.py - ex_m.py) + (ey_p.px - ey_m.px)) * (0.5 * inv_2h);
-    let pyy = (ey_p.py - ey_m.py) * inv_2h;
-    (pxx, pxy, pyy)
-}
-
-/// Solves the cyclic midpoint system `(x_k + x_{k-1}) / 2 = r_k` for `k = 0..N`
-/// (taking the minimum-norm projection from `targets` when `N` is even).
-fn solve_cyclic_midpoints(r: &[Point3], targets: &[Point3]) -> Vec<Point3> {
-    let n = r.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let mut x = Vec::with_capacity(n);
-    let x0 = if n.is_multiple_of(2) {
-        targets.first().copied().unwrap_or(Point3::ORIGIN)
-    } else {
-        let mut acc = r.first().copied().unwrap_or(Point3::ORIGIN).to_vec();
-        for (j, &rj) in r.iter().enumerate().skip(1) {
-            let sign = if j.is_multiple_of(2) { -1.0 } else { 1.0 };
-            acc += rj.to_vec() * sign;
-        }
-        Point3::ORIGIN + acc
+        Vec3::Z
     };
-    x.push(x0);
-    for k in 1..n {
-        let rk = r.get(k).copied().unwrap_or(Point3::ORIGIN).to_vec();
-        let prev = x.get(k - 1).copied().unwrap_or(Point3::ORIGIN).to_vec();
-        x.push(Point3::ORIGIN + (rk * 2.0 - prev));
-    }
-    if n.is_multiple_of(2) {
-        let mut delta = Vec3::ZERO;
-        for (k, (&xk, &tk)) in x.iter().zip(targets).enumerate() {
-            let sign = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
-            delta += (tk - xk) * sign;
-        }
-        let shift = delta * (1.0 / (n as f64));
-        for (k, xk) in x.iter_mut().enumerate() {
-            let sign = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
-            *xk += shift * sign;
-        }
-    }
-    x
+    let e1 = (hint - normal * hint.dot(normal))
+        .normalized()
+        .map_or(Vec3::X, UnitVec3::as_vec);
+    let e2 = normal.cross(e1);
+    (e1, e2)
 }
 
-/// Solves for the coupled cross-spoke control points `(P^{(k)}_{2..=3, 1}, P^{(prev)}_{1, 2..=3})`
-/// along spoke `k` so that `S^{(prev)}_u(0, t) + S^{(k)}_v(t, 0) = c_N (1 - t) S'_k(t)` holds
-/// across `[0, 1]` while the antisymmetric difference matches the transfinite surface.
-fn solve_spoke_g1_rows(
-    eval: &HoleEvaluator,
-    k: usize,
-    prev: usize,
-    sp: &[Point3; 6],
-    nu: &[f64; 6],
-    p_pos: &[Point3; 6],
-    p_neg: &[Point3; 6],
-    c_n: f64,
-) -> ([Point3; 2], [Point3; 2]) {
-    const SAMPLES: [f64; 9] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
-    let mut a_q = [[0.0; 2]; 2];
-    let mut qx = [0.0; 2];
-    let mut qy = [0.0; 2];
-    let mut qz = [0.0; 2];
+/// Degree used for Stage 2 same-sign convex height optimization (elevated exactly from Stage 1's
+/// degree-`(5, 5)` rational solution so four interior rings decouple high radius ratios).
+const STAGE2_DEG: usize = 7;
 
-    let mut a_s = [[0.0; 2]; 2];
-    let mut sx = [0.0; 2];
-    let mut sy = [0.0; 2];
-    let mut sz = [0.0; 2];
-
-    let q0 = (p_pos[0] - p_neg[0]) * 0.5;
-    let q1 = (p_pos[1] - p_neg[1]) * 0.5;
-    let q4 = (p_pos[4] - p_neg[4]) * 0.5;
-    let q5 = (p_pos[5] - p_neg[5]) * 0.5;
-
-    let s0 = (p_pos[0].to_vec() + p_neg[0].to_vec()) * 0.5;
-    let s1 = (p_pos[1].to_vec() + p_neg[1].to_vec()) * 0.5;
-    let s4 = (p_pos[4].to_vec() + p_neg[4].to_vec()) * 0.5;
-    let s5 = (p_pos[5].to_vec() + p_neg[5].to_vec()) * 0.5;
-
-    let d_sp = [
-        sp[1] - sp[0],
-        sp[2] - sp[1],
-        sp[3] - sp[2],
-        sp[4] - sp[3],
-        sp[5] - sp[4],
-    ];
-
-    for &t in &SAMPLES {
-        let b5 = bernstein5(t);
-        let b4 = bernstein4(t);
-
-        let sk_t = sp
-            .iter()
-            .zip(&b5)
-            .fold(Vec3::ZERO, |acc, (&p, &b)| acc + p.to_vec() * b);
-        let sk_prime_t = d_sp
-            .iter()
-            .zip(&b4)
-            .fold(Vec3::ZERO, |acc, (&d, &b)| acc + d * (5.0 * b));
-
-        let c_q = [b5[2] * nu[2], b5[3] * nu[3]];
-
-        // Antisymmetric fit.
-        let ev_k = eval.eval_sector(k, t, 0.0);
-        let ev_prev = eval.eval_sector(prev, 0.0, t);
-        let target_diff = (ev_k.pv - ev_prev.pu) * 0.1;
-        let known_q = q0 * (b5[0] * nu[0])
-            + q1 * (b5[1] * nu[1])
-            + q4 * (b5[4] * nu[4])
-            + q5 * (b5[5] * nu[5]);
-        accum_normal_3d(
-            &mut a_q,
-            &mut qx,
-            &mut qy,
-            &mut qz,
-            &c_q,
-            target_diff - known_q,
-        );
-
-        // Symmetric G1 constraint with exact linear alpha_k(t) = c_N (1 - t).
-        let alpha_t = c_n * (1.0 - t);
-        let nu_sum: f64 = b5.iter().zip(nu).map(|(&b, &w)| b * w).sum();
-        let target_s = sk_t * nu_sum + sk_prime_t * (0.1 * alpha_t);
-        let known_s = s0 * (b5[0] * nu[0])
-            + s1 * (b5[1] * nu[1])
-            + s4 * (b5[4] * nu[4])
-            + s5 * (b5[5] * nu[5]);
-        accum_normal_3d(
-            &mut a_s,
-            &mut sx,
-            &mut sy,
-            &mut sz,
-            &c_q,
-            target_s - known_s,
-        );
+/// Exact univariate Bernstein inner-product matrix `B_{ij} = \int_0^1 B^p_i(t) B^p_j(t) dt`
+/// (`m = p + 1` rows and columns, stored row-major).
+fn bernstein_gram_dyn(m: usize) -> Vec<f64> {
+    let p = m.saturating_sub(1);
+    let denom_scale = (2 * p + 1) as f64;
+    let mut g = vec![0.0_f64; m * m];
+    for i in 0..m {
+        let ci = binomial(p, i);
+        for j in 0..m {
+            let cj = binomial(p, j);
+            if let Some(slot) = g.get_mut(i * m + j) {
+                *slot = (ci * cj) / (denom_scale * binomial(2 * p, i + j));
+            }
+        }
     }
-
-    let sol_qx = solve_2x2(a_q, qx);
-    let sol_qy = solve_2x2(a_q, qy);
-    let sol_qz = solve_2x2(a_q, qz);
-
-    let sol_sx = solve_2x2(a_s, sx);
-    let sol_sy = solve_2x2(a_s, sy);
-    let sol_sz = solve_2x2(a_s, sz);
-
-    let q2 = Vec3::new(sol_qx[0], sol_qy[0], sol_qz[0]);
-    let q3 = Vec3::new(sol_qx[1], sol_qy[1], sol_qz[1]);
-    let s2 = Point3::new(sol_sx[0], sol_sy[0], sol_sz[0]);
-    let s3 = Point3::new(sol_sx[1], sol_sy[1], sol_sz[1]);
-
-    ([s2 + q2, s3 + q3], [s2 - q2, s3 - q3])
+    g
 }
 
-/// Fits the 4 strictly interior points `[(2,2), (3,2), (2,3), (3,3)]` of sector `k` by
-/// least squares to `P(p_k(u, v))`.
-fn fit_sector_interior(
-    eval: &HoleEvaluator,
-    k: usize,
-    pnet: &[[Point3; 6]; 6],
-    wnet: &[[f64; 6]; 6],
-) -> [Point3; 4] {
-    const GRID: [f64; 5] = [0.2, 0.35, 0.5, 0.65, 0.8];
+/// Exact `(deg + 1)^2 x (deg + 1)^2` isotropic thin-plate + membrane energy matrix (row-major)
+/// on a degree-`(deg, deg)` Bézier sector net (`deg >= 2`).
+fn bezier_energy_matrix(deg: usize, bend_weight: f64, mem_weight: f64) -> Vec<f64> {
+    let m = deg + 1;
+    let m1 = deg;
+    let m2 = deg.saturating_sub(1);
+    let g0 = bernstein_gram_dyn(m);
+    let b1 = bernstein_gram_dyn(m1);
+    let b2 = bernstein_gram_dyn(m2);
 
-    let mut a = [[0.0; 4]; 4];
-    let mut bx = [0.0; 4];
-    let mut by = [0.0; 4];
-    let mut bz = [0.0; 4];
+    // First derivative operator D1 (m x m1): (B^d_i)' = d (B^{d-1}_{i-1} - B^{d-1}_i).
+    let d_f = deg as f64;
+    let mut d1 = vec![0.0_f64; m * m1];
+    for i in 0..m {
+        if i > 0
+            && let Some(slot) = d1.get_mut(i * m1 + (i - 1))
+        {
+            *slot += d_f;
+        }
+        if i < m1
+            && let Some(slot) = d1.get_mut(i * m1 + i)
+        {
+            *slot -= d_f;
+        }
+    }
+    let mut g1 = vec![0.0_f64; m * m];
+    for i in 0..m {
+        for j in 0..m {
+            let mut sum = 0.0;
+            for a in 0..m1 {
+                let dia = d1.get(i * m1 + a).copied().unwrap_or(0.0);
+                if dia == 0.0 {
+                    continue;
+                }
+                for b in 0..m1 {
+                    let djb = d1.get(j * m1 + b).copied().unwrap_or(0.0);
+                    let bab = b1.get(a * m1 + b).copied().unwrap_or(0.0);
+                    sum += dia * bab * djb;
+                }
+            }
+            if let Some(slot) = g1.get_mut(i * m + j) {
+                *slot = sum;
+            }
+        }
+    }
 
-    for &u in &GRID {
-        let bu = bernstein5(u);
-        for &v in &GRID {
-            let bv = bernstein5(v);
-            let target = eval.eval_sector(k, u, v).point;
+    // Second derivative operator D2 (m x m2):
+    // (B^d_i)'' = d (d - 1) (B^{d-2}_{i-2} - 2 B^{d-2}_{i-1} + B^{d-2}_i).
+    let d2_f = (deg * deg.saturating_sub(1)) as f64;
+    let mut d2 = vec![0.0_f64; m * m2];
+    for i in 0..m {
+        if i >= 2
+            && i - 2 < m2
+            && let Some(slot) = d2.get_mut(i * m2 + (i - 2))
+        {
+            *slot += d2_f;
+        }
+        if i >= 1
+            && i - 1 < m2
+            && let Some(slot) = d2.get_mut(i * m2 + (i - 1))
+        {
+            *slot -= 2.0 * d2_f;
+        }
+        if i < m2
+            && let Some(slot) = d2.get_mut(i * m2 + i)
+        {
+            *slot += d2_f;
+        }
+    }
+    let mut g2 = vec![0.0_f64; m * m];
+    for i in 0..m {
+        for j in 0..m {
+            let mut sum = 0.0;
+            for a in 0..m2 {
+                let dia = d2.get(i * m2 + a).copied().unwrap_or(0.0);
+                if dia == 0.0 {
+                    continue;
+                }
+                for b in 0..m2 {
+                    let djb = d2.get(j * m2 + b).copied().unwrap_or(0.0);
+                    let bab = b2.get(a * m2 + b).copied().unwrap_or(0.0);
+                    sum += dia * bab * djb;
+                }
+            }
+            if let Some(slot) = g2.get_mut(i * m + j) {
+                *slot = sum;
+            }
+        }
+    }
 
-            let mut w_tot = 0.0;
-            let mut known = Vec3::ZERO;
-            for (i, ((&bui, p_row), w_row)) in bu.iter().zip(pnet).zip(wnet).enumerate() {
-                for (j, ((&bvj, &pt), &w)) in bv.iter().zip(p_row).zip(w_row).enumerate() {
-                    let b = bui * bvj * w;
-                    w_tot += b;
-                    let is_free = (i == 2 || i == 3) && (j == 2 || j == 3);
-                    if !is_free {
-                        known += pt.to_vec() * b;
+    let n_cp = m * m;
+    let mut e = vec![0.0_f64; n_cp * n_cp];
+    for i in 0..m {
+        for j in 0..m {
+            let a = i * m + j;
+            for ii in 0..m {
+                let g0_i = g0.get(i * m + ii).copied().unwrap_or(0.0);
+                let g1_i = g1.get(i * m + ii).copied().unwrap_or(0.0);
+                let g2_i = g2.get(i * m + ii).copied().unwrap_or(0.0);
+                for jj in 0..m {
+                    let b = ii * m + jj;
+                    let g0_j = g0.get(j * m + jj).copied().unwrap_or(0.0);
+                    let g1_j = g1.get(j * m + jj).copied().unwrap_or(0.0);
+                    let g2_j = g2.get(j * m + jj).copied().unwrap_or(0.0);
+                    let val = bend_weight * (g2_i * g0_j + 2.0 * g1_i * g1_j + g0_i * g2_j)
+                        + mem_weight * (g1_i * g0_j + g0_i * g1_j);
+                    if let Some(slot) = e.get_mut(a * n_cp + b) {
+                        *slot = val;
                     }
                 }
             }
-            let rhs = target.to_vec() * w_tot - known;
-            let row = [
-                bu[2] * bv[2] * wnet[2][2],
-                bu[3] * bv[2] * wnet[3][2],
-                bu[2] * bv[3] * wnet[2][3],
-                bu[3] * bv[3] * wnet[3][3],
-            ];
-            accum_normal_3d(&mut a, &mut bx, &mut by, &mut bz, &row, rhs);
+        }
+    }
+    e
+}
+
+/// Raises a univariate homogeneous Bézier curve of degree `d` to degree `d + 1` identically.
+fn elevate_hom_curve_once(pts: &[Hom4]) -> Vec<Hom4> {
+    let d = pts.len().saturating_sub(1);
+    if d == 0 {
+        return pts.to_vec();
+    }
+    let inv = 1.0 / ((d + 1) as f64);
+    let mut out = Vec::with_capacity(d + 2);
+    if let Some(&first) = pts.first() {
+        out.push(first);
+    }
+    for i in 1..=d {
+        let a = (i as f64) * inv;
+        let b = 1.0 - a;
+        let prev = pts.get(i - 1).copied().unwrap_or([0.0; 4]);
+        let curr = pts.get(i).copied().unwrap_or([0.0; 4]);
+        out.push([
+            a * prev[0] + b * curr[0],
+            a * prev[1] + b * curr[1],
+            a * prev[2] + b * curr[2],
+            a * prev[3] + b * curr[3],
+        ]);
+    }
+    if let Some(&last) = pts.last() {
+        out.push(last);
+    }
+    out
+}
+
+/// Raises a rational homogeneous Bézier [`HomNet`] from degree `(p, q)` to `(p + 1, q + 1)`
+/// identically (exact same rational surface, exact outer boundaries, exact `w = 1` spoke bands).
+fn elevate_hom_net_once(net: &HomNet) -> HomNet {
+    let rows = net.p + 1;
+    let cols = net.q + 1;
+    let new_rows = rows + 1;
+    let new_cols = cols + 1;
+
+    // 1. Elevate along `u` (each column independently).
+    let mut u_elev = vec![[0.0_f64; 4]; new_rows * cols];
+    let mut col_buf = Vec::with_capacity(rows);
+    for j in 0..cols {
+        col_buf.clear();
+        for i in 0..rows {
+            col_buf.push(net.pts.get(i * cols + j).copied().unwrap_or([0.0; 4]));
+        }
+        let raised = elevate_hom_curve_once(&col_buf);
+        for (i, &h) in raised.iter().enumerate() {
+            if let Some(slot) = u_elev.get_mut(i * cols + j) {
+                *slot = h;
+            }
         }
     }
 
-    let sx = solve_4x4(a, bx);
-    let sy = solve_4x4(a, by);
-    let sz = solve_4x4(a, bz);
-    [
-        Point3::new(sx[0], sy[0], sz[0]),
-        Point3::new(sx[1], sy[1], sz[1]),
-        Point3::new(sx[2], sy[2], sz[2]),
-        Point3::new(sx[3], sy[3], sz[3]),
-    ]
+    // 2. Elevate along `v` (each row independently).
+    let mut out = Vec::with_capacity(new_rows * new_cols);
+    for i in 0..new_rows {
+        let start = i * cols;
+        if let Some(row) = u_elev.get(start..start + cols) {
+            out.extend_from_slice(&elevate_hom_curve_once(row));
+        }
+    }
+
+    HomNet {
+        p: net.p + 1,
+        q: net.q + 1,
+        pts: out,
+    }
+}
+
+/// Solves all interior and first-interior-row control points of the `N` rational sector nets in
+/// shifted, normalized coordinates and returns the final world-space homogeneous [`HomNet`]s:
+/// - **Stage 1 (degree `(5, 5)`):** global exact-`G^1` 3D thin-plate + light membrane energy QP
+///   (`dual_qp`), subject to positive cylinder steps and supporting face/cylinder half-spaces on
+///   same-sign corners.
+/// - **Stage 2 (same-sign corners only, elevated to degree `(7, 7)`):** raises the exact Stage 1
+///   rational nets identically to degree `(7, 7)`, freezes Stage 1's transverse `(X, Y)`
+///   parameterization and outer rows `6..=7`, and solves a strictly convex height QP
+///   ([`PointConvexRows`] + [`dual_qp`] with deterministic Bernstein SIP refinement) so every
+///   sector bends strictly one way.
+#[allow(clippy::too_many_lines)]
+fn solve_control_nets(
+    input: &GeneralHoleInput,
+    outer_kind: &[OuterConstraint],
+    wts: &[[[f64; 6]; 6]],
+    pts: &[[[Point3; 6]; 6]],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<HomNet>, GeneralHoleError> {
+    let n = pts.len();
+    stop.check()?;
+    budget.charge(n as u64)?;
+
+    // 1. Shift by the mean of boundary midpoints and scale by max boundary radius for exact
+    //    translation and scale invariance.
+    let mut mid_sum = Vec3::ZERO;
+    for pnet in pts {
+        mid_sum += pnet[5][0].to_vec();
+    }
+    let origin = Point3::ORIGIN + mid_sum * (1.0 / (n.max(1) as f64));
+
+    let mut outer_pts_norm = Vec::with_capacity(n * 11);
+    let mut scale = 0.0_f64;
+    for pnet in pts {
+        for &p in &pnet[5] {
+            scale = scale.max((p - origin).length());
+        }
+        for row in pnet.iter().take(5) {
+            scale = scale.max((row[5] - origin).length());
+        }
+    }
+    if !(scale.is_finite() && scale > 1.0e-12) {
+        scale = 1.0;
+    }
+    let inv_scale = 1.0 / scale;
+
+    // Save exact unshifted homogeneous outer boundaries so outer C0 stays machine-exact after
+    // unscaling (and under exact degree elevation in Stage 2).
+    let mut orig_row5_hom: Vec<[Hom4; 6]> = Vec::with_capacity(n);
+    let mut orig_col5_hom: Vec<[Hom4; 6]> = Vec::with_capacity(n);
+    let mut norm_row5: Vec<[Vec3; 6]> = Vec::with_capacity(n);
+    let mut norm_col5: Vec<[Vec3; 6]> = Vec::with_capacity(n);
+    for (pnet, wnet) in pts.iter().zip(wts) {
+        let mut r5_h = [[0.0; 4]; 6];
+        for ((dst, &p), &w) in r5_h.iter_mut().zip(&pnet[5]).zip(&wnet[5]) {
+            *dst = [p.x * w, p.y * w, p.z * w, w];
+        }
+        let mut c5_h = [[0.0; 4]; 6];
+        for ((dst, prow), wrow) in c5_h.iter_mut().zip(pnet).zip(wnet) {
+            let p = prow[5];
+            let w = wrow[5];
+            *dst = [p.x * w, p.y * w, p.z * w, w];
+        }
+        orig_row5_hom.push(r5_h);
+        orig_col5_hom.push(c5_h);
+
+        let c5 = [
+            pnet[0][5], pnet[1][5], pnet[2][5], pnet[3][5], pnet[4][5], pnet[5][5],
+        ];
+        let nr5 = pnet[5].map(|p| (p - origin) * inv_scale);
+        let nc5 = c5.map(|p| (p - origin) * inv_scale);
+        for v in nr5 {
+            outer_pts_norm.push(v);
+        }
+        for v in nc5.iter().take(5) {
+            outer_pts_norm.push(*v);
+        }
+        norm_row5.push(nr5);
+        norm_col5.push(nc5);
+    }
+
+    // 2. Build exact linear G1 control-net parameterization for Stage 1.
+    let mut n_vars = 0usize;
+    let mut cyl_lbs: Vec<(usize, f64)> = Vec::new();
+    let c_n = 2.0 * fmath::cos(2.0 * PI / (n as f64));
+
+    let mut nets: Vec<[[AffinePt; 6]; 6]> =
+        vec![core::array::from_fn(|_| core::array::from_fn(|_| AffinePt::default())); n];
+
+    // Fixed outer boundaries (row 5 and col 5).
+    for k in 0..n {
+        let (Some(nr5), Some(nc5), Some(net)) =
+            (norm_row5.get(k), norm_col5.get(k), nets.get_mut(k))
+        else {
+            return Err(GeneralHoleError::TooFewSides { count: n });
+        };
+        for (dst, &v) in net[5].iter_mut().zip(nr5) {
+            *dst = AffinePt::constant(v);
+        }
+        for (row, &v) in net.iter_mut().zip(nc5) {
+            row[5] = AffinePt::constant(v);
+        }
+    }
+
+    // Centre P_0 and tangent frame (u_0, v_0) => S^{(k)}_1 = P_0 + cos(theta_k) u_0 + sin(theta_k) v_0.
+    let p0 = alloc_pt3(&mut n_vars, Vec3::ZERO);
+    let u0 = alloc_pt3(&mut n_vars, Vec3::ZERO);
+    let v0 = alloc_pt3(&mut n_vars, Vec3::ZERO);
+
+    let mut s1 = Vec::with_capacity(n);
+    for k in 0..n {
+        let theta = 2.0 * PI * (k as f64) / (n as f64);
+        let (st, ct) = fmath::sin_cos(theta);
+        let mut pt = p0.clone();
+        pt.add_scaled(&u0, ct);
+        pt.add_scaled(&v0, st);
+        s1.push(pt);
+    }
+
+    // Spokes S^{(k)}_2 (satisfying even-N alternating sum compatibility identically) and S^{(k)}_3.
+    let mut s2 = Vec::with_capacity(n);
+    if n.is_multiple_of(2) {
+        for _ in 0..(n - 1) {
+            s2.push(alloc_pt3(&mut n_vars, Vec3::ZERO));
+        }
+        let mut last = AffinePt::default();
+        for (k, sk) in s2.iter().enumerate() {
+            let sign = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+            last.add_scaled(sk, sign);
+        }
+        s2.push(last);
+    } else {
+        for _ in 0..n {
+            s2.push(alloc_pt3(&mut n_vars, Vec3::ZERO));
+        }
+    }
+    let mut s3 = Vec::with_capacity(n);
+    for _ in 0..n {
+        s3.push(alloc_pt3(&mut n_vars, Vec3::ZERO));
+    }
+
+    // Outer G1 first interior rows (S^{(k)}_4 and side-interior points of row 4 / col 4).
+    let mut s4 = Vec::with_capacity(n);
+    let mut side_chords = Vec::with_capacity(n);
+    for k in 0..n {
+        let prev = (k + n - 1) % n;
+        let mk = norm_row5.get(k).map_or(Vec3::ZERO, |r| r[0]);
+        let vk = norm_row5.get(k).map_or(Vec3::ZERO, |r| r[5]);
+        let vk_prev = norm_col5.get(prev).map_or(Vec3::ZERO, |c| c[5]);
+        let chord = ((vk - mk).length() + (mk - vk_prev).length()).max(0.05);
+        side_chords.push(chord);
+        let lam_min = 0.015 * chord;
+
+        let kind = outer_kind.get(k).copied().unwrap_or(OuterConstraint::Free);
+        let nu5 = wts.get(k).map_or(1.0, |w| w[5][1]);
+
+        match kind {
+            OuterConstraint::Cylinder { axis } => {
+                let lam0 = alloc_scalar(&mut n_vars);
+                cyl_lbs.push((lam0, lam_min));
+                let mut sp4 = AffinePt::constant(mk);
+                sp4.add_term(lam0, axis);
+                s4.push(sp4);
+
+                let lam1_coeff = 1.0 - c_n / (10.0 * nu5);
+                if let Some(net_k) = nets.get_mut(k) {
+                    let mut p41 = AffinePt::constant(net_k[5][1].base);
+                    p41.add_term(lam0, axis * lam1_coeff);
+                    net_k[4][1] = p41;
+                    let lv2 = alloc_scalar(&mut n_vars);
+                    cyl_lbs.push((lv2, lam_min));
+                    let mut p42 = AffinePt::constant(net_k[5][2].base);
+                    p42.add_term(lv2, axis);
+                    net_k[4][2] = p42;
+                    let lv3 = alloc_scalar(&mut n_vars);
+                    cyl_lbs.push((lv3, lam_min));
+                    let mut p43 = AffinePt::constant(net_k[5][3].base);
+                    p43.add_term(lv3, axis);
+                    net_k[4][3] = p43;
+                }
+                if let Some(net_prev) = nets.get_mut(prev) {
+                    let mut p14 = AffinePt::constant(net_prev[1][5].base);
+                    p14.add_term(lam0, axis * lam1_coeff);
+                    net_prev[1][4] = p14;
+                    for row in net_prev.iter_mut().skip(2).take(2) {
+                        let lv = alloc_scalar(&mut n_vars);
+                        cyl_lbs.push((lv, lam_min));
+                        let mut pi4 = AffinePt::constant(row[5].base);
+                        pi4.add_term(lv, axis);
+                        row[4] = pi4;
+                    }
+                }
+            }
+            OuterConstraint::Plane { normal, .. } => {
+                let (e1, e2) = plane_basis(normal);
+                let sp4 = alloc_pt2(&mut n_vars, mk, e1, e2);
+                let p41_base = nets.get(k).map_or(mk, |nk| nk[5][1].base);
+                let p41 = alloc_pt2(&mut n_vars, p41_base, e1, e2);
+
+                // Exact spoke G1 at i = 4: P^{(prev)}_{1,4} = (2 - c_N/5) S_4 + (c_N/5) S_5 - P^{(k)}_{4,1}.
+                let mut p14 = AffinePt::constant(mk * (0.2 * c_n));
+                p14.add_scaled(&sp4, 2.0 - 0.2 * c_n);
+                p14.add_scaled(&p41, -1.0);
+
+                s4.push(sp4);
+                if let Some(net_k) = nets.get_mut(k) {
+                    net_k[4][1] = p41;
+                    let b2 = net_k[5][2].base;
+                    net_k[4][2] = alloc_pt2(&mut n_vars, b2, e1, e2);
+                    let b3 = net_k[5][3].base;
+                    net_k[4][3] = alloc_pt2(&mut n_vars, b3, e1, e2);
+                }
+                if let Some(net_prev) = nets.get_mut(prev) {
+                    net_prev[1][4] = p14;
+                    for row in net_prev.iter_mut().skip(2).take(2) {
+                        let base = row[5].base;
+                        row[4] = alloc_pt2(&mut n_vars, base, e1, e2);
+                    }
+                }
+            }
+            OuterConstraint::Free => {
+                let sp4 = alloc_pt3(&mut n_vars, mk);
+                let p41_base = nets.get(k).map_or(mk, |nk| nk[5][1].base);
+                let p41 = alloc_pt3(&mut n_vars, p41_base);
+
+                let mut p14 = AffinePt::constant(mk * (0.2 * c_n));
+                p14.add_scaled(&sp4, 2.0 - 0.2 * c_n);
+                p14.add_scaled(&p41, -1.0);
+
+                s4.push(sp4);
+                if let Some(net_k) = nets.get_mut(k) {
+                    net_k[4][1] = p41;
+                    let b2 = net_k[5][2].base;
+                    net_k[4][2] = alloc_pt3(&mut n_vars, b2);
+                    let b3 = net_k[5][3].base;
+                    net_k[4][3] = alloc_pt3(&mut n_vars, b3);
+                }
+                if let Some(net_prev) = nets.get_mut(prev) {
+                    net_prev[1][4] = p14;
+                    for row in net_prev.iter_mut().skip(2).take(2) {
+                        let base = row[5].base;
+                        row[4] = alloc_pt3(&mut n_vars, base);
+                    }
+                }
+            }
+        }
+    }
+
+    // Corner points P^{(k)}_{4, 4} respecting both adjacent outer G1 constraints simultaneously.
+    for k in 0..n {
+        let next = (k + 1) % n;
+        let ok_k = outer_kind.get(k).copied().unwrap_or(OuterConstraint::Free);
+        let ok_n = outer_kind
+            .get(next)
+            .copied()
+            .unwrap_or(OuterConstraint::Free);
+        let lam_min_k = 0.015 * side_chords.get(k).copied().unwrap_or(0.1);
+        let lam_min_n = 0.015 * side_chords.get(next).copied().unwrap_or(0.1);
+
+        let Some(net_k) = nets.get_mut(k) else {
+            return Err(GeneralHoleError::TooFewSides { count: n });
+        };
+        let p54 = net_k[5][4].base;
+        let p45 = net_k[4][5].base;
+        let p55 = net_k[5][5].base;
+
+        net_k[4][4] = match (ok_k, ok_n) {
+            (OuterConstraint::Cylinder { axis }, OuterConstraint::Plane { point, normal }) => {
+                let qn = (point - origin) * inv_scale;
+                let dn = axis.dot(normal);
+                if dn.abs() <= 1.0e-8 {
+                    let lv = alloc_scalar(&mut n_vars);
+                    cyl_lbs.push((lv, lam_min_k));
+                    let mut p = AffinePt::constant(p54);
+                    p.add_term(lv, axis);
+                    p
+                } else {
+                    let lam = ((qn - p54).dot(normal) / dn).max(lam_min_k);
+                    AffinePt::constant(p54 + axis * lam)
+                }
+            }
+            (OuterConstraint::Plane { point, normal }, OuterConstraint::Cylinder { axis }) => {
+                let qn = (point - origin) * inv_scale;
+                let dn = axis.dot(normal);
+                if dn.abs() <= 1.0e-8 {
+                    let lv = alloc_scalar(&mut n_vars);
+                    cyl_lbs.push((lv, lam_min_n));
+                    let mut p = AffinePt::constant(p45);
+                    p.add_term(lv, axis);
+                    p
+                } else {
+                    let lam = ((qn - p45).dot(normal) / dn).max(lam_min_n);
+                    AffinePt::constant(p45 + axis * lam)
+                }
+            }
+            (OuterConstraint::Cylinder { axis }, OuterConstraint::Free) => {
+                let lv = alloc_scalar(&mut n_vars);
+                cyl_lbs.push((lv, lam_min_k));
+                let mut p = AffinePt::constant(p54);
+                p.add_term(lv, axis);
+                p
+            }
+            (OuterConstraint::Free, OuterConstraint::Cylinder { axis }) => {
+                let lv = alloc_scalar(&mut n_vars);
+                cyl_lbs.push((lv, lam_min_n));
+                let mut p = AffinePt::constant(p45);
+                p.add_term(lv, axis);
+                p
+            }
+            (OuterConstraint::Cylinder { axis: a1 }, OuterConstraint::Cylinder { axis: a2 }) => {
+                let dot = a1.dot(a2);
+                let denom = 1.0 - dot * dot;
+                let d = p45 - p54;
+                if denom.abs() > 1.0e-10 {
+                    let t1 = ((d.dot(a1) - dot * d.dot(a2)) / denom).max(lam_min_k);
+                    let t2 = ((dot * d.dot(a1) - d.dot(a2)) / denom).max(lam_min_n);
+                    AffinePt::constant((p54 + a1 * t1 + p45 + a2 * t2) * 0.5)
+                } else {
+                    let lv = alloc_scalar(&mut n_vars);
+                    cyl_lbs.push((lv, lam_min_k));
+                    let mut p = AffinePt::constant(p54);
+                    p.add_term(lv, a1);
+                    p
+                }
+            }
+            (
+                OuterConstraint::Plane { normal: n1, .. },
+                OuterConstraint::Plane { normal: n2, .. },
+            ) => {
+                let line_dir = n1.cross(n2);
+                if let Some(t) = line_dir.normalized() {
+                    let lv = alloc_scalar(&mut n_vars);
+                    let mut p = AffinePt::constant(p55);
+                    p.add_term(lv, t.as_vec());
+                    p
+                } else {
+                    let (e1, e2) = plane_basis(n1);
+                    alloc_pt2(&mut n_vars, p55, e1, e2)
+                }
+            }
+            (OuterConstraint::Plane { normal, .. }, OuterConstraint::Free)
+            | (OuterConstraint::Free, OuterConstraint::Plane { normal, .. }) => {
+                let (e1, e2) = plane_basis(normal);
+                alloc_pt2(&mut n_vars, p55, e1, e2)
+            }
+            (OuterConstraint::Free, OuterConstraint::Free) => alloc_pt3(&mut n_vars, p55),
+        };
+    }
+
+    // Centre twist points P^{(k)}_{1, 1} satisfying exact cyclic G1:
+    //   P^{(k)}_{1, 1} + P^{(k-1)}_{1, 1} = 2 R^{(k)},
+    //   R^{(k)} = (1 - 0.4 c_N) S^{(k)}_1 + 0.4 c_N S^{(k)}_2.
+    let mut r_vec = Vec::with_capacity(n);
+    for k in 0..n {
+        let (Some(sk1), Some(sk2)) = (s1.get(k), s2.get(k)) else {
+            return Err(GeneralHoleError::TooFewSides { count: n });
+        };
+        let mut rk = AffinePt::default();
+        rk.add_scaled(sk1, 1.0 - 0.4 * c_n);
+        rk.add_scaled(sk2, 0.4 * c_n);
+        r_vec.push(rk);
+    }
+    if n.is_multiple_of(2) {
+        let mut cur = alloc_pt3(&mut n_vars, Vec3::ZERO);
+        if let Some(net0) = nets.get_mut(0) {
+            net0[1][1] = cur.clone();
+        }
+        for k in 1..n {
+            let Some(rk) = r_vec.get(k) else {
+                return Err(GeneralHoleError::TooFewSides { count: n });
+            };
+            let mut next_pt = AffinePt::default();
+            next_pt.add_scaled(rk, 2.0);
+            next_pt.add_scaled(&cur, -1.0);
+            if let Some(net_k) = nets.get_mut(k) {
+                net_k[1][1] = next_pt.clone();
+            }
+            cur = next_pt;
+        }
+    } else {
+        for k in 0..n {
+            let mut pt11 = AffinePt::default();
+            for j in 0..n {
+                let sign = if j.is_multiple_of(2) { 1.0 } else { -1.0 };
+                if let Some(rj) = r_vec.get((k + n - j) % n) {
+                    pt11.add_scaled(rj, sign);
+                }
+            }
+            if let Some(net_k) = nets.get_mut(k) {
+                net_k[1][1] = pt11;
+            }
+        }
+    }
+
+    // Cross-spoke i = 2, 3 and strictly interior (2..=3, 2..=3).
+    for k in 0..n {
+        let prev = (k + n - 1) % n;
+        let (Some(sk2), Some(sk3), Some(sk4)) = (s2.get(k), s3.get(k), s4.get(k)) else {
+            return Err(GeneralHoleError::TooFewSides { count: n });
+        };
+
+        let p21 = alloc_pt3(&mut n_vars, Vec3::ZERO);
+        let mut p12 = AffinePt::default();
+        p12.add_scaled(sk2, 2.0 - 0.6 * c_n);
+        p12.add_scaled(sk3, 0.6 * c_n);
+        p12.add_scaled(&p21, -1.0);
+
+        let p31 = alloc_pt3(&mut n_vars, Vec3::ZERO);
+        let mut p13 = AffinePt::default();
+        p13.add_scaled(sk3, 2.0 - 0.4 * c_n);
+        p13.add_scaled(sk4, 0.4 * c_n);
+        p13.add_scaled(&p31, -1.0);
+
+        if let Some(net_k) = nets.get_mut(k) {
+            net_k[2][1] = p21;
+            net_k[3][1] = p31;
+            net_k[2][2] = alloc_pt3(&mut n_vars, Vec3::ZERO);
+            net_k[3][2] = alloc_pt3(&mut n_vars, Vec3::ZERO);
+            net_k[2][3] = alloc_pt3(&mut n_vars, Vec3::ZERO);
+            net_k[3][3] = alloc_pt3(&mut n_vars, Vec3::ZERO);
+        }
+        if let Some(net_prev) = nets.get_mut(prev) {
+            net_prev[1][2] = p12;
+            net_prev[1][3] = p13;
+        }
+    }
+
+    // Copy shared spokes into col 0 of sector k and row 0 of sector prev.
+    for k in 0..n {
+        let prev = (k + n - 1) % n;
+        let mk = norm_row5.get(k).map_or(Vec3::ZERO, |r| r[0]);
+        let (Some(sk1), Some(sk2), Some(sk3), Some(sk4)) =
+            (s1.get(k), s2.get(k), s3.get(k), s4.get(k))
+        else {
+            return Err(GeneralHoleError::TooFewSides { count: n });
+        };
+        let spoke = [
+            p0.clone(),
+            sk1.clone(),
+            sk2.clone(),
+            sk3.clone(),
+            sk4.clone(),
+            AffinePt::constant(mk),
+        ];
+        if let Some(net_k) = nets.get_mut(k) {
+            for (row, sp) in net_k.iter_mut().zip(&spoke) {
+                row[0] = sp.clone();
+            }
+        }
+        if let Some(net_prev) = nets.get_mut(prev) {
+            net_prev[0] = spoke;
+        }
+    }
+
+    // 3. Assemble Stage 1 isotropic SPD thin-plate + light membrane energy.
+    // Adding the small regularizer to the per-sector control-point energy (rather than the
+    // eliminated variable diagonal) keeps the objective strictly SPD and invariant under
+    // cyclic side permutations, reflections, and rigid 3D motions.
+    let mut energy5 = bezier_energy_matrix(5, 1.0, 0.05);
+    for a in 0..36 {
+        if let Some(slot) = energy5.get_mut(a * 36 + a) {
+            *slot += 1.0e-8;
+        }
+    }
+    let mut g_data = vec![0.0_f64; n_vars * n_vars];
+    let mut g_vec = vec![0.0_f64; n_vars];
+
+    for net_k in &nets {
+        stop.check()?;
+        budget.charge(1)?;
+        let flat: Vec<&AffinePt> = net_k.iter().flatten().collect();
+        for (a, pa) in flat.iter().enumerate() {
+            if pa.terms.is_empty() {
+                continue;
+            }
+            let row_start = a * 36;
+            for (b, pb) in flat.iter().enumerate() {
+                let w_ab = energy5.get(row_start + b).copied().unwrap_or(0.0);
+                if w_ab == 0.0 {
+                    continue;
+                }
+                if pb.base.dot(pb.base) > 0.0 {
+                    for &(vr, cr) in &pa.terms {
+                        if let Some(slot) = g_vec.get_mut(vr) {
+                            *slot += w_ab * cr.dot(pb.base);
+                        }
+                    }
+                }
+                for &(vr, cr) in &pa.terms {
+                    let row_off = vr * n_vars;
+                    for &(vs, cs) in &pb.terms {
+                        if let Some(slot) = g_data.get_mut(row_off + vs) {
+                            *slot += w_ab * cr.dot(cs);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Machine-scale diagonal safety floor for degenerate inputs.
+    for v in 0..n_vars {
+        if let Some(slot) = g_data.get_mut(v * n_vars + v) {
+            *slot += 1.0e-13;
+        }
+    }
+
+    // 4. Stage 1 linear inequalities: cylinder positive inward steps + supporting half-spaces on
+    //    same-sign corners (verified against the boundary loop so feasibility is preserved).
+    let mut c_rows: Vec<f64> = Vec::new();
+    let mut b_vals: Vec<f64> = Vec::new();
+
+    for &(var, lb) in &cyl_lbs {
+        let mut row = vec![0.0_f64; n_vars];
+        if let Some(slot) = row.get_mut(var) {
+            *slot = 1.0;
+        }
+        c_rows.extend_from_slice(&row);
+        b_vals.push(lb);
+    }
+
+    if let Some(e_away) = input.bulge_away_from {
+        let outward_convex = -e_away.as_vec();
+        let mut support_planes: Vec<(Vec3, Vec3)> = Vec::new();
+
+        for (k, (&kind, side)) in outer_kind.iter().zip(&input.sides).enumerate() {
+            match kind {
+                OuterConstraint::Plane { point, normal } => {
+                    let n_out = if normal.dot(outward_convex) >= 0.0 {
+                        normal
+                    } else {
+                        -normal
+                    };
+                    let qn = (point - origin) * inv_scale;
+                    if outer_pts_norm
+                        .iter()
+                        .all(|&p| (qn - p).dot(n_out) >= -1.0e-5)
+                    {
+                        support_planes.push((qn, n_out));
+                    }
+                }
+                OuterConstraint::Cylinder { .. } if !side.outward_flip => {
+                    // On a convex corner, the cylinder's midpoint tangent plane is a valid
+                    // supporting plane that prevents any overhang past the cylinder wall.
+                    if let Surface::Cylinder(cyl) = &side.neighbour {
+                        let mk_world = side.curve.point(side.over.mid());
+                        let z = cyl.frame().z().as_vec();
+                        let rel = mk_world - cyl.frame().origin();
+                        let rad = rel - z * rel.dot(z);
+                        if let Some(n_cyl) = rad.normalized() {
+                            let n_out = n_cyl.as_vec();
+                            let qn = norm_row5.get(k).map_or(Vec3::ZERO, |r| r[0]);
+                            if outer_pts_norm
+                                .iter()
+                                .all(|&p| (qn - p).dot(n_out) >= -1.0e-5)
+                            {
+                                support_planes.push((qn, n_out));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Deduplicate supporting planes that coincide up to tolerance.
+        let mut unique_planes: Vec<(Vec3, Vec3)> = Vec::new();
+        for (q, nu) in support_planes {
+            let dup = unique_planes
+                .iter()
+                .any(|&(uq, un)| un.dot(nu) > 1.0 - 1.0e-8 && (q - uq).dot(nu).abs() <= 1.0e-6);
+            if !dup {
+                unique_planes.push((q, nu));
+            }
+        }
+
+        // Enforce (q - P(x)) . n_out >= 0 on every non-fixed control point of every sector.
+        let mut row_buf = vec![0.0_f64; n_vars];
+        for net_k in &nets {
+            for row in net_k.iter().take(5) {
+                for pt in row.iter().take(5) {
+                    if pt.terms.is_empty() {
+                        continue;
+                    }
+                    for &(q_pl, n_out) in &unique_planes {
+                        row_buf.fill(0.0);
+                        let mut norm_sq = 0.0_f64;
+                        for &(var, c) in &pt.terms {
+                            let coeff = -c.dot(n_out);
+                            if let Some(slot) = row_buf.get_mut(var) {
+                                *slot += coeff;
+                            }
+                        }
+                        for &v in &row_buf {
+                            norm_sq += v * v;
+                        }
+                        if norm_sq <= 1.0e-20 {
+                            continue;
+                        }
+                        let rhs = (pt.base - q_pl).dot(n_out);
+                        c_rows.extend_from_slice(&row_buf);
+                        b_vals.push(rhs);
+                    }
+                }
+            }
+        }
+    }
+
+    stop.check()?;
+    budget.charge(n as u64)?;
+    let g_mat = Matrix::from_row_major(n_vars, n_vars, g_data)
+        .map_err(|_| GeneralHoleError::DegenerateBoundary { side: 0 })?;
+    let c_mat = Matrix::from_row_major(b_vals.len(), n_vars, c_rows)
+        .map_err(|_| GeneralHoleError::DegenerateBoundary { side: 0 })?;
+    let Some(dense_rows) = DenseRows::new(&c_mat, &b_vals) else {
+        return Err(GeneralHoleError::DegenerateBoundary { side: 0 });
+    };
+    let stage1 = dual_qp(&g_mat, &g_vec, &dense_rows, 1.0e-12)
+        .map_err(|_| GeneralHoleError::DegenerateBoundary { side: 0 })?;
+    let QpOutcome::Solved(x_sol) = stage1.outcome else {
+        return Err(GeneralHoleError::DegenerateBoundary { side: 0 });
+    };
+
+    // Build normalized Stage 1 homogeneous degree-(5, 5) nets.
+    let mut norm_hom: Vec<HomNet> = Vec::with_capacity(n);
+    for (net_k, wnet) in nets.iter().zip(wts) {
+        let mut hpts = Vec::with_capacity(36);
+        for (row, wrow) in net_k.iter().zip(wnet) {
+            for (ap, &w) in row.iter().zip(wrow) {
+                let p = ap.eval(&x_sol);
+                hpts.push([p.x * w, p.y * w, p.z * w, w]);
+            }
+        }
+        norm_hom.push(HomNet {
+            p: 5,
+            q: 5,
+            pts: hpts,
+        });
+    }
+
+    // 5. Stage 2 (same-sign corners only): elevate Stage 1 nets identically from degree (5, 5)
+    //    to degree (STAGE2_DEG, STAGE2_DEG), freeze Stage 1's transverse (X, Y) parameterization
+    //    and exact outer rows/cols (deg - 1)..=deg, and solve a strictly convex interior height
+    //    QP using `PointConvexRows` + `dual_qp` with deterministic Bernstein SIP refinement.
+    let final_deg = if let Some(e_away) = input.bulge_away_from {
+        for hnet in &mut norm_hom {
+            for _ in 5..STAGE2_DEG {
+                *hnet = elevate_hom_net_once(hnet);
+            }
+        }
+        stop.check()?;
+        budget.charge(n as u64)?;
+        solve_stage2_convex_heights(
+            STAGE2_DEG,
+            e_away.as_vec(),
+            c_n,
+            outer_kind,
+            &mut norm_hom,
+            budget,
+            stop,
+        )?;
+        STAGE2_DEG
+    } else {
+        5
+    };
+
+    // 6. Unscale to world space and restore exact unshifted (degree-elevated) outer boundaries.
+    let m = final_deg + 1;
+    let mut world_nets = Vec::with_capacity(n);
+    for (k, hnet) in norm_hom.iter().enumerate() {
+        let (Some(r5_h), Some(c5_h)) = (orig_row5_hom.get(k), orig_col5_hom.get(k)) else {
+            return Err(GeneralHoleError::TooFewSides { count: n });
+        };
+        let mut r_world = r5_h.to_vec();
+        let mut c_world = c5_h.to_vec();
+        for _ in 5..final_deg {
+            r_world = elevate_hom_curve_once(&r_world);
+            c_world = elevate_hom_curve_once(&c_world);
+        }
+
+        let mut wpts = Vec::with_capacity(m * m);
+        for &[wx, wy, wz, w] in &hnet.pts {
+            let p = Point3::new(
+                origin.x + (wx / w) * scale,
+                origin.y + (wy / w) * scale,
+                origin.z + (wz / w) * scale,
+            );
+            wpts.push([p.x * w, p.y * w, p.z * w, w]);
+        }
+        for (j, &rh) in r_world.iter().enumerate() {
+            if let Some(slot) = wpts.get_mut(final_deg * m + j) {
+                *slot = rh;
+            }
+        }
+        for (i, &ch) in c_world.iter().enumerate() {
+            if let Some(slot) = wpts.get_mut(i * m + final_deg) {
+                *slot = ch;
+            }
+        }
+        world_nets.push(HomNet {
+            p: final_deg,
+            q: final_deg,
+            pts: wpts,
+        });
+    }
+
+    Ok(world_nets)
+}
+
+/// Stage 2 (same-sign corners): solves a strictly convex interior height QP over the `G^1` height
+/// degrees of freedom of the degree-`(deg, deg)` elevated rational nets (outer rows and cols
+/// `(deg - 1)..=deg` fixed, exact spoke `G^1` preserved) using [`PointConvexRows`] + [`dual_qp`]
+/// and deterministic Bernstein SIP cutting-plane refinement.
+#[allow(clippy::too_many_lines)]
+fn solve_stage2_convex_heights(
+    deg: usize,
+    e_vec: Vec3,
+    c_n: f64,
+    outer_kind: &[OuterConstraint],
+    norm_hom: &mut [HomNet],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), GeneralHoleError> {
+    const MAX_SIP_ROUNDS: usize = 6;
+    let n = norm_hom.len();
+    let m = deg + 1;
+    let n_cp = m * m;
+    if deg < 5 {
+        return Ok(());
+    }
+    let inner_end = deg - 2; // free interior rings: 0..=inner_end (rows/cols deg-1, deg fixed)
+    let mut n_z = 0usize;
+
+    let mut z_nets: Vec<Vec<LinScalar>> = vec![vec![LinScalar::default(); n_cp]; n];
+
+    // Spoke height-delta linear maps zs[i][k] for i = 0..=inner_end.
+    let zp0 = LinScalar::single(alloc_scalar(&mut n_z), 1.0);
+    let zu0 = LinScalar::single(alloc_scalar(&mut n_z), 1.0);
+    let zv0 = LinScalar::single(alloc_scalar(&mut n_z), 1.0);
+
+    let mut zs: Vec<Vec<LinScalar>> = Vec::with_capacity(inner_end + 1);
+    zs.push(vec![zp0; n]);
+
+    // Ring i = 1: centre tangent plane.
+    let mut zs1 = Vec::with_capacity(n);
+    for k in 0..n {
+        let theta = 2.0 * PI * (k as f64) / (n as f64);
+        let (st, ct) = fmath::sin_cos(theta);
+        let mut s = zs
+            .first()
+            .and_then(|r| r.get(k))
+            .cloned()
+            .unwrap_or_default();
+        s.add_scaled(&zu0, ct);
+        s.add_scaled(&zv0, st);
+        zs1.push(s);
+    }
+    zs.push(zs1);
+
+    // Ring i = 2: even-N alternating-sum compatible so centre twists Z^{(k)}_{1,1} stay exact G1.
+    let mut zs2 = Vec::with_capacity(n);
+    if n.is_multiple_of(2) {
+        for _ in 0..(n - 1) {
+            zs2.push(LinScalar::single(alloc_scalar(&mut n_z), 1.0));
+        }
+        let mut last = LinScalar::default();
+        for (k, sk) in zs2.iter().enumerate() {
+            let sign = if k.is_multiple_of(2) { 1.0 } else { -1.0 };
+            last.add_scaled(sk, sign);
+        }
+        zs2.push(last);
+    } else {
+        for _ in 0..n {
+            zs2.push(LinScalar::single(alloc_scalar(&mut n_z), 1.0));
+        }
+    }
+    zs.push(zs2);
+
+    // Rings i = 3..=inner_end: independent spoke heights.
+    for _ in 3..=inner_end {
+        let mut ring = Vec::with_capacity(n);
+        for _ in 0..n {
+            ring.push(LinScalar::single(alloc_scalar(&mut n_z), 1.0));
+        }
+        zs.push(ring);
+    }
+
+    // Centre twists Z^{(k)}_{1, 1}:
+    // Z^{(prev)}_{1,1} + Z^{(k)}_{1,1} = (2 - a_1) S^{(k)}_1 + a_1 S^{(k)}_2, a_1 = ((D-1)/D) c_N.
+    let deg_f = deg as f64;
+    let a1 = ((deg - 1) as f64) / deg_f * c_n;
+    let mut zr = Vec::with_capacity(n);
+    for k in 0..n {
+        let (Some(s1k), Some(s2k)) = (
+            zs.get(1).and_then(|r| r.get(k)),
+            zs.get(2).and_then(|r| r.get(k)),
+        ) else {
+            return Ok(());
+        };
+        let mut rk = LinScalar::default();
+        rk.add_scaled(s1k, 1.0 - 0.5 * a1);
+        rk.add_scaled(s2k, 0.5 * a1);
+        zr.push(rk);
+    }
+    if n.is_multiple_of(2) {
+        let mut cur = LinScalar::single(alloc_scalar(&mut n_z), 1.0);
+        if let Some(slot) = z_nets.first_mut().and_then(|zn| zn.get_mut(m + 1)) {
+            *slot = cur.clone();
+        }
+        for k in 1..n {
+            let Some(rk) = zr.get(k) else {
+                return Ok(());
+            };
+            let mut next_z = LinScalar::default();
+            next_z.add_scaled(rk, 2.0);
+            next_z.add_scaled(&cur, -1.0);
+            if let Some(slot) = z_nets.get_mut(k).and_then(|zn| zn.get_mut(m + 1)) {
+                *slot = next_z.clone();
+            }
+            cur = next_z;
+        }
+    } else {
+        for k in 0..n {
+            let mut z11 = LinScalar::default();
+            for j in 0..n {
+                let sign = if j.is_multiple_of(2) { 1.0 } else { -1.0 };
+                if let Some(rj) = zr.get((k + n - j) % n) {
+                    z11.add_scaled(rj, sign);
+                }
+            }
+            if let Some(slot) = z_nets.get_mut(k).and_then(|zn| zn.get_mut(m + 1)) {
+                *slot = z11;
+            }
+        }
+    }
+
+    // Cross-spoke rings i = 2..=inner_end (with dz_{S_{deg-1}} == 0) and strictly interior
+    // (2..=inner_end, 2..=inner_end).
+    for k in 0..n {
+        let prev = (k + n - 1) % n;
+        for i in 2..=inner_end {
+            let Some(sik) = zs.get(i).and_then(|r| r.get(k)) else {
+                return Ok(());
+            };
+            let ai = ((deg - i) as f64) / deg_f * c_n;
+            let zi1 = LinScalar::single(alloc_scalar(&mut n_z), 1.0);
+            let mut z1i = LinScalar::default();
+            z1i.add_scaled(sik, 2.0 - ai);
+            if i < inner_end
+                && let Some(si1k) = zs.get(i + 1).and_then(|r| r.get(k))
+            {
+                z1i.add_scaled(si1k, ai);
+            }
+            z1i.add_scaled(&zi1, -1.0);
+
+            if let Some(slot) = z_nets.get_mut(k).and_then(|zn| zn.get_mut(i * m + 1)) {
+                *slot = zi1;
+            }
+            if let Some(slot) = z_nets.get_mut(prev).and_then(|zn| zn.get_mut(m + i)) {
+                *slot = z1i;
+            }
+        }
+        if let Some(znk) = z_nets.get_mut(k) {
+            for i in 2..=inner_end {
+                for j in 2..=inner_end {
+                    if let Some(slot) = znk.get_mut(i * m + j) {
+                        *slot = LinScalar::single(alloc_scalar(&mut n_z), 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    // Copy shared spokes S_0..=S_{inner_end} into col 0 of sector k and row 0 of sector prev.
+    for k in 0..n {
+        let prev = (k + n - 1) % n;
+        for (i, ring) in zs.iter().enumerate() {
+            let Some(sz) = ring.get(k) else {
+                return Ok(());
+            };
+            if let Some(slot) = z_nets.get_mut(k).and_then(|zn| zn.get_mut(i * m)) {
+                *slot = sz.clone();
+            }
+            if let Some(slot) = z_nets.get_mut(prev).and_then(|zn| zn.get_mut(i)) {
+                *slot = sz.clone();
+            }
+        }
+    }
+
+    // Allocate one extra soft-margin scalar variable `t in [0, 1]` (index `t_var = n_z`) so the
+    // single deterministic QP automatically achieves the maximum feasible convexity margin up to
+    // `m_0 = 2.6e-3 * scale * dist_u * dist_v` on both mild and extreme radius ratios.
+    let t_var = n_z;
+    let n_total = n_z + 1;
+
+    // Build exact affine second-fundamental-form rows at a symmetric, boundary-clustered
+    // 17x17 grid on every sector across clustered symmetric directions (implementing `QpRows`).
+    let Some(mut rows) = build_point_convex_rows(
+        deg, e_vec, outer_kind, norm_hom, &z_nets, t_var, budget, stop,
+    )?
+    else {
+        return Ok(());
+    };
+
+    // Assemble `n_total x n_total` SPD height bending energy around Stage 1 heights plus
+    // soft-margin penalty `0.5 * W * (t - 1)^2`. Placing the `1e-7` regularizer on the
+    // control-point energy matrix (rather than the eliminated variable diagonal) keeps Stage 2
+    // invariant under cyclic side permutations and reflections.
+    let mut energy_d = bezier_energy_matrix(deg, 1.0, 0.05);
+    for a in 0..n_cp {
+        if let Some(slot) = energy_d.get_mut(a * n_cp + a) {
+            *slot += 1.0e-7;
+        }
+    }
+    let mut gz_data = vec![0.0_f64; n_total * n_total];
+    let mut gz_vec = vec![0.0_f64; n_total];
+    for (hnet, zn) in norm_hom.iter().zip(&z_nets) {
+        stop.check()?;
+        budget.charge(1)?;
+        let h0: Vec<f64> = hnet
+            .pts
+            .iter()
+            .map(|&[wx, wy, wz, w]| Vec3::new(wx / w, wy / w, wz / w).dot(e_vec))
+            .collect();
+        for (a, za) in zn.iter().enumerate() {
+            if za.terms.is_empty() {
+                continue;
+            }
+            let row_start = a * n_cp;
+            for (b, zb) in zn.iter().enumerate() {
+                let w_ab = energy_d.get(row_start + b).copied().unwrap_or(0.0);
+                if w_ab == 0.0 {
+                    continue;
+                }
+                let hb = h0.get(b).copied().unwrap_or(0.0);
+                for &(vr, cr) in &za.terms {
+                    if let Some(slot) = gz_vec.get_mut(vr) {
+                        *slot += w_ab * cr * hb;
+                    }
+                    let row_off = vr * n_total;
+                    for &(vs, cs) in &zb.terms {
+                        if let Some(slot) = gz_data.get_mut(row_off + vs) {
+                            *slot += w_ab * cr * cs;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for v in 0..n_z {
+        if let Some(slot) = gz_data.get_mut(v * n_total + v) {
+            *slot += 1.0e-13;
+        }
+    }
+    let margin_weight = 1.0e3;
+    if let Some(slot) = gz_data.get_mut(t_var * n_total + t_var) {
+        *slot = margin_weight;
+    }
+    if let Some(slot) = gz_vec.get_mut(t_var) {
+        *slot = -margin_weight;
+    }
+
+    let Ok(gz_mat) = Matrix::from_row_major(n_total, n_total, gz_data) else {
+        return Ok(());
+    };
+
+    // Semi-Infinite Programming (SIP) cutting-plane exchange: solve the finite QP on the
+    // current sample set, then check continuous Bernstein convexity (`l, n, l n - m^2 >= 0`).
+    // Whenever any sector still has a sub-grid negative region, insert its worst continuous
+    // Bernstein violating points `(u*, v*)` and their exact minimum-eigenvalue directions
+    // `d_min` and re-solve (up to `MAX_SIP_ROUNDS` deterministic rounds).
+    let mut best_hom: Option<Vec<HomNet>> = None;
+    let mut accum: Vec<[f64; 3]> = vec![[0.0; 3]; t_var];
+    let mut touched: Vec<usize> = Vec::with_capacity(64);
+
+    for round in 0..MAX_SIP_ROUNDS {
+        stop.check()?;
+        budget.charge(n as u64)?;
+        let Ok(solve) = dual_qp(&gz_mat, &gz_vec, &rows, 1.0e-12) else {
+            break;
+        };
+        let QpOutcome::Solved(dz) = solve.outcome else {
+            break;
+        };
+
+        let mut trial_hom: Vec<HomNet> = norm_hom.to_vec();
+        for (hnet, zn) in trial_hom.iter_mut().zip(&z_nets) {
+            for (hpt, z_lin) in hnet.pts.iter_mut().zip(zn) {
+                if z_lin.terms.is_empty() {
+                    continue;
+                }
+                let mut delta = 0.0_f64;
+                for &(var, c) in &z_lin.terms {
+                    delta += c * dz.get(var).copied().unwrap_or(0.0);
+                }
+                let sw = delta * hpt[3];
+                hpt[0] += sw * e_vec.x;
+                hpt[1] += sw * e_vec.y;
+                hpt[2] += sw * e_vec.z;
+            }
+        }
+
+        // Verify continuous Bernstein convexity on every sector of `trial_hom` and harvest
+        // exact worst violating `(u*, v*)` points if any sector is not yet proved.
+        let mut all_proved = true;
+        let mut new_cuts: Vec<(usize, f64, f64)> = Vec::new();
+        for (k, hnet) in trial_hom.iter().enumerate() {
+            stop.check()?;
+            budget.charge(1)?;
+            let Ok([mut l, mut m_ff, mut n_ff, o]) = fundamentals(hnet, e_vec) else {
+                all_proved = false;
+                continue;
+            };
+            if rows_coplanar(hnet, hnet.p.saturating_sub(1), hnet.p) {
+                zero_last_row(&mut m_ff);
+                zero_last_row(&mut n_ff);
+            }
+            if cols_coplanar(hnet, hnet.q.saturating_sub(1), hnet.q) {
+                zero_last_col(&mut l);
+                zero_last_col(&mut m_ff);
+            }
+            let o_eps = 1.0e-12 * o.f.max_abs_coefficient();
+            let sign = if o.nonneg(o_eps, BULGE_BERNSTEIN_DEPTH) == Nonneg::Proved {
+                1.0
+            } else if o.scale(-1.0).nonneg(o_eps, BULGE_BERNSTEIN_DEPTH) == Nonneg::Proved {
+                -1.0
+            } else {
+                all_proved = false;
+                continue;
+            };
+            let Ok(disc) = l
+                .mul(&n_ff)
+                .and_then(|ln| ln.add_scaled(&m_ff.mul(&m_ff)?, -1.0))
+            else {
+                all_proved = false;
+                continue;
+            };
+            for check in [l.scale(sign), n_ff.scale(sign), disc] {
+                let eps = 1.0e-12 * check.f.max_abs_coefficient();
+                if check.nonneg(eps, BULGE_BERNSTEIN_DEPTH) != Nonneg::Proved {
+                    all_proved = false;
+                    let pts = find_bernstein_violators(&check, eps, BULGE_BERNSTEIN_DEPTH, 6);
+                    for (u_v, v_v) in pts {
+                        new_cuts.push((k, u_v, v_v));
+                    }
+                }
+            }
+        }
+
+        best_hom = Some(trial_hom);
+        if all_proved || round + 1 >= MAX_SIP_ROUNDS || new_cuts.is_empty() {
+            break;
+        }
+
+        // Append exact violating `(u*, v*)` samples (with progressive margin boost so sub-leaf
+        // Bernstein enclosure gaps lift cleanly into the positive cone) and their exact
+        // minimum-eigenvalue directions at the current `dz`.
+        let margin_boost = 2.0 * ((round + 1) as f64);
+        let mut added = 0usize;
+        for (k, u_raw, v_raw) in new_cuts {
+            let (Some(hnet), Some(zn)) = (norm_hom.get(k), z_nets.get(k)) else {
+                continue;
+            };
+            let Some(&sector_sign) = rows.sector_signs.get(k) else {
+                continue;
+            };
+            let is_plane_u = matches!(outer_kind.get(k), Some(OuterConstraint::Plane { .. }));
+            let is_plane_v = matches!(
+                outer_kind.get((k + 1) % n),
+                Some(OuterConstraint::Plane { .. })
+            );
+            let u_cut = if is_plane_u && u_raw > 1.0 - 1.0e-5 {
+                1.0 - 2.0e-4
+            } else {
+                u_raw
+            };
+            let v_cut = if is_plane_v && v_raw > 1.0 - 1.0e-5 {
+                1.0 - 2.0e-4
+            } else {
+                v_raw
+            };
+            let Some(mut sample) = build_convex_sample(
+                deg,
+                e_vec,
+                is_plane_u,
+                is_plane_v,
+                hnet,
+                zn,
+                u_cut,
+                v_cut,
+                sector_sign,
+                &mut accum,
+                &mut touched,
+            ) else {
+                continue;
+            };
+            sample.margin *= margin_boost;
+            // Compute exact minimum-eigenvalue direction at `(u_cut, v_cut)` under current `dz`
+            // and add it to `rows.dirs` if not already covered.
+            let mut lmn = sample.base;
+            for &(var, g) in &sample.grad {
+                let yv = dz.get(var).copied().unwrap_or(0.0);
+                lmn[0] += yv * g[0];
+                lmn[1] += yv * g[1];
+                lmn[2] += yv * g[2];
+            }
+            let sl = sample.side * lmn[0];
+            let sm = sample.side * lmn[1];
+            let sn = sample.side * lmn[2];
+            // Minimum eigenvector of `[[sl, sm], [sm, sn]]`: angle `th = 0.5 * atan2(-2 sm, sn - sl)`.
+            let th_raw = 0.5 * fmath::atan2(-2.0 * sm, sn - sl);
+            let (s_th, c_th) = fmath::sin_cos(th_raw);
+            let d_vec = [c_th * c_th, 2.0 * c_th * s_th, s_th * s_th];
+            let dup = rows.dirs.iter().any(|&ex| {
+                (ex[0] - d_vec[0]).abs() + (ex[1] - d_vec[1]).abs() + (ex[2] - d_vec[2]).abs()
+                    < 1.0e-5
+            });
+            if !dup {
+                rows.dirs.push(d_vec);
+            }
+            rows.samples.push(sample);
+            added += 1;
+        }
+        if added == 0 {
+            break;
+        }
+    }
+
+    if let Some(updated) = best_hom {
+        for (dst, src) in norm_hom.iter_mut().zip(updated) {
+            *dst = src;
+        }
+    }
+    Ok(())
+}
+
+/// Finds up to `limit` worst continuous violating parameter points `(u, v)` from a [`Bounded`]
+/// Bernstein polynomial that failed `nonneg(eps, depth)`.
+///
+/// Uses worst-child-first search and returns the Greville abscissa of the minimum Bernstein
+/// coefficient inside each worst failing leaf box so boundary-adjacent negative slopes
+/// (e.g. `1 - 1/(256 * deg)` beside a planar rim) are pinpointed accurately.
+fn find_bernstein_violators(b: &Bounded, eps: f64, depth: usize, limit: usize) -> Vec<(f64, f64)> {
+    let threshold = -(eps + b.err);
+    let mut leaves: Vec<(f64, f64, f64)> = Vec::new();
+    let mut stack: Vec<(usize, f64, f64, f64, f64, Bernstein2)> = Vec::with_capacity(64);
+    stack.push((depth, 0.0, 1.0, 0.0, 1.0, b.f.clone()));
+
+    let min_coeff_with_idx = |poly: &Bernstein2| -> (f64, usize) {
+        let mut min_c = f64::INFINITY;
+        let mut min_i = 0usize;
+        for (idx, &c) in poly.coefficients().iter().enumerate() {
+            if c < min_c {
+                min_c = c;
+                min_i = idx;
+            }
+        }
+        (min_c, min_i)
+    };
+
+    let mut pops = 0usize;
+    while let Some((d, u0, u1, v0, v1, poly)) = stack.pop() {
+        pops += 1;
+        if pops > 4096 {
+            break;
+        }
+        let (min_c, min_idx) = min_coeff_with_idx(&poly);
+        if min_c >= threshold || min_c.is_nan() {
+            continue;
+        }
+        if d == 0 {
+            let (du, dv) = poly.degrees();
+            let cols = dv + 1;
+            let row = min_idx / cols;
+            let col = min_idx % cols;
+            let u_g = u0 + ((row as f64) / (du.max(1) as f64)) * (u1 - u0);
+            let v_g = v0 + ((col as f64) / (dv.max(1) as f64)) * (v1 - v0);
+            leaves.push((min_c, u_g, v_g));
+            continue;
+        }
+        let um = 0.5 * (u0 + u1);
+        let vm = 0.5 * (v0 + v1);
+        let (lo_u, hi_u) = poly.split_u(0.5);
+        let (p00, p01) = lo_u.split_v(0.5);
+        let (p10, p11) = hi_u.split_v(0.5);
+        let mut children = [
+            (min_coeff_with_idx(&p00).0, u0, um, v0, vm, p00),
+            (min_coeff_with_idx(&p01).0, u0, um, vm, v1, p01),
+            (min_coeff_with_idx(&p10).0, um, u1, v0, vm, p10),
+            (min_coeff_with_idx(&p11).0, um, u1, vm, v1, p11),
+        ];
+        // Sort descending by `min_c` so the most negative child is pushed last and popped first.
+        children.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (mc, cu0, cu1, cv0, cv1, cpoly) in children {
+            if mc < threshold {
+                stack.push((d - 1, cu0, cu1, cv0, cv1, cpoly));
+            }
+        }
+    }
+
+    leaves.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(limit);
+    for (_, u, v) in leaves {
+        let too_close = out
+            .iter()
+            .any(|&(ou, ov)| (ou - u).abs() < 5.0e-4 && (ov - v).abs() < 5.0e-4);
+        if !too_close {
+            out.push((u, v));
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Symmetric, boundary-clustered 1D sample grid for Stage 2's point-sampled convexity QP.
+const STAGE2_GRID: [f64; 17] = [
+    0.0, 0.005, 0.02, 0.06, 0.12, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.88, 0.94, 0.98, 0.995, 1.0,
+];
+
+/// Builds a symmetric angle set over `[0, pi)` (invariant under `u <-> v`, i.e. `th -> pi/2 - th`)
+/// combining 24 uniform angles with fine offsets down to `0.1 deg` around `0` and `pi/2` so
+/// strongly anisotropic curvatures near Plane/Cylinder boundaries are captured tightly.
+fn stage2_directions() -> Vec<[f64; 3]> {
+    let mut angles: Vec<f64> = Vec::with_capacity(64);
+    for r in 0..24 {
+        angles.push(PI * f64::from(r) / 24.0);
+    }
+    let deg_to_rad = PI / 180.0;
+    for &off_deg in &[0.1_f64, 0.25, 0.5, 1.0, 2.0, 4.0] {
+        let off = off_deg * deg_to_rad;
+        angles.push(off);
+        angles.push(PI - off);
+        angles.push(0.5 * PI - off);
+        angles.push(0.5 * PI + off);
+    }
+    angles.sort_by(f64::total_cmp);
+    angles.dedup_by(|a, b| (*a - *b).abs() < 1.0e-12);
+    angles
+        .into_iter()
+        .map(|th| {
+            let (s, c) = fmath::sin_cos(th);
+            [c * c, 2.0 * c * s, s * s]
+        })
+        .collect()
+}
+
+/// Exact affine `[l, m, n]` curvature triple at one `(sector, u, v)` sample point.
+struct ConvexSample {
+    side: f64,
+    base: [f64; 3],
+    grad: Vec<(usize, [f64; 3])>,
+    margin: f64,
+    scale: f64,
+}
+
+/// Lazy [`QpRows`] source enforcing `side * d^T Q(u, v; dz) d - t * margin >= 0` with
+/// `0 <= t <= 1` over all Stage 2 sample points and directions.
+struct PointConvexRows {
+    /// Index of the soft-margin variable `t` (total unknowns = `t_var + 1`).
+    t_var: usize,
+    dirs: Vec<[f64; 3]>,
+    samples: Vec<ConvexSample>,
+    sector_signs: Vec<f64>,
+    built: AtomicUsize,
+}
+
+impl QpRows for PointConvexRows {
+    fn slot_count(&self) -> usize {
+        self.samples.len() * self.dirs.len() + 2
+    }
+
+    fn rows_built(&self) -> usize {
+        self.built.load(Ordering::Relaxed)
+    }
+
+    fn row(&self, slot: usize, scratch: &mut Vec<f64>) -> Option<f64> {
+        let n_total = self.t_var + 1;
+        let sample_slots = self.samples.len() * self.dirs.len();
+        if slot == sample_slots {
+            // `t >= 0`
+            scratch.clear();
+            scratch.resize(n_total, 0.0);
+            if let Some(s) = scratch.get_mut(self.t_var) {
+                *s = 1.0;
+            }
+            return Some(0.0);
+        }
+        if slot == sample_slots + 1 {
+            // `-t >= -1` (i.e. `t <= 1`)
+            scratch.clear();
+            scratch.resize(n_total, 0.0);
+            if let Some(s) = scratch.get_mut(self.t_var) {
+                *s = -1.0;
+            }
+            return Some(-1.0);
+        }
+
+        let n_dirs = self.dirs.len();
+        let s_idx = slot / n_dirs;
+        let d_idx = slot % n_dirs;
+        let sample = self.samples.get(s_idx)?;
+        let &[w0, w1, w2] = self.dirs.get(d_idx)?;
+        self.built.fetch_add(1, Ordering::Relaxed);
+
+        let cst = sample.side * (w0 * sample.base[0] + w1 * sample.base[1] + w2 * sample.base[2]);
+        scratch.clear();
+        scratch.resize(n_total, 0.0);
+        let mut dmax = 0.0_f64;
+        for &(var, g) in &sample.grad {
+            let coeff = sample.side * (w0 * g[0] + w1 * g[1] + w2 * g[2]);
+            if let Some(slot_v) = scratch.get_mut(var) {
+                *slot_v = coeff;
+            }
+            dmax = dmax.max(coeff.abs());
+        }
+        if dmax <= 1.0e-11 * sample.scale || !dmax.is_finite() {
+            return None;
+        }
+        if sample.margin > 0.0
+            && let Some(slot_t) = scratch.get_mut(self.t_var)
+        {
+            *slot_t = -sample.margin;
+            dmax = dmax.max(sample.margin);
+        }
+        for v in scratch.iter_mut() {
+            *v /= dmax;
+        }
+        Some(-cst / dmax)
+    }
+
+    fn violated(&self, y: &[f64], tol: f64, taken: &[bool]) -> Result<Vec<(f64, usize)>, QpError> {
+        let n_total = self.t_var + 1;
+        if y.len() != n_total || taken.len() != self.slot_count() {
+            return Err(QpError::Dimensions);
+        }
+        let t_val = y.get(self.t_var).copied().ok_or(QpError::Defect)?;
+        let n_dirs = self.dirs.len();
+        let mut out = Vec::new();
+        let mut scratch = Vec::new();
+
+        for (s_idx, sample) in self.samples.iter().enumerate() {
+            let mut lmn = sample.base;
+            let mut mag = [lmn[0].abs(), lmn[1].abs(), lmn[2].abs()];
+            for &(var, g) in &sample.grad {
+                let yv = y.get(var).copied().ok_or(QpError::Defect)?;
+                let t0 = yv * g[0];
+                let t1 = yv * g[1];
+                let t2 = yv * g[2];
+                lmn[0] += t0;
+                lmn[1] += t1;
+                lmn[2] += t2;
+                mag[0] += t0.abs();
+                mag[1] += t1.abs();
+                mag[2] += t2.abs();
+            }
+            let eff_margin = t_val * sample.margin;
+            // Fast exact 2x2 minimum-eigenvalue skip: if `lambda_min(side * Q) > eff_margin + bound`,
+            // every direction at this sample is guaranteed strictly satisfied.
+            let sl = sample.side * lmn[0];
+            let sm = sample.side * lmn[1];
+            let sn = sample.side * lmn[2];
+            let tr = sl + sn;
+            let diff = sl - sn;
+            let rad = sqrt(diff * diff + 4.0 * sm * sm);
+            let lam_min = 0.5 * (tr - rad) - eff_margin;
+            let mag_sum = mag[0] + 2.0 * mag[1] + mag[2] + eff_margin.abs();
+            if lam_min.is_finite() && mag_sum.is_finite() && lam_min > 1.0e-8 * mag_sum {
+                continue;
+            }
+
+            let base_slot = s_idx * n_dirs;
+            for (d_idx, &[w0, w1, w2]) in self.dirs.iter().enumerate() {
+                let slot = base_slot + d_idx;
+                if taken.get(slot).copied().ok_or(QpError::Defect)? {
+                    continue;
+                }
+                let val = sample.side * (w0 * lmn[0] + w1 * lmn[1] + w2 * lmn[2]) - eff_margin;
+                let size =
+                    w0.abs() * mag[0] + w1.abs() * mag[1] + w2.abs() * mag[2] + eff_margin.abs();
+                if val.is_finite() && size.is_finite() && val > 1.0e-9 * size {
+                    continue;
+                }
+                let Some(b) = self.row(slot, &mut scratch) else {
+                    continue;
+                };
+                let mut slack = -b;
+                let mut r_size = b.abs();
+                for (&c, &yv) in scratch.iter().zip(y) {
+                    let t = c * yv;
+                    slack += t;
+                    r_size += t.abs();
+                }
+                let adj = slack + ((n_total + 1) as f64) * f64::EPSILON * r_size;
+                if adj < -tol || !adj.is_finite() {
+                    out.push((adj, slot));
+                }
+            }
+        }
+
+        // Check `t >= 0` and `t <= 1` bound slots.
+        let sample_slots = self.samples.len() * n_dirs;
+        for (offset, slack_raw) in [(0usize, t_val), (1usize, 1.0 - t_val)] {
+            let slot = sample_slots + offset;
+            if !taken.get(slot).copied().ok_or(QpError::Defect)?
+                && (slack_raw < -tol || !slack_raw.is_finite())
+            {
+                out.push((slack_raw, slot));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Evaluates all `deg + 1` univariate Bernstein polynomials `B^deg_i(t)` at `t \in [0, 1]`.
+fn bernstein_vals(deg: usize, t: f64) -> Vec<f64> {
+    let s = 1.0 - t;
+    let mut b = vec![0.0_f64; deg + 1];
+    if let Some(first) = b.first_mut() {
+        *first = 1.0;
+    }
+    for r in 1..=deg {
+        let mut prev = 0.0_f64;
+        for slot in b.iter_mut().take(r + 1) {
+            let cur = *slot;
+            *slot = s * cur + t * prev;
+            prev = cur;
+        }
+    }
+    b
+}
+
+/// Evaluates `(B^deg_i(t), (B^deg_i)'(t), (B^deg_i)''(t))` for `i = 0..=deg` (`deg >= 2`).
+fn bernstein_jet2(deg: usize, t: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let b0 = bernstein_vals(deg, t);
+    let bm1 = bernstein_vals(deg - 1, t);
+    let bm2 = bernstein_vals(deg - 2, t);
+    let d1_f = deg as f64;
+    let d2_f = (deg * (deg - 1)) as f64;
+    let mut db = vec![0.0_f64; deg + 1];
+    let mut d2b = vec![0.0_f64; deg + 1];
+    for i in 0..=deg {
+        let prev1 = if i > 0 {
+            bm1.get(i - 1).copied().unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let curr1 = bm1.get(i).copied().unwrap_or(0.0);
+        if let Some(slot) = db.get_mut(i) {
+            *slot = d1_f * (prev1 - curr1);
+        }
+        let prev2 = if i >= 2 {
+            bm2.get(i - 2).copied().unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let mid2 = if i >= 1 {
+            bm2.get(i - 1).copied().unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let curr2 = bm2.get(i).copied().unwrap_or(0.0);
+        if let Some(slot) = d2b.get_mut(i) {
+            *slot = d2_f * (prev2 - 2.0 * mid2 + curr2);
+        }
+    }
+    (b0, db, d2b)
+}
+
+/// Exact `4 x 4` determinant of row vectors `[a, b, c, d]`.
+fn det4(a: Hom4, b: Hom4, c: Hom4, d: Hom4) -> f64 {
+    let ab01 = a[0] * b[1] - a[1] * b[0];
+    let ab02 = a[0] * b[2] - a[2] * b[0];
+    let ab03 = a[0] * b[3] - a[3] * b[0];
+    let ab12 = a[1] * b[2] - a[2] * b[1];
+    let ab13 = a[1] * b[3] - a[3] * b[1];
+    let ab23 = a[2] * b[3] - a[3] * b[2];
+    let cd01 = c[0] * d[1] - c[1] * d[0];
+    let cd02 = c[0] * d[2] - c[2] * d[0];
+    let cd03 = c[0] * d[3] - c[3] * d[0];
+    let cd12 = c[1] * d[2] - c[2] * d[1];
+    let cd13 = c[1] * d[3] - c[3] * d[1];
+    let cd23 = c[2] * d[3] - c[3] * d[2];
+    ab01 * cd23 - ab02 * cd13 + ab03 * cd12 + ab12 * cd03 - ab13 * cd02 + ab23 * cd01
+}
+
+/// Builds a single [`ConvexSample`] at arbitrary `(u, v) in [0, 1]^2` for sector net `hnet`.
+#[allow(clippy::too_many_arguments)]
+fn build_convex_sample_from_jets(
+    deg: usize,
+    e_vec: Vec3,
+    is_plane_u: bool,
+    is_plane_v: bool,
+    hnet: &HomNet,
+    zn: &[LinScalar],
+    u: f64,
+    v: f64,
+    bu: &[f64],
+    dbu: &[f64],
+    d2bu: &[f64],
+    bv: &[f64],
+    dbv: &[f64],
+    d2bv: &[f64],
+    expected_sign: Option<f64>,
+    accum: &mut [[f64; 3]],
+    touched: &mut Vec<usize>,
+) -> Option<(ConvexSample, f64)> {
+    let m = deg + 1;
+    let e_hom: Hom4 = [e_vec.x, e_vec.y, e_vec.z, 0.0];
+    let mut h0 = [0.0_f64; 4];
+    let mut h0u = [0.0_f64; 4];
+    let mut h0v = [0.0_f64; 4];
+    let mut h0uu = [0.0_f64; 4];
+    let mut h0uv = [0.0_f64; 4];
+    let mut h0vv = [0.0_f64; 4];
+
+    for i in 0..m {
+        let bi = bu.get(i).copied().unwrap_or(0.0);
+        let dbi = dbu.get(i).copied().unwrap_or(0.0);
+        let d2bi = d2bu.get(i).copied().unwrap_or(0.0);
+        for j in 0..m {
+            let bj = bv.get(j).copied().unwrap_or(0.0);
+            let dbj = dbv.get(j).copied().unwrap_or(0.0);
+            let d2bj = d2bv.get(j).copied().unwrap_or(0.0);
+            let pt = hnet.pts.get(i * m + j).copied().unwrap_or([0.0; 4]);
+            let w00 = bi * bj;
+            let w10 = dbi * bj;
+            let w01 = bi * dbj;
+            let w20 = d2bi * bj;
+            let w11 = dbi * dbj;
+            let w02 = bi * d2bj;
+            let [p0, p1, p2, p3] = pt;
+            h0[0] += w00 * p0;
+            h0[1] += w00 * p1;
+            h0[2] += w00 * p2;
+            h0[3] += w00 * p3;
+            h0u[0] += w10 * p0;
+            h0u[1] += w10 * p1;
+            h0u[2] += w10 * p2;
+            h0u[3] += w10 * p3;
+            h0v[0] += w01 * p0;
+            h0v[1] += w01 * p1;
+            h0v[2] += w01 * p2;
+            h0v[3] += w01 * p3;
+            h0uu[0] += w20 * p0;
+            h0uu[1] += w20 * p1;
+            h0uu[2] += w20 * p2;
+            h0uu[3] += w20 * p3;
+            h0uv[0] += w11 * p0;
+            h0uv[1] += w11 * p1;
+            h0uv[2] += w11 * p2;
+            h0uv[3] += w11 * p3;
+            h0vv[0] += w02 * p0;
+            h0vv[1] += w02 * p1;
+            h0vv[2] += w02 * p2;
+            h0vv[3] += w02 * p3;
+        }
+    }
+
+    let o_val = det4(h0, h0u, h0v, e_hom);
+    if !(o_val.is_finite() && o_val.abs() > 1.0e-14) {
+        return None;
+    }
+    let sign = if o_val > 0.0 { 1.0 } else { -1.0 };
+    if let Some(exp) = expected_sign
+        && exp != sign
+    {
+        return None;
+    }
+
+    let base = [
+        det4(h0, h0u, h0v, h0uu),
+        det4(h0, h0u, h0v, h0uv),
+        det4(h0, h0u, h0v, h0vv),
+    ];
+    let c0 = [
+        det4(e_hom, h0u, h0v, h0uu),
+        det4(e_hom, h0u, h0v, h0uv),
+        det4(e_hom, h0u, h0v, h0vv),
+    ];
+    let c1 = [
+        det4(h0, e_hom, h0v, h0uu),
+        det4(h0, e_hom, h0v, h0uv),
+        det4(h0, e_hom, h0v, h0vv),
+    ];
+    let c2 = [
+        det4(h0, h0u, e_hom, h0uu),
+        det4(h0, h0u, e_hom, h0uv),
+        det4(h0, h0u, e_hom, h0vv),
+    ];
+
+    let mut scale = base[0].abs().max(base[1].abs()).max(base[2].abs());
+    touched.clear();
+    for i in 0..m {
+        let bi = bu.get(i).copied().unwrap_or(0.0);
+        let dbi = dbu.get(i).copied().unwrap_or(0.0);
+        let d2bi = d2bu.get(i).copied().unwrap_or(0.0);
+        for j in 0..m {
+            let idx = i * m + j;
+            let Some(z_lin) = zn.get(idx) else {
+                continue;
+            };
+            if z_lin.terms.is_empty() {
+                continue;
+            }
+            let w = hnet.pts.get(idx).map_or(1.0, |p| p[3]);
+            let bj = bv.get(j).copied().unwrap_or(0.0);
+            let dbj = dbv.get(j).copied().unwrap_or(0.0);
+            let d2bj = d2bv.get(j).copied().unwrap_or(0.0);
+            let zv = w * bi * bj;
+            let zu = w * dbi * bj;
+            let zvv_1 = w * bi * dbj;
+            let z_sec = [w * d2bi * bj, w * dbi * dbj, w * bi * d2bj];
+            let d_lmn = [
+                c0[0] * zv + c1[0] * zu + c2[0] * zvv_1 + o_val * z_sec[0],
+                c0[1] * zv + c1[1] * zu + c2[1] * zvv_1 + o_val * z_sec[1],
+                c0[2] * zv + c1[2] * zu + c2[2] * zvv_1 + o_val * z_sec[2],
+            ];
+            scale = scale
+                .max(d_lmn[0].abs())
+                .max(d_lmn[1].abs())
+                .max(d_lmn[2].abs());
+            for &(var, coeff) in &z_lin.terms {
+                if let Some(slot) = accum.get_mut(var) {
+                    if slot[0] == 0.0 && slot[1] == 0.0 && slot[2] == 0.0 {
+                        touched.push(var);
+                    }
+                    slot[0] += coeff * d_lmn[0];
+                    slot[1] += coeff * d_lmn[1];
+                    slot[2] += coeff * d_lmn[2];
+                }
+            }
+        }
+    }
+
+    let mut grad = Vec::with_capacity(touched.len());
+    for &var in touched.iter() {
+        if let Some(slot) = accum.get_mut(var) {
+            let g = *slot;
+            *slot = [0.0; 3];
+            grad.push((var, g));
+        }
+    }
+    let dist_u = if is_plane_u { 1.0 - u } else { 1.0 };
+    let dist_v = if is_plane_v { 1.0 - v } else { 1.0 };
+    let margin = 2.6e-3 * scale * dist_u * dist_v;
+    Some((
+        ConvexSample {
+            side: sign,
+            base,
+            grad,
+            margin,
+            scale: scale.max(1.0e-12),
+        },
+        sign,
+    ))
+}
+
+/// Evaluates jets at `(u, v)` and builds a single [`ConvexSample`] for SIP cutting-plane insertion.
+#[allow(clippy::too_many_arguments)]
+fn build_convex_sample(
+    deg: usize,
+    e_vec: Vec3,
+    is_plane_u: bool,
+    is_plane_v: bool,
+    hnet: &HomNet,
+    zn: &[LinScalar],
+    u: f64,
+    v: f64,
+    sector_sign: f64,
+    accum: &mut [[f64; 3]],
+    touched: &mut Vec<usize>,
+) -> Option<ConvexSample> {
+    let (bu, dbu, d2bu) = bernstein_jet2(deg, u);
+    let (bv, dbv, d2bv) = bernstein_jet2(deg, v);
+    build_convex_sample_from_jets(
+        deg,
+        e_vec,
+        is_plane_u,
+        is_plane_v,
+        hnet,
+        zn,
+        u,
+        v,
+        &bu,
+        &dbu,
+        &d2bu,
+        &bv,
+        &dbv,
+        &d2bv,
+        Some(sector_sign),
+        accum,
+        touched,
+    )
+    .map(|(s, _)| s)
+}
+
+/// Builds the exact affine [`PointConvexRows`] for all `N` sectors on `STAGE2_GRID`.
+/// Returns `Ok(None)` if any sector's orientation `o` changes sign across the sample grid.
+fn build_point_convex_rows(
+    deg: usize,
+    e_vec: Vec3,
+    outer_kind: &[OuterConstraint],
+    norm_hom: &[HomNet],
+    z_nets: &[Vec<LinScalar>],
+    t_var: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<PointConvexRows>, GeneralHoleError> {
+    let n = norm_hom.len();
+    let jets: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)> = STAGE2_GRID
+        .iter()
+        .map(|&t| bernstein_jet2(deg, t))
+        .collect();
+    let dirs = stage2_directions();
+
+    let mut samples = Vec::with_capacity(n * STAGE2_GRID.len() * STAGE2_GRID.len());
+    let mut sector_signs = Vec::with_capacity(n);
+    let mut accum: Vec<[f64; 3]> = vec![[0.0; 3]; t_var];
+    let mut touched: Vec<usize> = Vec::with_capacity(64);
+
+    for (k, (hnet, zn)) in norm_hom.iter().zip(z_nets).enumerate() {
+        stop.check()?;
+        budget.charge(1)?;
+        let is_plane_u = matches!(outer_kind.get(k), Some(OuterConstraint::Plane { .. }));
+        let is_plane_v = matches!(
+            outer_kind.get((k + 1) % n),
+            Some(OuterConstraint::Plane { .. })
+        );
+        let mut sector_sign: Option<f64> = None;
+
+        for (&u, (bu, dbu, d2bu)) in STAGE2_GRID.iter().zip(&jets) {
+            for (&v, (bv, dbv, d2bv)) in STAGE2_GRID.iter().zip(&jets) {
+                let Some((sample, sign)) = build_convex_sample_from_jets(
+                    deg,
+                    e_vec,
+                    is_plane_u,
+                    is_plane_v,
+                    hnet,
+                    zn,
+                    u,
+                    v,
+                    bu,
+                    dbu,
+                    d2bu,
+                    bv,
+                    dbv,
+                    d2bv,
+                    sector_sign,
+                    &mut accum,
+                    &mut touched,
+                ) else {
+                    return Ok(None);
+                };
+                sector_sign = Some(sign);
+                samples.push(sample);
+            }
+        }
+        sector_signs.push(sector_sign.unwrap_or(1.0));
+    }
+
+    Ok(Some(PointConvexRows {
+        t_var,
+        dirs,
+        samples,
+        sector_signs,
+        built: AtomicUsize::new(0),
+    }))
 }
 
 /// Assembles the `N` sector surfaces into a single manifold B-rep sheet.
 fn assemble_sheet(
     surfaces: Vec<NurbsSurface<3>>,
     doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<GeneralHoleSheet, GeneralHoleError> {
     let n = surfaces.len();
     let mut draft = Draft::new();
@@ -1231,6 +2556,8 @@ fn assemble_sheet(
     let mut corners = Vec::with_capacity(n);
     let mut middles = Vec::with_capacity(n);
     for s in &surfaces {
+        stop.check()?;
+        budget.charge(1)?;
         middles.push(add_vertex(Point3::from_array(
             s.point([1.0, 0.0], [Approach::Below, Approach::Above])?,
         ))?);
@@ -1244,6 +2571,8 @@ fn assemble_sheet(
     let mut half_b = Vec::with_capacity(n);
 
     for k in 0..n {
+        stop.check()?;
+        budget.charge(1)?;
         let s_k = surfaces
             .get(k)
             .ok_or(GeneralHoleError::TooFewSides { count: n })?;
@@ -1276,6 +2605,8 @@ fn assemble_sheet(
 
     let mut faces = Vec::with_capacity(n);
     for (k, s) in surfaces.iter().enumerate() {
+        stop.check()?;
+        budget.charge(1)?;
         let next = (k + 1) % n;
         let e_spoke_k = spokes
             .get(k)
@@ -1358,98 +2689,4 @@ fn line_use(
 
 fn make_err(e: impl Into<MakeError>) -> GeneralHoleError {
     GeneralHoleError::Sheet(Box::new(PatchError::Make(e.into())))
-}
-
-/// Solves a `2 \times 2` SPD linear system by Cramer's rule.
-fn solve_2x2(a: [[f64; 2]; 2], b: [f64; 2]) -> [f64; 2] {
-    let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
-    if det.abs() <= 1e-30 {
-        return [0.0; 2];
-    }
-    let inv = 1.0 / det;
-    [
-        (b[0] * a[1][1] - a[0][1] * b[1]) * inv,
-        (a[0][0] * b[1] - b[0] * a[1][0]) * inv,
-    ]
-}
-
-/// Solves a `3 \times 3` linear system via Gaussian elimination with partial pivoting.
-fn solve_3x3(a: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
-    solve_small::<3>(a, b)
-}
-
-/// Solves a `4 \times 4` linear system via Gaussian elimination with partial pivoting.
-fn solve_4x4(a: [[f64; 4]; 4], b: [f64; 4]) -> [f64; 4] {
-    solve_small::<4>(a, b)
-}
-
-/// Gaussian elimination with partial pivoting for small `K \times K` dense systems (`K \le 4`),
-/// using `.get()` / `.get_mut()` to satisfy `clippy::indexing_slicing`.
-fn solve_small<const K: usize>(mut a: [[f64; K]; K], mut b: [f64; K]) -> [f64; K] {
-    for col in 0..K {
-        let mut pivot_row = col;
-        let mut pivot_val = a
-            .get(col)
-            .and_then(|r| r.get(col))
-            .copied()
-            .unwrap_or(0.0)
-            .abs();
-        for row in (col + 1)..K {
-            let v = a
-                .get(row)
-                .and_then(|r| r.get(col))
-                .copied()
-                .unwrap_or(0.0)
-                .abs();
-            if v > pivot_val {
-                pivot_val = v;
-                pivot_row = row;
-            }
-        }
-        if pivot_val <= 1e-30 {
-            continue;
-        }
-        if pivot_row != col {
-            a.swap(col, pivot_row);
-            b.swap(col, pivot_row);
-        }
-        let Some(pivot_r) = a.get(col).copied() else {
-            continue;
-        };
-        let diag = pivot_r.get(col).copied().unwrap_or(0.0);
-        let b_col = b.get(col).copied().unwrap_or(0.0);
-        for row in (col + 1)..K {
-            let Some(cur_row) = a.get_mut(row) else {
-                continue;
-            };
-            let factor = cur_row.get(col).copied().unwrap_or(0.0) / diag;
-            if let Some(cell) = cur_row.get_mut(col) {
-                *cell = 0.0;
-            }
-            for c in (col + 1)..K {
-                if let (Some(dst), Some(&src)) = (cur_row.get_mut(c), pivot_r.get(c)) {
-                    *dst -= factor * src;
-                }
-            }
-            if let Some(b_row) = b.get_mut(row) {
-                *b_row -= factor * b_col;
-            }
-        }
-    }
-    let mut x = [0.0; K];
-    for row in (0..K).rev() {
-        let mut sum = b.get(row).copied().unwrap_or(0.0);
-        if let Some(a_row) = a.get(row) {
-            for c in (row + 1)..K {
-                let a_rc = a_row.get(c).copied().unwrap_or(0.0);
-                let x_c = x.get(c).copied().unwrap_or(0.0);
-                sum -= a_rc * x_c;
-            }
-            let diag = a_row.get(row).copied().unwrap_or(0.0);
-            if let Some(slot) = x.get_mut(row) {
-                *slot = if diag.abs() > 1e-30 { sum / diag } else { 0.0 };
-            }
-        }
-    }
-    x
 }

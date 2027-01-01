@@ -21,13 +21,14 @@
 use core::fmt;
 
 use scx_base::error::ErrorKind;
-use scx_brep::{Brep, FaceSide};
+use scx_brep::{Brep, Entity, FaceId, FaceSide, Located, Locus, VertexId};
 use scx_curve::Curve;
 use scx_make::PatchError;
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector3d::{UnitVec3, Vec3};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs_surface::NurbsSurfaceError;
 use scx_surface::{Cylinder, Plane, Surface};
 
@@ -67,6 +68,8 @@ pub struct HoleSide {
     pub outward_flip: bool,
     /// Requested smoothness order across this side.
     pub order: SideOrder,
+    /// Optional body face associated with [`Self::neighbour`], used for error locations.
+    pub face: Option<FaceId>,
 }
 
 /// Self-contained geometric input for the general hole fill.
@@ -77,19 +80,48 @@ pub struct GeneralHoleInput {
     /// Unit axis along which the unfolded surface orientation `\mathbf{a} \cdot (P_x \times P_y)`
     /// must remain strictly positive over the regular `N`-gon domain `\Omega_N`.
     pub axis: UnitVec3,
+    /// Corner continuity and bulge tolerance (typically `Document::resolution().approx()`).
+    pub tolerance: Length,
+    /// Optional same-sign convexity target (`None` on mixed-sign or flat holes).
+    ///
+    /// Points into the material at an all-convex corner and out of it at an all-concave corner
+    /// (matching [`crate::planar_fill::certify`]): the built sheet must bend away from this axis
+    /// with no hollow deeper than [`Self::tolerance`].
+    pub bulge_away_from: Option<UnitVec3>,
+    /// Optional corner vertex (from [`SetbackHole::vertex`]) carried for refusal locations.
+    pub vertex: Option<VertexId>,
+    /// Round radii meeting at the corner (from [`SetbackHole::sections`]) carried for refusals.
+    pub radii: Vec<Length>,
 }
 
-/// Result of the interval-arithmetic no-fold certificate ([`certify::certify_no_fold`]).
+/// Result of an interval-arithmetic no-fold certificate
+/// ([`certify::certify_no_fold`] or [`certify::certify_sheet_no_fold`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NoFoldCert {
-    /// `true` if `\mathbf{a} \cdot (P_x \times P_y) > 0` was certified over the entire domain;
+    /// `true` if `\mathbf{a} \cdot (S_u \times S_v) > 0` was certified over the entire domain;
     /// `false` if a fold or degeneracy was found (or the box shrank below the subdivision floor).
     pub proved: bool,
     /// Total number of box evaluations / subdivisions performed.
     pub steps: u64,
-    /// Minimum certified lower bound on `\mathbf{a} \cdot (P_x \times P_y)` across all proved
+    /// Minimum certified lower bound on `\mathbf{a} \cdot (S_u \times S_v)` across all proved
     /// leaf boxes (or the refuting/failing value when `proved == false`).
     pub min_dot_lo: f64,
+}
+
+/// Result of a proved same-sign bulge / convexity certificate on the built rational NURBS nets
+/// ([`certify::certify_sheet_bulge`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BulgeCert {
+    /// `true` if every sector was certified to bend one way (or stay within the body's
+    /// resolution of its own convex hull); `false` if a hollow exceeding tolerance was found.
+    pub proved: bool,
+    /// Total number of Bernstein / supporting-plane checks performed.
+    pub steps: u64,
+    /// Certified upper bound on hollow depth below the convex hull (`0.0` when exact Bernstein
+    /// local convexity holds everywhere), or the refuting hollow depth when `proved == false`.
+    pub max_hollow_depth: f64,
+    /// Model-space location of the worst hollow when `proved == false`.
+    pub worst_at: Point3,
 }
 
 /// Why a general hole input, certificate, or sheet could not be built.
@@ -106,12 +138,16 @@ pub enum GeneralHoleError {
         /// Number of sides given.
         count: usize,
     },
-    /// Adjacent sides do not meet continuously at their shared corner.
+    /// Adjacent sides do not meet continuously within the hole's tolerance at their shared corner.
     DiscontinuousCorner {
         /// Index of the side whose end fails to meet the next side's start.
         side: usize,
         /// Euclidean gap between the two endpoints, in mm.
         gap: f64,
+        /// Continuity tolerance that was exceeded, in mm.
+        tolerance: f64,
+        /// Midpoint of the gap in model space.
+        at: Point3,
     },
     /// A side has a zero-length parameter interval or degenerate tangent.
     DegenerateBoundary {
@@ -120,10 +156,20 @@ pub enum GeneralHoleError {
     },
     /// No consistent viewing axis could be determined from the hole boundary and neighbours.
     NoCommonAxis,
-    /// A side's section, spring, or neighbour surface form is not yet supported.
+    /// A side's section or spring form is not yet supported.
     UnsupportedSide {
         /// Index of the unsupported side.
         side: usize,
+    },
+    /// A side asked for `G1` or `G2` continuity against a neighbour surface whose tangent
+    /// constraint is not yet held by the sheet builder.
+    UnsupportedSideSurface {
+        /// Index of the side whose neighbour surface is not yet held.
+        side: usize,
+        /// Body face of the neighbour, when built from a `Brep`.
+        face: Option<FaceId>,
+        /// Midpoint of the side in model space.
+        at: Point3,
     },
     /// The no-fold certificate did not prove the surface fold-free.
     NotProved {
@@ -131,6 +177,20 @@ pub enum GeneralHoleError {
         steps: u64,
         /// Minimum certified lower bound (or refuting midpoint value).
         min_dot_lo: f64,
+    },
+    /// A same-sign corner's built sheet is hollow (dips below its own convex hull by at least
+    /// the body's resolution).
+    HollowCorner {
+        /// Corner vertex when built from a [`SetbackHole`].
+        vertex: Option<VertexId>,
+        /// Round radii meeting at the corner, in loop order.
+        radii: Vec<Length>,
+        /// Certified or measured hollow depth, in mm.
+        depth: f64,
+        /// Body resolution tolerance that was exceeded, in mm.
+        tolerance: f64,
+        /// Location on the sheet where the hollow was found.
+        at: Point3,
     },
     /// Failed to construct one of the sector NURBS surfaces.
     Surface(Box<NurbsSurfaceError>),
@@ -151,8 +211,11 @@ impl GeneralHoleError {
             | Self::DiscontinuousCorner { .. }
             | Self::DegenerateBoundary { .. }
             | Self::NoCommonAxis
-            | Self::NotProved { .. } => ErrorKind::Refused,
-            Self::G2NeedsFourSides { .. } | Self::UnsupportedSide { .. } => ErrorKind::Unsupported,
+            | Self::NotProved { .. }
+            | Self::HollowCorner { .. } => ErrorKind::Refused,
+            Self::G2NeedsFourSides { .. }
+            | Self::UnsupportedSide { .. }
+            | Self::UnsupportedSideSurface { .. } => ErrorKind::Unsupported,
             Self::Surface(_) | Self::Sheet(_) => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -169,7 +232,9 @@ impl GeneralHoleError {
             Self::DegenerateBoundary { .. } => "general_hole_degenerate_boundary",
             Self::NoCommonAxis => "general_hole_no_common_axis",
             Self::UnsupportedSide { .. } => "general_hole_unsupported_side",
+            Self::UnsupportedSideSurface { .. } => "general_hole_unsupported_side_surface",
             Self::NotProved { .. } => "general_hole_not_proved",
+            Self::HollowCorner { .. } => "general_hole_hollow_corner",
             Self::Surface(_) => "general_hole_surface",
             Self::Sheet(_) => "general_hole_sheet",
             Self::Exhausted(_) => "general_hole_exhausted",
@@ -190,10 +255,15 @@ impl fmt::Display for GeneralHoleError {
                     "general hole: G2 continuity requires at least 4 sides, got {count}"
                 )
             }
-            Self::DiscontinuousCorner { side, gap } => {
+            Self::DiscontinuousCorner {
+                side,
+                gap,
+                tolerance,
+                ..
+            } => {
                 write!(
                     f,
-                    "general hole: corner after side {side} has gap {gap:.3e} mm"
+                    "general hole: corner after side {side} has gap {gap:.3e} mm (tolerance {tolerance:.3e} mm)"
                 )
             }
             Self::DegenerateBoundary { side } => {
@@ -205,10 +275,38 @@ impl fmt::Display for GeneralHoleError {
             Self::UnsupportedSide { side } => {
                 write!(f, "general hole: side {side} uses an unsupported form")
             }
+            Self::UnsupportedSideSurface { side, .. } => {
+                write!(
+                    f,
+                    "general hole: side {side} asks for G1/G2 on an unsupported neighbour surface"
+                )
+            }
             Self::NotProved { steps, min_dot_lo } => {
                 write!(
                     f,
                     "general hole: no-fold proof failed after {steps} steps (min_dot_lo = {min_dot_lo:.3e})"
+                )
+            }
+            Self::HollowCorner {
+                radii,
+                depth,
+                tolerance,
+                ..
+            } => {
+                write!(f, "general hole: same-sign corner")?;
+                if !radii.is_empty() {
+                    write!(f, " (radii ")?;
+                    for (i, r) in radii.iter().enumerate() {
+                        if i > 0 {
+                            write!(f, ", ")?;
+                        }
+                        write!(f, "{}", r.mm())?;
+                    }
+                    write!(f, " mm)")?;
+                }
+                write!(
+                    f,
+                    " is hollow by {depth:.3e} mm (tolerance {tolerance:.3e} mm)"
                 )
             }
             Self::Surface(e) => write!(f, "general hole: sector surface: {e}"),
@@ -221,9 +319,18 @@ impl fmt::Display for GeneralHoleError {
 
 impl std::error::Error for GeneralHoleError {}
 
-impl scx_brep::Located for GeneralHoleError {
-    fn loci(&self) -> Vec<scx_brep::Locus> {
+impl Located for GeneralHoleError {
+    fn loci(&self) -> Vec<Locus> {
         match self {
+            Self::DiscontinuousCorner { at, .. } => vec![Locus::Point(*at)],
+            Self::UnsupportedSideSurface { face, at, .. } => match face {
+                Some(id) => vec![Locus::Entity(Entity::Face(*id)), Locus::Point(*at)],
+                None => vec![Locus::Point(*at)],
+            },
+            Self::HollowCorner { vertex, at, .. } => match vertex {
+                Some(id) => vec![Locus::Entity(Entity::Vertex(*id)), Locus::Point(*at)],
+                None => vec![Locus::Point(*at)],
+            },
             Self::Sheet(e) => e.loci(),
             _ => Vec::new(),
         }
@@ -276,6 +383,10 @@ impl GeneralHoleInput {
         let mut sides = Vec::with_capacity(n);
         let mut outward_sum = Vec3::ZERO;
         let mut corners = Vec::with_capacity(n);
+        let mut radii = Vec::with_capacity(m);
+        let mut has_convex = false;
+        let mut has_concave = false;
+        let mut has_chord = false;
 
         for k in 0..m {
             let section = hole
@@ -310,6 +421,12 @@ impl GeneralHoleInput {
                     let face_out = spring_outward(body, section.faces[0], prev_spring.normals[1])
                         .ok_or(GeneralHoleError::UnsupportedSide { side: side_idx })?;
                     let flip = x.as_vec().dot(face_out) < 0.0;
+                    radii.push(radius);
+                    if flip {
+                        has_concave = true;
+                    } else {
+                        has_convex = true;
+                    }
                     // Outward normal at arc midpoint contributes to viewing axis.
                     let mid_pt = section.curve.point(section.over.mid());
                     let mid_rad = mid_pt - centre;
@@ -333,6 +450,7 @@ impl GeneralHoleInput {
                     let frame = Frame::new(section.ends[0], z.as_vec(), x.as_vec())
                         .ok_or(GeneralHoleError::DegenerateBoundary { side: side_idx })?;
                     let plane = Plane::new(frame);
+                    has_chord = true;
                     outward_sum += z.as_vec();
                     (Surface::Plane(plane), false, SideOrder::G0)
                 }
@@ -345,6 +463,7 @@ impl GeneralHoleInput {
                 neighbour: sec_surface,
                 outward_flip: sec_flip,
                 order: sec_order,
+                face: None,
             });
             corners.push(section.ends[1]);
 
@@ -374,6 +493,7 @@ impl GeneralHoleInput {
                 neighbour: face_surface,
                 outward_flip: sp_flip,
                 order: SideOrder::G1,
+                face: Some(face_id),
             });
             corners.push(spring.ends[1]);
         }
@@ -411,6 +531,24 @@ impl GeneralHoleInput {
             .normalized()
             .ok_or(GeneralHoleError::NoCommonAxis)?;
 
-        Ok(Self { sides, axis })
+        // Same-sign curved corners must bend away from `bulge_away_from` (into material at an
+        // all-convex corner, out of material at an all-concave corner); mixed-sign corners and
+        // chamfers leave `bulge_away_from = None` (only no-fold applies).
+        let bulge_away_from = if has_convex && !has_concave && !has_chord {
+            (-outward_axis.as_vec()).normalized()
+        } else if has_concave && !has_convex && !has_chord {
+            Some(outward_axis)
+        } else {
+            None
+        };
+
+        Ok(Self {
+            sides,
+            axis,
+            tolerance: body.resolution().approx(),
+            bulge_away_from,
+            vertex: Some(hole.vertex),
+            radii,
+        })
     }
 }

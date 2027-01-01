@@ -419,7 +419,6 @@ impl HoleEvaluator {
         // Evaluate endpoint jets of all N curves.
         let mut start_jets = Vec::with_capacity(n);
         let mut end_jets = Vec::with_capacity(n);
-        let mut max_chord = 0.0_f64;
 
         for (i, side) in input.sides.iter().enumerate() {
             let t0 = side.over.min();
@@ -434,13 +433,12 @@ impl HoleEvaluator {
             if c0.1.length() <= 1e-12 || c1.1.length() <= 1e-12 {
                 return Err(GeneralHoleError::DegenerateBoundary { side: i });
             }
-            max_chord = max_chord.max((c1.0 - c0.0).length());
             start_jets.push(c0);
             end_jets.push(c1);
         }
 
-        // Check corner continuity C_k(1) == C_{k+1}(0).
-        let corner_tol = 1e-3 * max_chord.max(1.0);
+        // Check corner continuity C_k(1) == C_{k+1}(0) against the hole's own tolerance.
+        let corner_tol = input.tolerance.mm();
         for k in 0..n {
             let p_end = end_jets
                 .get(k)
@@ -451,8 +449,13 @@ impl HoleEvaluator {
                 .ok_or(GeneralHoleError::TooFewSides { count: n })?
                 .0;
             let gap = (p_end - p_next).length();
-            if !gap.is_finite() || gap > corner_tol {
-                return Err(GeneralHoleError::DiscontinuousCorner { side: k, gap });
+            if !gap.is_finite() || !corner_tol.is_finite() || gap > corner_tol {
+                return Err(GeneralHoleError::DiscontinuousCorner {
+                    side: k,
+                    gap,
+                    tolerance: corner_tol,
+                    at: p_end.midpoint(p_next),
+                });
             }
         }
 
@@ -590,25 +593,32 @@ impl HoleEvaluator {
             let dm = d.get((i + n - 1) % n).copied().unwrap_or(0.0);
             let dp = d.get((i + 1) % n).copied().unwrap_or(0.0);
             let sum = dm + dp;
-            let inv_sum = 1.0 / sum;
-            let inv_sq = inv_sum * inv_sum;
-            let nm = self
-                .domain
-                .inward_normals
-                .get((i + n - 1) % n)
-                .copied()
-                .unwrap_or([0.0; 2]);
-            let np = self
-                .domain
-                .inward_normals
-                .get((i + 1) % n)
-                .copied()
-                .unwrap_or([0.0; 2]);
-            s.push(dm * inv_sum);
-            s_grad.push([
-                (dp * nm[0] - dm * np[0]) * inv_sq,
-                (dp * nm[1] - dm * np[1]) * inv_sq,
-            ]);
+            if sum > 0.0 {
+                let inv_sum = 1.0 / sum;
+                let inv_sq = inv_sum * inv_sum;
+                let nm = self
+                    .domain
+                    .inward_normals
+                    .get((i + n - 1) % n)
+                    .copied()
+                    .unwrap_or([0.0; 2]);
+                let np = self
+                    .domain
+                    .inward_normals
+                    .get((i + 1) % n)
+                    .copied()
+                    .unwrap_or([0.0; 2]);
+                s.push(dm * inv_sum);
+                s_grad.push([
+                    (dp * nm[0] - dm * np[0]) * inv_sq,
+                    (dp * nm[1] - dm * np[1]) * inv_sq,
+                ]);
+            } else {
+                // At a triangle vertex V_k (N = 3), the opposite side's neighbours both vanish;
+                // the weights mu_{k+1}, mu_{k+2} and their gradients vanish identically there.
+                s.push(0.5);
+                s_grad.push([0.0, 0.0]);
+            }
         }
 
         // Corner interpolants I_k and gradients (I_{k,x}, I_{k,y}).
