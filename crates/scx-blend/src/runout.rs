@@ -5525,7 +5525,7 @@ mod tests {
         for n in [3, 4, 5, 400] {
             let mut corners: Vec<Point3> = (0..n)
                 .map(|i| {
-                    let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
+                    let a = TAU * f64::from(i) / f64::from(n);
                     Point3::new(10.0 * fmath::cos(a), 10.0 * fmath::sin(a), 0.0)
                 })
                 .collect();
