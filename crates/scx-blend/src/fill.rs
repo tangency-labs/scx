@@ -92,7 +92,9 @@ use crate::corner::{BlendOptions, Order2Fill, ask_of, room_and_cut, smooth_plana
 use crate::general_hole::certify::{certify_sheet_bulge, certify_sheet_no_fold};
 use crate::general_hole::eval::HoleEvaluator;
 use crate::general_hole::sheet::build_sheet;
-use crate::general_hole::{BulgeCert, GeneralHoleError, GeneralHoleInput, NoFoldCert, SideOrder};
+use crate::general_hole::{
+    BulgeCert, BulgeOutcome, GeneralHoleError, GeneralHoleInput, NoFoldCert, SideOrder,
+};
 use crate::planar_fill::curved::{CurvedInput, FillFace, curved_fill};
 use crate::planar_fill::graph::{common_point, graph_fill};
 use crate::planar_fill::mvs::mvs_fill_g2;
@@ -1037,7 +1039,7 @@ pub fn general_hole_fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SetbackFill, FillError> {
-    let input = GeneralHoleInput::from_setback_hole(body, &hole)?;
+    let input = GeneralHoleInput::from_setback_hole(body, &hole, budget, stop)?;
     let all_g1 = input.sides.iter().all(|s| s.order != SideOrder::G0);
     let eval = HoleEvaluator::new(&input)?;
     let doc = Document::with_resolution(body.resolution());
@@ -1051,24 +1053,31 @@ pub fn general_hole_fill(
         .into());
     }
     let bulge = if let Some(bulge_axis) = input.bulge_away_from {
-        let bcert = certify_sheet_bulge(
-            &built.surfaces,
-            bulge_axis,
-            input.tolerance.mm(),
-            budget,
-            stop,
-        )?;
-        if !bcert.proved {
-            return Err(GeneralHoleError::HollowCorner {
-                vertex: input.vertex,
-                radii: input.radii,
-                depth: bcert.max_hollow_depth,
-                tolerance: input.tolerance.mm(),
-                at: bcert.worst_at,
+        let hollow_limit = input.hollow_limit.mm();
+        let bcert = certify_sheet_bulge(&built.surfaces, bulge_axis, hollow_limit, budget, stop)?;
+        match bcert.outcome {
+            BulgeOutcome::Proved => Some(bcert),
+            BulgeOutcome::Hollow => {
+                return Err(GeneralHoleError::HollowCorner {
+                    vertex: input.vertex,
+                    radii: input.radii,
+                    depth: bcert.max_hollow_depth,
+                    tolerance: hollow_limit,
+                    at: bcert.worst_at,
+                }
+                .into());
             }
-            .into());
+            BulgeOutcome::Undecided => {
+                return Err(GeneralHoleError::BulgeUndecided {
+                    vertex: input.vertex,
+                    radii: input.radii,
+                    steps: bcert.steps,
+                    limit: hollow_limit,
+                    at: bcert.worst_at,
+                }
+                .into());
+            }
         }
-        Some(bcert)
     } else {
         None
     };

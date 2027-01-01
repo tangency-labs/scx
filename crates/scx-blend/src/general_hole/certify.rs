@@ -27,7 +27,7 @@
 //! exact homogeneous control nets via outward-rounded de Casteljau subdivision and Bernstein
 //! convex-hull bounds.
 
-use scx_algo::bernstein::{Bernstein2, Bounded, Nonneg};
+use scx_algo::bernstein::{Bernstein2, Bounded, Half, Nonneg};
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -38,7 +38,7 @@ use crate::planar_fill::HomNet;
 use crate::planar_fill::certify::fundamentals;
 
 use super::eval::{HoleEvaluator, enclose_ratio_v_over_uv, pow_ivl, vec3_ivl};
-use super::{BulgeCert, GeneralHoleError, GeneralHoleInput, NoFoldCert};
+use super::{BulgeCert, BulgeOutcome, GeneralHoleError, GeneralHoleInput, NoFoldCert};
 
 /// Minimum subdivision box width before declaring the no-fold proof inconclusive.
 const MIN_BOX_WIDTH: f64 = 1.0e-10;
@@ -1216,39 +1216,182 @@ fn split_bezier_u(net: &BezierIvlNet) -> (BezierIvlNet, BezierIvlNet) {
     )
 }
 
-/// Bernstein halving depth for exact local convexity checks.
+/// Bernstein halving depth for local curvature nonnegativity checks.
 pub(super) const BULGE_BERNSTEIN_DEPTH: usize = 8;
+/// Relative floating-point slack (`1e-12` of the largest coefficient) accepted in Pass 1's
+/// homogeneous curvature nonnegativity checks (alongside [`Bounded`]'s carried arithmetic error).
+pub(super) const CURVATURE_REL_SLACK: f64 = 1.0e-12;
 /// Minimum `(u, v)` box width for the supporting-plane fallback bound.
 const MIN_BULGE_BOX: f64 = 1.0e-3;
 /// Maximum de Casteljau subdivision depth for the global hull upper bound in Pass 2.
-const MAX_HULL_DEPTH: u8 = 8;
+const MAX_HULL_DEPTH: u8 = 18;
+/// Maximum de Casteljau sub-patch visits per [`prove_global_support_bound`] call.
+const MAX_HULL_POPS: usize = 256;
+/// Maximum outer sub-patch visits in Pass 2 before returning [`BulgeOutcome::Undecided`].
+const MAX_PASS2_BOXES: usize = 4096;
+
+/// Metered, stoppable version of [`Bounded::nonneg`]: certifies whether `b >= -eps` (accounting
+/// for carried arithmetic rounding `b.err` at every [`Bounded::quarter`] split) over `[0, 1]^2`
+/// up to subdivision depth `depth`, charging `budget` and polling `stop` on every visited piece.
+pub(super) fn bounded_nonneg_metered(
+    b: &Bounded,
+    eps: f64,
+    depth: usize,
+    steps: &mut u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Nonneg, GeneralHoleError> {
+    if !b.is_finite() || !eps.is_finite() {
+        return Ok(Nonneg::Undecided);
+    }
+    let mut stack: Vec<(usize, Bounded)> = Vec::with_capacity(64);
+    stack.push((depth, b.clone()));
+    let mut any_undecided = false;
+
+    while let Some((d, cur)) = stack.pop() {
+        stop.check()?;
+        budget.charge(1)?;
+        *steps += 1;
+
+        let tol = eps.max(cur.err);
+        let coeffs = cur.f.coefficients();
+        let (du, dv) = cur.f.degrees();
+        let cols = dv + 1;
+        let corner_idxs = [0, dv, du * cols, du * cols + dv];
+        for ci in corner_idxs {
+            if let Some(&cv) = coeffs.get(ci)
+                && (cv < -tol || !cv.is_finite())
+            {
+                return Ok(Nonneg::Refuted);
+            }
+        }
+
+        let mut min_c = f64::INFINITY;
+        for &c in coeffs {
+            if !c.is_finite() {
+                return Ok(Nonneg::Undecided);
+            }
+            if c < min_c {
+                min_c = c;
+            }
+        }
+        if min_c >= -tol {
+            continue;
+        }
+        if d == 0 {
+            any_undecided = true;
+            continue;
+        }
+        stack.push((d - 1, cur.quarter(Half::Upper, Half::Upper)));
+        stack.push((d - 1, cur.quarter(Half::Upper, Half::Lower)));
+        stack.push((d - 1, cur.quarter(Half::Lower, Half::Upper)));
+        stack.push((d - 1, cur.quarter(Half::Lower, Half::Lower)));
+    }
+
+    Ok(if any_undecided {
+        Nonneg::Undecided
+    } else {
+        Nonneg::Proved
+    })
+}
+
+/// Certifies via metered Bernstein subdivision that the 2x2 symmetric second fundamental form
+/// `[[l_s, m], [m, n_s]]` (with `disc = l_s * n_s - m^2`) is positive semidefinite over
+/// `[0, 1]^2` down to [`CURVATURE_REL_SLACK`].
+///
+/// Checks `disc >= -eps_d` first, then `l_s >= -eps_l` and `n_s >= -eps_n`. When `disc` is proved
+/// and one diagonal form is `Undecided` (not `Refuted`) — e.g. touching zero tangentially at a
+/// developable corner while the orthogonal curvature stays strictly positive — falls back to
+/// Sylvester's trace-and-determinant criterion: proving `trace = l_s + n_s >= floor > 0`
+/// continuously over `[0, 1]^2` certifies both eigenvalues are nonnegative down to
+/// `-(eps_d + disc.err) / (0.5 * floor)`.
+pub(super) fn prove_second_form_psd_metered(
+    l_s: &Bounded,
+    n_s: &Bounded,
+    disc: &Bounded,
+    steps: &mut u64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GeneralHoleError> {
+    let disc_eps = CURVATURE_REL_SLACK * disc.f.max_abs_coefficient();
+    if bounded_nonneg_metered(disc, disc_eps, BULGE_BERNSTEIN_DEPTH, steps, budget, stop)?
+        != Nonneg::Proved
+    {
+        return Ok(false);
+    }
+    let l_eps = CURVATURE_REL_SLACK * l_s.f.max_abs_coefficient();
+    let n_eps = CURVATURE_REL_SLACK * n_s.f.max_abs_coefficient();
+    let l_res = bounded_nonneg_metered(l_s, l_eps, BULGE_BERNSTEIN_DEPTH, steps, budget, stop)?;
+    if l_res == Nonneg::Refuted {
+        return Ok(false);
+    }
+    let n_res = bounded_nonneg_metered(n_s, n_eps, BULGE_BERNSTEIN_DEPTH, steps, budget, stop)?;
+    if n_res == Nonneg::Refuted {
+        return Ok(false);
+    }
+    if l_res == Nonneg::Proved && n_res == Nonneg::Proved {
+        return Ok(true);
+    }
+    // Sylvester fallback: `disc >= -disc_tol` is proved and neither diagonal is refuted.
+    // Proving `trace = l_s + n_s >= floor > 0` continuously on `[0, 1]^2` certifies PSD everywhere.
+    let Ok(trace) = l_s.add_scaled(n_s, 1.0) else {
+        return Ok(false);
+    };
+    let trace_scale = trace.f.max_abs_coefficient();
+    if !(trace_scale.is_finite() && trace_scale > 0.0) {
+        return Ok(false);
+    }
+    let disc_tol = disc_eps + disc.err;
+    let floor = (1.0e-5 * trace_scale).max(2.0e6 * (disc_tol / trace_scale));
+    let (p, q) = trace.f.degrees();
+    let shifted_coeffs: Vec<f64> = trace.f.coefficients().iter().map(|&c| c - floor).collect();
+    let Ok(shifted_f) = Bernstein2::new(p, q, shifted_coeffs) else {
+        return Ok(false);
+    };
+    let shifted_err = trace.err + f64::EPSILON * (trace_scale + floor);
+    if !(floor > 1.0e3 * shifted_err && shifted_err.is_finite()) {
+        return Ok(false);
+    }
+    let shifted = Bounded {
+        f: shifted_f,
+        err: shifted_err,
+    };
+    Ok(
+        bounded_nonneg_metered(&shifted, 0.0, BULGE_BERNSTEIN_DEPTH, steps, budget, stop)?
+            == Nonneg::Proved,
+    )
+}
 
 /// Certifies directly on the built single-span rational [`NurbsSurface<3>`] sector nets
-/// that a same-sign corner bends away from `bulge_away_from` with no hollow deeper than
-/// `tolerance` (typically the body's resolution `1e-5` mm).
+/// that a same-sign corner bends away from `bulge_away_from` with no hollow strictly deeper than
+/// `limit` (typically [`super::BULGE_HOLLOW_LIMIT`], `1e-5 mm`; depths up to and including
+/// `limit` are accepted).
 ///
-/// Runs in two sound, charged, stoppable passes:
-/// 1. **Exact Bernstein convexity (`K >= 0` everywhere):** evaluates the exact homogeneous
-///    fundamental forms `l, m, n, o` with rigorous rounding bounds ([`Bounded`]) on every
-///    shifted/scaled sector net and checks `o` has one sign `s` and `s l >= 0`, `s n >= 0`,
-///    `l n - m^2 >= 0` over `[0, 1]^2`. When this passes, the sheet bends strictly one way
-///    with certified `max_hollow_depth == 0.0`.
-/// 2. **Outward-rounded supporting-plane depth bound:** if exact local convexity does not
-///    prove (e.g. a sub-resolution flat/inflection spot or a genuine hollow), subdivides each
-///    sector via outward-rounded de Casteljau to either prove `depth(q, conv(S)) < tolerance`
-///    everywhere via a sound interval supporting plane, or refute a genuine hollow with its
-///    depth and model-space location `worst_at`.
+/// Runs in two charged, stoppable passes:
+/// 1. **Metered Bernstein curvature check (`s l, s n, l n - m^2 >= -1e-12 * max_coeff`):**
+///    evaluates the homogeneous fundamental forms `l, m, n, o` with rigorous rounding bounds
+///    ([`Bounded`]) on every shifted/scaled sector net and checks via [`bounded_nonneg_metered`]
+///    that `o` keeps one sign `s` and `s l`, `s n`, `l n - m^2` stay nonnegative down to
+///    `-1e-12` of each polynomial's largest coefficient (plus carried [`Bounded`] rounding error)
+///    over `[0, 1]^2`. Every subdivided polynomial piece is charged to `budget` and checked
+///    against `stop`.
+/// 2. **Outward-rounded supporting-plane depth bound:** if Pass 1 does not prove (e.g. a tiny
+///    inflection spot or a genuine hollow), subdivides each sector via outward-rounded de
+///    Casteljau to either prove `depth(q, conv(S)) <= limit` everywhere ([`BulgeOutcome::Proved`]),
+///    certify a surface point strictly inside a tetrahedron of surface points by more than
+///    `limit` ([`BulgeOutcome::Hollow`]), or stop cleanly at `MIN_BULGE_BOX` with
+///    [`BulgeOutcome::Undecided`] without reporting a fabricated hollow depth.
 pub fn certify_sheet_bulge(
     surfaces: &[NurbsSurface<3>],
     bulge_away_from: UnitVec3,
-    tolerance: f64,
+    limit: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BulgeCert, GeneralHoleError> {
     if surfaces.is_empty() {
         return Err(GeneralHoleError::TooFewSides { count: 0 });
     }
-    let tol = tolerance.max(0.0);
+    let tol = limit.max(0.0);
     let mut steps: u64 = 0;
 
     // 1. Validate single-span Bézier structure and compute a shared shift & scale so both
@@ -1296,7 +1439,8 @@ pub fn certify_sheet_bulge(
     }
     let inv_scale = if scale > 1.0e-12 { 1.0 / scale } else { 1.0 };
 
-    // 2. Pass 1: exact Bernstein local convexity on every sector net.
+    // 2. Pass 1: metered Bernstein local curvature check on every sector net (within
+    //    `CURVATURE_REL_SLACK = 1e-12` of each polynomial's largest coefficient).
     let e_vec = bulge_away_from.as_vec();
     let mut all_bernstein_convex = true;
 
@@ -1313,8 +1457,8 @@ pub fn certify_sheet_bulge(
             break;
         };
 
-        // Zero rounding noise on any outer boundary that lies exactly on a plane (normal is
-        // constant along that boundary, so the tangential second derivatives vanish identically).
+        // Zero rounding noise on any outer boundary that lies on a constant-normal plane
+        // (normal is constant along that boundary, so the tangential second derivatives vanish).
         if rows_coplanar(&net, net.p.saturating_sub(1), net.p) {
             zero_last_row(&mut m);
             zero_last_row(&mut n);
@@ -1325,36 +1469,41 @@ pub fn certify_sheet_bulge(
         }
 
         let o_scale = o.f.max_abs_coefficient();
-        let o_eps = 1.0e-12 * o_scale;
-        stop.check()?;
-        budget.charge(1)?;
-        steps += 1;
-        let sign = if o.nonneg(o_eps, BULGE_BERNSTEIN_DEPTH) == Nonneg::Proved {
-            1.0
-        } else if o.scale(-1.0).nonneg(o_eps, BULGE_BERNSTEIN_DEPTH) == Nonneg::Proved {
-            -1.0
-        } else {
-            all_bernstein_convex = false;
-            break;
-        };
+        let o_eps = CURVATURE_REL_SLACK * o_scale;
+        let sign =
+            if bounded_nonneg_metered(&o, o_eps, BULGE_BERNSTEIN_DEPTH, &mut steps, budget, stop)?
+                == Nonneg::Proved
+            {
+                1.0
+            } else if bounded_nonneg_metered(
+                &o.scale(-1.0),
+                o_eps,
+                BULGE_BERNSTEIN_DEPTH,
+                &mut steps,
+                budget,
+                stop,
+            )? == Nonneg::Proved
+            {
+                -1.0
+            } else {
+                all_bernstein_convex = false;
+                break;
+            };
 
         let Ok(disc) = l.mul(&n).and_then(|ln| ln.add_scaled(&m.mul(&m)?, -1.0)) else {
             all_bernstein_convex = false;
             break;
         };
 
-        let checks = [l.scale(sign), n.scale(sign), disc];
-        for check in checks {
-            stop.check()?;
-            budget.charge(1)?;
-            steps += 1;
-            let eps = 1.0e-12 * check.f.max_abs_coefficient();
-            if check.nonneg(eps, BULGE_BERNSTEIN_DEPTH) != Nonneg::Proved {
-                all_bernstein_convex = false;
-                break;
-            }
-        }
-        if !all_bernstein_convex {
+        if !prove_second_form_psd_metered(
+            &l.scale(sign),
+            &n.scale(sign),
+            &disc,
+            &mut steps,
+            budget,
+            stop,
+        )? {
+            all_bernstein_convex = false;
             break;
         }
     }
@@ -1362,6 +1511,7 @@ pub fn certify_sheet_bulge(
     if all_bernstein_convex {
         return Ok(BulgeCert {
             proved: true,
+            outcome: BulgeOutcome::Proved,
             steps,
             max_hollow_depth: 0.0,
             worst_at: Point3::ORIGIN,
@@ -1398,6 +1548,7 @@ pub fn certify_sheet_bulge(
     let mut max_proved_depth = 0.0_f64;
     let mut stack: Vec<(f64, f64, f64, f64, BezierIvlNet)> = Vec::with_capacity(64);
     let mut hull_stack: Vec<(u8, BezierIvlNet)> = Vec::with_capacity(64);
+    let mut outer_boxes: usize = 0;
 
     for (k, surf) in surfaces.iter().enumerate() {
         let Some(root_net) = root_nets.get(k).cloned() else {
@@ -1410,14 +1561,16 @@ pub fn certify_sheet_bulge(
             stop.check()?;
             budget.charge(1)?;
             steps += 1;
+            outer_boxes += 1;
 
             let u_mid = 0.5 * (u0 + u1);
             let v_mid = 0.5 * (v0 + v1);
             let Ok(jet) = surf.jet::<1>([u_mid, v_mid], [Approach::Above; 2]) else {
                 return Ok(BulgeCert {
                     proved: false,
+                    outcome: BulgeOutcome::Undecided,
                     steps,
-                    max_hollow_depth: f64::INFINITY,
+                    max_hollow_depth: 0.0,
                     worst_at: origin,
                 });
             };
@@ -1442,14 +1595,15 @@ pub fn certify_sheet_bulge(
                 find_supporting_direction(q_mid, n_init, &samples);
 
             // Fast rigorous refutation: if `q_mid` lies strictly inside a tetrahedron of 4
-            // actual surface points at distance >= `tol` from all 4 faces, `q_mid` is proved
-            // hollow by at least that distance!
-            if sample_depth >= tol
+            // actual surface points at distance strictly greater than `tol` from all 4 faces,
+            // `q_mid` is certified hollow by at least `tet_depth` (exact `tol` stays accepted).
+            if sample_depth > tol
                 && let Some(tet_depth) = certified_tetrahedron_depth(q_mid, &witness_pts)
-                && tet_depth >= tol
+                && tet_depth > tol
             {
                 return Ok(BulgeCert {
                     proved: false,
+                    outcome: BulgeOutcome::Hollow,
                     steps,
                     max_hollow_depth: tet_depth,
                     worst_at: q_mid_world,
@@ -1457,13 +1611,13 @@ pub fn certify_sheet_bulge(
             }
 
             // Sound interval upper bound on `max_{q in B, p in S} (p - q) . u_best`:
-            // if strictly below `tol`, every point on sub-patch `B` is proved within `tol`
-            // of the convex hull of `S`.
-            if sample_depth < tol {
-                let q_box = bezier_point_box(&net);
+            // since `q_mid in S`, `max_{p in S} (p . u_best) >= q_mid . u_best`, so the global
+            // bound can only be `<= tol` once `q_mid . u_best - q_dot_lo <= tol`.
+            if sample_depth <= tol {
                 let u_ivl = vec3_ivl(u_best);
-                let q_dot_lo = (u_ivl.dot(q_box)).lo;
-                if q_dot_lo.is_finite() {
+                let q_dot_lo = bezier_dot_range(&net, u_ivl).lo;
+                let q_dot_mid = q_mid.dot(u_best);
+                if q_dot_lo.is_finite() && q_dot_mid - q_dot_lo <= tol {
                     let bound = prove_global_support_bound(
                         &root_nets,
                         u_ivl,
@@ -1474,7 +1628,7 @@ pub fn certify_sheet_bulge(
                         budget,
                         stop,
                     )?;
-                    if bound < tol {
+                    if bound <= tol {
                         max_proved_depth = max_proved_depth.max(bound.max(0.0));
                         continue;
                     }
@@ -1483,11 +1637,12 @@ pub fn certify_sheet_bulge(
 
             let du = u1 - u0;
             let dv = v1 - v0;
-            if du.max(dv) <= MIN_BULGE_BOX {
+            if du.max(dv) <= MIN_BULGE_BOX || outer_boxes >= MAX_PASS2_BOXES {
                 return Ok(BulgeCert {
                     proved: false,
+                    outcome: BulgeOutcome::Undecided,
                     steps,
-                    max_hollow_depth: sample_depth.max(tol),
+                    max_hollow_depth: 0.0,
                     worst_at: q_mid_world,
                 });
             }
@@ -1506,6 +1661,7 @@ pub fn certify_sheet_bulge(
 
     Ok(BulgeCert {
         proved: true,
+        outcome: BulgeOutcome::Proved,
         steps,
         max_hollow_depth: max_proved_depth,
         worst_at: Point3::ORIGIN,
@@ -1652,29 +1808,27 @@ pub(super) fn zero_last_col(b: &mut Bounded) {
     }
 }
 
-/// Sound outward-rounded 3D bounding box enclosing every rational point `A(u, v) / W(u, v)`
-/// on a degree-`(p, q)` homogeneous Bézier sub-net (convex hull of projective control points).
-fn bezier_point_box(net: &BezierIvlNet) -> Vec3<Ivl> {
+/// Sound outward-rounded interval enclosure of `(A(u, v) / W(u, v)) . u_ivl` over a
+/// degree-`(p, q)` homogeneous Bézier sub-net (convex hull of projective control-point dot
+/// products, avoiding axis-aligned bounding-box wrapping overestimation).
+fn bezier_dot_range(net: &BezierIvlNet, u_ivl: Vec3<Ivl>) -> Ivl {
     let Some(first) = net.pts.first() else {
-        return Vec3::new(Ivl::whole(), Ivl::whole(), Ivl::whole());
+        return Ivl::whole();
     };
     let w0 = first[3];
     if !(w0.lo > 0.0 && w0.is_finite()) {
-        return Vec3::new(Ivl::whole(), Ivl::whole(), Ivl::whole());
+        return Ivl::whole();
     }
-    let mut bx = first[0] / w0;
-    let mut by = first[1] / w0;
-    let mut bz = first[2] / w0;
-    for pt in &net.pts {
+    let mut range = (u_ivl.x * first[0] + u_ivl.y * first[1] + u_ivl.z * first[2]) / w0;
+    for pt in net.pts.iter().skip(1) {
         let w = pt[3];
         if !(w.lo > 0.0 && w.is_finite()) {
-            return Vec3::new(Ivl::whole(), Ivl::whole(), Ivl::whole());
+            return Ivl::whole();
         }
-        bx = bx.hull(pt[0] / w);
-        by = by.hull(pt[1] / w);
-        bz = bz.hull(pt[2] / w);
+        let val = (u_ivl.x * pt[0] + u_ivl.y * pt[1] + u_ivl.z * pt[2]) / w;
+        range = range.hull(val);
     }
-    Vec3::new(bx, by, bz)
+    range
 }
 
 /// Searches on the unit sphere (starting from `n_init`) for a supporting unit direction `u`
@@ -1798,6 +1952,7 @@ fn prove_global_support_bound(
 ) -> Result<f64, GeneralHoleError> {
     let mut worst = f64::NEG_INFINITY;
     let q_lo_ivl = Ivl::from(q_dot_lo);
+    let mut local_pops: usize = 0;
 
     for root in root_nets {
         hull_stack.clear();
@@ -1807,17 +1962,18 @@ fn prove_global_support_bound(
             stop.check()?;
             budget.charge(1)?;
             *steps += 1;
+            local_pops += 1;
 
-            let p_box = bezier_point_box(&net);
-            let diff_hi = (u_ivl.dot(p_box) - q_lo_ivl).hi;
+            let p_dot = bezier_dot_range(&net, u_ivl);
+            let diff_hi = (p_dot - q_lo_ivl).hi;
             if !diff_hi.is_finite() {
                 return Ok(f64::INFINITY);
             }
-            if diff_hi < tol {
+            if diff_hi <= tol {
                 worst = worst.max(diff_hi);
                 continue;
             }
-            if depth >= MAX_HULL_DEPTH {
+            if depth >= MAX_HULL_DEPTH || local_pops >= MAX_HULL_POPS {
                 return Ok(diff_hi);
             }
             let (left, right) = if depth.is_multiple_of(2) {
@@ -1825,8 +1981,16 @@ fn prove_global_support_bound(
             } else {
                 split_bezier_v(&net)
             };
-            hull_stack.push((depth + 1, right));
-            hull_stack.push((depth + 1, left));
+            // Push the child with the larger upper bound last so it pops first and fails fast.
+            let l_hi = bezier_dot_range(&left, u_ivl).hi;
+            let r_hi = bezier_dot_range(&right, u_ivl).hi;
+            if l_hi >= r_hi {
+                hull_stack.push((depth + 1, right));
+                hull_stack.push((depth + 1, left));
+            } else {
+                hull_stack.push((depth + 1, left));
+                hull_stack.push((depth + 1, right));
+            }
         }
     }
     Ok(worst)
