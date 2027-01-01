@@ -5,6 +5,9 @@
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_surface::Surface;
 
+use crate::content::BLOCK;
+use crate::record::FaceRecord;
+
 /// How many stored poles, uses or whole polynomial spans one unit reads, a unit being one enclosure
 /// of a single span.
 pub(crate) const READ_PER_UNIT: usize = 16;
@@ -20,6 +23,20 @@ pub(crate) fn net(surface: &Surface) -> usize {
         Surface::Procedural(p) => 1 + p.reads() + p.net().points().points().len(),
         _ => 1,
     }
+}
+
+/// How many uses the loops of `face` have. `pay` is told of the loops, [`BLOCK`] at a time at most,
+/// before their lengths are read.
+pub(crate) fn uses<E>(
+    face: &FaceRecord,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<usize, E> {
+    let mut all = 0;
+    for some in face.loops.chunks(BLOCK) {
+        pay(some.len())?;
+        all += some.iter().map(|l| l.uses.len()).sum::<usize>();
+    }
+    Ok(all)
 }
 
 /// The budget and the stop of a caller that has them, or nobody's: one way through the same work for

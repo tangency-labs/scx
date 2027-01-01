@@ -48,7 +48,7 @@ use crate::boundary::{Boundary, part_work, undone_work};
 use crate::content::{BLOCK, Pay};
 use crate::finish::GeometryCause;
 use crate::id::{EdgeId, FaceId, VertexId};
-use crate::paying::{READ_PER_UNIT, net};
+use crate::paying::{READ_PER_UNIT, net, uses};
 use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::tables::Tables;
 
@@ -1091,7 +1091,7 @@ fn pieces_of<'a, E>(
     period: f64,
     pay: &mut Pay<'_, E>,
 ) -> Result<Option<Vec<Piece<'a>>>, E> {
-    let all: usize = face.loops.iter().map(|l| l.uses.len()).sum();
+    let all = uses(face, |loops| pass(loops, pay))?;
     pass(4 * all, pay)?;
     // Two uses of one edge are compared, pole by pole.
     pay(undone_work(face))?;
@@ -2083,10 +2083,11 @@ fn all_crossings<E>(
     let mut near = Vec::new();
     if !may_cross(sides, period, PAIRS, &mut near, pay)? {
         for (i, a) in sides.iter().enumerate() {
-            let mut rest = sides.iter().skip(i + 1);
-            pass(rest.len(), pay)?;
-            if !rest.all(|b| crossings(a, b, period, out, left)) {
-                return Ok(false);
+            for some in sides.get(i + 1..).unwrap_or_default().chunks(BLOCK) {
+                pass(some.len(), pay)?;
+                if !some.iter().all(|b| crossings(a, b, period, out, left)) {
+                    return Ok(false);
+                }
             }
         }
         return Ok(true);
@@ -2114,7 +2115,8 @@ const PAIRS: usize = 1 << 20;
 /// are apart cross nowhere. A row through many holes asked each of its sides about every other
 /// (#2478).
 ///
-/// `pay` is told of the pairs as they are found, a span's at a time.
+/// `pay` is asked for each [`READ_PER_UNIT`] spans, and each as many pairs, before the first of them is
+/// gone through or listed.
 fn may_cross<E>(
     sides: &[Side],
     period: f64,
@@ -2122,7 +2124,7 @@ fn may_cross<E>(
     out: &mut Vec<(usize, usize)>,
     pay: &mut Pay<'_, E>,
 ) -> Result<bool, E> {
-    pass(2 * sides.len(), pay)?;
+    pass(sides.len(), pay)?;
     // Each span as its start in the period and its length, grown by far more than the rounding of
     // the places and of the turns between them.
     let mut spans: Vec<(f64, f64, usize)> = sides
@@ -2137,20 +2139,24 @@ fn may_cross<E>(
         .collect();
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (k, &(start, length, i)) in spans.iter().enumerate() {
+        if k.is_multiple_of(READ_PER_UNIT) {
+            pay(1)?;
+        }
         let (before, after) = spans.split_at(k);
         let ahead = after.iter().skip(1).map(|x| (x.0, x.2));
         let round = before.iter().map(|x| (x.0 + period, x.2));
         // A span that is no number is asked about every other.
         let near = (ahead.chain(round))
             .take_while(|(at, _)| at.partial_cmp(&(start + length)) != Some(Ordering::Greater));
-        let from = out.len();
         for (_, j) in near {
             if out.len() == most {
                 return Ok(false);
             }
+            if out.len().is_multiple_of(READ_PER_UNIT) {
+                pay(1)?;
+            }
             out.push((i.min(j), i.max(j)));
         }
-        pay((out.len() - from) / READ_PER_UNIT)?;
     }
     out.sort_unstable();
     out.dedup();
@@ -5197,6 +5203,96 @@ mod tests {
                 assert_eq!((got, heard.len()), (Err(end), end));
             }
         }
+    }
+
+    /// No pair is listed before the unit that holds it is paid for, whatever ends the list: the last
+    /// span, the cap, a short budget or a stop.
+    #[test]
+    fn pairs_are_paid_for_before_they_are_listed() {
+        let meeting = |n: u32| -> Vec<Side> {
+            let side = |_| Side {
+                at: [0.0, 1.0],
+                start: false,
+            };
+            (0..n).map(side).collect()
+        };
+        // What is listed, and the units paid, where `grant` is all there is.
+        let list = |sides: &[Side], most: usize, grant: usize| {
+            let (mut out, mut used) = (vec![], 0);
+            let got = super::may_cross(sides, 10.0, most, &mut out, &mut |units| {
+                if used + units > grant {
+                    return Err(());
+                }
+                used += units;
+                Ok(())
+            });
+            (got, out.len(), used)
+        };
+        let sides = meeting(50);
+        // (two passes over 50 sides take 4 units each; 1,225 pairs and a cap of 1,001 end in a part of a unit)
+        let walks = 2 * 50_usize.div_ceil(READ_PER_UNIT);
+        for (most, held, pairs) in [(PAIRS, true, 1225_usize), (1001, false, 1001)] {
+            let (got, listed, used) = list(&sides, most, usize::MAX);
+            assert_eq!((got, listed), (Ok(held), pairs));
+            let past = if held {
+                walks
+            } else {
+                used - pairs.div_ceil(READ_PER_UNIT)
+            };
+            assert!((walks / 2 + 1..=walks).contains(&past));
+            assert_eq!(used, past + pairs.div_ceil(READ_PER_UNIT));
+            assert_eq!(list(&sides, most, used), (Ok(held), pairs, used));
+            for grant in 0..used {
+                let (got, listed, used) = list(&sides, most, grant);
+                // (the first pass is paid for at once)
+                let first = walks / 2;
+                assert_eq!(
+                    (got, used),
+                    (Err(()), if grant < first { 0 } else { grant })
+                );
+                assert!(listed <= grant.saturating_sub(first + 1) * READ_PER_UNIT);
+            }
+        }
+        // One span of many meets all the others: its pairs are paid for on the way too.
+        let many = meeting(4096);
+        let (got, listed, used) = list(&many, PAIRS, 512);
+        assert_eq!((got, used), (Err(()), 512));
+        assert_eq!(listed, (512 - 256 - 1) * READ_PER_UNIT);
+        let (got, listed, used) = list(&many, PAIRS, usize::MAX);
+        assert_eq!((got, listed), (Ok(false), PAIRS));
+        assert!(used > 256 + PAIRS / READ_PER_UNIT);
+    }
+
+    /// The loops of a face are paid for before the uses in them are counted.
+    #[test]
+    fn loops_are_paid_for_before_their_uses_are_counted() {
+        let sides = [crate::id::ShellId::from_raw(0); 2];
+        let n = 2 * BLOCK + 5;
+        let one = || {
+            LoopRecord::new(vec![use_of(
+                0,
+                Sense::Forward,
+                uv_line((0.0, 0.0), (1.0, 0.0)),
+            )])
+        };
+        let face = FaceRecord::new(sphere(), sides, (0..n).map(|_| one()).collect());
+        for end in 1..=4 {
+            let mut asked = vec![];
+            let got = uses(&face, |loops| {
+                asked.push(loops);
+                if asked.len() == end { Err(end) } else { Ok(()) }
+            });
+            assert_eq!(got, if end < 4 { Err(end) } else { Ok(n) });
+            assert_eq!(asked, [BLOCK, BLOCK, 5][..end.min(3)]);
+        }
+        // The first thing asked of a face in pieces is its loops, a block at most.
+        let mut first = None;
+        let got = super::pieces_of(&face, 0, core::f64::consts::TAU, &mut |units| {
+            first = Some(units);
+            Err(())
+        });
+        assert!(got.is_err());
+        assert_eq!(first, Some(BLOCK / READ_PER_UNIT));
     }
 
     /// What two images are compared by, and what a surface is enclosed by, is in the price: poles and
