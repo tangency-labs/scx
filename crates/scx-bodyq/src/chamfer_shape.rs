@@ -5,7 +5,8 @@
 //! **The shape.** One strip between two faces that would meet in a sharp edge if carried on. In sections
 //! square to that virtual edge the strip's setback on each of the two is positive and the same all
 //! along the run, its section is straight, and both setbacks are small beside their faces. The two setbacks need not
-//! be equal (1 x 2), and each stays with its own face.
+//! be equal (1 x 2), and each stays with its own face. A short flat that was drawn on purpose has that shape too,
+//! and is then a chamfer: on a hexagonal section with one side much shorter than its neighbours, that side.
 //!
 //! **How it is read.**
 //! 1. Faces split without need are joined first ([`faces_on_one_surface`]): the pieces of the strip, and
@@ -37,13 +38,21 @@
 //! is read as that one ([`FaceSurface::recognized`](crate::FaceSurface::recognized)), any other is carried
 //! on by its own continuation, and a procedural surface is read on its net.
 //!
-//! **What is proved.** Between planes along straight edges a setback is linear along the edge, and both
-//! ends are read. Everything else is read at places ([`ChamferShape::sampled`]).
+//! **Constant** is a setback whose least and greatest reading differ by at most 1 in 1000 of it, or by at most
+//! the body's resolution where that is more. Nothing else widens that. A place is known as well as its edge lies on the
+//! two faces it parts. Where that leaves the answer open, or a place could not be read at all, a strip that is
+//! narrow enough is [`Unclear::Uncertain`] and no chamfer.
 //!
-//! The work is a unit for every edge, place and foot read, paid before it is read. It grows with the
-//! edges of the faces beside the strip, and with the square of the number of those faces.
+//! **What is proved.** Between planes along straight edges a setback is linear along the edge, and both
+//! ends are read. Everything else is read at places ([`ChamferShape::sampled`]), each of which counts as the
+//! length of edge it stands for.
+//!
+//! The work is a unit for every edge, knot, place and foot read, paid before it is read or in blocks on the way. It
+//! grows with the edges of the faces beside the strip, and with the square of the number of those faces.
+//! [`ChamferShapes`] reads each thing once for all faces that are asked.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
 use scx_curve::Curve;
@@ -74,11 +83,19 @@ const DENSE: usize = 2048;
 /// A strip's section may bow by this part of its width and still be straight.
 const BOW: f64 = 1e-3;
 /// Two setbacks along the run are the same within this part of them ([`SAME_SIZE`](crate::SAME_SIZE), as
-/// a radius is). A chamfer that runs on past the end of a face it was made on, into the next one's, leaves the
-/// exact setback by some 1e-5 of it there.
+/// a radius is), or within the body's resolution where that is more. A chamfer that runs on past the end of a
+/// face it was made on, into the next one's, leaves the exact setback by some 5e-5 there.
 const SAME: f64 = crate::SAME_SIZE;
-/// A setback is known where its error bound is at most this part of it.
-const KNOWN: f64 = 0.02;
+/// A reading's error below this part of the resolution is taken for none: rounding, and the last step to the
+/// virtual edge.
+const EXACT: f64 = 1e-3;
+/// Where across the strip its section is read, as parts of the way between its edges. Unevenly, so that a
+/// section that swings about the straight line does not meet it at all of them.
+const ACROSS: [f64; 7] = [0.11, 0.26, 0.43, 0.5, 0.62, 0.79, 0.93];
+/// Points, knots or places read between two payments.
+const BLOCK: usize = 64;
+/// Passes that halve the long pieces of an edge.
+const HALVINGS: usize = 40;
 /// Steps to the virtual edge. Planes take one, and the steps converge quadratically.
 const STEPS: usize = 24;
 /// Places read inside a straight edge; four times as many on any other, and on each span of a spline at
@@ -117,11 +134,15 @@ pub struct ChamferShape {
 pub enum Unclear {
     /// More than one pair of faces beside it would do.
     Pairs,
-    /// It and this face beside it cut off one corner together.
+    /// It and this face beside it cut off one corner together. Where both faces beside it do, either may be
+    /// named.
     SideBySide(FaceId),
     /// Its setback on this face is between [`NARROW`] and [`WIDE`] of the face's full width, or too near to
     /// either to tell.
     Wide(FaceId),
+    /// It is narrow, but its edges lie too far off its faces, or could not be read everywhere, to tell whether
+    /// its setbacks are constant.
+    Uncertain,
 }
 
 /// What a face is, by its shape ([`chamfer_shape`]).
@@ -141,13 +162,21 @@ pub enum StripShape {
     Other,
 }
 
-/// A curve edge, and points along it dense enough to bracket where a plane cuts it.
-struct Rim<'b> {
-    edge: EdgeId,
-    /// The face behind it, or beside the strip.
-    face: FaceId,
+/// A curve edge, and points along it dense enough to bracket where a plane cuts it. No piece between two of
+/// them is much longer than the others, whatever the curve's parameter does.
+struct Run<'b> {
     curve: &'b Curve,
     points: Vec<(f64, Point3)>,
+    /// How far along the edge each point is.
+    lengths: Vec<f64>,
+}
+
+/// A [`Run`] and the face behind it, or beside the strip.
+#[derive(Clone)]
+struct Rim<'b> {
+    edge: EdgeId,
+    face: FaceId,
+    run: Arc<Run<'b>>,
 }
 
 /// A place on an edge between the strip and a face beside it.
@@ -158,6 +187,35 @@ struct Place {
     into: Vec3,
     /// The length of edge it stands for; 0 at an edge's ends.
     weight: f64,
+    /// How far along the face it may lie from where the strip meets it: what the edge lies off the two, over
+    /// the sine of the angle between them.
+    off: f64,
+}
+
+/// An edge between the strip and a face beside it.
+#[derive(Clone)]
+struct Rail<'b> {
+    rim: Rim<'b>,
+    places: Arc<[Place]>,
+    /// Whether every place on it was read.
+    whole: bool,
+}
+
+/// The surface a face is read on.
+#[derive(Clone)]
+struct Read {
+    surface: Surface,
+    over: Extent2d,
+    /// How far the face may lie from it.
+    off: f64,
+}
+
+/// What a pair's places say of one setback.
+struct Setback {
+    back: f64,
+    sections: Vec<Section>,
+    /// Whether it is known to be constant.
+    sure: bool,
 }
 
 /// A place, and the normal of the section through it.
@@ -168,10 +226,11 @@ struct Side<'b> {
     /// The least id of its faces: the name that no order of reading changes.
     name: FaceId,
     faces: Vec<FaceId>,
-    surface: Surface,
-    over: Extent2d,
+    read: Read,
     rails: Vec<Rim<'b>>,
     places: Vec<Place>,
+    /// Whether every place on its rails was read.
+    whole: bool,
 }
 
 /// Where a pair's sections lie, and what they read.
@@ -181,7 +240,9 @@ struct Fit {
     /// For each side and each of its places with a weight: the place, and the section's normal.
     sections: [Vec<Section>; 2],
     /// The two surfaces carried on.
-    on: [Surface; 2],
+    on: [Read; 2],
+    /// Whether both setbacks are known to be constant, and every place was read.
+    sure: bool,
 }
 
 /// A setback beside its face's full width.
@@ -197,12 +258,14 @@ enum Room {
 struct Cut {
     back: f64,
     smooth: bool,
+    sure: bool,
 }
 
 impl Cut {
     const NONE: Self = Self {
         back: 0.0,
         smooth: false,
+        sure: true,
     };
 
     /// What of it counts to the full width of a face that is `whole` wide without it. A round does up to
@@ -225,11 +288,66 @@ struct Span {
     room: Room,
 }
 
-struct Work<'a> {
+/// What has been read of a body, each thing once.
+#[derive(Default)]
+struct Known<'a> {
+    joined: BTreeMap<FaceId, Arc<[FaceId]>>,
+    surfaces: BTreeMap<FaceId, Read>,
+    runs: BTreeMap<EdgeId, Option<Arc<Run<'a>>>>,
+    /// By the edge and the face beside the strip.
+    rails: BTreeMap<(EdgeId, FaceId), Option<Rail<'a>>>,
+    /// By the name of the face that is cut back, and the face behind its edge.
+    cuts: BTreeMap<(FaceId, FaceId), Cut>,
+}
+
+struct Work<'a, 'w> {
     body: &'a Brep,
     approx: f64,
-    budget: &'a mut Budget,
-    stop: &'a Stop,
+    known: &'w mut Known<'a>,
+    /// Cleared where a width rests on something that could not be read.
+    sure: bool,
+    budget: &'w mut Budget,
+    stop: &'w Stop,
+}
+
+/// [`chamfer_shape`] for several faces of one body: what one answer reads of the body the next one does not pay
+/// for again. The answers are the same.
+pub struct ChamferShapes<'a> {
+    body: &'a Brep,
+    known: Known<'a>,
+}
+
+impl<'a> ChamferShapes<'a> {
+    /// Nothing is read yet.
+    #[must_use]
+    pub fn new(body: &'a Brep) -> Self {
+        Self {
+            body,
+            known: Known::default(),
+        }
+    }
+
+    /// As [`chamfer_shape`].
+    ///
+    /// # Errors
+    ///
+    /// As [`chamfer_shape`]. What was read until then is kept.
+    pub fn shape(
+        &mut self,
+        face: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<StripShape, BodyqError> {
+        let mut w = Work {
+            body: self.body,
+            approx: self.body.resolution().approx().mm(),
+            known: &mut self.known,
+            sure: true,
+            budget,
+            stop,
+        };
+        w.shape(face)
+    }
 }
 
 /// Whether face `face` of `body` has the shape of a chamfer (module docs), and between which faces.
@@ -248,84 +366,7 @@ pub fn chamfer_shape(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<StripShape, BodyqError> {
-    let approx = body.resolution().approx().mm();
-    let mut w = Work {
-        body,
-        approx,
-        budget,
-        stop,
-    };
-    let strip = w.joined(face)?;
-    let sides = w.beside(&strip, &BTreeSet::new())?;
-    let mut fits: Vec<(usize, usize, Fit)> = Vec::new();
-    for (i, a) in sides.iter().enumerate() {
-        for (j, b) in sides.iter().enumerate().skip(i + 1) {
-            if let Some(fit) = w.corner(a, b)?
-                && w.straight(face, a, b, &fit)?
-            {
-                fits.push((i, j, fit));
-            }
-        }
-    }
-    let mut read = Vec::new();
-    for (i, j, fit) in fits {
-        let (Some(a), Some(b)) = (sides.get(i), sides.get(j)) else {
-            continue;
-        };
-        let spans = w.spans(a, b, &fit, &strip)?;
-        read.push((a, b, fit, spans));
-    }
-    if read.len() > 1 {
-        let close = read
-            .iter()
-            .any(|(.., spans)| spans.iter().all(|x| x.room < Room::Wide));
-        return Ok(if close {
-            StripShape::Unclear {
-                why: Unclear::Pairs,
-                between: read.iter().map(|(a, b, ..)| between(a, b)).collect(),
-            }
-        } else {
-            StripShape::Other
-        });
-    }
-    let Some((a, b, fit, spans)) = read.pop() else {
-        return Ok(StripShape::Other);
-    };
-    let unclear = |why| StripShape::Unclear {
-        why,
-        between: vec![between(a, b)],
-    };
-    let shares = [0, 1].map(|k| part(&fit, &spans, k));
-    let room = spans[0].room.max(spans[1].room);
-    for (near, far) in [(a, b), (b, a)] {
-        if w.side_by_side(&strip, (room, shares), near, far)? {
-            return Ok(unclear(Unclear::SideBySide(near.name)));
-        }
-    }
-    match room {
-        Room::Narrow => {}
-        Room::Unclear => {
-            let on = if shares[0] >= shares[1] { a } else { b };
-            return Ok(unclear(Unclear::Wide(on.name)));
-        }
-        Room::Wide => return Ok(StripShape::Other),
-    }
-    let sampled = !(flat(a) && flat(b));
-    let side = |s: &Side<'_>, k: usize| ChamferSide {
-        faces: s.faces.clone(),
-        setback: Length::from_mm(fit.setbacks.get(k).copied().unwrap_or(0.0)),
-        width: Length::from_mm(spans.get(k).map_or(0.0, |x| x.width)),
-    };
-    let mut sides = [side(a, 0), side(b, 1)];
-    if b.name < a.name {
-        sides.reverse();
-    }
-    Ok(StripShape::Chamfer(ChamferShape {
-        strip,
-        sides,
-        width: Length::from_mm(fit.width),
-        sampled,
-    }))
+    ChamferShapes::new(body).shape(face, budget, stop)
 }
 
 /// The pieces of two faces, the one with the smaller name first.
@@ -390,11 +431,106 @@ fn room(widths: &[(f64, f64)], setback: f64) -> Option<Room> {
 
 /// A plane met by the strip along lines alone.
 fn flat(s: &Side<'_>) -> bool {
-    matches!(s.surface, Surface::Plane(_))
-        && s.rails.iter().all(|r| matches!(r.curve, Curve::Line(_)))
+    matches!(s.read.surface, Surface::Plane(_))
+        && s.rails
+            .iter()
+            .all(|r| matches!(r.run.curve, Curve::Line(_)))
 }
 
-impl<'a> Work<'a> {
+/// Whether the edges of the two with the strip run across each other. Two faces meet in an edge that both of a
+/// strip's run along, so these are no pair; the many edges of a large outline are told apart so.
+fn crossing(a: &Side<'_>, b: &Side<'_>) -> bool {
+    let way = |s: &Side<'_>| {
+        let run = &s.rails.first()?.run;
+        let ([(_, p), (_, q)], Curve::Line(_)) = (run.points.as_slice(), run.curve) else {
+            return None;
+        };
+        Some((*q - *p).length_and_unit()?.1.as_vec())
+    };
+    matches!((way(a), way(b)), (Some(a), Some(b)) if a.cross(b).length() > 0.5)
+}
+
+impl<'a> Work<'a, '_> {
+    fn shape(&mut self, face: FaceId) -> Result<StripShape, BodyqError> {
+        let strip = self.joined(face)?;
+        let sides = self.beside(&strip, &BTreeSet::new())?;
+        let mut fits: Vec<(usize, usize, Fit)> = Vec::new();
+        for (i, a) in sides.iter().enumerate() {
+            self.pay(sides.len() - i)?;
+            for (j, b) in sides.iter().enumerate().skip(i + 1) {
+                if crossing(a, b) {
+                    continue;
+                }
+                if let Some(fit) = self.corner(a, b)?
+                    && self.straight(face, a, b, &fit)?
+                {
+                    fits.push((i, j, fit));
+                }
+            }
+        }
+        let mut read = Vec::new();
+        for (i, j, fit) in fits {
+            let (Some(a), Some(b)) = (sides.get(i), sides.get(j)) else {
+                continue;
+            };
+            let spans = self.spans(a, b, &fit, &strip)?;
+            read.push((a, b, fit, spans));
+        }
+        if read.len() > 1 {
+            let close = read
+                .iter()
+                .any(|(.., spans)| spans.iter().all(|x| x.room < Room::Wide));
+            return Ok(if close {
+                StripShape::Unclear {
+                    why: Unclear::Pairs,
+                    between: read.iter().map(|(a, b, ..)| between(a, b)).collect(),
+                }
+            } else {
+                StripShape::Other
+            });
+        }
+        let Some((a, b, fit, spans)) = read.pop() else {
+            return Ok(StripShape::Other);
+        };
+        let unclear = |why| StripShape::Unclear {
+            why,
+            between: vec![between(a, b)],
+        };
+        let shares = [0, 1].map(|k| part(&fit, &spans, k));
+        let room = spans[0].room.max(spans[1].room);
+        for (near, far) in [(a, b), (b, a)] {
+            if self.side_by_side(&strip, (room, shares), near, far)? {
+                return Ok(unclear(Unclear::SideBySide(near.name)));
+            }
+        }
+        match room {
+            Room::Narrow if !(fit.sure && self.sure) => return Ok(unclear(Unclear::Uncertain)),
+            Room::Narrow => {}
+            Room::Unclear => {
+                let on = if shares[0] >= shares[1] { a } else { b };
+                return Ok(unclear(Unclear::Wide(on.name)));
+            }
+            Room::Wide => return Ok(StripShape::Other),
+        }
+        let level = matches!(self.surface(face)?.surface, Surface::Plane(_));
+        let sampled = !(flat(a) && flat(b) && level);
+        let side = |s: &Side<'_>, k: usize| ChamferSide {
+            faces: s.faces.clone(),
+            setback: Length::from_mm(fit.setbacks.get(k).copied().unwrap_or(0.0)),
+            width: Length::from_mm(spans.get(k).map_or(0.0, |x| x.width)),
+        };
+        let mut sides = [side(a, 0), side(b, 1)];
+        if b.name < a.name {
+            sides.reverse();
+        }
+        Ok(StripShape::Chamfer(ChamferShape {
+            strip,
+            sides,
+            width: Length::from_mm(fit.width),
+            sampled,
+        }))
+    }
+
     fn pay(&mut self, units: usize) -> Result<(), BodyqError> {
         self.stop.check()?;
         Ok(self.budget.charge(units as u64)?)
@@ -403,7 +539,12 @@ impl<'a> Work<'a> {
     /// `face` and the faces it is split from.
     fn joined(&mut self, face: FaceId) -> Result<Vec<FaceId>, BodyqError> {
         self.pay(1)?;
-        Ok(faces_on_one_surface(self.body, &[face], &[], self.budget, self.stop)?.faces)
+        if let Some(known) = self.known.joined.get(&face) {
+            return Ok(known.to_vec());
+        }
+        let all = faces_on_one_surface(self.body, &[face], &[], self.budget, self.stop)?.faces;
+        self.known.joined.insert(face, all.as_slice().into());
+        Ok(all)
     }
 
     /// The edges of the faces `of` that lead out of them: the edge, and the face behind it.
@@ -436,13 +577,18 @@ impl<'a> Work<'a> {
     ) -> Result<Vec<Side<'a>>, BodyqError> {
         let mut sides: Vec<Side<'a>> = Vec::new();
         let mut known: BTreeMap<FaceId, usize> = BTreeMap::new();
-        for (edge, _, other) in self.outline(strip)? {
+        for (edge, from, other) in self.outline(strip)? {
             if but.contains(&other) {
                 continue;
             }
-            let Some((rail, places)) = self.rail(edge, other, 0)? else {
+            let Some(rail) = self.rail(edge, [from, other], 0)? else {
                 continue;
             };
+            let Rail {
+                rim: rail,
+                places,
+                whole,
+            } = rail;
             let mut at = known.get(&other).copied();
             if at.is_none() {
                 for (i, s) in sides.iter().enumerate() {
@@ -463,19 +609,20 @@ impl<'a> Work<'a> {
             }
             if let Some(s) = at.and_then(|i| sides.get_mut(i)) {
                 s.rails.push(rail);
-                s.places.extend(places);
+                s.places.extend_from_slice(&places);
+                s.whole &= whole;
                 continue;
             }
-            let (surface, over) = self.surface(other)?;
+            let read = self.surface(other)?;
             let faces = self.joined(other)?;
             known.extend(faces.iter().map(|&f| (f, sides.len())));
             sides.push(Side {
                 name: faces.iter().copied().fold(other, FaceId::min),
                 faces,
-                surface,
-                over,
+                read,
                 rails: vec![rail],
-                places,
+                places: places.to_vec(),
+                whole,
             });
         }
         Ok(sides)
@@ -483,8 +630,8 @@ impl<'a> Work<'a> {
 
     /// Whether `other`, met along `rail`, lies on the surface of `side`.
     fn same(&mut self, side: &Side<'a>, other: FaceId, rail: &Rim<'_>) -> Result<bool, BodyqError> {
-        for &(_, p) in &rail.points {
-            let Some((q, _)) = self.foot(&side.surface, None, p)? else {
+        for &(_, p) in &rail.run.points {
+            let Some((q, _)) = self.foot(&side.read.surface, None, p)? else {
                 return Ok(false);
             };
             if q.distance(p) > self.approx {
@@ -505,104 +652,260 @@ impl<'a> Work<'a> {
     }
 
     /// The surface `face` is read on: the analytic one it is proved to be, else its own.
-    fn surface(&mut self, face: FaceId) -> Result<(Surface, Extent2d), BodyqError> {
-        let read = face_surface(self.body, face)?;
-        let own = read.surface();
+    fn surface(&mut self, face: FaceId) -> Result<Read, BodyqError> {
+        self.pay(1)?;
+        if let Some(known) = self.known.surfaces.get(&face) {
+            return Ok(known.clone());
+        }
+        let on = face_surface(self.body, face)?;
+        let own = on.surface();
+        let mut read = Read {
+            surface: drawn(own),
+            over: on.domain(),
+            off: 0.0,
+        };
         if matches!(own, Surface::Nurbs(_) | Surface::Procedural(_)) {
-            self.pay(1)?;
             let within = Accuracy::new(Length::from_mm(self.approx));
             if let Some(within) = within
-                && let Some(found) = read.recognized(within, self.budget, self.stop)?
+                && let Some(found) = on.recognized(within, self.budget, self.stop)?
             {
-                return Ok((found.surface, read.domain()));
+                read.surface = found.surface;
+                read.off = found.deviation.mm();
             }
         }
-        Ok((drawn(own), read.domain()))
+        self.known.surfaces.insert(face, read.clone());
+        Ok(read)
     }
 
-    /// The edge as a [`Rim`]; `None` for one collapsed to a point.
-    fn rim(&mut self, edge: EdgeId, face: FaceId) -> Result<Option<Rim<'a>>, BodyqError> {
+    /// Into how many pieces the knots cut a curve: those inside the interval are walked, and paid for.
+    fn pieces(&mut self, curve: &Curve, interval: &Extent1d) -> Result<usize, BodyqError> {
+        let Curve::Nurbs(n) = curve else {
+            return Ok(if matches!(curve, Curve::Line(_)) {
+                1
+            } else {
+                PLACES
+            });
+        };
+        let knots = n.knots();
+        let from = knots.partition_point(|k| *k <= interval.min());
+        let to = knots.partition_point(|k| *k < interval.max()).max(from);
+        let (mut spans, mut last) = (1, interval.min());
+        for block in knots.get(from..to).unwrap_or_default().chunks(BLOCK) {
+            self.pay(block.len())?;
+            for &k in block {
+                spans += usize::from(k > last);
+                last = k;
+            }
+        }
+        Ok((4 * spans).max(PLACES))
+    }
+
+    /// The points of a curve at `at`, paid for block by block.
+    fn points(&mut self, curve: &Curve, at: &[f64]) -> Result<Vec<(f64, Point3)>, BodyqError> {
+        let mut out = Vec::new();
+        for block in at.chunks(BLOCK) {
+            self.pay(block.len())?;
+            out.extend(block.iter().map(|&t| (t, curve.point(t))));
+        }
+        Ok(out)
+    }
+
+    /// The edge as a [`Run`]; `None` for one collapsed to a point.
+    fn run(&mut self, edge: EdgeId) -> Result<Option<Arc<Run<'a>>>, BodyqError> {
+        self.pay(1)?;
+        if let Some(known) = self.known.runs.get(&edge) {
+            return Ok(known.clone());
+        }
         let Some(EdgeShape::Curve { curve, interval }) =
             self.body.edge(edge).map(scx_brep::Edge::shape)
         else {
+            self.known.runs.insert(edge, None);
             return Ok(None);
         };
-        let n = steps(curve, interval);
-        self.pay(n + 1)?;
-        let points = (0..=n)
-            .map(|k| {
-                let t = within(interval, k as f64 / n as f64);
-                (t, curve.point(t))
-            })
-            .collect();
-        Ok(Some(Rim {
-            edge,
-            face,
+        let n = self.pieces(curve, interval)?;
+        let mut points = Vec::new();
+        for from in (0..=n).step_by(BLOCK) {
+            let at: Vec<f64> = (from..(from + BLOCK).min(n + 1))
+                .map(|k| within(interval, k as f64 / n as f64))
+                .collect();
+            points.extend(self.points(curve, &at)?);
+        }
+        // a rational curve may run through most of its length in little of its parameter
+        let halvings = if n == 1 { 0 } else { HALVINGS };
+        for _ in 0..halvings {
+            self.pay(points.len())?;
+            let long = 2.0 * chords(&points).sum::<f64>() / n as f64;
+            let halves: Vec<f64> = points
+                .windows(2)
+                .zip(chords(&points))
+                .filter_map(|(p, d)| match p {
+                    [(a, _), (b, _)] if d > long => Some(0.5 * (a + b)),
+                    _ => None,
+                })
+                .collect();
+            if halves.is_empty() {
+                break;
+            }
+            points.extend(self.points(curve, &halves)?);
+            points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        let mut lengths = vec![0.0];
+        let mut sum = 0.0;
+        for d in chords(&points) {
+            sum += d;
+            lengths.push(sum);
+        }
+        let run = Arc::new(Run {
             curve,
             points,
-        }))
+            lengths,
+        });
+        self.known.runs.insert(edge, Some(Arc::clone(&run)));
+        Ok(Some(run))
     }
 
-    /// An edge between the strip and `face`, with the places read on it: `least` or more.
+    fn rim(&mut self, edge: EdgeId, face: FaceId) -> Result<Option<Rim<'a>>, BodyqError> {
+        let run = self.run(edge)?;
+        Ok(run.map(|run| Rim { edge, face, run }))
+    }
+
+    /// An edge between the strip's face `strip` and `face`, with the places read on it: `least` or more.
     fn rail(
         &mut self,
         edge: EdgeId,
-        face: FaceId,
+        [strip, face]: [FaceId; 2],
         least: usize,
-    ) -> Result<Option<(Rim<'a>, Vec<Place>)>, BodyqError> {
+    ) -> Result<Option<Rail<'a>>, BodyqError> {
+        self.pay(1)?;
+        if least == 0
+            && let Some(known) = self.known.rails.get(&(edge, face))
+        {
+            return Ok(known.clone());
+        }
+        let rail = self.rail_read(edge, [strip, face], least)?;
+        if least == 0 {
+            self.known.rails.insert((edge, face), rail.clone());
+        }
+        Ok(rail)
+    }
+
+    fn rail_read(
+        &mut self,
+        edge: EdgeId,
+        [strip, face]: [FaceId; 2],
+        least: usize,
+    ) -> Result<Option<Rail<'a>>, BodyqError> {
         let Some(rim) = self.rim(edge, face)? else {
             return Ok(None);
         };
-        let (Some(e), Some(f)) = (self.body.edge(edge), self.body.face(face)) else {
+        let (Some(e), Some(f), Some(from)) = (
+            self.body.edge(edge),
+            self.body.face(face),
+            self.body.face(strip),
+        ) else {
             return Ok(None);
         };
         let Some(fin) = e.fins().find(|n| n.face == face) else {
             return Ok(None);
         };
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return Ok(None);
-        };
-        let inner = match curve {
+        let (own, other) = (drawn(f.surface()), drawn(from.surface()));
+        let run = Arc::clone(&rim.run);
+        let inner = match run.curve {
             Curve::Line(_) => PLACES.max(least),
-            _ => (4 * PLACES).max(least).max(steps(curve, interval) / 2),
+            _ => (4 * PLACES).max(least).max(run.points.len() / 2),
         };
-        let length: f64 = rim
-            .points
-            .windows(2)
-            .map(|p| match p {
-                [(_, a), (_, b)] => a.distance(*b),
-                _ => 0.0,
-            })
-            .sum();
-        let weight = length / inner as f64;
-        let spots = core::iter::once((0.0, 0.0))
-            .chain((0..inner).map(|k| ((k as f64 + 0.5) / inner as f64, weight)))
-            .chain(core::iter::once((1.0, 0.0)));
         let mut places = Vec::new();
-        let mut near = None;
-        for (s, weight) in spots {
-            let jet = curve.jet::<1>(within(interval, s), Approach::Above);
-            let Some((_, uv)) = self.foot(f.surface(), near, jet.point)? else {
+        let mut whole = true;
+        let (mut near, mut next) = (None, None);
+        for (t, weight) in self.cells(&run, inner)? {
+            let jet = run.curve.jet::<1>(t, Approach::Above);
+            let feet = (
+                self.foot(&own, near, jet.point)?,
+                self.foot(&other, next, jet.point)?,
+            );
+            let (Some((p, uv)), Some((q, st))) = feet else {
+                whole = false;
                 continue;
             };
-            near = Some(uv);
-            let run = if fin.sense == Sense::Forward {
+            (near, next) = (Some(uv), Some(st));
+            let along = if fin.sense == Sense::Forward {
                 jet.d[0]
             } else {
                 -jet.d[0]
             };
-            let Some(n) = f.surface().normal(uv, ABOVE) else {
+            let (Some(n), Some(m)) = (own.normal(uv, ABOVE), other.normal(st, ABOVE)) else {
+                whole = false;
                 continue;
             };
-            if let Some((_, into)) = n.as_vec().cross(run).length_and_unit() {
-                places.push(Place {
-                    at: jet.point,
-                    into: into.as_vec(),
-                    weight,
-                });
+            let Some((_, into)) = n.as_vec().cross(along).length_and_unit() else {
+                whole = false;
+                continue;
+            };
+            let sin = n.as_vec().cross(m.as_vec()).length();
+            places.push(Place {
+                at: jet.point,
+                into: into.as_vec(),
+                weight,
+                off: (p.distance(jet.point) + q.distance(jet.point)) / sin,
+            });
+        }
+        Ok(Some(Rail {
+            rim,
+            places: places.into(),
+            whole,
+        }))
+    }
+
+    /// Places along `run`: its two ends with no weight, and one in each of `inner` pieces of about the
+    /// same length, with that length. The parameter of a rational curve says nothing of it.
+    fn cells(&mut self, run: &Run<'_>, inner: usize) -> Result<Vec<(f64, f64)>, BodyqError> {
+        let (Some(&(t0, _)), Some(&(t1, _)), Some(&length)) =
+            (run.points.first(), run.points.last(), run.lengths.last())
+        else {
+            return Ok(Vec::new());
+        };
+        self.pay(inner)?;
+        let mut out = vec![(t0, 0.0)];
+        if matches!(run.curve, Curve::Line(_)) {
+            let at = |k: usize| t0 + (t1 - t0) * ((k as f64 + 0.5) / inner as f64);
+            out.extend((0..inner).map(|k| (at(k), length / inner as f64)));
+            out.push((t1, 0.0));
+            return Ok(out);
+        }
+        let mut ends = vec![t0];
+        let mut i = 0;
+        for k in 1..inner {
+            let want = length * (k as f64 / inner as f64);
+            while run.lengths.get(i + 1).is_some_and(|l| *l < want) {
+                i += 1;
+                if i.is_multiple_of(BLOCK) {
+                    self.pay(BLOCK)?;
+                }
+            }
+            if let (Some([a, b]), Some([(s, _), (t, _)])) =
+                (run.lengths.get(i..i + 2), run.points.get(i..i + 2))
+                && b > a
+            {
+                ends.push(s + (t - s) * ((want - a) / (b - a)).clamp(0.0, 1.0));
             }
         }
-        Ok(Some((rim, places)))
+        ends.push(t1);
+        let both: Vec<f64> = ends
+            .windows(2)
+            .flat_map(|e| match e {
+                [a, b] => vec![*a, 0.5 * (a + b)],
+                _ => Vec::new(),
+            })
+            .chain(core::iter::once(t1))
+            .collect();
+        let both = self.points(run.curve, &both)?;
+        for cell in both.windows(3).step_by(2) {
+            if let [(_, a), (t, m), (_, b)] = cell {
+                out.push((*t, a.distance(*m) + m.distance(*b)));
+            }
+        }
+        out.push((t1, 0.0));
+        Ok(out)
     }
 
     /// The point of `s` nearest `p` and its uv, carried on past a face where `s` is.
@@ -671,14 +974,14 @@ impl<'a> Work<'a> {
     /// setback is not positive and constant.
     fn corner(&mut self, a: &Side<'_>, b: &Side<'_>) -> Result<Option<Fit>, BodyqError> {
         let (on_a, on_b) = (self.carried(a, b)?, self.carried(b, a)?);
-        let Some((sa, first)) = self.setback(&a.places, &on_a, &on_b)? else {
+        let Some(first) = self.setback(&a.places, &on_a, &on_b)? else {
             return Ok(None);
         };
-        let Some((sb, second)) = self.setback(&b.places, &on_b, &on_a)? else {
+        let Some(second) = self.setback(&b.places, &on_b, &on_a)? else {
             return Ok(None);
         };
         let mut widths = Vec::new();
-        for &(place, along) in &first {
+        for &(place, along) in &first.sections {
             self.pay(count(&b.rails))?;
             let over = nearest(b, place.at, along);
             widths.extend(over.map(|q| (place.at.distance(q), place.weight)));
@@ -688,57 +991,71 @@ impl<'a> Work<'a> {
             return Ok(None);
         };
         Ok(Some(Fit {
-            setbacks: [sa, sb],
+            setbacks: [first.back, second.back],
             width,
-            sections: [first, second],
+            sure: first.sure && second.sure && a.whole && b.whole,
+            sections: [first.sections, second.sections],
             on: [on_a, on_b],
         }))
     }
 
     /// The surface of `a`, carried on far enough to meet `b`'s where it is a net.
-    fn carried(&mut self, a: &Side<'_>, b: &Side<'_>) -> Result<Surface, BodyqError> {
-        let Surface::Nurbs(net) = &a.surface else {
-            return Ok(a.surface.clone());
+    fn carried(&mut self, a: &Side<'_>, b: &Side<'_>) -> Result<Read, BodyqError> {
+        let Surface::Nurbs(net) = &a.read.surface else {
+            return Ok(a.read.clone());
         };
         let Some(from) = a.places.iter().find(|p| p.weight > 0.0) else {
-            return Ok(a.surface.clone());
+            return Ok(a.read.clone());
         };
-        let points = || b.rails.iter().flat_map(|r| &r.points);
+        let points = || b.rails.iter().flat_map(|r| &r.run.points);
         self.pay(points().count())?;
         let gap = points()
             .map(|(_, q)| q.distance(from.at))
             .fold(f64::INFINITY, f64::min);
         // the continuation writes the net's points again, at most twice for each of the four sides
         self.pay(8 * net.points().points().len())?;
-        Ok(if gap.is_finite() {
-            extend_by_margin(&a.surface, a.over, 4.0 * gap).0
-        } else {
-            a.surface.clone()
-        })
+        let mut read = a.read.clone();
+        if gap.is_finite() {
+            read.surface = extend_by_margin(&a.read.surface, a.read.over, 4.0 * gap).0;
+        }
+        Ok(read)
     }
 
-    /// The one setback of `places` on `own` from where it meets `other`, and the sections.
+    /// The one setback of `places` on `own` from where it meets `other`, and the sections. `None` where there is
+    /// none, or it is known not to be constant: its least and its greatest differ by more than [`SAME`] of it
+    /// and by more than the resolution. That alone decides. What a place's own error leaves open is not
+    /// [`Setback::sure`].
     fn setback(
         &mut self,
         places: &[Place],
-        own: &Surface,
-        other: &Surface,
-    ) -> Result<Option<(f64, Vec<Section>)>, BodyqError> {
-        let (mut least, mut most, mut error) = (f64::INFINITY, 0.0_f64, 0.0_f64);
+        own: &Read,
+        other: &Read,
+    ) -> Result<Option<Setback>, BodyqError> {
+        // the least and the greatest a setback can be, and those it must reach
+        let (mut low, mut high) = (f64::INFINITY, 0.0_f64);
+        let (mut reached, mut least) = (0.0_f64, f64::INFINITY);
+        let approx = self.approx;
+        let same = |d: f64| (SAME * d).max(approx);
+        let mut sure = true;
         let (mut sections, mut all) = (Vec::new(), Vec::new());
         for &place in places {
-            let Some((v, along, sin)) = self.meet(own, other, place.at)? else {
+            let Some((v, along, sin)) = self.meet(&own.surface, &other.surface, place.at)? else {
                 return Ok(None);
             };
             let back = place.at - v;
             let d = back.length();
-            // the face lies on the far side of its edge from the corner
-            if back.dot(place.into) <= 0.5 * d {
+            // a surface off by so much at its face is off by at most twice that a setback further on
+            let off = place.off + 2.0 * (own.off + other.off) / sin;
+            let off = if off <= EXACT * approx { 0.0 } else { off };
+            if d <= off {
+                sure = false;
+            } else if back.dot(place.into) <= 0.5 * d {
+                // the face lies on the far side of its edge from the corner
                 return Ok(None);
             }
-            (least, most) = (least.min(d), most.max(d));
-            error = error.max(2.0 * self.approx * (1.0 + 1.0 / sin));
-            if most - least > (2.0 * error).max(SAME * least) || error > KNOWN * least {
+            (low, high) = (low.min(d - off), high.max(d + off));
+            (reached, least) = (reached.max(d - off), least.min(d + off));
+            if reached - least > same(least) {
                 return Ok(None);
             }
             if place.weight > 0.0 {
@@ -746,10 +1063,16 @@ impl<'a> Work<'a> {
                 all.push((d, place.weight));
             }
         }
-        Ok(median(all).map(|d| (d, sections)))
+        sure = sure && high - low <= same(low);
+        Ok(median(all).map(|back| Setback {
+            back,
+            sections,
+            sure,
+        }))
     }
 
-    /// Whether the strip's section is a straight line: the middle between its two edges is on it.
+    /// Whether the strip's section is a straight line: the line between its two edges is on it, read at the
+    /// places [`ACROSS`]. On a plane one place says it.
     fn straight(
         &mut self,
         face: FaceId,
@@ -757,8 +1080,11 @@ impl<'a> Work<'a> {
         b: &Side<'_>,
         fit: &Fit,
     ) -> Result<bool, BodyqError> {
-        let Some(strip) = self.body.face(face).map(|f| drawn(f.surface())) else {
-            return Ok(false);
+        let strip = self.surface(face)?.surface;
+        let across: &[f64] = if matches!(strip, Surface::Plane(_)) {
+            &[0.5]
+        } else {
+            &ACROSS
         };
         for (to, sections) in [(b, &fit.sections[0]), (a, &fit.sections[1])] {
             for &(place, along) in sections {
@@ -766,12 +1092,14 @@ impl<'a> Work<'a> {
                 let Some(q) = nearest(to, place.at, along) else {
                     continue;
                 };
-                let mid = place.at + (q - place.at) * 0.5;
-                let Some((on, _)) = self.foot(&strip, None, mid)? else {
-                    return Ok(false);
-                };
-                if on.distance(mid) > (BOW * fit.width).max(2.0 * self.approx) {
-                    return Ok(false);
+                for part in across {
+                    let mid = place.at + (q - place.at) * *part;
+                    let Some((on, _)) = self.foot(&strip, None, mid)? else {
+                        return Ok(false);
+                    };
+                    if on.distance(mid) > (BOW * fit.width).max(2.0 * self.approx) {
+                        return Ok(false);
+                    }
                 }
             }
         }
@@ -800,7 +1128,7 @@ impl<'a> Work<'a> {
         &mut self,
         side: &Side<'_>,
         (setback, sections): (f64, &[Section]),
-        on: [&Surface; 2],
+        on: [&Read; 2],
         strip: &[FaceId],
     ) -> Result<Span, BodyqError> {
         let mut rims = Vec::new();
@@ -811,6 +1139,7 @@ impl<'a> Work<'a> {
         let this = Cut {
             back: setback,
             smooth: false,
+            sure: true,
         };
         let mut cuts: BTreeMap<FaceId, Cut> = strip.iter().map(|&f| (f, this)).collect();
         let mut widths = self.widths(side, &rims, sections, setback, &mut cuts)?;
@@ -818,12 +1147,20 @@ impl<'a> Work<'a> {
         if found.is_none() {
             let least = DENSE.div_ceil(side.rails.len().max(1));
             let mut places = Vec::new();
+            let mut whole = true;
             for rail in &side.rails {
-                let more = self.rail(rail.edge, rail.face, least)?;
-                places.extend(more.into_iter().flat_map(|(_, p)| p));
+                let near = self.body.edge(rail.edge).and_then(|e| {
+                    let mut fins = e.fins().map(|n| n.face);
+                    fins.find(|f| *f != rail.face)
+                });
+                let Some(near) = near else { continue };
+                if let Some(more) = self.rail(rail.edge, [near, rail.face], least)? {
+                    whole &= more.whole;
+                    places.extend_from_slice(&more.places);
+                }
             }
-            if let Some((_, sections)) = self.setback(&places, on[0], on[1])? {
-                widths = self.widths(side, &rims, &sections, setback, &mut cuts)?;
+            if whole && let Some(more) = self.setback(&places, on[0], on[1])? {
+                widths = self.widths(side, &rims, &more.sections, setback, &mut cuts)?;
                 found = room(&widths, setback);
             }
         }
@@ -856,9 +1193,11 @@ impl<'a> Work<'a> {
             let mut wide = None;
             for (d, q, behind) in found {
                 let mid = place.at + (q - place.at) * 0.5;
-                if let Some((on, _)) = self.foot(&side.surface, None, mid)?
-                    && on.distance(mid) <= ALONG * d
-                {
+                let Some((on, _)) = self.foot(&side.read.surface, None, mid)? else {
+                    self.sure = false;
+                    continue;
+                };
+                if on.distance(mid) <= ALONG * d {
                     let back = if let Some(&back) = cuts.get(&behind) {
                         back
                     } else {
@@ -866,13 +1205,14 @@ impl<'a> Work<'a> {
                         cuts.insert(behind, back);
                         back
                     };
+                    self.sure &= back.sure;
                     let whole = setback + d;
                     wide = Some(whole + back.counted(whole));
                     break;
                 }
             }
             // a face that closes on itself ends nowhere: as far as its edges reach
-            let all = || rims.iter().flat_map(|r| &r.points);
+            let all = || rims.iter().flat_map(|r| &r.run.points);
             let wide = if let Some(d) = wide {
                 d
             } else {
@@ -887,6 +1227,16 @@ impl<'a> Work<'a> {
     /// How far `behind`, a strip or a round on an edge of `side`, has cut it back from its virtual edge with
     /// the face beyond: 0 where there is no such edge, or more than one.
     fn cut_back(&mut self, side: &Side<'_>, behind: FaceId) -> Result<Cut, BodyqError> {
+        self.pay(1)?;
+        if let Some(&known) = self.known.cuts.get(&(side.name, behind)) {
+            return Ok(known);
+        }
+        let cut = self.cut_back_read(side, behind)?;
+        self.known.cuts.insert((side.name, behind), cut);
+        Ok(cut)
+    }
+
+    fn cut_back_read(&mut self, side: &Side<'_>, behind: FaceId) -> Result<Cut, BodyqError> {
         let faces = self.joined(behind)?;
         let beside = self.beside(&faces, &BTreeSet::new())?;
         self.pay(beside.len())?;
@@ -894,6 +1244,7 @@ impl<'a> Work<'a> {
             return Ok(Cut::NONE);
         };
         let mut found: Option<f64> = None;
+        let mut sure = true;
         for (i, beyond) in beside.iter().enumerate() {
             let Some(own) = beside.get(own).filter(|_| i != own) else {
                 continue;
@@ -902,6 +1253,7 @@ impl<'a> Work<'a> {
                 continue;
             };
             let d = fit.setbacks[0];
+            sure &= fit.sure;
             if found.is_some_and(|x| (x - d).abs() > SAME * x.max(d)) {
                 return Ok(Cut::NONE);
             }
@@ -911,7 +1263,7 @@ impl<'a> Work<'a> {
             return Ok(Cut::NONE);
         };
         let smooth = self.smooth(own, behind)?;
-        Ok(Cut { back, smooth })
+        Ok(Cut { back, smooth, sure })
     }
 
     /// Whether `face` runs smoothly into `side`, which it meets along that side's rails: read at one place.
@@ -923,13 +1275,13 @@ impl<'a> Work<'a> {
             return Ok(false);
         };
         let (Some((_, a)), Some((_, b))) = (
-            self.foot(&side.surface, None, at.at)?,
+            self.foot(&side.read.surface, None, at.at)?,
             self.foot(&face, None, at.at)?,
         ) else {
             return Ok(false);
         };
         Ok(
-            match (side.surface.normal(a, ABOVE), face.normal(b, ABOVE)) {
+            match (side.read.surface.normal(a, ABOVE), face.normal(b, ABOVE)) {
                 (Some(a), Some(b)) => a.as_vec().cross(b.as_vec()).length() <= SMOOTH,
                 _ => false,
             },
@@ -956,7 +1308,10 @@ impl<'a> Work<'a> {
             if at == Some(i) || far.faces.contains(&behind.name) {
                 continue;
             }
-            if let Some(fit) = self.corner(far, behind)? {
+            self.pay(1)?;
+            if !crossing(far, behind)
+                && let Some(fit) = self.corner(far, behind)?
+            {
                 let spans = self.spans(far, behind, &fit, strip)?;
                 if spans.iter().all(|x| x.room == Room::Narrow) {
                     return Ok(true);
@@ -983,26 +1338,27 @@ impl Rim<'_> {
     fn cuts(&self, p: Point3, along: Vec3) -> Vec<Point3> {
         let height = |q: Point3| along.dot(q - p);
         let mut out = Vec::new();
-        for pair in self.points.windows(2) {
+        let curve = self.run.curve;
+        for pair in self.run.points.windows(2) {
             let [(t0, a), (t1, b)] = pair else { continue };
             let (ha, hb) = (height(*a), height(*b));
             if (ha > 0.0) == (hb > 0.0) {
                 continue;
             }
-            if matches!(self.curve, Curve::Line(_)) {
+            if matches!(curve, Curve::Line(_)) {
                 out.push(*a + (*b - *a) * (ha / (ha - hb)));
                 continue;
             }
             let (mut lo, mut hi) = (*t0, *t1);
             for _ in 0..40 {
                 let mid = 0.5 * (lo + hi);
-                if (height(self.curve.point(mid)) > 0.0) == (ha > 0.0) {
+                if (height(curve.point(mid)) > 0.0) == (ha > 0.0) {
                     lo = mid;
                 } else {
                     hi = mid;
                 }
             }
-            out.push(self.curve.point(0.5 * (lo + hi)));
+            out.push(curve.point(0.5 * (lo + hi)));
         }
         out
     }
@@ -1010,7 +1366,7 @@ impl Rim<'_> {
 
 /// The points of `rims`, each read once for every section.
 fn count(rims: &[Rim<'_>]) -> usize {
-    rims.iter().map(|r| r.points.len()).sum()
+    rims.iter().map(|r| r.run.points.len()).sum()
 }
 
 /// The point of `side`'s edges with the strip nearest `p` in its section.
@@ -1044,23 +1400,17 @@ fn median(mut of: Vec<(f64, f64)>) -> Option<f64> {
 /// work of its own that no caller here could bound.
 fn drawn(s: &Surface) -> Surface {
     match s {
-        Surface::Procedural(p) => Surface::Nurbs(std::sync::Arc::clone(p.shared_net())),
+        Surface::Procedural(p) => Surface::Nurbs(Arc::clone(p.shared_net())),
         _ => s.clone(),
     }
 }
 
-/// Into how many pieces a curve is read.
-fn steps(curve: &Curve, interval: &Extent1d) -> usize {
-    match curve {
-        Curve::Line(_) => 1,
-        Curve::Nurbs(n) => {
-            let spans = n.knots().windows(2).filter(
-                |k| matches!(k, [a, b] if a < b && *b > interval.min() && *a < interval.max()),
-            );
-            (4 * spans.count()).max(PLACES)
-        }
-        _ => PLACES,
-    }
+/// The distance from each point to the next.
+fn chords(points: &[(f64, Point3)]) -> impl Iterator<Item = f64> {
+    points.windows(2).map(|p| match p {
+        [(_, a), (_, b)] => a.distance(*b),
+        _ => 0.0,
+    })
 }
 
 /// The parameter `s` (0 to 1) of the way along `interval`.

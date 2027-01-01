@@ -233,7 +233,7 @@ pub use cap::{
     is_point_on_plane, is_square_plane_at_height, prism_part,
 };
 pub use chamfer_shape::{
-    ChamferShape, ChamferSide, NARROW, StripShape, Unclear, WIDE, chamfer_shape,
+    ChamferShape, ChamferShapes, ChamferSide, NARROW, StripShape, Unclear, WIDE, chamfer_shape,
 };
 pub use classify::{
     PointClass, classify_point, classify_point_sampled, classify_point_under,
