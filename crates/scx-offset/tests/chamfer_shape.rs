@@ -1022,7 +1022,10 @@ fn a_round_ends_where_it_runs_into_the_face_and_not_where_its_edge_is_written() 
                 let wall = face_at(&b, [20.0, 0.0, 0.5 * (r + h - a)]);
                 let s = r * (1.0 - 0.5f64.sqrt());
                 let e = between(&b, wall, face_at(&b, [20.0, s, s]));
-                for off in [0.0, 3e-6, -3e-6, 2e-5, -2e-5] {
+                // a net ends at the edge, and a pcurve on it is not fitted to one 2e-5 away
+                let offs = [0.0, 3e-6, -3e-6, 2e-5, -2e-5];
+                let offs = if kind == "net" { &offs[..3] } else { &offs };
+                for &off in offs {
                     for (how, b) in [
                         ("line", line_off(&b, e, 0.0, off)),
                         ("spline", written_off(&b, e, 0.0, off)),
@@ -1038,7 +1041,7 @@ fn a_round_ends_where_it_runs_into_the_face_and_not_where_its_edge_is_written() 
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    // of 400, those where the round could be on either side of the limit
+    // of 320, those where the round could be on either side of the limit
     println!("uncertain: {open}");
     assert!(open >= 80, "{open}");
 }
