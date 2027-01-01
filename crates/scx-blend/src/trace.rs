@@ -15687,7 +15687,8 @@ impl<'a> Tracer<'a> {
 
     /// Whether the exact rail `j` over `over` is proved within the tolerance of its face's boundary at
     /// every place ([`scx_brep::CellSides::is_way_on_boundary_by`]), so that each of its feet is held on
-    /// the face as [`Self::held_on_face`] holds one.
+    /// the face as [`Self::held_on_face`] holds one. It says nothing of the wall past that edge, which a
+    /// chamfer may go through (row PF11295): the caller asks the finished body of it.
     fn way_held(
         &self,
         j: usize,
@@ -20301,7 +20302,8 @@ impl<'a> Tracer<'a> {
                     track.on_face(to);
                     return Ok(None);
                 }
-                if !unseen || (along && self.way_held(j, span, sub, track, budget, stop)?) {
+                let held = along && self.way_held(j, span, sub, track, budget, stop)?;
+                if !unseen || held {
                     // read by its foot at `to`
                     let off = side == UvSide::Outside
                         || (end.t() == to && self.point_side(j, uv(&end))? == UvSide::Outside);
@@ -20315,7 +20317,9 @@ impl<'a> Tracer<'a> {
                             .bracket(j, a, b, track.inside, out, at, budget, stop)
                             .map(Some);
                     }
-                    if depth == 0
+                    // no cell below this one is read: the walls they would have left to the finished
+                    // body are, all of them (row PF11295)
+                    if (depth == 0 || held)
                         && let Some(walls) =
                             self.rim_unseen(j, span, ([from, to], true), budget, stop)?
                     {

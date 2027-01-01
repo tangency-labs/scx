@@ -340,6 +340,9 @@ fn crowded(n: u32) -> FaceRecord {
     face(vec![sides])
 }
 
+/// A question of a face, each of its payments told to the caller's.
+type Ask<'a> = &'a dyn Fn(&FaceRecord, &mut dyn FnMut(u64) -> Result<(), u64>) -> Result<bool, u64>;
+
 /// A window past the piece compared may meet any number of knots: both questions pay for each of them before
 /// they read it, so a short grant ends them, and so does a stop at any payment.
 #[test]
@@ -369,8 +372,6 @@ fn a_window_over_many_knots_is_paid_for_before_it_is_read() {
         };
         Boundary::build(f).way_on_by(f, &w, &within, &mut |n| pay(n))
     };
-    type Ask<'a> =
-        &'a dyn Fn(&FaceRecord, &mut dyn FnMut(u64) -> Result<(), u64>) -> Result<bool, u64>;
     let (near, clear) = (beside(0.0), beside(1e-4));
     let asks: [(&str, Ask<'_>, bool); 3] = [
         ("near", &near, false),
