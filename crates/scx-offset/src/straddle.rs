@@ -52,7 +52,8 @@
 //!
 //! **The way through.** Beside the pin the way is rounded about the two lines where the pin's side leaves `W`,
 //! so that the full wall stands there and nothing more ([`way`]). It is made for a cylinder with both
-//! ends square to its axis, `W` along the axis and `T` across it, over one wall or over the corner of two.
+//! ends square to its axis, `W` along the axis and `T` across it, over one wall or over the corner of two. Where the pin's seam
+//! lies on one of the two lines it is declined.
 //!
 //! **Several bosses** are taken off one after another until what is left can be moved in, then put back in
 //! turn. One whose parts cannot be made is passed over for the next; once one is off, no other order is tried.
@@ -83,7 +84,7 @@ use crate::shell::{collapses, offset_origins, operands_as};
 use crate::terms::{pay, pay_trims};
 use crate::thin::{outward_plane, thin_pins};
 
-use way::{Site, Way, upright};
+use way::{Site, Way, seam_on_corner, upright};
 
 mod way;
 
@@ -503,7 +504,8 @@ fn apart(
         return Ok(None);
     };
     if runs_through_beforehand(body, &boss, wall, budget, cx.stop)?
-        && !upright(body, &boss, budget, cx.stop)?
+        && (!upright(body, &boss, budget, cx.stop)?
+            || seam_on_corner(body, &boss, budget, cx.stop)?)
     {
         return Ok(None);
     }

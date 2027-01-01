@@ -67,6 +67,40 @@ pub(super) fn upright(
     Ok(true)
 }
 
+/// Whether the seam of a round side of `boss` lies within the resolution of a corner line of its foot. Taking such
+/// a boss off grows its side with a second seam along the edge that is there, which the Boolean may not
+/// order: the last digits decide. So a way is not made there, and the shell stays refused by name.
+pub(super) fn seam_on_corner(
+    body: &Brep,
+    boss: &Boss,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    for e in boss.edges.values().flatten() {
+        pay(budget, stop, 1)?;
+        let Some(edge) = body.edge(*e) else { continue };
+        for fin in edge.fins() {
+            pay(budget, stop, 1)?;
+            if !boss.faces.contains(&fin.face) {
+                continue;
+            }
+            let Some(Surface::Cylinder(c)) = body.face(fin.face).map(Face::surface) else {
+                continue;
+            };
+            let off = [edge.start(), edge.end()].map(|v| {
+                let p = c.frame().to_local(v.point());
+                (p.x - c.radius().mm()).hypot(p.y)
+            });
+            // an edge across the axis ends at the seam wherever that cuts it
+            if off.iter().all(|&d| d <= zone) && edge.start().id() != edge.end().id() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// How a plane with the normal `n` lies to `axis`.
 enum Lies {
     Along,

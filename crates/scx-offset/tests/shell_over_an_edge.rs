@@ -255,6 +255,40 @@ fn a_way_is_the_same_turned_and_as_splines() {
     }
 }
 
+/// The pin's seam on a line where its side leaves the wall, or within the resolution of it: no way is made yet, and
+/// the shell is refused by name, not by an internal error. Just off it the way is made.
+#[test]
+fn a_seam_on_a_corner_of_the_foot_is_refused_by_name() {
+    for (r, over, w, z) in [
+        (2.2_f64, 1.0_f64, 0.8, 12.0),
+        (3.0, 0.8, 0.5, 12.0),
+        (2.5, 0.5, 1.0, 15.0),
+    ] {
+        let c = r - over;
+        let corner = fmath::acos((r * r - c * c).sqrt() / r);
+        for (off, builds) in [
+            (0.0, false),
+            (1e-9, false),
+            (1e-7, false),
+            (1e-4, true),
+            (-1e-4, true),
+        ] {
+            for turn in [corner + off, PI - corner + off] {
+                let pin = round([30.0, 25.0 - c, z], r, 23.0 - z, turn);
+                let b = op(&pocketed(), &pin, BooleanOp::Union);
+                for proofs in MODES {
+                    let what = format!("radius {r}, seam {off} off, {proofs:?}");
+                    match shelled(&b, w, proofs) {
+                        Ok(made) if builds => sound(&made, proofs, &what),
+                        Err(OffsetError::Unsupported(_)) if !builds => {}
+                        made => panic!("{what}: {made:?}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A hole through the block behind the pin: with more than the wall between it and the way both stand, with
 /// less the hole's wall would reach into the way, and the shell is refused by name.
 #[test]
