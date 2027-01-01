@@ -54,7 +54,7 @@ use crate::op::Removed;
 use crate::paying::{Purse, READ_PER_UNIT, net};
 use crate::record::{
     CrossingRuns, EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, Fin, MadeOver, RegionRecord,
-    ShellRecord, VertexRecord,
+    ShellRecord, UseGeom, VertexRecord,
 };
 use crate::tables::{Along, Tables, surfaces_at};
 use crate::touched::Touched;
@@ -163,7 +163,18 @@ impl After {
             }
         }
         purse.pass::<FinishCause>(|| {
-            let faces = log.faces_were().iter().map(|(_, was)| net(&was.surface));
+            let faces = log.faces_were().iter().map(|(_, was)| {
+                // perf: a use's curve on the surface is compared as well, by its poles and knots
+                let curves = was
+                    .loops
+                    .iter()
+                    .flat_map(|l| &l.uses)
+                    .map(|u| match &u.geom {
+                        UseGeom::Pcurve { curve, .. } => crate::boundary::poles(curve),
+                        UseGeom::Point(_) => 0,
+                    });
+                net(&was.surface) + curves.sum::<usize>()
+            });
             let edges = log.edges_were().iter().map(|(_, was)| poles(was));
             let passes = HISTORY_PASSES * (check::stored(t) + log.entries());
             passes + faces.chain(edges).sum::<usize>()

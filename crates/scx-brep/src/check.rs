@@ -36,7 +36,7 @@ use scx_num::units::Resolution;
 
 use crate::finish::{FinishCause, StructureCause};
 use crate::id::{EdgeId, Entity, FaceId, RegionId, ShellId, VertexId};
-use crate::paying::Purse;
+use crate::paying::{Purse, READ_PER_UNIT};
 use crate::record::{
     EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, FaceSide, Fin, ShellRecord, UseGeom,
 };
@@ -75,7 +75,7 @@ fn each<I: Id, T, E>(
 }
 
 /// [`each`] of the structure checks, every record paid for before `f` reads it: itself, and the
-/// entries `reads` says it holds.
+/// entries `reads` says it holds. The freed slots a walk over all steps over are paid for before it.
 fn each_paid<I: Id, T>(
     table: &Table<I, T>,
     sel: Sel<'_, I>,
@@ -83,15 +83,23 @@ fn each_paid<I: Id, T>(
     reads: impl Fn(&T) -> usize,
     mut f: impl FnMut(I, &T) -> Result<(), StructureCause>,
 ) -> Result<(), FinishCause> {
+    if matches!(sel, Sel::All) {
+        purse.pass::<FinishCause>(|| table.slots() - table.live())?;
+    }
     each(table, sel, |id, r| {
         purse.record::<FinishCause>(|| reads(r))?;
         f(id, r).map_err(FinishCause::Structure)
     })
 }
 
-/// The uses of a face.
+/// The uses of a face. An empty loop, which only a draft that will be refused has, counts as a unit's
+/// worth of them: it is looked at all the same.
 pub(crate) fn uses_in(face: &FaceRecord) -> usize {
-    face.loops.iter().map(|l| l.uses.len()).sum()
+    let uses = face.loops.iter().map(|l| match l.uses.len() {
+        0 => READ_PER_UNIT,
+        n => n,
+    });
+    uses.sum()
 }
 
 /// The wires and lone vertices of a shell.

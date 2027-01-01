@@ -24,6 +24,7 @@ use scx_curve::CurveError;
 use scx_num::budget::Stopped;
 use scx_num::extent2d::Extent2d;
 
+use crate::boundary::Boundary;
 use crate::changes::{Changes, Origin};
 use crate::check::uses_in;
 use crate::finish::FinishCause;
@@ -116,11 +117,15 @@ pub(crate) fn carry(t: &mut Tables, kept: BTreeMap<FaceId, Arc<MadeOver>>) {
     }
 }
 
-/// [`FaceRecord::made_for_pieces`], the search for the region paid for where somebody pays.
+/// [`FaceRecord::made_for_pieces`], the boundary of a face that keeps no box and the search for its
+/// region paid for where somebody pays.
 fn made_for_pieces(
     old: &FaceRecord,
     purse: &mut Purse<'_>,
 ) -> Result<Option<Extent2d>, FinishCause> {
+    if purse.both().is_some() && old.surface.is_analytic() && old.made_box().is_none() {
+        Boundary::of_by(old, |units| purse.units::<FinishCause>(|| units))?;
+    }
     let Some((budget, stop)) = purse.both() else {
         return Ok(old.made_for_pieces());
     };

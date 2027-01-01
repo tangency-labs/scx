@@ -7,8 +7,8 @@
 
 use scx_brep::op::{Removal, Removed};
 use scx_brep::{
-    Brep, Changes, Document, Draft, EdgeId, EdgeShape, FaceId, FaceRecord, Fin, FinishCause,
-    LinePiece, StructureCause, Unfinished, VertexId,
+    Brep, Changes, Document, Draft, EdgeId, EdgeShape, EntityKind, FaceId, FaceRecord, Fin,
+    FinishCause, LinePiece, LoopRecord, StructureCause, Unfinished, VertexId,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -181,6 +181,37 @@ fn larger_bodies_come_back_whole() {
         let shift = Affine::translation(Vec3::new(1.0, -2.0, 0.5));
         d.transform(&shift, &doc()).unwrap();
         holds(&d, spread, &format!("{} moved", kind.name()));
+    }
+}
+
+/// What a finish of `d` comes to, up to where it ends.
+fn units(d: &Draft) -> u64 {
+    within(&WAYS[0], d, u64::MAX).1
+}
+
+/// Loops with no use, for which a draft is refused, and freed slots cost what they take to walk over.
+#[test]
+fn empty_loops_and_freed_slots_are_paid_for() {
+    let new = || generate(Kind::Block, 1, 1).unwrap().draft;
+    let with = |loops: usize| {
+        let mut d = new();
+        let mut rec = d.faces().next().unwrap().record().clone();
+        rec.loops = vec![LoopRecord::new(Vec::new()); loops];
+        let f = d.add_face(rec).unwrap();
+        (d, f)
+    };
+    let (few, many) = (with(1).0, with(1001).0);
+    assert!(units(&many) >= units(&few) + 1000);
+    let (d, face) = with(1001);
+    let e = *within(&WAYS[0], &d, 1000).0.unwrap_err();
+    assert!(matches!(e.cause, FinishCause::Exhausted(_)), "{}", e.cause);
+    let e = *within(&WAYS[0], &d, u64::MAX).0.unwrap_err();
+    let empty = StructureCause::EmptyLoop { face, lp: 0 };
+    assert_eq!(e.cause, FinishCause::Structure(empty));
+    for kind in [EntityKind::Shell, EntityKind::Face, EntityKind::Edge] {
+        let mut d = new();
+        d.skip(kind, 16_000).unwrap();
+        assert!(units(&d) >= units(&new()) + 1000, "{kind:?}");
     }
 }
 
