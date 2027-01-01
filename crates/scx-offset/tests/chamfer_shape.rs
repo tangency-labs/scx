@@ -825,6 +825,57 @@ fn an_edge_off_its_faces_leaves_a_small_strip_uncertain() {
     }
 }
 
+/// The far edge of the far strip written a little off its faces, at 45 places round the limit: no answer, near or far, in
+/// either order, is on the other side of the limit than the planes. They meet 0.010012 from the corner of a face 0.03
+/// wide, over the third, then 0.010008, under it.
+#[test]
+fn a_setback_read_near_the_limit_is_never_on_the_wrong_side() {
+    for (cut, never) in [(0.010_012, EQUAL_OR_NOT), (0.010_008, "wide")] {
+        let profile = [
+            [0.0, 0.0],
+            [0.03, 0.0],
+            [0.03, 0.1 - cut],
+            [0.03 - cut, 0.1],
+            [0.009, 0.1],
+            [0.0, 0.091],
+        ];
+        let b = along_x(&profile);
+        let near = face_at(&b, [20.0, 0.0045, 0.0955]);
+        let far = face_at(&b, [20.0, 0.03 - 0.5 * cut, 0.1 - 0.5 * cut]);
+        let top = face_at(&b, [20.0, 0.015, 0.1]);
+        let mut told = 0;
+        for k in 0..45 {
+            let (y, z) = (f64::from(k % 9 - 4) * 1.5e-6, f64::from(k / 9 - 2) * 0.9e-6);
+            let b = curved(&b, between(&b, far, top), |p, q| {
+                let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let lift = |p: Point3| [p.x, p.y + y, p.z + z];
+                NurbsCurve::new(knots, vec![lift(p), lift(q)], None).unwrap()
+            });
+            let mut first = None;
+            for order in [[near, far], [far, near]] {
+                let mut reader = ChamferShapes::new(&b);
+                let mut got = order.map(|f| {
+                    let shape = reader.shape(f, &mut Budget::unlimited(), &Stop::new());
+                    let shape = shape.unwrap();
+                    let said = match shape {
+                        StripShape::Chamfer(_) => EQUAL_OR_NOT.to_string(),
+                        _ => short(&shape),
+                    };
+                    assert_ne!(said, never, "{cut}, {y:e} {z:e}, {f:?} of {order:?}");
+                    (f, said)
+                });
+                got.sort();
+                told += usize::from(got.iter().all(|g| g.1 != "uncertain"));
+                assert_eq!(first.get_or_insert(got.clone()), &got, "{cut}, {y:e} {z:e}");
+            }
+        }
+        // the edge in its place is told
+        assert!(told >= 2, "{cut}: {told}");
+    }
+}
+
+const EQUAL_OR_NOT: &str = "a chamfer";
+
 /// A strip on the far edge of the top that can't be told leaves the near one untold too: it may be added to the top's
 /// width or not, and the near strip's share is 0.45 or 0.3 with it. Asked in either order, by one reader or by two.
 #[test]
