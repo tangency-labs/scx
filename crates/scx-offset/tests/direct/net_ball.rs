@@ -296,7 +296,7 @@ fn a_ball_that_leaves_its_fill_is_not_cut_by_the_fill_gone_on() {
                 let by = Motion::Translate(Vec3::Y * up);
                 let made = direct::move_faces(&body, &[wall], by, cx);
                 let made = made.map(|d| d.body.faces().len());
-                assert!(made.is_err(), "{far:?} {up}: {made:?}");
+                assert!(declined(&made), "{far:?} {up}: {made:?}");
             }
         }
     });

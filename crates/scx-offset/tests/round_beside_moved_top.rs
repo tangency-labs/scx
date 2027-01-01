@@ -18,6 +18,7 @@ use scx_check::{Class, Scope};
 use scx_local::Motion;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{cos, sin};
 use scx_num::vector3d::sqrt;
 use scx_offset::{Join, OffsetError, direct, offset_faces};
@@ -156,7 +157,8 @@ const fn all_built(_: Asked) -> bool {
 
 /// What is wrong with the top of `exact` and of its spline copy moved by each of [`MOVES`], by both
 /// commands, under both proof modes and, on splines, with geometry promotion on and off. On splines a
-/// move for which `open` holds may be refused, or leave the full check undecided. It may not be wrong.
+/// move for which `open` holds may be refused by name, or leave the full check undecided. It may not be
+/// wrong, or end in an internal error.
 fn wrong(
     name: &str,
     exact: &Brep,
@@ -177,7 +179,15 @@ fn wrong(
                         Err(OffsetError::Stopped | OffsetError::Exhausted) => {
                             Some("out of work".to_owned())
                         }
-                        Err(_) if may => None,
+                        Err(e)
+                            if may
+                                && matches!(
+                                    e.kind(),
+                                    ErrorKind::Refused | ErrorKind::Unsupported
+                                ) =>
+                        {
+                            None
+                        }
                         Err(e) => Some(format!("{e:?}")),
                         Ok(made) => unsound(&made, b.faces().len(), want(SIZE[2] + d), may),
                     };
@@ -280,14 +290,18 @@ fn rounds_along_all_four_edges_keep_their_radius() {
 
 #[test]
 fn four_rounds_with_a_hole_across_one_keep_their_radius() {
-    let bad = wrong(
-        "rim and hole",
-        &block_with(&RIM, ACROSS),
-        |h| four_rounds(0.0, ACROSS, h),
-        // a spline round cut by the hole doesn't always go back: its corners may find no mitre
-        |_| true,
-    );
-    assert!(bad.is_empty(), "{bad:#?}");
+    let mut back = RIM;
+    back.reverse();
+    for (name, rim) in [("rim and hole", RIM), ("rim the other way and hole", back)] {
+        let bad = wrong(
+            name,
+            &block_with(&rim, ACROSS),
+            |h| four_rounds(0.0, ACROSS, h),
+            // a spline round cut by the hole doesn't always go back: its corners may find no mitre
+            |_| true,
+        );
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
 }
 
 #[test]

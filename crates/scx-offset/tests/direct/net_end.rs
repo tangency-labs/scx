@@ -177,7 +177,7 @@ fn a_moved_face_never_cuts_a_net_round_with_a_blend_on_its_end() {
             let (b, faces, _) = dressed(step, second, (0., false), cx);
             let made = direct::move_faces(&b, &[faces[pick]], by, cx);
             let volume = made.map(|m| valid(&m.body, cx));
-            assert!(volume.is_err(), "{what}: {volume:?}");
+            assert!(declined(&volume), "{what}: {volume:?}");
         }
     });
 }
@@ -194,7 +194,7 @@ fn a_ball_blend_a_tilted_wall_leaves_open_is_refused_whichever_way_its_edge_runs
             let made = direct::prepare_with_chamfers(&b, &[wall], &named, cx)
                 .and_then(|p| p.apply(tilt, cx))
                 .map(|made| made.body.faces().len());
-            assert!(made.is_err(), "{mode} {far:?}: {made:?}");
+            assert!(declined(&made), "{mode} {far:?}: {made:?}");
         }
     });
 }

@@ -4147,9 +4147,13 @@ fn carried_mitres(
     turns
 }
 
-/// A round of `rounds` at a corner of `direct` ([`carried_mitres`]) that `made` closed with a patch:
-/// where the blend has no mitre of two nets it fills the corner, also where the mitre is asked. The
-/// rounds met there directly, so the patch is another body (row `PF13677`).
+/// A round of `rounds` at a vertex of `direct` ([`carried_mitres`]) where `made` reports a fill:
+/// where the blend has no mitre of two nets it fills the corner, also where the mitre is asked, and
+/// the rounds met there without one (row `PF13677`).
+///
+/// It checks no more than that. A vertex with more than two rounds' ends, or two ends of one round,
+/// is not in `direct`; a patch the blend doesn't report as a fill is not seen; and any fill at the
+/// vertex counts, whatever made it.
 fn filled_mitre(
     made: &scx_blend::Blended,
     direct: &[scx_blend::EdgeTurn],
