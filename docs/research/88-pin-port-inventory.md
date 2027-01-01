@@ -182722,3 +182722,29 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
 - **Tried.** One resolution in place of two as `vertex_reach`: the strips build, but about 30 tests of other strips fail.
 - sampled: none. retries: none. slow-downs: a group is one blend and one Boolean where each edge had its own; one look at the corners more. Not measured.
 - Tests: `two_distances_at_a_slot.rs`; `joined_groups_tests`.
+
+## PF13531 as built (01-01): seams that start beside the crossing of two round rings (#4242)
+
+- **Was.** A disc with a bore off its centre, the ring of a round cut from each upper rim. Where the disc's or the bore's seam starts within
+  a few thousandths of a degree of the place the two rounds' end circles cross, the second ring's cut, union or common part was refused, or
+  built with a face that follows a seam 0.000013 mm beside the true cut, which the full check reports.
+- **Now.** Six rules, each for one way a seam was taken for the cut:
+  - `march.rs`: an arc that comes within a touch's reach across a seam is cut at the seam first. Joined at once, its trim ran the whole period
+    back. On that step it passes the places the touch's other arm has used, as the last span does.
+  - `bent_off` (contact.rs): a corner is told off a section by the directions of the two walls' bends, not by their size alone.
+  - `ends_short_of` (faceface.rs): at a touch, a corner farther than the reach from the curve doesn't end it where the corner's own edge crosses it.
+  - `beside_its_section` (faceface.rs): a seam's short piece that crosses the whole section cuts nothing off. A piece along a film (a rod under a
+    flat, two balls) still stands for it.
+  - `passing_seam` (build.rs): a seam that passes under a corner from which one edge runs along the wall and another leaves it isn't held to it.
+  - `brief_spread` (guard.rs): a wall along a short piece of a round's rail is bounded by the piece's length.
+- **Measured** against 105fb78e0a on 28,776 operations (six sizes of disc, seams at random places within 0.03 degrees and on a grid, a leaning body
+  far from the origin, both kinds of proof; spline copies sampled only), volumes by integration and the full check on each result. Plain walls: 22,176 clean,
+  20,257 before; 20 that were clean are refused, all sampled. Spline walls: 3,024 clean, 2,892 before; 1 that was clean is refused and 3 fail the full
+  check. No volume is wrong.
+- **Left.** Of the 20, 12 are a disc of 10 with both seams about 0.001 to 0.002 degrees past the crossing, where exact proofs are refused too; 6 a disc of 15 whose
+  loop's trim is refused (`pcurve_loop_winds`), built with exact proofs; 2 single ones on a disc of 6. Of the 3 on spline copies one is the check's own
+  (a round that touches the top beside its end is called a crossing), 2 a trim with a sharp bend at the rails' crossing, a fault that 403 spline results
+  have before and after.
+  `crosses_past` still reads the bends by their size alone: with their directions, a bore's round cut first was refused where it builds.
+- pin-shape: none. sampled: none new. retries: none. slow-downs: the work charged is the same at the median of 2,013 operations and rises by 3.5 % at most, on spline copies (0.6 % on plain walls).
+- Tests: `touch_past_seam.rs`, `bent_off_tests.rs`, `beside_seam_tests.rs`, `passing_seam_tests.rs`, `seam_in_a_ridge.rs`.
