@@ -29,7 +29,7 @@ use scx_surface::Surface;
 pub(crate) struct Bend {
     at: Point3,
     out: Vec3,
-    /// The lower part of the wall, which ends there.
+    /// A face of the lower part of the wall, which ends there.
     pub(crate) wall: FaceId,
 }
 
@@ -43,34 +43,83 @@ fn corner(body: &Brep, v: VertexId) -> Option<Vec<(EdgeId, Vec<FaceId>)>> {
 /// Where the face `edge` ends on at `v` goes on past `v` along a face beside the edge, as a wall that leans out
 /// does, and comes to an end before a face that may stand across the edge. None at every other end, nor at an edge that a
 /// blend fills.
-// perf: #3610: three edges at each of up to three corners, and the normals of plane faces
-pub(crate) fn bends(body: &Brep, edge: EdgeId, v: VertexId, tol: f64) -> Vec<Bend> {
+///
+/// A flat wall ends where the last of its faces in one plane does (#4597): one [`Bend`] there for each of them. A
+/// net is not read as a plane here, so there is one at the end of each net in line as well, which is no cap's.
+/// `pay` is asked before each edge is read at those further corners.
+///
+/// # Errors
+///
+/// `pay`'s.
+// perf: #3610: three edges at each of up to three corners, and the normals of plane faces; three more for each face more
+pub(crate) fn bends<E>(
+    body: &Brep,
+    edge: EdgeId,
+    v: VertexId,
+    tol: f64,
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<Bend>, E> {
     let read = || {
         let (at, here) = (body.vertex(v)?.point(), corner(body, v)?);
         let out = -unit(crate::runout::leaving(body, edge, v)?)?;
-        let own = &here.iter().find(|(e, _)| *e == edge)?.1;
-        let past = |(e, sides): &(EdgeId, Vec<FaceId>)| {
-            let wall = *sides.iter().find(|f| !own.contains(f))?;
-            let far = (body.edge(*e)?.ends()).into_iter().find(|w| *w != v)?;
-            let to = body.vertex(far)?.point();
-            if *e == edge || !sides.iter().any(|f| own.contains(f)) || (to - at).dot(out) <= tol {
-                return None;
-            }
-            // the edge is convex where a face beside it lies behind the other
-            let convex = (own.iter().filter(|f| !sides.contains(f)))
-                .all(|f| crate::runout::outward(body, *f).is_none_or(|n| (to - at).dot(n) < 0.0));
-            if !convex {
-                return None;
-            }
+        Some((at, out, here))
+    };
+    let Some((at, out, here)) = read() else {
+        return Ok(Vec::new());
+    };
+    let Some((_, own)) = here.iter().find(|(e, _)| *e == edge) else {
+        return Ok(Vec::new());
+    };
+    // the wall's edge on a face beside the edge: the wall, that face, and where the wall's edge ends
+    let past = |(e, sides): &(EdgeId, Vec<FaceId>)| {
+        let wall = *sides.iter().find(|f| !own.contains(f))?;
+        let side = *sides.iter().find(|f| own.contains(f))?;
+        let far = (body.edge(*e)?.ends()).into_iter().find(|w| *w != v)?;
+        let to = body.vertex(far)?.point();
+        if *e == edge || (to - at).dot(out) <= tol {
+            return None;
+        }
+        // the edge is convex where a face beside it lies behind the other
+        let convex = (own.iter().filter(|f| !sides.contains(f)))
+            .all(|f| crate::runout::outward(body, *f).is_none_or(|n| (to - at).dot(n) < 0.0));
+        convex.then_some((wall, side, far))
+    };
+    let mut found = Vec::new();
+    for (wall, side, far) in here.iter().filter_map(past) {
+        let (mut walls, mut far) = (vec![wall], far);
+        let mut last = wall;
+        loop {
+            let surface = |f: FaceId| body.face(f).map(Face::surface);
+            let flat = |f: FaceId| matches!(surface(f), Some(Surface::Plane(_)));
+            let net = |f: FaceId| matches!(surface(f), Some(Surface::Nurbs(_)));
+            let on = if flat(last) || net(last) {
+                crate::narrow_end::straight_on(body, (last, side), far, &mut pay)?
+                    .filter(|o| o.straight && o.end != v && (flat(o.face) || net(o.face)))
+            } else {
+                None
+            };
+            let one_plane = on.is_some_and(|o| flat(last) && flat(o.face));
             let across =
                 |f: &FaceId| crate::runout::outward(body, *f).is_none_or(|n| n.dot(out) > ALONG);
-            let there = corner(body, far)?;
-            let mut beyond = (there.iter().flat_map(|(_, f)| f)).filter(|f| !sides.contains(f));
-            beyond.any(across).then_some(Bend { at: to, out, wall })
-        };
-        Some(here.iter().filter_map(past).collect())
-    };
-    read().unwrap_or_default()
+            if !one_plane && let (Some(to), Some(there)) = (body.vertex(far), corner(body, far)) {
+                let mut beyond =
+                    (there.iter().flat_map(|(_, f)| f)).filter(|f| **f != last && **f != side);
+                if beyond.any(across) {
+                    let at = to.point();
+                    for &wall in &walls {
+                        pay(1)?;
+                        found.push(Bend { at, out, wall });
+                    }
+                }
+            }
+            let Some(on) = on else {
+                break;
+            };
+            walls.push(on.face);
+            (last, far) = (on.face, on.end);
+        }
+    }
+    Ok(found)
 }
 
 /// The first of `bends` at which the blend whose own faces in `made` are `own` is capped: a flat face there, square to
@@ -276,5 +325,83 @@ impl Rise {
         }
         follow.from = Some(from);
         Ok(Some(self))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::flat::{Halt, pay};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    /// The one bend of a wall whose lower plane `lines` lines part is found past them all, for each of its faces.
+    /// The work grows with the faces, a smaller grant ends it as spent wherever it runs out, and a stop there.
+    #[test]
+    fn a_bend_is_found_past_every_line_of_the_lower_plane() {
+        let doc = Document::default();
+        for lines in [0_u32, 1, 8, 32] {
+            let n = f64::from(lines) + 1.0;
+            let low = (0..=lines + 1).map(|k| f64::from(k) / n);
+            let mut ring: Vec<[f64; 2]> = low.map(|t| [8.0 + 0.3 * t, 1.5 * t]).collect();
+            ring.extend([[10.3, 6.0], [-8.0, 6.0], [-8.0, 0.0]]);
+            let at = |k: usize| {
+                let [x, y] = ring[k % ring.len()];
+                Point2::new(x, y)
+            };
+            let outer = (0..ring.len()).map(|k| Segment::line(at(k), at(k + 1)));
+            let region = Region::new(outer.collect(), Vec::new(), doc.resolution()).unwrap();
+            let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+            let mut own = PlainCx::new();
+            let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut own.cx(&doc))
+                .unwrap()
+                .body;
+            let near = |p: Point3, to: [f64; 3]| (p - Point3::from(to)).length() < 1e-9;
+            let v = body
+                .vertices()
+                .find(|v| near(v.point(), [8.0, 0.0, 0.0]))
+                .unwrap()
+                .id();
+            let edge = (body.vertex(v).unwrap().edges())
+                .find(|e| {
+                    e.ends()
+                        .iter()
+                        .any(|w| near(body.vertex(*w).unwrap().point(), [-8.0, 0.0, 0.0]))
+                })
+                .unwrap()
+                .id();
+            let read = |grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let got = bends(&body, edge, v, 1e-5, |n| {
+                    crate::trace::sets_the_stop(stop, budget.used());
+                    pay(n, &mut budget, stop)
+                });
+                (got, budget.used())
+            };
+            let (got, work) = read(u64::MAX, &Stop::new());
+            let got = got.unwrap();
+            assert!(got.iter().all(|b| near(b.at, [8.3, 1.5, 0.0])), "{got:?}");
+            let walls: BTreeSet<FaceId> = got.iter().map(|b| b.wall).collect();
+            assert_eq!(
+                (walls.len(), got.len()),
+                (lines as usize + 1, lines as usize + 1)
+            );
+            // three edges at the end of each face, and a unit for each bend told
+            assert_eq!(work, 4 * (u64::from(lines) + 1));
+            assert!(read(work, &Stop::new()).0.is_ok());
+            for units in 0..work {
+                let (short, _) = read(units, &Stop::new());
+                assert!(matches!(short, Err(Halt::Exhausted(_))), "{units}");
+                let (got, used) = crate::trace::stops_after(units, |stop| read(u64::MAX, stop));
+                assert!(matches!(got, Err(Halt::Stopped)), "{units}");
+                assert_eq!(used, units);
+            }
+        }
     }
 }

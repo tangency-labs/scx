@@ -217,6 +217,7 @@ use crate::flat::{Flats, Halt, line_of};
 use crate::floor_section::CarriedOn;
 use crate::foot::{near_edge, off_faces};
 use crate::foot_on_foot::{Beside, Paced};
+use crate::narrow_end::{BeyondWhy, rest_of_wall, turns_back};
 use crate::opposite::pay;
 use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
@@ -812,6 +813,15 @@ impl From<RollWhy> for NoCut {
     }
 }
 
+impl From<BeyondWhy> for NoCut {
+    fn from(why: BeyondWhy) -> Self {
+        match why {
+            BeyondWhy::Read(face) => Self::Why(RollWhy::NotPlane { face }),
+            BeyondWhy::Halt(halt) => Self::Halt(halt),
+        }
+    }
+}
+
 impl From<Halt> for NoCut {
     fn from(halt: Halt) -> Self {
         Self::Halt(halt)
@@ -1317,9 +1327,11 @@ pub(crate) fn narrow_ends(
                 g,
                 (&flats, cx.promotes()),
                 tol,
+                (&mut *budget, cx.stop),
             ) {
                 Ok(cap) => break cap,
-                Err(face) => {
+                Err(BeyondWhy::Halt(h)) => return Err(h.into()),
+                Err(BeyondWhy::Read(face)) => {
                     flats.plane(body, face, chain, budget, cx)?;
                     if !flats.tried(face) {
                         break None;
@@ -1508,7 +1520,7 @@ pub(crate) fn low_ends(
 ///
 /// # Errors
 ///
-/// A NURBS face to read as a plane first.
+/// A NURBS face to read as a plane first; the budget's and the stop's.
 fn narrow_cap(
     body: &Brep,
     plan: &Plan,
@@ -1517,7 +1529,8 @@ fn narrow_cap(
     g: FaceId,
     flats: (&Flats, bool),
     tol: f64,
-) -> Result<Option<crate::narrow_end::RunOut>, FaceId> {
+    paid: (&mut Budget, &Stop),
+) -> Result<Option<crate::narrow_end::RunOut>, BeyondWhy> {
     if r.turned.is_some() || plan.meets(r.edge, v) {
         return Ok(None);
     }
@@ -1530,7 +1543,7 @@ fn narrow_cap(
         edge: r.edge,
         round: circle.is_some(),
     };
-    let narrow = crate::narrow_end::run_out(body, &sec, g, flats, tol)?;
+    let narrow = crate::narrow_end::run_out(body, &sec, g, flats, tol, paid)?;
     let hollow = |cap: &crate::narrow_end::RunOut| {
         cap.on.is_none()
             && end_wall(body, r, v, at, g, None)
@@ -5456,10 +5469,19 @@ fn taken(
         }
     }
     let made = made_faces(plan, &rounds, &changes, &round_faces, &own);
-    if matches!(overflow, Overflow::End { .. })
-        && let Some(face) = opened(body, &at, (&rounds, &ledges_of), &walls_of, &changes, &made)
-    {
-        return Err(refuse(RollWhy::Blocked { face }));
+    if matches!(overflow, Overflow::End { .. }) {
+        // an end wall parted by lines in its plane is one wall (#4597)
+        let mut walls: BTreeSet<FaceId> = walls_of.iter().flatten().map(|w| w.face).collect();
+        for r in &rounds {
+            for v in r.ends {
+                let flat = |f| flats.facing(body, f).is_some();
+                let pay = |n| crate::flat::pay(n, budget, cx.stop);
+                walls.extend(rest_of_wall(body, (v, r.faces), flat, pay)?);
+            }
+        }
+        if let Some(face) = opened(body, &at, (&rounds, &ledges_of), walls, &changes, &made) {
+            return Err(refuse(RollWhy::Blocked { face }));
+        }
     }
     // an arc of a circle whose round the others took away whole is named (row PF6404)
     let on = |e: EdgeId, f: FaceId| body.edge(e).is_some_and(|x| x.fins().any(|g| g.face == f));
@@ -5808,8 +5830,8 @@ pub(crate) fn tangent_ring(
 }
 
 /// A face of `body` that a made face of `out` shares an edge with and that is not one of a
-/// round's faces, at one of its ends, a wall its region is kept behind (`walls_of`), or one
-/// its rail ends on ([`ends_on_rail`]): the round opened a pocket or a cavity there (row
+/// round's faces, at one of its ends, one of `walls` (its region is kept behind it, or its end wall goes on in
+/// it), or one its rail ends on ([`ends_on_rail`]): the round opened a pocket or a cavity there (row
 /// `PF819`), which the room check ([`crate::room`]) refuses of a round trimmed on its own
 /// faces.
 ///
@@ -5820,7 +5842,7 @@ fn opened(
     body: &Brep,
     out: &Brep,
     (rounds, ledges_of): (&[Round], &[[Option<Ledged>; 2]]),
-    walls_of: &[Vec<FillWall>],
+    walls: BTreeSet<FaceId>,
     changes: &Changes,
     made: &[MadeFace],
 ) -> Option<FaceId> {
@@ -5830,7 +5852,6 @@ fn opened(
         .filter_map(|v| body.vertex(v))
         .flat_map(scx_brep::Vertex::edges)
         .flat_map(|e| e.fins().map(|f| f.face));
-    let walls = walls_of.iter().flatten().map(|w| w.face);
     let own: BTreeSet<FaceId> = rounds
         .iter()
         .flat_map(|r| r.faces)
@@ -8189,8 +8210,16 @@ fn end_cut(
                 .get(r.chain)
                 .is_some_and(|c| c.bend() == Bend::Convex);
             if convex
-                && let Some(cap) = narrow_cap(body, plan, r, (v, at), *g, (flats, promotes), tol)
-                    .map_err(|face| RollWhy::NotPlane { face })?
+                && let Some(cap) = narrow_cap(
+                    body,
+                    plan,
+                    r,
+                    (v, at),
+                    *g,
+                    (flats, promotes),
+                    tol,
+                    (&mut *budget, stop),
+                )?
             {
                 return Ok(Cut {
                     at: cap.at,
@@ -8988,7 +9017,9 @@ fn back_to_back(a: &Cut, b: &Cut, gap: f64) -> bool {
 /// on this chain, before `v`) is past its face. With `into` (the plan's rail runs out at `v`,
 /// [`EndKind::RunsOut`]) a rail that runs on into its face past `v` ends there too
 /// ([`runs_into`]); otherwise such a rail runs on as below. So does a rail that comes down past the
-/// end face on a face level with it ([`lands_flush`]).
+/// end face on a face level with it ([`lands_flush`]). So does a convex blend's rail that passes the
+/// end face's corner beside a wall that turns back from its plane there, or lies in it
+/// ([`crate::narrow_end`], rule 3): nothing of the body stands out of the plane beside it.
 ///
 /// A rail still on its face past the end face's plane makes the cap depend on more than the
 /// vertex. For a chamfer (a chamfer over a neighbouring chamfer wider than it) the region
@@ -9013,7 +9044,7 @@ fn line_cap(
     tol: f64,
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<Cut, NoCut> {
-    let (d, _, _) = at_end(r, v);
+    let (d, feet, _) = at_end(r, v);
     let s = n.dot(d);
     if s.abs().partial_cmp(&1e-6) != Some(std::cmp::Ordering::Greater) {
         return Err(RollWhy::Corner { vertex: v }.into());
@@ -9054,6 +9085,21 @@ fn line_cap(
         }
         if let Some(&f) = r.faces.get(k)
             && lands_flush(body, (f, g), d, q, tol, budget, stop)?
+        {
+            continue;
+        }
+        // past the end face's corner, over a wall that turns back there or goes on in the same plane (#4597)
+        let convex = (plan.chains().get(r.chain)).is_some_and(|c| c.bend() == Bend::Convex);
+        if convex
+            && let (Some(&f), Some(foot)) = (r.faces.get(k), feet.get(k))
+            && turns_back(
+                body,
+                (v, -d, *foot),
+                (g, f),
+                nets,
+                tol,
+                (&mut *budget, stop),
+            )?
         {
             continue;
         }

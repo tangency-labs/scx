@@ -63,6 +63,7 @@ use super::{
 };
 use crate::carry_on::{failed, stopped, stops};
 use crate::insert::{Blended, InsertError, NoItems};
+use crate::narrow_end::BeyondWhy;
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, CornerKind, EndKind, Size};
 
@@ -1595,7 +1596,7 @@ impl Beyond {
                 edge: self.edge,
                 round: self.round,
             };
-            let mut read = 0;
+            // (each net is asked for once, and read then)
             let cap = loop {
                 match crate::narrow_end::run_out(
                     body,
@@ -1603,12 +1604,13 @@ impl Beyond {
                     self.wall,
                     (&flats, cx.promotes()),
                     self.near,
+                    (&mut *budget, cx.stop),
                 ) {
                     Ok(cap) => break cap,
-                    Err(f) => {
+                    Err(BeyondWhy::Halt(h)) => return Err(h.into()),
+                    Err(BeyondWhy::Read(f)) => {
                         flats.plane(body, f, 0, budget, cx)?;
-                        read += 1;
-                        if read > 4 || !flats.tried(f) {
+                        if !flats.tried(f) {
                             return Ok(false);
                         }
                     }

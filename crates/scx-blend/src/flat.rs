@@ -2961,8 +2961,8 @@ pub(crate) fn put_on_under(
 }
 
 /// The lines, circles and ellipses of the edges between a face of `with` and a face left on another kind
-/// than a plane, where the curve is still on the new plane: taken as they are instead of traced
-/// again ([`flatten`], and the crease trim's own replacement). A circle (a post's top rim
+/// than a plane, or one in the same plane, where the curve is still on the new plane: taken as they are
+/// instead of traced again ([`flatten`], and the crease trim's own replacement). A circle (a post's top rim
 /// beside its wall, row `PF7233`) traced again is not the curve it was, which [`edge_stays`]
 /// refuses; it is kept where all of it is within `tol / 2` of the plane ([`stays_on`]). So is an ellipse
 /// (a round of varying radius ended on a wall, row `PF9730`: traced again it moved 2e-8), and any
@@ -3016,13 +3016,22 @@ pub(crate) fn kept_lines(
                 continue;
             };
             // two planes meet in their line again; beside any other surface the curve the edge
-            // has is taken
-            let takes = e.fins().any(|x| {
-                !on.contains_key(&x.face)
-                    && body
-                        .face(x.face)
-                        .is_some_and(|g| !matches!(g.surface(), Surface::Plane(_)))
-            });
+            // has is taken, and between two faces of one plane, which meet in no line of their own (#4597)
+            let normal = |g: FaceId| {
+                let own = body.face(g).map(Face::surface);
+                match on.get(&g).copied().or(own) {
+                    Some(Surface::Plane(p)) => Some(Vec3::from(p.frame().z())),
+                    _ => None,
+                }
+            };
+            let mine = normal(face);
+            let takes = e
+                .fins()
+                .filter(|x| x.face != face)
+                .any(|x| match (mine, normal(x.face)) {
+                    (Some(a), Some(b)) => a.cross(b).length() <= crate::crease::SMOOTH,
+                    (_, other) => other.is_none() && !on.contains_key(&x.face),
+                });
             if !takes {
                 continue;
             }
