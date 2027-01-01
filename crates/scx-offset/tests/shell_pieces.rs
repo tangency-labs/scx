@@ -384,8 +384,8 @@ fn a_thin_pin_beside_a_box_stays_solid() {
 /// outward it grows to 12.
 #[test]
 fn a_box_and_a_post() {
-    for seam in [0.0, 0.6131, 2.5_f64] {
-        let x = Vec3::new(seam.cos(), seam.sin(), 0.0);
+    for [x, y] in [[1.0, 0.0], [0.8178, 0.5755], [-0.8, 0.6]] {
+        let x = Vec3::new(x, y, 0.0);
         let at = Frame::new(Point3::new(50.0, 10.0, 0.0), Vec3::Z, x).unwrap();
         let post = with(Proofs::Prove, |cx| {
             scx_make::cylinder(&at, mm(10.0), mm(14.0), cx)
