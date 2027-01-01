@@ -866,7 +866,11 @@ fn a_setback_read_near_the_limit_is_never_on_the_wrong_side() {
                 });
                 got.sort();
                 told += usize::from(got.iter().all(|g| g.1 != "uncertain"));
-                assert_eq!(first.get_or_insert(got.clone()), &got, "{cut}, {y:e} {z:e}");
+                assert_eq!(
+                    first.get_or_insert_with(|| got.clone()),
+                    &got,
+                    "{cut}, {y:e} {z:e}"
+                );
             }
         }
         // the edge in its place is told
