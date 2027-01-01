@@ -37,6 +37,7 @@
 //! place the boundary crosses the other face is a stage-2 contact.
 
 use core::f64::consts::{PI, TAU};
+use core::ops::ControlFlow;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -993,6 +994,10 @@ impl Index {
 /// largest distance, and the first sample's first edge.
 type Along = (Side, Vec<(EdgeId, f64)>, EdgeId);
 
+/// What the samples of a piece that decide nothing leave: the face one was near the boundary of, with
+/// no edge within coincidence, and the edges every boundary sample was within coincidence of.
+type Sampled<'f> = (Option<Of<'f>>, Option<Along>);
+
 /// Where a sample lies against a face.
 #[derive(Debug, Clone, PartialEq)]
 enum Place {
@@ -1611,70 +1616,10 @@ fn judge(
             },
         );
     }
-    // The edges every boundary sample so far was within coincidence of, of the first
-    // boundary sample's side, each with its largest distance; and that sample's first edge.
-    let mut along: Option<Along> = None;
-    let mut near = None;
-    for f in fractions() {
-        stop.check()?;
-        let p = curve.point(t.min() + f * t.length());
-        let mut verdict = Some(Verdict::Keep);
-        let mut sample_along = None;
-        for of in faces {
-            // Only the first boundary face of a sample gives edges, and only those of the
-            // side held: all of them at the piece's first boundary sample, after it only
-            // which of the held ones the sample is within coincidence of.
-            let want = match (&sample_along, &along) {
-                (None, None) => Want::All,
-                (None, Some((side, held, _))) if *side == of.side => Want::Among(held),
-                _ => Want::First,
-            };
-            let at = on_face(*of, p, read, budget, stop)?;
-            // PF3269: a section's sample the uv test places inside a ruled face, past the
-            // reach of its rim, is on the rim where the face's stretch between them lies within
-            // the coincidence of the pair's plane ([`ruled_to_rim`]).
-            let acc = acc_at(at);
-            let placed = match place(ops, ix, *of, at, acc, want, budget, stop)? {
-                Place::Inside if read.is_none() => {
-                    ruled_to_rim(ops, ix, *of, faces, at, acc, budget, stop)?
-                        .map_or(Place::Inside, Place::Boundary)
-                }
-                placed => placed,
-            };
-            match placed {
-                Place::Inside => {}
-                Place::Outside => return Ok(Verdict::Drop),
-                Place::Boundary(edges) => {
-                    if sample_along.is_none() {
-                        sample_along = Some((of.side, edges));
-                    }
-                    verdict = None;
-                }
-                Place::Near => {
-                    near.get_or_insert(*of);
-                    verdict = None;
-                }
-            }
-        }
-        if let Some(v) = verdict {
-            return Ok(v);
-        }
-        match (&mut along, sample_along) {
-            (None, Some((side, edges))) => {
-                let first = edges.first().map(|&(e, _)| e);
-                along = first.map(|e| (side, edges, e));
-            }
-            (Some((side, held, _)), Some((s, edges))) if *side == s => {
-                held.retain_mut(|(e, d)| {
-                    edges.iter().find(|(f, _)| f == e).is_some_and(|&(_, df)| {
-                        *d = d.max(df);
-                        true
-                    })
-                });
-            }
-            _ => {}
-        }
-    }
+    let (near, along) = match sample_faces(ops, ix, faces, curve, t, read, acc_at, budget, stop)? {
+        ControlFlow::Continue(read) => read,
+        ControlFlow::Break(v) => return Ok(v),
+    };
     // Every sample on a boundary or near it: along an edge if one was found everywhere
     // nothing was only near. The edge is the nearest of those every sample is within
     // coincidence of, by its largest distance: a piece no longer than the coincidence at a
@@ -1929,6 +1874,93 @@ fn judge(
             .first()
             .map_or(Ok(Verdict::Drop), |of| Err(undecided(*of))),
     }
+}
+
+/// [`judge`] by the samples of the piece, each placed against `faces`: the verdict where one sample
+/// decides it, inside every face or outside one. Else the face a sample was near the boundary of,
+/// with no edge within coincidence, and the edges every boundary sample was within coincidence of.
+/// `acc_at` is the accuracy a point of the piece is read at.
+///
+/// # Errors
+///
+/// [`place`]'s, and the stop flag's.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn sample_faces<'f>(
+    ops: Operands<'_>,
+    ix: &Index,
+    faces: &[Of<'f>],
+    curve: &Curve,
+    t: Extent1d,
+    read: Option<f64>,
+    acc_at: impl Fn(Point3) -> Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<ControlFlow<Verdict, Sampled<'f>>, BooleanError> {
+    // The edges every boundary sample so far was within coincidence of, of the first
+    // boundary sample's side, each with its largest distance; and that sample's first edge.
+    let mut along: Option<Along> = None;
+    let mut near = None;
+    for f in fractions() {
+        stop.check()?;
+        let p = curve.point(t.min() + f * t.length());
+        let mut verdict = Some(Verdict::Keep);
+        let mut sample_along = None;
+        for of in faces {
+            // Only the first boundary face of a sample gives edges, and only those of the
+            // side held: all of them at the piece's first boundary sample, after it only
+            // which of the held ones the sample is within coincidence of.
+            let want = match (&sample_along, &along) {
+                (None, None) => Want::All,
+                (None, Some((side, held, _))) if *side == of.side => Want::Among(held),
+                _ => Want::First,
+            };
+            let at = on_face(*of, p, read, budget, stop)?;
+            // PF3269: a section's sample the uv test places inside a ruled face, past the
+            // reach of its rim, is on the rim where the face's stretch between them lies within
+            // the coincidence of the pair's plane ([`ruled_to_rim`]).
+            let acc = acc_at(at);
+            let placed = match place(ops, ix, *of, at, acc, want, budget, stop)? {
+                Place::Inside if read.is_none() => {
+                    ruled_to_rim(ops, ix, *of, faces, at, acc, budget, stop)?
+                        .map_or(Place::Inside, Place::Boundary)
+                }
+                placed => placed,
+            };
+            match placed {
+                Place::Inside => {}
+                Place::Outside => return Ok(ControlFlow::Break(Verdict::Drop)),
+                Place::Boundary(edges) => {
+                    if sample_along.is_none() {
+                        sample_along = Some((of.side, edges));
+                    }
+                    verdict = None;
+                }
+                Place::Near => {
+                    near.get_or_insert(*of);
+                    verdict = None;
+                }
+            }
+        }
+        if let Some(v) = verdict {
+            return Ok(ControlFlow::Break(v));
+        }
+        match (&mut along, sample_along) {
+            (None, Some((side, edges))) => {
+                let first = edges.first().map(|&(e, _)| e);
+                along = first.map(|e| (side, edges, e));
+            }
+            (Some((side, held, _)), Some((s, edges))) if *side == s => {
+                held.retain_mut(|(e, d)| {
+                    edges.iter().find(|(f, _)| f == e).is_some_and(|&(_, df)| {
+                        *d = d.max(df);
+                        true
+                    })
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(ControlFlow::Continue((near, along)))
 }
 
 /// One more point within the piece of `curve` over `t` to place, where it and `side`'s edge `e`
