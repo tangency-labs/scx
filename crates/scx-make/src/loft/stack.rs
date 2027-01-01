@@ -739,12 +739,18 @@ fn eased(a: f64, b: f64) -> f64 {
     }
 }
 
+/// What an end of a wall is held to: its control points' derivatives across the sections, over the
+/// stack's heights. `None` for a free end.
+pub(super) type HeldEnd = Option<Vec<Vec3>>;
+
 /// The wall through `wires` made of cubics at the heights of `stack` ([module](self)), its lean at
-/// the sections scaled by `ease`: 1, or 0 for one square to every section's plane.
+/// the sections scaled by `ease`: 1, or 0 for one square to every section's plane. An end `held`
+/// leaves as it is held, whatever `ease`.
 fn cubics(
     wires: &CompatibleCurves<3>,
     stack: &Stack<'_>,
     ease: f64,
+    held: &[HeldEnd; 2],
 ) -> Result<Skinned<3>, LoftError> {
     let width = wires.knot_vector().point_count().max(1);
     let points: Vec<Point3> = wires
@@ -817,14 +823,21 @@ fn cubics(
         steep.min(most).clamp(1.0, MOST_ROUNDING)
     };
     let beside = moves.iter().copied().zip(moves.iter().copied().skip(1));
-    let slopes = iter::once(leaning(&end(steps.first(), inner.first()), 1.0))
+    let [first, last] = held;
+    // (the weights stand still at a held end: where they change, each at its own rate, the wall leaves
+    // along its plane too)
+    let at_end = |held: &HeldEnd, free: Vec<Step>| match held {
+        Some(d) => d.iter().map(|&d| (d, 0.0)).collect(),
+        None => leaning(&free, 1.0),
+    };
+    let slopes = iter::once(at_end(first, end(steps.first(), inner.first())))
         .chain(
             inner
                 .iter()
                 .zip(beside)
                 .map(|(s, m)| leaning(s, longer(s, m))),
         )
-        .chain(iter::once(leaning(&end(steps.last(), inner.last()), 1.0)));
+        .chain(iter::once(at_end(last, end(steps.last(), inner.last()))));
     let across: Vec<[Across<3>; 2]> = rows
         .iter()
         .zip(slopes)
@@ -999,7 +1012,7 @@ pub(super) fn remade(
     for ease in [1.0, 0.0] {
         meter.step(A_POINT * wires.points().len())?;
         // One that cannot be made, its weights running out between two sections, is no wall either.
-        let Ok(again) = cubics(wires, stack, ease) else {
+        let Ok(again) = cubics(wires, stack, ease, &[None, None]) else {
             continue;
         };
         match read(&again.surface, stack, meter)? {
@@ -1025,6 +1038,33 @@ pub(super) fn remade(
     }
     let Doubt { seen, place } = last;
     Err(LoftError::Refused(LoftRefusal::NoSoundWall { place, seen }))
+}
+
+/// [`remade`]'s first wall for ends `held`, and what it owes. `None` where it is seen wrong too, cannot
+/// be made or was not read: a held end that goes farther than some three times the gap beside it runs
+/// past the next section and back.
+///
+/// # Errors
+///
+/// [`LoftError::Exhausted`] and [`LoftError::Stopped`] by `meter`.
+pub(super) fn remade_held(
+    wires: &CompatibleCurves<3>,
+    stack: &Stack<'_>,
+    held: &[HeldEnd; 2],
+    meter: &mut Meter<'_>,
+) -> Result<Option<(Skinned<3>, Option<Owed>)>, LoftError> {
+    meter.step(A_POINT * wires.points().len())?;
+    let Ok(made) = cubics(wires, stack, 1.0, held) else {
+        return Ok(None);
+    };
+    if !matches!(read(&made.surface, stack, meter)?, Reading::Clear) {
+        meter.settle()?;
+        return Ok(None);
+    }
+    meter.step(A_POINT * made.surface.points().points().len())?;
+    meter.settle()?;
+    let level = apart(&made.surface, stack.unit * stack.last.signum());
+    Ok(Some((made, (!level).then_some(Owed::HeightSlices))))
 }
 
 #[cfg(test)]

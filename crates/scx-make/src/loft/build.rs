@@ -109,9 +109,9 @@ use super::rolled::Rolled;
 use super::rules::LoftRules;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
-use super::slab::{At, FreeEnds, SectionPlane, by_curves, even, skinned};
+use super::slab::{At, FreeEnds, SectionPlane, by_curves, by_heights, even, skinned};
 use super::slices::stored;
-use super::stack::{Doubt, Meter, tight};
+use super::stack::{Doubt, HeldEnd, Meter, tight};
 use super::touches::touches;
 use super::warp::{points_of, with_points};
 use crate::Made;
@@ -735,10 +735,16 @@ fn uncapped_within(
         plan.turn(how.leaves(leaves), how.swell, zone, cx.stop)?;
     }
     let zone = cx.doc.resolution().zone().mm();
+    let mut us = Vec::new();
+    let stop = cx.stop;
+    let mut search = |plan: &Plan, budget: &mut Budget| {
+        us = plan.rails(budget, stop)?;
+        let found = crossing_alone(&plan.asked(&us), true, zone, budget, stop)?;
+        plan.not_too_sharp(&us, budget, stop)?;
+        Ok(found)
+    };
+    let found = plan.read(&mut search, cx, budget)?;
     let cuts = plan.cuts(&plan.plain.surface, budget, cx.stop)?;
-    let us = plan.rails(budget, cx.stop)?;
-    let found = crossing_alone(&plan.asked(&us), true, zone, budget, cx.stop)?;
-    plan.not_too_sharp(&us, budget, cx.stop)?;
     plan.neck(found, cx);
     let skin = &plan.plain.surface;
     if cx.promotes()
@@ -831,11 +837,11 @@ fn loft_searched(
     lies_back(&plan, &how.folds, zone, budget, stop)?;
     // A loft asked for with its folds may cross itself where they are.
     let marked = how.folds.iter().any(|f| !f.is_empty());
-    let mut crossed = |plan: &Plan, budget: &mut Budget| {
+    let mut crossed = |plan: &mut Plan, cx: &mut Cx<'_>, budget: &mut Budget| {
         if marked {
             Ok(Necks::default())
         } else {
-            search(plan, zone, budget)
+            plan.read(&mut |plan, budget| search(plan, zone, budget), cx, budget)
         }
     };
     // A refusal of crossing walls suggests an angle. The free skin is planned
@@ -847,7 +853,7 @@ fn loft_searched(
         .into()
     };
     // Only an answer about the loft waits for its body: a spent budget or a set stop is the end.
-    let mut first = match crossed(&plan, budget) {
+    let mut first = match crossed(&mut plan, cx, budget) {
         Err(e) if apart::ends(e.kind()) => return Err(e.into()),
         first => first,
     };
@@ -872,7 +878,7 @@ fn loft_searched(
             let mut plan = planned(Way::Back, cx, budget)?;
             // Matched anew, its sections may lie back where the first plan's did not.
             lies_back(&plan, &how.folds, zone, budget, stop)?;
-            let found = crossed(&plan, budget).map_err(|e| named(e, Way::Back, budget))?;
+            let found = crossed(&mut plan, cx, budget).map_err(|e| named(e, Way::Back, budget))?;
             plan.neck(found, cx);
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
@@ -993,6 +999,65 @@ impl Plan {
             super::crossing::crossing(&walls, &self.curves, caps, level, zone, budget, stop)?;
         self.not_too_sharp(&us, budget, stop)?;
         Ok(found)
+    }
+
+    /// What `search` finds of its wall, or of the one made in its place.
+    ///
+    /// A wall with square or drafted ends (of order 1) that is spaced by its curves and runs through
+    /// itself or back through an end section ([`runs_through`]) bounds no solid. Cubics from section
+    /// to section at their planes' heights take its place, as they do between free ends
+    /// ([`super::stack`]), its ends held as asked. Where that wall can't be had, or `search` refuses it
+    /// too, the loft is refused for what its own wall was.
+    fn read(
+        &mut self,
+        search: &mut dyn FnMut(&Self, &mut Budget) -> Result<Necks, LoftError>,
+        cx: &mut Cx<'_>,
+        budget: &mut Budget,
+    ) -> Result<Necks, LoftError> {
+        let ends = |e: &LoftError| apart::ends(e.kind());
+        let seen = match search(self, budget) {
+            Err(e) if !ends(&e) => e,
+            read => return read,
+        };
+        if let Some(first) = self.instead {
+            return Err(first);
+        }
+        if !self.held_by_curves || !runs_through(&seen) {
+            return Err(seen);
+        }
+        let planes = section_planes(&self.placed, self.apex);
+        let Some((v, plain, owed)) = held_by_heights(
+            &self.curves,
+            &planes,
+            &self.placed,
+            self.ends,
+            &self.drafts,
+            self.rules,
+            self.res,
+            budget,
+            cx.stop,
+        )?
+        else {
+            return Err(seen);
+        };
+        let own = (
+            core::mem::replace(&mut self.v, v),
+            core::mem::replace(&mut self.plain, plain),
+        );
+        match search(self, budget) {
+            Ok(found) => {
+                self.instead = Some(seen);
+                if let Some(owed) = owed {
+                    cx.scratch.owe(owed, None);
+                }
+                Ok(found)
+            }
+            Err(e) if ends(&e) => Err(e),
+            Err(_) => {
+                (self.v, self.plain) = own;
+                Err(seen)
+            }
+        }
     }
 
     /// Where its skin's walls end, those along whole curves: where a side was drawn in parts the
@@ -1444,6 +1509,9 @@ pub(super) struct Plan {
     pub(super) rules: LoftRules,
     /// Whether an end is conditioned and the sections are spaced by their curves.
     held_by_curves: bool,
+    /// What the wall spaced by its curves is refused for, where this one is made in its place
+    /// ([`Plan::read`]).
+    instead: Option<LoftError>,
     res: f64,
 }
 
@@ -1717,11 +1785,22 @@ impl Plan {
             curves = even;
         }
         let held_by_curves = !free && by_curves(&curves, Some(&planes), true, spaced);
+        let mut instead = None;
         let ((v, plain, by_height), doubt) = if to.motions.is_empty() {
-            plain_loft(
+            let made = plain_loft(
                 &curves, &placed, apex, ends, &drafts, to.corners, across, to.again, spaced, res,
                 budget, stop,
-            )?
+            );
+            match made {
+                Err(e) if held_by_curves && runs_through(&e) => {
+                    let made = held_by_heights(
+                        &curves, &planes, &placed, ends, &drafts, spaced, res, budget, stop,
+                    )?;
+                    instead = Some(e);
+                    (made.ok_or(e)?, None)
+                }
+                made => made?,
+            }
         } else if apex.is_none() && !across && ends.iter().all(LoftEnd::is_free) {
             let made = skin_moving(&curves, to.motions, to.corners, budget, stop)?;
             (made, None)
@@ -1757,6 +1836,7 @@ impl Plan {
             across,
             rules: to.rules,
             held_by_curves,
+            instead,
             res,
         })
     }
@@ -2492,6 +2572,65 @@ fn plain_loft(
         budget,
         stop,
     )
+}
+
+/// Whether `e` says that a wall runs through itself or comes back through an end section: no solid has
+/// such a wall. One that only folds over, or turns too sharply, is another matter.
+const fn runs_through(e: &LoftError) -> bool {
+    matches!(
+        e,
+        LoftError::Refused(
+            LoftRefusal::BackThroughEnd { .. }
+                | LoftRefusal::WallsCross { .. }
+                | LoftRefusal::PassesThrough { .. }
+        )
+    )
+}
+
+/// The wall of cubics at the heights of the sections' `planes` ([`by_heights`]) with its `ends` square
+/// or drafted, of order 1; `None` where an end asks for anything else, or there is no such wall.
+#[allow(clippy::too_many_arguments)] // (the plan's parts, before there is a plan)
+fn held_by_heights(
+    curves: &CompatibleCurves<3>,
+    planes: &[SectionPlane],
+    placed: &[Placed],
+    ends: [LoftEnd; 2],
+    drafts: &[Option<DraftEnd>; 2],
+    rules: LoftRules,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<At>, LoftError> {
+    let first_order = |e: &LoftEnd| e.is_free() || matches!(e.conditioned(), Some((_, 1, _)));
+    if !ends.iter().all(first_order) {
+        return Ok(None);
+    }
+    let last = curves.count().saturating_sub(1);
+    let at = |heights: &[f64]| -> Result<[HeldEnd; 2], LoftError> {
+        let one = |end: End, rows: [usize; 2]| -> Result<HeldEnd, LoftError> {
+            let drafts = drafts.each_ref().map(Option::as_ref);
+            let normals = end_normals(placed);
+            let edge = held(
+                end, normals, ends, drafts, curves, heights, rows, rules, res,
+            )?;
+            let Edge::Held(points) = edge else {
+                return Ok(None);
+            };
+            let along = |h: &Held<3>| match h {
+                Held::Tangent { d1 } => Some(Vec3::from_array(*d1)),
+                _ => None,
+            };
+            let along: Option<Vec<Vec3>> = points.iter().map(along).collect();
+            along
+                .map(Some)
+                .ok_or(LoftError::Defect(LoftDefect::Matching))
+        };
+        Ok([
+            one(End::Start, [0, 1])?,
+            one(End::End, [last, last.saturating_sub(1)])?,
+        ])
+    };
+    by_heights(curves, planes, at, budget, stop)
 }
 
 /// The planes of the `placed` sections, and the `apex`, which has none.
