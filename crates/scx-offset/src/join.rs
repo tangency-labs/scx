@@ -2236,11 +2236,6 @@ fn replaced_on_nets(
             }
         }
     }
-    let nets_of_rounds = with.iter().filter(|(f, _)| round_exacts.contains_key(f));
-    rails.extend(moved_round::joins(
-        body,
-        nets_of_rounds.map(|(f, s)| (*f, s)),
-    ));
     // A thread's end round asked with its land and not its cap stays on the cap (row
     // `PF4279`, `crate::round_end`): its offset moved along its axis, its edges with the cap
     // and the land given. Decided from the source body before any face was offset; a net
@@ -2463,6 +2458,21 @@ fn replaced_on_nets(
     for (e, s) in &met {
         given.insert(*e, s.curve.clone());
     }
+    // an edge along which a net runs smoothly into the face beside it is the net's own line
+    // (row `PF13824`)
+    let is_round = |f: FaceId| round_exacts.contains_key(&f);
+    rails.extend(moved_round::joins(
+        body,
+        (is_round, moved_round::on_arcs),
+        &given,
+        (&new, &alongs),
+        budget,
+        stop,
+    )?);
+    // and their ends stand on them, not where another edge is found to cross the net there
+    let ends = moved_round::line_ends(body, &rails, &new, budget, stop)?;
+    let ends = ends.into_iter().map(|(v, p)| (v, (p, aim))).collect();
+    crate::smooth::place_ends(body, ends, &new, &mut images, budget, stop);
     // the rails' records are measured once the body is made (`moved_round::recorded`)
     let rail_edges: BTreeSet<EdgeId> = rails.keys().copied().collect();
     given.extend(rails);

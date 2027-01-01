@@ -1095,7 +1095,7 @@ fn off_offsets(
 /// # Errors
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
-fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+pub(crate) fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
     stop.check().map_err(|_| OffsetError::Stopped)?;
     budget.charge(1).map_err(|_| OffsetError::Exhausted)
 }
@@ -1106,7 +1106,7 @@ fn pay(budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], its own: neither says anything of
 /// where the foot is.
-fn inverted(
+pub(crate) fn inverted(
     r: Result<scx_surface::Inversion<scx_num::vector2d::Point2>, scx_surface::SurfaceError>,
 ) -> Result<Option<scx_surface::Inversion<scx_num::vector2d::Point2>>, OffsetError> {
     match r {
