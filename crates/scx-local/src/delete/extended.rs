@@ -142,7 +142,7 @@ use super::{
     Bound, DeleteRefusal, DeleteUnsupported, Ins, NoClosure, Plan, Reach, bound_curves, bound_use,
     nth, out_reversed, planned_reach, runs_of,
 };
-use crate::error::{LocalCause, LocalDefect, LocalError};
+use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::replace::{Work, absent};
 
 /// For each kept piece of one ring and each of its sides, the ring and piece across.
@@ -518,7 +518,9 @@ fn trimmed(
 /// distance near the corner's size closes it. A closure a shorter try builds owes
 /// [`Owed::PinRetry`] (row RD100). A try refused or not supported is passed over as the pin
 /// passes over its failures; a stop, an exhaustion or a defect is returned as it is, and where
-/// no try closes, the first refusal stands. The pin's last tries, capping a neighbour that runs
+/// no try closes, the first refusal stands. A neighbour whose surface declines the automatic distance
+/// ([`DeleteRefusal::NotContinued`]) is the answer, with no shorter try: a tilted wall of row `PF13676`
+/// ended in a Boolean's own fault (`LooseSpan`) there. The pin's last tries, capping a neighbour that runs
 /// a picked round on past its end (`remove_extending_neighbours_capping_round_ends`,
 /// `round_end_caps`), are not ported (ledger: partial; row PF4908).
 ///
@@ -536,6 +538,9 @@ fn trimmed_retrying(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Trimmed>, LocalError> {
     let first = match trimmed(work, faces, c, None, cx) {
+        Err(e @ LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::NotContinued { .. }))) => {
+            return Err(e);
+        }
         Err(e) if passed_over(&e) => e,
         done => return done,
     };
