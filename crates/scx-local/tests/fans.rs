@@ -26,6 +26,7 @@ use scx_local::{FanRefusal, LocalError, LocalRefusal, join_vertex_fans, split_ve
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -217,6 +218,41 @@ fn a_join_out_of_work_or_stopped_says_so() {
     let stop = Stop::new();
     stop.set();
     let got = join_vertex_fans(&body, a, b, &mut PlainCx::new().cx_stopping(&d, &stop));
+    assert_eq!(got.err(), Some(LocalError::Stopped));
+}
+
+/// The split is paid for by the edges and the face corners it reads: at every grant short of the work it reports, it
+/// says so and gives no body, its work noted, and a stop that is set is a stop. So is the reading of a corner it leaves.
+#[test]
+fn a_split_out_of_work_or_stopped_says_so() {
+    let (two, one) = (corner_union(), cube(0.0));
+    let d = doc();
+    let run = |body: &Brep, limit: u64| {
+        let mut own = PlainCx::with_budget(limit);
+        let mut cx = own.cx(&d);
+        let made = split_vertex_fans(body, at_corner(body)[0], &mut cx)
+            .map(|split| (split.made.len(), split.done.report.work));
+        (made, cx.scratch.charged(), cx.scratch.unreported())
+    };
+    // `n` edges, `f` faces of four edges, the corner, each face's pass through it, and `j` joins over the `n` ends
+    let paid = |n: u64, f: u64, j: u64| n + 4 * f + (1 + n) + f + j * n;
+    for (body, made, work) in [(&two, 1, paid(6, 6, 4)), (&one, 0, paid(3, 3, 2))] {
+        assert_eq!(run(body, u64::MAX), (Ok((made, work)), work, 0));
+        assert_eq!(run(body, work), (Ok((made, work)), work, 0));
+        for limit in 0..work {
+            let (got, charged, unreported) = run(body, limit);
+            let e = got.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e:?}");
+            assert!(charged > limit && unreported == charged, "{limit}");
+        }
+    }
+    let stop = Stop::new();
+    stop.set();
+    let got = split_vertex_fans(
+        &two,
+        at_corner(&two)[0],
+        &mut PlainCx::new().cx_stopping(&d, &stop),
+    );
     assert_eq!(got.err(), Some(LocalError::Stopped));
 }
 
