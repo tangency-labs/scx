@@ -21,10 +21,11 @@ use scx_make::loft::{Loft, LoftRules, Section as LoftSection, loft};
 use scx_num::budget::Stop;
 use scx_num::fmath::{cos, sin, tan};
 
-use scx_surface::blend::Section;
+use scx_surface::Surface;
+use scx_surface::blend::{Rho, Section};
 
 use crate::plan::as_nurbs;
-use crate::sc::{edges_at, frame, mm, polygon, union, vol, with_cx};
+use crate::sc::{cut, cylinder, edges_at, frame, mm, polygon, union, vol, with_cx};
 
 const HEIGHT: f64 = 34.0;
 const KINK: f64 = 20.0;
@@ -321,6 +322,48 @@ fn a_chamfer_across_a_bend_of_a_strongly_twisted_bar_is_refused_by_name() {
             let got = blended(&b, bar.edge(), size(By::Chamfer(9.0)), proofs);
             let why = format!("{:?}", got.map(|b| vol(&b)));
             assert!(why.contains("WallEnds"), "{copy}, {proofs:?}: {why}");
+        }
+    }
+}
+
+/// Beside a wall curved round the edge's direction, one pair of offsets stands for a conic chamfer's
+/// distances only as far as the wall's radius lets it, and that isn't read. Where its spline copy
+/// is long enough it gives the body as made; where it would have to be carried on, the chamfer is
+/// refused by name: it was built on the unfinished line, with 0.8 to 46 too much left.
+#[test]
+fn a_conic_chamfer_beside_a_curved_wall_is_the_same_on_its_spline_or_refused() {
+    let r = 60.0_f64;
+    for (wide, d, reaches) in [
+        (5.0, 4.0, false),
+        (5.0, 14.9, false),
+        (20.0, 9.0, true),
+        (20.0, 14.9, false),
+    ] {
+        // the straight part's bottom hollowed by a cylinder through the edge
+        let bar = Bar::new(wide, 45.0, 45.0);
+        let x = KINK - (r * r - (r - 4.0) * (r - 4.0)).sqrt();
+        let hollow = cylinder([x, -1.0, 4.0 - r], [0.0, 1.0, 0.0], r, wide + 2.0);
+        let b = cut(&bar.body(), &hollow);
+        let curved = (b.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let chamfered = |b: &Brep| {
+            let ask = BlendAsk {
+                edges: edges_at(b, &[bar.edge()]),
+                section: Section::Conic(Rho::new(0.5).unwrap()),
+                size: size(By::Chamfer(d)),
+            };
+            within(Proofs::Sample, |cx| {
+                blend(b, &[ask], cx).map(|x| vol(&x.done.body))
+            })
+        };
+        let want = chamfered(&b).unwrap();
+        let got = chamfered(&nets(&b, &[curved]));
+        let case = format!("{wide} {d}: {got:?}, {want}");
+        match got {
+            Ok(v) => assert!(reaches && (v - want).abs() < 1e-6, "{case}"),
+            Err(_) => assert!(!reaches && case.contains("WallEnds"), "{case}"),
         }
     }
 }

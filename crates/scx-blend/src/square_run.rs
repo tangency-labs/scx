@@ -93,10 +93,11 @@ pub(crate) struct CarriedPast {
 /// How far past `run`'s sides the proof reaches, of its growth ([`CarriedPast::proved`]).
 const PROOF_ROOM: f64 = 1.25;
 
-/// How much less a swept wall's normal may turn along a ruling than would move a foot by `tol / 2` on
-/// a plane. It is how straight a ruling is asked to be, not a bound on a foot: on a wall of radius
-/// `q` the foot of a centre at the offset `r` inside it moves `q / (q - r)` times as far, and `q` is not
-/// read. So no size that is right at one wedge alone is carried on by it ([`one_wedge`]).
+/// How far a swept wall's normal may turn along a ruling, as a share of the turn that would move a
+/// foot by `tol / 2` on a plane. It is how straight a ruling is asked to be, not a bound on a foot: on
+/// a wall of radius `q` the foot of a centre at the offset `r` inside it moves `q / (q - r)` times as
+/// far, and `q` is not read. So no size that is right at one wedge alone is carried on by it
+/// ([`one_wedge`]).
 const STRAIGHT: f64 = 1.0 / 1024.0;
 
 /// The net `s` carried on `past` (3D) beyond its sides where it is proved a plane there
