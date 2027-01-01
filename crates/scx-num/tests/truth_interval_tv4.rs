@@ -206,8 +206,8 @@ fn rounding_moves_a_result_out_by_more_than_its_rounding_error() {
     assert!(round_down(f64::NAN).is_nan());
 }
 
-/// `Ivl::checked` holds `[a, b]`, or poisons an end it cannot move out of (a NaN end is
-/// the whole line).
+/// `Ivl::checked` holds `[a, b]`. A NaN end is the whole line, and so is one it cannot move out
+/// of, a lower end of `+inf` or an upper end of `-inf`.
 #[test]
 fn checked_holds_its_ends_and_a_nan_is_the_whole_line() {
     let mut rng = Rng(0x7704_0002);
@@ -215,10 +215,11 @@ fn checked_holds_its_ends_and_a_nan_is_the_whole_line() {
         let a = end(&mut rng, true);
         let b = end(&mut rng, true);
         let r = Ivl::checked(a, b);
-        // either both ends are outside or at `a` and `b`, or an end is NaN (nothing passes it)
-        let lo_ok = r.lo <= a || r.lo.is_nan();
-        let hi_ok = r.hi >= b || r.hi.is_nan();
-        assert!(lo_ok && hi_ok, "checked({a:e}, {b:e}) = {r:?}");
+        // both ends are outside or at `a` and `b`, and neither is a NaN
+        assert!(r.lo <= a && r.hi >= b, "checked({a:e}, {b:e}) = {r:?}");
+        if a == f64::INFINITY || b == f64::NEG_INFINITY {
+            assert_eq!(r, Ivl::whole(), "checked({a:e}, {b:e})");
+        }
         if a.is_finite() && b.is_finite() && a.abs() < 1e300 && b.abs() < 1e300 {
             assert!(r.lo < a && b < r.hi);
         }
@@ -393,11 +394,6 @@ fn check_sampled_points(ulp_ops: bool, seed: u64) {
                         continue;
                     };
                     pairs += 1;
-                    // an overflow or an infinite operand gives a NaN end (the infinity moved
-                    // out by rounding): poisoned, and every test fails on it, so it proves nothing
-                    if (r[op].lo.is_nan() || r[op].hi.is_nan()) {
-                        continue;
-                    }
                     assert!(
                         holds(r[op], &v),
                         "{} op {op}: {x:?} {y:?} -> {:?} misses {p:e} op {q:e}",

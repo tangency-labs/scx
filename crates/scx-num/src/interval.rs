@@ -11,7 +11,8 @@
 //! Rounded interval arithmetic for the G^n section's certificate: every result widened
 //! outward past its rounding error, so it holds the exact result of the operation on any
 //! numbers in the operands. An empty or undefined result (a division by an interval holding
-//! 0, a NaN) is the whole line, which no test passes.
+//! 0, a NaN) is the whole line, which no test passes. So is a result all of which is past the
+//! largest double.
 //!
 //! Fork: `sm_Ivl` and its helpers in `source/SMLib/src/SmFilletSection.cpp`
 //! (tangency-labs/smlib@11ea2d9); see [`super`] for the table.
@@ -20,7 +21,8 @@
 //! without a subnormal operation (both in floating point scaled into the normal
 //! range), bit for bit the same values (an Intel core's microcode
 //! assist on every subnormal result made them 17 to 25 times slower; [`round_up`],
-//! `product`).
+//! `product`). A lower end that overflows to `inf`, or an upper one to `-inf`, gives the whole
+//! line, where the fork's widening gives that end as `inf - inf`, a NaN ([`Ivl::checked`]).
 
 use core::ops::{Add, Div, Mul, Sub};
 
@@ -221,7 +223,9 @@ impl Ivl {
         Self::new(f64::NEG_INFINITY, f64::INFINITY)
     }
 
-    /// `sm_Checked`: `[a, b]` rounded outward, or the whole line if either is NaN.
+    /// `sm_Checked`: `[a, b]` rounded outward, or the whole line if either is NaN, and where the
+    /// lower end is `inf` or the upper one `-inf`: a result that passed the largest double, whose
+    /// widening would be `inf - inf`, a NaN.
     #[must_use]
     #[inline]
     pub fn checked(a: f64, b: f64) -> Self {
@@ -230,7 +234,12 @@ impl Ivl {
         // perf: a pair with an end at 0, or under WIDEN_TINY, pays about 10 instructions for the
         // test and the call; an ordinary pair saves about 22.
         if a.abs() >= WIDEN_TINY && b.abs() >= WIDEN_TINY {
-            return Self::new(a - direct_widening(a.abs()), b + direct_widening(b.abs()));
+            let (lo, hi) = (a - direct_widening(a.abs()), b + direct_widening(b.abs()));
+            // perf: one comparison of the two; a test of `a` and `b` before it took longer.
+            if lo.is_nan() || hi.is_nan() {
+                return Self::past_largest();
+            }
+            return Self::new(lo, hi);
         }
         Self::checked_slow(a, b)
     }
@@ -238,11 +247,20 @@ impl Ivl {
     /// At least one end is tiny, zero or NaN. Widen the two ends independently.
     #[inline(never)]
     fn checked_slow(a: f64, b: f64) -> Self {
-        if a.is_nan() || b.is_nan() {
-            Self::whole()
-        } else {
+        // (a NaN end fails it too)
+        let bounded = a < f64::INFINITY && b > f64::NEG_INFINITY;
+        if bounded {
             Self::new(round_down(a), round_up(b))
+        } else {
+            Self::whole()
         }
+    }
+
+    /// The whole line, for a result past the largest double: out of line, as it is rare.
+    #[cold]
+    #[inline(never)]
+    const fn past_largest() -> Self {
+        Self::whole()
     }
 
     /// `sm_Positive(const sm_Ivl &)`: every number in it is positive.
@@ -694,12 +712,10 @@ impl Ivl {
 #[inline]
 fn point_times(x: Ivl, c: f64) -> Ivl {
     let (p0, p1) = (product(x.lo, c), product(x.hi, c));
-    // A NaN `p0` with a number `p1` reaches `checked` as `cmin`'s first argument and makes
-    // it the whole line there; one test for both says the same.
-    if p0.is_nan() || p1.is_nan() {
-        return Ivl::whole();
-    }
-    Ivl::new(round_down(cmin(p0, p1)), round_up(cmax(p0, p1)))
+    // Each keeps a NaN that comes first: `cmin` that of `p0`, `cmax` that of `p1`, and `checked`
+    // makes either the whole line. Equal values in the other order differ at most as 0 and -0,
+    // which `checked` takes to the same ends.
+    Ivl::checked(cmin(p0, p1), cmax(p1, p0))
 }
 
 impl Div for Ivl {
@@ -737,7 +753,8 @@ mod tests {
         }
         for &a in &ends {
             for &b in &ends {
-                let expected = if a.is_nan() || b.is_nan() {
+                let past = a == f64::INFINITY || b == f64::NEG_INFINITY;
+                let expected = if a.is_nan() || b.is_nan() || past {
                     Ivl::whole()
                 } else {
                     Ivl::new(round_down(a), round_up(b))
@@ -747,6 +764,47 @@ mod tests {
                 assert_eq!(actual.hi.to_bits(), expected.hi.to_bits(), "{a:?}, {b:?}");
             }
         }
+    }
+
+    /// A result all of which is past the largest double has no end that is a double: the whole
+    /// line, on either side, by every operation that rounds outward.
+    #[test]
+    fn a_result_past_the_largest_double_is_the_whole_line() {
+        let (big, wide) = (Ivl::from(1.0e200), Ivl::new(1.0e200, 2.0e200));
+        let (most, least) = (Ivl::from(f64::MAX), Ivl::from(1.0e-310));
+        for (what, x) in [
+            ("sum", most + most),
+            ("sum below", -most + -most),
+            ("difference", most - -most),
+            ("difference below", -most - most),
+            ("point product", big * wide),
+            ("point product, turned", wide * big),
+            ("point product below", wide * -big),
+            ("times_point", wide.times_point(1.0e200)),
+            ("times_point below", wide.times_point(-1.0e200)),
+            ("product", wide * wide),
+            ("product below", -wide * wide),
+            ("quotient", wide / least),
+            ("quotient below", wide / -least),
+            ("root", Ivl::from(f64::INFINITY).sqrt()),
+        ] {
+            assert_eq!(x, Ivl::whole(), "{what}");
+        }
+    }
+
+    /// Only the end that overflowed is infinite where the other is a double: it still bounds.
+    #[test]
+    fn an_end_short_of_the_largest_double_still_bounds() {
+        let x = Ivl::new(2.0, 1.0e200);
+        for (y, least) in [(x * x, 4.0), (x.times_point(1.0e200), 2.0e200)] {
+            assert!(y.lo <= least && y.lo > least * (1.0 - 1e-15), "{y:?}");
+            assert_eq!(y.hi, f64::INFINITY);
+        }
+        let y = Ivl::new(2.0, f64::MAX) + Ivl::from(f64::MAX);
+        assert!(y.lo > 0.9 * f64::MAX && y.lo < f64::MAX && y.hi == f64::INFINITY);
+        // an infinite end of an operand stays one, and the other end its bound
+        let y = Ivl::new(1.0, f64::INFINITY) + Ivl::from(1.0);
+        assert!(y.lo < 2.0 && y.lo > 2.0 - 1e-15 && y.hi == f64::INFINITY);
     }
 
     /// The pin's `tight_root_and_norm_keep_extreme_magnitudes` (cad-geom interval/rounded.rs).

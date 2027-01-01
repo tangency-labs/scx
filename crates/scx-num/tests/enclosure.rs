@@ -910,24 +910,23 @@ fn inverse_square_root_series_enclose_the_binomial_series() {
     t.finish("series inverse square root");
 }
 
-// ---- the gap found ---------------------------------------------------------------------------
+// ---- past the largest double -----------------------------------------------------------------
 
-/// FOUND, NOT CHANGED (`docs/research/53-interval-and-algo.md`, "Soundness"): an operator
-/// whose floating lower end overflows to `+inf` (or upper end to `-inf`) widens it to
-/// `inf - inf = NaN`, not to the whole line its documentation promises. The pinned
-/// solidcore does the same. Pinned here so a fix is a visible, ruled change.
+/// An operator whose floating lower end overflows to `+inf` (or upper end to `-inf`) gives the
+/// whole line its documentation promises (`docs/research/53-interval-and-algo.md`, "Soundness").
+/// The pinned solidcore widens that end to `inf - inf = NaN`, whose magnitude is a NaN, which
+/// `f64::max` drops.
 #[test]
-fn an_overflowing_end_widens_to_nan_found_not_changed() {
+fn an_overflowing_end_gives_the_whole_line() {
     let big = Ivl::from(f64::MAX);
-    let r = big + big;
-    assert!(r.lo.is_nan() && r.hi == f64::INFINITY, "{r:?}");
-    let r = Ivl::from(-f64::MAX) + Ivl::from(-f64::MAX);
-    assert!(r.lo == f64::NEG_INFINITY && r.hi.is_nan(), "{r:?}");
-    let r = Ivl::new(f64::MAX, f64::MAX) * Ivl::from(2.0);
-    assert!(r.lo.is_nan(), "{r:?}");
-    let r = Ivl::new(f64::INFINITY, f64::INFINITY).sqrt();
-    assert!(r.lo.is_nan(), "{r:?}");
-    // the magnitude of such an interval is NaN, which `f64::max` then drops
-    assert!((big + big).mag().is_nan());
-    assert_eq!(1.0_f64.max((big + big).mag()), 1.0);
+    let low = Ivl::from(-f64::MAX);
+    for r in [
+        big + big,
+        low + low,
+        big * Ivl::from(2.0),
+        Ivl::from(f64::INFINITY).sqrt(),
+    ] {
+        assert_eq!(r, Ivl::whole());
+    }
+    assert_eq!(1.0_f64.max((big + big).mag()), f64::INFINITY);
 }
