@@ -3319,6 +3319,58 @@ mod tests {
         ));
     }
 
+    /// A joint the other rules refuse is paid for again before it is asked whether it stands beside a
+    /// pole, held or not; where nobody pays for that, the answer is the payer's and not that the loop
+    /// is open.
+    #[test]
+    fn a_joint_beside_a_pole_is_paid_for_before_it_is_read() {
+        use crate::finish::FinishCause;
+        use scx_num::budget::Stopped;
+        let s = sphere();
+        let v = 1.0 - 1.4e-5 / core::f64::consts::PI;
+        let (a, b) = (Point2::new(0.0, v), Point2::new(0.05, v));
+        // One way at the first joint, back at the second.
+        let ring = |reach: Option<f64>| {
+            [a, b].map(|uv| Joint {
+                start: uv,
+                end: uv,
+                start_budget: 3e-5,
+                end_budget: 3e-5,
+                start_vertex: corner(&s, uv, reach),
+            })
+        };
+        let within = |joints: &[Joint], limit: usize| {
+            let mut used = 0;
+            let got = super::closure(&s, FaceId::from_raw(0), 0, joints, &mut |units| {
+                used += units;
+                if used > limit {
+                    Err(FinishCause::Stopped(Stopped))
+                } else {
+                    Ok(())
+                }
+            });
+            (got, used)
+        };
+        let one = 1 + 2 * joint_work(&s, a, b);
+        let (held, open) = (ring(Some(1e-5)), ring(None));
+        assert_eq!(within(&held, usize::MAX), (Ok(()), 2 * one));
+        for limit in 0..2 * one {
+            let (got, _) = within(&held, limit);
+            assert_eq!(got, Err(FinishCause::Stopped(Stopped)), "{limit}");
+        }
+        let (got, used) = within(&open, one);
+        let refused = matches!(
+            got,
+            Err(FinishCause::Geometry(GeometryCause::LoopOpenInUv {
+                at: 0,
+                ..
+            }))
+        );
+        assert!(refused, "{got:?}");
+        assert_eq!(used, one);
+        assert_eq!(within(&open, one - 1).0, Err(FinishCause::Stopped(Stopped)));
+    }
+
     /// On a cone of 10 degrees a whole turn 2e-5 from the apex is 2.2e-5 long, less than the two
     /// ends' distances from it together, and beside a horn torus's pole a turn is shorter still: the
     /// length alone does not tell that a loop goes round, the turn does.
