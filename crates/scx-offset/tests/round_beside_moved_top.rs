@@ -18,7 +18,8 @@ use scx_check::{Class, Scope};
 use scx_local::Motion;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
-use scx_num::fmath::{cos, sin, sqrt};
+use scx_num::fmath::{cos, sin};
+use scx_num::vector3d::sqrt;
 use scx_offset::{Join, OffsetError, direct, offset_faces};
 
 use crate::sc_b12::{block, cut, cylinder, face_at, fillet, mm, vol};

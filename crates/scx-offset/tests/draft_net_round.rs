@@ -179,17 +179,6 @@ fn followed(angle: f64) -> f64 {
     sharp(fmath::tan(angle)) + 20. * (1. / fmath::tan(h / 2.) - (PI - h) / 2.)
 }
 
-/// The step as it was joined with the wedge the drafted side adds (`angle > 0`): left of the
-/// old round is the triangle from the new corner to the round's floor rail and to where the
-/// new side meets its circle, less the circle's segment.
-fn cut(angle: f64) -> f64 {
-    let t = fmath::tan(angle);
-    let from = fmath::atan(t) + fmath::acos((1. - 11. * t) / (1. + t * t).sqrt());
-    let turn = PI / 2. - from;
-    let triangle = (1. - 12. * t) * (1. - fmath::sin(from)) / 2.;
-    sharp(t) + 20. * (triangle - (turn - fmath::sin(turn)) / 2.)
-}
-
 /// Frames to build in: the world's, and one turned off every axis.
 fn frames() -> [Frame; 2] {
     let turned = Frame::new(
@@ -203,8 +192,8 @@ fn frames() -> [Frame; 2] {
 const ANGLES: [f64; 4] = [0.01, -0.01, 0.05, -0.05];
 
 /// A side drafted away from the round between it and the other one never takes the step with
-/// it. On a cylinder the round follows. On a net it follows, or stays and the drafted side
-/// cuts it, or the draft is refused naming it. Leaning away from the net by 0.01 it gave
+/// it. On a cylinder the round follows, and on its net. Where the net goes on past the face it may
+/// be refused, naming it. Leaning away from the net by 0.01 it gave
 /// 3159.998667 for 5109.992563: the round, smooth with the wall and wholly past the drafted
 /// one, was read as cut into it and taken off with the floor and the side beyond.
 #[test]
@@ -225,16 +214,11 @@ fn a_side_drafted_beside_a_round_keeps_the_rest_of_the_step() {
                         Ok(made) => {
                             let v = volume(&made, cx);
                             assert_eq!(made.faces().len(), 9, "{said}");
-                            let follows = near(v, followed(angle));
-                            // With promotion off a net is no round.
-                            let stays = past.is_some() && angle > 0. && near(v, cut(angle));
-                            assert!(
-                                stays || (follows && !(off && past.is_some())),
-                                "{said}: {v}"
-                            );
+                            // told by its shape, with promotion off too (row PF13676)
+                            assert!(near(v, followed(angle)), "{said}: {v}");
                         }
                         Err(e) => {
-                            assert!(past.is_some() && (angle < 0. || !off), "{said}: {e:?}");
+                            assert!(past == Some(0.1), "{said}: {e:?}");
                             let named = match &e {
                                 OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
                                     ReplaceRefusal::GapDoesNotClose { faces, .. },
@@ -283,10 +267,11 @@ fn a_side_drafted_beside_a_chamfer_runs_on_to_it() {
     });
 }
 
-/// A round on the wall's top edge bends into the material. The wall leaning in past all of it
-/// (by 1.1 at its lower rail) takes it off where a net is no round: the sharp step, drafted, `5120 - 20 (72) (0.1)`.
+/// A round on the wall's top edge bends into the material. The wall leans in past all of it (by 1.1 at
+/// its lower rail), and the round goes back on the new edge: the sharp step, drafted,
+/// `5120 - 20 (72) (0.1)`, less the round.
 #[test]
-fn a_round_that_bends_into_the_wall_still_comes_off_with_it() {
+fn a_round_that_bends_into_the_wall_goes_back_on_its_new_edge() {
     in_each(|cx, off| {
         let s = step(Frame::WORLD, (Size::Radius(mm(1.)), Section::Circle), cx);
         let corner = scx_local::delete_faces(&s.body, &[s.blend], cx).unwrap();
@@ -321,13 +306,10 @@ fn a_round_that_bends_into_the_wall_still_comes_off_with_it() {
         .unwrap();
         let v = volume(&out.body, cx);
         let near = |want: f64| (v - want).abs() < 1e-6;
-        // Read as a round, which only promotion may, it follows onto the new edge instead.
+        // Read as a round, with promotion off too (row PF13676), it follows onto the new edge.
         let h = PI / 2. + angle;
         let round = 20. * (1. / fmath::tan(h / 2.) - (PI - h) / 2.);
-        assert!(
-            near(4976.) || (!off && near(4976. - round)),
-            "off {off}: {v}"
-        );
+        assert!(near(4976. - round), "off {off}: {v}");
     });
 }
 
