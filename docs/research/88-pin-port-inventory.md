@@ -134388,6 +134388,15 @@ The pin's figures are lower than research 88's PF4865 table (1.46G there for the
   failure.
 - retries: none new (RD100 as PF4899). slow-downs: each draft finish reads `uv_extent` of each
   written analytic face's old record the first time it is written (a cell, often filled).
+
+## Delete Face under a later round that rolled round the picks' ends, as built (12-31)
+
+A later round that rolls round an upright round's end is a piece of a ring there, no free-form patch, so `delete_faces_past_later_round` (PF4855) didn't see it and refused (#1264, a part of its fourth task).
+
+- **Seen as a later round's:** a piece of a ring whose tube is that round, beside a pick that is a round itself (smooth into two other faces). A free-form patch among them decides first, as before. Where the way over a ring fails, the delete's first refusal stands.
+- **Several later rounds of one radius** (both sides of a wall) come off together and go back together. Rings of two radii are refused by name (`LaterRoundCorner`); that was a refusal before too, since no ring was looked at.
+- Tests: scx-blend `delete_later_round`, by volumes by hand. sampled: none. retries: none new. slow-downs: none.
+
 ## PF4995 plan and slice S2 as built (12-16)
 
 - Plan: research 107 (app geometry onto scx maths): every `cad-geom` module's scx home, the
@@ -181309,11 +181318,3 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 - **What the choice reads** is paid for first: both loops' uses, the fins of the edges, and a spline edge's poles. A face with several loops is left out by its record. The faces beside the opening come from the fins alone: asking for a fin's use on a face of more than 64 builds a table over all the body's face slots.
 - **Flats that touch at a corner.** Two openings on one plane that share only a corner, or one flat whose loop passes a corner twice, are refused, as the cavity would touch itself along a line. With only one of the two open a solid exists, and the offset refuses it all the same, before the rim is chosen; so it does two openings on planes tilted apart.
 - Tests: `rounded_foot_open`. sampled: none new. retries: none.
-
-## Delete Face under a later round that rolled round the picks' ends, as built (12-31)
-
-A later round that rolls round an upright round's end is a piece of a ring there, no free-form patch, so `delete_faces_past_later_round` (PF4855) didn't see it and refused (#1264, a part of its fourth task).
-
-- **Seen as a later round's:** a piece of a ring whose tube is that round, beside a pick that is a round itself (smooth into two other faces). A free-form patch among them decides first, as before. Where the way over a ring fails, the delete's first refusal stands.
-- **Several later rounds of one radius** (both sides of a wall) come off together and go back together. Rings of two radii are refused by name (`LaterRoundCorner`); that was a refusal before too, since no ring was looked at.
-- Tests: scx-blend `delete_later_round`, by volumes by hand. sampled: none. retries: none new. slow-downs: none.
