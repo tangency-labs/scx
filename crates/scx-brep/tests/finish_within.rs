@@ -333,6 +333,12 @@ fn a_second_finish_takes_as_many_units() {
         for d in [new(), edit()] {
             let [cold, warm] = [0, 1].map(|_| within(&WAYS[0], &d, u64::MAX).1);
             assert_eq!(cold, warm, "{}", kind.name());
+            // Nor does what anybody read of a face before.
+            for f in d.faces() {
+                let _read = f.record().is_bounded_region();
+            }
+            let read = within(&WAYS[0], &d, u64::MAX).1;
+            assert_eq!(cold, read, "{} read", kind.name());
         }
     }
 }

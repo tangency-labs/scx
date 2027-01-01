@@ -44,7 +44,7 @@ use scx_nurbs_surface::{Collapse, CollapseCause, NurbsSurfaceError, ParamAxis};
 use scx_surface::{Definition, Pole, Surface};
 
 use super::{Sel, each};
-use crate::boundary::{Boundary, part_work};
+use crate::boundary::{Boundary, part_work, undone_work};
 use crate::content::Pay;
 use crate::finish::GeometryCause;
 use crate::id::{EdgeId, FaceId, VertexId};
@@ -72,17 +72,17 @@ const PROBES: usize = 10;
 /// the rounding of a pcurve's ends at a seam, not a distance.
 const WRAP_SLACK: f64 = 1e-9;
 
-/// What [`near_domain`] evaluates at most for one point, its net's lines apart: points, speeds and a
-/// displacement.
-const NEAR_POINTS: usize = 8;
-
-/// What [`closure`] evaluates at most for one joint open by more than its speed tells, as
-/// [`NEAR_POINTS`].
+/// The points and speeds [`near_domain`] evaluates at most for one point, and [`closure`] for one joint
+/// open by more than its speed tells.
 const JOINT_POINTS: usize = 8;
 
 /// What a row of an edge's or a use's samples comes to: a unit for each point of a curve or a surface
 /// that `stores` poles, and one for each [`READ_PER_UNIT`] begun of any other, whose points take
 /// some hundredths of a microsecond each.
+///
+/// One unit a point at every degree: at 31, the highest, it takes some 11,000 instructions on a curve and
+/// up to 39,000 on a net (3 to 5 us), at degree 3 some 500 and 2,000, and a unit stands for 1 to 18 us
+/// ([`Budget`](scx_num::budget::Budget)).
 const fn row(stores: bool) -> usize {
     let points = SEGMENTS + 1;
     if stores {
@@ -97,6 +97,41 @@ const fn edge_row(edge: &EdgeGeom) -> usize {
     match &edge.shape {
         EdgeShape::Curve { curve, .. } => row(matches!(curve, scx_curve::Curve::Nurbs(_))),
         EdgeShape::Collapsed => 0,
+    }
+}
+
+/// What one enclosure of `surface` over `uv` comes to: for a net a unit for each 16 control points of each
+/// patch it meets, for any other kind one and one for each [`READ_PER_UNIT`] of the numbers its definition
+/// reads there.
+fn boxed(surface: &Surface, uv: Option<Extent2d>) -> usize {
+    let Some(uv) = uv else {
+        return 1;
+    };
+    let net = match surface {
+        Surface::Nurbs(_) => true,
+        Surface::Procedural(p) => p.exact_shared_net().is_some(),
+        _ => return 1,
+    };
+    if net {
+        usize::try_from(surface.partials_units(uv)).unwrap_or(usize::MAX)
+    } else {
+        1 + surface.box_work(uv) / READ_PER_UNIT
+    }
+}
+
+/// What a joint from `end` to `start` is held to at most ([`joint_by`], [`along_collapsed`]), once its gap
+/// is past the larger speed's reach: its points, its net's lines, and the surface enclosed between the two,
+/// and the other way round a closed net.
+fn joint_work(surface: &Surface, end: Point2, start: Point2) -> usize {
+    (JOINT_POINTS + net(surface) / READ_PER_UNIT)
+        .saturating_add(boxed(surface, Extent2d::hull([end, start])).saturating_mul(2))
+}
+
+/// The poles and knots of a use's image, which a compare with another goes through.
+fn stored(u: &EdgeUse) -> usize {
+    match &u.geom {
+        UseGeom::Pcurve { curve, .. } => crate::boundary::poles(curve),
+        UseGeom::Point(_) => 0,
     }
 }
 
@@ -410,8 +445,8 @@ fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
 
 /// Every check on the selected edges, then the selected faces. `pay` is told of each step before it is
 /// taken: a unit for each point of a curve or a surface evaluated, those of the samples as [`row`]
-/// says, and for each enclosure of one span of a curve, and one for each [`READ_PER_UNIT`] entries of
-/// a pass over samples, sides or poles.
+/// says, and for each enclosure of one span of a curve, what [`boxed`] says for one of a surface, and one
+/// for each [`READ_PER_UNIT`] entries of a pass over samples, sides or poles.
 pub(super) fn check<E: From<GeometryCause>>(
     t: &Tables,
     res: Resolution,
@@ -1054,6 +1089,8 @@ fn pieces_of<'a, E>(
 ) -> Result<Option<Vec<Piece<'a>>>, E> {
     let all: usize = face.loops.iter().map(|l| l.uses.len()).sum();
     pass(4 * all, pay)?;
+    // Two uses of one edge are compared, pole by pole.
+    pay(undone_work(face))?;
     let undone: Vec<Vec<usize>> = face.loops.iter().map(LoopRecord::undone).collect();
     let kept = || {
         let loops = face.loops.iter().zip(&undone);
@@ -1594,22 +1631,23 @@ impl Followed<'_> {
         if width.is_nan() || width >= 0.5 * self.period {
             return Ok(false);
         }
-        pay(1)?;
-        let length = || {
+        let over = {
             let row = |s: f64| {
                 Ivl::from(rows[0]) + Ivl::from(s) * (Ivl::from(rows[1]) - Ivl::from(rows[0]))
             };
-            let over = row(s).hull(row(e));
+            let across = row(s).hull(row(e));
             let from = Ivl::from(stretch.from.place(s)).hull(Ivl::from(stretch.from.place(e)));
             let along = from + Ivl::new(-self.grain, width);
             let (u, v) = if self.k == 0 {
-                (along, over)
+                (along, across)
             } else {
-                (over, along)
+                (across, along)
             };
-            let jet = self
-                .surface
-                .jet1_over(Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?)?;
+            Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)
+        };
+        pay(boxed(self.surface, over))?;
+        let length = || {
+            let jet = self.surface.jet1_over(over?)?;
             let rate = if self.k == 0 { jet.su } else { jet.sv };
             Some((rate.norm() * Ivl::from(width)).hi)
         };
@@ -2241,7 +2279,10 @@ fn self_reverse<E>(l: &LoopRecord, pay: &mut Pay<'_, E>) -> Result<bool, E> {
         if paired.get(i) == Some(&true) {
             continue;
         }
-        pass(l.uses.len() - i, pay)?;
+        pass(2 * (l.uses.len() - i), pay)?;
+        // Its image is compared with that of each later use of its edge.
+        let same = l.uses.iter().skip(i + 1).filter(|w| w.edge == u.edge);
+        pass(same.count().saturating_mul(stored(u)), pay)?;
         let partner = l.uses.iter().enumerate().skip(i + 1).find(|(j, w)| {
             paired.get(*j) == Some(&false)
                 && w.edge == u.edge
@@ -2302,14 +2343,14 @@ fn closure<E: From<GeometryCause>>(
         };
         let past = gap > allowed;
         if past {
-            pay(JOINT_POINTS + net(surface) / READ_PER_UNIT)?;
+            pay(joint_work(surface, a.end, b.start))?;
         }
-        if gap.is_nan()
-            || (past
-                && !joint_off_pole(surface, a.end, b.start, budget)
-                && !rounded()
-                && !joint_beside_pole(surface, a.end, b.start, budget, corner()))
-        {
+        let mut open = gap.is_nan();
+        if past && !joint_off_pole(surface, a.end, b.start, budget) && !rounded() {
+            pay(joint_work(surface, a.end, b.start))?;
+            open = !joint_beside_pole(surface, a.end, b.start, budget, corner());
+        }
+        if open {
             return Err(GeometryCause::LoopOpenInUv {
                 face: id,
                 lp,
@@ -2379,7 +2420,8 @@ fn use_check<E: From<GeometryCause>>(
     let off_domain = |uv: Point2, at: f64, pay: &mut Pay<'_, E>| -> Result<(), E> {
         let off = outside(&dom.u, uv.x).max(outside(&dom.v, uv.y));
         if off > 0.0 {
-            pay(NEAR_POINTS + net(surface) / READ_PER_UNIT)?;
+            let nearest = Point2::new(nearest_in(&dom.u, uv.x), nearest_in(&dom.v, uv.y));
+            pay(joint_work(surface, uv, nearest))?;
         }
         if off > 0.0 && !near_domain(surface, uv, rb) {
             let (face, edge, sense, at) = cause(at);
@@ -2826,10 +2868,11 @@ fn pole_pass<E>(
             // Not proved off the pole within the cap: refused here, never taken as clear.
             return Ok(Some(mid));
         }
-        // The pcurve's enclosures, plain and of its derivative, and the surface's three boxes.
-        pay(3 + 2 * part_work(curve, lo, hi))?;
+        // The pcurve's enclosures, plain and of its derivative, then the surface's three boxes.
+        pay(2 * part_work(curve, lo, hi))?;
         let uv = curve.enclose_over(lo, hi);
         let uv = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi);
+        pay(boxed(surface, uv).saturating_mul(3))?;
         // An analytic kind's box with each arc whole first: the pole is mostly far off, and
         // a use's enclosure straddles its arc breaks by a rounding, which `box_over` cuts
         // into four parts each (PF4907). The whole range's box is the caller's, shared by
@@ -2912,7 +2955,12 @@ fn read_chain<E: From<GeometryCause>>(
     // its uses; none on a surface with no pole (#2478).
     let surface = &face.surface;
     pass(uses.len(), pay)?;
-    let around = (poles(surface).iter().any(Option::is_some))
+    let poled = poles(surface).iter().any(Option::is_some);
+    if poled {
+        // The box of a loop goes through its pieces, which its knots part.
+        pass(uses.iter().map(stored).sum(), pay)?;
+    }
+    let around = poled
         .then(|| surface.box_over_whole_arcs(face.cells.loop_box(lp)?))
         .flatten();
     let mut part = ChainPart::new(uses.len());
@@ -5038,6 +5086,70 @@ mod tests {
         // The whole reading: a side running 1e9 turns between two rows.
         let ring = vec![p(0.0, 0.0), p(1.0, 0.0), p(1e9, 1.0), p(0.5, 1.0)];
         assert!(overlaps(&[ring], 0, 1.0).widest.width.is_infinite());
+    }
+
+    /// What two images are compared by, and what a surface is enclosed by, is in the price: poles and
+    /// patches, not only how many uses or boxes there are.
+    #[test]
+    fn a_compare_and_an_enclosure_cost_what_they_read() {
+        let knots = |spans: usize| {
+            let inner = (0..=spans).map(|i| i as f64 / spans as f64);
+            let all = core::iter::once(0.0).chain(inner).chain([1.0]).collect();
+            scx_nurbs::KnotVector::new(1, all).unwrap()
+        };
+        let slit = |spans: usize| {
+            let points = (0..=spans).map(|i| [i as f64 / spans as f64, 0.5]);
+            let n = scx_nurbs::NurbsCurve::new(knots(spans), points.collect(), None).unwrap();
+            // Two images that are equal, each with poles of its own.
+            let image = || Curve2::Nurbs(Arc::new(n.clone()));
+            let (f, r) = (Sense::Forward, Sense::Reversed);
+            LoopRecord::new(vec![use_of(0, f, image()), use_of(0, r, image())])
+        };
+        let units = |read: &dyn Fn(&mut Pay<'_, GeometryCause>) -> Result<(), GeometryCause>| {
+            let mut used = 0;
+            read(&mut |units| {
+                used += units;
+                Ok(())
+            })
+            .unwrap();
+            used
+        };
+        let more = (4096 - 64) / READ_PER_UNIT;
+        let turned = |spans: usize| {
+            let l = slit(spans);
+            units(&|pay| super::self_reverse(&l, pay).map(|back| assert!(back)))
+        };
+        assert!(turned(4096) >= turned(64) + more);
+        let pieces = |spans: usize| {
+            let sides = [crate::id::ShellId::from_raw(0); 2];
+            let face = FaceRecord::new(sphere(), sides, vec![slit(spans)]);
+            units(&|pay| super::pieces_of(&face, 0, core::f64::consts::TAU, pay).map(|_| ()))
+        };
+        assert!(pieces(4096) >= pieces(64) + more);
+
+        let wide = |spans: usize| {
+            let points = (0..2 * (spans + 1)).map(|i| {
+                let (row, col) = (i / 2, i % 2);
+                [row as f64, col as f64, 0.0]
+            });
+            let net = scx_nurbs_surface::Net::new(spans + 1, 2, points.collect()).unwrap();
+            let n = scx_nurbs_surface::NurbsSurface::new(knots(spans), knots(1), net, None);
+            Surface::from(n.unwrap())
+        };
+        let s = wide(64);
+        let over = |u: f64| boxed(&s, Extent2d::from_bounds(0.0, 0.0, u, 1.0));
+        assert!(
+            over(1.0) >= 64 && over(0.01) < 4,
+            "{} {}",
+            over(1.0),
+            over(0.01)
+        );
+        let joint = |u: f64| joint_work(&s, Point2::ORIGIN, Point2::new(u, 0.5));
+        assert!(joint(1.0) >= joint(0.01) + 64);
+        assert_eq!(
+            boxed(&sphere(), Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0)),
+            1
+        );
     }
 
     /// A slit (one edge out and back on one pcurve) and a tree of slits are their own

@@ -489,8 +489,8 @@ impl Draft {
     ///   record counts as one that is there;
     /// - the geometry checks: a unit for each point evaluated of a curve or a surface with stored poles, and
     ///   one for a row of an edge's or a use's samples on any other; one for each enclosure of a curve's
-    ///   span or of a piece of a surface, and for each 16 of the samples, sides or stored poles a pass
-    ///   goes over;
+    ///   span, and for one of a surface at least one and one for each 16 control points or other numbers it
+    ///   is read from; and one for each 16 of the samples, sides or stored poles a pass goes over;
     /// - the radial order: a unit for each face read at a sample of an edge with more than two fins, and before
     ///   that the edges and the uses of their fins' faces, as the records above;
     /// - what follows the checks, the same way: the history of the edit, the boxes its faces keep, and the

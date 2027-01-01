@@ -311,7 +311,7 @@ pub(crate) fn run_touched(
     purse.pass::<FinishCause>(|| t.shells.slots() + t.regions.slots())?;
     regions(t).map_err(s)?;
     purse.pass::<FinishCause>(|| touched.reads(t))?;
-    let (edges, faces) = touched.geometry(t, &plan);
+    let (edges, faces) = touched.geometry(t, &plan, purse)?;
     if let Some(schedule) = schedule.filter(|_| edges.len().saturating_add(faces.len()) >= 64) {
         geometry::grouped(t, res, &edges, &faces, schedule).map_err(FinishCause::Geometry)?;
     } else {
