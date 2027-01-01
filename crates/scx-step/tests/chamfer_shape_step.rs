@@ -58,7 +58,7 @@ fn a_chamfer_read_from_a_file_is_known_by_its_shape() {
     let boxed = block(&Frame::WORLD, size, &mut cx).unwrap().body;
     let boxed = chamfered(&boxed, Point3::new(20.0, 0.0, 20.0), &mut cx);
     let rod = cylinder(&Frame::WORLD, mm(20.0), mm(30.0), &mut cx).unwrap();
-    let rod = chamfered(&rod.body, Point3::new(20.0, 0.0, 30.0), &mut cx);
+    let rod = chamfered(&rod.body, Point3::new(0.0, 20.0, 30.0), &mut cx);
     for (name, b, on) in [
         ("box", boxed, Point3::new(20.0, 0.75, 19.25)),
         ("rod", rod, Point3::new(0.0, 19.25, 29.25)),
