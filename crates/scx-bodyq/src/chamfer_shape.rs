@@ -223,6 +223,9 @@ struct Setback {
     sure: bool,
 }
 
+/// A full width, and the weight of the place it was read at.
+type Width = (f64, f64);
+
 /// A place, and the normal of the section through it.
 type Section = (Place, Vec3);
 
@@ -263,8 +266,10 @@ enum Room {
 struct Cut {
     back: f64,
     smooth: bool,
-    /// Whether every place on its edges was read, and its setback is known to be constant.
+    /// Whether every place on its edges was read.
     whole: bool,
+    /// Whether its setback is known to be constant. If it isn't, it counts to the width or it doesn't.
+    sure: bool,
 }
 
 impl Cut {
@@ -272,6 +277,7 @@ impl Cut {
         back: 0.0,
         smooth: false,
         whole: true,
+        sure: true,
     };
 
     /// What of it counts to the full width of a face that is `whole` wide without it. A round does up to
@@ -1154,9 +1160,11 @@ impl<'a> Work<'a, '_> {
             back: setback,
             smooth: false,
             whole: true,
+            sure: true,
         };
         let mut cuts: BTreeMap<FaceId, Cut> = strip.iter().map(|&f| (f, this)).collect();
-        let mut widths = self.widths(side, &rims, sections, setback, &mut cuts)?;
+        let (mut widths, mut least_widths) =
+            self.widths(side, &rims, sections, setback, &mut cuts)?;
         let mut found = room(&widths, setback);
         if found.is_none() {
             let least = DENSE.div_ceil(side.rails.len().max(1));
@@ -1174,10 +1182,15 @@ impl<'a> Work<'a, '_> {
                 }
             }
             if whole && let Some(more) = self.setback(&places, on[0], on[1])? {
-                widths = self.widths(side, &rims, &more.sections, setback, &mut cuts)?;
+                (widths, least_widths) =
+                    self.widths(side, &rims, &more.sections, setback, &mut cuts)?;
                 found = room(&widths, setback);
                 self.sure &= more.sure;
             }
+        }
+        // What may not count changes nothing, or nothing can be told.
+        if least_widths.is_some_and(|least| room(&least, setback) != found) {
+            self.sure = false;
         }
         Ok(Span {
             width: median(widths).unwrap_or(0.0),
@@ -1186,7 +1199,8 @@ impl<'a> Work<'a, '_> {
     }
 
     /// The full width of `side` on each of `sections`, with its weight. `cuts` holds the setbacks of what lies
-    /// behind its edges `rims`, as far as they are read.
+    /// behind its edges `rims`, as far as they are read. Then the same without the strips and rounds whose setback may
+    /// not be constant, if there are any.
     fn widths(
         &mut self,
         side: &Side<'_>,
@@ -1194,8 +1208,10 @@ impl<'a> Work<'a, '_> {
         sections: &[Section],
         setback: f64,
         cuts: &mut BTreeMap<FaceId, Cut>,
-    ) -> Result<Vec<(f64, f64)>, BodyqError> {
+    ) -> Result<(Vec<Width>, Option<Vec<Width>>), BodyqError> {
         let mut widths = Vec::new();
+        let mut least = Vec::new();
+        let mut unsure = false;
         for &(place, along) in sections {
             self.pay(count(rims))?;
             let mut found: Vec<(f64, Point3, FaceId)> = rims
@@ -1206,6 +1222,7 @@ impl<'a> Work<'a, '_> {
                 .collect();
             found.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.2.cmp(&q.2)));
             let mut wide = None;
+            let mut less = None;
             for (d, q, behind) in found {
                 let mid = place.at + (q - place.at) * 0.5;
                 let Some((on, _)) = self.foot(&side.read.surface, None, mid)? else {
@@ -1223,6 +1240,10 @@ impl<'a> Work<'a, '_> {
                     self.sure &= back.whole;
                     let whole = setback + d;
                     wide = Some(whole + back.counted(whole));
+                    if !back.sure {
+                        less = Some(whole);
+                        unsure = true;
+                    }
                     break;
                 }
             }
@@ -1235,8 +1256,9 @@ impl<'a> Work<'a, '_> {
                 setback + all().map(|(_, q)| q.distance(place.at)).fold(0.0, f64::max)
             };
             widths.push((wide, place.weight));
+            least.push((less.unwrap_or(wide), place.weight));
         }
-        Ok(widths)
+        Ok((widths, unsure.then_some(least)))
     }
 
     /// How far `behind`, a strip or a round on an edge of `side`, has cut it back from its virtual edge with
@@ -1259,7 +1281,7 @@ impl<'a> Work<'a, '_> {
             return Ok(Cut::NONE);
         };
         let mut found: Option<f64> = None;
-        let mut whole = true;
+        let (mut whole, mut sure) = (true, true);
         for (i, beyond) in beside.iter().enumerate() {
             let Some(own) = beside.get(own).filter(|_| i != own) else {
                 continue;
@@ -1268,7 +1290,8 @@ impl<'a> Work<'a, '_> {
                 continue;
             };
             let d = fit.setbacks[0];
-            whole &= fit.sure;
+            whole &= own.whole && beyond.whole;
+            sure &= fit.sure;
             if found.is_some_and(|x| (x - d).abs() > SAME * x.max(d)) {
                 return Ok(Cut { whole, ..Cut::NONE });
             }
@@ -1282,6 +1305,7 @@ impl<'a> Work<'a, '_> {
             back,
             smooth,
             whole,
+            sure,
         })
     }
 
