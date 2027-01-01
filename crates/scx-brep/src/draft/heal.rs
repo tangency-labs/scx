@@ -223,20 +223,21 @@ pub struct Healed {
 }
 
 /// A candidate that is not merged: silently not a candidate, or left for a reason.
-enum Skip {
+pub(super) enum Skip {
     Silent,
     Left(Why),
 }
 
 /// The edges at each vertex, an edge twice at a vertex it starts and ends at.
-struct Stars {
+#[derive(Clone)]
+pub(super) struct Stars {
     at: Vec<Vec<EdgeId>>,
     /// The vertices read, sorted, where not all are: `at` has a star for each.
     only: Option<Vec<VertexId>>,
 }
 
 impl Stars {
-    fn of(t: &Tables) -> Self {
+    pub(super) fn of(t: &Tables) -> Self {
         let mut at: Vec<Vec<EdgeId>> = vec![Vec::new(); t.vertices.slots()];
         for (id, geom) in t.edges.iter() {
             for v in geom.ends {
@@ -279,7 +280,7 @@ impl Stars {
         }
     }
 
-    fn star(&self, v: VertexId) -> &[EdgeId] {
+    pub(super) fn star(&self, v: VertexId) -> &[EdgeId] {
         let star = self.slot(v).and_then(|i| self.at.get(i));
         star.map_or(&[], Vec::as_slice)
     }
@@ -315,7 +316,7 @@ impl Stars {
 type At = (FaceId, usize, usize);
 
 /// A planned face merge.
-struct FacePlan {
+pub(super) struct FacePlan {
     survivor: FaceId,
     absorbed: FaceId,
     twins: Vec<EdgeId>,
@@ -335,7 +336,7 @@ struct GroupPlan {
 }
 
 /// A planned edge join.
-struct JoinPlan {
+pub(super) struct JoinPlan {
     keep: EdgeId,
     gone: EdgeId,
     vertex: VertexId,
@@ -359,26 +360,26 @@ struct Pair<'a> {
 }
 
 /// What two edges meeting at a free vertex need to be one.
-struct Link<'a> {
+pub(super) struct Link<'a> {
     first: EdgeId,
     second: EdgeId,
     curve: &'a Curve,
     interval: Extent1d,
     /// How far the joined edge may stand from the two ([`link`]).
     by: f64,
-    ends: [VertexId; 2],
-    faces: Vec<FaceId>,
+    pub(super) ends: [VertexId; 2],
+    pub(super) faces: Vec<FaceId>,
 }
 
 /// A maximal run of edges on one curve through free vertices: `verts[j]` is between
 /// `edges[j]` and `edges[j + 1]`.
-struct Chain {
-    edges: Vec<EdgeId>,
-    verts: Vec<VertexId>,
+pub(super) struct Chain {
+    pub(super) edges: Vec<EdgeId>,
+    pub(super) verts: Vec<VertexId>,
 }
 
 /// What the joinable pairs through a vertex make.
-enum Walk {
+pub(super) enum Walk {
     Chain(Chain),
     /// A closed ring, with a joinable pair at each of its vertices.
     Ring(Vec<VertexId>),
@@ -387,7 +388,7 @@ enum Walk {
 }
 
 /// A planned join of a whole chain into its lowest edge.
-struct ChainPlan {
+pub(super) struct ChainPlan {
     keep: EdgeId,
     gone: Vec<(EdgeId, [VertexId; 2])>,
     verts: Vec<VertexId>,
@@ -1499,7 +1500,7 @@ impl Draft {
 
     /// The higher id of the two edges at `v` where both run into it or both out of it, each
     /// with its other end elsewhere and a curve; `None` otherwise.
-    fn facing_at(&self, v: VertexId, stars: &Stars) -> Option<EdgeId> {
+    pub(super) fn facing_at(&self, v: VertexId, stars: &Stars) -> Option<EdgeId> {
         let &[e0, e1] = stars.star(v) else {
             return None;
         };
@@ -1699,12 +1700,12 @@ impl Draft {
     }
 
     /// Asks `pay` for each loop of `faces` and its uses, one after the other.
-    fn read_loops<E>(
+    pub(super) fn read_loops<'f, E>(
         &self,
-        faces: &[FaceId],
+        faces: impl IntoIterator<Item = &'f FaceId>,
         pay: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<(), E> {
-        let records = faces.iter().filter_map(|&f| self.t.faces.get(f));
+        let records = faces.into_iter().filter_map(|&f| self.t.faces.get(f));
         for l in records.flat_map(|rec| &rec.loops) {
             pay(1 + l.uses.len())?;
         }
@@ -1830,7 +1831,7 @@ impl Draft {
 
     // Faces.
 
-    fn plan_faces(
+    pub(super) fn plan_faces(
         &self,
         e: EdgeId,
         protected: &BTreeSet<EdgeId>,
@@ -2054,7 +2055,7 @@ impl Draft {
         })
     }
 
-    fn apply_faces(&mut self, plan: FacePlan, stars: &mut Stars) -> FaceMerge {
+    pub(super) fn apply_faces(&mut self, plan: FacePlan, stars: &mut Stars) -> FaceMerge {
         let FacePlan {
             survivor,
             absorbed,
@@ -2137,7 +2138,7 @@ impl Draft {
         })
     }
 
-    fn link(
+    pub(super) fn link(
         &self,
         v: VertexId,
         protected: &BTreeSet<EdgeId>,
@@ -2196,7 +2197,7 @@ impl Draft {
     /// perf: PF8014: that measure is the gap searches of [`Draft::unstated_off`], for pairs that
     /// state nothing and are moved. On a blend's long traced rail one takes 0.05 to 0.14 s, up to
     /// 0.7 of a small fillet; under [`Proofs::Sample`] the samples of [`off_face`] take 0.1 ms.
-    fn splice(
+    pub(super) fn splice(
         &self,
         v: VertexId,
         stars: &Stars,
@@ -2564,7 +2565,7 @@ impl Draft {
         })
     }
 
-    fn plan_join(
+    pub(super) fn plan_join(
         &self,
         v: VertexId,
         protected: &BTreeSet<EdgeId>,
@@ -2633,7 +2634,7 @@ impl Draft {
 
     /// The joinable pairs met along the edges through `v`, either way ([`Self::chain_at`]), each
     /// paid as it is met.
-    fn walk_at<E>(
+    pub(super) fn walk_at<E>(
         &self,
         v: VertexId,
         protected: &BTreeSet<EdgeId>,
@@ -2696,7 +2697,12 @@ impl Draft {
     /// Plans the join of a whole chain at once: every loop of every face on it is rebuilt
     /// once. `None` when anything is left for a [`Why`]; the pairs are then joined one by
     /// one, which reports it. `rewrite` as in [`Self::plan_join`].
-    fn plan_chain(&self, chain: &Chain, rewrite: bool, doc: Document) -> Option<ChainPlan> {
+    pub(super) fn plan_chain(
+        &self,
+        chain: &Chain,
+        rewrite: bool,
+        doc: Document,
+    ) -> Option<ChainPlan> {
         let t = &self.t;
         let first_g = t.edges.get(*chain.edges.first()?)?;
         let EdgeShape::Curve {
@@ -2774,7 +2780,12 @@ impl Draft {
         })
     }
 
-    fn apply_chain(&mut self, plan: ChainPlan, chain: &Chain, stars: &mut Stars) -> Vec<EdgeJoin> {
+    pub(super) fn apply_chain(
+        &mut self,
+        plan: ChainPlan,
+        chain: &Chain,
+        stars: &mut Stars,
+    ) -> Vec<EdgeJoin> {
         let ChainPlan {
             keep,
             gone,
@@ -2825,7 +2836,7 @@ impl Draft {
             .collect()
     }
 
-    fn apply_join(&mut self, plan: JoinPlan, stars: &mut Stars) -> EdgeJoin {
+    pub(super) fn apply_join(&mut self, plan: JoinPlan, stars: &mut Stars) -> EdgeJoin {
         let JoinPlan {
             keep,
             gone,

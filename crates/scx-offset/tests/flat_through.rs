@@ -478,10 +478,11 @@ fn no_offset_reports_more_work_than_its_limit() {
     // a bore it is 12, and 13 for the pocket, as the bore's wall is among the last faces.
     // Past a bore each reads the faces the move made, and those beside them, for a foot left hanging (row PF13159):
     // 116 units, or 84 in a pocket. That is more than the 12 the check at the end wanted there beyond the work.
+    // An offset past a bore has its gate ask each corner of its faces whether an edge runs back there: 60 (PF13947).
     let pinned = [
-        ("slot past a bore", "offset", 2166, 0),
+        ("slot past a bore", "offset", 2226, 0),
         ("slot past a bore", "move", 2129, 0),
-        ("pocket past a bore", "offset", 1805, 0),
+        ("pocket past a bore", "offset", 1865, 0),
         ("pocket past a bore", "move", 1687, 0),
         ("slot over a bore", "offset", 1788, 0),
         ("slot over a bore", "move", 1455, 0),

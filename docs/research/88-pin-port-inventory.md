@@ -182738,12 +182738,22 @@ is not flat, keeps the second shell, and its refusals. A curved face that is cle
   `Draft::join_curves_at` runs the kept parabola on, its move bounded (`draft/curve_join.rs`, `onto_parabola`); it made a spline of
   them, which has no exact trim on a cone, and the join was refused. Pieces of a hyperbola still are. An open face's edges keep their splits, and
   so does a closed edge in two halves. The outer skin keeps the body's own edges. The cavity has fewer edges than before where the
-  body has such splits; its faces and its volume are the same.
+  body has such splits; its faces and its volume are the same. So the two pieces of a split edge outside do not each have an edge of
+  their own inside: nothing may count on finding one.
+- **One call** (`Draft::unsplit`, `scx-brep/src/draft/unsplit.rs`): the draft's edges are read once into a table of the edges at each
+  vertex, which every merge and join keeps. A run on one curve is joined at once and each face's pcurves are written once, at the end.
+  Every step is paid for before it is read, on the caller's balance, with its stop. Pieces on records of their own are still joined
+  pair by pair, each join rebuilding its two faces' loops: paid, and growing with the square of such pieces in a face. A search inside
+  one use's pcurve, or for how far one piece stands off one face, keeps its own limit and is not on the caller's balance.
 - **Now, in the replacement:** a piece written the other way round whose neighbour past such a vertex keeps its way is refused as
   `EdgeVanishes`, naming the piece (`scx-local/src/replace/piece_back.rs`). A whole edge that turns, all its pieces with it, stays.
+- **Now, in the gate** (`scx-offset/src/runs_back.rs`): an edge that lies back along its neighbour in the loop, for more than ten times
+  what the two and their vertex are known to, is refused as a loop that crosses itself. Lying along it is meant to rounding, not to
+  the resolution: a wedge of a small angle is a face. Lines and conics; a spline, two edges between the same two vertices, and two
+  that stand a little apart are left to the Full check.
 - **Pin:** refuses the issue's shell (`WallFolds`, asked at 51e1cc2332 with the same body made by a Boolean).
-- sampled: none. retries: none. slow-downs: the star of each vertex of an inward shell's body is read once, a unit of work each; the
-  joins where there are any.
+- sampled: none. retries: none. slow-downs: each edge and vertex of an inward shell's body is read once, and each corner of an
+  offset body's faces, a unit of work each; the joins where there are any.
 - **Tables** against 51e1cc2332, volumes by an integral over the height with no kernel in it: 3600 shells of six frames (5 to 25
   degrees either way, 12 and 29 high, walls 0.5 to 3, open at either end and closed, both modes): 8 faulty, 126 refused and 12 made by
   a second try now right, none lost, 952 refused on both. 1008 in a tilted frame: 8 faulty and 44 refused now right, none lost.

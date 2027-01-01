@@ -12,10 +12,9 @@
 //! and the bore is one face in the shell (its outer skin and its cavity).
 //!
 //! So the cavity's source has each such pair made one before the offset
-//! ([`Draft::merge_faces_across`](scx_brep::Draft::merge_faces_across): equal surfaces, the
-//! same sides), and the edges left meeting at a vertex nothing else ends at joined there
-//! ([`Draft::join_edges_at_anew`](scx_brep::Draft::join_edges_at_anew)): the point set is the
-//! same, only a split nothing needed goes. A pair is merged only where the edge between them
+//! ([`Draft::unsplit`](scx_brep::Draft::unsplit): equal surfaces, the same sides), and the edges
+//! left meeting at a vertex nothing else ends at joined there: the point set is the same, only a
+//! split nothing needed goes. A pair is merged only where the edge between them
 //! is its surface's own parameter seam (one face's extent ends on a seam value, the other's
 //! starts on one): the chart's cut, which the pin's face crosses as one; a split of the model
 //! (a side split by a cut plane, `PF1686`) stays split in the lining, as in the pin. A pair is
@@ -32,19 +31,17 @@
 //! split, which no face holds, has no place on what is left: the piece above it came out running
 //! back over the piece below, or its faces were refused. So each vertex that only two edges end
 //! at, both between the same two faces ([`between_two`]), is joined where the two are one curve
-//! running on, or lie on one line or one conic, and do not close on each other. An edge of an open face keeps its splits: the rim is compared with the body's own
-//! loop, edge for edge.
+//! running on, or lie on one line or one conic, and do not close on each other. An edge of an open
+//! face keeps its splits: the rim is compared with the body's own loop, edge for edge. So a split
+//! of the body's outside has no counterpart of its own in the hollow.
 
-use core::mem::discriminant;
 use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, VertexId};
-use scx_curve::Curve;
+use scx_brep::{Brep, Edge, EdgeId, Face, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
-use scx_num::units::Resolution;
 
 use crate::OffsetError;
 use crate::between::read as pay;
@@ -88,10 +85,17 @@ fn across_seam(f: Face<'_>, g: Face<'_>) -> bool {
 }
 
 /// The edges of `body` between two faces on one surface that meet across it alone, neither
-/// in `open` (module docs).
-fn splits(body: &Brep, open: &BTreeSet<FaceId>) -> Vec<EdgeId> {
+/// in `open` (module docs). An edge costs a unit of `look`, and so does each use of a face whose
+/// other edges are read.
+fn splits(
+    body: &Brep,
+    open: &BTreeSet<FaceId>,
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<EdgeId>, OffsetError> {
     let mut out = Vec::new();
     for e in body.edges() {
+        pay(look, 1, stop)?;
         let mut fins = e.fins();
         let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
             continue;
@@ -106,6 +110,9 @@ fn splits(body: &Brep, open: &BTreeSet<FaceId>) -> Vec<EdgeId> {
         if ff.surface() != gf.surface() || !across_seam(ff, gf) {
             continue;
         }
+        for l in ff.loops() {
+            pay(look, l.uses().len(), stop)?;
+        }
         let shared = ff
             .uses()
             .map(scx_brep::Use::edge)
@@ -116,7 +123,7 @@ fn splits(body: &Brep, open: &BTreeSet<FaceId>) -> Vec<EdgeId> {
             out.push(e.id());
         }
     }
-    out
+    Ok(out)
 }
 
 /// The vertices of `body` that part one edge: two edges end there and no more, each between the
@@ -127,8 +134,8 @@ fn between_two(
     open: &BTreeSet<FaceId>,
     look: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<VertexId>, OffsetError> {
-    let mut out = Vec::new();
+) -> Result<BTreeSet<VertexId>, OffsetError> {
+    let mut out = BTreeSet::new();
     for v in body.vertices() {
         pay(look, 1, stop)?;
         let mut star = v.edges();
@@ -139,7 +146,7 @@ fn between_two(
             continue;
         };
         if f == g && f.iter().all(|x| !open.contains(x)) {
-            out.push(v.id());
+            out.insert(v.id());
         }
     }
     Ok(out)
@@ -156,48 +163,6 @@ fn sides(e: Edge<'_>) -> Option<[FaceId; 2]> {
     (a.face != b.face && v != w).then(|| [a.face.min(b.face), a.face.max(b.face)])
 }
 
-/// Whether two pieces that meet in a vertex lie on one line, or on one conic that each has written
-/// for itself: the same kind of curve, the middle and both ends of either piece on the other's whole
-/// curve to within the resolution. Five points give a conic, and the two share the vertex and the
-/// four others. So two halves of a mitre, which are tangent where they meet but lie on two ellipses,
-/// stay two. A spline says nothing here.
-fn one_carrier(
-    pieces: [&EdgeShape; 2],
-    res: Resolution,
-    look: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, OffsetError> {
-    let [
-        EdgeShape::Curve {
-            curve: a,
-            interval: i,
-        },
-        EdgeShape::Curve {
-            curve: b,
-            interval: j,
-        },
-    ] = pieces
-    else {
-        return Ok(false);
-    };
-    if matches!(a, Curve::Nurbs(_)) || discriminant(a) != discriminant(b) {
-        return Ok(false);
-    }
-    for (whole, piece, run) in [(a, b, j), (b, a, i)] {
-        for t in [run.min(), run.mid(), run.max()] {
-            pay(look, 1, stop)?;
-            // closed forms: nothing to search, and no budget to run out of
-            let Ok(met) = whole.invert(piece.point(t), None) else {
-                return Ok(false);
-            };
-            if met.foot().distance > res.zone().mm() {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
-}
-
 /// `body` with its faces split on one surface made one, and its edges split where nothing else
 /// ends (module docs); `None` where there are none to join.
 ///
@@ -210,50 +175,18 @@ pub(crate) fn unsplit(
     look: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Brep>, OffsetError> {
-    let edges = splits(body, open);
+    let edges = splits(body, open, look, cx.stop)?;
     let parted = between_two(body, open, look, cx.stop)?;
     if edges.is_empty() && parted.is_empty() {
         return Ok(None);
     }
+    // the draft's copy, and the finished body's tables
+    let slots = body.face_slots() + body.edge_slots() + body.vertex_slots();
+    pay(look, slots, cx.stop)?;
     let mut draft = body.edit();
-    let none = BTreeSet::new();
-    let parted: BTreeSet<VertexId> = parted.into_iter().collect();
-    let mut freed = parted.clone();
-    let mut changed = false;
-    for e in edges {
-        let Some(ends) = draft.edge(e).map(Edge::ends) else {
-            continue;
-        };
-        // A refused merge writes nothing: the pair stays split.
-        if draft.merge_faces_across(e, &none, cx.doc).is_ok() {
-            changed = true;
-            freed.extend(ends);
-        }
-    }
-    for v in freed {
-        pay(look, 1, cx.stop)?;
-        let Some(vertex) = draft.vertex(v) else {
-            continue;
-        };
-        let star: Vec<_> = (vertex.edges().take(3))
-            .filter_map(|e| Some((BTreeSet::from(e.ends()), e.shape()?.clone())))
-            .collect();
-        let one = match &star[..] {
-            [a, b] if parted.contains(&v) => {
-                // Two halves of a closed edge stay two: each has the other's ends.
-                if a.0 == b.0 {
-                    continue;
-                }
-                one_carrier([&a.1, &b.1], body.resolution(), look, cx.stop)?
-            }
-            _ => false,
-        };
-        // A refused join writes nothing: the vertex stays.
-        changed |= draft.join_edges_at_anew(v, cx.doc).is_ok()
-            || (one && draft.join_curves_at(v, cx.doc).is_ok());
-    }
-    if !changed {
+    if !draft.unsplit(&edges, &parted, cx.doc, |n| pay(look, n, cx.stop))? {
         return Ok(None);
     }
+    pay(look, slots, cx.stop)?;
     Ok(draft.finish(cx.doc).ok().map(|(made, _)| made))
 }

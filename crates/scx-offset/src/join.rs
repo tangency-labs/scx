@@ -3014,6 +3014,9 @@ pub(crate) fn gate(body: &mut Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> 
 pub(crate) fn gate_moved(body: &mut Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     let mut budget = cx.budget();
     all_loops_hold(body, &mut budget, cx)?;
+    charged_on(&mut budget, cx, |budget, stop| {
+        no_edge_runs_back(body, budget, stop)
+    })?;
     pairs_asked(body, Asked::All, &mut budget, cx)
 }
 
@@ -3219,9 +3222,20 @@ fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(),
     let mut budget = cx.budget();
     charged_on(&mut budget, cx, |budget, stop| {
         let left = left_unread(body, budget, stop)?;
-        curved_loops_hold(body, &left, budget, stop)
+        curved_loops_hold(body, &left, budget, stop)?;
+        no_edge_runs_back(body, budget, stop)
     })?;
     pairs_asked(body, asked, &mut budget, cx)
+}
+
+/// No edge of a face runs back over the one before it in its loop ([`crate::runs_back`]).
+fn no_edge_runs_back(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+    for face in body.faces() {
+        if crate::runs_back::runs_back(face, body.resolution(), budget, stop)? {
+            loop_verdict(face.id(), &Loops::Cross)?;
+        }
+    }
+    Ok(())
 }
 
 /// Every face's loops hold as [`flat_loops_hold`] reads them; the faces it does not read, or not wholly:
