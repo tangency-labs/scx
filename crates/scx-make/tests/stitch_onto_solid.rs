@@ -2730,3 +2730,83 @@ fn the_comparison_of_closed_sets_is_paid_for() {
         assert!(matches!(got, Err(StitchError::Cancelled)), "{got:?}");
     }
 }
+
+/// A smooth loop of four cubics about the middle of a 20 square from the `first` of them on, all moved
+/// by `dx`: the same loop wherever it starts, on another record.
+fn wavy(first: usize, dx: f64) -> Vec<Segment> {
+    let q = [
+        [15.0, 10.0],
+        [15.5, 13.0],
+        [12.0, 14.0],
+        [10.0, 14.5],
+        [8.0, 15.0],
+        [5.0, 13.0],
+        [4.5, 10.0],
+        [4.0, 7.0],
+        [8.0, 6.5],
+        [10.0, 5.5],
+        [12.0, 4.5],
+        [14.5, 7.0],
+    ]
+    .map(|[x, y]| Point2::new(x + dx, y));
+    (first..first + 4)
+        .map(|k| {
+            let [a, b, c, d] = [0, 1, 2, 3].map(|i| q[(3 * k + i) % 12]);
+            Segment::cubic(a, b, c, d)
+        })
+        .collect()
+}
+
+/// A peg with a free-form wall, loose in a loose plate with a hole of its own profile, the two walls on
+/// records of their own: whether they cross is not settled, and it says that and not that they do,
+/// whichever comes first. Moved a hundredth to one side, or through a plate with no hole, it crosses
+/// (issue 3991).
+#[test]
+fn a_free_form_peg_in_its_own_hole_is_not_called_a_crossing() {
+    let corners =
+        [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]].map(|[x, y]| Point2::new(x, y));
+    let square = || -> Vec<Segment> {
+        (0..4)
+            .map(|k| Segment::line(corners[k], corners[(k + 1) % 4]))
+            .collect()
+    };
+    let made = |outer: Vec<Segment>, holes: Vec<Vec<Segment>>, z: [f64; 2]| {
+        // one wall on one curve all round, with one seam
+        let run = |l: &[Segment]| vec![matches!(l[0], Segment::Cubic { .. }); l.len()];
+        let joins: Vec<Vec<bool>> = core::iter::once(&outer)
+            .chain(&holes)
+            .map(|l| run(l))
+            .collect();
+        let region = Region::new(outer, holes, doc().resolution()).unwrap();
+        let span = scx_make::Span::new(Length::from_mm(z[0]), Length::from_mm(z[1]));
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let body = scx_make::extrude_joined(
+            &region,
+            &joins,
+            &frame,
+            span,
+            &mut PlainCx::new().cx(&doc()),
+        );
+        body.unwrap().body
+    };
+    let holed = made(square(), vec![wavy(0, 0.0)], [0.0, 8.0]);
+    let full = made(square(), Vec::new(), [0.0, 8.0]);
+    let peg = |first, dx| made(wavy(first, dx), Vec::new(), [-2.0, 11.0]);
+    each_way(&[emptied(&holed), emptied(&peg(1, 0.0))], |got| {
+        assert!(
+            matches!(
+                got,
+                Err(StitchError::Unsupported(StitchUnsupported::Nesting {
+                    why: NestingPending::Touching,
+                    ..
+                }))
+            ),
+            "{got:?}"
+        );
+    });
+    for (plate, peg) in [(&holed, peg(1, 0.01)), (&full, peg(1, 0.0))] {
+        each_way(&[emptied(plate), emptied(&peg)], |got| {
+            refused_crossing(&got);
+        });
+    }
+}

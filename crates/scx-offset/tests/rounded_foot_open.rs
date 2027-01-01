@@ -19,12 +19,12 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath::{sin_cos, tan};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
-use scx_offset::{Join, OffsetError, shell};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, shell};
 use scx_planar::{Corner, Region};
 use scx_surface::Surface;
 use scx_taper::{Span, Taper, extrude};
 
-use crate::sc_b11::{at, face_at, fillet, mm, polygon, vol, with_cx};
+use crate::sc_b11::{at, block, face_at, fillet, mm, polygon, union, vol, with_cx};
 
 /// Half the box's foot, and its height.
 const HALF: [f64; 2] = [30.0, 20.0];
@@ -104,7 +104,7 @@ impl Part {
             let under = self.foot - z;
             [h + sqrt((ball * ball - under * under).max(0.0)), dh]
         };
-        let quarter = gauss(0.0, FRAC_PI_2, 60, |t| {
+        let quarter = gauss(0.0, FRAC_PI_2, 120, |t| {
             let [h, dh] = reach(t, self.round);
             0.5 * (h * h - dh * dh)
         });
@@ -119,7 +119,7 @@ impl Part {
         let whole = |w: f64, lo: f64, top: f64| {
             let bend = 1.25 * self.foot;
             let round = |s: f64| 2.0 * s * self.area(w, lo + s * s);
-            gauss(0.0, sqrt(bend - lo), 60, round) + gauss(bend, top, 8, |z| self.area(w, z))
+            gauss(0.0, sqrt(bend - lo), 120, round) + gauss(bend, top, 16, |z| self.area(w, z))
         };
         if wall < 0.0 {
             return whole(wall, 0.0, HIGH - wall) - whole(0.0, 0.0, HIGH);
@@ -199,10 +199,18 @@ fn opens(part: Part, wall: f64, faces: usize, modes: &[Proofs]) {
 
 /// `b` turned and moved.
 fn turned(b: &Brep) -> Brep {
-    let turn = Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 2.0), 0.7).unwrap();
+    let axis = Vec3::new(1.0, 2.0, 2.0);
+    placed(
+        b,
+        &Affine::rotation(Point3::new(1.0, 2.0, 3.0), axis, 0.7).unwrap(),
+    )
+}
+
+/// `b` placed by `to`.
+fn placed(b: &Brep, to: &Affine) -> Brep {
     let doc = Document::default();
     let mut d = b.edit();
-    d.transform(&turn, &doc).unwrap();
+    d.transform(to, &doc).unwrap();
     d.finish(&doc).unwrap().0
 }
 
@@ -269,7 +277,7 @@ fn an_outward_wall_ends_on_the_plane_of_the_foot() {
     assert!(made.vertices().all(|v| v.point().z > -1e-5));
 }
 
-/// Turned in space, and on exact spline copies of its faces, read as what they are or not.
+/// Turned in space, mirrored, and on exact spline copies of its faces, read as what they are or not.
 #[test]
 fn a_turned_part_and_its_spline_copy_are_shelled_alike() {
     let body = PART.build();
@@ -277,7 +285,9 @@ fn a_turned_part_and_its_spline_copy_are_shelled_alike() {
     let own = Settings::new().with_proofs(Proofs::Sample);
     let plain = own.with_geometry_promotion_disabled(true);
     let nets = on_nets(&body);
+    let mirror = Affine::reflection(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 2.0)).unwrap();
     for (case, body, settings) in [
+        ("mirrored", &placed(&body, &mirror), &own),
         ("turned", &turned(&body), &own),
         ("a copy", &nets, &own),
         ("a copy, read as it is", &nets, &plain),
@@ -330,7 +340,41 @@ fn a_foot_cut_just_above_its_end_is_refused_by_name() {
     }
 }
 
+/// `body` with a bore of radius `r` along the axis, right through it.
+fn bored(body: &Brep, r: f64) -> Brep {
+    let (doc, mut plain) = (Document::default(), PlainCx::new());
+    let span = [mm(r), mm(3.0 * HIGH)];
+    let tool = scx_make::cylinder(
+        &at([0.0, 0.0, -HIGH]),
+        span[0],
+        span[1],
+        &mut plain.cx(&doc),
+    );
+    let tool = tool.unwrap().body;
+    let cut = boolean(body, &tool, BooleanOp::Subtract, &mut plain.cx(&doc));
+    cut.unwrap().body
+}
+
+/// A bore through the opening: a ring of the opening stays round it, so the opening does not go whole
+/// and the cavity is cut from the body. The wall round the bore is a tube as high as the cavity, with the
+/// top's plate over it.
+#[test]
+fn a_bore_through_the_opening_keeps_its_ring() {
+    let (r, wall) = (4.0, 1.5);
+    let body = bored(&PART.build(), r);
+    let open = face_at(&body, [20.0, 0.0, 0.0]);
+    let tube = PI * ((r + wall) * (r + wall) - r * r) * (HIGH - wall);
+    let want = PART.shelled(wall) - PI * r * r * wall + tube;
+    for proofs in BOTH {
+        let settings = Settings::new().with_proofs(proofs);
+        let made = holds("bored", &body, open, wall, want, &settings);
+        let ring = face_at(&made, [r + 0.5 * wall, 0.0, 0.0]);
+        assert_eq!(made.face(ring).unwrap().loops().count(), 2);
+    }
+}
+
 /// A stop set while leaning walls are cut with exact proofs, which takes minutes, ends the cut itself.
+/// A bore through the opening keeps the shell on that cut.
 #[test]
 fn a_stop_inside_the_slow_cut_ends_it() {
     /// Sets the stop half a second into the cut.
@@ -351,8 +395,8 @@ fn a_stop_inside_the_slow_cut_ends_it() {
         count: 1,
         ..PART
     };
-    let body = part.build();
-    let open = face_at(&body, [0.0; 3]);
+    let body = bored(&part.build(), 4.0);
+    let open = face_at(&body, [20.0, 0.0, 0.0]);
     let settings = Settings::new().with_proofs(Proofs::Prove);
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
     let made = std::thread::scope(|threads| {
@@ -364,6 +408,34 @@ fn a_stop_inside_the_slow_cut_ends_it() {
         matches!(&made, Err(OffsetError::Boolean(e)) if e.kind() == ErrorKind::Cancelled),
         "{made:?}"
     );
+}
+
+/// A shell is made on the work it tells and not on one unit less (row `PF13293`): open at the top, where
+/// it told 4601 units and needed 9156, and at the foot, upright and leaning. The leaning one told 344166,
+/// and needed more.
+#[test]
+fn a_shell_needs_the_work_it_tells() {
+    let leaning = Part {
+        lean: 2.0,
+        count: 1,
+        ..PART
+    };
+    for (part, z, wall) in [(PART, HIGH, 0.5), (PART, 0.0, 0.5), (leaning, 0.0, 1.5)] {
+        let body = part.build();
+        let open = face_at(&body, [0.0, 0.0, z]);
+        let run = |limit: u64| {
+            let settings = Settings::new()
+                .with_proofs(Proofs::Sample)
+                .with_budget(limit);
+            shelled(&body, open, wall, (&settings, &Stop::new()))
+                .map(|(_, work)| work)
+                .map_err(|e| e.kind())
+        };
+        let work = run(u64::MAX).unwrap();
+        assert_eq!(run(work), Ok(work), "{part:?} open at {z}");
+        let short = run(work - 1);
+        assert_eq!(short, Err(ErrorKind::Exhausted), "{part:?} open at {z}");
+    }
 }
 
 /// What the shell charges is enough for it and one unit less is not; a stop ends it as a stop.
@@ -380,7 +452,185 @@ fn a_short_budget_and_a_stop_come_out_as_themselves() {
     let go = Stop::new();
     let work = run(None, &go).unwrap();
     assert_eq!(run(Some(work), &go), Ok(work));
+    assert_eq!(run(Some(work - 1), &go), Err(ErrorKind::Exhausted));
     assert_eq!(run(Some(0), &go), Err(ErrorKind::Exhausted));
     go.set();
     assert_eq!(run(None, &go), Err(ErrorKind::Cancelled));
+}
+
+/// With exact proofs, all four uprights rounded: the opening's outline is the cavity's own, so the
+/// cavity's walls are written onto its edges and no net is traced against another.
+#[test]
+fn leaning_sides_are_shelled_open_with_exact_proofs() {
+    for (lean, foot) in [(2.0, 2.0), (-2.0, 4.0)] {
+        let part = Part { lean, foot, ..PART };
+        opens(part, 0.5, 42, &[Proofs::Prove]);
+    }
+}
+
+/// A stop set half a second into a shell that is written directly ends it as a stop: leaning sides with
+/// exact proofs, the slowest of these, take some seconds.
+#[test]
+fn a_stop_in_the_middle_of_the_direct_shell_ends_it() {
+    let part = Part {
+        lean: -2.0,
+        foot: 4.0,
+        ..PART
+    };
+    let body = part.build();
+    let open = face_at(&body, [0.0; 3]);
+    let settings = Settings::new().with_proofs(Proofs::Prove);
+    let stop = Stop::new();
+    let made = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            stop.set();
+        });
+        shelled(&body, open, 0.5, (&settings, &stop)).map(|(_, work)| work)
+    });
+    assert!(
+        matches!(&made, Err(e) if e.kind() == ErrorKind::Cancelled),
+        "{made:?}"
+    );
+}
+
+/// Open at the smooth foot and at the top, whose edges are sharp: the foot goes whole and the top keeps
+/// a ring. On leaning sides, whose rounds at the foot's corners are blends.
+#[test]
+fn a_smooth_opening_and_a_sharp_one_are_opened_together() {
+    let part = Part { lean: -2.0, ..PART };
+    let body = part.build();
+    let (foot, top) = (face_at(&body, [0.0; 3]), face_at(&body, [0.0, 0.0, HIGH]));
+    for wall in [0.5, 1.5] {
+        let plate = gauss(HIGH - wall, HIGH, 4, |z| part.area(wall, z));
+        let want = part.shelled(wall) - plate;
+        for proofs in BOTH {
+            for open in [[foot, top], [top, foot]] {
+                let settings = Settings::new().with_proofs(proofs);
+                let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = shell(&body, &open, mm(-wall), Join::Extend, &mut cx)
+                    .unwrap()
+                    .body;
+                let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+                assert!(
+                    report.is_clean() && report.class == Class::Solid,
+                    "{report:?}"
+                );
+                let got = vol(&made);
+                assert!((got - want).abs() < 1e-4, "{wall}: {got} for {want}");
+                assert!(made.face(foot).is_none());
+                assert_eq!(made.face(top).unwrap().loops().count(), 2);
+            }
+        }
+    }
+}
+
+/// The opening goes and its edges stay: each is the body's own, between the wall outside it and the
+/// cavity's step. On leaning sides, whose rounds at the foot's corners are blends.
+#[test]
+fn a_smooth_opening_goes_whole_and_leaves_its_edges() {
+    let part = Part { lean: -2.0, ..PART };
+    let body = part.build();
+    let open = face_at(&body, [0.0; 3]);
+    let rim: Vec<_> = body
+        .face(open)
+        .unwrap()
+        .uses()
+        .map(scx_brep::Use::edge)
+        .collect();
+    assert_eq!(rim.len(), 8);
+    for wall in [0.5, 1.5] {
+        let made = holds(
+            "whole",
+            &body,
+            open,
+            wall,
+            part.shelled(wall),
+            &Settings::new().with_proofs(Proofs::Sample),
+        );
+        assert!(made.face(open).is_none());
+        for e in &rim {
+            let kept = made.edge(e.id()).unwrap();
+            assert_eq!(kept.geometry(), e.geometry());
+            assert_eq!(kept.fins().count(), 2);
+        }
+        assert!(made.faces().all(|f| {
+            !matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() > 0.5)
+                || f.uses().all(|u| u.start().point().z > 1.0)
+        }));
+    }
+}
+
+/// Boxes 20 high side by side and through each other, joined. The flat of each one's foot is the
+/// rectangle given, with a round of 2 about it, so where two flats meet at a corner only, so do
+/// the rounds beside them.
+fn footed(flats: &[[f64; 4]]) -> Brep {
+    let boxed = |&[a, b, c, d]: &[f64; 4]| {
+        let size = [c - a + 4.0, d - b + 4.0, HIGH];
+        let (x, y) = (0.5 * (a + c), 0.5 * (b + d));
+        let sides = [
+            [x, b - 2.0, 0.0],
+            [c + 2.0, y, 0.0],
+            [x, d + 2.0, 0.0],
+            [a - 2.0, y, 0.0],
+        ];
+        fillet(&block([a - 2.0, b - 2.0, 0.0], size), &sides, 2.0)
+    };
+    let mut all = flats.iter().map(boxed);
+    let first = all.next().unwrap();
+    all.fold(first, |made, b| union(&made, &b))
+}
+
+/// `b` with the face across the first edge of `open` on the exact spline copy of its surface.
+fn one_on_a_net(b: &Brep, open: FaceId) -> Brep {
+    let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
+    let edge = b.face(open).unwrap().uses().next().unwrap().edge();
+    let beside = edge.fins().find(|f| f.face != open).unwrap().face;
+    let f = b.face(beside).unwrap();
+    let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+    let mut d = b.edit();
+    d.face_mut(beside).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    d.write_pcurves_fitting(beside, &doc, Proofs::Prove, &mut budget, &stop)
+        .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// Two flats of a foot that meet at a corner only, opened together, leave no wall there, and the cavity
+/// would touch itself along a line: no solid has that shape. The same with one flat that comes round to
+/// its own corner, whose loop passes it twice. Both are refused, and no body is given.
+#[test]
+fn openings_that_touch_at_a_corner_are_refused() {
+    let (a, b) = ([0.0, 0.0, 20.0, 20.0], [-20.0, -20.0, 0.0, 0.0]);
+    let two = footed(&[a, b]);
+    let pinched = footed(&[a, b, [-26.0, -15.0, -10.0, 25.0], [-21.0, 10.0, 15.0, 23.0]]);
+    let foot =
+        |b: &Brep, at: &[[f64; 3]]| -> Vec<FaceId> { at.iter().map(|&p| face_at(b, p)).collect() };
+    let pair = foot(&two, &[[10.0, 10.0, 0.0], [-10.0, -10.0, 0.0]]);
+    let round = foot(&pinched, &[[10.0, 10.0, 0.0]]);
+    assert_ne!(pair[0], pair[1]);
+    let face = pinched.face(round[0]).unwrap();
+    let twice = |u: &scx_brep::Use<'_>| (u.start().point() - Point3::ORIGIN).length() < 1e-9;
+    assert_eq!(
+        (face.loops().count(), face.uses().filter(twice).count()),
+        (1, 2)
+    );
+    for (body, open) in [(&two, &pair), (&pinched, &round)] {
+        for body in [body, &one_on_a_net(body, open[0])] {
+            for proofs in BOTH {
+                let settings = Settings::new().with_proofs(proofs);
+                let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = shell(body, open, mm(-0.5), Join::Extend, &mut cx).map(|d| vol(&d.body));
+                assert!(
+                    matches!(
+                        &made,
+                        Err(OffsetError::WallsTouch { .. }
+                            | OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. }))
+                    ),
+                    "{made:?}"
+                );
+            }
+        }
+    }
 }

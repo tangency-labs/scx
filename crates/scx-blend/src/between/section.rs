@@ -118,7 +118,7 @@ impl Pair {
     /// The least radius up to `most` at which `open` holds, to the last bit, for an `open` that
     /// holds at every larger one too; `None` where it holds at none. A larger ball's arc lies
     /// farther out from the gap, so whether two arcs stay apart is such a question of either.
-    pub(super) fn least(&self, most: f64, open: impl Fn(f64) -> bool) -> Option<f64> {
+    pub(super) fn least(&self, most: f64, mut open: impl FnMut(f64) -> bool) -> Option<f64> {
         // below half the gap no ball reaches; where there is none any size may do
         let mut closed = (self.gap() / 2.0).max(most * f64::EPSILON);
         let mut at = (closed * 2.0).min(most);

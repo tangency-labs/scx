@@ -9,6 +9,8 @@ use scx_num::cert::Mark;
 use scx_num::units::Length;
 use std::borrow::Cow;
 
+use crate::error::StitchError;
+
 /// What the caller wants of the stitch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -90,6 +92,11 @@ pub struct StitchReport {
     /// (the pin's `remove_faces`), by sheet then id: the caps under a blend, the face under a
     /// cover. It is in no result.
     pub inside: Vec<(Operand, FaceId)>,
+    /// For [`Want::Closed`], where the sheets were told apart as those of closed bodies that stand
+    /// flush against each other: what the stitch of each by itself was refused for, two that run
+    /// through each other for instance ([`SolidFault::Crossing`](crate::SolidFault::Crossing)). The
+    /// body is then the sheets with the lines between them left open ([`Left::Ambiguous`]).
+    pub flush: Option<Box<StitchError>>,
 }
 
 impl StitchReport {

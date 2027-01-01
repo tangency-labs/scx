@@ -559,32 +559,52 @@ fn a_rib_whose_walls_meet_past_the_body_answers_as_before() {
     assert!(interacts(&got), "{got:?}");
 }
 
-#[test]
-fn a_round_whose_feet_pass_the_side_faces_answers_as_before() {
-    // row PF3962 (12-14): a 10 x 3 x 5 block, its corner at (10, 3) broken by a 0.1 flat,
-    // both flat edges asked R4: the round's feet lie 4 from the corner, past the 2.9 side
-    // face: not one corner, answered as before (Interacts)
+/// A block `w` x 3 x 5 whose corner at (`w`, 3) is broken by a 0.1 flat, both the flat's edges asked `R4`.
+fn broken_corner(w: f64) -> Result<scx_blend::Blended, InsertError> {
     let c = 0.1;
     let body = prism(
-        &[
-            [0.0, 0.0],
-            [10.0, 0.0],
-            [10.0, 3.0 - c],
-            [10.0 - c, 3.0],
-            [0.0, 3.0],
-        ],
+        &[[0.0, 0.0], [w, 0.0], [w, 3.0 - c], [w - c, 3.0], [0.0, 3.0]],
         5.0,
     );
-    let e1 = edge_at(&body, Point3::new(10.0, 3.0 - c, 2.5));
-    let e2 = edge_at(&body, Point3::new(10.0 - c, 3.0, 2.5));
-    let got = run(
-        &body,
-        &[BlendAsk {
-            edges: vec![e1, e2],
-            size: Size::Radius(mm(4.0)),
-            section: Section::Circle,
-        }],
-    );
+    let e1 = edge_at(&body, Point3::new(w, 3.0 - c, 2.5));
+    let e2 = edge_at(&body, Point3::new(w - c, 3.0, 2.5));
+    run(&body, &r4(vec![e1, e2]))
+}
+
+fn r4(edges: Vec<EdgeId>) -> [BlendAsk; 1] {
+    [BlendAsk {
+        edges,
+        size: Size::Radius(mm(4.0)),
+        section: Section::Circle,
+    }]
+}
+
+#[test]
+fn a_round_wider_than_one_side_face_rests_on_its_far_edge() {
+    // row PF3962 (12-14) refused this: the round's foot lies 4 from the corner, past the 2.9 side
+    // face. Row PF13149 (12-31): a round wider than its face keeps the face's far edge (D123, younger
+    // than that refusal), and one round goes over a narrow flat, so it is the round the block gets
+    // without the flat. Its axis is 4 under the top and 4 from the far edge at (10, 0)
+    let got = broken_corner(10.0).unwrap();
+    let along = 15f64.sqrt();
+    let half = fmath::asin(24f64.sqrt() / 8.0);
+    let segment = 8.0 * (2.0 * half - fmath::sin(2.0 * half));
+    let by_hand = 150.0 - 5.0 * (1.5 * along - segment);
+    assert!((by_hand - 134.947_434).abs() < 1e-6, "{by_hand}");
+    close(vol(&got.done.body), by_hand);
+    sound(&got.done.body);
+    assert!(rounded(&got));
+    let sharp = prism(&[[0.0, 0.0], [10.0, 0.0], [10.0, 3.0], [0.0, 3.0]], 5.0);
+    let e = edge_at(&sharp, Point3::new(10.0, 3.0, 2.5));
+    let twin = run(&sharp, &r4(vec![e])).unwrap();
+    close(vol(&got.done.body), vol(&twin.done.body));
+}
+
+#[test]
+fn a_round_wider_than_both_side_faces_answers_as_before() {
+    // rows PF3962 and PF13149: both side faces are 2.9 wide, so a ball of 4 would need the far edges of
+    // both: not one corner, answered as before (Interacts)
+    let got = broken_corner(3.0);
     assert!(interacts(&got), "{got:?}");
 }
 

@@ -590,8 +590,10 @@ mod tests {
     }
 
     /// A NURBS meridian seen square to its plane runs along the contour: the crossings
-    /// search leaves it undecided, and the candidates take it as the meridian it is, every
-    /// splitter decided (the census's 2903 and 851 rounds: a corner ball's edge).
+    /// search leaves it undecided or, where the axis's part of the sight rounds to little
+    /// enough, finds where the top circle crosses it, and the candidates take it as the
+    /// meridian it is, every splitter decided (the census's 2903 and 851 rounds: a corner
+    /// ball's edge).
     #[test]
     fn a_nurbs_meridian_along_the_contour_splits_as_a_meridian() {
         let t = torus();
@@ -605,7 +607,14 @@ mod tests {
             let searched =
                 nurbs_edge::crossings(&r, &t, &view, &mut Budget::unlimited(), &Stop::new())
                     .unwrap();
-            assert!(searched.is_err(), "{th}: {searched:?}");
+            // the quarter from 0.3 on holds the top circle's corner, at a quarter turn
+            let top = f.origin() + radial * t.major().mm() + *f.z() * t.minor().mm();
+            if let Ok(found) = searched {
+                assert!(!found.is_empty(), "{th}");
+                for u in found {
+                    assert!(e.point(u).distance(top) <= r.near, "{th}: {u}");
+                }
+            }
             assert!(nurbs_on_circle(&r, &t));
             let got = candidates(FaceId::from_raw(0), &t, &view, &[r], &Crossed::new()).unwrap();
             assert!(!got.is_empty());

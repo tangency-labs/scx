@@ -94,6 +94,7 @@ use crate::enclose;
 use crate::error::SurfaceError;
 use crate::extend::within;
 use crate::invert::{self, Closest, Inversion, Periods};
+use crate::patch::generator_jets;
 
 pub(crate) mod base;
 mod blend;
@@ -117,7 +118,8 @@ mod turned_twin;
 use base::{Depth, Top};
 pub use blend::BlendSurface;
 pub use draft::{DraftWall, MAX_DRAFT_PIECES};
-pub use generator_pieces::{Lines, MAX_WALL_ORDER};
+use dual::D1;
+pub use generator_pieces::{Lines, MAX_WALL_ORDER, TurnSeries};
 pub use in_volume::InVolume;
 use meridian::Meridian;
 pub use meridian::SectionFault;
@@ -818,6 +820,12 @@ impl Profile {
         matches!(self.shape, Shape::Closed(Closed::Conic { .. })).then_some(TURN)
     }
 
+    /// Whether the generator is a NURBS curve without weights: its reading divides by its knots'
+    /// spans alone.
+    fn is_plain(&self) -> bool {
+        matches!(&self.shape, Shape::Nurbs(n) if !n.is_rational())
+    }
+
     fn point<T: Trig>(&self, t: T, near: f64) -> Point3<T> {
         self.point_on(t, near, Approach::Above)
     }
@@ -1510,7 +1518,7 @@ impl Revolution {
     /// vectors are small where `d` is near the axis, and with them all of it, on a box of any width.
     pub(crate) fn turn_along(&self, (u, v): (Ivl, Ivl), near: Point2, d: Vec3) -> Ivl {
         let arc = TURN.piece(near.x, Approach::Above);
-        let (c, s) = TURN.cos_sin(dual::D1::u(u), arc);
+        let (c, s) = TURN.cos_sin(D1::u(u), arc);
         let w = self.profile.point(v, near.y) - self.origin.map(Ivl::from);
         let [z, d] = [self.axis.as_vec(), d].map(|x| x.map(Ivl::from));
         c.du * w.dot(d - z * z.dot(d)) + s.du * w.dot(d.cross(z))
@@ -1771,6 +1779,60 @@ impl Sweep {
             },
             motion,
         )
+    }
+
+    /// Where the definition changes its formula, by `u` and `v`, increasing: the motion's joints (a
+    /// path's pieces', a screw's inner stations) and the profile's breaks inside its range. A joint may
+    /// be outside the domain. The net has a knot at each joint in it, none for a break, and more of
+    /// its own where the fit asked for them.
+    pub(crate) fn breaks(&self) -> [Vec<f64>; 2] {
+        let (joints, _) = path::motion_joints(&self.motion);
+        [joints, path::profile_breaks(&self.profile)]
+    }
+
+    /// `[S_u . d, S_v . d, S_u . e, S_v . e]` over the box `[u, v]` inside one piece of the
+    /// definition, by the mean value from its middle, `mid` in `u`. A path's motion is a map
+    /// `b(u) + A(u) (g - g0)`, so with `q = w A` each partial along `w` is a sum of `q`'s
+    /// derivatives in `u` alone times the profile's in `v` alone. `None` for another motion or
+    /// profile, and where the box is not inside one piece.
+    // perf: a sixth of what the second partials took in a dual of both parameters
+    pub(crate) fn slopes_over(
+        &self,
+        [u, v]: [Ivl; 2],
+        mid: f64,
+        along: [Vec3<Ivl>; 2],
+    ) -> Option<[Ivl; 4]> {
+        let (Motion::Path(m), Shape::Nurbs(n)) = (&self.motion, &self.profile.shape) else {
+            return None;
+        };
+        // the mean value is one piece's: a middle rounded to an end is maybe the next one's
+        if !(u.lo < mid && mid < u.hi) {
+            return None;
+        }
+        let [over, middle] = m.along([u, Ivl::from(mid)], along)?;
+        let start = m.start.map(Ivl::from).to_vec();
+        let ([g, g1, g2], (v_mid, [g_mid, g1_mid])) = generator_jets(n, v)?;
+        let (h, h_mid) = (g - start, g_mid - start);
+        let (du, dv) = (u - Ivl::from(mid), v - Ivl::from(v_mid));
+        // both hold it
+        let meet = |a: Ivl, b: Ivl| {
+            if a.lo <= b.hi && b.lo <= a.hi {
+                Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi))
+            } else {
+                a
+            }
+        };
+        let read = |k: usize| {
+            let (([b1, b2], [q, q1, q2]), ([b1_mid, _], [q_mid, q1_mid, _])) =
+                (*over.get(k)?, *middle.get(k)?);
+            let across = q1.dot(g1);
+            let su = b1_mid + q1_mid.dot(h_mid) + (b2 + q2.dot(h)) * du + across * dv;
+            let sv = q_mid.dot(g1_mid) + across * du + q.dot(g2) * dv;
+            Some([meet(su, b1 + q1.dot(h)), meet(sv, q.dot(g1))])
+        };
+        let ([ud, vd], [ue, ve]) = (read(0)?, read(1)?);
+        let all = [ud, vd, ue, ve];
+        all.iter().all(|x| x.is_finite()).then_some(all)
     }
 
     /// The certified distance of a meridian section's fit from the section; `None` for any
@@ -3441,6 +3503,18 @@ impl Procedural {
                 } else {
                     uv.y
                 };
+                // perf: the series' own sums to the first order, without its loops: the same numbers
+                // where no divisor has partials, as a weighted profile's has
+                if D <= 1 && profile.is_plain() {
+                    let g = profile.point(D1::v(uv.y), near);
+                    let p = m.eval(D1::u(uv.x), g, side[0]);
+                    let of = |f: fn(D1<f64>) -> f64| Vec3::new(f(p.x), f(p.y), f(p.z));
+                    return SurfaceJet::from_fn(|i, j| match (i, j) {
+                        (0, 0) => of(|x| x.v),
+                        (1, 0) => of(|x| x.du),
+                        _ => of(|x| x.dv),
+                    });
+                }
                 series::jet::<D>(
                     &PathAt {
                         m,
@@ -4242,6 +4316,12 @@ impl Profile {
 type Joints = Vec<(ParamAxis, f64)>;
 
 impl Procedural {
+    /// [`Procedural::extended_paid`] on no budget.
+    #[cfg(test)]
+    pub(crate) fn extended(&self, to: Extent2d) -> Result<Option<(Self, Joints)>, SurfaceError> {
+        self.extended_paid(to, &mut Budget::unlimited(), &Stop::new())
+    }
+
     /// The same surface over a domain that covers `to`, with the joints a continued NURBS
     /// generator left (direction, old end): a revolution's generator, an extrusion's
     /// generator and `v`, a sweep's generator, each by its definition ([`Profile`]'s
@@ -4258,8 +4338,13 @@ impl Procedural {
     /// NURBS generator whose continuation is refused; [`SurfaceError::Procedural`] past a
     /// path sweep's ends where its law does not carry on ([`PathMotion::spanned_to`]) and
     /// where the extended definition's net cannot be built (overflow,
-    /// [`ProceduralError::TooFine`]).
-    pub(crate) fn extended(&self, to: Extent2d) -> Result<Option<(Self, Joints)>, SurfaceError> {
+    /// [`ProceduralError::TooFine`]); a blend's march on the caller's budget and stop.
+    pub(crate) fn extended_paid(
+        &self,
+        to: Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Self, Joints)>, SurfaceError> {
         let (tu, tv) = (to.x_interval(), to.y_interval());
         let d = self.domain();
         let outside = |axis: ParamAxis, e: Extent1d| SurfaceError::OutsideDomain {
@@ -4360,7 +4445,7 @@ impl Procedural {
                 }
                 None
             }
-            Definition::Blend(b) => b.extended(to)?.map(Definition::Blend),
+            Definition::Blend(b) => b.extended(to, budget, stop)?.map(Definition::Blend),
             Definition::DraftWall(w) => w.extended(to)?.map(|(w, at)| {
                 note(ParamAxis::U, at);
                 Definition::DraftWall(w)

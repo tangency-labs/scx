@@ -45,7 +45,7 @@ pub(super) struct Restart {
 /// coordinates' rounding (a half ulp per rounded add or turn, a few for a point turned and
 /// moved), and the offset measured from them the rounding of one cross product. The slack
 /// the volume map gives a turned line's points (`16 eps (1 + |a|)`).
-const ROUNDING: f64 = 16.0 * f64::EPSILON;
+pub(super) const ROUNDING: f64 = 16.0 * f64::EPSILON;
 
 /// Whether pieces `a` and `b`, `b` going on from `a`, are the two halves of one piece: two
 /// lines whose joint lies on the line through their outer ends to the coordinates' rounding
@@ -65,7 +65,7 @@ const ROUNDING: f64 = 16.0 * f64::EPSILON;
 /// (`reach |t1 - t0| <= zone`, [`smooth_within`](crate::smooth_within)) still moves
 /// the volume by the section's area times its centroid's offset times the turn, 1.3e-5 for a
 /// kink 7e-6 off a 10 mm side under a 3 by 1 bar.
-fn joined(a: &Piece, b: &Piece, zone: f64) -> Option<Piece> {
+pub(super) fn joined(a: &Piece, b: &Piece, zone: f64) -> Option<Piece> {
     let (_, ta) = a.tangents()?;
     let (tb, _) = b.tangents()?;
     let g1 = (ta.as_vec() - tb.as_vec()).length() <= G1_TANGENTS;

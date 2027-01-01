@@ -219,7 +219,9 @@ use scx_nurbs_surface::{
 use scx_planar::{PlanarError, Polycurve, Region, Segment};
 use scx_stitch::{StitchError, Want, stitch};
 use scx_surface::Surface;
-use scx_surface::frames::{CurveStation, frame_rotation, reflect, spread_closing};
+use scx_surface::frames::{
+    CurveStation, frame_rotation, radial_from_axis, reflect, spread_closing,
+};
 
 use crate::crease::{JointTurn, Outline, Rate, wall_turn};
 use crate::error::Caused;
@@ -1369,6 +1371,10 @@ fn swept(
             .into());
         }
     }
+    // a step's work is added up once it is done, so what the last took past the grant is asked here
+    budget
+        .charge(0)
+        .map_err(|e| MakeError::Loft(LoftError::Exhausted(e)))?;
     Ok(Made {
         body,
         faces: PathSwept {
@@ -2222,16 +2228,14 @@ fn to_unit_binade(ctrl: &[[f64; 4]]) -> Option<Vec<[f64; 4]>> {
         .collect()
 }
 
-/// An arc's or a helix's turn read as its evaluator reads it (`space_path`'s `helix_point`
-/// and `helix_tangent`, PF5873 t2 zzJQ): `k` the unit axis, `r0` the start's radial `w - k (k
-/// . w)` (`w` the start from the centre), `kr = k x r0` and `kkr = k x kr`, so the turn's
+/// An arc's or a helix's turn read as its evaluator reads it (`space_path`'s `Winding`
+/// and `helix_tangent`, PF5873 t2 zzJQ): `k` the unit axis, `r0` the start's radial from the axis
+/// ([`radial_from_axis`]), `kr = k x r0` and `kkr = k x kr`, so the turn's
 /// derivative at `phi` is `cos phi kr + sin phi kkr + rise k`, of length about `h = hypot(|kr|,
-/// rise)`. Off a coordinate axis `r0` keeps a part along `k` of the order of `u |w|`, which
-/// grows with the centre's distance along the axis; the crosses drop it as the evaluator's
-/// do, and `reach` bounds how far `kr` and `kkr` lie from the exact `k^ x w*` and `-r0*`
-/// (and from the evaluator's own reads): each rounding of the normalisation, the
-/// difference, the projection and the two crosses is within `gamma(n) |w|` for a small
-/// `n`, taken generously as `gamma(64) |w|`; the rise's along `k` within `gamma(16) |rise|`.
+/// rise)`. `reach` bounds how far `kr` and `kkr` lie from the exact `k^ x w*` and `-r0*`, `w` the
+/// start from the centre (and from the evaluator's own reads): each rounding of the normalisation,
+/// the radial and the two crosses is within `gamma(n) |w|` for a small `n`, taken generously as
+/// `gamma(64) |w|`; the rise's along `k` within `gamma(16) |rise|`.
 #[derive(Clone, Copy)]
 struct Turn {
     k: Vec3,
@@ -2249,7 +2253,7 @@ impl Turn {
     fn of(a: Point3, centre: Point3, axis: Vec3, rise: f64) -> Option<Self> {
         let k = axis.normalized()?.as_vec();
         let w = a - centre;
-        let r0 = w - k * k.dot(w);
+        let r0 = radial_from_axis(centre, axis, a);
         let kr = k.cross(r0);
         let kkr = k.cross(kr);
         let rho = kr.length();
@@ -3178,12 +3182,11 @@ impl<'a> Walk<'a> {
                 else {
                     return None;
                 };
-                let k = axis.normalized()?.as_vec();
-                let d = a - centre;
+                axis.normalized()?;
                 Some(scx_make::HelixSpan {
                     piece,
                     at: [*w.first()?, *w.get(1)?],
-                    radius: (d - k * k.dot(d)).length(),
+                    radius: radial_from_axis(centre, axis, a).length(),
                     angle,
                 })
             })
@@ -3207,9 +3210,8 @@ impl<'a> Walk<'a> {
                     rise,
                 } => axis.normalized().map_or_else(
                     || angle.abs(),
-                    |k| {
-                        let d = a - centre;
-                        let r = (d - k.as_vec() * k.as_vec().dot(d)).length();
+                    |_| {
+                        let r = radial_from_axis(centre, axis, a).length();
                         let speed = fmath::hypot(r, rise);
                         if speed > 0.0 {
                             angle.abs() * r / speed

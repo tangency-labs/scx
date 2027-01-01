@@ -59,6 +59,7 @@ use scx_num::eft::{fma, two_sum};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{acos, asin, cos, ln, powf, sin, tan};
 use scx_num::frame::Sense;
+use scx_num::key_bits;
 use scx_num::polygon;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
@@ -5830,7 +5831,7 @@ impl Placed {
 
     fn key(p: Point2, chart: &Chart) -> [u64; 2] {
         let q = chart.xy(p);
-        [(q.x + 0.0).to_bits(), (q.y + 0.0).to_bits()]
+        [q.x, q.y].map(key_bits)
     }
 
     /// Takes in `uv`, where the triangulation in `chart` sees it: false, and nothing

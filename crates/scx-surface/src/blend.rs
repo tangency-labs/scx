@@ -58,6 +58,7 @@ use crate::{SpindleView, StandIn, Surface};
 pub use arc_length::{ArcLengthMap, LAW_RUN_ON, Unmapped};
 pub use close::TangentClose;
 pub use exact::{ExactRound, SectionMotion, SpindleRound, Still, linear, sections_exact};
+pub use hold_line::{HoldLine, HoldLineError, HoldLineEval};
 pub use law::{LAW_VALUES, Law, LawError, LawRound, Measure};
 pub use lead::{EndTurn, Lead};
 pub(crate) use net::Ser;
@@ -82,6 +83,7 @@ mod breaks;
 mod close;
 mod corrected;
 mod exact;
+mod hold_line;
 mod law;
 mod lead;
 mod narrow;
@@ -205,6 +207,45 @@ impl RolledOff {
     pub fn throughout(&self) -> bool {
         self.on == [None; 2]
     }
+}
+
+/// The knots of `n` along `u` whose spans `over` meets, ends included, in one run or two: by halving,
+/// so the spans beside them are not read. A range past the ends of a net without a period is on its end
+/// spans; along a period it is on the copies it runs over, and on every span where it runs round or
+/// they cannot be told. An end on the cut is on the spans at both sides of it, on every copy.
+fn spans_met(
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    [lo, hi]: [f64; 2],
+) -> [core::ops::Range<usize>; 2] {
+    let ks = n.knots(ParamAxis::U);
+    let (Some(&first), Some(&last)) = (ks.first(), ks.last()) else {
+        return [0..0, 0..0];
+    };
+    let (a, b) = n.knot_vector(ParamAxis::U).ends();
+    let degree = n.degree(ParamAxis::U);
+    let inside = degree..ks.len().saturating_sub(degree);
+    if n.period(ParamAxis::U).is_some() && !(a < lo && hi < b) {
+        use scx_nurbs::Approach;
+        let on = |t: f64, side: Approach| n.row_span(ParamAxis::U, t, side);
+        return match (on(lo, Approach::Below), on(hi, Approach::Above)) {
+            (Some(p), Some(q)) if p.turns == q.turns => [p.span..q.span + 2, 0..0],
+            // past one cut, and short of where it began
+            (Some(p), Some(q)) if p.turns + 1.0 == q.turns && q.span < p.span => {
+                [p.span..inside.end, inside.start..q.span + 2]
+            }
+            _ => [inside, 0..0],
+        };
+    }
+    // the first and the last knot stand several times over, and hold no span between them
+    let (start, end) = (
+        ks.partition_point(|&k| k <= first),
+        ks.partition_point(|&k| k < last),
+    );
+    let from = ks.partition_point(|&k| k < lo).clamp(start, end.max(start));
+    let to = ks
+        .partition_point(|&k| k <= hi)
+        .clamp(start, end.max(start));
+    [from - 1..to + 1, 0..0]
 }
 
 impl Support {
@@ -383,25 +424,48 @@ impl Support {
         reach: f64,
         tol: f64,
     ) -> bool {
+        walk::whole(self.turns_across_walked(axis, knot, at, over, (reach, tol), |_| Ok(())))
+    }
+
+    /// [`Support::turns_across`], telling `poll` what it reads of a blend's own net: each span is an
+    /// item, and where a span turns, so are the points of the net's four sides, read for its normals.
+    /// `poll` is asked at every 64th span, before the points where they make a batch, and at the end;
+    /// it is not asked between the points.
+    fn turns_across_walked<E>(
+        &self,
+        axis: ParamAxis,
+        knot: f64,
+        at: f64,
+        over: [f64; 2],
+        (reach, tol): (f64, f64),
+        poll: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
         let Surface::Nurbs(n) = self.surface() else {
-            return false;
+            return Ok(false);
         };
         if axis == ParamAxis::U || !self.blend_net {
-            return n.turns_across(axis, knot, at);
+            return Ok(n.turns_across(axis, knot, at));
         }
-        let [lo, hi] = over;
-        n.knots(ParamAxis::U).windows(2).any(|w| {
-            let &[a, b] = w else { return false };
-            let mid = 0.5 * (a + b);
-            // a range past the net's ends is on its end spans
-            let first = n.knots(ParamAxis::U).first() == Some(&a);
-            let last = n.knots(ParamAxis::U).last() == Some(&b);
-            a < b
-                && (lo <= b || last)
-                && (hi >= a || first)
-                && n.turns_across(axis, knot, mid)
-                && n.line_normals_within(axis, knot, mid, reach, tol) != Ok(true)
-        })
+        let ks = n.knots(ParamAxis::U);
+        let mut walk = walk::Walk::new(poll);
+        for w in spans_met(n, over).into_iter().filter_map(|on| ks.get(on)) {
+            for (a, b) in w.iter().zip(w.iter().skip(1)) {
+                walk.step(1)?;
+                #[cfg(test)]
+                walk::seen::one();
+                let mid = 0.5 * (a + b);
+                if a < b && n.turns_across(axis, knot, mid) {
+                    // the normals read the net's four sides for its poles
+                    walk.step(2 * (n.points().nrows() + n.points().ncols()))?;
+                    if n.line_normals_within(axis, knot, mid, reach, tol) != Ok(true) {
+                        walk.end()?;
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        walk.end()?;
+        Ok(false)
     }
 
     /// The same support led from the face rolled off by `lead` too (row `PF5145`): a link
@@ -854,6 +918,8 @@ pub struct Blend {
     /// march whose step turns back across one goes on on the whole supports
     /// ([`Blend::turned_back`], row PF2589).
     uncut: Option<Arc<Uncut>>,
+    /// The edge one side of the round is held on ([`Blend::with_hold_line`]).
+    hold_line: Option<Arc<HoldLine>>,
 }
 
 /// Equal data, and between planes and on rims also a saved smooth section and the new one of its
@@ -870,6 +936,7 @@ impl PartialEq for Blend {
             opens,
             creases,
             uncut,
+            hold_line,
         } = self;
         let sections = *section == other.section
             || section.weighed() == other.section.weighed() && exact::straight_across(self);
@@ -882,6 +949,7 @@ impl PartialEq for Blend {
             && *opens == other.opens
             && *creases == other.creases
             && *uncut == other.uncut
+            && *hold_line == other.hold_line
     }
 }
 
@@ -1035,6 +1103,7 @@ impl Blend {
             opens: Opens::default(),
             creases: KeepCreases::default(),
             uncut: None,
+            hold_line: None,
         };
         // one wall for every proof of this blend (row PF6407): the corrected one where a varying
         // ball's fold test may cross its lines, else the stored one. Nothing proved of a
@@ -1584,6 +1653,8 @@ pub enum BlendError {
         /// Why.
         cause: JoinError,
     },
+    /// The edge a round is to be held on does not fit the blend ([`Blend::with_hold_line`]).
+    HoldLine(HoldLineError),
 }
 
 impl BlendError {
@@ -1597,6 +1668,7 @@ impl BlendError {
             | Self::BallsFold { .. }
             | Self::FoldUndecided { .. }
             | Self::Spine { .. } => ErrorKind::Refused,
+            Self::HoldLine(e) => e.kind(),
             Self::RollingBallLaw => ErrorKind::Unsupported,
         }
     }
@@ -1612,6 +1684,7 @@ impl BlendError {
             Self::BallsFold { .. } => "blend_balls_fold",
             Self::FoldUndecided { .. } => "blend_fold_undecided",
             Self::Spine { .. } => "blend_spine",
+            Self::HoldLine(e) => e.name(),
         }
     }
 }
@@ -1649,6 +1722,7 @@ impl fmt::Display for BlendError {
                  radius is {radius}"
             ),
             Self::Spine { cause } => write!(f, "the blend's spine pieces do not join: {cause}"),
+            Self::HoldLine(e) => write!(f, "the round is not held on that edge: {e}"),
             Self::RollingBallLaw => write!(
                 f,
                 "a varying law's rolling-ball round (the envelope of the balls) takes a \
@@ -1688,9 +1762,16 @@ pub enum SectionError {
         /// Half the angle between the radii.
         half_angle: f64,
     },
-    /// No weight gives this middle radius (it is not finite and above zero, or outside the
-    /// range the section's weights reach).
+    /// No weight gives this middle radius on the side where it falls as the weight rises (it is
+    /// not finite and above zero, or outside the range the section's weights reach there).
     MiddleRadiusUnreachable {
+        /// The radius asked for.
+        radius: Length,
+    },
+    /// The search for the weight of this middle radius ended before it was told whether there is
+    /// one: beside a least radius closer to it than the search tells apart, or at the last span
+    /// of weights it looks at.
+    MiddleRadiusUndecided {
         /// The radius asked for.
         radius: Length,
     },
@@ -1714,6 +1795,7 @@ impl SectionError {
             | Self::MiddleRadiusUnreachable { .. } => ErrorKind::Refused,
             Self::NoWedge { .. }
             | Self::WeightUndecided { .. }
+            | Self::MiddleRadiusUndecided { .. }
             | Self::NoJet { .. }
             | Self::NotFinite => ErrorKind::Unsupported,
         }
@@ -1728,6 +1810,7 @@ impl SectionError {
             Self::NoWedge { .. } => "section_no_wedge",
             Self::WeightUndecided { .. } => "section_weight_undecided",
             Self::MiddleRadiusUnreachable { .. } => "section_middle_radius_unreachable",
+            Self::MiddleRadiusUndecided { .. } => "section_middle_radius_undecided",
             Self::NoJet { .. } => "section_no_jet",
             Self::NotFinite => "section_not_finite",
         }
@@ -1752,6 +1835,11 @@ impl fmt::Display for SectionError {
             Self::MiddleRadiusUnreachable { radius } => {
                 write!(f, "no weight gives the middle radius {} mm", radius.mm())
             }
+            Self::MiddleRadiusUndecided { radius } => write!(
+                f,
+                "whether a weight gives the middle radius {} mm is not told",
+                radius.mm()
+            ),
             Self::NoJet { support: Some(s) } => {
                 write!(f, "support {s}'s jet at its foot is missing or not finite")
             }
@@ -1836,6 +1924,12 @@ pub enum StationError {
         /// no foot is on or near a crease.
         support: Option<usize>,
     },
+    /// The blend is held on an edge ([`Blend::with_hold_line`]): its ball touches one support, and
+    /// its stations are [`Blend::hold_line_station`]'s.
+    HeldOnEdge {
+        /// The spine parameter.
+        t: f64,
+    },
 }
 
 impl StationError {
@@ -1843,7 +1937,7 @@ impl StationError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::ParamNotFinite { .. } => ErrorKind::Refused,
+            Self::ParamNotFinite { .. } | Self::HeldOnEdge { .. } => ErrorKind::Refused,
             Self::Exhausted { .. } => ErrorKind::Exhausted,
             Self::NoFoot { .. }
             | Self::NoSection { .. }
@@ -1864,6 +1958,7 @@ impl StationError {
             Self::NotEnclosed { .. } => "station_not_enclosed",
             Self::Undecided { .. } => "station_undecided",
             Self::SideOffPiece { .. } => "station_side_off_piece",
+            Self::HeldOnEdge { .. } => "station_held_on_edge",
         }
     }
 }
@@ -1872,6 +1967,10 @@ impl fmt::Display for StationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ParamNotFinite { t } => write!(f, "the spine parameter {t} is not finite"),
+            Self::HeldOnEdge { t } => write!(
+                f,
+                "the round is held on an edge, so no ball touches both supports at t = {t}"
+            ),
             Self::NoFoot { t, support } => {
                 write!(f, "support {support} has no normal at its foot at t = {t}")
             }

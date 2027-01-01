@@ -233,12 +233,13 @@ pub(super) fn turned(
 /// face's, and the rail on support 1 is that circle's mirror image, on the same parameter.
 /// The two circles meet at the edge's one end that is on both (the lune's tip, where the
 /// round vanishes: [`TraceEnd::Vanishes`](crate::TraceEnd::Vanishes)); the edge's other end
-/// is joined to the next link, whose section there holds the centre. The sphere is framed
-/// with its pole at the tip, so both rails are its meridians.
+/// is joined to the next link, whose section there holds the centre, or is capped square to the
+/// edge on a plane that does ([`capped_square`], row `PF11307`). The sphere is framed with its
+/// pole at the tip, so both rails are its meridians.
 ///
 /// `None` where the supports are not two such cylinders, the edge does not lie in the
-/// bisecting plane, neither end is the tip, the other end is not joined, or a rail is not on
-/// its face.
+/// bisecting plane, neither end is the tip, the other end is neither joined nor so capped, or a
+/// rail is not on its face.
 pub(super) fn lune(
     ask: &Ask<'_, '_>,
     side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
@@ -300,8 +301,9 @@ pub(super) fn lune(
         _ => return Ok(None),
     };
     let joined = 1 - tip;
-    if ask.joins.get(joined).copied().flatten().is_none()
-        || ask.joins.get(tip).copied().flatten().is_some()
+    if ask.joins.get(tip).copied().flatten().is_some()
+        || (ask.joins.get(joined).copied().flatten().is_none()
+            && !capped_square(ask, c, joined, r, budget, stop)?)
     {
         return Ok(None);
     }
@@ -407,6 +409,35 @@ pub(super) fn lune(
         },
         tip,
     )))
+}
+
+/// Whether the round of radius `r` stops at the edge's `end` on a cap square to it
+/// ([`crate::plan::capped_past_both`]) whose plane holds `c`, within the tolerance.
+fn capped_square(
+    ask: &Ask<'_, '_>,
+    c: Point3,
+    end: usize,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let ends = ask.edge.vertices(ask.body);
+    let Some(vertex) = ends.as_ref().and_then(|v| v.get(end)) else {
+        return Ok(false);
+    };
+    let e = ask.edge.at_end(end);
+    let Some(along) = crate::runout::leaving(ask.body, e, vertex.id()) else {
+        return Ok(false);
+    };
+    if (c - vertex.point()).dot(along).abs() > ask.tol {
+        return Ok(false);
+    }
+    match crate::plan::capped_past_both(ask.body, vertex.id(), e, r, budget, stop) {
+        Ok(capped) => Ok(capped),
+        Err(crate::PlanError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+        Err(crate::PlanError::Stopped) => Err(TraceError::Stopped),
+        Err(_) => Ok(false),
+    }
 }
 
 /// The spine parameter at which the section of `run` at its `end` holds the centre `c` of the

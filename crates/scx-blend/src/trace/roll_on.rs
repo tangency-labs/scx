@@ -23,6 +23,7 @@
 use std::sync::Arc;
 
 use super::neighbour::side_across;
+use super::next_runs::NextRuns;
 use super::{AfterExit, FOCAL, Run, TraceEnd, Tracer, Valley, curvature_toward, placeholder};
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
 use scx_curve::Curve2;
@@ -1555,6 +1556,7 @@ pub(crate) fn chained(
     k: usize,
     at: Crossing,
     boundary: EdgeId,
+    next_runs: &mut NextRuns<'_>,
     across: bool,
     round_closed: bool,
     tol: f64,
@@ -1577,7 +1579,7 @@ pub(crate) fn chained(
         let Some(side) = side_across(body, boundary, from, at.onto, own, budget, stop)? else {
             return Ok(None);
         };
-        let section = join_link_section(body, runs, k, first.lead(), cur, swap, at);
+        let section = join_link_section(next_runs, k, first.lead(), cur, swap, at, budget, stop)?;
         // row PF12016: toward the chain's end a piece off the run's own faces comes back before it,
         // and one on them again ends as the run would have
         let returns = at.to == Toward::End && !first.faces().contains(&at.onto);
@@ -1625,22 +1627,30 @@ pub(crate) fn chained(
         if m.whole && !again {
             let faces = m.run.faces();
             let [f0, f1] = faces;
-            let next = runs.iter().enumerate().position(|(i, r)| {
+            let next = if across {
                 // row PF5535: across both seams, either slot order, as the two links' edges
                 // may run either way into the join (the piece keeps the run's slots, the link
                 // has its own), the piece's feet there the link's face by face; elsewhere the
                 // order is the link's, as the plan reads it (`plan`'s `meets` compares the
                 // faces in order)
-                i != k
-                    && !first.pieces().meets(r.pieces())
-                    && if across {
-                        (r.faces() == faces || r.faces() == [f1, f0])
-                            && feet_meet(body, &m.run, at.end, r, at.vertex, tol)
-                    } else {
-                        r.faces() == faces
-                            && (r.pieces().ends(body)).is_some_and(|x| x.contains(&at.vertex))
+                let own = next_runs.sharing(k, budget, stop)?;
+                let mut found = None;
+                for (i, r) in runs.iter().enumerate() {
+                    stop.check()?;
+                    budget.charge(1)?;
+                    if (r.faces() == faces || r.faces() == [f1, f0])
+                        && !own.contains(&i)
+                        && feet_meet(body, &m.run, at.end, r, at.vertex, tol)
+                    {
+                        found = Some(i);
+                        break;
                     }
-            });
+                }
+                found
+            } else {
+                let on_both = |r: &Run, _| r.faces() == faces;
+                next_runs.apart(k, f0, at.vertex, on_both, budget, stop)?
+            };
             // row PF2010: across both seams, the kept rail may reach its own seam exactly at
             // the join (an inner corner round whose tangent seam ends at the join's vertex):
             // the piece then joins the link on the rolled-on face and the face across that
@@ -1648,10 +1658,12 @@ pub(crate) fn chained(
             let next = match next {
                 Some(n) => Some(n),
                 None if across => {
+                    let own = next_runs.sharing(k, budget, stop)?;
                     let mut found = None;
                     for (i, r) in runs.iter().enumerate() {
-                        if i != k
-                            && !first.pieces().meets(r.pieces())
+                        stop.check()?;
+                        budget.charge(1)?;
+                        if !own.contains(&i)
                             && joins_across_kept_seam(
                                 body,
                                 &m.run,
@@ -1671,20 +1683,23 @@ pub(crate) fn chained(
                     // row PF8642: or that link's other rail rolls onto this run's kept face
                     // before the join, as this one's onto the link's: the two pieces, on the
                     // same two faces, meet there
-                    found.or_else(|| {
-                        runs.iter().enumerate().position(|(i, r)| {
-                            i != k
-                                && !first.pieces().meets(r.pieces())
-                                && meets_across(body, r, &m.run, at)
-                        })
-                    })
+                    if found.is_none() {
+                        let kept = *pick(&faces, 1 - swap);
+                        let crosswise = |r: &Run, end: usize| {
+                            !r.faces().contains(&kept)
+                                && leaves_before_join(r, end, at.onto, at.vertex)
+                        };
+                        found = next_runs.apart(k, at.onto, at.vertex, crosswise, budget, stop)?;
+                    }
+                    found
                 }
                 // row PF2075: round a closed chain of one edge the piece's link at the join
                 // is the run itself, past the edge's seam vertex; row PF2381: on the faces
                 // it rolled onto (the run's own where it rolled back), the piece from the
                 // run's other end meeting it there
                 None if round_closed
-                    && (first.pieces().ends(body)).is_some_and(|x| x.contains(&at.vertex)) =>
+                    && (next_runs.ends(k, budget, stop)?)
+                        .is_some_and(|x| x.contains(&at.vertex)) =>
                 {
                     Some(k)
                 }
@@ -1692,7 +1707,9 @@ pub(crate) fn chained(
                 // same round, its kept rail running on to the join: the two pieces meet there
                 // ([`meets_at`]), as the pin's one fillet geometry per tangent chain runs on
                 // from one link to the next across the join (`create_smooth_edge_sequence`)
-                None if !round_closed => meets_at(body, runs, k, first.lead(), &m.run, at),
+                None if !round_closed => {
+                    meets_at(next_runs, k, first.lead(), &m.run, at, budget, stop)?
+                }
                 None => None,
             };
             pieces.push((at, boundary, m.run));
@@ -1773,38 +1790,27 @@ pub(crate) fn chained(
 /// join's ball 1.3e-5 from the link's there once the r 1 rounds' ribs were C1 cubics.
 /// `None` where the march is not toward a join, no such link is found, or two such links name
 /// different sections (the piece then ends on the run's station plane, as before).
+///
+/// # Errors
+///
+/// The budget's and the stop's ([`NextRuns::agreed`]).
+#[allow(clippy::too_many_arguments)]
 fn join_link_section(
-    body: &Brep,
-    runs: &[Run],
+    next: &mut NextRuns<'_>,
     k: usize,
     first: EdgeId,
     cur: &Run,
     swap: usize,
     at: Crossing,
-) -> Option<(Point3, Vec3)> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point3, Vec3)>, TraceError> {
     if at.to != Toward::Join {
-        return None;
+        return Ok(None);
     }
-    let kept = *pick(&cur.faces(), 1 - swap);
-    let faces = [kept, at.onto];
-    let mut found = None;
-    for (i, r) in runs.iter().enumerate() {
-        let [f0, f1] = r.faces();
-        if i == k
-            || r.covers(first)
-            || !(faces == [f0, f1] || faces == [f1, f0])
-            || !(r.pieces().ends(body)).is_some_and(|x| x.contains(&at.vertex))
-        {
-            continue;
-        }
-        let s = joined_section(r, at.vertex)?;
-        match found {
-            None => found = Some(s),
-            Some(held) if held == s => {}
-            Some(_) => return None,
-        }
-    }
-    found
+    let faces = [at.onto, *pick(&cur.faces(), 1 - swap)];
+    let section = |r: &Run| joined_section(r, at.vertex);
+    Ok(next.agreed(k, first, faces, at.vertex, section, budget, stop)?)
 }
 
 /// Row `PF4478`: the run of the chain's other link at the join `at.vertex` that a whole
@@ -1817,39 +1823,35 @@ fn join_link_section(
 /// per smooth edge sequence and splits its faces only where a rail crosses an edge of its
 /// support (`create_smooth_edge_sequence`, `split_fillet_geom`), so the two pieces are one
 /// face of the round there (715ef369 at 0.3: solidcore-blend `fillet_executive/p1.rs`).
+///
+/// # Errors
+///
+/// The budget's and the stop's ([`NextRuns::off`]).
 pub(crate) fn meets_at(
-    body: &Brep,
-    runs: &[Run],
+    next: &mut NextRuns<'_>,
     k: usize,
     edge: EdgeId,
     piece: &Run,
     at: Crossing,
-) -> Option<usize> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<usize>, TraceError> {
     let swap = at.rail;
     let kept = *pick(&piece.faces(), 1 - swap);
-    runs.iter().enumerate().position(|(i, r)| {
-        i != k
-            && !r.covers(edge)
-            && !r.faces().contains(&at.onto)
-            && leaves_before_join(body, r, kept, at.vertex)
-    })
+    let takes = |r: &Run, end: usize| {
+        !r.faces().contains(&at.onto) && leaves_before_join(r, end, kept, at.vertex)
+    };
+    Ok(next.off(k, edge, kept, at.vertex, takes, budget, stop)?)
 }
 
-/// Row `PF4478`: whether `run`'s rail on `kept` runs on to the join at `vertex` while its other
-/// rail ends short of it on the boundary of its face ([`TraceEnd::Boundary`]).
-fn leaves_before_join(body: &Brep, run: &Run, kept: FaceId, vertex: VertexId) -> bool {
+/// Row `PF4478`: whether `run`'s rail on `kept` runs on to the join at `vertex`, its end `end`,
+/// while its other rail ends short of it on the boundary of its face ([`TraceEnd::Boundary`]).
+fn leaves_before_join(run: &Run, end: usize, kept: FaceId, vertex: VertexId) -> bool {
     let Some(j) = run.faces().iter().position(|f| *f == kept) else {
         return false;
     };
-    let Some(e) = run
-        .pieces()
-        .ends(body)
-        .and_then(|x| x.iter().position(|v| *v == vertex))
-    else {
-        return false;
-    };
     let ends = run.ends();
-    let at = |rail: usize| ends.get(rail).and_then(|r| r.get(e)).copied();
+    let at = |rail: usize| ends.get(rail).and_then(|r| r.get(end)).copied();
     at(j) == Some(TraceEnd::Join { vertex }) && matches!(at(1 - j), Some(TraceEnd::Boundary { .. }))
 }
 
@@ -1868,7 +1870,10 @@ fn leaves_before_join(body: &Brep, run: &Run, kept: FaceId, vertex: VertexId) ->
 /// solidcore-blend `fillet_geom/p1.rs`). Here the ball on the two faces between is traced.
 pub(crate) fn meets_across(body: &Brep, next: &Run, piece: &Run, at: Crossing) -> bool {
     let kept = *pick(&piece.faces(), 1 - at.rail);
-    !next.faces().contains(&kept) && leaves_before_join(body, next, at.onto, at.vertex)
+    !next.faces().contains(&kept)
+        && (next.pieces().ends(body))
+            .and_then(|x| x.iter().position(|v| *v == at.vertex))
+            .is_some_and(|end| leaves_before_join(next, end, at.onto, at.vertex))
 }
 
 /// Row `PF4478`: whether the roll-on pieces `a` and `b` of two links meet at the join
@@ -1952,29 +1957,21 @@ pub(crate) fn to_end(
     }
 }
 
-/// The run of the chain's other link at `at.vertex` that lies on `at.onto`, the one
-/// `runs[k]`'s piece past `at` rolls on to ([`piece`]); `None` where there is none. No
-/// marching: the piece itself is traced only when the chain's own faces are built.
-pub(crate) fn next_of(body: &Brep, runs: &[Run], k: usize, at: Crossing) -> Option<usize> {
-    next_on(body, runs, k, at.onto, at.vertex)
-}
-
-/// [`next_of`] for a crossing onto `onto` toward `vertex`: the run of the chain's other link
-/// at `vertex` that lies on `onto`.
-pub(crate) fn next_on(
-    body: &Brep,
-    runs: &[Run],
+/// The run of the chain's other link at `at.vertex` that lies on `at.onto`, the one run `k`'s piece
+/// past `at` rolls on to ([`piece`]); `None` where there is none. No marching: the piece itself is
+/// traced only when the chain's own faces are built.
+///
+/// # Errors
+///
+/// The budget's and the stop's ([`NextRuns::apart`]).
+pub(crate) fn next_of(
+    next: &mut NextRuns<'_>,
     k: usize,
-    onto: FaceId,
-    vertex: VertexId,
-) -> Option<usize> {
-    let run = runs.get(k)?;
-    runs.iter().enumerate().position(|(i, r)| {
-        i != k
-            && !run.pieces().meets(r.pieces())
-            && r.faces().contains(&onto)
-            && (r.pieces().ends(body)).is_some_and(|x| x.contains(&vertex))
-    })
+    at: Crossing,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<usize>, TraceError> {
+    Ok(next.apart(k, at.onto, at.vertex, |_, _| true, budget, stop)?)
 }
 
 /// Whether the roll-on of `runs[k]` past `at` has no piece (row `PF1029`, ruling 12-05):

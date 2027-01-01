@@ -30,6 +30,7 @@ use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
+use scx_num::key_bits;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -522,7 +523,6 @@ struct RunKey([u64; 3], [[u64; 11]; 2]);
 
 impl RunKey {
     fn of(run: &CrossingRun) -> Self {
-        let word = |x: f64| (x + 0.0).to_bits();
         let [a, b] = run.walls.map(|c| {
             let f = c.frame();
             let (o, x, z) = (f.origin(), f.x().as_vec(), f.z().as_vec());
@@ -530,13 +530,13 @@ impl RunKey {
                 Sense::Forward => 0,
                 Sense::Reversed => 1,
             };
-            let [ox, oy, oz] = [o.x, o.y, o.z].map(word);
-            let [xx, xy, xz] = [x.x, x.y, x.z].map(word);
-            let [zx, zy, zz] = [z.x, z.y, z.z].map(word);
-            let r = word(c.radius().mm());
+            let [ox, oy, oz] = [o.x, o.y, o.z].map(key_bits);
+            let [xx, xy, xz] = [x.x, x.y, x.z].map(key_bits);
+            let [zx, zy, zz] = [z.x, z.y, z.z].map(key_bits);
+            let r = key_bits(c.radius().mm());
             [ox, oy, oz, xx, xy, xz, zx, zy, zz, r, sense]
         });
-        let at = [run.at.x, run.at.y, run.at.z].map(word);
+        let at = [run.at.x, run.at.y, run.at.z].map(key_bits);
         Self(at, if a <= b { [a, b] } else { [b, a] })
     }
 }

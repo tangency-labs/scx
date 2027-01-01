@@ -103,7 +103,8 @@ deterministic; see 01 §9.1).
 | Layer | What is tested | Oracle |
 |---|---|---|
 | `scx-base` | the fixed hash and `Rng`, disjoint sets of indices | known answers, and the properties each function states |
-| `scx-num` | arithmetic, transforms, interval operations, `fmath` | exact identities; `fmath` against a high-precision reference, and a table of its values per target; for random inputs an interval result contains the true value; the pin as a smoke check |
+| `scx-fmath` | the elementary functions, the error-free transformations | a high-precision reference; CORE-MATH's worst cases and TestFloat's fused multiply-add cases; a table of the values per target (`scx-num`'s `fmath_pin`) |
+| `scx-num` | arithmetic, transforms, interval operations | exact identities; for random inputs an interval result contains the true value; the pin as a smoke check |
 | `scx-algo` | solvers, quadrature, bisection, box tree | functions with known roots and integrals; exact references where cheap; the pin as a smoke check |
 | `scx-nurbs` | evaluation, derivatives, knot insertion, fitting | a slow reference evaluator; derivatives against finite differences; insertion leaves the curve unchanged; the pin as a smoke check |
 | `scx-curve`, `scx-surface` | each kind's evaluation, closed forms, projection, intersection, certified bounds | analytic formulas; evaluate then project returns the parameter; a sampled distance never exceeds a bound; the ratio of bound to sampled distance is tracked so looseness is visible; the pin as a smoke check |
@@ -645,7 +646,7 @@ push or publish). A builder pushes a branch and the owner reviews the design, no
 | `tests-build` | on one 32 vCPU Blacksmith runner: builds every test program of `cargo xtask tests` (every library and test kit and xtask, exactly what `cargo xtask fast` tests), packs them for the four machines below and runs the doctests |
 | `tests (1/4)` to `tests (4/4)` | a 16 vCPU Blacksmith runner each: every fourth test of the whole list |
 | `tests` | the required check: `tests-build` and the four passed, and every test ran exactly once ("Four machines" below) |
-| `xplat` | the golden hash tests (`fmath_pin`, `xplat_pin`) and the unit tests of `scx-base`, `scx-num` and `scx-algo` on `wasm32-wasip1` under wasmtime and on aarch64 (a native arm64 Blacksmith runner). Both legs are hard checks |
+| `xplat` | the golden hash tests (`fmath_pin`, `xplat_pin`) and the unit tests of `scx-base`, `scx-fmath`, `scx-num` and `scx-algo` on `wasm32-wasip1` under wasmtime and on aarch64 (a native arm64 Blacksmith runner). Both legs are hard checks |
 | `difftest` | on one 32 vCPU Blacksmith runner, `cargo nextest run -p scx-difftest`, the full pin comparison, then the ignored nurbs and SSI-truth sweeps (`--run-ignored only`) |
 | `fast` | on main, on every merge gate (`ci/gate-*`) and on branches with `fast-mode` in the name, on one 32 vCPU Blacksmith runner with `difftest`'s build disk mounted read-only: the Sample run (rows PF2484 and PF6399). The corpus progress tests (`test(/_progress$/)`, rig's included) with their operations under `Proofs::Sample`, SolidCraft's default call (`SCX_DIFFTEST_PROOFS=sample`, `tests/diff/proofs.rs`), against the count files with the lines of `<suite>_sample.txt` over them: only the calls that land another way under Sample. A call Prove builds and Sample loses is never a line there: it is named with its row and its exact landing in `proofs::SAMPLE_KNOWN`. So the job goes red when a Sample landing changes, when another call is lost, and when a named one is mended. About 6 minutes, inside `tests`' time. "The Sample expectations" below says how they are approved and when to ask for a `fast-mode` run |
 | `form-twin` | only on branches with `form-twin` in the name (opt-in), ten 32 vCPU Blacksmith runners with `difftest`'s build disk mounted read-only: every built fillet and Boolean corpus call rerun on the NURBS twins of its inputs (`tests/diff/form_twin.rs`, rows PF4726 and PF6851), fillets in six shards and Booleans in four, against `form_twin_*_count.txt`. Red when a call lands lower than its line, when a new call is not held, when a twin measures at a wrong size that no `# differs PFnnnn:` line names, and when a recorded call gives no line and `form_twin_retired.txt` does not name it. 4 to 8 minutes |
@@ -812,8 +813,8 @@ starts after ordinary requests and is best effort: it can still hold a runner a 
 and never writes it.
 
 The pin is rebuilt in CI by `.github/scripts/pin.sh`: a one-commit repository at
-`../sc-wt/scx-pin-1cc827a823` holding the public mirror tangency-labs/solidcore at a commit whose tree is
-the pin's `solidcore/` tree (`e2cad26605`). Its commit hash differs from the pin's, so the build scripts of
+`../sc-wt/scx-pin-b30d8bc706` holding the public mirror tangency-labs/solidcore at a commit whose tree is
+the pin's `solidcore/` tree (`d440e11c1e`). Its commit hash differs from the pin's, so the build scripts of
 `scx-bench` and the recorder accept either the pin commit or that tree. No build of the workspace needs it
 (80 QK14: the crates that link it are their own workspaces, and the difftest reads recorded answers
 and two derived copies of pin sources). Only `bench-compile` checks it out. The derivation records in file

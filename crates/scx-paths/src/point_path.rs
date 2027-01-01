@@ -30,7 +30,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_surface::frames::{FrameError, Path, Piece, Station, Stop, frames};
+use scx_surface::frames::{FrameError, Path, Piece, Station, Stop, frames, radial_from_axis};
 use scx_surface::{Inversion, Plane, Surface, SurfaceError};
 
 use crate::error::Caused;
@@ -186,7 +186,7 @@ impl PointPath {
                                 angle,
                                 rise,
                             } => Piece::Helix {
-                                centre,
+                                centre: beside(centre, axis, a),
                                 axis: (axis * angle.signum())
                                     .normalized()
                                     .ok_or(PathCause::Interval)?,
@@ -229,6 +229,19 @@ impl PointPath {
     }
 }
 
+/// The point beside `start` of the axis through `centre` along `axis`. A sweep's piece holds its axis
+/// as a unit vector, whose rounding a point far along it would take with it.
+fn beside(centre: Point3, axis: Vec3, start: Point3) -> Point3 {
+    let foot = start - radial_from_axis(centre, axis, start);
+    // where the axis does not leave a coordinate, its every point has the centre's
+    let of = |along: f64, centre: f64, foot: f64| if along == 0.0 { centre } else { foot };
+    Point3::new(
+        of(axis.x, centre.x, foot.x),
+        of(axis.y, centre.y, foot.y),
+        of(axis.z, centre.z, foot.z),
+    )
+}
+
 /// Where a piece ends.
 fn end_of(p: &Piece) -> Point3 {
     match *p {
@@ -252,8 +265,7 @@ fn end_of(p: &Piece) -> Point3 {
                 0.0
             };
             let n = axis.as_vec();
-            let d = start - centre;
-            let radial = d - n * n.dot(d);
+            let radial = radial_from_axis(centre, n, start);
             let foot = start - radial;
             let (s, c) = scx_num::fmath::sin_cos(angle);
             foot + radial * c + n.cross(radial) * s + n * (rise * angle)

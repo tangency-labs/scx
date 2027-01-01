@@ -654,7 +654,8 @@ fn representation_ref(ex: &Exchange, id: u64, p: &[Param], index: usize) -> Resu
     Ok(rep)
 }
 
-/// The kind of body an entity type names, if it is one a representation lists as a body.
+/// The kind of body an entity type names, if it is one a representation lists as a body. That of
+/// an instance, which may be of several types, is [`body_of`]'s.
 #[must_use]
 pub fn body_kind(name: &str) -> Option<BodyKind> {
     match name {
@@ -678,6 +679,37 @@ pub fn body_kind(name: &str) -> Option<BodyKind> {
         "SWEPT_DISK_SOLID" => Some(BodyKind::SweptDiskSolid),
         _ => None,
     }
+}
+
+/// The types of a body given by its shells, a type before the one it is a kind of.
+const BY_SHELLS: [&str; 5] = [
+    "BREP_WITH_VOIDS",
+    "FACETED_BREP",
+    "MANIFOLD_SOLID_BREP",
+    "SHELL_BASED_SURFACE_MODEL",
+    "FACE_BASED_SURFACE_MODEL",
+];
+
+/// The kind of body the instance `e` is, if it is one a representation lists as a body.
+///
+/// A complex instance names all its types, in the order of the alphabet: one of a body given by its
+/// shells is that body wherever the type stands, and one with voids is that also where it is
+/// faceted. Any other is read by its first type.
+#[must_use]
+pub fn body_of(e: &Instance) -> Option<BodyKind> {
+    let by_shells = || BY_SHELLS.into_iter().find(|name| e.has(name));
+    e.is_complex()
+        .then(by_shells)
+        .flatten()
+        .or_else(|| Some(e.name()))
+        .and_then(body_kind)
+}
+
+/// The name of the representation item `e`: its first attribute, or where that is no text the one of
+/// its `REPRESENTATION_ITEM`, as in an instance of several types.
+fn item_name(e: &Instance) -> String {
+    let first = e.params().first().filter(|p| p.as_str().is_some());
+    text(first.or_else(|| e.record("REPRESENTATION_ITEM")?.first()))
 }
 
 /// The kind of assembly occurrence an entity type names, if it is one [`read`] takes. That of an
@@ -1249,7 +1281,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                 || items.iter().any(|i| {
                     i.as_ref_id()
                         .and_then(|i| ex.get(i))
-                        .is_some_and(|i| body_kind(i.name()).is_some())
+                        .is_some_and(|i| body_of(i).is_some())
                 }))
         {
             pending.push(id);
@@ -1376,7 +1408,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                 no_items.push(P21Error::entity(item, EntityCause::Missing).within(r));
                 continue;
             };
-            let kind = if let Some(b) = body_kind(ie.name()) {
+            let kind = if let Some(b) = body_of(ie) {
                 ItemKind::Body(b)
             } else if ie.name() == "MAPPED_ITEM" {
                 let mapped = || -> Result<ItemKind> {
@@ -1399,7 +1431,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             };
             items.push(Item {
                 entity: item,
-                name: text(ie.params().first()),
+                name: item_name(ie),
                 kind,
             });
         }

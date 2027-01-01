@@ -13,7 +13,7 @@
 //!
 //! | Rust | solidcore (`geom::ordered_solve`) |
 //! |---|---|
-//! | [`Band`] (`new`, `add`, `solve`, `factor_rows`, `substitute`) | `Band` (and `index`, `get`) |
+//! | [`Band`] (`new`, `add`, `solve`, `factor_rows`, `substitute`, `substitute_in_place`) | `Band` (and `index`, `get`) |
 //! | [`Normal`] (`new`, `blocks`, `add`, `solve`) | `Normal` |
 //! | `BlockNormal` (private) | `BlockNormal` |
 //! | `cholesky` (private) | `cholesky` |
@@ -23,6 +23,7 @@
 use core::fmt;
 use std::collections::BTreeMap;
 
+use crate::dense::{CholeskyError, cholesky_factor};
 use crate::error::ErrorKind;
 
 /// The most scalar unknowns: three coordinates of 6000 free control points (the pin's).
@@ -90,11 +91,11 @@ impl Band {
         r.checked_mul(self.bw + 1)?.checked_add(s - r)
     }
 
-    fn get(&self, r: usize, s: usize) -> f64 {
-        self.index(r, s)
-            .and_then(|i| self.a.get(i))
-            .copied()
-            .unwrap_or(0.0)
+    /// Row `r` from its diagonal to the matrix's last column or the band's.
+    fn row(&self, r: usize) -> Option<&[f64]> {
+        let w = self.bw + 1;
+        let from = r.checked_mul(w)?;
+        self.a.get(from..from + w.min(self.n.checked_sub(r)?))
     }
 
     /// Adds `v` at `(r, s)` for `r <= s`; the lower half is the same by symmetry, so callers
@@ -176,33 +177,48 @@ impl Band {
     /// [`SolveError::InvalidShape`] for a `b` not `n` long, [`SolveError::FitNonFinite`]
     /// for a solution not finite.
     pub fn substitute(&self, mut b: Vec<f64>) -> Result<Vec<f64>> {
-        let (n, bw) = (self.n, self.bw);
-        if b.len() != n {
+        self.substitute_in_place(&mut b)?;
+        Ok(b)
+    }
+
+    /// [`Band::substitute`] with the solution in the place of `b`, for a caller with one factor
+    /// and many right-hand sides. An error leaves `b` with no meaning.
+    ///
+    /// # Errors
+    ///
+    /// As [`Band::substitute`].
+    pub fn substitute_in_place(&self, b: &mut [f64]) -> Result<()> {
+        if b.len() != self.n {
             return Err(SolveError::InvalidShape);
         }
-        // Uᵀ y = b, then U x = y.
-        for r in 0..n {
-            let mut v = b.get(r).copied().unwrap_or(0.0);
-            for k in r.saturating_sub(bw)..r {
-                v -= self.get(k, r) * b.get(k).copied().unwrap_or(0.0);
-            }
-            if let Some(x) = b.get_mut(r) {
-                *x = v / self.get(r, r);
+        // Uᵀ y = b: each y is taken off the unknowns below it, so these lose the products in
+        // the order of the rows.
+        for r in 0..self.n {
+            let (Some((d, u)), Some((x, below))) = (
+                self.row(r).and_then(<[f64]>::split_first),
+                b.get_mut(r..).and_then(<[f64]>::split_first_mut),
+            ) else {
+                return Err(SolveError::InvalidShape);
+            };
+            *x /= d;
+            for (y, u) in below.iter_mut().zip(u) {
+                *y -= u * *x;
             }
         }
-        for r in (0..n).rev() {
-            let mut v = b.get(r).copied().unwrap_or(0.0);
-            for s in r + 1..(r + bw + 1).min(n) {
-                v -= self.get(r, s) * b.get(s).copied().unwrap_or(0.0);
-            }
-            if let Some(x) = b.get_mut(r) {
-                *x = v / self.get(r, r);
-            }
+        // Then U x = y.
+        for r in (0..self.n).rev() {
+            let (Some((d, u)), Some((x, below))) = (
+                self.row(r).and_then(<[f64]>::split_first),
+                b.get_mut(r..).and_then(<[f64]>::split_first_mut),
+            ) else {
+                return Err(SolveError::InvalidShape);
+            };
+            *x = below.iter().zip(u).fold(*x, |v, (y, u)| v - u * y) / d;
         }
         if b.iter().any(|x| !x.is_finite()) {
             return Err(SolveError::FitNonFinite);
         }
-        Ok(b)
+        Ok(())
     }
 }
 
@@ -528,29 +544,11 @@ fn cholesky(mut a: Vec<f64>, mut b: Vec<f64>, n: usize) -> Result<Vec<f64>> {
     if a.len() != n * n || b.len() != n {
         return Err(SolveError::InvalidShape);
     }
+    cholesky_factor(&mut a, n).map_err(|e| match e {
+        CholeskyError::Shape { .. } => SolveError::InvalidShape,
+        CholeskyError::NotDefinite { .. } => SolveError::PatchSingular,
+    })?;
     let at = |a: &[f64], r: usize, c: usize| a.get(r * n + c).copied().unwrap_or(0.0);
-    for c in 0..n {
-        let mut d = at(&a, c, c);
-        for k in 0..c {
-            d -= crate::fmath::powi(at(&a, c, k), 2);
-        }
-        if d.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) || !d.is_finite() {
-            return Err(SolveError::PatchSingular);
-        }
-        let d = d.sqrt();
-        if let Some(x) = a.get_mut(c * n + c) {
-            *x = d;
-        }
-        for r in c + 1..n {
-            let mut v = at(&a, r, c);
-            for k in 0..c {
-                v -= at(&a, r, k) * at(&a, c, k);
-            }
-            if let Some(x) = a.get_mut(r * n + c) {
-                *x = v / d;
-            }
-        }
-    }
     for r in 0..n {
         let mut v = b.get(r).copied().unwrap_or(0.0);
         for k in 0..r {
@@ -686,6 +684,57 @@ mod tests {
             for (i, value) in actual.into_iter().enumerate() {
                 assert!((value - (i + 1) as f64).abs() < 1e-12);
             }
+        }
+    }
+
+    /// One factor solves for each right-hand side in its place, as [`Band::substitute`] does to
+    /// the bit, in bands from the diagonal alone to the whole matrix.
+    #[test]
+    fn one_factor_solves_many_right_sides_in_place() {
+        let mut rng = scx_base::Rng::new(0x5ca1_ab1e);
+        let mut next = || rng.next_signed_unit();
+        for (n, bw) in [(1usize, 0usize), (1, 3), (9, 0), (9, 2), (9, 8), (40, 5)] {
+            // Diagonally dominant, so positive definite.
+            let mut full = vec![vec![0.0; n]; n];
+            let mut band = Band::new(n, bw).expect("a band");
+            for r in 0..n {
+                for s in r..n.min(r + bw + 1) {
+                    let v = if r == s {
+                        2.0 * (bw + 1) as f64
+                    } else {
+                        next()
+                    };
+                    full[r][s] = v;
+                    full[s][r] = v;
+                    band.add(r, s, v);
+                }
+            }
+            let factor = band.factor_rows().expect("positive definite");
+            for _ in 0..3 {
+                let want: Vec<f64> = (0..n).map(|_| next()).collect();
+                let right: Vec<f64> = full
+                    .iter()
+                    .map(|row| row.iter().zip(&want).map(|(a, x)| a * x).sum())
+                    .collect();
+                let mut x = right.clone();
+                assert_eq!(factor.substitute_in_place(&mut x), Ok(()));
+                for (x, want) in x.iter().zip(&want) {
+                    assert!((x - want).abs() < 1e-14 * n as f64, "{n} {bw}: {x} {want}");
+                }
+                assert_eq!(factor.substitute(right), Ok(x));
+            }
+            for wrong in [n - 1, n + 1] {
+                assert_eq!(
+                    factor.substitute_in_place(&mut vec![1.0; wrong]),
+                    Err(SolveError::InvalidShape)
+                );
+            }
+            let mut lost = vec![1.0; n];
+            lost[0] = f64::INFINITY;
+            assert_eq!(
+                factor.substitute_in_place(&mut lost),
+                Err(SolveError::FitNonFinite)
+            );
         }
     }
 

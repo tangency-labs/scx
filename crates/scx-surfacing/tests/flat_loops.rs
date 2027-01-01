@@ -162,7 +162,7 @@ fn through(sides: &[Side; 4], place: &Place) -> Result<(Brep, FaceId), BridgeErr
         &[d, b],
         &mut PlainCx::new().cx(&Document::default()),
     )?;
-    let BoundaryFace { face, basis } = made.faces;
+    let BoundaryFace { face, basis, .. } = made.faces;
     assert_eq!(basis, None, "nothing owed");
     Ok((made.body, face))
 }
@@ -360,7 +360,9 @@ fn loops_whose_corners_point_out_keep_their_patch() {
     let t = PI / 3.0;
     let centre = [10.0, -20.0 * fmath::cos(0.5 * t)];
     sides[0] = Side::Arc(centre, 20.0, 0.5 * PI + 0.5 * t, -t);
-    is_its_region(&sides, 280.0 - 200.0 * (t - fmath::sin(t)), 1e-6, false);
+    // The arc runs by its length, a fit within an eighth of the zone of 1e-5: along its 20.9 mm
+    // that is at most 2.7e-5 of area.
+    is_its_region(&sides, 280.0 - 200.0 * (t - fmath::sin(t)), 2.7e-5, false);
 }
 
 /// A corner that points in by less than the resolution is straight, and the loop keeps its
@@ -613,10 +615,11 @@ fn reading_a_flat_loop_is_paid_for_by_what_its_curves_store() {
     }
     assert!(more - some >= 2 * 900, "{some} {more}");
     for inward in [6.0, 14.0] {
-        // no more than the numbers are asked for before the loop is known to be flat
+        // no more than the numbers, 2010 of the long side, and a fifth more for the reading before
+        // are asked for before the loop is known to be flat
         let (got, used) = run(1000, inward, 1500, false);
         assert!(matches!(got, Err(BridgeError::Exhausted(_))), "{got:?}");
-        assert!(used <= 2100, "{used}");
+        assert!(used <= 2450, "{used}");
         let (got, _) = run(1000, inward, u64::MAX, true);
         assert!(matches!(got, Err(BridgeError::Stopped(_))), "{got:?}");
     }
@@ -1111,18 +1114,28 @@ fn a_side_whose_area_is_not_read_does_not_hide_a_fold() {
     }
 }
 
-/// The asking counts against the caller's budget: a hundred units read the loop and make the patch
-/// over the side that comes back on itself, and don't tell whether it folds.
+/// The asking counts against the caller's budget: of rising grants, the first that reads the loop
+/// and makes the patch over the side that comes back on itself doesn't tell whether it folds.
 #[test]
 fn asking_whether_the_patch_folds_is_charged_to_the_budget() {
     let place = places()[0];
     let [a, b, c, d] = overhanging().map(|s| place.curve(&s));
-    let mut cx = PlainCx::with_budget(100);
-    let e = boundary_surface(&[a, c], &[d, b], &mut cx.cx(&Document::default()))
+    let mut grant = 0;
+    loop {
+        grant += grant / 16 + 1;
+        let mut cx = PlainCx::with_budget(grant);
+        let e = boundary_surface(
+            &[a.clone(), c.clone()],
+            &[d.clone(), b.clone()],
+            &mut cx.cx(&Document::default()),
+        )
         .map(|m| m.faces)
-        .expect_err("a hundred units are too few");
-    assert!(matches!(e, BridgeError::Fold(_)), "{e:?}");
-    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
+        .expect_err("no grant ends between the patch and the answer");
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}: {e:?}");
+        if matches!(e, BridgeError::Fold(_)) {
+            break;
+        }
+    }
 }
 
 /// The area inside a loop of cubics by Green's theorem: Gauss's rule of four points a side is exact
@@ -1190,9 +1203,20 @@ fn a_loop_whose_fold_is_not_decided_is_the_face_inside_it() {
         [[30.4, 21.6], [21.6, 18.0], [3.6, 15.4], [-8.8, 8.2]],
         [[-8.8, 8.2], [-5.8, 8.1], [8.3, -0.1], [10.3, -3.0]],
     ];
-    for l in [folds, thin, drawn_in] {
+    for l in [folds, thin] {
         let sides = l.map(Side::Cubic);
         is_its_region(&sides, inside(&sides), 1e-6, true);
+    }
+    // With its sides run by their lengths this one's patch is told not to fold, and is kept: its
+    // edges are refits within an eighth of the zone of 1e-5, 1.3e-4 of area along 100 mm. A patch
+    // that lay over itself would have more area than the loop.
+    let sides = drawn_in.map(Side::Cubic);
+    let want = inside(&sides);
+    // one start in five, which still has every side first, and both ways round
+    for (what, place, sides, down) in every_way(&sides).into_iter().step_by(5) {
+        let (b, f) = through(&sides, &place).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let up = place.x.cross(place.y) * if down { -1.0 } else { 1.0 };
+        is_the_face(&what, (&b, f), (want, 1.3e-4), 4, up, false);
     }
 }
 

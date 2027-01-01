@@ -152,6 +152,7 @@ fn moved(
         by,
     );
     let done = crate::shells_meet::apart(body, done, cx)?;
+    let done = crate::blends::no_foot_left(body, done, cx)?;
     let done = done.say_used_up(body, faces, || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)
     })?;
@@ -214,6 +215,7 @@ pub fn replace_faces(
     let request = Request::Supports(with);
     let done =
         crate::shells_meet::apart(body, edit(body, &ids, request, &mut Vec::new(), cx)?, cx)?;
+    let done = crate::blends::no_foot_left(body, done, cx)?;
     let done = done.say_used_up(body, &ids, || {
         cx.stop.check().map_err(|_| OffsetError::Stopped)
     })?;
@@ -391,6 +393,12 @@ fn edit(
 ) -> Result<Done<Moved>, OffsetError> {
     validate(body, faces, cx)?;
     evaluate(cx, |cx| {
+        // A cut on a single torus is not a fillet. Its sides part along the normal.
+        if let (&[face], Request::Motion(Motion::Offset(distance))) = (faces, request)
+            && let Some(done) = crate::ring_step::one(body, face, distance, cx)?
+        {
+            return Ok(followed(done.kind()));
+        }
         let mut budget = cx.budget();
         let aside = cx.metered(&mut budget, |cx| {
             crate::blends::Aside::off(body, faces, &[], cx)
@@ -1592,6 +1600,7 @@ impl Prepared<'_> {
             aside.hold(noted, &mut Vec::new(), out, cx)
         })
         .and_then(|done| crate::shells_meet::apart(self.body, done, cx))
+        .and_then(|done| crate::blends::no_foot_left(self.body, done, cx))
         .and_then(|done| {
             let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
             let done = offset_noted(done, self.body, &self.faces, by);
@@ -2135,8 +2144,8 @@ fn without_corners(
     {
         return Ok(made);
     }
-    // A whole body whose faces are pieces of one round surface keeps the edges between them: no two of the
-    // new surfaces meet in one, and the face offset carries them.
+    // A whole body whose faces are pieces of one round surface keeps the edges between them, and one net its
+    // seam: no two of the new surfaces meet in one, and the face offset carries them.
     if let Some(asks) = &asks
         && pull::in_pieces(body, asks, &mut scx_local::Meter::new(remaining, cx.stop))
             .map_err(OffsetError::of_move)?

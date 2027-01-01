@@ -132,6 +132,9 @@ pub enum LocalCause {
     Boundary(MakeError),
     /// No box of the face's uv could be found to put the outer loop back on.
     NoUvBox(FaceId),
+    /// The whole of a torus whose tube touches its own axis ([`crate::Untrim::Whole`]): the face would run through that
+    /// one point, the surface's pole, which has to be a vertex.
+    WholeThroughPole(FaceId),
     /// The face is a sheet's and its outer boundary is shared with another face, so
     /// replacing it would tear the sheet.
     SharedBoundary {
@@ -540,6 +543,11 @@ impl fmt::Display for LocalError {
                 write!(f, "the face's natural boundary is not made: {}", e.name())
             }
             Self::Unsupported(LocalCause::NoUvBox(face)) => write!(f, "{face}: no box of its uv"),
+            Self::Unsupported(LocalCause::WholeThroughPole(face)) => write!(
+                f,
+                "face {face} is on a ring whose tube touches its own axis at one point, and all of such a \
+                 ring can't be made as one face yet; untrim it to its own outline's span instead"
+            ),
             Self::Unsupported(LocalCause::SharedBoundary { face, edge }) => {
                 write!(
                     f,
@@ -794,6 +802,9 @@ impl fmt::Display for MoveUnsupported {
             Self::ClipSection { .. } => "the tilted section could not be closed",
             Self::StopAtPlate { .. } => {
                 "stopping this tilt at the plate is not built yet; cutting into the plate may be"
+            }
+            Self::HangingFoot { .. } => {
+                "the round or chamfer round a post's foot would be left hanging over the edge of its plate"
             }
             Self::ClipBudget { .. } => "the budget ran out before the tilted section closed",
             Self::CarryExhausted => "the budget ran out before the parallel ends could turn",
@@ -1140,7 +1151,10 @@ impl fmt::Display for ExtendRefusal {
             Self::CrossesAtCorner(_) => {
                 "two faces grow past the corner where a side runs on free: their extensions would cross there (extend them at each other)"
             }
-            Self::CrossesFace(_) => "the extended face would cross another face of the sheet",
+            Self::CrossesFace(_) => "the extended face would cross or touch another face of the sheet",
+            Self::UsedUp(_) => {
+                "the edge beside it at an inner corner is used up: the moved edge goes past its end, or to within twice the resolution of it: extend it a shorter distance"
+            }
             Self::PastEnd(_) => "the extension runs past the end of the face next to it: the lengthened side would run on to the end of that face's edge or past it",
         })
     }
@@ -1161,7 +1175,7 @@ impl fmt::Display for ExtendUnsupported {
             Self::RunBackUndecided(_) => "whether the extension runs back through the face it extends is not proved either way",
             Self::NotExact(_) => "the length across the NURBS face's side is not measured to the stop",
             Self::Offset(_) => "a curved edge on a plane has no offset proved within a tenth of the tolerance",
-            Self::Unchecked(_) => "a planar face has an edge other than a line, an arc, an ellipse arc or a polynomial cubic, so its loops are not checked",
+            Self::Unchecked(_) => "the extended face's outline can't be checked for crossings: it has an edge of a kind the check does not read, or the check does not decide",
             Self::TangentPastCorner(_) => "a side running on past a corner meets the face beside it tangent: that face would grow with it, past an edge between two faces",
             Self::Along(_) => "a side running on past a corner would run along an edge of a face next to it",
             Self::CornerSecondPick(_) => "the extended faces can't meet at their corner: a face with another picked edge would have to move on to meet its neighbour at a corner (it grows once, by one distance, past all its picked edges)",
@@ -1240,7 +1254,7 @@ impl fmt::Display for ReplaceUnsupported {
             Self::Section { cause, .. } => write!(f, "an edge's section is not made: {cause}"),
             Self::Undecided { .. } => f.write_str("no curve at a vertex was found to meet a surface there, and the intersection was not decided"),
             Self::NodeRunPastLimit { .. } => f.write_str("a vertex at a crossing node would need an accuracy past the ratio limit to hold the node run"),
-            Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close"),
+            Self::ClosedTraced { .. } => f.write_str("a closed edge's new curve is a traced section that does not close, or closes together with another edge's"),
             Self::KeptEdgeUnproved { .. } => f.write_str("a recorded edge kept on its curve is not proved within the ratio limit of its faces over its new run"),
             Self::EdgeMoves { .. } => f.write_str("an edge that must stay where it is would leave its curve past the tolerance"),
             Self::Collapsed { .. } => f.write_str("a collapsed edge at a vertex must be met by a curve"),
@@ -1267,7 +1281,7 @@ impl scx_brep::Located for LocalCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Boundary(c0) => c0.loci(),
-            Self::NoUvBox(c0) => c0.loci(),
+            Self::NoUvBox(c0) | Self::WholeThroughPole(c0) => c0.loci(),
             Self::SharedBoundary { face, edge } => [face.loci(), edge.loci()].concat(),
             Self::Dome(c0) => c0.loci(),
             Self::Replace(c0) => c0.loci(),

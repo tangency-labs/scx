@@ -57,6 +57,10 @@ use super::{APART, Builder, Key, Pl, Poly, Src, ZERO, get, meet3};
 use crate::between::read;
 use crate::error::OffsetError;
 
+/// What an edge of the body as given has to be longer than to be told to close, in zones: one of just that length is
+/// not. The corners of one hardly longer than the resolution are joined on some planes and not on others.
+const LEAST: f64 = 1.25;
+
 /// An edge of the raw offset by its corners, the lesser first.
 pub(super) type Pair = (usize, usize);
 
@@ -170,6 +174,11 @@ pub(super) struct Gave {
     pub pair: Pair,
     /// Whether a face closed whole with it.
     pub whole: bool,
+    /// Whether that face lay between two that run into one another, as a run of a roof does. The riser of a step lies
+    /// between two that run level.
+    pub runs_together: bool,
+    /// Whether one of the two faces that end the edge stays: those that meet once it has given way.
+    pub end_stays: bool,
     /// The faces round it: the one that closed whole, or its own two; then those beside.
     pub faces: Vec<Src>,
     /// Its corners, those at the far ends of the edges beside it, and those that came.
@@ -418,7 +427,7 @@ impl Net<'_> {
             for (&pair, uses) in &edges.uses {
                 read(budget, 1, stop)?;
                 let came = *since.entry(pair).or_insert(now);
-                let Some(when) = self.when(pair, uses, came) else {
+                let Some(when) = self.when(pair, uses, came, given.contains(&pair)) else {
                     continue;
                 };
                 closes.insert(pair, when);
@@ -480,6 +489,8 @@ impl Net<'_> {
             let mut one = Gave {
                 pair,
                 whole: gone.is_some(),
+                runs_together: gone.is_some() && !self.planes.parallel(it.ends[0], it.ends[1]),
+                end_stays: it.ends.iter().any(|&k| !self.moves(k)),
                 faces: self.beside(&it, gone.as_ref(), &edges),
                 corners: BTreeSet::from([u, v, a, b, c, d]),
                 ran: match &gone {
@@ -578,8 +589,9 @@ impl Net<'_> {
         Ok(Edges { uses, beside })
     }
 
-    /// When the edge `pair` closes, having come at the part `now` of the move. `None` where it does not.
-    fn when(&self, pair: Pair, uses: &[Use], now: f64) -> Option<When> {
+    /// When the edge `pair` closes, having come at the part `now` of the move, or one of the body as `given`.
+    /// `None` where it does not.
+    fn when(&self, pair: Pair, uses: &[Use], now: f64, given: bool) -> Option<When> {
         let &[p, q] = uses else {
             return None;
         };
@@ -590,8 +602,11 @@ impl Net<'_> {
         let near = APART * self.tol;
         let (was, is) = (b.at(now) - a.at(now), b.to - a.to);
         let long = was.length();
-        // One that came with no length grows, or closed as it came.
-        if long <= near || is.dot(was) >= -near * long {
+        // One that came with no length grows, or closed as it came. One of the body as given has the length it has
+        // there, but where a corner of four parts, or its corners are hardly farther apart than the resolution.
+        // Either has to come out the other way round by more than `near`: one that does by just that is not told.
+        let least = if given { LEAST * self.tol } else { near };
+        if long <= least || is.dot(was) >= -near * long {
             return None;
         }
         // How much shorter it gets by the whole of the way left.

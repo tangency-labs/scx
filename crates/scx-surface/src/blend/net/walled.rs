@@ -138,7 +138,7 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<BlendNet>, NetError> {
-        super::check(along, tolerance, NetFit::Exact)?;
+        super::check(self, along, tolerance, NetFit::Exact)?;
         let Some(w) = self.walled(along) else {
             return Ok(None);
         };

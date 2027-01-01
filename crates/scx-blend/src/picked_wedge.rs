@@ -1155,6 +1155,9 @@ fn given(
     {
         *end = vertex(*end);
     }
+    if let WarningKind::BlendLeftLand { between, .. } = &mut w.kind {
+        *between = between.map(|e| if out.edge(e).is_none() { edge(e) } else { e });
+    }
 }
 
 /// `list` of the ends of the request's blend, each picked wedge an edge of its own.

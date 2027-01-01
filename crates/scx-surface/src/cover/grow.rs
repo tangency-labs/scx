@@ -58,7 +58,7 @@ use scx_nurbs_surface::{FoldCertificate, NotProvedReason, ParamAxis};
 use super::Cover;
 use crate::Surface;
 use crate::error::SurfaceError;
-use crate::extend::extend;
+use crate::extend::{extend, extend_paid};
 use crate::procedural::{Definition, Generator};
 
 /// A degree-1 direction's reach, in lengths each way (the pin's `expand_by_degree`).
@@ -265,10 +265,13 @@ impl Surface {
         stop: &Stop,
     ) -> Result<GrownCover, SurfaceError> {
         let reach = self.reach();
-        let grown = reach.and_then(|[(u, _), (v, _)]| {
-            let to = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())?;
-            extend(self, to).ok()
-        });
+        let to = reach
+            .and_then(|[(u, _), (v, _)]| Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max()));
+        let grown = match to.map(|to| extend_paid(self, to, budget, stop)) {
+            Some(Err(e @ (SurfaceError::Exhausted(_) | SurfaceError::Stopped))) => return Err(e),
+            Some(Ok(on)) => Some(on),
+            Some(Err(_)) | None => None,
+        };
         let on = grown.as_ref().map_or(self, |g| &g.surface);
         let (max, feet, basis) = match on.covers(other, region, tol, budget, stop)? {
             Cover::Within {

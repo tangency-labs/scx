@@ -2691,6 +2691,106 @@ fn rim_joined(
     Ok((edge, bound.as_deref().copied()))
 }
 
+/// A plate with a straight side and one on a cubic that bulges `off` from the plane, the cubic in two
+/// edges on one curve whose images are written in two ways; and the vertex between the two.
+fn bulging_plate(off: f64) -> (Draft, VertexId) {
+    let mut d = Draft::new();
+    let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let plate = Surface::Plane(Plane::new(Frame::WORLD));
+    let (a, b) = (Point3::new(0.0, 0.0, 0.0), Point3::new(3.0, 0.0, 0.0));
+    let straight = Curve::Line(Line::through(a, b).unwrap());
+    let up = off / 0.75;
+    let poles = [[3.0, 0.0, 0.0], [4.0, 5.0, up], [-1.0, 5.0, up], [0.0; 3]];
+    let knots = |x: f64, y: f64| KnotVector::new(3, vec![x, x, x, x, y, y, y, y]).unwrap();
+    let bent = NurbsCurve::new(knots(0.0, 1.0), poles.to_vec(), None).unwrap();
+    let flat = poles.map(|[x, y, _]| [x, y]);
+    // the second half of the same image, as a cubic of its own
+    let mean = |w: [f64; 4]| [0, 1].map(|k| (0..4).map(|i| w[i] * flat[i][k]).sum::<f64>());
+    let half = [
+        mean([0.125, 0.375, 0.375, 0.125]),
+        mean([0.0, 0.25, 0.5, 0.25]),
+        mean([0.0, 0.0, 0.5, 0.5]),
+        flat[3],
+    ];
+    let images = [
+        NurbsCurve::new(knots(0.0, 1.0), flat.to_vec(), None).unwrap(),
+        NurbsCurve::new(knots(0.5, 1.0), half.to_vec(), None).unwrap(),
+    ];
+    let bent = Curve::Nurbs(Arc::new(bent));
+    let near = Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(2.0 * off)).unwrap(),
+        basis: Basis::Measured,
+    });
+    let [va, vb, vm] = [a, b, bent.point(0.5)].map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+    let whole = Extent1d::new(0.0, 1.0).unwrap();
+    let side = EdgeShape::Curve {
+        curve: straight.clone(),
+        interval: whole,
+    };
+    let e = d.add_edge(EdgeGeom::new(side, [va, vb])).unwrap();
+    let mut uses = vec![EdgeUse::new(
+        e,
+        Sense::Forward,
+        pcurve(&straight, whole, &plate),
+    )];
+    for (image, (from, to, ends)) in images
+        .into_iter()
+        .zip([(0.0, 0.5, [vb, vm]), (0.5, 1.0, [vm, va])])
+    {
+        let interval = Extent1d::new(from, to).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: bent.clone(),
+            interval,
+        };
+        let mut g = EdgeGeom::new(shape, ends);
+        g.accuracy = Some(near.clone());
+        let e = d.add_edge(g).unwrap();
+        let curve = Curve2::Nurbs(Arc::new(image));
+        uses.push(EdgeUse::new(
+            e,
+            Sense::Forward,
+            UseGeom::Pcurve { curve, interval },
+        ));
+    }
+    let loops = vec![LoopRecord::new(uses)];
+    d.add_face(FaceRecord::new(plate, [outer, outer], loops))
+        .unwrap();
+    (d, vm)
+}
+
+/// The two edges join with a fitted image. A budget that ends inside the fit and a stop there are
+/// told as themselves, not as uses that do not run on, and the draft is as it was.
+#[test]
+fn a_halt_inside_a_fitting_join_is_told_and_leaves_the_draft_as_it_was() {
+    let (start, v) = bulging_plate(3e-5);
+    let before = dump(&start);
+    let join = |budget: &mut Budget, stop: &Stop| {
+        let mut d = start.clone();
+        let got = d.join_edges_at_fitting(v, &doc(), budget, stop);
+        assert_eq!(dump(&d) == before, got.is_err(), "{got:?}");
+        got
+    };
+    let mut d = start.clone();
+    assert_eq!(
+        d.join_edges_at(v, &none(), &doc()),
+        Err(Refusal::Left(Why::Uses))
+    );
+    let (mut all, stop) = (Budget::unlimited(), Stop::new());
+    join(&mut all, &stop).unwrap();
+    let all = all.used();
+    assert!(all > 0);
+    for grant in (0..16).map(|k| all * k / 16).chain([all - 1]) {
+        let got = join(&mut Budget::new(grant), &stop);
+        assert!(
+            matches!(got, Err(Refusal::Exhausted(_))),
+            "{grant} of {all}: {got:?}"
+        );
+    }
+    join(&mut Budget::new(all), &stop).unwrap();
+    stop.set();
+    assert_eq!(join(&mut Budget::unlimited(), &stop), Err(Refusal::Stopped));
+}
+
 fn stated(r: Option<&Recorded>) -> Option<f64> {
     r.and_then(Recorded::stated).map(|a| a.length().mm())
 }

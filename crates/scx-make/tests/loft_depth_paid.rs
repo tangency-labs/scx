@@ -9,6 +9,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_brep::Document;
@@ -18,6 +19,7 @@ use scx_make::loft::{Leaves, Loft, LoftRules, Section, loft, loft_sheet};
 use scx_make::{MakeError, PatchSide};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -222,4 +224,57 @@ fn a_wall_read_and_made_again_is_paid_for() {
     assert!(curves > least, "{curves} {least}");
     let again = paid("spaced on the curves and made again", &|cx| new(&kept, cx));
     assert!(again > curves, "{again} {curves}");
+}
+
+/// Reading a section by its whole curves is paid for: the parts put together, the faces cut where
+/// they meet, and how far the two walls of circles that leave the slab reach.
+#[test]
+fn sections_read_by_their_curves_are_paid_for() {
+    let doc = Document::default();
+    // the circle of radius r at height z, in n equal arcs from `from` radians
+    let cut = |r: f64, z: f64, from: f64, n: u32| {
+        let at = |k: u32| {
+            let (s, c) = fmath::sin_cos(from + f64::from(k % n) * TAU / f64::from(n));
+            Point2::new(r * c, r * s)
+        };
+        let arc = |k| Segment::arc(Point2::ORIGIN, at(k), at(k + 1), Sense::Forward);
+        level(z, (0..n).map(arc).collect())
+    };
+    let by = |sections: &[Section], rules: LoftRules, cx: &mut PlainCx| {
+        let made = loft(sections, &Loft::new(rules), &mut cx.cx(&doc))?;
+        Ok(made.faces.walls.len())
+    };
+    let new = LoftRules::for_new_loft();
+    let three = |n| {
+        [
+            cut(20.0, 0.0, 0.7, n),
+            cut(40.0, 1.0, 0.7, n),
+            cut(41.0, 2.0, 0.7, n),
+        ]
+    };
+    let least = [3, 12, 48].map(|n| {
+        let sections = three(n);
+        let least = paid("circles in parts", &|cx| by(&sections, new, cx));
+        let drawn = by(&sections, new, &mut PlainCx::new()).unwrap();
+        assert_eq!(drawn, n as usize);
+        least
+    });
+    // 36 parts more, each on three sections, are more work than 9.
+    let [few, some, many] = least;
+    assert!(few < some && some - few < many - some, "{least:?}");
+}
+
+/// A stop set before the loft is one, whatever it reads of its sections.
+#[test]
+fn a_stop_is_a_stop_where_sections_are_read_by_their_curves() {
+    let doc = Document::default();
+    let circle =
+        |r: f64, z: f64| level(z, vec![Segment::circle(Point2::ORIGIN, r, Sense::Forward)]);
+    let sections = [circle(20.0, 0.0), circle(40.0, 1.0), circle(41.0, 2.0)];
+    let mut cx = PlainCx::new();
+    let cx = cx.cx(&doc);
+    cx.stop.set();
+    let mut cx = cx;
+    let got = loft(&sections, &Loft::new(LoftRules::for_new_loft()), &mut cx);
+    assert_eq!(got.unwrap_err().kind(), ErrorKind::Cancelled);
 }

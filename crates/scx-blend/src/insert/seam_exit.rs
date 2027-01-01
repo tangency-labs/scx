@@ -45,15 +45,13 @@ use super::clear::pay;
 use super::seam_foot::FootCut;
 use super::{
     CornerKind, EdgeId, FaceId, FaceRail, Insert, InsertError, JoinKind, Point3, VertexId, ring,
-    spend,
+    seam_rail, spend,
 };
 use crate::geom::BlendFace;
 use core::cell::OnceCell;
 use core::cmp::Ordering;
 use scx_brep::record::LoopRecord;
-use scx_brep::seam::{
-    Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges_paid,
-};
+use scx_brep::seam::{Contacts, Found, Met, SeamEdge, Stand, Turn, Unread, seam_edges_paid};
 use scx_brep::{Draft, EdgeShape};
 use scx_curve::{Curve, enclosure_units};
 use scx_num::budget::{Budget, Stop};
@@ -739,7 +737,7 @@ fn spans(curve: &Curve) -> u64 {
 ///
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`]: paid for before, each pair of pieces the
 /// search may look at as a reading of all spans of both.
-fn stand_apart(
+pub(super) fn stand_apart(
     (a, on_a): (&Curve, Extent1d),
     (b, on_b): (&Curve, Extent1d),
     reach: f64,
@@ -1695,41 +1693,19 @@ impl Insert<'_> {
             return Ok(None);
         };
         let over = r.over();
-        let on_wall = OnWall {
-            curve: r.curve(),
-            pcurve: r.on_support(),
-            over,
-            gap: match (r.bound(), f.sampled()) {
-                (None, _) => Bound::Unknown,
-                // a closed form's 0 on a net states no measure ([`FaceRail::bound`])
-                (Some(b), None) if b == 0.0 && r.closed_form() && f.exact().is_none() => {
-                    Bound::Unknown
-                }
-                (Some(b), None) => Bound::Proved(b),
-                (Some(b), Some(_)) => Bound::Sampled(b),
-            },
-            // no end of a rail is a vertex of the seam yet
-            held: [None; 2],
-        };
+        let mut on_wall = seam_rail::on_wall(f, r);
         let first = s.piece.meets(&on_wall, budget, self.stop);
         // perf: where the rail's gap alone is in doubt (too loose, not known, or measured at
         // samples: main's closed forms on a net state none, a rail traced sampled no proved one)
         // it is measured against its curve, by proof, and the rail read once more
-        let near = match &first {
+        let read = match first {
             Ok(Met::Undecided(u))
                 if (u.unproved.as_ref()).is_none_or(|u| u.as_pcurve || u.owed.is_none()) =>
             {
-                s.piece.gap_of(&on_wall, budget, self.stop)
+                seam_rail::measured(&s.piece, &mut on_wall, budget, self.stop)
+                    .map(|again| again.unwrap_or(Met::Undecided(u)))
             }
-            _ => Ok(None),
-        };
-        let read = match near {
-            Ok(None) => first,
-            Ok(Some(gap)) => {
-                let gap = Bound::Proved(gap);
-                (s.piece).meets(&OnWall { gap, ..on_wall }, budget, self.stop)
-            }
-            Err(e) => Err(e),
+            first => first,
         };
         let (found, owed) = match read.map(told) {
             Ok(None) => return Ok(None),
@@ -1828,16 +1804,15 @@ impl Insert<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::{
-        Along, At, BTreeSet, Border, Bound, Budget, Curve, EdgeId, Extent1d, Found, InsertError,
-        Last, LoopRecord, Met, OnWall, Owed, PAIRS, Passage, Place, Point3, SPANS, SeamEdge,
-        SeamExit, SeamExits, Standing, Stars, Stop, Touched, VertexId, owes, stand_apart, told,
-        without_seam,
+        Along, At, BTreeSet, Border, Budget, Curve, EdgeId, Extent1d, Found, InsertError, Last,
+        LoopRecord, Met, Owed, PAIRS, Passage, Place, Point3, SPANS, SeamEdge, SeamExit, SeamExits,
+        Standing, Stars, Stop, Touched, VertexId, owes, stand_apart, told, without_seam,
     };
     use crate::insert::owe_vertex;
     use crate::insert::ring::tests::stopped_after;
     use scx_brep::op::PlainCx;
     use scx_brep::record::{EdgeGeom, EdgeShape, EdgeUse, UseGeom, VertexRecord};
-    use scx_brep::seam::{Undecided, Unproved, seam_edges};
+    use scx_brep::seam::{Bound, OnWall, Undecided, Unproved, seam_edges};
     use scx_brep::{Document, Draft, EntityKind};
     use scx_curve::{Circle, Line};
     use scx_make::torus;

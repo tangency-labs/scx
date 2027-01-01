@@ -20,6 +20,7 @@ use scx_algo::krawczyk::Invert;
 use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::interval_box;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -583,8 +584,7 @@ impl<const N: usize> Level<N> {
 
     /// Whether the two share a side or a corner.
     fn meets(&self, other: &Self) -> bool {
-        let mut sides = self.over.iter().zip(&other.over);
-        sides.all(|(x, y)| x.lo <= y.hi && y.lo <= x.hi)
+        interval_box::meets(&self.over, &other.over)
     }
 
     fn joined(&self, other: &Self) -> Self {

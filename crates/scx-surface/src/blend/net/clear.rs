@@ -7,6 +7,7 @@
 //! points hold it without its being named, in either order of the feet.
 
 use scx_num::interval::Ivl;
+use scx_num::interval_box::within;
 use scx_num::ring::Ring;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -92,9 +93,7 @@ impl Blend {
         let middle = (whole.0.lo <= m && m <= whole.0.hi)
             .then(|| self.stretch([m.next_down(), m.next_up()], mid, [mid, mid]))
             .flatten()
-            .filter(|(_, _, ov)| {
-                (ov.root.iter().zip(&whole.2.region)).all(|(a, b)| b.lo <= a.lo && a.hi <= b.hi)
-            })
+            .filter(|(_, _, ov)| within(&ov.root, &whole.2.region))
             .and_then(|at| self.wall_forms(&at, o, wall, clear));
         let step = whole.0 - Ivl::from(m);
         forms.iter().enumerate().all(|(i, form)| {

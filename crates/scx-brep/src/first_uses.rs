@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_num::math::Point2;
 
 use crate::id::{EdgeId, FaceId, VertexId};
-use crate::view::{Face, Use};
+use crate::view::Face;
 
 /// The answers of [`Face::uv_on_edge`] and [`Face::uv_at_corner`] for the faces of one body, each
 /// face walked once ([`FirstUses::read`]). The two of them walk the face's loops for each question:
@@ -54,13 +54,13 @@ impl FirstUses {
     #[must_use]
     pub fn uv_on_edge(&self, face: Face<'_>, e: EdgeId, t: f64) -> Option<Point2> {
         let at = self.edges.get(&(face.id(), e))?;
-        face.use_at(*at).map(|u| u.uv_at(t))
+        face.use_at(*at).map(|u| face.held(u.uv_at(t)))
     }
 
     /// [`Face::uv_at_corner`] of a face read before; `None` for one that was not.
     #[must_use]
     pub fn uv_at_corner(&self, face: Face<'_>, v: VertexId) -> Option<Point2> {
         let at = self.corners.get(&(face.id(), v))?;
-        face.use_at(*at).map(Use::start_uv)
+        face.use_at(*at).map(|u| face.held(u.start_uv()))
     }
 }

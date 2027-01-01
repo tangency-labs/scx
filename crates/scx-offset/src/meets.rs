@@ -13,8 +13,11 @@
 //!   included; otherwise [`NetWhy::Uncertified`]. Under `Proofs::Defer` (row PF2827, research
 //!   99 §9.1a option (b)) the net is fitted by the pin's sampled rule and stands in where a
 //!   certified one would (its stated estimate within the bar, folds still proved); the join
-//!   records the deferral (`Owed::OffsetFit`). A deferred search that misses is refused as
-//!   under Prove: the pin's retry certified is not ported.
+//!   records the deferral (`Owed::OffsetFit`). A deferred search that misses is fitted once
+//!   more certified, as the pin retries it (#2996: a chamfer's ruled part moved by 1, its box
+//!   running to where its rulings nearly meet, took 696 sampled knots and missed; certified it
+//!   takes 92), and refused only where that has no net either. A net taken so owes
+//!   `Owed::PinRetry`.
 //! - **Room to grow.** An outward offset moves a face's edges past its old box. The base is
 //!   continued past its domain where it must be ([`scx_surface::extend`], the same surface
 //!   on the old domain), and the net is fitted over the face's box grown past each side by
@@ -89,6 +92,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_base::error::ErrorKind;
 use scx_brep::op::{Cx, MarginFold};
 use scx_brep::{Brep, Face, FaceId, UvSide};
 use scx_local::Fit;
@@ -255,21 +259,51 @@ impl Ask {
                 None => m.push((me, 1)),
             }
         }
-        let made = crate::surface::fitted(
-            &self.base,
-            self.along,
-            (self.over, Some(regular)),
-            (aim, Some(self.zone), proofs),
-            budget,
-            stop,
-        )?;
-        Ok(taken_net(
-            &made,
-            &self.base,
-            self.closes,
-            self.owed,
-            (aim, proofs),
-        ))
+        let mut fit = |proofs: Proofs| -> Result<Meet, OffsetSurfaceError> {
+            let made = crate::surface::fitted(
+                &self.base,
+                self.along,
+                (self.over, Some(regular)),
+                (aim, Some(self.zone), proofs),
+                budget,
+                stop,
+            )?;
+            let owed = self.owed.clone();
+            Ok(taken_net(
+                &made,
+                &self.base,
+                self.closes,
+                owed,
+                (aim, proofs),
+            ))
+        };
+        let met = fit(proofs)?;
+        if !(proofs.defers() && matches!(met, Meet::No(NetWhy::Uncertified))) {
+            return Ok(met);
+        }
+        fitted_again(met, fit(Proofs::Prove))
+    }
+}
+
+/// What a sampled net's miss `met` comes to, its face fitted `again` certified: that net, which owes
+/// the retry, or the miss where the offset is refused one.
+///
+/// # Errors
+///
+/// What is no refusal of the offset, as itself: the budget, the stop, a defect.
+fn fitted_again(
+    met: Meet,
+    again: Result<Meet, OffsetSurfaceError>,
+) -> Result<Meet, OffsetSurfaceError> {
+    match again {
+        Ok(mut again) => {
+            if let Meet::Net { owed, .. } = &mut again {
+                owed.push(Owed::PinRetry);
+            }
+            Ok(again)
+        }
+        Err(e) if matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported) => Ok(met),
+        Err(e) => Err(e),
     }
 }
 
@@ -297,7 +331,7 @@ fn taken_net(
     } else {
         o.proof().is_certified()
     };
-    // A net whose fit at `aim` was given up was fitted again at the coarsest aim
+    // A net whose fit at `aim` was given up or ended at its cap has the coarsest aim
     // (the pin's retry, #33805, [`crate::surface::refit_coarse`]): it is held to that aim, as
     // the pin raises the face's tolerance to the net's bound, and owes `Owed::PinRetry`.
     let refit = crate::surface::refit_coarse(&made.surface, aim);
@@ -1587,6 +1621,51 @@ mod tests {
 
     use super::*;
 
+    /// Only a refusal of the certified fit leaves the sampled net's miss: its budget, its stop and a
+    /// fault in it, each as deep in the error as the fit puts it, come out as they are.
+    #[test]
+    fn only_a_refused_second_fit_leaves_the_miss() {
+        let again = |e: ApproximateError| {
+            let e = SurfaceOffsetError::Definition(ProceduralError::Fit(e));
+            fitted_again(
+                Meet::No(NetWhy::Uncertified),
+                Err(OffsetSurfaceError::Surface(e)),
+            )
+        };
+        let miss = |r: &Result<Meet, _>| matches!(r, Ok(Meet::No(NetWhy::Uncertified)));
+        assert!(miss(&again(ApproximateError::RunsIn)));
+        assert!(miss(&fitted_again(
+            Meet::No(NetWhy::Uncertified),
+            Ok(Meet::No(NetWhy::Uncertified)),
+        )));
+        let stop = Stop::new();
+        stop.set();
+        for (e, kind) in [
+            (
+                ApproximateError::Defect { why: "no progress" },
+                ErrorKind::Defect,
+            ),
+            (
+                ApproximateError::Exhausted(Budget::new(0).charge(1).unwrap_err()),
+                ErrorKind::Exhausted,
+            ),
+            (
+                ApproximateError::Stopped(stop.check().unwrap_err()),
+                ErrorKind::Cancelled,
+            ),
+        ] {
+            let kept = again(e).map(|_| ()).unwrap_err();
+            assert_eq!(kept.kind(), kind);
+            let OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(ProceduralError::Fit(
+                f,
+            ))) = kept
+            else {
+                panic!("{kept:?}");
+            };
+            assert_eq!(f, e);
+        }
+    }
+
     /// Every fit to `aim` under `proofs`.
     fn fits_under(aim: f64, proofs: Proofs) -> MeetFits {
         MeetFits {
@@ -2533,6 +2612,61 @@ mod tests {
         d.write_pcurves_fitting(wall, &doc, Proofs::Prove, &mut budget, &stop)
             .unwrap();
         (d.finish(&doc).map_err(|u| u.cause).unwrap().0, wall)
+    }
+
+    /// Issue #4013: a face of many spans whose fit ends at the search's cap meets the join by that
+    /// net where it is within the coarser aim (a ten-thousandth of the distance), and owes the
+    /// retry. A sheet wavy both ways, 40 spans each, moved by 0.5: refused as uncertified before.
+    #[test]
+    fn a_face_whose_fit_ends_at_the_cap_meets_by_that_net_and_owes_the_retry() {
+        let (n, p) = (40_u32, 5);
+        let mut knots = vec![0.0; p + 1];
+        knots.extend((1..n).map(f64::from));
+        knots.extend(vec![f64::from(n); p + 1]);
+        let k = KnotVector::new(p, knots).unwrap();
+        let count = k.point_count();
+        let at: Vec<f64> = (0..count)
+            .map(|i| k.knots()[i + 1..=i + p].iter().sum::<f64>() / 5.0)
+            .collect();
+        let c = |x: f64| scx_num::fmath::cos(core::f64::consts::FRAC_PI_2 * x);
+        let points = at
+            .iter()
+            .flat_map(|&x| at.iter().map(move |&y| [x, y, 0.15 * c(x) * c(y)]))
+            .collect();
+        let net = Net::new(count, count, points).unwrap();
+        let base = NurbsSurface::new(k.clone(), k, net, None).unwrap();
+        let body = scx_make::nurbs_sheet(base, None, &mut PlainCx::new().cx(&Document::default()))
+            .unwrap()
+            .body;
+        let face = body.faces().next().unwrap();
+        let aim = body.resolution().approx().mm();
+        let zone = body.resolution().zone().mm();
+        let meet = meet_surface(
+            face,
+            Length::from_mm(0.5),
+            &BTreeMap::from([(face.id(), 0.5)]),
+            (aim, Proofs::Sample),
+            (zone, false, SideMargins::default()),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let meet = match meet {
+            Meet::Ask(ask) => ask
+                .fit(
+                    face,
+                    (aim, Proofs::Sample),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap(),
+            met => met,
+        };
+        let Meet::Net { bound, owed, .. } = &meet else {
+            panic!("no net");
+        };
+        assert!(*bound > aim && *bound <= 0.5e-4, "{bound:e}");
+        assert!(owed.contains(&Owed::PinRetry));
     }
 
     /// Row PF1512 (the pin's `analytic_extended_sides`): a NURBS face its certificate proves a

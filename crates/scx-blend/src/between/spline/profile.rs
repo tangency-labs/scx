@@ -17,6 +17,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
+use super::super::lid::Work;
 use super::super::{LEAST_ZONES, material, radius, rounds_asked};
 use super::{Asked, BetweenAsk, BetweenError, Filled, face_paid, paid, poles};
 use BetweenError::{Definition, Wall};
@@ -311,7 +312,12 @@ fn clear(
     }
     let area = hull.finish().ok_or(Definition)?;
     let margin = body.resolution().zone().mm() * LEAST_ZONES;
-    for face in body.faces() {
+    let mut work = Work {
+        budget,
+        stop: cx.stop,
+    };
+    let faces = work.faces(body)?;
+    for face in faces.into_iter().filter_map(|f| body.face(f)) {
         paid(1, budget, cx.stop)?;
         if walls
             .iter()

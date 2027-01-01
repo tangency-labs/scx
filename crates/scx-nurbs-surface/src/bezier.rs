@@ -316,14 +316,17 @@ fn hodograph(a: &Hb, b: &Hb, deg: usize, tj: f64, tk: f64) -> Hb {
 }
 
 /// The spans of `n` along `axis` that [`patches`] lists (each `s` with `t[s] < t[s + 1]`)
-/// whose closed interval meets `[lo, hi]`, in order.
+/// whose closed interval meets `[lo, hi]`, in order. The first and the last are found by a binary
+/// search, so a short range of a net of many spans reads its own spans alone.
 fn spans_meeting(n: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Vec<usize> {
     let (t, p) = (n.knots(axis), n.degree(axis));
     let count = match axis {
         ParamAxis::U => n.points().nrows(),
         ParamAxis::V => n.points().ncols(),
     };
-    (p..count)
+    let first = t.partition_point(|&x| x < lo).saturating_sub(1);
+    let end = t.partition_point(|&x| x <= hi);
+    (p.max(first)..count.min(end))
         .filter(|&s| match (t.get(s), t.get(s + 1)) {
             (Some(&a), Some(&b)) => a < b && a <= hi && b >= lo,
             _ => false,

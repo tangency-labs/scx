@@ -30,7 +30,7 @@ use super::{cuboid, pt};
 use crate::BooleanError;
 use crate::contact::{
     Contact, Found, Member, On, Scanned, Span, drop_runs, runs_beside_an_edge,
-    runs_grazing_from_a_vertex,
+    runs_grazing_from_a_vertex, within_gap,
 };
 use crate::geom::{Operands, Side};
 use crate::round_start::{
@@ -793,4 +793,76 @@ fn the_work_of_a_grazing_start_does_not_grow_with_its_face() {
     stop.set();
     let stopped = asked(8, Budget::unlimited(), &stop);
     assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+}
+
+/// A parabola over a line, 10 long and so high at its middle, as far from the line as it is high: no
+/// bound off its control points, twice as high, tells it from the reach.
+fn bow(high: f64) -> [(Curve, Extent1d); 2] {
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let poles = vec![[0.0, 0.0, 0.0], [5.0, 0.0, 2.0 * high], [10.0, 0.0, 0.0]];
+    let bow = spline(vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2, poles);
+    let line = Line::new(pt([0.0, 0.0, 0.0]), Vec3::X * 10.0).unwrap();
+    [(bow, over), (Curve::Line(line), over)]
+}
+
+/// A curve a hundredth under the reach from a line is within it, one a hundredth over is not, nor is one
+/// the reach itself away, which the search leaves open. Each says so on the units it takes; on any fewer
+/// the budget has run out, and on a set stop the search was stopped: never that the two are apart.
+#[test]
+fn a_gap_the_budget_or_the_stop_ends_is_not_a_gap_past_the_reach() {
+    let reach = 1e-5;
+    for (share, within) in [(0.99, true), (1.0, false), (1.01, false)] {
+        let [(a, ta), (b, tb)] = bow(share * reach);
+        for pair in [[(&a, &ta), (&b, &tb)], [(&b, &tb), (&a, &ta)]] {
+            let ask = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let got = within_gap(pair[0], pair[1], reach, &mut budget, stop);
+                (got, budget.used())
+            };
+            let (got, took) = ask(u64::MAX, &Stop::new());
+            assert_eq!(got.unwrap(), within, "{share}");
+            assert!(took > 1, "{share}: {took}");
+            assert_eq!(ask(took, &Stop::new()).0.unwrap(), within, "{share}");
+            for limit in 0..took {
+                let (got, _) = ask(limit, &Stop::new());
+                let spent = matches!(got, Err(BooleanError::Exhausted { .. }));
+                assert!(spent, "{share}, {limit} of {took}: {got:?}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            let (got, _) = ask(u64::MAX, &stop);
+            assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+        }
+    }
+}
+
+/// The short run goes while its end stands a hundredth under the reach over the top, and stays from a
+/// hundredth over it on; a budget too short to tell is told, whichever search it ends.
+#[test]
+fn a_run_stays_or_goes_by_the_reach_and_not_by_the_budget() {
+    let w = bodies();
+    for (share, goes) in [(0.99, true), (1.01, false)] {
+        let x = share * w.reach / RISE;
+        let spans = [w.span(w.flat, 10.0), w.span(w.rising, x)];
+        let hits = [w.hit(w.rising, x, false)];
+        let want = if goes { vec![w.rising] } else { vec![] };
+        assert_eq!(w.gone(&spans, &hits), want, "{share}");
+        let found = Found {
+            contacts: hits.to_vec(),
+            spans: spans.to_vec(),
+            ..Found::default()
+        };
+        let ask = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let gone = runs_beside_an_edge(w.ops(), &found, &mut budget, &Stop::new());
+            (gone, budget.used())
+        };
+        let (_, took) = ask(u64::MAX);
+        assert!(took > 0, "{share}");
+        for limit in 0..took {
+            let (gone, _) = ask(limit);
+            let spent = matches!(gone, Err(BooleanError::Exhausted { .. }));
+            assert!(spent, "{share}, {limit} of {took}: {gone:?}");
+        }
+    }
 }

@@ -12,9 +12,9 @@
 //! `two_sum` returns for them.
 
 use crate::eft;
-use crate::fmath::dd;
 use crate::interval::Ivl;
 use crate::vector3d::{Point3, Vec3};
+use scx_fmath::internal as dd;
 
 /// `m * 2^e`, with `1 <= |m| < 2`.
 #[derive(Clone, Copy, Debug, PartialEq)]

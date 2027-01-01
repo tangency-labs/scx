@@ -79,6 +79,7 @@ mod slab_fill;
 mod spline;
 mod surely_one_curve;
 mod tangent_touch;
+mod touch_beside_a_line;
 mod touching_loops;
 mod tp_src_e;
 mod wall_of_the_resolution;

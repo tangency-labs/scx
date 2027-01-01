@@ -82,6 +82,7 @@ impl EndAt {
             | Self::Open(..)
             | Self::OpenCut(..)
             | Self::Square(..)
+            | Self::Swept(..)
             | Self::Seam(..)
             | Self::JoinCut(..) => self.clone(),
             Self::Lens(..) | Self::Valley(..) => return None,

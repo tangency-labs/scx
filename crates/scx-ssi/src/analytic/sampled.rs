@@ -21,17 +21,17 @@ use scx_surface::{Generator, Procedural, Surface};
 
 use super::Intersection;
 use super::screw::{
-    Asked, MIN_SINE, On, Root, clear_of, crossings, helices, quadratic_crossings, straight_spans,
+    Asked, MAX_ROOTS, MIN_SINE, On, Root, clear_of, crossings, helices, quadratic_crossings,
+    straight_spans,
 };
+use super::screw_ends::with_ends;
+use super::screw_touch::Profile;
 
 /// Samples per knot span of the profile inside the window.
 const SAMPLES: usize = 16;
 
 /// Bisection steps per crossing: enough to reach the last bit of a parameter.
 const BISECTIONS: usize = 128;
-
-/// The most crossings taken, as the certified form's.
-const MAX_ROOTS: usize = 8;
 
 /// The net of the wall `wall` over `we` cut by the cylinder `c` over `ce`, within `tol` mm,
 /// each curve the net's row ([`On::Net`]) along `n_first x n_second` (the wall first when
@@ -64,20 +64,22 @@ pub(super) fn screw_cylinder(
                     .then_some(roots)
             }
             // A rational quadratic profile: the closed form in every mode (row PF5320).
-            None if at.quadratic.is_some() => quadratic_crossings(at, tol),
-            None => sampled_roots(licence, g, at, tol),
+            None if at.quadratic.is_some() => quadratic_crossings(at),
+            None => sampled_roots(licence, g, at),
         },
     );
     Ok(licence.unproved(answer))
 }
 
 /// The crossings of the radius by a NURBS profile over the window, read off [`SAMPLES`]
-/// samples per knot span of the profile's distance from the axis less the radius: each change
+/// samples per knot span (more beside an end that heads in for the radius) of the profile's
+/// distance from the axis less the radius: each change
 /// of sign bisected to a root. `None` (the general way) for a profile of another kind, a
 /// grazing crossing ([`MIN_SINE`]), a sample within [`Asked::clear`] of the radius where the
-/// distance turns (a touch the samples may not part), or more than [`MAX_ROOTS`] crossings; no
-/// root only where every sample stands farther than [`Asked::clear`] from the radius.
-fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option<Vec<Root>> {
+/// distance turns (a touch the samples may not part), or more than [`MAX_ROOTS`] crossings. An
+/// end of the window within that distance of the radius is read by [`with_ends`]; no root only
+/// where every sample stands farther from it.
+fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked) -> Option<Vec<Root>> {
     let Generator::Nurbs(n) = g else {
         return None;
     };
@@ -88,14 +90,8 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
     let radial = |v: Vec3| v - at.k * v.dot(at.k);
     let point = |v: f64| n.point(v, Approach::Above).ok().map(Point3::from_array);
     let gap = |v: f64| point(v).map(|p| radial(p - at.o).length() - at.radius);
-    let mut breaks = vec![lo];
-    breaks.extend(
-        n.knot_vector()
-            .breakpoints()
-            .map(|(t, _)| t)
-            .filter(|&t| t > lo && t < hi),
-    );
-    breaks.push(hi);
+    let profile = Profile { n, at };
+    let breaks = profile.places();
     let mut samples: Vec<(f64, f64)> = Vec::new();
     for w in breaks.windows(2) {
         let &[a, b] = w else { continue };
@@ -111,6 +107,35 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
                 return None;
             }
             samples.push((v, d));
+        }
+    }
+    // An end past the clearance that heads in for the radius may cross it and come back before the
+    // next sample: that stretch is read ever finer toward the end.
+    // perf: 12 more points for such an end alone; one more for any other.
+    let finer = |end: (f64, f64), next: f64| -> Option<Vec<(f64, f64)>> {
+        let at_share = |share: f64| {
+            let v = end.0 + (next - end.0) * share;
+            gap(v).map(|d| (v, d))
+        };
+        let halves = (0..12).scan(1.0, |share, _| {
+            *share *= 0.5;
+            Some(*share)
+        });
+        let least = 1.0 / 4096.0;
+        let drop = 1.0 - at_share(least)?.1 / end.1;
+        if !(end.1.abs() > at.clear && drop > least) {
+            return Some(Vec::new());
+        }
+        halves.map(at_share).collect()
+    };
+    if let (&[first, second, ..], &[.., before, last]) = (samples.as_slice(), samples.as_slice()) {
+        let (from, to) = (finer(first, second.0)?, finer(last, before.0)?);
+        samples.extend(from);
+        samples.extend(to);
+        samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        samples.dedup_by(|a, b| a.0 == b.0);
+        if samples.iter().any(|(_, d)| !d.is_finite()) {
+            return None;
         }
     }
     // A turn of the distance near the radius: a touch, or two crossings between samples.
@@ -146,46 +171,69 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
                 b = mid;
             }
         }
+        // The crossing is between two neighbouring numbers: at either only where they are one place.
+        if !profile.held(a, b) {
+            return None;
+        }
         roots.push(0.5 * (a + b));
     }
     if let Some(&(v, 0.0)) = samples.last() {
         roots.push(v);
     }
-    if roots.is_empty() {
-        return samples
-            .iter()
-            .all(|&(_, d)| d.abs() > at.clear)
-            .then_some(Vec::new());
-    }
-    if roots.len() > MAX_ROOTS {
+    roots.dedup();
+    // One more than are taken, for a closed profile's at both its ends.
+    if roots.len() > MAX_ROOTS + 1 {
         return None;
     }
-    roots.dedup();
     let mut out = Vec::with_capacity(roots.len());
     for v in roots {
         let p = point(v)?;
-        // The crossing's sine against the radius, read off a short chord.
-        let h = 1e-6 * (hi - lo);
-        let (b0, b1) = ((v - h).max(lo), (v + h).min(hi));
+        // The crossing's sine against the radius, read off a short chord: short against the span on
+        // either side too, however little of the parameter that has, but a few roundings long.
+        let step = |span: f64| {
+            let short = (1e-6 * (hi - lo)).min(span / 1024.0);
+            short.max(4.0 * f64::EPSILON * v.abs())
+        };
+        let (i, j) = (
+            breaks.partition_point(|&k| k < v),
+            breaks.partition_point(|&k| k <= v),
+        );
+        let before = i.checked_sub(1).and_then(|i| breaks.get(i));
+        let (before, after) = (
+            before.copied().unwrap_or(lo),
+            breaks.get(j).copied().unwrap_or(hi),
+        );
+        // At a break each side has its own span.
+        let (back, on) = if i < j {
+            (v - before, after - v)
+        } else {
+            (after - before, after - before)
+        };
+        let (b0, b1) = ((v - step(back)).max(before), (v + step(on)).min(after));
         let d = radial(point(b1)? - point(b0)?);
         let r = radial(p - at.o);
         let sine = r.dot(d) / (r.length() * d.length());
         if !(sine.abs() > MIN_SINE) {
             return None;
         }
-        out.push(Root {
+        let root = Root {
             v,
             at: p,
-            side: if v >= hi - tol {
+            side: if v >= hi {
                 Approach::Below
             } else {
                 Approach::Above
             },
             touch: false,
             stray: 0.0,
-        });
+        };
+        out.push((root, sine));
     }
-    Some(out)
+    let (out, _) = with_ends(&profile, &breaks, out)?;
+    if out.is_empty() && samples.iter().any(|&(_, d)| !(d.abs() > at.clear)) {
+        return None;
+    }
+    (out.len() <= MAX_ROOTS).then(|| out.into_iter().map(|(r, _)| r).collect())
 }
 
 /// The sampled arm of the decision site `CoincideBudget` (row PF4645): two NURBS nets whose

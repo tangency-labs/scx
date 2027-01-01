@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! A pair of spline walls. Read cylindrical copies with the straight construction,
-//! including its handling of a seam on a contact. For two curved profiles the offsets
+//! Sides with spline walls. A copy of a cylinder, a cone or a plane is read as what it copies
+//! ([`copies`]), beside another copy or beside a wall stored as itself, so that the same shape gets
+//! the same round however it is stored. For two curved profiles the offsets
 //! in a section give the centres. Each contact runs along an entire ruling, so its
 //! distance can be bounded without interpolating between sampled stations.
 
@@ -12,11 +13,14 @@ use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_surface::Surface;
 
+use super::lid::Work;
 use super::{Asked, BetweenAsk, BetweenError, Filled};
 use crate::flat;
 
 mod profile;
 
+/// The filling between sides of which at least one face is a net. `None` where the sides are neither
+/// copies of walls stored as themselves nor all nets: then the net is no wall.
 pub(super) fn fill(
     body: &Brep,
     sides: &[Vec<FaceId>; 2],
@@ -24,17 +28,26 @@ pub(super) fn fill(
     asks: &[BetweenAsk],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Filled, BetweenError> {
+) -> Result<Option<Filled>, BetweenError> {
     let before = budget.used();
-    let straight = cylinders(body, sides, budget, cx);
+    let read = copies(body, sides, budget, cx);
     cx.scratch
         .note_charged(budget.used().saturating_sub(before));
-    if let Some((on, changes)) = straight? {
-        // Every asked face now has a cylinder. The rewrite kept their ids.
+    if let Some((on, changes)) = read? {
+        // No asked face is a net now. The rewrite kept their ids.
         let mut done = super::fill_as_asked(&on, sides, gap, asks, budget, cx)?;
-        done.changes = changes.then(done.changes, &done.body, |o| o);
-        return Ok(done);
+        let mut work = Work {
+            budget,
+            stop: cx.stop,
+        };
+        done.changes = super::then(changes, done.changes, &done.body, &mut work)?;
+        return Ok(Some(done));
     }
+    if !sides.iter().flatten().all(|&f| is_net(body, f)) {
+        return Ok(None);
+    }
+    // Beside any other net the free side is the ball's arc.
+    super::rolled_only(gap, asks)?;
     // A law is a height along two cylinders.
     if let Some(a) = gap.iter().find(|a| a.from.is_some()) {
         return Err(BetweenError::SizeKind { ask: a.ask });
@@ -43,7 +56,13 @@ pub(super) fn fill(
     let done = profile::fill(body, sides, gap, asks, budget, cx);
     cx.scratch
         .note_charged(budget.used().saturating_sub(before));
-    done
+    done.map(Some)
+}
+
+/// Whether `face` lies on a net.
+pub(super) fn is_net(body: &Brep, face: FaceId) -> bool {
+    body.face(face)
+        .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
 }
 
 /// Pays `units` before a walk over as many control points, edges or fins, on the operation's
@@ -87,9 +106,10 @@ fn face_paid(face: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), Bet
     Ok(())
 }
 
-/// Put only proved cylinders and the planar ends across their edges on their
-/// analytic surfaces. A NURBS twin can have nets on the plate and caps too.
-fn cylinders(
+/// Put only proved cylinders, cones and planes, and the planar ends across their edges, on their
+/// analytic surfaces. A NURBS twin can have nets on the plate and caps too. `None` where an asked
+/// face is a net of another shape, or stored as a surface no wall is.
+fn copies(
     body: &Brep,
     sides: &[Vec<FaceId>; 2],
     budget: &mut Budget,
@@ -102,7 +122,7 @@ fn cylinders(
     let asked: BTreeSet<_> = sides.iter().flatten().copied().collect();
     let mut ends = BTreeSet::new();
     let mut with = Vec::new();
-    let mut read = |face| {
+    let read = |face: FaceId, budget: &mut Budget| {
         // its cover, its fit, its edges' check and the faces across them
         face_paid(
             body.face(face).ok_or(BetweenError::NoFace { face })?,
@@ -119,16 +139,27 @@ fn cylinders(
         Ok::<_, BetweenError>(s)
     };
     for &face in &asked {
-        let Some(s @ Surface::Cylinder(_)) = read(face)? else {
-            return Ok(None);
-        };
-        with.push((face, s));
-        for u in body.face(face).ok_or(BetweenError::NoFace { face })?.uses() {
+        let stored = body.face(face).ok_or(BetweenError::NoFace { face })?;
+        match stored.surface() {
+            Surface::Nurbs(_) => {
+                let Some(s @ (Surface::Cylinder(_) | Surface::Cone(_) | Surface::Plane(_))) =
+                    read(face, budget)?
+                else {
+                    return Ok(None);
+                };
+                with.push((face, s));
+            }
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Plane(_) => {
+                face_paid(stored, budget, cx.stop)?;
+            }
+            _ => return Ok(None),
+        }
+        for u in stored.uses() {
             ends.extend(u.edge().fins().map(|fin| fin.face));
         }
     }
     for &face in ends.difference(&asked) {
-        if let Some(s @ Surface::Plane(_)) = read(face)? {
+        if let Some(s @ Surface::Plane(_)) = read(face, budget)? {
             with.push((face, s));
         }
     }
@@ -195,7 +226,8 @@ mod tests {
             let mut read = |limit: u64, stop: &Stop| {
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
                 let mut budget = Budget::new(limit);
-                let sides = [vec![wall], vec![other]];
+                // only a pair of nets is read as profiles
+                let sides = [vec![wall], vec![if plain { wall } else { other }]];
                 let done = fill(&body, &sides, &[], &[], &mut budget, &mut cx);
                 (done.map(|_| ()), budget.used())
             };

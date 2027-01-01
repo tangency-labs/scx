@@ -58,7 +58,6 @@ use crate::cells::{Faces, Membership, Rule};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
-use crate::given::Incidences;
 use crate::intersect::{Beside, holds, wire, wire_beside};
 use crate::planar::{Reads, face_region_reading};
 
@@ -281,7 +280,7 @@ fn solid(
         solid: &never,
         faces: Faces::Where(&closure),
     };
-    let (done, (found, ff)) = staged(body, tool, &rule, &Incidences::NONE, cx)?;
+    let (done, (found, ff)) = staged(body, tool, &rule, cx)?;
     let ops = Operands { a: body, b: tool };
     let doc = *cx.doc;
     if what == Beside::All {

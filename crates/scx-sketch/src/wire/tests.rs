@@ -587,6 +587,33 @@ fn a_group_out_of_work_stays_where_it_was() {
     assert_eq!((s.points[b], s.points[d]), (sys.points[b], at));
 }
 
+/// With work for one of two groups, the one with the first point is placed, whichever way a join
+/// names its points.
+#[test]
+fn the_group_the_work_reaches_does_not_depend_on_how_a_join_is_named() {
+    let run = |join: [usize; 2], lengths: &[[usize; 2]], grant: u64| {
+        let mut sys = dots(&[0.0, 1.0, 10.0, 11.0, 0.0].map(|x| p(x, 0.0, 0.0)));
+        con(&mut sys, WireKind::Coincident, &join);
+        for ends in lengths {
+            con(&mut sys, WireKind::Distance { value: 3.0 }, ends);
+        }
+        let mut budget = Budget::new(grant);
+        let s = solve_wires(&sys, None, false, &mut budget, &Stop::default()).expect("runs");
+        (s, sys, budget.used())
+    };
+    for join in [[0, 4], [4, 0]] {
+        let (alone, _, used) = run(join, &[[0, 1]], super::WIRE_WORK);
+        assert!(alone.report.ok, "{join:?}: {:?}", alone.report);
+        // One less than the first group's solve takes, which ends after the step that passes it.
+        // Of the five points one reading is charged and four are kept back.
+        let (s, sys, _) = run(join, &[[0, 1], [2, 3]], used + 3 * 5 - 1);
+        assert!(s.report.out_of_time, "{join:?}: {:?}", s.report);
+        assert_eq!(s.points[..2], alone.points[..2], "{join:?}");
+        assert_eq!(s.points[4], s.points[0], "{join:?}");
+        assert_eq!(s.points[2..4], sys.points[2..4], "{join:?}");
+    }
+}
+
 /// Where what is kept back for the placing ends the solves, the work charged is what was done:
 /// the solve's step and the placing's reading, each once. The fix is placed all the same.
 #[test]

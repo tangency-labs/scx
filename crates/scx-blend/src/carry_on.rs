@@ -2210,15 +2210,26 @@ pub(crate) fn piece(within: &Brep, held: RegionId, cx: &mut Cx<'_>) -> Step {
         .filter(|r| r.is_solid() && r.id() != held)
         .map(scx_brep::Region::id)
         .collect();
-    without(within, &others, cx)
+    let stop = cx.stop;
+    without(within, &others, &mut |_| Ok(stop.check()?), cx)
 }
 
 /// `within` less its solid regions `others`, its entities' ids kept: `None` where one is not parted
-/// from the rest.
-pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> Step {
+/// from the rest. `pay` is told of the slots of the tables the draft is made from and of each shell, face, edge
+/// and vertex, before they are read.
+pub(crate) fn without(
+    within: &Brep,
+    others: &[RegionId],
+    pay: &mut dyn FnMut(usize) -> Result<(), InsertError>,
+    cx: &Cx<'_>,
+) -> Step {
     if others.is_empty() {
         return Ok(Some(within.clone()));
     }
+    // the tables a shell's faces and a vertex's edges are found by, then the same slots for the draft
+    within.read_stars_by(&mut *pay)?;
+    pay(within.face_slots() + within.edge_slots() + within.vertex_slots())?;
+    pay(within.shell_slots() + within.region_slots())?;
     // each other solid region's shells taken out with the outside's shells facing them
     let mut faces = Vec::new();
     let mut shells = Vec::new();
@@ -2228,9 +2239,11 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
             return Ok(None);
         };
         for shell in region.shells() {
+            pay(1)?;
             shells.push(shell.id());
             facing.insert(shell.id());
             for (face, side) in shell.faces() {
+                pay(1)?;
                 let other = face.shell(side.other());
                 if other.region().is_solid() {
                     // solids that touch: not parted here
@@ -2245,10 +2258,14 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
     }
     let mut draft = within.edit();
     let mut edges = Vec::new();
+    pay(faces.len())?;
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     for &f in &faces {
         if let Some(face) = within.face(f) {
-            edges.extend(face.uses().map(|u| u.edge().id()));
+            for l in face.loops() {
+                pay(1 + l.uses().len())?;
+                edges.extend(l.uses().map(|u| u.edge().id()));
+            }
         }
         draft.remove_face(f);
     }
@@ -2256,6 +2273,7 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
     edges.dedup();
     let mut vertices = Vec::new();
     for &e in &edges {
+        pay(1 + within.edge(e).map_or(0, |edge| edge.fins().len()))?;
         if let Some(edge) = within.edge(e)
             && edge.fins().all(|fin| gone.contains(&fin.face))
         {
@@ -2266,21 +2284,34 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
     vertices.sort_unstable();
     vertices.dedup();
     for v in vertices {
-        if within
+        pay(1)?;
+        let mut alone = within.vertex(v).is_some();
+        for e in within
             .vertex(v)
-            .is_some_and(|x| x.edges().all(|e| edges.binary_search(&e.id()).is_ok()))
+            .into_iter()
+            .flat_map(scx_brep::Vertex::edges)
         {
+            pay(1)?;
+            alone &= edges.binary_search(&e.id()).is_ok();
+        }
+        if alone {
             draft.remove_vertex(v);
         }
     }
     // a void shell around solids that touch along an edge faces them all: it stays with the rest
-    let rest = |s: &scx_brep::ShellId| {
-        within
-            .shell(*s)
-            .is_some_and(|s| s.faces().any(|(f, _)| !gone.contains(&f.id())))
-    };
-    for s in shells.iter().filter(|s| !rest(s)) {
-        draft.remove_shell(*s);
+    for &s in &shells {
+        pay(1)?;
+        let mut rest = false;
+        for (f, _) in within.shell(s).into_iter().flat_map(scx_brep::Shell::faces) {
+            pay(1)?;
+            if !gone.contains(&f.id()) {
+                rest = true;
+                break;
+            }
+        }
+        if !rest {
+            draft.remove_shell(s);
+        }
     }
     for &r in others {
         draft.remove_region(r);

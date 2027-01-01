@@ -52,18 +52,19 @@ use crate::bend_holes::paid;
 use crate::error::OffsetFacesError;
 use crate::join::Offset;
 use crate::thin::outward_plane;
+use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::op::{Event, Report};
 use scx_brep::{EdgeShape, Face, Use};
-use scx_curve::{Curve, Line};
+use scx_curve::{Curve, CurveError, Line};
 use scx_local::blend::Recognised;
-use scx_local::{LocalError, Meter, NetsRead};
+use scx_local::{LocalError, Meter, NetsRead, TANGENT_ANGLE};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::math::EFF_ZERO;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_num::{
-    budget::{Budget, Stop},
+    budget::{Budget, Exhausted, Stop},
     frame::Frame,
     math::Affine,
 };
@@ -1427,12 +1428,15 @@ pub(super) fn closed(
     put_back(&nets, made, (&mut budget, read), cx).map_err(OffsetError::of_move)
 }
 
-/// Whether `asks` is every face of `body`, and those are two or more pieces of one torus, sphere or net.
+/// Whether `asks` is every face of `body`, and those are pieces of one torus, sphere or net, nets on one ring,
+/// or nets that are revolutions about one axis and run on into each other at every edge. One net that closes on itself is too:
+/// its own edges are no meets of two faces.
 ///
 /// # Errors
 ///
 /// A stop; the budget's exhaustion.
-// perf: a unit for each face, and one for each point of the nets compared, only where every face is asked.
+// perf: only where every face is asked: a unit for each face, and one for each point of the nets compared; for
+// nets that are not one, their points up to twice more and the proof along each edge.
 pub(super) fn in_pieces(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -1442,11 +1446,17 @@ pub(super) fn in_pieces(
     let Some(first) = body.faces().next().map(Face::surface) else {
         return Ok(false);
     };
-    let round = matches!(
-        first,
-        Surface::Torus(_) | Surface::Sphere(_) | Surface::Nurbs(_)
-    );
-    if !round || count < 2 || asks.len() < count {
+    let round = match first {
+        Surface::Torus(_) | Surface::Sphere(_) => count > 1,
+        Surface::Nurbs(_) => {
+            count > 1 || {
+                meter.spend(body.edges().len())?;
+                closes_on_itself(body)
+            }
+        }
+        _ => false,
+    };
+    if !round || asks.len() < count {
         return Ok(false);
     }
     meter.spend(asks.len())?;
@@ -1454,20 +1464,69 @@ pub(super) fn in_pieces(
     if picked.len() != count {
         return Ok(false);
     }
+    let points = |f: Face<'_>| match f.surface() {
+        Surface::Nurbs(net) => net.points().points().len(),
+        _ => 0,
+    };
+    let mut one = true;
     for f in body.faces() {
-        let points = match f.surface() {
-            Surface::Nurbs(net) => net.points().points().len(),
-            _ => 0,
-        };
-        meter.spend(1 + points)?;
-        let one = f
+        meter.spend(1 + points(f))?;
+        one = f
             .bounding_box()
             .is_some_and(|b| same_surface(first, f.surface(), &b, body.resolution()));
         if !one {
+            break;
+        }
+    }
+    if one {
+        return Ok(true);
+    }
+    // Each net may be cut to its own face. Pieces of one ring run on into each other wherever they meet; other
+    // nets are read as revolutions, and each of their edges is looked at (`crate::revolved`).
+    let ring = meter.walk(|budget, stop| {
+        crate::revolved::is_one_ring(body, budget, stop).map_err(|e| match e {
+            OffsetError::Exhausted => CurveError::Exhausted(Exhausted {
+                limit: budget.limit(),
+            }),
+            _ => CurveError::Stopped,
+        })
+    })?;
+    if ring {
+        return Ok(true);
+    }
+    for f in body.faces() {
+        if !matches!(f.surface(), Surface::Nurbs(_)) {
             return Ok(false);
+        }
+        meter.spend(1 + points(f))?;
+    }
+    if !crate::revolved::about_one_axis(body) {
+        return Ok(false);
+    }
+    for e in body.edges() {
+        meter.spend(1)?;
+        if matches!(e.shape(), EdgeShape::Collapsed) {
+            continue;
+        }
+        let along = |budget: &mut Budget, stop: &Stop| {
+            Ok(convex_along(body, e.id(), TANGENT_ANGLE, budget, stop))
+        };
+        match meter.walk(along)? {
+            Ok(ConvexAlong::Tangent) => {}
+            Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+            Err(BodyqError::Exhausted { limit }) => {
+                return Err(CurveError::Exhausted(Exhausted { limit }).into());
+            }
+            Ok(_) | Err(_) => return Ok(false),
         }
     }
     Ok(true)
+}
+
+/// Whether every edge of `body` that is a curve has a face on both its sides: a body of one face then closes on
+/// itself along its seams.
+fn closes_on_itself(body: &Brep) -> bool {
+    (body.edges()).all(|e| matches!(e.shape(), EdgeShape::Collapsed) || e.fins().len() == 2)
 }
 
 /// `body` with the flat of a round bar moved out to exactly where the round wall beside it ends:

@@ -341,8 +341,8 @@ impl Ellipse {
     }
 
     /// The image under `a`, and the shift of its parameter, as [`Circle::transformed`]: an
-    /// ellipse always. Under a similarity on its plane the image keeps the images of its
-    /// axes and the shift is zero; otherwise it is placed on its principal axes.
+    /// ellipse always. Where the images of its axes are square (to 16 roundings) it keeps them
+    /// and the shift is zero; otherwise it is placed on its principal axes.
     ///
     /// # Errors
     ///
@@ -714,7 +714,8 @@ struct Image {
 /// similarity on the plane (`A x` and `A y` square and of one length) `U` and `V` are
 /// already square, so the frame takes `A x` and the shift is zero. Otherwise the principal
 /// axes are at the angle `t0` with `tan 2 t0 = 2 U.V / (|U|^2 - |V|^2)`, taken in
-/// `[-pi/4, pi/4]` (so `U.V = 0` gives `t0 = 0` exactly), and
+/// `[-pi/4, pi/4]`. A `U.V` within 16 roundings of `|U| |V|` is taken as 0, so axes that stay
+/// square give `t0 = 0` exactly and the parameter is kept. Then
 /// `U cos t + V sin t = U' cos (t - t0) + V' sin (t - t0)` with `U' = U cos t0 + V sin t0`
 /// and `V' = V cos t0 - U sin t0`, square. The frame's z is the right-handed normal of
 /// `A x` and `A y` in both cases, and the sense the side of `V'` (or `V`) about it.
@@ -735,6 +736,8 @@ fn image(f: &Frame, a: f64, b: f64, m: &Affine, circle: bool) -> crate::Result<I
     } else {
         let (u, v) = (ax * a, ay * b);
         let (p, q, r) = (u.dot(u), v.dot(v), u.dot(v));
+        let square = r.abs() <= 16.0 * f64::EPSILON * u.length() * v.length();
+        let r = if square { 0.0 } else { r };
         let s = if p >= q { 1.0 } else { -1.0 };
         let t0 = 0.5 * fmath::atan2(2.0 * r * s, (p - q) * s);
         let (sn, cs) = Trig::sin_cos(t0);

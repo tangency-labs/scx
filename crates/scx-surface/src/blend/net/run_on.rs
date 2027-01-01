@@ -162,7 +162,7 @@ pub(super) fn cut_beside(
     if blend.size().from_edge() {
         return None;
     }
-    let mut solve = |t: f64| knot(blend, tight.layout, t, memo, tight.how).ok();
+    let mut solve = |t: f64| knot(blend, tight.layout, t, memo, tight.how, tight.stop).ok();
     let (mut lo, mut hi) = (solve(a)?, solve(b)?);
     // the rows the neighbours share stay as stored
     lo.q.clone_from(bent.rows.first()?);

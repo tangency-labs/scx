@@ -48,24 +48,26 @@ pub enum Facing {
 /// The narrowest pair of planes ([`least_width`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LeastWidth {
-    /// The points lie between two planes facing [`Self::normal`] this far apart, proved: the least
-    /// width is no more.
+    /// The points lie between two planes facing [`Self::normal`] this far apart, proved. The least
+    /// width is no more, but for planes that turn about an axis: there the way is itself rounded, and
+    /// it is no more than this and three times the rounding.
     pub width: f64,
     /// No two planes that may face as asked and hold the points are nearer to each other, proved.
-    /// Below [`Self::width`] by no more than twice the rounding and the accuracy asked for, or twice
-    /// the rounding again where that is more.
+    /// Below [`Self::width`] by no more than the accuracy asked for, or twice the rounding where that
+    /// is more, and seven times the rounding besides (four times for planes that face any way).
     pub at_least: f64,
-    /// The part of each bound that is allowance for rounding, `1.4e-12` for a set 100 across.
+    /// The part of each bound that is allowance for rounding, `2.1e-12` for a set that reaches 100
+    /// from its middle.
     pub rounding: f64,
     /// The way the planes face, on the side of the way given.
     pub normal: UnitVec3,
     /// A point of the plane halfway between them, to the rounding of its coordinates.
     pub middle: Point3,
     /// Whether planes were found that face a way more than a thousandth of a radian from
-    /// [`Self::normal`] and are as narrow to within the accuracy. Of the ways found the one nearest to
-    /// the way given is the answer then (of two just as near, either), and the width is what it is
-    /// whichever it is. `false` is no proof that there are none: the search ends once the width is
-    /// known.
+    /// [`Self::normal`] and are as narrow to within the accuracy and the rounding. Of the ways
+    /// found the one nearest to the way given is the answer then (of two just as near, either), and
+    /// the width is what it is whichever it is. `false` is no proof that there are none: the search
+    /// ends once the width is known.
     pub tied: bool,
 }
 
@@ -140,9 +142,10 @@ impl fmt::Display for NoWidth {
 impl std::error::Error for NoWidth {}
 
 /// The rounding allowed for, in units of `f64::EPSILON` times the distance of the farthest point
-/// from the middle of the set. A point's place along a way comes from a difference, a unit frame and
-/// a product of three terms, within 20 of them; a difference of two and a mean of such, within 60.
-pub const WIDTH_ROUNDINGS: f64 = 64.0;
+/// from the middle of the set. A mean of differences of two points along a way of the search is
+/// within 43 of them. A way about an axis is itself rounded, as the axis and the way given are:
+/// that adds at most 52.
+pub const WIDTH_ROUNDINGS: f64 = 96.0;
 
 /// The rounding of a set so small that the squares of its sizes are no doubles.
 const SMALLEST: f64 = 1e-150;
@@ -444,11 +447,13 @@ fn game(m: &[V], columns: usize) -> (Vec<f64>, V) {
             let by_row = co.map(|x| x[0] + x[1] + x[2]);
             let by_column =
                 [0, 1, 2].map(|j: usize| co.iter().filter_map(|x| x.get(j)).sum::<f64>());
-            let whole: f64 = by_row.iter().sum();
-            // weights are of one sign: means of the rows or the columns
+            // weights are of one sign: means of the rows or the columns. Each is shared by its own
+            // sum: the two differ by their rounding, and where the square is singular that is all
+            // there is of them, so weights of 0 would pass as a mean and name no way
             let shares = |w: V| {
+                let whole: f64 = w.iter().sum();
                 let w = w.map(|x| x / whole);
-                w.iter().all(|x| *x >= 0.0).then_some(w)
+                (whole.is_finite() && w.iter().all(|x| *x >= 0.0)).then_some(w)
             };
             if let Some(w) = shares(by_row) {
                 let mut full = vec![0.0; rows];
@@ -570,7 +575,9 @@ impl Search {
             }
             let least = self.ways.range(&corners, shortest, mean)[0];
             known.at_least = known.at_least.max(least);
-            if known.at_least > best || known.width - known.at_least <= 0.5 * self.accuracy {
+            if self.past(known.at_least, best)
+                || known.width - known.at_least <= 0.5 * self.accuracy
+            {
                 break;
             }
             way = self.ways.mean(&corners, columns);
@@ -578,6 +585,13 @@ impl Search {
             cuts.retain(|_| used.next().is_some_and(|w| *w > 0.0));
         }
         Ok(known)
+    }
+
+    /// Whether a cell with the bound `at_least` has no way as narrow as `best`. The two are rounded
+    /// each its own way: only a bound past `best` by more than the rounding tells it. The cell of the
+    /// narrowest way stays.
+    fn past(&self, at_least: f64, best: f64) -> bool {
+        at_least > best + self.rounding
     }
 
     /// The two halves of `cell`, cut across its longest side.
@@ -615,7 +629,8 @@ impl Search {
         }
     }
 
-    /// The least bound over all ways, and every way found that is as narrow to within the accuracy.
+    /// The least bound over all ways, and every way found that is as narrow to within the accuracy
+    /// and the rounding.
     fn run(
         &self,
         cells: Vec<Cell>,
@@ -653,7 +668,7 @@ impl Search {
                 let at_least = known.at_least.max(over.at_least);
                 let known = Known { at_least, ..known };
                 best = best.min(known.width);
-                if known.at_least > best {
+                if self.past(known.at_least, best) {
                     continue;
                 }
                 if known.width - known.at_least <= self.accuracy || cell.halvings >= MAX_HALVINGS {
@@ -663,15 +678,15 @@ impl Search {
                     open.push(Open { known, made, cell });
                 }
             }
-            let Some(o) = open.pop().filter(|o| o.known.at_least <= best) else {
+            let Some(o) = open.pop().filter(|o| !self.past(o.known.at_least, best)) else {
                 break;
             };
             let halves = Self::halves(&o.cell).into_iter().flatten();
             next = halves.map(|c| (c, o.known)).collect();
         }
-        done.retain(|k| k.at_least <= best);
+        done.retain(|k| !self.past(k.at_least, best));
         let least = done.iter().map(|k| k.at_least).fold(best, f64::min);
-        done.retain(|k| k.width <= best + self.accuracy);
+        done.retain(|k| k.width <= best + self.accuracy + self.rounding);
         Ok((least, done))
     }
 }
@@ -682,9 +697,10 @@ impl Search {
 /// The answer is two proved bounds, all rounding included: planes [`LeastWidth::width`] apart do hold
 /// the points, and none nearer than [`LeastWidth::at_least`] do. A zone of a size not below
 /// `width` holds the points and a zone smaller than `at_least` does not; between the two the points
-/// are too near the limit to tell. `accuracy` is how far apart the two may be, in the points' unit
-/// (the rounding, [`LeastWidth::rounding`], comes on top on both sides). It is the least of all
-/// ways the planes may face, not of those near `normal`.
+/// are too near the limit to tell. For planes that turn about an axis, the first of these needs
+/// three times the rounding more (see [`LeastWidth::width`]). `accuracy` is how far apart the two
+/// may be, in the points' unit (the rounding comes on top, see [`LeastWidth::at_least`]). It is the
+/// least of all ways the planes may face, not of those near `normal`.
 ///
 /// The order of the points changes nothing, and points given twice only what the budget pays. A set that is turned or moved
 /// has the same width to within the two bounds.

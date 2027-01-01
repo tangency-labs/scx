@@ -69,6 +69,11 @@ impl Blend {
         if !dd.is_finite() {
             return Err(OffsetBlendError::NotFinite { value: dd });
         }
+        if !self.two_sided() {
+            return Err(OffsetBlendError::NoIdentity {
+                cause: NoIdentityCause::HeldOnEdge,
+            });
+        }
         match self.section {
             Section::Circle | Section::Chord => {}
             section => {
@@ -197,12 +202,17 @@ pub enum NoIdentityCause {
     Section(Section),
     /// The size: a circular round's chord width off a wedge.
     Size(Size),
+    /// The blend is held on an edge ([`Blend::with_hold_line`]): the offset round is held on none.
+    HeldOnEdge,
 }
 
 impl fmt::Display for NoIdentityCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Section(section) => write!(f, "a {section} section's offset is not that section"),
+            Self::HeldOnEdge => {
+                f.write_str("the offset of a round held on an edge is held on none")
+            }
             Self::Size(_) => f.write_str("the size's offset is not a size of that blend"),
         }
     }

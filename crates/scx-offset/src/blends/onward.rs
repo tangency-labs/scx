@@ -300,7 +300,7 @@ fn foot(
     if !left.takes(copied, budget, stop)? {
         return Ok(None);
     }
-    let on = scx_surface::extend(surface, to);
+    let on = scx_surface::extend_paid(surface, to, budget, stop);
     match on.and_then(|on| on.surface.invert(p, None, None, budget, stop)) {
         Ok(foot) => Ok(Some(foot.foot().at)),
         Err(SurfaceError::Exhausted(_)) => Err(OffsetError::Exhausted),

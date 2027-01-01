@@ -328,12 +328,12 @@ fn a_cylinder_with_three_blind_holes_drafts_through_the_hole_walls() {
 }
 
 /// Fork 1b016ca: a 20 x 20 x 5 block with a rib x `inset`..`inset + 3`, y 2..18, z 5..8, shelled
-/// 0.5 in open at the rib's outer side: 587.5 whether the rib stands 0.15 in (the floor under
-/// the opening, where the top's loops wind the other way) or 0.6 in (loops apart).
+/// 0.5 in open at the rib's outer side: 587.5 with the rib 0.6 in (loops apart). With it 0.15 in the block's
+/// wall stands up to its top under the opening, 0.35 x 15 x 0.5 more (row `PF13047`).
 #[test]
 fn a_ribbed_block_shelled_open_at_the_ribs_side_keeps_the_floor_under_the_opening() {
     let mut fails = Vec::new();
-    for inset in [0.15, 0.6] {
+    for (inset, want) in [(0.15, 590.125), (0.6, 587.5)] {
         let b = op(
             &block([0.0; 3], [20.0, 20.0, 5.0]),
             &block([inset, 2.0, 5.0], [3.0, 16.0, 3.0]),
@@ -347,7 +347,7 @@ fn a_ribbed_block_shelled_open_at_the_ribs_side_keeps_the_floor_under_the_openin
                 if class(&s.body) != Class::Solid {
                     fails.push(format!("{case}: not solid"));
                 }
-                if let Err(e) = near(&case, vol(&s.body), 587.5, 1e-9) {
+                if let Err(e) = near(&case, vol(&s.body), want, 1e-9) {
                     fails.push(e);
                 }
             }
@@ -973,7 +973,8 @@ fn a_hole_carried_out_across_a_frustums_corner_is_drilled_again() {
 /// tab's outer face. The wall's top is one loop round the tab's foot; inset, its outer side
 /// moves past the open face, so the top's loop crosses itself twice: the two ends of the top
 /// stay, and the strip between the open face and the moved outer side, turned inside out, is
-/// the cavity's floor (fork 1b016ca's `floor_is_cavity`, under the opening). The cavity, slab
+/// the cavity's floor (fork 1b016ca's `floor_is_cavity`, under the opening), at the top's own level
+/// (row `PF13047`): `(t - 0.15) t` of the section under the tab stays solid. The cavity, slab
 /// by slab in y: off the tab `(1.5 - 2t) x (5.4 - 2t)` over `(20 - 2t) - (6 - 2t) = 14`; under
 /// the tab, over `6 - 2t`, that and the section from the floor at `5.4 - t` up through the
 /// open face at x 0.15 to the tab's moved top, `(1.75 - t - 0.15) x 3.6`, less the corner
@@ -990,7 +991,9 @@ fn a_tab_set_in_from_its_walls_side_opens_with_the_floor_turned_over() {
     for t in [0.25, 0.5] {
         let low = (1.5 - 2.0 * t) * (5.4 - 2.0 * t);
         let section = low + (1.75 - t - 0.15) * 3.6 - 0.25 * (2.0 * t);
-        let cavity = low * 14.0 + section * (6.0 - 2.0 * t);
+        // the wall behind the outer side stands up to its top
+        let past = (t - 0.15) * t;
+        let cavity = low * 14.0 + (section - past) * (6.0 - 2.0 * t);
         let s = with_cx(|cx| shell(&b, &[open], mm(-t), Join::Extend, cx)).unwrap();
         assert_eq!(class(&s.body), Class::Solid, "wall {t}");
         near(&format!("wall {t}"), vol(&s.body), body - cavity, 1e-9).unwrap();
@@ -1007,9 +1010,9 @@ fn a_tab_set_in_from_its_walls_side_opens_with_the_floor_turned_over() {
 /// way, crossing nowhere) and each fin's side crosses itself once; the region turned over
 /// is the cavity's floor under the opening. The cavity: the block inset,
 /// `(3 - 2t)(28 - 2t)(5 - 2t)`, the fins' rises `2 (3 - 2t)(4 - 2t) 3`, and the slab behind
-/// the riser from the floor at `2.4 - t` to the block's moved top at `5 - t`, across the fins'
-/// moved sides, `(t - 0.25)(20 + 2t) 2.6`. The body is `385 + 12 + 192 - 110 = 479`; the pin
-/// gives 213.35, 177.32 and 138.018 with 26/68/44 at t 0.5, 0.4 and 0.3.
+/// the riser from the lip's own level at 2.4, up to which the wall behind the lip's side stands (row
+/// `PF13047`), to the block's moved top at `5 - t`, between the fins'
+/// sides, up to which the walls behind their fronts stand, `(t - 0.25) 20 (2.6 - t)`. The body is `385 + 12 + 192 - 110 = 479`.
 #[test]
 fn a_lip_thinner_than_the_wall_turns_its_edges_and_its_top_over() {
     let main = block([0.25, -4.0, 0.0], [2.75, 28.0, 5.0]);
@@ -1022,12 +1025,11 @@ fn a_lip_thinner_than_the_wall_turns_its_edges_and_its_top_over() {
         BooleanOp::Union,
     );
     let open = plane_face(&b, [0.25, 10.0, 4.0], [-1.0, 0.0, 0.0]);
-    for (t, pin) in [(0.5, 213.35), (0.4, 177.32), (0.3, 138.018)] {
+    for t in [0.5, 0.4, 0.3] {
         let cavity = (3.0 - 2.0 * t) * (28.0 - 2.0 * t) * (5.0 - 2.0 * t)
             + 2.0 * (3.0 - 2.0 * t) * (4.0 - 2.0 * t) * 3.0
-            + (t - 0.25) * (20.0 + 2.0 * t) * 2.6;
+            + (t - 0.25) * 20.0 * (2.6 - t);
         let want = 479.0 - cavity;
-        near(&format!("pin {t}"), pin, want, 1e-9).unwrap();
         let s = with_cx(|cx| shell(&b, &[open], mm(-t), Join::Extend, cx)).unwrap();
         let r = with_cx(|cx| scx_check::check(&s.body, cx, Scope::Full).unwrap());
         assert!(r.is_clean(), "lip {t}: {r:?}");
@@ -1038,7 +1040,7 @@ fn a_lip_thinner_than_the_wall_turns_its_edges_and_its_top_over() {
                 s.body.edges().count(),
                 s.body.vertices().count()
             ),
-            (26, 68, 44),
+            (22, 60, 40),
             "lip {t}"
         );
         near(&format!("lip {t}"), vol(&s.body), want, 1e-9).unwrap();

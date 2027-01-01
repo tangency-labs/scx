@@ -4,7 +4,12 @@
 //! of an overdetermined one ([`least_squares`], Householder QR; [`triangular_factor`] its
 //! triangle, for several over one matrix). The two solves follow solidcore's
 //! (`blend_setback.rs`, `affine_solutions` and `least_squares`). The square solves are
-//! [`crate::matrix`]'s.
+//! [`crate::matrix`]'s, and [`cholesky_factor`] is the factor of a symmetric positive definite
+//! matrix.
+
+use core::fmt;
+
+use scx_base::error::ErrorKind;
 
 use crate::limits::fits;
 use crate::matrix::Matrix;
@@ -116,6 +121,102 @@ pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineS
     (finite(&origin) && directions.iter().all(|z| finite(z)))
         .then_some(AffineSolutions { origin, directions })
 }
+
+/// Puts the lower triangle `L` of `A = L Lᵀ` in the place of the lower triangle of `a`, the
+/// symmetric `A` of `n` rows, row after row; what is above the diagonal is not read and stays.
+/// Each entry loses its products in the order of the columns. No pivoting, which a positive
+/// definite matrix does not need.
+///
+/// # Errors
+///
+/// [`CholeskyError::Shape`] where `a` is not `n` by `n`, and [`CholeskyError::NotDefinite`]
+/// where a pivot is not positive and finite, so `A` is not positive definite (or too near to
+/// it for the rounding). `a` has no meaning after an error.
+pub fn cholesky_factor(a: &mut [f64], n: usize) -> Result<(), CholeskyError> {
+    let shape = CholeskyError::Shape {
+        size: n,
+        entries: a.len(),
+    };
+    if n.checked_mul(n) != Some(a.len()) {
+        return Err(shape);
+    }
+    // none of the splits below fails in a slice of `n` by `n`, so the shape is the error there too
+    for i in 0..n {
+        let Some((done, rest)) = a.split_at_mut_checked(i * n) else {
+            return Err(shape);
+        };
+        for (j, row) in done.chunks_exact(n).enumerate() {
+            let (Some((left, [x, ..])), Some((above, [d, ..]))) =
+                (rest.split_at_mut_checked(j), row.split_at_checked(j))
+            else {
+                return Err(shape);
+            };
+            *x = left.iter().zip(above).fold(*x, |v, (l, m)| v - l * m) / d;
+        }
+        let Some((left, [x, ..])) = rest.split_at_mut_checked(i) else {
+            return Err(shape);
+        };
+        let pivot = left.iter().fold(*x, |v, l| v - l * l);
+        if !(pivot > 0.0 && pivot.is_finite()) {
+            return Err(CholeskyError::NotDefinite { row: i });
+        }
+        *x = pivot.sqrt();
+    }
+    Ok(())
+}
+
+/// Why a matrix has no Cholesky factor ([`cholesky_factor`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CholeskyError {
+    /// The slice does not hold `size` by `size` entries: a mistake in the call, whatever the
+    /// entries are.
+    Shape {
+        /// The rows asked.
+        size: usize,
+        /// The entries given.
+        entries: usize,
+    },
+    /// A pivot is not positive and finite: the matrix is not positive definite, or too near to
+    /// it for the rounding.
+    NotDefinite {
+        /// The row whose pivot failed.
+        row: usize,
+    },
+}
+
+impl CholeskyError {
+    /// The cause's kind (research 62 §10): a refused request.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Refused
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Shape { .. } => "cholesky_shape",
+            Self::NotDefinite { .. } => "cholesky_not_definite",
+        }
+    }
+}
+
+impl fmt::Display for CholeskyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Shape { size, entries } => {
+                write!(f, "{entries} entries are not a matrix of {size} by {size}")
+            }
+            Self::NotDefinite { row } => write!(
+                f,
+                "the matrix is not positive definite: row {row}'s pivot is not positive and finite"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for CholeskyError {}
 
 /// The `x` at which `|A x - b|` is least, by Householder QR: `None` for fewer rows than
 /// columns, for a `b` not as long as `A` has rows, where a value of `A`, `b` or `x` is not
@@ -613,6 +714,80 @@ mod tests {
             .chunks(a.num_columns())
             .map(|r| r.iter().zip(x).map(|(a, b)| a * b).sum())
             .collect()
+    }
+
+    /// `L Lᵀ` of a lower triangle of whole numbers gives the triangle back with no rounding, and
+    /// what was above the diagonal is still there.
+    #[test]
+    fn a_cholesky_factor_is_the_triangle_the_matrix_was_made_of() {
+        for n in 0..7usize {
+            let triangle = |i: usize, j: usize| match i.cmp(&j) {
+                core::cmp::Ordering::Less => 0.0,
+                core::cmp::Ordering::Equal => (i + 1) as f64,
+                core::cmp::Ordering::Greater => (i * 5 + j * 3) as f64 % 7.0 - 3.0,
+            };
+            let above = |i: usize, j: usize| (100 * i + j) as f64;
+            let mut a = vec![0.0; n * n];
+            for i in 0..n {
+                for j in 0..n {
+                    a[i * n + j] = if j > i {
+                        above(i, j)
+                    } else {
+                        (0..n).map(|k| triangle(i, k) * triangle(j, k)).sum()
+                    };
+                }
+            }
+            assert_eq!(cholesky_factor(&mut a, n), Ok(()), "{n}");
+            for i in 0..n {
+                for j in 0..n {
+                    let want = if j > i { above(i, j) } else { triangle(i, j) };
+                    assert_eq!(a[i * n + j], want, "{n}: {i} {j}");
+                }
+            }
+        }
+    }
+
+    /// A pivot that is zero, negative, NaN or infinite, in the first row or after it.
+    #[test]
+    fn a_matrix_with_no_cholesky_factor_is_refused() {
+        let refused = |row| Err(CholeskyError::NotDefinite { row });
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(cholesky_factor(&mut [bad], 1), refused(0), "{bad}");
+            let mut last = [1.0, 0.0, 0.0, bad];
+            assert_eq!(cholesky_factor(&mut last, 2), refused(1), "{bad}");
+        }
+        // singular, and indefinite with a positive diagonal
+        assert_eq!(cholesky_factor(&mut [1.0, 1.0, 1.0, 1.0], 2), refused(1));
+        assert_eq!(cholesky_factor(&mut [1.0, 2.0, 2.0, 1.0], 2), refused(1));
+        // an entry beside the diagonal that is no number, or whose square overflows
+        for bad in [f64::NAN, f64::INFINITY, 1.0e200] {
+            let mut beside = [1.0, bad, bad, 1.0];
+            assert_eq!(cholesky_factor(&mut beside, 2), refused(1), "{bad}");
+        }
+    }
+
+    /// A slice of another size is an error of its own, also where its entries have no factor,
+    /// and where `n * n` is past `usize` and would wrap to the slice's length.
+    #[test]
+    fn a_slice_that_is_not_n_by_n_has_the_wrong_shape() {
+        let half = 1 << (usize::BITS / 2);
+        for (entries, n) in [
+            (1, 0),
+            (0, 1),
+            (3, 2),
+            (5, 2),
+            (0, half),
+            (0, usize::MAX),
+            (1, usize::MAX),
+        ] {
+            for value in [1.0, -1.0, f64::NAN] {
+                let found = cholesky_factor(&mut vec![value; entries], n);
+                let want = CholeskyError::Shape { size: n, entries };
+                assert_eq!(found, Err(want), "{entries} {n} {value}");
+            }
+        }
+        // no rows and no entries agree
+        assert_eq!(cholesky_factor(&mut [], 0), Ok(()));
     }
 
     /// Two independent equations and their sum in four unknowns: a rank of 2, so two

@@ -149,6 +149,8 @@ struct Run {
     kept: Option<Kept>,
     /// How the start and the end of the edge end, along the section's normal.
     ends: [Ending; 2],
+    /// How far back from each end the piece past it starts: 0 where the blend ends on the plane there.
+    back: [f64; 2],
     /// Whether the section ends at each face's own plane and goes no further out: a wall stands on
     /// the face, which is cut under.
     flush: [bool; 2],
@@ -710,12 +712,32 @@ fn planned(
     };
     // the section's normal runs from the edge's start to its end
     let ends = [ending(w.vertices[0])?, ending(w.vertices[1])?];
+    let length = (w.end - w.start).length();
+    // a blend that ends on a face across, a curved one, may end short of the plane through the edge's end:
+    // what is taken past the end then starts in the pick's own stretch (row PF13367), which the blend takes
+    // anyway: all of it, or beside a joint with another pick, whose corner is the blend's to shape, all
+    // but the blend's own reach, and half at least
+    let corner = out.reach;
+    let own = |v: VertexId| of.iter().find(|(x, _)| x.vertex == v);
+    let start = |v: VertexId, other: VertexId| match own(v) {
+        Some((x, EndStyle::RunOn)) if matches!(x.default, EndsNow::OnFace { .. }) => {
+            if own(other).is_none() {
+                (0.5 * length).max(length - corner)
+            } else {
+                length
+            }
+        }
+        _ => 0.0,
+    };
+    let [first, last] = w.vertices;
+    let back = [start(first, last), start(last, first)];
     Ok(Run {
         out,
         ask: at,
-        length: (w.end - w.start).length(),
+        length,
         kept,
         ends,
+        back,
         flush: [false; 2],
     })
 }
@@ -855,12 +877,16 @@ impl Run {
         [-past(self.ends[0]), self.length + past(self.ends[1])]
     }
 
-    /// Where it runs on from, each with the way it goes.
+    /// Where what is taken past its ends starts, each with the way it goes: at the end, or as far back in the
+    /// pick's own stretch as [`Run::back`] says.
     fn past(&self) -> Vec<(Point3, Vec3)> {
         let along = self.out.x.cross(self.out.y);
         let ends = [
-            (self.out.origin, -along),
-            (self.out.origin + along * self.length, along),
+            (self.out.origin + along * self.back[0], -along),
+            (
+                self.out.origin + along * (self.length - self.back[1]),
+                along,
+            ),
         ];
         self.ends
             .iter()

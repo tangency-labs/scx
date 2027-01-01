@@ -34,6 +34,7 @@ default = ["pin"]
 pin = ["dep:scx-lab-pin"]
 
 [dependencies]
+scx-base = { path = "../scx-base" }
 scx-lab = { path = "../scx-lab" }
 scx-num = { path = "../scx-num" }
 scx-brep = { path = "../scx-brep" }

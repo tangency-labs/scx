@@ -67,6 +67,9 @@ impl Blend {
 }
 
 fn square(blend: &Blend) -> Option<ExtrusionRound> {
+    if !blend.two_sided() {
+        return None;
+    }
     let (Section::Circle, Size::Constant(r)) = (blend.section(), blend.size()) else {
         return None;
     };

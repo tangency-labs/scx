@@ -66,7 +66,6 @@ use scx_brep::{Brep, Draft, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -77,6 +76,7 @@ use scx_surface::{Closed, Plane, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
 use crate::flat::Halt;
+use crate::geom::{bounds, padded};
 use crate::{
     BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, JoinKind,
     Leave, Overflow, Plan, PlanError, Rib, Run,
@@ -90,9 +90,6 @@ mod tests;
 /// How far a prismatic support's direction may lean off the far edge's (row `PF1871`): the
 /// pin's `fillet_tangent_rollover::DIR_TOL`, ported as it is.
 const DIR_TOL: f64 = 1.0e-9;
-
-/// The share of each side an end face's box is widened by before its cut.
-const PAD: f64 = 0.25;
 
 /// Why the pin refuses an overflow it classifies before building it ([`InsertError::NoRoom`],
 /// the pin's `choose_cliff_overflow` and its `NoRoomReason`s, row `PF4427`): a refusal of the
@@ -108,6 +105,8 @@ pub enum NoRoomWhy {
     /// side edges share its convexity, where the pin's end corner hands the end to its global
     /// merge (`make_nx1_corner_topology`): the pin's `OverflowWithGlobalMerge`, "the fillet
     /// ends on more than one face (not supported together)".
+    /// The blend runs on past such faces and is cut at each (row `PF13001`, pin #39523); this is
+    /// the answer where that is not built.
     OverflowWithGlobalMerge {
         /// The end's vertex.
         vertex: VertexId,
@@ -445,6 +444,12 @@ pub enum RollWhy {
         /// The face.
         face: FaceId,
     },
+    /// The blend would run on past an end of its edge on several faces, and `face` is not proved to
+    /// stand clear of its section there: a wall that leans back over it farther on (row `PF13001`).
+    Leans {
+        /// The face.
+        face: FaceId,
+    },
     /// Another chain's edge bounds a face the roll changes: their order is not settled.
     Interacts {
         /// The other chain.
@@ -722,6 +727,12 @@ impl fmt::Display for RollWhy {
             }
             Self::NoCrossing => write!(f, "the ball does not cross the face across once"),
             Self::Blocked { .. } => write!(f, "the new boundary on the face is blocked"),
+            Self::Leans { .. } => {
+                write!(
+                    f,
+                    "a face at the end may lean back over the blend run on past it"
+                )
+            }
             Self::Interacts { chain } => write!(f, "chain {chain} changes the same faces"),
             Self::NotExact => write!(f, "the round is not its cylinder"),
             Self::CornerApart => {
@@ -3725,19 +3736,6 @@ fn crosses(q: &[Point3; 4], m: &[Vec3; 4], a: Point3, b: Point3, tol: f64) -> bo
     lo < hi
 }
 
-/// The box of `points`.
-fn bounds(points: &[Point2]) -> Option<Extent2d> {
-    let (mut lo, mut hi) = (
-        Point2::new(f64::INFINITY, f64::INFINITY),
-        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
-    );
-    for p in points {
-        lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
-        hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
-    }
-    Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y)
-}
-
 /// The ring the closed rim `rim` (one edge or several) bounds with the closed edge `far`, for a
 /// traced roll: a face of those edges, and of one seam between them if it is cut. Read from the
 /// topology alone, so the ring may be of any surface: a wall (row `PF1272`), a flat ring (row
@@ -3868,14 +3866,6 @@ fn ring(
     }))
 }
 
-/// `b` widened by [`PAD`] of each side (and a little where a side has no width).
-fn padded(b: &Extent2d) -> Option<Extent2d> {
-    let (x, y) = (b.x_interval(), b.y_interval());
-    let px = PAD * x.length() + 1e-6;
-    let py = PAD * y.length() + 1e-6;
-    Extent2d::from_bounds(x.min() - px, y.min() - py, x.max() + px, y.max() + py)
-}
-
 /// The way a circle runs about its frame's axis.
 fn turn(c: &scx_curve::Circle) -> Vec3 {
     let z: Vec3 = c.frame().z().into();
@@ -3946,6 +3936,7 @@ impl scx_brep::Located for RollWhy {
             | Self::NetRing { face }
             | Self::NotStrip { face }
             | Self::Blocked { face }
+            | Self::Leans { face }
             | Self::Level { face }
             | Self::Folds { face }
             | Self::Outgrown { face, .. }

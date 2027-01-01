@@ -541,6 +541,7 @@ pub(crate) fn merging(
                 let site = crate::insert::FitSite {
                     face: g.face,
                     at: Some(at),
+                    from: None,
                 };
                 return Err(InsertError::too_large_at(first, named, Some(site)));
             }
@@ -766,6 +767,7 @@ fn write_chains(
             let site = crate::insert::FitSite {
                 face: groove.face,
                 at: Some(corner),
+                from: None,
             };
             return Err(InsertError::too_large_at(first, named, Some(site)));
         }

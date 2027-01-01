@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::union_find;
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
@@ -90,6 +91,9 @@ impl Brep {
     /// Whether the closed shells' sides were checked by [`Draft::finish`]
     /// or carried from such bodies by [`Draft::finish_sides_carried`].
     /// False means the orientation is unknown, as after [`Draft::finish_unoriented`].
+    ///
+    /// True does not say that every closed shell has a side: one that counts as flat passes the
+    /// check either way round ([`Draft::finish`] says which).
     #[must_use]
     pub const fn sides_hold(&self) -> bool {
         self.oriented
@@ -394,17 +398,6 @@ impl Brep {
         // a shell left in pieces is one shell a piece: faces joined at a common vertex (as
         // the finish check joins them) stay in one
         let mut parent: Vec<usize> = (0..sides.len()).collect();
-        let root = |parent: &mut Vec<usize>, mut i: usize| {
-            while let Some(&p) = parent.get(i).filter(|&&p| p != i) {
-                if let Some(&g) = parent.get(p)
-                    && let Some(slot) = parent.get_mut(i)
-                {
-                    *slot = g;
-                }
-                i = p;
-            }
-            i
-        };
         let mut at: Vec<(VertexId, usize)> = Vec::new();
         for (i, &(f, _)) in sides.iter().enumerate() {
             if let Some(face) = self.face(f) {
@@ -421,16 +414,13 @@ impl Brep {
             if let [(v0, a), (v1, b)] = *w
                 && v0 == v1
             {
-                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
-                if let Some(slot) = parent.get_mut(ra.max(rb)) {
-                    *slot = ra.min(rb);
-                }
+                union_find::join(&mut parent, a, b);
             }
         }
         let mut draft = self.edit();
         // each piece after a shell's first gets a shell of its own in the same region
         let shell_and_piece: Vec<(ShellId, usize)> = (sides.iter().enumerate())
-            .map(|(i, &(_, s))| (s, root(&mut parent, i)))
+            .map(|(i, &(_, s))| (s, union_find::root(&mut parent, i)))
             .collect();
         let (moves, from) = moved_pieces(&shell_and_piece);
         let to: Vec<Option<ShellId>> = from
@@ -699,6 +689,14 @@ impl Brep {
         }
         self.cells.adjacency(t);
         Ok(())
+    }
+
+    /// Whether the tables that find an edge's use on a face of many uses have been begun, for tests of
+    /// what a read builds.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_use_tables(&self) -> bool {
+        self.cells.has_uses()
     }
 
     /// The face box tree [`faces_meeting`](Self::faces_meeting) walks, read-only: for a

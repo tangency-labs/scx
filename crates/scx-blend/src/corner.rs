@@ -70,6 +70,7 @@ mod swept;
 pub(crate) mod used_up_edge;
 
 use core::cmp::Ordering;
+use core::convert::Infallible;
 use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
@@ -728,6 +729,10 @@ pub struct BlendOptions {
     /// The style at single ends, over [`BlendOptions::ends`]. Each is a pick: one that can't be
     /// taken is refused before anything is built ([`crate::InsertError::EndStyle`]).
     pub end_at: Vec<crate::EndAt>,
+    /// The ends that keep the rule before D166 in a request that asks another style at some end, each a
+    /// picked edge and its vertex. The blend sets it itself; what a caller gives is not read.
+    #[doc(hidden)]
+    pub old_ends: Vec<(EdgeId, VertexId)>,
     /// How near the net of a blend's face is fitted to the blend. The blend sets it; not for
     /// callers.
     #[doc(hidden)]
@@ -833,13 +838,32 @@ pub(crate) fn extension_at(
     edge: EdgeId,
     v: VertexId,
 ) -> Option<SurfaceExtension> {
+    let Ok(own) = extension_at_by(all, listed, edge, v, || Ok::<_, Infallible>(()));
+    own
+}
+
+/// [`extension_at`] for a caller that pays: `pay` is asked before each listed choice is read.
+///
+/// # Errors
+///
+/// The one `pay` gives, which ends the search.
+pub(crate) fn extension_at_by<E>(
+    all: SurfaceExtension,
+    listed: &[EdgeExtension],
+    edge: EdgeId,
+    v: VertexId,
+    mut pay: impl FnMut() -> Result<(), E>,
+) -> Result<Option<SurfaceExtension>, E> {
     if listed.is_empty() {
-        return Some(all);
+        return Ok(Some(all));
     }
-    listed
-        .iter()
-        .find(|x| x.edge == edge && x.vertex.is_none_or(|w| w == v))
-        .map(|x| x.extension)
+    for x in listed {
+        pay()?;
+        if x.edge == edge && x.vertex.is_none_or(|w| w == v) {
+            return Ok(Some(x.extension));
+        }
+    }
+    Ok(None)
 }
 
 /// The entries of `edge`, its ends with the choice of each: one for both where they agree, none for an
@@ -932,7 +956,8 @@ pub enum MixedPatch {
 ///
 /// **Rounds only.** A chamfer does not read this: its end is the face carried on, as solidcore's, or
 /// the flat ledge of a level nose (row `PF6133`), under either value. So a chamfer and a round of one
-/// edge can end differently on the same nose.
+/// edge can end differently on the same nose. Past a turn close to that end the flat ledge goes on, is refused or
+/// is dropped as [`SurfaceExtension::Tangent`] says of a round's plane.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SurfaceExtension {
@@ -943,6 +968,13 @@ pub enum SurfaceExtension {
     /// warning on its edge says so
     /// ([`NotHonoured::EndFollowsFace`](scx_brep::op::NotHonoured::EndFollowsFace)), or that it
     /// could not be told ([`NotHonoured::EndNotVerified`](scx_brep::op::NotHonoured::EndNotVerified)).
+    ///
+    /// Where the picked edges turn close to that end a round's plane goes on past the turn, as long as it leads
+    /// away from the next edge; where that cannot be established, as along a curved next edge, the round is refused
+    /// as soon as the plane comes to the turn
+    /// ([`InsertError::EndPlaneStays`](crate::InsertError::EndPlaneStays)). Under
+    /// [`EndStyle::AsBefore`](crate::EndStyle::AsBefore) the plane ends at the turn, as it did, and a warning
+    /// says so ([`NotHonoured::EndPlaneDropped`](scx_brep::op::NotHonoured::EndPlaneDropped)).
     #[default]
     Tangent,
     /// The face's own surface carried on under the round (solidcore's end). Refused where the
@@ -5232,6 +5264,10 @@ pub(crate) struct Cap {
     /// Whether the plane is a given one that is no face's ([`CapOn::Tangent`]): the rails then
     /// cross it off the vertex's own station.
     pub(crate) tilted: bool,
+    /// The net end face that closes the end and whose tangent plane the cap is on, a face of its own
+    /// beside it, as `on` is a plane one's (rows `PF6955`, `PF13148`): the round ends there, whichever
+    /// faces its rails run on to past the vertex. `None` for every other cap.
+    pub(crate) beside: Option<FaceId>,
     /// The face the cap is built into ([`crate::FaceEnd::Capped`]'s `wall`, row
     /// `PF934`): set only by [`crate::free_cap::two_caps`], on each of two rounds that end
     /// apart whose cap has a flush wall (rows `PF993`, `PF1018`). `None` for every other cap.
@@ -6713,6 +6749,7 @@ pub(crate) fn cap_by(
             CapOn::Square | CapOn::Gap | CapOn::Held | CapOn::Tangent(_) => None,
         },
         tilted: matches!(on, CapOn::Tangent(_)),
+        beside: None,
         wall: None,
         sides,
         retried: {

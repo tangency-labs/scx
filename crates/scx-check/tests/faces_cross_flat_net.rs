@@ -10,7 +10,12 @@
 //! [`SUNK`] stands half the resolution under the edge it is on, which its gap allows: its line
 //! lies further from the edge than the allowance, whatever the use's record says of the gap.
 
-#![allow(missing_docs, clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    missing_docs,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::cast_precision_loss
+)]
 
 use std::sync::Arc;
 
@@ -110,6 +115,14 @@ pub(crate) fn knots(degree: usize, round: bool) -> KnotVector {
     };
     let (low, high) = (vec![0.0; degree + 1], vec![1.0; degree + 1]);
     KnotVector::new(degree, [low, inner.to_vec(), high].concat()).unwrap()
+}
+
+/// The knots of `count` Bezier pieces of one length, end to end.
+pub(crate) fn pieces(degree: usize, count: usize) -> KnotVector {
+    let at = |k: usize| k as f64 / count as f64;
+    let inner = (1..count).flat_map(|k| vec![at(k); degree]);
+    let all = (vec![0.0; degree + 1].into_iter()).chain(inner);
+    KnotVector::new(degree, all.chain(vec![1.0; degree + 1]).collect()).unwrap()
 }
 
 /// The line in a chart from `from` along `by`.
@@ -230,7 +243,7 @@ impl<'a> Sewing<'a> {
             let points = points.into_iter().map(|p| self.put(p)).collect();
             let net = Net::new(rows, cols, points).unwrap();
             let weights = weights.map(|w| Net::new(rows, cols, w).unwrap());
-            let (ku, kv) = (knots(du, rows > du + 1), knots(dv, false));
+            let (ku, kv) = (pieces(du, (rows - 1) / du), knots(dv, false));
             let surface = NurbsSurface::new(ku, kv, net, weights).unwrap();
             let surface = Surface::Nurbs(Arc::new(surface));
             let round = uses.iter().map(|u| (u.0, u.1)).collect();

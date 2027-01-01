@@ -25,6 +25,7 @@ mod faces_cross_graze;
 mod faces_cross_inscribed;
 mod faces_cross_net_cut;
 mod faces_cross_nurbs;
+mod faces_cross_parting;
 mod faces_cross_periods;
 mod faces_cross_rail;
 mod faces_cross_resting_corner;

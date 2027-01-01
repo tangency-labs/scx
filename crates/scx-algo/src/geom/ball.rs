@@ -9,6 +9,7 @@
 //! The smallest ball holding a set of points (Welzl's algorithm): a measure of a point set's
 //! size that does not move with the points, whatever rigid motion carries them.
 
+use scx_base::hash::Rng;
 use scx_num::rational::scale_by_pow2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 
@@ -332,17 +333,12 @@ fn smallest_holding(r: &[Point3]) -> Ball {
     })
 }
 
-/// A Fisher–Yates shuffle from a fixed seed (`SplitMix64`), so the same points give the same
-/// ball.
+/// A Fisher–Yates shuffle from a fixed seed, so the same points give the same ball to the bit.
+/// Another seed or generator takes them in another order, which changes the ball's last bits.
 fn shuffle(p: &mut [Point3]) {
-    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut rng = Rng::new(0x9E37_79B9_7F4A_7C15);
     for i in (1..p.len()).rev() {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        p.swap(i, (z % (i as u64 + 1)) as usize);
+        p.swap(i, (rng.next_u64() % (i as u64 + 1)) as usize);
     }
 }
 
@@ -406,6 +402,20 @@ mod tests {
                 ball.radius
             );
         }
+    }
+
+    /// The order the points are taken in is a part of the result: the last bits depend on it.
+    #[test]
+    fn the_points_are_always_shuffled_the_same_way() {
+        let mut p: Vec<Point3> = (0..12)
+            .map(|i| Point3::new(f64::from(i), 0.0, 0.0))
+            .collect();
+        shuffle(&mut p);
+        let order: Vec<f64> = p.iter().map(|p| p.x).collect();
+        assert_eq!(
+            order,
+            [3.0, 11.0, 6.0, 5.0, 8.0, 7.0, 10.0, 2.0, 9.0, 4.0, 1.0, 0.0]
+        );
     }
 
     /// The loops test a point again only while they look for the first three points of the

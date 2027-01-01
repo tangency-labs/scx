@@ -160,7 +160,7 @@ pub enum Thicken {
 
 impl Thicken {
     /// The solid's span along the natural normal, from the sheet: `[low, high]`, mm.
-    fn span(self) -> [f64; 2] {
+    pub(crate) fn span(self) -> [f64; 2] {
         match self {
             Self::Out(t) => [0.0, t.mm()],
             Self::In(t) => [-t.mm(), 0.0],
@@ -238,7 +238,8 @@ enum Moved {
 /// [`Join::Round`] is refused.
 ///
 /// The work in the report is one unit per record written (the sheet's own records, moved
-/// back for [`Thicken::Both`], are not counted). For a sheet with an edge of three or more faces it
+/// back for [`Thicken::Both`], are not counted), and what looking for bends of two walls of different
+/// heights was charged. For a sheet with an edge of three or more faces, or with such a bend, it
 /// is that of its parts and of their unions, with the units reading the sheet and taking it apart
 /// were charged; for a sheet that records its inside, all that its shell, offsets and differences
 /// took, and the reads between them.
@@ -276,6 +277,27 @@ pub fn thicken(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Thickened>, OffsetError> {
+    thicken_part(sheet_body, how, join, UnevenBends::Apart, cx)
+}
+
+/// What a thicken does with a bend one wall of which goes on past the other's end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnevenBends {
+    /// The sheet is taken apart at every such bend (`crate::uneven_bend`).
+    Apart,
+    /// It is refused, having no corner in the ordinary thicken: the sheet is a part of one taken apart
+    /// already, so the two do not call each other without end.
+    Refused,
+}
+
+/// [`thicken`] of a sheet or of a part of one, `uneven` handed on to the parts it is taken into.
+pub(crate) fn thicken_part(
+    sheet_body: &Brep,
+    how: Thicken,
+    join: Join,
+    uneven: UnevenBends,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Thickened>, OffsetError> {
     // The arguments are checked on the sheet as given, before it is read again.
     arguments(sheet_body, how, join, *cx.doc)?;
     // One budget for the whole operation: the reading, the thicken and its gate draw on it.
@@ -284,13 +306,20 @@ pub fn thicken(
     // noted their own.
     let mut budget = cx.budget();
     let mut nested = 0;
-    let mut made = metered_thicken(sheet_body, how, &mut budget, &mut nested, cx);
+    let mut made = metered_thicken(
+        sheet_body,
+        (how, join, uneven),
+        &mut budget,
+        &mut nested,
+        cx,
+    );
     // Three or more faces on an edge, found by the walk every sheet takes ([`one_way`]): the
     // sheet is thickened part by part and joined.
     if let Err(e) = &made
         && many_faced(sheet_body, e)
     {
-        made = crate::shared_edge::thickened(sheet_body, how, join, &mut budget, &mut nested, cx);
+        let as_said = (how, join, uneven);
+        made = crate::shared_edge::thickened(sheet_body, as_said, &mut budget, &mut nested, cx);
     }
     cx.scratch
         .note_charged(budget.used().saturating_sub(nested));
@@ -309,7 +338,7 @@ fn many_faced(body: &Brep, e: &OffsetError) -> bool {
 /// gains the work of the calls metered on it that noted their own.
 fn metered_thicken(
     sheet_body: &Brep,
-    how: Thicken,
+    (how, join, uneven): (Thicken, Join, UnevenBends),
     budget: &mut Budget,
     nested: &mut u64,
     cx: &mut Cx<'_>,
@@ -335,7 +364,7 @@ fn metered_thicken(
     if let Some(region) = sheet_body.enclosed_region(|n| read(budget, n, cx.stop))? {
         return closed::thicken_closed(sheet_body, region, how, (budget, nested), cx);
     }
-    let made = thickened(sheet_body, how, budget, nested, cx);
+    let made = thickened(sheet_body, (how, join, uneven), budget, nested, cx);
     // The pin tests a closed sheet's room before an inward thicken (`thicken_closed`'s
     // `bare_room`, `NoRoom`); here the room is read only on the refusal path, so no thicken
     // that builds pays for it. Argument refusals, a round join, a defect, and running out
@@ -478,7 +507,7 @@ fn enclosed(
 
 /// `how` with a [`Thicken::Toward`] read as [`Thicken::Out`] or [`Thicken::In`]: the side of
 /// the nearest of `faces` that the point is on, along that face's natural normal.
-fn side_of(
+pub(crate) fn side_of(
     body: &Brep,
     faces: &[FaceId],
     how: Thicken,
@@ -560,7 +589,7 @@ fn arguments(
 /// The thicken of a sheet whose arguments passed ([`arguments`]), drawing on `budget`.
 fn thickened(
     sheet_body: &Brep,
-    how: Thicken,
+    (how, join, uneven): (Thicken, Join, UnevenBends),
     budget: &mut Budget,
     nested: &mut u64,
     cx: &mut Cx<'_>,
@@ -595,6 +624,26 @@ fn thickened(
             .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?
             .0;
         &flattened
+    };
+    // Where one wall of a bend ends and the other goes on along the bend's line, the sheet is taken
+    // apart: decided here, from the sheet.
+    let before = budget.used();
+    if uneven == UnevenBends::Apart {
+        let mut ask = |n| crate::shared_edge::pay(n, budget, stop);
+        let bends = crate::uneven_bend::found(sheet_body, &mut ask)?;
+        if !bends.is_empty() {
+            let faces: Vec<FaceId> = sheet_body.faces().map(scx_brep::Face::id).collect();
+            one_way(sheet_body, &faces)?;
+            let as_said = (how, join, mark);
+            return crate::uneven_bend::thickened(sheet_body, bends, as_said, budget, nested, cx);
+        }
+    }
+    // What that took is in the report of a sheet thickened as it is. One taken apart has it with the rest it
+    // was charged for.
+    let looked = budget.used().saturating_sub(before);
+    let whole = |mut done: Done<Thickened>| {
+        done.report = done.report.plus_work(looked);
+        done
     };
     let mut read = Read::of(sheet_body, how, cx.settings.proofs, budget, stop)?;
     // The decision site PartingSamples: each near-G1 edge read by samples (under Sample) is
@@ -689,12 +738,12 @@ fn thickened(
     } else {
         match layer(kept, budget, nested)? {
             Moved::Layer(l) => *l,
-            Moved::Whole(done) => return Ok(*done),
+            Moved::Whole(done) => return Ok(whole(*done)),
         }
     };
     let mut new_layer = match layer(new, budget, nested)? {
         Moved::Layer(l) => *l,
-        Moved::Whole(done) => return Ok(*done),
+        Moved::Whole(done) => return Ok(whole(*done)),
     };
     // The kept layer is written over the sheet's own records, ids kept, so it needs a face for
     // each of the sheet's. Grown both ways with a face collapsing on the low side only (a
@@ -768,7 +817,7 @@ fn thickened(
             }
         }
     }
-    let work = built.work;
+    let work = built.work.saturating_add(looked);
     let (mut made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;
@@ -971,6 +1020,8 @@ struct Read {
     /// The edges whose image is on a spline face's net, each with its place (an iso line or
     /// its pcurve) on the face its kind names.
     places: BTreeMap<EdgeId, Place>,
+    /// Where the pcurves of the loose rims may run past their nets.
+    loose: BTreeMap<EdgeId, spline_rim::Reach>,
     chains: Vec<Chain>,
     /// The wall plane through a rim vertex where sharp edges end inside one wall.
     walls_at: BTreeMap<VertexId, Surface>,
@@ -1113,8 +1164,8 @@ enum LayerFit {
     Net,
     /// A revolution's meridian (`Owed::FitWithin`).
     Meridian,
-    /// The offset's net, fitted again at the coarsest aim after its fit at the body's ran
-    /// away (the pin's retry, `Owed::PinRetry`, #33805: [`crate::surface::refit_coarse`]):
+    /// The offset's net held to the coarsest aim, after its fit at the body's ran away or ended
+    /// at its cap (the pin's retry, `Owed::PinRetry`, #33805: [`crate::surface::refit_coarse`]):
     /// the face is its net, within `bound` of the exact offset, past the body's aim, so its
     /// accuracy is reported raised to it (the pin raises the face's tolerance).
     Refit {
@@ -1750,14 +1801,21 @@ impl Read {
                 tips.insert(v.id(), tip);
             }
         }
+        // the wall that stands on the sheet's own rims: none where both layers move off it
+        let wall = (low == 0.0 || high == 0.0).then_some(reach);
         let mut kinds = BTreeMap::new();
         let mut places = BTreeMap::new();
+        let mut loose = BTreeMap::new();
         let mut parting_uv: Vec<[FaceId; 2]> = Vec::new();
         for e in body.edges() {
             let id = e.id();
             let bad = || sheet(SheetWhy::Edge { edge: id });
             let fins: Vec<Fin> = e.fins().collect();
-            let image = spline_rim::image_of(e, body.resolution().zone()).map_err(|()| bad())?;
+            let image =
+                spline_rim::image_of(e, body.resolution().zone(), wall).map_err(|()| bad())?;
+            if let Some(reach) = spline_rim::reach_of(e, body.resolution().zone(), budget, stop)? {
+                loose.insert(id, reach);
+            }
             let on_pole = |f: FaceId| e.ends().map(|v| poles.contains(&(v, f)));
             let kind = match (e.shape(), fins.as_slice()) {
                 (EdgeShape::Collapsed, [_, ..]) => Kind::Collapsed,
@@ -1920,6 +1978,7 @@ impl Read {
             tips,
             kinds,
             places,
+            loose,
             chains: Vec::new(),
             walls_at: BTreeMap::new(),
             skewed: BTreeMap::new(),
@@ -2486,8 +2545,20 @@ impl Read {
                 };
             }
             let at = ts.iter().copied().zip(ups);
+            // The plane has to hold the rim's images too, which are made from its pcurve: a rim that lies
+            // off its face in the plane of the normals may have a pcurve that leaves that plane, and
+            // is ruled then. Read at the four samples; [`Read::layer`] holds the images to the plane.
+            let aim = body.resolution().approx().mm();
+            let holds = |p: &Plane| {
+                let (o, z) = (p.frame().origin(), p.frame().z().as_vec());
+                let off = |t: f64| (surface.point(place.uv(t)) - o).dot(z).abs();
+                ts.iter().all(|&t| off(t) <= aim)
+            };
             match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
-                Some(p) => return Ok(Wall::On(Surface::Plane(p))),
+                Some(p) if holds(&p) || !spline_rim::rules(curve, *interval) => {
+                    return Ok(Wall::On(Surface::Plane(p)));
+                }
+                Some(_) => return Ok(Wall::Ruled),
                 // A circle on a revolution (a parallel) has its image on each layer in closed
                 // form, a circle about the axis (`certified_image`, as in `crate::sheets`), so
                 // its normals sweep a cylinder or cone, read below as on a surface of
@@ -2886,6 +2957,13 @@ impl Read {
             if collapse.closed.contains(&id) || collapse.same.contains_key(&id) {
                 continue;
             }
+            // the layer's edge keeps the pcurve of a loose rim and no record of its gap
+            if let Some(reach) = self.loose.get(&id)
+                && let Some(surface) = faces.get(&reach.face)
+                && !reach.held_on(surface, zone, budget, stop)?
+            {
+                return Err(sheet(SheetWhy::Edge { edge: id }));
+            }
             if let Some(&[f, g]) = collapse.mated.get(&id) {
                 let (Some(sf), Some(sg), Some(EdgeShape::Curve { curve, interval })) =
                     (faces.get(&f), faces.get(&g), Some(e.shape()))
@@ -3025,8 +3103,12 @@ impl Read {
                         None => self.up(a, f)?,
                     };
                     let moved = start + if n.dot(up) < 0.0 { -n } else { n } * h;
+                    // A wall ruled between the rim and its image runs along both on the rim's own
+                    // interval, so an image on another is refused.
                     let (c, iv) = certified_image(surface, curve, *interval, moved)
-                        .map_err(|_| sheet(SheetWhy::Edge { edge: id }))?;
+                        .ok()
+                        .filter(|&(_, iv)| iv == *interval)
+                        .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?;
                     if end_at(&points, a, id).is_none() || end_at(&points, b, id).is_none() {
                         refit.push(id);
                     }
@@ -5049,7 +5131,7 @@ fn onto_planes(
 }
 
 /// The straight edge from `p` to `q`.
-fn straight(
+pub(crate) fn straight(
     draft: &mut Draft,
     [p, q]: [Point3; 2],
     ends: [VertexId; 2],

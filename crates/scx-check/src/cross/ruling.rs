@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! A planar shared trim can separate a cylindrical round from a
-//! spline corner, even at a pole where the spline collapses.
+//! spline corner, even at a pole where the spline collapses. On a
+//! ring a ruled step can also be decided along a nonplanar trim.
 
 use scx_brep::{EdgeId, EdgeShape, Face, Use, UseGeom};
 use scx_curve::{Curve, Curve2};
@@ -468,7 +469,8 @@ fn heights(
     Some(range)
 }
 
-/// A cylinder or an exact blend net and a spline patch meeting
+/// A ring and a ruled step along one shared trim (see `linear`), or
+/// a cylinder or an exact blend net and a spline patch meeting
 /// along a planar trim. Follow a ruling or a monotone parameter
 /// line from a common point towards the spline side. In that
 /// direction signed height increases strictly. The finite face
@@ -485,6 +487,9 @@ pub(super) fn near_trim(
 ) -> Option<()> {
     let &[id] = shared else { return None };
     let (wall, patch, net) = match (a.surface(), b.surface()) {
+        (Surface::Torus(_), Surface::Nurbs(_)) | (Surface::Nurbs(_), Surface::Torus(_)) => {
+            return linear::prove(a, b, shared, allowed, budget, stop);
+        }
         (Surface::Cylinder(_) | Surface::Procedural(_), Surface::Nurbs(n)) => (a, b, n),
         (Surface::Nurbs(n), Surface::Cylinder(_) | Surface::Procedural(_)) => (b, a, n),
         _ => return None,
@@ -704,7 +709,10 @@ pub(super) fn near_trim(
 /// Squared length of the rational trigonometric pair, enclosing
 /// all four rounded rotations of the cylinder's unit quarter.
 fn arc_scale(c: &scx_surface::Cylinder) -> Option<Ivl> {
-    let arcs = c.arcs();
+    arc_scale_for_arcs(c.arcs())
+}
+
+fn arc_scale_for_arcs(arcs: scx_curve::arcs::Arcs) -> Option<Ivl> {
     let mut r = None;
     for k in 0..4 {
         let t = (f64::from(k) + 0.5) * arcs.span();

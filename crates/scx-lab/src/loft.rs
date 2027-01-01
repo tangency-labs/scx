@@ -13,7 +13,8 @@
 //! [`scx_make::loft::Swell::Limited`], for a section with a very narrow corner) or swell as far
 //! as those angles carry them (`false`, the default); `hold` where the angles are held, all along
 //! each end (`"all"`, the default) or at the control points only, as before PF8131 (`"points"`,
-//! [`scx_make::loft::LeaveRule::ControlPoints`]). The pin has neither option: it holds the angles at the
+//! [`scx_make::loft::LeaveRule::ControlPoints`], and with it the sections as they are drawn, without
+//! [`scx_make::loft::LoftRules::whole_curves`]). The pin has neither option: it holds the angles at the
 //! control points and swells as far as they carry it. `through: [[frame, profile], ...]` are sections
 //! between the two, in order, and `rules` which rules scx makes the loft by: a new loft's (`"new"`, the
 //! default, [`scx_make::loft::LoftRules::for_new_loft`]) or those of one saved before
@@ -187,7 +188,10 @@ pub fn build(l: &Loft, node: usize, cx: &mut Cx<'_>) -> Result<Brep, NotMade> {
         how = how.with_limited_swell();
     }
     if l.at_points {
-        how = how.with_leave_rule(LeaveRule::ControlPoints);
+        let drawn = how.rules.with_whole_curves(false);
+        how = how
+            .with_leave_rule(LeaveRule::ControlPoints)
+            .with_rules(drawn);
     }
     scx_make::loft::loft(&sections, &how, cx)
         .map(|m| m.body)

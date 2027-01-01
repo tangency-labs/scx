@@ -253,7 +253,7 @@ point rims_nurbs
   undecided scx
 
 point loft
-  note The split loft (8 walls), 10 faces 24 edges. V: the wall that holds the asked angles at every point of both ends, integrated apart from both kernels from the free loft's points. The pin turns its control points only; the lab's pin route also matches the halves of a side as two curves (PF7098), SolidCraft's gives 5105.367868.
+  note The split loft (8 walls), 10 faces 24 edges. V: the loft of the whole sides (as at loft_unsplit), for a side drawn in two is one curve (issue 1497); a loft saved before then is 5158.620948. The pin turns its control points only; the lab's pin route also matches the halves of a side as two curves (PF7098), SolidCraft's gives 5105.367868.
   row PF7098
   mode sample
   param a0 15.0
@@ -271,10 +271,10 @@ point loft
   param start 0.0
   param top 0.0
   pin {"area":1785.2035529600955,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":5197.2622539630775}
-  expect truth 5158.620948095 tol 0.001 bug loft-leave-creases-circles
+  expect truth 5177.184734411 tol 0.001 bug loft-leave-creases-circles
 
 point loft_nurbs
-  note NURBS twin of loft: The split loft (8 walls), 10 faces 24 edges. V: the wall that holds the asked angles at every point of both ends, integrated apart from both kernels from the free loft's points. The pin turns its control points only; the lab's pin route also matches the halves of a side as two curves (PF7098), SolidCraft's gives 5105.367868.
+  note NURBS twin of loft: The split loft (8 walls), 10 faces 24 edges. V: the loft of the whole sides (as at loft_unsplit), for a side drawn in two is one curve (issue 1497); a loft saved before then is 5158.620948. The pin turns its control points only; the lab's pin route also matches the halves of a side as two curves (PF7098), SolidCraft's gives 5105.367868.
   row PF7098
   mode sample
   param a0 15.0
@@ -292,10 +292,10 @@ point loft_nurbs
   param start 0.0
   param top 0.0
   pin {"area":1785.2035529600955,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":5197.2622539630775}
-  expect truth 5158.620948095 tol 0.001 bug loft-leave-creases-circles
+  expect truth 5177.184734411 tol 0.001 bug loft-leave-creases-circles
 
 point design
-  note Failure, of the count alone: Brett's design (split, seams r2), new: scx 5037.051169, 1.1e-5 under V, 36 edges against 32 (PF6130). V: the loft that holds the angles less 4 x 30.392442119, what the ball takes at a seam (an integral from the wall's net alone, PF6184). Saved (hold points): 4974.191. The pin matches a side's halves as two curves, off the angles.
+  note Failure, of the count alone: Brett's design (split, seams r2), new: scx 5056.041673, 1e-5 under V, 36 edges against 32 (PF6130). V: the loft of the whole sides (issue 1497) less 4 x 30.285762960, as at seams_unsplit; 5037.051180 before. Saved (hold points): 4974.191. The pin matches a side's halves as two curves, off the angles.
   row PF7098
   mode sample
   param a0 15.0
@@ -313,12 +313,12 @@ point design
   param start 0.0
   param top 0.0
   pin {"area":1646.3775823413644,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5080.53653004709}
-  pin_wrong loft-leave-creases-circles truth 5037.051179619
+  pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
-  scx {"area":1636.9052207182044,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":5037.051168570169}
+  scx {"area":1635.7733252872029,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":5056.041673678299}
 
 point design_nurbs
-  note NURBS twin of design: Failure, of the count alone: Brett's design (split, seams r2), new: scx 5037.051169, 1.1e-5 under V, 36 edges against 32 (PF6130). V: the loft that holds the angles less 4 x 30.392442119, what the ball takes at a seam (an integral from the wall's net alone, PF6184). Saved (hold points): 4974.191. The pin matches a side's halves as two curves, off the angles.
+  note NURBS twin of design: Failure, of the count alone: Brett's design (split, seams r2), new: scx 5056.041673, 1e-5 under V, 36 edges against 32 (PF6130). V: the loft of the whole sides (issue 1497) less 4 x 30.285762960, as at seams_unsplit; 5037.051180 before. Saved (hold points): 4974.191. The pin matches a side's halves as two curves, off the angles.
   row PF7098
   mode sample
   param a0 15.0
@@ -336,9 +336,9 @@ point design_nurbs
   param start 0.0
   param top 0.0
   pin {"area":1646.3774701174605,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":5080.5365300472395}
-  pin_wrong loft-leave-creases-circles truth 5037.051179619
+  pin_wrong loft-leave-creases-circles truth 5056.041682571
   expect known
-  scx {"area":1636.9052207182044,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":5037.051168570169}
+  scx {"area":1635.7733252872029,"edges":36,"faces":14,"outcome":"differs","rank":2,"vertices":20,"volume":5056.041673678299}
 
 point seams_unsplit
   note Failure, of the count alone: the simplest gate, unsplit, seams r2, loop from -y; scx 5056.041673, 1e-5 under V, its check clean, 24 edges against 20 (PF6130). V: the loft that holds the angles less 4 x 30.285762960, what the ball takes at a seam (an integral from the wall's net alone, PF6184). The pin's own loft is up to 7.9 deg off the angles.
@@ -665,7 +665,7 @@ point seams_base_nurbs
   equivalence required the round exists on either input: the NURBS images are the same faces, so a refusal of them is no answer
 
 point design_base
-  note The design (split, seams r2) with the base outline r1. V: the design (as at design) less 11.097942, what the ball takes at the base: a flux integral over the walls and seam rounds of scx's own seamed body, reading no base round. scx is 1.1e-5 under V in Sample, 26 faces, 60 edges against 56 (PF6130); Prove refuses (trace_rail, PF8711). The pin: BlendFailed.
+  note The design (split, seams r2) with the base outline r1. V: that of the whole sides (as at seams_base), for a side drawn in two is one curve (issue 1497). scx is 1.1e-5 under V in Sample, 26 faces, 60 edges against 56 (PF6130); Prove refuses (trace_rail, PF8711). The pin: BlendFailed.
   row PF6129
   mode sample
   param a0 15.0
@@ -683,7 +683,7 @@ point design_base
   param start 0.0
   param top 0.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":2,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect truth 5025.953237474 tol 0.001 bug loft-leave-creases-circles
+  expect truth 5044.942292048 tol 0.001 bug loft-leave-creases-circles
 
 point design_base_nurbs
   note NURBS twin of design_base: Failure: scx refuses the twin (trace_rail) where it builds the analytic input's round in Sample. The pin refuses too from 0b976da3bc (BlendFailed); before, it rounded its own loft, off the angles.

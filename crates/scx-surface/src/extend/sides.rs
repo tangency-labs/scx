@@ -70,7 +70,10 @@ use scx_curve::Curve;
 use scx_num::vector2d::Point2;
 
 use super::mirror::{Turn, natural_turn};
-use super::{ByDistance, ContinueAs, extend_by_distance_at, extend_offset_by_distance};
+use super::{
+    ByDistance, ContinueAs, extend_by_distance_at, extend_by_distance_at_paid,
+    extend_offset_by_distance,
+};
 use crate::Size;
 use crate::procedural::{Definition, Revolution, TURN};
 use crate::{Result, Surface, SurfaceError};
@@ -382,7 +385,12 @@ fn in_turn(
             };
             extend_offset_by_distance(&current, dom, side, ask, by, budget, stop)
         } else {
-            extend_by_distance_at(&current, dom, at, side, ask, by)
+            match refit.as_mut() {
+                Some((budget, stop)) => {
+                    extend_by_distance_at_paid(&current, dom, at, side, ask, by, budget, stop)
+                }
+                None => extend_by_distance_at(&current, dom, at, side, ask, by),
+            }
         };
         match grown {
             Ok(ByDistance {

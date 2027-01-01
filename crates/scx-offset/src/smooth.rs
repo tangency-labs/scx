@@ -15,10 +15,13 @@
 //! normal, read from one of its faces. A line whose `w` is one vector is that line moved by
 //! it; a circle whose `w` is `a z + b ρ(t)` (`z` its axis, `ρ(t)` the way out from its
 //! centre) with `a` and `b` constant is the circle of radius `R + b` about the centre moved by
-//! `a z`. Both keep the edge's parameter. Any other edge, or one whose offset does not lie on
-//! both its faces' new surfaces at [`SAMPLES`] points to the zone, is not carried, and the
-//! body falls through to the face-by-face join unchanged. That two far parts of the offset do
-//! not meet is the executive's gate.
+//! `a z`. Both keep the edge's parameter. Any other edge (issue #1252: a ring cut by a plane beside
+//! its axis) keeps its pcurves: its image is fitted to the new surface at the pcurve within the
+//! approximation tolerance, proved within the resolution on both faces and recorded so
+//! (`crate::spline_rim::kept_image`). An edge with no such image, or whose offset does not lie on
+//! both its faces' new surfaces at [`SAMPLES`] points to the zone, is not carried, and the body
+//! falls through to the face-by-face join unchanged. That two far parts of the offset do not meet
+//! is the executive's gate.
 //!
 //! **Tangent edges on nets** (row `PF81`). The same carry, edge by edge, serves the
 //! face-by-face join where a net meets a face at a tangent edge (a shelled spline prism's
@@ -67,6 +70,7 @@ use scx_surface::{Aim, Surface, UvMap, curve_surface_gap, pcurve_edge_gap};
 
 use crate::error::OffsetError;
 use crate::faces::offsets_by;
+use crate::spline_rim::{CarriedEdge, Kept, kept_image};
 use crate::surface::offset_over;
 
 /// Points read along each edge to check it on its faces' new surfaces.
@@ -149,7 +153,7 @@ pub(crate) struct Carried {
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`].
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
 pub(crate) fn carry(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -179,6 +183,10 @@ pub(crate) fn carry(
         )
     }) else {
         stop.check().map_err(|_| OffsetError::Stopped)?;
+        cx.scratch.note_unreported(budget.used());
+        if budget.used() > budget.limit() {
+            return Err(OffsetError::Exhausted);
+        }
         return Ok(None);
     };
     // Each face's new surface, its uv map and its distance along its natural normal.
@@ -186,7 +194,7 @@ pub(crate) fn carry(
         .into_iter()
         .map(|(f, _, along, o)| (f, (o.surface, o.map, along.mm())))
         .collect();
-    let mut edges: BTreeMap<EdgeId, EdgeShape> = BTreeMap::new();
+    let mut edges: BTreeMap<EdgeId, CarriedEdge> = BTreeMap::new();
     let mut ends: BTreeMap<VertexId, Point3> = BTreeMap::new();
     for edge in body.edges() {
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -208,18 +216,32 @@ pub(crate) fn carry(
             Some(old.normal(pc.point(t), [Approach::Above; 2])?.as_vec() * *along)
         };
         let ts = samples(*interval);
-        let Some(moved) = moved_curve(curve, &ts, &w, tol) else {
-            return Ok(None);
-        };
+        let mut on: Vec<Kept<'_>> = Vec::with_capacity(uses.len());
         for u in &uses {
             let (UseGeom::Pcurve { curve: pc, .. }, Some((s, map, _))) =
                 (u.geom(), new.get(&u.face().id()))
             else {
                 return Ok(None);
             };
+            let Some(pc) = map.carried(pc) else {
+                return Ok(None);
+            };
+            on.push((s, pc));
+        }
+        let (moved, held) = if let Some(moved) = moved_curve(curve, &ts, &w, tol) {
+            (moved, edge.geometry().accuracy.clone())
+        } else {
+            let made = kept_image(&on, *interval, (aim, tol), (&mut budget, stop));
+            let Ok(Some(made)) = made else {
+                cx.scratch.note_unreported(budget.used());
+                return made.map(|_| None);
+            };
+            (made.curve, made.bound)
+        };
+        for (s, pc) in &on {
             if ts
                 .iter()
-                .any(|&t| (s.point(map.apply(pc.point(t))) - moved.point(t)).length() > tol)
+                .any(|&t| (s.point(pc.point(t)) - moved.point(t)).length() > tol)
             {
                 return Ok(None);
             }
@@ -233,13 +255,11 @@ pub(crate) fn carry(
         {
             return Ok(None);
         }
-        edges.insert(
-            edge.id(),
-            EdgeShape::Curve {
-                curve: moved,
-                interval: *interval,
-            },
-        );
+        let shape = EdgeShape::Curve {
+            curve: moved,
+            interval: *interval,
+        };
+        edges.insert(edge.id(), CarriedEdge { shape, held });
     }
     let mut edit = body.edit();
     for (f, (s, map, _)) in new {
@@ -262,11 +282,11 @@ pub(crate) fn carry(
             }
         }
     }
-    for (e, shape) in edges {
+    for (e, carried) in edges {
         let Some(rec) = edit.edge_mut(e) else {
             return Ok(None);
         };
-        rec.shape = shape;
+        carried.put(rec);
     }
     for (v, p) in ends {
         let Some(rec) = edit.vertex_mut(v) else {

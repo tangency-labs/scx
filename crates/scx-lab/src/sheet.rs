@@ -225,7 +225,8 @@ pub fn split(
     }
 }
 
-/// The side of the solid `body` that `at` is inside, cut by `tool`.
+/// The side of the solid `body` that `at` is inside, cut by `tool`; the part alone where `tool` does
+/// not reach the part `at` is inside.
 fn side_at(
     body: &Brep,
     tool: &Brep,
@@ -252,6 +253,7 @@ fn side_at(
     };
     let side = [sides.front, sides.back]
         .into_iter()
+        .chain(sides.clear.into_iter().map(|part| vec![part]))
         .find(|s| s.contains(&r))
         .ok_or_else(undecided)?;
     let (part, changes) = sides

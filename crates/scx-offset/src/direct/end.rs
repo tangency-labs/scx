@@ -413,6 +413,7 @@ fn section(
         },
         |s| Some(&s.done.report),
     )?;
+    cut.all_on_a_side().map_err(OffsetError::Boolean)?;
     let (keep, front) = if behind {
         (&cut.back, &cut.front)
     } else {

@@ -30,6 +30,7 @@
 //! two sides are wide and lie beside each other, a pinch, or one that turns back by less than the
 //! zone where only a part of it is asked. Neither found nor excluded is [`Overlap::Open`].
 
+use scx_base::union_find::{join, root};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
@@ -301,30 +302,18 @@ fn parts(pieces: &[&Piece], budget: &mut Budget) -> Result<Vec<usize>> {
         line.sort_unstable();
     }
     let mut part: Vec<usize> = (0..pieces.len()).collect();
-    let root = |part: &[usize], mut i: usize| {
-        while let Some(&up) = part.get(i).filter(|&&up| up != i) {
-            i = up;
-        }
-        i
-    };
     for (i, p) in pieces.iter().enumerate() {
         for (axis, line) in [ParamAxis::U, ParamAxis::V].into_iter().zip(&lows) {
             let (_, high) = p.cell.part(axis).ends();
             let (a, b) = p.cell.part(other(axis)).ends();
             for &(_, _, k) in met(line, high, a, b) {
                 charge(budget, 1)?;
-                let (x, y) = (root(&part, i), root(&part, k));
-                let (x, y) = (x.min(y), x.max(y));
-                // a part is numbered by its first piece; `i` and `k` are shorter next time
-                for j in [y, i, k] {
-                    if let Some(up) = part.get_mut(j) {
-                        *up = x;
-                    }
-                }
+                // a part is numbered by its first piece
+                join(&mut part, i, k);
             }
         }
     }
-    Ok((0..pieces.len()).map(|i| root(&part, i)).collect())
+    Ok((0..pieces.len()).map(|i| root(&mut part, i)).collect())
 }
 
 impl<'a> Sheet<'a> {

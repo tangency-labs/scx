@@ -14,11 +14,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
+use scx_bodyq::{BodyqError, PointClass, classify_point_under};
+use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceSide, Origin, Origins, PartError,
-    RegionId, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceSide, Origin, Origins, PartError,
+    RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::CurveError;
 use scx_num::budget::{Budget, Exhausted};
@@ -26,6 +27,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 
 use crate::balance::on_balance;
+use crate::crease::CreaseError;
 use crate::insert::{Blended, InsertError};
 
 /// What [`apart`] answers.
@@ -382,6 +384,174 @@ pub(crate) struct Parts {
     pub(crate) rest: Brep,
 }
 
+/// The lone vertices in the space about a body's solids and in their hollows, set aside while a tool
+/// cuts.
+pub(crate) struct Points {
+    /// The body without them.
+    pub(crate) part: Brep,
+    /// Those, each with whether it is in a hollow.
+    points: Vec<(VertexId, VertexRecord, bool)>,
+}
+
+/// `body` without the lone vertices in the space about it and in its hollows, and those; `None` where
+/// there is none. A tool that cuts goes on past the material into that space, and a vertex there
+/// bounds none of it.
+///
+/// perf: a unit for each shell of the body and for each [`SLOTS`] ids of one, removed ones too, one for
+/// each vertex taken out, and the copy ([`copied`]).
+///
+/// # Errors
+///
+/// [`InsertError::Finish`], where the body without them does not finish; a spent budget or a stop.
+pub(crate) fn points(
+    body: &Brep,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Points>, InsertError> {
+    let mut shells = Vec::new();
+    for slot in 0..body.shell_slots() {
+        if slot % SLOTS == 0 {
+            cx.stop.check()?;
+            budget.charge(1)?;
+        }
+        let Some(s) = body.shell(ShellId::from_raw(slot as u32)) else {
+            continue;
+        };
+        cx.stop.check()?;
+        budget.charge(1)?;
+        if !s.region().is_solid() && s.lone_vertices().len() != 0 {
+            shells.push(s);
+        }
+    }
+    if shells.is_empty() {
+        return Ok(None);
+    }
+    let mut points = Vec::new();
+    for s in &shells {
+        let hollow = !s.region().is_outside();
+        for v in s.lone_vertices() {
+            cx.stop.check()?;
+            budget.charge(1)?;
+            points.push((v.id(), v.record().clone(), hollow));
+        }
+    }
+    copied(body, budget, cx)?;
+    let mut draft = body.edit();
+    for s in shells {
+        if s.faces().next().is_none() && s.wires().len() == 0 {
+            draft.remove_shell(s.id());
+        } else if let Some(rec) = draft.shell_mut(s.id()) {
+            rec.lone_vertices.clear();
+        }
+    }
+    for (v, _, _) in &points {
+        draft.remove_vertex(*v);
+    }
+    let (part, _) = draft
+        .finish(cx.doc)
+        .map_err(crate::pole_fault::unfinished(cx.doc.resolution()))?;
+    Ok(Some(Points { part, points }))
+}
+
+impl Points {
+    /// `done`, cut from the part by `changes`, with the vertices again, each told in `changes` as the
+    /// one it was. Space only grows in a cut, so they are in it still; one in a hollow is looked up,
+    /// as a hollow may have another id now, for the blend of `chain`. `None` where that finds no space
+    /// at one.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Full`] and [`InsertError::Finish`], where the two are not made one body; a spent
+    /// budget, a stop or a defect of the look.
+    pub(crate) fn put_back(
+        self,
+        done: &Brep,
+        changes: &mut Changes,
+        chain: usize,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<Brep>, InsertError> {
+        copied(done, budget, cx)?;
+        let mut draft = done.edit();
+        let mut now = BTreeMap::new();
+        for (was, rec, hollow) in self.points {
+            cx.stop.check()?;
+            budget.charge(1)?;
+            let region = if hollow {
+                let Some(r) = space_at(done, rec.point, chain, budget, cx)? else {
+                    return Ok(None);
+                };
+                r
+            } else {
+                RegionId::OUTSIDE
+            };
+            let v = draft.add_vertex(rec).map_err(|_| InsertError::Full)?;
+            let mut shell = ShellRecord::new(region);
+            shell.lone_vertices.push(v);
+            draft.add_shell(shell).map_err(|_| InsertError::Full)?;
+            now.insert(was, v);
+        }
+        let (body, _) = draft
+            .finish(cx.doc)
+            .map_err(crate::pole_fault::unfinished(cx.doc.resolution()))?;
+        let ids = now.keys().copied();
+        moved(
+            &mut changes.vertices,
+            ids,
+            |v| now.get(&v).copied(),
+            Origin::Vertex,
+        );
+        Ok(Some(body))
+    }
+}
+
+/// The slots of a table one unit pays for: one whose entity was removed is only passed over.
+const SLOTS: usize = 64;
+
+/// Pays for a copy of `body`'s tables and the check of what is made of them: a unit for each entity, and
+/// for each [`SLOTS`] ids, removed ones too.
+fn copied(body: &Brep, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
+    let tables = [
+        (body.regions().len(), body.region_slots()),
+        (body.shells().len(), body.shell_slots()),
+        (body.faces().len(), body.face_slots()),
+        (body.edges().len(), body.edge_slots()),
+        (body.vertices().len(), body.vertex_slots()),
+    ];
+    for (live, slots) in tables {
+        cx.stop.check()?;
+        budget.charge((live + slots.div_ceil(SLOTS)) as u64)?;
+    }
+    Ok(())
+}
+
+/// The region with no material that `p` lies in, or that a face it lies on bounds; `None` in material
+/// on an edge or a corner, and where
+/// that is not told.
+fn space_at(
+    body: &Brep,
+    p: Point3,
+    chain: usize,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<RegionId>, InsertError> {
+    let space = |r: scx_brep::Region<'_>| (!r.is_solid()).then(|| r.id());
+    match classify_point_under(body, p, cx.settings.proofs, budget, cx.stop) {
+        Ok(PointClass::In(r)) => Ok(body.region(r).and_then(space)),
+        Ok(PointClass::On(Entity::Face(f))) => Ok(body.face(f).and_then(|f| {
+            let mut sides = FaceSide::BOTH.iter();
+            sides.find_map(|&s| space(f.shell(s).region()))
+        })),
+        Err(BodyqError::Exhausted { limit }) => Err(InsertError::Exhausted(Exhausted { limit })),
+        Err(BodyqError::Cancelled) => Err(InsertError::Stopped),
+        Err(cause @ BodyqError::Defect(_)) => Err(InsertError::Crease {
+            chain,
+            cause: CreaseError::Boolean(BooleanError::Defect(BooleanDefect::Query(cause))),
+        }),
+        Ok(_) | Err(_) => Ok(None),
+    }
+}
+
 /// `body` without the solids that no `picked` edge is on and whose box meets one of `tools`' boxes,
 /// and those (module docs). A tool with no box (`None`) may be anywhere.
 pub(crate) fn apart(
@@ -600,3 +770,6 @@ fn moved<I: Copy + Ord>(
     c.removed.sort_unstable();
     c.created.sort_unstable();
 }
+
+#[cfg(test)]
+mod tests;

@@ -42,6 +42,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Stage, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::cert::EdgeEnd;
@@ -62,6 +63,7 @@ use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::{Operands, Side, recorded, surface_foot};
 use crate::given::Given;
 use crate::one_crossing::one_crossing;
+use crate::rim_touch::seam_of;
 
 /// One merged point: where the operands meet, as one place.
 #[derive(Debug, Clone, PartialEq)]
@@ -144,19 +146,6 @@ impl Point {
     }
 }
 
-/// A union-find over contact indices; the root of a set is its lowest index.
-struct Sets(Vec<usize>);
-
-impl Sets {
-    fn find(&mut self, i: usize) -> usize {
-        scx_base::union_find::root(&mut self.0, i)
-    }
-
-    fn join(&mut self, i: usize, j: usize) {
-        scx_base::union_find::join(&mut self.0, i, j);
-    }
-}
-
 /// Whether `c` and `d` are two places however near: one is on a seam, or at its end, that is
 /// apart from a wall of the other side (PF6253, [`crate::own_crossing::OwnCrossings`]), and the other
 /// on what bounds that wall. Two seams inside the lens of two crossing walls stand nearer
@@ -210,7 +199,7 @@ fn components(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Vec<usize>>, BooleanError> {
-    let mut sets = Sets((0..contacts.len()).collect());
+    let mut sets: Vec<usize> = (0..contacts.len()).collect();
     // Shared vertices, each member read as step 1 reads it ([`as_vertex`]): a contact on an
     // edge within coincidence of its end is on that vertex, and a vertex holds every point
     // within its own reach, however far the contacts' midpoints stand apart (the pin's
@@ -222,7 +211,7 @@ fn components(
         for side in Side::BOTH {
             if let Some(v) = as_vertex(ops, side, c) {
                 match first.get(&(side, v)) {
-                    Some(&j) => sets.join(i, j),
+                    Some(&j) => union_find::join(&mut sets, i, j),
                     None => {
                         first.insert((side, v), i);
                     }
@@ -253,7 +242,7 @@ fn components(
                 break;
             }
             if pi.distance(*pj) <= ci.reach.max(cj.reach) && !seams_apart(ops, touched, ci, cj) {
-                sets.join(i, j);
+                union_find::join(&mut sets, i, j);
             }
         }
     }
@@ -285,7 +274,7 @@ fn components(
                 };
                 let d = member(ci, *side).point.distance(member(cj, *side).point);
                 if d <= ci.reach.max(cj.reach) {
-                    sets.join(i, j);
+                    union_find::join(&mut sets, i, j);
                 }
             }
         }
@@ -298,18 +287,17 @@ fn components(
         }
         for (j, d) in contacts.iter().enumerate() {
             if i != j
-                && sets.find(i) != sets.find(j)
+                && union_find::root(&mut sets, i) != union_find::root(&mut sets, j)
                 && one_touch(ops, contacts, c, d, budget, stop)?
             {
-                sets.join(i, j);
+                union_find::join(&mut sets, i, j);
             }
         }
     }
-    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..contacts.len() {
-        groups.entry(sets.find(i)).or_default().push(i);
-    }
-    Ok(groups.into_values().collect())
+    Ok(union_find::groups(
+        &mut sets,
+        (0..contacts.len()).map(|i| (i, i)),
+    ))
 }
 
 /// Whether the tangent contact `c` of two edges and the contact `d` are one touch: `d` holds
@@ -700,8 +688,8 @@ pub(crate) struct Merged {
 /// corner through the point within their coincidence, and the section of the two faces ends at
 /// that corner, so the point is no crossing of theirs, only a place along that stretch, as
 /// [`touch_of_vertex`] reads for two edges: a second point there would cut a sliver no body
-/// holds (12-12 sub-resolution ruling). A vertex held on `f`'s inside only is no corner of the
-/// section: the section crosses the rim at the crossing itself, wherever the vertex lies (a
+/// holds (12-12 sub-resolution ruling). A vertex held on `f`'s inside only, a seam of `f` among it, is no
+/// corner of the section: the section crosses the rim at the crossing itself, wherever the vertex lies (a
 /// screw a few zones off its hole: the hole's rim crosses the shank's wall `1.5e-5` from the
 /// rim's seam vertex, which lies within the wall's coincidence, and the crescent ends at the
 /// crossing). That reading, not the edge's angle to the face, separates the two (the
@@ -870,24 +858,37 @@ fn within_edge_crossing(
     let EdgeShape::Curve { curve: ec, .. } = ee.shape() else {
         return false;
     };
-    let Some(length) = Extent1d::new(tg.min(tv), tg.max(tv))
-        .and_then(|r| gc.length_bracket(r, reach).ok())
-        .map(|b| b.upper)
-    else {
-        return false;
-    };
     let approx = ops.a.resolution().approx().mm();
     let at = |c: &Curve, t: f64, from| c.jet_over::<Ivl, 1>(Ivl::new(t, t), from).d[0];
     let sides = [scx_nurbs::Approach::Below, scx_nurbs::Approach::Above];
-    sides.into_iter().all(|a| {
-        sides.into_iter().all(|b| {
-            let (dg, de) = (at(gc, tg, a), at(ec, te, b));
-            let x = dg.cross(de);
-            let sine = (x.dot(x) / (dg.dot(dg) * de.dot(de))).sqrt().mag();
-            // the product rounded up: the claim holds for the exact product
-            sine.is_finite() && length * sine * (1.0 + 4.0 * f64::EPSILON) <= approx
+    let within = |length: f64| {
+        sides.into_iter().all(|a| {
+            sides.into_iter().all(|b| {
+                let (dg, de) = (at(gc, tg, a), at(ec, te, b));
+                let x = dg.cross(de);
+                let sine = (x.dot(x) / (dg.dot(dg) * de.dot(de))).sqrt().mag();
+                // the product rounded up: the claim holds for the exact product
+                sine.is_finite() && length * sine * (1.0 + 4.0 * f64::EPSILON) <= approx
+            })
         })
-    })
+    };
+    within(chord(gc, tg, tv))
+        && Extent1d::new(tg.min(tv), tg.max(tv))
+            .and_then(|r| gc.length_bracket(r, reach).ok())
+            .is_some_and(|b| within(b.upper))
+}
+
+/// A certified lower bound on the length of `gc` from `s` to `t`: the distance of its two points.
+///
+/// perf: two points of the curve. A crossing far from its edge's end is told so by it, without the
+/// length of what lies between, which on a thread's helix is integrated turn by turn.
+fn chord(gc: &Curve, s: f64, t: f64) -> f64 {
+    let at = |t: f64| {
+        gc.jet_over::<Ivl, 1>(Ivl::new(t, t), scx_nurbs::Approach::Below)
+            .point
+    };
+    let across = at(s) - at(t);
+    across.dot(across).sqrt().mig()
 }
 
 /// The reading of [`face_touch_of_vertex`] where the crossing's two edges `g` and `e` both end
@@ -1269,7 +1270,11 @@ fn piece_touches_face(
             && match member(k, other).on {
                 // on the face's inside only: no corner of the section
                 On::Face { .. } => false,
-                On::Edge { edge, .. } => parts.edges.contains(&edge),
+                // nor on its seam: the section runs on through that (#3604)
+                On::Edge { edge, .. } => {
+                    parts.edges.contains(&edge)
+                        && (ops.of(other).edge(edge)).and_then(seam_of) != Some(f)
+                }
                 On::Vertex(u) => parts.vertices.contains(&u),
             }
     });
@@ -1279,14 +1284,20 @@ fn piece_touches_face(
     // rod-review-4 item 1 (the coordinator's "PF3279 item 1" ruling, option (a)): the
     // piece's proved length within the section's along-edge uncertainty at the
     // crossing, before any piece proof
+    let (uv, _, _) = surface_foot(face, other, member(c, side).point, budget, stop)?;
+    let within =
+        |length: f64| one_wall || within_crossing_uncertainty(gc, tg, face, uv, length, approx);
+    // a length is never below its chord: past it by the chord, past it by the length
+    if !within(chord(gc, tg, tv)) {
+        return Ok(None);
+    }
     let Some(length) = Extent1d::new(tg.min(tv), tg.max(tv))
         .and_then(|r| gc.length_bracket(r, c.reach).ok())
         .map(|b| b.upper)
     else {
         return Ok(None);
     };
-    let (uv, _, _) = surface_foot(face, other, member(c, side).point, budget, stop)?;
-    if !one_wall && !within_crossing_uncertainty(gc, tg, face, uv, length, approx) {
+    if !within(length) {
         return Ok(None);
     }
     // The vertex's own gap to the surface, measured: the distance to a found
@@ -3428,14 +3439,30 @@ mod rim_touch_tests {
     use scx_testkit::bodies::made::{Span, extrude, wire};
 
     use super::{
-        PieceTo, absorbed_by_vertex, face_touch_of_vertex, piece_near_edge, piece_touches_face,
-        within_edge_crossing,
+        PieceTo, absorbed_by_vertex, chord, face_touch_of_vertex, piece_near_edge,
+        piece_touches_face, within_edge_crossing,
     };
     use crate::contact::{Contact, Member, On, Touched};
     use crate::geom::{Operands, Side};
 
     /// Where `g` crosses the rim again, in mm along x from its start on the rim.
     const L: f64 = 5e-4;
+
+    /// Two legs of 5 over a base of 6: from end to end the chord is the base, never above it, from
+    /// either end, and below the length of 10; along one leg it is the leg; of a point, nought.
+    #[test]
+    fn a_chord_is_the_distance_and_never_above_the_length() {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let points = vec![[0.0, 0.0, 0.0], [3.0, 4.0, 0.0], [6.0, 0.0, 0.0]];
+        let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let below = |x: f64, d: f64| x <= d && x > d - 1e-12;
+        assert!(below(chord(&c, 0.0, 2.0), 6.0) && below(chord(&c, 2.0, 0.0), 6.0));
+        assert!(below(chord(&c, 0.0, 1.0), 5.0));
+        assert!(chord(&c, 1.5, 1.5).abs() < f64::MIN_POSITIVE);
+        let whole = Extent1d::new(0.0, 2.0).unwrap();
+        let length = c.length_bracket(whole, 1e-9).unwrap();
+        assert!((length.lower - 10.0).abs() < 1e-8 && (length.upper - 10.0).abs() < 1e-8);
+    }
 
     /// The contacts' reach: past the piece's offset from the rim ([`curve`]) of 1.3125e-6.
     const REACH: f64 = 2e-6;

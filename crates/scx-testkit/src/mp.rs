@@ -2,7 +2,7 @@
 //! Correctly rounded references for the elementary functions, from interval arithmetic on
 //! dyadic numbers of any precision (Ziv's strategy). This is more precise than [`crate::dd`]
 //! (about 104 bits) and needed where that is not enough: at the hardest-to-round inputs
-//! (CORE-MATH's worst cases, `scx-num`'s `tests/fmath_worst.rs`), where the true value
+//! (CORE-MATH's worst cases, `scx-fmath`'s `tests/fmath_worst.rs`), where the true value
 //! lies within `2^-120` relative or less of a halfway point between two doubles.
 //!
 //! Every value is an interval `[lo, hi]` of dyadics `m 2^e` with `p`-bit `m`, each end

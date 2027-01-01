@@ -52,7 +52,7 @@ use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use super::build::LoftCertificate;
 use super::error::{LoftError, LoftRefusal};
 use super::guide::{
-    Around, Guides, RailNode, Rounds, Start, Wire, WireAt, check_tolerance, rounds,
+    Around, Guides, RailNode, Rounds, Skins, Start, Wire, WireAt, check_tolerance, rounds,
 };
 use super::runs::{REMOVAL, on_knots, spans_apart};
 use super::warp::{point_at, points_of, with_points};
@@ -139,6 +139,7 @@ fn sweep_two_rails_within(
         vec![first, last],
         1.0,
         &birail,
+        Skins::Guided,
         tolerance,
         &skin_of,
         Around::Open,

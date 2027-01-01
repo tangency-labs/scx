@@ -455,7 +455,7 @@ pub(crate) fn flat_face(
 /// # Errors
 ///
 /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`]: neither says anything of the face.
-fn outward_flat(
+pub(crate) fn outward_flat(
     f: Face<'_>,
     budget: &mut Budget,
     stop: &Stop,

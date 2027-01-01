@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex base layer: shared non-numeric helpers used across the workspace: the shared error kinds and chain formatter (`error`), the one fixed hash and seeded random generator (`hash`), and disjoint sets of indices or keys (`union_find`).
 
-**Layer:** base · **Path:** `scx_base` · **Depends on:** std only · **Public items:** 21 (21 with a doc comment)
+**Layer:** base · **Path:** `scx_base` · **Depends on:** std only · **Public items:** 23 (23 with a doc comment)
 
 ### Entry-point functions
 
@@ -14,8 +14,9 @@
 | `scx_base::error::chain` | `fn chain<'a>(e: &'a (dyn std::error::Error + 'static)) -> impl fmt::Display + 'a` | [error.rs](../../crates/scx-base/src/error.rs) | The error and its sources, one frame each, joined by ": " (research 62 §2.4). Each `Display` prints its own frame only; this prints the chain a report shows. |
 | `scx_base::hash::finalize` | `const fn finalize(z: u64) -> u64` | [hash.rs](../../crates/scx-base/src/hash.rs) | `SplitMix64`'s output function: a bijection of `u64` with full avalanche. |
 | `scx_base::mix` | `fn mix(words: &[u64]) -> u64` | [hash.rs](../../crates/scx-base/src/hash.rs) | The fixed hash of a sequence of words: starting from 0, each word is xored in, then the state takes one `SplitMix64` step (`finalize(h ^ w + GAMMA)`). |
-| `scx_base::union_find::join` | `fn join(parent: &mut [usize], a: usize, b: usize)` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | Makes the sets of `a` and `b` one, under the lower of their roots. It joins nothing where a root is outside `parent`. |
-| `scx_base::union_find::root` | `fn root(parent: &mut [usize], mut i: usize) -> usize` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | The root of `i`'s set, halving the path to it: each index passed is hung from the one two above it, which changes no set and no root. An index outside `parent` is its own root. |
+| `scx_base::union_find::groups` | `fn groups<I>(parent: &mut [usize], items: impl IntoIterator<Item = (usize, I)>) -> Vec<Vec<I>>` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | The `items`, each given with its index, in the sets of `parent`: the sets by ascending root, the items of each in the order given. |
+| `scx_base::union_find::join` | `fn join<T: Copy + Eq + TryInto<usize>>(parent: &mut [T], a: T, b: T)` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | Makes the sets of `a` and `b` one, under the lower of their roots. It joins nothing where a root is outside `parent`. |
+| `scx_base::union_find::root` | `fn root<T: Copy + Eq + TryInto<usize>>(parent: &mut [T], mut i: T) -> T` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | The root of `i`'s set, halving the path to it: each index passed is hung from the one two above it, which changes no set and no root. An index outside `parent` is its own root. |
 
 ### Types
 
@@ -36,6 +37,7 @@
 | `Sets::contains` | `fn contains(&self, key: K) -> bool` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | Whether `key` was added or joined. |
 | `Sets::keys` | `fn keys(&self) -> impl Iterator<Item = K> + '_` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | The keys added or joined, ascending. |
 | `Sets::root` | `fn root(&self, key: K) -> K` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | The lowest key of `key`'s set. |
+| `Sets::groups` | `fn groups(&self) -> Vec<Vec<K>>` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | The sets by their lowest key, the keys of each ascending. |
 | `Sets::join` | `fn join(&mut self, a: K, b: K) -> bool` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | Makes the sets of `a` and `b` one, and says whether they were two. |
 
 ### Public modules
@@ -44,7 +46,7 @@
 |---|---|---|
 | `scx_base::error` | [error.rs](../../crates/scx-base/src/error.rs) | Shared error vocabulary for solidcorex: the five error kinds (`ErrorKind`) and the source-chain formatter (`chain`). |
 | `scx_base::hash` | [hash.rs](../../crates/scx-base/src/hash.rs) | The one fixed hash, and the random-number generator built on it. |
-| `scx_base::union_find` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | Disjoint sets of indices as a forest in a slice: `parent[i]` is the index above `i` in its set, and a root is its own parent. A caller starts from `(0..n).collect()`, each index a set of its own. |
+| `scx_base::union_find` | [union_find.rs](../../crates/scx-base/src/union_find.rs) | Disjoint sets of indices as a forest in a slice: `parent[i]` is the index above `i` in its set, and a root is its own parent. |
 
 ### Re-exports
 

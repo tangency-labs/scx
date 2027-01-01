@@ -376,7 +376,8 @@ Duplicated tolerance constants (determinism audit, 11-26):
    is rewritten (01 §10.1 step 1 for `scx-num`, step 2 for geometry), not before.
 4. **No sentinels.** `Option`, `Extent::EMPTY` or a typed `Unset` replace them.
 5. **NaN.** Every comparison that decides is written so that NaN takes the refusing branch (the
-   `above` pattern). Sorting uses `f64::total_cmp`.
+   `above` pattern). Sorting uses `f64::total_cmp`, which puts -0 before +0; for places see
+   rule 6.
    - Today the kernel has 227 non-test `total_cmp` lines and 8 sorts whose comparator is
      `partial_cmp(..).unwrap_or(Equal)`, for example `k/blend/fillet_section/section.rs:1467`
      (where a NaN is pushed and then sorted, at `:1465`), `k/topology/brep/enclosing.rs:74` and
@@ -384,8 +385,22 @@ Duplicated tolerance constants (determinism audit, 11-26):
      so these are possible panic sites as well as meaningless orders.
    - A `partial_cmp(..).unwrap()` or `unwrap_or(Equal)` in a sort is disallowed (clippy) in
      every crate.
-6. **Signed zero.** It is not normalised. Code that keys on bits (memos, hashes) uses
-   `num::key_bits(x)`, which maps -0.0 to +0.0 and every NaN to one bit pattern.
+6. **Signed zero.** -0 and +0 are one number: one coordinate, one end of a range, one component
+   of a direction. No result may depend on which one it is. Stored values are not normalised.
+   - **Keys of places.** Where points or parameters are looked up or made unique, the key is
+     `num::key_bits(x)`, which maps -0 to +0 and every NaN to one bit pattern.
+   - **Keys of an input.** A memo and the content hash ask whether an input is exactly the same,
+     and keep the sign. At worst a reuse is missed.
+   - **Order.** Where equal places have to stand together, or the least one is taken, the order
+     is `num::value_cmp`, for points `Point2::value_cmp` and `Point3::value_cmp`: both zeros are
+     level, and every NaN comes last. `total_cmp` alone is right where any fixed order will do.
+   - **Angles.** `atan2(y, x)` is -π where `y` is -0 and `x` is negative. A function that
+     promises `(-π, π]` brings it to π with `num::wrap_angle(a)`.
+   - **Signs.** An exact zero is tested for before `signum`, `copysign` or `is_sign_negative`
+     decides anything.
+   - **"The same bit for bit"** doesn't include a zero's sign when two results are compared,
+     unless the text says so. Records and the difftest fingerprint stay exact.
+   - **Files.** Each format writes the sign as it does today.
 7. **Tolerance comparisons** go through the `num::tol` helpers (`within_coincidence_tol`,
    `within_contact_tol`, `coincidence_reach_3d`), which count the rounding of coordinate copies.
    Planned (research 60 T2): an xtask scan flags a raw comparison of a distance with a resolution
@@ -505,8 +520,8 @@ Duplicated tolerance constants (determinism audit, 11-26):
 8. **Scratch may memoise, but must never change a result.** A value that changes results (like
    `blend_net_tolerance`) is an explicit argument, not scratch.
 9. **Transcendental functions.** `sin`, `cos`, `atan2`, `exp` and `ln` are not correctly rounded by
-   the platform libm. Decided 11-26 (04): `scx-num` ships its own, `fmath`, the same on every target
-   including wasm, covering the list in 01 §8.3; the platform's are banned outside it.
+   the platform libm. Decided 11-26 (04): solidcorex ships its own, `fmath` (in `scx-fmath`), the same
+   on every target including wasm, covering the list in 01 §8.3; the platform's are banned outside it.
 
 - **Why:** principle 6 is stated in 01 but is not yet true, and each item above is a known way it
   fails.

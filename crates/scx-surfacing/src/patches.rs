@@ -26,6 +26,7 @@ use scx_brep::iso_face::iso_sheet;
 use scx_brep::op::Cx;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
+use scx_num::key_bits;
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::NurbsSurface;
 use scx_stitch::{StitchError, Stitched, Want, stitch};
@@ -72,12 +73,6 @@ impl fmt::Display for PatchSheetError {
 
 impl std::error::Error for PatchSheetError {}
 
-/// A parameter value by its bits, `-0` read as `0` (knot values are shared, so equal values
-/// have equal bits, as SolidCraft's `key`).
-fn key(x: f64) -> u64 {
-    (x + 0.0).to_bits()
-}
-
 /// The sheet of `patches`, each over its whole domain, its box in one parameter plane they
 /// share: a face per patch, a side cut where another patch's corner lies on it, the faces
 /// stitched into one sheet. The front of each face is the side of its surface's normal.
@@ -102,8 +97,8 @@ pub fn patch_sheet(
         let (s, t) = (d.x_interval(), d.y_interval());
         for sv in [s.min(), s.max()] {
             for tv in [t.min(), t.max()] {
-                on_t.entry(key(tv)).or_default().insert(key(sv));
-                on_s.entry(key(sv)).or_default().insert(key(tv));
+                on_t.entry(key_bits(tv)).or_default().insert(key_bits(sv));
+                on_s.entry(key_bits(sv)).or_default().insert(key_bits(tv));
             }
         }
     }
@@ -128,9 +123,9 @@ pub fn patch_sheet(
             (false, s0, t1, t0),
         ] {
             let line = if along_s {
-                on_t.get(&key(fixed))
+                on_t.get(&key_bits(fixed))
             } else {
-                on_s.get(&key(fixed))
+                on_s.get(&key_bits(fixed))
             };
             let (lo, hi) = (from.min(to), from.max(to));
             let mut cuts: Vec<f64> = line
@@ -139,6 +134,9 @@ pub fn patch_sheet(
                 .map(|&b| f64::from_bits(b))
                 .filter(|&x| x > lo && x < hi)
                 .collect();
+            // The line has them by their bits, in which every negative number comes after the
+            // positive ones, and -2 after -1.
+            cuts.sort_by(f64::total_cmp);
             if from > to {
                 cuts.reverse();
             }

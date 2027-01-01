@@ -85,8 +85,8 @@ use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::free::GAUSS_8;
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{
-    Around, Rounds, Start, WireAt, any_lean, check_tolerance, paid, pay, rail_corners, rounds,
-    smooth_corners, turned_sections, turned_skin, wide_step,
+    Around, Rounds, Skins, Start, WireAt, any_lean, check_tolerance, paid, pay, rail_corners,
+    rounds, smooth_corners, turned_sections, turned_skin, wide_step,
 };
 use super::held::HeldSections;
 use super::rail_turns::{Along, COARSE};
@@ -720,7 +720,7 @@ fn held(
         }
         _ => Vec::new(),
     };
-    let lay = |curves: &CompatibleCurves<3>, _: &Rolled| -> Result<At, LoftError> {
+    let lay = |curves: &CompatibleCurves<3>, _: &Rolled, _: &mut Budget| -> Result<At, LoftError> {
         let v = chord_lengths(curves, false, rules, stop)?;
         let skin = skin_of(curves, &v, &[])?;
         Ok((v, skin, None))
@@ -746,6 +746,7 @@ fn held(
             held,
             free: true,
             rules,
+            plainly: false,
         },
         &compatible,
         &lay,
@@ -793,6 +794,7 @@ fn held(
         start,
         1.0,
         &guides,
+        Skins::Guided,
         tolerance,
         &skin,
         around,

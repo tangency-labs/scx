@@ -102,6 +102,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, round_down};
+use scx_num::interval_box;
 use scx_num::math::EFF_ZERO;
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
@@ -195,7 +196,7 @@ const SAMPLED_SAFETY: f64 = 2.0;
 const MAX_STALLED_HALVINGS: u32 = 4;
 /// The sampled parameters per span along `u` (fractions of the span) and along `v`.
 const SAMPLE_U: [f64; 3] = [0.25, 0.5, 0.75];
-const SAMPLE_V: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+pub(super) const SAMPLE_V: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
 /// The least `cos(theta / 2)` of a circular section of angle `theta` held as one rational
 /// quadratic arc: below it (past about 113°) the section is two arcs ([`Layout::TwoArcs`]).
@@ -455,6 +456,12 @@ pub enum NetError {
     Exhausted(Exhausted),
     /// The caller's stop flag was set.
     Stopped,
+    /// The net does not stand for the round held on an edge it is given for
+    /// ([`BlendNet::from_hold_line`]).
+    HoldLine(super::HoldLineError),
+    /// The blend is held on an edge ([`Blend::with_hold_line`]): no net is fitted to it, and its
+    /// own is not edited.
+    HeldOnEdge,
     /// A span of the pin's sampled fit under [`scx_num::Proofs::Defer`] whose estimate,
     /// still over its allowance, fell by less than half in each of the pin's
     /// `MAX_STALLED_HALVINGS` halvings in a row (`sampled_span_error`'s refinement,
@@ -492,7 +499,9 @@ impl NetError {
             | Self::Parts(_)
             | Self::Ends { .. }
             | Self::Span { .. }
+            | Self::HeldOnEdge
             | Self::Stalled { .. } => ErrorKind::Refused,
+            Self::HoldLine(e) => e.kind(),
             Self::Station(e) => e.kind(),
             Self::Section(e) => e.kind(),
             Self::Net(e) => e.kind(),
@@ -522,6 +531,8 @@ impl NetError {
             Self::EnclosuresApart { .. } => "blend_net_enclosures_apart",
             Self::Exhausted(e) => e.name(),
             Self::Stopped => "stopped",
+            Self::HoldLine(e) => e.name(),
+            Self::HeldOnEdge => "blend_net_held_on_edge",
             Self::Stalled { .. } => "blend_net_stalled",
         }
     }
@@ -539,6 +550,10 @@ impl fmt::Display for NetError {
                 "a {order} section holds its contact only with fit exact, not {}",
                 fit.name()
             ),
+            Self::HoldLine(e) => write!(f, "the net is not that round's: {e}"),
+            Self::HeldOnEdge => {
+                f.write_str("the round is held on an edge, so no net is fitted to it")
+            }
             Self::Joint { t } => {
                 write!(f, "the net across the rail joint at t = {t} is not proved")
             }
@@ -1037,6 +1052,7 @@ impl Blend {
     /// may leave the box, and so may the feet it ends at where the box is cut at a knot line
     /// (which is then not crossed). That is owed: [`Folding::ClearToClose`].
     ///
+    /// A round held on an edge ([`Blend::hold_line`]) is undecided, at its least radius.
     /// [`Folding::Clear`] where every span is proved. [`Folding::Folds`] at the fold's onset, read
     /// ([`BALLS_FOLD_BASIS`], owed [`Owed::BallsFold`]). [`Folding::Undecided`] for a span still
     /// unproved at the floor whose middle does not read as a fold, and where the ball stops
@@ -1053,6 +1069,11 @@ impl Blend {
         tangent: [bool; 2],
         stop: &Stop,
     ) -> Result<Folding, Stopped> {
+        if let Some(held) = self.hold_line() {
+            return Ok(Folding::Undecided {
+                radius: held.min_effective_r.mm(),
+            });
+        }
         if !self.touches() {
             return Ok(Folding::Clear);
         }
@@ -2525,15 +2546,29 @@ fn knot(
     t: f64,
     memo: &mut SectionMemo,
     how: How,
+    stop: &Stop,
 ) -> Result<Knot, NetError> {
     let frame = if how.samples() {
         None
     } else {
         mitre::frame(blend, layout)
     };
-    knot_with(blend, layout, t, memo, how, frame.as_ref(), Radii::Common)
+    knot_with(
+        blend,
+        layout,
+        t,
+        memo,
+        how,
+        frame.as_ref(),
+        Radii::Common,
+        stop,
+    )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "`knot`, with what an edit reads by"
+)]
 fn knot_with(
     blend: &Blend,
     layout: Layout,
@@ -2542,6 +2577,7 @@ fn knot_with(
     how: How,
     frame: Option<&mitre::Mitre>,
     radii: Radii,
+    stop: &Stop,
 ) -> Result<Knot, NetError> {
     let proved = !how.samples();
     let (near, x, origin) = if proved {
@@ -2586,7 +2622,7 @@ fn knot_with(
     // elsewhere each side is differenced by itself.
     let held = blend.size().from_edge();
     if held && !proved && !(at_spine && on_line) {
-        return sampled_knot(blend, layout, &near, x, two, memo, how);
+        return sampled_knot(blend, layout, &near, x, two, memo, how, stop);
     }
     let mut side = |a| {
         series_side(
@@ -2625,7 +2661,7 @@ fn knot_with(
             });
         }
     }
-    sampled_knot(blend, layout, &near, x, two, memo, how)
+    sampled_knot(blend, layout, &near, x, two, memo, how, stop)
 }
 
 /// The control points on one side of a span end, and that side's derivatives.
@@ -2783,6 +2819,9 @@ fn point_over(
 /// of the station system there, the end knot's derivative was off by some `3.5e5`, and every
 /// span over it was halved to the floor and kept 6.6 mm off the blend (a folded face, its
 /// edges off their faces).
+///
+/// The stop is asked before each section, and one not read for it is no missing neighbour.
+#[expect(clippy::too_many_arguments, reason = "`knot`, by differences")]
 fn sampled_knot(
     blend: &Blend,
     layout: Layout,
@@ -2791,15 +2830,20 @@ fn sampled_knot(
     two: bool,
     memo: &mut SectionMemo,
     how: How,
+    stop: &Stop,
 ) -> Result<Knot, NetError> {
     let t = s.t;
+    stop.check()?;
     let q = section_controls(blend, layout, s, Approach::Above, memo)?;
     // a share of the spine's unit (row PF7499): 1e-5 of the parameter itself was 23 mm of an edge
     // read at 2e6 mm to a unit, and the net's knot at its end stood 0.18 rad off
     let step = 1.0e-5 * t.abs().max(blend.spine().unit());
-    let mut side = |dt: f64| -> Option<Vec<Hom<f64>>> {
-        let s = station_from_as(blend, t + dt, x, how).ok()?;
-        section_controls(blend, layout, &s, Approach::Above, memo).ok()
+    let mut side = |dt: f64| -> Result<Option<Vec<Hom<f64>>>, Stopped> {
+        stop.check()?;
+        let Ok(s) = station_from_as(blend, t + dt, x, how) else {
+            return Ok(None);
+        };
+        Ok(section_controls(blend, layout, &s, Approach::Above, memo).ok())
     };
     // `sum_k c_k q_k / h`, the rows `q_k` combined control point by control point
     let combine = |rows: &[(&Vec<Hom<f64>>, f64)], h: f64| -> Vec<Hom<f64>> {
@@ -2830,8 +2874,9 @@ fn sampled_knot(
         let one_sided = |q: &Row, near: Option<Row>, far: Option<Row>, h: f64| {
             near.map(|n| breaks::one_sided(q, &n, far.as_ref(), h, combine))
         };
-        let (hi, hi2) = (side(step), side(2.0 * step));
-        let (lo, lo2) = (side(-step), side(-2.0 * step));
+        let (hi, hi2) = (side(step)?, side(2.0 * step)?);
+        let (lo, lo2) = (side(-step)?, side(-2.0 * step)?);
+        stop.check()?;
         let q_below = section_controls(blend, layout, s, Approach::Below, memo)?;
         let beside = [&hi, &hi2, &lo, &lo2].into_iter().flatten();
         rows_alike(
@@ -2866,9 +2911,14 @@ fn sampled_knot(
     // zigzagged). A knot on a crease has its two sides read above, before this.
     if let Some(h) = blend.step_off_narrow_end(t, step) {
         let dq = inward(&q, t, h, blend.opens.over, combine, |at| {
+            if stop.is_set() {
+                return Ok(None); // asked again below
+            }
             let s = station_from_as(blend, at, x, how)?;
             Ok(section_controls(blend, layout, &s, Approach::Above, memo).ok())
-        })?;
+        });
+        stop.check()?;
+        let dq = dq?;
         return Ok(Knot {
             t,
             x,
@@ -2878,7 +2928,7 @@ fn sampled_knot(
             q_below: None,
         });
     }
-    let (lo, hi) = (side(-step), side(step));
+    let (lo, hi) = (side(-step)?, side(step)?);
     rows_alike(&q, [&lo, &hi].into_iter().flatten(), [t - step, t + step])?;
     let dq = match (&lo, &hi) {
         (Some(l), Some(h)) => combine(&[(l, -1.0), (h, 1.0)], 2.0 * step),
@@ -3481,7 +3531,7 @@ fn span_solved(
     let on_branch = [(a.x, ea), (b.x, eb)].into_iter().all(|(at, e)| {
         let one = [Ivl::from(1.0); 4];
         breaks::carried(homes, breaks::homes(blend, at), e.root, one)
-            .is_some_and(|(root, _)| breaks::within(root, ov.region))
+            .is_some_and(|(root, _)| interval_box::within(&root, &ov.region))
     });
     if !on_branch {
         return Err(Cert::Over(f64::INFINITY));
@@ -3802,17 +3852,19 @@ fn estimate(
     b: &Knot,
     memo: &mut SectionMemo,
     how: How,
-) -> f64 {
-    let s = sampled(blend, layout, a, b, memo, how);
-    if how == How::Deferred {
+    stop: &Stop,
+) -> Result<f64, Stopped> {
+    let s = sampled(blend, layout, a, b, memo, how, stop)?;
+    Ok(if how == How::Deferred {
         s * SAMPLED_SAFETY
     } else {
         s
-    }
+    })
 }
 
 /// The largest distance between the net and the blend at the span's sample points, their
-/// stations solved as `how` decides spans ([`station_as`]).
+/// stations solved as `how` decides spans ([`station_as`]). A stop is no distance: it is asked
+/// before each section, and is the error.
 fn sampled(
     blend: &Blend,
     layout: Layout,
@@ -3820,16 +3872,18 @@ fn sampled(
     b: &Knot,
     memo: &mut SectionMemo,
     how: How,
-) -> f64 {
+    stop: &Stop,
+) -> Result<f64, Stopped> {
     let c = coefs(a, b);
     let mut most = 0.0_f64;
     for &s in &SAMPLE_U {
+        stop.check()?;
         let t = a.t + s * (b.t - a.t);
         let Ok(st) = station_as(blend, t, how) else {
-            return f64::INFINITY;
+            return Ok(f64::INFINITY);
         };
         let Ok(exact) = section_controls(blend, layout, &st, Approach::Above, memo) else {
-            return f64::INFINITY;
+            return Ok(f64::INFINITY);
         };
         let row = net_row(&c, s);
         for &tau in &SAMPLE_V {
@@ -3838,11 +3892,11 @@ fn sampled(
                 eval_layout(layout, &row, tau),
             ) {
                 (Some(p), Some(q)) => most = most.max((p - q).length()),
-                _ => return f64::INFINITY,
+                _ => return Ok(f64::INFINITY),
             }
         }
     }
-    if most.is_nan() { f64::INFINITY } else { most }
+    Ok(if most.is_nan() { f64::INFINITY } else { most })
 }
 
 /// The steps a span kept over its allowance is read in, along the spine and across.
@@ -3860,7 +3914,8 @@ fn kept_gap(
     b: &Knot,
     memo: &mut SectionMemo,
     how: How,
-) -> f64 {
+    stop: &Stop,
+) -> Result<f64, Stopped> {
     let c = coefs(a, b);
     let [n, m] = KEPT_STEPS;
     #[allow(clippy::cast_precision_loss)]
@@ -3868,9 +3923,10 @@ fn kept_gap(
     let (mut most, mut step) = (0.0_f64, 0.0_f64);
     let mut before: Option<Vec<f64>> = None;
     for i in 0..=n {
+        stop.check()?;
         let s = part(i, n);
         let Ok(st) = station_as(blend, a.t + s * (b.t - a.t), how) else {
-            return f64::INFINITY;
+            return Ok(f64::INFINITY);
         };
         // the span's own side of a knot of the spine it ends at ([`Knot::ending`])
         let side = if i == n {
@@ -3879,7 +3935,7 @@ fn kept_gap(
             Approach::Above
         };
         let Ok(exact) = section_controls(blend, layout, &st, side, memo) else {
-            return f64::INFINITY;
+            return Ok(f64::INFINITY);
         };
         let row = net_row(&c, s);
         let gaps: Option<Vec<f64>> = (0..=m)
@@ -3890,7 +3946,7 @@ fn kept_gap(
             })
             .collect();
         let Some(gaps) = gaps else {
-            return f64::INFINITY;
+            return Ok(f64::INFINITY);
         };
         let across = gaps.iter().zip(gaps.iter().skip(1));
         let along = before.iter().flatten().zip(&gaps);
@@ -3900,7 +3956,7 @@ fn kept_gap(
         most = gaps.iter().copied().fold(most, f64::max);
         before = Some(gaps);
     }
-    most + step
+    Ok(most + step)
 }
 
 // ------------------------------------------------------------------- a closing piece
@@ -4525,7 +4581,16 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendNet, NetError> {
-        self.nurbs(along, &[], tolerance, fit, budget, stop, self.certified())
+        self.nurbs(
+            along,
+            &[],
+            tolerance,
+            fit,
+            budget,
+            stop,
+            self.certified(),
+            false,
+        )
     }
 
     /// How a certified net of this blend is built: [`How::Certified`], but the sampled fit
@@ -4573,6 +4638,7 @@ impl Blend {
             budget,
             stop,
             How::Sampled,
+            false,
         )
     }
 
@@ -4612,6 +4678,7 @@ impl Blend {
             budget,
             stop,
             How::Deferred,
+            false,
         )
     }
 
@@ -4625,8 +4692,9 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
         how: How,
+        paid: bool,
     ) -> Result<BlendNet, NetError> {
-        check(along, tolerance, fit)?;
+        check(self, along, tolerance, fit)?;
         // a round of the revolution class has its exact net (ruled 12-06, "exact rational
         // rounds, amended"), decided from the definition and the run before anything is
         // built; the sampled fit and the other fits keep the Hermite net
@@ -4646,15 +4714,15 @@ impl Blend {
                 Ok(Some(net)) => return Ok(net),
                 Ok(None) => {}
                 Err(e) if how == How::Sampled && walled_falls_back(&e) => {
-                    let mut net =
-                        self.nurbs_hermite(along, stations, tolerance, fit, budget, stop, how)?;
+                    let mut net = self
+                        .nurbs_hermite(along, stations, tolerance, fit, budget, stop, how, paid)?;
                     net.owed = Some(Owed::PinRetry);
                     return Ok(net);
                 }
                 Err(e) => return Err(e),
             }
         }
-        self.nurbs_hermite(along, stations, tolerance, fit, budget, stop, how)
+        self.nurbs_hermite(along, stations, tolerance, fit, budget, stop, how, paid)
     }
 
     /// [`Blend::nurbs`]'s Hermite net: every round but a revolved or walled one.
@@ -4668,6 +4736,7 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
         how: How,
+        paid: bool,
     ) -> Result<BlendNet, NetError> {
         if let Section::Smooth { order, .. } = self.section()
             && fit != NetFit::Exact
@@ -4686,7 +4755,7 @@ impl Blend {
         }
         let mut knots = cuts
             .iter()
-            .map(|&t| knot(self, layout, t, &mut memo, how))
+            .map(|&t| knot(self, layout, t, &mut memo, how, stop))
             .collect::<Result<Vec<_>, _>>()?;
         end_row(&mut knots);
         drop_end_slivers(self.spine(), &mut knots, [true, true], how);
@@ -4708,6 +4777,7 @@ impl Blend {
             stop,
             &mut memo,
             how,
+            paid,
         )
     }
 }
@@ -4780,6 +4850,7 @@ impl Blend {
             budget,
             stop,
             self.certified(),
+            false,
         )
     }
 
@@ -4794,11 +4865,12 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
         how: How,
+        paid: bool,
     ) -> Result<BlendNet, NetError> {
         let Some(at) = JointsAt::of(along, joints)? else {
-            return self.nurbs(along, stations, tolerance, fit, budget, stop, how);
+            return self.nurbs(along, stations, tolerance, fit, budget, stop, how, paid);
         };
-        check(along, tolerance, fit)?;
+        check(self, along, tolerance, fit)?;
         if let Section::Smooth { order, .. } = self.section()
             && fit != NetFit::Exact
         {
@@ -4830,7 +4902,7 @@ impl Blend {
                 let (cuts, h) = stationed(b.spine(), cuts, stations, tolerance);
                 held.extend(h);
                 cuts.iter()
-                    .map(|&t| knot(b, layout, t, &mut memo, how))
+                    .map(|&t| knot(b, layout, t, &mut memo, how, stop))
                     .collect::<Result<Vec<_>, _>>()
                     .map(|mut knots| {
                         end_row(&mut knots);
@@ -4886,6 +4958,7 @@ impl Blend {
                 stop,
                 &mut memo,
                 how,
+                paid,
             )?;
             done.push((k, spans));
         }
@@ -4898,6 +4971,7 @@ impl Blend {
                 fit,
                 along: *along,
                 how,
+                stop,
             })
             .collect();
         let mut spend = Spend::new(budget, stop);
@@ -5212,7 +5286,7 @@ fn crossing_rate(blend: &Blend, j: &NetJoint, along: Extent1d) -> Option<Vec3<Iv
         let near = j.x.map(Ivl::mid);
         let x = station::point_root_on(blend, ts.mid(), spine, near, lines)?;
         let ov = station::over_met_on(blend, ts, spine, x, lines).ok()?;
-        if !breaks::within(j.x, ov.region) {
+        if !interval_box::within(&j.x, &ov.region) {
             return None;
         }
         let sol = station_solved_on(blend, ts, spine, x, lines, &ov, 2)?;
@@ -5231,7 +5305,23 @@ fn crossing_rate(blend: &Blend, j: &NetJoint, along: Extent1d) -> Option<Vec3<Iv
     [d.x, d.y, d.z].iter().all(|c| c.is_finite()).then_some(d)
 }
 
-fn check(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
+/// What every fit of a blend to its two supports asks first: that it has two, and
+/// [`run_holds`].
+fn check(blend: &Blend, along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
+    two_sided(blend)?;
+    run_holds(along, tolerance, fit)
+}
+
+/// Refuses a round held on an edge, whose net is made elsewhere ([`BlendNet::from_hold_line`]).
+const fn two_sided(blend: &Blend) -> Result<(), NetError> {
+    if blend.two_sided() {
+        Ok(())
+    } else {
+        Err(NetError::HeldOnEdge)
+    }
+}
+
+fn run_holds(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
     let ok = fit.valid(tolerance)
         && along.min().is_finite()
         && along.max().is_finite()
@@ -5397,9 +5487,10 @@ fn finish(
     stop: &Stop,
     memo: &mut SectionMemo,
     how: How,
+    paid: bool,
 ) -> Result<BlendNet, NetError> {
     let done = decide(
-        blend, along, tolerance, fit, layout, pieces, budget, stop, memo, how,
+        blend, along, tolerance, fit, layout, pieces, budget, stop, memo, how, paid,
     )?;
     let tight = Tight {
         blend,
@@ -5408,6 +5499,7 @@ fn finish(
         fit,
         along,
         how,
+        stop,
     };
     let mut spend = Spend::new(budget, stop);
     let done = bend::bent(&tight, done, &[], &mut spend, memo)?;
@@ -5426,7 +5518,9 @@ fn finish(
 }
 
 /// Every piece decided, bisected where over the tolerance: the spans in order, their inner
-/// pole spans merged ([`collapse_pole_spans`]) but at the requested stations' rows `held`.
+/// pole spans merged ([`collapse_pole_spans`]) but at the requested stations' rows `held`. Where the
+/// budget runs out the spans left stay unproven, or, `paid`, the march ends there: a sampled one
+/// is halved on for nothing otherwise.
 #[allow(clippy::too_many_arguments)]
 fn decide(
     blend: &Blend,
@@ -5439,6 +5533,7 @@ fn decide(
     stop: &Stop,
     memo: &mut SectionMemo,
     how: How,
+    paid: bool,
 ) -> Result<Vec<Laid>, NetError> {
     let mut stack: Vec<Piece> = pieces.into_iter().rev().collect();
     let mut done: Vec<Laid> = Vec::new();
@@ -5456,7 +5551,10 @@ fn decide(
             Piece::Open(p) => p,
         };
         let allow = fit.allowance(tolerance, along, p.lo.t, p.hi.t);
-        if !out_of_budget && budget.charge(1).is_err() {
+        if !out_of_budget && let Err(e) = budget.charge(1) {
+            if paid {
+                return Err(NetError::Exhausted(e));
+            }
             out_of_budget = true;
         }
         if how.samples() {
@@ -5467,7 +5565,7 @@ fn decide(
             // halvings in a row that each fell by less than half is refused, as the pin's
             // refinement refuses (`NotConverged`). Not a retry: the pin's adaptive
             // subdivision by a stated estimate.
-            let s = estimate(blend, layout, &p.lo, &p.hi, memo, how);
+            let s = estimate(blend, layout, &p.lo, &p.hi, memo, how, stop)?;
             let run = p.stall.after(s);
             if how == How::Deferred && !(s <= allow) && run >= MAX_STALLED_HALVINGS {
                 return Err(NetError::Stalled {
@@ -5487,7 +5585,7 @@ fn decide(
             let slow = p.stall.parent.is_some_and(|before| !(s <= 0.25 * before));
             let mut jumped = p.jumped.clone();
             let crease = if over && room && slow {
-                crease_cut(blend, layout, &p, tolerance, &mut jumped, memo, how)
+                crease_cut(blend, layout, &p, tolerance, &mut jumped, memo, how, stop)?
             } else {
                 None
             };
@@ -5513,7 +5611,8 @@ fn decide(
                     &mut stack,
                     memo,
                     how,
-                )
+                    stop,
+                )?
                 .is_ok()
             {
                 continue;
@@ -5523,7 +5622,7 @@ fn decide(
             let s = if s <= allow {
                 s
             } else {
-                s.max(kept_gap(blend, layout, &p.lo, &p.hi, memo, how))
+                s.max(kept_gap(blend, layout, &p.lo, &p.hi, memo, how, stop)?)
             };
             done.push(Laid::of(
                 &p.lo,
@@ -5560,57 +5659,51 @@ fn decide(
                         p.depth,
                         &mut stack,
                         memo,
-                    )
+                        stop,
+                    )?
                     .is_some()
                 {
                     continue;
                 }
                 SpanProof::Certified { bound }
             }
-            Cert::Over(bound) => if p.depth < MAX_DEPTH {
-                None
-            } else {
-                let s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
-                Some(SpanProof::Unproven {
-                    sampled: s,
-                    why: Undecided::Floor,
-                })
+            Cert::Over(_) if p.depth >= MAX_DEPTH => SpanProof::Unproven {
+                sampled: sampled(blend, layout, &p.lo, &p.hi, memo, how, stop)?,
+                why: Undecided::Floor,
+            },
+            Cert::Over(bound) => {
+                let parts = parts_for(bound / allow, p.depth);
+                let cut = parts > 2
+                    && divide(
+                        blend, layout, &p.lo, &p.hi, parts, p.depth, &mut stack, memo, stop,
+                    )?
+                    .is_some();
+                let left = if cut {
+                    None
+                } else {
+                    bisect(
+                        blend,
+                        layout,
+                        (p.lo.clone(), p.hi.clone()),
+                        None,
+                        (p.depth, Stall::default(), Vec::new()),
+                        &mut stack,
+                        memo,
+                        how,
+                        stop,
+                    )?
+                    .err()
+                    .flatten()
+                };
+                left.unwrap_or(SpanProof::Certified { bound: f64::NAN })
             }
-            .map_or_else(
-                || {
-                    let parts = parts_for(bound / allow, p.depth);
-                    (parts > 2
-                        && divide(
-                            blend, layout, &p.lo, &p.hi, parts, p.depth, &mut stack, memo,
-                        )
-                        .is_some())
-                    .then_some(None)
-                    .or_else(|| {
-                        bisect(
-                            blend,
-                            layout,
-                            (p.lo.clone(), p.hi.clone()),
-                            None,
-                            (p.depth, Stall::default(), Vec::new()),
-                            &mut stack,
-                            memo,
-                            how,
-                        )
-                        .err()
-                    })
-                },
-                |pr| Some(Some(pr)),
-            )
-            .map_or(SpanProof::Certified { bound: f64::NAN }, |x| {
-                x.unwrap_or(SpanProof::Certified { bound: f64::NAN })
-            }),
             Cert::Apart => {
                 return Err(NetError::EnclosuresApart {
                     t: [p.lo.t, p.hi.t],
                 });
             }
             Cert::Failed(why) => {
-                let s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
+                let s = sampled(blend, layout, &p.lo, &p.hi, memo, how, stop)?;
                 if split(why, s) {
                     match bisect(
                         blend,
@@ -5621,7 +5714,8 @@ fn decide(
                         &mut stack,
                         memo,
                         how,
-                    ) {
+                        stop,
+                    )? {
                         Ok(()) => SpanProof::Certified { bound: f64::NAN },
                         Err(_) => SpanProof::Unproven { sampled: s, why },
                     }
@@ -5644,6 +5738,7 @@ fn decide(
         fit,
         along,
         how,
+        stop,
     };
     let mut spend = Spend {
         budget,
@@ -5698,6 +5793,8 @@ fn cut_run_ons(
         }
         i = next;
     }
+    // a knot or proof not read for a stop was taken for none
+    spend.stop.check()?;
     Ok(done)
 }
 
@@ -5771,6 +5868,7 @@ struct Tight<'a> {
     fit: NetFit,
     along: Extent1d,
     how: How,
+    stop: &'a Stop,
 }
 
 impl Tight<'_> {
@@ -5785,7 +5883,8 @@ impl Tight<'_> {
     ) -> Option<SpanProof> {
         let allow = self.fit.allowance(self.tolerance, self.along, a.t, b.t);
         if self.how.samples() {
-            let s = estimate(self.blend, self.layout, a, b, memo, self.how);
+            // a stop has no proof, and whoever asked asks the stop again
+            let s = estimate(self.blend, self.layout, a, b, memo, self.how, self.stop).ok()?;
             return (s <= allow).then_some(SpanProof::Unproven {
                 sampled: s,
                 why: self.how.unproven(),
@@ -5932,7 +6031,11 @@ fn collapse_pole_spans(
             });
             let allow = tight.fit.allowance(tight.tolerance, tight.along, a.t, b.t);
             let proof = if tight.how.samples() {
-                let s = estimate(tight.blend, tight.layout, a, b, memo, tight.how);
+                let Ok(s) = estimate(tight.blend, tight.layout, a, b, memo, tight.how, tight.stop)
+                else {
+                    stopped = true;
+                    return false;
+                };
                 (s <= allow).then_some(SpanProof::Unproven {
                     sampled: s,
                     why: tight.how.unproven(),
@@ -5951,14 +6054,24 @@ fn collapse_pole_spans(
                         return false;
                     }
                     Cert::Failed(Undecided::Budget) if unproven => {
-                        let s = sampled(tight.blend, tight.layout, a, b, memo, tight.how);
+                        let Ok(s) =
+                            sampled(tight.blend, tight.layout, a, b, memo, tight.how, tight.stop)
+                        else {
+                            stopped = true;
+                            return false;
+                        };
                         (s <= allow).then_some(SpanProof::Unproven {
                             sampled: s,
                             why: Undecided::Budget,
                         })
                     }
                     _ if unproven => {
-                        let s = sampled(tight.blend, tight.layout, a, b, memo, tight.how);
+                        let Ok(s) =
+                            sampled(tight.blend, tight.layout, a, b, memo, tight.how, tight.stop)
+                        else {
+                            stopped = true;
+                            return false;
+                        };
                         (s <= allow).then_some(SpanProof::Unproven {
                             sampled: s,
                             why: why.unwrap_or(Undecided::Floor),
@@ -6051,16 +6164,22 @@ fn divide(
     depth: usize,
     stack: &mut Vec<Piece>,
     memo: &mut SectionMemo,
-) -> Option<()> {
+    stop: &Stop,
+) -> Result<Option<()>, Stopped> {
     let n = parts as f64;
     let mut inner = Vec::with_capacity(parts - 1);
     for i in 1..parts {
         let f = i as f64 / n;
         let t = lo.t + (hi.t - lo.t) * f;
         if !(t > lo.t && t < hi.t) || inner.last().is_some_and(|k: &Knot| !(t > k.t)) {
-            return None;
+            return Ok(None);
         }
-        inner.push(knot(blend, layout, t, memo, How::Certified).ok()?);
+        let at = knot(blend, layout, t, memo, How::Certified, stop);
+        stop.check()?;
+        let Ok(at) = at else {
+            return Ok(None);
+        };
+        inner.push(at);
     }
     let deeper = depth + (parts - 1).bit_width() as usize;
     let mut ends = Vec::with_capacity(parts + 1);
@@ -6078,7 +6197,7 @@ fn divide(
             })));
         }
     }
-    Some(())
+    Ok(Some(()))
 }
 
 /// The spine parameter between `lo` and `hi` where the foot's `i`th unknown stands on the crease
@@ -6138,6 +6257,10 @@ fn crease_station(
 /// The span end a span is cut at: where a foot stands on a crease of its wall it passes
 /// ([`crease_station`]). A crease where the foot itself jumps ([`jumps_beside`]) is passed over and
 /// added to `jumped`. `None` where no other is passed, or it has no station.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a span, and what its end is read by"
+)]
 fn crease_cut(
     blend: &Blend,
     layout: Layout,
@@ -6146,16 +6269,19 @@ fn crease_cut(
     jumped: &mut Vec<(usize, f64)>,
     memo: &mut SectionMemo,
     how: How,
-) -> Option<Knot> {
+    stop: &Stop,
+) -> Result<Option<Knot>, Stopped> {
     let (lo, hi) = (&span.lo, &span.hi);
     while let Some(line) = breaks::crease_passed(blend, lo.x, hi.x, jumped) {
-        let t = crease_station(
+        let Some(t) = crease_station(
             blend,
             ((lo.t, lo.x), (hi.t, hi.x)),
             line,
             (tolerance, None),
             how,
-        )?;
+        ) else {
+            return Ok(None);
+        };
         if [lo.t, hi.t]
             .into_iter()
             .any(|end| jumps_beside(blend, (t, end), line, (tolerance, None), how))
@@ -6163,9 +6289,11 @@ fn crease_cut(
             jumped.push(line);
             continue;
         }
-        return knot(blend, layout, t, memo, how).ok();
+        let at = knot(blend, layout, t, memo, how, stop);
+        stop.check()?;
+        return Ok(at.ok());
     }
-    None
+    Ok(None)
 }
 
 /// Whether the foot's `i`th unknown jumps beside `t`, where it stands on the crease `k`, toward
@@ -6212,22 +6340,25 @@ fn bisect(
     stack: &mut Vec<Piece>,
     memo: &mut SectionMemo,
     how: How,
-) -> Result<(), Option<SpanProof>> {
+    stop: &Stop,
+) -> Result<Result<(), Option<SpanProof>>, Stopped> {
     let halved = at.is_none();
     let mid = at.as_ref().map_or(0.5 * (lo.t + hi.t), |m| m.t);
     if !(mid > lo.t && mid < hi.t) {
-        let s = sampled(blend, layout, &lo, &hi, memo, how);
-        return Err(Some(SpanProof::Unproven {
+        let s = sampled(blend, layout, &lo, &hi, memo, how, stop)?;
+        return Ok(Err(Some(SpanProof::Unproven {
             sampled: s,
             why: Undecided::Floor,
-        }));
+        })));
     }
-    let Ok(m) = at.map_or_else(|| knot(blend, layout, mid, memo, how), Ok) else {
-        let s = sampled(blend, layout, &lo, &hi, memo, how);
-        return Err(Some(SpanProof::Unproven {
+    let m = at.map_or_else(|| knot(blend, layout, mid, memo, how, stop), Ok);
+    stop.check()?;
+    let Ok(m) = m else {
+        let s = sampled(blend, layout, &lo, &hi, memo, how, stop)?;
+        return Ok(Err(Some(SpanProof::Unproven {
             sampled: s,
             why: Undecided::Floor,
-        }));
+        })));
     };
     let depth = depth + usize::from(halved);
     stack.push(Piece::Open(Box::new(Open {
@@ -6244,7 +6375,7 @@ fn bisect(
         stall,
         jumped,
     })));
-    Ok(())
+    Ok(Ok(()))
 }
 
 /// The net of the decided spans, in order. Every net is made here, and its run is its
@@ -6647,7 +6778,7 @@ impl BlendNet {
             return Err(NetError::Parts(PartsCause::Spans));
         };
         let along = Extent1d::new(t0, t1).ok_or(NetError::Refused)?;
-        check(along, tolerance, fit)?;
+        check(&blend, along, tolerance, fit)?;
         if let Section::Smooth { order, .. } = blend.section()
             && fit != NetFit::Exact
         {
@@ -6843,6 +6974,8 @@ impl BlendNet {
             // generated row set. In that case the current proof, or the
             // four-foot proof for an older record, must verify the actual
             // rows. New construction never switches proof methods.
+            let idle = Stop::new();
+            let stop = spend.as_deref().map_or(&idle, |s| s.stop);
             let mut verify = |method: Option<&mitre::Mitre>, cache: &mut Option<(usize, Knot)>| {
                 if let Some(spend) = spend.as_deref_mut() {
                     spend.pay()?;
@@ -6856,9 +6989,10 @@ impl BlendNet {
                         How::Certified,
                         method,
                         radii,
+                        stop,
                     )
                     .map_err(|e| match e {
-                        NetError::EnclosuresApart { .. } => e,
+                        NetError::EnclosuresApart { .. } | NetError::Stopped => e,
                         _ => over(f64::INFINITY),
                     })
                 };
@@ -6899,6 +7033,53 @@ impl BlendNet {
             *slot = Some(with_owed(bound, span.t, beside, &owed));
         }
         Ok(out)
+    }
+
+    /// The net of a round held on an edge ([`Blend::with_hold_line`]), `net` made elsewhere: along
+    /// the edge's parameter over `along` by 0 to 1 across, the first support's side at 0. Each span
+    /// is [`Undecided::Sampled`] with the largest distance from the round found at samples, so
+    /// [`Self::bound`] has none to give.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Refused`] for a tolerance or run that is not finite and above zero;
+    /// [`NetError::HoldLine`] for a blend held on no edge, a net of another form, and one farther
+    /// from the round than `tolerance` at a sample; [`NetError::Net`] where the net has no point
+    /// there; [`NetError::Stopped`] and [`NetError::Exhausted`].
+    pub fn from_hold_line(
+        blend: Blend,
+        along: Extent1d,
+        tolerance: f64,
+        net: NurbsSurface<3>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, NetError> {
+        run_holds(along, tolerance, NetFit::Exact)?;
+        let why = Undecided::Sampled;
+        let spans = blend
+            .held_net_off(along, tolerance, &net, budget, stop)?
+            .into_iter()
+            .map(|([a, b], sampled)| {
+                SpanBound::new(a, b, SpanProof::Unproven { sampled, why }).ok_or(NetError::Refused)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let layout = blend.layout();
+        Ok(Self {
+            blend,
+            along,
+            tolerance,
+            fit: NetFit::Exact,
+            layout,
+            spans,
+            joints: Vec::new(),
+            how: How::Sampled,
+            leader: Leader::Spine,
+            net,
+            owed: None,
+            foot: Foot(None),
+            coarse: None,
+            reserve: None,
+        })
     }
 
     /// The part of the run `along` its allowance is measured over: `along` less the closing
@@ -7009,7 +7190,8 @@ impl BlendNet {
             reserve: None,
             ..self.clone()
         };
-        if !(reserve >= 0.0) || !reserve.is_finite() {
+        // (a round held on an edge has no span to merge, and its record holds no reserve)
+        if !(reserve >= 0.0) || !reserve.is_finite() || !self.blend.two_sided() {
             return Ok(out);
         }
         out.coarse = match self.slack(reserve, spend)? {
@@ -7441,7 +7623,15 @@ impl BlendNet {
             }
             let [a, b] = span.t;
             let at = |t: f64, memo: &mut SectionMemo| {
-                knot(&self.blend, self.layout, t, memo, How::Certified).ok()
+                knot(
+                    &self.blend,
+                    self.layout,
+                    t,
+                    memo,
+                    How::Certified,
+                    &Stop::new(),
+                )
+                .ok()
             };
             let lo = match last.take() {
                 Some(k) if k.t == a => k,
@@ -7489,6 +7679,7 @@ impl BlendNet {
 
     /// [`Self::closed`] before it is coarsened.
     fn closed_fine(&self, closes: &[TangentClose]) -> Result<Self, NetError> {
+        two_sided(&self.blend)?;
         if self.leader != Leader::Spine && !closes.is_empty() {
             // a revolution net's stations are one section turned, so its supports never
             // close: no tangent close meets its run
@@ -7520,7 +7711,7 @@ impl BlendNet {
             }
             let run = if at_end { runs.last() } else { runs.first() };
             let blend = run.map_or(&self.blend, |(b, _)| b);
-            let mut from = knot(blend, self.layout, t0, &mut memo, self.how)?;
+            let mut from = knot(blend, self.layout, t0, &mut memo, self.how, &Stop::new())?;
             // the piece starts on the row the net stores
             let row = if at_end {
                 done.last().and_then(|s| s.rows.last())
@@ -7589,7 +7780,93 @@ impl BlendNet {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, NetError> {
-        let net = self.edited_fine(along, budget, stop)?;
+        self.edited_as(along, budget, stop, false)
+    }
+
+    /// [`Self::edited`] for a caller that has no use for a net the budget ran out on: it is refused
+    /// where the budget runs out, and one unit is asked for the edit itself, so an edit that adds
+    /// no span is paid for too.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::edited`]; [`NetError::Exhausted`] wherever the budget runs out.
+    pub(crate) fn edited_paid(
+        &self,
+        along: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, NetError> {
+        Spend::new(budget, stop).pay()?;
+        let made = self.edited_as(along, budget, stop, true);
+        // the plane foot's fit of a walled round tells of both within a cause of its own
+        if let Err(NetError::Stopped | NetError::Offset(scx_curve::CurveError::Stopped)) = made {
+            return Err(NetError::Stopped);
+        }
+        // a proof that may be left out where the grant ends (a merge of spans) is left out silently,
+        // and a build can fail for want of one: the count tells, of this call's own work
+        if budget.used() > budget.limit() {
+            return Err(NetError::Exhausted(Exhausted {
+                limit: budget.limit(),
+            }));
+        }
+        made
+    }
+
+    /// How fast the section moves along the spine at `t`, past the net's run: at least the fastest of
+    /// its points, from the station solved there and no span. For how far an edit can run, before it
+    /// is made. One unit. `None` where there is no station, and for a net an edit builds afresh.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Exhausted`] and [`NetError::Stopped`].
+    pub(crate) fn speed_past(
+        &self,
+        t: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, NetError> {
+        if self.leader != Leader::Spine
+            || self.degree() != HERMITE_DEGREE
+            || !self.joints.is_empty()
+        {
+            return Ok(None);
+        }
+        Spend::new(budget, stop).pay()?;
+        let memo = &mut SectionMemo::new();
+        let k = knot(&self.blend, self.layout, t, memo, self.how, stop);
+        stop.check()?;
+        let Ok(k) = k else {
+            return Ok(None);
+        };
+        let up = t > self.along.max();
+        let dq = if up { &k.below().dq } else { &k.after.dq }.clone();
+        let q = if up { k.ending().q } else { k.q };
+        let at = |&[x, y, z, w]: &Hom<f64>| Vec3::new(x / w, y / w, z / w);
+        let from = q.first().map_or(Vec3::splat(0.0), at);
+        // a point's speed is a mean of the control points' and of how the weights' change pulls it
+        // between them
+        let (mut fast, mut pull, mut wide) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (q, &[dx, dy, dz, dw]) in q.iter().zip(&dq) {
+            let p = at(q);
+            let turn = dw / q[3];
+            let v = Vec3::new(dx / q[3], dy / q[3], dz / q[3]) - p * turn;
+            fast = fast.max(v.length());
+            pull = pull.max(turn.abs());
+            wide = wide.max((p - from).length());
+        }
+        let speed = fast + 2.0 * pull * wide;
+        Ok(speed.is_finite().then_some(speed))
+    }
+
+    fn edited_as(
+        &self,
+        along: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+        paid: bool,
+    ) -> Result<Self, NetError> {
+        two_sided(&self.blend)?;
+        let net = self.edited_fine(along, budget, stop, paid)?;
         match self.reserve {
             Some(r) => net.coarsened_by(r, Some(&mut Spend::new(budget, stop))),
             None => Ok(net),
@@ -7647,16 +7924,18 @@ impl BlendNet {
                 budget,
                 stop,
                 self.how,
+                false,
             )
             .map(|n| self.coarsened_as(self.in_place_of_self(n)))
     }
 
-    /// [`Self::edited`] before it is coarsened.
+    /// [`Self::edited`] before it is coarsened; `paid` refuses it where the budget runs out.
     fn edited_fine(
         &self,
         along: Extent1d,
         budget: &mut Budget,
         stop: &Stop,
+        paid: bool,
     ) -> Result<Self, NetError> {
         if self.leader != Leader::Spine {
             // exact, from the definition: built afresh over the new run
@@ -7671,7 +7950,16 @@ impl BlendNet {
             // there, or the Hermite net where the run leaves the spine's domain)
             return self
                 .blend
-                .nurbs(along, &[], self.tolerance, self.fit, budget, stop, self.how)
+                .nurbs(
+                    along,
+                    &[],
+                    self.tolerance,
+                    self.fit,
+                    budget,
+                    stop,
+                    self.how,
+                    paid,
+                )
                 .map(|made| self.in_place_of_self(made));
         }
         if !self.joints.is_empty() {
@@ -7685,10 +7973,11 @@ impl BlendNet {
                 budget,
                 stop,
                 self.how,
+                paid,
             );
             return made.map(|made| self.in_place_of_self(made));
         }
-        check(along, self.tolerance, self.fit)?;
+        check(&self.blend, along, self.tolerance, self.fit)?;
         let open = self.open(along).unwrap_or(along);
         let (t0, t1) = (along.min(), along.max());
         let blend = &self.blend;
@@ -7700,7 +7989,7 @@ impl BlendNet {
             let ext = Extent1d::new(lo, hi).ok_or(NetError::Refused)?;
             let mut ks = cuts(blend.spine(), ext)
                 .into_iter()
-                .map(|t| knot(blend, self.layout, t, memo, self.how))
+                .map(|t| knot(blend, self.layout, t, memo, self.how, stop))
                 .collect::<Result<Vec<_>, _>>()?;
             end_row(&mut ks);
             // A join has one stored row. A newly evaluated knot can
@@ -7742,8 +8031,9 @@ impl BlendNet {
             if a >= t0 && b <= t1 && holds {
                 pieces.push(Piece::Kept(span));
             } else {
-                let mut lo = knot(blend, self.layout, a.max(t0), &mut memo, self.how)?;
-                let mut hi = knot(blend, self.layout, b.min(t1), &mut memo, self.how)?.ending();
+                let mut lo = knot(blend, self.layout, a.max(t0), &mut memo, self.how, stop)?;
+                let mut hi =
+                    knot(blend, self.layout, b.min(t1), &mut memo, self.how, stop)?.ending();
                 // an end the net stores keeps its row, which the neighbour's certificate reads
                 if let (true, Some(first)) = (a >= t0, span.rows.first()) {
                     lo.q.clone_from(first);
@@ -7781,6 +8071,7 @@ impl BlendNet {
             stop,
             &mut memo,
             self.how,
+            paid,
         )?;
         let tight = Tight {
             blend,
@@ -7789,6 +8080,7 @@ impl BlendNet {
             fit: self.fit,
             along: open,
             how: self.how,
+            stop,
         };
         let mut spend = Spend::new(budget, stop);
         // a crease the net stores stays one

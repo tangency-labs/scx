@@ -99,7 +99,7 @@ pub fn made(sheet: &Brep, how: Thicken, proofs: Proofs) -> Result<Done<Thickened
 }
 
 /// The faces of the body that name no face or edge of the sheet.
-fn nameless(sheet: &Brep, done: &Done<Thickened>) -> Vec<FaceId> {
+pub fn nameless(sheet: &Brep, done: &Done<Thickened>) -> Vec<FaceId> {
     let known = |o: &Origin| match *o {
         Origin::Face(f) | Origin::Offset(Entity::Face(f)) => sheet.face(f).is_some(),
         Origin::Edge(e) => sheet.edge(e).is_some(),
@@ -470,7 +470,11 @@ fn a_film_thinner_than_the_resolution_goes() {
 }
 
 /// `sheet` thickened by 1 to each side on `grant` units, with what a caller's meter reads after it.
-fn granted(sheet: &Brep, how: Thicken, grant: u64) -> (Result<Done<Thickened>, OffsetError>, u64) {
+pub fn granted(
+    sheet: &Brep,
+    how: Thicken,
+    grant: u64,
+) -> (Result<Done<Thickened>, OffsetError>, u64) {
     let (doc, settings) = (Document::default(), Settings::new().with_budget(grant));
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);

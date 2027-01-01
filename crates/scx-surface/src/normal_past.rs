@@ -65,6 +65,44 @@ pub trait Trim {
     fn is_inside(&mut self, uv: Point2) -> bool;
 }
 
+/// A [`Trim`] whose answers cost something: each is asked with the walk's own balance and stop.
+pub trait PaidTrim {
+    /// [`Trim::is_off`], paid for.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::Exhausted`] or [`SurfaceError::Stopped`], which ends the walk.
+    fn is_off(
+        &mut self,
+        cell: Extent2d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError>;
+    /// [`Trim::is_inside`], paid for.
+    ///
+    /// # Errors
+    ///
+    /// As [`PaidTrim::is_off`].
+    fn is_inside(
+        &mut self,
+        uv: Point2,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError>;
+}
+
+/// A trim that charges nothing for its answers.
+struct Free<'a>(&'a mut dyn Trim);
+
+impl PaidTrim for Free<'_> {
+    fn is_off(&mut self, cell: Extent2d, _: &mut Budget, _: &Stop) -> Result<bool, SurfaceError> {
+        Ok(self.0.is_off(cell))
+    }
+    fn is_inside(&mut self, uv: Point2, _: &mut Budget, _: &Stop) -> Result<bool, SurfaceError> {
+        Ok(self.0.is_inside(uv))
+    }
+}
+
 /// How a piece's normals stand against the angle.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -106,6 +144,51 @@ impl Surface {
         direction: Vec3,
         angle: f64,
         trim: &mut dyn Trim,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<NormalPast, SurfaceError> {
+        self.normal_past_walk(uv, direction, angle, &mut Free(trim), budget, stop)
+    }
+
+    /// [`Surface::normal_past_over`] for a trim that is paid for its answers from the same `budget`.
+    /// The answer is the same. A unit for each knot and each control point of the net is charged too,
+    /// before the walk reads them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Surface::normal_past_over`], and what `trim` gives.
+    pub fn normal_past_over_paid(
+        &self,
+        uv: Extent2d,
+        direction: Vec3,
+        angle: f64,
+        trim: &mut dyn PaidTrim,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<NormalPast, SurfaceError> {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        let net = match self {
+            Self::Nurbs(n) => Some(&**n),
+            Self::Procedural(p) => match p.definition() {
+                Definition::Extrusion(_) => Some(p.net()),
+                _ => p.exact_net(),
+            },
+            _ => None,
+        };
+        if let Some(n) = net {
+            let knots = n.knots(ParamAxis::U).len() + n.knots(ParamAxis::V).len();
+            let all = knots + n.points().points().len();
+            budget.charge(all as u64).map_err(SurfaceError::Exhausted)?;
+        }
+        self.normal_past_walk(uv, direction, angle, trim, budget, stop)
+    }
+
+    fn normal_past_walk(
+        &self,
+        uv: Extent2d,
+        direction: Vec3,
+        angle: f64,
+        trim: &mut dyn PaidTrim,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<NormalPast, SurfaceError> {
@@ -164,7 +247,7 @@ impl Surface {
         spans: &[Vec<[f64; 2]>; 2],
         ask: &Ask,
         form: &mut dyn FnMut(&Extent2d) -> Option<Normal>,
-        trim: &mut dyn Trim,
+        trim: &mut dyn PaidTrim,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<NormalPast, SurfaceError> {
@@ -195,7 +278,7 @@ impl Surface {
                 open = true;
                 continue;
             };
-            if trim.is_off(r) {
+            if trim.is_off(r, budget, stop)? {
                 continue;
             }
             let normal = if depth == 0 { form(&r) } else { given };
@@ -212,7 +295,7 @@ impl Surface {
             }
             if side == Side::Past
                 && let Some(at) = cell.inner_point()
-                && trim.is_inside(at)
+                && trim.is_inside(at, budget, stop)?
             {
                 return Ok(NormalPast::Somewhere(at));
             }

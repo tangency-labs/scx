@@ -46,6 +46,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_planar::{Loop, Region, RegionBooleanError, RegionOp, Segment, boolean};
 use scx_surface::{Aim, CREASE, Cone, Plane, Short, Sphere, Surface, plane_bound};
 
@@ -1000,12 +1001,6 @@ fn angles(chart: &Chart, p: Point3) -> Point2 {
     }
 }
 
-/// `x` brought into `(-pi, pi]`.
-fn wrap(x: f64) -> f64 {
-    let w = (x + PI).rem_euclid(TAU) - PI;
-    if w <= -PI { w + TAU } else { w }
-}
-
 /// The map from a round face's own STEP angles and heights to the chart: an angle turned
 /// and maybe reversed, the second coordinate moved, scaled and maybe reversed, found by
 /// placing three points of the face's surface in the chart (the surfaces are one within the
@@ -1028,7 +1023,7 @@ fn step_map(chart: &Chart, surface: &Surface) -> Option<impl Fn(Point2) -> Point
     let turned = at(Point2::new(1.0, h0))?;
     let raised = at(Point2::new(0.0, h0 + rise))?;
     let sign = |d: f64| if d >= 0.0 { 1.0 } else { -1.0 };
-    let sigma = sign(wrap(turned.x - base.x));
+    let sigma = sign(wrap_angle(turned.x - base.x));
     // `y = eps + ys * (tau * (step - h0))`.
     let (eps, ys, tau) = match (*chart, surface) {
         (Chart::Cylinder { .. }, _) => (base.y, 1.0, sign(raised.y - base.y)),
@@ -1038,7 +1033,9 @@ fn step_map(chart: &Chart, surface: &Surface) -> Option<impl Fn(Point2) -> Point
             1.0 / fmath::cos(k.half_angle()),
             sign((raised.y - base.y) * rise),
         ),
-        (Chart::Torus { minor, .. }, _) => (minor * base.y, minor, sign(wrap(raised.y - base.y))),
+        (Chart::Torus { minor, .. }, _) => {
+            (minor * base.y, minor, sign(wrap_angle(raised.y - base.y)))
+        }
         _ => return None,
     };
     let delta = base.x;

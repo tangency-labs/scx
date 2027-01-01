@@ -256,3 +256,58 @@ fn how_far_a_rim_reaches_is_read_with_its_heights() {
         assert!(most <= far && far < 1.6 * most, "{far} for {most}");
     }
 }
+
+/// [`Curve::hull_controls`] of a piece is the piece's Bezier curve: its middle by de Casteljau is a
+/// point of the curve, its ends are the piece's.
+#[test]
+fn the_control_points_of_a_piece_are_its_curve() {
+    let about = Point3::new(3.0, -2.0, 7.0);
+    let rim = slanted(0.5);
+    let round = crate::Circle::new(Frame::WORLD, Length::from_mm(4.0), Sense::Reversed).unwrap();
+    let f = Frame::WORLD;
+    let bowl = crate::Parabola::new(f, Length::from_mm(0.7), Sense::Forward).unwrap();
+    let written = Curve::Nurbs(Arc::new(rim.nurbs_over(ivl(0.2, 1.4)).unwrap()));
+    for c in [rim, Curve::Circle(round), Curve::Parabola(bowl), written] {
+        let (a, b) = (0.3, 1.1);
+        let cuts = c.hull_breaks(a, b).unwrap();
+        for (&x, &y) in cuts.iter().zip(cuts.iter().skip(1)) {
+            let held = c.hull_controls(x, y, about).unwrap();
+            let place = |(p, w): ([Ivl; 3], Ivl)| {
+                let [x, y, z] = p.map(|v| (v / w).mid());
+                about + Vec3::new(x, y, z)
+            };
+            assert!((place(held[0]) - c.point(x)).length() < 1e-12);
+            assert!((place(held[held.len() - 1]) - c.point(y)).length() < 1e-12);
+            let half = Ivl::from(0.5);
+            let [low, _] = scx_num::de_casteljau::split_by(&held, |(p, w), (q, v)| {
+                let mid = |k: usize| (p[k] + q[k]) * half;
+                ([mid(0), mid(1), mid(2)], (*w + *v) * half)
+            });
+            let middle = place(low[low.len() - 1]);
+            let nearest = (0..=20_000)
+                .map(|k| x + (y - x) * f64::from(k) / 20_000.0)
+                .map(|t| (c.point(t) - middle).length())
+                .fold(f64::INFINITY, f64::min);
+            assert!(nearest < 2e-4, "{c:?}: {nearest}");
+            // the corner itself is not on it
+            assert!((place(held[1]) - middle).length() > 1e-2, "{c:?}");
+        }
+    }
+    let no_length = Curve::Circle(round).hull_controls(1.0, 1.0, about);
+    assert!(no_length.is_none());
+}
+
+/// A range over two knot spans is no piece: the first span's points are not the curve's there.
+#[test]
+fn the_control_points_stop_at_the_span() {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let points = vec![[1.0, 4.0, 0.0], [2.0, 4.0, 0.0], [3.0, 1.0, 0.0]];
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let read = |a: f64, b: f64| c.hull_controls(a, b, Point3::ORIGIN);
+    assert!(read(0.0, 2.0).is_none() && read(0.5, f64::next_up(1.0)).is_none());
+    for (a, b, y) in [(0.0, 1.0, 4.0), (1.0, 2.0, 1.0), (1.0, 1.5, 2.5)] {
+        let held = read(a, b).unwrap();
+        let ([_, last, _], w) = held[held.len() - 1];
+        assert!(((last / w).mid() - y).abs() < 1e-14, "{a} {b}");
+    }
+}

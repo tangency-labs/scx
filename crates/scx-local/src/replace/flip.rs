@@ -215,7 +215,7 @@ fn rules(c: &Cylinder, [a, b]: [Point3; 2], tol: f64) -> bool {
 
 /// The third face at an ordinary corner of an edge, and the two
 /// rails in the order of the incident faces.
-fn corner(
+pub(super) fn corner(
     body: &Brep,
     e: EdgeId,
     v: VertexId,
@@ -1085,10 +1085,20 @@ impl Work<'_, '_> {
             if !changed.contains(&e) && !matches!(curve, Curve::Line(_)) {
                 continue;
             }
+            // Ends that passed each other on an edge its two faces keep: nothing parts there. Where they
+            // just meet, the four faces round the edge meet in one corner.
+            // On a curve with a period the run between such ends is the long way round: not asked there.
+            let turned = changed.contains(&e)
+                && (curves.get(&e).and_then(NewCurve::picks))
+                    .is_some_and(super::kept::Picks::all_open)
+                && self.turned_over(e, [w, a], [v0, v1])?;
             if closed {
-                if flat {
+                if flat || turned {
                     out.squeezed.push((e, v0, v1));
                 }
+                continue;
+            }
+            if turned {
                 continue;
             }
             let Some(around) = around else {

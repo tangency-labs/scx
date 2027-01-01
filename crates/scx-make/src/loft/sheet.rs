@@ -70,6 +70,7 @@ use super::runs::{RunSection, end, moved, strip_runs, whole};
 use super::section::{
     Kept, Piece, Placed, Section, carried, connectors_on, faces_back, nearest, pieces_in, stations,
 };
+use super::sides::{self, Column, Sides};
 use super::slab::{FreeEnds, SectionPlane, even, skinned};
 use super::stack::Doubt;
 use super::two_rails::unit;
@@ -192,7 +193,8 @@ pub fn loft_sheet(
     loft_sheet_by(sections, degree, leaves, LoftRules::as_saved(), cx)
 }
 
-/// [`loft_sheet`] by `rules`, whose [`LoftRules::weighted_spacing`] spaces its sections.
+/// [`loft_sheet`] by `rules`, whose [`LoftRules::weighted_spacing`] spaces its sections and whose
+/// [`LoftRules::whole_curves`] is for those drawn in parts.
 ///
 /// # Errors
 ///
@@ -214,7 +216,7 @@ pub fn loft_sheet_by(
         Starts::Nearest
     };
     let zone = cx.doc.resolution().zone().mm();
-    let (rows, round) = rows(chains, starts, zone)?;
+    let (rows, round) = rows(chains, starts, rules, zone, &mut budget, cx.stop)?;
     let how = match (leaves, sections) {
         (Some(ends), _) => Some(Condition::Leaves(Leaves { ends, rule })),
         (None, [a, b]) if round && cx.promotes() => one_turn(a, zone)
@@ -285,13 +287,15 @@ pub fn loft_sheet_round(
 ) -> Result<Made<LoftSheet>, MakeError> {
     let mut budget = cx.budget();
     let (chains, _) = chains(sections, degree, [Leave::default(); 2], &mut budget, cx)?;
-    let (rows, round) = rows(chains, Starts::Nearest, cx.doc.resolution().zone().mm())?;
+    let zone = cx.doc.resolution().zone().mm();
+    let rules = LoftRules::as_saved();
+    let (rows, round) = rows(chains, Starts::Nearest, rules, zone, &mut budget, cx.stop)?;
     sheet(
         &rows,
         round,
         degree,
         Some(Condition::Round),
-        LoftRules::as_saved(),
+        rules,
         &mut budget,
         cx,
     )
@@ -324,8 +328,9 @@ pub fn loft_sheet_with_ends(
     loft_sheet_with_ends_by(sections, ends, LoftRules::as_saved(), cx)
 }
 
-/// [`loft_sheet_with_ends`] by `rules`: [`LoftRules::weighted_spacing`] spaces its sections and
-/// [`LoftRules::own_end_speeds`] is for its square ends.
+/// [`loft_sheet_with_ends`] by `rules`: [`LoftRules::weighted_spacing`] spaces its sections,
+/// [`LoftRules::own_end_speeds`] is for its square ends and [`LoftRules::whole_curves`] for sections
+/// drawn in parts.
 ///
 /// # Errors
 ///
@@ -341,7 +346,8 @@ pub fn loft_sheet_with_ends_by(
     squares_checked(ends)?;
     super::leave::plain_only(ends)?;
     let (chains, _) = chains(sections, MAX_DEGREE, [Leave::default(); 2], &mut budget, cx)?;
-    let (rows, round) = rows(chains, Starts::Kept, cx.doc.resolution().zone().mm())?;
+    let zone = cx.doc.resolution().zone().mm();
+    let (rows, round) = rows(chains, Starts::Kept, rules, zone, &mut budget, cx.stop)?;
     let square = ends.iter().any(|e| e.conditioned().is_some());
     let how = if square {
         let normals = end_normals(&rows, ends)?;
@@ -386,7 +392,9 @@ pub fn loft_sheet_with_corners(
     let mut budget = cx.budget();
     corners_checked(corners, sections.len(), [LoftEnd::Free; 2])?;
     let (chains, _) = chains(sections, MAX_DEGREE, [Leave::default(); 2], &mut budget, cx)?;
-    let (rows, round) = rows(chains, Starts::Nearest, cx.doc.resolution().zone().mm())?;
+    let zone = cx.doc.resolution().zone().mm();
+    let rules = LoftRules::as_saved();
+    let (rows, round) = rows(chains, Starts::Nearest, rules, zone, &mut budget, cx.stop)?;
     let (body, mut walls, _) = written(
         &[(&rows, round)],
         MAX_DEGREE,
@@ -394,7 +402,7 @@ pub fn loft_sheet_with_corners(
         None,
         None,
         corners,
-        LoftRules::as_saved(),
+        rules,
         &mut budget,
         cx,
     )?;
@@ -548,7 +556,14 @@ enum Starts {
 
 /// The chains as the rows of a skin, closed ones started by `starts`, and whether they close
 /// round.
-fn rows(mut chains: Vec<Chain>, starts: Starts, zone: f64) -> Result<(Vec<Row>, bool), MakeError> {
+fn rows(
+    mut chains: Vec<Chain>,
+    starts: Starts,
+    rules: LoftRules,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Row>, bool), MakeError> {
     let refused = |r| MakeError::from(LoftError::Refused(r));
     // A section that is a point is closed or open as the others are.
     let mut round = None;
@@ -559,14 +574,68 @@ fn rows(mut chains: Vec<Chain>, starts: Starts, zone: f64) -> Result<(Vec<Row>, 
         }
     }
     let round = round.unwrap_or(false);
+    if rules.whole_curves {
+        // each curve is read once for the ring it may be part of and once for its column
+        let curves: usize = chains.iter().map(|c| c.pieces.len()).sum();
+        spend(budget, stop, 2 * curves as u64)?;
+    }
+    let rings = if rules.whole_curves && round {
+        rings(&chains, zone)?
+    } else {
+        None
+    };
+    let whole = rings.is_some();
+    let given = match rings {
+        Some(rings) => core::mem::replace(&mut chains, rings),
+        None => Vec::new(),
+    };
     if round {
         turn(&mut chains, starts, zone)?;
     }
-    let rows = chains
-        .into_iter()
-        .map(|c| c.row(round, zone))
-        .collect::<Result<Vec<_>, _>>()?;
+    let count = chains.first().map_or(0, |c| c.pieces.len());
+    // One closed curve is in its spans as given, wherever it was started since.
+    let mut rows = if !rules.whole_curves || (round && count == 1) {
+        let rows = chains.into_iter().map(|c| c.row(round, zone));
+        rows.collect::<Result<Vec<_>, _>>()?
+    } else {
+        let sides: Vec<Sides> = chains.iter().map(Chain::as_run).collect();
+        let columns = sides::columns(&sides, count, round, zone);
+        let rows = chains.into_iter().enumerate();
+        rows.map(|(k, c)| c.paired(k, &columns, round, zone))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    if whole {
+        for (row, from) in rows.iter_mut().zip(&given) {
+            row.sources = vec![from.pieces.iter().map(|p| p.1).collect()];
+        }
+    }
     Ok((rows, round))
+}
+
+/// The closed sections `chains` each as the one circle or ellipse it is drawn in parts of
+/// ([`sides::ring`]), or as the point it is; `None` where one is neither, and where every one is
+/// given whole.
+fn rings(chains: &[Chain], zone: f64) -> Result<Option<Vec<Chain>>, LoftError> {
+    if chains.iter().all(|c| c.pieces.len() == 1) {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(chains.len());
+    for (section, c) in chains.iter().enumerate() {
+        let side = match c.point {
+            Some(_) => c.sides.first().cloned(),
+            None => sides::ring(&c.as_run(), zone),
+        };
+        let Some(side) = side else {
+            return Ok(None);
+        };
+        let mut ring = Chain::new(section, &[side], zone, &[])?;
+        ring.point = c.point;
+        if c.turned {
+            ring.reverse();
+        }
+        out.push(ring);
+    }
+    Ok(Some(out))
 }
 
 /// The sheet through open sections in planes, in order, each a chain of segments in its
@@ -983,6 +1052,10 @@ pub(super) struct Chain {
     /// The full circle a section of one curve is, and whether it has been turned round since:
     /// it can be started anywhere exactly ([`Chain::restarted`]).
     circle: Option<(Circle, bool)>,
+    /// The curves as given.
+    sides: Arc<[PatchSide]>,
+    /// Whether it has been turned round since.
+    turned: bool,
     /// How far apart the ends of a circle drawn past a turn lie, which its form closes: at most a
     /// quarter of the resolution, and part of what the sheet states ([`LoftCertificate::through`]).
     /// Between the ends as evaluated, so to the rounding of their coordinates; far from the origin,
@@ -1117,6 +1190,8 @@ impl Chain {
             point,
             plane: None,
             circle,
+            sides: sides.into(),
+            turned: false,
             closed,
         })
     }
@@ -1196,6 +1271,7 @@ impl Chain {
         if let Some((_, turned)) = &mut self.circle {
             *turned = !*turned;
         }
+        self.turned = !self.turned;
         self.pieces.reverse();
         for (c, _) in &mut self.pieces {
             *c = c.reversed();
@@ -1228,7 +1304,11 @@ impl Chain {
     /// The closed section at each other start it can have: the joints of its curves, or the
     /// knots inside the one curve it is.
     fn starts(&self, zone: f64) -> Result<Vec<Self>, LoftError> {
-        let other = |pieces| Self { pieces, ..*self };
+        let other = |pieces| Self {
+            pieces,
+            sides: Arc::clone(&self.sides),
+            ..*self
+        };
         if let [(c, source)] = self.pieces.as_slice() {
             let knots = spans(c).into_iter().skip(1);
             return knots
@@ -1247,10 +1327,57 @@ impl Chain {
             .collect())
     }
 
+    /// Its sides as its pieces run, none for a point.
+    fn as_run(&self) -> Sides {
+        let of = |&(_, s): &(_, SectionCurve)| self.sides.get(s.curve).cloned();
+        let of: Option<Vec<PatchSide>> = self.pieces.iter().map(of).collect();
+        Sides {
+            of: of.filter(|_| self.point.is_none()).unwrap_or_default(),
+            turned: self.turned,
+        }
+    }
+
+    /// The section, `k` of those `columns` are of, as [`Chain::row`]: the pieces of one column
+    /// together, and arcs in as many spans as the column has ([`super::sides`]).
+    fn paired(
+        self,
+        k: usize,
+        columns: &[Column],
+        round: bool,
+        zone: f64,
+    ) -> Result<Row, LoftError> {
+        let (mut curves, mut sources) = (Vec::new(), Vec::new());
+        for column in columns {
+            let own: Vec<_> = (column.pieces.iter())
+                .filter_map(|&j| self.pieces.get(j))
+                .collect();
+            sources.push(own.iter().map(|p| p.1).collect());
+            let (given, _) = own.first().ok_or(LoftError::Defect(LoftDefect::Matching))?;
+            let on = column.on.get(k).and_then(Option::as_ref);
+            curves.push(match on.map(|on| column.form(on)).transpose()?.flatten() {
+                Some(form) if self.turned => unit(&form.reversed())?,
+                Some(form) => form,
+                None => given.clone(),
+            });
+        }
+        self.joined(curves, sources, round, zone)
+    }
+
     /// The section as one curve; a closed one ends at its start bit for bit.
-    fn row(self, round: bool, zone: f64) -> Result<Row, LoftError> {
-        let (curves, sources): (Vec<_>, Vec<_>) =
-            self.pieces.into_iter().map(|(c, s)| (c, vec![s])).unzip();
+    fn row(mut self, round: bool, zone: f64) -> Result<Row, LoftError> {
+        let pieces = core::mem::take(&mut self.pieces).into_iter();
+        let (curves, sources) = pieces.map(|(c, s)| (c, vec![s])).unzip();
+        self.joined(curves, sources, round, zone)
+    }
+
+    /// The section of `curves`, each from its `sources`, as [`Chain::row`].
+    fn joined(
+        self,
+        curves: Vec<NurbsCurve<3>>,
+        sources: Vec<Vec<SectionCurve>>,
+        round: bool,
+        zone: f64,
+    ) -> Result<Row, LoftError> {
         let mut curve = whole(curves, round && self.point.is_none(), zone)?;
         if let Some(p) = self.point {
             curve = moved(&curve, |_| Some(p))?;
@@ -1544,9 +1671,10 @@ fn written(
             matches!(how, Some(Condition::Round)),
             // A solid's free ends leave toward their neighbours where its chord-length net
             // goes behind an end plane (the pin's #29644; its sheets through closed plane sections take it too, PF6510).
-            (how.is_none() && caps.is_some()).then_some(&mut *budget),
+            how.is_none() && caps.is_some(),
             rules,
             zone,
+            budget,
             cx.stop,
         );
         cx.scratch.note_charged(budget.used() - before);
@@ -1876,8 +2004,9 @@ pub fn loft_capped(
 /// make-primitives slices 4 and 6).
 ///
 /// It is made by `rules`: [`LoftRules::for_new_loft`], or those stored with a loft made before.
-/// [`LoftRules::weighted_spacing`] or [`LoftRules::curve_spacing`] spaces its sections, and
-/// [`LoftRules::cubic_ends`] is for its ends.
+/// [`LoftRules::weighted_spacing`] or [`LoftRules::curve_spacing`] spaces its sections,
+/// [`LoftRules::cubic_ends`] is for its ends and [`LoftRules::whole_curves`] for sections drawn in
+/// parts.
 ///
 /// Each loop is lofted alone through its own curves in every section, as [`loft_sheet`] lofts
 /// them with no leaves: an inside section need not lie in a plane (a closed wire in space).
@@ -1943,7 +2072,14 @@ pub fn loft_capped_loops<L: AsRef<[S]>, S: AsRef<[PatchSide]>>(
                 c.reverse();
             }
         }
-        loops.push(rows(chains, Starts::Nearest, zone)?);
+        loops.push(rows(
+            chains,
+            Starts::Nearest,
+            rules,
+            zone,
+            &mut budget,
+            cx.stop,
+        )?);
     }
     let outer = loops.first().map_or(&[][..], |(r, _)| r.as_slice());
     let caps = cap_planes(outer)?;
@@ -2188,7 +2324,7 @@ pub(super) fn free_sheet_of(
     let feet = [foot(at[0])?, foot(at[1])?];
     let zone = cx.doc.resolution().zone().mm();
     // The sheet the leaves condition: starts kept, as `loft_sheet` under leaves.
-    let (rows, round) = rows(chains, Starts::Kept, zone)?;
+    let (rows, round) = rows(chains, Starts::Kept, rules, zone, &mut budget, cx.stop)?;
     Ok((
         free_sheet(
             &rows,
@@ -2198,9 +2334,10 @@ pub(super) fn free_sheet_of(
             None,
             &[],
             false,
-            None,
+            false,
             rules,
             zone,
+            &mut budget,
             cx.stop,
         )?,
         feet,
@@ -2219,8 +2356,7 @@ fn squared_of(how: Option<Condition<'_>>) -> Option<([LoftEnd; 2], [Option<Vec3>
 /// with `square`, the skin leaves and reaches its end rows by those ends instead
 /// ([`skin_between`], of its own degree), on the same parameters; with `corners` (free ends,
 /// cubic), the skin of each piece between those rows on its own, the corner's parameter a knot
-/// of full multiplicity ([`loft_sheet_with_corners`]). With `chord_ends`, the balance to look at the
-/// wall from, its free ends may leave toward their neighbours and the wall be made again
+/// of full multiplicity ([`loft_sheet_with_corners`]). With `chord_ends` its free ends may leave toward their neighbours and the wall be made again
 /// ([`FreeEnds`]).
 #[allow(clippy::too_many_arguments)] // (each way a free sheet is conditioned, its own)
 fn free_sheet(
@@ -2231,9 +2367,10 @@ fn free_sheet(
     square: Option<([LoftEnd; 2], [Option<Vec3>; 2])>,
     corners: &[usize],
     closing: bool,
-    chord_ends: Option<&mut Budget>,
+    chord_ends: bool,
     rules: LoftRules,
     zone: f64,
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FreeSheet, MakeError> {
     let refused = |r| MakeError::from(LoftError::Refused(r));
@@ -2286,10 +2423,8 @@ fn free_sheet(
         }
         _ => [None, None],
     };
-    let chord_ends = chord_ends.filter(|_| !across && square.is_none() && corners.is_empty());
-    if chord_ends.is_some()
-        && let Some(even) = even(&wires, planes.as_deref(), round, rules)?
-    {
+    let chord_ends = chord_ends && !across && square.is_none() && corners.is_empty();
+    if chord_ends && let Some(even) = even(&wires, planes.as_deref(), round, rules)? {
         wires = even;
     }
     let mut leave = |v: &[f64], ends: [bool; 2], degree| skin_chord_ends(&wires, v, ends, degree);
@@ -2322,12 +2457,13 @@ fn free_sheet(
             ),
             None => Ok(skin(&wires, v, degree, &free)?),
         },
-        chord_ends.map(|budget| FreeEnds {
+        chord_ends.then_some(FreeEnds {
             leave: &mut leave,
             degree,
-            look: Some(budget),
+            look: true,
             cubic,
         }),
+        budget,
         stop,
     )?;
     Ok(FreeSheet {

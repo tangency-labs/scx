@@ -51,7 +51,7 @@ use std::collections::BTreeMap;
 
 use scx_base::union_find::Sets;
 use scx_bodyq::{BodyqError, PointClass, classify_point_under, classify_witness_under};
-use scx_brep::op::{Done, Report};
+use scx_brep::op::{Done, carried};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, EntityKind, FaceSide,
     Operand, Origin, Region, RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
@@ -68,7 +68,7 @@ use crate::cells::{Membership, Rule};
 use crate::contact::{once_round, wire_cuts};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{Operands, Side};
-use crate::intersect::{join, joined, merge_shells};
+use crate::intersect::merge_shells;
 use crate::junction::{Corners, End, Node, Place, settle};
 
 /// Whether `body` has a shell of wires or lone vertices.
@@ -149,7 +149,9 @@ impl Wires {
         done: Done<NoItems>,
         cx: &mut scx_brep::op::Cx<'_>,
     ) -> Result<Done<NoItems>, BooleanError> {
+        // one grant for the cut and the selection: what the stages took is spent already
         let mut budget = cx.budget();
+        budget.charge(done.report.work)?;
         let mut kept: Vec<Kept<'_>> = Vec::new();
         let mut lone: Vec<(usize, VertexId, VertexRecord, RegionId)> = Vec::new();
         let widest = self
@@ -247,13 +249,17 @@ impl Wires {
                 }
             }
         }
+        let selecting = budget.used() - done.report.work;
         if kept.is_empty() && lone.is_empty() {
-            return Ok(done);
+            let report = done.report.plus_work(selecting);
+            return Ok(Done::new(done.body, done.changes, report));
         }
         let (body, changes) = write(&kept, lone, &done.body, &corners, cx)?;
+        // what the stages said stands, on what each thing it names became
+        let mut report = done.report.plus_work(selecting);
+        report.warnings = carried(&report.warnings, None, &changes, &body);
         let changes = done.changes.then(changes, &body, |o| o);
-        let work = done.report.work + budget.used();
-        Ok(Done::new(body, changes, Report::empty(work)))
+        Ok(Done::new(body, changes, report))
     }
 
     /// Whether the selection keeps what operand `i` holds at `p`: where the other operands
@@ -842,11 +848,13 @@ fn write(
     // Each group of stretches joined at a kept vertex goes into that vertex's face shell; a
     // group at vertices of two shells makes them one, as `intersect` does.
     let mut into: BTreeMap<usize, ShellId> = BTreeMap::new();
-    let mut merged: BTreeMap<ShellId, ShellId> = BTreeMap::new();
+    let mut merged: Sets<ShellId> = Sets::default();
     for (i, shell) in joins {
         let root = sets.root(i);
         match into.get(&root).copied() {
-            Some(s) => join(&mut merged, s, shell),
+            Some(s) => {
+                merged.join(s, shell);
+            }
             None => {
                 into.insert(root, shell);
             }
@@ -855,7 +863,7 @@ fn write(
     merge_shells(&mut draft, &merged)?;
     for (i, region, edge) in written {
         let root = sets.root(i);
-        if let Some(s) = into.get(&root).map(|&s| joined(&merged, s)) {
+        if let Some(s) = into.get(&root).map(|&s| merged.root(s)) {
             draft
                 .shell_mut(s)
                 .ok_or(BooleanError::Defect(BooleanDefect::Draft))?

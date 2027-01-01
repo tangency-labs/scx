@@ -372,12 +372,9 @@ fn stored_size(n: &NurbsSurface<3>, uv: &Extent2d) -> (f64, f64) {
     let met = |axis: ParamAxis, count: usize, lo: f64, hi: f64| {
         let (t, p) = (n.knots(axis), n.degree(axis));
         // control `i` acts over `t[i] .. t[i + p + 1]`
-        let first = (0..count).find(|i| t.get(i + p + 1).is_some_and(|x| *x > lo));
-        let last = (0..count).rfind(|i| t.get(*i).is_some_and(|x| *x < hi));
-        match (first, last) {
-            (Some(a), Some(b)) if a <= b => a..b + 1,
-            _ => 0..count,
-        }
+        let first = t.partition_point(|x| *x <= lo).saturating_sub(p + 1);
+        let end = t.partition_point(|x| *x < hi).min(count);
+        if first < end { first..end } else { 0..count }
     };
     let (us, vs) = if uv.is_contained_by(&n.domain(), 0.0) {
         (

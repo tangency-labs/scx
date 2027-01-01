@@ -3,6 +3,7 @@
 //! supports ([`progress_across`], row PF6407).
 
 use scx_num::interval::Ivl;
+use scx_num::interval_box::within;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{CopySpan, NurbsSurface, ParamAxis};
 
@@ -177,14 +178,14 @@ pub(super) fn one_branch(blend: &Blend, t: f64, before: &Proved, after: &Proved,
         });
         return spans_of(blend, *x, *l) == spans_of(blend, *y, *m)
             && station::root_by(blend, t, *x, ov, near)
-                .is_some_and(|feet| breaks::within(feet, o.region));
+                .is_some_and(|feet| within(&feet, &o.region));
     }
     let mut met = false;
     for (lines, x, ov) in &before.pieces {
         let feet = || -> Option<([f64; 4], [Ivl; 4])> {
             let x = station::point_root_on(blend, t, Approach::Below, *x, *lines)?;
             let root = station::over_point(blend, t, Approach::Below, x, *lines)?.root;
-            breaks::within(root, ov.region).then_some((x, root))
+            within(&root, &ov.region).then_some((x, root))
         };
         let Some((below, feet)) = feet() else {
             return false;
@@ -210,8 +211,7 @@ pub(super) fn one_branch(blend: &Blend, t: f64, before: &Proved, after: &Proved,
             feet
         };
         let on = spans_of(blend, *x, *lines);
-        let same =
-            |(l, y, o): &Branch| spans_of(blend, *y, *l) == on && breaks::within(feet, o.region);
+        let same = |(l, y, o): &Branch| spans_of(blend, *y, *l) == on && within(&feet, &o.region);
         if !after.pieces.iter().any(same) {
             return false;
         }
@@ -228,7 +228,7 @@ pub(super) fn feet_within(blend: &Blend, t: f64, span: &Proved, y: [Ivl; 4]) -> 
         let feet = || -> Option<[Ivl; 4]> {
             let x = station::point_root_on(blend, t, Approach::Above, *x, *lines)?;
             let root = station::over_point(blend, t, Approach::Above, x, *lines)?.root;
-            breaks::within(root, ov.region).then_some(root)
+            within(&root, &ov.region).then_some(root)
         };
         let Some(feet) = feet() else {
             return false;
@@ -237,7 +237,7 @@ pub(super) fn feet_within(blend: &Blend, t: f64, span: &Proved, y: [Ivl; 4]) -> 
             continue;
         }
         met = true;
-        if !breaks::within(feet, y) {
+        if !within(&feet, &y) {
             return false;
         }
     }

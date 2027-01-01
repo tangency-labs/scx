@@ -58,7 +58,7 @@ use scx_surface::blend::Section;
 use scx_surface::{Surface, SurfaceError, recognize};
 
 use crate::flat::Flats;
-use crate::flat_corner::{Sliver, line, two_faces};
+use crate::flat_corner::{Lines, Sliver, line, two_faces};
 use crate::{BlendAsk, InsertError, Size};
 
 /// Halvings of the way along an edge in which the ball's centre is sought: a double's digits.
@@ -391,8 +391,8 @@ impl Corner {
         let k = read.k;
         if read.at.iter().any(|p| (*p - k).length() > reach) {
             let skip = [self.face, self.sides[0], self.sides[1], self.sides[2]];
-            let clear = Sliver::of_corner(k, n, read.at, (tol, zone, reach))
-                .and_then(|s| s.met(body, &skip));
+            let clear = Sliver::of_corner(k, n, read.at, (zone, reach))
+                .and_then(|s| s.met(&mut Lines::free(body, tol), &skip));
             if clear != Some(false) {
                 return Ok(None);
             }

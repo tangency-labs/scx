@@ -42,7 +42,7 @@ use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 
 use super::{ContinueAs, extend_by_distance_at};
-use crate::itself::{Itself, ItselfError, Parts, Verdict};
+use crate::itself::{Itself, ItselfError, Parts, Verdict, cut_round};
 use crate::one_to_one::{Halted, less, paid, settled};
 use crate::{Definition, Surface, SurfaceError};
 
@@ -59,10 +59,6 @@ const START: f64 = 1.0 / 64.0;
 
 /// Halvings of a row at most in proving it outside a box (the pin's `MAX_DEPTH`).
 const HALVINGS: usize = 8;
-
-/// Parts a closed direction is cut in before the surface is asked about itself: no proof holds over a
-/// whole turn, and a pair of cells a turn long is cut along its thin side over and over instead.
-const ROUND: u32 = 8;
 
 /// Pieces of the carried part read at most in proving that it does not fold.
 const PIECES: usize = 1 << 14;
@@ -447,30 +443,6 @@ impl Parts for Strips<'_> {
     }
 }
 
-/// `cells` cut in [`ROUND`] along each direction the surface is `closed` in.
-fn parted(cells: Vec<Extent2d>, closed: [bool; 2]) -> Vec<Extent2d> {
-    let cut = |e: Extent1d, closed: bool| -> Vec<Extent1d> {
-        let n = if closed { ROUND } else { 1 };
-        let at = |i: u32| match i {
-            0 => e.min(),
-            i if i == n => e.max(),
-            i => e.min() + e.length() * f64::from(i) / f64::from(n),
-        };
-        (0..n)
-            .filter_map(|i| Extent1d::new(at(i), at(i + 1)))
-            .collect()
-    };
-    let [u, v] = closed;
-    let parts = |c: Extent2d| {
-        let (us, vs) = (cut(c.x_interval(), u), cut(c.y_interval(), v));
-        us.into_iter().flat_map(move |u| {
-            let all = vs.clone().into_iter();
-            all.map(move |v| Extent2d::from_intervals(u, v))
-        })
-    };
-    cells.into_iter().flat_map(parts).collect()
-}
-
 /// Whether `s`, carried from the domain `from` to its own, is proved clear of itself inside `region`
 /// but where it is the old surface: `false` is no proof either way. `closed` is where it closes.
 ///
@@ -503,7 +475,7 @@ fn clear_of_itself(
     }
     let mut cells = strips;
     cells.push(from);
-    let cells = parted(cells, closed);
+    let cells = cut_round(&cells, closed);
     match Itself::new(s, to, tol, budget, stop)?.verdict(&cells, &mut parts, budget, stop) {
         Ok(Verdict::Clear) => Ok(true),
         Ok(Verdict::Undecided) => Ok(false),

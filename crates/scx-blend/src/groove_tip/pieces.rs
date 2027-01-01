@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::union_find::Sets;
 use scx_bodyq::{BodyqError, JoinTolerances, join};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
@@ -31,7 +32,6 @@ use super::host::{rings, wall_planes};
 use super::{faces_of, groove_on};
 use crate::insert::{Blended, InsertError};
 use crate::made_merge::{OneNet, one_net};
-use crate::mixed_order::Sets;
 use crate::touching_faces::TANGENT;
 
 /// A body whose ring is on one net, and what that net was put together from.
@@ -267,7 +267,7 @@ fn handled(reach: &Reach<'_>) -> bool {
             corners += l.len();
         }
     }
-    let mut met = Sets::new(corners);
+    let mut met: Sets<usize> = (0..corners).collect();
     let (mut lines, mut open) = (0, Vec::new());
     for (&e, at) in &uses {
         let shape = reach.body.edge(e).map(scx_brep::Edge::shape);
@@ -287,8 +287,8 @@ fn handled(reach: &Reach<'_>) -> bool {
             _ => return false,
         }
     }
-    let count = |met: &Sets, of: &mut dyn Iterator<Item = usize>| {
-        of.map(|c| met.of(c)).collect::<BTreeSet<_>>().len()
+    let count = |met: &Sets<usize>, of: &mut dyn Iterator<Item = usize>| {
+        of.map(|c| met.root(c)).collect::<BTreeSet<_>>().len()
     };
     let points = count(&met, &mut (0..corners));
     // (a corner on the boundary has one boundary edge in and one out, so they close up in lines)

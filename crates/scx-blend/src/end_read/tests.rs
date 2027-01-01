@@ -435,9 +435,13 @@ type Side = (
     bool,
 );
 
-/// The body of two sheets that share an edge from the origin to `to`: the edge's curve and
+/// The body of two sheets that share an edge from `from` to `to`: the edge's curve and
 /// its range, and the sheets, every other edge over `[0, 1]`.
-fn joined((curve, over): (Curve, Extent1d), to: P, sides: Vec<Side>) -> (Brep, EdgeId) {
+fn joined(
+    (curve, over): (Curve, Extent1d),
+    [from, to]: [P; 2],
+    sides: Vec<Side>,
+) -> (Brep, EdgeId) {
     let doc = Document::default();
     let unit = Extent1d::new(0.0, 1.0).unwrap();
     let mut d = Draft::new();
@@ -460,7 +464,7 @@ fn joined((curve, over): (Curve, Extent1d), to: P, sides: Vec<Side>) -> (Brep, E
         });
         d.add_edge(EdgeGeom::new(shape, ends)).unwrap()
     };
-    let e = edge(&mut d, Some(curve), over, [[0.0; 3], to]);
+    let e = edge(&mut d, Some(curve), over, [from, to]);
     for (net, pcurve, others, turned) in sides {
         let used =
             |e, sense, curve, interval| EdgeUse::new(e, sense, UseGeom::Pcurve { curve, interval });
@@ -550,7 +554,7 @@ fn an_edge_into_a_creased_pole_is_tangent_by_its_own_piece() {
             [2.0 * third, -third / 2.0, 0.0],
             to,
         ]);
-        let (body, e) = joined((shared, unit), to, vec![net, next]);
+        let (body, e) = joined((shared, unit), [[0.0; 3], to], vec![net, next]);
         let got = at_the_pole(&body, e, 5e-6);
         assert_eq!((got.tangent, got.held), (true, true), "{stored:?}");
     }
@@ -646,7 +650,7 @@ fn an_edge_one_ulp_long_is_read_from_inside_at_both_ends() {
     let turned = [[0.0, 0.0, -5.0], o, to, [10.0, 0.0, 5.0]];
     let turned = NurbsCurve::new(knots(1, &at), turned.to_vec(), None).unwrap();
     let shared = (Curve::Nurbs(Arc::new(turned)), over);
-    let (body, edge) = joined(shared, to, vec![floor, wall]);
+    let (body, edge) = joined(shared, [[0.0; 3], to], vec![floor, wall]);
     let tol = Document::default().resolution().approx().mm();
     for t in [over.min(), over.max()] {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -734,4 +738,302 @@ fn a_crease_between_a_foot_and_its_station_leaves_the_normal_unread() {
     );
     let from = |u: f64| [[u, 0.5], [0.8, 0.75]];
     assert!(at_foot(&shut, from(0.999_998_9), [0.0, 0.5]).is_none());
+}
+
+/// The net of degree 1 in `u` over `[0, long]` and 2 in `v` over `[0, 1]` whose side `u = 0` is the line
+/// along y from `off` to `off + 1`, and whose side `u = long` has the control points `far`.
+fn fan(long: f64, far: [P; 3], off: f64) -> NurbsSurface<3> {
+    let near = [0.0, 0.5, 1.0].map(|y| [0.0, off + y, 0.0]);
+    let net = Net::new(2, 3, [near, far].concat()).unwrap();
+    let ku = knots(1, &[0.0, 0.0, long, long]);
+    NurbsSurface::new(ku, knots(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]), net, None).unwrap()
+}
+
+/// Whether [`fan`]'s sheet and the flat one that ends on its side `u = 0`, coming in along `way`, run on
+/// into each other at the origin, as a blend asks where a face closes to a point.
+fn runs_on(stored: Stored, long: f64, far: [P; 3], way: P) -> bool {
+    runs_on_at(0.0, stored, long, far, way)
+}
+
+/// [`runs_on`] with everything moved by `off` along y, the edge's own direction.
+fn runs_on_at(off: f64, stored: Stored, long: f64, far: [P; 3], way: P) -> bool {
+    let moved = |[x, y, z]: P| [x, off + y, z];
+    let far = far.map(moved);
+    let origin = moved([0.0; 3]);
+    let curve = |points: &[P]| Curve::Nurbs(Arc::new(bezier(points)));
+    let plane = |points: &[[f64; 2]]| Curve2::Nurbs(Arc::new(bezier(points)));
+    let on = |a, b| plane(&[stored.point(a), stored.point(b)]);
+    let (to, end) = (moved([0.0, 1.0, 0.0]), far[2]);
+    let net = (
+        stored.net(fan(long, far, off)),
+        on([0.0, 0.0], [0.0, 1.0]),
+        vec![
+            (
+                Some(curve(&[end, to])),
+                on([long, 1.0], [0.0, 1.0]),
+                [end, to],
+            ),
+            (
+                Some(curve(&far)),
+                on([long, 0.0], [long, 1.0]),
+                [origin, end],
+            ),
+            (None, on([0.0, 0.0], [long, 0.0]), [origin; 2]),
+        ],
+        !stored.turned(),
+    );
+    let [a, b] = [0.0, 1.0].map(|y| moved([-way[0], y, -way[2]]));
+    let points = vec![a, b, origin, to];
+    let next = NurbsSurface::new(
+        knots(1, &[-1.0, -1.0, 0.0, 0.0]),
+        knots(1, &[0.0, 0.0, 1.0, 1.0]),
+        Net::new(2, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let next = (
+        next,
+        plane(&[[0.0, 0.0], [0.0, 1.0]]),
+        vec![
+            (
+                Some(curve(&[b, to])),
+                plane(&[[-1.0, 1.0], [0.0, 1.0]]),
+                [b, to],
+            ),
+            (
+                Some(curve(&[a, b])),
+                plane(&[[-1.0, 0.0], [-1.0, 1.0]]),
+                [a, b],
+            ),
+            (
+                Some(curve(&[origin, a])),
+                plane(&[[0.0, 0.0], [-1.0, 0.0]]),
+                [origin, a],
+            ),
+        ],
+        false,
+    );
+    let shared = curve(&[origin, to]);
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let (body, e) = joined((shared, unit), [origin, to], vec![net, next]);
+    let v = body.edge(e).unwrap().start().id();
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let closing = crate::plan::closing_at(&body, v, budget, stop).unwrap();
+    assert_eq!(closing.len(), 1);
+    let got = crate::plan::smooth_at(&body, e, v, &closing, budget, stop).unwrap();
+    assert!(got.retried.is_none());
+    got.value
+}
+
+/// Where a face closes to a point, its normal is by the first term of its partials that is not nothing,
+/// however long its parameters run: a flat face at a right angle to it doesn't run on into it, and the one
+/// that lies on along it does. By hand: the side is `(u v / long, v, 10 u v^2 / long)`, whose normal along
+/// `u = 0` goes as `(-10 v, 0, 1)`, so to +z.
+#[test]
+fn the_first_term_of_a_closing_face_counts_at_any_length_of_its_parameters() {
+    let far = [[0.0; 3], [0.5, 0.5, 0.0], [1.0, 1.0, 10.0]];
+    for long in [1.0, 1e8, 1e9, 1e10, 1e11] {
+        for stored in Stored::all() {
+            let on = |way| runs_on(stored, long, far, way);
+            assert!(on([1.0, 0.0, 0.0]), "{long:e} {stored:?}");
+            assert!(!on([0.0, 0.0, 1.0]), "{long:e} {stored:?}");
+        }
+    }
+}
+
+/// The same with a first term that is nothing, `(u v^2 / long, v, 10 u v^2 / long)`: the next one counts, and
+/// the normal is that of the plane `z = 10 x`. So it is where the first is the rounding of a stored number.
+/// One that leads over more than the tolerance counts, and one that leads over less, but more than
+/// rounding, leaves the end unread: it is smooth to no face.
+#[test]
+fn the_next_term_of_a_closing_face_counts_where_the_first_is_nothing() {
+    let row = |c: f64| [[0.0; 3], [c, 0.5, 0.0], [1.0, 1.0, 10.0]];
+    let (along_x, aslant, up) = ([1.0, 0.0, 0.0], [0.1, 0.0, 1.0], [0.0, 0.0, 1.0]);
+    for long in [1.0, 1e8, 1e9, 1e10, 1e11] {
+        for stored in Stored::all() {
+            for (c, want) in [
+                (0.0, [false, true]),
+                (1e-16, [false, true]),
+                (-1e-16, [false, true]),
+                (1e-9, [false, false]),
+                (1e-7, [false, false]),
+                (1e-3, [true, false]),
+            ] {
+                let what = format!("{long:e} {stored:?} {c:e}");
+                let got = [along_x, aslant].map(|way| runs_on(stored, long, row(c), way));
+                assert_eq!(got, want, "{what}");
+                // 6 degrees off the plane z = 10 x, so within the tangency of it alone
+                let on_up = runs_on(stored, long, row(c), up);
+                assert_eq!(on_up, want[1], "{what}");
+            }
+        }
+    }
+}
+
+/// A side one point to the tolerance but `1e-6` long as stored: where that turns the normal at its end by a
+/// right angle, the end is not taken as smooth to either face; where it doesn't, it is read.
+#[test]
+fn a_closing_side_with_a_length_of_its_own_is_read_both_ways() {
+    let far = |first: P| [first, [0.5, 0.5, 0.0], [1.0, 1.0, 10.0]];
+    for stored in Stored::all() {
+        let on = |first, way| runs_on(stored, 1.0, far(first), way);
+        let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!(on([1e-6, 0.0, 0.0], x), "{stored:?}");
+        assert!(!on([1e-6, 0.0, 0.0], z), "{stored:?}");
+        assert!(!on([0.0, 0.0, 1e-6], x), "{stored:?}");
+        assert!(!on([0.0, 0.0, 1e-6], z), "{stored:?}");
+    }
+}
+
+/// A net stored a thousand from the origin can't say whether a first term of one unit in the last place
+/// is there. It is passed over where it could lead over no more than that rounding; where the next term is
+/// so small that it could lead further, nothing is read.
+#[test]
+fn a_first_term_that_rounding_hides_is_passed_over_only_beside_a_strong_next_one() {
+    let ulp = 1000.0_f64.next_up() - 1000.0;
+    let at = |[x, y, z]: P| [1000.0 + x, y, 1000.0 + z];
+    for (size, read) in [(1.0, true), (1e-8, false)] {
+        let near = [[0.0; 3], [0.0, 0.5, 0.0], [0.0, 1.0, 0.0]];
+        let far = [[0.0; 3], [ulp, 0.5, 0.0], [size, 1.0, 10.0 * size]];
+        let points = [near, far].concat().into_iter().map(at).collect();
+        let net = NurbsSurface::new(
+            knots(1, &[0.0, 0.0, 1.0, 1.0]),
+            knots(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            Net::new(2, 3, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let sides = [Approach::Above; 2];
+        let next = net.pole_normal_from([0.0; 2], sides, [0.0, 1.0], 0.0, 2);
+        let next = next.unwrap();
+        assert_eq!(next.order, 2, "{size}");
+        assert!(next.error < 0.01, "{size}: {}", next.error);
+        let rounding = super::STORED * 1010.0;
+        assert!(next.passed > 0.0, "{size}");
+        assert_eq!(next.passed <= rounding, read, "{size}: {}", next.passed);
+        let up = pcurve(&[[0.0, 0.0], [0.0, 1.0]], [0.0, 1.0]);
+        let up = leg(&up, [0.0, 1.0], -1.0);
+        let got = super::net_toward(&net, &up, (5e-6, 0.1), rounding);
+        assert_eq!(got.is_some(), read, "{size}: {got:?}");
+        if let Some((n, _)) = got {
+            let want = Vec3::new(-10.0, 0.0, 1.0) / 101.0_f64.sqrt();
+            assert!((n - want).length() < 1e-9, "{n:?}");
+        }
+    }
+}
+
+/// A closing net's control points are paid for before they are read: each grant under the cost is a spent
+/// one, a stop is a stop, and a net of four times the points costs four times as much for them.
+#[test]
+fn a_closing_nets_points_are_paid_for() {
+    let mut spent = Vec::new();
+    for n in [1000_i32, 4000] {
+        let row = |x: f64| (0..n).map(move |k| [x * f64::from(k), f64::from(k), 0.0]);
+        let points: Vec<P> = row(0.0).chain(row(1.0)).collect();
+        let at: Vec<f64> = [
+            vec![0.0],
+            (0..n).map(f64::from).collect(),
+            vec![f64::from(n - 1)],
+        ]
+        .concat();
+        let sheet = scx_make::nurbs_sheet(
+            NurbsSurface::new(
+                knots(1, &[0.0, 0.0, 1.0, 1.0]),
+                knots(1, &at),
+                Net::new(2, n as usize, points).unwrap(),
+                None,
+            )
+            .unwrap(),
+            None,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let edge = sheet
+            .edges()
+            .find(|e| {
+                let far = [e.start(), e.end()].map(|v| v.point().x.abs());
+                e.start().id() != e.end().id() && far == [0.0; 2]
+            })
+            .unwrap();
+        let u = edge.uses().next().unwrap();
+        let [t, _] = crate::chain::curve_of(&sheet, edge.id()).unwrap().1;
+        let ask = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let got = super::toward(u, t, Point3::ORIGIN, (5e-6, 0.1), &mut budget, stop);
+            (got, budget.used())
+        };
+        let (got, used) = ask(u64::MAX, &Stop::new());
+        assert!(got.is_ok());
+        assert!(ask(used, &Stop::new()).0.is_ok());
+        for limit in [0, 1, used / 2, used - 1] {
+            let got = ask(limit, &Stop::new()).0;
+            assert!(
+                matches!(got, Err(crate::TraceError::Exhausted(_))),
+                "{limit}: {got:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = ask(u64::MAX, &stop).0;
+        assert!(matches!(got, Err(crate::TraceError::Stopped)), "{got:?}");
+        spent.push(used);
+    }
+    assert_eq!(spent[1], 4 * spent[0]);
+}
+
+/// The side `(2 c u v, v, 10 u v^2)`, whose normal at the point goes to +z, moved along its edge, which
+/// changes nothing across it: the plane at a right angle is never the smooth one. The first term leads over
+/// `c / 5`, more than the tolerance; where a unit in the last place of the edge's own coordinate, times what
+/// is allowed for rounding, is longer than that, nothing is read. With `c = 0` it is flat, on the plane
+/// `x = 0`, wherever it stands.
+#[test]
+fn a_move_along_the_edge_does_not_change_which_plane_a_closing_face_runs_on_into() {
+    let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    for off in [0.0, 1e6, 1e7, 1e8, 2e8, 1e9, -2e8] {
+        for stored in Stored::all() {
+            for (c, last) in [
+                (1.0 / 8192.0, 1e8),
+                (1.0 / 16384.0, 1e7),
+                (0.0, f64::INFINITY),
+            ] {
+                let far = [[0.0; 3], [c, 0.5, 0.0], [2.0 * c, 1.0, 10.0]];
+                let got = [x, z].map(|way| runs_on_at(off, stored, 1.0, far, way));
+                let want = [c > 0.0 && f64::abs(off) <= last, c == 0.0];
+                assert_eq!(got, want, "{off:e} {stored:?} {c:e}");
+            }
+        }
+    }
+}
+
+/// A side whose parameter runs so long that the squares of its partials are nothing is read as any other:
+/// its first term leads over 0.05, and is not taken for nothing.
+#[test]
+fn a_closing_face_is_read_where_its_partials_square_to_nothing() {
+    let far = [[0.0; 3], [0.25, 0.5, 0.0], [0.5, 1.0, 10.0]];
+    for long in [1.0, 1e100, 1e161, 1e162, 1e163] {
+        for stored in Stored::all() {
+            let on = |way| runs_on(stored, long, far, way);
+            assert!(on([1.0, 0.0, 0.0]), "{long:e} {stored:?}");
+            assert!(!on([0.0, 0.0, 1.0]), "{long:e} {stored:?}");
+        }
+    }
+    for long in [1.0, 1e161, 1e163, 1e200] {
+        let net = fan(long, far, 0.0);
+        let read = |k| {
+            let sides = [Approach::Above; 2];
+            net.pole_normal_from([0.0; 2], sides, [0.0, 1.0], 0.0, k)
+                .unwrap()
+        };
+        let (first, next) = (read(0), read(2));
+        assert_eq!((first.order, first.passed), (1, 0.0), "{long:e}");
+        assert_eq!(next.order, 2, "{long:e}");
+        assert!((next.passed - 0.05).abs() < 1e-12, "{long:e}: {next:?}");
+        let gap = |n: P, want: Vec3| (Vec3::from_array(n) - want).length();
+        let along_z = Vec3::new(0.0, 0.0, 1.0);
+        assert!(gap(first.normal, along_z) <= first.error, "{first:?}");
+        let next_way = Vec3::new(-1.0, 0.0, 0.0);
+        assert!(gap(next.normal, next_way) <= next.error, "{next:?}");
+        assert!(first.error < 1e-12 && next.error < 1e-12, "{long:e}");
+    }
 }

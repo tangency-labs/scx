@@ -12,12 +12,13 @@
 
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::PlainCx;
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_make::{Span, cylinder, extrude_joined};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -56,6 +57,12 @@ impl Foot {
     /// The hub with the blade on it, the blade's wall in two faces that part smoothly across from
     /// its sharp edge. The hub's seam is at the back.
     fn body(&self) -> Brep {
+        self.drawn(core::f64::consts::PI, false)
+    }
+
+    /// [`Foot::body`] with the hub's seam at the angle `seam` from the blade's middle, and the
+    /// blade given half a turn about its length where `turned`, its tip then on the other side.
+    fn drawn(&self, seam: f64, turned: bool) -> Brep {
         let doc = Document::default();
         let mut cx = PlainCx::new();
         let outline = self.outline();
@@ -67,11 +74,14 @@ impl Foot {
             .map(|[start, c1, c2, end]| Segment::Cubic { start, c1, c2, end });
         let region = Region::new(cubics.collect(), Vec::new(), doc.resolution()).unwrap();
         let origin = Point3::new(0.0, 0.0, 0.0);
-        let across = Frame::new(origin, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let y = if turned { -1.0 } else { 1.0 };
+        let across = Frame::new(origin, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, y, 0.0));
         let long = Span::new(mm(0.0), mm(2.0 * self.hub));
         let blade = extrude_joined(&region, &[joins], &across.unwrap(), long, &mut cx.cx(&doc));
         let low = Point3::new(0.0, 0.0, -2.0 * self.hub);
-        let up = Frame::new(low, Vec3::new(0.0, 0.0, 1.0), Vec3::new(-1.0, 0.0, 0.0));
+        let up = Frame::new(low, Vec3::new(0.0, 0.0, 1.0), {
+            Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0)
+        });
         let hub = cylinder(
             &up.unwrap(),
             mm(self.hub),
@@ -145,7 +155,7 @@ fn measure(body: &Brep) -> f64 {
     let read = volume(
         body,
         RelAccuracy::new(1e-12).unwrap(),
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     );
@@ -205,4 +215,82 @@ fn a_band_is_traced_to_a_tip_with_two_unlike_sides() {
     assert!((want - 28.2622).abs() < 1e-4, "{want}");
     let got = 2.0 * added(&foot, 0.5) - added(&foot, 1.0);
     assert!((got / want - 1.0).abs() < 1e-3, "{got} against {want}");
+}
+
+/// A foot whose bands both came short of the tip.
+const SHORT: Foot = Foot {
+    hub: 17.131,
+    half: [3.573, 3.427],
+    points: 12,
+    from: 0,
+};
+
+/// The chamfer is the same wherever the hub's seam is (at the back, beside the blade, under its
+/// middle and just beside that), with the blade given half a turn, in either order of the
+/// picks, and on spline copies of all faces.
+///
+/// The volume for a chamfer of 1, 11.875666, is an integral over the foot and past the tip along
+/// the wall's tangent there, from the outline's spline and the hub alone: at each place the
+/// chamfer's two feet are 1 along either face, square to the foot.
+#[test]
+fn a_band_to_the_tip_is_the_same_however_the_part_is_drawn() {
+    let chamfered = |body: &Brep, back: bool| {
+        let doc = Document::default();
+        let mut edges = SHORT.edges(body);
+        if back {
+            edges.reverse();
+        }
+        let asks = [BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+            section: Section::Chord,
+        }];
+        let made = blend(body, &asks, &mut PlainCx::new().cx(&doc)).unwrap();
+        measure(&made.done.body) - measure(body)
+    };
+    let pi = core::f64::consts::PI;
+    for (seam, turned, back) in [
+        (pi, false, false),
+        (pi, true, true),
+        (0.6131, false, true),
+        (0.02, true, false),
+        (0.0, false, false),
+    ] {
+        let got = chamfered(&SHORT.drawn(seam, turned), back);
+        assert!((got - 11.875_666).abs() < 1e-5, "{seam} {turned}: {got}");
+    }
+    let copy = scx_bodyq::nurbs_twin(&SHORT.body(), &[]).unwrap().body;
+    let got = chamfered(&copy, false);
+    assert!((got - 11.875_666).abs() < 1e-5, "spline copy: {got}");
+}
+
+/// The shorter steps are paid: with the work it took the chamfer builds, with less it says that
+/// the budget is spent, never that the band cannot come to the tip. So does a stop.
+#[test]
+fn a_band_to_the_tip_is_traced_on_the_blend_s_budget() {
+    let body = SHORT.body();
+    let asks = [BlendAsk {
+        edges: SHORT.edges(&body),
+        size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+        section: Section::Chord,
+    }];
+    let run = |limit: u64, stopped: bool| {
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let settings = Settings::new().with_budget(limit);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend(&body, &asks, &mut cx).map(|b| b.done.report.work)
+    };
+    let work = run(u64::MAX, false).unwrap();
+    assert_eq!(run(work, false).unwrap(), work);
+    for part in 0..24 {
+        let e = run(work * part / 24, false).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{part}/24 of {work}: {e}");
+    }
+    assert_eq!(
+        run(u64::MAX, true).unwrap_err().kind(),
+        ErrorKind::Cancelled
+    );
 }

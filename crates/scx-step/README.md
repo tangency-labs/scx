@@ -71,6 +71,7 @@ them.
   name in their own file. Each takes a budget and a stop. Keep the
   findings and pass the working exchange to `read` or `import`, which checks each use.
   Points take their units from the representation using them. Direction ratios have no units.
+  A supplying file that states another length unit is read the same way and named in `other_units`.
   The application chooses and limits the files. `write::Written::into_point_files` splits
   out only the points, in memory.
 - Tessellated shapes, kept as meshes beside the bodies.
@@ -170,14 +171,32 @@ To save a pick and find it again:
 
 Numbers saved from 0.8.0 are read with `Numbering::V0_8`, which counts what was read.
 Steps 1 to 3 are the same, but that rule has no report: `find_face` gives `None` and
-`source_faces` is empty. Look the saved number up in `Built::face_numbers()`: the face
-at the same place in `body.faces()` is the one. If the number is not in that list, the
-face is not found. Never look it up under `Numbering::File` then: there the same number
-can be another face.
+`source_faces` is empty. Ask `Built::face_of_0_8(number)` for the face.
+`OldFace::Face` is the one saved. `OldFace::Unresolved` says that 0.8.0 had, or may have
+had, a face with that number and why none is known to be it, and `OldFace::None` that
+there never was one: let the user pick again. Never look the number up under
+`Numbering::File` then: there the same number can be another face.
 
-One exception: a body that 0.8.0 could only give as a sheet of some of its faces and that is
-built whole since 0.9.0 is numbered as a whole, so its old numbers can name other faces.
-Compare the shape there.
+This needs a number that 0.8.0 gave, the same file text, and the import settings the
+number was saved with: the options but for the numbering, the document's resolution, and
+how the operation proves and how much work it may do. The lookup can't see whether they
+are the same.
+
+0.8.0 refused some bodies that are read now, and gave them as a sheet of some of their
+faces where the caller asked for that: one with a wide gap, with a cone placed from past
+its apex, with a `FACE` of polygons beside other faces, with a face on a scaled
+`SURFACE_REPLICA`, with an edge over the gap of a rim that is not quite closed, or with a
+wall of no width along a closed spline. A void outside its solid was kept: the numbers of its
+faces name none now. A surface model whose closed shells touch was one body. To find which
+faces the sheet had, such a body or model is built again by the reader's rules of 0.8.0,
+and so is each body that is surfaces now. That is under this rule only: up to two more builds, each with the
+work allowed for one, as the search for the faces has. The body you get is the same as
+without it. The rules are the reader's: what a change in the kernel below does to a face
+is not seen.
+
+The shells of a model that touch are a body each now. The first one has the model's
+number. The faces of all of them have the numbers they had in the model, and
+`ImportWarning::ClosedShellsApart` names it.
 
 ## Writing instructions for a region of a ply
 

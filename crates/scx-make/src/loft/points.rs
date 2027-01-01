@@ -227,6 +227,7 @@ pub fn loft_paired_points(
     let curves: Vec<NurbsCurve<3>> = if round {
         let rails = crossed(rails);
         let to = Holds {
+            unguided: false,
             apex: None,
             connectors: &how.connectors,
             corners: &[],

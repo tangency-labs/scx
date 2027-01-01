@@ -7,7 +7,8 @@ radius `R` along the rows through the profile's crossings of `R`, each a helix. 
 distance from the axis and bisection of each change of sign
 (`analytic::sampled::sampled_roots`): a crossing or a touch between two samples that both
 stand on one side is missed, and no crossing is taken only where every sample stands clear of
-the radius by the tolerance and the surfaces' bounds. Each helix found is checked as the
+the radius by the tolerance and the surfaces' bounds. An end of the profile within that of the
+radius is a crossing too where it heads for it (`analytic::screw_ends`). Each helix found is checked as the
 certified form checks it (its row an exact arc chain within the tolerance of the radius).
 Under `Proofs::Prove` and `Proofs::Defer` only the certified closed form answers (a profile of
 straight spans, row PF19-a4), and the net is traced by the general intersector otherwise. The

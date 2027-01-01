@@ -20,8 +20,8 @@
 //! point leaves the ball of radius `tolerance` about where it started, and halved while it
 //! does not lower the energy (40 halvings at most); a run stops when no step lowers it or a
 //! step is below `1e-12` of the net's size. `G_ff` does not change as the points move, so it
-//! is factorised once (banded Cholesky, scaled by its largest diagonal) and each step is a
-//! product and two triangular solves.
+//! is factorised once (the banded Cholesky of [`scx_num::ordered_solve`], on the matrix divided
+//! by its largest diagonal entry) and each step is a product and two triangular solves.
 //!
 //! **Built in.** The held points are copied bit for bit. The geometry moves at most as far as
 //! the farthest control point (the convex hull of a B-spline; with the weights kept a
@@ -44,6 +44,7 @@
 use core::fmt;
 
 use scx_num::error::ErrorKind;
+use scx_num::ordered_solve::{Band, MAX_COORDINATES, SolveError};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
 
 use crate::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
@@ -54,6 +55,10 @@ pub const MAX_FAIR_ITERATIONS: usize = 1000;
 pub const MAX_FAIR_POINTS: usize = 1 << 14;
 /// Most entries of the banded system (2^21 doubles, 16 MB), as the pin.
 pub const MAX_FAIR_BAND: usize = 1 << 21;
+const _: () = assert!(
+    MAX_FAIR_POINTS <= MAX_COORDINATES,
+    "a net fairing accepts has no more unknowns than the solve takes"
+);
 /// The curve energy as `(order in u, order in v, weight)` terms.
 const CURVE_ENERGY: [(usize, usize, f64); 1] = [(2, 0, 1.0)];
 /// The thin-plate energy `‖S_uu‖² + 2‖S_uv‖² + ‖S_vv‖²`.
@@ -592,37 +597,59 @@ impl<'a, const D: usize> Problem<'a, D> {
         })
     }
 
-    /// `G` over the free points, banded and factorised. With columns fastest two unknowns
-    /// couple within `degree_v` along a row and `degree_u` rows apart.
-    fn system(&self, free: &Free) -> Result<Band> {
+    /// The entry of `G` for the points `(i, j)` and `(k, l)` of the net.
+    fn entry(&self, [i, j]: [usize; 2], [k, l]: [usize; 2]) -> f64 {
+        self.terms.iter().fold(0.0, |sum, &(ru, rv, w)| {
+            sum + w * self.gram[0].at(ru, i, k) * self.gram[1].at(rv, j, l)
+        })
+    }
+
+    /// `G` over the free points divided by its largest diagonal entry, banded and factorised,
+    /// and that entry. With columns fastest two unknowns couple within `degree_v` along a row
+    /// and `degree_u` rows apart.
+    fn system(&self, free: &Free) -> Result<(Band, f64)> {
         let (pu, pv) = (self.degree[0], self.degree[1]);
         let bw = pu.min(free.rows.saturating_sub(1)) * free.cols + pv.min(free.cols - 1);
-        let mut band = Band::new(free.points.len(), bw)?;
+        let unknowns = free.points.len();
+        let too_large = FairError::TooLarge { unknowns, band: bw };
+        if (bw + 1)
+            .checked_mul(unknowns)
+            .is_none_or(|entries| entries > MAX_FAIR_BAND)
+        {
+            return Err(too_large);
+        }
+        let place = |at: usize| [at / self.cols, at % self.cols];
+        // Scaled so, the squares of the factorisation stay in range.
+        let scale = free.points.iter().fold(0.0_f64, |m, &at| {
+            m.max(self.entry(place(at), place(at)).abs())
+        });
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(FairError::Singular);
+        }
+        let mut band = Band::new(unknowns, bw).map_err(|_| too_large)?;
         for (r, &at) in free.points.iter().enumerate() {
-            let (i, j) = (at / self.cols, at % self.cols);
-            for &(ru, rv, w) in &self.terms {
-                for k in i.saturating_sub(pu)..=(i + pu).min(self.rows - 1) {
-                    for l in j.saturating_sub(pv)..=(j + pv).min(self.cols - 1) {
-                        let Some(s) = free.slot.get(k * self.cols + l).copied().flatten() else {
-                            continue;
-                        };
-                        band.add(
-                            r,
-                            s,
-                            w * self.gram[0].at(ru, i, k) * self.gram[1].at(rv, j, l),
-                        );
+            let [i, j] = place(at);
+            for k in i.saturating_sub(pu)..=(i + pu).min(self.rows - 1) {
+                for l in j.saturating_sub(pv)..=(j + pv).min(self.cols - 1) {
+                    let s = free.slot.get(k * self.cols + l).copied().flatten();
+                    if let Some(s) = s.filter(|&s| r <= s) {
+                        band.add(r, s, self.entry([i, j], [k, l]) / scale);
                     }
                 }
             }
         }
-        band.factorised()
+        let factor = band.factor_rows().map_err(|e| match e {
+            SolveError::Allocation => too_large,
+            _ => FairError::Singular,
+        })?;
+        Ok((factor, scale))
     }
 
     /// The run (module notes): the input with the free points moved, the held ones bit for
     /// bit.
     fn fair(&self, opts: &FairOptions) -> Result<(Vec<[f64; D]>, FairReport)> {
         let free = self.free(opts.hold)?;
-        let system = self.system(&free)?;
+        let (factor, scale) = self.system(&free)?;
         let input = self.points;
         let mut current = input.to_vec();
         let mut grad = vec![[0.0; D]; input.len()];
@@ -641,9 +668,11 @@ impl<'a, const D: usize> Problem<'a, D> {
             }
             for c in 0..D {
                 for (slot, &at) in b.iter_mut().zip(&free.points) {
-                    *slot = -grad.get(at).and_then(|g| g.get(c)).copied().unwrap_or(0.0);
+                    *slot = -grad.get(at).and_then(|g| g.get(c)).copied().unwrap_or(0.0) / scale;
                 }
-                system.solve(&mut b)?;
+                factor
+                    .substitute_in_place(&mut b)
+                    .map_err(|_| FairError::EnergyNotFinite)?;
                 for (d, v) in step.iter_mut().zip(&b) {
                     if let Some(slot) = d.get_mut(c) {
                         *slot = *v;
@@ -771,122 +800,6 @@ impl Free {
                 (Some(a), Some(b)) => m.max(dist(a, b)),
                 _ => m,
             })
-    }
-}
-
-/// A symmetric banded matrix, upper band: row `r` holds columns `r..=r + bw`.
-struct Band {
-    n: usize,
-    bw: usize,
-    a: Vec<f64>,
-    scale: f64,
-}
-
-impl Band {
-    fn new(n: usize, bw: usize) -> Result<Self> {
-        let Some(len) = (bw + 1).checked_mul(n).filter(|&l| l <= MAX_FAIR_BAND) else {
-            return Err(FairError::TooLarge {
-                unknowns: n,
-                band: bw,
-            });
-        };
-        Ok(Self {
-            n,
-            bw,
-            a: vec![0.0; len],
-            scale: 1.0,
-        })
-    }
-
-    fn index(&self, r: usize, s: usize) -> Option<usize> {
-        let (r, s) = if r <= s { (r, s) } else { (s, r) };
-        (s - r <= self.bw && s < self.n).then_some(r * (self.bw + 1) + (s - r))
-    }
-
-    fn get(&self, r: usize, s: usize) -> f64 {
-        self.index(r, s)
-            .and_then(|i| self.a.get(i))
-            .copied()
-            .unwrap_or(0.0)
-    }
-
-    fn set(&mut self, r: usize, s: usize, v: f64) {
-        if let Some(x) = self.index(r, s).and_then(|i| self.a.get_mut(i)) {
-            *x = v;
-        }
-    }
-
-    /// Add `v` at `(r, s)`, stored only for `r <= s` (each symmetric entry reached once).
-    fn add(&mut self, r: usize, s: usize, v: f64) {
-        if r <= s
-            && let Some(x) = self.index(r, s).and_then(|i| self.a.get_mut(i))
-        {
-            *x += v;
-        }
-    }
-
-    /// `A = Uᵀ U` in place, scaled by the largest diagonal first; a non-positive pivot is
-    /// [`FairError::Singular`].
-    fn factorised(mut self) -> Result<Self> {
-        let (n, bw) = (self.n, self.bw);
-        let scale = (0..n).fold(0.0_f64, |m, r| m.max(self.get(r, r).abs()));
-        if !(scale.is_finite() && scale > 0.0) {
-            return Err(FairError::Singular);
-        }
-        self.scale = scale;
-        for v in &mut self.a {
-            *v /= scale;
-        }
-        for r in 0..n {
-            let mut d = self.get(r, r);
-            for k in r.saturating_sub(bw)..r {
-                let u = self.get(k, r);
-                d -= u * u;
-            }
-            if d.is_nan() || d <= 0.0 {
-                return Err(FairError::Singular);
-            }
-            let d = d.sqrt();
-            self.set(r, r, d);
-            for s in r + 1..(r + bw + 1).min(n) {
-                let mut v = self.get(r, s);
-                for k in s.saturating_sub(bw)..r {
-                    v -= self.get(k, r) * self.get(k, s);
-                }
-                self.set(r, s, v / d);
-            }
-        }
-        Ok(self)
-    }
-
-    /// Solve `A x = b` in place.
-    fn solve(&self, b: &mut [f64]) -> Result<()> {
-        let (n, bw) = (self.n, self.bw);
-        for x in b.iter_mut() {
-            *x /= self.scale;
-        }
-        for r in 0..n {
-            let mut v = b.get(r).copied().unwrap_or(0.0);
-            for k in r.saturating_sub(bw)..r {
-                v -= self.get(k, r) * b.get(k).copied().unwrap_or(0.0);
-            }
-            if let Some(x) = b.get_mut(r) {
-                *x = v / self.get(r, r);
-            }
-        }
-        for r in (0..n).rev() {
-            let mut v = b.get(r).copied().unwrap_or(0.0);
-            for s in r + 1..(r + bw + 1).min(n) {
-                v -= self.get(r, s) * b.get(s).copied().unwrap_or(0.0);
-            }
-            if let Some(x) = b.get_mut(r) {
-                *x = v / self.get(r, r);
-            }
-        }
-        if b.iter().any(|x| !x.is_finite()) {
-            return Err(FairError::EnergyNotFinite);
-        }
-        Ok(())
     }
 }
 

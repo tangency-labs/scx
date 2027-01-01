@@ -216,10 +216,17 @@ fn a_new_loft_is_spaced_by_the_circles_and_not_by_their_control_points() {
 }
 
 /// The narrow neck: 0.52 wide by the control points where 24 is drawn, and 24 by the curves. The
-/// volume is solidcore's.
+/// volume is solidcore's, also with the circles drawn in halves and in thirds.
 #[test]
 fn a_neck_stays_as_wide_as_drawn() {
-    let sections = stack(&[20.0, 12.0, 20.0], &[0.0, 16.0, 160.0], 1, 0.0);
+    let drawn = |arcs| stack(&[20.0, 12.0, 20.0], &[0.0, 16.0, 160.0], arcs, 0.0);
+    for arcs in [2, 3] {
+        is(
+            volume_of(&solid(&drawn(arcs), NEW).unwrap()),
+            116_156.349_175_928,
+        );
+    }
+    let sections = drawn(1);
     for rules in [NEW, PINS, SAVED.with_curve_spacing(true)] {
         is(
             volume_of(&solid(&sections, rules).unwrap()),
@@ -256,7 +263,8 @@ fn how_a_circle_is_drawn_does_not_change_a_new_loft() {
     assert!((old(1) / old(3) - 1.0).abs() > 0.01);
 }
 
-/// The walls alone and the loft piece by piece are spaced as the solid is.
+/// The walls alone and the loft piece by piece are spaced as the solid is. Piece by piece the thirds of
+/// the circles are matched each by itself, so its nets are others than the solid's of whole circles.
 #[test]
 fn the_other_ways_to_make_a_loft_take_the_same_rule() {
     let sections = stack(&[20.0, 10.0, 20.0], &[0.0, 5.0, 40.0], 3, 0.0);
@@ -281,7 +289,13 @@ fn the_other_ways_to_make_a_loft_take_the_same_rule() {
     let ([solid, sheet, pieces], [old, ..]) = (walls(NEW), walls(SAVED));
     assert!(solid.len() == 3 && solid != old);
     assert_eq!(solid, sheet);
-    assert_eq!(solid, pieces);
+    let as_drawn = NEW.with_whole_curves(false);
+    assert_eq!(pieces, walls(as_drawn)[0]);
+    let made = loft_piecewise(&sections, NEW, &mut PlainCx::new().cx(&doc)).unwrap();
+    is(
+        volume_of(&made.body),
+        turned([20.0, 10.0, 20.0], [0.0, 5.0, 40.0]),
+    );
 }
 
 /// `side` as a spline: a line with its weights all `w`, a quarter turn of a circle at most by the

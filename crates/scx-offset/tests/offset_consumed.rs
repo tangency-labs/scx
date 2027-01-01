@@ -14,6 +14,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -113,6 +114,27 @@ fn a_flange_with_a_rounded_end_the_wall_consumes_is_left_solid() {
 #[test]
 fn a_flange_just_thinner_than_twice_the_wall_is_left_solid() {
     shelled_consumed(1.2);
+}
+
+/// The same shell on every budget up to the least it is built on: short of that it says so, and never that the
+/// wall is too thin.
+#[test]
+fn a_consumed_flange_short_of_budget_says_so() {
+    let (b, v) = flanged();
+    let (doc, t, mut limit) = (Document::default(), 1.5, 0);
+    let body = loop {
+        let mut short = PlainCx::with_budget(limit);
+        match shell(&b, &[top(&b)], mm(-t), Join::Extend, &mut short.cx(&doc)) {
+            Ok(done) => break done.body,
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
+        }
+        limit += 1;
+        assert!(limit < 2_000);
+    };
+    assert!(limit > 50, "{limit}");
+    let want = v - (40.0 - 2.0 * t) * (30.0 - 2.0 * t) * (10.0 - t);
+    let got = vol(&body);
+    assert!((got - want).abs() < 1e-9 * want, "{got} {want}");
 }
 
 /// A wall the flange holds (2 > 2t, the round's radius 1 > t) hollows the flange too, by
