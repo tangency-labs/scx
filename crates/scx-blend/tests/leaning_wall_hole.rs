@@ -263,32 +263,43 @@ fn a_wall_hole_over_a_wide_floor_hole_keeps_its_own_way() {
 }
 
 /// The same with a wide hole that leans: its way up holds the small one's mouth, so it runs into the wall round that
-/// mouth before it is out of the fill, and is refused by name, whatever way the small one runs, or tapers.
+/// mouth before it is out of the fill, and is refused by name, whatever way the small one runs, or tapers: also on
+/// the wide one's own line or beside it.
 #[test]
 fn a_wide_hole_that_leans_into_a_small_one_s_mouth_is_refused_by_name() {
     let plain = bar(4.0);
-    let (x, z) = (14.15, 11.7);
+    let mouth = p3(14.15, 15.0, 11.7);
     let along = Vec3::new(-2.0, 0.0, -1.0) * (1.0 / 5f64.sqrt());
-    let square = rod(
-        p3(x, 15.0, z) - along * 6.0,
-        p3(x, 15.0, z) + along * 0.9,
-        0.3,
-        0.0,
-    );
-    let level = rod(p3(x + 6.0, 15.0, z), p3(x - 0.9, 15.0, z), 0.3, 0.0);
-    let at = frame(p3(x, 15.0, z) - along * 4.0, along, Vec3::Y);
-    let taper = with_cx(|cx| scx_make::cone(&at, [0.25, 0.3].map(mm), mm(4.9), cx))
-        .unwrap()
-        .body;
-    for (small, how) in [(square, "square"), (level, "level"), (taper, "tapered")] {
-        for lean in [0.1, -0.1, -0.2] {
-            // about (13, 15) on the floor, 8 deep
-            let wide = rod(
-                p3(13.0 - 8.0 * lean, 15.0, 2.0),
-                p3(13.0 + 0.3 * lean, 15.0, 10.3),
-                1.5,
-                0.0,
-            );
+    let taper = {
+        let at = frame(mouth - along * 4.0, along, Vec3::Y);
+        with_cx(|cx| scx_make::cone(&at, [0.25, 0.3].map(mm), mm(4.9), cx))
+            .unwrap()
+            .body
+    };
+    for lean in [0.1, -0.1, -0.2] {
+        // the wide one's line, off by (x, y)
+        let on = |x: f64, y: f64, z: f64| p3(13.0 + x + (z - 10.0) * lean, 15.0 + y, z);
+        let wide = rod(on(0.0, 0.0, 2.0), on(0.0, 0.0, 10.3), 1.5, 0.0);
+        let small = [
+            (
+                "square",
+                rod(mouth - along * 6.0, mouth + along * 0.9, 0.3, 0.0),
+            ),
+            (
+                "level",
+                rod(p3(20.0, 15.0, 11.7), p3(13.2, 15.0, 11.7), 0.3, 0.0),
+            ),
+            ("tapered", taper.clone()),
+            (
+                "on its line",
+                rod(on(0.0, 0.0, 10.6), on(0.0, 0.0, 16.5), 0.3, 0.0),
+            ),
+            (
+                "beside its line",
+                rod(on(-0.5, 0.6, 10.6), on(-0.5, 0.6, 17.0), 0.3, 0.0),
+            ),
+        ];
+        for (how, small) in small {
             let what = format!("{how}, the wide one leans {lean}");
             let part = cut(&cut(&plain, &small), &wide);
             full_clean(&part, &what);

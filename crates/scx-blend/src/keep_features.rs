@@ -8618,17 +8618,14 @@ fn kept_in_steps(
         if f.through.as_ref().is_some_and(|t| t.slants) {
             // what is taken over a mouth ends at a face of the part, or with the prism: the cut meets the part
             // before it is out of the fill. Not where the prism, run on behind the mouth, crosses another cut. The
-            // face that a cut opened with this one lies in is no end where the two run the same way, one bore;
-            // where the other runs another way, this prism runs into that face round its mouth
-            let along = |g: &Feature| {
-                (g.through.as_ref())
-                    .is_some_and(|t| Vec3::from(t.frame.z()).cross(up).length() <= HAIR)
-            };
-            let mut own: BTreeSet<FaceId> = f.faces.iter().copied().chain([f.support]).collect();
-            for (g, _) in &opens {
-                own.extend(g.faces.iter().copied());
-                own.extend(along(g).then_some(g.support));
-            }
+            // face that a cut opened with this one lies in counts too: no part of it is left in the prism
+            // where the two are one bore
+            let own: BTreeSet<FaceId> = (opens.iter())
+                .flat_map(|(g, _)| &g.faces)
+                .chain(&f.faces)
+                .copied()
+                .chain([f.support])
+                .collect();
             let others: Vec<FaceId> = body
                 .faces()
                 .map(scx_brep::Face::id)
