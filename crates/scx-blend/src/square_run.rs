@@ -105,7 +105,7 @@ const CURVED: f64 = 1.0 / 1024.0;
 /// ([`flat_past`]), or else where it is proved swept along its rulings ([`swept_past`]), past the
 /// sides across them too if it can be. Where no one wedge is asked of it (`pair` false), else
 /// where it is proved free of folds ([`smooth_past`]).
-// perf: at most four proofs, each at a march come to the end of a wall
+// perf: at most five proofs, each at a march come to the end of a wall
 pub(crate) fn carried_past(
     s: &Surface,
     past: f64,
@@ -117,13 +117,16 @@ pub(crate) fn carried_past(
     if let Some(flat) = flat_past(s, past, sizes, budget, stop)? {
         return Ok(Some(flat));
     }
-    if let Some(swept) = swept_past(s, past, true, sizes, budget, stop)? {
-        return Ok(Some(swept));
+    // across its rulings as far as asked, or else by the share any wall is given
+    for across in [past, 0.0] {
+        if let Some(swept) = swept_past(s, past, Some(across), sizes, budget, stop)? {
+            return Ok(Some(swept));
+        }
     }
     if !pair && let Some(smooth) = smooth_past(s, past, budget, stop)? {
         return Ok(Some(smooth));
     }
-    swept_past(s, past, false, sizes, budget, stop)
+    swept_past(s, past, None, sizes, budget, stop)
 }
 
 /// Whether the two walls meet at one angle wherever a run along their edge goes, to what moves no
@@ -170,7 +173,7 @@ pub(crate) fn one_wedge(
 /// The net `s` of one row of rulings carried on `past` (3D) beyond both their ends, where it is
 /// proved to keep its section there: no normal turns along a ruling by as much as moves a foot at
 /// the offset `reach` by `tol / 2` beside a wall at an angle of sine `sine` ([`CURVED`]). Across the rulings it
-/// goes as far too where `across`, and keeps its own domain else. A cylinder is its own continuation; its spline copy is that along its
+/// goes `across` (3D), no less than half its size there, and keeps its own domain without one. A cylinder is its own continuation; its spline copy is that along its
 /// axis.
 ///
 /// The point at `t` along the sweep and `h` along the ruling is `C(t) + h D(t)`, the normal
@@ -180,7 +183,7 @@ pub(crate) fn one_wedge(
 fn swept_past(
     s: &Surface,
     past: f64,
-    across: bool,
+    across: Option<f64>,
     (reach, sine, tol): (f64, f64, f64),
     budget: &mut Budget,
     stop: &Stop,
@@ -201,15 +204,13 @@ fn swept_past(
         return Ok(None);
     };
     let long = length(at_home.along).lo;
-    let sideways = if across && net.period(at_home.axis).is_none() {
-        let Some(grows) = Grows::of(s, net, past, 0.5) else {
-            return Ok(None);
-        };
-        grows.by
-    } else if across {
-        return Ok(None);
-    } else {
-        [0.0; 2]
+    let sideways = match across {
+        Some(_) if net.period(at_home.axis).is_some() => return Ok(None),
+        Some(across) => match Grows::of(s, net, across, 0.5) {
+            Some(grows) => grows.by,
+            None => return Ok(None),
+        },
+        None => [0.0; 2],
     };
     let grown = |room: f64| {
         let [u, v] = own;

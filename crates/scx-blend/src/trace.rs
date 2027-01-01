@@ -5850,6 +5850,10 @@ struct Carries {
     theta: f64,
     /// How far from its edge its feet may stand.
     room: f64,
+    /// At the edge's start and end, whether it ends there on two faces that meet
+    /// ([`crate::runout::ends_on_two`]). Nowhere else is it carried on: the plan reads the
+    /// leg that stops at the share there, and the bodies of a round as high as its wall rest on it.
+    ends: [bool; 2],
 }
 
 impl Carries {
@@ -8890,6 +8894,10 @@ fn run<R: Reach>(
             && !size.from_edge(),
         theta,
         room: d_hi,
+        ends: e.ends(body).map_or([false; 2], |[a, b]| {
+            [(e.at_end(0), a), (e.at_end(1), b)]
+                .map(|(x, v)| crate::runout::ends_on_two(body, v, x, &own_faces))
+        }),
     };
     let mut proved = None;
     let short = match asked {
@@ -17599,7 +17607,7 @@ impl<'a> Tracer<'a> {
             {
                 let toward = usize::from(dir > 0.0);
                 if short.is_none()
-                    && let Some(proved) = here.proved_past(toward, limit, budget, stop)?
+                    && let Some(proved) = here.proved_past(toward, limit, join, budget, stop)?
                 {
                     let kept = Leg {
                         handed: true,
@@ -18766,10 +18774,13 @@ impl<'a> Tracer<'a> {
         &self,
         toward: usize,
         limit: f64,
+        join: Option<VertexId>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Cow<'a, Proved>>, TraceError> {
         if let (Some(carries), Some(&end)) = (&self.carries, self.edge_t.get(toward))
+            && join.is_none()
+            && carries.ends.get(toward) == Some(&true)
             && self.grown.is_none()
             && self.swapped == [None; 2]
             && self.past == [false; 2]

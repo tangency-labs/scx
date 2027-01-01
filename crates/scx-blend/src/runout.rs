@@ -4175,6 +4175,33 @@ pub(crate) fn runs_out_onto(
     }
 }
 
+/// Whether `e`, between the faces `supports`, ends at its vertex `v` on two end faces that meet in an
+/// edge there, each beside one support: a bar's side that bends where `e` runs across. A rail on
+/// one support then runs on past its own end face, to where the other one takes the blend over.
+pub(crate) fn ends_on_two(body: &Brep, v: VertexId, e: EdgeId, supports: &[FaceId]) -> bool {
+    let Some(vertex) = body.vertex(v) else {
+        return false;
+    };
+    let mut beside = Vec::new();
+    let mut between = Vec::new();
+    for x in vertex.edges().filter(|x| x.id() != e) {
+        let fs: Vec<FaceId> = x.fins().map(|g| g.face).collect();
+        let [f, g] = fs[..] else {
+            return false;
+        };
+        match (supports.contains(&f), supports.contains(&g)) {
+            (true, false) => beside.push((f, g)),
+            (false, true) => beside.push((g, f)),
+            (false, false) => between.push([f, g]),
+            (true, true) => return false,
+        }
+    }
+    match (&beside[..], &between[..]) {
+        ([(s, f), (t, g)], [[a, b]]) => s != t && f != g && ((f, g) == (a, b) || (f, g) == (b, a)),
+        _ => false,
+    }
+}
+
 /// The edge at `v` other than `e` that bounds face `support`, and its curve: `None` unless
 /// there is one such edge.
 pub(crate) fn support_edge(
