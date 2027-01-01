@@ -909,7 +909,14 @@ fn a_strip_with_an_s_section_is_no_chamfer() {
     let b = bevelled(1.5, 1.5);
     let strip = face_at(&b, [20.0, 0.75, 19.25]);
     for (swing, want) in [(0.0, EQUAL), (0.1, "other"), (-0.1, "other")] {
-        let across = [(1.5, 0.0), (1.0, swing), (0.5, -swing), (0.0, 0.0)];
+        let mut across = [(1.5, 0.0), (1.0, swing), (0.5, -swing), (0.0, 0.0)];
+        // the net looks the way the plane did
+        let Surface::Plane(was) = b.face(strip).unwrap().surface() else {
+            panic!("a plane");
+        };
+        if was.frame().z().as_vec().y < 0.0 {
+            across.reverse();
+        }
         let net = [(0.0, 0.0), (20.0, 1.0), (40.0, 0.0)]
             .iter()
             .flat_map(|&(x, k)| across.map(|(y, s)| [x, y - k * s, 18.5 + y + k * s]))

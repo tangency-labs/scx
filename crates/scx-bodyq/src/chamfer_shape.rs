@@ -92,6 +92,8 @@ const EXACT: f64 = 1e-3;
 /// Where across the strip its section is read, as parts of the way between its edges. Unevenly, so that a
 /// section that swings about the straight line does not meet it at all of them.
 const ACROSS: [f64; 7] = [0.11, 0.26, 0.43, 0.5, 0.62, 0.79, 0.93];
+/// The sine of the angle from which on two straight edges run across each other.
+const ACROSS_EACH_OTHER: f64 = 0.05;
 /// Points, knots or places read between two payments.
 const BLOCK: usize = 64;
 /// Passes that halve the long pieces of an edge.
@@ -438,8 +440,10 @@ fn flat(s: &Side<'_>) -> bool {
             .all(|r| matches!(r.run.curve, Curve::Line(_)))
 }
 
-/// Whether the edges of the two with the strip run across each other. Two faces meet in an edge that both of a
-/// strip's run along, so these are no pair; the many edges of a large outline are told apart so.
+/// Whether the edges of the two with the strip run across each other, by more than [`ACROSS_EACH_OTHER`]. Two faces
+/// meet in an edge that both of a strip's run along, so these are no pair: over a run of `l` one of the setbacks
+/// changes by `0.025 l` at least, which is more than 1 in 1000 of it unless it is 25 times the run. The many edges
+/// of a large outline are told apart so.
 fn crossing(a: &Side<'_>, b: &Side<'_>) -> bool {
     let way = |s: &Side<'_>| {
         let run = &s.rails.first()?.run;
@@ -448,7 +452,7 @@ fn crossing(a: &Side<'_>, b: &Side<'_>) -> bool {
         };
         Some((*q - *p).length_and_unit()?.1.as_vec())
     };
-    matches!((way(a), way(b)), (Some(a), Some(b)) if a.cross(b).length() > 0.5)
+    matches!((way(a), way(b)), (Some(a), Some(b)) if a.cross(b).length() > ACROSS_EACH_OTHER)
 }
 
 impl<'a> Work<'a, '_> {
