@@ -4176,8 +4176,10 @@ pub(crate) fn runs_out_onto(
 }
 
 /// Whether `e`, between the faces `supports`, ends at its vertex `v` on two end faces that meet in an
-/// edge there, each beside one support: a bar's side that bends where `e` runs across. A rail on
-/// one support then runs on past its own end face, to where the other one takes the blend over.
+/// edge there, each beside one support across a convex edge: a bar's side that bends where `e` runs
+/// across. A rail on one support then runs on past its own end face, to where the other one takes
+/// the blend over. Where an end face stands up from its support instead, as a boss's wall does, the
+/// rail runs into it and has no open stretch to cross.
 pub(crate) fn ends_on_two(body: &Brep, v: VertexId, e: EdgeId, supports: &[FaceId]) -> bool {
     let Some(vertex) = body.vertex(v) else {
         return false;
@@ -4190,14 +4192,19 @@ pub(crate) fn ends_on_two(body: &Brep, v: VertexId, e: EdgeId, supports: &[FaceI
             return false;
         };
         match (supports.contains(&f), supports.contains(&g)) {
-            (true, false) => beside.push((f, g)),
-            (false, true) => beside.push((g, f)),
+            (true, false) => beside.push((f, g, x.id())),
+            (false, true) => beside.push((g, f, x.id())),
             (false, false) => between.push([f, g]),
             (true, true) => return false,
         }
     }
     match (&beside[..], &between[..]) {
-        ([(s, f), (t, g)], [[a, b]]) => s != t && f != g && ((f, g) == (a, b) || (f, g) == (b, a)),
+        ([(s, f, x), (t, g, y)], [[a, b]]) => {
+            s != t
+                && f != g
+                && ((f, g) == (a, b) || (f, g) == (b, a))
+                && [*x, *y].into_iter().all(|x| proved_convex(body, x, v))
+        }
         _ => false,
     }
 }
