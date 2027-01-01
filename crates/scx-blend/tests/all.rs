@@ -918,6 +918,7 @@ mod twist_wall_cap;
 mod twist_zero_blade;
 mod twisted_sweep;
 mod twisted_walls;
+mod two_bores_one_slot;
 mod two_calls;
 mod two_distance_conic;
 mod two_distance_rim;

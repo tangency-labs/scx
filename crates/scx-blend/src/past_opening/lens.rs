@@ -32,18 +32,24 @@ const ABOUT: f64 = 0.1;
 /// How much of half a pick is looked at in its middle ([`Lens::left_in`]).
 const SLAB: f64 = 0.05;
 
+/// How near a point is brought to its depth in both faces, in mm: far under what an outline is drawn in by.
+const EVEN: f64 = 1e-10;
+
 /// The prism of what a blend takes off a convex edge between two flat faces, over a stretch of it.
-struct Lens {
+pub(super) struct Lens {
     frame: Frame,
     /// The feet of the blend, the edge's line at the origin, counter-clockwise about it.
     feet: [Point2; 2],
     shape: Shape,
+    /// The two faces across the section, in the order of the feet.
+    sides: [Side; 2],
     long: f64,
     /// How far the middles of the two picks lie beyond its ends.
     picks: [f64; 2],
 }
 
 /// What bounds a [`Lens`] between the feet.
+#[derive(Clone, Copy)]
 enum Shape {
     /// The chord.
     Chord,
@@ -54,24 +60,150 @@ enum Shape {
     Tangents { rho: f64, short: f64 },
 }
 
+/// A face of the edge across the section: its normal out of the part at the edge, and where it is a cylinder
+/// along the edge, that one's centre and radius.
+#[derive(Clone, Copy)]
+struct Side {
+    out: Vec2,
+    round: Option<(Point2, f64)>,
+}
+
+impl Side {
+    /// How deep `p` lies inside the face, and the direction further in there.
+    fn depth(&self, p: Point2) -> Option<(f64, Vec2)> {
+        let Some((c, r)) = self.round else {
+            return Some((-(p - Point2::ORIGIN).dot(self.out), -self.out));
+        };
+        let to = c - p;
+        let inward = Vec2::from(to.normalized()?);
+        // the part on the centre's side of it, or on the other
+        Some(if (c - Point2::ORIGIN).dot(self.out) < 0.0 {
+            (r - to.length(), inward)
+        } else {
+            (to.length() - r, -inward)
+        })
+    }
+
+    /// The point `deep` inside both faces, sought from `p`.
+    fn inside([a, b]: [Self; 2], deep: f64, mut p: Point2) -> Option<Point2> {
+        // Newton's steps double the digits: a start within the faces' bend needs four or five
+        for _ in 0..12 {
+            let ((da, na), (db, nb)) = (a.depth(p)?, b.depth(p)?);
+            let (ea, eb) = (deep - da, deep - db);
+            if ea.abs().max(eb.abs()) <= EVEN {
+                return Some(p);
+            }
+            let det = na.cross(nb);
+            if det.abs() <= FIND {
+                return None;
+            }
+            let step = Vec2::new(ea * nb.y - eb * na.y, eb * na.x - ea * nb.x) * (1.0 / det);
+            p += step;
+        }
+        None
+    }
+
+    /// The piece of the face from `p` to `q`, or of one beside it.
+    fn piece(&self, p: Point2, q: Point2) -> Segment {
+        self.round
+            .map_or_else(|| Segment::line(p, q), |(c, _)| arc(c, p, q))
+    }
+}
+
+/// The shorter arc about `c` from `p` to `q`.
+fn arc(c: Point2, p: Point2, q: Point2) -> Segment {
+    let sense = if (p - c).cross(q - c) > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    Segment::arc(c, p, q, sense)
+}
+
 impl Lens {
-    /// The lens from `at` along `onward` to `to`, of the convex edge between two flat faces with the
-    /// outward normals `out`.
-    fn of(
-        out: [Vec3; 2],
+    /// The corner outside the arc of radius `r` where a face is round, `in_by` inside its sides, its tips cut
+    /// off as [`Self::outline`] does.
+    fn round_outline(&self, r: f64, in_by: f64, tip: f64) -> Option<Vec<Segment>> {
+        let [a, b] = self.sides;
+        // from the edge into the part between the two
+        let (na, nb) = (-a.out, -b.out);
+        let way = (na + nb) * (1.0 / (1.0 + na.dot(nb)));
+        let o = Side::inside(self.sides, r, Point2::ORIGIN + way * r)?;
+        let corner = Side::inside(self.sides, in_by, Point2::ORIGIN + way * in_by)?;
+        let back = corner - o;
+        let end = |s: Side| -> Option<[Point2; 2]> {
+            let foot = -s.depth(o)?.1;
+            let bend = s.round.map_or(0.0, |(c, r)| {
+                if (c - Point2::ORIGIN).dot(s.out) < 0.0 {
+                    1.0 / r
+                } else {
+                    -1.0 / r
+                }
+            });
+            let apart = 1.0 / (1.0 / r - bend);
+            // somewhat wider than where the two are `tip` apart by their bends alone
+            let far = 1.1 * ((2.0 * in_by + tip) * 2.0 * apart).sqrt() / r;
+            let whole = scx_num::fmath::atan2(foot.cross(back), foot.dot(back));
+            if far.is_nan() || far >= whole.abs() {
+                return None;
+            }
+            let (sin, cos) = scx_num::fmath::sin_cos(far.copysign(whole));
+            let turned = Vec2::new(foot.x * cos - foot.y * sin, foot.x * sin + foot.y * cos);
+            let on = o + turned * (r + in_by);
+            let (deep, inward) = s.depth(on)?;
+            (deep - in_by >= tip).then(|| [on - inward * (deep - in_by), on])
+        };
+        let ([a0, a1], [b0, b1]) = (end(a)?, end(b)?);
+        Some(vec![
+            a.piece(corner, a0),
+            Segment::line(a0, a1),
+            arc(o, a1, b1),
+            Segment::line(b1, b0),
+            b.piece(b0, corner),
+        ])
+    }
+
+    /// The lens from `at` along `onward` to `to`, of the convex edge between two faces with the outward
+    /// normals `out`. The faces are flat, or for a round of a given radius cylinders along the edge; `None`
+    /// for others.
+    pub(super) fn of(
+        (out, forms): ([Vec3; 2], [Quadric; 2]),
         (at, onward, to): (Point3, Vec3, Point3),
         picks: [f64; 2],
         (size, section, reach): (&Size, Section, f64),
     ) -> Option<Self> {
         let [(d0, b0), (d1, b1)] = Parted::rails_of(out, (size, reach), -1.0)?;
-        let ((d0, b0), (d1, b1)) = if d0.cross(d1).dot(onward) > 0.0 {
-            ((d0, b0), (d1, b1))
+        let (o, f) = (out, forms);
+        let ((d0, b0), (d1, b1), [n0, n1], [f0, f1]) = if d0.cross(d1).dot(onward) > 0.0 {
+            ((d0, b0), (d1, b1), o, f)
         } else {
-            ((d1, b1), (d0, b0))
+            ((d1, b1), (d0, b0), [o[1], o[0]], [f[1], f[0]])
         };
         let frame = Frame::new(at, onward, d0)?;
         let seen = |v: Vec3| Point2::new(v.dot(frame.x().into()), v.dot(frame.y().into()));
         let feet = [seen(d0 * b0), seen(d1 * b1)];
+        let side = |n: Vec3, f: Quadric| {
+            let round = match f {
+                Quadric::Plane { .. } => None,
+                // the faces' own size, not the one a chord or a width gives
+                Quadric::Cone {
+                    origin,
+                    axis,
+                    radius,
+                    tan: 0.0,
+                } if axis.cross(onward).length() <= FIND
+                    && matches!((size, section), (Size::Radius(_), Section::Circle)) =>
+                {
+                    Some((seen(origin - at), radius))
+                }
+                Quadric::Cone { .. } => return None,
+            };
+            Some(Side {
+                out: seen(n) - Point2::ORIGIN,
+                round,
+            })
+        };
+        let sides = [side(n0, f0)?, side(n1, f1)?];
         let half = 0.5 * scx_num::fmath::atan2(d0.cross(d1).length(), d0.dot(d1));
         // the weight of the circle's middle point, as a conic's
         let k = scx_num::fmath::sin(half);
@@ -92,6 +224,7 @@ impl Lens {
             frame,
             feet,
             shape,
+            sides,
             long: (to - at).dot(onward),
             picks,
         })
@@ -135,6 +268,9 @@ impl Lens {
             );
         }
         if let Shape::Arc(r) = self.shape {
+            if self.sides.iter().any(|s| s.round.is_some()) {
+                return self.round_outline(r, in_by, tip);
+            }
             let o = c + bis * (r / sin);
             // the tip between the arc and each face is cut off where it is `tip` wide: nothing that can be
             // seen lies in it, and an outline that ends at no angle is no region
@@ -179,7 +315,7 @@ impl Lens {
     /// and the tips beside the feet of a section that is no chord, are not seen. Where something is there in
     /// the middle of either pick as well, the blend is not of this section (a round wider than the edge's
     /// face, which ends on that face's far edge), and nothing is said to be left.
-    fn left_in(
+    pub(super) fn left_in(
         &self,
         out: &Brep,
         m: &mut Meter,
@@ -213,8 +349,26 @@ impl Lens {
         Ok(Some(true))
     }
 
-    /// Whether anything of `body` lies in the prism over `span` of the edge, `in_by` inside its sides; `None` where the prism or the
-    /// Boolean gives nothing.
+    /// Whether `body` has anything in the prism, as [`Self::meets`]; of a section that is only known about, in
+    /// the triangle that holds it.
+    pub(super) fn any_in(
+        &self,
+        body: &Brep,
+        m: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<bool>, InsertError> {
+        let whole = Self {
+            shape: match self.shape {
+                Shape::Tangents { .. } => Shape::Chord,
+                shape => shape,
+            },
+            ..*self
+        };
+        whole.meets(body, 0.0, [0.0, self.long], m, cx)
+    }
+
+    /// Whether anything of `body` lies in the prism over `span` of the edge, `in_by` inside its
+    /// sides; `None` where the prism or the Boolean gives nothing.
     fn meets(
         &self,
         body: &Brep,
@@ -266,8 +420,8 @@ pub(crate) fn left_on_one_wall(
                 continue;
             }
             let [f0, f1] = a.faces;
-            let out_of = |f| crate::cliff::outward_at(body, f, a.at);
-            let Some(n) = out_of(f0).zip(out_of(f1)) else {
+            let read = |f| crate::cliff::outward_at(body, f, a.at).zip(Quadric::of(body, f));
+            let Some(((n0, q0), (n1, q1))) = read(f0).zip(read(f1)) else {
                 continue;
             };
             let to = (a.at, a.onward, b.at);
@@ -276,7 +430,8 @@ pub(crate) fn left_on_one_wall(
                 continue;
             };
             let picks = [pa.distance(a.at), pb.distance(b.at)];
-            let Some(lens) = Lens::of([n.0, n.1], to, picks, (&size, section, reach)) else {
+            let Some(lens) = Lens::of(([n0, n1], [q0, q1]), to, picks, (&size, section, reach))
+            else {
                 continue;
             };
             if lens.left_in(out, m, cx)?.unwrap_or(true) {
@@ -288,7 +443,7 @@ pub(crate) fn left_on_one_wall(
 }
 
 /// The bend of the sharp edge `e`; `None` where it is not one.
-fn bend_of(
+pub(super) fn bend_of(
     body: &Brep,
     e: EdgeId,
     reach: f64,

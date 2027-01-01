@@ -75,6 +75,7 @@ use crate::plan::{Character, character};
 use crate::round_into_wall::{Pick, carried};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size};
 
+pub(crate) mod apart;
 pub(crate) mod lens;
 pub(crate) mod lone_piece;
 mod own_ends;
