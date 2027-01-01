@@ -2769,10 +2769,10 @@ fn a_given_exact_form_keeps_its_certified_record() {
 
 /// A circle off a cone square to its axis (coaxial, radius `1 + d` at the reference height of
 /// a 45 degree cone of radius 1) is off the surface (`NotOnSurface`, its normal distance
-/// `d cos 45`): the fitting writer takes PF46's route, the projection's exact form or else a
-/// fit, never the cone's parallel at that height, whose gap is the radial `d`, `1 / cos 45`
-/// more than the normal distance (near-review-1's repro of PF2899's first build, where the
-/// parallel came in after the chart's projection read `Inexact`). The near circle is picked
+/// `d cos 45`): the fitting writer takes PF46's route, the projection's exact form, which is the
+/// parallel at the circle's feet, never the cone's parallel at the circle's own height, whose gap
+/// is the radial `d`, `1 / cos 45` times the normal distance (near-review-1's repro of PF2899's
+/// first build, where the parallel came in after the chart's projection read `Inexact`). The near circle is picked
 /// only for a circle with no closed form on the surface, from that cause up front.
 #[test]
 fn a_circle_off_a_cone_is_not_taken_for_its_parallel() {
@@ -2819,12 +2819,13 @@ fn a_circle_off_a_cone_is_not_taken_for_its_parallel() {
             .iter()
             .find(|f| f.edge == e)
             .unwrap_or_else(|| panic!("{d}: {fitted:?}"));
-        // Fitted (the parallel is an exact form, no fits: the first build took it at the
-        // radial gap, 9.05e-6 at d 9e-6), no closer than the normal distance, within the sum.
-        assert!(f.fits > 0, "{d}: {f:?}");
+        // The parallel at the circle's feet, in closed form (PF13126): off by the normal distance, to
+        // the width its gap is read to, a 64th of the zone. At the circle's own height (the first
+        // build) it was the radial gap, 9.05e-6 at d 9e-6; a fit was up to half a zone past it.
+        assert_eq!(f.fits, 0, "{d}: {f:?}");
         let normal = d * core::f64::consts::FRAC_1_SQRT_2;
         assert!(f.bound >= normal * (1.0 - 1e-6), "{d}: {f:?}");
-        assert!(f.bound <= 2e-5, "{d}: {f:?}");
+        assert!(f.bound <= normal + 1e-5 / 64.0, "{d}: {f:?}");
     }
 }
 

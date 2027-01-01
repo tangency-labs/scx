@@ -561,6 +561,39 @@ mod tests {
         }
     }
 
+    /// Flat for one span of 1 and an arc for a last one of `h`, run on ruled past the arc, a
+    /// sheet's second partial steps where it stops bending, however short the arc is; flat to its
+    /// end, it does not (row `PF12647`).
+    #[test]
+    fn a_sheet_that_bends_on_a_short_last_span_steps_where_it_is_run_on() {
+        let sheet = |h: f64, bend: f64| {
+            let at = |t: f64, z: f64| [[t, 0.0, z], [t, 1.0, z]];
+            let end = 1.0 + h;
+            // z = bend (t - 1)^2 past 1, in Bezier heights 0, 0, 0 and bend h^2 / 3, bend h^2
+            let heights = [0.0, 0.0, 0.0, 0.0, 0.0, bend * h * h / 3.0, bend * h * h];
+            let along = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+            let past = [1.0, 2.0, 3.0].map(|k| 1.0 + k * h / 3.0);
+            let ts = along.iter().chain(&past);
+            let points = ts.zip(heights).flat_map(|(&t, z)| at(t, z)).collect();
+            let u = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, end, end, end, end];
+            NurbsSurface::<3>::new(
+                KnotVector::new(3, u).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(7, 2, points).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        for h in [0.5, 1e-2, 2e-4] {
+            let to = Extent2d::from_bounds(0.0, 0.0, 1.0 + 2.0 * h, 1.0).unwrap();
+            for (bend, want) in [(5.0, true), (0.0, false)] {
+                let on = sheet(h, bend).extended_over(to, SideContinuity::Ruled);
+                let steps = on.unwrap().steps::<2>(ParamAxis::U, 1.0 + h).unwrap();
+                assert_eq!(steps, want, "{h} {bend}");
+            }
+        }
+    }
+
     /// The surface's own polynomial carried on ([`NurbsSurface::extended`]) steps at no old
     /// end, though it bends there.
     #[test]

@@ -51,7 +51,7 @@ use scx_nurbs::bezier::bezier_spans;
 use scx_nurbs::{Approach, CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::error::{Crossed, LoftDefect, LoftError, LoftRefusal};
+use super::error::{Crossed, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::mean;
 use super::lies_back::{CapPlane, height};
 use super::passes::passes;
@@ -120,14 +120,15 @@ pub(super) fn crossing(
 ) -> Result<Necks, LoftError> {
     let &Walls { skin, us, .. } = walls;
     let lost = || LoftError::Defect(LoftDefect::Matching);
-    for (k, n) in [0, curves.count().saturating_sub(1)].into_iter().zip(caps) {
+    let last = curves.count().saturating_sub(1);
+    for ((end, k), n) in [(End::Start, 0), (End::End, last)].into_iter().zip(caps) {
         let Some(n) = n else { continue };
         stop.check().map_err(LoftError::Stopped)?;
         let section = curves.curve(k).ok_or_else(lost)?;
         if let Some(cap) = CapPlane::new(&section, n)
             && through(skin, &section, &cap, k == 0, zone)
         {
-            return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
+            return Err(LoftError::Refused(LoftRefusal::BackThroughEnd { end }));
         }
     }
     stop.check().map_err(LoftError::Stopped)?;

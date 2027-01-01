@@ -1088,7 +1088,7 @@ fn a_loft_whose_walls_cross_between_its_sections_is_refused() {
         three(true, [0.5, 0.0, 0.4, 0.0, 30.0, 20.0]),
         three(true, [0.5, 20.0, 1.0, 20.0, 30.0, 20.0]),
     ] {
-        assert_eq!(refused(&s), LoftRefusal::BackThroughEnd);
+        assert!(matches!(refused(&s), LoftRefusal::BackThroughEnd { .. }));
     }
     let s = three(false, [0.5, 20.0, 0.4, 0.0, 30.0, 20.0]);
     assert!(matches!(refused(&s), LoftRefusal::WallsCross { .. }));

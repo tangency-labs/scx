@@ -22,6 +22,14 @@
 //!   `p` levels, each an affine sum whose factors' sizes add up to at most `1 + 2 e / h`, with
 //!   `e` the length continued and `h` the end span. So its error is that many times larger than
 //!   the points' ([`KnotVector::held`]);
+//! - where the knot has the degree's multiplicity, as a continuation's has, each side is one
+//!   polynomial's own Bezier points there, and its derivative of order `r` reads the first
+//!   `r + 1` of them, whose blossoms have `r` arguments past the knot at most. So that side's
+//!   error is at most `(1 + 2 e / h)^r` times larger, `e` its own span and `h` the other side's:
+//!   much on a long span continued from a short one, next to nothing on a short span beside a
+//!   long one. Read as if either side could be the long continuation, to the degree's power,
+//!   the limit beside a span of `1 / 5000` of its neighbour was 600 times a first derivative
+//!   that went from 60 to 36 (row `PF12647`);
 //! - the operations are counted, and the points are at most the largest of the net.
 //!
 //! So the limit follows from the size of the points, the knots and the degree. A step under it
@@ -63,12 +71,24 @@ impl Held {
 
 /// The largest size a derivative of order `r` that is zero (or a step that is) can have by
 /// rounding on spans of lengths `spans`, for points of at most `size` (module docs).
-fn limit(held: Held, spans: &[f64], degree: usize, r: usize, size: f64) -> f64 {
+///
+/// Each span comes with what its own points' rounding is grown by past `held`'s.
+fn limit(held: Held, spans: &[(f64, f64)], degree: usize, r: usize, size: f64) -> f64 {
     let terms: f64 = spans
         .iter()
-        .map(|h| (0..r).fold(1.0, |m, k| m * (2.0 * degree.saturating_sub(k) as f64 / h)))
+        .map(|&(h, grown)| {
+            (0..r).fold(grown, |m, k| {
+                m * (2.0 * degree.saturating_sub(k) as f64 / h)
+            })
+        })
         .sum();
     gamma(held.operations) * held.growth * terms * size
+}
+
+/// How many times larger than its span's points a blossom's rounding may be, `levels` of its
+/// arguments being `ratio` spans past it (module docs).
+fn grown(ratio: f64, levels: usize) -> f64 {
+    (0..levels).fold(1.0, |m, _| m * (1.0 + 2.0 * ratio))
 }
 
 /// The derivative of order `r` of the polygon `point` on the basis `b`.
@@ -107,7 +127,7 @@ impl<const N: usize> AtEnd<N> {
         let held = line.map_or(self.held, |l| self.held.and(l));
         (from..=N).any(|r| {
             let d = derivative(&self.inside, r, &point).map_or(f64::NAN, f64::abs);
-            d.is_nan() || d > limit(held, &[self.span], self.degree, r, size)
+            d.is_nan() || d > limit(held, &[(self.span, 1.0)], self.degree, r, size)
         })
     }
 }
@@ -120,7 +140,11 @@ pub struct Across<const N: usize> {
     /// `h` of the two sides (module docs).
     spans: [f64; 2],
     degree: usize,
+    /// How the points of both sides are held, but for what each side is grown by where the
+    /// knot is `full`.
     held: Held,
+    /// Whether the knot has the degree's multiplicity at least: each side is Bezier there.
+    full: bool,
 }
 
 impl KnotVector {
@@ -145,18 +169,29 @@ impl KnotVector {
         };
         let below = self.basis_jet::<N>(t, Approach::Below)?;
         let above = self.basis_jet::<N>(t, Approach::Above)?;
-        let held = (below.first()..=above.first() + self.degree())
-            .map(|i| self.held(i))
-            .fold(self.held(below.first()), |m, h| Held {
-                operations: m.operations,
-                growth: m.growth.max(h.growth),
-            });
+        let full = to - from >= self.degree();
+        let first = self.held(below.first());
+        let held = if full {
+            // each side's own, by the order read ([`Across::rounding`])
+            Held {
+                growth: 1.0,
+                ..first
+            }
+        } else {
+            (below.first()..=above.first() + self.degree())
+                .map(|i| self.held(i))
+                .fold(first, |m, h| Held {
+                    operations: m.operations,
+                    growth: m.growth.max(h.growth),
+                })
+        };
         Ok(Some(Across {
             below,
             above,
             spans: [t - a, b - t],
             degree: self.degree(),
             held,
+            full,
         }))
     }
 
@@ -184,6 +219,19 @@ impl KnotVector {
         };
         let inside = self.basis_jet::<N>(t, side)?;
         let first = self.held(inside.first());
+        // A last span on its own Bezier points is grown only as one continued from the span
+        // before it, all of its points' arguments past the knot between them.
+        if let Some(own) = self.end_span_growth(last) {
+            return Ok(Some(AtEnd {
+                inside,
+                span: (t - next).abs(),
+                degree: self.degree(),
+                held: Held {
+                    growth: own,
+                    ..first
+                },
+            }));
+        }
         let held = (inside.first()..=inside.first() + self.degree())
             .map(|i| self.held(i))
             .fold(first, |m, h| Held {
@@ -196,6 +244,30 @@ impl KnotVector {
             degree: self.degree(),
             held,
         }))
+    }
+
+    /// What the last (else first) span's points may be grown by as that of the span beside it
+    /// continued, where the knot between them has the degree's multiplicity; `None` elsewhere.
+    fn end_span_growth(&self, last: bool) -> Option<f64> {
+        let u = self.knots();
+        let (low, high) = self.ends();
+        // the knot between the two spans, and the one past it
+        let (at, times, far) = if last {
+            let to = u.partition_point(|&k| k < high);
+            let at = *u.get(to.checked_sub(1)?)?;
+            let from = u.partition_point(|&k| k < at);
+            (at, to - from, u.get(from.checked_sub(1)?).copied()?)
+        } else {
+            let from = u.partition_point(|&k| k <= low);
+            let at = *u.get(from)?;
+            let to = u.partition_point(|&k| k <= at);
+            (at, to - from, u.get(to).copied()?)
+        };
+        if !(low < at && at < high) || times < self.degree() {
+            return None;
+        }
+        let end = if last { high } else { low };
+        Some(grown((end - at).abs() / (at - far).abs(), self.degree()))
     }
 
     /// The rounding control point `i` may have as one of a continuation (module docs): `e / h`
@@ -223,7 +295,7 @@ impl KnotVector {
             // the basis and its derivatives eight; the sum over the points, the weights'
             // products and quotient, and three per order, in the rest.
             operations: 20 * (p + 1),
-            growth: (0..p).fold(1.0, |m, _| m * (1.0 + 2.0 * ratio)),
+            growth: grown(ratio, p),
         }
     }
 }
@@ -235,7 +307,13 @@ impl<const N: usize> Across<N> {
     #[must_use]
     pub fn rounding(&self, r: usize, size: f64, line: Option<Held>) -> f64 {
         let held = line.map_or(self.held, |l| self.held.and(l));
-        limit(held, &self.spans, self.degree, r, size)
+        let [below, above] = self.spans;
+        let of = |own: f64, other: f64| {
+            let levels = if self.full { r } else { 0 };
+            (own, grown(own / other, levels))
+        };
+        let spans = [of(below, above), of(above, below)];
+        limit(held, &spans, self.degree, r, size)
     }
 
     /// Whether a derivative of order 1 to `N` of the polygon `point` steps at the knot by more
@@ -333,6 +411,81 @@ mod tests {
                 Some(if i == 6 { y + factor * limit / 6.0 } else { y })
             };
             assert_eq!(across.steps(moved, 8.0, None), want, "{factor}");
+        }
+    }
+
+    /// `f` on `[0, h]` and `g` on `[h, 1 + h]`, cubics given by their Bezier heights.
+    fn beside(h: f64, f: [f64; 4], g: [f64; 3]) -> NurbsCurve<1> {
+        let end = 1.0 + h;
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, h, h, h, end, end, end, end]).unwrap();
+        let points = f.iter().chain(&g).map(|&y| [y]).collect();
+        NurbsCurve::new(k, points, None).unwrap()
+    }
+
+    /// A line of slope 36 on a span as short as `h`, then one of slope 60 on a span of 1: the
+    /// step is one of the curve however short the first is, and the same line carried on has
+    /// none. So has a bend that starts at the knot.
+    #[test]
+    fn a_step_beside_a_short_span_is_no_rounding() {
+        for h in [0.3, 1e-2, 1.7e-4, 1e-6] {
+            let line = |at: f64, slope: f64| at + slope * h / 3.0;
+            let (a, b) = (line(5.0, 36.0), line(line(5.0, 36.0), 36.0));
+            let at = 5.0 + 36.0 * h;
+            let on = |slope: f64| [at + slope / 3.0, at + 2.0 * slope / 3.0, at + slope];
+            let short = [5.0, a, b, at];
+            assert!(beside(h, short, on(60.0)).steps::<1>(h).unwrap(), "{h}");
+            assert!(!beside(h, short, on(36.0)).steps::<3>(h).unwrap(), "{h}");
+            // the same heights the other way round
+            let back = |g: [f64; 3], f: [f64; 4]| {
+                let end = 1.0 + h;
+                let k = KnotVector::new(
+                    3,
+                    vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, end, end, end, end],
+                )
+                .unwrap();
+                let points = g.iter().rev().chain(f.iter().rev()).map(|&y| [y]).collect();
+                NurbsCurve::<1>::new(k, points, None).unwrap()
+            };
+            assert!(back(on(60.0), short).steps::<1>(1.0).unwrap(), "{h}");
+            assert!(!back(on(36.0), short).steps::<3>(1.0).unwrap(), "{h}");
+            // y'' goes from 0 to 6: 3 (s - h)^2 past the knot
+            let mut bent = on(36.0);
+            bent[1] += 1.0;
+            bent[2] += 3.0;
+            let bent = beside(h, short, bent);
+            assert!(!bent.steps::<1>(h).unwrap(), "{h}");
+            if h > 1e-5 {
+                assert!(bent.steps::<2>(h).unwrap(), "{h}");
+            }
+        }
+    }
+
+    /// A short end span's polynomial continued over a span thousands of times longer carries its
+    /// points' rounding with it, magnified, and still steps nowhere.
+    #[test]
+    fn a_short_end_span_continued_far_does_not_step() {
+        let c = |h: f64| {
+            let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, h, h, h, h]).unwrap();
+            // an arc of radius 5 about (30, -20), as far as h
+            let at = |t: f64| [30.1 + 5.0 * t, -20.3 + 2.5 * t * t - 0.7 * t * t * t];
+            // its Bezier points, by the polynomial's own blossom
+            let blossom = |a: f64, b: f64, c: f64| {
+                let (s, q, p) = ((a + b + c) / 3.0, (a * b + b * c + c * a) / 3.0, a * b * c);
+                [30.1 + 5.0 * s, -20.3 + 2.5 * q - 0.7 * p]
+            };
+            let points = vec![at(0.0), blossom(0.0, 0.0, h), blossom(0.0, h, h), at(h)];
+            NurbsCurve::new(k, points, None).unwrap()
+        };
+        for h in [1e-2, 1e-3, 1.7e-4] {
+            for ratio in [1.0, 60.0, 600.0, 4800.0] {
+                let long = ratio * h;
+                let on = c(h).extended(Extent1d::new(-long, h).unwrap()).unwrap();
+                assert!(!on.steps::<3>(0.0).unwrap(), "{h} by {long} below");
+                let on = c(h)
+                    .extended(Extent1d::new(0.0, h + long).unwrap())
+                    .unwrap();
+                assert!(!on.steps::<3>(h).unwrap(), "{h} by {long} above");
+            }
         }
     }
 

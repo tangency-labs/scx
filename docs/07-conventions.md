@@ -371,6 +371,9 @@ Duplicated tolerance constants (determinism audit, 11-26):
 2. **Constants.** All numeric constants live in `num::consts`, each with a doc line saying:
    - its unit (mm, rad, a parameter, or relative)
    - who owns the decision it makes
+
+   The nodes and weights of Gauss-Legendre rules are there too (`GAUSS_LEGENDRE_*`, each the nearest
+   double); `num::quadrature` moves one to `[0, 1]` and makes one of any number of points.
 3. **Absolute and relative zeros** are two names: `num::EPS_LEN` (absolute, mm) and `num::EPS_REL`
    (relative, applied by `scaled(x)`). Each of the 282 `EFF_ZERO` sites is classified when its file
    is rewritten (01 §10.1 step 1 for `scx-num`, step 2 for geometry), not before.

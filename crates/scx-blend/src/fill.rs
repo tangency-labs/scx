@@ -1723,17 +1723,12 @@ fn order2_fill(
             None => planar_fill(&sides, tolerance, &mut |_, _| Ok(true), work)?,
         },
         // asked for by the caller: its refusal is the corner's, never the planar fill instead
-        Order2Fill::MinimumVariation => {
-            let fill = mvs_fill_g2(&sides, tolerance, work)?;
-            if !fill.shaped {
-                return Err(FillError::Planar(
-                    PlanarFillRefusal::MinimumVariationNotCertified,
-                ));
-            }
-            fill
-        }
+        Order2Fill::MinimumVariation => mvs_fill_g2(&sides, vertex, tolerance, work)?,
     };
-    if !clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)? {
+    // the minimum-variation fill is proved clear at each degree it tries
+    if opts.order2_fill == Order2Fill::Planar
+        && !clear_of_faces(&sides, &fill.nets, vertex, tolerance, work)?
+    {
         return Err(FillError::Planar(PlanarFillRefusal::ReachesFace));
     }
     let doc = Document::with_resolution(body.resolution());

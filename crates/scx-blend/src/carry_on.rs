@@ -1398,9 +1398,10 @@ pub(crate) fn failed(
     cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
     let cause = why.into();
+    let unread = matches!(&cause, RunOutWhy::Blend(e) if e.end_unread());
     match cause.kind() {
         kind if stops(kind) => Err(stopped(kind, cx)),
-        ErrorKind::Defect => Err(InsertError::RunOutDefect {
+        kind if unread || kind == ErrorKind::Defect => Err(InsertError::RunOutDefect {
             edge,
             cause: Box::new(cause),
         }),
@@ -3124,7 +3125,7 @@ pub(crate) fn own_by<E>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::{NoTrace, Scratch, Settings};
@@ -3586,7 +3587,7 @@ mod tests {
         std::sync::Mutex::new(Vec::new());
 
     /// `made`, or the failure asked for this step of the call `stop` is of ([`INJECT`]).
-    pub(super) fn injected<T>(made: Result<T, RunOutWhy>, stop: &Stop) -> Result<T, RunOutWhy> {
+    pub(crate) fn injected<T>(made: Result<T, RunOutWhy>, stop: &Stop) -> Result<T, RunOutWhy> {
         let mut asked = INJECT.lock().unwrap();
         let key = std::ptr::from_ref(stop) as usize;
         let Some(i) = asked.iter().position(|(k, _, _)| *k == key) else {
@@ -3601,7 +3602,11 @@ mod tests {
 
     /// `f` in a call whose step number `at` fails with `why`, and whether the call owes the
     /// pin's carry-on. The step is reached.
-    fn failing<T>(at: usize, why: RunOutWhy, f: impl FnOnce(&mut Cx<'_>) -> T) -> (T, bool) {
+    pub(crate) fn failing<T>(
+        at: usize,
+        why: RunOutWhy,
+        f: impl FnOnce(&mut Cx<'_>) -> T,
+    ) -> (T, bool) {
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let key = std::ptr::from_ref(&stop) as usize;

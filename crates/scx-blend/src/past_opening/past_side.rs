@@ -76,7 +76,7 @@ use super::{
     Columns, CutBlends, FIND, Meter, OUTSIDE, PastOpening, Quadric, Step, Support, alone,
     border_paid, columns, edge_middle, new_faces, short_of_others, support, then,
 };
-use crate::carry_on::{own, stops};
+use crate::carry_on::own;
 use crate::insert::{Blended, InsertError, MadeFace, OverOpeningWhy};
 use crate::made_corner::MadeCorner;
 use crate::plan::{Earlier, Overflow, Plan};
@@ -1516,8 +1516,9 @@ fn on_columns_built(
     } = match blended {
         Ok(done) => done,
         // a stop, the budget's end or a defect is the answer
-        Err(e) if stops(e.kind()) || e.kind() == scx_num::error::ErrorKind::Defect => {
-            return Err(e);
+        Err(e) if e.is_final() || e.kind() == scx_num::error::ErrorKind::Defect => {
+            let picks = crate::insert::picks_themselves(asks);
+            return Err(e.end_as_asked(body, (&filled, &before), &picks, 0));
         }
         // the law is too steep for a ball to roll, on this part as on the other: the edges are
         // the same

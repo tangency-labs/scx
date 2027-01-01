@@ -3835,3 +3835,32 @@ fn first_partials_are_read_from_the_bases_second() {
         }
     }
 }
+
+/// A fold in one corner that both screens pass over: `(u (1 - a v), v (1 - a u), 0)` has the
+/// signed Jacobian `1 - a (u + v)`, so for `a > 1/2` it turns over at the corner `(1, 1)`, while
+/// every row and column of its net still advances. [`crate::nurbs_health`] reads at points and
+/// [`crate::net_turns_back`] reads the net; only [`Offset::defined_over`], run on from the sound
+/// quarter of the square, tells it from the flat copies below `1/2`.
+#[test]
+fn a_folded_corner_past_both_screens_is_not_defined() {
+    for (a, defined) in [(0.2, true), (0.499, true), (0.51, false), (0.8, false)] {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let at = |u: f64, v: f64| [u * (1.0 - a * v), v * (1.0 - a * u), 0.0];
+        let net = vec![at(0.0, 0.0), at(0.0, 1.0), at(1.0, 0.0), at(1.0, 1.0)];
+        let s = NurbsSurface::new(k(), k(), Net::new(2, 2, net).unwrap(), None).unwrap();
+        assert!(defined || crate::nurbs_health(&s).is_healthy(), "{a}");
+        assert!(!crate::net_turns_back(&s), "{a}");
+        let said = Offset::defined_over(
+            &Surface::Nurbs(Arc::new(s)),
+            boxed(0.0, 0.0, 1.0, 1.0),
+            boxed(0.0, 0.0, 0.5, 0.5),
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        );
+        match said {
+            Ok(()) => assert!(defined, "{a}"),
+            Err(ProceduralError::Unbounded { .. }) => assert!(!defined, "{a}"),
+            Err(e) => panic!("{a}: {e:?}"),
+        }
+    }
+}

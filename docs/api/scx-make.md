@@ -5,7 +5,7 @@
 
 **Purpose:** Constructors of bodies (research 72 §4, tasks MK1 and MK3; 75 MK4): each takes a `Frame` and sizes, or a planar region (`extrude`, `revolve`), and returns a `Made`, the finished body with a typed record of its faces by role.
 
-**Layer:** 10 · **Path:** `scx_make` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-hlr`](scx-hlr.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 641 (641 with a doc comment)
+**Layer:** 10 · **Path:** `scx_make` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-hlr`](scx-hlr.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 642 (642 with a doc comment)
 
 ### Entry-point functions
 
@@ -521,7 +521,7 @@
 | `scx_make::loft::LoftFaces` | `struct LoftFaces` | [build.rs](../../crates/scx-make/src/loft/build.rs) | The faces of a loft, and its certificate. |
 | `scx_make::loft::LoftRefusal` | `enum LoftRefusal` | [error.rs](../../crates/scx-make/src/loft/error.rs) | Why the input of a loft is refused: the caller can change it. |
 | `scx_make::loft::LoftRules` | `struct LoftRules` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | The rules a loft is made by where more than one gives a sound body: each is a choice of its caller and says nothing of the sections. |
-| `LoftRules::for_new_loft` | `const fn for_new_loft() -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | The rules for a loft that is made for the first time: `Self::steady_halves`, `Self::curve_spacing`, `Self::cubic_ends`, `Self::whole_curves`, `Self::own_walls` and `Self::mitre_chords`. |
+| `LoftRules::for_new_loft` | `const fn for_new_loft() -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | The rules for a loft that is made for the first time: `Self::steady_halves`, `Self::curve_spacing`, `Self::cubic_ends`, `Self::whole_curves`, `Self::own_walls`, `Self::mitre_chords` and `Self::curve_spacing_at_ends`. |
 | `LoftRules::as_saved` | `const fn as_saved() -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | None asked for: the rules of a loft that was made before and has none stored with it. |
 | `LoftRules::with_steady_halves` | `const fn with_steady_halves(self, steady_halves: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::steady_halves` as given. |
 | `LoftRules::with_weighted_spacing` | `const fn with_weighted_spacing(self, weighted_spacing: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::weighted_spacing` as given. |
@@ -532,6 +532,7 @@
 | `LoftRules::with_whole_curves` | `const fn with_whole_curves(self, whole_curves: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::whole_curves` as given. |
 | `LoftRules::with_own_walls` | `const fn with_own_walls(self, own_walls: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::own_walls` as given. |
 | `LoftRules::with_mitre_chords` | `const fn with_mitre_chords(self, mitre_chords: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::mitre_chords` as given. |
+| `LoftRules::with_curve_spacing_at_ends` | `const fn with_curve_spacing_at_ends(self, curve_spacing_at_ends: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::curve_spacing_at_ends` as given. |
 | `scx_make::loft::LoftSheet` | `struct LoftSheet` | [sheet.rs](../../crates/scx-make/src/loft/sheet.rs) | The faces of a lofted sheet. |
 | `scx_make::loft::MatchedSection` | `struct MatchedSection` | [matching.rs](../../crates/scx-make/src/loft/matching.rs) | One section of a loft as the loft matches it: segment `j` of every section of one loft bounds the same wall, or the same run of walls. |
 | `scx_make::loft::Motion` | `struct Motion` | [build.rs](../../crates/scx-make/src/loft/build.rs) | How a section carried along a path moves there: at the loft's parameter `at`, its point `p` at the rate `way + turn x (p - about)`. |

@@ -14,6 +14,7 @@ use scx_curve::{
 };
 use scx_num::Resolution;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
@@ -624,4 +625,199 @@ fn a_reversed_wr_668_curve_fails_test_4_at_its_end() {
     z.reverse();
     let reversed = curve(3, &[0., 0., 0., 0., 1. - a, 1., 1., 1., 1.], &z);
     assert_eq!(run_ends(reversed, [true, true]), ShapeVerdict::Passes);
+}
+
+/// The plane curve of degree `p` (2 or 3) on `[0, 3]` at the speed 10, with the knots `inner` held
+/// `p - 1` times: straight but between `inner[bent]` and the next, where it turns by 30 degrees.
+/// The curvature jumps at both. Each control point is the one before it and a leg of the speed.
+fn corner(p: usize, inner: [f64; 3], bent: usize) -> Arc<NurbsCurve<3>> {
+    let mut knots = vec![0.0; p + 1];
+    knots.extend(inner.iter().flat_map(|&k| vec![k; p - 1]));
+    knots.extend(vec![3.0; p + 1]);
+    let (before, after) = ((p - 1) * (bent + 1), (p - 1) * (bent + 2));
+    let mut points = vec![[0.0; 3]];
+    for i in 0..knots.len() - p - 2 {
+        let turned: f64 = match i {
+            _ if i <= before => 0.0,
+            _ if i >= after => 30.0,
+            _ => 15.0,
+        };
+        let (y, x) = scx_num::fmath::sin_cos(turned.to_radians());
+        let leg = 10.0 * (knots[i + p + 1] - knots[i + 1]) / p as f64;
+        let [a, b, _] = points[i];
+        points.push([a + leg * x, b + leg * y, 0.0]);
+    }
+    curve(p, &knots, &points)
+}
+
+/// The verdict on `curve` with free ends, certified or sampled.
+fn run_in(curve: &Arc<NurbsCurve<3>>, proofs: Proofs) -> ShapeVerdict {
+    let check = ShapeCheck {
+        curve: Arc::clone(curve),
+        ends: [EndSupport::Free; 2],
+        res: Resolution::DEFAULT,
+    };
+    let (budget, stop) = (&mut Budget::new(1 << 22), Stop::new());
+    let mut pass = |_: ShapeTest, _: f64, _: &mut Budget| Ok(scx_curve::Pass::No);
+    let scanned = check.run_passing_in(proofs, &mut pass, budget, &stop);
+    scanned.settle_with(|_| {}).unwrap().0
+}
+
+/// A corner that fills one knot span, straight on either side: its radius, `1.4e-4`, is a seventh
+/// of the tolerance, `9.7e-4`, all over the span, and the curvature gets there by a jump, so
+/// `tol k - 1` has no zero. Beside the first inner knot and beside the last, in a quadratic and in a
+/// cubic with double knots, and run backwards; certified it fails where the corner begins.
+#[test]
+fn a_tight_corner_that_fills_a_span_fails_test_14() {
+    let h = 1.0 / 131_072.0;
+    for p in [2, 3] {
+        for (inner, bent) in [([1.0, 1.0 + h, 2.0], 0), ([1.0, 2.0, 2.0 + h], 1)] {
+            let forward = corner(p, inner, bent);
+            let back = Arc::new(forward.reversed());
+            let [from, to] = [inner[bent], inner[bent + 1]];
+            for (c, span) in [(forward, [from, to]), (back, [-to, -from])] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("degree {p}, {span:?}, {proofs:?}");
+                    let ShapeVerdict::Fails { test, at } = run_in(&c, proofs) else {
+                        panic!("{what}: not found");
+                    };
+                    assert_eq!(test, ShapeTest::Radius, "{what}");
+                    assert!(span[0] <= at && at <= span[1], "{what}: at {at}");
+                    if proofs == Proofs::Prove {
+                        assert_eq!(at, span[0], "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same corner on a span long enough passes, though the curvature jumps as well: its least
+/// radius, `9.8e-4` in the quadratic, is 1 % over the tolerance, too near for the bounds over pieces.
+#[test]
+fn a_corner_that_fills_a_span_and_clears_the_tolerance_passes() {
+    let h = 5.44e-5;
+    for p in [2, 3] {
+        for (inner, bent) in [([1.0, 1.0 + h, 2.0], 0), ([1.0, 2.0, 2.0 + h], 1)] {
+            let c = corner(p, inner, bent);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let v = run_in(&c, proofs);
+                assert_eq!(v, ShapeVerdict::Passes, "degree {p}, {inner:?}, {proofs:?}");
+            }
+        }
+    }
+}
+
+/// A straight quadratic that slows down from 12 to `least` at its simple knot and speeds up to 6
+/// again fails test 12 there below the tolerance, `4.0e-4`, and passes above it. The speed's rate
+/// jumps from -12 to 3 and has no zero. Certified and sampled, and run backwards.
+#[test]
+fn a_least_speed_at_a_simple_knot_is_read() {
+    let knots = [0., 0., 0., 1., 3., 3., 3.];
+    let mut wrong = Vec::new();
+    for (least, slow) in [(2e-4, true), (3.9e-4, true), (4.1e-4, false)] {
+        let xs = [0., 6., 6. + 1.5 * least, 12. + 1.5 * least];
+        let forward = curve(2, &knots, &xs.map(|x| [x, 0., 0.]));
+        let back = Arc::new(forward.reversed());
+        for (c, knot) in [(forward, 1.0), (back, -1.0)] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let v = run_in(&c, proofs);
+                let right = match v {
+                    ShapeVerdict::Fails { test, at } => {
+                        let off = if proofs == Proofs::Prove { 0.0 } else { 1e-6 };
+                        slow && test == ShapeTest::Speed && f64::abs(at - knot) <= off
+                    }
+                    _ => !slow && v == ShapeVerdict::Passes,
+                };
+                if !right {
+                    wrong.push(format!("{least:e} at {knot}, {proofs:?}: {v:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The same corner far from the parameter 0, where its span holds one number (`2^34`) or none
+/// (`2^35`) between its knots and the middle rounds to one of them: to the other one where all knots
+/// are a last bit further on, or the curve runs backwards. The shape is the same in all of these, so
+/// is the verdict; and with a weight of 1.02 or 0.98 on the control point in the corner.
+#[test]
+fn a_tight_corner_far_from_the_parameter_0_fails_test_14() {
+    let h = 1.0 / 131_072.0;
+    let far = 34_359_738_368.0; // 2^35
+    let mut wrong = Vec::new();
+    for (p, n) in [(2, 2), (3, 3)] {
+        for (inner, bent) in [([1.0, 1.0 + h, 2.0], 0), ([1.0, 2.0, 2.0 + h], 1)] {
+            let near = corner(p, inner, bent);
+            for shift in [0.5 * far, far, far + h] {
+                for weight in [None, Some(1.02), Some(0.98)] {
+                    let knots = near.knots().iter().map(|k| k + shift);
+                    let weights = weight.map(|w| {
+                        let mut all = vec![1.0; near.points().len()];
+                        all[n] = w;
+                        all
+                    });
+                    let forward = Arc::new(
+                        NurbsCurve::new(
+                            KnotVector::new(p, knots.collect()).unwrap(),
+                            near.points().to_vec(),
+                            weights,
+                        )
+                        .unwrap(),
+                    );
+                    let back = Arc::new(forward.reversed());
+                    let [from, to] = [inner[bent] + shift, inner[bent + 1] + shift];
+                    for (c, span) in [(forward, [from, to]), (back, [-to, -from])] {
+                        for proofs in [Proofs::Prove, Proofs::Sample] {
+                            let v = run_in(&c, proofs);
+                            let right = matches!(v, ShapeVerdict::Fails { test: ShapeTest::Radius, at }
+                                if span[0] <= at && at <= span[1]);
+                            if !right {
+                                wrong.push(format!(
+                                    "degree {p}, {span:?}, {weight:?}, {proofs:?}: {v:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A straight cubic whose speed rises from `5e-5` to `3e-4` at its double knot, falls from there to
+/// `1.5e-4` inside the next span and rises to 10: it fails test 12 at that least, below the tolerance
+/// of `2.2e-4`, though the rate halfway between the curve's start and it is a rising one. Certified and
+/// sampled, and run backwards.
+#[test]
+fn a_least_speed_past_a_knot_where_the_rate_jumps_is_read() {
+    let (start, top, end) = (5e-5, 3e-4, 10.0);
+    let dip = -f64::sqrt(0.5 * top * end);
+    let legs = [
+        start / 3.0,
+        1e-4 / 3.0,
+        top,
+        2.0 * dip / 3.0,
+        2.0 * end / 3.0,
+    ];
+    let mut points = vec![[0.0; 3]];
+    for leg in legs {
+        let [x, ..] = points[points.len() - 1];
+        points.push([x + leg, 0.0, 0.0]);
+    }
+    let forward = curve(3, &[0., 0., 0., 0., 1., 1., 3., 3., 3., 3.], &points);
+    let least = 1.0 + 2.0 * (top - dip) / (top + end - 2.0 * dip);
+    let back = Arc::new(forward.reversed());
+    for (c, place) in [(forward, least), (back, -least)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let v = run_in(&c, proofs);
+            assert!(
+                matches!(v, ShapeVerdict::Fails { test: ShapeTest::Speed, at }
+                    if f64::abs(at - place) < 1e-6),
+                "{place}, {proofs:?}: {v:?}"
+            );
+        }
+    }
 }

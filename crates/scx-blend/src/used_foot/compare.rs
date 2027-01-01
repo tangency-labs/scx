@@ -164,7 +164,7 @@ impl Mouth {
         let made = match noted(left, cx, |left, cx| read(&plain, &ask, opts, left, cx))? {
             Some(m) => steps(&plain, &ask, opts, &m, left, cx)?.map(|(b, ..)| b),
             // the part's own top ends within the chamfer, the plain one's does not
-            None => step(&plain, &ask[0], opts, left, cx)?.map(|b| b.done.body),
+            None => step(&plain, self.named, &ask[0], opts, left, cx)?.map(|b| b.done.body),
         };
         let Some(made) = made else { return Ok(None) };
         let cut = self.booled(&plain, &made, BooleanOp::Subtract, left, cx)?;

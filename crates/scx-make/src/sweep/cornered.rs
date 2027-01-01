@@ -177,7 +177,7 @@ use super::walls::{self, CornerFaces, Profile, SweepFaces, crossing, reach};
 use super::within::{Within, part as part_of};
 use crate::Made;
 use crate::block::block;
-use crate::error::{Defect, MakeError, Refusal, Unsupported, region_union};
+use crate::error::{Defect, MakeError, Refusal, Unsupported, of_boolean, region_union};
 use crate::extrude::{Span, extrude};
 use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, corner_turn, frames};
 use crate::revolve::Wall;
@@ -3422,10 +3422,7 @@ fn whole_path(
 }
 
 fn joined(e: BooleanError) -> MakeError {
-    match e {
-        BooleanError::Cancelled => MakeError::Stopped(Stopped),
-        e => MakeError::Unsupported(Unsupported::CornerJoin(e)),
-    }
+    of_boolean(e, Unsupported::CornerJoin)
 }
 
 /// The plain sweep of `profile`, placed in `plane`, along `path`, a path [`takes`] takes

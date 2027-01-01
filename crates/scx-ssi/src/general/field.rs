@@ -8748,9 +8748,13 @@ pub(super) fn traced(
     let sector = fs.sector(fe);
     // The pin's resolution, of the pair's size (the diagonal of both faces' boxes): the band
     // of a valley piece's contact curves of higher order.
-    let contact_res = match (ns.box_over(*ne), fs.box_over(*fe)) {
-        (Some(a), Some(b)) => valley::CONTACT_RES * diagonal(&a.union(b)),
-        _ => 0.0,
+    // Read by a valley piece alone, and then once.
+    let contact_kept = OnceCell::new();
+    let contact_res = || {
+        *contact_kept.get_or_init(|| match (ns.box_over(*ne), fs.box_over(*fe)) {
+            (Some(a), Some(b)) => valley::CONTACT_RES * diagonal(&a.union(b)),
+            _ => 0.0,
+        })
     };
     let pieces: Vec<(Extent2d, Extent3d)> = order.iter().map(|(uv, b, ..)| (*uv, *b)).collect();
     let mut arcs = Vec::new();
@@ -8962,7 +8966,7 @@ pub(super) fn traced(
             rim: *ne,
             j,
             partners: piece.partners.clone(),
-            res: contact_res,
+            res: &contact_res,
         };
         let first = match &undivided {
             Some(g) => valley::piece(&uv, g, &wk, &margins(), None, budget, stop)

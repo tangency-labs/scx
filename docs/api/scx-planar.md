@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`).
 
-**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 653 (653 with a doc comment)
+**Layer:** 3 · **Path:** `scx_planar` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-profile`](scx-profile.md) · **Public items:** 654 (654 with a doc comment)
 
 ### Entry-point functions
 
@@ -598,6 +598,7 @@
 | `ReachError::kind` | `const fn kind(&self) -> ErrorKind` | [reach.rs](../../crates/scx-planar/src/reach.rs) | Always `ErrorKind::Refused`: the input has no finite bound. |
 | `ReachError::name` | `const fn name(&self) -> &'static str` | [reach.rs](../../crates/scx-planar/src/reach.rs) | A stable name. |
 | `scx_planar::RegionBooleanError` | `enum RegionBooleanError` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | Why `boolean` has no answer. |
+| `RegionBooleanError::kind` | `const fn kind(&self) -> ErrorKind` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | The cause's kind: `ErrorKind::Exhausted` and `ErrorKind::Cancelled` for the budget and the stop, `ErrorKind::Defect` for pieces that do not close, and `ErrorKind::Unsupported` for the others: valid operands that the arrangement does not settle or does not take. |
 | `scx_planar::SketchProjectionError` | `enum SketchProjectionError` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | Why a projection is refused. |
 | `SketchProjectionError::kind` | `const fn kind(&self) -> scx_num::error::ErrorKind` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | `ErrorKind::Refused`, or the budget's and the stop's own kinds. |
 | `SketchProjectionError::name` | `const fn name(&self) -> &'static str` | [sketch_projection.rs](../../crates/scx-planar/src/sketch_projection.rs) | A stable name. |

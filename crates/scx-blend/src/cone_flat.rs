@@ -617,9 +617,11 @@ fn first_on(
         return Ok(None);
     };
     // the regions, the rim's first, each with the edges it rounds and its ask
-    let mut regions = vec![(rim_region(&rim, 0, budget, cx)?, &rim.edges, rim.ask)];
+    let region = rim_region(&rim, 0, budget, cx).map_err(|e| e.end_on_part_of(&rim.edges));
+    let mut regions = vec![(region?, &rim.edges, rim.ask)];
     for (k, f) in flats.iter().enumerate() {
-        let region = outline_region(body, &rim, f, k + 1, budget, cx)?;
+        let region = outline_region(body, &rim, f, k + 1, budget, cx)
+            .map_err(|e| e.end_on_part_of(&f.0.edges))?;
         regions.push((region, &f.0.edges, f.0.ask));
     }
     let asked: Vec<EdgeId> = regions.iter().flat_map(|r| r.1).copied().collect();

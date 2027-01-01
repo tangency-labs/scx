@@ -89,7 +89,8 @@ pub(crate) use roll_on::{
 pub(crate) use seam_ball::SeamCross;
 pub(crate) use sections::SETTLED;
 pub(crate) use sections::{
-    Chord, Piece, chords_and_seams, chords_at, pieces, reach as station_reach, span as station_span,
+    Chord, FeetFound, Piece, SeamSection, chords_and_seams, chords_at, chords_seams_lost, pieces,
+    reach as station_reach, span as station_span,
 };
 use shared_section::{CutAt, Owned, Shared, Shares, piece_past};
 

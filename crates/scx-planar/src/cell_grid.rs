@@ -201,15 +201,7 @@ impl CellGridError {
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Cell(e) | Self::Classify(e) => e.kind(),
-            Self::Boolean(e) => match e {
-                RegionBooleanError::Exhausted(_) => ErrorKind::Exhausted,
-                RegionBooleanError::Stopped => ErrorKind::Cancelled,
-                RegionBooleanError::Defect => ErrorKind::Defect,
-                RegionBooleanError::Undecided
-                | RegionBooleanError::GeneralCurve
-                | RegionBooleanError::TouchAtResolution
-                | RegionBooleanError::Pinched => ErrorKind::Unsupported,
-            },
+            Self::Boolean(e) => e.kind(),
             _ => ErrorKind::Refused,
         }
     }

@@ -2107,7 +2107,9 @@ fn beside(
                         Some(uv) => uv,
                         None => *ran.insert(ran_over(g, pay)?),
                     };
-                    kin = uv.is_some_and(|uv| on_support((g.surface(), uv), surface, rail, res));
+                    let read = own.contains_key(&n.face);
+                    kin = uv
+                        .is_some_and(|uv| on_support((g.surface(), uv, read), surface, rail, res));
                 }
                 // One point set, whatever frame: a support whose face had its seam turned
                 // about its axis (the shell's seam step) is the same cylinder on another
@@ -2162,7 +2164,10 @@ fn beside(
 /// - the round ran past the end of its wall (row `PF1955`): its support is the wall's net run on
 ///   ruled past its sides ([`NurbsSurface::ruled_around`]), the wall's own net inside them;
 /// - the wall was put on its net for the offset ([`crate::read_nets`]): the support is still
-///   the procedural surface that net is of, over the same `uv`;
+///   the procedural surface that net is of, over the same `uv`. Or the support is a net over the
+///   wall's own box: a round rolled on a chamfer stores the chamfer's net, and the chamfer was `read`
+///   on its net here, made once more. Two nets of one box where none was read are compared as
+///   records, within the same zone, by [`beside`] and not here;
 /// - the wall was flat on a net when the round was rolled and is on its plane now, or the
 ///   other way round ([`flat_on`]). This compares the two records; no face changes its kind.
 ///
@@ -2181,7 +2186,7 @@ fn beside(
 /// assumed from it: the moved rail's gap from both faces is measured and the round recorded as
 /// owed ([`crate::moved_round`], [`Owed::MovedRound`]).
 fn on_support(
-    (g, uv): (&Surface, Extent2d),
+    (g, uv, read): (&Surface, Extent2d, bool),
     support: &Surface,
     rail: Extent2d,
     res: Resolution,
@@ -2204,11 +2209,14 @@ fn on_support(
     match support {
         Surface::Nurbs(s) => {
             let (d, to) = (wall.domain(), s.domain());
+            if to == d {
+                return read && one(wall, s);
+            }
             let past = to.min().x <= d.min().x
                 && to.min().y <= d.min().y
                 && to.max().x >= d.max().x
                 && to.max().y >= d.max().y;
-            past && to != d && wall.ruled_around(to).is_ok_and(|r| one(&r, s))
+            past && wall.ruled_around(to).is_ok_and(|r| one(&r, s))
         }
         Surface::Procedural(p) if !matches!(p.definition(), Definition::Blend(_)) => p
             .net_over(&scx_surface::one_period(support, uv))
@@ -5794,11 +5802,32 @@ mod pf4434 {
         let wall = Surface::from(bilinear(u, v, [0.0; 2]));
         let tilted = bilinear(u, v, [-8e-6, 8e-6]).ruled_around(to).unwrap();
         let (at, support) = (span(u, v), Surface::from(tilted));
-        let on = |rail, at| on_support((&wall, at), &support, rail, res);
+        let on = |rail, at| on_support((&wall, at, false), &support, rail, res);
         assert!(on(span(u, [0.2; 2]), at));
         assert!(!on(span([h, h + 1.25 * l], [0.2; 2]), at));
         // and so for the wall's own region
         assert!(!on(span(u, [0.2; 2]), span([h, h + 1.25 * l], v)));
+    }
+
+    /// A support that is a net over the wall's own box is the wall where the wall was read on its net
+    /// and the two are within the zone, 1e-5: 9e-6 apart they are one, 1.1e-5 apart they are not.
+    /// A wall no read made is not taken for it at either.
+    #[test]
+    fn a_support_over_the_same_box_is_a_read_wall_within_the_zone() {
+        let (u, res) = ([0.0, 1.0], Document::default().resolution());
+        let (wall, all) = (Surface::from(bilinear(u, u, [0.0; 2])), span(u, u));
+        for (off, one) in [(9e-6, true), (1.1e-5, false)] {
+            let support = Surface::from(bilinear(u, u, [off; 2]));
+            assert_eq!(
+                on_support((&wall, all, true), &support, all, res),
+                one,
+                "{off}"
+            );
+            assert!(
+                !on_support((&wall, all, false), &support, all, res),
+                "{off}"
+            );
+        }
     }
 
     /// A wall whose uses run on past its net's open end, as far as a body's check allows (a use
@@ -5847,7 +5876,7 @@ mod pf4434 {
                 Frame::new(Point3::new(0.0, 0.0, 1.0 - 4e-6), Vec3::Z, Vec3::X).unwrap(),
             );
             let (p, res) = (Surface::Plane(plane), body.resolution());
-            let on = |at| on_support((g.surface(), at), &p, whole, res);
+            let on = |at| on_support((g.surface(), at, false), &p, whole, res);
             assert!(on(g.uv_box().unwrap()));
             assert_eq!(on(ran), flat, "tilt {tilt}");
         }

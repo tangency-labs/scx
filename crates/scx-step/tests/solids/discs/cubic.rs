@@ -197,18 +197,17 @@ fn invalid_cut_unproved_wall_and_work_limit() {
         ),
         "{why:?}"
     );
+    // The radius of curvature goes to nothing at a cusp.
     let cusp = [[-1., 3., 0.], [1., -1., 0.], [-1., -1., 0.], [1., 3., 0.]];
     let why = why_not(&file(cusp, 0.1, [2., 6.]));
-    assert!(
-        matches!(
-            why,
-            BuildError::Directrix {
-                cause: DirectrixFault::Wall,
-                ..
-            }
-        ),
-        "{why:?}"
-    );
+    let BuildError::Directrix {
+        cause: DirectrixFault::Tight(told),
+        ..
+    } = why
+    else {
+        panic!("{why:?}")
+    };
+    assert!(told < 1e-5, "{told}");
     assert_eq!(why.kind(), ErrorKind::Refused);
     let ex = exchange(&file(ARCH, 1., [2., 6.]));
     let read = scx_step::read(&ex, &ReadOptions::default()).unwrap();
@@ -350,14 +349,14 @@ fn a_straight_cubic_and_equal_weights() {
         assert!((measure(&body).volume - volume).abs() < 1e-7 * volume);
     }
     let why = why_not(&file([0., 4., -1., 3.].map(|x| [x, 0., 0.]), 0.5, [2., 6.]));
-    let wall = matches!(
-        why,
-        BuildError::Directrix {
-            cause: DirectrixFault::Wall,
-            ..
-        }
-    );
-    assert!(wall, "{why:?}");
+    let BuildError::Directrix {
+        cause: DirectrixFault::Corner(turn),
+        ..
+    } = why
+    else {
+        panic!("{why:?}")
+    };
+    assert!((turn - PI).abs() < 1e-9, "{turn}");
     let mut d = Drawing::new(PLAIN);
     let list = d.list(&ARCH);
     let path = d.add(&format!(

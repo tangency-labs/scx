@@ -88,6 +88,7 @@ mod loft_depth_paid;
 mod loft_dip_block;
 mod loft_dome;
 mod loft_ends;
+mod loft_ends_by_curves;
 mod loft_ends_cross;
 mod loft_facing;
 mod loft_far_section;

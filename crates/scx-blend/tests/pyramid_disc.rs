@@ -528,10 +528,10 @@ fn a_disc_off_the_axis_or_with_a_leaning_side() {
     }
 }
 
-/// What a trimmed ring takes buys it again, and no grant is overspent by one that builds. One of the last few
-/// units short of it, and every grant far short, ends as spent. A stop set before it or while it runs is a stop.
-/// (At other discs a step inside the trim wants more left over than it spends, as on a disc of 19 before this
-/// row, so 17.4 is taken.)
+/// A trimmed ring is built again on at most three times what it takes, and no grant is overspent by one that
+/// builds. One of the last few units short of what it takes, and every grant far short, ends as spent. A stop set
+/// before it or while it runs is a stop. (A step inside the trim wants more left over than it spends, so what it
+/// takes does not buy it again.)
 #[test]
 fn a_short_grant_or_a_stop_ends_a_trimmed_ring() {
     let b = pyramid(5, 17.4);
@@ -554,9 +554,18 @@ fn a_short_grant_or_a_stop_ends_a_trimmed_ring() {
         // (a blend's report leaves out what is read before any route)
         let unsaid = whole - said.unwrap();
         assert!(unsaid < 10, "{proofs:?}: {unsaid}");
-        assert!(run(whole, &go).0.is_ok(), "{proofs:?}: {whole}");
+        let mut grants = (0..=32).map(|k| whole + whole / 16 * k);
+        // each that does not build on the way there ends as spent
+        let enough = grants.find(|g| match run(*g, &go).0 {
+            Ok(_) => true,
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{proofs:?} {g}: {e}");
+                false
+            }
+        });
+        assert!(enough.is_some(), "{proofs:?}: {whole}");
         let mut short = 0;
-        for grant in whole - 16..=whole {
+        for grant in (whole - 16..=whole).chain(enough) {
             match run(grant, &go) {
                 (Ok(_), spent) => assert!(spent <= grant, "{proofs:?}: {spent} of {grant}"),
                 (Err(e), _) => {

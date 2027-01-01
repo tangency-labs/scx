@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 884 (884 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 885 (885 with a doc comment)
 
 ### Entry-point functions
 
@@ -593,6 +593,7 @@
 | `scx_brep::UseGeom` | `enum UseGeom` | [record.rs](../../crates/scx-brep/src/record.rs) | A use's image in its face's uv. |
 | `UseGeom::stored_points` | `fn stored_points(&self) -> u64` | [query.rs](../../crates/scx-brep/src/query.rs) | How many control points the enclosure of the use reads, its own or those of the curve on the chart: what a caller pays for before the first read of the face's box (`Face::uv_box`). |
 | `UseGeom::stays` | `fn stays(&self, axis: ParamAxis, knot: f64, above: bool) -> bool` | [query.rs](../../crates/scx-brep/src/query.rs) | Whether the whole of the use's image in uv is proved at `knot` or on one side of it along `axis`: `above` it or below. |
+| `UseGeom::stays_by` | `fn stays_by<E>(&self, axis: ParamAxis, knot: f64, above: bool, charge: &mut impl FnMut(u64) -> Result<(), E>) -> Result<bool, E>` | [query.rs](../../crates/scx-brep/src/query.rs) | `UseGeom::stays`, told by `charge` how many weights, control points or spans it reads next: at most 256 weights or points, or 257 spans. |
 | `UseGeom::overrun` | `fn overrun(&self, axis: ParamAxis, knot: f64, above: bool, most: f64) -> Option<f64>` | [query.rs](../../crates/scx-brep/src/query.rs) | How far at most the use's image in uv runs past `knot` along `axis` (it is asked to be `above` it, or below), where that is no more than `most`: zero where `UseGeom::stays` proves it, else the greatest excess of its enclosure over parts of its interval, halved where a part's is over `most`. |
 | `scx_brep::UsePair` | `struct UsePair` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | Uses of an edge that belong together. |
 | `scx_brep::UsePairs` | `struct UsePairs<'a>` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | A body read for the pairs of its edges' uses (module): one walk over the body, then any edge. |

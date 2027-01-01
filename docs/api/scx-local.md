@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move, replace and delete faces with the gap healed, fillet identification and removal, untrim, extend, dome and the face draft.
 
-**Layer:** 11 · **Path:** `scx_local` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 356 (356 with a doc comment)
+**Layer:** 11 · **Path:** `scx_local` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 357 (357 with a doc comment)
 
 ### Entry-point functions
 
@@ -111,6 +111,7 @@
 | `scx_local::room::pay` | `fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError>` | [room.rs](../../crates/scx-local/src/room.rs) | `n` units of work asked for before they are done. |
 | `scx_local::s_joint` | `fn met(body: &Brep, near: FaceId, far: FaceId, meter: &mut Meter<'_>) -> Result<Option<SJoint>, LocalError>` | [s_joint.rs](../../crates/scx-local/src/s_joint.rs) | The two rounds `near` and `far` read as an S: parallel cylinders or coaxial tori, smooth into each other from outside along one ruling. |
 | `scx_local::say_left_standing` | `fn say_left_standing<K>(mut made: Done<K>, body: &Brep, asks: &[(FaceId, Goes)], cx: &mut Cx<'_>) -> Done<K>` | [left_standing.rs](../../crates/scx-local/src/left_standing.rs) | Says on `made` each face of `body` that a flat face of `asks` went past and that still stands (`WarningKind::LeftStanding`), for the public entry of an operation. |
+| `scx_local::say_part_gone` | `fn say_part_gone<K>(mut made: Done<K>, body: &Brep, asks: &[(FaceId, Goes)], cx: &mut Cx<'_>) -> Result<Done<K>, LocalError>` | [part_gone.rs](../../crates/scx-local/src/part_gone.rs) | Says on `made` each part of a face of `body` that went at once as a flat face of `asks` was moved, while the rest of it stays (`WarningKind::PartOfFaceGone`), for the public entry of an operation. |
 | `scx_local::say_runs_on` | `fn say_runs_on<K>(mut made: Done<K>, body: &Brep, asks: &[(FaceId, Goes)], cx: &mut Cx<'_>) -> Result<Done<K>, LocalError>` | [runs_on.rs](../../crates/scx-local/src/runs_on.rs) | Says on `made` each face of `body` that a flat face of `asks` ran on past (`WarningKind::EndRunsOn`), for the public entry of an operation, and refuses `made` where one ran on past a second stop (`refuse_spent`). |
 | `scx_local::separate` | `fn separate(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Separated, LocalError>` | [defeature.rs](../../crates/scx-local/src/defeature.rs) | `feature` taken off `body`, and its own body (module docs): the pin's partitioned feature B-rep, which its caller takes with `into_feature_breps`. |
 | `scx_local::split_edge` | `fn split_edge(body: &Brep, edge: EdgeId, t: f64, cx: &mut Cx<'_>) -> Result<EdgeSplit, LocalError>` | [edge_edit.rs](../../crates/scx-local/src/edge_edit.rs) | `edge` of `body` cut at its curve's parameter `t` (module docs), built in `body.edit()`. |
@@ -612,6 +613,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_local::restore_sphere_cap` | `restore_sphere_cap` | [poles.rs](../../crates/scx-local/src/seams/poles.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::s_joint` | `met` | [s_joint.rs](../../crates/scx-local/src/s_joint.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::say_left_standing` | `say_left_standing` | [left_standing.rs](../../crates/scx-local/src/left_standing.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
+| `scx_local::say_part_gone` | `say_part_gone` | [part_gone.rs](../../crates/scx-local/src/part_gone.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::say_runs_on` | `say_runs_on` | [runs_on.rs](../../crates/scx-local/src/runs_on.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::separate` | `separate` | [defeature.rs](../../crates/scx-local/src/defeature.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |
 | `scx_local::split_edge` | `split_edge` | [edge_edit.rs](../../crates/scx-local/src/edge_edit.rs) | [lib.rs](../../crates/scx-local/src/lib.rs) |

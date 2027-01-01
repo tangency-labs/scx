@@ -1259,6 +1259,65 @@ fn a_top_leaning_over_its_wall_is_kept_unless_it_is_proved_to_fold() {
     });
 }
 
+/// The two bodies that stand owing `EditPairs` (a top that leans over its wall, one tangent to it), and then an edit
+/// of the box's floor, far from the pair left undecided: it is not asked again, and the body is not proved for that,
+/// before nor after. The check of the whole still leaves the pair undecided.
+#[test]
+fn a_pair_left_undecided_is_not_proved_by_an_edit_elsewhere() {
+    use scx_num::cert::{Basis, Proofs, Recorded};
+    use scx_num::units::{Accuracy, Length};
+    each_box(|b, top, cx| {
+        let (b, [x, y, z], out) = cubic_top(b, top, cx);
+        for to in [[x + out * 2.0, y + 0.5, z + 0.02], [x + out * 1.5, y, 0.5]] {
+            let made = move_face_cvs(&b, top, &[((1, 1), to)], cx).unwrap();
+            assert!(owes(&made.report), "{:?}", made.report);
+            let base = made.body;
+            let floor = (base.edges())
+                .find(|e| {
+                    [e.start(), e.end()]
+                        .iter()
+                        .all(|v| v.point().z.abs() < 1e-9)
+                })
+                .unwrap()
+                .id();
+            let mut d = base.edit();
+            d.edge_mut(floor).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(2e-5)).unwrap(),
+                basis: Basis::Measured,
+            }));
+            let after = d.finish(cx.doc).map_err(|u| u.cause).unwrap().0;
+            for proofs in Proofs::ALL {
+                let settings = cx.settings.with_proofs(proofs);
+                let mut ask = |f: &dyn Fn(&mut Cx<'_>) -> scx_check::Findings| {
+                    f(&mut Cx::new(
+                        cx.doc, &settings, cx.scratch, cx.stop, cx.trace,
+                    ))
+                };
+                let before = ask(&|cx| scx_check::check(&base, cx, Scope::Full).unwrap());
+                let edited = ask(&|cx| {
+                    scx_check::check_edit(&after, &base, Some(&before), cx, Scope::Feature).unwrap()
+                });
+                let since = ask(&|cx| {
+                    scx_check::check_since(&after, &base, Some(&before), &[], cx, Scope::Feature)
+                        .unwrap()
+                });
+                let whole = ask(&|cx| scx_check::check(&after, cx, Scope::Full).unwrap());
+                for found in [&before, &edited, &since, &whole] {
+                    assert!(!found.is_proved(), "{proofs:?} {to:?}");
+                }
+                for found in [&edited, &since] {
+                    let owed = scx_num::cert::Owed::EditPairs;
+                    assert!(
+                        found.unchecked.iter().any(|x| x.1 == owed),
+                        "{proofs:?} {to:?}"
+                    );
+                }
+                assert!(!before.undecided.is_empty() && !whole.undecided.is_empty());
+            }
+        }
+    });
+}
+
 /// Limits from 16 units up, each a quarter more than the last, to past `most`.
 fn limits(most: u64) -> impl Iterator<Item = u64> {
     core::iter::successors(Some(16_u64), |l| Some(l + l / 4)).take_while(move |&l| l < 8 * most)

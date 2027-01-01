@@ -8,9 +8,8 @@
 //! alone, are rounded by 1.37, so on that side the round ends past the strip.
 //!
 //! Asked to run on ([`EndStyle::RunOn`]) the rounds go down to the floor: strip and floor both cut them.
-//! Under the rule before ([`EndStyle::AsBefore`]) the test holds the kernel's rule for a narrower end (row
-//! PF8133), which is no claim that it is the right end there: a cap square to the edge at the strip's
-//! far corner.
+//! Under the rule before ([`EndStyle::AsBefore`]) they do so too (#3610). They were capped square to the edge at
+//! the strip's far corner (row PF8133), which is the end of neither style.
 //!
 //! **Truth.** At the depth `u` from the back the round takes `r - sqrt(r^2 - (r - u)^2)` off the
 //! side. Below the lean `u` is the lesser of the depths from the back's two planes: the rounds meet
@@ -67,17 +66,8 @@ enum Back {
     LeansLower,
 }
 
-/// What ends the round below.
-#[derive(Clone, Copy, PartialEq)]
-enum End {
-    /// The strip and the floor.
-    Both,
-    /// The cap past the strip.
-    Strip,
-}
-
-/// The back, the degrees the floor falls by, whether it is in two pieces, and what ends the round.
-type Case = (Back, f64, bool, End);
+/// The back, the degrees the floor falls by, whether it is in two pieces, and how the rounds are asked to end.
+type Case = (Back, f64, bool, EndStyle);
 
 /// The points of the back from the top down, then of the end, the floor falling by `slope` a unit.
 fn profile(leans: bool, slope: f64, parted: bool) -> (Vec<[f64; 2]>, usize) {
@@ -164,8 +154,8 @@ fn simpson(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
         / 3.0
 }
 
-/// What the rounds take of the block, ended below by `end`.
-fn taken(back: Back, slope: f64, end: End) -> f64 {
+/// What the rounds take of the block, ended below by the strip and the floor.
+fn taken(back: Back, slope: f64) -> f64 {
     let leans = back != Back::Upright;
     let (across, down) = lean();
     let foot = if leans { LEAN } else { 0.0 };
@@ -188,22 +178,13 @@ fn taken(back: Back, slope: f64, end: End) -> f64 {
     }
     out += (TOP - clear) * section(R);
     let far = foot + STRIP;
-    match end {
-        // no deeper than the floor is three radii in, past every round
-        End::Both => out + simpson(-3.0 * R * slope, 0.0, |z| row(back, z, far - z / slope)),
-        End::Strip if leans => {
-            // the cap rises from the strip's far corner square to the edge, to the round's depth
-            let steep = LEAN_FROM / LEAN;
-            let top = (R - across * far + down * LEAN_FROM) / (across * steep + down);
-            out - simpson(0.0, top, |z| row(back, z, far + z * steep))
-        }
-        End::Strip => out,
-    }
+    // no deeper than the floor is three radii in, past every round
+    out + simpson(-3.0 * R * slope, 0.0, |z| row(back, z, far - z / slope))
 }
 
 /// What the rounds take of the block whose floor falls by `degrees`, or how they are refused, where
 /// that is not [`taken`] or the result no clean solid.
-fn wrong((back, degrees, parted, end): Case, what: &str) -> Option<String> {
+fn wrong((back, degrees, parted, ends): Case, what: &str) -> Option<String> {
     let slope = tan(degrees.to_radians());
     let (points, foot) = profile(back != Back::Upright, slope, parted);
     let body = block(&points);
@@ -228,12 +209,9 @@ fn wrong((back, degrees, parted, end): Case, what: &str) -> Option<String> {
         size: Size::Radius(Length::from_mm(R)),
         section: Section::Circle,
     };
-    let want = taken(back, slope, end);
+    let want = taken(back, slope);
     let opts = BlendOptions {
-        ends: match end {
-            End::Both => EndStyle::RunOn,
-            End::Strip => EndStyle::AsBefore,
-        },
+        ends,
         ..BlendOptions::default()
     };
     let got = match with_cx(|cx| blend_with(&body, &[ask], &opts, cx)) {
@@ -257,24 +235,39 @@ fn holds(cases: &[(Case, &str)]) {
 #[test]
 fn leaning_rounds_past_a_strip_are_cut_by_the_slope_in_all_its_pieces() {
     holds(&[
-        ((Back::Upright, 5.0, false, End::Both), "upright"),
-        ((Back::Upright, 5.0, true, End::Both), "upright, parted"),
-        ((Back::LeansLower, 5.0, false, End::Both), "leaning alone"),
+        ((Back::Upright, 5.0, false, EndStyle::RunOn), "upright"),
         (
-            (Back::LeansLower, 5.0, true, End::Both),
+            (Back::Upright, 5.0, true, EndStyle::RunOn),
+            "upright, parted",
+        ),
+        (
+            (Back::LeansLower, 5.0, false, EndStyle::RunOn),
+            "leaning alone",
+        ),
+        (
+            (Back::LeansLower, 5.0, true, EndStyle::RunOn),
             "leaning alone, parted",
         ),
-        ((Back::LeansBoth, 5.0, false, End::Both), "both"),
-        ((Back::LeansBoth, 5.0, true, End::Both), "both, parted"),
+        ((Back::LeansBoth, 5.0, false, EndStyle::RunOn), "both"),
+        (
+            (Back::LeansBoth, 5.0, true, EndStyle::RunOn),
+            "both, parted",
+        ),
     ]);
 }
 
-/// The floor falling by 12 degrees, by the rule before a narrower end (row PF8133): the rounds end
-/// square to the edge at the strip's far corner.
+/// By the rule before, the floor falling by 5 and by 12 degrees, past the leaning edge alone or both: the rounds end
+/// as those that run on.
 #[test]
-fn leaning_rounds_past_a_strip_by_the_rule_before_are_capped_square_to_the_edge() {
+fn leaning_rounds_past_a_strip_by_the_rule_before_are_cut_by_the_slope_too() {
+    let as_before = |back, degrees, parted| (back, degrees, parted, EndStyle::AsBefore);
     holds(&[
-        ((Back::LeansLower, 12.0, false, End::Strip), "leaning alone"),
-        ((Back::LeansBoth, 12.0, false, End::Strip), "both"),
+        (as_before(Back::LeansLower, 5.0, false), "leaning alone, 5"),
+        (as_before(Back::LeansLower, 12.0, false), "leaning alone"),
+        (
+            as_before(Back::LeansLower, 12.0, true),
+            "leaning alone, parted",
+        ),
+        (as_before(Back::LeansBoth, 12.0, false), "both"),
     ]);
 }

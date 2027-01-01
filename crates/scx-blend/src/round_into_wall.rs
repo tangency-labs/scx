@@ -5960,6 +5960,7 @@ fn gave_nothing(
     cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
     match e.kind() {
+        _ if e.end_unread() => Err(named(e)),
         ErrorKind::Refused | ErrorKind::Unsupported => Ok(()),
         ErrorKind::Defect => Err(named(e)),
         kind => Err(match e {

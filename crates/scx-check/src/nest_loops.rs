@@ -26,11 +26,16 @@
 //! another inner loop. As in the pin, a loop with no sample (all its uses points), a loop
 //! whose turning does not show and a containment the enclosures leave open pass.
 //!
+//! **After an edit** ([`Edited`]) a loop is asked against another only where the edit made or changed one of the
+//! two: the answer reads those two alone. What the base had is not listed again, so a loop within an older
+//! one and a new one is listed for the new one. [`unnested_since`] reads no loop that no question is about.
+//!
 //! The work charged is one unit per containment asked, and one per [`LOOKS`] boxes looked at to
 //! find whom to ask: those of the index as it is built, and each the search passes, hit or miss.
 //! Each is paid before it is done, and the stop is asked with it. [`loops_unnested_paid`] pays for
 //! reading the loops too: their uses, their splines' poles and every enclosure of a part of them.
 
+use core::cell::OnceCell;
 use core::ops::ControlFlow;
 
 use scx_algo::box_tree::BoxTree;
@@ -40,20 +45,28 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 
+use crate::edited::{Changed, Edited};
 use crate::error::CheckError;
 use crate::findings::Finding;
 
 #[cfg(test)]
 mod tests;
 
-/// The inner loops of the body's faces that are not nested, by face id and loop index.
+/// The inner loops of the body's faces that are not nested, by face id and loop index: with `edit`, against
+/// the loops it made or changed, and those loops against all.
 pub(crate) fn run(
     body: &Brep,
+    edit: Option<&Edited<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Finding>, CheckError> {
     let mut out = Vec::new();
-    for face in body.faces() {
+    // perf: a face the edit left alone is not looked at
+    let faces: Vec<Face<'_>> = edit.map_or_else(
+        || body.faces().collect(),
+        |e| e.faces().iter().filter_map(|&f| body.face(f)).collect(),
+    );
+    for face in faces {
         if face.record().loops.len() < 2 {
             continue;
         }
@@ -64,7 +77,11 @@ pub(crate) fn run(
                 .charge(work.units())
                 .map_err(|e| CheckError::Exhausted { limit: e.limit })
         };
-        let failed = unnested_paid(face.record(), whole, pay, |_| {})?;
+        let failed = match edit.map_or(Changed::Face, |e| e.of(face.id())) {
+            Changed::No => continue,
+            Changed::Loops(fresh) => unnested_since(face.record(), fresh, pay)?,
+            Changed::Face => unnested_paid(face.record(), whole, pay, |_| {})?,
+        };
         out.extend(failed.into_iter().map(|f| Finding::LoopNotNested {
             face: face.id(),
             inner: f.inner,
@@ -270,6 +287,179 @@ fn unnested_paid<E, L: Lone, P: FnMut(Work) -> Result<(), E>>(
         }
     }
     Ok(out)
+}
+
+/// The boxes up to which each is looked at for a sample; over more a [`BoxTree`] is built.
+const FEW: usize = 32;
+
+/// The inner loops of `rec` that are not nested, of the questions about a loop marked in `fresh`, by index: a
+/// marked one against the outer loop and every other, any other against the marked ones alone. Each is listed
+/// for the outer loop, or else for the first that holds it of those it is asked against.
+///
+/// perf: a loop is read ([`Alone::of`], the dear part) only where it is asked about: a box kept with the face
+/// ([`FaceRecord::kept_loop_box`]) tells which can hold a sample, and which samples a changed loop can hold.
+fn unnested_since<E>(
+    rec: &FaceRecord,
+    fresh: &[bool],
+    mut pay: impl FnMut(Work) -> Result<(), E>,
+) -> Result<Vec<Failed>, E> {
+    let mut out = Vec::new();
+    let is_fresh = |k: usize| fresh.get(k) != Some(&false);
+    if !(0..rec.loops.len()).any(is_fresh) {
+        return Ok(out);
+    }
+    let cells: Vec<OnceCell<Alone>> = rec.loops.iter().map(|_| OnceCell::new()).collect();
+    let read = |k: usize| {
+        let (cell, lp) = (cells.get(k)?, rec.loops.get(k)?);
+        Some(cell.get_or_init(|| Alone::of(rec, lp)))
+    };
+    let outer = read(0).filter(|a| a.ccw() == Some(true));
+    let first_inner = usize::from(outer.is_some());
+    let mut looks = Looks(0);
+    // Of each inner loop; one with none is asked about every sample.
+    let mut boxes: Vec<Option<Extent2d>> = Vec::with_capacity(rec.loops.len());
+    for k in first_inner..rec.loops.len() {
+        looks.pay(1, &mut pay)?;
+        boxes.push(rec.kept_loop_box(k).or_else(|| read(k)?.hull()));
+    }
+    let inner = || (first_inner..).zip(boxes.iter().copied());
+    let changed = Boxes::new(inner().filter(|(k, _)| is_fresh(*k)), &mut looks, &mut pay)?;
+    // looked at for a changed loop alone
+    let every = if changed.is_empty() {
+        None
+    } else {
+        Some(Boxes::new(inner(), &mut looks, &mut pay)?)
+    };
+    let domain = rec.surface.domain();
+    let mut hits = Vec::new();
+    for (inner, lp) in rec.loops.iter().enumerate().skip(first_inner) {
+        let mine = is_fresh(inner);
+        let against = if mine { every.as_ref() } else { Some(&changed) };
+        let outer = outer.filter(|_| mine || is_fresh(0));
+        if outer.is_none() && against.is_none_or(Boxes::is_empty) {
+            continue;
+        }
+        let Some(p) = sample(lp) else {
+            continue;
+        };
+        if let Some(o) = outer {
+            pay(Work::Ask)?;
+            if let Some(side @ (UvSide::Outside | UvSide::Near)) = o.holds(p, &mut pay)? {
+                out.push(Failed {
+                    inner,
+                    within: None,
+                    side,
+                });
+                continue;
+            }
+        }
+        let Some(against) = against else {
+            continue;
+        };
+        against.holding(p, [domain.u, domain.v], &mut hits, &mut looks, &mut pay)?;
+        for &j in hits.iter().filter(|j| **j != inner) {
+            let Some(other) = read(j) else {
+                continue;
+            };
+            pay(Work::Ask)?;
+            if other.holds(p, &mut pay)? == Some(UvSide::Inside) {
+                out.push(Failed {
+                    inner,
+                    within: Some(j),
+                    side: UvSide::Inside,
+                });
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Some of a face's loops by their boxes.
+struct Boxes {
+    /// The loops with a box, in order, and it.
+    at: Vec<usize>,
+    placed: Vec<Extent2d>,
+    /// The loops with none.
+    unplaced: Vec<usize>,
+    /// The hull of the boxes.
+    all: Option<Extent2d>,
+    /// Over more than [`FEW`] boxes.
+    tree: Option<BoxTree<Extent2d>>,
+}
+
+impl Boxes {
+    /// The index of `loops`, each box looked at and the tree built once it is paid for.
+    fn new<E>(
+        loops: impl Iterator<Item = (usize, Option<Extent2d>)>,
+        looks: &mut Looks,
+        pay: &mut impl FnMut(Work) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let (mut at, mut placed, mut unplaced) = (Vec::new(), Vec::new(), Vec::new());
+        for (k, b) in loops {
+            looks.pay(1, pay)?;
+            if let Some(b) = b {
+                at.push(k);
+                placed.push(b);
+            } else {
+                unplaced.push(k);
+            }
+        }
+        let tree = if placed.len() > FEW {
+            // the tree sorts its boxes: a look at each for every level
+            let levels = u64::from(placed.len().checked_ilog2().unwrap_or(0));
+            looks.pay(placed.len() as u64 * levels, pay)?;
+            Some(BoxTree::new(&placed))
+        } else {
+            None
+        };
+        Ok(Self {
+            all: placed.iter().copied().reduce(Extent2d::union),
+            tree,
+            at,
+            placed,
+            unplaced,
+        })
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.at.is_empty() && self.unplaced.is_empty()
+    }
+
+    /// `hits` becomes the loops that can hold `p`, in order: all of them where a box does not tell, as for a
+    /// sample outside the domain ([`unnested_paid`]).
+    fn holding<E>(
+        &self,
+        p: Point2,
+        domain: [ParamDomain; 2],
+        hits: &mut Vec<usize>,
+        looks: &mut Looks,
+        pay: &mut impl FnMut(Work) -> Result<(), E>,
+    ) -> Result<(), E> {
+        hits.clear();
+        let [u, v] = domain;
+        let told = u.holds(p.x) && v.holds(p.y);
+        let lifts = (self.all.filter(|_| told)).and_then(|all| lifts(domain, p, &all));
+        match (lifts, &self.tree) {
+            (None, _) => hits.extend(&self.at),
+            (Some(lifts), Some(tree)) => {
+                collect(tree, &lifts, hits, looks, pay)?;
+                for hit in hits.iter_mut() {
+                    *hit = self.at.get(*hit).copied().unwrap_or(usize::MAX);
+                }
+            }
+            (Some(lifts), None) => {
+                looks.pay((self.placed.len() * lifts.len()) as u64, pay)?;
+                let holds = self.at.iter().zip(&self.placed);
+                hits.extend(holds.filter(|(_, b)| holds_any(b, &lifts)).map(|(k, _)| k));
+            }
+        }
+        if !self.unplaced.is_empty() {
+            hits.extend(&self.unplaced);
+            hits.sort_unstable();
+        }
+        Ok(())
+    }
 }
 
 /// The most lifts of a sample looked for: past them every loop is asked.

@@ -32,6 +32,7 @@ use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, EdgeShape, Entity, FaceId, Origin};
 use scx_curve::Curve;
+use scx_num::budget::Budget;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, Vec3};
@@ -246,10 +247,43 @@ fn straight_edges(body: &Brep, face: FaceId) -> Option<[(Point3, Point3); 2]> {
     }
 }
 
+/// Whether the wedge `w` is a gap's of `body` ([`Wedge::middle`], [`Wedge::segment`]).
+///
+/// # Errors
+///
+/// The stop, or the spent budget.
+fn confirmed(body: &Brep, w: &Wedge, budget: &mut Budget, cx: &Cx<'_>) -> Result<bool, LocalError> {
+    let mut class = |p: Point3| match scx_bodyq::classify_witness_under(
+        body,
+        p,
+        cx.settings.proofs,
+        budget,
+        cx.stop,
+    ) {
+        Ok(at) => Ok(Some(at)),
+        Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
+        Err(e @ BodyqError::Exhausted { .. }) => Err(LocalDefect::Query(e).into()),
+        Err(_) => Ok(None),
+    };
+    let Some(PointClass::On(_)) = class(w.middle)? else {
+        return Ok(false);
+    };
+    let Some(p) = w.segment else {
+        return Ok(true);
+    };
+    let Some(PointClass::In(r)) = class(p)? else {
+        return Ok(false);
+    };
+    // between a round and its chord: material where the wedge is added, air where it is
+    // taken away
+    Ok(body.region(r).is_some_and(scx_brep::Region::is_solid) == w.add)
+}
+
 /// The deletion of the one face `face` closed by its wedge, or `None` where the gap is not
 /// one face between two walls, its wedge does not confirm against the body, or the Boolean
 /// refuses (the caller keeps its refusal). Every neighbour must be a plane, as the
-/// pin's planar heal that this one stands behind asks.
+/// pin's planar heal that this one stands behind asks. The report counts what was read of `body`
+/// too; where there is no report, that work is in the scratch.
 ///
 /// # Errors
 ///
@@ -308,39 +342,20 @@ pub(crate) fn heal_by_wedge(
     let Some(w) = wedge(edges, gap, &planes, tol) else {
         return Ok(None);
     };
+    let since = cx.scratch.unreported();
     let mut budget = cx.budget();
     cx.rest_on_nets(body);
-    let class = |p: Point3, budget: &mut _| match scx_bodyq::classify_witness_under(
-        body,
-        p,
-        cx.settings.proofs,
-        budget,
-        cx.stop,
-    ) {
-        Ok(at) => Ok(Some(at)),
-        Err(BodyqError::Cancelled) => Err(LocalError::Stopped),
-        Err(e @ BodyqError::Exhausted { .. }) => Err(LocalDefect::Query(e).into()),
-        Err(_) => Ok(None),
-    };
-    let Some(PointClass::On(_)) = class(w.middle, &mut budget)? else {
+    let fits = confirmed(body, &w, &mut budget, cx);
+    // noted as the tool's own look is ([`crate::plug::made`])
+    cx.scratch.note_charged(budget.used());
+    cx.scratch.note_unreported(budget.used());
+    if !fits? {
         return Ok(None);
-    };
-    if let Some(p) = w.segment {
-        let Some(PointClass::In(r)) = class(p, &mut budget)? else {
-            return Ok(None);
-        };
-        let solid = body.region(r).is_some_and(scx_brep::Region::is_solid);
-        // between a round and its chord: material where the wedge is added, air where it is
-        // taken away
-        if solid != w.add {
-            return Ok(None);
-        }
     }
     let Some((pts, rings)) = corners(&w.sides, tol) else {
         return Ok(None);
     };
     let ring_list: Vec<&Vec<usize>> = rings.iter().map(|(_, r)| r).collect();
-    let since = cx.scratch.unreported();
     let made = crate::plug::made(cx, |cx| scx_make::polyhedron(&pts, &ring_list, cx));
     let Some(made) = made? else {
         return Ok(None);
@@ -405,7 +420,7 @@ pub(crate) fn operand_as(
 mod tests {
     use super::*;
     use scx_brep::Document;
-    use scx_brep::op::{PlainCx, Scratch};
+    use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
     use scx_make::Span;
     use scx_num::budget::{Budget, Stop};
     use scx_num::frame::Frame;
@@ -469,11 +484,8 @@ mod tests {
         assert!(wedge(edges, GapFace::Plane { n }, &[], 1e-9).is_none());
     }
 
-    /// A 10 mm cube with one upright edge rounded by 2, on every budget up to the first that gives the sharp
-    /// cube back: each below it says that it ran out, in the look for the round's side as in the Boolean, and
-    /// none that there is no wedge.
-    #[test]
-    fn a_wedge_short_of_budget_is_not_a_missing_one() {
+    /// A 10 mm cube with one upright edge rounded by 2, and the round.
+    fn rounded_cube() -> (Brep, FaceId) {
         let doc = Document::default();
         let p = Point2::new;
         let outline = vec![
@@ -490,6 +502,16 @@ mod tests {
         let body = made.unwrap().body;
         let round = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
         let face = body.faces().find(round).unwrap().id();
+        (body, face)
+    }
+
+    /// The [`rounded_cube`], on every budget up to the first that gives the sharp
+    /// cube back: each below it says that it ran out, in the look for the round's side as in the Boolean, and
+    /// none that there is no wedge.
+    #[test]
+    fn a_wedge_short_of_budget_is_not_a_missing_one() {
+        let doc = Document::default();
+        let (body, face) = rounded_cube();
         let tol = doc.resolution().xsect().mm();
         let run = |limit| {
             let mut short = PlainCx::with_budget(limit);
@@ -512,5 +534,69 @@ mod tests {
             &Stop::new(),
         );
         assert!((volume.unwrap().value - 1000.0).abs() < 1e-6);
+    }
+
+    /// What the two looks at the [`rounded_cube`] cost, for the round's middle and for the point between it
+    /// and its chord, is in the report beside the tool's look and the Boolean. Where a look runs out, it
+    /// stands in the scratch, for a caller that pays for the try.
+    #[test]
+    fn a_wedges_looks_at_the_body_are_reported() {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let (body, face) = rounded_cube();
+        let tol = doc.resolution().xsect().mm();
+        let run = |settings: Settings| {
+            let mut scratch = Scratch::new();
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let healed = heal_by_wedge(&body, face, |_| Ok(false), tol, cx);
+            (healed, scratch.charged(), scratch.unreported())
+        };
+
+        let edges = straight_edges(&body, face).unwrap();
+        let round = GapFace::Cylinder {
+            o: Point3::new(8.0, 8.0, 0.0),
+            a: Vec3::Z,
+            r: 2.0,
+            convex: true,
+        };
+        let beside: BTreeSet<FaceId> = (body.face(face).unwrap().uses())
+            .flat_map(|u| u.edge().fins().map(|x| x.face))
+            .collect();
+        let planes: Vec<FacePlane> = (beside.into_iter())
+            .filter_map(|n| match body.face(n)?.surface() {
+                Surface::Plane(p) => {
+                    let z = p.frame().z().as_vec();
+                    let d = z.dot(p.frame().origin().to_vec());
+                    Some(FacePlane { face: n, n: z, d })
+                }
+                _ => None,
+            })
+            .collect();
+        let w = wedge(edges, round, &planes, tol).unwrap();
+        let settings = Settings::new();
+        let mut looks = Budget::unlimited();
+        for p in [w.middle, w.segment.unwrap()] {
+            let proofs = settings.proofs;
+            scx_bodyq::classify_witness_under(&body, p, proofs, &mut looks, &stop).unwrap();
+        }
+        let looks = looks.used();
+
+        let (pts, rings) = corners(&w.sides, tol).unwrap();
+        let rings: Vec<&Vec<usize>> = rings.iter().map(|(_, r)| r).collect();
+        let mut scratch = Scratch::new();
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let tool = crate::plug::made(cx, |cx| scx_make::polyhedron(&pts, &rings, cx));
+        let tool = tool.unwrap().unwrap().body;
+        let union = scx_boolean::boolean(&body, &tool, BooleanOp::Union, cx).unwrap();
+        let rest = union.report.work + scratch.unreported();
+
+        let (healed, _, left) = run(settings);
+        assert_eq!(healed.unwrap().unwrap().report.work, looks + rest);
+        assert_eq!(left, 0);
+        for limit in 0..looks {
+            let (healed, charged, left) = run(Settings::new().with_budget(limit));
+            assert!(healed.unwrap_err().spent(), "{limit}");
+            assert!(left > limit, "{left} of {limit}");
+            assert_eq!(charged, left);
+        }
     }
 }

@@ -14,8 +14,8 @@ use scx_num::units::Length;
 use crate::insert::{FitSite, InsertError, OverOpeningWhy, SwallowedWhy};
 use crate::room::BreaksThrough;
 use crate::{
-    BesideWhy, CornerError, EndAtWhy, FillError, GeomError, KeepError, Overflow, PlanError,
-    RollWhy, SweptRefusal, TouchingError, WedgeWhy,
+    BesideWhy, CornerError, CreaseError, EndAtWhy, FillError, GeomError, KeepError, Overflow,
+    PlanError, RollWhy, SweptRefusal, TouchingError, WedgeWhy,
 };
 
 /// One thing a refusal names of the request.
@@ -168,6 +168,16 @@ impl InsertError {
                 see(Name::TooSmall(*edge, fits));
             }
             Self::BreaksThrough(through) => see(Name::Crossing(through)),
+            // the two rims whose seams stand at the crossing are picks, its cause is the Boolean's
+            Self::Crease {
+                cause: CreaseError::RidgeSeam { edge, other, .. },
+                ..
+            } => {
+                see(Name::Edge(edge));
+                if let Some((rim, _)) = other {
+                    see(Name::Edge(rim));
+                }
+            }
             Self::Plan(cause) => see(Name::Plan(cause)),
             Self::Geom { cause, .. } => see(Name::Geom(cause)),
             Self::CornerSolve { cause, .. } => see(Name::Corner(cause)),

@@ -142,6 +142,9 @@ mod end_sheet;
 mod end_solid;
 mod end_tight;
 mod end_trim;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod end_unread;
 mod ends;
 mod ends_clear;
 mod ends_shown;

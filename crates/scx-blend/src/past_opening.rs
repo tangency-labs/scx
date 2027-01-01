@@ -504,11 +504,11 @@ impl Meter {
         }
     }
 
-    /// Whether the blend's error `e` is the route's answer: a stop or the budget's end
-    /// however wrapped (its kind), or on the round over an opening a defect.
+    /// Whether the blend's error `e` is the route's answer: one that is final however wrapped
+    /// ([`InsertError::is_final`]), or on the round over an opening a defect.
     fn hard_error(&self, e: &InsertError) -> bool {
         let kind = e.kind();
-        stops(kind) || (self.hard && kind == scx_num::error::ErrorKind::Defect)
+        e.is_final() || (self.hard && kind == scx_num::error::ErrorKind::Defect)
     }
 
     /// `a` with `b` by `how` ([`op`]), metered.
@@ -4520,6 +4520,26 @@ fn built(
         tools.push(c.tool);
         all_fills.push(c.fills);
     }
+    // the filled part is asked the same blend: where nothing was filled and no end is cut short, it
+    // is the part itself, and the blend would ask itself the same again without an end (scx issue
+    // 4736). Only that case ends here: this says nothing of how deep other blends may nest
+    let filled_any = all_fills.iter().flatten().any(|f| f.faces().len() > 0);
+    if notches.is_empty() && !filled_any {
+        return Ok(None);
+    }
+    // the pin's retry does not prove its fills clear of the part: one wholly within it fills nothing
+    if retry {
+        let mut open = true;
+        for p in plans {
+            if m.class(&filled, p.beyond, cx)?.is_none_or(|c| c != OUTSIDE) {
+                open = false;
+                break;
+            }
+        }
+        if open {
+            return Ok(None);
+        }
+    }
     // the fill's splits of the part's faces within the columns taken out (the round past an
     // opening cut through the part, row PF6211): the faces either side of each such edge lie
     // on one surface, as the part's were before the opening was cut, and the round on it is
@@ -4793,8 +4813,11 @@ fn built(
     )?;
     let rounded = match rounded {
         Ok(done) => done,
-        // a stop or the budget's end however wrapped, and on PF6211 a defect, is the answer
-        Err(e) if m.hard_error(&e) => return Err(e),
+        // a final error however wrapped, and on PF6211 a defect, is the answer
+        Err(e) if m.hard_error(&e) => {
+            let picks = found_by.iter().chain(&run_on).copied().collect();
+            return Err(e.end_as_asked(body, (&filled, &before), &picks, 0));
+        }
         // the notched part's side folds, or its blend was to end flat once more: named on the part's own
         Err(InsertError::BesideOpening {
             why: why @ lone_piece::BesideWhy::Folds,

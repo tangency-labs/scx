@@ -923,6 +923,35 @@ fn exact_circle_touch(
     })
 }
 
+/// Whether this arc of a plane and a torus's exact touch is the edge where the round
+/// runs into its own flat on that plane (#3935). The middle of the analytic circle can
+/// lie outside both trims, where [`at_edge`] sees no edge. Read the actual arc instead:
+/// of the two fins on the round's side one is the torus's, the other its flat's.
+fn round_edge(
+    ops: Operands<'_>,
+    cls: &Classes,
+    [a, b]: [FaceId; 2],
+    on: &[(FaceId, Owner)],
+) -> bool {
+    let (Some(fa), Some(fb)) = (ops.a.face(a), ops.b.face(b)) else {
+        return false;
+    };
+    let (side, plane) = match (fa.surface(), fb.surface()) {
+        (Surface::Torus(_), Surface::Plane(_)) => (Side::A, b),
+        (Surface::Plane(_), Surface::Torus(_)) => (Side::B, a),
+        _ => return false,
+    };
+    let mut own = on.iter().filter(|(_, (s, _))| *s == side);
+    own.clone().count() == 2
+        && own.any(|&(piece, (_, of))| {
+            cls.hosts.get(&piece) == Some(&plane)
+                && ops
+                    .of(side)
+                    .face(of)
+                    .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        })
+}
+
 /// The pairs of `ff.touching` (exact line touches kept at their tangent answer, [`open`])
 /// whose line is the sole link between the material either side of it, read on the first
 /// pass's arrangement `m`, `cls` (`PF3057`, ruling B of 12-12). The pieces the selection
@@ -935,7 +964,8 @@ fn exact_circle_touch(
 /// along that line, each material sector between one post's fins). Its wall is
 /// no wall of the result: the two solids share the line, the edge of four fins (D5). A line
 /// with the material joined round it elsewhere (a hole at a wall's end) is not named, and its
-/// wall is opened (PF2786).
+/// wall is opened (PF2786). Also keep an exact touch that runs entirely along the edge of a
+/// round and its flat ([`round_edge`]): like an edge seen by [`pinched_at`] it has no wall.
 ///
 /// Every touch line is left out at once, so two lines that only together part the material
 /// (a ring touched at two places) are each named. A piece a coincident pair's copy stands for
@@ -1014,19 +1044,30 @@ pub(crate) fn sole_links(
     }
     // A line may be held by two pairs: a plane split along it by the user, each piece paired
     // with the cylinder (PF3561); every pair on a line is named with it.
+    let mut rims = BTreeSet::new();
     let lines: BTreeMap<scx_brep::EdgeId, Vec<[FaceId; 2]>> = fins
         .iter()
         .filter_map(|(&e, on)| {
             let has = |o: Owner| on.iter().any(|&(_, w)| w == o);
-            let pairs: Vec<[FaceId; 2]> = ff
-                .touching
-                .iter()
-                .filter(|&&[fa, fb]| has((Side::A, fa)) && has((Side::B, fb)))
-                .copied()
-                .collect();
+            let mut pairs = Vec::new();
+            for &pair @ [fa, fb] in &ff.touching {
+                if !has((Side::A, fa)) || !has((Side::B, fb)) {
+                    continue;
+                }
+                if round_edge(ops, cls, pair, on) {
+                    rims.insert(pair);
+                } else {
+                    pairs.push(pair);
+                }
+            }
             (!pairs.is_empty()).then_some((e, pairs))
         })
         .collect();
+    // A round's rim is an ordinary join. Keep the tangent answer only where every
+    // arc is such a rim: a touch inside the tube still has its wall to decide.
+    for pair in lines.values().flatten() {
+        rims.remove(pair);
+    }
     // Each kept piece, with its material side (0 its front, 1 its back).
     let mut kept: BTreeMap<FaceId, usize> = BTreeMap::new();
     for (&f, &(side, of)) in &cls.owner {
@@ -1088,7 +1129,7 @@ pub(crate) fn sole_links(
     };
     let named = parted(&mut parts);
     if named.is_empty() {
-        return Ok((named, None));
+        return Ok((rims, None));
     }
     // The parts so far are pieces joined across edges: shells, not material. Two closed
     // voids inside one solid that meet along a line (a rod touching a cavity's face along
@@ -1137,7 +1178,8 @@ pub(crate) fn sole_links(
             }
         }
     }
-    Ok((parted(&mut parts), owed))
+    rims.extend(parted(&mut parts));
+    Ok((rims, owed))
 }
 
 /// Whether the draft edge `e` is one operand's own line between two of its solid regions:

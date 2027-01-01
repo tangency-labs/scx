@@ -119,22 +119,39 @@
 //!   A lens of no width has the same records as a contact there: undecided
 //!   ([`Why::Contact`]).
 //!
+//! **After an edit** ([`Edited`]) a pair is asked only where one of its two edges has a use in a loop of the
+//! face that the edit made or changed. What a pair's answer reads is the two edges with their ends, the
+//! surface, the uses of the two on the face, and the edges the boundary runs on to past their ends, which
+//! are of the same loops. A loop is as it was where the body before has the face on the same surface with a loop
+//! of the same uses in the same order, and none of its edges differs ([`Brep::edges_since`]). So a pair of
+//! two such loops, or of one, is taken as the base passed it: a fault it had there, and a pair its check left
+//! undecided, are not listed again. [`Scope::Full`](crate::Scope::Full) lists them.
+//! Only how far out the body's places stand is read of the whole body: where an edit moves it, what is counted as
+//! rounding changes, and the caller has every pair asked again. An edge against
+//! itself is asked on every face, as its open answer is owed under
+//! [`Proofs::Sample`](scx_num::cert::Proofs::Sample) and what a body owes is listed whole.
+//!
 //! **Budget** (74 R6): each face in order gets an equal share of what is left, and each of its
 //! pairs an equal share of that; one unit per piece enclosed, and one per [`BLOCK`] spans of the
-//! face's edges. A pair that spends its share is [`Why::Exhausted`]; one that reaches a limit
+//! face's edges. A pair asked after an edit has no smaller share than with every pair asked. A pair that spends its share is [`Why::Exhausted`]; one that reaches a limit
 //! of its own, [`PIECES`] pieces for each half turn of the longer edge's tangent or [`CUTS`]
 //! halvings of an edge against itself, is [`Why::Ceiling`]. Each pair has at most one undecided
 //! entry, its first; a share spent after that is told apart from it ([`Found::short`]).
 
 use std::collections::BTreeSet;
 use std::collections::btree_map::{BTreeMap, Entry};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, UseGeom, VertexId, ends_rounding};
+use scx_algo::box_tree::{BoxTree, Overlaps};
+use scx_brep::{
+    Brep, Edge, EdgeId, EdgeShape, Face, FaceId, LoopRecord, UseGeom, VertexId, ends_rounding,
+};
 use scx_curve::{Circle, Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_down, round_up};
@@ -146,6 +163,7 @@ use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_curve_gap};
 
 use crate::clearance::{Extent, Limit, Off, Place, Sought, seek};
 use crate::cross::off_curve;
+use crate::edited::{Changed, Edited};
 use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, Why};
 use crate::gaps::{Found, NEAR, reach, stated};
@@ -187,16 +205,207 @@ const WINDOWS: usize = 40;
 /// are unit and perpendicular to a few ulps, and this is thousands.
 const FRAME: f64 = 1e-12;
 
-/// Every crossing and overlap of a face's own edges (see the module doc).
-pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
+/// What is asked of a face after an edit.
+struct Asked {
+    /// The edges with a use in a loop the edit made or changed: a pair without one of them is the base's.
+    fresh: BTreeSet<EdgeId>,
+    /// Which loops of the face are read, by index. The others have no edge in a pair that is asked.
+    loops: Vec<bool>,
+}
+
+/// The faces that are asked at all after `edit`: those it could have moved, and those with an edge that is
+/// asked against itself.
+///
+/// perf: one pass over the edges finds the splines, so a face the edit left alone is not looked at.
+fn faces_after(edit: &Edited<'_>) -> BTreeSet<FaceId> {
+    let splines = edit.now.edges().filter(|e| is_spline(*e));
+    (edit.faces().iter().copied())
+        .chain(splines.flat_map(|e| e.fins().map(|fin| fin.face)))
+        .collect()
+}
+
+impl Asked {
+    /// What is asked of `f`, one of [`faces_after`] `edit`. `None` where every pair is: the face is new, or an
+    /// edge of a loop left as it was is in another loop too, so the boundary runs from one into the other.
+    ///
+    /// perf: a loop left as it was is read only where an edge of it comes near a changed loop, or is asked
+    /// against itself. Two edges whose boxes ([`Edge::bounding_box`], each grown by at least the edge's
+    /// reach) stand apart are further apart than their allowance, so no pair the search would open is
+    /// passed over. The box is kept with the edge's record from one feature to the next.
+    ///
+    /// The tree of boxes and the looks into it are paid for by the block before they are made, on `budget`: where it
+    /// has not that much every pair is asked, and runs out by name.
+    fn after(
+        edit: &Edited<'_>,
+        f: Face<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, CheckError> {
+        let new = &f.record().loops;
+        let mut loops = match edit.of(f.id()) {
+            Changed::No => {
+                return Ok(Some(Self {
+                    fresh: BTreeSet::new(),
+                    loops: vec![true; new.len()],
+                }));
+            }
+            Changed::Face => return Ok(None),
+            Changed::Loops(l) => l.to_vec(),
+        };
+        let fresh: BTreeSet<EdgeId> = (new.iter().zip(&loops))
+            .filter(|(_, fresh)| **fresh)
+            .flat_map(|(l, _)| l.uses.iter().map(|u| u.edge))
+            .collect();
+        // a look at each box for every level of the tree, as it is built and at each edge held against it
+        let old: usize = (new.iter().zip(&loops))
+            .filter(|(_, fresh)| !**fresh)
+            .map(|(l, _)| l.uses.len())
+            .sum();
+        let levels = 1 + fresh.len().checked_ilog2().unwrap_or(0) as usize;
+        let looks = ((fresh.len() + old) * levels).div_ceil(BLOCK);
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        if budget.remaining() < looks as u64 || budget.charge(looks as u64).is_err() {
+            return Ok(None);
+        }
+        // `None` where a changed edge has no box: every loop is read.
+        let near: Option<Vec<Extent3d>> = (fresh.iter())
+            .filter_map(|e| edit.now.edge(*e))
+            .filter(|e| is_curve(*e))
+            .map(Edge::bounding_box)
+            .collect();
+        let near = near.map(|boxes| BoxTree::new(&boxes));
+        let mut space = Overlaps::new();
+        let mut meets = |e: Edge<'_>| match (&near, e.bounding_box()) {
+            (Some(near), Some(b)) => near
+                .visit(&b, 0.0, &mut space, |_, _| ControlFlow::Break(()))
+                .is_break(),
+            _ => true,
+        };
+        let mut seen = 0_usize;
+        for (l, read) in new.iter().zip(&mut loops).filter(|(_, fresh)| !**fresh) {
+            for u in &l.uses {
+                if seen.is_multiple_of(BLOCK) {
+                    stop.check().map_err(|_| CheckError::Cancelled)?;
+                }
+                seen += 1;
+                let Some(e) = edit.now.edge(u.edge) else {
+                    return Ok(None);
+                };
+                if in_two_loops(f.id(), l, e) {
+                    return Ok(None);
+                }
+                *read = *read || (is_curve(e) && (is_spline(e) || meets(e)));
+            }
+        }
+        Ok(Some(Self { fresh, loops }))
+    }
+}
+
+/// The pairs [`run`] leaves unasked after an edit, for a reader of what the check of the body before found.
+pub(crate) struct Unasked<'e> {
+    edit: &'e Edited<'e>,
+    /// What is asked of each face come to, as [`Asked::after`] says it.
+    faces: BTreeMap<FaceId, Option<Asked>>,
+}
+
+impl<'e> Unasked<'e> {
+    pub(crate) const fn new(edit: &'e Edited<'e>) -> Self {
+        Self {
+            edit,
+            faces: BTreeMap::new(),
+        }
+    }
+
+    /// Whether the face still has both edges and the two were left unasked.
+    pub(crate) fn has(
+        &mut self,
+        face: FaceId,
+        [a, b]: [EdgeId; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, CheckError> {
+        let on_face = |e: EdgeId| {
+            let edge = self.edit.now.edge(e);
+            edge.is_some_and(|e| e.fins().any(|fin| fin.face == face))
+        };
+        // an edge against itself is asked at every edit
+        let (true, Some(f)) = (a != b && on_face(a) && on_face(b), self.edit.now.face(face)) else {
+            return Ok(false);
+        };
+        if self.edit.of(face) == Changed::No {
+            return Ok(true);
+        }
+        let asked = match self.faces.entry(face) {
+            Entry::Occupied(at) => at.into_mut(),
+            Entry::Vacant(at) => {
+                // On a budget of its own: one that ran short here would say that all was asked, and what was wrong
+                // before would be lost. The looks are those `run` made at this face, so they are bounded.
+                let mut own = Budget::new(u64::MAX);
+                let asked = Asked::after(self.edit, f, &mut own, stop)?;
+                budget.record(own.used().min(budget.remaining()));
+                at.insert(asked)
+            }
+        };
+        let apart = |o: &Asked| !o.fresh.contains(&a) && !o.fresh.contains(&b);
+        Ok(asked.as_ref().is_some_and(apart))
+    }
+}
+
+/// Whether `face`, whose loop `l` has a use of `e`, has another in another loop.
+fn in_two_loops(face: FaceId, l: &LoopRecord, e: Edge<'_>) -> bool {
+    let on_face = e.fins().filter(|fin| fin.face == face).count();
+    on_face > 1 && l.uses.iter().filter(|u| u.edge == e.id()).count() < on_face
+}
+
+fn is_curve(e: Edge<'_>) -> bool {
+    matches!(e.shape(), EdgeShape::Curve { .. })
+}
+
+/// Whether `e` is searched against itself.
+fn is_spline(e: Edge<'_>) -> bool {
+    matches!(
+        e.shape(),
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(_),
+            ..
+        }
+    )
+}
+
+/// Every crossing and overlap of a face's own edges, or with `edit` of those pairs alone that the edit could
+/// have changed (see the module doc).
+pub(crate) fn run(
+    body: &Brep,
+    edit: Option<&Edited<'_>>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
     let mut out = Found::default();
-    let n = body.faces().len();
+    let faces: Vec<Face<'_>> = edit.map_or_else(
+        || body.faces().collect(),
+        |e| {
+            faces_after(e)
+                .into_iter()
+                .filter_map(|f| body.face(f))
+                .collect()
+        },
+    );
+    let n = faces.len();
     let (mut read, far) = (Read::new(), Extent::of(body, stop));
-    for (i, f) in body.faces().enumerate() {
+    for (i, f) in faces.into_iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let share = budget.remaining() / (n - i).max(1) as u64;
         let mut sub = Budget::new(share);
-        face((body, &far), f, &mut read, &mut sub, stop, &mut out)?;
+        let asked = match edit {
+            Some(e) => Asked::after(e, f, &mut sub, stop)?,
+            None => None,
+        };
+        if asked.as_ref().is_some_and(|a| !a.loops.contains(&true)) {
+            budget.record(sub.used().min(share));
+            continue;
+        }
+        let asked = (f, asked.as_ref());
+        face((body, &far), asked, &mut read, &mut sub, stop, &mut out)?;
         // A share is at most what is left, so this charge fits.
         budget.record(sub.used().min(share));
     }
@@ -2539,17 +2748,19 @@ fn param(g: &Graph<'_>, x: f64) -> f64 {
     t
 }
 
-/// The face's edges with a curve, each once, by id, or the first that has no box. The knots and spans not
+/// The face's edges with a curve, or those of the loops `only` reads, each once, by id, or the first that
+/// has no box. The knots and spans not
 /// in `read` yet are paid for by the block; the uses are the caller's to pay.
 fn bounds<'a>(
     body: &Brep,
-    f: Face<'a>,
+    (f, only): (Face<'a>, Option<&Asked>),
     read: &mut Read<'a>,
     pay: Pay<'_>,
 ) -> Result<Result<Vec<Bound<'a>>, EdgeId>, CheckError> {
     let mut out: BTreeMap<EdgeId, Bound<'a>> = BTreeMap::new();
     let mut nexts: Vec<[(EdgeId, usize); 2]> = Vec::new();
-    for (k, l) in f.loops().enumerate() {
+    let read_in = |k: usize| only.is_none_or(|o| o.loops.get(k) == Some(&true));
+    for (k, l) in f.loops().enumerate().filter(|(k, _)| read_in(*k)) {
         // Where each use of an edge with a curve starts and ends: the edge and its end.
         let ways: Vec<[(EdgeId, usize); 2]> = l
             .uses()
@@ -2620,16 +2831,17 @@ fn bounds<'a>(
     Ok(Ok(out.into_values().collect()))
 }
 
-/// The face's pairs (see the module doc).
+/// The face's pairs (see the module doc), or of the loops `only` reads those with a fresh edge, and each
+/// edge that is asked against itself.
 fn face<'a>(
     (body, far): (&Brep, &Extent<'_>),
-    f: Face<'a>,
+    (f, only): (Face<'a>, Option<&Asked>),
     read: &mut Read<'a>,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
 ) -> Result<(), CheckError> {
-    let edges = match bounds(body, f, read, &mut unpaid)? {
+    let edges = match bounds(body, (f, only), read, &mut unpaid)? {
         Ok(e) => e,
         Err(edge) => {
             out.undecided.push(Undecided::NotFinite {
@@ -2642,19 +2854,22 @@ fn face<'a>(
     let spans: usize = edges.iter().map(|e| e.spans.count() / BLOCK).sum();
     budget.record(budget.remaining().min(spans as u64));
     // The boxes that meet, by a sweep along x.
-    let mut order: Vec<(usize, &Bound<'_>)> = edges.iter().enumerate().collect();
-    order.sort_by(|(i, a), (j, b)| a.bx.x.lo.total_cmp(&b.bx.x.lo).then(i.cmp(j)));
+    let asked = |b: &Bound<'_>| only.is_none_or(|o| o.fresh.contains(&b.id));
+    let mut order: Vec<(usize, &Bound<'_>, bool)> = (edges.iter().enumerate())
+        .map(|(i, b)| (i, b, asked(b)))
+        .collect();
+    order.sort_by(|(i, a, _), (j, b, _)| a.bx.x.lo.total_cmp(&b.bx.x.lo).then(i.cmp(j)));
     let widest = edges.iter().map(|b| b.reach).fold(0.0, f64::max);
     let mut near: Vec<(usize, usize)> = Vec::new();
-    for (k, &(i, a)) in order.iter().enumerate() {
+    for (k, &(i, a, a_asked)) in order.iter().enumerate() {
         if matches!(a.curve, Curve::Nurbs(_)) {
             near.push((i, i));
         }
-        for &(j, b) in order.iter().skip(k + 1) {
+        for &(j, b, b_asked) in order.iter().skip(k + 1) {
             if b.bx.x.lo > a.bx.x.hi + 2.0 * widest {
                 break;
             }
-            if gap(&a.bx, &b.bx) <= round_up(a.reach + b.reach) {
+            if (a_asked || b_asked) && gap(&a.bx, &b.bx) <= round_up(a.reach + b.reach) {
                 near.push((i.min(j), i.max(j)));
             }
         }
@@ -2792,7 +3007,7 @@ const SHARP: f64 = 1e-3;
 /// meet at an angle has a real edge there, and so has a slit, both of whose sides lie at one place of the chart.
 ///
 /// Only a turn is a proof, one place being enough. A face taken for smooth is left to [`check`](crate::check).
-fn chart_seam(e: scx_brep::Edge<'_>, face: Face<'_>) -> bool {
+fn chart_seam(e: Edge<'_>, face: Face<'_>) -> bool {
     let EdgeShape::Curve { interval, .. } = e.shape() else {
         return false;
     };
@@ -2943,7 +3158,7 @@ fn pairs_met<T>(
     }
     let (mut read, far) = (Read::new(), Extent::of(body, stop));
     let far = &far;
-    let Ok(edges) = bounds(body, face, &mut read, &mut unpaid)? else {
+    let Ok(edges) = bounds(body, (face, None), &mut read, &mut unpaid)? else {
         return Ok(None);
     };
     // in the order they come to along x, so that an edge is met only by those that begin before it ends
@@ -3047,7 +3262,7 @@ pub fn loops_cross_beside(
         for _ in f.uses() {
             step(budget, 1)?;
         }
-        let edges = match bounds(body, f, &mut read, &mut |_| step(budget, 1))? {
+        let edges = match bounds(body, (f, None), &mut read, &mut |_| step(budget, 1))? {
             Ok(edges) => edges,
             Err(edge) => {
                 out.undecided.push(Undecided::NotFinite {

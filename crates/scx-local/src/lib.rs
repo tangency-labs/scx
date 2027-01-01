@@ -80,6 +80,7 @@ mod nets_back;
 mod notched_bevel;
 pub mod paid;
 mod part;
+mod part_gone;
 pub mod passes;
 mod places;
 mod plug;
@@ -157,6 +158,7 @@ pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
 pub use nets_back::NetsRead;
 pub use notched_bevel::{Notched, Unbevelled, pay, went, without_notched_bevels};
 pub use part::{touches_apart, touching_edges};
+pub use part_gone::say_part_gone;
 pub use project_trim::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,
     project_and_trim,

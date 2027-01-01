@@ -2119,3 +2119,129 @@ fn the_sheet_proof_pays_for_the_knot_cells_it_reads() {
         assert_eq!(exact.used(), work);
     }
 }
+
+/// `b`, or a plate 100 by 100, with a square hole of side 1 more about each of `at`.
+fn with_squares(b: Option<&Brep>, at: &[[f64; 2]]) -> Brep {
+    let doc = scx_brep::Document::default();
+    let on = Surface::Plane(Plane::new(Placed::WORLD));
+    let mut d = b.map_or_else(Draft::new, |b| b.clone().into_draft());
+    let mut rings: Vec<Vec<[f64; 2]>> = Vec::new();
+    if b.is_none() {
+        rings.push(vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]);
+    }
+    rings.extend(at.iter().map(|&[x, y]| {
+        let (l, r, lo, hi) = (x - 0.5, x + 0.5, y - 0.5, y + 0.5);
+        vec![[l, lo], [l, hi], [r, hi], [r, lo]]
+    }));
+    let mut loops = Vec::new();
+    for ring in rings {
+        let p: Vec<Point3> = (ring.iter())
+            .map(|&[x, y]| Point3::new(x, y, 0.0))
+            .collect();
+        let v: Vec<VertexId> = (p.iter())
+            .map(|&p| d.add_vertex(VertexRecord::new(p)).unwrap())
+            .collect();
+        let n = p.len();
+        loops.push(
+            (0..n)
+                .map(|i| {
+                    let j = (i + 1) % n;
+                    let shape = EdgeShape::Curve {
+                        curve: Curve::Line(Line::new(p[i], p[j] - p[i]).unwrap()),
+                        interval: Extent1d::new(0.0, 1.0).unwrap(),
+                    };
+                    let e = scx_brep::EdgeGeom::new(shape, [v[i], v[j]]);
+                    (d.add_edge(e).unwrap(), Sense::Forward)
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    let loops = d.exact_loops(&on, &loops, &doc).unwrap();
+    if let Some(b) = b {
+        let f = b.faces().next().unwrap().id();
+        d.edit_face(f, |r| r.loops.extend(loops)).unwrap();
+    } else {
+        let shell = scx_brep::ShellRecord::new(scx_brep::RegionId::OUTSIDE);
+        let shell = d.add_shell(shell).unwrap();
+        d.add_face(scx_brep::FaceRecord::new(on, [shell, shell], loops))
+            .unwrap();
+    }
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// What the edit from `base` to `now` asks of the one face, `None` where it asks it nothing, and the work of it.
+fn after(base: &Brep, now: &Brep) -> (Option<Asked>, u64) {
+    let since = now.changed_since(base).unwrap();
+    let edges = now.edges_since(base, &since);
+    let faces = crate::touched_faces(now, &since);
+    let edit = Edited::new(now, base, &faces, &edges);
+    let (mut budget, stop) = (Budget::new(1 << 32), Stop::new());
+    let found = run(now, Some(&edit), &mut budget, &stop).unwrap();
+    assert!(found.list.is_empty() && found.undecided.is_empty());
+    let face = now.faces().next().unwrap();
+    let asked = (faces_after(&edit).contains(&face.id())).then(|| {
+        Asked::after(&edit, face, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap()
+    });
+    (asked, budget.used())
+}
+
+/// After one more hole its own loop is read and those beside it, however many the face has (issue #2468).
+#[test]
+fn one_more_hole_reads_its_own_loop_and_those_beside_it() {
+    let grid = |n: u32| -> Vec<[f64; 2]> {
+        (0..n)
+            .map(|k| [2.0 + 2.0 * f64::from(k % 40), 2.0 + 2.0 * f64::from(k / 40)])
+            .collect()
+    };
+    let read = |a: &Asked| -> Vec<usize> {
+        (a.loops.iter().enumerate())
+            .filter_map(|(k, read)| read.then_some(k))
+            .collect()
+    };
+    let mut work = Vec::new();
+    for n in [40, 400] {
+        let base = with_squares(None, &grid(n));
+        let holes = n as usize;
+        let (far, used) = after(&base, &with_squares(Some(&base), &[[90.0, 90.0]]));
+        let far = far.unwrap();
+        assert_eq!(read(&far), [holes + 1]);
+        assert_eq!(far.fresh.len(), 4);
+        work.push(used);
+        let two = with_squares(Some(&base), &[[90.0, 90.0], [50.0, 60.0]]);
+        let (two, _) = after(&base, &two);
+        assert_eq!(read(&two.unwrap()), [holes + 1, holes + 2]);
+        // nothing changed, nothing read
+        let (same, none) = after(&base, &base.clone());
+        assert!(same.is_none() && none == 0);
+    }
+    // how far out the body's places stand is a unit for each vertex and edge, where it is asked, and each old edge is
+    // held against the boxes of the four new ones, a look a level, paid by the block
+    let looks = (360_u64 * 4 * 3).div_ceil(BLOCK as u64) + 1;
+    assert!(work[1] - work[0] <= 8 * 360 + looks, "{work:?}");
+}
+
+/// A loop whose edge's box meets a new one's is read whole.
+#[test]
+fn a_loop_near_a_new_one_is_read() {
+    let base = with_squares(None, &[[10.0, 10.0], [20.0, 10.0]]);
+    let zone = base.resolution().zone().mm();
+    // its left side beside the first hole's right one
+    let read = |off: f64| {
+        let now = with_squares(Some(&base), &[[11.0 + off, 10.2]]);
+        let since = now.changed_since(&base).unwrap();
+        let (edges, faces) = (
+            now.edges_since(&base, &since),
+            crate::touched_faces(&now, &since),
+        );
+        let edit = Edited::new(&now, &base, &faces, &edges);
+        let face = now.faces().next().unwrap();
+        Asked::after(&edit, face, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()
+            .unwrap()
+            .loops
+    };
+    assert_eq!(read(1.5 * zone), [false, true, false, true]);
+    assert_eq!(read(1e-2), [false, false, false, true]);
+}

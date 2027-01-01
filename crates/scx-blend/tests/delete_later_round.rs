@@ -8,17 +8,23 @@
 use crate::sc::b4::base::{block, chain, chamfer, cut, faces, round_ask, union, vol, with_cx};
 use crate::sc::b4::{blend_turn, pick};
 use scx_blend::{TurnChoice, delete_faces_past_later_round};
+use scx_bodyq::BodyqError;
 use scx_brep::op::{PlainCx, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId, Origin};
 use scx_check::Scope;
 use scx_local::{
-    DeleteRefusal, DeleteUnsupported, LocalCause, LocalError, LocalRefusal, delete_faces,
+    DeleteRefusal, DeleteUnsupported, LocalCause, LocalDefect, LocalError, LocalRefusal,
+    delete_faces,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
-use scx_num::vector3d::Point3;
+use scx_num::frame::Frame;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
+use scx_testkit::bodies::net_lid;
 
 fn p(x: f64, y: f64, z: f64) -> Point3 {
     Point3::new(x, y, z)
@@ -260,6 +266,24 @@ fn a_round_that_cannot_run_on_is_refused_for_little() {
     assert_eq!(found, 4);
 }
 
+/// The later round's chain on the block: its cylinder and torus of radius 1 and its free-form
+/// corner patch, the one free-form face with no corner above z = 20.
+fn later_chain(b: &Brep) -> Vec<FaceId> {
+    let low = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.edge().start().point().z < 20.0);
+    let later: Vec<FaceId> = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Cylinder(c) => (c.radius().mm() - 1.0).abs() <= 1e-9,
+            Surface::Torus(t) => (t.minor().mm() - 1.0).abs() <= 1e-9,
+            Surface::Nurbs(_) | Surface::Procedural(_) => low(f),
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(later.len(), 3, "{later:?}");
+    later
+}
+
 /// Step 1 alone (row PF4899): the later round's chain (its cylinder and torus of radius 1 and
 /// its free-form corner patch) comes off by its neighbours. Extended by the automatic distance
 /// the curved neighbours run past the corner and leave the patch open (`TangentNeighbours`); at a
@@ -275,17 +299,7 @@ fn the_later_round_chain_comes_off_at_the_pins_shorter_distance() {
         .unwrap()
         .done
         .body;
-    let later: Vec<FaceId> = input
-        .faces()
-        .filter(|f| match f.surface() {
-            Surface::Cylinder(c) => (c.radius().mm() - 1.0).abs() <= 1e-9,
-            Surface::Torus(t) => (t.minor().mm() - 1.0).abs() <= 1e-9,
-            Surface::Nurbs(_) | Surface::Procedural(_) => true,
-            _ => false,
-        })
-        .map(scx_brep::Face::id)
-        .collect();
-    assert_eq!(later.len(), 3, "{later:?}");
+    let later = later_chain(&input);
     let done = with_cx(|cx| delete_faces(&input, &later, cx)).unwrap();
     let b = &done.body;
     assert!(
@@ -308,6 +322,77 @@ fn the_later_round_chain_comes_off_at_the_pins_shorter_distance() {
         "{:?}",
         done.report.warnings
     );
+}
+
+/// A cushion 20 x 10 on the plane z = 30, its upper side one net with `n` x `n` bumps of one
+/// height, 1.0625: the box of the body it stands on has to look at each of them.
+fn cushion(n: u32) -> Brep {
+    let last = 2 * n + 2;
+    let knots = || {
+        let mut k = vec![0.0; 2];
+        k.extend((0..last).map(f64::from));
+        k.extend([f64::from(last - 1); 2]);
+        KnotVector::new(2, k).unwrap()
+    };
+    let mut points = Vec::new();
+    for i in 0..=last {
+        for j in 0..=last {
+            let z = if [i, j].iter().any(|&k| k == 0 || k == last) {
+                30.0
+            } else if i % 2 == 0 && j % 2 == 0 {
+                31.5
+            } else {
+                30.5
+            };
+            let along = |at: u32, size: f64| size * f64::from(at) / f64::from(last);
+            points.push([10.0 + along(i, 20.0), 5.0 + along(j, 10.0), z]);
+        }
+    }
+    let side = usize::try_from(last + 1).unwrap();
+    let net = Net::new(side, side, points).unwrap();
+    let net = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+    let end = f64::from(last - 1);
+    let outline = [[0.0, 0.0], [end, 0.0], [end, end], [0.0, end]];
+    let floor = Frame::new(p(10.0, 5.0, 30.0), -Vec3::Z, Vec3::X).unwrap();
+    let doc = Document::default();
+    let (draft, _) = net_lid(&net, &outline, Some(floor), &doc).unwrap();
+    draft.finish(&doc).unwrap().0
+}
+
+/// The chain that only a shorter distance takes off, on a budget doubled from one unit until it
+/// comes off: each one before ends out of budget, never with the refusal of the first distance.
+/// The shorter distances are parts of the body's size. The cushion on the block's top makes the
+/// body's box a long step, and some of these budgets have to end there.
+#[test]
+fn a_budget_too_small_for_the_shorter_distances_is_no_refusal() {
+    let input = union(&later_round_case(false).0, &cushion(30));
+    let later = later_chain(&input);
+    let doc = Document::default();
+    let within = |limit: u64| {
+        let cx = &mut PlainCx::with_budget(limit);
+        delete_faces(&input, &later, &mut cx.cx(&doc))
+    };
+    let text = |b: &Brep| scx_record::write_text(b).unwrap();
+    let whole = within(u64::MAX).unwrap();
+    let (mut limit, mut at_the_box) = (1, 0);
+    let done = loop {
+        match within(limit) {
+            Ok(done) => break done,
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+                at_the_box += usize::from(matches!(
+                    e,
+                    LocalError::Defect(LocalDefect::Query(BodyqError::Exhausted { .. }))
+                ));
+            }
+        }
+        limit *= 2;
+    };
+    assert!(
+        text(&done.body) == text(&whole.body),
+        "{limit}: another body"
+    );
+    assert!(at_the_box > 0, "no budget ended at the body's box");
 }
 
 /// Where a face was made on its surface (row PF4971, the pin's surface domain): the block's
@@ -339,7 +424,7 @@ fn a_rounded_side_keeps_the_face_it_was_made_as() {
     let doc = Document::default();
     let mut d = upright.edit();
     d.transform(
-        &scx_num::math::Affine::translation(scx_num::vector3d::Vec3::new(3.0, -7.0, 11.0)),
+        &scx_num::math::Affine::translation(Vec3::new(3.0, -7.0, 11.0)),
         &doc,
     )
     .unwrap();

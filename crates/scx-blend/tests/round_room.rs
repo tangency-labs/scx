@@ -19,7 +19,7 @@
 )]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, EdgeOverflow, FitSite, InsertError, Size, blend, blend_with,
+    BlendAsk, BlendOptions, EdgeOverflow, FitSite, InsertError, RollWhy, Size, blend, blend_with,
 };
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
@@ -183,7 +183,8 @@ fn takes(body: &Brep, made: Result<Brep, InsertError>, off: f64, what: &str) {
 }
 
 /// Every size from the limit to a step under the corner's radius is refused, wherever the hole's seam is,
-/// with the size a step under the limit and the corner's radius; both of those build.
+/// with the corner's radius, which builds. No smaller size is told: the one a step under the limit, whose
+/// foot changes to the corner's round a hair before the side, is refused by name (#2724). One of 2.4 builds.
 #[test]
 fn a_rims_round_stuck_beside_a_rounded_corner_is_refused() {
     for seam in [0.0, 35.13, 90.0, 130.0, 200.0] {
@@ -195,11 +196,13 @@ fn a_rims_round_stuck_beside_a_rounded_corner_is_refused() {
             for size in [RIM, RIM + STEP, 2.42, 2.7, 2.99, 3.0 - STEP] {
                 let what = format!("seam {seam}, {size}, {proofs:?}");
                 let (fits, from) = told(&body, ask(size), &what);
-                assert!((fits - (RIM - STEP)).abs() < 1e-9, "{what}: {fits}");
+                assert!(fits.abs() < 1e-12, "{what}: {fits}");
                 assert_eq!(from, Some(3.0), "{what}");
             }
             let what = format!("seam {seam}, {proofs:?}");
-            assert!(ask(RIM - STEP).is_ok(), "{what}");
+            let hair = ask(RIM - STEP);
+            assert!(parted(&hair), "{what}: {hair:?}");
+            takes(&body, ask(2.4), 7.218_775, &what);
             takes(&body, ask(3.0), 12.008_576, &what);
         }
         let back: Vec<EdgeId> = ring.iter().rev().copied().collect();
@@ -208,9 +211,20 @@ fn a_rims_round_stuck_beside_a_rounded_corner_is_refused() {
     }
 }
 
-/// The refusal's words tell both sizes.
+/// Whether `made` is refused because the end face cuts the section its foot changes support at.
+fn parted(made: &Result<Brep, InsertError>) -> bool {
+    matches!(
+        made,
+        Err(InsertError::Unrolled {
+            why: RollWhy::PartedEnd { .. },
+            ..
+        })
+    )
+}
+
+/// The refusal's words tell the larger size, and that no smaller one was shown to build.
 #[test]
-fn the_refusal_tells_the_size_that_fits_and_the_corners_radius() {
+fn the_refusal_tells_the_corners_radius_and_that_no_smaller_size_is_named() {
     let body = holed(35.13);
     let made = rounded_by(
         &body,
@@ -220,27 +234,26 @@ fn the_refusal_tells_the_size_that_fits_and_the_corners_radius() {
         &BlendOptions::default(),
     );
     let said = made.unwrap_err().to_string();
-    assert!(said.contains("2.41117"), "{said}");
-    assert!(said.contains("builds again at 3 mm"), "{said}");
+    assert!(
+        said.contains("no smaller size shown to build is named"),
+        "{said}"
+    );
+    assert!(said.contains("it builds at 3 mm"), "{said}");
 }
 
 /// The size named builds, and so does one a step under it; one a step over is refused.
 #[test]
 fn the_size_named_beside_a_rounded_corner_builds() {
-    let body = holed(35.13);
-    let (even, straight) = wall(4.5, 4.5, 3.0);
-    let ring = rim(&body);
-    for (what, body, picks) in [("rim", &body, &ring), ("even wall", &even, &straight)] {
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            let ask = |size: f64| rounded_by(body, picks, size, proofs, &BlendOptions::default());
-            let fits = named(body, ask(2.7), what);
-            assert!(fits > 2.0, "{what}: {fits}");
-            for size in [fits, fits - STEP] {
-                let made = ask(size);
-                assert!(made.is_ok(), "{what} {proofs:?} {size}: {made:?}");
-            }
-            named(body, ask(fits + STEP), what);
+    let (body, picks) = wall(4.5, 4.5, 3.0);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let ask = |size: f64| rounded_by(&body, &picks, size, proofs, &BlendOptions::default());
+        let fits = named(&body, ask(2.7), "even wall");
+        assert!(fits > 2.0, "{fits}");
+        for size in [fits, fits - STEP] {
+            let made = ask(size);
+            assert!(made.is_ok(), "{proofs:?} {size}: {made:?}");
         }
+        named(&body, ask(fits + STEP), "even wall");
     }
 }
 
@@ -252,9 +265,9 @@ fn the_two_sizes_are_tried_on_one_budget() {
     let body = holed(35.13);
     let ring = rim(&body);
     let (even, far) = wall(4.5, 4.5, 3.0);
-    for (what, body, picks, from) in [
-        ("rim", &body, &ring, Some(3.0)),
-        ("even wall", &even, &far, None),
+    for (what, body, picks, fitting, from) in [
+        ("rim", &body, &ring, false, Some(3.0)),
+        ("even wall", &even, &far, true, None),
     ] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let on = |grant: Option<u64>| {
@@ -280,7 +293,7 @@ fn the_two_sizes_are_tried_on_one_budget() {
             let InsertError::TooLarge { fits, site, .. } = refused else {
                 panic!("{what}: {refused:?}");
             };
-            assert!(fits > 2.0, "{what}: {fits}");
+            assert_eq!(fits > 2.0, fitting, "{what}: {fits}");
             assert_eq!(site.unwrap().from, from, "{what}");
             assert_eq!(on(Some(all)), (refused, all), "{what}");
             // the last two end in the second trial, the others before it. A blend alone goes up to a

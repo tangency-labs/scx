@@ -71,7 +71,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
-use scx_surface::{Surface, SurfaceError};
+use scx_surface::{Plane, Surface, SurfaceError};
 
 use crate::balance::on_balance;
 use crate::crease::{oriented, own};
@@ -1244,17 +1244,27 @@ pub(crate) fn end_face_plane(
     keep: Point3,
 ) -> Option<(FaceId, Cut)> {
     let end = end_face(body, v, chain_faces)?;
+    plane_cut(body, end, keep).map(|cut| (end, cut))
+}
+
+/// The plane of the face `end`, its normal turned toward `keep`; `None` where it is not a plane.
+pub(crate) fn plane_cut(body: &Brep, end: FaceId, keep: Point3) -> Option<Cut> {
     let face = body.face(end)?;
     let Surface::Plane(p) = face.surface() else {
         return None;
     };
+    Some(turned(p, keep))
+}
+
+/// `p` as a cut, its normal turned toward `keep`.
+pub(crate) fn turned(p: &Plane, keep: Point3) -> Cut {
     let frame = p.frame();
     let at = frame.origin();
     let mut normal: Vec3 = frame.z().into();
     if (keep - at).dot(normal) < 0.0 {
         normal *= -1.0;
     }
-    Some((end, Cut { at, normal }))
+    Cut { at, normal }
 }
 
 /// The one face at `v` that is not among `chain_faces`; `None` where there is not one.

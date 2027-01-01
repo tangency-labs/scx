@@ -23,6 +23,9 @@
 //!   PF8789), and the other way about the floor of a slot open to a boss's side. It is told from a
 //!   ledge by its outline ([`Front::stands`]). A bar that hangs on the gap's walls alone stays as long as
 //!   the front leaves them some of it, and goes along from there, as it would be loose.
+//! - One in the moved face's own plane from the start, or off it by less than the resolution: the two halves of a
+//!   face cut by a line (row PF14074). It isn't passed. It stays and gets step walls, but for one that a cut leaves
+//!   with no stock under it, nor under what it meets in the plane, which goes along as what hangs does.
 //! - A tread beside the moved face's outer outline: a step's shelf, the plate a boss stands
 //!   on, a notch in the side. The face keeps its own footprint there and passes it by
 //!   (rulings D108 and D129, rows PF7508 and PF7643).
@@ -49,6 +52,7 @@ use scx_local::{LocalRefusal, MoveRefusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
+use scx_num::tol::least_apart_along;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -124,6 +128,9 @@ struct Front<'b> {
     x: Vec3,
     y: Vec3,
     tol: f64,
+    /// A face nearer its plane than this lies in it: the resolution, less the rounding of the two heights. A step of
+    /// exactly the resolution is one (D190).
+    thin: f64,
 }
 
 /// How a face stands to the front.
@@ -150,6 +157,12 @@ impl<'b> Front<'b> {
         }
         let hint = if me.n.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
         let frame = Frame::new((me.n * me.h).to_point(), me.n, hint)?;
+        let thin = body.bounding_box().and_then(|b| {
+            let (lo, hi) = (b.min(), b.max());
+            let far = [(lo.x, hi.x), (lo.y, hi.y), (lo.z, hi.z)];
+            let far = far.map(|(a, b)| a.abs().max(b.abs()));
+            least_apart_along(body.resolution(), me.n, far)
+        });
         Some(Self {
             body,
             ins,
@@ -160,6 +173,7 @@ impl<'b> Front<'b> {
             x: frame.x().as_vec(),
             y: frame.y().as_vec(),
             tol,
+            thin: thin.map_or(tol, Length::mm),
         })
     }
 
@@ -252,11 +266,21 @@ impl<'b> Front<'b> {
                 let own = (g.h - self.me.h) * self.way;
                 // where an asked tread goes itself
                 let goes = own + g.d * self.way;
+                // In the moved face's plane from the start: nothing passes it, and it stays.
+                let beside = own.abs() < self.thin;
+                if beside && self.way > 0.0 {
+                    continue;
+                }
                 if level <= own + self.tol
                     && goes < self.travel - self.tol
                     && !self.stands_on(own, g.d)
                     && self.takes(gap, face, own, budget, stop)?
                 {
+                    // What a cut leaves of it with no stock under it would hang loose: that is for `held`.
+                    if beside && self.borne(face, budget, stop)? {
+                        stood = true;
+                        continue;
+                    }
                     let (stands, walls) = self.stands(face, own, &round)?;
                     match self.held(face, own, &round, budget, stop)? {
                         Some(tops) => hung.extend(tops),
@@ -523,6 +547,33 @@ impl<'b> Front<'b> {
             return Err(self.refused());
         }
         Ok(Some(tops))
+    }
+
+    /// Whether there is stock down to the front's target somewhere under the tread `face` in the moved face's plane,
+    /// or under one that stays and that it meets there, edge by edge: a line alone parts nothing.
+    fn borne(&self, face: Face<'b>, budget: &mut Budget, stop: &Stop) -> Result<bool, OffsetError> {
+        let mut seen = BTreeSet::from([face.id(), self.me.id]);
+        let mut next = vec![face];
+        while let Some(f) = next.pop() {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            let Some(own) = self.ins.get(&f.id()).map(|g| (g.h - self.me.h) * self.way) else {
+                continue;
+            };
+            if self.stock_under(f, own, budget, stop)? {
+                return Ok(true);
+            }
+            for u in f.uses() {
+                budget.charge(1).map_err(exhausted)?;
+                next.extend(across(u).map(Loop::face).filter(|g| {
+                    let stays = self.ins.get(&g.id()).is_some_and(|g| {
+                        let off = (g.h - self.me.h).abs();
+                        g.d == 0.0 && self.turn(g) == Turn::Tread && off < self.thin
+                    });
+                    stays && seen.insert(g.id())
+                }));
+            }
+        }
+        Ok(false)
     }
 
     /// Whether somewhere under the tread `face` at `own` there is stock all the way to the front's target.
