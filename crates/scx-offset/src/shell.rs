@@ -612,7 +612,10 @@ fn piece_by_piece(
             }
             done.report.warnings.sort();
         }
-        done.report.work = budget.used();
+        done.report = Report {
+            work: budget.used(),
+            ..done.report
+        };
         Ok::<_, OffsetError>(Some((done, shut)))
     })?;
     let Some((done, shut)) = made else {
@@ -621,7 +624,7 @@ fn piece_by_piece(
     if shut.is_empty() {
         return Ok(Some(done));
     }
-    let spent = done.report.work;
+    let Report { work: spent, .. } = done.report;
     let mut said = Report::empty(spent);
     said.warnings = shut;
     as_unpicked(body, open, how, said, spent, cx).map(Some)

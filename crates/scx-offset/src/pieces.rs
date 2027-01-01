@@ -158,7 +158,10 @@ pub(crate) fn shelled(
         made.changes = first.cut.then_by(made.changes, &made.body, |o| o, pay)?;
     }
     touches_as_before(body, &made.body, &made.changes, budget, cx.stop)?;
-    made.report.work = budget.used();
+    made.report = Report {
+        work: budget.used(),
+        ..made.report
+    };
     Ok(Some(Joined { done: made, near }))
 }
 
@@ -318,7 +321,7 @@ fn combined(
     let done = cx
         .metered(budget, |cx| boolean(a, b, op, cx))
         .map_err(OffsetError::Boolean)?;
-    let told = done.report.work;
+    let Report { work: told, .. } = done.report;
     budget.record(told.saturating_sub(budget.used() - before));
     let counted = cx.scratch.charged().saturating_sub(noted);
     cx.scratch.note_charged(told.saturating_sub(counted));
