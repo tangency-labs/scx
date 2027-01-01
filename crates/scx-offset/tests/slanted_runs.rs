@@ -312,15 +312,17 @@ fn two_runs_moved_alike_past_a_ridge_do_not_stop_in_silence() {
     );
 }
 
-/// The move as before is wrong here, 2064.79833, 1811.50668 and 2123.84707: to stop must not hand it on without a word. Right by hand, or refused by name.
+/// The moves as before were wrong here, 2064.79833, 1811.50668 and 2123.84707: to stop must not hand such a body on without a
+/// word. In the first two the edge at the corner that closes first is taken alone (#4587), and both build. The third is right by hand or refused
+/// by name.
 #[test]
 fn a_wrong_body_as_before_is_not_handed_on_where_a_move_stops() {
     let rises = vec![[-15., 8.], [-1., 8.], [1., 11.], [10., 11.]];
     let dips = vec![[-20., 10.], [-1., 8.5], [1., 8.6], [12., 10.]];
-    for (wall, roof, i, j, hand) in [
-        (widens(), rises, (1, 1.0), (1, 0.3), 2_070.640_12),
-        (widens(), falls(), (0, 1.0), (1, 0.3), 1_818.706_61),
-        (widens(), dips, (1, 1.0), (2, 1.0), 2_123.868_28),
+    for (wall, roof, i, j, hand, builds) in [
+        (widens(), rises, (1, 1.0), (1, 0.3), 2_070.640_12, true),
+        (widens(), falls(), (0, 1.0), (1, 0.3), 1_818.706_61, true),
+        (widens(), dips, (1, 1.0), (2, 1.0), 2_123.868_28, false),
     ] {
         let (want, _) = by_hand(lines(&wall, i), lines(&roof, j));
         assert!((want - hand).abs() < 1e-4, "{want}");
@@ -336,7 +338,7 @@ fn a_wrong_body_as_before_is_not_handed_on_where_a_move_stops() {
             });
             match made {
                 Ok(made) => assert!((vol(&made.body) - want).abs() < 1e-3, "{}", vol(&made.body)),
-                Err(e) => assert!(format!("{e:?}").contains("PastFold"), "{e:?}"),
+                Err(e) => assert!(!builds && format!("{e:?}").contains("PastFold"), "{e:?}"),
             }
         }
     }
