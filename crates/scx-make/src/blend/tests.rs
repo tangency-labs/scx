@@ -356,6 +356,7 @@ fn malformed_blends_are_refused() {
         BlendError::Refused(BlendRefusal::NotClosed { section: 0 }),
         BlendError::Refused(BlendRefusal::Held),
         BlendError::Refused(BlendRefusal::Seam { section: 0 }),
+        BlendError::Refused(BlendRefusal::Rounded { section: 0 }),
         BlendError::Defect { why: "x" },
     ];
     let mut names: Vec<_> = kinds.iter().map(BlendError::name).collect();
@@ -883,5 +884,152 @@ fn a_held_ring_runs_on_across_its_seam_or_is_refused() {
                 }
             }
         }
+    }
+}
+
+/// [`squares`] moved by `by`, every station held at `at` with the slope of its own corner, and
+/// where `back` is set run the other way round.
+fn square_ring(
+    sections: [Vec<SectionFrame>; 2],
+    order: EndOrder,
+    by: Arr,
+    at: [f64; 5],
+    back: bool,
+) -> Result<Blended, BlendError> {
+    let mut sections = sections.map(|s| {
+        s.into_iter()
+            .map(|f| SectionFrame {
+                p: f.p + v3(by),
+                ..f
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut at = at;
+    let mut slopes = [
+        [0.0, 6.0, 0.0],
+        [-6.0, 0.0, 0.0],
+        [0.0, -6.0, 0.0],
+        [6.0, 0.0, 0.0],
+        [0.0, 6.0, 0.0],
+    ]
+    .map(v3)
+    .to_vec();
+    if back {
+        for s in &mut sections {
+            s.reverse();
+        }
+        for d in &mut slopes {
+            *d = -*d;
+        }
+        slopes.reverse();
+        at.reverse();
+        at = at.map(|t| 1.0 - t);
+    }
+    let along = HeldStations {
+        at: &at,
+        held: &[0, 1, 2, 3, 4],
+        slopes: &[slopes.clone(), slopes],
+        ring: true,
+    };
+    section_blend_held(&sections, [order; 2], [0.0; 2], along)
+}
+
+/// Far from the origin a short stretch's tangent handle is rounded away, though the slopes asked
+/// for agree: such a ring turned by 45 degrees at its seam. It is refused by name, either way
+/// round; near the origin, and with stretches long enough, both sides have the slope asked for.
+#[test]
+fn a_slope_lost_in_rounding_is_refused() {
+    let short = [0.0, 1e-13, 0.5, 0.75, 1.0];
+    // one bend all round: one that turned within the short stretch would be another matter
+    let straight = || {
+        squares().map(|s| {
+            s.into_iter()
+                .map(|f| SectionFrame {
+                    bend: v3([0.0; 3]),
+                    bend_change: v3([0.0; 3]),
+                    ..f
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let far = [0.0, 10_000.0, 0.0];
+    for order in [EndOrder::G0, EndOrder::G1, EndOrder::G2, EndOrder::G3] {
+        for back in [false, true] {
+            let make = |by, at| square_ring(straight(), order, by, at, back);
+            let got = refusal(make(far, short));
+            assert_eq!(
+                got,
+                BlendRefusal::Rounded { section: 0 },
+                "{order:?} {back}"
+            );
+            for (by, at) in [([0.0; 3], short), (far, QUARTERS), ([0.0; 3], QUARTERS)] {
+                let b = make(by, at).unwrap();
+                let want = [0.0, if back { -6.0 } else { 6.0 }, 0.0];
+                for v in [0.0, 1.0] {
+                    for k in 0..=4 {
+                        let got = partial::<1>(&b, f64::from(k) / 4.0, v, 0, 1);
+                        assert!(
+                            close(got, want, 1e-6),
+                            "{order:?} {back} {by:?} {v}: {got:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What an end's order holds can be lost alike, and is asked for only there: a bend that carries a
+/// row of control points far off, where the seam's handle is rounded away though each section
+/// keeps its own; and a direction between sections nearer to each other than their coordinates
+/// can tell.
+#[test]
+fn what_an_end_holds_lost_in_rounding_is_refused() {
+    let bent = || {
+        squares().map(|s| {
+            s.into_iter()
+                .map(|f| SectionFrame {
+                    bend: v3([0.0, 2e7, 0.0]),
+                    ..f
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let short = [0.0, 1e-9, 0.5, 0.75, 1.0];
+    for (order, held) in [
+        (EndOrder::G0, false),
+        (EndOrder::G1, false),
+        (EndOrder::G2, true),
+    ] {
+        let got = square_ring(bent(), order, [0.0; 3], short, false);
+        if held {
+            assert!(matches!(refusal(got), BlendRefusal::Rounded { .. }));
+        } else {
+            assert!(got.is_ok(), "{order:?}");
+        }
+        assert!(square_ring(bent(), order, [0.0; 3], QUARTERS, false).is_ok());
+    }
+
+    let near = |gap: f64| {
+        let [low, high] = squares();
+        let high = (high.into_iter())
+            .map(|f| SectionFrame {
+                p: Point3::new(f.p.x, f.p.y, gap),
+                ..f
+            })
+            .collect();
+        [low, high]
+    };
+    let up = [0.0, 0.0, 10_000.0];
+    for order in [EndOrder::G1, EndOrder::G2] {
+        let make = |gap, by| square_ring(near(gap), order, by, QUARTERS, false);
+        assert!(matches!(
+            refusal(make(4e-12, up)),
+            BlendRefusal::Rounded { .. }
+        ));
+        assert!(make(1e-3, up).is_ok(), "{order:?}");
+    }
+    for (order, by) in [(EndOrder::G0, up), (EndOrder::G1, [0.0; 3])] {
+        assert!(square_ring(near(4e-12), order, by, QUARTERS, false).is_ok());
     }
 }
