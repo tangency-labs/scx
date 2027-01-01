@@ -24,8 +24,8 @@
 //! and after ([`lost`]), and the reading is given up: the shell is refused.
 
 use scx_boolean::BooleanOp;
-use scx_brep::Brep;
 use scx_brep::op::Cx;
+use scx_brep::{Brep, EdgeShape};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::hypot;
@@ -219,17 +219,17 @@ impl Section {
         out
     }
 
-    /// The point of the section, turned by the `i`-th eighth of a turn or drawn to `h`.
-    fn at(&self, [x, y]: [f64; 2], i: u32, h: f64) -> Point3 {
+    /// Where the space point `q` lies in the section.
+    fn place(&self, q: Point3) -> [f64; 2] {
         let f = &self.frame;
-        let (a, b, n) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
-        if self.turned {
-            let t = f64::from(i) * core::f64::consts::FRAC_PI_4;
-            let out = a * scx_num::fmath::cos(t) + n * scx_num::fmath::sin(t);
-            f.origin() + out * x + b * y
+        let d = q - f.origin();
+        let (x, y) = (d.dot(f.x().as_vec()), d.dot(f.y().as_vec()));
+        let x = if self.turned {
+            hypot(x, d.dot(f.z().as_vec()))
         } else {
-            f.origin() + a * x + b * y + n * h
-        }
+            x
+        };
+        [x, y]
     }
 
     /// The solid of `region`, drawn past the box `bx`.
@@ -330,7 +330,7 @@ pub(super) fn lost(
 
 impl Reading {
     /// `cavity` with the way round each concave edge in `necks`, where the moved sides part. `None`
-    /// where one is not built: an edge point that lies inside another term, a region that is not
+    /// where one is not built: an edge point that no edge of the body holds, a region that is not
     /// inside `body`, or a planar Boolean without an answer.
     ///
     /// # Errors
@@ -348,20 +348,25 @@ impl Reading {
         let res = body.resolution();
         let tol = res.zone().mm();
         for &(p, q, section) in &self.necks {
-            let mid = self.bx.min() + (self.bx.max() - self.bx.min()) * 0.5;
-            let h = (mid - section.frame.origin()).dot(section.frame.z().as_vec());
+            // the middles of the body's own edges between the two sides, in the section
+            let mut edges = Vec::new();
+            for e in body.edges() {
+                purse.pay(cx.stop, 1)?;
+                let on = (body.edge_face_pair(e.id()))
+                    .map(|two| two.map(|f| self.of_face.get(&f).copied()));
+                if on != Some([Some(p), Some(q)]) && on != Some([Some(q), Some(p)]) {
+                    continue;
+                }
+                if let EdgeShape::Curve { curve, interval } = e.shape() {
+                    edges.push(section.place(curve.point(interval.mid())));
+                }
+            }
             let (mut whole, mut discs) = (Vec::<Region>::new(), Vec::new());
             for (edge, mut polygon) in section.polygons(w) {
-                for ids in &self.kept {
-                    purse.pay(cx.stop, 8 * ids.len())?;
-                    let inside = |i| {
-                        let x = section.at(edge, i, h);
-                        let mut sides = ids.iter().filter_map(|&s| self.sides.get(s));
-                        sides.all(|s| s.depth(x) > tol)
-                    };
-                    if (0..8).any(inside) {
-                        return Ok(None);
-                    }
+                purse.pay(cx.stop, edges.len())?;
+                let held = |q: &[f64; 2]| hypot(q[0] - edge[0], q[1] - edge[1]) <= tol;
+                if !edges.iter().any(held) {
+                    return Ok(None);
                 }
                 let area: f64 = (polygon.iter().zip(polygon.iter().cycle().skip(1)))
                     .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
