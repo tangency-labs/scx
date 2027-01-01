@@ -181841,3 +181841,14 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - sampled: none. retries: none. slow-downs: none expected (the rule is asked less often); not measured.
 - Tests: `scx-offset/tests/slanted_runs.rs`: ten pairs of moves, on a bar and a pocket, flat and on nets, both modes, either order,
   volumes and corners by hand. `shell_under_bevel.rs` and `wall_past_round_under_post.rs` hold PF13144's shells.
+
+## A round on a chamfer's net as built (2027-01-01): it is found on the chamfer a shell reads on its net
+
+- **Before:** a round rolled on the edge of a chamfer with curved pieces stores the chamfer's net as its support. An offset puts such a
+  chamfer on its net too (`read_nets`), and the two nets agree to about 4e-12 but not to the bit. `on_support` knew a support that is
+  the wall's net run on past its sides, and not one over the same knots, so the round was found on no face beside it and
+  `join`'s `kinds` refused it (`Kind { why: Round }`).
+- **Now:** a support that is a net over the wall's own box is that wall where the wall was `read` from a chamfer or round and the two
+  nets are one within what `on_support` allows. Two nets of one box that no read made are still one record or none.
+- **Not covered:** a wall thicker than the round. It goes another way, and some of those are still refused.
+- Tests: `drafted_foot_chamfer.rs`, against an integral of a program apart. sampled, retries, slow-downs: none new.
