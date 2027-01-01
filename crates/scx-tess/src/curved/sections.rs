@@ -379,37 +379,9 @@ impl Sections {
     /// [`Sections::align`], paid; `None` too once `poll` has been stopped.
     fn stations(&self, s: &Points, zone: f64, poll: &mut Poll<'_>) -> Option<Vec<Split>> {
         let [a, b] = &self.rails;
-        let mut cuts = Vec::new();
-        let x = |k: u32| {
-            s.uv.get(k as usize)
-                .map(|p| if self.reverse { -p.x } else { p.x })
-        };
-        let noise = ULPS * f64::EPSILON * x(*a.first()?)?.abs().max(x(*a.last()?)?.abs());
-        for (src, dst) in [(a, b), (b, a)] {
-            let mut j = 0;
-            for &k in src.iter().skip(1).take(src.len() - 2) {
-                poll.tick()?;
-                let u = x(k)?;
-                while x(*dst.get(j + 1)?)? < u {
-                    poll.tick()?;
-                    j += 1;
-                }
-                let (i, l) = (*dst.get(j)?, *dst.get(j + 1)?);
-                let (lo, hi) = (x(i)?, x(l)?);
-                let at = (u - lo) / (hi - lo);
-                let long = (*s.at.get(l as usize)? - *s.at.get(i as usize)?).length();
-                if at.min(1.0 - at) * long <= NEAR * zone || u - lo <= noise || hi - u <= noise {
-                    continue;
-                }
-                cuttable(s, i, l, zone)?;
-                let ends = [
-                    s.mesh.get(i as usize).copied()??,
-                    s.mesh.get(l as usize).copied()??,
-                ];
-                cuts.push(Split { ends, at });
-            }
-        }
-        (a.len() == b.len() || !cuts.is_empty()).then_some(cuts)
+        let along = |p: Point2| if self.reverse { -p.x } else { p.x };
+        // both rails are lines ([`Self::on_wire`]), whose parameter is as even as the chart
+        missing(s, [a, b], zone, along, &|_, _, at| at, &mut || poll.tick())
     }
 
     /// One point at each interior crossing, and at most one new
@@ -593,4 +565,49 @@ impl Sections {
             .into_iter()
             .filter_map(move |(line, k)| cuttable(s, *line.get(k)?, *line.get(k + 1)?, zone))
     }
+}
+
+/// The stations of either of `rails` that the other has none at, to be cut into it. `along` says
+/// how far along them a point is, and each of them runs up it; `pace` turns a share of the way
+/// along a segment between two points into that share of its edge's parameter; `tick` ends the walk by a `None`.
+/// `None` too where a segment to be cut is too short, or the rails differ in number of points and
+/// not in any station.
+pub(super) fn missing(
+    s: &Points,
+    rails: [&[u32]; 2],
+    zone: f64,
+    along: impl Fn(Point2) -> f64,
+    pace: &dyn Fn(Point2, Point2, f64) -> f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Vec<Split>> {
+    let [a, b] = rails;
+    let mut cuts = Vec::new();
+    let x = |k: u32| s.uv.get(k as usize).map(|p| along(*p));
+    let noise = ULPS * f64::EPSILON * x(*a.first()?)?.abs().max(x(*a.last()?)?.abs());
+    for (src, dst) in [(a, b), (b, a)] {
+        let mut j = 0;
+        for &k in src.iter().skip(1).take(src.len() - 2) {
+            tick()?;
+            let u = x(k)?;
+            while x(*dst.get(j + 1)?)? < u {
+                tick()?;
+                j += 1;
+            }
+            let (i, l) = (*dst.get(j)?, *dst.get(j + 1)?);
+            let (lo, hi) = (x(i)?, x(l)?);
+            let at = (u - lo) / (hi - lo);
+            let long = (*s.at.get(l as usize)? - *s.at.get(i as usize)?).length();
+            if at.min(1.0 - at) * long <= NEAR * zone || u - lo <= noise || hi - u <= noise {
+                continue;
+            }
+            cuttable(s, i, l, zone)?;
+            let ends = [
+                s.mesh.get(i as usize).copied()??,
+                s.mesh.get(l as usize).copied()??,
+            ];
+            let at = pace(*s.uv.get(i as usize)?, *s.uv.get(l as usize)?, at);
+            cuts.push(Split { ends, at });
+        }
+    }
+    (a.len() == b.len() || !cuts.is_empty()).then_some(cuts)
 }

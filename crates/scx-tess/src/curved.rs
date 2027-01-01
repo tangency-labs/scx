@@ -38,6 +38,7 @@
 //! its centroid as a new point and the face is triangulated again, at most [`ROUNDS`] times.
 
 mod history;
+mod rows;
 mod sections;
 pub(crate) use history::{Bounds as TriangleBounds, Checks, Samples};
 pub(crate) use sections::{Poll, Sections, Share};
@@ -4317,6 +4318,14 @@ pub(crate) fn refine(
     let mut pass = comparisons.and_then(|_| history::Pass::take(s, &mut initial, size));
     let mut failing: Vec<[u32; 3]> = Vec::new();
     let mut capped;
+    // A pointed face's points before its first round, and its first triangles that lean or
+    // fail, to lay its points in rows from if the rounds or the mends end without it
+    // ([`rows`]). `None` on any other face, under a cap, which is none of them, and once they
+    // are in rows.
+    let mut start: Option<rows::Start> = None;
+    let mut early = pointed && !keep_folds;
+    let mut missed: Vec<[u32; 3]> = Vec::new();
+    let mut first_mend = true;
     'mesh: loop {
         live = None;
         capped = false;
@@ -4423,6 +4432,7 @@ pub(crate) fn refine(
             worst = 0.0;
             leaning.clear();
             failing.clear();
+            missed.clear();
             tris.retain(|t| !pole_pair(s, *t));
             tris.extend_from_slice(&s.fans);
             // Match only the first triangulation, before refinement can
@@ -4509,6 +4519,9 @@ pub(crate) fn refine(
                         if strip {
                             failing.push(*t);
                             continue;
+                        }
+                        if early {
+                            missed.push(*t);
                         }
                         // Retain the rejected cells if this can be the last pass.
                         if cap.is_some() || !s.cut_folds || round >= ROUNDS {
@@ -4790,6 +4803,10 @@ pub(crate) fn refine(
                 capped = done.capped;
                 break;
             }
+            if early {
+                early = false;
+                start = Some(rows::Start::of(s, missed.iter().chain(&leaning)).ok_or_else(lost)?);
+            }
             if let Some(room) = room {
                 added.truncate(room);
             }
@@ -4804,6 +4821,20 @@ pub(crate) fn refine(
                 round += 1;
             }
             if round > ROUNDS {
+                if let Some(start) = start.take() {
+                    match start
+                        .in_rows(s, face, &failing, zone, budget)?
+                        .ok_or_else(lost)?
+                    {
+                        rows::Laid::Rows => {
+                            (round, turning) = (0, 0);
+                            kept.clear();
+                            continue 'mesh;
+                        }
+                        rows::Laid::Uneven => break 'mesh,
+                        rows::Laid::Nothing => {}
+                    }
+                }
                 return Err(refinement_error(id, s, &reader, &failing, bound, false));
             }
             // A failing triangle flat in `uv` with a point at the middle of its long side (a
@@ -4834,6 +4865,20 @@ pub(crate) fn refine(
                     s.splits.append(&mut s.leaned);
                     s.awaiting.push(id);
                     break 'mesh;
+                }
+                if let Some(start) = start.take() {
+                    match start
+                        .in_rows(s, face, &failing, zone, budget)?
+                        .ok_or_else(lost)?
+                    {
+                        rows::Laid::Rows => {
+                            (round, turning) = (0, 0);
+                            kept.clear();
+                            continue 'mesh;
+                        }
+                        rows::Laid::Uneven => break 'mesh,
+                        rows::Laid::Nothing => {}
+                    }
                 }
                 return Err(defect(TessDefect::Folded {
                     face: face_index(id),
@@ -4916,6 +4961,10 @@ pub(crate) fn refine(
             s.folded |= !folded_among(s, &leaning).ok_or_else(lost)?.is_empty();
             break;
         }
+        if early {
+            early = false;
+            start = Some(rows::Start::of(s, leaning.iter()).ok_or_else(lost)?);
+        }
         let segments = s.segments.clone();
         kept = live.take().map_or_else(Kept::default, |l| {
             l.passed
@@ -4924,7 +4973,28 @@ pub(crate) fn refine(
                 .filter_map(|(k, h)| Some((placed_key(s, k)?, h)))
                 .collect()
         });
-        match unfold(s, &leaning, unfolds == 0, zone, chart, surface).ok_or_else(lost)? {
+        let mended = unfold(s, &leaning, first_mend, zone, chart, surface).ok_or_else(lost)?;
+        first_mend = false;
+        let over = match mended {
+            Unfold::None => false,
+            Unfold::Moved => unfolds >= UNFOLDS,
+            Unfold::Stuck | Unfold::Repeats => true,
+        };
+        if over && let Some(start) = start.take() {
+            match start
+                .in_rows(s, face, &[], zone, budget)?
+                .ok_or_else(lost)?
+            {
+                rows::Laid::Rows => {
+                    (round, turning, unfolds) = (0, 0, 0);
+                    kept.clear();
+                    continue;
+                }
+                rows::Laid::Uneven => break,
+                rows::Laid::Nothing => {}
+            }
+        }
+        match mended {
             Unfold::None => break,
             // Under the cap (PF4476) a face whose folds no mend clears is kept, folds and all:
             // the pin's display plan reads no fold (`mesher::sag::refine` keeps every face).
@@ -10130,6 +10200,66 @@ mod tests {
             }
         }
         s
+    }
+
+    /// Rows are laid to the side samples past the triangles that failed, one point in each
+    /// column between them; where a loop of one point touches the collapsed side there is no
+    /// room for any, and nothing changes.
+    #[test]
+    fn rows_reach_past_the_failed_triangles_and_stop_at_another_loop() {
+        let surface: Surface = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+        let bent = [[[0., 0.5], [0.3, 0.2], [0.3, 0.8]].map(|[x, y]| Point2::new(x, y))];
+        let lay = |s: &mut Points| {
+            rows::lay(
+                s,
+                &bent,
+                1e-5,
+                &surface,
+                &|_, _, at, _| at,
+                &mut Budget::unlimited(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        // Side samples at each quarter, the collapsed side in three.
+        let mut s = tip_ring(4, 2, 3);
+        let ring = s.uv.len();
+        let sides = s.segments.len();
+        for (x, y) in [(0.1, 0.4), (0.45, 0.5), (0.9, 0.5)] {
+            s.push(Point2::new(x, y), Point3::new(x, y, 0.), None, false);
+        }
+        assert_eq!(lay(&mut s), rows::Laid::Rows);
+        let mut inner: Vec<_> = s.uv[ring..].iter().map(|p| (p.x, p.y)).collect();
+        inner.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let (low, high) = (1. / 3., 2. / 3.);
+        let want = [
+            (0.25, low),
+            (0.25, high),
+            (0.5, low),
+            (0.5, high),
+            (0.9, 0.5),
+        ];
+        assert_eq!(inner.len(), want.len(), "{inner:?}");
+        for (p, q) in inner.iter().zip(want) {
+            assert!(
+                (p.0 - q.0).abs() < 1e-12 && (p.1 - q.1).abs() < 1e-12,
+                "{inner:?}"
+            );
+        }
+        assert_eq!(s.segments.len(), sides + 2 * 2 * 3);
+
+        let mut s = tip_ring(4, 2, 3);
+        let at = s.uv.len() as u32;
+        s.push(
+            Point2::new(0., 0.4),
+            Point3::new(0., 0., 0.),
+            Some(0),
+            false,
+        );
+        s.point_loops.push(at);
+        let (uv, segments) = (s.uv.clone(), s.segments.clone());
+        assert_eq!(lay(&mut s), rows::Laid::Nothing);
+        assert_eq!((s.uv, s.segments), (uv, segments));
     }
 
     /// A stop that is seen at the `n`th look, and how many looks were made.
