@@ -10495,9 +10495,9 @@ fn blend_ends_read(
                 };
                 let mut made = *made.ok_or_else(refused)?;
                 // perf: PF14011: for every parted pair of a convex edge, a prism and one Boolean on the
-                // result
+                // result; a step of it that fails does not tell, which is a refusal by name
                 let spent = made.done.report.work;
-                let mut m = crate::past_opening::Meter::new(cx, spent, true, Some(at.1))?;
+                let mut m = crate::past_opening::Meter::new(cx, spent, false, Some(at.1))?;
                 let out = &made.done.body;
                 if crate::past_opening::lens::left_on_one_wall(body, asks, opts, out, &mut m, cx)? {
                     return Err(refused());

@@ -21,8 +21,9 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 use scx_surface::blend::Section;
 
-/// How far inside a round's section the result is read, by the radius: the round itself lies on the section's
-/// arc, and its edges on an opening's wall are not exact, so nearer to it a Boolean does not tell.
+/// How far inside the blend's section the result is read, by the radius or the chamfer's distance: the blend
+/// itself lies on the section's side, and its edges on an opening's wall are not exact, so nearer to it a
+/// Boolean does not tell.
 const CLEAR: f64 = 1e-3;
 
 /// As [`CLEAR`], of a section that is only about as full as a circle's.
@@ -166,9 +167,9 @@ impl Lens {
         ])
     }
 
-    /// Whether the blend `out` leaves anything of the prism, [`CLEAR`] or [`ABOUT`] inside a section
-    /// that is no chord and deeper than the part's tolerance, as [`Self::meets`]. What is thinner than that,
-    /// and the tips beside the feet of such a section, are not seen.
+    /// Whether the blend `out` leaves anything of the prism, [`CLEAR`] or [`ABOUT`] inside its
+    /// section and deeper than the part's tolerance, as [`Self::meets`]. What is thinner than that,
+    /// and the tips beside the feet of a section that is no chord, are not seen.
     fn left_in(
         &self,
         out: &Brep,
@@ -178,7 +179,11 @@ impl Lens {
         let least = cx.doc.resolution().approx().mm();
         let in_by = match self.shape {
             Shape::Arc(r) => least.max(CLEAR * r),
-            Shape::Chord | Shape::Tangents { .. } => least,
+            Shape::Chord => {
+                let [a, b] = self.feet.map(|p| (p - Point2::ORIGIN).length());
+                least.max(CLEAR * a.min(b))
+            }
+            Shape::Tangents { .. } => least,
         };
         self.meets(out, in_by, m, cx)
     }
@@ -212,7 +217,7 @@ impl Lens {
 ///
 /// # Errors
 ///
-/// A spent budget or a stop, and a step's defect.
+/// A spent budget or a stop.
 pub(crate) fn left_on_one_wall(
     body: &Brep,
     asks: &[BlendAsk],

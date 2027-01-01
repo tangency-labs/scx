@@ -13,7 +13,9 @@ use scx_num::cert::Proofs;
 use scx_surface::blend::{Rho, Section};
 
 use crate::sc::b5::{chamfer_ask, g2_ask, round_ask};
-use crate::sc::{block, cut, cylinder, edge_at, frame, mm, sound, vol, with_cx};
+use crate::sc::{
+    block, cut, cylinder, edge_at, extrude_in, frame, mm, polygon, sound, vol, with_cx,
+};
 
 type Ask = fn(Vec<EdgeId>, f64) -> BlendAsk;
 
@@ -57,11 +59,23 @@ fn bore(r: f64) -> Brep {
 
 /// Both pieces of the edge blended, in both modes and both orders: built as the whole edge blended first
 /// and `tools` cut after it where `builds`, else refused by name.
-fn held(name: &str, tools: &[Brep], (kind, ask): (&str, Ask), size: f64, builds: bool) {
+fn held(name: &str, tools: &[Brep], ask: (&str, Ask), size: f64, builds: bool) {
+    held_on(&plain(), name, tools, ask, size, builds);
+}
+
+/// [`held`] on the part `plain`.
+fn held_on(
+    plain: &Brep,
+    name: &str,
+    tools: &[Brep],
+    (kind, ask): (&str, Ask),
+    size: f64,
+    builds: bool,
+) {
     let opened = |b: Brep| tools.iter().fold(b, |b, t| cut(&b, t));
-    let part = opened(plain());
-    let whole = ask(vec![edge_at(&plain(), [30.0, 0.0, 20.0])], size);
-    let want = vol(&opened(blended(&plain(), whole, &Settings::new()).unwrap()));
+    let part = opened(plain.clone());
+    let whole = ask(vec![edge_at(plain, [30.0, 0.0, 20.0])], size);
+    let want = vol(&opened(blended(plain, whole, &Settings::new()).unwrap()));
     for proofs in MODES {
         for picks in [[10.0, 50.0], [50.0, 10.0]] {
             let case = format!("{name}, {kind} {size} {proofs:?} {picks:?}");
@@ -149,5 +163,29 @@ fn grooves_under_other_sections() {
         held("one groove", &[groove(30.0), bore(2.3)], ask, 3.3, true);
         let two = [groove(29.0), groove(31.0), bore(2.3)];
         held("two grooves", &two, ask, 3.3, false);
+    }
+}
+
+/// A front that leans 30 degrees in or out under the edge, and one slot or two. Where it leans out the round
+/// reaches 1.44 into the top, less than the bore's 2.3, and ends on the bore's wall.
+#[test]
+fn slots_under_a_leaning_front() {
+    let along = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    for foot in [11.547, -11.547] {
+        let side = polygon(&[[foot, 0.0], [30.0, 0.0], [30.0, 20.0], [0.0, 20.0]]);
+        let plain = extrude_in(&along, side, Vec::new(), 0.0, 60.0);
+        for ask in ASKS {
+            let one = [slot(30.0, 1.0), bore(2.3)];
+            held_on(&plain, &format!("{foot}, one"), &one, ask, 2.5, true);
+            let two = [slot(29.0, 1.0), slot(31.0, 1.0), bore(2.3)];
+            held_on(
+                &plain,
+                &format!("{foot}, two"),
+                &two,
+                ask,
+                2.5,
+                foot < 0.0 && ask.0 == "round",
+            );
+        }
     }
 }
