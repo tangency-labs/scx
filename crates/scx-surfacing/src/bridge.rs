@@ -1900,7 +1900,8 @@ pub struct BoundaryCurve {
     /// The tangent strength across it, for a curve held G1 or G2: a factor on the length of the
     /// surface's tangent across the curve ([`scx_make::AcrossFace::strength`]). `None` where
     /// none is given: the natural tangent, shortened where a surface through curves one way
-    /// folds ([`BoundaryFace::shortened`]). One given, 1 too, is kept or refused.
+    /// folds ([`BoundaryFace::shortened`]). One given, 1 too, is kept or refused. For a 1 saved
+    /// before the two were told apart an application passes `None`; one that folded then changes.
     pub strength: Option<f64>,
 }
 

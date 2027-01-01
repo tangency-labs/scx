@@ -113,6 +113,10 @@ pub struct AcrossFace<'a> {
     /// where the surface folds ([`HeldLoftFaces::shortened`]). A strength given, 1 too, is kept,
     /// and refused where the surface folds. On a network `None` is 1, and only strengths above
     /// 1 are checked (`folds`).
+    ///
+    /// A loft saved before 1 and not given were told apart has a 1 that nobody gave: to open it,
+    /// an application passes `None`. It opens as it was where it didn't fold; one that folded
+    /// changes, as its tangent is shortened, or is refused where no strength fits.
     pub strength: Option<f64>,
 }
 
