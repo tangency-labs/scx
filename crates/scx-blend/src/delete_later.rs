@@ -393,11 +393,16 @@ fn ends_kept(
         style: EndStyle::RunOn,
     });
     // beside a top that rises the round goes back by the rule before, which such an end is not told to
-    // have left (row PF12983)
+    // have left (row PF12983); at the bend of a wall that leans out that rule goes up, and the round put back
+    // stops there as it did (#3610)
     let rises = still.iter().filter(|x| x.rises).map(|x| EndAt {
         edge: x.edge,
         vertex: x.vertex,
-        style: EndStyle::AsBefore,
+        style: if x.capped == crate::ends::Capped::No {
+            EndStyle::AsBefore
+        } else {
+            EndStyle::Square
+        },
     });
     Ok((EndStyle::Square, run_on.chain(rises).collect()))
 }

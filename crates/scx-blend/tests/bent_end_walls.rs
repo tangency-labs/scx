@@ -28,6 +28,8 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_surface::blend::Section;
 
+use crate::arcs_used_up::under;
+use crate::end_wall_bends::simpson;
 use crate::sc::{cut, cylinder, edge_at, extrude_in, frame, mm, polygon, round, vol};
 
 /// Half the block's length at its foot, which is half its depth too, and its height.
@@ -144,22 +146,9 @@ impl Block {
             .chain([last])
             .collect();
         bends.sort_by(f64::total_cmp);
-        let pieces = bends.windows(2).map(|k| {
-            let h = (k[1] - k[0]) / f64::from(steps);
-            let step = |i: i32| {
-                let l = k[0] + h * f64::from(i);
-                h / 6.0 * (at(l) + 4.0 * at(l + 0.5 * h) + at(l + h))
-            };
-            (0..steps).map(step).sum::<f64>()
-        });
+        let pieces = bends.windows(2).map(|k| simpson(&at, [k[0], k[1]], steps));
         pieces.sum()
     }
-}
-
-fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
-    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
-    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
 
 /// An ask for each list of `picks`.
@@ -502,6 +491,106 @@ fn where_a_run_on_is_refused_the_rule_before_builds_what_it_did() {
         assert!((taken - 130.843_273).abs() < 1e-6, "{taken}");
         crate::sc::sound("no run-on", &made);
     }
+}
+
+/// Each end by itself: one wall lets the blend go up, and at the other the rule before keeps the body it built, where
+/// no run-on is built (80 to 10 degrees) or where it stopped on the lower part's plane (80, 85, 60).
+#[test]
+fn an_end_goes_up_its_wall_whatever_the_other_end_does() {
+    const FLAT: Wall = &[(0.0, 80.0), (1.5, 10.0)];
+    const BACK_AND_OUT: Wall = &[(0.0, 80.0), (1.0, 85.0), (2.2, 60.0)];
+    let half = |wall: Wall, blend, ends| 0.5 * Block::of([wall; 2]).takes(blend, ends);
+    let chamfer = Blend {
+        flat: true,
+        size: 4.0,
+    };
+    let round = Blend {
+        flat: false,
+        size: 4.0,
+    };
+    // half of what is square to the edge from the bend on, by hand in `where_a_run_on_is_refused_...`
+    let capped = 65.421_636_3;
+    // that round ends on the wall, and from where the part at 60 degrees comes past the lowest part's plane on that
+    let stopped = {
+        let per = |degrees: f64| {
+            let (s, c) = fmath::sin_cos(degrees.to_radians());
+            c / s
+        };
+        let past = 2.2 + 1.2 * (per(80.0) - per(85.0)) / (per(60.0) - per(80.0));
+        let wall = vec![(0.0, 80.0), (1.0, 85.0), (2.2, 60.0), (past, 80.0)];
+        half(Box::leak(wall.into_boxed_slice()), round, EndStyle::RunOn)
+    };
+    for (other, blend, stays) in [(FLAT, chamfer, capped), (BACK_AND_OUT, round, stopped)] {
+        let want = half(BENT, blend, EndStyle::RunOn) + stays;
+        for walls in [[BENT, other], [other, BENT]] {
+            let block = Block::of(walls);
+            let body = block.body();
+            let picks = [vec![block.lower_edge(&body, -HALF)]];
+            let made = blended(
+                (block, &body),
+                &picks,
+                blend,
+                EndStyle::AsBefore,
+                Proofs::Prove,
+            );
+            let taken = vol(&body) - vol(&made.done.body);
+            let case = format!("{walls:?} {blend:?}");
+            assert!((taken - want).abs() < 1e-6, "{case}: {taken} for {want}");
+            crate::sc::sound(&case, &made.done.body);
+        }
+    }
+}
+
+/// The wall's lower part is turned across the edge as well, so that the bend slants: the blend with no style asked is
+/// the one that runs on.
+#[test]
+fn a_bend_that_slants_across_the_edge_is_followed() {
+    // all on the far side of the plane through `p`, its normal `n`, up to 60 out
+    let beyond = |p: [f64; 3], n: [f64; 3]| {
+        let across = [-n[1], n[0], 0.0];
+        extrude_in(
+            &frame(p, n, across),
+            crate::sc::rect([-60.0, -60.0], [60.0, 60.0]),
+            Vec::new(),
+            0.0,
+            60.0,
+        )
+    };
+    let mut followed = 0;
+    for turn in [-20.0_f64, 20.0] {
+        let (s, c) = fmath::sin_cos(20_f64.to_radians());
+        let (ts, tc) = fmath::sin_cos(turn.to_radians());
+        let low = beyond([HALF, -HALF, 0.0], [c * tc, c * ts, -s]);
+        let root = core::f64::consts::FRAC_1_SQRT_2;
+        let high = beyond([HALF + 1.5 * s / c, -HALF, 1.5], [root, 0.0, -root]);
+        // the part ends where it is past both
+        let past = crate::sc::common(&low, &high);
+        let stock = crate::sc::block([-20.0, -HALF, 0.0], [60.0, 2.0 * HALF, TOP]);
+        let body = cut(&stock, &past);
+        let edge = edge_at(&body, [0.0, -HALF, 0.0]);
+        for flat in [true, false] {
+            for size in [2.0, 2.5, 4.0] {
+                let blend = Blend { flat, size };
+                let asks = asks(Block::of([UPRIGHT; 2]), &[vec![edge]], blend);
+                let take = |ends| {
+                    let made = under(Proofs::Prove, |cx| {
+                        blend_with(&body, &asks, &styled(ends), cx)
+                    });
+                    let made = made.ok()?.done.body;
+                    crate::sc::sound(&format!("{turn} {blend:?} {ends:?}"), &made);
+                    Some(vol(&body) - vol(&made))
+                };
+                let before = take(EndStyle::AsBefore).unwrap();
+                // a wide one is not run on there, and is refused by name
+                if let Some(on) = take(EndStyle::RunOn) {
+                    followed += 1;
+                    let case = format!("{turn} {blend:?}");
+                    assert!((on - before).abs() < 1e-6, "{case}: {before} for {on}");
+                }
+            }
+        }
+    }
+    assert!(followed >= 4, "{followed}");
 }
 
 /// The rule before reads the end and takes the piece past the bend on the operation's one allowance: any less than

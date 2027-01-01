@@ -12,7 +12,7 @@
 //! [`crate::EndStyle::RunOn`] goes on: over each point of its section the blend goes as far as the top beside it
 //! goes, to the level face up to the bend and to the next face's plane past it, or is refused by name.
 //! [`crate::EndStyle::AsBefore`] is left as it was, but for the one end at which it capped the blend by neither
-//! style: at the bend of a wall that leans out it is built as a run-on (#3610, [`capped`]).
+//! style: at the bend of a wall that leans out it goes on up the wall too (#3610, `capped.rs`).
 //!
 //! A top that falls ends the blend sooner under every style: that is the ordinary blend's.
 //!
@@ -44,7 +44,7 @@
 mod capped;
 mod whole;
 
-pub(crate) use capped::{bends, is_capped};
+pub(crate) use capped::{bends, capped};
 pub(crate) use whole::whole;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,6 +157,9 @@ struct Follow {
     runs: Vec<Run>,
     /// How far past the end the pieces reach, at least and at most.
     reach: [f64; 2],
+    /// How far past the end the blend is capped square to the edge, where the pieces begin there and not at the
+    /// level face ([`Rise::from_cap`]).
+    from: Option<f64>,
 }
 
 impl Rise {
@@ -511,6 +514,7 @@ pub(crate) fn at(
         level,
         runs: found.runs,
         reach: found.reach,
+        from: None,
         round,
     });
     // a slope from the end on that can't be followed is left to the ordinary blend, which ends on it
@@ -1387,7 +1391,7 @@ fn piece(
         })
     };
     let (near, far) = (
-        square(low - room, follow.out),
+        square(follow.from.unwrap_or(low - room), follow.out),
         square(high + room, -follow.out),
     );
     let (near, far) = (near.ok_or_else(fail)?, far.ok_or_else(fail)?);
@@ -1401,7 +1405,10 @@ fn piece(
         face: t.face,
         within: None,
     };
-    let mut walls = vec![wall(&follow.level, -follow.level.n)];
+    let mut walls = Vec::new();
+    if follow.from.is_none() {
+        walls.push(wall(&follow.level, -follow.level.n));
+    }
     walls.extend(run.iter().map(|t| wall(t, t.n)));
     let (w, _) = region(r, &cuts, &walls, None, body, budget, cx)
         .map_err(|e| rise.of(e))?

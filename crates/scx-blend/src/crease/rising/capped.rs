@@ -5,13 +5,15 @@
 //! The wall leans out from the edge's end and, above a bend, leans out further. Where its lower part is lower than
 //! the blend, [`crate::narrow_end`] caps the blend at the bend, square to the edge (its rule 2). That is neither the
 //! lower part's plane, on which [`crate::EndStyle::Square`] stops, nor the wall, up which
-//! [`crate::EndStyle::RunOn`] goes, and nothing says so. So the rule before is built there as a run-on.
+//! [`crate::EndStyle::RunOn`] goes, and nothing says so. So from the cap on the blend is taken on up the wall, to
+//! where a run-on ends ([`Rise::from_cap`]). Every other end of the blend is left alone.
 //!
 //! **Only at such a cap.** Where the end may have one is read from its corner ([`bends`]), and the cap is then
-//! looked for in the finished blend ([`is_capped`]). An end of the rule before on the first wall's plane, or one that
+//! looked for in the finished blend ([`capped`]). An end of the rule before on the first wall's plane, or one that
 //! went up the wall already, is as it was. So is one whose wall bends along the edge (a step, row `PF8133`).
 
-use super::{ALONG, unit};
+use super::super::end_reads::three_edges;
+use super::{ALONG, Lie, Rise, Run, Top, unit};
 use scx_brep::{Brep, EdgeId, Face, FaceId, VertexId};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -25,13 +27,11 @@ pub(crate) struct Bend {
     pub(crate) wall: FaceId,
 }
 
-/// The edges at the vertex `v` with their faces, where the edges are three.
+/// The edges at the vertex `v` with their faces, where the edges are three. Not paid: four edges at most are read.
 fn corner(body: &Brep, v: VertexId) -> Option<Vec<(EdgeId, Vec<FaceId>)>> {
-    let edges = body.vertex(v)?.edges().take(4);
-    let found: Vec<_> = edges
-        .map(|e| (e.id(), e.fins().take(3).map(|f| f.face).collect()))
-        .collect();
-    (found.len() == 3).then_some(found)
+    let three = three_edges(body, v, &mut |_| Ok(())).ok()??;
+    let faces = |e| Some((e, body.edge(e)?.fins().map(|f| f.face).collect()));
+    three.into_iter().map(faces).collect()
 }
 
 /// Where the face `edge` ends on at `v` goes on past `v` along a face beside the edge, as a wall that leans out
@@ -60,30 +60,95 @@ pub(crate) fn bends(body: &Brep, edge: EdgeId, v: VertexId, tol: f64) -> Vec<Ben
     read().unwrap_or_default()
 }
 
-/// Whether `made`, a blend of `body`, has a flat face square to the edge through one of `bends` that the part does
-/// not have. `pay` is asked before each face is read.
+/// The first of `bends` at which `made`, a blend of `body`, is capped: a corner of a flat face square to the edge that
+/// the part does not have. Another blend's cap may lie in the same plane, and has its corner elsewhere. `pay` is asked
+/// before each face is read, and each corner of one in such a plane.
 ///
 /// # Errors
 ///
 /// `pay`'s.
-pub(crate) fn is_capped<E>(
+pub(crate) fn capped<E>(
     bends: &[Bend],
     (body, made): (&Brep, &Brep),
     tol: f64,
     mut pay: impl FnMut() -> Result<(), E>,
-) -> Result<bool, E> {
+) -> Result<Option<Bend>, E> {
     for f in made.faces() {
         pay()?;
-        let flat = |f: Face<'_>| match f.surface() {
-            Surface::Plane(p) => bends.iter().any(|b| {
-                Vec3::from(p.frame().z()).cross(b.out).length() <= ALONG
-                    && (p.frame().origin() - b.at).dot(b.out).abs() <= tol
-            }),
-            _ => false,
+        let Surface::Plane(p) = f.surface() else {
+            continue;
         };
-        if flat(f) && !body.face(f.id()).is_some_and(flat) {
-            return Ok(true);
+        let square = |b: &Bend| {
+            Vec3::from(p.frame().z()).cross(b.out).length() <= ALONG
+                && (p.frame().origin() - b.at).dot(b.out).abs() <= tol
+        };
+        for b in bends.iter().copied().filter(square) {
+            let was = body.face(f.id()).map(Face::surface);
+            if was.is_some_and(|s| matches!(s, Surface::Plane(q) if q == p)) {
+                continue;
+            }
+            for u in f.uses() {
+                pay()?;
+                if u.start().point().distance(b.at) <= tol {
+                    return Ok(Some(b));
+                }
+            }
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+impl Rise {
+    /// This end, its pieces begun at the cap the rule before set at `bend`; `None` where they can't be followed.
+    ///
+    /// The wall above the bend stands out past the lower part's plane there, so its pieces hold all there is past
+    /// the cap, but for two walls: a lower part turned across the edge comes past the cap below the bend too, and one
+    /// in two faces is capped at their line, short of the bend. What the blend has under it is then a piece of its own.
+    pub(crate) fn from_cap(mut self, body: &Brep, bend: Bend, tol: f64) -> Option<Self> {
+        let v = body.vertex(self.v)?.point();
+        let feet = self.feet;
+        let follow = self.follow.as_mut()?;
+        let from = (bend.at - v).dot(follow.out);
+        let (level, out) = (follow.level, follow.out);
+        let past = |w: Vec3| level.over(v, w, out) - from;
+        // over each side of the section's triangle: where the lower part's plane crosses the cap or a top, and between
+        let corners = [Vec3::new(0.0, 0.0, 0.0), feet[0], feet[1]];
+        let tops: Vec<Top> = (follow.runs.iter().flat_map(|r| &r.tops).copied())
+            .filter(|t| t.lie == Lie::Over)
+            .collect();
+        let mut places = Vec::new();
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (a, b) = (*corners.get(a)?, *corners.get(b)?);
+            let mut at = vec![0.0, 1.0];
+            let mut crossed = |height: &dyn Fn(Vec3) -> f64| {
+                let (ha, hb) = (height(a), height(b));
+                if ha * hb < 0.0 {
+                    at.push(ha / (ha - hb));
+                }
+            };
+            crossed(&past);
+            for t in &tops {
+                crossed(&|w| level.over(v, w, out) - t.over(v, w, out));
+            }
+            at.sort_by(f64::total_cmp);
+            let between = at.windows(2).map(|k| k[0].midpoint(k[1]));
+            places.extend(at.iter().copied().chain(between).map(|t| a + (b - a) * t));
+        }
+        let above = |w: Vec3| {
+            let run = |r: &Run| {
+                let tops = r.tops.iter().filter(|t| t.lie == Lie::Over);
+                tops.map(|t| t.over(v, w, out))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            follow.runs.iter().map(run).fold(from, f64::max)
+        };
+        if (places.iter()).any(|w| level.over(v, *w, out) > above(*w) + tol) {
+            follow.runs.push(Run {
+                tops: vec![level],
+                low: false,
+            });
+        }
+        follow.from = Some(from);
+        Some(self)
+    }
 }
