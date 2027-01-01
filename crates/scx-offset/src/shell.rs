@@ -2917,6 +2917,19 @@ fn hollow_whole(
                     }
                 }
             }
+            // Two bars that cross, whose moved sides part: one hollow, rounded about the edge between
+            // them (`crate::parted_bars`), decided from the two cylinders. No way below rounds it.
+            if t < 0.0 && join == Join::Extend {
+                let bars = tried.next_told(cx, |spent, cx| {
+                    let other = crate::parted_bars::hollow(source, opened, &asks, t, spent, cx)
+                        .map_err(|e| wall(e, thickness, body))?;
+                    (other.map(|other| by_boolean(outer, &other, t, Report::empty(0), cx)))
+                        .transpose()
+                })?;
+                if let Some(done) = bars {
+                    return fell_back(Ok(done), cx);
+                }
+            }
             // An empty cavity is refused (`NoSolid`): the offset's touch is local, and an
             // empty section may as well be walls crossing far past the zone, so neither shows
             // the whole cavity within the zone of gone (zzJN Q1; the band-2 answer is owed

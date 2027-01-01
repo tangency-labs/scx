@@ -23,7 +23,7 @@ use scx_surface::Surface;
 use crate::sc_b11::{block, cylinder, shelled, sphere, torus, union, vol, with_cx};
 
 /// `b` with every face on the net of its surface, every id kept.
-fn on_nets(b: &Brep) -> Brep {
+pub(crate) fn on_nets(b: &Brep) -> Brep {
     some_on_nets(b, |_| true)
 }
 
@@ -314,11 +314,8 @@ fn two_posts_side_by_side_have_one_hollow() {
 /// The edge is no circle and no line here: refused, where two hollows with solid between them came out.
 #[test]
 fn a_wall_that_parts_any_other_edge_is_refused() {
-    let along_x = cylinder([-30.0, 0.0, 0.0], [1.0, 0.0, 0.0], 5.0, 60.0);
-    let along_y = cylinder([0.0, -30.0, 8.0], [0.0, 1.0, 0.0], 5.0, 60.0);
     let post = cylinder([0.0, 0.0, -20.0], [0.0, 0.0, 1.0], 10.0, 40.0);
     let bodies = [
-        ("bars", union(&along_x, &along_y), 0.5, [1.5, 2.0]),
         (
             "a ball on a post",
             union(&post, &sphere([14.0, 0.0, 0.0], 8.0)),

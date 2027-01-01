@@ -57,7 +57,7 @@
 //! as it refuses it (a change of topology, a tangent meet); every corner or overflow the
 //! blend refuses ([`OffsetError::Round`], naming the blend row that builds it).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, BlendOptions, Breaker, InsertError, Size, TurnChoice};
 use scx_bodyq::{BodyqError, ConvexAlong, TubeRegularity, convex_along, tube_regularity};
@@ -85,6 +85,18 @@ pub(crate) fn round(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    round_some(body, asks, None, offsetting, cx)
+}
+
+/// [`round`] with only the edges `only` rounded, where given: any other whose offsets part stays
+/// sharp, as the extended join has it.
+pub(crate) fn round_some(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    only: Option<&BTreeSet<EdgeId>>,
+    offsetting: Offsetting<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     if let Some(face) = apex(body, asks) {
         return Err(OffsetError::Unsupported(OffsetUnsupported::Apex { face }));
     }
@@ -97,7 +109,10 @@ pub(crate) fn round(
     }
     let mut ext = extend(body, asks, cx)?;
     ext.report.extend(Report::empty(read.work));
-    let tubes = gaps(body, asks, cx)?;
+    let mut tubes = gaps(body, asks, cx)?;
+    if let Some(only) = only {
+        tubes.retain(|(e, ..)| only.contains(e));
+    }
     tubes_regular(body, &tubes, cx)?;
     let tubes: Vec<(EdgeId, f64)> = tubes.iter().map(|&(e, r, _)| (e, r)).collect();
     if tubes.is_empty() {
@@ -270,7 +285,7 @@ fn gaps(
 /// Refuses a tube that folds over itself, or is not proved not to (research 80 `OF14`; the
 /// pin's #13685 refusal): each parting edge's tube of its radius on its offset's side,
 /// decided by [`tube_regularity`] before the blend builds it.
-fn tubes_regular(
+pub(crate) fn tubes_regular(
     body: &Brep,
     tubes: &[(EdgeId, f64, bool)],
     cx: &mut Cx<'_>,

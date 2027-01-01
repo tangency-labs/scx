@@ -2238,7 +2238,7 @@ fn cavity_with(
 }
 
 /// How far apart two places near `body` may read by the rounding of their coordinates.
-fn rounding(body: &Brep) -> f64 {
+pub(crate) fn rounding(body: &Brep) -> f64 {
     body.bounding_box().map_or(0.0, |b| {
         let far = |p: Point3| p.to_vec().length();
         64.0 * f64::EPSILON * far(b.min()).max(far(b.max()))

@@ -1,0 +1,361 @@
+// Written for solidcorex. Apache-2.0.
+//! The hollow of two bars that cross, past the wall at which their moved sides no longer meet
+//! (issue #4755).
+//!
+//! Two round bars whose axes cross at a distance `D` meet in a concave edge while `D < R1 + R2`.
+//! Moved in by a wall `w` their sides meet as long as `D < R1 + R2 - 2 w`. From then on
+//! the points at least `w` inside are still one space: near the old edge they end on the tube
+//! of radius `w` about it, tangent to both moved sides. With no edge left between the moved sides, nothing
+//! is there for the extended offset to end them on, and a union of the moved bars leaves material
+//! between two hollows that is thicker than the wall.
+//!
+//! **The route.** Points at least `w` inside a body are those at least `w - v` inside its points
+//! at least `v` inside. So the body is moved in by a `v` at which the sides still meet, half the wall at
+//! which they part, with the tube of radius `v` about each such edge ([`crate::round`]). The
+//! rest of the way every face moves as it stands: the tube is then a face between two others, tangent
+//! to both, and moves along its normals ([`crate::moved_round`]), as there is no edge to roll a
+//! ball on again ([`rolls_on_nothing`]). Every other edge is sharp in both steps, as in one.
+//!
+//! **Where the tube folds.** From some wall on the tube of its radius folds over itself (bars of radius 5,
+//! 8 apart, from 3.479). The hollow goes on there with a crease in the round, which is not built: the wall is
+//! refused ([`OffsetError::TubeFolds`]), also where the way between the bars has closed, as a strip of
+//! it stays along the edge.
+//!
+//! solidcore rounds the same edges (`find_parted_edges`), in one step, and refuses the same walls.
+//!
+//! **When it is asked.** Once the sides have parted the extended offset has no edge there and refuses the change of
+//! topology; only then are the edges looked at, so a shell that builds pays nothing for it. Whether a
+//! pair has parted is decided from the two cylinders: the distance of their axes and their radii. A wall on
+//! a net is read as the cylinder it is proved to be. A pair that meets by less than the resolution
+//! has parted.
+
+use std::collections::BTreeSet;
+
+use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, EdgeId, Face, FaceId};
+use scx_local::Offsetting;
+use scx_num::budget::{Budget, Stop};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{RecognizeKinds, Surface, SurfaceError, recognize_kinds};
+
+use crate::error::{OffsetError, OffsetFacesError, OffsetSurfaceError};
+use crate::join::{Join, Offset, offset_faces_opened};
+use crate::regions::outward;
+use crate::round::{SMOOTH, round_some, tubes_regular};
+use crate::terms::{pay, rounding};
+
+/// Under this sine two axes run one way: their moved sides are read in a section (`crate::terms`).
+const ONE_WAY: f64 = 1e-12;
+
+/// A cylinder with the material inside.
+#[derive(Debug, Clone, Copy)]
+struct Bar {
+    o: Point3,
+    z: Vec3,
+    r: f64,
+}
+
+impl Bar {
+    /// The bar `face` is a wall of, if it is one.
+    fn of(
+        face: Face<'_>,
+        zone: scx_num::units::Accuracy,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, OffsetError> {
+        let c = match face.surface() {
+            Surface::Cylinder(c) => *c,
+            s @ Surface::Nurbs(net) => {
+                pay(budget, stop, 1 + net.points().points().len())?;
+                let Some(over) = face.uv_box() else {
+                    return Ok(None);
+                };
+                match recognize_kinds(s, &over, zone, RecognizeKinds::Cylinder, budget, stop) {
+                    Ok(Some(seen)) => match seen.surface {
+                        Surface::Cylinder(c) => c,
+                        _ => return Ok(None),
+                    },
+                    Err(SurfaceError::Exhausted(_)) => return Err(OffsetError::Exhausted),
+                    Err(SurfaceError::Stopped) => return Err(OffsetError::Stopped),
+                    Ok(None) | Err(_) => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let Some((q, n)) = outward(face) else {
+            return Ok(None);
+        };
+        let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+        let out = (q - o) - z * (q - o).dot(z);
+        Ok((out.dot(n) > 0.0).then_some(Self {
+            o,
+            z,
+            r: c.radius().mm(),
+        }))
+    }
+
+    /// By how much the two radii together pass the distance of the axes; `None` for axes that run one way.
+    fn overlap(&self, other: &Self) -> Option<f64> {
+        let n = self.z.cross(other.z);
+        let sine = n.length();
+        (sine > ONE_WAY)
+            .then(|| self.r + other.r - ((other.o - self.o).dot(n) / sine).abs())
+            .filter(|by| *by > 0.0)
+    }
+}
+
+/// Whether two bars that pass each other by `overlap` have parted, moved in by `wall`.
+fn parted(overlap: f64, wall: f64, least: f64) -> bool {
+    overlap - 2.0 * wall < least
+}
+
+/// The edges between two bars whose sides part on the way in by `wall`, and the least overlap of them.
+fn parting(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    wall: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(BTreeSet<EdgeId>, f64)>, OffsetError> {
+    let zone = body.resolution().zone_accuracy();
+    let least = body.resolution().zone().mm() - rounding(body);
+    let round = |f: FaceId| {
+        (body.face(f)).filter(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Nurbs(_)))
+    };
+    let mut edges = BTreeSet::new();
+    let mut thinnest = f64::INFINITY;
+    for edge in body.edges() {
+        pay(budget, stop, 1)?;
+        let Some([f, g]) = body.edge_face_pair(edge.id()) else {
+            continue;
+        };
+        if f == g || opened.contains(&f) || opened.contains(&g) {
+            continue;
+        }
+        let (Some(f), Some(g)) = (round(f), round(g)) else {
+            continue;
+        };
+        let Some(a) = Bar::of(f, zone, budget, stop)? else {
+            continue;
+        };
+        let Some(b) = Bar::of(g, zone, budget, stop)? else {
+            continue;
+        };
+        // one the wall takes whole has no hollow to go on into
+        if a.r.min(b.r) - wall < least {
+            continue;
+        }
+        let Some(overlap) = a.overlap(&b).filter(|&by| parted(by, wall, least)) else {
+            continue;
+        };
+        match convex_along(body, edge.id(), SMOOTH, budget, stop) {
+            Ok(ConvexAlong::Concave) => {}
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Ok(_) | Err(_) => continue,
+        }
+        edges.insert(edge.id());
+        thinnest = thinnest.min(overlap);
+    }
+    Ok((!edges.is_empty()).then_some((edges, thinnest)))
+}
+
+/// The hollow of `body` by the inward wall `t < 0` with `opened` faces open and the faces of `asks` moved,
+/// where two of its bars part on the way (module docs); `None` where none do, and then `spent` grows by the
+/// look, which is noted in the scratch too, as no report carries it.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`], and what either step refuses: no other route
+/// has the way between the bars.
+pub(crate) fn hollow(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    asks: &[(FaceId, Length)],
+    t: f64,
+    spent: &mut u64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    cx.own_budget(|budget, cx| {
+        let read = parting(body, opened, -t, budget, cx.stop)?;
+        let Some((edges, overlap)) = read else {
+            cx.scratch.note_unreported(budget.used());
+            *spent = spent.saturating_add(budget.used());
+            return Ok(None);
+        };
+        let looked = budget.used();
+        // the whole tube is asked first, on the edge itself, so a wall at which it folds is told as such
+        let tubes: Vec<(EdgeId, f64, bool)> = edges.iter().map(|&e| (e, -t, false)).collect();
+        pay(budget, cx.stop, tubes.len())?;
+        cx.metered(budget, |cx| tubes_regular(body, &tubes, cx))?;
+        let first = 0.25 * overlap;
+        let by = |faces: &mut dyn Iterator<Item = FaceId>, d: f64| -> Vec<(FaceId, Length)> {
+            faces.map(|f| (f, Length::from_mm(-d))).collect()
+        };
+        let asked = by(&mut asks.iter().map(|a| a.0), first);
+        let whole = Offsetting::Body {
+            open: opened,
+            inset: true,
+        };
+        let rounded = cx.metered(budget, |cx| {
+            round_some(body, &asked, Some(&edges), whole, cx)
+        })?;
+        pay(budget, cx.stop, rounded.body.faces().len())?;
+        let rest = by(
+            &mut (rounded.body.faces().map(Face::id)).filter(|f| !opened.contains(f)),
+            -t - first,
+        );
+        let moved = cx
+            .metered(budget, |cx| {
+                offset_faces_opened(&rounded.body, &rest, opened, Join::Extend, cx)
+            })
+            .map_err(|e| from_the_start(e, first))?;
+        let mut made = rounded.then(moved.done);
+        made.report.extend(Report::empty(looked));
+        Ok(Some(made))
+    })
+}
+
+/// `e`, a refusal of the move on from `first`, with the distance at which a face collapses told from the
+/// body as given.
+fn from_the_start(mut e: OffsetError, first: f64) -> OffsetError {
+    if let OffsetError::Faces(OffsetFacesError::Face {
+        cause: OffsetSurfaceError::Collapses { at, .. },
+        ..
+    }) = &mut e
+    {
+        *at += first.copysign(*at);
+    }
+    e
+}
+
+/// Whether the two faces a round lies between are bars that have parted, moved in by `-by`: there
+/// is no edge between them for the ball to roll along, and the round moves as it stands.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`] or [`OffsetError::Stopped`].
+pub(crate) fn rolls_on_nothing(
+    body: &Brep,
+    supports: [FaceId; 2],
+    by: f64,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    if by >= 0.0 {
+        return Ok(false);
+    }
+    let zone = body.resolution().zone_accuracy();
+    let least = body.resolution().zone().mm() - rounding(body);
+    cx.own_budget(|budget, cx| {
+        let mut bars = [None; 2];
+        for (bar, f) in bars.iter_mut().zip(supports) {
+            pay(budget, cx.stop, 1)?;
+            let Some(face) = body.face(f) else {
+                return Ok(false);
+            };
+            *bar = Bar::of(face, zone, budget, cx.stop)?;
+            if bar.is_none() {
+                break;
+            }
+        }
+        cx.scratch.note_charged(budget.used());
+        let [Some(a), Some(b)] = bars else {
+            return Ok(false);
+        };
+        Ok(
+            a.overlap(&b).is_none_or(|o| parted(o, -by, least))
+                && a.z.cross(b.z).length() > ONE_WAY,
+        )
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+
+    use super::*;
+    use crate::terms::payments;
+
+    /// Bars of radius 5 along x and along y, 8 apart, the second given first where `turned`.
+    fn bars(turned: bool) -> Brep {
+        let doc = Document::default();
+        let mut p = PlainCx::new();
+        let mut cx = p.cx(&doc);
+        let mut bar = |o: [f64; 3], z: Vec3, x: Vec3| {
+            let f = Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
+            let long = Length::from_mm(40.0);
+            scx_make::cylinder(&f, Length::from_mm(5.0), long, &mut cx)
+                .unwrap()
+                .body
+        };
+        let a = bar([-20.0, 0.0, 0.0], Vec3::X, Vec3::Y);
+        let b = bar([0.0, -20.0, 8.0], Vec3::Y, Vec3::X);
+        let (a, b) = if turned { (b, a) } else { (a, b) };
+        boolean(&a, &b, BooleanOp::Union, &mut cx).unwrap().body
+    }
+
+    /// The moved sides part where they overlap by less than the resolution, at a wall of 1 here. An overlap
+    /// of just the resolution stays.
+    #[test]
+    fn bars_part_where_less_than_the_resolution_is_left() {
+        for body in [bars(false), bars(true)] {
+            let read = |wall: f64, open: &BTreeSet<FaceId>| {
+                let mut budget = Budget::unlimited();
+                parting(&body, open, wall, &mut budget, &Stop::new()).unwrap()
+            };
+            let none = BTreeSet::new();
+            for (left, parts) in [
+                (2e-5, false),
+                (1e-5, false),
+                (9e-6, true),
+                (0.0, true),
+                (-3.0, true),
+            ] {
+                assert_eq!(read(1.0 - 0.5 * left, &none).is_some(), parts, "{left}");
+            }
+            let (edges, overlap) = read(1.5, &none).unwrap();
+            assert!((overlap - 2.0).abs() < 1e-12 && !edges.is_empty());
+            let side = (body.faces())
+                .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+                .unwrap();
+            assert!(read(1.5, &BTreeSet::from([side.id()])).is_none());
+            // the wall takes both bars whole
+            assert!(read(5.0, &none).is_none());
+        }
+    }
+
+    /// On just what it needs the reading is made, with one unit less it is `Exhausted`, and a stop is seen at
+    /// each of its payments.
+    #[test]
+    fn the_reading_is_paid_to_the_unit_and_stops_on_the_way() {
+        let (body, none) = (bars(false), BTreeSet::new());
+        let run = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let made = parting(&body, &none, 1.5, &mut budget, stop);
+            (made, budget.used())
+        };
+        let (made, need) = run(u64::MAX, &Stop::new());
+        assert!(made.unwrap().is_some());
+        assert!(run(need, &Stop::new()).0.unwrap().is_some());
+        for grant in [need - 1, need / 2, 0] {
+            let short = run(grant, &Stop::new()).0;
+            assert!(
+                matches!(short, Err(OffsetError::Exhausted)),
+                "{grant} of {need}: {short:?}"
+            );
+        }
+        for left in [0, 1, 5] {
+            let halted = payments::stopped_after(left, |stop| run(u64::MAX, stop).0);
+            assert!(
+                matches!(halted, Err(OffsetError::Stopped)),
+                "{left}: {halted:?}"
+            );
+        }
+    }
+}

@@ -11200,6 +11200,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF13967): right at 3.1, 3.5, 5 and 8, and for the second pair, within 1e-6 of the volume. Up to 0.11.0 the first pair gave 5567.949 and 6821.445, the second 3406.201.
 - Row: PF13967. Evidence: scx-offset `tests/shell_parted_edges.rs`.
 
+### `shell-of-crossing-bars-with-an-open-end-refused`
+
+**A shell of two crossing bars is refused with an end open; closed it is right.**
+
+- Input: bars of radius 5, 40 long, along x at z = 0 and along y at z = 8, the end at x = 20 open, wall 0.5, 1.5 and 2.
+- Truth for 1.5 and 2, by one integral along the edge the bars meet in: 3280.887283 and 4089.925021, one hollow, rounded about that edge.
+- solidcore (pin ad0b97bd24): `OffsetRefused` for all three. Closed it builds 3338.614055 and 4146.473692, which are right.
+- scx (PF14031): right with no end, one end and two ends open, within 1e-6 of the volume. Up to 0.11.0 it gave 3321.144 and 4134.423.
+- Row: PF14031. Evidence: scx-offset `tests/shell_crossing_bars.rs`.
+
 ### `closed-shell-under-a-dome-keeps-two-hollows`
 
 **A closed shell of a block with a half ball or a flatter cap on top leaves solid between two hollows that is thicker than the wall; with a face open it builds the one hollow.**
