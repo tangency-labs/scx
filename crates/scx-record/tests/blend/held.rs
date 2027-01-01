@@ -75,19 +75,19 @@ fn ruled(blend: &Blend, n: usize) -> NurbsSurface<3> {
     let (mut points, mut weights) = (Vec::new(), Vec::new());
     for i in 0..=n {
         let s = blend.hold_line_station(at(i)).unwrap();
-        let [k, p] = [s.kept_point, s.cliff_point].map(|p| p - s.center);
+        let [k, p] = [s.kept_point, s.cliff_point].map(|p| p - s.char_center);
         let half = k + p;
-        let apex = half * (2.0 * s.effective_r * s.effective_r / half.dot(half));
+        let apex = half * (2.0 * s.char_radius * s.char_radius / half.dot(half));
         let mut row = [
             (k, 1.0),
-            (apex, half.length() / (2.0 * s.effective_r)),
+            (apex, half.length() / (2.0 * s.char_radius)),
             (p, 1.0),
         ];
         if line.kept_support == 1 {
             row.reverse();
         }
         for (d, w) in row {
-            let q = s.center + d;
+            let q = s.char_center + d;
             points.push([q.x, q.y, q.z]);
             weights.push(w);
         }
@@ -490,5 +490,57 @@ fn a_held_face_of_version_41_reads_with_its_values() {
         assert!(s == kept_face());
         assert!(bytes[6..] == bin(&s)[..], "the binary record changed");
         assert!(text.ends_with(&txt(&s)), "the text record changed");
+    }
+}
+
+/// A strongly tapering varying-radius held face (`|r'/|C'|| ~ 0.35..0.60`) round-trips bit-for-bit
+/// in binary and text under `FORMAT_VERSION` (42, no format bump), and every evaluated point on
+/// the read-back surface satisfies both the sphere and the characteristic envelope equation.
+#[test]
+fn a_varying_radius_characteristic_face_round_trips_in_v42() {
+    assert_eq!(scx_record::FORMAT_VERSION, 42);
+    let top = Point3::new(0.0, 0.0, 2.0);
+    let floor = plane(Point3::ORIGIN, Vec3::Z);
+    let wall = plane(top, Vec3::new(0.0, fmath::cos(0.4), fmath::sin(0.4)));
+    let blend = held(
+        support(
+            floor,
+            Side::Front,
+            line_rail(Point2::new(0.0, 2.0), Vec2::new(1.0, 0.4)),
+        ),
+        support(
+            wall,
+            Side::Front,
+            line_rail(Point2::ORIGIN, Vec2::new(1.0, 0.0)),
+        ),
+        x_line(top),
+        [0.0, 5.0],
+        0,
+    );
+    let made = face(BlendSurface::from(net(&blend, 64)));
+    let (b, t) = (bin(&made), txt(&made));
+    for back in [
+        from_bin::<Surface>(&b).unwrap(),
+        from_txt::<Surface>(&t).unwrap(),
+    ] {
+        assert!(back == made);
+        assert_eq!(bin(&back), b);
+        assert_eq!(txt(&back), t);
+        let back_blend = blend_of(&back).base().blend();
+        for u in [0.5, 2.5, 4.5] {
+            let st = back_blend.hold_line_station(u).unwrap();
+            assert!(st.char_radius < st.effective_r - 0.05);
+            for v in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let p = back.point(Point2::new(u, v));
+                let sphere_err = (p.distance(st.center) - st.effective_r).abs();
+                let env_err = ((p - st.center).dot(st.center_deriv)
+                    + st.effective_r * st.effective_r_deriv)
+                    .abs();
+                assert!(
+                    sphere_err <= 1.1e-4 && env_err <= 2e-4,
+                    "u={u} v={v}: sphere={sphere_err:e} env={env_err:e}"
+                );
+            }
+        }
     }
 }

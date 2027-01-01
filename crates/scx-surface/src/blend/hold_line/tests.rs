@@ -146,18 +146,18 @@ fn cases() -> [Case; 5] {
     ]
 }
 
-/// The controls of the section at `t` as one rational quadratic arc, from the first support's side:
-/// each `[w x, w y, w z, w]`.
+/// The controls of the section at `t` as one rational quadratic arc on the characteristic circle,
+/// from the first support's side: each `[w x, w y, w z, w]`.
 fn section(blend: &Blend, t: f64) -> [[f64; 4]; 3] {
     let s = blend.hold_line_station(t).unwrap();
-    let [k, p] = [s.kept_point, s.cliff_point].map(|p| p - s.center);
-    let r = s.effective_r;
+    let [k, p] = [s.kept_point, s.cliff_point].map(|p| p - s.char_center);
+    let r = s.char_radius;
     let half = k + p;
     let w = half.length() / (2.0 * r);
     // where the tangents at the two contacts meet
     let apex = half * (2.0 * r * r / half.dot(half));
     let mut out = [(k, 1.0), (apex, w), (p, 1.0)].map(|(d, w)| {
-        let q = s.center + d;
+        let q = s.char_center + d;
         [q.x * w, q.y * w, q.z * w, w]
     });
     if blend.hold_line().unwrap().kept_support == 1 {
@@ -707,5 +707,262 @@ fn a_net_of_another_shape_is_refused() {
             s.proof(),
             SpanProof::Unproven { sampled, why: Undecided::Sampled } if sampled <= TOL
         ));
+    }
+}
+
+/// Varying-radius characteristic circle `(X - C) . C' + r r' = 0` on both a strongly tapering
+/// planar strip (axis-aligned and double-turned) and a curved `Cylinder` kept support (`m' != 0`
+/// and `r' != 0`): verifies exact analytic `r'(t)` and `C'(t)` against finite differences,
+/// verifies both contacts and all `point_at(v)` points lie on both the sphere and envelope plane,
+/// and verifies `char_radius == r sqrt(1 - (r'/|C'|)^2) < r`.
+#[test]
+fn varying_radius_characteristic_circle_plane_and_cylinder() {
+    use scx_num::math::Affine;
+
+    // Helper: check every kinematic and envelope invariant on `blend` at interior `ts`.
+    let check_blend = |label: &str, blend: &Blend, ts: &[f64]| {
+        let eps = 1e-6;
+        for &t in ts {
+            let s = blend.hold_line_station(t).unwrap();
+            let s_lo = blend.hold_line_station(t - eps).unwrap();
+            let s_hi = blend.hold_line_station(t + eps).unwrap();
+
+            // 1. Exact analytic r'(t) and C'(t) vs central finite difference (< 1e-9).
+            let r_fd = (s_hi.effective_r - s_lo.effective_r) / (2.0 * eps);
+            let c_fd = (s_hi.center - s_lo.center) * (1.0 / (2.0 * eps));
+            assert!(
+                (s.effective_r_deriv - r_fd).abs() < 1e-9,
+                "{label} t={t}: r' analytic={} fd={r_fd}",
+                s.effective_r_deriv
+            );
+            assert!(
+                (s.center_deriv - c_fd).length() < 1e-9,
+                "{label} t={t}: C' analytic={:?} fd={c_fd:?}",
+                s.center_deriv
+            );
+
+            // 2. Varying radius shrinks characteristic circle: rho_char = r sqrt(1 - (r'/|C'|)^2) < r.
+            let vc = s.center_deriv.length();
+            let ratio = s.effective_r_deriv / vc;
+            assert!(
+                ratio.abs() > 0.05,
+                "{label} t={t}: expected strong taper, ratio={ratio}"
+            );
+            let expected_rho = s.effective_r * (1.0 - ratio * ratio).sqrt();
+            assert!(
+                (s.char_radius - expected_rho).abs() < 1e-12 && s.char_radius < s.effective_r,
+                "{label} t={t}: char_radius={} expected={expected_rho} r={}",
+                s.char_radius,
+                s.effective_r
+            );
+            assert!((s.char_normal.length() - 1.0).abs() < 1e-12);
+
+            // 3. Both contacts lie on `(X - C) . C' + r r' = 0` and on the characteristic circle.
+            for (name, pt) in [("kept", s.kept_point), ("cliff", s.cliff_point)] {
+                let env = (pt - s.center).dot(s.center_deriv) + s.effective_r * s.effective_r_deriv;
+                assert!(
+                    env.abs() < 1e-11,
+                    "{label} t={t} {name}: envelope residual {env:e}"
+                );
+                let d_char = pt.distance(s.char_center);
+                assert!(
+                    (d_char - s.char_radius).abs() < 1e-11,
+                    "{label} t={t} {name}: char radius residual {:e}",
+                    d_char - s.char_radius
+                );
+            }
+
+            // 4. Every point on `point_at(v)` for v in [0, 1] lies on BOTH the sphere and the
+            //    envelope plane to < 1e-11, with exact endpoints and None outside [0, 1].
+            assert!(s.point_at(0.0).unwrap().distance(s.kept_point) < 1e-12);
+            assert!(s.point_at(1.0).unwrap().distance(s.cliff_point) < 1e-12);
+            assert!(s.point_at(-1e-6).is_none());
+            assert!(s.point_at(1.0 + 1e-6).is_none());
+            assert!(s.point_at(f64::NAN).is_none());
+            for k in 0..=10 {
+                let v = f64::from(k) / 10.0;
+                let x = s.point_at(v).unwrap();
+                let sphere_err = (x.distance(s.center) - s.effective_r).abs();
+                let env_err = ((x - s.center).dot(s.center_deriv)
+                    + s.effective_r * s.effective_r_deriv)
+                    .abs();
+                assert!(
+                    sphere_err < 1e-11 && env_err < 1e-11,
+                    "{label} t={t} v={v}: sphere={sphere_err:e} env={env_err:e}"
+                );
+            }
+        }
+    };
+
+    // (a) Axis-aligned strongly tapering planar strip: k(t) = 2 + 0.4 t, t in [0, 5].
+    let mut taper = straight(0.4, 0.0, 2.0, 0.4);
+    taper.span = [0.0, 5.0];
+    check_blend("plane_axis_kept0", &taper.held(0), &[0.5, 2.5, 4.5]);
+    check_blend("plane_axis_kept1", &taper.held(1), &[0.5, 2.5, 4.5]);
+
+    // (b) Double-turned + translated copy of the same planar taper (frame-invariance check).
+    let r1 = Affine::rotation(Point3::new(3.0, -2.0, 5.0), Vec3::new(0.6, 0.8, 0.0), 0.53).unwrap();
+    let r2 = Affine::rotation(Point3::new(-1.0, 4.0, 2.0), Vec3::new(0.0, 0.6, 0.8), 0.71).unwrap();
+    let xf = r2 * r1;
+    let turned_floor = plane(
+        xf.apply(Point3::ORIGIN),
+        xf.apply_vec(Vec3::X),
+        xf.apply_vec(Vec3::Z),
+    );
+    let wall_top = xf.apply(Point3::new(0.0, 0.0, 2.0));
+    let wall_n = xf.apply_vec(Vec3::new(0.0, fmath::cos(0.4), fmath::sin(0.4)));
+    let turned_wall = plane(wall_top, xf.apply_vec(Vec3::X), wall_n);
+    let turned_case = Case {
+        sides: [
+            Support::new(turned_floor, Side::Front, line2([0.0, 2.0], [1.0, 0.4])),
+            Support::new(turned_wall, Side::Front, line2([0.0, 0.0], [1.0, 0.0])),
+        ],
+        edge: Curve::Line(Line::new(wall_top, xf.apply_vec(Vec3::X)).unwrap()),
+        span: [0.0, 5.0],
+    };
+    check_blend("plane_turned", &turned_case.held(0), &[0.5, 2.5, 4.5]);
+
+    // (c) Curved Cylinder kept support (`R = 5` about X through `(0, 0, 5)`, `Side::Back` so
+    //     inward normal m(theta) = (0, -sin theta, cos theta) varies continuously along the rail).
+    let cyl_frame = Frame::new(
+        Point3::new(0.0, 0.0, 5.0),
+        Vec3::X,
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    let cyl = Arc::new(Surface::Cylinder(
+        crate::Cylinder::new(cyl_frame, mm(5.0), Sense::Forward).unwrap(),
+    ));
+    let edge_pt = Point3::new(0.0, 0.0, 2.0);
+    let cyl_case = Case {
+        sides: [
+            // u = 5 * theta = 1.5 + 0.5 t (theta in [0.3, 0.9] rad), v = t along X
+            Support::new(cyl, Side::Back, line2([1.5, 0.0], [0.5, 1.0])),
+            Support::new(
+                plane(edge_pt, Vec3::X, Vec3::Y),
+                Side::Front,
+                line2([0.0, 0.0], [1.0, 0.0]),
+            ),
+        ],
+        edge: Curve::Line(Line::new(edge_pt, Vec3::X).unwrap()),
+        span: [0.0, 6.0],
+    };
+    check_blend("cylinder_kept0", &cyl_case.held(0), &[1.0, 3.0, 5.0]);
+}
+
+/// When `|r'(t)| >= |C'(t)|` (e.g. a curved support at its focal radius `r = R` with `r' != 0`
+/// so `K' + r m' = 0` and `C' = r' m`), no real characteristic circle exists and the station is
+/// refused with [`HoldLineError::EnvelopeFolds`].
+#[test]
+fn envelope_fold_is_refused_by_name() {
+    let cyl = Arc::new(Surface::Cylinder(
+        crate::Cylinder::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap(),
+    ));
+    // Rail K(t) = (5 cos t, 5 sin t, 0) on R=5 cylinder (u = 5 t, v = 0), inward normal m = (-cos t, -sin t, 0).
+    // At t = 0: K(0) = (5, 0, 0), P(0) = (0, 5, 0), r(0) = 5 = R so K'(0) + r m'(0) = 0 identically.
+    // Degree-1 NURBS edge with P'(0) = (1000, 1e-3, 0) passes NotSquare (5e-6 <= 1e-5) and EdgeInside,
+    // yielding r'(0) = 1e-3 and C'(0) = (-1e-3, 0, 0) so |r'| == |C'| -> EnvelopeFolds.
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1e-4, 1e-4]).unwrap();
+    let edge = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, vec![[0.0, 5.0, 0.0], [0.1, 5.0 + 1e-7, 0.0]], None).unwrap(),
+    ));
+    let top_knots = KnotVector::new(1, vec![0.0, 0.0, 1e-4, 1e-4]).unwrap();
+    let other_rail = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(top_knots, vec![[0.0, 5.0], [0.1, 5.0 + 1e-7]], None).unwrap(),
+    ));
+    let fold_case = Case {
+        sides: [
+            Support::new(cyl, Side::Back, line2([0.0, 0.0], [5.0, 0.0])),
+            Support::new(
+                plane(Point3::ORIGIN, Vec3::X, Vec3::Z),
+                Side::Front,
+                other_rail,
+            ),
+        ],
+        edge,
+        span: [0.0, 1e-4],
+    };
+    let err = fold_case.why();
+    assert_eq!(err, HoldLineError::EnvelopeFolds { t: 0.0 });
+    assert_eq!(err.name(), "hold_line_envelope_folds");
+    assert_eq!(err.kind(), ErrorKind::Refused);
+    assert!(err.to_string().contains("folds"));
+}
+
+/// On a strongly tapering hold line (`|r'/|C'|| ~ 0.35..0.60`), a NURBS net lofted through the
+/// true characteristic circles passes [`BlendNet::from_hold_line`] well within `TOL`, whereas a
+/// net lofted through the old constant-radius great circles is rejected with
+/// [`HoldLineError::NetOff`].
+#[test]
+fn characteristic_net_passes_and_great_circle_net_is_rejected_on_taper() {
+    let mut taper = straight(0.4, 0.0, 2.0, 0.4);
+    taper.span = [0.0, 5.0];
+    let b = taper.held(0);
+
+    // 1. Characteristic-circle NURBS net passes cleanly within TOL.
+    let char_net = net_of(&b, taper.span, fitted(&b, taper.span, 8, None)).unwrap();
+    assert!(char_net.sampled().unwrap() <= TOL);
+
+    // 2. Old great-circle NURBS net (centred at `s.center` with `s.effective_r`) is rejected.
+    let n = 8_usize;
+    let [a, end] = taper.span;
+    let at = |i: usize| {
+        if i == n {
+            end
+        } else {
+            a + (end - a) * (i as f64 / n as f64)
+        }
+    };
+    let (mut pts, mut wts) = (Vec::new(), Vec::new());
+    for i in 0..=n {
+        let s = b.hold_line_station(at(i)).unwrap();
+        let [k, p] = [s.kept_point, s.cliff_point].map(|q| q - s.center);
+        let half = k + p;
+        let apex = half * (2.0 * s.effective_r * s.effective_r / half.dot(half));
+        for (d, w) in [
+            (k, 1.0),
+            (apex, half.length() / (2.0 * s.effective_r)),
+            (p, 1.0),
+        ] {
+            let q = s.center + d;
+            pts.push([q.x, q.y, q.z]);
+            wts.push(w);
+        }
+    }
+    let mut u_knots = vec![a];
+    u_knots.extend((0..=n).map(at));
+    u_knots.push(end);
+    let great_net = NurbsSurface::new(
+        KnotVector::new(1, u_knots).unwrap(),
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        Net::new(n + 1, 3, pts).unwrap(),
+        Some(Net::new(n + 1, 3, wts).unwrap()),
+    )
+    .unwrap();
+    let err = net_of(&b, taper.span, great_net).unwrap_err();
+    assert!(
+        matches!(err, NetError::HoldLine(HoldLineError::NetOff { by, .. }) if by > 0.1),
+        "expected great-circle net to be rejected by > 0.1 mm on strong taper, got {err:?}"
+    );
+}
+
+/// Constant-radius hold lines (`r' == 0`) reduce identically to the great circle:
+/// `char_center == center` and `char_radius == effective_r`.
+#[test]
+fn constant_radius_characteristic_matches_great_circle() {
+    for case in [
+        straight(0.0, 0.0, 1.5, 0.0),
+        straight(0.4, 0.3, 1.5, 0.0),
+        curved(8.5, false),
+        curved(11.5, false),
+    ] {
+        let b = case.held(0);
+        let t = 0.5 * (case.span[0] + case.span[1]);
+        let s = b.hold_line_station(t).unwrap();
+        assert!(s.effective_r_deriv.abs() < 1e-14, "{s:?}");
+        assert!(s.char_center.distance(s.center) < 1e-14, "{s:?}");
+        assert!((s.char_radius - s.effective_r).abs() < 1e-14, "{s:?}");
+        let mid = s.point_at(0.5).unwrap();
+        assert!((mid.distance(s.center) - s.effective_r).abs() < 1e-14);
     }
 }

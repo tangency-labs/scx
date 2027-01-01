@@ -19,11 +19,17 @@
 //! into the edge farther on. Who builds a body with such a face has to prove that, or record it as
 //! owed; no operation builds one yet.
 //!
-//! The section is the shorter great arc of the ball from `K` to `P`. Where the radius is the same
-//! all along, that is where the ball touches the surface it sweeps. **Where the radius varies it is
-//! not**: the balls' envelope touches each along another circle, so beside it the sections lie a
-//! little inside or outside neighbouring balls, and a net made of them is no rolling ball's surface.
-//! Who needs that one can't take this type for it.
+//! The section is the shorter arc of the rolling-ball envelope's **characteristic circle** on the
+//! ball, where the plane `(X - C) . C' + r r' = 0` cuts the sphere `|X - C| = r`:
+//!
+//! ```text
+//! O_char = C - (r r' / |C'|) c_hat,    rho_char = r sqrt(1 - (r' / |C'|)^2)
+//! ```
+//!
+//! with `c_hat = C' / |C'|`. Where the radius is constant (`r' = 0`) this reduces to the shorter
+//! great arc about `C` of radius `r`. Where the radius varies, every point of the characteristic
+//! arc lies on both the sphere and the envelope plane; where `|r'| >= |C'|` no real characteristic
+//! circle exists and the station is refused ([`HoldLineError::EnvelopeFolds`]).
 //!
 //! Such a blend is no blend of two tangent supports ([`Blend::two_sided`]): what solves, fits,
 //! offsets or recognises those refuses it, or has no answer for it. Its net is made elsewhere and
@@ -42,7 +48,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
@@ -84,7 +90,8 @@ pub struct HoldLine {
     pub min_effective_r: Length,
 }
 
-/// The ball of a round held on an edge, at one parameter ([`Blend::hold_line_station`]).
+/// The ball and rolling-ball envelope characteristic circle of a round held on an edge, at one
+/// parameter ([`Blend::hold_line_station`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HoldLineEval {
     /// Where the ball touches the kept support, in its parameters.
@@ -97,6 +104,35 @@ pub struct HoldLineEval {
     pub center: Point3,
     /// The ball's radius, in millimetres.
     pub effective_r: f64,
+    /// Rate of change of the ball's radius along the spine parameter, `r'(t)`.
+    pub effective_r_deriv: f64,
+    /// Velocity of the ball's centre along the spine parameter, `C'(t)`.
+    pub center_deriv: Vec3,
+    /// Centre of the characteristic circle `(X - C) . C' + r r' = 0` on the ball.
+    pub char_center: Point3,
+    /// Radius of the characteristic circle, `r sqrt(1 - (r' / |C'|)^2)`, in millimetres.
+    pub char_radius: f64,
+    /// Unit normal of the characteristic circle's plane, oriented so the shorter arc from
+    /// `kept_point` to `cliff_point` turns positively about it.
+    pub char_normal: Vec3,
+}
+
+impl HoldLineEval {
+    /// Evaluates the characteristic arc at normalized fraction `v` in `[0, 1]`, with `0` at
+    /// `kept_point` and `1` at `cliff_point`.
+    ///
+    /// Returns `None` if `v` is outside `[0, 1]` or the contacts leave no shorter arc.
+    #[must_use]
+    pub fn point_at(&self, v: f64) -> Option<Point3> {
+        if !(0.0..=1.0).contains(&v) {
+            return None;
+        }
+        let arc = HeldArc::of(self)?;
+        let angle = v * arc.turn;
+        let dir = arc.axes[0] * fmath::cos(angle) + arc.axes[1] * fmath::sin(angle);
+        let p = arc.centre + dir * arc.radius;
+        p.is_finite().then_some(p)
+    }
 }
 
 /// Why a blend is not held on an edge, or a net is not such a blend's.
@@ -156,6 +192,12 @@ pub enum HoldLineError {
         /// The parameter.
         t: f64,
     },
+    /// The rolling-ball envelope folds (`|r'(t)| >= |C'(t)|`), leaving no real characteristic
+    /// circle.
+    EnvelopeFolds {
+        /// The parameter.
+        t: f64,
+    },
     /// The two contacts are one point or opposite on the ball, so no shorter arc joins them.
     NoArc {
         /// The parameter.
@@ -210,6 +252,7 @@ impl HoldLineError {
             Self::Behind { .. } => "hold_line_behind",
             Self::NotSquare { .. } => "hold_line_not_square",
             Self::EdgeInside { .. } => "hold_line_edge_inside",
+            Self::EnvelopeFolds { .. } => "hold_line_envelope_folds",
             Self::NoArc { .. } => "hold_line_no_arc",
             Self::LeastRadius { .. } => "hold_line_least_radius",
             Self::NetRun => "hold_line_net_run",
@@ -252,6 +295,9 @@ impl fmt::Display for HoldLineError {
                 "the ball's centre is {by} mm off the plane square to the edge at t = {t}"
             ),
             Self::EdgeInside { t } => write!(f, "the edge bends into the ball at t = {t}"),
+            Self::EnvelopeFolds { t } => {
+                write!(f, "the rolling-ball envelope folds at t = {t}")
+            }
             Self::NoArc { t } => write!(
                 f,
                 "the ball's two contacts leave no shorter arc between them at t = {t}"
@@ -272,37 +318,49 @@ impl fmt::Display for HoldLineError {
 
 impl core::error::Error for HoldLineError {}
 
-/// The section at one station: the shorter arc from the kept contact to the edge.
+/// The section at one station: the shorter characteristic arc from the kept contact to the edge.
 struct HeldArc {
     /// Its contacts, the kept one first.
     ends: [Point3; 2],
     centre: Point3,
     radius: f64,
-    /// Unit, from the centre to the first contact; square to it towards the second; and square to
-    /// both.
+    /// Unit, from the characteristic centre to the first contact; square to it towards the second;
+    /// and the characteristic plane normal.
     axes: [Vec3; 3],
-    /// The angle between the contacts.
+    /// The angle between the contacts along the characteristic circle.
     turn: f64,
 }
 
 impl HeldArc {
     /// `None` where the contacts give no arc ([`HoldLineError::NoArc`]).
     fn of(s: &HoldLineEval) -> Option<Self> {
-        let r = s.effective_r;
-        let x = (s.kept_point - s.center) * (1.0 / r);
-        let to = (s.cliff_point - s.center) * (1.0 / r);
-        let z = x.cross(to);
-        let sine = z.length();
-        if sine.is_nan() || sine <= LEAST_SINE {
+        let r = s.char_radius;
+        if !r.is_finite() || r <= 0.0 {
             return None;
         }
-        let z = z * (1.0 / sine);
+        let z = s.char_normal.normalized()?.as_vec();
+        let from_k = s.kept_point - s.char_center;
+        let from_p = s.cliff_point - s.char_center;
+        let x = (from_k - z * from_k.dot(z)).normalized()?.as_vec();
+        let y = z.cross(x);
+        let to_in_plane = from_p - z * from_p.dot(z);
+        let tx = to_in_plane.dot(x);
+        let ty = to_in_plane.dot(y);
+        let len = fmath::hypot(tx, ty);
+        if !len.is_finite() || len <= LEAST_SINE * r {
+            return None;
+        }
+        let sine = ty / len;
+        let cosine = tx / len;
+        if !sine.is_finite() || sine <= LEAST_SINE {
+            return None;
+        }
         Some(Self {
             ends: [s.kept_point, s.cliff_point],
-            centre: s.center,
+            centre: s.char_center,
             radius: r,
-            axes: [x, z.cross(x), z],
-            turn: fmath::atan2(sine, x.dot(to)),
+            axes: [x, y, z],
+            turn: fmath::atan2(sine, cosine),
         })
     }
 
@@ -329,6 +387,119 @@ impl HeldArc {
 /// Whether `by` is no more than `most`; a distance that is no number is not.
 fn is_within(by: f64, most: f64) -> bool {
     by <= most
+}
+
+/// Analytic first-order envelope kinematics and characteristic circle on one side of `t`.
+#[derive(Clone, Copy)]
+struct SideChar {
+    r_deriv: f64,
+    c_deriv: Vec3,
+    char_center: Point3,
+    char_radius: f64,
+    char_normal: Vec3,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn side_characteristic(
+    kept: &Support,
+    kept_uv: Point2,
+    kept_point: Point3,
+    cliff_point: Point3,
+    m: Vec3,
+    d: Vec3,
+    rise: f64,
+    effective_r: f64,
+    center: Point3,
+    edge_speed: Vec3,
+    side: Approach,
+    t: f64,
+) -> Result<SideChar, HoldLineError> {
+    let no_frame = HoldLineError::NoFrame { t };
+    let uv_d = kept.rail().jet::<1>(t, side).d[0];
+    if !uv_d.is_finite() {
+        return Err(no_frame);
+    }
+    let sign_t = if side == Approach::Above { 1.0 } else { -1.0 };
+    let surf_side = [
+        if sign_t * uv_d.x >= 0.0 {
+            Approach::Above
+        } else {
+            Approach::Below
+        },
+        if sign_t * uv_d.y >= 0.0 {
+            Approach::Above
+        } else {
+            Approach::Below
+        },
+    ];
+    let sj = kept.surface().jet::<2>(kept_uv, surf_side);
+    let su = sj.get(1, 0).ok_or(no_frame)?;
+    let sv = sj.get(0, 1).ok_or(no_frame)?;
+    let suu = sj.get(2, 0).ok_or(no_frame)?;
+    let suv = sj.get(1, 1).ok_or(no_frame)?;
+    let svv = sj.get(0, 2).ok_or(no_frame)?;
+    if !(su.is_finite() && sv.is_finite() && suu.is_finite() && suv.is_finite() && svv.is_finite())
+    {
+        return Err(no_frame);
+    }
+
+    let k_deriv = su * uv_d.x + sv * uv_d.y;
+    let raw_n = su.cross(sv);
+    let n_len = raw_n.length();
+    if !n_len.is_finite() || n_len <= 0.0 {
+        return Err(no_frame);
+    }
+    let n_hat = raw_n * (1.0 / n_len);
+    let su_deriv = suu * uv_d.x + suv * uv_d.y;
+    let sv_deriv = suv * uv_d.x + svv * uv_d.y;
+    let raw_n_deriv = su_deriv.cross(sv) + su.cross(sv_deriv);
+    let m_deriv = (raw_n_deriv - n_hat * raw_n_deriv.dot(n_hat)) * (kept.side().sign() / n_len);
+
+    let from = cliff_point - center;
+    let r_deriv = (from.dot(edge_speed - k_deriv) - effective_r * d.dot(m_deriv)) / rise;
+    let c_deriv = k_deriv + m * r_deriv + m_deriv * effective_r;
+    if !(r_deriv.is_finite() && c_deriv.is_finite()) {
+        return Err(no_frame);
+    }
+
+    let vc = c_deriv.length();
+    let (char_center, char_radius, char_normal) = if vc <= LEAST_SINE {
+        if r_deriv.abs() > WITHIN {
+            return Err(HoldLineError::EnvelopeFolds { t });
+        }
+        let z = (kept_point - center)
+            .cross(cliff_point - center)
+            .normalized()
+            .map_or(Vec3::new(0.0, 0.0, 0.0), UnitVec3::as_vec);
+        (center, effective_r, z)
+    } else {
+        let c_hat = c_deriv * (1.0 / vc);
+        let s = r_deriv / vc;
+        let one_minus_s2 = 1.0 - s * s;
+        if !one_minus_s2.is_finite() || one_minus_s2 <= LEAST_SINE * LEAST_SINE {
+            return Err(HoldLineError::EnvelopeFolds { t });
+        }
+        let char_center = center - c_hat * (effective_r * s);
+        let char_radius = effective_r * one_minus_s2.sqrt();
+        if !(char_center.is_finite() && char_radius.is_finite() && char_radius > 0.0) {
+            return Err(HoldLineError::EnvelopeFolds { t });
+        }
+        let raw_cross = (kept_point - char_center).cross(cliff_point - char_center);
+        let char_normal = if raw_cross.dot(c_hat) < 0.0 {
+            -c_hat
+        } else {
+            c_hat
+        };
+        (char_center, char_radius, char_normal)
+    };
+
+    Ok(SideChar {
+        r_deriv,
+        c_deriv,
+        char_center,
+        char_radius,
+        char_normal,
+    })
 }
 
 /// The ball of `kept` and the edge at `t` (module docs), `edge` its curve over `span`, the other
@@ -374,6 +545,7 @@ fn station(
         return Err(HoldLineError::Behind { t });
     }
     // on each side of `t` the edge has: a corner of it is square to no one plane
+    let mut chosen: Option<SideChar> = None;
     for side in [Approach::Below, Approach::Above] {
         if (side == Approach::Below && t == lo) || (side == Approach::Above && t == hi) {
             continue;
@@ -391,13 +563,47 @@ fn station(
         if !is_within(-from.dot(bend), square * (1.0 + 1e-9)) {
             return Err(HoldLineError::EdgeInside { t });
         }
+        let cur = side_characteristic(
+            kept,
+            kept_uv,
+            kept_point,
+            cliff_point,
+            m,
+            d,
+            rise,
+            effective_r,
+            center,
+            speed,
+            side,
+            t,
+        )?;
+        if let Some(prev) = chosen {
+            let center_diff = (prev.char_center - cur.char_center).length();
+            let radius_diff = (prev.char_radius - cur.char_radius).abs();
+            let normal_diff = (prev.char_normal - cur.char_normal).length();
+            if !is_within(center_diff, WITHIN)
+                || !is_within(radius_diff, WITHIN)
+                || (prev.char_normal.length() > 0.5
+                    && cur.char_normal.length() > 0.5
+                    && !is_within(normal_diff, LEAST_SINE))
+            {
+                return Err(no_frame);
+            }
+        }
+        chosen = Some(cur);
     }
+    let ch = chosen.ok_or(no_frame)?;
     Ok(HoldLineEval {
         kept_uv,
         kept_point,
         cliff_point,
         center,
         effective_r,
+        effective_r_deriv: ch.r_deriv,
+        center_deriv: ch.c_deriv,
+        char_center: ch.char_center,
+        char_radius: ch.char_radius,
+        char_normal: ch.char_normal,
     })
 }
 
