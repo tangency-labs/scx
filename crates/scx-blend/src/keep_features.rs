@@ -4136,7 +4136,7 @@ fn own_run(
 }
 
 /// The most that walls told to run along one line may lean from it, as a sine: half a thousandth of a millimetre
-/// over a fill of five ([`own_run`]).
+/// over a fill of five, and more in step with a higher one ([`own_run`]).
 const HAIR: f64 = 1e-4;
 
 /// Two arcs that make up one circle, as [`seen_along`] leaves a whole ellipse, as that circle with its seam where

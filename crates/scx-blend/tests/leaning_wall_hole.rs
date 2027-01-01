@@ -230,7 +230,7 @@ fn walls_off_one_line_by_a_hair_still_run_along_it() {
 }
 
 /// A small hole in the wall over a wide one in the floor, whose way up through the fill holds the small one's mouth:
-/// each keeps its own way, however the small one slopes.
+/// each keeps its own way, however the small one slopes. At -0.5 it is square to its wall.
 #[test]
 fn a_wall_hole_over_a_wide_floor_hole_keeps_its_own_way() {
     let pin = |top: f64| {
@@ -258,6 +258,47 @@ fn a_wall_hole_over_a_wide_floor_hole_keeps_its_own_way() {
             full_clean(&made, &what);
             let first = wide(&cut(&foot(&plain, 5.0, true).unwrap(), &small));
             close(vol(&made), vol(&first), 1e-9, &what);
+        }
+    }
+}
+
+/// The same with a wide hole that leans: its way up holds the small one's mouth, so it runs into the wall round that
+/// mouth before it is out of the fill, and is refused by name, whatever way the small one runs, or tapers.
+#[test]
+fn a_wide_hole_that_leans_into_a_small_one_s_mouth_is_refused_by_name() {
+    let plain = bar(4.0);
+    let (x, z) = (14.15, 11.7);
+    let along = Vec3::new(-2.0, 0.0, -1.0) * (1.0 / 5f64.sqrt());
+    let square = rod(
+        p3(x, 15.0, z) - along * 6.0,
+        p3(x, 15.0, z) + along * 0.9,
+        0.3,
+        0.0,
+    );
+    let level = rod(p3(x + 6.0, 15.0, z), p3(x - 0.9, 15.0, z), 0.3, 0.0);
+    let at = frame(p3(x, 15.0, z) - along * 4.0, along, Vec3::Y);
+    let taper = with_cx(|cx| scx_make::cone(&at, [0.25, 0.3].map(mm), mm(4.9), cx))
+        .unwrap()
+        .body;
+    for (small, how) in [(square, "square"), (level, "level"), (taper, "tapered")] {
+        for lean in [0.1, -0.1, -0.2] {
+            // about (13, 15) on the floor, 8 deep
+            let wide = rod(
+                p3(13.0 - 8.0 * lean, 15.0, 2.0),
+                p3(13.0 + 0.3 * lean, 15.0, 10.3),
+                1.5,
+                0.0,
+            );
+            let what = format!("{how}, the wide one leans {lean}");
+            let part = cut(&cut(&plain, &small), &wide);
+            full_clean(&part, &what);
+            let e = foot(&part, 5.0, true).err();
+            let e = e.unwrap_or_else(|| panic!("{what}: built"));
+            assert_eq!(e.kind(), ErrorKind::Refused, "{what}: {e}");
+            assert!(
+                e.to_string().contains("make the round before the cut"),
+                "{what}: {e}"
+            );
         }
     }
 }
