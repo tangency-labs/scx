@@ -154,7 +154,9 @@ pub use boolean::{
 pub use cells::{Faces, Membership, Rule};
 pub use error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported, NurbsSite};
 pub use given::{Fact, Incidences, Standing, boolean_given, boolean_given_with};
-pub use imprint_curves::{Cut, CutRefusal, CutRegion, CutUnsupported, Imprinted, imprint_curves};
+pub use imprint_curves::{
+    Cut, CutRefusal, CutRegion, CutUnsupported, CutVertex, Imprinted, imprint_curves,
+};
 pub use imprint_op::{Imprint, imprint};
 pub use interference::{
     Contact, Interference, InterferenceRefusal, InterferenceUnsupported, interference,
