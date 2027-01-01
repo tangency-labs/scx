@@ -8,16 +8,18 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Scope, check};
+use scx_local::Motion;
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, PastEnd, offset_faces_with};
+use scx_offset::{Join, OffsetError, PastEnd, direct, offset_faces_with};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 
@@ -335,6 +337,154 @@ fn a_wrong_body_as_before_is_not_handed_on_where_a_move_stops() {
             match made {
                 Ok(made) => assert!((vol(&made.body) - want).abs() < 1e-3, "{}", vol(&made.body)),
                 Err(e) => assert!(format!("{e:?}").contains("PastFold"), "{e:?}"),
+            }
+        }
+    }
+}
+
+/// A roof that falls by 1.5 on a short run.
+fn steps_down() -> Prof {
+    vec![[-20., 10.], [-0.3, 10.], [0., 8.5], [12., 8.5]]
+}
+
+/// The two moved faces share an edge, or come to, and one of its ends goes on past the next fold as well (#4587).
+/// What the planes round the old edge enclosed was counted wrong, without a word: 1847.6761 for the first bar.
+#[test]
+fn two_runs_moved_alike_go_past_a_fold_between_them() {
+    let rises = || vec![[-20., 8.], [-1., 8.], [1., 11.], [12., 11.]];
+    for (wall, roof, i, j, want) in [
+        (widens(), falls(), (0, 1.0), (1, 1.0), 1_852.633_150),
+        (widens(), rises(), (1, 2.0), (1, 2.0), 2_324.925_272),
+    ] {
+        let (hand, _) = by_hand(lines(&wall, i), lines(&roof, j));
+        assert!((hand - want).abs() < 1e-4, "{i:?} {j:?}: {hand}, {want}");
+        moves(&wall, &roof, i, j, false);
+    }
+}
+
+/// The same by two distances: 1874.8501 came out (#4587).
+#[test]
+fn two_runs_moved_unlike_go_past_a_fold_between_them() {
+    let (wall, roof, i, j) = (widens(), falls(), (0, 1.49), (1, 0.01));
+    let (hand, _) = by_hand(lines(&wall, i), lines(&roof, j));
+    assert!((hand - 1_898.512_719).abs() < 1e-4, "{hand}");
+    moves(&wall, &roof, i, j, false);
+}
+
+/// `body` less the outline, up through all of it.
+fn less(body: &Brep, outline: Vec<Segment>) -> Brep {
+    run(Proofs::Prove, |cx| {
+        let region = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+        let [a, b] = [-60.0, 60.0].map(Length::from_mm);
+        let tool = extrude(&region, &Frame::WORLD, Span::new(a, b), cx).unwrap();
+        boolean(body, &tool.body, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The same with a round hole in a far corner, and with a far upright edge rounded (#4587): neither is a body of
+/// planes any more, and nothing of either is near the move.
+#[test]
+fn a_round_face_elsewhere_changes_nothing() {
+    let rises = || vec![[-20., 8.], [-1., 8.], [1., 11.], [12., 11.]];
+    // How high the bar stands at its far corner.
+    for (roof, i, j, high) in [
+        (falls(), (0, 1.0), (1, 1.0), 10.0),
+        (falls(), (0, 1.49), (1, 0.01), 10.0),
+        (rises(), (1, 2.0), (1, 2.0), 8.0),
+    ] {
+        let wall = widens();
+        let (want, _) = by_hand(lines(&wall, i), lines(&roof, j));
+        let bar = bar(&wall, &roof);
+        let stands = Frame::new(Point3::new(-15., -10., -10.), Vec3::Z, Vec3::X).unwrap();
+        let size = [35., 50., 40.].map(Length::from_mm);
+        let pocket = run(Proofs::Prove, |cx| {
+            let block = scx_make::block(&stands, size, cx).unwrap().body;
+            boolean(&block, &bar, BooleanOp::Subtract, cx).unwrap().body
+        });
+        // The far corner, and the way from it into the body.
+        for (body, into, want, at, way, high) in [
+            (&bar, 1.0, want, [-15.0, 0.0], 1.0, high),
+            (&pocket, -1.0, 70_000.0 - want, [20.0, 40.0], -1.0, 40.0),
+        ] {
+            let p = |x: f64, y: f64| Point2::new(at[0] + way * x, at[1] + way * y);
+            let hole = vec![Segment::circle(p(3.0, 3.0), 1.0, Sense::Forward)];
+            let corner = vec![
+                Segment::line(p(-1.0, -1.0), p(1.0, -1.0)),
+                Segment::line(p(1.0, -1.0), p(1.0, 0.0)),
+                Segment::arc(p(1.0, 1.0), p(1.0, 0.0), p(0.0, 1.0), Sense::Reversed),
+                Segment::line(p(0.0, 1.0), p(-1.0, 1.0)),
+                Segment::line(p(-1.0, 1.0), p(-1.0, -1.0)),
+            ];
+            let quarter = core::f64::consts::FRAC_PI_4;
+            for (what, tool, gone) in [
+                ("hole", hole, 4.0 * quarter * high),
+                ("round", corner, (1.0 - quarter) * high),
+            ] {
+                let body = less(body, tool);
+                let (f, g) = (
+                    face(&body, &wall, i.0, Vec3::Y, into),
+                    face(&body, &roof, j.0, Vec3::Z, into),
+                );
+                let asks = [(f, i.1), (g, j.1)].map(|(f, d)| (f, Length::from_mm(into * d)));
+                for p in [Proofs::Prove, Proofs::Sample] {
+                    let said = format!("{what} {into} {p:?} {i:?} {j:?}");
+                    let got = run(p, |cx| {
+                        let made =
+                            offset_faces_with(&body, &asks, Join::Extend, PastEnd::AsBefore, cx);
+                        let made = made.unwrap_or_else(|e| panic!("{said}: {e:?}")).body;
+                        assert!(check(&made, cx, Scope::Full).unwrap().is_clean(), "{said}");
+                        vol(&made)
+                    });
+                    let want = want - gone;
+                    assert!((got - want).abs() < 1e-3, "{said}: {got} for {want}");
+                }
+            }
+        }
+    }
+}
+
+/// A fold of the roof ends where the wall folds: four faces meet there, with two convex edges and two hollow ones.
+/// Moved, the corner parts along an edge of two opposite faces, and nothing at it tells which two (#3737 asks the
+/// same of a wall and a roof): the move is refused by name, as that of either face alone is. A bevel that nobody asked
+/// for stood there, without a word: 2015.7854, 2209.5028 and 1574.7778 came out (#4587).
+#[test]
+fn two_folds_that_end_at_one_corner_are_refused_by_name() {
+    let (wall, roof) = (widens(), steps_down());
+    let bar = bar(&wall, &roof);
+    let stands = Frame::new(Point3::new(-15., -10., -10.), Vec3::Z, Vec3::X).unwrap();
+    let size = [35., 50., 40.].map(Length::from_mm);
+    let pocket = run(Proofs::Prove, |cx| {
+        let block = scx_make::block(&stands, size, cx).unwrap().body;
+        boolean(&block, &bar, BooleanOp::Subtract, cx).unwrap().body
+    });
+    for (body, into) in [(&bar, 1.0), (&pocket, -1.0)] {
+        let two = [
+            face(body, &wall, 0, Vec3::Y, into),
+            face(body, &roof, 2, Vec3::Z, into),
+        ];
+        for by in [0.3, 1.0, -2.0] {
+            let by = Length::from_mm(into * by);
+            let asks = two.map(|f| (f, by));
+            for p in [Proofs::Prove, Proofs::Sample] {
+                for end in [PastEnd::AsBefore, PastEnd::Stop, PastEnd::CutThrough] {
+                    let offset = run(p, |cx| {
+                        offset_faces_with(body, &asks, Join::Extend, end, cx).map(|m| m.body)
+                    });
+                    let moved = run(p, |cx| {
+                        let by = Motion::Offset(by);
+                        direct::move_faces_with(body, &two, by, end, cx).map(|m| m.body)
+                    });
+                    for made in [offset, moved] {
+                        let named = |e: &OffsetError| {
+                            matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+                        };
+                        let declined = made.as_ref().is_err_and(named);
+                        let made = made.map(|b| vol(&b));
+                        assert!(declined, "{into} {by:?} {p:?} {end:?}: {made:?}");
+                    }
+                }
             }
         }
     }
