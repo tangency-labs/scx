@@ -15,6 +15,8 @@
 //! entity within coincidence is a defect: `Near` is a few rounding errors wide. A stretch
 //! where the edge lies on the surface is a [`Span`], left to BO2 and BO3.
 
+mod folds;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
@@ -639,14 +641,14 @@ fn placed(
     })
 }
 
-/// Stage 2's decision that the seam `edge` of `side` is not on `face` of the other side,
-/// though within `reach` of it all along ([`seam_between`], PF6281). Stage 4 reads this one
-/// decision and does not make its own.
+/// Stage 2's decision that `edge` of `side` does not run along `face` of the other side,
+/// though within `reach` of it ([`seam_between`], PF6281), or crossing it at one fold
+/// ([`folds`], #2667). Stage 4 reads this decision too.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Apart {
-    /// The seam's side.
+    /// The edge's side.
     pub(crate) side: Side,
-    /// The seam.
+    /// The edge.
     pub(crate) edge: EdgeId,
     /// The wall, of the other side.
     pub(crate) face: FaceId,
@@ -661,7 +663,7 @@ pub(crate) struct Found {
     pub(crate) contacts: Vec<Contact>,
     /// The spans.
     pub(crate) spans: Vec<Span>,
-    /// The seams on neither of the two walls they stand between, by wall.
+    /// Edges that do not run along a wall, by wall.
     pub(crate) apart: Vec<Apart>,
     /// The faces the pairs name, with their parts.
     pub(crate) touched: Touched,
@@ -1627,6 +1629,7 @@ pub(crate) fn interferences(
                 }
             }
         }
+        folds::separate(ops, found, budget, stop)?;
         // perf: where a run beside an edge is dropped, the two readings of the spans below are
         // made again without it; elsewhere they are made once.
         let hits = found.contacts.len();

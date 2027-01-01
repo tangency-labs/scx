@@ -22,8 +22,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder, sphere};
+use scx_testkit::bodies::made::{Region, Segment, Span, block, cylinder, extrude, sphere};
 
 const ZONE: f64 = 1e-5;
 
@@ -135,6 +136,99 @@ fn fault(made: &Result<Brep, String>, want: f64, slack: f64) -> Option<String> {
         want - v
     };
     (off > 1e-12 * want + slack).then(|| format!("{v} against {want}, off {off:e}"))
+}
+
+/// #2667: the second fold crosses the upright prism's edge at (0, 8). The first
+/// crosses the wall beside it, one resolution inside. Neither end of the strip may
+/// disappear. The issue leaves the extrusion spans open. Here both caps of the
+/// folded prism stand clear of the upright one.
+#[test]
+fn a_strip_between_two_folds_survives_the_intersection() {
+    let doc = scx_brep::Document::default();
+    let prism = |points: &[[f64; 2]], frame: Frame, lo, hi| {
+        let points = points.iter().map(|&[x, y]| Point2::new(x, y));
+        let edges = points
+            .clone()
+            .zip(points.cycle().skip(1))
+            .map(|(a, b)| Segment::line(a, b))
+            .collect();
+        let region = Region::new(edges, vec![], doc.resolution()).unwrap();
+        extrude(
+            &region,
+            &frame,
+            Span::new(Length::from_mm(lo), Length::from_mm(hi)),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    for turn in Turn::all() {
+        let frame = turn.at([0.0; 3]);
+        let side = Frame::new(frame.origin(), -*frame.y(), *frame.x()).unwrap();
+        let a = prism(
+            &[[-12., 0.], [10., 0.], [10., 5.], [0., 8.], [-12., 8.]],
+            frame,
+            0.,
+            20.,
+        );
+        for (left, right, w) in [
+            (-14., 12., ZONE),
+            (-12., 10., ZONE),
+            (-14., 12., 10. * ZONE),
+        ] {
+            let top = 10. + 0.2 * w;
+            let b = prism(
+                &[
+                    [left, -2.],
+                    [right, -2.],
+                    [right, top + 0.4 * right],
+                    [0., top],
+                    [-w, 10.],
+                    [left, 10.],
+                ],
+                side,
+                -10.,
+                2.,
+            );
+            // A is 8 wide up to x = 0, then 8 - 0.3x. Its area is 96 + 65.
+            // Above height 10 the ramp on [-w, 0] adds 8 * w * (0.2w) / 2.
+            // On [0, 10] the lift is 0.2w over area 65 plus the integral of
+            // 0.4x (8 - 0.3x), which is 120.
+            let want = 1730. + 13. * w + 0.8 * w * w;
+            for (p, q) in [(&a, &b), (&b, &a)] {
+                let made =
+                    boolean(p, q, BooleanOp::Intersect, &mut PlainCx::new().cx(&doc)).unwrap();
+                let body = &made.body;
+                let check =
+                    scx_check::check(body, &mut PlainCx::new().cx(&doc), scx_check::Scope::Full)
+                        .unwrap();
+                assert!(check.is_proved(), "{check:?}");
+                assert_eq!(check.class, scx_check::Class::Solid);
+                assert_eq!(body.faces().len(), 9);
+                assert!(body.removed().is_empty() && made.report.raised.is_empty());
+                let corners = [(-w, 0., 10.), (-w, 8., 10.), (0., 0., top), (0., 8., top)]
+                    .map(|(x, y, z)| frame.to_world(Point3::new(x, y, z)));
+                let strips = body.faces().filter(|face| {
+                    face.uses().count() == 4
+                        && corners.iter().all(|&corner| {
+                            face.uses()
+                                .any(|u| u.start().point().distance(corner) < 1e-10)
+                        })
+                });
+                assert_eq!(strips.count(), 1);
+                let v = scx_mass::volume(
+                    body,
+                    RelAccuracy::new(1e-12).unwrap(),
+                    &mut scx_brep::op::Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value;
+                assert!((v - want).abs() < 1e-11, "{v} against {want}");
+            }
+        }
+    }
 }
 
 /// The area two circles of radius `r`, `c` apart, share.
