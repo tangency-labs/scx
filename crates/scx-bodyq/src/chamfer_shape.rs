@@ -4,7 +4,7 @@
 //!
 //! **The shape.** One strip between two faces that would meet in a sharp edge if carried on. In sections
 //! square to that virtual edge the strip's setback on each of the two is positive and the same all
-//! along the run, its section is straight, and it is narrow against both. The two setbacks need not
+//! along the run, its section is straight, and both setbacks are small beside their faces. The two setbacks need not
 //! be equal (1 x 2), and each stays with its own face.
 //!
 //! **How it is read.**
@@ -17,11 +17,17 @@
 //!    run from nothing to the strip's length, so an end is no side of it. A hole or a slot only
 //!    takes away places.
 //! 3. The pair must be the only one.
-//! 4. Width of a face: from the strip's edge along the section to where the face first ends, the
-//!    median over the run. A hole or slot that meets less than half of the run does not count. One
-//!    that runs all along does: what is left beside the strip is a narrow land.
+//! 4. Each setback is compared with the full width of its face, counted along the section between its
+//!    virtual edges: the setback, the face to where it first ends, and there the setback of a strip or a round
+//!    that takes off its far edge ([`Work::cut_back`]). So a cut on the far edge changes nothing. Up to
+//!    [`NARROW`] of it the strip is a chamfer, up to [`WIDE`] it is unclear, above it is none. That is asked on
+//!    every section, and the greater part of the run decides: a hole or a slot across less than half of it does
+//!    not count, one that runs all along does. Where the parts are so near to half each that the places
+//!    read could turn the answer, [`DENSE`] places are read, and if that settles nothing it is unclear.
 //! 5. Where one of the two faces is itself cut off a corner together with the strip, the two are side by
-//!    side ([`Unclear::SideBySide`]), whichever of them is asked.
+//!    side ([`Unclear::SideBySide`]), whichever of them is asked. So they are where that face is a chamfer by
+//!    1 to 4 too, with the strip as one of its faces, and the strip is not the narrower of the two: every
+//!    face of a regular hexagonal bar is such a strip between its neighbours.
 //!
 //! Analytic faces and their spline copies are read alike: a net that is proved to be an analytic surface
 //! is read as that one ([`FaceSurface::recognized`](crate::FaceSurface::recognized)), any other is carried
@@ -52,8 +58,13 @@ use crate::face_surface::face_surface;
 use crate::geom::ABOVE;
 use crate::one_surface::{face_covers, faces_on_one_surface};
 
-/// A strip is narrow against a face beside it where it is at most this part of that face's width.
-pub const NARROW: f64 = 0.5;
+/// A strip is a chamfer where each setback is at most this part of its face's full width (ruling D216), within
+/// [`SAME`] of it.
+pub const NARROW: f64 = 1.0 / 3.0;
+/// Above this part, within [`SAME`] of it, it is none.
+pub const WIDE: f64 = 0.5;
+/// Places read along a run where fewer could turn the answer.
+const DENSE: usize = 2048;
 /// A strip's section may bow by this part of its width and still be straight.
 const BOW: f64 = 1e-3;
 /// Two setbacks along the run are the same within this part of them ([`SAME_SIZE`](crate::SAME_SIZE), as
@@ -78,7 +89,7 @@ pub struct ChamferSide {
     pub faces: Vec<FaceId>,
     /// How far the strip's edge on it stands from the virtual sharp edge.
     pub setback: Length,
-    /// How wide it is beside the strip (module docs, 4).
+    /// Its full width, between its virtual edges (module docs, 4): the median over the run.
     pub width: Length,
 }
 
@@ -102,7 +113,8 @@ pub enum Unclear {
     Pairs(Vec<[FaceId; 2]>),
     /// It and this face beside it cut off one corner together.
     SideBySide(FaceId),
-    /// Narrower than both faces but not narrow against this one ([`NARROW`]).
+    /// Its setback on this face is between [`NARROW`] and [`WIDE`] of the face's full width, or too near to
+    /// either to tell.
     Wide(FaceId),
 }
 
@@ -119,6 +131,9 @@ pub enum StripShape {
 
 /// A curve edge, and points along it dense enough to bracket where a plane cuts it.
 struct Rim<'b> {
+    edge: EdgeId,
+    /// The face behind it, or beside the strip.
+    face: FaceId,
     curve: &'b Curve,
     points: Vec<(f64, Point3)>,
 }
@@ -153,6 +168,23 @@ struct Fit {
     width: f64,
     /// For each side and each of its places with a weight: the place, and the section's normal.
     sections: [Vec<Section>; 2],
+    /// The two surfaces carried on.
+    on: [Surface; 2],
+}
+
+/// A setback beside its face's full width.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Room {
+    Narrow,
+    Unclear,
+    Wide,
+}
+
+/// A face's full width, and the room a setback has on it.
+#[derive(Clone, Copy)]
+struct Span {
+    width: f64,
+    room: Room,
 }
 
 struct Work<'a> {
@@ -197,13 +229,13 @@ pub fn chamfer_shape(
         let (Some(a), Some(b)) = (sides.get(i), sides.get(j)) else {
             continue;
         };
-        let widths = [w.width(a, &fit.sections[0])?, w.width(b, &fit.sections[1])?];
-        read.push((a, b, fit, widths));
+        let spans = w.spans(a, b, &fit, &strip)?;
+        read.push((a, b, fit, spans));
     }
     if read.len() > 1 {
         let close = read
             .iter()
-            .any(|(.., fit, widths)| widths.iter().all(|&x| fit.width < x));
+            .any(|(.., spans)| spans.iter().all(|x| x.room < Room::Wide));
         let pairs = read.iter().map(|(a, b, ..)| [a.name, b.name]).collect();
         return Ok(if close {
             StripShape::Unclear(Unclear::Pairs(pairs))
@@ -211,33 +243,29 @@ pub fn chamfer_shape(
             StripShape::Other
         });
     }
-    let Some((a, b, fit, widths)) = read.pop() else {
+    let Some((a, b, fit, spans)) = read.pop() else {
         return Ok(StripShape::Other);
     };
-    for (near, far, near_width, far_width, section) in [
-        (a, b, widths[0], widths[1], &fit.sections[1]),
-        (b, a, widths[1], widths[0], &fit.sections[0]),
-    ] {
-        if near_width < far_width && w.side_by_side(&strip, near, far, section)? {
+    let shares = [0, 1].map(|k| part(&fit, &spans, k));
+    let room = spans[0].room.max(spans[1].room);
+    for (near, far) in [(a, b), (b, a)] {
+        if w.side_by_side(&strip, (room, shares), near, far)? {
             return Ok(StripShape::Unclear(Unclear::SideBySide(near.name)));
         }
     }
-    let (narrowest, least) = if widths[0] <= widths[1] {
-        (a, widths[0])
-    } else {
-        (b, widths[1])
-    };
-    if fit.width >= least {
-        return Ok(StripShape::Other);
-    }
-    if fit.width > NARROW * least {
-        return Ok(StripShape::Unclear(Unclear::Wide(narrowest.name)));
+    match room {
+        Room::Narrow => {}
+        Room::Unclear => {
+            let on = if shares[0] >= shares[1] { a } else { b };
+            return Ok(StripShape::Unclear(Unclear::Wide(on.name)));
+        }
+        Room::Wide => return Ok(StripShape::Other),
     }
     let sampled = !(flat(a) && flat(b));
     let side = |s: &Side<'_>, k: usize| ChamferSide {
         faces: s.faces.clone(),
         setback: Length::from_mm(fit.setbacks.get(k).copied().unwrap_or(0.0)),
-        width: Length::from_mm(widths.get(k).copied().unwrap_or(0.0)),
+        width: Length::from_mm(spans.get(k).map_or(0.0, |x| x.width)),
     };
     let mut sides = [side(a, 0), side(b, 1)];
     if b.name < a.name {
@@ -249,6 +277,60 @@ pub fn chamfer_shape(
         width: Length::from_mm(fit.width),
         sampled,
     }))
+}
+
+/// The part of its face's full width that setback `k` takes.
+fn part(fit: &Fit, spans: &[Span; 2], k: usize) -> f64 {
+    match (fit.setbacks.get(k), spans.get(k)) {
+        (Some(d), Some(span)) => d / span.width,
+        _ => f64::INFINITY,
+    }
+}
+
+/// Whether the strip with the shares `a` is narrower than the one with `b`: by its greater share, and
+/// where those are the same by the other.
+fn narrower(a: [f64; 2], b: [f64; 2]) -> bool {
+    let order = |[x, y]: [f64; 2]| [x.max(y), x.min(y)];
+    for (x, y) in order(a).into_iter().zip(order(b)) {
+        if (x - y).abs() > SAME * x.max(y) {
+            return x < y;
+        }
+    }
+    false
+}
+
+/// Whether `setback` is within the part `limit` of the full width on the greater part of the run; `None` where
+/// the places read, as far apart as they are, could say either.
+fn within_part(widths: &[(f64, f64)], setback: f64, limit: f64) -> Option<bool> {
+    let fits = |w: f64| setback <= limit * (1.0 + SAME) * w;
+    let all: f64 = widths.iter().map(|x| x.1).sum();
+    let good: f64 = widths.iter().filter(|x| fits(x.0)).map(|x| x.1).sum();
+    let most = widths.iter().map(|x| x.1).fold(0.0, f64::max);
+    let next = widths.iter().skip(1).chain(widths.first());
+    let turns = widths
+        .iter()
+        .zip(next)
+        .filter(|(x, y)| fits(x.0) != fits(y.0))
+        .count();
+    // each turn lies somewhere between two places
+    let doubt = if turns == 0 {
+        0.0
+    } else {
+        (turns + 1) as f64 * most
+    };
+    ((good - 0.5 * all).abs() > doubt || turns == 0).then_some(good >= 0.5 * all)
+}
+
+fn room(widths: &[(f64, f64)], setback: f64) -> Option<Room> {
+    match (
+        within_part(widths, setback, NARROW),
+        within_part(widths, setback, WIDE),
+    ) {
+        (Some(true), _) => Some(Room::Narrow),
+        (Some(false), Some(true)) => Some(Room::Unclear),
+        (_, Some(false)) => Some(Room::Wide),
+        _ => None,
+    }
 }
 
 /// A plane met by the strip along lines alone.
@@ -303,7 +385,7 @@ impl<'a> Work<'a> {
             if but.contains(&other) {
                 continue;
             }
-            let Some((rail, places)) = self.rail(edge, other)? else {
+            let Some((rail, places)) = self.rail(edge, other, 0)? else {
                 continue;
             };
             let mut at = known.get(&other).copied();
@@ -384,7 +466,7 @@ impl<'a> Work<'a> {
     }
 
     /// The edge as a [`Rim`]; `None` for one collapsed to a point.
-    fn rim(&mut self, edge: EdgeId) -> Result<Option<Rim<'a>>, BodyqError> {
+    fn rim(&mut self, edge: EdgeId, face: FaceId) -> Result<Option<Rim<'a>>, BodyqError> {
         let Some(EdgeShape::Curve { curve, interval }) =
             self.body.edge(edge).map(scx_brep::Edge::shape)
         else {
@@ -398,16 +480,22 @@ impl<'a> Work<'a> {
                 (t, curve.point(t))
             })
             .collect();
-        Ok(Some(Rim { curve, points }))
+        Ok(Some(Rim {
+            edge,
+            face,
+            curve,
+            points,
+        }))
     }
 
-    /// An edge between the strip and `face`, with the places read on it.
+    /// An edge between the strip and `face`, with the places read on it: `least` or more.
     fn rail(
         &mut self,
         edge: EdgeId,
         face: FaceId,
+        least: usize,
     ) -> Result<Option<(Rim<'a>, Vec<Place>)>, BodyqError> {
-        let Some(rim) = self.rim(edge)? else {
+        let Some(rim) = self.rim(edge, face)? else {
             return Ok(None);
         };
         let (Some(e), Some(f)) = (self.body.edge(edge), self.body.face(face)) else {
@@ -420,8 +508,8 @@ impl<'a> Work<'a> {
             return Ok(None);
         };
         let inner = match curve {
-            Curve::Line(_) => PLACES,
-            _ => (4 * PLACES).max(steps(curve, interval) / 2),
+            Curve::Line(_) => PLACES.max(least),
+            _ => (4 * PLACES).max(least).max(steps(curve, interval) / 2),
         };
         let length: f64 = rim
             .points
@@ -548,6 +636,7 @@ impl<'a> Work<'a> {
             setbacks: [sa, sb],
             width,
             sections: [first, second],
+            on: [on_a, on_b],
         }))
     }
 
@@ -634,29 +723,98 @@ impl<'a> Work<'a> {
         Ok(true)
     }
 
-    /// The width of `side` beside the strip (module docs, 4).
-    fn width(&mut self, side: &Side<'_>, sections: &[Section]) -> Result<f64, BodyqError> {
+    /// The full widths of a pair's faces beside `strip`, and the room its setbacks have there.
+    fn spans(
+        &mut self,
+        a: &Side<'_>,
+        b: &Side<'_>,
+        fit: &Fit,
+        strip: &[FaceId],
+    ) -> Result<[Span; 2], BodyqError> {
+        let [da, db] = fit.setbacks;
+        let [on_a, on_b] = &fit.on;
+        Ok([
+            self.span(a, (da, &fit.sections[0]), [on_a, on_b], strip)?,
+            self.span(b, (db, &fit.sections[1]), [on_b, on_a], strip)?,
+        ])
+    }
+
+    /// The full width of `side` beside `strip` (module docs, 4). `on` is its surface carried on, and the
+    /// other face's.
+    fn span(
+        &mut self,
+        side: &Side<'_>,
+        (setback, sections): (f64, &[Section]),
+        on: [&Surface; 2],
+        strip: &[FaceId],
+    ) -> Result<Span, BodyqError> {
         let mut rims = Vec::new();
-        for (edge, ..) in self.outline(&side.faces)? {
-            rims.extend(self.rim(edge)?);
+        for (edge, _, behind) in self.outline(&side.faces)? {
+            rims.extend(self.rim(edge, behind)?);
         }
+        // a strip that ends the face on its far side too, as across a rod, is this one
+        let mut cuts: BTreeMap<FaceId, f64> = strip.iter().map(|&f| (f, setback)).collect();
+        let mut widths = self.widths(side, &rims, sections, setback, &mut cuts)?;
+        let mut found = room(&widths, setback);
+        if found.is_none() {
+            let least = DENSE.div_ceil(side.rails.len().max(1));
+            let mut places = Vec::new();
+            for rail in &side.rails {
+                let more = self.rail(rail.edge, rail.face, least)?;
+                places.extend(more.into_iter().flat_map(|(_, p)| p));
+            }
+            if let Some((_, sections)) = self.setback(&places, on[0], on[1])? {
+                widths = self.widths(side, &rims, &sections, setback, &mut cuts)?;
+                found = room(&widths, setback);
+            }
+        }
+        Ok(Span {
+            width: median(widths).unwrap_or(0.0),
+            room: found.unwrap_or(Room::Unclear),
+        })
+    }
+
+    /// The full width of `side` on each of `sections`, with its weight. `cuts` holds the setbacks of what lies
+    /// behind its edges `rims`, as far as they are read.
+    fn widths(
+        &mut self,
+        side: &Side<'_>,
+        rims: &[Rim<'_>],
+        sections: &[Section],
+        setback: f64,
+        cuts: &mut BTreeMap<FaceId, f64>,
+    ) -> Result<Vec<(f64, f64)>, BodyqError> {
         let mut widths = Vec::new();
         for &(place, along) in sections {
-            self.pay(count(&rims))?;
-            let mut found: Vec<Point3> = rims
+            self.pay(count(rims))?;
+            let mut found: Vec<(f64, Point3, FaceId)> = rims
                 .iter()
-                .flat_map(|r| r.cuts(place.at, along))
-                .filter(|&q| (q - place.at).dot(place.into) > self.approx)
+                .flat_map(|r| r.cuts(place.at, along).into_iter().map(|q| (q, r.face)))
+                .filter(|&(q, _)| (q - place.at).dot(place.into) > self.approx)
+                .map(|(q, f)| (place.at.distance(q), q, f))
                 .collect();
-            found.sort_by(|p, q| place.at.distance(*p).total_cmp(&place.at.distance(*q)));
+            found.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.2.cmp(&q.2)));
             let mut wide = None;
-            for q in found {
+            for (d, q, behind) in found {
                 let mid = place.at + (q - place.at) * 0.5;
-                let d = place.at.distance(q);
                 if let Some((on, _)) = self.foot(&side.surface, None, mid)?
                     && on.distance(mid) <= ALONG * d
                 {
-                    wide = Some(d);
+                    let back = if let Some(&back) = cuts.get(&behind) {
+                        back
+                    } else {
+                        let back = self.cut_back(side, behind)?;
+                        cuts.insert(behind, back);
+                        back
+                    };
+                    let whole = setback + d;
+                    // a slope that takes more than that off is a face of its own
+                    let back = if back <= WIDE * (whole + back) {
+                        back
+                    } else {
+                        0.0
+                    };
+                    wide = Some(whole + back);
                     break;
                 }
             }
@@ -666,33 +824,75 @@ impl<'a> Work<'a> {
                 d
             } else {
                 self.pay(all().count())?;
-                all().map(|(_, q)| q.distance(place.at)).fold(0.0, f64::max)
+                setback + all().map(|(_, q)| q.distance(place.at)).fold(0.0, f64::max)
             };
             widths.push((wide, place.weight));
         }
-        Ok(median(widths).unwrap_or(0.0))
+        Ok(widths)
     }
 
-    /// Whether `near`, beside the strip, and the strip are two strips on one corner, that of `far` and a
-    /// face behind `near` (module docs, 5). `sections` are those of the strip at `far`.
+    /// How far `behind`, a strip or a round on an edge of `side`, has cut it back from its virtual edge with
+    /// the face beyond: 0 where there is no such edge, or more than one.
+    fn cut_back(&mut self, side: &Side<'_>, behind: FaceId) -> Result<f64, BodyqError> {
+        let faces = self.joined(behind)?;
+        let beside = self.beside(&faces, &BTreeSet::new())?;
+        self.pay(beside.len())?;
+        let Some(own) = beside.iter().position(|s| side.faces.contains(&s.name)) else {
+            return Ok(0.0);
+        };
+        let mut found: Option<f64> = None;
+        for (i, beyond) in beside.iter().enumerate() {
+            let Some(own) = beside.get(own).filter(|_| i != own) else {
+                continue;
+            };
+            let Some(fit) = self.corner(own, beyond)? else {
+                continue;
+            };
+            let d = fit.setbacks[0];
+            if found.is_some_and(|x| (x - d).abs() > SAME * x.max(d)) {
+                return Ok(0.0);
+            }
+            found = Some(found.map_or(d, |x| x.min(d)));
+        }
+        Ok(found.unwrap_or(0.0))
+    }
+
+    /// Whether the strip and `near`, a face beside it, are two strips side by side (module docs, 5): cut off the
+    /// corner of `far` and a face behind `near`, or `near` as much a chamfer as the strip, whose room and
+    /// shares are `own`.
     fn side_by_side(
         &mut self,
         strip: &[FaceId],
+        own: (Room, [f64; 2]),
         near: &Side<'_>,
-        far: &Side<'a>,
-        sections: &[Section],
+        far: &Side<'_>,
     ) -> Result<bool, BodyqError> {
-        let but: BTreeSet<FaceId> = strip.iter().chain(&far.faces).copied().collect();
-        for behind in self.beside(&near.faces, &but)? {
-            let Some(fit) = self.corner(far, &behind)? else {
+        let Some(&face) = near.faces.first() else {
+            return Ok(false);
+        };
+        let beside = self.beside(&near.faces, &BTreeSet::new())?;
+        self.pay(beside.len() * strip.len())?;
+        let at = beside.iter().position(|s| strip.contains(&s.name));
+        for (i, behind) in beside.iter().enumerate() {
+            if at == Some(i) || far.faces.contains(&behind.name) {
                 continue;
-            };
-            let widths = [
-                self.width(far, sections)?,
-                self.width(&behind, &fit.sections[1])?,
-            ];
-            if widths.iter().all(|&x| fit.width <= NARROW * x) {
-                return Ok(true);
+            }
+            if let Some(fit) = self.corner(far, behind)? {
+                let spans = self.spans(far, behind, &fit, strip)?;
+                if spans.iter().all(|x| x.room == Room::Narrow) {
+                    return Ok(true);
+                }
+            }
+            if own.0 == Room::Narrow
+                && let Some(it) = at.and_then(|i| beside.get(i))
+                && let Some(fit) = self.corner(it, behind)?
+                && self.straight(face, it, behind, &fit)?
+            {
+                let spans = self.spans(it, behind, &fit, &near.faces)?;
+                let shares = [0, 1].map(|k| part(&fit, &spans, k));
+                if spans.iter().all(|x| x.room == Room::Narrow) && !narrower(own.1, shares) {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)

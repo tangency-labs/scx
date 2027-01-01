@@ -147,9 +147,14 @@ fn shapes() -> Vec<Shape> {
     let slot = block([18.0, -1.0, 15.0], [4.0, 40.0, 10.0]);
     let s = shape("box 1.5, slot", cut(&b15, &slot), [5.0, 0.75, 19.25]);
     all.push(s);
-    let slot = block([-1.0, 5.0, 15.0], [50.0, 4.0, 10.0]);
-    let s = shape("box 1.5, slot along", cut(&b15, &slot), [5.0, 0.75, 19.25]);
-    all.push(s);
+    for (name, at) in [
+        ("box 1.5, slot along", 5.0),
+        ("slot along at 4", 4.0),
+        ("slot along at 2.8", 2.8),
+    ] {
+        let slot = block([-1.0, at, 15.0], [50.0, 4.0, 10.0]);
+        all.push(shape(name, cut(&b15, &slot), [5.0, 0.75, 19.25]));
+    }
     // the top and the side drawn as narrow pieces
     let split = along_x(&[
         [1.5, 20.0],
@@ -193,7 +198,7 @@ fn shapes() -> Vec<Shape> {
         uneven,
         [20.0, 1.75, 17.35],
     ));
-    for d in [3.0, 5.0, 5.2, 5.3, 6.0, 8.0, 8.3, 10.0, 15.0] {
+    for d in [3.0, 5.0, 5.3, 6.0, 6.66, 6.68, 8.0, 10.0, 10.1, 15.0] {
         let name = format!("slope {d} x {d}");
         all.push(shape(
             &name,
@@ -201,18 +206,33 @@ fn shapes() -> Vec<Shape> {
             [20.0, 0.5 * d, 20.0 - 0.5 * d],
         ));
     }
-    // a plate 3 thick, both edges cut
-    for d in [0.3, 0.6, 0.8, 1.0] {
-        let plate = along_x(&[
+    // a plate 3 thick: its upper edge cut alone, the lower one cut too, the lower one rounded
+    for d in [0.3, 0.8, 1.0, 1.01] {
+        let strip = [20.0, 0.5 * d, 3.0 - 0.5 * d];
+        let one = [
             [d, 3.0],
             [0.0, 3.0 - d],
-            [0.0, d],
-            [d, 0.0],
+            [0.0, 0.0],
             [30.0, 0.0],
             [30.0, 3.0],
-        ]);
-        let name = format!("plate 3, {d} twice");
-        all.push(shape(&name, plate, [20.0, 0.5 * d, 3.0 - 0.5 * d]));
+        ];
+        let one = along_x(&one);
+        all.push(shape(&format!("plate 3, {d} once"), one.clone(), strip));
+        let round = fillet(&one, &[[20.0, 0.0, 0.0]], 0.8);
+        all.push(shape(&format!("plate 3, {d} over a round"), round, strip));
+        let low = [
+            [d, 3.0],
+            [0.0, 3.0 - d],
+            [0.0, 1.0],
+            [1.0, 0.0],
+            [30.0, 0.0],
+            [30.0, 3.0],
+        ];
+        all.push(shape(
+            &format!("plate 3, {d} over a cut"),
+            along_x(&low),
+            strip,
+        ));
     }
     // an inside corner filled by a strip
     let inside = along_x(&[
@@ -256,28 +276,38 @@ fn put(b: &Brep, a: &Affine) -> Brep {
 
 const EQUAL: &str = "1.5000 1.5000";
 
-/// The answer for every shape, worked out by hand from the sizes drawn. The strip's width is 1.41421 `d`
-/// for equal setbacks `d` at a right angle, and it is a chamfer up to half of the narrower face.
+/// The answer for every shape, worked out by hand from the sizes drawn: a chamfer where each setback is at
+/// most a third of its face, counted between the virtual edges, unclear up to a half.
 fn expected(name: &str) -> String {
+    let equal = |d: &str| {
+        let d: f64 = d.parse().unwrap();
+        format!("{d:.4} {d:.4}")
+    };
+    if let Some(d) = name.strip_prefix("slope ") {
+        // of the side, 20 high
+        let d = d.split(' ').next().unwrap();
+        return match d {
+            "3" | "5" | "5.3" | "6" | "6.66" => equal(d),
+            "6.68" | "8" | "10" => "wide".to_owned(),
+            _ => "other".to_owned(),
+        };
+    }
+    if let Some(d) = name.strip_prefix("plate 3, ") {
+        // of the edge, 3 high, whatever is cut off its other end
+        let d = d.split(' ').next().unwrap();
+        return match d {
+            "1.01" | "1.4" => "wide".to_owned(),
+            _ => equal(d),
+        };
+    }
     match name {
         "box 1x2" => "1.0000 2.0000".to_owned(),
-        // the land beside the slot is 3.5 wide, the strip 2.12
-        "box 1.5, slot along" => "wide".to_owned(),
+        // the top reaches from the virtual edge to the slot: 5, 4 and 2.8 wide
+        "slot along at 4" => "wide".to_owned(),
+        "slot along at 2.8" => "other".to_owned(),
         n if n.starts_with("two alike") || n.starts_with("small beside wide") => {
             "side by side".to_owned()
         }
-        // the side is 20 - d wide: half of it is reached at 20 / (1 + 2.82843) = 5.224, all of it at 8.284
-        "slope 3 x 3" => "3.0000 3.0000".to_owned(),
-        "slope 5 x 5" => "5.0000 5.0000".to_owned(),
-        "slope 5.2 x 5.2" => "5.2000 5.2000".to_owned(),
-        "slope 5.3 x 5.3" | "slope 6 x 6" | "slope 8 x 8" => "wide".to_owned(),
-        n if n.starts_with("slope") => "other".to_owned(),
-        // the edge of the plate is 3 - 2 d wide: half of it is reached at 3 / 4.82843 = 0.621
-        "plate 3, 0.3 twice" => "0.3000 0.3000".to_owned(),
-        "plate 3, 0.6 twice" => "0.6000 0.6000".to_owned(),
-        // all of it at 3 / 3.41421 = 0.879
-        "plate 3, 0.8 twice" => "wide".to_owned(),
-        "plate 3, 1 twice" => "other".to_owned(),
         _ => EQUAL.to_owned(),
     }
 }
@@ -394,9 +424,9 @@ fn a_seam_in_another_place_changes_nothing() {
             w.sort_by(f64::total_cmp);
             widths.push(w);
         }
-        // Beside the bore, `a` from x, the top is 20 / cos a - 5.5 wide to its end at x and 15 / sin a - 5.5
-        // to its side: below 14.5368 on half of the turn. Across the rod it is 37.
-        let want = if bore { [14.5368, 18.5] } else { [18.5, 37.0] };
+        // From the bore, `a` from x, the top is 20 / cos a - 4 wide to its end at x and 15 / sin a - 4
+        // to its side: below 16.0368 on half of the turn. Across the rod it is 40.
+        let want = if bore { [16.0368, 20.0] } else { [20.0, 40.0] };
         for w in &widths {
             for k in [0, 1] {
                 let off = (w[k] - want[k]).abs();
@@ -475,4 +505,72 @@ fn each_piece_of_a_split_strip_says_the_same() {
     });
     assert_eq!(one.sides, two.sides);
     assert_eq!((one.strip.len(), one.width), (2, two.width));
+}
+
+/// A bar 20 long with the regular or cut section `at`, and what each of its long faces is.
+fn bar(at: &[[f64; 2]]) -> Vec<String> {
+    let b = along_x(at);
+    b.faces()
+        .filter(|f| {
+            let x = |u: scx_brep::Use<'_>| u.edge().start().point().x;
+            let x: Vec<f64> = f.uses().map(x).collect();
+            x.iter().any(|a| (a - x[0]).abs() > 1.0)
+        })
+        .map(|f| short(&read(&b, f.id())))
+        .collect()
+}
+
+/// On a regular hexagonal bar every face cuts a third off both of its neighbours, and so does each of them
+/// off it: none is a chamfer of the others. So it is on a square bar whose cuts are as wide as what
+/// they leave (0.2929 of its width) or wider. Narrower ones are chamfers, and what they leave is none.
+#[test]
+fn a_bar_of_equal_faces_has_no_chamfer() {
+    let hexagon: Vec<[f64; 2]> = (0..6)
+        .map(|k| f64::from(k) * PI / 3.0)
+        .map(|a| [10.0 * fmath::cos(a), 10.0 * fmath::sin(a)])
+        .collect();
+    assert_eq!(bar(&hexagon), ["side by side"; 6]);
+    let square = |c: f64| {
+        let (w, v) = (10.0, 10.0 - c);
+        bar(&[
+            [c, 0.0],
+            [v, 0.0],
+            [w, c],
+            [w, v],
+            [v, w],
+            [c, w],
+            [0.0, v],
+            [0.0, c],
+        ])
+    };
+    for c in [10.0 / (2.0 + 2f64.sqrt()), 3.0, 3.3] {
+        assert_eq!(square(c), ["side by side"; 8], "{c}");
+    }
+    for c in [1.0, 2.0, 2.9] {
+        let got = square(c);
+        let want = format!("{c:.4} {c:.4}");
+        let cuts = got.iter().filter(|g| **g == want).count();
+        let parsed = got.iter().filter(|g| g.contains('.')).count();
+        assert_eq!((cuts, parsed), (4, 4), "{c}: {got:?}");
+    }
+}
+
+/// The top round a bore of 4 in the box 40 x 30 is `20 / cos a - 4` or `15 / sin a - 4` wide from the virtual
+/// edge: below 16.0368 on half of the turn. A third of that, and 1 in 1000 more, is 5.35095. One part in a
+/// thousand beside it the answer is the same wherever the bore's seam lies.
+#[test]
+fn a_seam_changes_nothing_close_to_the_limit() {
+    for (d, want) in [(5.3456, "5.3456 5.3456"), (5.3563, "wide")] {
+        for turn in [0.0, 0.3, 0.6131, 0.9, 1.226, PI / 2.0, 1.9, PI] {
+            let x = [fmath::cos(turn), fmath::sin(turn), 0.0];
+            let f = frame([20.0, 15.0, -1.0], [0.0, 0.0, 1.0], x);
+            let bore = with_cx(|cx| scx_make::cylinder(&f, mm(4.0), mm(30.0), cx).unwrap().body);
+            let b = cut(&block([0.0; 3], [40.0, 30.0, 20.0]), &bore);
+            let (c, s) = (fmath::cos(turn + 1.0), fmath::sin(turn + 1.0));
+            let b = chamfer(&b, &[[20.0 + 4.0 * c, 15.0 + 4.0 * s, 20.0]], d);
+            let m = 4.0 + 0.5 * d;
+            let f = face_at(&b, [20.0 + m * c, 15.0 + m * s, 20.0 - 0.5 * d]);
+            assert_eq!(short(&read(&b, f)), want, "{d}, {turn}");
+        }
+    }
 }

@@ -232,7 +232,9 @@ pub use cap::{
     Lies, PlaneAt, PrismCut, PrismPart, Reach, curve_lies_on_face, is_face_on_plane,
     is_point_on_plane, is_square_plane_at_height, prism_part,
 };
-pub use chamfer_shape::{ChamferShape, ChamferSide, NARROW, StripShape, Unclear, chamfer_shape};
+pub use chamfer_shape::{
+    ChamferShape, ChamferSide, NARROW, StripShape, Unclear, WIDE, chamfer_shape,
+};
 pub use classify::{
     PointClass, classify_point, classify_point_sampled, classify_point_under,
     classify_witness_sampled, classify_witness_under, edge_or_vertex_at, ray_region_sampled,
