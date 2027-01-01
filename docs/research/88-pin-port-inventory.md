@@ -180748,12 +180748,53 @@ A block with a hole near its long top edge, the hole's top rim and the edge roun
   refused by name, none wrong. The same 126 stored as nets: 35 were wrong and 91 refused; now all are refused by name.
   Of 12 rows whose corner stands 4e-7 off the cone 8 were wrong, and all are refused now. The 502 other rows are as they were.
 - Solidcore (ad0b97bd24) built none of the 111 of these ends that could be compared right: `bug:chamfer-beside-a-post-that-widens-upwards`.
-- Limits, all refused by name: most of these ends with exact proofs (`past_part` reads a cone's column by samples, `Owed::PartEnd`); a cone stored as a
-  net; every row with a growth of 0.25; a post whose corner stands 4e-7 off the cone, its coordinates written with six decimals. Flat walls that lean,
-  and two rows with a cone that narrows upwards and is cut by the front, are not this case and keep the fin they had.
+- Limits, all refused by name: a cone stored as a net; most of these ends with exact proofs, until `PF13634`; every row with a growth of 0.25; a post whose corner stands 4e-7 off the cone, its coordinates written with six decimals. Flat walls that lean
+  and a cone that narrows upwards, cut by the front, are `PF13565` and `PF13634` below.
 - Tests: scx-blend `round_beside_tall_post`. sampled: `PartEnd` on these blends, as at every column whose places may be incomplete; no new site.
   retries: none; the route is not tried after a refusal. slow-downs: at each end of a straight pick the edges are read, and a net there is asked whether it is a cone.
   A cone's own far edges are not read for it; a net's boundary is, each use paid for before it is read.
+
+## PF13565 and PF13634 as built (01-01, issues #4291 and #4334): a blend beside a post with leaning flat walls, or a cone that narrows
+
+- Case: as `PF13233`, but two flat walls of which one or both lean meet in the pick's end, or a cone that narrows upwards is cut by an upright
+  front there.
+- Flat walls, ruled 01-01: PF922 stands. By default and under Square the blend stops at the picked edge's end, on the squarer wall's plane or cut by both
+  walls where that rule says so (`PF7168`), and what stands before the other wall stays. Main already gave that and it is unchanged: of 45 pairs of walls
+  at six sizes, flat and as nets, every body main builds (`9a18bf7e7f`) is a stop on one wall or cut by both.
+- RunOn there: the blend runs on until it is behind both walls, as if the plate were blended alone and then joined with the post (`runs_on`, read for each end).
+  Main gave RunOn the same bodies as the default. Solidcore (ad0b97bd24) has the stop.
+- Cone that narrows, every style, a stated exception to PF922 (ruled 01-01): the blend ends on the cone and the front together. Main did so up
+  to a size of 1, and from 2 up kept the plate that stands before either of the two, which is neither a stop nor a run-on.
+- Mixed: one request in which one end runs on at such a corner and another stops at one is refused by name, in either order.
+- Route: the one of `PF13233` (`round_into_wall::past_widening`), chosen before the blend. The corner may be read from either face of the pick and
+  is one end (`Place::is_twin`). Walls turned far towards the pick are run into as far as their planes say (`crossed_to`). A wall that faces away from the
+  pick leaves the other to end the blend alone (`one_holds`). The run of feet is planned at any angle there (`run_into::at_corner`), and the route ends at
+  every such corner of the request or gives nothing (`all_met`).
+- A corner a hair off: a pick's section is read along its own line (`wedge_on_line`), and the box taken away before the plate's side starts on that
+  line, not on the vertex (`Place::on_line`).
+- Exact proofs: where a curved side of the part passes through the strip's plane, `past_part` cuts the contact line with the part itself. Where that
+  settles it nothing is sampled, so a cone that narrows, and one that widens (refused under `PF13233`), build under Prove too.
+- Own ends: where both walls cut the blend's own end and the corner stands on both (to a tenth of the approximation tolerance, `ON_BOTH`), a blend that
+  runs on is right by itself and does not take the route, but at a post so thin that the two meet past its far side (`Place::past_a_thin_post`).
+- Thin posts and posts across the whole plate: what the post gives back ends at its far side's walls too (`Place::far_walls`).
+- Two picks at one post: the post is what lies behind both fronts (`one_post`), each pick's cut ends where its own end does (`Past::ended`), and where two
+  boxes meet all such ends are read again at a shorter length together (`take_fronts`): the order of the picks changes no result.
+- Spline copies, where the blend runs on: at a corner of flat walls with a net among the faces there, the nets proved to be planes are put on those
+  before the end is read (`round_into_wall::on_planes`). The result has planes there, not nets.
+- Offered: [`blend_ends`] names RunOn as a choice at such an end (`BlendEnd::walls`, `round_into_wall::corners`); before it said there was none, or offered
+  a straight run-on or the underside of `PF13257`, all of which gave the stop.
+- Measured, 45 pairs of walls at six sizes, 270 rows a style and form under Sample: RunOn is the run-on body in all 216 it builds, where main gave it in 144
+  and the stop in 72. 54 are refused as on main (one wall holds the blend, and the face there does not close). Default and Square give what main gives.
+- Limits of two picks at one post, refused by name: an end that one wall closes alone, as at two upright walls, beside one that runs on; a post
+  so narrow that the blend goes past it or the two blends use up what stands between them.
+- Limits: a narrowing cone stored as a net keeps the blend's own corner, refused in 33 of 43 rows and right in 10. 6 rows whose corner stands 9e-6 off the
+  cone keep a fin. Beside a cone whose corner stands 3e-6 or more off it many blends stay refused. By default, two picks at one post with every face a
+  net: 376 of 2,206 rows built on main stop one pick square at its own end where the flat copy ends on the walls, and 4 are neither.
+- Solidcore: `bug:blend-beside-a-narrowing-cone-with-a-front`.
+- Cost (instructions, release, one chamfer of 1, main to branch, Sample): by default square ends 3.374 to 3.390 M, two leaning walls 3.781 to 3.814 M, an
+  end cut by both 3.883 to 3.936 M, nets with square ends 1,460.7 to 1,463.4 M. Asked to run on at two leaning walls 4.04 to 197.0 M: the
+  route's Booleans, in place of a body that stopped.
+- Tests: scx-blend `round_beside_tall_post`, `round_into_wall::run_into`. sampled: no new site. retries: none.
 
 ## PF13029 as built (12-31, issue #3759): a round beside a post whose front meets its round side at an angle
 

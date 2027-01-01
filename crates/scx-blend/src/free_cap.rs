@@ -4430,6 +4430,26 @@ pub(crate) fn end_plane(
     if same != [false, false] {
         return cliff_and_same((middle, ends, normals), (same, sharp), out, taus);
     }
+    let by = |cosines| squarer(body, &[&[e, sides[0], sides[1]], middle].concat(), cosines);
+    let (face, n) = if closes_on_first(sharp, (normals, taus), out, by)? {
+        (f0, normals[0])
+    } else {
+        (f1, normals[1])
+    };
+    Some(EndPlane {
+        face,
+        out: if n.dot(out) < 0.0 { -n } else { n },
+    })
+}
+
+/// Which of two end faces closes an end between two cliffs, or a cliff and a smooth side, by the rules of [`end_plane`]: whether the
+/// first. `None` where neither does, and the end is cut by both. `by` is the squarer of the two, by their cosines.
+fn closes_on_first(
+    sharp: [bool; 2],
+    (normals, taus): ([Vec3; 2], [Vec3; 2]),
+    out: Vec3,
+    by: impl FnOnce([f64; 2]) -> Option<bool>,
+) -> Option<bool> {
     let leaves = |n: Vec3, tau: Vec3| !(n.dot(tau).abs() > corner::PIN_TANGENCY_SIN);
     if leaves(normals[0], taus[1]) || leaves(normals[1], taus[0]) {
         return None;
@@ -4438,27 +4458,30 @@ pub(crate) fn end_plane(
     let on_first = match sharp {
         [true, false] => true,
         [false, true] => false,
-        [true, true] => squarer(
-            body,
-            &[&[e, sides[0], sides[1]], middle].concat(),
-            [a.abs(), b.abs()],
-        )?,
+        [true, true] => by([a.abs(), b.abs()])?,
         [false, false] => return None,
     };
-    let (face, n, along, other) = if on_first {
-        (f0, normals[0], a, taus[1])
+    let (n, along, other) = if on_first {
+        (normals[0], a, taus[1])
     } else {
-        (f1, normals[1], b, taus[0])
+        (normals[1], b, taus[0])
     };
     // the other side edge ends short of the plane: the rail leaves its support before it. The
     // sign is no rounding's, for the edge leaves the plane by more than the tangency (`leaves`)
-    if (n.dot(other) > 0.0) != (along > 0.0) {
-        return None;
-    }
-    Some(EndPlane {
-        face,
-        out: if along < 0.0 { -n } else { n },
-    })
+    ((n.dot(other) > 0.0) == (along > 0.0)).then_some(on_first)
+}
+
+/// Whether the blend's own end is cut by both of two flat walls that it ends at, with no other face between them, as
+/// [`end_plane`] reads them: both stand off their supports by more than the tangency. `edges` are the blended edge, the two side
+/// edges and the one between the walls; `normals`, `taus` and `out` as there.
+pub(crate) fn cut_by_both(
+    body: &Brep,
+    edges: [EdgeId; 4],
+    (normals, taus): ([Vec3; 2], [Vec3; 2]),
+    out: Vec3,
+) -> bool {
+    let by = |cosines| squarer(body, &edges, cosines);
+    closes_on_first([true; 2], (normals, taus), out, by).is_none()
 }
 
 /// The end face that closes a round's end beside a flush overhang (row `PF13148`): one support, the

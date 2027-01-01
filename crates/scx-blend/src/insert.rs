@@ -4548,7 +4548,8 @@ fn step_read(
     // there, as where a blend has no choice, the blend ends on the underside
     if built.iter().any(|x| runs(&x) && !over(&x.0)) {
         for (x, style) in &mut built {
-            if *style == crate::EndStyle::RunOn && x.foot.is_some_and(|f| f.under.is_some()) {
+            let under = x.walls != Some(true) && x.foot.is_some_and(|f| f.under.is_some());
+            if *style == crate::EndStyle::RunOn && under {
                 x.choice = crate::EndChoice::None(crate::NoChoice::EndsOnFace);
                 *style = crate::EndStyle::Square;
             }
@@ -4668,8 +4669,10 @@ fn step_read(
     };
     // (a pass that works on another body may lose the choice of an end: never a silent stop, nor a run-on at an end
     // beside it that was asked to stop)
-    let on_over =
-        |w: &&Widening| w.style == crate::EndStyle::RunOn && !w.goes_straight() && w.foot.is_none();
+    // (the route into two walls ends at each of them or refuses)
+    let on_over = |w: &&Widening| {
+        w.style == crate::EndStyle::RunOn && !w.goes_straight() && w.foot.is_none() && !w.walls
+    };
     if wide.iter().any(|w| on_over(&w)) {
         let ran = counted((since, &mut *read), cx, |b, cx| {
             let mut ran = BTreeSet::new();
@@ -5262,6 +5265,9 @@ struct Widening {
     /// Where `face` is an underside that rises from the end ([`crate::BlendEnd`]'s `foot` too): what a blend that
     /// stops leaves there.
     left: Option<scx_brep::op::LeftUnderRise>,
+    /// Whether it is no opening but may be a corner of two flat walls ([`crate::BlendEnd`]'s `walls`): a run-on there is built as
+    /// one, which puts nets on their planes.
+    walls: bool,
 }
 
 impl Widening {
@@ -5269,7 +5275,9 @@ impl Widening {
     /// before did: the blend ends on the underside by itself, in a cavity too, and no wall behind is asked for.
     fn built_by(&self) -> crate::EndStyle {
         match self.style {
-            crate::EndStyle::RunOn if self.left.is_some() => crate::EndStyle::AsBefore,
+            crate::EndStyle::RunOn if self.left.is_some() && !self.walls => {
+                crate::EndStyle::AsBefore
+            }
             style => style,
         }
     }
@@ -5524,6 +5532,21 @@ fn widening(
     for (end, style) in ends {
         cx.stop.check()?;
         budget.charge(1)?;
+        if end.walls == Some(true) && *style == crate::EndStyle::RunOn {
+            out.push(Widening {
+                edge: end.edge,
+                piece: end.piece,
+                vertex: end.vertex,
+                style: *style,
+                face: end.faces[0],
+                past: None,
+                straight: false,
+                foot: None,
+                left: None,
+                walls: true,
+            });
+            continue;
+        }
         if let Some(over) = end.foot {
             out.push(Widening {
                 edge: end.edge,
@@ -5535,6 +5558,7 @@ fn widening(
                 straight: false,
                 foot: Some(over.normal),
                 left: over.under.map(|x| x.left),
+                walls: end.walls.is_some(),
             });
             continue;
         }
@@ -5561,6 +5585,7 @@ fn widening(
             straight: doubt || read.fill,
             foot: None,
             left: None,
+            walls: false,
         }));
     }
     Ok(out)
@@ -5586,7 +5611,9 @@ fn follows_beside(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
-    let over = |w: &Widening| w.style == crate::EndStyle::RunOn && !w.straight && w.foot.is_none();
+    let over = |w: &Widening| {
+        w.style == crate::EndStyle::RunOn && !w.straight && w.foot.is_none() && !w.walls
+    };
     if opts.wall_foot != WallFoot::CutUnder || !wide.iter().any(over) {
         return Ok(());
     }
@@ -10487,12 +10514,41 @@ fn blend_ends_read(
     // beside a post that widens upwards the blend's own corner keeps a fin (row PF13233); the blend that follows
     // the reading is on what that left of the allowance
     let mut left = cx.budget();
+    let mark = cx.scratch.charged();
     let end = crate::round_into_wall::widening(body, asks, opts, &mut left, cx)?;
     let read = left.used();
-    on_the_rest(left, read, cx, |cx| match end {
-        Some(end) => crate::round_into_wall::past_widening(body, asks, opts, end, cx),
-        None => blend_or_retried(body, asks, opts, earlier, high, charged + read, cx),
+    on_the_rest(left, read, cx, |cx| {
+        if let Some(at) = end.filter(|e| e.3 == crate::round_into_wall::Beside::FlatNets) {
+            return crate::round_into_wall::on_planes(body, asks, at, cx, |flat, cx| {
+                let mut left = cx.budget();
+                let end = crate::round_into_wall::widening(flat, asks, opts, &mut left, cx)?;
+                let again = left.used();
+                // (what is no plane there yet is refused)
+                on_the_rest(left, again, cx, |cx| {
+                    past_or_plain(flat, asks, opts, end, (earlier, high, [charged, mark]), cx)
+                })
+            });
+        }
+        past_or_plain(body, asks, opts, end, (earlier, high, [charged, mark]), cx)
     })
+}
+
+/// The blend past an `end` beside a post ([`crate::round_into_wall::past_widening`]), and without one the blend itself. `mark` is the
+/// count in the scratch before such an end was looked for, and `charged` as in [`blend_ends_read`].
+fn past_or_plain(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    end: Option<crate::round_into_wall::Widening>,
+    (earlier, high, [charged, mark]): (Earlier<'_>, &[crate::past_opening::slot::High], [u64; 2]),
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    if let Some(end) = end {
+        return crate::round_into_wall::past_widening(body, asks, opts, end, cx);
+    }
+    // what the readings took is off the allowance already
+    let charged = charged + cx.scratch.charged().saturating_sub(mark);
+    blend_or_retried(body, asks, opts, earlier, high, charged, cx)
 }
 
 /// The last step of [`blend_ends_read`]: the blend itself, and the routes tried after its refusal.
