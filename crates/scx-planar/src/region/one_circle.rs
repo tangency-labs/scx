@@ -30,12 +30,15 @@ impl Region {
     ///
     /// The joints between two arcs of a run and those with such a line are all that move, each by
     /// at most `zone`; the [`pinches`](Region::pinches) stay. A loop that is one run has no ends,
-    /// and its circle's radius is the mean of its joints' distances.
+    /// and its circle's radius is the mean of its joints' distances. A run stays as drawn where a
+    /// joint would go further, or where rounding leaves open whether it would: one that is out by
+    /// `zone` exactly stays.
     ///
-    /// Arcs that are on one circle up to the rounding of their coordinates stay as they are. So does
-    /// a run that no such circle holds, whole: which of its arcs to leave out would depend on
-    /// where it is begun. And so does the whole region where it would touch itself on those
-    /// circles.
+    /// Arcs that are on one circle up to the rounding of their coordinates and `zone` squared over
+    /// its radius stay as they are, if the lines it touches end where it does: a line drawn `zone`
+    /// past its touching point ends half that square off the circle. So does a run that no such
+    /// circle holds, whole: which of its arcs to leave out would depend on where it is begun. And
+    /// so does the whole region where it would touch itself on those circles.
     ///
     /// # Errors
     ///
@@ -146,6 +149,13 @@ impl Arc {
         8.0 * f64::EPSILON * far
     }
 
+    /// Whether its points are within `zone` of the circle of `radius` about `centre`, whatever the
+    /// rounding in [`off`](Self::off). That is of lengths about the centres only, so it doesn't
+    /// grow with the distance from the origin.
+    fn within(&self, centre: Point2, radius: f64, zone: f64) -> bool {
+        self.off(centre, radius) + 8.0 * f64::EPSILON * (self.radius + radius) <= zone
+    }
+
     /// Whether the two can be within `zone` of one circle: each is then within twice that of the
     /// other's.
     fn beside(&self, next: &Self, zone: f64) -> bool {
@@ -241,39 +251,24 @@ fn settle(
     let exact = [(touched[0], ends[0]), (touched[1], ends[1])]
         .iter()
         .all(|(s, p)| s.is_none_or(|s| (s.foot(c) - *p).length() <= s.rounding(r, rounding)));
-    let on = |p: Point2| ((p - c).length() - r).abs() <= rounding;
-    let as_drawn = |a: &Arc| (a.centre - c).length() <= rounding && a.ends.iter().all(|p| on(*p));
+    // a line drawn `zone` past where it touches ends half of this square off the circle
+    let slight = rounding + zone * zone / r;
+    let on = |p: Point2| ((p - c).length() - r).abs() <= slight;
+    let as_drawn = |a: &Arc| (a.centre - c).length() <= slight && a.ends.iter().all(|p| on(*p));
     if exact && run.iter().all(|(_, a)| as_drawn(a)) {
         return false;
     }
-    let holds = |c: Point2, r: f64, at: [Point2; 2]| {
-        r > zone
-            && run.iter().all(|(_, a)| a.off(c, r) <= zone + rounding)
-            && at
-                .iter()
-                .zip(ends)
-                .all(|(p, q)| (*p - q).length() <= zone + rounding)
+    let on_it = |c: Point2, r: f64, ends: [Point2; 2]| {
+        let at = joints(run, (!ring).then_some(ends), c, r, zone)?;
+        Some((c, ends, at))
     };
-    let (c, r, ends) = match touching(touched, ends, c) {
-        Some((c, r, at)) if holds(c, r, at) => (c, r, at),
-        _ if holds(c, r, ends) => (c, r, ends),
-        _ => return false,
+    let Some((c, ends, at)) = touching(touched, ends, c)
+        .and_then(|(c, r, at)| on_it(c, r, at))
+        .or_else(|| on_it(c, r, ends))
+    else {
+        return false;
     };
-    let onto = |p: Point2| {
-        let v = p - c;
-        c + v * (r / v.length())
-    };
-    for (k, (i, a)) in run.iter().enumerate() {
-        let start = if k == 0 && !ring {
-            ends[0]
-        } else {
-            onto(a.ends[0])
-        };
-        let end = if k + 1 == run.len() && !ring {
-            ends[1]
-        } else {
-            onto(a.ends[1])
-        };
+    for ((i, a), [start, end]) in run.iter().zip(at) {
         if let Some(s) = segs.get_mut(*i) {
             *s = Segment::arc(c, start, end, a.sense);
         }
@@ -289,6 +284,41 @@ fn settle(
         *start = ends[1];
     }
     true
+}
+
+/// Whether `p` is within `zone` of `q`, whatever the last digits of the two are: what is out by
+/// `zone` exactly is not, in any place.
+fn near(p: Point2, q: Point2, zone: f64) -> bool {
+    let far = [p.x, p.y, q.x, q.y, zone]
+        .iter()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    (p - q).length() + 2.0 * f64::EPSILON * far <= zone
+}
+
+/// The ends of each arc of `run` as they are written on the circle of `r` about `c`, the run's
+/// own at `ends` unless it is a ring. `None` where an arc is not within `zone` of that circle or
+/// one of these points not within `zone` of the drawn one, or rounding leaves that open.
+fn joints(
+    run: &[(usize, Arc)],
+    ends: Option<[Point2; 2]>,
+    c: Point2,
+    r: f64,
+    zone: f64,
+) -> Option<Vec<[Point2; 2]>> {
+    let onto = |p: Point2| {
+        let v = p - c;
+        c + v * (r / v.length())
+    };
+    let mut at: Vec<[Point2; 2]> = run.iter().map(|(_, a)| a.ends.map(onto)).collect();
+    if let Some([p, q]) = ends {
+        at.first_mut()?[0] = p;
+        at.last_mut()?[1] = q;
+    }
+    let holds = r > zone
+        && run.iter().zip(&at).all(|((_, a), [p, q])| {
+            a.within(c, r, zone) && near(*p, a.ends[0], zone) && near(*q, a.ends[1], zone)
+        });
+    holds.then_some(at)
 }
 
 /// A line beside a run of arcs, by its joint with it.
@@ -330,7 +360,7 @@ impl Side {
     /// Whether it runs on into an arc about `c` that heads `run_on` at the joint `p`, as the
     /// circle touches the line within `zone` of there.
     fn touches(&self, c: Point2, p: Point2, run_on: Vec2, zone: f64) -> bool {
-        self.along.dot(run_on) > 0.0 && (self.foot(c) - p).length() <= zone
+        self.along.dot(run_on) > 0.0 && near(self.foot(c), p, zone)
     }
 
     /// What the rounding of the coordinates can move the foot of the centre of a circle of `r` by.

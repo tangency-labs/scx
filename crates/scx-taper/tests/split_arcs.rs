@@ -403,6 +403,66 @@ fn slotted_section(d: f64) -> f64 {
     (20.0 - 2.0 * d) * (15.0 - 2.0 * d) - (r - left) * (9.0 - d) - (cap(r, r) - cap(r, left))
 }
 
+/// A plate 20 x 15 with a slot 6 wide from its top that ends in a half circle about (5, 6).
+fn wide_slot(n: u32, off: Off) -> Vec<Segment> {
+    let (round, [s, e]) = arc([5.0, 6.0], 3.0, [0.0, -PI], n, off);
+    let mut out = Vec::new();
+    chain(
+        &mut out,
+        &[[0.0, 0.0], [20.0, 0.0], [20.0, 15.0], [8.0, 15.0], s],
+    );
+    out.extend(round);
+    chain(&mut out, &[e, [2.0, 15.0], [0.0, 15.0], [0.0, 0.0]]);
+    out
+}
+
+/// The wide slot's section with its walls moved in by `d`, the slot cut at the plate's left side
+/// and its round at the lower side too.
+fn wide_slot_section(d: f64) -> f64 {
+    let (r, deep) = (3.0 + d, 6.0 - d);
+    let left = (d - 5.0).max(-r);
+    let under = if deep < r {
+        r * r * fmath::acos(deep / r) - deep * (r * r - deep * deep).sqrt()
+    } else {
+        0.0
+    };
+    let slot = (r - left) * (9.0 - d) + cap(r, r) - cap(r, left) - under;
+    (20.0 - 2.0 * d) * (15.0 - 2.0 * d) - slot
+}
+
+/// The slot's left side ends a little more than the resolution past where the round touches it.
+/// Nothing is read as another circle there, and the slot builds through both its meetings.
+#[test]
+fn a_side_just_past_the_touch_keeps_its_slot() {
+    let t = fmath::tan(f64::to_radians(30.0));
+    // the slot reaches the left side where the walls have moved 1, the lower one at 1.5
+    let want = integral(0.0, 1.0 / t, |h| wide_slot_section(h * t))
+        + integral(1.0 / t, 1.5 / t, |h| wide_slot_section(h * t))
+        + integral(1.5 / t, 3.0, |h| wide_slot_section(h * t));
+    for pieces in [1, 2, 3] {
+        for e in [1.000_01e-5, 1.1e-5, 1.2e-5] {
+            let mut drawn = wide_slot(pieces, Off::Centre([0.0; 2]));
+            let last = 3 + pieces as usize;
+            let b = Point2::new(2.0, 6.0 + e);
+            let Segment::Arc {
+                centre,
+                start,
+                sense,
+                ..
+            } = drawn[last]
+            else {
+                panic!("an arc");
+            };
+            drawn[last] = Segment::arc(centre, start, b, sense);
+            drawn[last + 1] = Segment::line(b, Point2::new(2.0, 15.0));
+            let what = format!("{pieces} pieces, {e}");
+            let body =
+                raised(drawn, 3.0, 30.0, Proofs::Prove).unwrap_or_else(|e| panic!("{what}: {e}"));
+            right(&body, want, e, &what);
+        }
+    }
+}
+
 /// At a small draft the walls of arcs a few millionths off one circle cross far along them
 /// (#4693): the volume was right and the full check found faces that cross.
 #[test]

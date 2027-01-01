@@ -59,13 +59,13 @@ fn arcs(r: &Region) -> Vec<(Point2, [Point2; 2])> {
     r.outer().segments().iter().filter_map(of).collect()
 }
 
-/// A joint out along or across the round, and a centre out, by up to the resolution itself: the
+/// A joint out along or across the round, and a centre out, by nearly the resolution: the
 /// arcs are of one circle then, which the sides touch where they end, no side turned and every
 /// point within the resolution of where it was, from each start of the outline.
 #[test]
 fn a_round_in_pieces_is_of_one_circle() {
     let o = pt(0.0, 0.0);
-    for e in [1e-12, 5e-10, 1e-6, 4.2e-6, 8.4e-6, ZONE] {
+    for e in [5e-10, 1e-6, 4.2e-6, 8.4e-6, 9.999e-6] {
         for e in [e, -e] {
             for (centres, top) in [
                 ([o, o], pt(0.0, 10.0 + e)),
@@ -87,7 +87,11 @@ fn a_round_in_pieces_is_of_one_circle() {
                     assert_eq!(c, d, "{what}");
                     let r = dist(c, a[0]);
                     for p in [a[1], b[0], b[1]] {
-                        assert!((dist(c, p) - r).abs() < 1e-14, "{what}: {p:?}");
+                        // a joint moved along its arc is off by no more than is left alone
+                        assert!(
+                            (dist(c, p) - r).abs() < 1.1 * ZONE * ZONE / r,
+                            "{what}: {p:?}"
+                        );
                     }
                     for (s, t) in was.outer().segments().iter().zip(now.outer().segments()) {
                         if matches!(s, Segment::Line { .. }) {
@@ -111,6 +115,54 @@ fn a_round_in_pieces_is_of_one_circle() {
                     let segs = now.outer().segments();
                     for (s, t) in segs.iter().zip(segs.iter().cycle().skip(1)) {
                         assert_eq!(s.end(), t.start(), "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// No joint moves by more than the zone, however far from the origin: a round in four pieces
+/// whose middle joint is out by a little less is moved, by a little more it stays whole.
+#[test]
+fn no_joint_moves_further_than_the_zone_far_out() {
+    for (x, y) in [
+        (0.0, 0.0),
+        (10_000.0, 0.0),
+        (9_000_000.0, 0.0),
+        (9_000_000.0, -9_000_000.0),
+    ] {
+        for (e, moves) in [
+            (9.98e-6, true),
+            (9.99e-6, true),
+            (1e-5, false),
+            (1.000_01e-5, false),
+            (1.001e-5, false),
+            (1.01e-5, false),
+        ] {
+            // what the coordinates can't hold is another drawing
+            if y != 0.0 && e == 1.000_01e-5 {
+                continue;
+            }
+            let c = pt(x, y);
+            let s = (10.0 + 0.5 * e) * core::f64::consts::FRAC_1_SQRT_2;
+            let at = [[10.0, 0.0], [s, s], [0.0, 10.0 + e], [-s, s], [-10.0, 0.0]]
+                .map(|[u, v]| pt(x + u, y + v));
+            let mut drawn: Vec<Segment> = at
+                .windows(2)
+                .map(|w| Segment::arc(c, w[0], w[1], Sense::Forward))
+                .collect();
+            drawn.push(Segment::line(at[4], at[0]));
+            for start in 0..drawn.len() {
+                let mut drawn = drawn.clone();
+                drawn.rotate_left(start);
+                let was = region(drawn, Vec::new());
+                let now = read(&was);
+                let what = format!("({x}, {y}), {e} from {start}");
+                assert_eq!(now != was, moves, "{what}");
+                for (s, t) in was.outer().segments().iter().zip(now.outer().segments()) {
+                    for (p, q) in [(s.start(), t.start()), (s.end(), t.end())] {
+                        assert!(dist(p, q) <= ZONE, "{what}: {p:?} to {q:?}");
                     }
                 }
             }
@@ -152,6 +204,26 @@ fn what_is_exact_or_further_out_stays() {
     ];
     let was = region(wave, Vec::new());
     assert_eq!(read(&was), was);
+}
+
+/// A line that ends past where the arc touches it by more than the zone leaves the arc's two ends
+/// a hair further from its centre and nearer to it. That is no other circle: the arc stays, in
+/// one piece and in two.
+#[test]
+fn a_side_just_past_its_touching_point_moves_nothing() {
+    for e in [1.000_01e-5, 1.2e-5] {
+        for joints in [&[][..], &[pt(0.0, 10.0)]] {
+            let mut drawn = half_round(&[pt(0.0, 0.0); 2][..=joints.len()], joints);
+            let (b, n) = (pt(-10.0, e), joints.len());
+            let Segment::Arc { centre, start, .. } = drawn[n] else {
+                panic!("an arc");
+            };
+            drawn[n] = Segment::arc(centre, start, b, Sense::Forward);
+            drawn[n + 1] = Segment::line(b, pt(-10.0, -10.0));
+            let was = region(drawn, Vec::new());
+            assert_eq!(read(&was), was, "{e}, {n} joints");
+        }
+    }
 }
 
 /// Small steps from arc to arc don't add up: a round whose radius grows by a little at each
@@ -307,7 +379,13 @@ fn the_reading_is_paid_for() {
 /// that it touches further than the resolution from their joint, moves nothing.
 #[test]
 fn an_arc_alone_touches_its_sides() {
-    for (out, moves) in [(1e-12, true), (-3e-6, true), (ZONE, true), (1.2e-5, false)] {
+    for (out, moves) in [
+        (1e-12, true),
+        (-3e-6, true),
+        (9.999e-6, true),
+        (1.001e-5, false),
+        (1.2e-5, false),
+    ] {
         // both ends on the circle about a centre that is out
         let c = pt(0.0, out);
         let was = region(half_round(&[c], &[]), Vec::new());
