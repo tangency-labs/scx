@@ -40,6 +40,7 @@ pub struct ReadOptions {
     /// allowance (its stated uncertainty, never below the document's zone). Only
     /// [`import`](crate::import), [`build_body`](crate::build_body) and
     /// [`build_closing_gaps`](crate::build_closing_gaps) act on it; a body that closes as written is built as written.
+    /// The voids of a solid so closed do not get the check of the others ([`Note::VoidsNotHeld`](crate::Note)).
     pub close_gaps: bool,
     /// Heal a built body the import check faults (PT29, the pin's import-time heal):
     /// `scx_repair::heal` with failing items skipped, kept only when the check then finds

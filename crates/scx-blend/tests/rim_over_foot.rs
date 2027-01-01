@@ -18,6 +18,7 @@ use scx_check::{Class, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -423,16 +424,15 @@ fn a_short_grant_is_a_spent_budget() {
         let settings = Settings::new().with_budget(limit);
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let made = blend(&b, &[ask(top_edge(&b), 2.0)], &mut cx);
-        (made.map(|m| m.done.body.faces().len()), cx.budget().used())
+        made.map(|m| (m.done.body.faces().len(), m.done.report.work))
     };
-    let (made, used) = run(u64::MAX);
-    assert_eq!(made.unwrap(), b.faces().len() + 3);
-    for k in 1..12 {
-        let (short, _) = run(used * k / 12);
-        assert!(
-            matches!(short, Err(ref e) if format!("{e:?}").contains("Exhausted")),
-            "{k}: {short:?}"
-        );
+    let (faces, used) = run(u64::MAX).unwrap();
+    assert_eq!(faces, b.faces().len() + 3);
+    let grants: Vec<u64> = (1..12).map(|k| used * k / 12).collect();
+    assert!(grants[0] > 0 && grants.is_sorted_by(|a, b| a < b), "{used}");
+    for grant in grants {
+        let short = run(grant).unwrap_err();
+        assert_eq!(short.kind(), ErrorKind::Exhausted, "{grant}: {short:?}");
     }
 }
 

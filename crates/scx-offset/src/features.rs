@@ -77,6 +77,9 @@
 //! intersection with the lump grown by `t` to round edges, all its faces moved, comes out empty stays
 //! (row `PF11498`, [`over_caps`]). Any other is taken whole, with what of it no wall asks for.
 //!
+//! Where a corner of the lump comes out past the wall that hid it, nothing of the body ends it, and a stub of wall would
+//! stand in the hollow along it, past the face that ends it. The split is refused by name ([`corner_runs_on`]).
+//!
 //! The cap of an open face moves too, to run past the opening, but for a step's: where the lump
 //! runs on past the plane of the one open face (row `PF10193`), a cap moved out would pass the
 //! tangent edge as above. It stays by the same reading of walls and joins, and only its rim needs
@@ -1138,6 +1141,16 @@ fn split(
             .map_err(OffsetError::Boolean)?;
         made = made.then(less.kind());
     }
+    let work = &mut work_of(look, stop);
+    if join == Join::Extend && corner_runs_on(&made.body, (body, asked, wall), work)? {
+        return Err(
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                faces: Vec::new(),
+                cause: None,
+            })
+            .into(),
+        );
+    }
     // The identity's cavity is empty: the grown pockets cover the body's inward offset, so
     // the walls cross everywhere and no cavity stays (a cup whose floor and walls are both
     // thinner than twice the wall, row PF6018). The shell has no cavity to cut.
@@ -1372,6 +1385,167 @@ fn moved_caps(
         }
     }
     Ok(caps)
+}
+
+/// Whether a corner of the cavity `made` runs on past its end: along the line two faces of `body` cross in when they
+/// have moved in by `wall` (the `open` ones stand), further than the face that ends their edge in the body, moved
+/// too, where the corner has left that face past a wall beside it that is parallel to the edge. Nothing ends the
+/// corner there: it stood in another slot, over whose floor the body has no such corner, and came out of that slot's
+/// wall. An end on a face the corner is still on, or has left past a wall that crosses the edge, is not read, nor one
+/// past a wall that stands between the corner's own two: they meet where it has closed.
+///
+/// # Errors
+///
+/// A stop or an exhausted budget.
+fn corner_runs_on(
+    made: &Brep,
+    (body, open, wall): (&Brep, &BTreeSet<FaceId>, f64),
+    work: &mut CapWork<'_>,
+) -> Result<bool, OffsetError> {
+    let zone = made.resolution().zone().mm();
+    let same = |(o, n): (Point3, Vec3), (at, m): (Point3, Vec3)| {
+        n.dot(m) > 0.0 && n.cross(m).length() <= EFF_ZERO_RAD && (o - at).dot(m).abs() <= zone
+    };
+    // The planes the faces of the body move to, each once, and the one each face is on.
+    let mut planes: Vec<(Point3, Vec3)> = Vec::new();
+    let mut on: BTreeMap<FaceId, usize> = BTreeMap::new();
+    for g in body.faces() {
+        pay(work, 1 + count(planes.len()))?;
+        let Some((at, n)) = outward_plane(g) else {
+            continue;
+        };
+        let by = if open.contains(&g.id()) { 0.0 } else { wall };
+        let plane = (at - n * by, n);
+        let i = planes.iter().position(|&p| same(plane, p));
+        on.insert(g.id(), i.unwrap_or(planes.len()));
+        if i.is_none() {
+            planes.push(plane);
+        }
+    }
+    let of = |i: usize| planes.get(i).copied();
+    // How far each edge of the body reaches on the line its two planes cross in, by the planes beside its ends.
+    let mut spans: BTreeMap<[usize; 2], Vec<[f64; 2]>> = BTreeMap::new();
+    for e in body.edges() {
+        pay(work, 1)?;
+        let mut two = e.fins().map(|f| on.get(&f.face).copied());
+        let (Some(Some(i)), Some(Some(j)), None) = (two.next(), two.next(), two.next()) else {
+            continue;
+        };
+        let pair = [i.min(j), i.max(j)];
+        let (Some(a), Some(b)) = (of(pair[0]), of(pair[1])) else {
+            continue;
+        };
+        let Some(way) = a.1.cross(b.1).normalized() else {
+            continue;
+        };
+        let way = way.as_vec();
+        // No end is read but the one on a face the corner has left.
+        let mut ends = [f64::NEG_INFINITY, f64::INFINITY];
+        for (v, far) in [(e.start(), e.end()), (e.end(), e.start())] {
+            let low = v.point().to_vec().dot(way) < far.point().to_vec().dot(way);
+            let mut round: Vec<FaceId> = Vec::new();
+            for x in v.edges() {
+                pay(work, 1)?;
+                round.extend(x.fins().map(|f| f.face));
+            }
+            round.sort_unstable();
+            round.dedup();
+            round.retain(|f| !matches!(on.get(f), Some(k) if pair.contains(k)));
+            // a corner of three faces
+            let [c] = round.as_slice() else {
+                continue;
+            };
+            let (Some(face), Some(third)) = (body.face(*c), on.get(c).copied().and_then(of)) else {
+                continue;
+            };
+            let Some(end) = planes_meet([a, b, third]) else {
+                continue;
+            };
+            let mut left = false;
+            for u in face.loops().flat_map(scx_brep::Loop::uses) {
+                pay(work, 1)?;
+                for f in u.edge().fins().filter(|f| f.face != *c) {
+                    let Some((d, by)) = (on.get(&f.face).copied().and_then(of))
+                        .zip(Some(if open.contains(&f.face) { 0.0 } else { wall }))
+                    else {
+                        continue;
+                    };
+                    if left
+                        || d.1.dot(way).abs() > EFF_ZERO_RAD
+                        || (v.point() - (d.0 + d.1 * by)).dot(d.1) <= zone
+                        || (end - d.0).dot(d.1) >= -zone
+                    {
+                        continue;
+                    }
+                    // A wall between the two of the corner that closes leaves them to meet beyond it.
+                    let mut beside = [false; 2];
+                    for x in body.face(f.face).into_iter().flat_map(Face::loops) {
+                        for x in x.uses() {
+                            pay(work, 1)?;
+                            for o in x.edge().fins().filter(|o| o.face != f.face) {
+                                let k = on.get(&o.face);
+                                beside[0] |= k == Some(&pair[0]);
+                                beside[1] |= k == Some(&pair[1]);
+                            }
+                        }
+                    }
+                    left = beside != [true; 2];
+                }
+            }
+            if left {
+                let s = end.to_vec().dot(way);
+                if low {
+                    ends[0] = s;
+                } else {
+                    ends[1] = s;
+                }
+            }
+        }
+        spans.entry(pair).or_default().push(ends);
+    }
+    let mut at: BTreeMap<FaceId, usize> = BTreeMap::new();
+    for f in made.faces() {
+        pay(work, 1 + count(planes.len()))?;
+        if let Some(i) = outward_plane(f).and_then(|p| planes.iter().position(|&q| same(p, q))) {
+            at.insert(f.id(), i);
+        }
+    }
+    for e in made.edges() {
+        pay(work, 1)?;
+        let mut two = e.fins().filter_map(|f| at.get(&f.face).copied());
+        let (Some(i), Some(j)) = (two.next(), two.next()) else {
+            continue;
+        };
+        let pair = [i.min(j), i.max(j)];
+        let (Some(a), Some(b), Some(spans)) = (of(pair[0]), of(pair[1]), spans.get(&pair)) else {
+            continue;
+        };
+        let Some(way) = a.1.cross(b.1).normalized() else {
+            continue;
+        };
+        pay(work, count(spans.len()))?;
+        let [s, t] = [e.start(), e.end()].map(|v| v.point().to_vec().dot(way.as_vec()));
+        let (s, t) = (s.min(t), s.max(t));
+        // the edges on one line are few, and one of them holds a corner's whole edge
+        let slack = 4.0 * zone;
+        if !spans
+            .iter()
+            .any(|&[lo, hi]| lo - slack <= s && t <= hi + slack)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The point three planes, each by a point and its normal, meet in; `None` where two of them are parallel or all go
+/// one way.
+fn planes_meet(p: [(Point3, Vec3); 3]) -> Option<Point3> {
+    let [a, b, c] = p.map(|(_, n)| n);
+    let [r, s, t] = p.map(|(at, n)| at.to_vec().dot(n));
+    let det = a.dot(b.cross(c));
+    (det.abs() > EFF_ZERO_RAD)
+        .then(|| ((b.cross(c) * r + c.cross(a) * s + a.cross(b) * t) * (1.0 / det)).to_point())
 }
 
 /// Whether the cavity `made` may stand past the plane of one of `caps`: the first face of it that is

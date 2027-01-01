@@ -1096,6 +1096,10 @@ impl Work<'_, '_> {
     /// plane before, their new planes parallel and apart; an arc's circle in that plane and
     /// both faces planes before and after. `None` for any other edge.
     fn straight(&self, e: EdgeId) -> Result<Option<Straight>, LocalError> {
+        // An edge with rails of its own is read by them ([`Self::opening_rails`]).
+        if self.moves.slid.contains_key(&e) {
+            return Ok(None);
+        }
         let body = self.body;
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
         let ends = edge.geometry().ends;
@@ -2291,7 +2295,9 @@ impl Work<'_, '_> {
     }
 
     /// The rails ([`Self::opening_rail`]) of the edges among `changed` that have them, into
-    /// [`Moves::slid`](super::moved_corner::Moves), each opening read for its plane once.
+    /// [`Moves::slid`](super::moved_corner::Moves), each opening read for its plane once. An edge the
+    /// straight step reads is left to it, unless every edge of its loop has rails: the opening then
+    /// goes whole, its loop as it was to the bit, and a shell can be written without cutting it.
     fn opening_rails(&mut self, changed: &BTreeSet<EdgeId>) -> Result<(), LocalError> {
         // A shell alone has open faces, and its asks say how far each wall moves.
         if self.open.is_empty() || self.moves.along.is_empty() {
@@ -2299,6 +2305,8 @@ impl Work<'_, '_> {
         }
         let body = self.body;
         let mut flats: BTreeMap<FaceId, Option<Flat>> = BTreeMap::new();
+        let mut straight: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut found: BTreeMap<EdgeId, RevArc> = BTreeMap::new();
         for &e in changed {
             self.pay(1)?;
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -2309,8 +2317,11 @@ impl Work<'_, '_> {
                 (Some(a), Some(b), None) if opens(a) != opens(b) => [a, b],
                 _ => continue,
             };
-            if ends[0] == ends[1] || self.straight(e)?.is_some() {
+            if ends[0] == ends[1] {
                 continue;
+            }
+            if self.straight(e)?.is_some() {
+                straight.insert(e);
             }
             let [a, b] = faces;
             let (open, wall) = if opens(a) { (a, b) } else { (b, a) };
@@ -2345,9 +2356,22 @@ impl Work<'_, '_> {
                     interval,
                     rails,
                 };
-                self.moves.slid.insert(e, rail);
+                found.insert(e, rail);
             }
         }
+        // The straight edges of the loops that have rails all round.
+        let mut whole: BTreeSet<EdgeId> = BTreeSet::new();
+        for &open in flats.keys() {
+            let face = body.face(open).ok_or_else(|| absent(open.into()))?;
+            for l in face.loops() {
+                self.pay(l.uses().len())?;
+                if l.uses().all(|u| found.contains_key(&u.edge().id())) {
+                    whole.extend(l.uses().map(|u| u.edge().id()));
+                }
+            }
+        }
+        found.retain(|e, _| whole.contains(e) || !straight.contains(e));
+        self.moves.slid = found;
         Ok(())
     }
 
@@ -2418,6 +2442,10 @@ impl Work<'_, '_> {
                 off(frame.origin()) + frame.z().cross(*z).length() * r <= self.tol
             }),
         };
+        // A wall that turns away from the opening is not smooth there: seen at one point, for nothing.
+        if out.cross(*z).length() > SMOOTH_ANGLE {
+            return Ok(None);
+        }
         // `z` points away from the material: a wall that grows past the opening leaves no gap to it,
         // and ends on the opening's own plane (D195).
         let along = by * out.dot(*z).signum();
@@ -2447,6 +2475,19 @@ impl Work<'_, '_> {
         let kept = Lift::Radial(scx_num::math::Affine::IDENTITY, curve.clone());
         let moved = Lift::Radial(slide, slid);
         Ok(Some([kept, moved]))
+    }
+
+    /// The edge `e` as it is, where a step leaves it so to an opening ([`Self::opening_rail`]).
+    pub(super) fn stays_whole(&self, e: EdgeId, steps: &[Step]) -> Option<(Curve, Extent1d)> {
+        let rail = self.moves.slid.get(&e)?;
+        let step = steps.iter().find(|s| s.edge == e)?;
+        let kept = rail.faces.iter().position(|&f| f == step.faces[0])?;
+        match rail.rails.get(kept)? {
+            Lift::Radial(by, curve) if *by == scx_num::math::Affine::IDENTITY => {
+                Some((curve.clone(), rail.interval))
+            }
+            _ => None,
+        }
     }
 
     /// Whether `circle` is where a shell's open ball `a` (the face `ball`, which stays) runs

@@ -92,6 +92,7 @@ mod matched;
 mod monotone;
 mod n_sided;
 mod on_curved;
+mod pace;
 mod ring;
 mod rolling;
 mod weighted;
@@ -133,7 +134,7 @@ use scx_nurbs_surface::coons::{CoonsError, surface_of_net};
 use scx_nurbs_surface::fit::SurfaceFitError;
 use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError};
 use scx_surface::SurfaceError;
-use scx_surface::certificate::{Node, SpanBound, span_bound};
+use scx_surface::certificate::{Node, SpanBound, SpanCertificate, span_bound};
 
 use crate::error::MakeError;
 use crate::nurbs_form::{
@@ -750,23 +751,21 @@ pub enum PatchUnsupported {
         /// The curve.
         curve: usize,
     },
-    /// The curves of a held loft, one with a kink in its weight (an arc of more pieces than
-    /// one), have different weights of too high a degree together to be brought to one: built as
-    /// they are, the surface could have a crease where the kink is. Their one weight is the
-    /// product of all the different ones, and the derivatives across are cubics times that
-    /// product. So the surface's degree along the curves is 3 and the degrees of all the
-    /// different weights, or more, and it is at most 31 ([`scx_nurbs::MAX_DEGREE`]). A weight has
-    /// its curve's degree: 14 arcs, of degree 2 each, are the most. Beside one arc a spline
-    /// with uneven weights is refused from degree 27 on, and from 26 on with a line among the
-    /// curves, whose own degree comes on top. Arcs of the same angle cut in the same
-    /// places have one weight together, and count once; a spline without weights has none.
+    /// The curves of a held loft that go into it as they are written, one with a kink in its weight
+    /// (an arc of more pieces than one), have different weights of too high a degree together to be
+    /// brought to one: built as they are, the surface could have a crease where the kink is. Their
+    /// one weight is the product of the different ones, the derivatives across are cubics times
+    /// that product, and the degree is at most 31 ([`scx_nurbs::MAX_DEGREE`]). Curves that are
+    /// refitted to run by their lengths have no weights, so only two curves that keep pace as they
+    /// are written, of degrees 29 and up together, can come to this.
     HeldWeights {
         /// The curve whose weight is one too many.
         curve: usize,
     },
     /// A held loft with a curve of more pieces than one would have a crease of more than a degree
-    /// where the pieces meet: a curve runs on there at another speed than it came, as a spline
-    /// does whose knots don't go by its pieces' lengths, and another curve doesn't.
+    /// where the pieces meet: a curve runs on there at another speed than it came, and another
+    /// curve doesn't. A curve that changes its speed is refitted to run by its length, so this
+    /// guards the curves that are kept as they are written.
     HeldSpeed {
         /// Where along the curves, from 0 to 1.
         at: f64,
@@ -1133,7 +1132,7 @@ pub use bicubic::{
     CORNER_TOLERANCE, CoonsCurve, CoonsData, Corners, TWIST_TOLERANCE, coons_bicubic,
     cross_derivative, fit_cross_ends,
 };
-pub use coons::{coons, coons_chamfer};
+pub use coons::{coons, coons_by_length, coons_chamfer};
 pub use dome::{LoopDome, LoopPointFn, MAX_CONTACT, dome_loop};
 pub use gordon::rings::{Seamed, is_ring, seamed, tube};
 pub use gordon::{
@@ -1590,7 +1589,36 @@ fn side_bound(
         t: side.rail_at(s[1]),
         uv: uv[1],
     };
-    Ok(span_bound(surface, &side.rail, a, b, zone, budget, stop)?)
+    if side.rho == 1.0 {
+        return Ok(span_bound(surface, &side.rail, a, b, zone, budget, stop)?);
+    }
+    // The certificate pairs points straight between two nodes, and the standard form's parameter is
+    // not straight in the rail's: halved until the pairing is off by an eighth of the zone at most.
+    let width = side.rail.domain().max() - side.rail.domain().min();
+    let within = 0.125 * zone.length().mm();
+    let node = |f: f64| Node {
+        t: side.rail_at(s[0] + (s[1] - s[0]) * f),
+        uv: uv[0].lerp(uv[1], f),
+    };
+    let mut certificate = SpanCertificate::new(surface, &side.rail);
+    let mut out = SpanBound::Bounded(Length::from_mm(0.0));
+    let mut open = vec![(0.0, a, 1.0, b, 0)];
+    while let Some((x, a, y, b, halvings)) = open.pop() {
+        stop.check().map_err(|_| PatchError::Stopped)?;
+        let z = 0.5 * (x + y);
+        let mid = node(z);
+        let own = (mid.t - side.rail.domain().min()) / width;
+        let fast = pace::speed(&side.rail, own, Approach::Above)? / width;
+        let off = (mid.t - 0.5 * (a.t + b.t)).abs() * fast;
+        if off <= within || halvings == pace::MOST_HALVINGS {
+            out = worse(out, certificate.bound(a, b, zone, budget, stop)?);
+        } else {
+            budget.charge(1).map_err(PatchError::Exhausted)?;
+            open.push((z, mid, y, b, halvings + 1));
+            open.push((x, a, z, mid, halvings + 1));
+        }
+    }
+    Ok(out)
 }
 
 /// The larger of two bounds; unbounded if either is.
@@ -1604,6 +1632,14 @@ fn worse(a: SpanBound, b: SpanBound) -> SpanBound {
 /// The document's zone as the certificate's target.
 fn target(doc: Document) -> Result<Accuracy, PatchError> {
     Accuracy::new(doc.resolution().zone()).ok_or(defect("the zone as an accuracy"))
+}
+
+/// The target of a sheet with a curve refitted to run by its length ([`pace`]): half the zone. The
+/// face or edge the curve was taken from may be off by as much on its own side, and the two are sewn
+/// within the zone.
+fn target_by_length(doc: Document) -> Result<Accuracy, PatchError> {
+    Accuracy::new(Length::from_mm(0.5 * doc.resolution().zone().mm()))
+        .ok_or(defect("half the zone as an accuracy"))
 }
 
 /// The surface as the kind a face holds.

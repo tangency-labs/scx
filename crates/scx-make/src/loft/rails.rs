@@ -332,7 +332,7 @@ fn lay_in(
         return if plan.ends == ends {
             Ok(())
         } else {
-            plan.relaid(stop)
+            plan.relaid(budget, stop)
         };
     };
     let mut at = Vec::with_capacity(rows.laid().len());
@@ -345,7 +345,7 @@ fn lay_in(
             met.insert(k.min(met.len()), crossing);
         }
     }
-    plan.lay_in(rows, stop)
+    plan.lay_in(rows, budget, stop)
 }
 
 /// Leaves an end of `plan` free that is to be square where its one `rail` turns a corner at a section, or
@@ -1149,7 +1149,8 @@ pub(super) struct Railed<'a> {
 }
 
 /// Makes the plain loft through sections laid out without their turns ([`Rolled::unrolled`]).
-pub(super) type Lay<'l> = dyn Fn(&CompatibleCurves<3>, &Rolled) -> Result<At, LoftError> + 'l;
+pub(super) type Lay<'l> =
+    dyn Fn(&CompatibleCurves<3>, &Rolled, &mut Budget) -> Result<At, LoftError> + 'l;
 
 /// What a [`Railed`] is made of, past its anchors.
 pub(super) struct Parts<'a> {
@@ -1408,8 +1409,9 @@ impl<'a> Railed<'a> {
             }
             _ => Vec::new(),
         };
-        let lay =
-            |curves: &CompatibleCurves<3>, rolled: &Rolled| plan.unrolled(curves, rolled, stop);
+        let lay = |curves: &CompatibleCurves<3>, rolled: &Rolled, budget: &mut Budget| {
+            plan.unrolled(curves, rolled, budget, stop)
+        };
         Self::of(
             Parts {
                 drawn,
@@ -1521,7 +1523,7 @@ impl<'a> Railed<'a> {
             pay(curves.points().len().saturating_mul(2), budget, stop)?;
             let flat = rolled.unrolled(curves)?;
             let shares = laid_shares(&rolled, met, &corners);
-            let (at, skin, owed) = lay(&flat, &rolled)?;
+            let (at, skin, owed) = lay(&flat, &rolled, budget)?;
             let equal = if free {
                 HeldSections::within(&flat, &at, &shares, &legs, LAID, budget, stop)?
             } else {

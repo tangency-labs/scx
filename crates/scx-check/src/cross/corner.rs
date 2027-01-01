@@ -512,6 +512,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
+use scx_num::polygon::convex_hull;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -1637,7 +1638,7 @@ fn plane_hull(
         .collect();
     order.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut onto = corners_of(Extent2d::from_bounds(-about, -about, about, about)?).to_vec();
-    let mut hull = convex_hull(onto.iter().copied());
+    let mut hull = convex_hull(onto.iter().copied(), |q| q);
     // perf: one enclosure per corner, shared by the cells meeting there
     let mut seen: std::collections::HashMap<(u64, u64), Option<(Ivl, Ivl)>> =
         std::collections::HashMap::new();
@@ -1654,18 +1655,18 @@ fn plane_hull(
         let points = plane_points(s, cell, v, frame, at)?;
         match disc {
             Some((centre, r)) if points.iter().any(|q| (*q - centre).length() > r) => {
-                onto.extend(clip_to_disc(&convex_hull(points.into_iter()), centre, r));
+                onto.extend(clip_to_disc(&convex_hull(points, |q| q), centre, r));
             }
             _ => onto.extend(points),
         }
         fresh += 1;
         if fresh == HULL_BATCH {
-            hull = convex_hull(onto.drain(..));
+            hull = convex_hull(onto.drain(..), |q| q);
             onto.clone_from(&hull);
             fresh = 0;
         }
     }
-    let k = convex_hull(onto.into_iter());
+    let k = convex_hull(onto, |q| q);
     (k.len() >= 3).then_some(k)
 }
 
@@ -1831,6 +1832,7 @@ fn graph_domain(
             .iter()
             .flat_map(|&(c, _)| corners_of(c))
             .chain(std::iter::once(foot)),
+        |q| q,
     );
     // A uv length on each axis ([`domain_growth`]).
     // perf: on long cells the domain now holds where it did not, so more balls are proved
@@ -1853,7 +1855,7 @@ fn graph_domain(
     {
         grown.extend(corners_of(grow(c)?));
     }
-    let u = convex_hull(grown.into_iter());
+    let u = convex_hull(grown, |q| q);
     covers(&u).then_some(u)
 }
 
@@ -1964,41 +1966,6 @@ fn own_region<'f>(face: Face<'f>, chart: Option<&Surface>) -> Option<Face<'f>> {
 fn corners_of(cell: Extent2d) -> [Point2; 4] {
     let (lo, hi) = (cell.min(), cell.max());
     [lo, Point2::new(hi.x, lo.y), hi, Point2::new(lo.x, hi.y)]
-}
-
-/// The convex hull of `points`, counter-clockwise (Andrew's monotone chain); a point on an
-/// edge's line, as the rounded cross product reads it, is left out, which [`meets`]'s
-/// margin covers.
-fn convex_hull(points: impl Iterator<Item = Point2>) -> Vec<Point2> {
-    let mut p: Vec<Point2> = points.collect();
-    p.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
-    p.dedup();
-    if p.len() < 3 {
-        return p;
-    }
-    let mut lower = half_hull(p.iter().copied());
-    let mut upper = half_hull(p.iter().rev().copied());
-    lower.pop();
-    upper.pop();
-    lower.append(&mut upper);
-    lower
-}
-
-/// One chain of [`convex_hull`]: the points (sorted) kept where each turns left.
-fn half_hull(points: impl Iterator<Item = Point2>) -> Vec<Point2> {
-    let turn =
-        |o: Point2, a: Point2, b: Point2| (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-    let mut h: Vec<Point2> = Vec::new();
-    for q in points {
-        while let [.., a, b] = h[..] {
-            if turn(a, b, q) > 0.0 {
-                break;
-            }
-            h.pop();
-        }
-        h.push(q);
-    }
-    h
 }
 
 /// Whether the uv box `cell` may meet the convex polygon `poly` (counter-clockwise): `false`
@@ -3600,7 +3567,9 @@ fn arc_union((a0, al): (f64, f64), (b0, bl): (f64, f64)) -> Option<(f64, f64)> {
 
 /// The smallest arc holding arcs `a` and `b` (each less than a half turn), met or apart: the
 /// directions of every positive sum of a direction in each (row `PF2939`); `None` where it is
-/// a half turn or more.
+/// a half turn or more. Of the two ways round, from `a`'s start or from `b`'s, only one can be
+/// shorter than a half turn: together they are at least a whole turn. Arcs that start together
+/// have one way.
 fn arc_hull((a0, al): (f64, f64), (b0, bl): (f64, f64)) -> Option<(f64, f64)> {
     let tau = core::f64::consts::TAU;
     // From `a`'s start round to `b`'s end, or from `b`'s start round to `a`'s end.
@@ -8879,7 +8848,7 @@ mod tests {
             else {
                 panic!("a cylinder's cell is enclosed")
             };
-            let hull = convex_hull(points.into_iter());
+            let hull = convex_hull(points, |q| q);
             let Some(boxed) = plane_of(&cyl, cell, v, frame) else {
                 panic!("a cylinder's cell is enclosed")
             };

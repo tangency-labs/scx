@@ -162,7 +162,17 @@ fn a_square_and_a_halved_one_match_vertex_for_vertex() {
         Section::new(level(0.0), square(5.0)),
         Section::new(level(10.0), halved_square(3.0)),
     ];
-    let m = matched(&sections, &Loft::new(LoftRules::as_saved())).unwrap();
+    // By its curves the halved square has four sides, each under the wall of its halves.
+    let by_curves = Loft::new(LoftRules::for_new_loft());
+    let whole = matched(&sections, &by_curves).unwrap();
+    assert_eq!(
+        whole[0].sources,
+        (0..4).map(|i| vec![i]).collect::<Vec<_>>()
+    );
+    let halves = (0..4).map(|i| vec![2 * i, 2 * i + 1]);
+    assert_eq!(whole[1].sources, halves.collect::<Vec<_>>());
+    let drawn = Loft::new(LoftRules::as_saved());
+    let m = matched(&sections, &drawn).unwrap();
     kept(&m, &sections);
     assert_eq!(m[0].segments.len(), 8);
     // The first is cut at its sides' middles, so each vertex of the second is 3/5 of the first's.
@@ -179,9 +189,12 @@ fn a_square_and_a_halved_one_match_vertex_for_vertex() {
         assert_eq!(m[0].sources[j], vec![m[1].sources[j][0] / 2], "segment {j}");
     }
     assert!(m.iter().all(|s| twice_area(&s.segments) > 0.0));
-    let walls = walls_of(&sections, &Loft::new(LoftRules::as_saved()));
-    for (k, s) in m.iter().enumerate() {
-        assert_eq!(by_wall(s), walls[k], "section {k}");
+    // The walls are the halves' by either rule.
+    for how in [&by_curves, &drawn] {
+        let walls = walls_of(&sections, how);
+        for (k, s) in m.iter().enumerate() {
+            assert_eq!(by_wall(s), walls[k], "section {k}");
+        }
     }
 }
 

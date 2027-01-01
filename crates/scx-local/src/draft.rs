@@ -946,8 +946,10 @@ fn draft_standing(
         pinches: crate::replace::Pinches::Part,
         definitions: Vec::new(),
         keep_pieces: false,
+        spent: 0,
+        cut: BTreeMap::new(),
     };
-    let (replaced, touched) = match replace_open(body, &with, known, cx) {
+    let (replaced, mut met) = match replace_open(body, &with, known, cx) {
         Err(e) => {
             return Err(passed_wall(body, &with, &e)?.map_or(e, |m| DraftRefusal::from(m).into()));
         }
@@ -957,9 +959,10 @@ fn draft_standing(
     // `resolve_crossing_loops` on its offset faces (`crossing` module docs), before the
     // checks read the body.
     let (rebuilt, crossed) =
-        crate::crossing::resolved(&replaced.body, &touched, &BTreeSet::new(), cx)?;
+        crate::crossing::resolved(&replaced.body, &met.faces, &BTreeSet::new(), cx)?;
     let (replaced, caps) = match rebuilt {
         Some(r) => {
+            met.cut.clear();
             // The faces rebuilt: their surfaces cap the band the drafted faces sweep.
             let caps: Vec<Surface> = crossed
                 .iter()
@@ -977,7 +980,7 @@ fn draft_standing(
     // (PF1998); one of a kind not rebuilt is refused by `loops_hold` below.
     // perf: a face found crossing itself pays the meetings of each pair of its edges and one
     // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
-    let (replaced, found) = crate::replace::themselves_resolved(replaced, &touched, cx)?;
+    let (replaced, found) = crate::replace::themselves_resolved(replaced, &mut met, cx)?;
     // It reads boxes in uv before `loops_hold` below judges the loops: a flat face with none, having
     // lost its outer loop, is named as that here.
     let checked = break_through(
@@ -991,7 +994,13 @@ fn draft_standing(
     .map_err(|e| crate::replace::no_box(body, &replaced.body, e, cx.stop))?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
-    loops_hold_read(body, &replaced.body, &touched, &found.read, cx)?;
+    loops_hold_read(
+        body,
+        &replaced.body,
+        &met.faces,
+        (&found.read, &met.cut),
+        cx,
+    )?;
     Ok(Done::new(
         replaced.body,
         replaced.changes,

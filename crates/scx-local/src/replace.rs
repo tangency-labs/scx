@@ -206,7 +206,7 @@ use crate::feet::Feet;
 use crate::least_gap::{LeastGap, largest_places};
 use crate::loops::{
     BoxVerdict, Lobes, UvLoops, face_region, loops_apart, loops_apart_paid, plane_held_loops,
-    plane_loops, uv_boxes_apart, uv_loops,
+    plane_loops, uv_boxes, uv_boxes_apart, uv_loops,
 };
 use crate::places::Placed;
 use crate::runs_on::Meter;
@@ -544,7 +544,7 @@ fn replaced(
     // surfaces it is refused
     let once = once_each(with)?;
     let with = once.as_deref().unwrap_or(with);
-    let (done, touched) = replace_judged(
+    let (done, mut met) = replace_judged(
         body,
         with,
         (BTreeMap::new(), BTreeMap::new()),
@@ -566,8 +566,9 @@ fn replaced(
     )?;
     // The asked faces are the ones the pin's local operation moves.
     let moved: BTreeSet<FaceId> = with.iter().map(|(f, _)| *f).collect();
-    let done = match crate::crossing::resolve_crossing_loops(&done.body, &touched, &moved, cx)? {
+    let done = match crate::crossing::resolve_crossing_loops(&done.body, &met.faces, &moved, cx)? {
         Some(r) => {
+            met.cut.clear();
             // the replacement's report stands with the resolution's (row `PF3482`)
             done.then(r.kind())
         }
@@ -575,8 +576,8 @@ fn replaced(
     };
     // perf: a face found crossing itself pays the meetings of each pair of its edges and one
     // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
-    let (mut done, found) = themselves_resolved(done, &touched, cx)?;
-    let least = loops_hold_read(body, &done.body, &touched, &found.read, cx)?;
+    let (mut done, found) = themselves_resolved(done, &mut met, cx)?;
+    let least = loops_hold_read(body, &done.body, &met.faces, (&found.read, &met.cut), cx)?;
     // a face asked to take the surface it has changes nothing: named (07 §12 rule 4, row
     // `PF3129`), decided from the asks as the replacement reads them
     let unchanged = with
@@ -605,11 +606,10 @@ fn replaced(
 /// offset: `resolve_crossing_loops_of_face`'s one-loop arm).
 pub(crate) fn themselves_resolved(
     done: Done<Replaced>,
-    touched: &BTreeSet<FaceId>,
+    met: &mut Met,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Replaced>, crate::crossing::Itself), LocalError> {
-    let (made, found) =
-        crate::crossing::resolve_loops_crossing_themselves(&done.body, touched, cx)?;
+    let (made, found) = crate::crossing::resolve_loops_crossing_themselves(&done.body, met, cx)?;
     let done = match made {
         Some(r) => {
             // the replacement's report stands with the resolution's (row `PF3482`)
@@ -809,7 +809,7 @@ pub fn replace_faces_walled(
             walls,
         ),
     };
-    let (done, touched) = replace_judged(
+    let (done, mut met) = replace_judged(
         body,
         with,
         (given, images),
@@ -827,7 +827,7 @@ pub fn replace_faces_walled(
     // perf: the uv loops of each curved face of one loop met again are read (PF1998's read
     // on replace_faces' route), and a face found crossing itself pays the meetings of each
     // pair of its edges and one section.
-    let (done, found) = themselves_resolved(done, &touched, cx)?;
+    let (done, found) = themselves_resolved(done, &mut met, cx)?;
     match found.left.first() {
         Some(&face) => Err(ReplaceRefusal::LoopCrossesItself { face }.into()),
         None => Ok(done),
@@ -857,7 +857,7 @@ fn replace_judged(
     (finish, stage): (Finish, Stage),
     (open, inverts, pinches, reaches, walls): Opened,
     cx: &mut Cx<'_>,
-) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
+) -> Result<(Done<Replaced>, Met), LocalError> {
     let carry = if given.is_empty() {
         // Preserve the parameter interval of a moved seam. Rebuilding
         // a unit ruling would lose the ends of the old trimmed line.
@@ -888,6 +888,8 @@ fn replace_judged(
         definitions,
         keep_pieces: false,
         moves,
+        spent: 0,
+        cut: SeamsCut::new(),
     };
     replace_open(body, with, known, cx)
 }
@@ -1057,6 +1059,8 @@ pub fn replace_faces_given(
         pinches: Pinches::Part,
         definitions: Vec::new(),
         keep_pieces: true,
+        spent: 0,
+        cut: SeamsCut::new(),
     };
     replace_open(body, with, known, cx).map(|(done, _)| done)
 }
@@ -1101,6 +1105,29 @@ pub(crate) struct Known {
     pub(crate) definitions: Vec<Arc<Procedural>>,
     /// How far each face moves ([`replace_faces_opened`]).
     pub(crate) moves: Moves,
+    /// The work the replacement's tries did so far, whatever came of them.
+    pub(crate) spent: u64,
+    /// The faces the last try cut the seam of.
+    pub(crate) cut: SeamsCut,
+}
+
+/// The faces whose seam a replacement cut, every crossing of it decided ([`cut_seam`]), with the surface each had then: none of the face's other edges crosses a piece of its
+/// seam that is left. Of a face on another surface since then nothing is known. Where the reading owes a
+/// debt, which the result carries, only [`Proofs::Sample`] takes the decision ([`stands`]).
+pub(crate) type SeamsCut = BTreeMap<FaceId, Surface>;
+
+/// Whether a decision that owes `owed` is taken under `proofs`: none of a sample is, but under
+/// [`Proofs::Sample`].
+fn stands(owed: &[Owed], proofs: Proofs) -> bool {
+    owed.is_empty() || proofs.samples()
+}
+
+/// What a replacement met again: for its caller's checks of the loops.
+pub(crate) struct Met {
+    /// The faces whose loops were met again.
+    pub(crate) faces: BTreeSet<FaceId>,
+    /// Those whose seam was cut, until a face is rebuilt.
+    pub(crate) cut: SeamsCut,
 }
 
 /// Whether a replacement parts a replaced face's touches before it moves anything
@@ -1184,17 +1211,23 @@ pub(crate) fn replace_carrying(
         pinches: Pinches::Part,
         definitions: Vec::new(),
         keep_pieces: false,
+        spent: 0,
+        cut: SeamsCut::new(),
     };
-    let (done, touched) = replace_open(body, with, known, cx)?;
+    let (done, mut met) = replace_open(body, with, known, cx)?;
     // The pin's local operation resolves the crossing loops of the faces it met again
     // (`resolve_crossing_loops`, #32203: a bore's wall moved through a side), as
     // [`replace_faces`] does; the asked faces are the ones it moves.
     let moved: BTreeSet<FaceId> = with.iter().map(|(f, _)| *f).collect();
-    let done = match crate::crossing::resolve_crossing_loops(&done.body, &touched, &moved, cx)? {
-        Some(r) => done.then(r.kind()),
+    let done = match crate::crossing::resolve_crossing_loops(&done.body, &met.faces, &moved, cx)? {
+        Some(r) => {
+            met.cut.clear();
+            done.then(r.kind())
+        }
         None => done,
     };
-    loops_hold(body, &done.body, &touched, cx)?;
+    let nothing = BTreeMap::new();
+    loops_hold_read(body, &done.body, &met.faces, (&nothing, &met.cut), cx)?;
     Ok(done)
 }
 
@@ -1207,14 +1240,26 @@ pub(crate) fn replace_open(
     with: &[(FaceId, Surface)],
     mut known: Known,
     cx: &mut Cx<'_>,
-) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
+) -> Result<(Done<Replaced>, Met), LocalError> {
+    let (done, faces) = replace_opening(body, with, &mut known, cx)?;
+    let cut = known.cut;
+    Ok((done, Met { faces, cut }))
+}
+
+/// [`replace_open`], what it learns left in `known`.
+fn replace_opening(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    known: &mut Known,
+    cx: &mut Cx<'_>,
+) -> Result<Parted, LocalError> {
     let replaced: BTreeSet<FaceId> = with
         .iter()
         .filter(|(f, s)| body.face(*f).is_some_and(|g| g.surface() != s))
         .map(|(f, _)| *f)
         .collect();
     if replaced.is_empty() || body.resolution() != cx.doc.resolution() {
-        return replace_core(body, with, &mut known, cx);
+        return replace_core(body, with, known, cx);
     }
     // A union's closed crevice that the replacement parts is opened into its touch first
     // (PF3101, [`crate::crevice`]), decided from the geometry; the opening is kept.
@@ -1227,7 +1272,7 @@ pub(crate) fn replace_open(
         cx.scratch.note_unreported(spent);
     }
     let Some(opened) = opened? else {
-        return replace_placed(body, with, &replaced, &mut known, cx);
+        return replace_placed(body, with, &replaced, known, cx);
     };
     let with = known.pieces(with, &opened.pieces);
     let mut replaced = replaced;
@@ -1236,7 +1281,7 @@ pub(crate) fn replace_open(
             replaced.insert(made);
         }
     }
-    let (done, touched) = replace_placed(&opened.body, &with, &replaced, &mut known, cx)?;
+    let (done, touched) = replace_placed(&opened.body, &with, &replaced, known, cx)?;
     let changes = opened.changes.then(done.changes, &done.body, |o| o);
     Ok((Done::new(done.body, changes, done.report), touched))
 }
@@ -1343,7 +1388,83 @@ fn seams_turned_clear(
         Err(_) => return Ok(None),
     };
     cx.scratch.owe(Owed::PinRetry, None);
-    Ok(Some((crate::seams::back(cleared, done, cx), touched)))
+    let done = crate::seams::back(cleared, done, cx);
+    // on what the two tries have left of the edit's budget, and told whatever comes of it
+    let mut budget = cx.budget();
+    budget.record(known.spent);
+    let laid = moved_seams_back(done, with, &aligned, (&mut known.cut, &mut budget), cx);
+    let spent = budget.used().saturating_sub(known.spent);
+    known.spent = budget.used();
+    match laid {
+        Ok(mut done) => {
+            done.report.work = done.report.work.saturating_add(spent);
+            Ok(Some((done, touched)))
+        }
+        Err(e) => {
+            cx.scratch.note_unreported(spent);
+            Err(e)
+        }
+    }
+}
+
+/// `done`, the replacement made with moved walls' seams turned clear (`aligned`), with each such wall's
+/// seam laid where the caller's own surface has it (`with`), cut across the holes it runs through
+/// there (row `PF12950`, [`scx_brep::seam::turn_seam_onto`]). A wall whose seam cannot be laid there
+/// keeps the turned one, as a kept neighbour does ([`crate::seams::back`]): it moves no point. `budget` pays
+/// for each wall laid, for the finish by the body's slots, and for the changes put together.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`], or the spent budget's cause.
+fn moved_seams_back(
+    done: Done<Replaced>,
+    with: &[(FaceId, Surface)],
+    aligned: &[(FaceId, Surface)],
+    (cut, budget): (&mut SeamsCut, &mut Budget),
+    cx: &mut Cx<'_>,
+) -> Result<Done<Replaced>, LocalError> {
+    use scx_brep::seam::SeamError;
+    let mut draft = done.body.edit();
+    let (mut laid, mut owes, mut decided) = (false, Vec::new(), Vec::new());
+    for ((f, own), (_, turned)) in with.iter().zip(aligned) {
+        crate::seams::turn(budget, cx.stop)?;
+        if own == turned || done.body.face(*f).is_none_or(|g| g.surface() != turned) {
+            continue;
+        }
+        // perf: a second writing of each wall a retry turned and of its rims' other faces
+        match scx_brep::seam::turn_seam_onto(&mut draft, *f, own, cx.doc, budget, cx.stop) {
+            Ok(scx_brep::seam::SeamCut { cut: holes, owed }) => {
+                laid = true;
+                if holes && stands(&owed, cx.settings.proofs) {
+                    decided.push((*f, own.clone()));
+                }
+                owes.extend(owed);
+            }
+            Err(e) => match seam_refusal(&e, *f, budget) {
+                spent if !spent.refused() => return Err(spent),
+                // a seam kept for its rims or an undecided crossing owes nothing, a refused writing does
+                _ if matches!(e, SeamError::SeamShape { .. } | SeamError::Undecided { .. }) => {}
+                _ => cx.scratch.owe(Owed::ScxRetry, None),
+            },
+        }
+    }
+    if !laid {
+        return Ok(done);
+    }
+    let stop = cx.stop;
+    let mut pay = |n: usize| Meter::new(budget, stop).spend(n);
+    let body = &done.body;
+    pay(body.face_slots() + body.edge_slots() + body.vertex_slots())?;
+    let Ok((body, more)) = draft.finish(cx.doc) else {
+        cx.scratch.owe(Owed::ScxRetry, None);
+        return Ok(done);
+    };
+    for owed in owes {
+        cx.scratch.owe(owed, None);
+    }
+    let changes = done.changes.then_by(more, &body, |o| o, pay)?;
+    cut.extend(decided);
+    Ok(Done::new(body, changes, done.report))
 }
 
 /// [`replace_open`] past its seam step. A touch of a replaced face whose walls do not meet
@@ -1462,15 +1583,15 @@ fn replace_parted(
     judge_loops(
         (&parted.body, &done.body),
         &parted.shared,
-        Judge::Proved,
-        crossings,
+        (Judge::Proved, crossings),
+        &known.cut,
         cx,
     )?;
     judge_loops(
         (&parted.body, &done.body),
         &touched,
-        Judge::Seen,
-        crossings,
+        (Judge::Seen, crossings),
+        &known.cut,
         cx,
     )?;
     let changes = parted.changes.then(done.changes, &done.body, |o| o);
@@ -1711,6 +1832,7 @@ fn replace_core(
 ) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let mut budget = cx.budget();
     let made = replace_once(body, with, known, &mut budget, cx);
+    known.spent = known.spent.saturating_add(budget.used());
     if made.is_err() {
         let spent = budget.used().min(budget.limit());
         cx.scratch.note_unreported(spent);
@@ -1731,57 +1853,29 @@ fn replace_once(
         return Err(LocalRefusal::OtherDocument.into());
     }
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
+    // nothing of a try before this one holds of its faces
+    known.cut.clear();
     // a test's forced section error in this run ([`retry_tests`])
     #[cfg(test)]
     if let Some(e) = retry_tests::enter(body, budget, cx.stop) {
         return Err(e);
     }
     let mut work = Work {
-        body,
-        new: BTreeMap::new(),
-        res,
-        tol: res.xsect().mm(),
-        budget,
-        stop: cx.stop,
-        calls: 0,
-        off_trims: BTreeMap::new(),
-        balls: BTreeMap::new(),
-        largest: None,
         carry: known.carry.take(),
         given: std::mem::take(&mut known.given),
         images: std::mem::take(&mut known.images),
-        touching: BTreeMap::new(),
         moves: std::mem::take(&mut known.moves),
         // kept for another run (the seams' second try, `seams_turned_clear`)
         open: known.open.clone(),
         inverts: known.inverts,
         passing: known.passing,
         stage: known.stage,
-        cut: BTreeSet::new(),
-        distances: crate::delete::Distances::Automatic,
-        wide: BTreeMap::new(),
-        no_wide: false,
-        owed: Vec::new(),
-        traced: Vec::new(),
-        feet: Feet::default(),
-        first: FirstUses::default(),
         sampled: Some(Sampled::under(cx.settings.proofs)),
         fits: std::mem::take(&mut known.fits),
         definitions: std::mem::take(&mut known.definitions),
         reaches: known.reaches.clone(),
         walls: known.walls.clone(),
-        proposed: None,
-        grown: None,
-        riding: BTreeMap::new(),
-        rounds: BTreeMap::new(),
-        noded: Vec::new(),
-        unplaced: None,
-        doubted: BTreeSet::new(),
-        barred: same_sense::Barred::default(),
-        turns: BTreeMap::new(),
-        node_runs: Vec::new(),
-        cone_pairs: cone_pair::ConePairs::default(),
-        held: crate::delete::Held::WORLD,
+        ..Work::new(body, res, budget, cx.stop)
     };
     for (face, surface) in with {
         let old = body.face(*face).ok_or(LocalRefusal::NoFace(*face))?;
@@ -1855,7 +1949,7 @@ fn replace_once(
         );
     }
     let wide = std::mem::take(&mut work.wide);
-    let owes = std::mem::take(&mut work.owed);
+    let mut owes = std::mem::take(&mut work.owed);
     let mut draft = body.edit();
     work.note_traces(&mut draft);
     for (face, surface) in new.iter().chain(&wide) {
@@ -2201,6 +2295,18 @@ fn replace_once(
                 .map_err(|e| unwound(&draft, *f, e))?;
         }
     }
+    let mut decided = Vec::new();
+    // perf: one read in the chart per edge of each touched closed face of two loops or more
+    for &f in &faces {
+        if draft.face(f).is_some_and(|g| g.loops().len() > 1) {
+            let scx_brep::seam::SeamCut { cut, owed } =
+                cut_seam(&mut draft, f, *cx.doc, budget, cx.stop)?;
+            if cut && stands(&owed, cx.settings.proofs) {
+                decided.push(f);
+            }
+            owes.extend(owed);
+        }
+    }
     faces.extend(capping);
     // A face whose uses stay on its own surface's domain keeps that surface: the wide one is
     // the same there, bit for bit, so the pcurves hold on it.
@@ -2300,7 +2406,50 @@ fn replace_once(
         cx.scratch.owe(owed, None);
     }
     done.settle(cx.scratch, mark);
+    known.cut = (decided.into_iter())
+        .filter_map(|f| Some((f, done.body.face(f)?.surface().clone())))
+        .collect();
     Ok((done, faces))
+}
+
+/// The seam of closed face `f` cut where a hole of the face has come to lie over it (row `PF12950`):
+/// a bore beside a shaft's seam grown until it reaches the seam. The seam stays where the new
+/// surface has it; its stretch inside the hole goes, and the hole's loop is joined to the seam's
+/// ([`scx_brep::seam::cut_across_holes_paid`]). A face nothing crosses the seam of is left as it is.
+/// Whether it was cut is returned, with what the reading owes.
+///
+/// # Errors
+///
+/// [`ReplaceUnsupported::Seam`] where the crossing is not decided or the cut is not written: the body
+/// would have a loop over its own seam. [`LocalError::Stopped`], or the spent budget's cause.
+fn cut_seam(
+    draft: &mut scx_brep::Draft,
+    f: FaceId,
+    doc: scx_brep::Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<scx_brep::seam::SeamCut, LocalError> {
+    scx_brep::seam::cut_across_holes_paid(draft, f, &doc, budget, stop)
+        .map_err(|e| seam_refusal(&e, f, budget))
+}
+
+/// Why face `f`'s seam was not laid or cut: the stop, the spent budget's cause, or
+/// [`ReplaceUnsupported::Seam`].
+fn seam_refusal(e: &scx_brep::seam::SeamError, f: FaceId, budget: &mut Budget) -> LocalError {
+    use scx_brep::seam::SeamError;
+    match e {
+        SeamError::Unread { stopped: true, .. } => LocalError::Stopped,
+        // the budget's own refusal
+        SeamError::Unread { .. } => budget
+            .charge(budget.remaining().saturating_add(1))
+            .map_err(CurveError::from)
+            .err()
+            .map_or_else(
+                || ReplaceUnsupported::Seam { face: f }.into(),
+                LocalError::from,
+            ),
+        _ => ReplaceUnsupported::Seam { face: f }.into(),
+    }
 }
 
 /// The signed new runs of a replacement's open arcs ([`Work::signed_runs`]).
@@ -2385,9 +2534,8 @@ pub(crate) fn loops_hold(
     judged(
         (body, made),
         faces,
-        Judge::Seen,
-        Crossings::Refused,
-        &BTreeMap::new(),
+        (Judge::Seen, Crossings::Refused),
+        (&BTreeMap::new(), &SeamsCut::new()),
         cx,
     )
     .map(drop)
@@ -2400,14 +2548,13 @@ pub(crate) fn loops_hold_read(
     body: &Brep,
     made: &Brep,
     faces: &BTreeSet<FaceId>,
-    read: &BTreeMap<FaceId, Verdict>,
+    read: (&BTreeMap<FaceId, Verdict>, &SeamsCut),
     cx: &mut Cx<'_>,
 ) -> Result<BTreeSet<FaceId>, LocalError> {
     judged(
         (body, made),
         faces,
-        Judge::Seen,
-        Crossings::Refused,
+        (Judge::Seen, Crossings::Refused),
         read,
         cx,
     )
@@ -2437,11 +2584,11 @@ pub(crate) enum Judge {
 pub(crate) fn judge_loops(
     (body, made): (&Brep, &Brep),
     faces: &BTreeSet<FaceId>,
-    bar: Judge,
-    crossings: Crossings,
+    how: (Judge, Crossings),
+    cut: &SeamsCut,
     cx: &mut Cx<'_>,
 ) -> Result<(), LocalError> {
-    judged((body, made), faces, bar, crossings, &BTreeMap::new(), cx).map(drop)
+    judged((body, made), faces, how, (&BTreeMap::new(), cut), cx).map(drop)
 }
 
 /// [`judge_loops`], with a face of `read` taken by its [`Verdict`] there, read off `made`; and the plane
@@ -2449,21 +2596,13 @@ pub(crate) fn judge_loops(
 fn judged(
     (body, made): (&Brep, &Brep),
     faces: &BTreeSet<FaceId>,
-    bar: Judge,
-    crossings: Crossings,
-    read: &BTreeMap<FaceId, Verdict>,
+    how: (Judge, Crossings),
+    read: (&BTreeMap<FaceId, Verdict>, &SeamsCut),
     cx: &mut Cx<'_>,
 ) -> Result<BTreeSet<FaceId>, LocalError> {
     let stop = cx.stop;
     let mut budget = cx.budget();
-    let held = judged_on(
-        (body, made),
-        faces,
-        bar,
-        crossings,
-        read,
-        (&mut budget, stop),
-    );
+    let held = judged_on((body, made), faces, how, read, (&mut budget, stop));
     cx.scratch.note_charged(budget.used());
     held
 }
@@ -2472,9 +2611,8 @@ fn judged(
 fn judged_on(
     (body, made): (&Brep, &Brep),
     faces: &BTreeSet<FaceId>,
-    bar: Judge,
-    crossings: Crossings,
-    read: &BTreeMap<FaceId, Verdict>,
+    (bar, crossings): (Judge, Crossings),
+    (read, cut): (&BTreeMap<FaceId, Verdict>, &SeamsCut),
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<BTreeSet<FaceId>, LocalError> {
     let mut meter = Meter::new(budget, stop);
@@ -2492,7 +2630,7 @@ fn judged_on(
         if !matches!(face.surface(), Surface::Plane(_)) {
             let verdict = match read.get(&f) {
                 Some(v) => v.clone(),
-                None => curved_verdict(face, made.resolution(), stop)?,
+                None => curved_verdict(made, face, cut, meter.parts())?,
             };
             match verdict {
                 Verdict::Holds => {}
@@ -2650,14 +2788,57 @@ pub(crate) enum Verdict {
 /// boxes ([`uv_boxes_apart`]). Which uv loop is outer is the record's order, not the
 /// surface's, so only a crossing is judged.
 ///
+/// A loop found crossing itself, or not told apart from itself, on a face whose seam's crossings are
+/// decided (`cut`) is read again by that ([`touch_holds`]): a hole joined to the seam comes back to a vertex
+/// of it, and may touch it there or leave it at a small angle.
+///
 /// # Errors
 ///
-/// [`LocalError::Stopped`] once `stop` is set.
+/// [`LocalError::Stopped`] once the stop is set, or the spent budget's cause.
 pub(crate) fn curved_verdict(
+    made: &Brep,
     face: Face<'_>,
-    res: Resolution,
-    stop: &Stop,
+    cut: &SeamsCut,
+    (budget, stop): (&mut Budget, &Stop),
 ) -> Result<Verdict, LocalError> {
+    let verdict = crossing_verdict(face, made.resolution(), stop)?;
+    let near = matches!(
+        verdict,
+        Verdict::Refused(
+            ReplaceRefusal::LoopCrossesItself { .. } | ReplaceRefusal::LoopsUnchecked { .. }
+        )
+    );
+    if near && cut.get(&face.id()) == Some(face.surface()) && touch_holds(made, face, budget, stop)?
+    {
+        return Ok(Verdict::Holds);
+    }
+    Ok(verdict)
+}
+
+/// Whether `face`, none of whose other edges crosses its seam, is bounded by its loops: whether the loops
+/// it is made of are apart, seam and other edges aside ([`uv_boxes`]). `false` where that is not shown, or
+/// the face has no seam.
+/// perf: only for a face found crossing itself or not told apart: its boxes again.
+fn touch_holds(
+    made: &Brep,
+    face: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    crate::crossing::pay_uses(face, budget, stop)?;
+    let mut once = BTreeSet::new();
+    let edges = face.loops().flat_map(|l| l.uses().map(|u| u.record().edge));
+    let seam: BTreeSet<EdgeId> = edges.filter(|&e| !once.insert(e)).collect();
+    if seam.is_empty() {
+        return Ok(false);
+    }
+    let zone = made.resolution().zone().mm();
+    let read = uv_boxes(face, zone, Some(&seam), stop).map_err(|_| LocalError::Stopped)?;
+    Ok(read == BoxVerdict::Apart)
+}
+
+/// [`curved_verdict`] of a loop as it stands, whatever vertex it comes back to.
+fn crossing_verdict(face: Face<'_>, res: Resolution, stop: &Stop) -> Result<Verdict, LocalError> {
     let f = face.id();
     let zone = res.zone().mm();
     let Some(read) = uv_loops(face, zone) else {
@@ -2674,7 +2855,7 @@ pub(crate) fn curved_verdict(
     Ok(uv_verdict(f, read, res))
 }
 
-/// [`curved_verdict`] of face `f`, whose loops read as `read`.
+/// [`crossing_verdict`] of face `f`, whose loops read as `read`.
 pub(crate) fn uv_verdict(f: FaceId, read: UvLoops, res: Resolution) -> Verdict {
     let UvLoops {
         loops,
@@ -2724,7 +2905,8 @@ pub(crate) fn uv_verdict(f: FaceId, read: UvLoops, res: Resolution) -> Verdict {
 pub(crate) fn one_loop_verdict(
     made: &Brep,
     f: FaceId,
-    stop: &Stop,
+    cut: &SeamsCut,
+    paid: (&mut Budget, &Stop),
 ) -> Result<Option<Verdict>, LocalError> {
     let Some(face) = made.face(f) else {
         return Ok(None);
@@ -2732,7 +2914,7 @@ pub(crate) fn one_loop_verdict(
     if matches!(face.surface(), Surface::Plane(_)) || face.loops().len() != 1 {
         return Ok(None);
     }
-    curved_verdict(face, made.resolution(), stop).map(Some)
+    curved_verdict(made, face, cut, paid).map(Some)
 }
 
 /// Whether plane face `f` still bounds a region where its loops pass a vertex more than once,
@@ -3837,6 +4019,63 @@ fn cylinder_far<'a>(new: impl Iterator<Item = &'a Surface>, points: &[Point3]) -
     Some(far)
 }
 
+impl<'a, 'b> Work<'a, 'b> {
+    /// A fresh work state over `body` at `res`, with no replacement surfaces or cached readings.
+    pub(crate) fn new(
+        body: &'a Brep,
+        res: Resolution,
+        budget: &'b mut Budget,
+        stop: &'b Stop,
+    ) -> Self {
+        Self {
+            body,
+            new: BTreeMap::new(),
+            res,
+            tol: res.xsect().mm(),
+            budget,
+            stop,
+            calls: 0,
+            off_trims: BTreeMap::new(),
+            balls: BTreeMap::new(),
+            largest: None,
+            carry: None,
+            given: BTreeMap::new(),
+            images: BTreeMap::new(),
+            touching: BTreeMap::new(),
+            moves: Moves::default(),
+            wide: BTreeMap::new(),
+            no_wide: false,
+            owed: Vec::new(),
+            traced: Vec::new(),
+            feet: Feet::default(),
+            first: FirstUses::default(),
+            sampled: None,
+            fits: BTreeMap::new(),
+            definitions: Vec::new(),
+            reaches: BTreeMap::new(),
+            walls: BTreeMap::new(),
+            proposed: None,
+            grown: None,
+            riding: BTreeMap::new(),
+            rounds: BTreeMap::new(),
+            noded: Vec::new(),
+            unplaced: None,
+            doubted: BTreeSet::new(),
+            barred: same_sense::Barred::default(),
+            turns: BTreeMap::new(),
+            node_runs: Vec::new(),
+            cone_pairs: cone_pair::ConePairs::default(),
+            held: crate::delete::Held::WORLD,
+            open: BTreeSet::new(),
+            inverts: false,
+            passing: false,
+            stage: Stage::Final,
+            cut: BTreeSet::new(),
+            distances: crate::delete::Distances::Automatic,
+        }
+    }
+}
+
 impl Work<'_, '_> {
     /// Whether the carry moves face `f`.
     fn carries_face(&self, f: FaceId) -> bool {
@@ -4644,7 +4883,11 @@ impl Work<'_, '_> {
             // A step's second face's edge at an end ends at the new vertex there.
             let lowered: Vec<(VertexId, Point3)> =
                 steps.iter().flat_map(|s| s.lowered(e)).collect();
-            let new = if moved_end.is_empty() && lowered.is_empty() && now == old {
+            let new = if let Some(kept) = self.stays_whole(e, &steps)
+                && now == old
+            {
+                kept
+            } else if moved_end.is_empty() && lowered.is_empty() && now == old {
                 self.edge(e, curves.get(&e), &vertices)?
             } else {
                 // An edge rewired to another vertex is met at that vertex's place.
@@ -9768,50 +10011,9 @@ pub(crate) mod reach_extent_tests {
     ) -> Work<'a, 'b> {
         let res = Document::default().resolution();
         Work {
-            body,
             new,
-            res,
-            tol: res.xsect().mm(),
-            budget,
-            stop,
-            calls: 0,
-            off_trims: BTreeMap::new(),
-            balls: BTreeMap::new(),
-            largest: None,
-            carry: None,
-            given: BTreeMap::new(),
-            images: BTreeMap::new(),
-            touching: BTreeMap::new(),
-            moves: Moves::default(),
-            wide: BTreeMap::new(),
-            no_wide: false,
-            owed: Vec::new(),
-            traced: Vec::new(),
-            feet: Feet::default(),
-            first: FirstUses::default(),
-            sampled: None,
-            fits: BTreeMap::new(),
-            definitions: Vec::new(),
-            reaches: BTreeMap::new(),
-            walls: BTreeMap::new(),
-            proposed: None,
-            grown: None,
-            riding: BTreeMap::new(),
-            rounds: BTreeMap::new(),
-            noded: Vec::new(),
-            unplaced: None,
-            doubted: BTreeSet::new(),
-            barred: same_sense::Barred::default(),
-            turns: BTreeMap::new(),
-            node_runs: Vec::new(),
-            cone_pairs: cone_pair::ConePairs::default(),
-            held: crate::delete::Held::WORLD,
             open: BTreeSet::from([open]),
-            inverts: false,
-            passing: false,
-            stage: Stage::Final,
-            cut: BTreeSet::new(),
-            distances: crate::delete::Distances::Automatic,
+            ..Work::new(body, res, budget, stop)
         }
     }
 
@@ -10537,50 +10739,8 @@ pub(crate) mod reach_extent_tests {
             .unwrap();
         let m = 2.0;
         let mut work = Work {
-            body: &body,
-            new: BTreeMap::new(),
-            res,
-            tol: res.xsect().mm(),
-            budget: &mut budget,
-            stop: &stop,
-            calls: 0,
-            off_trims: BTreeMap::new(),
-            balls: BTreeMap::new(),
-            largest: None,
-            carry: None,
-            given: BTreeMap::new(),
-            images: BTreeMap::new(),
-            touching: BTreeMap::new(),
-            moves: Moves::default(),
-            wide: BTreeMap::new(),
-            no_wide: false,
-            owed: Vec::new(),
-            traced: Vec::new(),
-            feet: Feet::default(),
-            first: FirstUses::default(),
-            sampled: None,
-            fits: BTreeMap::new(),
-            definitions: Vec::new(),
             reaches: BTreeMap::from([(f, m)]),
-            walls: BTreeMap::new(),
-            proposed: None,
-            grown: None,
-            riding: BTreeMap::new(),
-            rounds: BTreeMap::new(),
-            noded: Vec::new(),
-            unplaced: None,
-            doubted: BTreeSet::new(),
-            barred: same_sense::Barred::default(),
-            turns: BTreeMap::new(),
-            node_runs: Vec::new(),
-            cone_pairs: cone_pair::ConePairs::default(),
-            held: crate::delete::Held::WORLD,
-            open: BTreeSet::new(),
-            inverts: false,
-            passing: false,
-            stage: Stage::Final,
-            cut: BTreeSet::new(),
-            distances: crate::delete::Distances::Automatic,
+            ..Work::new(&body, res, &mut budget, &stop)
         };
         let corners = work.work_box(&BTreeSet::new()).unwrap();
         let grown = work.face_extent(f, &s, &corners).unwrap();

@@ -4306,15 +4306,22 @@ fn left_at_rim(
 /// ([`ends_along`]), and a vertex of the edge is on the edge. Both places are at the one vertex,
 /// `rim` within `read` of it and `exit` within `band` (or `read`, where that is wider), and they
 /// are one place, within the coincidence `one`.
+///
+/// `rim` is found by halving down to the last double within `read` of the edge, and the edge's nearest
+/// point may be a rounding beside its vertex: a pocket's round ended at z -1.9999999999999996, its
+/// edge ran on at -2, and the hole's seam was last beside the edge 4e-16 past `read` from the vertex.
+/// So the vertex is read with the rounding of the copies ([`scx_num::tol::rounding_of_copies`]).
 pub(crate) fn leaves_at_vertex(
     vertices: [Point3; 2],
     [rim, exit]: [Point3; 2],
     [read, one, band]: [f64; 3],
 ) -> bool {
+    let size = |p: &Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
     rim.distance(exit) <= one
-        && vertices
-            .iter()
-            .any(|v| v.distance(rim) <= read && v.distance(exit) <= band.max(read))
+        && vertices.iter().any(|v| {
+            let rounding = scx_num::tol::rounding_of_copies(size(v).max(size(&rim))).mm();
+            v.distance(rim) <= read + rounding && v.distance(exit) <= band.max(read)
+        })
 }
 
 /// Whether the piece of `curve` from `other`, an end on the edge, to `at` ends on the edge along
@@ -17293,12 +17300,14 @@ pub(crate) fn one_run(
 
 /// Takes out of `stretches` (the pieces of edges that stand for a section along them,
 /// [`stretch`], [`crossing_runs`]) each that dangles at a corner beside a crossing (PF7023):
-/// - an end of it is inside the face it lies on, at a point no section of the face, no piece
-///   `lying` on it and no other stretch ends at, so it closes no cut there; and
+/// - an end of it is inside the face it lies on, or on the face's own seam, at a point no section of the
+///   face, no piece `lying` on it and no other stretch ends at, so it closes no cut there; and
 /// - one of its edge's own walls is proved to pass that face beside that end
 ///   ([`passes_beside`](crate::contact::passes_beside)): the wall crosses the face more than the
 ///   coincidence away and leaves it on the other side, so the edge is close to the face only because
-///   the section is near, and the section stands for the meeting.
+///   the section is near, and the section stands for the meeting. Or the edge itself crosses the face at
+///   the other end, no wall's section comes to that end, and the stretch is short against the walls' bends
+///   ([`beside_a_crossing`](crate::contact::beside_a_crossing)): stage 2 has read the crossing there.
 ///
 /// Kept, a union held such a piece as an edge of four faces (`Defect(Build)`: a disc's arc from its
 /// corner, 5e-6 under a leaning face, to where it crosses that face 5e-4 on, the disc's chord
@@ -17324,25 +17333,42 @@ fn drop_loose(
 ) -> Result<(), BooleanError> {
     let key = |l: &Lying| (l.side, l.edge, l.face, l.ends);
     loop {
-        // The place where a stretch dangles, if it does.
+        // The place where a stretch dangles, if it does, and its other end.
         let loose = |l: &Lying| {
             let k = usize::from(l.side == Side::A);
-            l.ends.iter().find_map(|&i| {
-                let p = merged(points, i)?;
-                let inside = p.on.get(k)?.iter().all(|x| matches!(x, On::Face { .. }));
-                let met = sections.iter().any(|s| {
-                    s.faces.get(k) == Some(&l.face) && s.ends.is_some_and(|e| e.contains(&i))
-                }) || lying.iter().chain(stretches.iter()).any(|m| {
-                    (m.side, m.face) == (l.side, l.face) && m.ends.contains(&i) && key(m) != key(l)
-                });
-                (inside && !met).then_some(p.at)
-            })
+            let [low, high] = l.ends;
+            [[low, high], [high, low]]
+                .into_iter()
+                .find_map(|[i, other]| {
+                    let p = merged(points, i)?;
+                    let inside = p.on.get(k)?.iter().all(|x| match *x {
+                        On::Face { .. } => true,
+                        On::Edge { edge, .. } => {
+                            let ed = ops.of(l.side.other()).edge(edge);
+                            ed.and_then(rim_touch::seam_of) == Some(l.face)
+                        }
+                        On::Vertex(_) => false,
+                    });
+                    let met = sections.iter().any(|s| {
+                        s.faces.get(k) == Some(&l.face) && s.ends.is_some_and(|e| e.contains(&i))
+                    }) || lying.iter().chain(stretches.iter()).any(|m| {
+                        (m.side, m.face) == (l.side, l.face)
+                            && m.ends.contains(&i)
+                            && key(m) != key(l)
+                    });
+                    (inside && !met).then_some((p.at, other))
+                })
         };
-        let dangling: Vec<Option<Point3>> = stretches.iter().map(loose).collect();
+        let dangling: Vec<Option<(Point3, usize)>> = stretches.iter().map(loose).collect();
         let mut keep = Vec::with_capacity(dangling.len());
         for (l, at) in stretches.iter().zip(dangling) {
             keep.push(match at {
-                Some(at) => !wall_passes(ops, touched, readings, l, at, budget, stop)?,
+                Some((at, other)) => {
+                    let crosses = merged(points, other)
+                        .filter(|q| crosses_there(l, q))
+                        .map(|q| q.at);
+                    !wall_passes(ops, touched, readings, l, (at, crosses), budget, stop)?
+                }
                 None => true,
             });
         }
@@ -17354,14 +17380,31 @@ fn drop_loose(
     }
 }
 
+/// Whether the edge of `l` crosses the face it lies on at `q`, inside both.
+fn crosses_there(l: &Lying, q: &Point) -> bool {
+    let k = usize::from(l.side == Side::B);
+    let has = |k: usize, is: &dyn Fn(&On) -> bool| q.on.get(k).is_some_and(|on| on.iter().any(is));
+    !q.tangent
+        && has(
+            k,
+            &|o| matches!(*o, On::Edge { edge, .. } if edge == l.edge),
+        )
+        && has(
+            1 - k,
+            &|o| matches!(*o, On::Face { face, .. } if face == l.face),
+        )
+}
+
 /// Whether a wall of the edge of `l` is proved to pass the face it lies on beside `at`, a point
-/// of the edge ([`passes_beside`](crate::contact::passes_beside)).
+/// of the edge ([`passes_beside`](crate::contact::passes_beside)), or, where the edge `crosses` the
+/// face at the piece's other end, every wall to be near it only beside that crossing
+/// ([`beside_a_crossing`](crate::contact::beside_a_crossing)).
 fn wall_passes(
     ops: Operands<'_>,
     touched: &Touched,
     readings: &mut Readings,
     l: &Lying,
-    at: Point3,
+    (at, crosses): (Point3, Option<Point3>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
@@ -17390,9 +17433,17 @@ fn wall_passes(
         crate::contact::face_accuracy_by_place(ops, parts, l.side.other(), l.edge, budget, stop)?
             .widest();
     let reach = ops.coincidence(recorded(ed.accuracy()), face_acc);
-    Ok(walls.iter().any(|(w, own)| {
+    let passes = walls.iter().any(|(w, own)| {
         crate::contact::passes_beside(w, &other, at, (reach, gap + own), budget, stop)
-    }))
+    });
+    Ok(passes
+        || crosses.is_some_and(|q| {
+            !walls.is_empty()
+                && walls.iter().all(|(w, own)| {
+                    let reads = (reach, gap + own);
+                    crate::contact::beside_a_crossing(w, &other, (at, q), reads, budget, stop)
+                })
+        }))
 }
 
 /// The indices in `lying` of an opened mouth's closing arcs beside a lying twin: a piece inside

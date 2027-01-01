@@ -393,6 +393,12 @@ fn edit(
 ) -> Result<Done<Moved>, OffsetError> {
     validate(body, faces, cx)?;
     evaluate(cx, |cx| {
+        // A cut on a single torus is not a fillet. Its sides part along the normal.
+        if let (&[face], Request::Motion(Motion::Offset(distance))) = (faces, request)
+            && let Some(done) = crate::ring_step::one(body, face, distance, cx)?
+        {
+            return Ok(followed(done.kind()));
+        }
         let mut budget = cx.budget();
         let aside = cx.metered(&mut budget, |cx| {
             crate::blends::Aside::off(body, faces, &[], cx)

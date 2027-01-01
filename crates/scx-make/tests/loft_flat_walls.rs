@@ -259,6 +259,86 @@ fn a_wall_is_judged_by_its_edges_and_not_by_their_control_points() {
     }
 }
 
+/// [`walls_twisted_by_less_than_the_zone_are_built`] with one side drawn in two parts, read by the curves
+/// ([`LoftRules::whole_curves`]). Each part is judged by its own plane and its own edges, not by the wall
+/// it is cut from: over a share `s` of the side the twist, and so the distance of its corners from its
+/// plane, is `s` of the whole wall's. So a part may be a plane where the walls beside it, and the other
+/// part, keep the skin, and the edge between the two is on both.
+#[test]
+fn each_part_of_a_twisted_wall_is_judged_by_itself() {
+    let doc = Document::default();
+    let rules = LoftRules::as_saved().with_whole_curves(true);
+    for to in PLACES {
+        for share in [0.5, 0.3] {
+            for off in [0.0, 0.3, 0.45, 0.6, 0.65, 0.75, 0.9, 0.99, 1.2, 2.0] {
+                let square = |by: f64| {
+                    let (s, c) = scx_num::fmath::sin_cos(by);
+                    [
+                        [-5.0, -5.0],
+                        [10.0 * share - 5.0, -5.0],
+                        [5.0, -5.0],
+                        [5.0, 5.0],
+                        [-5.0, 5.0],
+                    ]
+                    .map(|[x, y]: [f64; 2]| Point2::new(x * c - y * s, x * s + y * c))
+                };
+                let at = [(0.0, square(0.0)), (10.0, square(4.0 * off * 1e-5 / 10.0))];
+                let what = format!("{off} zones, cut at {share}");
+                let skins = [share, 1.0 - share, 1.0, 1.0, 1.0]
+                    .iter()
+                    .filter(|&s| s * off > 0.5)
+                    .count();
+                let want = (5 - skins, skins);
+                let sections = at.map(|(z, p)| {
+                    let sides = (0..5).map(|i| Segment::line(p[i], p[(i + 1) % 5]));
+                    Section::new(level(z, &to), sides.collect())
+                });
+                let how = Loft::new(rules);
+                let m = loft_uncapped(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+                valid(&m.body);
+                assert_eq!(kinds(&m.body), want, "{what}");
+
+                // (the two squares' own writer, which takes a wall up to one zone off)
+                let m = loft(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+                valid(&m.body);
+                let v = volume(&m.body);
+                assert!((v - 1000.0).abs() < 1e-5 * 400.0, "{what}: {v}");
+            }
+        }
+    }
+}
+
+/// [`a_wall_is_judged_by_its_edges_and_not_by_their_control_points`] with a bowed wall drawn in two parts:
+/// both bow as the whole one does, and the curve between them is an edge of both.
+#[test]
+fn both_parts_of_a_bowed_wall_are_judged_as_the_whole_one() {
+    let doc = Document::default();
+    let rules = LoftRules::as_saved().with_whole_curves(true);
+    for to in PLACES {
+        for d in [0.0, 0.3, 0.5, 0.7, 0.8, 1.0, 3.0] {
+            let sections = [(0.0, 0.0), (10.0, d * 1e-5), (20.0, 0.0)].map(|(z, x)| {
+                let p = [
+                    [-5.0, -5.0],
+                    [5.0, -5.0],
+                    [5.0, -2.0],
+                    [5.0, 5.0],
+                    [-5.0, 5.0],
+                ]
+                .map(|[a, y]| Point2::new(a + x, y));
+                let sides = (0..5).map(|i| Segment::line(p[i], p[(i + 1) % 5]));
+                Section::new(level(z, &to), sides.collect())
+            });
+            let m = loft(&sections, &Loft::new(rules), &mut PlainCx::new().cx(&doc)).unwrap();
+            valid(&m.body);
+            // the caps are planes always
+            let want = if d < 0.75 { (7, 0) } else { (4, 3) };
+            assert_eq!(kinds(&m.body), want, "{d} zones");
+            let v = volume(&m.body);
+            assert!((v - 2000.0).abs() < 1e-5 * 800.0, "{d} zones: {v}");
+        }
+    }
+}
+
 /// The lines round four corners.
 fn ring(p: [Point3; 4]) -> Vec<PatchSide> {
     (0..4)

@@ -28,7 +28,7 @@ use scx_nurbs_surface::{KnotLine as KnotLineAt, NurbsSurface, ParamAxis};
 
 use super::spine::Spine;
 use super::walk::{Walk, whole};
-use super::{Blend, KnotLine, station};
+use super::{Blend, KnotLine, NetJoint, station};
 use crate::Surface;
 use crate::patch::Patch;
 use crate::procedural::base;
@@ -952,6 +952,37 @@ impl Blend {
                     )
             })
         })
+    }
+
+    /// Whether the support of the joint `j` turns across its line there, for a trace to `tol`
+    /// ([`super::Support::turns_across`]). A certified trace has a joint at every line its rails
+    /// cross, a sampled one ([`Blend::rail_joint_sampled`]) where this test says so of its step.
+    ///
+    /// The two ask it of different stretches of the line: a step of where it starts, or on a blend's
+    /// net of all it sweeps, this of the middle of the joint's box, or of all the box. They ask of one
+    /// span where the step crosses no knot of the other parameter; beside such a knot they may differ.
+    ///
+    /// `poll` is told how many spans of a blend's net are read, and points of its sides where one
+    /// turns: at each 64th span, before the points and not between them, and at the end. On any other
+    /// support nothing is told: its knots are searched by halving.
+    ///
+    /// # Errors
+    ///
+    /// `poll`'s, which ends the reading.
+    pub fn turns_at_joint<E>(
+        &self,
+        j: &NetJoint,
+        tol: f64,
+        poll: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let i = j.line.index();
+        let other = at(j.x.map(Ivl::mid), i ^ 1);
+        let over = j.x.get(i ^ 1).map_or([other; 2], |x| [x.lo, x.hi]);
+        let reach = self.reach([j.ts.lo, j.ts.hi]);
+        let Some(s) = self.supports().get(j.line.support) else {
+            return Ok(false);
+        };
+        s.turns_across_walked(j.line.axis, j.line.knot, other, over, (reach, tol), poll)
     }
 
     /// The one interior knot line of a NURBS support that the feet cross from `from` to `to`

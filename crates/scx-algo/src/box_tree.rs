@@ -817,8 +817,67 @@ impl<B: Bounds> BoxTree<B> {
     pub fn self_pairs_until<E>(
         &self,
         tol: f64,
+        go_on: impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<(usize, usize)>, E> {
+        self.self_join(None, tol, go_on)
+    }
+
+    /// [`self_pairs_until`](Self::self_pairs_until)'s pairs of two items in different groups,
+    /// `group[i]` being item `i`'s (an item past its end is in a group of its own).
+    ///
+    /// Two nodes whose items are all in one group are not descended, so a group whose boxes
+    /// all meet (the chords of one curve seen edge on) costs no more steps than one whose
+    /// boxes lie apart.
+    ///
+    /// # Errors
+    ///
+    /// What `go_on` fails with.
+    pub fn self_pairs_across_until<E>(
+        &self,
+        group: &[usize],
+        tol: f64,
+        go_on: impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<(usize, usize)>, E> {
+        self.self_join(Some(group), tol, go_on)
+    }
+
+    /// The group every item of each node is in, or `None` where they are in several.
+    fn node_groups(&self, group: &[usize]) -> Vec<Option<usize>> {
+        let mut one = vec![None; self.nodes.len()];
+        // a node's children come after it, so their groups are known first
+        for (k, n) in self.nodes.iter().enumerate().rev() {
+            let g = if let Some((a, b)) = n.children {
+                let of = |c: usize| one.get(c).copied().flatten();
+                of(a).filter(|&g| of(b) == Some(g))
+            } else {
+                let mut items = self.items(n).iter().map(|&i| group.get(i).copied());
+                items
+                    .next()
+                    .flatten()
+                    .filter(|&g| items.all(|x| x == Some(g)))
+            };
+            if let Some(slot) = one.get_mut(k) {
+                *slot = g;
+            }
+        }
+        one
+    }
+
+    /// The one self-join behind [`self_pairs_until`](Self::self_pairs_until) and
+    /// [`self_pairs_across_until`](Self::self_pairs_across_until), which gives the groups.
+    fn self_join<E>(
+        &self,
+        group: Option<&[usize]>,
+        tol: f64,
         mut go_on: impl FnMut() -> Result<(), E>,
     ) -> Result<Vec<(usize, usize)>, E> {
+        let nodes_in = group.map(|g| self.node_groups(g));
+        let together = |ka: usize, kb: usize| {
+            nodes_in.as_ref().is_some_and(|one| {
+                let of = |k: usize| one.get(k).copied().flatten();
+                of(ka).is_some_and(|g| of(kb) == Some(g))
+            })
+        };
         let mut out = Vec::new();
         // `(k, k)` is node `k` against itself; `(ka, kb)` with `ka != kb`, two disjoint sets.
         let mut stack: Vec<(usize, usize)> = if self.nodes.is_empty() {
@@ -828,6 +887,9 @@ impl<B: Bounds> BoxTree<B> {
         };
         while let Some((ka, kb)) = stack.pop() {
             go_on()?;
+            if together(ka, kb) {
+                continue;
+            }
             let (Some(na), Some(nb)) = (self.nodes.get(ka), self.nodes.get(kb)) else {
                 continue;
             };
@@ -845,7 +907,7 @@ impl<B: Bounds> BoxTree<B> {
                     let items = self.items(na);
                     for (p, &i) in items.iter().enumerate() {
                         for &j in items.get(p + 1..).unwrap_or(&[]) {
-                            self.push_self_pair(&mut out, i, j, tol, &mut go_on)?;
+                            self.push_self_pair(&mut out, i, j, group, tol, &mut go_on)?;
                         }
                     }
                 }
@@ -860,7 +922,7 @@ impl<B: Bounds> BoxTree<B> {
                 (None, None) => {
                     for &i in self.items(na) {
                         for &j in self.items(nb) {
-                            self.push_self_pair(&mut out, i, j, tol, &mut go_on)?;
+                            self.push_self_pair(&mut out, i, j, group, tol, &mut go_on)?;
                         }
                     }
                     continue;
@@ -884,10 +946,10 @@ impl<B: Bounds> BoxTree<B> {
         for (p, &u) in self.unplaced.iter().enumerate() {
             go_on()?;
             for &j in &self.order {
-                self.push_self_pair(&mut out, u, j, tol, &mut go_on)?;
+                self.push_self_pair(&mut out, u, j, group, tol, &mut go_on)?;
             }
             for &v in self.unplaced.get(p + 1..).unwrap_or(&[]) {
-                self.push_self_pair(&mut out, u, v, tol, &mut go_on)?;
+                self.push_self_pair(&mut out, u, v, group, tol, &mut go_on)?;
             }
         }
         out.sort_unstable();
@@ -1050,16 +1112,24 @@ impl<B: Bounds> BoxTree<B> {
     }
 
     /// Pushes the distinct items `i` and `j` as `(lower, higher)` if the lower's box is not
-    /// disjoint from the higher's, `go_on` asked first.
+    /// disjoint from the higher's and `group` does not hold both in one, `go_on` asked first.
+    #[allow(clippy::too_many_arguments)]
     fn push_self_pair<E>(
         &self,
         out: &mut Vec<(usize, usize)>,
         i: usize,
         j: usize,
+        group: Option<&[usize]>,
         tol: f64,
         go_on: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<(), E> {
         let (i, j) = if i < j { (i, j) } else { (j, i) };
+        if let Some(g) = group
+            && let (Some(a), Some(b)) = (g.get(i), g.get(j))
+            && a == b
+        {
+            return Ok(());
+        }
         if self.boxes.get(i).is_some_and(|bi| self.met_by(j, bi, tol)) {
             go_on()?;
             out.push((i, j));
@@ -1326,6 +1396,43 @@ mod tests {
         assert_eq!(pairs, few.pairs(&few, 0.0));
         assert_eq!(pairs.len(), 1600);
         assert!(asked > 1600, "{asked}");
+    }
+
+    /// The pairs across groups are the self-join's pairs of two items in different groups,
+    /// whatever the groups, and a group whose boxes all meet costs one step.
+    #[test]
+    fn pairs_across_groups_leave_out_each_groups_own() {
+        let mut rng = Rng::new(7);
+        let mut at = |n: f64| n * rng.next_f64();
+        let boxes: Vec<_> = (0..400)
+            .map(|_| {
+                let p = Point3::new(at(20.0), at(20.0), at(3.0));
+                Extent3d::hull([p, p + Vec3::new(at(2.0), at(2.0), at(2.0))]).unwrap()
+            })
+            .collect();
+        let tree = BoxTree::new(&boxes);
+        let never = || Ok::<(), core::convert::Infallible>(());
+        for groups in [1, 2, 7, 400] {
+            for blocks in [false, true] {
+                let of: Vec<usize> = (0..400)
+                    .map(|i| if blocks { i * groups / 400 } else { i % groups })
+                    .collect();
+                let want: Vec<_> = tree
+                    .self_pairs(0.1)
+                    .into_iter()
+                    .filter(|&(i, j)| of.get(i) != of.get(j))
+                    .collect();
+                let got = tree.self_pairs_across_until(&of, 0.1, never).unwrap();
+                assert_eq!(got, want, "{groups} {blocks}");
+            }
+        }
+        let same = vec![Extent3d::from_point(Point3::ORIGIN).unwrap(); 500];
+        let mut steps = 0;
+        let none = BoxTree::new(&same).self_pairs_across_until(&[3; 500], 0.0, || {
+            steps += 1;
+            Ok::<(), core::convert::Infallible>(())
+        });
+        assert_eq!((none.unwrap(), steps), (Vec::new(), 1));
     }
 
     /// The groups by a union over every pair `self_pairs` lists.

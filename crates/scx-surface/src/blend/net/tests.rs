@@ -362,9 +362,27 @@ fn the_bound_is_at_least_the_sampled_distance() {
             let SpanProof::Certified { bound } = s.proof() else {
                 panic!("unproven {s:?}");
             };
-            let [lo, hi] = [s.along().min(), s.along().max()]
-                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
-            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+            let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
+                super::knot(
+                    &b,
+                    n.layout,
+                    t,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            let seen = super::sampled(
+                &b,
+                n.layout,
+                &lo,
+                &hi,
+                &mut memo,
+                super::How::Certified,
+                &Stop::new(),
+            )
+            .unwrap();
             assert!(seen <= bound, "{seen} > {bound}");
         }
     }
@@ -401,10 +419,28 @@ fn a_sampled_station_is_the_proved_one_without_its_proof() {
         let n = net(&b, along, 1e-5);
         for s in n.spans() {
             let [a, z] = [s.along().min(), s.along().max()];
-            let [pa, pz] = [a, z]
-                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
-            let [sa, sz] = [a, z]
-                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Sampled).unwrap());
+            let [pa, pz] = [a, z].map(|t| {
+                super::knot(
+                    &b,
+                    n.layout,
+                    t,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            let [sa, sz] = [a, z].map(|t| {
+                super::knot(
+                    &b,
+                    n.layout,
+                    t,
+                    &mut memo,
+                    super::How::Sampled,
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
             for (p, q) in [(&pa, &sa), (&pz, &sz)] {
                 assert_eq!((p.t, p.before.is_some()), (q.t, q.before.is_some()));
                 for (a, b) in p.x.iter().zip(&q.x) {
@@ -423,8 +459,26 @@ fn a_sampled_station_is_the_proved_one_without_its_proof() {
                     }
                 }
             }
-            let proved = super::sampled(&b, n.layout, &pa, &pz, &mut memo, super::How::Certified);
-            let sampled = super::sampled(&b, n.layout, &sa, &sz, &mut memo, super::How::Sampled);
+            let proved = super::sampled(
+                &b,
+                n.layout,
+                &pa,
+                &pz,
+                &mut memo,
+                super::How::Certified,
+                &Stop::new(),
+            )
+            .unwrap();
+            let sampled = super::sampled(
+                &b,
+                n.layout,
+                &sa,
+                &sz,
+                &mut memo,
+                super::How::Sampled,
+                &Stop::new(),
+            )
+            .unwrap();
             assert!(
                 (proved - sampled).abs() <= 1e-12 * (1.0 + proved.abs()),
                 "{proved} vs {sampled}"
@@ -466,9 +520,17 @@ fn a_sampled_knot_at_a_run_s_end_reads_past_it_from_its_own_feet() {
     let b = rim_on(rail);
     let layout = b.layout();
     let mut memo = super::SectionMemo::new();
-    let proved = super::knot(&b, layout, 1.0, &mut memo, super::How::Certified).unwrap();
+    let proved = super::knot(
+        &b,
+        layout,
+        1.0,
+        &mut memo,
+        super::How::Certified,
+        &Stop::new(),
+    )
+    .unwrap();
     for how in [super::How::Sampled, super::How::Deferred] {
-        let k = super::knot(&b, layout, 1.0, &mut memo, how).unwrap();
+        let k = super::knot(&b, layout, 1.0, &mut memo, how, &Stop::new()).unwrap();
         let near = |a: &[[f64; 4]], b: &[[f64; 4]], tol: f64| {
             a.iter()
                 .zip(b)
@@ -630,13 +692,21 @@ fn a_sampled_knot_at_a_spines_knot_takes_each_side_s_derivative() {
         let b = square(1.0, Section::Circle, knotted(m));
         let layout = b.layout();
         let mut memo = super::SectionMemo::new();
-        let proved = super::knot(&b, layout, 1.0, &mut memo, super::How::Certified).unwrap();
+        let proved = super::knot(
+            &b,
+            layout,
+            1.0,
+            &mut memo,
+            super::How::Certified,
+            &Stop::new(),
+        )
+        .unwrap();
         let below = proved
             .before
             .as_ref()
             .expect("a proved knot of the spine has two sides");
         for how in [super::How::Sampled, super::How::Deferred] {
-            let k = super::knot(&b, layout, 1.0, &mut memo, how).unwrap();
+            let k = super::knot(&b, layout, 1.0, &mut memo, how, &Stop::new()).unwrap();
             assert!(near(&k.q, &proved.q, 1e-9), "{how:?} at {m}");
             let (after, before) = (&k.after.dq, &k.below().dq);
             assert!(
@@ -655,7 +725,15 @@ fn a_sampled_knot_at_a_spines_knot_takes_each_side_s_derivative() {
     // derivatives: the sides differ by more than the tolerance checked above
     let b = square(1.0, Section::Circle, knotted(3));
     let mut memo = super::SectionMemo::new();
-    let proved = super::knot(&b, b.layout(), 1.0, &mut memo, super::How::Certified).unwrap();
+    let proved = super::knot(
+        &b,
+        b.layout(),
+        1.0,
+        &mut memo,
+        super::How::Certified,
+        &Stop::new(),
+    )
+    .unwrap();
     let below = proved.before.as_ref().unwrap();
     assert!(!near(&proved.after.dq, &below.dq, 1e-3));
 }
@@ -680,9 +758,26 @@ fn a_bound_holds_on_both_sides_of_a_spines_knot() {
                     panic!("unproven {s:?} at multiplicity {m}");
                 };
                 let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
-                    super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap()
+                    super::knot(
+                        &b,
+                        n.layout,
+                        t,
+                        &mut memo,
+                        super::How::Certified,
+                        &Stop::new(),
+                    )
+                    .unwrap()
                 });
-                let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+                let seen = super::sampled(
+                    &b,
+                    n.layout,
+                    &lo,
+                    &hi,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap();
                 assert!(seen <= bound, "{seen} > {bound} at {m} on {:?}", s.along());
             }
         }
@@ -1532,9 +1627,27 @@ fn a_smooth_bound_is_at_least_the_sampled_distance() {
             let SpanProof::Certified { bound } = s.proof() else {
                 panic!("unproven {s:?}");
             };
-            let [lo, hi] = [s.along().min(), s.along().max()]
-                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
-            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+            let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
+                super::knot(
+                    &b,
+                    n.layout,
+                    t,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            let seen = super::sampled(
+                &b,
+                n.layout,
+                &lo,
+                &hi,
+                &mut memo,
+                super::How::Certified,
+                &Stop::new(),
+            )
+            .unwrap();
             assert!(seen <= bound, "{seen} > {bound}");
         }
     }
@@ -1763,9 +1876,26 @@ fn a_lead_in_is_certified() {
                     panic!("unproven {s:?}");
                 };
                 let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
-                    super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap()
+                    super::knot(
+                        &b,
+                        n.layout,
+                        t,
+                        &mut memo,
+                        super::How::Certified,
+                        &Stop::new(),
+                    )
+                    .unwrap()
                 });
-                let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+                let seen = super::sampled(
+                    &b,
+                    n.layout,
+                    &lo,
+                    &hi,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap();
                 assert!(seen <= bound, "{length}: {seen} > {bound}");
             }
         }
@@ -2236,6 +2366,7 @@ fn the_mitre_chart_holds_every_station_of_a_spine_it_takes() {
                         How::Certified,
                         Some(&frame),
                         super::Radii::Common,
+                        &Stop::new(),
                     );
                     assert!(k.unwrap().after.exact.is_some(), "{r} {way:?} {lo} {t}");
                 }
@@ -2292,6 +2423,7 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
         How::Certified,
         None,
         super::Radii::Common,
+        &Stop::new(),
     )
     .unwrap();
     for i in 1..=32 {
@@ -2304,6 +2436,7 @@ fn a_stored_mitre_keeps_the_bounds_that_paid_for_its_coarsening() {
             How::Certified,
             None,
             super::Radii::Common,
+            &Stop::new(),
         )
         .unwrap();
         let rows = super::coefs(&lo, &hi);
@@ -2542,7 +2675,15 @@ fn a_stored_span_is_proved_on_its_side_of_a_spines_knot() {
         .unwrap();
     let a = n.spans()[i].along().min();
     let mut memo = super::SectionMemo::new();
-    let k = super::knot(&b, n.layout, 1.0, &mut memo, super::How::Certified).unwrap();
+    let k = super::knot(
+        &b,
+        n.layout,
+        1.0,
+        &mut memo,
+        super::How::Certified,
+        &Stop::new(),
+    )
+    .unwrap();
     let step = (1.0 - a) / 3.0;
     let (mut pts, mut ws) = (Vec::new(), Vec::new());
     for (j, s) in n.laid().enumerate() {
@@ -2688,8 +2829,17 @@ fn a_span_over_a_spines_knot_is_not_proved() {
     let layout = b.layout();
     let mut memo = super::SectionMemo::new();
     let mut span = |t0: f64, t1: f64| {
-        let [p, q] =
-            [t0, t1].map(|t| super::knot(&b, layout, t, &mut memo, super::How::Certified).unwrap());
+        let [p, q] = [t0, t1].map(|t| {
+            super::knot(
+                &b,
+                layout,
+                t,
+                &mut memo,
+                super::How::Certified,
+                &Stop::new(),
+            )
+            .unwrap()
+        });
         let rows = super::coefs(&p, &q);
         super::certify(&b, layout, &p, &q, &rows, 1.0, &mut memo)
     };
@@ -4967,7 +5117,15 @@ fn joined_knotted(joint: f64, scale: f64) -> Blend {
 fn a_joined_spines_break_is_a_knot_of_the_net_from_both_sides() {
     let alone = square(1.0, Section::Circle, knotted(2));
     let mut memo = super::SectionMemo::new();
-    let k = super::knot(&alone, alone.layout(), 1.0, &mut memo, super::How::Sampled).unwrap();
+    let k = super::knot(
+        &alone,
+        alone.layout(),
+        1.0,
+        &mut memo,
+        super::How::Sampled,
+        &Stop::new(),
+    )
+    .unwrap();
     let (below, above) = (k.below().dq.clone(), k.after.dq.clone());
     let off = |a: &[[f64; 4]], b: &[[f64; 4]], by: f64| {
         a.iter()
@@ -5010,7 +5168,7 @@ fn a_joined_spines_break_is_a_knot_of_the_net_from_both_sides() {
         };
         for how in [super::How::Sampled, super::How::Certified] {
             let mut memo = super::SectionMemo::new();
-            let k = super::knot(&b, b.layout(), t, &mut memo, how).unwrap();
+            let k = super::knot(&b, b.layout(), t, &mut memo, how, &Stop::new()).unwrap();
             let before = k.before.clone().expect("the side below the knot");
             let tol = 1e-7 * (1.0 + scale.abs());
             let far = [
@@ -5033,7 +5191,7 @@ fn a_joined_spines_break_is_a_knot_of_the_net_from_both_sides() {
             for up in [true, false] {
                 let past = if up { t.next_up() } else { t.next_down() };
                 let mut memo = super::SectionMemo::new();
-                let end = super::knot(&b, b.layout(), past, &mut memo, how).unwrap();
+                let end = super::knot(&b, b.layout(), past, &mut memo, how, &Stop::new()).unwrap();
                 let mut knots = if up {
                     vec![far_end(t - 0.1), k.clone(), end.clone()]
                 } else {
@@ -6451,9 +6609,27 @@ fn a_small_round_on_a_sloping_cap_keeps_a_compact_certified_net() {
             let SpanProof::Certified { bound } = s.proof() else {
                 panic!("unproven {s:?}");
             };
-            let [lo, hi] = [s.along().min(), s.along().max()]
-                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
-            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
+            let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
+                super::knot(
+                    &b,
+                    n.layout,
+                    t,
+                    &mut memo,
+                    super::How::Certified,
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            let seen = super::sampled(
+                &b,
+                n.layout,
+                &lo,
+                &hi,
+                &mut memo,
+                super::How::Certified,
+                &Stop::new(),
+            )
+            .unwrap();
             assert!(seen <= bound, "{seen} > {bound}");
         }
         supports.reverse();
@@ -6506,7 +6682,17 @@ fn laid_apart(b: &Blend, along: Extent1d, spans: u32, tol: f64) -> BlendNet {
     let knots: Vec<_> = (0..=spans)
         .map(|i| {
             let how = How::Certified;
-            knot_with(b, layout, at(i), &mut memo, how, None, Radii::Apart).unwrap()
+            knot_with(
+                b,
+                layout,
+                at(i),
+                &mut memo,
+                how,
+                None,
+                Radii::Apart,
+                &Stop::new(),
+            )
+            .unwrap()
         })
         .collect();
     let laid: Vec<_> = knots
@@ -6761,4 +6947,26 @@ fn a_net_the_radii_apart_do_not_prove_is_kept_fine() {
     let none = &mut Budget::new(0);
     let ended = n.coarsened_by(0.0, Some(&mut Spend::new(none, &go)));
     assert!(matches!(ended, Err(NetError::Exhausted(_))));
+}
+
+/// A read ended by the stop is no distance and no missing knot: a span would be cut, or kept with an
+/// infinite one, for it.
+#[test]
+fn a_stop_between_the_sections_of_a_span_is_no_distance() {
+    let along = run(1.2, 1.9);
+    let (go, set) = (Stop::new(), Stop::new());
+    set.set();
+    for section in [Section::Circle, g(SmoothOrder::G2)] {
+        let b = square(1.0, section, bent(1.0));
+        let n = net(&b, along, 1e-5);
+        let mut memo = super::SectionMemo::new();
+        let how = super::How::Sampled;
+        let [lo, hi] = [along.min(), along.max()]
+            .map(|t| super::knot(&b, n.layout, t, &mut memo, how, &go).unwrap());
+        for read in [super::sampled, super::kept_gap, super::estimate] {
+            let mut read = |stop| read(&b, n.layout, &lo, &hi, &mut memo, how, stop);
+            assert!(read(&go).unwrap().is_finite());
+            assert!(read(&set).is_err());
+        }
+    }
 }

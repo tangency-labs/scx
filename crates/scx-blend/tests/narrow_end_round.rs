@@ -1524,7 +1524,6 @@ fn an_arm_past_a_bevel_with_a_curved_edge_is_refused_by_name() {
 /// Row `PF9243`: a sheet, a wire or a lone vertex in the body with the long edge blended alone:
 /// it stays where it was, or, with a solid in the blend's section past the bevel to set aside, or a
 /// sheet standing there itself, the blend is refused by name. A vertex there bounds nothing and stays.
-/// With a wire anywhere in the body no Boolean is made (its defect, on main too).
 #[test]
 fn what_is_loose_in_space_stays_beside_the_long_edges_blend_or_it_is_refused() {
     let part = tab(TAB);
@@ -1557,9 +1556,72 @@ fn what_is_loose_in_space_stays_beside_the_long_edges_blend_or_it_is_refused() {
                             }
                         }
                         Err(e) if !stays && in_the_way(&e) => {}
-                        Err(InsertError::Crease { .. }) if kind == 1 => {}
                         Err(e) => wrong.push(format!("{what}: {e:?}")),
                     }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The tab standing free in the hollow of a case, with a lone vertex in that hollow: beside the bevel
+/// where the blend's tool takes the space, or far from it, the vertex stays, told as the one it was.
+#[test]
+fn a_lone_vertex_in_a_hollow_stays_beside_the_long_edges_blend() {
+    let part = tab(TAB);
+    let doc = Document::default();
+    let block = |lo: [f64; 3], hi: [f64; 3]| {
+        let empty = Draft::new().finish(&doc).unwrap().0;
+        with_block(&empty, lo, hi)
+    };
+    let outer = block([-100.0, -40.0, -30.0], [30.0, 40.0, 50.0]);
+    let inner = block([-90.0, -30.0, -20.0], [20.0, 30.0, 40.0]);
+    let doing = |a: &Brep, b: &Brep, op| {
+        boolean(a, b, op, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let shell = doing(&outer, &inner, BooleanOp::Subtract);
+    let whole = doing(&shell, &part, BooleanOp::Union);
+    let hollow = whole
+        .regions()
+        .find(|r| !r.is_solid() && !r.is_outside())
+        .unwrap()
+        .id();
+    let mut wrong = Vec::new();
+    for at in [Point3::new(-62.5, -9.6, 0.2), Point3::new(0.0, 0.0, 35.0)] {
+        let mut d = whole.edit();
+        let v = d.add_vertex(VertexRecord::new(at)).unwrap();
+        let mut s = ShellRecord::new(hollow);
+        s.lone_vertices.push(v);
+        d.add_shell(s).unwrap();
+        let body = d.finish(&doc).unwrap().0;
+        for ask in [Ask::Round(4.0), Ask::Chamfer(4.0, 4.0)] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("{at:?}, {ask:?}, {proofs:?}");
+                let made = match trimmed(&body, ONE, ask, proofs) {
+                    Ok(made) => made,
+                    Err(e) => {
+                        wrong.push(format!("{what}: {e:?}"));
+                        continue;
+                    }
+                };
+                let out = &made.done.body;
+                let off = vol(&body) - vol(out) - takes_beside(&TAB[..2], ask);
+                let now: Vec<_> = out
+                    .shells()
+                    .filter(|s| !s.region().is_solid() && !s.region().is_outside())
+                    .flat_map(scx_brep::Shell::lone_vertices)
+                    .map(|v| (v.id(), v.point()))
+                    .collect();
+                let told = |id| {
+                    let mut c = made.done.changes.vertices.created.iter();
+                    let was = scx_brep::Origin::Vertex(v);
+                    id == v || c.any(|(new, from)| *new == id && from.contains(was))
+                };
+                if off.abs() > 1e-7 || now.len() != 1 || now[0].1 != at || !told(now[0].0) {
+                    wrong.push(format!("{what}: {off} more, {now:?}"));
                 }
             }
         }

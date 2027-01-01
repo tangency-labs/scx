@@ -48,6 +48,7 @@ impl Reading<'_> {
         // Each loop is read once, whichever faces it bounds: a wall by its loop alone.
         let mut read: BTreeMap<usize, Option<Hairpin>> = BTreeMap::new();
         let mut walls = Vec::new();
+        let old = self.body.source.is_as_in_0_8();
         for face in body.listed.iter().filter_map(|&k| body.faces.get(k)) {
             let &[l] = face.loops.as_slice() else {
                 continue;
@@ -68,10 +69,13 @@ impl Reading<'_> {
             // that closes on itself: a ball bounded by its seam, written as two edges, another
             // face standing on one of them. The other edge is then the ball's alone.
             let lone = |e: u64| body.loops_of(e).all(|m| m == l);
-            if wall.ends.is_empty()
+            // 0.8.0 asked neither this nor, in [`Self::hairpin`], the like.
+            if !old
+                && wall.ends.is_empty()
                 && (lone(wall.kept) || lone(wall.gone))
                 && self.may_close(face, budget, stop)
             {
+                self.asm.read_since_0_8();
                 continue;
             }
             walls.push((face.entity, l));
@@ -172,19 +176,31 @@ impl Reading<'_> {
         // the rest is then the whole disk, and no wall. It is not taken for one where the curve
         // is not proved at most twice as long as its two ends are apart, and no closed edges
         // say that this is a wall.
-        if closed.is_empty() && back_x != back_y && !about_straight(&cx, ix) {
+        let old = self.body.source.is_as_in_0_8();
+        if !old && closed.is_empty() && back_x != back_y && !about_straight(&cx, ix) {
+            self.asm.read_since_0_8();
             return None;
         }
         // A wall stands on another loop: on one side at least, as on the free border of a
         // sheet, or on one loop with both, as on a seam. A ball bounded by its seam alone, the
         // seam written as two edges, has two open uses on one arc as well.
-        if [x, y].iter().all(|&e| body.loops_of(e).all(|m| m == own)) {
+        if !old && [x, y].iter().all(|&e| body.loops_of(e).all(|m| m == own)) {
+            self.asm.read_since_0_8();
+            return None;
+        }
+        // 0.8.0 left none out along a bounded curve that closes on itself.
+        let closes = matches!(cx.domain(), ParamDomain::Bounded(whole)
+            if cx.point(whole.min()).distance(cx.point(whole.max())) <= allowance);
+        if closes && old {
             return None;
         }
         for &e in &closed {
             if !self.closed_within(e, allowance, budget, stop) {
                 return None;
             }
+        }
+        if closes {
+            self.asm.read_since_0_8();
         }
         Some(Hairpin {
             kept: x,

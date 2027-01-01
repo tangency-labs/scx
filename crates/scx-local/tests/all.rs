@@ -79,6 +79,7 @@ mod seam_step;
 mod seam_walls;
 mod split_joint;
 mod src_c_local;
+mod step_in_line_with_a_hole;
 mod subdivide;
 mod touch_edges;
 mod tp_kernel_untrim;

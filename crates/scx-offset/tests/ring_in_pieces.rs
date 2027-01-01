@@ -117,11 +117,4 @@ fn a_ball_in_pieces_is_moved_as_the_whole_ball() {
     }
 }
 
-/// One piece alone is refused by both: its new surface runs beside the others' and meets none of them.
-#[test]
-fn one_piece_of_a_ring_alone_is_refused() {
-    let b = split(&ring(), Vec3::X);
-    let f = all(&b)[0];
-    assert!(run(|cx| offset_faces(&b, &[(f, mm(0.5))], Join::Extend, cx)).is_err());
-    assert!(run(|cx| direct::move_faces(&b, &[f], Motion::Offset(mm(0.5)), cx)).is_err());
-}
+mod step;

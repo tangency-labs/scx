@@ -667,8 +667,9 @@ pub(crate) fn fitted(
     Ok(SurfaceOffset::new(made, map, Route::Defined))
 }
 
-/// Whether `offset` is a net base's offset whose net was fitted again at the coarsest aim,
-/// past `aim`, after its fit at `aim` was given up (the pin's retry in
+/// Whether `offset` is a net base's offset whose net is held to the coarsest aim, past `aim`:
+/// fitted again at it after its fit at `aim` was given up, or the last fit of a search that
+/// ended at its cap, where that is within it (issue #4013; the pin's retry in
 /// `sampled_offset_within` / `certified_offset_within`, #33805, [`scx_surface::fit_floor`]):
 /// the caller notes `Owed::PinRetry` on the face (RD row of PF5835).
 pub(crate) fn refit_coarse(offset: &Surface, aim: f64) -> bool {

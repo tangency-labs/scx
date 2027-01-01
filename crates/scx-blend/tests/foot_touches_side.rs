@@ -125,16 +125,21 @@ fn owes_its_touches(case: &str, out: &Brep, x: f64, owed: bool) {
 
 /// `b` with its edges `picks` rounded `r`.
 fn blended(b: &Brep, picks: &[EdgeId], r: f64, proofs: Proofs) -> Result<Brep, InsertError> {
-    let doc = Document::default();
-    let settings = Settings::new().with_proofs(proofs);
-    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let ask = scx_blend::BlendAsk {
         edges: picks.to_vec(),
         size: scx_blend::Size::Radius(mm(r)),
         section: Section::Circle,
     };
+    asked(b, &[ask], proofs)
+}
+
+/// `b` with `asks` made.
+fn asked(b: &Brep, asks: &[scx_blend::BlendAsk], proofs: Proofs) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_blend::blend(b, &[ask], &mut cx).map(|made| made.done.body)
+    scx_blend::blend(b, asks, &mut cx).map(|made| made.done.body)
 }
 
 /// `b` with the foot at `c` rounded `r` in both modes: clean, one solid, `before` and the ring,
@@ -372,43 +377,50 @@ fn a_ring_touches_a_rounded_corner_and_a_turned_plate() {
 fn a_short_grant_is_never_a_refusal_of_the_touch() {
     let small = cylinder([20.0, 0.0, 0.0], [0.0, 0.0, 1.0], 3.0, 5.0);
     let b = union(&union(&plate(SIDE), &boss([0.0, 0.0], 0.6)), &small);
-    let ask = scx_blend::BlendAsk {
-        edges: foot(&b, [0.0, 0.0]),
-        size: scx_blend::Size::Radius(mm(2.0)),
-        section: Section::Circle,
-    };
-    let (mut short, mut built) = (0, 0);
-    for k in 0..16 {
-        let doc = Document::default();
-        let settings = Settings::new().with_budget(1 << (2 * k));
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        match scx_blend::blend(&b, core::slice::from_ref(&ask), &mut cx) {
-            Ok(_) => built += 1,
-            Err(e) => {
-                assert_eq!(e.kind(), ErrorKind::Exhausted, "grant {k}: {e:?}");
-                short += 1;
+    let one = foot(&b, [0.0, 0.0]);
+    let (two, picks) = two_bosses(0.0, [[0.0, 1.0]; 2], false);
+    for (b, edges) in [(b, one), (two, picks.concat())] {
+        let ask = scx_blend::BlendAsk {
+            edges,
+            size: scx_blend::Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        let (mut short, mut built) = (0, 0);
+        for k in 0..16 {
+            let doc = Document::default();
+            let settings = Settings::new().with_budget(1 << (2 * k));
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match scx_blend::blend(&b, core::slice::from_ref(&ask), &mut cx) {
+                Ok(_) => built += 1,
+                Err(e) => {
+                    assert_eq!(e.kind(), ErrorKind::Exhausted, "grant {k}: {e:?}");
+                    short += 1;
+                }
             }
         }
+        assert!(short > 2 && built > 2, "{short} short, {built} built");
     }
-    assert!(short > 2 && built > 2, "{short} short, {built} built");
 }
 
 /// Two bosses on adjoining faces of a block, one on the top at `x = 0` and one on the side at `x = d`,
-/// each foot's ring touching the edge between the two faces, their seams at the touch or away from
-/// it. `split`: the block's faces are cut at `x = 0` all round, so the edge has a vertex there.
-fn two_bosses(d: f64, seams: bool, split: bool) -> (Brep, Vec<EdgeId>) {
+/// each foot's ring touching the edge between the two faces, the seam of each on the side of its axis
+/// that `seams` gives: so much toward the touch, and so much across. `split`: the block's faces are cut
+/// at `x = 0` all round, so the edge has a vertex there.
+fn two_bosses(d: f64, seams: [[f64; 2]; 2], split: bool) -> (Brep, [Vec<EdgeId>; 2]) {
     let (up, out) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, -1.0, 0.0));
     let (a, c) = (Point3::new(0.0, 0.0, 0.0), Point3::new(d, -SIDE, -SIDE));
-    let turn = if seams { 1.0 } else { -1.0 };
-    let post = |o: Point3, z: Vec3, x: Vec3| {
-        let f = Frame::new(o, z, x * turn).unwrap();
+    let post = |o: Point3, z: Vec3, touch: Vec3, [to, across]: [f64; 2]| {
+        let f = Frame::new(o, z, touch * to + z.cross(touch) * across).unwrap();
         made::cylinder(&f, mm(BOSS), mm(20.0), &Document::default())
             .unwrap()
             .body
     };
     let bare = block([-30.0, -SIDE, -40.0], [60.0, 42.0, 40.0]);
-    let mut b = union(&union(&bare, &post(a, up, out)), &post(c, out, up));
+    let mut b = union(
+        &union(&bare, &post(a, up, out, seams[0])),
+        &post(c, out, up, seams[1]),
+    );
     if split {
         let tool = block([0.0, -80.0, -90.0], [100.0, 200.0, 200.0]);
         b = with_cx(|cx| imprint(&b, &tool, Imprint::Edges, cx))
@@ -424,8 +436,8 @@ fn two_bosses(d: f64, seams: bool, split: bool) -> (Brep, Vec<EdgeId>) {
             EdgeShape::Collapsed => false,
         })
     };
-    let picks = on(a, up).chain(on(c, out)).map(scx_brep::Edge::id);
-    let picks = picks.collect();
+    let ids = |o, z| on(o, z).map(scx_brep::Edge::id).collect();
+    let picks = [ids(a, up), ids(c, out)];
     (b, picks)
 }
 
@@ -438,7 +450,8 @@ fn two_rings_may_touch_one_edge_from_its_two_faces() {
         0.0, 9e-6, 1.5e-5, 3e-5, 3e-4, 1e-3, 0.01, 0.02, -1.5e-5, -1e-3, -0.01,
     ] {
         for (seams, split) in [(true, false), (true, true), (false, false), (false, true)] {
-            let (b, picks) = two_bosses(d, seams, split);
+            let (b, picks) = two_bosses(d, [[if seams { 1.0 } else { -1.0 }, 0.0]; 2], split);
+            let picks = picks.concat();
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let case = format!("{d:e} apart, seams {seams}, split {split}, {proofs:?}");
                 let got = std::panic::catch_unwind(|| {
@@ -458,6 +471,135 @@ fn two_rings_may_touch_one_edge_from_its_two_faces() {
                 });
                 if got.is_err() {
                     wrong.push(case);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF11409`: the same two rings with the seam of either foot anywhere, rounds and chamfers, in one
+/// request and in one each. The edge gets one vertex from both where the two touches are one point.
+#[test]
+fn two_rings_touch_one_edge_wherever_their_seams_lie() {
+    let (to, off) = ([1.0, 0.0], [-1.0, 0.0]);
+    let (over, under) = ([0.0, 1.0], [0.0, -1.0]);
+    let (near, far) = ([0.96, 0.28], [-0.96, 0.28]);
+    let blocks = 60.0 * 42.0 * 40.0 + 2.0 * POST;
+    // the triangle's middle is a third of its side out from the wall
+    let cone = 2.0 * PI * (BOSS + 2.0 / 3.0) * 2.0;
+    let mut wrong = Vec::new();
+    for d in [0.0, 9e-6, 1e-5, 1.5e-5, 1e-3, -9e-6] {
+        for seams in [
+            [over, over],
+            [over, under],
+            [near, near],
+            [far, near],
+            [to, off],
+            [off, to],
+            [off, over],
+            [over, off],
+        ] {
+            let (b, picks) = two_bosses(d, seams, false);
+            let ask = |edges: &[EdgeId], round: bool| scx_blend::BlendAsk {
+                edges: edges.to_vec(),
+                size: if round {
+                    scx_blend::Size::Radius(mm(2.0))
+                } else {
+                    scx_blend::Size::Chamfer(scx_blend::Chamfer::Equal(mm(2.0)))
+                },
+                section: if round {
+                    Section::Circle
+                } else {
+                    Section::Chord
+                },
+            };
+            let each = |rounds: [bool; 2]| -> Vec<scx_blend::BlendAsk> {
+                picks.iter().zip(rounds).map(|(e, r)| ask(e, r)).collect()
+            };
+            for (what, asks, want) in [
+                ("rounds", vec![ask(&picks.concat(), true)], 2.0 * ring(2.0)),
+                ("rounds, one each", each([true, true]), 2.0 * ring(2.0)),
+                ("chamfers, one each", each([false, false]), 2.0 * cone),
+                ("one of each", each([false, true]), cone + ring(2.0)),
+            ] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let case = format!("{d:e} apart, seams {seams:?}, {what}, {proofs:?}");
+                    let got = std::panic::catch_unwind(|| {
+                        let made =
+                            asked(&b, &asks, proofs).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                        sound(&case, &made);
+                        // under `Sample` a circle read from stations, two of them close beside the
+                        // touch, has its radius to 2e-11
+                        let gap = vol(&made) - (blocks + want);
+                        assert!(gap.abs() < 1e-7, "{case}: volume off by {gap:e}");
+                    });
+                    if got.is_err() {
+                        wrong.push(case);
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row `PF12884`: two rings that touch the edge from its two faces `d` apart, about the resolution. The edge
+/// has two vertices there, and an edge between them, where that is an edge: exactly the resolution long it
+/// is one (Brett's D190), only a shorter one goes. The same with the picks in either order, either
+/// ring the further along, and in both modes.
+/// Not with both seams at the touches: each ring has its own vertex there then, and the two are still
+/// made one at 1.001e-5.
+#[test]
+fn an_edge_exactly_the_resolution_long_between_two_touches_stays() {
+    let mut wrong = Vec::new();
+    for (d, two) in [
+        (0.999e-5, false),
+        (1e-5, true),
+        (1.000_000_1e-5, true),
+        (1.001e-5, true),
+    ] {
+        for d in [d, -d] {
+            for seams in [
+                [[0.0, 1.0]; 2],
+                [[-1.0, 0.0]; 2],
+                [[1.0, 0.0], [-1.0, 0.0]],
+                [[-0.96, 0.28], [0.0, -1.0]],
+                [[0.96, 0.28], [-0.8, 0.6]],
+            ] {
+                let (b, picks) = two_bosses(d, seams, false);
+                let orders = [picks.concat(), [&picks[1][..], &picks[0][..]].concat()];
+                for (k, edges) in orders.iter().enumerate() {
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let case = format!("{d:e} apart, seams {seams:?}, order {k}, {proofs:?}");
+                        let got = std::panic::catch_unwind(|| {
+                            let made = blended(&b, edges, 2.0, proofs)
+                                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                            sound(&case, &made);
+                            let want = 60.0 * 42.0 * 40.0 + 2.0 * (POST + ring(2.0));
+                            let gap = vol(&made) - want;
+                            assert!(gap.abs() < 1e-7, "{case}: volume off by {gap:e}");
+                            let near = |v: &scx_brep::Vertex<'_>| {
+                                v.point().distance(p3([0.0, -SIDE, 0.0])) < 1e-3
+                            };
+                            let there: Vec<_> = made.vertices().filter(near).collect();
+                            let ids: Vec<_> = there.iter().map(|v| v.id()).collect();
+                            let between = made
+                                .edges()
+                                .filter(|e| e.ends().iter().all(|v| ids.contains(v)))
+                                .filter(|e| e.ends()[0] != e.ends()[1])
+                                .count();
+                            let counts = (there.len(), between);
+                            assert_eq!(counts, if two { (2, 1) } else { (1, 0) }, "{case}");
+                            if let [v, w] = there.as_slice() {
+                                let long = v.point().distance(w.point());
+                                assert!((long - d.abs()).abs() < 1e-12, "{case}: {long:e} long");
+                            }
+                        });
+                        if got.is_err() {
+                            wrong.push(case);
+                        }
+                    }
                 }
             }
         }

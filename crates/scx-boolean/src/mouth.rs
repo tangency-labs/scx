@@ -874,7 +874,8 @@ fn exact_generator_touch(
         return false;
     };
     // The cone's heights run along its frame's axis times its sense (`r + k v` the radius at
-    // `v`), so a mirrored cone, its sense and half-angle reversed, reads the same.
+    // `v`), so a cone mirrored in a plane through its axis, its frame's axis and its sense both
+    // reversed and its half-angle kept (`Cone::transformed`), reads the same.
     let (o, z) = (
         k.frame().origin(),
         k.frame().z().as_vec() * k.sense().sign(),

@@ -1941,3 +1941,53 @@ fn a_slab_thicker_than_the_resolution_is_taken_off_a_block_of_sixty_metres() {
         }
     }
 }
+
+/// #3828: a cube split by a sheet of five walls, on budgets from none to more than enough, and on
+/// each of the last hundred that are too short, among them those that end in the walk over the
+/// sheet: out of budget, or the split it is with all it asks for.
+#[test]
+fn a_split_by_a_folded_sheet_on_a_short_budget_is_out_of_budget() {
+    let doc = Document::default();
+    let cube = cuboid([0.0; 3], [10.0; 3], doc);
+    let line = [
+        [-3.0, 5.0],
+        [2.0, 5.0],
+        [4.0, 6.0],
+        [6.0, 4.0],
+        [8.0, 5.0],
+        [13.0, 5.0],
+    ];
+    let (sheet, faces) = walls(&line, [-5.0, 15.0], false);
+    let facing = faces[2];
+    let sheet = &sheet;
+    let on = |limit: u64| {
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let settings = Settings::new().with_budget(limit);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        split(&cube, &Tool::Sheet { sheet, facing }, &mut cx)
+    };
+    let whole = cut(&cube, &Tool::Sheet { sheet, facing }).unwrap();
+    sound(&cube, &whole);
+    closed_parts(&whole);
+    // Under the line 2 x 5 + 11 + 10 + 9 + 2 x 5 = 50.
+    close(side_volume(&whole.done.body, &whole.front), 500.0);
+    close(side_volume(&whole.done.body, &whole.back), 500.0);
+    let fits = |limit: u64| match on(limit) {
+        Ok(s) => {
+            assert_eq!((&s.front, &s.back), (&whole.front, &whole.back), "{limit}");
+            assert_eq!(s.done.body.faces().len(), whole.done.body.faces().len());
+            true
+        }
+        Err(BooleanError::Exhausted { .. }) => false,
+        Err(e) => panic!("{limit}: {e:?}"),
+    };
+    let step = whole.done.report.work / 200;
+    let enough = (0..=1_000).map(|k| k * step).find(|&l| fits(l)).unwrap();
+    // The least that is enough is within the last step.
+    let (mut low, mut high) = (enough - step, enough);
+    while high - low > 1 {
+        let mid = low.midpoint(high);
+        *(if fits(mid) { &mut high } else { &mut low }) = mid;
+    }
+    assert!((1..=100).all(|short| !fits(high - short)));
+}

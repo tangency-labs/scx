@@ -2432,14 +2432,19 @@ fn any_near(
 /// [`at_rest`] about a circle edge (row `PF12186`): the ball's part past the far edge, its section with the
 /// corners `flat`, the chord's middle `foot` and the arc's lowest point `low`, turned about the axis as
 /// the round is. Where the ball reaches past the axis the section ends on it: a section holds less beyond the axis
-/// than the one opposite holds before it, the centre being on this side. An open arc's ends are planes
-/// and cut the part, each read on this section, which may stand farther out than the round's.
+/// than the one opposite holds before it, the centre being on this side. It may reach past the axis between its two
+/// ends alone, as over a boss thinner than the ball: its side is then on the axis there. What is past the axis may then
+/// reach farther out than the chord, over a boss thinner still, and an open arc may have no section opposite: it is
+/// turned with the round on the axis's other side and compared by itself. An open arc's ends are planes and cut the
+/// part, each read on this section, which may stand farther out than the round's; they do not cut what is past the
+/// axis, so a wall there refuses the round where a face is near.
 ///
 /// A face of the round's own is clear of the part where it is a plane, as in [`at_rest`], or a cylinder about the axis
 /// inside or outside all of the part.
 ///
 /// perf: as [`at_rest`], a revolve in the extrude's place: none for a boss or a bore with nothing else about its foot;
 /// where a box is near, 1.1 ms of the 6.4 ms such a round takes, against 5 us (PF12186, a boss beside a post, CI).
+/// Two revolves and two Booleans where what is past the axis is compared by itself.
 ///
 /// # Errors
 ///
@@ -2476,11 +2481,17 @@ fn rim_at_rest(
     let least = if under(left) { left.x } else { q.x.min(q2.x) };
     let most = flat.iter().map(|x| x.x).fold(0.0, f64::max);
     let past_axis = q2.x <= tol;
+    // where the arc comes to the axis, and where it leaves it on this side again
+    let up = (t.r * t.r - t.c.x * t.c.x).max(0.0).sqrt();
+    let crossing = [t.c.y - up, t.c.y + up].map(|y| Point2::new(0.0, y));
+    let across = !past_axis && least <= tol;
+    // the axis only touched: by how far the arc goes past it, not by the chord it leaves there, which is far longer
+    let touched = across && t.r - t.c.x <= tol;
     let clear = |_: FaceId, s: &Surface| match s {
         Surface::Plane(_) => true,
         Surface::Cylinder(c) if crate::meridian::coaxial(s, o, a, tol) => {
             let r = c.radius().mm();
-            r >= most - tol || !past_axis && r <= least + tol
+            r >= most - tol || !(past_axis || across) && r <= least + tol
         }
         _ => false,
     };
@@ -2489,8 +2500,6 @@ fn rim_at_rest(
     }
     // the section, from the far edge round
     let (end, corner) = if past_axis {
-        let up = (t.r * t.r - t.c.x * t.c.x).max(0.0).sqrt();
-        let crossing = [t.c.y - up, t.c.y + up].map(|y| Point2::new(0.0, y));
         let Some(at) = crossing.into_iter().find(|x| under(*x)) else {
             return Ok(false);
         };
@@ -2498,35 +2507,39 @@ fn rim_at_rest(
         let corner = Point2::new(0.0, q.y + (q2.y - q.y) * s);
         // none where the arc ends on the axis itself
         (at, Some(corner).filter(|x| (x.y - at.y).abs() > tol))
-    } else if least > tol {
-        (q2, None)
     } else {
-        return Ok(false);
+        (q2, None)
     };
     let last = corner.unwrap_or(end);
     let forward = cross2(sub(q, t.c), sub(q2, t.c)) > 0.0;
-    let mut segs = if forward {
-        vec![Segment::arc(t.c, q, end, Sense::Forward)]
+    // the arc, forward about the ball's centre, in the pieces the axis leaves of it
+    let (from, to) = if forward { (q, end) } else { (end, q) };
+    let [low_at, high_at] = crossing;
+    let mut segs = if across && !touched {
+        vec![
+            Segment::arc(t.c, from, high_at, Sense::Forward),
+            Segment::line(high_at, low_at),
+            Segment::arc(t.c, low_at, to, Sense::Forward),
+        ]
+    } else if touched {
+        let at = Point2::new(0.0, t.c.y);
+        vec![
+            Segment::arc(t.c, from, at, Sense::Forward),
+            Segment::arc(t.c, at, to, Sense::Forward),
+        ]
     } else {
-        vec![Segment::line(q, last)]
+        vec![Segment::arc(t.c, from, to, Sense::Forward)]
     };
-    segs.extend(corner.map(|x| {
-        if forward {
-            Segment::line(end, x)
-        } else {
-            Segment::line(x, end)
-        }
-    }));
-    segs.push(if forward {
-        Segment::line(last, q)
-    } else {
-        Segment::arc(t.c, end, q, Sense::Forward)
-    });
+    match corner {
+        Some(x) if forward => segs.extend([Segment::line(end, x), Segment::line(x, q)]),
+        Some(x) => segs.extend([Segment::line(q, x), Segment::line(x, end)]),
+        None => segs.push(Segment::line(to, from)),
+    }
     let Ok(section) = Region::new(segs, Vec::new(), res) else {
         return Ok(false);
     };
     let part = if let Turn::Partial { .. } = t.turn {
-        let near = if past_axis { 0.0 } else { least };
+        let near = if past_axis || across { 0.0 } else { least };
         let mut cuts = [None, None];
         for (slot, end) in cuts.iter_mut().zip(&t.drawn_arcs) {
             if let Some(end) = end {
@@ -2536,13 +2549,16 @@ fn rim_at_rest(
                 *slot = Some((end.cut.clone(), past));
             }
         }
-        // a point of the section: half way down under the middle of its chord
+        // a point of the section: half way down under the middle of its chord, to the arc or to the axis before it
         let mid = Point2::new(0.5 * (q.x + last.x), 0.5 * (q.y + last.y));
         let d = sub(mid, foot);
         let high = sub(foot, t.c);
         let deep =
             (t.r * t.r - d.x * d.x - d.y * d.y).max(0.0).sqrt() - fmath::hypot(high.x, high.y);
-        let s = 0.5 * deep / fmath::hypot(down.x, down.y);
+        let mut s = 0.5 * deep / fmath::hypot(down.x, down.y);
+        if across && down.x < 0.0 {
+            s = s.min(-0.5 * mid.x / down.x);
+        }
         let inside = Point2::new(mid.x + down.x * s, mid.y + down.y * s);
         cut_turn(
             &section,
@@ -2569,7 +2585,42 @@ fn rim_at_rest(
     let Some(part) = part else {
         return Ok(false);
     };
-    Ok(matches!(met_by(body, &part, budget, cx)?, Met::Nothing))
+    if !matches!(met_by(body, &part, budget, cx)?, Met::Nothing) {
+        return Ok(false);
+    }
+    // what is past the axis, turned to this side: within the part, unless it reaches out past the chord or the turn
+    // is an open arc's, which has no section opposite
+    // (its ends are planes through the axis here: `ArcEnd::past` has no answer on the axis for another)
+    let opposite = match t.turn {
+        Turn::Full => Turn::Full,
+        Turn::Partial { from, to } => Turn::Partial {
+            from: from + core::f64::consts::PI,
+            to: to + core::f64::consts::PI,
+        },
+    };
+    let whole = matches!(t.turn, Turn::Full);
+    if !across || touched || whole && t.r - t.c.x <= q.x.min(q2.x) {
+        return Ok(true);
+    }
+    let over = vec![
+        Segment::arc(Point2::new(-t.c.x, t.c.y), low_at, high_at, Sense::Forward),
+        Segment::line(high_at, low_at),
+    ];
+    let Ok(over) = Region::new(over, Vec::new(), res) else {
+        return Ok(false);
+    };
+    walk(1, budget, cx.stop)?;
+    let turned = Share::One.run(
+        budget,
+        cx,
+        |cx| revolve(&over, &t.sect.frame, opposite, cx),
+        |_| 0,
+    )?;
+    let over = match turned {
+        Ok(m) => m.body,
+        Err(e) => return Ok(refused::<()>(e.kind(), cx)?.is_some()),
+    };
+    Ok(matches!(met_by(body, &over, budget, cx)?, Met::Nothing))
 }
 
 /// One end of the ball's part beyond the far edge ([`at_rest`]).

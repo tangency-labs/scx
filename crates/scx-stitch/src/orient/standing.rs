@@ -240,7 +240,7 @@ impl<'a> Lumps<'a> {
         if low.is_none_or(|z| z < level - m.allowed.mm()) {
             return Ok(false);
         }
-        if !m.on_one_surface(self.body, &mut self.boxes, budget, stop)? {
+        if m.on_one_surface(self.body, &mut self.boxes, budget, stop)? != Some(true) {
             // all of it on the open side, it goes through nothing
             return Ok(m.how != How::Cross);
         }

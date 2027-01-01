@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! The filling between two boss walls where at least one is a cone or the ball varies.
+//! The filling between two boss walls, or one and a flat wall, where at least one is a cone, the
+//! flat one leans to the axis or the ball varies.
 //!
 //! The ball's centre no longer runs along the axes. Where the walls draw apart upwards it
 //! climbs in front, crosses over the gap at the *saddle* and comes down behind
@@ -16,13 +17,17 @@
 //!   from each wall, are refused with the lowest place ([`BetweenError::Ridge`]).
 //!
 //! Walls that draw apart downwards are read upside down, so the saddle is always above.
+//!
+//! **Beside a flat wall** the plane `y = 0` holds the axis and the wall's normal. A cone stands up
+//! from a base square to its axis, and so do the drafted sides of what stands beside it: the wall
+//! may lean towards the boss or away from it by any angle, and the lean is its fall.
 
 use core::f64::consts::PI;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin, RegionId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -33,7 +38,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Blend;
-use scx_surface::{Cone, Cylinder, Surface};
+use scx_surface::{Cone, Cylinder, Plane, Surface};
 
 use super::crest::Crest;
 use super::lid::{self, Work};
@@ -46,8 +51,8 @@ use super::wall::{
 };
 use super::wall::{first_face, material, outlines_paid, rim, turned_out};
 use super::{
-    Asked, BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, Placing, one,
-    operand_origins, placed, radius, rounds_asked, shared_edges, united,
+    Asked, BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, Placing, of_the_body, one,
+    placed, radius, rounds_asked, shared_edges, united,
 };
 use super::{apart, height};
 use crate::MadeBlend;
@@ -96,6 +101,7 @@ impl Round {
                     flank: Flank {
                         radius: c.radius().mm(),
                         fall: 0.0,
+                        flat: false,
                     },
                 },
                 turned_out(c),
@@ -113,6 +119,7 @@ impl Round {
                         flank: Flank {
                             radius: c.radius().mm(),
                             fall: -c.slope() * along,
+                            flat: false,
                         },
                     },
                     // the cone lies where its radius is positive: there its normal's side of the axis
@@ -140,6 +147,7 @@ impl Round {
         Flank {
             radius: self.flank.at((origin - self.origin).dot(self.axis)),
             fall: self.flank.fall * sign,
+            flat: false,
         }
     }
 
@@ -162,10 +170,16 @@ impl Round {
     }
 }
 
-/// One side of the gap: its faces, on one cylinder or cone.
+/// What a side of the gap is.
+enum Form<'a> {
+    Round(Round),
+    Flat(wall::Wall<'a>),
+}
+
+/// One side of the gap: its faces, on one cylinder, cone or plane.
 struct Wall<'a> {
     faces: &'a [FaceId],
-    round: Round,
+    form: Form<'a>,
     solid: RegionId,
 }
 
@@ -183,6 +197,28 @@ fn round_of(body: &Brep, face: FaceId) -> Option<(Round, bool)> {
 impl<'a> Wall<'a> {
     /// The wall `faces` (ascending, at least one, in `body`) are.
     fn read(body: &Brep, faces: &'a [FaceId]) -> Result<Self, BetweenError> {
+        let flat = |f: &FaceId| {
+            body.face(*f)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        };
+        let level = faces.first().is_some_and(flat);
+        if let Some(&face) = faces.iter().find(|f| flat(f) != level) {
+            let wall = flat(&face) || round_of(body, face).is_some();
+            return Err(if wall {
+                BetweenError::SeveralWalls { face }
+            } else {
+                BetweenError::Wall { face }
+            });
+        }
+        if level {
+            let wall = wall::Wall::read(body, faces)?;
+            let solid = wall.solid;
+            return Ok(Self {
+                faces,
+                form: Form::Flat(wall),
+                solid,
+            });
+        }
         let tol = body.resolution().zone().mm() * STRAY;
         let mut first: Option<(Round, RegionId)> = None;
         for &face in faces {
@@ -203,16 +239,78 @@ impl<'a> Wall<'a> {
         first
             .map(|(round, solid)| Self {
                 faces,
-                round,
+                form: Form::Round(round),
                 solid,
             })
             .ok_or(BetweenError::NoFaces)
     }
 
-    /// How far the wall's corners reach along its axis.
-    fn length(&self, body: &Brep) -> f64 {
+    /// How far the corners of the wall `round` reach along its axis.
+    fn length(&self, body: &Brep, round: &Round) -> f64 {
         let all = self.faces.iter().flat_map(|&f| starts(body, f));
-        self.round.length(&all.collect::<Vec<_>>())
+        round.length(&all.collect::<Vec<_>>())
+    }
+
+    /// The wall where it is flat.
+    const fn flat(&self) -> Option<&wall::Wall<'a>> {
+        match &self.form {
+            Form::Flat(wall) => Some(wall),
+            Form::Round(_) => None,
+        }
+    }
+
+    /// Whether `other`, a face of `body`, lies on this wall's own surface. A plane beside a round
+    /// wall and the other way round tell by their kind alone; only where the kinds agree is the
+    /// outline of `other` walked, and paid for.
+    fn holds(
+        &self,
+        body: &Brep,
+        other: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BetweenError> {
+        let Some(face) = body.face(other) else {
+            return Ok(false);
+        };
+        match &self.form {
+            Form::Round(round) => {
+                let Some((r, _)) = Round::read(face.surface()) else {
+                    return Ok(false);
+                };
+                outlines_paid(body, &[other], budget, stop)?;
+                let tol = body.resolution().zone().mm() * STRAY;
+                Ok(round.same(&r, r.length(&starts(body, other)), tol))
+            }
+            Form::Flat(wall) => {
+                if !matches!(face.surface(), Surface::Plane(_)) {
+                    return Ok(false);
+                }
+                outlines_paid(body, &[other], budget, stop)?;
+                Ok(wall.holds(body, other))
+            }
+        }
+    }
+
+    /// How it stands, as its faces are stored.
+    fn stands(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Stands, BetweenError> {
+        match &self.form {
+            Form::Round(_) => wall::axes(body, self.faces, budget, stop).map(Stands::Along),
+            Form::Flat(wall) => wall.stands(body, budget, stop),
+        }
+    }
+}
+
+/// What a wall is square to the axes at the height `z`.
+fn shape(flank: &Flank, z: f64) -> Shape {
+    if flank.flat {
+        Shape::Flat
+    } else {
+        Shape::Round(flank.at(z))
     }
 }
 
@@ -229,30 +327,69 @@ impl Gap {
     /// The seat of two walls, or why they have none.
     fn read(body: &Brep, [a, b]: [&Wall<'_>; 2]) -> Result<Self, BetweenError> {
         let zone = body.resolution().zone().mm();
-        let z = a.round.axis;
-        let lean = z.cross(b.round.axis).length();
-        if lean * (a.length(body) + b.length(body)) > zone * STRAY {
+        let (one, two) = match (&a.form, &b.form) {
+            (Form::Round(one), Form::Round(two)) => (one, two),
+            (Form::Round(round), Form::Flat(flat)) => return Self::beside(round, flat, false),
+            (Form::Flat(flat), Form::Round(round)) => return Self::beside(round, flat, true),
+            (Form::Flat(flat), Form::Flat(_)) => return Err(flat.refused()),
+        };
+        let z = one.axis;
+        let lean = z.cross(two.axis).length();
+        if lean * (a.length(body, one) + b.length(body, two)) > zone * STRAY {
             return Err(BetweenError::AxesLean {
                 angle: fmath::asin(lean.min(1.0)),
             });
         }
-        let origin = a.round.origin;
-        let to = b.round.origin - origin;
+        let origin = one.origin;
+        let to = two.origin - origin;
         let (apart, x) = (to - z * to.dot(z))
             .length_and_unit()
             .filter(|(d, _)| *d > zone)
             .ok_or(BetweenError::NoBall)?;
         let x = Vec3::from(x);
-        let up = |z: Vec3| {
-            [
-                a.round.along(origin, z),
-                b.round.along(origin + x * apart, z),
-            ]
+        let up = |z: Vec3| [one.along(origin, z), two.along(origin + x * apart, z)];
+        Ok(Self::upwards((origin, x, z), apart, up))
+    }
+
+    /// The seat of a boss `round` beside the wall `flat`, which may be side A (`first`).
+    fn beside(round: &Round, flat: &wall::Wall<'_>, first: bool) -> Result<Self, BetweenError> {
+        let refused = || flat.refused();
+        let (at, out) = flat.flat().ok_or_else(refused)?;
+        let z = round.axis;
+        let (apart, way) = wall::in_section(round.origin, z, (at, out)).ok_or_else(refused)?;
+        // how much the plane draws back from the boss per height
+        let fall = out.dot(z) / out.dot(way);
+        if !fall.is_finite() {
+            return Err(refused());
+        }
+        let (origin, x) = if first {
+            (round.origin - way * apart, way)
+        } else {
+            (round.origin, -way)
         };
+        let up = |up: Vec3| {
+            let sheer = Flank {
+                radius: 0.0,
+                fall: if up.dot(z) < 0.0 { -fall } else { fall },
+                flat: true,
+            };
+            let boss = round.along(round.origin, up);
+            if first { [sheer, boss] } else { [boss, sheer] }
+        };
+        Ok(Self::upwards((origin, x, z), apart, up))
+    }
+
+    /// The seat at `origin` with the way `x` across and its axes along `z`, or against it where
+    /// the walls, whose falls `up` tells for a way along the axes, draw apart downwards.
+    fn upwards(
+        (origin, x, z): (Point3, Vec3, Vec3),
+        apart: f64,
+        up: impl Fn(Vec3) -> [Flank; 2],
+    ) -> Self {
         let [fa, fb] = up(z).map(|f| f.fall);
         let turned = fa + fb < 0.0;
         let z = if turned { -z } else { z };
-        Ok(Self {
+        Self {
             seat: Seat {
                 origin,
                 x,
@@ -262,14 +399,15 @@ impl Gap {
             flanks: up(z),
             apart,
             turned,
-        })
+        }
     }
 
-    /// The walls' circles at the height `z`.
+    /// The walls at the height `z`: circles, or a circle and a line.
     fn pair(&self, z: f64) -> Pair {
+        let flat = self.flanks.iter().find(|f| f.flat);
         Pair {
-            shapes: self.flanks.map(|f| Shape::Round(f.at(z))),
-            apart: self.apart,
+            shapes: self.flanks.map(|f| shape(&f, z)),
+            apart: flat.map_or(self.apart, |f| self.apart - f.at(z)),
         }
     }
 
@@ -288,12 +426,15 @@ impl Gap {
         self.seat.at(Point2::new(x, 0.0), z)
     }
 
-    /// Side `i`'s axis in the seat's plane, and the way along x to the other wall.
-    fn axis(&self, i: usize) -> (Point2, f64) {
+    /// Side `i`'s axis in the seat's plane, or where a flat wall stands at the height `z`, and the
+    /// way along x to the other wall.
+    fn axis(&self, i: usize, z: f64) -> (Point2, f64) {
+        let flat = self.flanks.get(i).filter(|f| f.flat);
+        let off = flat.map_or(0.0, |f| f.at(z));
         if i == 0 {
-            (Point2::new(0.0, 0.0), 1.0)
+            (Point2::new(off, 0.0), 1.0)
         } else {
-            (Point2::new(self.apart, 0.0), -1.0)
+            (Point2::new(self.apart - off, 0.0), -1.0)
         }
     }
 
@@ -310,10 +451,10 @@ impl Gap {
         };
         let [front, behind] = tracks;
         let contacts = [contact(front, false)?, contact(behind, true)?];
-        let (centre, toward) = self.axis(i);
+        let (centre, toward) = self.axis(i, z);
         Some(Strip {
             centre,
-            shape: Shape::Round(self.flanks.get(i)?.at(z)),
+            shape: shape(self.flanks.get(i)?, z),
             contacts,
             toward,
             through: None,
@@ -330,7 +471,7 @@ impl Gap {
             return None;
         }
         let left = [0, 1].into_iter().zip(&strips).filter(|(_, s)| s.is_none());
-        let axes = left.map(|(i, _)| self.axis(i).0.x);
+        let axes = left.map(|(i, _)| self.axis(i, z).0.x);
         let across = feet.iter().map(|p| p.x).chain(axes);
         let (lo, hi) = across.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
             (lo.min(x), hi.max(x))
@@ -352,7 +493,8 @@ impl Gap {
     ) -> Result<Read, BetweenError> {
         let zone = body.resolution().zone().mm();
         let tol = zone * STRAY;
-        let (centre, toward) = self.axis(i);
+        let (centre, toward) = self.axis(i, 0.0);
+        let flat = matches!(wall.form, Form::Flat(_));
         let strip = |z: f64| {
             let (tracks, [low, high]) = under?;
             (z >= low - zone && z <= high + zone)
@@ -382,6 +524,12 @@ impl Gap {
         });
         // whether a face across an edge is this wall's own surface, read once for all of them
         let mut own = BTreeMap::new();
+        let mut runs_on = |g: FaceId, budget: &mut Budget| -> Result<bool, BetweenError> {
+            Ok(match own.entry(g) {
+                Entry::Occupied(own) => *own.get(),
+                Entry::Vacant(own) => *own.insert(wall.holds(body, g, budget, stop)?),
+            })
+        };
         let mut seen = BTreeSet::new();
         for &face in wall.faces {
             let Some(f) = body.face(face) else { continue };
@@ -404,16 +552,28 @@ impl Gap {
                 let EdgeShape::Curve { curve, interval } = edge.shape() else {
                     continue;
                 };
-                if let (Some(across), Curve::Circle(c)) = (other, curve) {
-                    let z = self.seat.height(c.frame().origin());
+                let (lo, hi) = (interval.min(), interval.max());
+                // the height of an edge that may be level
+                let level = match curve {
+                    Curve::Circle(c) if !flat => Some(self.seat.height(c.frame().origin())),
+                    Curve::Line(l) if flat => Some(self.seat.height(l.point(interval.mid()))),
+                    _ => None,
+                };
+                if let (Some(across), Some(z)) = (other, level) {
                     let strip = strip(z);
                     // past the saddle the wall is still read towards the other one
-                    let on = strip.unwrap_or_else(|| Strip {
-                        centre,
-                        shape: Shape::Round(self.flanks.get(i).map_or(f64::NAN, |f| f.at(z))),
-                        contacts: [centre; 2],
-                        toward,
-                        through: None,
+                    let on = strip.unwrap_or_else(|| {
+                        let (centre, toward) = self.axis(i, z);
+                        Strip {
+                            centre,
+                            shape: self
+                                .flanks
+                                .get(i)
+                                .map_or(Shape::Round(f64::NAN), |f| shape(f, z)),
+                            contacts: [centre; 2],
+                            toward,
+                            through: None,
+                        }
                     });
                     if let Some((level, span)) = rim(&edge, &self.seat, &on, tol) {
                         let rim = Rim {
@@ -426,12 +586,22 @@ impl Gap {
                             lid: None,
                             span,
                         };
-                        let gap = if toward > 0.0 { 0.0 } else { PI };
+                        let gap = if flat || toward > 0.0 { 0.0 } else { PI };
                         let under = match &strip {
                             Some(strip) => strip.length(rim.within(strip)) > zone,
                             None => rim.covers(gap),
                         };
-                        if under {
+                        if !under {
+                            continue;
+                        }
+                        if runs_on(across, budget)? {
+                            out.cuts.push(Cut {
+                                edge: edge.id(),
+                                across: other,
+                                kind: CutKind::Join,
+                                span: [z; 2],
+                            });
+                        } else {
                             out.rims.push(rim);
                         }
                         continue;
@@ -451,13 +621,16 @@ impl Gap {
                 budget
                     .charge(stations as u64)
                     .map_err(BetweenError::Exhausted)?;
-                let (lo, hi) = (interval.min(), interval.max());
                 for k in 0..stations {
                     let p = curve.point(lo + (hi - lo) * k as f64 / (READ - 1) as f64);
                     let z = self.seat.height(p);
                     let d = p - self.seat.origin;
                     let q = Vec2::new(d.dot(self.seat.x) - centre.x, d.dot(self.seat.y));
                     let under = strip(z).is_some_and(|s| {
+                        if flat {
+                            let [front, behind] = s.contacts.map(|c| c.y);
+                            return q.y >= behind - zone && q.y <= front + zone;
+                        }
                         let angle = |v: Vec2| fmath::atan2(v.y, v.x * toward);
                         let [front, behind] = s.contacts.map(|c| angle(c - centre));
                         let slack = zone / s.shape.radius();
@@ -470,16 +643,20 @@ impl Gap {
                     }
                 }
                 let Some(span) = span else { continue };
-                if let Some(g) = other
-                    && let Entry::Vacant(own) = own.entry(g)
-                {
-                    outlines_paid(body, &[g], budget, stop)?;
-                    own.insert(round_of(body, g).is_some_and(|(r, _)| {
-                        wall.round.same(&r, r.length(&starts(body, g)), tol)
-                    }));
-                }
-                let kind = if other.is_some_and(|g| own.get(&g) == Some(&true)) {
+                let joins = match other {
+                    Some(g) => runs_on(g, budget)?,
+                    None => false,
+                };
+                let kind = if joins {
                     CutKind::Join
+                } else if let (true, Curve::Line(line)) = (flat, curve) {
+                    // the wall stops there to one side, or ends askew
+                    let d = line.direction();
+                    if d.dot(self.seat.z).abs() > d.dot(self.seat.y).abs() {
+                        CutKind::Side
+                    } else {
+                        CutKind::End
+                    }
                 } else if matches!(curve, Curve::Line(_)) {
                     CutKind::Along
                 } else {
@@ -611,9 +788,12 @@ fn smaller_of(asks: [usize; 2], sizes: [f64; 2]) -> usize {
 /// than itself, as a share, its path must turn.
 const SMALLER: [f64; 5] = [0.95, 0.9, 0.8, 0.7, 0.5];
 const SPARE: f64 = 0.02;
+/// How far under the place where two rounds would meet they may end for a fit to be refused as a
+/// graze, as a share of the ball's radius.
+const NEAR_MEET: f64 = 1.0 / 64.0;
 
 /// `e`, met in making the filling of balls of `sizes` in front and behind. A ball larger than both
-/// walls at the height `low` whose round is not fitted or not proved is too large for them;
+/// walls at the height `low`, or than the one that is not flat, whose round is not fitted or not proved is too large for them;
 /// beside a smaller one it stays the fault it is.
 fn unmade(
     e: BetweenError,
@@ -623,7 +803,8 @@ fn unmade(
 ) -> BetweenError {
     let [front, behind] = sizes;
     let larger = usize::from(behind > front);
-    let past = gap.flanks.iter().all(|f| f.at(low) < front.max(behind));
+    let past = |f: &Flank| f.flat || f.at(low) < front.max(behind);
+    let past = gap.flanks.iter().all(past);
     let unfit = match &e {
         BetweenError::Definition => true,
         BetweenError::Net(e) => !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted),
@@ -692,9 +873,8 @@ fn rounds(
     let least = LEAST_ZONES * zone;
     let tracks = sizes.map(|r| gap.track(r));
     let asks = asked.either();
-    let radii = gap.flanks.map(|f| f.at(low));
-    let [ra, rb] = radii;
-    if (ra - rb).abs() >= gap.apart {
+    let [ra, rb] = gap.flanks.map(|f| f.at(low));
+    if gap.pair(low).nested() {
         return Err(BetweenError::NoBall);
     }
     let across = gap.apart - ra - rb;
@@ -905,27 +1085,33 @@ pub(super) fn fill(
     }
     let walls = [Wall::read(body, a)?, Wall::read(body, b)?];
     let [wall_a, wall_b] = &walls;
+    let gap = Gap::read(body, [wall_a, wall_b]);
+    if let Some(flat) = walls.iter().find_map(Wall::flat) {
+        // no wall of a gap at all, whatever edge it shares with the other
+        gap.as_ref().map_err(Clone::clone)?;
+        if near.iter().any(|n| n.from.is_some()) {
+            return Err(flat.refused());
+        }
+    }
     if let Some(&edge) = shared_edges(body, a, b).first() {
         return Err(BetweenError::SharedEdge { edge });
     }
     if wall_a.solid != wall_b.solid {
         return Err(BetweenError::TwoSolids);
     }
-    let gap = Gap::read(body, [wall_a, wall_b])?;
+    let gap = gap?;
     let first = near.first().map(|n| n.ask).ok_or(BetweenError::NoAsks)?;
     let size = radius(asks, first);
     let alike = near
         .iter()
         .all(|n| radius(asks, n.ask).to_bits() == size.to_bits());
-    let stands = |i: usize, budget: &mut Budget| {
-        let side = if i == 0 { a } else { b };
-        wall::axes(body, side, budget, cx.stop).map(Stands::Along)
-    };
+    let stands = |i: usize, budget: &mut Budget| one(&walls, i).stands(body, budget, cx.stop);
     let mut halves = match rounds_asked(zone, stands, near, asks, budget, cx.stop) {
         Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => return Err(e),
         halves => halves,
     };
-    // in front is told along side A's own axis, which a turned seat stands against
+    // in front is told along side A's own axis, or B's beside a flat A, which a turned seat stands
+    // against
     if let (Ok(halves), true) = (&mut halves, gap.turned) {
         halves.reverse();
     }
@@ -1042,9 +1228,15 @@ pub(super) fn fill(
         |behind| gap.starts_on(body, &walls, (&tracks, behind), levels[0], budget, cx.stop);
     let on = [on(false)?, on(true)?];
     let away = |i: usize| {
-        let x = gap.seat.x * -gap.axis(i).1;
-        let wall = &one(&walls, i).round;
-        wall.seamed(x).ok_or(BetweenError::Definition)
+        let x = gap.seat.x * -gap.axis(i, 0.0).1;
+        let surface = match &one(&walls, i).form {
+            Form::Round(round) => round.seamed(x),
+            Form::Flat(wall) => wall.flat().and_then(|(at, out)| {
+                let frame = Frame::new(at, out, gap.seat.y)?;
+                Some(Surface::Plane(Plane::new(frame)))
+            }),
+        };
+        surface.ok_or(BetweenError::Definition)
     };
     let mut shop = Shop {
         seat: &gap.seat,
@@ -1064,6 +1256,17 @@ pub(super) fn fill(
             ridge(&gap, sizes, halves, levels, c.lowest, zone)
         }
         (_, e) if law.is_some() => e,
+        // two rounds cut off right under the place where they would meet: near it their edges on
+        // the plane turn too sharply for a fit
+        (Rounds::Two([front, _]), BetweenError::Definition)
+            if front.saddle_floor() - levels[1] <= front.size * NEAR_MEET =>
+        {
+            let x = front.station(Run::Over, 0.0).map_or(0.0, |s| s.centre.x);
+            BetweenError::Grazes {
+                ask: halves[0],
+                at: gap.middle(x, front.saddle_floor()),
+            }
+        }
         (_, e) => unmade(e, &gap, (sizes, halves), levels[0]),
     })?;
     cx.scratch
@@ -1114,16 +1317,20 @@ pub(super) fn fill(
             contact: None,
         });
     }
-    // in front is told along side A's own axis
+    // in front is told along that axis
     if gap.turned {
         for pair in out.as_chunks_mut::<2>().0 {
             pair.reverse();
         }
     }
+    let mut work = Work {
+        budget,
+        stop: cx.stop,
+    };
+    let changes = of_the_body(united.changes, [body, &united.body], &mut work)?;
     Ok(Filled {
         body: united.body,
-        // the filling's faces stand for nothing of the body
-        changes: operand_origins(united.changes, |_| vec![Origin::Free]),
+        changes,
         made: out,
         warnings: united.report.warnings,
     })
@@ -1135,10 +1342,11 @@ mod tests {
 
     use core::f64::consts::TAU;
 
-    use scx_boolean::{BooleanOp, boolean};
+    use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
     use scx_num::extent1d::Extent1d;
+    use scx_surface::Plane;
 
     use super::super::blocks::tests::circle;
     use super::*;
@@ -1235,6 +1443,97 @@ mod tests {
         }
         assert_eq!(works[1] - works[0], 64);
         assert_eq!(works[2] - works[1], 128);
+    }
+
+    /// The outline of a face across a rim is paid for where it is read, and once: that of the rest
+    /// of a wall that goes on over the rim, or that of a cap and a floor beside a flat wall, which
+    /// could be the wall's own plane. A cap on a round wall is told without its outline.
+    #[test]
+    fn a_face_across_a_rim_is_paid_for_where_its_outline_is_read() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let uses = |body: &Brep, f: FaceId| body.face(f).unwrap().uses().count() as u64;
+        let mut works = Vec::new();
+        for n in [64, 128] {
+            let (whole, [a, b]) = posts(n);
+            let level = Frame::new(Point3::new(0.0, 0.0, 15.0), Vec3::Z, Vec3::X).unwrap();
+            let level = Surface::Plane(Plane::new(level));
+            let tools = [Tool::Surface(&level)];
+            let split = split_faces(&whole, &[a], &tools, &mut plain.cx(&doc)).unwrap();
+            let body = &split.body;
+            let on = |f: &scx_brep::Face<'_>| match f.surface() {
+                Surface::Cylinder(c) => {
+                    c.radius() == Length::from_mm(15.0) && c.frame().origin().x.abs() < 1e-9
+                }
+                _ => false,
+            };
+            let mut parts: Vec<FaceId> = body.faces().filter(on).map(scx_brep::Face::id).collect();
+            parts.sort_unstable_by_key(|&f| uses(body, f));
+            let [low, high] = parts[..] else {
+                unreachable!("{parts:?}")
+            };
+            let (a, b) = ([low], [b]);
+            let walls = [&a, &b].map(|f| Wall::read(body, f).unwrap());
+            let gap = Gap::read(body, walls.each_ref()).unwrap();
+            let read = |limit: u64| {
+                let mut budget = Budget::new(limit);
+                let read = gap.over(body, (&walls[0], 0), None, &mut budget, &Stop::new());
+                (read, budget.used())
+            };
+            let (told, used) = read(u64::MAX);
+            let told = told.unwrap();
+            assert_eq!(told.rims.len(), 1);
+            assert!(!told.cuts.is_empty());
+            for cut in &told.cuts {
+                assert_eq!((cut.across, cut.kind), (Some(high), CutKind::Join));
+            }
+            assert_eq!(used, uses(body, low) + uses(body, high));
+            let (short, _) = read(used - 1);
+            assert!(matches!(short, Err(BetweenError::Exhausted(_))));
+            works.push(used);
+        }
+        assert_eq!(works[1] - works[0], 64);
+
+        let mm = Length::from_mm;
+        let base = Frame::new(Point3::new(-30.0, -30.0, -5.0), Vec3::Z, Vec3::X).unwrap();
+        let plate = scx_make::block(&base, [mm(90.0), mm(60.0), mm(5.0)], &mut plain.cx(&doc));
+        let mut body = plate.unwrap().body;
+        let foot = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let post = scx_make::cylinder(&foot, mm(15.0), mm(30.0), &mut plain.cx(&doc)).unwrap();
+        let beside = Frame::new(Point3::new(40.0, -20.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&beside, [mm(10.0), mm(40.0), mm(30.0)], &mut plain.cx(&doc));
+        for part in [post.body, block.unwrap().body] {
+            body = boolean(&body, &part, BooleanOp::Union, &mut plain.cx(&doc))
+                .unwrap()
+                .body;
+        }
+        let find = |on: &dyn Fn(&Surface) -> bool| {
+            let mut all = body.faces().filter(|f| on(f.surface()));
+            let one = all.next().unwrap().id();
+            assert!(all.next().is_none());
+            one
+        };
+        let level = |s: &Surface, z: f64, out: Vec3| match s {
+            Surface::Plane(p) => {
+                let (at, n) = (p.frame().origin(), Vec3::from(p.frame().z()));
+                n.cross(out).length() < 1e-9 && (at.to_vec().dot(out) - z).abs() < 1e-9
+            }
+            _ => false,
+        };
+        let round = [find(&|s| matches!(s, Surface::Cylinder(_)))];
+        let flat = [find(&|s| level(s, 40.0, Vec3::X))];
+        let floor = find(&|s| level(s, 0.0, Vec3::Z));
+        let walls = [&round, &flat].map(|f| Wall::read(&body, f).unwrap());
+        let gap = Gap::read(&body, walls.each_ref()).unwrap();
+        let used = |i: usize| {
+            let mut budget = Budget::unlimited();
+            let read = gap.over(&body, (&walls[i], i), None, &mut budget, &Stop::new());
+            assert_eq!(read.unwrap().rims.len(), 2);
+            budget.used()
+        };
+        assert_eq!(used(0), uses(&body, round[0]));
+        // the cap is a rectangle
+        assert_eq!(used(1), uses(&body, flat[0]) + 4 + uses(&body, floor));
     }
 
     /// The floor of two posts with holes away from the round, each rim a circle in `n` spans, is

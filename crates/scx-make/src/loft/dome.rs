@@ -48,6 +48,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use super::build::{LoftCertificate, LoftEnd, LoftFaces, Plan};
 use super::error::{LoftDefect, LoftError};
 use super::grid::Flat;
+use super::rules::LoftRules;
 use super::section::Section;
 use crate::Made;
 use crate::error::MakeError;
@@ -109,6 +110,7 @@ fn tangent(section: &Section, apex: Point3, cx: &mut Cx<'_>) -> Result<Made<Loft
         core::slice::from_ref(section),
         apex,
         LoftEnd::Free,
+        LoftRules::as_saved(),
         *cx.doc,
         &mut budget,
         cx.stop,

@@ -381,14 +381,15 @@ fn a_shell_refused_for_a_covered_pick_is_paid_for_with_the_one_made_after_it() {
         let both = [step.clone(), on(&b, 0, 0.)].concat();
         (b, step, both)
     };
-    for (w, one, two) in [(1.25, 1184, 1753), (2.25, 986, 1214)] {
+    let told = [1.25, 2.25].map(|w| {
         let (b, step, both) = part(w);
-        assert_eq!(told_whole(&b, &step), one, "{w}");
-        assert_eq!(told_whole(&b, &both), two, "{w}");
         // the grant of all of it and one unit less, alone and for a caller with a balance of its own
         only_paid_in_full(&b, &step);
         only_paid_in_full(&b, &both);
-    }
+        (w, told_whole(&b, &step), told_whole(&b, &both))
+    });
+    // 17 units of each are for reading the two loops of a face that is opened and its edges' fins: none for a covered pick.
+    assert_eq!(told, [(1.25, 1184, 1770), (2.25, 1003, 1248)]);
 }
 
 /// Shells made by a route taken after the faces' offset was refused: the refused work is paid for with them. A pin that the wall

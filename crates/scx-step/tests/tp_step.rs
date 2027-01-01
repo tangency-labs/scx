@@ -27,8 +27,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::{Exchange, parse};
 use scx_step::{
-    BuildError, Built, GapKind, Note, Numbering, ReadOptions, SolidOrSheet, Waits, build, import,
-    read,
+    BuildError, Built, GapKind, Note, Numbering, OldFace, ReadOptions, SolidOrSheet, Unresolved,
+    Waits, build, import, read,
 };
 
 #[path = "tp_step/places.rs"]
@@ -2736,8 +2736,8 @@ fn the_corners_of_a_face_without_a_surface_are_paid_for() {
 }
 
 /// Whatever the budget, a shell of both kinds of faces is refused as spent or is the solid with the
-/// right numbers, and more budget than one that is enough is enough. Which faces 0.8.0 read is paid
-/// for before the check, on which the body does not hang.
+/// right numbers, or by the rule of 0.8.0 none of its numbers, and more budget than one that is enough
+/// is enough.
 #[test]
 fn numbers_of_faces_do_not_hang_on_the_budget() {
     let (ex, _) = box_of_kinds(|k| {
@@ -2754,11 +2754,18 @@ fn numbers_of_faces_do_not_hang_on_the_budget() {
         let opts = ReadOptions::default().numbering_by(rule);
         let (made, took) = built_on_by(&ex, &opts, u64::MAX, false);
         assert_eq!(made.unwrap().face_numbers(), want);
-        let mut stands = false;
+        let (mut stands, mut was_known) = (false, false);
         for limit in 0..=took {
             match built_on_by(&ex, &opts, limit, false).0 {
                 Ok(s) => {
-                    assert_eq!(s.face_numbers(), want, "{rule:?} {limit}");
+                    // The numbers of 0.8.0 may be left unresolved for want of budget, never wrong.
+                    let unresolved = s.face_numbers()[0] >= 1 << 30;
+                    if unresolved {
+                        assert!(!was_known && rule == Numbering::V0_8, "{limit}");
+                    } else {
+                        assert_eq!(s.face_numbers(), want, "{rule:?} {limit}");
+                    }
+                    was_known |= !unresolved;
                     stands = true;
                 }
                 Err(e) => {
@@ -2767,7 +2774,7 @@ fn numbers_of_faces_do_not_hang_on_the_budget() {
                 }
             }
         }
-        assert!(stands);
+        assert!(stands && was_known);
     }
 }
 
@@ -9460,7 +9467,15 @@ fn a_sheet_with_a_sliver_is_sewn() {
         assert_eq!(numbers(&s), listed(&ex, &s), "{closed}");
         assert_eq!(s.face_numbers(), [0, 2, 3, 4, 5], "{closed}");
         let old = open(&ex, &app.numbering_by(Numbering::V0_8));
-        assert_eq!(old.face_numbers(), [0, 1, 2, 3, 4], "{closed}");
+        // 0.8.0 gave the sheet with these numbers, and for the solid nothing.
+        let first = if closed { 1 << 30 } else { 0 };
+        let all: Vec<usize> = (first..first + 5).collect();
+        assert_eq!(old.face_numbers(), all, "{closed}");
+        let refused = matches!(
+            old.face_of_0_8(0),
+            Some(OldFace::Unresolved(Unresolved::Refused(_)))
+        );
+        assert_eq!(refused, closed);
         assert!((sheet_area(&s) - 2000.0).abs() < 1e-5, "{closed}");
     }
 }

@@ -38,8 +38,8 @@ use scx_nurbs_surface::ParamAxis;
 use scx_p21::{Exchange, parse};
 use scx_step::assemble::allowance;
 use scx_step::{
-    BuildError, Built, GapKind, GeomCause, ImportWarning, Note, ReadOptions, SolidOrSheet,
-    Uncertainty, Waits, build, build_closing_gaps, import, read,
+    BuildError, Built, GapKind, GeomCause, ImportWarning, Note, Numbering, OldFace, ReadOptions,
+    SolidOrSheet, Uncertainty, Waits, build, build_closing_gaps, import, read,
 };
 use scx_surface::{Cylinder, Sphere, Surface, same_revolution};
 
@@ -1176,6 +1176,50 @@ fn a_cone_written_from_past_its_apex_reads_as_the_same_solid() {
                 s.notes
             );
             near(vol(&s), want);
+        }
+    }
+}
+
+/// 0.8.0 refused the solid of a cone written from past its apex, and as surfaces gave its floor and lid
+/// alone: they had the numbers 0 and 1, and by its rule still have, the cone after them. A cone
+/// written from the face's side was read, and its number is its place.
+#[test]
+fn a_cone_written_from_past_its_apex_leaves_the_numbers_of_0_8() {
+    let a = PI / 4.0;
+    let opts = ReadOptions::default().numbering_by(Numbering::V0_8);
+    for tip in [false, true] {
+        for (stated, was_read) in [
+            ((0.0, 1.0, 2.0, a), true),
+            ((0.0, -1.0, 2.0, -a), true),
+            ((-6.0, -1.0, 4.0, a), false),
+            ((-6.0, 1.0, 4.0, -a), false),
+        ] {
+            for moved in [false, true] {
+                let ex = cone_stated(tip, moved, stated);
+                let r = read(&ex, &opts).unwrap();
+                let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+                let mut scratch = Scratch::default();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let b = build(&ex, &r.bodies[0], &mut cx).unwrap();
+                let want: &[usize] = match (tip, was_read) {
+                    (false, true) => &[0, 1, 2],
+                    (false, false) => &[0, 2, 1],
+                    (true, true) => &[0, 1],
+                    (true, false) => &[1, 0],
+                };
+                assert_eq!(b.face_numbers(), want, "{tip} {moved} {stated:?}");
+                let ids: Vec<_> = b.body.faces().map(scx_brep::Face::id).collect();
+                // The cone's number is none of 0.8.0's where that refused it.
+                let had = ids.len() - usize::from(!was_read);
+                for (&id, &n) in ids.iter().zip(want) {
+                    let of = if n < had {
+                        OldFace::Face(id)
+                    } else {
+                        OldFace::None
+                    };
+                    assert_eq!(b.face_of_0_8(n), Some(of));
+                }
+            }
         }
     }
 }

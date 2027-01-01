@@ -323,6 +323,91 @@ fn plan(name: &str, lo: [f64; 2], hi: [f64; 2], opens: [bool; 3], w: f64) -> Cas
     }
 }
 
+/// The area of a polygon, counter-clockwise.
+fn area(p: &[[f64; 2]]) -> f64 {
+    let next = p.iter().cycle().skip(1);
+    0.5 * p
+        .iter()
+        .zip(next)
+        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+        .sum::<f64>()
+}
+
+/// What of a convex polygon lies left of the line from `a` to `b`, `d` in from it.
+fn left_of(p: &[[f64; 2]], a: [f64; 2], b: [f64; 2], d: f64) -> Vec<[f64; 2]> {
+    let (x, y) = (b[0] - a[0], b[1] - a[1]);
+    let long = hypot(x, y);
+    let far = |q: [f64; 2]| (x * (q[1] - a[1]) - y * (q[0] - a[0])) / long - d;
+    let mut out = Vec::new();
+    for (&q, &r) in p.iter().zip(p.iter().cycle().skip(1)) {
+        let (i, j) = (far(q), far(r));
+        if i >= 0.0 {
+            out.push(q);
+        }
+        if i * j < 0.0 {
+            let t = i / (i - j);
+            out.push([q[0] + t * (r[0] - q[0]), q[1] + t * (r[1] - q[1])]);
+        }
+    }
+    out
+}
+
+/// A rib of the convex foot `p`, 6 high, on the base, open at the sides that `opens` tells: side `i` runs from
+/// corner `i` to the next. The hollow of the rib runs down to the ledge, and from there to the base's hollow
+/// only as far as the base's walls let it.
+fn on_foot(name: &str, p: &[[f64; 2]], opens: &[bool], w: f64) -> Case {
+    let body = op(&base(), &upright(p, 8.0, 14.0), BooleanOp::Union);
+    let mut inner = p.to_vec();
+    let mut open = Vec::new();
+    for (i, &is_open) in opens.iter().enumerate() {
+        let (a, b) = (p[i], p[(i + 1) % p.len()]);
+        if is_open {
+            open.push([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 11.0]);
+        } else {
+            inner = left_of(&inner, a, b, w);
+        }
+    }
+    let rect = [[0.0, 0.0], [30.0, 0.0], [30.0, 24.0], [0.0, 24.0]];
+    let over = (0..4).fold(inner.clone(), |q, i| {
+        left_of(&q, rect[i], rect[(i + 1) % 4], w)
+    });
+    let hollow = base_hollow(w) + area(&inner) * (6.0 - w) + area(&over) * w;
+    Case {
+        name: format!("{name} w {w}"),
+        want: 5760.0 + 6.0 * area(p) - hollow,
+        body,
+        open,
+        wall: w,
+    }
+}
+
+/// The foot between `lo` and `hi`, its sides at y lo, x hi, y hi and x lo.
+fn foot(lo: [f64; 2], hi: [f64; 2]) -> Vec<[f64; 2]> {
+    vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
+}
+
+/// Of a rib's sides as [`foot`] has them, all but the one at x hi.
+const THREE: [bool; 4] = [true, false, true, true];
+
+/// A post whose wall, open, stands `s` in from three of the base's sides.
+fn wide_post(s: f64, w: f64) -> Case {
+    let r = 12.0 - s;
+    let body = op(
+        &base(),
+        &post([r + s, 12.0, 8.0], r, 6.0, 0.6131),
+        BooleanOp::Union,
+    );
+    let (d, disc) = (12.0 - w, PI * r * r);
+    let past = r * r * acos(d / r) - d * (r * r - d * d).sqrt();
+    Case {
+        name: format!("post near three sides s {s} w {w}"),
+        want: 5760.0 + 6.0 * disc - base_hollow(w) - disc * (6.0 - w) - (disc - 3.0 * past) * w,
+        body,
+        open: vec![[s, 12.0, 11.0]],
+        wall: w,
+    }
+}
+
 /// A pocket 10 x 8 and `h` deep in the base's top, open at its floor.
 fn pocket(h: f64, w: f64) -> Case {
     let body = op(
@@ -629,18 +714,16 @@ const WAYS: [(bool, Proofs); 4] = [
 ];
 
 /// Every part here has its volume by hand and passes the full check, from planes and cylinders and from nets, in both
-/// modes. A rib whose three sides are open over narrow ledges is refused as before,
-/// and a step from end to end whose open riser leans by the ledge's name.
+/// modes. A step from end to end whose open riser leans is refused by the ledge's name.
 #[test]
 fn the_wall_is_whole_over_a_ledge_narrower_than_it() {
     let mut wrong = Vec::new();
     for c in cases() {
         let leaning = c.name.starts_with("step s") && c.name.contains(" lean ");
-        let refused = leaning || c.name.starts_with("three of three") && !c.name.contains("s 2.5");
         for (nets, proofs) in WAYS {
             let (mark, word) = asked(&c, nets, proofs);
             let named = !leaning || word.contains("FaceCloses");
-            if mark != (if refused { '-' } else { '=' })
+            if mark != (if leaning { '-' } else { '=' })
                 || !named
                 || word.contains("ThinBesideOpening")
             {
@@ -649,6 +732,103 @@ fn the_wall_is_whole_over_a_ledge_narrower_than_it() {
                     c.name, c.want
                 ));
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
+/// A rib open at three sides that all stand nearer to the base's than the wall: its foot, moved in, runs out past the
+/// base's inset round three corners and comes back over the same wall, the rib's fourth. The first four are those of
+/// issue #4019, their volumes written out; the others are worked out from their outlines. Picks in both orders.
+#[test]
+fn a_rib_open_at_three_sides_has_the_whole_wall_over_its_ledges() {
+    let straight = |s: f64, w: f64| {
+        on_foot(
+            &format!("three s {s}"),
+            &foot([s, s], [s + 5.0, 24.0 - s]),
+            &THREE,
+            w,
+        )
+    };
+    let mut all = Vec::new();
+    for (w, s, want) in [
+        (1.0, 0.4, 2221.2),
+        (1.0, 0.9, 2200.2),
+        (2.0, 0.9, 4003.6),
+        (1.0, 2.5, 2178.0),
+    ] {
+        let c = straight(s, w);
+        assert!((c.want - want).abs() < 1e-9, "{} {want}", c.want);
+        all.push(c);
+    }
+    for (w, s) in [
+        (0.2, 0.1),
+        (0.5, 0.4),
+        (1.0, 0.999),
+        (1.0, 1.0),
+        (1.0, 1.001),
+        (2.0, 0.4),
+        (3.0, 2.7),
+    ] {
+        all.push(straight(s, w));
+    }
+    for (x, y, z) in [
+        (0.4, 0.7, 0.2),
+        (0.9, 0.4, 0.4),
+        (0.4, 0.4, 1.5),
+        (1.5, 0.4, 0.4),
+    ] {
+        let p = foot([x, y], [x + 5.0, 24.0 - z]);
+        all.push(on_foot(&format!("three, {x} {y} {z}"), &p, &THREE, 1.0));
+    }
+    for (name, p) in [
+        (
+            "askew ends",
+            vec![[0.4, 0.4], [5.4, 0.6], [5.4, 23.5], [0.4, 23.6]],
+        ),
+        (
+            "askew side",
+            vec![[0.9, 0.4], [5.4, 0.4], [5.4, 23.6], [0.4, 23.6]],
+        ),
+        (
+            "turned",
+            vec![[0.1, 0.3], [5.1, 0.1], [5.9, 23.4], [0.9, 23.6]],
+        ),
+        (
+            "fourth side aslant",
+            vec![[0.4, 0.4], [5.4, 0.4], [7.4, 23.6], [0.4, 23.6]],
+        ),
+        (
+            "six sides",
+            vec![
+                [1.4, 0.4],
+                [6.4, 0.4],
+                [6.4, 23.6],
+                [1.4, 23.6],
+                [0.4, 20.0],
+                [0.4, 4.0],
+            ],
+        ),
+    ] {
+        let opens: Vec<bool> = (0..p.len()).map(|i| i != 1).collect();
+        all.push(on_foot(name, &p, &opens, 1.0));
+    }
+    for (w, s) in [(1.0, 0.4), (1.0, 0.9), (2.0, 0.9)] {
+        all.push(wide_post(s, w));
+    }
+    let mut wrong = Vec::new();
+    for mut c in all {
+        for order in ["given", "reversed"] {
+            for (nets, proofs) in WAYS {
+                let (mark, word) = asked(&c, nets, proofs);
+                if mark != '=' || word.contains("ThinBesideOpening") {
+                    wrong.push(format!(
+                        "{mark} {} picks {order} nets {nets} {proofs:?}: {word} for {}",
+                        c.name, c.want
+                    ));
+                }
+            }
+            c.open.reverse();
         }
     }
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
@@ -770,6 +950,8 @@ fn the_wall_is_whole_wherever_the_part_and_the_seam_stand() {
         window(0.4, 1.0),
         buttress(0.4, 1.0),
         step(0.4, 1.0),
+        on_foot("three", &foot([0.4, 0.4], [5.4, 23.6]), &THREE, 1.0),
+        wide_post(0.4, 1.0),
     ];
     let mut wrong = Vec::new();
     for mut c in parts {
@@ -825,8 +1007,17 @@ fn the_hollows_end_over_a_ledge_is_named_for_it() {
 /// With less work allowed than it takes, the shell says that, and nothing else; with what it tells of its work it is made.
 #[test]
 fn a_short_budget_is_told_as_such() {
-    let c = rib(0.4, 1.0, 0.0, 0.0);
-    let open = [face_at(&c.body, c.open[0])];
+    short_budgets(&rib(0.4, 1.0, 0.0, 0.0));
+    short_budgets(&on_foot(
+        "three",
+        &foot([0.4, 0.4], [5.4, 23.6]),
+        &THREE,
+        1.0,
+    ));
+}
+
+fn short_budgets(c: &Case) {
+    let open: Vec<FaceId> = c.open.iter().map(|&p| face_at(&c.body, p)).collect();
     let run = |work: Option<u64>| {
         let d = Document::default();
         let mut settings = Settings::new();

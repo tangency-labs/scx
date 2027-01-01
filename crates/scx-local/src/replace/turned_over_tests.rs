@@ -111,8 +111,8 @@ fn a_face_not_proved_finite_before_is_not_turned_over() {
     assert_eq!(asked(&was, &made), Ok(()));
     let faces: BTreeSet<_> = made.faces().map(Face::id).collect();
     let face = *faces.first().unwrap();
-    let proved =
-        with_cx(|cx| judge_loops((&was, &made), &faces, Judge::Proved, Crossings::Refused, cx));
+    let how = (Judge::Proved, Crossings::Refused);
+    let proved = with_cx(|cx| judge_loops((&was, &made), &faces, how, &BTreeMap::new(), cx));
     assert_eq!(proved, Err(ReplaceRefusal::LoopsUnchecked { face }.into()));
     // The same result from a face proved finite is one turned over.
     let disc = sheet(&[([a, 0.8 * a], true)]);

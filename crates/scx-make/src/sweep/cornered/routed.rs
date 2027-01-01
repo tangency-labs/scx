@@ -18,7 +18,8 @@ use scx_num::vector3d::{UnitVec3, Vec3};
 use super::planned::{Planned, RunEnd};
 use super::{
     Cornered, Cuts, FarEnd, Hull, LeadCut, Located, Mitre, arc_of, clear_of, clipped, cuts,
-    joint_bound, kept_to, one_piece, piece_bounds, prism, prisms_apart, square_meets, within_piece,
+    joint_bound, kept_to, one_piece, piece_bounds, prism, prisms_apart, square_meets, with_lead,
+    within_piece,
 };
 use crate::error::{Defect, MakeError, Refusal};
 use crate::frames::{Path, Piece, Rotation};
@@ -70,6 +71,10 @@ struct MitreCut {
     side: locus::Side,
     /// The box's face past the mitre plane, kept to the joint's half of the run's own arc.
     cut: Vec<Point2>,
+    /// The same with the lead's part beyond that half ([`with_lead`]), for what holds the lead: a
+    /// run ending square at the corner is cut by `cut` alone, for it may come round to where a
+    /// lead swept alone goes.
+    led: Vec<Point2>,
     /// Whether the mitre leaves the cut undefined there
     /// ([`Section::mitre_misses_inner_circle`](super::Section::mitre_misses_inner_circle)).
     undefined: bool,
@@ -314,7 +319,7 @@ fn cut_by_mitres(routed: &mut [Routed], unmitred: &[usize], located: &BTreeMap<u
             if c.crossing || (by_sides && c.alone) {
                 c.run_cut = Some(m.cut);
             } else {
-                c.cut = m.cut;
+                c.cut = m.led;
             }
             r.mitred_at.push(m.corner);
             if located.contains_key(&m.corner) {
@@ -640,7 +645,8 @@ impl<'j, 'a> Router<'j, 'a> {
         if let FarEnd::Short { a, b, lift } = far {
             whole = clipped(&whole, a, b, lift);
         }
-        if let Some((a, b, lift)) = sec.joint_half(&m, exit, piece) {
+        let half = sec.joint_half(&m, exit, piece);
+        if let Some((a, b, lift)) = half {
             whole = clipped(&whole, a, b, lift);
         }
         let mut undefined = sec.mitre_misses_inner_circle(&m, exit, piece);
@@ -682,9 +688,21 @@ impl<'j, 'a> Router<'j, 'a> {
         if !undefined {
             undefined = self.takes_another(p, &asked, (&m, goes_on), own, &whole)?;
         }
+        // next to an arc that comes back round close to the corner the lead reaches past the
+        // joint's half: its own part there is cut too, which takes none of the run's sweep
+        // ([`Router::lead_meets`]). Where the two make no one outline the leads' cutters cut
+        // alone
+        let mut led = whole.clone();
+        if let (Some(half), false) = (half, undefined || on_locus) {
+            match with_lead(&whole, &c.cut, half, zone) {
+                Some(both) => led = both,
+                None => undefined = true,
+            }
+        }
         if let Some(end) = self.job.outruns.end(m.corner, exit) {
             let axes = (c.frame.x().as_vec(), c.frame.y().as_vec());
             whole = end.outline(lead, axes.0, axes.1);
+            led.clone_from(&whole);
         }
         let mitre = MitreCut {
             corner: m.corner,
@@ -694,6 +712,7 @@ impl<'j, 'a> Router<'j, 'a> {
                 locus::Side::After
             },
             cut: whole,
+            led,
             undefined: undefined && !on_locus,
         };
         Ok((c, mitre))

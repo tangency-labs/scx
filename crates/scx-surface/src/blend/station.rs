@@ -31,6 +31,7 @@ use crate::{Surface, SurfaceError};
 mod chord;
 mod cover;
 pub(super) mod radius;
+mod told;
 
 use cover::WALKED;
 
@@ -540,9 +541,13 @@ const fn nodes_for(width: f64) -> &'static [(f64, f64)] {
     }
 }
 
+/// The shortest part of a swept span [`walk_section`] halves.
+const SHORTEST_PART: f64 = 1.0 / 1024.0;
+
 /// The section [`section_arc`] measures, read from the foot back to its start: at Gauss's nodes on
-/// each span of the surface it runs over ([`cover::cover`]), and at the foot and both sides of each
-/// line it crosses with no weight. Beside a line whose crossing is known only to a part of the chord
+/// each span of the surface it runs over ([`cover::cover`]), on a swept wall in halves until the nodes
+/// tell its length ([`told::told`]), and at the foot and both sides of each line it crosses with no weight.
+/// Beside a line whose crossing is known only to a part of the chord
 /// ([`cover::Crossed::part`]) every node stands clear of that part, those with no weight at its two
 /// ends, and the weights are the whole width's. `see` takes `tau`, the weight, the point `P(tau)` and
 /// `dP/dtau`.
@@ -590,9 +595,46 @@ fn walk_section(
         }
         see(now.0, 0.0, now.2.p, graph.along(&now.2));
         let (width, known) = (far - near, high - low);
-        for &(node, weight) in nodes_for(width).iter().rev() {
-            now = graph.node(&now, low + known * node, work)?;
-            see(now.0, width * weight, now.2.p, graph.along(&now.2));
+        let nodes = nodes_for(width);
+        // a part of the span from its nearer end, read at the nodes from the place before it
+        let read = |mut at: cover::Place, from: f64, part: f64, work: &mut Work<'_>| {
+            let mut read = Vec::with_capacity(nodes.len());
+            for &(node, weight) in nodes.iter().rev() {
+                at = graph.node(&at, low + known * (from + part * node), work)?;
+                read.push((width * part * weight, at, graph.along(&at.2)));
+            }
+            Some(read)
+        };
+        let speeds = |read: &[(f64, cover::Place, Vec3)]| -> Vec<f64> {
+            read.iter().rev().map(|(_, _, v)| v.length()).collect()
+        };
+        // the parts still to be told, the one next to the foot last
+        let mut parts = vec![(0.0, 1.0, read(now, 0.0, 1.0, work)?)];
+        while let Some((from, part, whole)) = parts.pop() {
+            let mut taken = whole;
+            if graph.swept {
+                // for the nodes of the two halves, a unit for each eight
+                work.charge(nodes.len().div_ceil(4) as u64)?;
+                let half = 0.5 * part;
+                let far = read(now, from + half, half, work)?;
+                let near = read(far.last().map_or(now, |&(_, at, _)| at), from, half, work)?;
+                let told = half <= SHORTEST_PART || {
+                    let read = [speeds(&taken), speeds(&near), speeds(&far)];
+                    let [whole, near, far] = read.each_ref().map(Vec::as_slice);
+                    let chord = graph.ee.sqrt();
+                    told::told(nodes, [whole, near, far], width * part, chord)
+                };
+                if !told {
+                    parts.extend([(from, half, near), (from + half, half, far)]);
+                    continue;
+                }
+                taken = far;
+                taken.extend(near);
+            }
+            for (weight, at, along) in taken {
+                see(at.0, weight, at.2.p, along);
+                now = at;
+            }
         }
         last = now.1;
         if end.part > 0.0 {
@@ -618,7 +660,12 @@ pub(super) struct Work<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
     end: Option<ChordError>,
+    kept: Kept,
 }
+
+/// By support, the last length [`held_length`] read and what it was read at: the station's `t`, the
+/// spine's point and direction there and the foot. A length depends on nothing else of one blend.
+type Kept = [Option<([u64; 9], (f64, Vec3))>; 2];
 
 impl<'a> Work<'a> {
     pub(super) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
@@ -626,6 +673,7 @@ impl<'a> Work<'a> {
             budget,
             stop,
             end: None,
+            kept: [None; 2],
         }
     }
 
@@ -681,6 +729,19 @@ impl<'a> Work<'a> {
 pub(super) fn alone<R>(read: impl FnOnce(&mut Work<'_>) -> R) -> R {
     let (mut budget, stop) = (Budget::new(STATION_WORK), Stop::new());
     read(&mut Work::new(&mut budget, &stop))
+}
+
+/// [`alone`], beginning with the lengths `kept` by the reads of the same blend before it and leaving
+/// its own there.
+// perf: a station reads its lengths again at the root Newton ended on, to accept it, for its proof's
+// system and for its value: about half of all the sections read
+fn alone_after<R>(kept: &mut Kept, read: impl FnOnce(&mut Work<'_>) -> R) -> R {
+    alone(|work| {
+        work.kept = *kept;
+        let out = read(work);
+        *kept = work.kept;
+        out
+    })
 }
 
 /// Support `support`'s section has no answer at the station at `t`: the work's end where that is why.
@@ -776,12 +837,23 @@ fn held_length(
 ) -> Result<(f64, Vec3), usize> {
     let s = blend.supports().get(k).ok_or(k)?;
     let uv = *uv.get(k).ok_or(k)?;
+    let at = [t, c.x, c.y, c.z, d.x, d.y, d.z, uv.x, uv.y].map(f64::to_bits);
+    if let Some(Some((was, length))) = work.kept.get(k)
+        && *was == at
+        && !work.ended()
+    {
+        return Ok(*length);
+    }
     let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
     let length = match s.lead_at(t) {
         None => section_arc(s.surface(), c, d, c, uv, work).zip(arc_slope(s.surface(), d, c, uv)),
         Some(lead) => led_arc(lead, s.surface(), t, c, d, uv, work),
     };
-    length.map(|(l, g)| (l - (f - c).length(), g)).ok_or(k)
+    let length = length.map(|(l, g)| (l - (f - c).length(), g)).ok_or(k)?;
+    if let Some(kept) = work.kept.get_mut(k) {
+        *kept = Some((at, length));
+    }
+    Ok(length)
 }
 
 /// The sign that points `d x m` along support `k`'s section to the edge, at its foot at `uv`
@@ -2367,8 +2439,14 @@ fn root_near(
     // `PF3837`), not at the first step that does not shrink (a knot 1.3e-3 short of the root on
     // the leaning wall's run on past its end, when the Jacobian still held the distances fixed;
     // row PF5609 put their change in it, [`held_columns`])
+    // perf: beside a swept wall two iterates in five were read past the root, each two sections
+    // followed
     let settle = if size.from_edge() {
-        Settle::Residual
+        if blend.supports().iter().any(|s| cover::swept(s.surface())) {
+            Settle::Falling
+        } else {
+            Settle::Residual
+        }
     } else {
         settle
     };
@@ -2698,19 +2776,21 @@ fn held_columns<const N: usize>(
     }
 }
 
-/// The feet, the ball's centre and the system's value at the feet's parameters `x`.
+/// The feet, the ball's centre and the system's value at the feet's parameters `x`, after the reads
+/// that left `kept` ([`alone_after`]).
 fn value_at(
     blend: &Blend,
     t: f64,
     x: [f64; 4],
     c: Vec3,
     d: Vec3,
+    kept: &mut Kept,
 ) -> Option<([Point3; 2], Point3, Value<f64>)> {
     let [s1, s2] = blend.supports();
     let [h1, h2] = uvs(x);
     let a = foot(&jet_at(s1.surface(), h1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), h2)?, s2.side().sign());
-    let held = alone(|work| {
+    let held = alone_after(kept, |work| {
         held_at(
             blend,
             size_at(blend.size(), t),
@@ -2850,9 +2930,12 @@ fn feet_until(
         return Err(StationError::ParamNotFinite { t });
     }
     let (c, d) = heading_from(blend, t, side);
-    let x = alone(|work| root_near(blend, t, start, (c, d), settle, work))?;
+    let mut kept = Kept::default();
+    let x = alone_after(&mut kept, |work| {
+        root_near(blend, t, start, (c, d), settle, work)
+    })?;
     let undecided = StationError::Undecided { t, residual: None };
-    let (feet, centre, v) = value_at(blend, t, x, c, d).ok_or(undecided)?;
+    let (feet, centre, v) = value_at(blend, t, x, c, d, &mut kept).ok_or(undecided)?;
     if !value_finite(&v) || other_root(blend.size(), v.radii) {
         return Err(undecided);
     }
@@ -3100,10 +3183,13 @@ fn proved_at_newtons(
     let (c, d) = heading(blend, t);
     let (ci, di) = heading_over(blend, Ivl::from(t), Approach::Above);
 
-    let x = alone(|work| root_near(blend, t, start, (c, d), Settle::Step, work))?;
+    let mut kept = Kept::default();
+    let x = alone_after(&mut kept, |work| {
+        root_near(blend, t, start, (c, d), Settle::Step, work)
+    })?;
 
     // row PF5145: a chamfer held from the edge read at Newton's feet
-    let at_t = alone(|work| {
+    let at_t = alone_after(&mut kept, |work| {
         held_at(
             blend,
             size_at(size, Ivl::from(t)),
@@ -3180,7 +3266,7 @@ fn proved_at_newtons(
     };
 
     // the value at Newton's root, and the bound over the proved box
-    let Some((feet, centre, v)) = value_at(blend, t, x, c, d) else {
+    let Some((feet, centre, v)) = value_at(blend, t, x, c, d, &mut kept) else {
         return Err(undecided);
     };
     let Some((boxed, at_root)) = proved_points(&p1, &p2, signs, at_t, ci, di, proof.root) else {

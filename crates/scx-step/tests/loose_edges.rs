@@ -19,7 +19,8 @@ use scx_brep::{Brep, Document};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::Stop;
 use scx_step::{
-    Blocked, BuildError, Built, GapKind, Import, Note, ReadOptions, SolidOrSheet, import,
+    Blocked, BuildError, Built, GapKind, Import, Note, Numbering, OldFace, ReadOptions,
+    SolidOrSheet, Unresolved, build_body, import, read,
 };
 
 type P = [f64; 3];
@@ -271,7 +272,65 @@ impl File {
         faces
     }
 
-    fn read(&mut self, faces: &[usize], solid: bool) -> Import {
+    /// Writes the face `face` on `surface` instead, or the edge `face` on that curve, its sense as it
+    /// was where `same`.
+    fn put_on(&mut self, face: usize, surface: usize, same: bool) {
+        let e = &mut self.data[face - 100];
+        let (head, tail) = e.rsplit_once(",#").unwrap();
+        let sense = tail.split_once(',').unwrap().1;
+        let sense = if same { sense } else { ".F.)" };
+        *e = format!("{head},#{surface},{sense}");
+    }
+
+    /// The flat patch of [`Self::patch`] as replicas of each other, each `scales` times as large as
+    /// the one it is made from, the outermost first. The innermost is written in two halves, and
+    /// they stand `apart` in its own units.
+    fn split_patch(&mut self, side: f64, z: f64, scales: &[f64], apart: f64) -> usize {
+        let long = side / scales.iter().product::<f64>();
+        let half = 0.5 * long;
+        let rows = [0.0, half, half + apart, long].map(|x| {
+            let [a, b] = [0.0, long].map(|y| self.triple("CARTESIAN_POINT", [x, y, 0.0]));
+            format!("(#{a},#{b})")
+        });
+        let mut s = self.add(format!(
+            "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.UNSPECIFIED.,.F.,.F.,.F.,\
+             (2,2,2),(2,2),(0.,0.5,1.),(0.,1.),.UNSPECIFIED.)",
+            rows.join(",")
+        ));
+        for (k, scale) in scales.iter().enumerate().rev() {
+            let up = if k == 0 { z } else { 0.0 };
+            s = self.replica(s, [0.0, 0.0, up], *scale);
+        }
+        s
+    }
+
+    /// `surface` made `scale` times as large about the origin, and moved by `by`.
+    fn replica(&mut self, surface: usize, by: P, scale: f64) -> usize {
+        let o = self.triple("CARTESIAN_POINT", by);
+        let map = self.add(format!(
+            "CARTESIAN_TRANSFORMATION_OPERATOR_3D('','',$,$,#{o},{scale:?},$)"
+        ));
+        self.add(format!("SURFACE_REPLICA('',#{surface},#{map})"))
+    }
+
+    /// `surface` trimmed `times` over, each time to the same square.
+    fn trimmed(&mut self, surface: usize, times: usize) -> usize {
+        (0..times).fold(surface, |s, _| {
+            self.add(format!(
+                "RECTANGULAR_TRIMMED_SURFACE('',#{s},-99.,99.,-99.,99.,.T.,.T.)"
+            ))
+        })
+    }
+
+    fn text(&self, faces: &[usize], solid: bool) -> String {
+        let mut own = Self {
+            data: self.data.clone(),
+            ..Self::default()
+        };
+        own.written(faces, solid)
+    }
+
+    fn written(&mut self, faces: &[usize], solid: bool) -> String {
         let (body, holder) = if solid {
             let s = self.add(format!("CLOSED_SHELL('',{})", list(faces)));
             (
@@ -300,6 +359,11 @@ impl File {
             text += &format!("#{}={e};\n", k + 100);
         }
         text += "ENDSEC;\nEND-ISO-10303-21;\n";
+        text
+    }
+
+    fn read(&mut self, faces: &[usize], solid: bool) -> Import {
+        let text = self.written(faces, solid);
         let proved = read_in(Proofs::Prove, &text);
         let sampled = read_in(Proofs::Sample, &text);
         let gist = |i: &Import| {
@@ -375,7 +439,14 @@ fn rod(off: f64) -> (Import, [u64; 2]) {
 }
 
 /// [`rod`], of radius `r` and height `h`.
-fn rod_of([r, h]: [f64; 2], off: f64) -> (Import, [u64; 2]) {
+fn rod_of(sizes: [f64; 2], off: f64) -> (Import, [u64; 2]) {
+    let (mut f, faces, rims) = rod_faces(sizes, [0.0, off]);
+    (f.read(&faces, true), rims)
+}
+
+/// The faces of [`rod_of`]: its wall, floor and top, the floor `offs[0]` below its rim, the wall and the
+/// top `offs[1]` past theirs. With them the file and the rims.
+fn rod_faces([r, h]: [f64; 2], [low, off]: [f64; 2]) -> (File, Vec<usize>, [u64; 2]) {
     let mut f = File::default();
     let rims = [f.circle([0.0; 3], r), f.circle([0.0, 0.0, h], r)];
     let seam = [[r, 0.0, 0.0], [r, 0.0, h]];
@@ -387,12 +458,12 @@ fn rod_of([r, h]: [f64; 2], off: f64) -> (Import, [u64; 2]) {
     ];
     let wall = f.cylinder([0.0; 3], r + off);
     let mut faces = vec![f.face(wall, true, vec![uses])];
-    for (rim, z, up) in [(rims[0], 0.0, false), (rims[1], h + off, true)] {
+    for (rim, z, up) in [(rims[0], -low, false), (rims[1], h + off, true)] {
         let plane = f.plane([0.0, 0.0, z], [0.0, 0.0, if up { 1.0 } else { -1.0 }]);
         let rim = f.used(rim, up);
         faces.push(f.face(plane, true, vec![vec![rim]]));
     }
-    (f.read(&faces, true), rims.map(|r| r as u64))
+    (f, faces, rims.map(|r| r as u64))
 }
 
 /// The rod is 10 sqrt(3) across, so a gap up to 0.346 is kept. Its volume is between the rod's at
@@ -620,6 +691,9 @@ fn a_rounded_block_is_kept(spline: bool) {
         f.used(arcs[0], false),
     ];
     faces.push(f.face(round, true, vec![uses]));
+    // 0.8.0 kept all faces but the top.
+    let old = old_numbers(&f.text(&faces, true), &faces);
+    assert_eq!(old, [0, 1, 2, 3, 6, 4, 5].map(Some), "{spline}");
     let imp = f.read(&faces, true);
     let b = solid(&imp);
     assert_eq!(wide(b).len(), 4);
@@ -1038,4 +1112,356 @@ fn a_solid_with_a_wide_gap_is_written_and_read_again() {
     assert_eq!(gaps(c), gaps(b));
     let (v, w) = (vol(&b.body), vol(&c.body));
     assert!((v - w).abs() < 1e-9 * v, "{v} {w}");
+}
+
+/// The options under which 0.8.0 gave a refused body as a sheet of its faces.
+fn app() -> ReadOptions {
+    ReadOptions::default()
+        .healing()
+        .closing_gaps()
+        .keeping_refused_as_surfaces()
+}
+
+/// The one body of the file `text`, built under `opts` on a grant of `limit`, and what it took.
+fn built_on(
+    text: &str,
+    opts: &ReadOptions,
+    proofs: Proofs,
+    limit: u64,
+) -> (Result<Built, BuildError>, u64) {
+    let ex = scx_p21::parse(text).unwrap().exchange;
+    let bodies = read(&ex, opts).unwrap().bodies;
+    let settings = Settings::new().with_proofs(proofs).with_budget(limit);
+    let (doc, stop) = (Document::default(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = build_body(&ex, &bodies[0], opts, &mut cx);
+    (made, scratch.charged())
+}
+
+/// The number of each of the file's `faces` in `b`, by their order there.
+fn numbers(b: &Built, faces: &[usize]) -> Vec<Option<usize>> {
+    let of: Vec<_> = b.body.faces().zip(b.face_numbers()).collect();
+    let id = |entity: usize| b.faces.iter().find(|f| f.0 == entity as u64).map(|f| f.1);
+    (faces.iter())
+        .map(|&f| Some(of.iter().find(|(face, _)| Some(face.id()) == id(f))?.1))
+        .collect()
+}
+
+/// How many numbers 0.8.0 gave the faces of `b`: the first that names none.
+fn sheet_of_0_8(b: &Built) -> usize {
+    let none = Some(OldFace::None);
+    (0..).find(|&n| b.face_of_0_8(n) == none).unwrap()
+}
+
+/// Reads the file by the numbers of 0.8.0 under every set of options and both proof modes, and gives
+/// the number of each of `faces`. The body is the one read by the file's numbers, each number that
+/// 0.8.0 used names its own face, and the others none.
+fn old_numbers(text: &str, faces: &[usize]) -> Vec<Option<usize>> {
+    let mut all = Vec::new();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for opts in [
+            ReadOptions::default(),
+            ReadOptions::default().closing_gaps(),
+            ReadOptions::default().keeping_refused_as_surfaces(),
+            app(),
+        ] {
+            let Ok(b) = built_on(text, &opts, proofs, u64::MAX).0 else {
+                panic!("not built");
+            };
+            assert_eq!(b.face_of_0_8(0), None);
+            let old = opts.numbering_by(Numbering::V0_8);
+            let o = built_on(text, &old, proofs, u64::MAX).0.unwrap();
+            let shape = |b: &Built| format!("{:?} {:?} {:?}", b.body, b.notes, b.findings);
+            assert_eq!(shape(&b), shape(&o));
+            let given = numbers(&o, faces);
+            let sheet = sheet_of_0_8(&o);
+            for (&n, &f) in given.iter().zip(faces) {
+                let Some(n) = n else { continue };
+                let id = o.faces.iter().find(|x| x.0 == f as u64).unwrap().1;
+                // A number given to a face 0.8.0 did not have is none of its.
+                let of = if n < sheet {
+                    OldFace::Face(id)
+                } else {
+                    OldFace::None
+                };
+                assert_eq!(o.face_of_0_8(n), Some(of));
+            }
+            let past = o.face_numbers().into_iter().max().unwrap() + 1;
+            assert_eq!(o.face_of_0_8(past), Some(OldFace::None));
+            all.push(given);
+        }
+    }
+    assert!(all.iter().all(|n| *n == all[0]), "{all:?}");
+    all.remove(0)
+}
+
+/// `faces` in the order `order`.
+fn ordered(faces: &[usize], order: &[usize]) -> Vec<usize> {
+    order.iter().map(|&k| faces[k]).collect()
+}
+
+/// 0.8.0 read a solid with a wide gap as a sheet of the faces that lie on their edges, and numbered
+/// those. They keep these numbers in the solid it is now, in whatever order the file lists the
+/// faces, and the faces it has more come after them.
+#[test]
+fn the_faces_0_8_kept_beside_a_wide_gap_keep_their_numbers() {
+    let off = 0.13;
+    // The wall and the top lie off the rims.
+    let (f, faces, _) = rod_faces([4.0, 9.0], [0.0, off]);
+    for (order, want) in [
+        ([0, 1, 2], [1, 0, 2]),
+        ([1, 0, 2], [0, 1, 2]),
+        ([2, 0, 1], [1, 2, 0]),
+    ] {
+        let faces = ordered(&faces, &order);
+        let got = old_numbers(&f.text(&faces, true), &faces);
+        assert_eq!(got, want.map(Some), "{order:?}");
+    }
+    // One side of the box lies off, the fourth face there is: those before it stay as they are.
+    let mut f = File::default();
+    let faces = f.boxed([23.0, 17.0, 11.0], [off, 0.0], [vec![], vec![]]);
+    for (order, want) in [
+        ([0, 1, 2, 3, 4, 5], [0, 1, 2, 5, 3, 4]),
+        ([3, 0, 1, 2, 4, 5], [5, 0, 1, 2, 3, 4]),
+        ([5, 4, 2, 1, 0, 3], [0, 1, 2, 3, 4, 5]),
+    ] {
+        let faces = ordered(&faces, &order);
+        let got = old_numbers(&f.text(&faces, true), &faces);
+        assert_eq!(got, want.map(Some), "{order:?}");
+    }
+    // By the file's numbers nothing moves.
+    let made = built_on(&f.text(&faces, true), &app(), Proofs::Prove, u64::MAX).0;
+    let want = [0, 1, 2, 3, 4, 5].map(Some);
+    assert_eq!(numbers(&made.unwrap(), &faces), want);
+}
+
+/// Bodies 0.8.0 read as they are now: a solid without a gap, and one it sewed, each face written with
+/// edges of its own. Their numbers are the places, and nothing is built again to find them.
+#[test]
+fn a_body_0_8_read_whole_keeps_its_numbers() {
+    let high = [23.0, 17.0, 11.0];
+    let mut f = File::default();
+    let whole = f.boxed(high, [0.0; 2], [vec![], vec![]]);
+    let want = [0, 1, 2, 3, 4, 5].map(Some);
+    let text = f.text(&whole, true);
+    assert_eq!(old_numbers(&text, &whole), want);
+    let took = |opts: ReadOptions| built_on(&text, &opts, Proofs::Prove, u64::MAX).1;
+    // A unit for each face, to see that it is none of polygons.
+    let old = app().numbering_by(Numbering::V0_8);
+    assert_eq!(took(old), took(app()) + 6);
+
+    // One face of each of six boxes, which share no edge.
+    let mut f = File::default();
+    let mut loose = Vec::new();
+    for k in 0..6 {
+        f.vertices.clear();
+        f.edges.clear();
+        loose.push(f.boxed(high, [0.0; 2], [vec![], vec![]])[k]);
+    }
+    let made = built_on(&f.text(&loose, true), &old, Proofs::Prove, u64::MAX).0;
+    let b = made.unwrap();
+    assert_eq!(b.kind, SolidOrSheet::Solid);
+    assert!(b.stitch.is_some());
+    assert_eq!(numbers(&b, &loose), want);
+}
+
+/// Where every face lies off its edges, 0.8.0 gave no body at all, and no number of it is known: none
+/// names a face, with the reason, and none of the faces has a number that could be one of 0.8.0's.
+#[test]
+fn no_number_names_a_face_of_a_body_0_8_refused() {
+    let (f, faces, _) = rod_faces([4.0, 9.0], [0.13; 2]);
+    let old = app().numbering_by(Numbering::V0_8);
+    let made = built_on(&f.text(&faces, true), &old, Proofs::Prove, u64::MAX).0;
+    let b = made.unwrap();
+    assert_eq!(b.kind, SolidOrSheet::Solid);
+    for n in 0..4 {
+        let OldFace::Unresolved(Unresolved::Refused(why)) = b.face_of_0_8(n).unwrap() else {
+            panic!("{n}: {:?}", b.face_of_0_8(n));
+        };
+        assert!(matches!(*why, BuildError::GapPastBody { .. }), "{why}");
+    }
+    let first = 1 << 30;
+    assert_eq!(b.face_numbers(), [first, first + 1, first + 2]);
+}
+
+/// A roof on a scaled replica of a patch in two halves. 0.8.0 took the accuracy as the same number in
+/// the patch's own units, where the halves stand too far apart, and gave the sheet without the roof. In the
+/// solid it is now the other faces keep their numbers, also where another wall lies off its edges, and so
+/// they do on nested replicas and in any order of the list.
+#[test]
+fn the_faces_0_8_kept_beside_a_scaled_replica_keep_their_numbers() {
+    let natural = [0, 1, 2, 3, 4, 5];
+    let back = [5, 4, 3, 2, 1, 0];
+    for scales in [&[0.01][..], &[0.1, 0.1], &[0.02, 0.5]] {
+        for (off, order, want) in [
+            (0.0, natural, [0, 5, 1, 2, 3, 4]),
+            (0.0, back, [0, 1, 2, 3, 5, 4]),
+            (0.13, natural, [0, 4, 1, 5, 2, 3]),
+            (0.13, back, [0, 1, 4, 2, 5, 3]),
+        ] {
+            let mut f = File::default();
+            let faces = f.boxed([23.0, 17.0, 11.0], [off, 0.0], [vec![], vec![]]);
+            let roof = f.split_patch(30.0, 11.0, scales, 1e-4);
+            f.put_on(faces[1], roof, true);
+            let faces = ordered(&faces, &order);
+            let got = old_numbers(&f.text(&faces, true), &faces);
+            assert_eq!(got, want.map(Some), "{scales:?} {off} {order:?}");
+        }
+    }
+    // With the scale undone, or none, both read the same.
+    for scales in [&[1.0][..], &[0.25, 4.0]] {
+        let mut f = File::default();
+        let faces = f.boxed([23.0, 17.0, 11.0], [0.0; 2], [vec![], vec![]]);
+        let roof = f.split_patch(30.0, 11.0, scales, 1e-6);
+        f.put_on(faces[1], roof, true);
+        let got = old_numbers(&f.text(&faces, true), &faces);
+        assert_eq!(got, natural.map(Some), "{scales:?}");
+    }
+}
+
+/// The other way round: on a replica 100 times as large 0.8.0 joined halves that stand 0.0005 apart in
+/// the part, and gave the solid. Now the roof is left out of a sheet: its number names none, and the
+/// faces after it keep theirs.
+#[test]
+fn a_face_0_8_read_on_a_larger_replica_leaves_its_number_unused() {
+    let mut f = File::default();
+    let faces = f.boxed([23.0, 17.0, 11.0], [0.0; 2], [vec![], vec![]]);
+    let roof = f.split_patch(30.0, 11.0, &[100.0], 5e-6);
+    f.put_on(faces[1], roof, true);
+    let text = f.text(&faces, true);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for opts in [app(), ReadOptions::default().keeping_refused_as_surfaces()] {
+            let opts = opts.numbering_by(Numbering::V0_8);
+            let b = built_on(&text, &opts, proofs, u64::MAX).0.unwrap();
+            assert_eq!(b.kind, SolidOrSheet::Sheet);
+            let want = [Some(0), None, Some(2), Some(3), Some(4), Some(5)];
+            assert_eq!(numbers(&b, &faces), want);
+            let gone = OldFace::Unresolved(Unresolved::LeftOut);
+            assert_eq!(b.face_of_0_8(1), Some(gone));
+            assert_eq!(b.face_of_0_8(6), Some(OldFace::None));
+        }
+    }
+}
+
+/// A wall on a surface nested deeper than the reader goes. 0.8.0 read it where the wall it shares the
+/// surface with came first, and not where it came last, so no number is known: neither of the sheet the
+/// box is now, nor of a solid that has such a surface beside one of its curves alone.
+#[test]
+fn numbers_beside_a_surface_nested_too_deep_are_not_known() {
+    let mut f = File::default();
+    let faces = f.boxed([23.0, 17.0, 11.0], [0.0; 2], [vec![], vec![]]);
+    let near = f.plane([0.0; 3], [-1.0, 0.0, 0.0]);
+    let near = f.trimmed(near, 8);
+    let far = f.trimmed(near, 6);
+    let far = f.replica(far, [23.0, 0.0, 0.0], 1.0);
+    f.put_on(faces[5], near, true);
+    let back = [5, 4, 3, 2, 1, 0].map(|k| faces[k]);
+    let mut beside = File {
+        data: f.data.clone(),
+        ..File::default()
+    };
+    f.put_on(faces[3], far, false);
+    let edge = beside
+        .data
+        .iter()
+        .position(|e| e.starts_with("EDGE_CURVE"))
+        .unwrap();
+    let line = beside.data[edge].rsplit_once(",#").unwrap().1;
+    let line = line.split_once(',').unwrap().0.to_owned();
+    let curve = beside.add(format!("SURFACE_CURVE('',#{line},(#{far}),.CURVE_3D.)"));
+    beside.put_on(edge + 100, curve, true);
+    for (file, kind, count) in [
+        (&f, SolidOrSheet::Sheet, 5),
+        (&beside, SolidOrSheet::Solid, 6),
+    ] {
+        for faces in [&faces[..], &back] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let opts = app().numbering_by(Numbering::V0_8);
+                let made = built_on(&file.text(faces, true), &opts, proofs, u64::MAX).0;
+                let b = made.unwrap();
+                assert_eq!((b.kind, b.body.faces().len()), (kind, count));
+                let deep = OldFace::Unresolved(Unresolved::TooDeep);
+                for n in 0..7 {
+                    assert_eq!(b.face_of_0_8(n), Some(deep.clone()));
+                }
+                let first = 1 << 30;
+                let all: Vec<usize> = (first..first + count).collect();
+                assert_eq!(b.face_numbers(), all);
+                assert_eq!(b.face_of_0_8(first), Some(OldFace::None));
+            }
+        }
+    }
+}
+
+/// Whatever the grant, the body is the one read by the file's numbers on that grant, and each number
+/// names the face of the file it names on any other grant, or none because the work ran out. For the
+/// solid, more than what is enough is enough.
+#[test]
+fn a_short_grant_leaves_old_numbers_unresolved_never_wrong() {
+    let (f, faces, _) = rod_faces([4.0, 9.0], [0.0, 0.13]);
+    let text = f.text(&faces, true);
+    let (file, old) = (app(), app().numbering_by(Numbering::V0_8));
+    let on = |opts: &ReadOptions, limit| built_on(&text, opts, Proofs::Prove, limit);
+    // The floor was the only face of the sheet.
+    let floor = faces[1] as u64;
+    let named = |b: &Built, n: usize| match b.face_of_0_8(n).unwrap() {
+        OldFace::Face(id) => Ok(b.faces.iter().find(|f| f.1 == id).unwrap().0),
+        other => Err(other),
+    };
+    let took = on(&old, u64::MAX).1;
+    let is_known = |limit| {
+        let made = on(&old, limit).0;
+        made.is_ok_and(|b| b.kind == SolidOrSheet::Solid && named(&b, 0).is_ok())
+    };
+    // The least grant the numbers are known on, and one less.
+    let (mut no, mut yes) = (0, took);
+    assert!(is_known(yes));
+    while yes - no > 1 {
+        let mid = no + (yes - no) / 2;
+        if is_known(mid) {
+            yes = mid;
+        } else {
+            no = mid;
+        }
+    }
+    let mut limits: Vec<u64> = (0..=60).map(|k| took * k / 60).chain([no, yes]).collect();
+    limits.sort_unstable();
+    let mut known = 0;
+    for limit in limits {
+        let Ok(b) = on(&old, limit).0 else {
+            assert_eq!(known, 0, "{limit}");
+            continue;
+        };
+        assert!(on(&file, limit).0.is_ok(), "{limit}");
+        if b.kind == SolidOrSheet::Sheet {
+            // The solid ran out of work, and so does the one by the rules of 0.8.0.
+            assert_eq!(known, 0, "{limit}");
+            for n in 0..2 {
+                let got = named(&b, n);
+                let ran_out =
+                    OldFace::Unresolved(Unresolved::OutOfBudget(scx_num::budget::Exhausted {
+                        limit,
+                    }));
+                assert!(
+                    got == Err(ran_out)
+                        || n == 0 && got == Ok(floor)
+                        || n > 0 && got == Err(OldFace::None),
+                    "{limit} {n}: {got:?}"
+                );
+            }
+        } else if limit >= yes {
+            known += 1;
+            assert_eq!(named(&b, 0), Ok(floor), "{limit}");
+            assert_eq!(named(&b, 1), Err(OldFace::None), "{limit}");
+            assert_eq!(numbers(&b, &faces), [1, 0, 2].map(Some), "{limit}");
+        } else {
+            for n in 0..4 {
+                let ran_out = Unresolved::OutOfBudget(scx_num::budget::Exhausted { limit });
+                assert_eq!(named(&b, n), Err(OldFace::Unresolved(ran_out)), "{limit}");
+            }
+            assert!(b.face_numbers().iter().all(|&n| n >= 1 << 30));
+        }
+    }
+    assert!(known > 0);
 }

@@ -502,3 +502,194 @@ fn a_short_budget_is_said_at_a_slopes_foot() {
     let e = at(u64::MAX, true).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
 }
+
+/// A block 110 x 60 x 30 with a slope from `y = 10` on its top, its start rounded or chamfered, held in by
+/// a wall that leans back and stands across the slope at an angle (issues 4060 and 3880).
+#[derive(Clone, Copy, Debug)]
+struct Slope {
+    fall: f64,
+    /// The size at the start of the slope, and whether that is a chamfer.
+    foot: (f64, bool),
+    /// How far the wall's edge goes along x for each millimetre of y, against x.
+    turn: f64,
+    /// The wall's lean in degrees.
+    lean: f64,
+}
+
+/// The parts of the two issues.
+const BEVELLED: Slope = Slope {
+    fall: 0.25,
+    foot: (1.0, true),
+    turn: -0.5,
+    lean: 15.0,
+};
+const ROUNDED: Slope = Slope {
+    fall: 0.3,
+    foot: (0.5, false),
+    turn: 0.0,
+    lean: 20.0,
+};
+
+impl Slope {
+    const DEEP: f64 = 60.0;
+    const HIGH: f64 = 30.0;
+
+    /// The unit direction of the wall's edge on the top, and the wall's normal, out of the material.
+    fn wall(self) -> [Vec3; 2] {
+        let along: Vec3 = Vec3::new(-self.turn, 1.0, 0.0).normalized().unwrap().into();
+        let lean = self.lean.to_radians();
+        let n = along.cross(Vec3::Z) * fmath::cos(lean) + Vec3::Z * fmath::sin(lean);
+        [along, n]
+    }
+
+    fn body(self) -> Brep {
+        let (deep, high) = (Self::DEEP, Self::HIGH);
+        let doc = Document::default();
+        let whole = prism(
+            &[[0.0, 0.0], [deep, 0.0], [deep, high], [0.0, high]],
+            [0.0, 110.0],
+        );
+        let far = deep + 5.0;
+        let low = high - (far - START) * self.fall;
+        let room = prism(&[[START, high], [far, low], [far, high]], [-5.0, 115.0]);
+        let [along, n] = self.wall();
+        let at = Point3::new(60.0, START, high) + along * -200.0 + n.cross(along) * -200.0;
+        let frame = Frame::new(at, n, along).unwrap();
+        let beyond = scx_make::block(
+            &frame,
+            [400.0; 3].map(Length::from_mm),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let room = of(&room, &beyond, BooleanOp::Intersect);
+        let b = of(&whole, &room, BooleanOp::Subtract);
+        let foot = edge_at(&b, Point3::new(108.0, START, high));
+        let how = (Proofs::Sample, EndStyle::AsBefore, WallFoot::Stop);
+        blended_as(&b, foot, self.foot, how).unwrap().0
+    }
+
+    fn picked(self, b: &Brep) -> EdgeId {
+        let [along, _] = self.wall();
+        let t = 15.0 / along.y;
+        edge_at(b, Point3::new(60.0, START, Self::HIGH) + along * t)
+    }
+
+    /// What a blend of the wall's edge takes off: the integral over `y` of its section above the slope, or
+    /// above the plane of the slope's chamfer alone where it `stops` there.
+    fn taken(self, (d, flat): (f64, bool), stops: bool) -> f64 {
+        let [_, n] = self.wall();
+        // between the two faces, through the material
+        let theta = fmath::acos(-n.z);
+        let (sin, cos) = (fmath::sin(theta), fmath::cos(theta));
+        let reach = if flat { d * sin } else { d * (1.0 + cos) };
+        // the area of the section down to `h` under the top
+        let area = |h: f64| {
+            let h = h.min(reach);
+            if flat {
+                return d * (h - h * h / (2.0 * reach));
+            }
+            let across = d / fmath::tan(theta / 2.0);
+            let under =
+                |u: f64| 0.5 * (u * (d * d - u * u).max(0.0).sqrt() + d * d * fmath::asin(u / d));
+            across * h - cos / sin * h * h / 2.0 - (under(d) - under(d - h))
+        };
+        let slope = fmath::atan2(self.fall, 1.0);
+        let (s, c) = (fmath::sin(slope), fmath::cos(slope));
+        let (r, bevel) = self.foot;
+        let sum = if bevel {
+            let (from, to) = (START - r, START + r * c);
+            let less = r * s / (to - from);
+            if stops {
+                let full = (from + reach / less).min(Self::DEEP);
+                simpson(|y| area(less * (y - from)), [from, full])
+                    + simpson(|_| area(reach), [full, Self::DEEP])
+            } else {
+                simpson(|y| area(less * (y - from)), [from, to]) + self.on_slope(to, reach, area)
+            }
+        } else {
+            let from = START - r * fmath::tan(slope / 2.0);
+            let round = |t: f64| area(r * (1.0 - fmath::cos(t))) * r * fmath::cos(t);
+            simpson(round, [0.0, slope]) + self.on_slope(from + r * s, reach, area)
+        };
+        sum * fmath::hypot(1.0, self.turn)
+    }
+
+    /// The part of [`Self::taken`] over the slope itself, from `from` on.
+    fn on_slope(self, from: f64, reach: f64, area: impl Fn(f64) -> f64) -> f64 {
+        let full = (START + reach / self.fall).min(Self::DEEP);
+        simpson(|y| area(self.fall * (y - START)), [from, full])
+            + simpson(|_| area(reach), [full, Self::DEEP])
+    }
+
+    /// Every blend of `cuts` on `b`: built, clean, as many faces each time, and the right volume taken off.
+    /// A round drawn as a spline comes in two faces: the copy, and the cylinder it is read as, given back.
+    fn holds(self, b: &Brep, cuts: &[(f64, bool)], (proofs, ends): (Proofs, EndStyle)) {
+        let e = self.picked(b);
+        let copy = !self.foot.1 && b.faces().any(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        let (whole, faces) = (volume_of(b), b.faces().len() + usize::from(copy));
+        for &cut in cuts {
+            let how = (proofs, ends, WallFoot::Stop);
+            let (out, stopped) =
+                blended_as(b, e, cut, how).unwrap_or_else(|e| panic!("{self:?} {cut:?}: {e}"));
+            let stops = ends == EndStyle::Square && self.foot.1;
+            assert_eq!(stopped, usize::from(stops), "{self:?} {cut:?}");
+            let (got, want) = (whole - volume_of(&out), self.taken(cut, stops));
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{self:?} {cut:?}: {got} for {want}"
+            );
+            assert_eq!(out.faces().len(), faces + 1, "{self:?} {cut:?}");
+        }
+    }
+}
+
+/// The wall is as high as the chamfer is deep at the middle of the edge at a size a little over 6. The blend ended
+/// on the slope up to there, and past it left a wedge beside the slope's chamfer, 1.03 mm3 at 6.2.
+#[test]
+fn a_chamfer_deeper_than_the_wall_ends_on_the_slope_past_its_chamfered_foot() {
+    let sizes = [6.0, 6.2, 9.0, 12.0].map(|d| (d, true));
+    for turn in [-0.5, 0.5] {
+        let part = Slope { turn, ..BEVELLED };
+        let b = part.body();
+        part.holds(&b, &sizes, (Proofs::Sample, EndStyle::AsBefore));
+        part.holds(&b, &sizes[2..3], (Proofs::Prove, EndStyle::AsBefore));
+    }
+}
+
+/// One that stops square at that foot stops on the chamfer's plane, on both sides of that size.
+#[test]
+fn a_chamfer_deeper_than_the_wall_stops_on_the_plane_of_the_slopes_chamfer() {
+    let b = BEVELLED.body();
+    let sizes = [6.0, 6.2, 9.0].map(|d| (d, true));
+    BEVELLED.holds(&b, &sizes, (Proofs::Sample, EndStyle::Square));
+}
+
+/// Where the slope starts with a round, chamfers from 7.97 and rounds from the size that reaches as deep were
+/// refused.
+#[test]
+fn a_blend_deeper_than_the_wall_ends_on_the_round_at_the_slopes_foot() {
+    let cuts = [
+        (7.9, true),
+        (7.98, true),
+        (12.0, true),
+        (6.0, false),
+        (12.0, false),
+    ];
+    for turn in [0.0, -0.4, 0.4] {
+        let part = Slope { turn, ..ROUNDED };
+        let b = part.body();
+        part.holds(&b, &cuts, (Proofs::Sample, EndStyle::AsBefore));
+        part.holds(&b, &cuts[2..3], (Proofs::Prove, EndStyle::AsBefore));
+        part.holds(&b, &cuts[2..3], (Proofs::Sample, EndStyle::Square));
+    }
+}
+
+/// The same on spline copies of the faces.
+#[test]
+fn a_blend_deeper_than_the_wall_ends_on_a_slope_of_splines_too() {
+    for part in [BEVELLED, ROUNDED] {
+        let b = scx_bodyq::nurbs_twin(&part.body(), &[]).unwrap().body;
+        part.holds(&b, &[(9.0, true)], (Proofs::Sample, EndStyle::AsBefore));
+    }
+}

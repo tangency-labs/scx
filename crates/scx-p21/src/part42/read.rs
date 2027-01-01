@@ -273,6 +273,8 @@ pub struct Reader<'a> {
     /// Whether the read under way lost an item to the nesting limit, so that its result is of its
     /// depth.
     cut: bool,
+    /// Whether any read so far met the nesting limit.
+    met_limit: bool,
     /// Whether the last failure is not of the entity being read: it is of one nested in it, or of
     /// its depth.
     below: bool,
@@ -861,6 +863,7 @@ impl<'a> Reader<'a> {
             unread: BTreeSet::new(),
             deepest: 0,
             cut: false,
+            met_limit: false,
             below: false,
             #[cfg(test)]
             points_read: std::sync::atomic::AtomicUsize::new(0),
@@ -873,6 +876,13 @@ impl<'a> Reader<'a> {
     /// surface is the same without them.
     pub fn unused_points(&self) -> &BTreeMap<u64, usize> {
         &self.unused_points
+    }
+
+    /// Whether anything read so far was nested past [`MAX_GEOM_DEPTH`]: something asked for, which is
+    /// refused then, or an associated item, which its curve stands without.
+    #[must_use]
+    pub const fn met_nesting_limit(&self) -> bool {
+        self.met_limit
     }
 
     /// The items of associated geometry (entity ids) of the curves read so far that do not read,
@@ -1255,6 +1265,7 @@ impl<'a> Reader<'a> {
     /// The refusal of `#id`, nested deeper than is read.
     fn too_deep(&mut self, id: u64) -> P21Error {
         self.cut = true;
+        self.met_limit = true;
         self.below = true;
         let limit = MAX_GEOM_DEPTH;
         Limit::TooDeep { id, limit }.into()

@@ -296,6 +296,11 @@ pub enum JoinWhy {
 pub enum TopologyCause {
     /// The gap the moved faces leave does not close, and what does not follow them.
     Gap(scx_local::GapCause),
+    /// The two radii along a cut on a divided torus cannot be joined by a step.
+    RingStep {
+        /// The piece asked to move.
+        face: FaceId,
+    },
     /// A face's loop crosses itself, or another of its loops, on its new surface (the pin's `LoopsCross`).
     LoopCrossesItself {
         /// The face.
@@ -881,6 +886,10 @@ impl fmt::Display for OffsetUnsupported {
             // Written above, with its face.
             Self::Kind { .. } => "a face cannot be offset",
             Self::Net { .. } => "a NURBS face's offset folds or is not fitted within the tolerance",
+            Self::TopologyChanges {
+                cause: Some(TopologyCause::RingStep { .. }),
+                ..
+            } => "a step along the cut on the torus could not be built",
             Self::TopologyChanges { .. } => "the offsets change the body's topology",
             Self::Apex { .. } => "a cone's apex under a round join is not built",
             Self::Shell(ShellWhy::SplitBall { .. }) => {

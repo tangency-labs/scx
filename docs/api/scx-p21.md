@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure.
 
-**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 257 (257 with a doc comment)
+**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 258 (258 with a doc comment)
 
 ### Entry-point functions
 
@@ -171,6 +171,7 @@
 | `scx_p21::part42::read::Reader` | `struct Reader<'a>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Reads geometry from one exchange structure, in one context's units. |
 | `Reader::new` | `fn new(ex: &'a Exchange, units: Units) -> Self` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A reader of `ex` whose lengths and angles are in `units`. |
 | `Reader::unused_points` | `fn unused_points(&self) -> &BTreeMap<u64, usize>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The B-splines read so far (entity ids) that list control points nothing uses, each with how many it left out: the outermost point (a surface's outermost row) at an end whose knot has the multiplicity degree + 2, one more than ISO 10303-42 allows. |
+| `Reader::met_nesting_limit` | `const fn met_nesting_limit(&self) -> bool` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Whether anything read so far was nested past `MAX_GEOM_DEPTH`: something asked for, which is refused then, or an associated item, which its curve stands without. |
 | `Reader::unread_associated` | `fn unread_associated(&self) -> BTreeSet<u64>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The items of associated geometry (entity ids) of the curves read so far that do not read, each a pcurve or a surface: the curves in space stand without them. |
 | `Reader::units` | `fn units(&self) -> Units` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The units the reader converts from. |
 | `Reader::point` | `fn point(&self, id: u64) -> Result<P3>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `CARTESIAN_POINT` in millimetres. |

@@ -10000,6 +10000,29 @@ impl Ctx<'_> {
         })
     }
 
+    /// Whether both faces the blend lies on go on past its end `end`, tangent, into faces that bend away from it
+    /// ([`crate::free_cap::FallsAway`], row `PF12587`).
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn over_foot(&self, end: usize, budget: &mut Budget) -> Result<bool, GeomError> {
+        let ends = self.run.pieces().ends(self.body);
+        let Some(v) = ends.and_then(|x| x.get(end).copied()) else {
+            return Ok(false);
+        };
+        let bend = if self.fills {
+            crate::Bend::Concave
+        } else {
+            crate::Bend::Convex
+        };
+        let at = (v, self.run.at_vertex(self.body, v), bend);
+        let faces = self.run.faces();
+        let sized = |wedge| crate::free_cap::set_back(self.run.blend(), wedge);
+        let found = crate::free_cap::FallsAway::at(self.body, at, faces, sized, budget, self.stop)?;
+        Ok(found.is_some())
+    }
+
     /// The round cut by end faces in turn (row `BL14h`, two that meet along `x`): `P`, where
     /// `x` crosses the round nearest the vertex, then rail 0's face's cut from rail 0's end
     /// to `P` and rail 1's face's from `P` to rail 1's end. Three faces (row `BL16-cove`)
@@ -10128,6 +10151,28 @@ impl Ctx<'_> {
                 let x = grown.x_interval();
                 let x = Extent1d::new(x.min().min(u), x.max().max(u)).ok_or(general)?;
                 grown = grown.with_x_interval(x);
+            }
+            // a chamfer's plane that runs on over the faces past the vertex meets their edges farther
+            // aside than its own width where the faces flare (row `PF12587`: a post's filled foot):
+            // as far as those edges reach. There alone: elsewhere a crossing so far off is another one
+            if let Surface::Plane(p) = surface
+                && self.over_foot(end, budget)?
+            {
+                for a in &along {
+                    self.stop.check()?;
+                    budget.charge(1)?;
+                    if !a.away {
+                        continue;
+                    }
+                    for tip in a.tips {
+                        let d = tip - p.frame().origin();
+                        let uv = Point2::new(
+                            d.dot(p.frame().x().as_vec()),
+                            d.dot(p.frame().y().as_vec()),
+                        );
+                        grown = grown.union(Extent2d::from_point(uv).ok_or(general)?);
+                    }
+                }
             }
             // a blend round an arc turns about its tube, and a box more than once round it names
             // each point twice: one turn at most, the same each side of the rails (row `PF9234`)

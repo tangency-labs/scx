@@ -1143,7 +1143,10 @@ impl fmt::Display for ExtendRefusal {
             Self::CrossesAtCorner(_) => {
                 "two faces grow past the corner where a side runs on free: their extensions would cross there (extend them at each other)"
             }
-            Self::CrossesFace(_) => "the extended face would cross another face of the sheet",
+            Self::CrossesFace(_) => "the extended face would cross or touch another face of the sheet",
+            Self::UsedUp(_) => {
+                "the edge beside it at an inner corner is used up: the moved edge goes past its end, or to within twice the resolution of it: extend it a shorter distance"
+            }
             Self::PastEnd(_) => "the extension runs past the end of the face next to it: the lengthened side would run on to the end of that face's edge or past it",
         })
     }
@@ -1164,7 +1167,7 @@ impl fmt::Display for ExtendUnsupported {
             Self::RunBackUndecided(_) => "whether the extension runs back through the face it extends is not proved either way",
             Self::NotExact(_) => "the length across the NURBS face's side is not measured to the stop",
             Self::Offset(_) => "a curved edge on a plane has no offset proved within a tenth of the tolerance",
-            Self::Unchecked(_) => "a planar face has an edge other than a line, an arc, an ellipse arc or a polynomial cubic, so its loops are not checked",
+            Self::Unchecked(_) => "the extended face's outline can't be checked for crossings: it has an edge of a kind the check does not read, or the check does not decide",
             Self::TangentPastCorner(_) => "a side running on past a corner meets the face beside it tangent: that face would grow with it, past an edge between two faces",
             Self::Along(_) => "a side running on past a corner would run along an edge of a face next to it",
             Self::CornerSecondPick(_) => "the extended faces can't meet at their corner: a face with another picked edge would have to move on to meet its neighbour at a corner (it grows once, by one distance, past all its picked edges)",

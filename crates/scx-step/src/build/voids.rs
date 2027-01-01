@@ -79,6 +79,8 @@ pub(super) struct Voids<'a> {
     reader: Reader<'a>,
     /// What the reader was given of the locally refined curves.
     locals: geom::refined::Locals,
+    /// Whether the body is built by the rules of 0.8.0.
+    as_in_0_8: bool,
     /// The body's allowance: how far a point may be off a plane, or past the outer shell's
     /// box, and still be within it (the pin's tolerance of the file).
     tol: f64,
@@ -155,6 +157,7 @@ impl<'a> Voids<'a> {
             ex,
             reader: Reader::new(ex, body.context.units),
             locals: geom::refined::Locals::default(),
+            as_in_0_8: body.source.is_as_in_0_8(),
             tol,
             planes: BTreeMap::new(),
             outlines: BTreeMap::new(),
@@ -499,7 +502,9 @@ impl<'a> Voids<'a> {
     fn triangle(&mut self, plan: &FacePlan) -> Result<Option<[Point3; 3]>> {
         self.charge(1)?;
         // A `FACE` of polygons lies on the plane of its corners.
-        if !is_own_plane(self.ex, plan) && self.plane(plan.surface).is_none() {
+        // It was none to 0.8.0.
+        let own = !self.as_in_0_8 && is_own_plane(self.ex, plan);
+        if !own && self.plane(plan.surface).is_none() {
             return Ok(None);
         }
         let Some([bound]) = self.bounds(plan.entity) else {

@@ -471,7 +471,12 @@ impl Reading<'_> {
             // from the end of the domain to its start that the build takes for the whole curve, a
             // vertex being too far beside its end: the two edges would look like a wall, and the
             // face between them would go without a finding.
-            if s == hi && t == lo || self.asm.over_the_gap(&curve, [s, t], [from, to]) {
+            // 0.8.0 took both for the whole curve.
+            if self.asm.over_the_gap(&curve, [s, t], [from, to]) {
+                return None;
+            }
+            if s == hi && t == lo && !self.body.source.is_as_in_0_8() {
+                self.asm.read_since_0_8();
                 return None;
             }
             if s == hi {

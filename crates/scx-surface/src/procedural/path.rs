@@ -62,7 +62,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
-use scx_num::jet::SurfaceJet;
+use scx_num::jet::{Jet2, SurfaceJet};
 use scx_num::math::Affine;
 use scx_num::ring::Ring;
 use scx_num::trig::Trig;
@@ -123,7 +123,7 @@ pub struct PathMotion {
     /// The resolution the net is fitted for: within its net goal (row PF3083).
     res: Resolution,
     legs: Vec<Leg>,
-    start: Point3,
+    pub(super) start: Point3,
     /// The start tangent: the twist's and the scale's axis for every carry made now (PF5873).
     tangent: UnitVec3,
     span: Extent1d,
@@ -158,6 +158,10 @@ struct Leg {
     before: Rotation,
     form: Form,
 }
+
+/// A motion's map `b(u) + A(u) (g - g0)` read along a vector `w` over a range of `u`: the first two
+/// derivatives of `w . b`, and `w A` with its first two.
+type AlongMap = ([Ivl; 2], [Vec3<Ivl>; 3]);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Form {
@@ -652,17 +656,105 @@ impl PathMotion {
     /// module docs). `None` where a range of `u` spans a joint, or for a motion reversed: the
     /// caller cuts at the joints and runs the motion forward.
     fn frame_at<T: Trig>(&self, u: T, side: Approach) -> Option<(Point3<T>, [Vec3<T>; 3])> {
-        let (lo, hi) = u.ends();
-        if self.flip || !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+        if self.flip {
+            return None;
+        }
+        self.frame_along(u, side)
+    }
+
+    /// The motion's map `b(u) + A(u) (g - g0)` read along each of `ws`, over each range of `u` in `us`:
+    /// the first two derivatives of `w . b`, and `w A` with its first two. `None` where a range spans
+    /// a joint.
+    pub(super) fn along(&self, us: [Ivl; 2], ws: [Vec3<Ivl>; 2]) -> Option<[[AlongMap; 2]; 2]> {
+        if let Some(all) = self.turned_along(us, ws) {
+            return Some(all);
+        }
+        let [first, second] = us.map(|u| -> Option<[AlongMap; 2]> {
+            let (a, side) = if self.flip {
+                (Jet2::lift(0.0) - Jet2::variable(u), Approach::Below)
+            } else {
+                (Jet2::variable(u), Approach::Above)
+            };
+            let (b, cols) = self.frame_along(a, side)?;
+            Some(ws.map(|w| {
+                let of = |x: Vec3<Jet2>, f: fn(Jet2) -> Ivl| w.dot(x.map(f));
+                let b = b.to_vec();
+                let by = |f: fn(Jet2) -> Ivl| Vec3::from_array(cols.map(|c| of(c, f)));
+                (
+                    [of(b, |j| j.d1), of(b, |j| j.d2)],
+                    [by(|j| j.f), by(|j| j.d1), by(|j| j.d2)],
+                )
+            }))
+        });
+        Some([first?, second?])
+    }
+
+    /// [`PathMotion::along`] on a straight leg whose profile keeps its size: with `n` the twist's axis
+    /// and `t` its angle, linear in `u`, `w A` is `k + (w - k) cos t + (w x n) sin t`, `k = n (n . w)`,
+    /// `w` read back through what comes after the twist. `None` for any other.
+    // perf: one vector turned, where the map turns the three unit vectors, each in a jet
+    fn turned_along(&self, us: [Ivl; 2], ws: [Vec3<Ivl>; 2]) -> Option<[[AlongMap; 2]; 2]> {
+        if self.end_scale != 1.0 || matches!(self.carry, Carry::Upright { .. }) {
+            return None;
+        }
+        let of = Ivl::from;
+        let run = |u: Ivl| if self.flip { -u } else { u };
+        let [first, second] = us.map(run);
+        let (lo, hi) = (first.lo.min(second.lo), first.hi.max(second.hi));
+        let leg = self.one_leg(lo, hi, Approach::Above)?;
+        let Form::Line { dir, .. } = leg.form else {
+            return None;
+        };
+        let back = |cols: [Vec3; 3], w: Vec3<Ivl>| Vec3::from_array(cols.map(|c| c.map(of).dot(w)));
+        let sign = of(if self.flip { -1.0 } else { 1.0 });
+        let speed = (dir.map(of) - leg.mend.map(of) * (of(1.0) / of(leg.length))) * sign;
+        let n = self.axis.as_vec().map(of);
+        let per = of(self.twist) / of(self.path.length());
+        let rate = per * sign;
+        let parts = ws.map(|w| {
+            let w = if self.place == Affine::IDENTITY {
+                w
+            } else {
+                let to = &self.place;
+                back([to.x_axis(), to.y_axis(), to.z_axis()], w)
+            };
+            let b1 = speed.dot(w);
+            let w = match self.carry {
+                Carry::Minimising => back(leg.before.0, w),
+                _ => w,
+            };
+            let kept = n * n.dot(w);
+            (b1, kept, w - kept, w.cross(n))
+        });
+        Some([first, second].map(|a| {
+            let (s, c) = (per * a).sin_cos();
+            parts.map(|(b1, kept, flat, across)| {
+                let turned = flat * c + across * s;
+                let first = (across * c - flat * s) * rate;
+                let second = turned * -(rate * rate);
+                ([b1, of(0.0)], [kept + turned, first, second])
+            })
+        }))
+    }
+
+    /// The leg that holds the arc lengths `lo..=hi`, by `side` where they are one; `None` where they
+    /// span a joint.
+    fn one_leg(&self, lo: f64, hi: f64, side: Approach) -> Option<&Leg> {
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
             return None;
         }
         let at = if lo == hi { side } else { Approach::Above };
         let leg = self.leg_at(lo, at)?;
         // the last leg runs on past the path's end
         let i = self.legs.partition_point(|l| l.start <= leg.start);
-        if self.legs.get(i).is_some_and(|next| hi > next.start) {
-            return None;
-        }
+        let next = self.legs.get(i);
+        next.is_none_or(|next| hi <= next.start).then_some(leg)
+    }
+
+    /// The motion's map at the arc length `u`.
+    fn frame_along<T: Trig>(&self, u: T, side: Approach) -> Option<(Point3<T>, [Vec3<T>; 3])> {
+        let (lo, hi) = u.ends();
+        let leg = self.one_leg(lo, hi, side)?;
         let (p, w) = self.carried_on(leg, u, [Vec3::X, Vec3::Y, Vec3::Z].map(|e| e.map(T::lift)));
         if self.place == Affine::IDENTITY {
             return Some((p, w));

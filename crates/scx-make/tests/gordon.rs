@@ -230,12 +230,24 @@ fn crossings_off_common_parameters_are_refitted() {
     };
     assert!(points >= 8);
     all_within(&f);
+    // The slant runs by its length, so the middle u-curve crosses it off its middle, and its
+    // iso-curve is at the mean of the crossings' shares: where the left side reaches y = 1.
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..60 {
+        let v = 0.5 * (lo + hi);
+        if at(&s, 0.0, v).y < 1.0 {
+            lo = v;
+        } else {
+            hi = v;
+        }
+    }
+    let middle = 0.5 * (lo + hi);
     // Sampled: the middle u-curve's iso-curve is on the line y = 1, z = x, and the middle
     // v-curve's (at the mean crossing, u = 0.5) on the slant.
     let tol = zone() + 1e-12;
     for i in 0..=100 {
         let t = f64::from(i) / 100.0;
-        let q = at(&s, t, 0.5);
+        let q = at(&s, t, middle);
         assert!(
             (q.y - 1.0).abs() <= tol && (q.z - q.x).abs() <= tol,
             "{q:?}"

@@ -1531,7 +1531,7 @@ impl Flats {
     }
 }
 
-/// The plane or cylinder a straight between-wall can use without moving any edge.
+/// The plane, cylinder or cone a wall of a round between walls can use without moving any edge.
 /// Use the same whole-cover, side, seam and edge checks as [`Flats::wall`].
 pub(crate) fn straight_surface(
     body: &Brep,
@@ -1549,12 +1549,20 @@ pub(crate) fn straight_surface(
     let (Some(over), Some(acc)) = (cover(f), Accuracy::new(tol)) else {
         return Ok(None);
     };
-    let Some(s) = sided(f.surface(), &over, acc, UP_TO_CYLINDER, budget, cx.stop)? else {
+    let Some(s) = sided(
+        f.surface(),
+        &over,
+        acc,
+        RecognizeKinds::UpToCone,
+        budget,
+        cx.stop,
+    )?
+    else {
         return Ok(None);
     };
     let s = match s {
         Surface::Plane(_) => s,
-        Surface::Cylinder(_) => {
+        Surface::Cylinder(_) | Surface::Cone(_) => {
             let Some(turned) = turned_to(body, face, &s) else {
                 return Ok(None);
             };

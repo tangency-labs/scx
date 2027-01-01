@@ -21,8 +21,8 @@ use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_step::{
     BuildError, Built, ClosedModels, Executor, Import, ImportWarning, ImportedBody, Note,
-    Numbering, ReadOptions, SolidOrSheet, Waits, build_bodies, build_body, import,
-    import_with_executor,
+    Numbering, OldFace, ReadOptions, SolidOrSheet, Unresolved, Waits, build_bodies, build_body,
+    import, import_with_executor,
 };
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
@@ -738,6 +738,39 @@ fn numbers_of_touching_shells(rule: Numbering) {
             // refused as one body, which holds both numbers
             assert_eq!(imp.read.bodies[0].source.numbers(), [0, 1]);
             assert_eq!(imp.unbuilt_numbers(), [0]);
+        }
+    }
+}
+
+/// To 0.8.0 shells that touch were one body, a sheet of the faces of all, which had their numbers in
+/// that. Each of the bodies they are now has those of its own faces: a number of another's names none, and
+/// the numbers go on from the one body to the next.
+#[test]
+fn the_faces_of_touching_shells_keep_their_numbers_in_the_one_body_0_8_gave() {
+    let mut f = File::default();
+    f.boxed([0.0; 3], [10.0; 3], false, 0);
+    f.boxed([10.0, 0.0, 0.0], [12.0, 10.0, 10.0], false, 0);
+    let left_out = Some(OldFace::Unresolved(Unresolved::LeftOut));
+    for opts in [
+        ReadOptions::default(),
+        ReadOptions::default()
+            .healing()
+            .closing_gaps()
+            .keeping_refused_as_surfaces(),
+    ] {
+        let imp = read(&f, &opts.numbering_by(Numbering::V0_8));
+        let [first, second] = &imp.built[..] else {
+            panic!("{} bodies", imp.built.len());
+        };
+        for (b, own) in [(first, 0..6), (second, 6..12)] {
+            assert_eq!(b.face_numbers(), own.clone().collect::<Vec<_>>());
+            for n in 0..12 {
+                let face = b.body.faces().zip(b.face_numbers()).find(|f| f.1 == n);
+                let want = face.map(|(face, _)| OldFace::Face(face.id()));
+                let want = want.or_else(|| left_out.clone());
+                assert_eq!(b.face_of_0_8(n), want, "{n}");
+            }
+            assert_eq!(b.face_of_0_8(12), Some(OldFace::None));
         }
     }
 }

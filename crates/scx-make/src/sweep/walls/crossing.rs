@@ -33,6 +33,15 @@
 //!   grows with the pairs: a stretch's neighbours are looked up one stretch at a time, and the
 //!   walls are asked [`ASKED_AT_ONCE`] pairs at a time.
 //!
+//! **A leaning chain an arc carries back** ([`turned_back`], issue 3921). A sheet's pieces are not
+//! asked, but for one case. An arc that carries a leaning chain back across its plane, in part or
+//! whole, sweeps walls that keep clear of each other (`walls::unfolded`), and still can run into
+//! the walls of the piece before or after it. Those pieces ([`super::carried_back_at`]) are asked
+//! against the two beside them, with what stands at a corner between. A proved crossing is refused
+//! ([`Refusal::TurnsBack`]). One not decided is built, as it was before anything was asked, and the
+//! sheet owes it ([`Owed::CrossingUndecided`](scx_num::cert::Owed::CrossingUndecided)). Pieces farther
+//! off stay unasked.
+//!
 //! It reads the finished walls, so it holds for each way a run's walls are made: a corner's
 //! mitre, a vertex turned in place on an axis, a run cut back to its mitre planes (`cornered`).
 //!
@@ -44,13 +53,17 @@
 //! the union, by the pieces and the place, until the Boolean is mended; any other section is
 //! left to it.
 
+use core::ops::ControlFlow;
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::{line_line_closest_point, segment_point_distance};
-use scx_brep::Brep;
 use scx_brep::op::Cx;
+use scx_brep::{Brep, Face};
 use scx_check::{CheckError, Finding, Undecided};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent3d::Extent3d;
+use scx_surface::Surface;
 
 use super::super::SweepFaces;
 use super::{
@@ -114,7 +127,8 @@ pub(in crate::sweep) enum Asked {
 pub(in crate::sweep) struct Asks<'b> {
     /// The caller's: one allowance over every run and both ways of building the sweep.
     budget: &'b mut Budget,
-    /// The most a pair of walls may take on average ([`PAIR_WORK`]).
+    /// The most a pair of walls may take: on average ([`PAIR_WORK`]), or each of them
+    /// ([`SHEET_PAIR_WORK`]).
     pair: u64,
 }
 
@@ -124,6 +138,14 @@ impl<'b> Asks<'b> {
         Self {
             budget,
             pair: PAIR_WORK,
+        }
+    }
+
+    /// Questions of an open sweep's sheet ([`turned_back`]), paid from `budget`.
+    pub(in crate::sweep) const fn of_sheet(budget: &'b mut Budget) -> Self {
+        Self {
+            budget,
+            pair: SHEET_PAIR_WORK,
         }
     }
 
@@ -204,6 +226,227 @@ pub(in crate::sweep) fn clear(
     )
 }
 
+/// Whether the walls of the arc pieces `back`, each carrying a leaning chain back, keep clear of the
+/// walls of the pieces beside them in the finished sheet `made`, `closed` where the path's last
+/// piece is beside its first. The leads and the filled gap at a corner between two pieces are asked
+/// with the piece beside. `false` where none is found to cross and some are not decided.
+///
+/// # Errors
+///
+/// [`Refusal::TurnsBack`] for the first two proved to cross;
+/// [`Unsupported::CrossingWork`] when `asks` is spent; [`MakeError::Stopped`].
+pub(in crate::sweep) fn turned_back(
+    made: &Made<SweepFaces>,
+    back: &[usize],
+    closed: bool,
+    asks: &mut Asks<'_>,
+    stop: &Stop,
+) -> Result<bool, MakeError> {
+    if back.is_empty() {
+        return Ok(true);
+    }
+    let faces = &made.faces;
+    let n = faces.walls.len();
+    // what stands at the corners, by the piece that leaves each
+    let mut corners: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+    for c in &faces.corners {
+        let leads = c.leads.iter().flatten().map(|f| 1 + f.len()).sum::<usize>();
+        let held = leads + c.mitre.len();
+        charge(asks, 1 + held as u64, stop)?;
+        let at = corners.entry(c.piece).or_default();
+        at.extend(c.leads.iter().flatten().flatten());
+        at.extend(&c.mitre);
+    }
+    let mut boxes = BTreeMap::new();
+    let mut told = BTreeSet::new();
+    let mut decided = true;
+    for &piece in back {
+        // the piece beside, and the corner between by the piece that leaves it
+        let before = match piece.checked_sub(1) {
+            Some(b) => Some((b, piece)),
+            None => (closed && n > 1).then(|| (n - 1, piece)),
+        };
+        let after = match piece + 1 {
+            a if a < n => Some((a, a)),
+            _ => (closed && n > 1).then_some((0, 0)),
+        };
+        for (beside, corner) in [before, after].into_iter().flatten() {
+            let between = corners.get(&corner).map_or(&[][..], Vec::as_slice);
+            // two arcs side by side that both carry it back, with nothing between, are asked once
+            if between.is_empty() && !told.insert((piece.min(beside), piece.max(beside))) {
+                continue;
+            }
+            let walls = |i: usize| faces.walls.get(i);
+            let listed = |i: usize| walls(i).map_or(0, |w| w.iter().map(Vec::len).sum::<usize>());
+            let work = 1 + listed(piece) + listed(beside) + between.len();
+            charge(asks, work as u64, stop)?;
+            let own = wall_faces(walls(piece));
+            let mut other = wall_faces(walls(beside));
+            other.extend(between);
+            boxed(&made.body, own.iter().chain(&other), &mut boxes, asks, stop)?;
+            match sheet_crossing(&made.body, (&own, &other), &boxes, asks, stop)? {
+                Ok(clear) => decided &= clear,
+                Err(at) => {
+                    return Err(MakeError::Refused(Refusal::TurnsBack { piece, beside, at }));
+                }
+            }
+        }
+    }
+    Ok(decided)
+}
+
+/// Whether no face of `own` crosses one of `other`, each asked of its pairs with the share of `asks` and
+/// no more, whatever the balance: so the answer is the same on every balance that pays for it, and
+/// the work paid is the balance to do it again on. `false` where a pair is not decided, and a point
+/// where two cross as the `Err` within.
+///
+/// perf: of two long chains nearly every pair is far apart, and two whose boxes are apart don't
+/// cross. So the pairs are looked up in a tree of the boxes of `other` ([`Near::meeting`]), and a wall that
+/// has no box is asked against every other. The tree is paid before it is made, a unit for each box at
+/// each of its levels.
+///
+/// # Errors
+///
+/// [`Unsupported::CrossingWork`] when `asks` is spent; [`MakeError::Stopped`].
+fn sheet_crossing(
+    body: &Brep,
+    (own, other): (&[FaceId], &[FaceId]),
+    boxes: &BTreeMap<FaceId, Option<Extent3d>>,
+    asks: &mut Asks<'_>,
+    stop: &Stop,
+) -> Result<Result<bool, Point3>, MakeError> {
+    let levels = other.len().checked_ilog2().map_or(1, |k| 2 + u64::from(k));
+    charge(asks, levels.saturating_mul(other.len() as u64), stop)?;
+    let box_of = |f: &FaceId| boxes.get(f).copied().flatten();
+    let near = Near::new(other.iter().map(box_of).collect());
+    let mut batch = Batch {
+        body,
+        asks,
+        stop,
+        asked: BTreeSet::new(),
+        clear: true,
+    };
+    for f in own {
+        batch.pay(1)?;
+        let at = near.meeting(box_of(f).as_ref(), &mut batch, |batch, k| {
+            other.get(k).map_or(Ok(None), |g| batch.add(*f, *g))
+        })?;
+        if let Some(at) = at {
+            return Ok(Err(at));
+        }
+    }
+    Ok(match batch.ask()? {
+        Some(at) => Err(at),
+        None => Ok(batch.clear),
+    })
+}
+
+/// The pairs of walls of a sheet found near each other and not asked yet, fewer than
+/// [`ASKED_AT_ONCE`] between two calls.
+struct Batch<'r, 'b> {
+    body: &'r Brep,
+    asks: &'r mut Asks<'b>,
+    stop: &'r Stop,
+    asked: BTreeSet<scx_check::FacePair>,
+    /// No pair asked so far was left undecided.
+    clear: bool,
+}
+
+impl Batch<'_, '_> {
+    /// As [`charge`].
+    fn pay(&mut self, work: u64) -> Result<(), MakeError> {
+        charge(self.asks, work, self.stop)
+    }
+
+    /// Takes the pair up, but for one face with itself, and asks all that are held once they are
+    /// [`ASKED_AT_ONCE`]: a point where two of them cross.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ask`].
+    fn add(&mut self, f: FaceId, g: FaceId) -> Result<Option<Point3>, MakeError> {
+        if f != g {
+            self.asked.insert((f.min(g), f.max(g)));
+        }
+        if self.asked.len() < ASKED_AT_ONCE {
+            return Ok(None);
+        }
+        self.ask()
+    }
+
+    /// Asks the pairs held and lets them go: a point where two of them cross.
+    ///
+    /// # Errors
+    ///
+    /// [`Unsupported::CrossingWork`] when the balance is spent; [`MakeError::Stopped`].
+    fn ask(&mut self) -> Result<Option<Point3>, MakeError> {
+        let asked = core::mem::take(&mut self.asked);
+        if asked.is_empty() {
+            return Ok(None);
+        }
+        let (each, budget) = (self.asks.pair, &mut *self.asks.budget);
+        let found = scx_check::faces_cross_each(self.body, &asked, each, budget, self.stop);
+        let (list, open, owed) = match found {
+            Ok(found) => found,
+            Err(CheckError::Cancelled) => return Err(MakeError::Stopped(Stopped)),
+            Err(_) => {
+                let limit = self.asks.budget.limit();
+                let spent = Unsupported::CrossingWork(Exhausted { limit });
+                return Err(MakeError::Unsupported(spent));
+            }
+        };
+        self.clear &= open.is_empty() && owed.is_empty();
+        Ok(list.into_iter().find_map(|f| match f {
+            Finding::FacesCross { witness, .. } => Some(witness),
+            _ => None,
+        }))
+    }
+}
+
+/// The box of each of `faces` that `boxes` does not hold yet ([`wall_box`]), a unit for the look and one
+/// for each edge read.
+///
+/// # Errors
+///
+/// As [`charge`].
+fn boxed<'f>(
+    body: &Brep,
+    faces: impl Iterator<Item = &'f FaceId>,
+    boxes: &mut BTreeMap<FaceId, Option<Extent3d>>,
+    asks: &mut Asks<'_>,
+    stop: &Stop,
+) -> Result<(), MakeError> {
+    for &f in faces {
+        charge(asks, 1, stop)?;
+        if boxes.contains_key(&f) {
+            continue;
+        }
+        let wall = body.face(f);
+        charge(asks, wall.map_or(0, |w| w.uses().count() as u64), stop)?;
+        boxes.insert(f, wall.and_then(wall_box));
+    }
+    Ok(())
+}
+
+/// A box holding a wall and its rim: the face's own and, for a flat wall, no more than its edges' grown by
+/// what the wall and its rim are off. A flat face lies in the hull of its rim, and its own box is read over
+/// its uv box, which reaches far past a wall that runs askew to its plane's axes.
+fn wall_box(wall: Face<'_>) -> Option<Extent3d> {
+    let own = wall.bounding_box()?;
+    if !matches!(wall.surface(), Surface::Plane(_)) {
+        return Some(own);
+    }
+    let rim = wall
+        .uses()
+        .map(|u| u.edge().bounding_box())
+        .reduce(|a, b| Some(a?.union(b?)))
+        .flatten();
+    let off = wall.rim_accuracy().map_or(0.0, |a| a.length().mm());
+    rim.and_then(|rim| rim.expanded(off))
+        .and_then(|rim| own.intersect(rim))
+        .or(Some(own))
+}
+
 /// The faces of a piece's walls.
 pub(in crate::sweep) fn wall_faces(walls: Option<&Vec<Vec<Wall>>>) -> Vec<FaceId> {
     walls
@@ -228,6 +471,12 @@ const HALVINGS: usize = 4096;
 /// A pair it runs out on is undecided. Two cylinders crossing at an angle, one through the other
 /// by 2e-5 to 0.5 mm, take up to a tenth of it, the most of any crossing measured.
 const PAIR_WORK: u64 = 1 << 18;
+
+/// The most work the crossing test spends on each pair of walls of a sheet a leaning chain sweeps
+/// ([`turned_back`]), whatever the other pairs took. A pair not decided is built and owed there, so a long
+/// search buys only the mark. Of 2,598 random chains 213 are found to cross with [`PAIR_WORK`] on
+/// average, and all of them with this; of the first 176, half of it loses one and a quarter five.
+const SHEET_PAIR_WORK: u64 = 1 << 14;
 
 /// The most pairs of walls listed at once for the crossing test.
 const ASKED_AT_ONCE: usize = 4096;
@@ -715,14 +964,14 @@ pub(in crate::sweep) struct Back<'s> {
     zone: f64,
 }
 
-/// The stretches whose boxes meet a given one's.
+/// The stretches, or the walls of a piece, whose boxes meet a given one's.
 struct Near {
     tree: BoxTree<Extent3d>,
-    /// Each stretch's box.
+    /// Each one's box.
     boxes: Vec<Option<Extent3d>>,
-    /// The stretch of each box in the tree.
+    /// Whose each box in the tree is.
     placed: Vec<usize>,
-    /// The stretches with no box (a number not finite): near every other.
+    /// Those with no box (a number not finite): near every other.
     unplaced: Vec<usize>,
 }
 
@@ -762,6 +1011,52 @@ impl Near {
             .collect();
         after.sort_unstable();
         after
+    }
+
+    /// Hands `found` each whose box is not apart from `b`, and each that has none; every one of them
+    /// for no `b`. A unit is paid, and the stop polled, before each box of the tree is tested, a
+    /// rejected one too, and before each is handed on: nothing is collected ahead of its pay. The order is the
+    /// tree's, which the boxes alone settle, then that of the list. Ends at the first answer or error.
+    fn meeting<T>(
+        &self,
+        b: Option<&Extent3d>,
+        batch: &mut Batch<'_, '_>,
+        mut found: impl FnMut(&mut Batch<'_, '_>, usize) -> Result<Option<T>, MakeError>,
+    ) -> Result<Option<T>, MakeError> {
+        let mut offer = |batch: &mut Batch<'_, '_>, i: usize| match batch
+            .pay(1)
+            .and_then(|()| found(batch, i))
+            .transpose()
+        {
+            None => ControlFlow::Continue(()),
+            Some(end) => ControlFlow::Break(end),
+        };
+        let walked = if let Some(b) = b {
+            let met = self.tree.visit_pruned(
+                batch,
+                |_, _| false,
+                |batch, bounds| match batch.pay(1) {
+                    Ok(()) => ControlFlow::Continue(!bounds.are_disjoint(b, 0.0)),
+                    Err(e) => ControlFlow::Break(Err(e)),
+                },
+                |batch, k| match self.placed.get(k) {
+                    Some(&i) => offer(batch, i),
+                    None => ControlFlow::Continue(()),
+                },
+            );
+            match met {
+                ControlFlow::Continue(()) => {
+                    (self.unplaced.iter()).try_for_each(|&i| offer(batch, i))
+                }
+                end @ ControlFlow::Break(_) => end,
+            }
+        } else {
+            (0..self.boxes.len()).try_for_each(|i| offer(batch, i))
+        };
+        match walked {
+            ControlFlow::Continue(()) => Ok(None),
+            ControlFlow::Break(end) => end.map(Some),
+        }
     }
 }
 
@@ -1063,12 +1358,12 @@ impl<'f> Pairs<'f> {
 }
 
 /// What the crossing test finds of the pairs of walls `asked` in `body`, already paid for, and whether it decides
-/// every one of them: each pair may take [`PAIR_WORK`] on average, all of them
+/// every one of them: each pair may take the share `asks` gives it on average, all of them
 /// together what `asks` has left.
 ///
 /// # Errors
 ///
-/// [`Unsupported::CrossingWork`] where `asks`, not [`PAIR_WORK`], left one undecided;
+/// [`Unsupported::CrossingWork`] where the balance of `asks`, not a pair's share, left one undecided;
 /// [`MakeError::Stopped`].
 fn asked_of(
     body: &Brep,
@@ -1109,6 +1404,7 @@ mod tests {
     use scx_brep::op::{NoTrace, Proofs, Scratch, Settings};
     use scx_check::{Scope, check};
     use scx_mass::{RelAccuracy, volume};
+    use scx_planar::Polycurve;
 
     use super::*;
     use crate::sweep::{cornered, ends};
@@ -1409,5 +1705,211 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A sound sheet whose arc carries its leaning chain back is not refused where a pair of walls may
+    /// take no work, and told as undecided; with its share it is decided.
+    #[test]
+    fn a_leaning_chain_carried_back_is_told_undecided() {
+        let doc = Document::default();
+        let slope = Segment::line(Point2::new(15.0, 0.0), Point2::new(18.0, 1.0));
+        let chain = Polycurve::new(vec![slope], doc.resolution()).unwrap();
+        let plane = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let joint = Point3::new(0.0, 10.0, 0.0);
+        let pieces = [
+            Piece::Line {
+                from: Point3::ORIGIN,
+                to: joint,
+            },
+            Piece::Arc {
+                centre: Point3::new(10.0, 10.0, 0.0),
+                axis: -UnitVec3::Z,
+                start: joint,
+                angle: core::f64::consts::FRAC_PI_4,
+            },
+        ];
+        let path = Path::new(&pieces, doc.resolution()).unwrap();
+        let frame = crate::PathFrame::Shaped(crate::Shape::PLAIN);
+        let mut own = scx_brep::op::PlainCx::new();
+        let made = crate::sweep_open(&chain, &plane, &path, &frame, &mut own.cx(&doc)).unwrap();
+        let ask = |pair| {
+            let mut budget = Budget::unlimited();
+            let mut asks = Asks {
+                budget: &mut budget,
+                pair,
+            };
+            turned_back(&made, &[1], false, &mut asks, &Stop::new())
+        };
+        assert!(!ask(0).unwrap());
+        assert!(ask(SHEET_PAIR_WORK).unwrap());
+    }
+
+    /// Every box looked at is paid for before it is read, whether it is near or not, and so is every wall
+    /// handed on; the pairs held are never more than are asked at once. The lists stand for walls: the body has
+    /// none of them, so each pair asked costs its two units alone.
+    #[test]
+    fn a_wall_is_looked_up_among_many_on_the_balance() {
+        let doc = Document::default();
+        let rise = Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(0.0, 10.0, 0.0),
+        };
+        let side = Segment::line(Point2::new(1.0, 0.0), Point2::new(2.0, 1.0));
+        let body = crate::sweep_open(
+            &Polycurve::new(vec![side], doc.resolution()).unwrap(),
+            &Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap(),
+            &Path::new(&[rise], doc.resolution()).unwrap(),
+            &crate::PathFrame::Shaped(crate::Shape::PLAIN),
+            &mut scx_brep::op::PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let walls = |from: u32, n: u32| (from..from + n).map(FaceId::from_raw).collect::<Vec<_>>();
+        let own = walls(1000, 1);
+        let size = |x: (f64, f64), y: (f64, f64)| {
+            Extent3d::from_corners(Point3::new(x.0, y.0, 0.0), Point3::new(x.1, y.1, 1.0))
+        };
+        let spent = |e: Result<_, MakeError>| {
+            matches!(e, Err(MakeError::Unsupported(Unsupported::CrossingWork(_))))
+        };
+        for n in [64_u32, 1024, 4 * ASKED_AT_ONCE as u32] {
+            let other = walls(1001, n);
+            // a row of boxes above and below the one asked, none of them near, which no node tells
+            let mut crowd: BTreeMap<_, _> = (other.iter().enumerate())
+                .map(|(i, &f)| {
+                    let (x, y) = (i as f64, if i % 2 == 0 { 0.1 } else { -0.2 });
+                    (f, size((x, x + 1.0), (y, y + 0.1)))
+                })
+                .collect();
+            crowd.insert(own[0], size((0.0, f64::from(n)), (-0.01, 0.01)));
+            let mut bare = crowd.clone();
+            bare.insert(own[0], None);
+            for (boxes, met) in [(&crowd, 0), (&bare, u64::from(n))] {
+                let ask = |limit: u64, stop: &Stop| {
+                    let mut budget = Budget::new(limit);
+                    let mut asks = Asks::of_sheet(&mut budget);
+                    let told = sheet_crossing(&body, (&own, &other), boxes, &mut asks, stop);
+                    (told, budget.used())
+                };
+                let (told, used) = ask(u64::MAX, &Stop::new());
+                assert_eq!(told.unwrap(), Ok(true));
+                let tree = u64::from(n) * (2 + u64::from(n.ilog2()));
+                // every box and a node for some of them, or every wall and its pair's two units
+                let least = if met == 0 { u64::from(n) } else { 3 * met };
+                assert!(used > tree + least, "{n}: {used}");
+                assert_eq!(ask(used, &Stop::new()).0.unwrap(), Ok(true));
+                for short in [0, tree - 1, tree, tree + least / 2, used - 1] {
+                    let (told, took) = ask(short, &Stop::new());
+                    assert!(spent(told), "{n}: {short}");
+                    assert!(took <= short + tree.max(1), "{n}: {short} {took}");
+                }
+                let stop = Stop::new();
+                stop.set();
+                let (told, took) = ask(u64::MAX, &stop);
+                assert!(matches!(told, Err(MakeError::Stopped(_))));
+                assert_eq!(took, 0);
+            }
+            // a wall with no box beside it: every other is handed on once, in order, and asked in parts
+            let near = Near::new(other.iter().map(|f| crowd[f]).collect());
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut batch = Batch {
+                body: &body,
+                asks: &mut Asks::of_sheet(&mut budget),
+                stop: &stop,
+                asked: BTreeSet::new(),
+                clear: true,
+            };
+            let mut seen = Vec::new();
+            let end = near.meeting(None, &mut batch, |batch, k| {
+                seen.push(k);
+                let at = batch.add(own[0], other[k])?;
+                assert!(batch.asked.len() < ASKED_AT_ONCE);
+                Ok(at)
+            });
+            assert!(end.unwrap().is_none());
+            assert_eq!(seen, (0..other.len()).collect::<Vec<_>>());
+            assert_eq!(batch.asked.len(), other.len() % ASKED_AT_ONCE);
+            // the stop set on the way ends the walk at the next wall
+            let mut seen = 0;
+            let end = near.meeting(None, &mut batch, |_, _| {
+                seen += 1;
+                stop.set();
+                Ok(None::<Point3>)
+            });
+            assert!(matches!(end, Err(MakeError::Stopped(_))));
+            assert_eq!(seen, 1);
+        }
+    }
+
+    /// A sheet of `n` slopes in a row, all past the place where the arc after the line carries them
+    /// back, and what its question takes: it grows with the chain, not with its square. The work told is
+    /// the grant to ask it again on, and one unit less is too few; a stop set once the sheet is made
+    /// ends it as a stop.
+    #[test]
+    fn a_long_leaning_chain_pays_for_what_is_read() {
+        let doc = Document::default();
+        let plane = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let joint = Point3::new(0.0, 10.0, 0.0);
+        let pieces = [
+            Piece::Line {
+                from: Point3::ORIGIN,
+                to: joint,
+            },
+            Piece::Arc {
+                centre: Point3::new(10.0, 10.0, 0.0),
+                axis: -UnitVec3::Z,
+                start: joint,
+                angle: core::f64::consts::FRAC_PI_4,
+            },
+        ];
+        let path = Path::new(&pieces, doc.resolution()).unwrap();
+        let frame = crate::PathFrame::Shaped(crate::Shape::PLAIN);
+        let took = |n: usize| {
+            // rising all the way, by turns more and less steeply: no two points at one height
+            let at = |k: usize| {
+                let bend = if k.is_multiple_of(2) { 0.0 } else { 0.2 };
+                Point2::new(
+                    15.0 + 3.0 * k as f64 / n as f64,
+                    (k as f64 + bend) / n as f64,
+                )
+            };
+            let lines = (0..n).map(|k| Segment::line(at(k), at(k + 1))).collect();
+            let chain = Polycurve::new(lines, doc.resolution()).unwrap();
+            let mut own = scx_brep::op::PlainCx::new();
+            let made = crate::sweep_open(&chain, &plane, &path, &frame, &mut own.cx(&doc)).unwrap();
+            let ask = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let told = turned_back(&made, &[1], false, &mut Asks::of_sheet(&mut budget), stop);
+                (told, budget.used())
+            };
+            let (told, used) = ask(u64::MAX, &Stop::new());
+            assert!(told.unwrap());
+            let (told, again) = ask(used, &Stop::new());
+            assert!(told.unwrap());
+            assert_eq!(again, used);
+            for short in [used - 1, used / 2, n as u64] {
+                let e = ask(short, &Stop::new()).0;
+                assert!(
+                    matches!(e, Err(MakeError::Unsupported(Unsupported::CrossingWork(_)))),
+                    "{short}: {e:?}"
+                );
+            }
+            let stop = Stop::new();
+            stop.set();
+            assert!(matches!(ask(u64::MAX, &stop).0, Err(MakeError::Stopped(_))));
+            used
+        };
+        let (few, many) = (took(25), took(200));
+        assert!(many < 10 * few, "{few} {many}");
     }
 }

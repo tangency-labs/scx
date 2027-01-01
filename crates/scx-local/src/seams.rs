@@ -1096,7 +1096,10 @@ pub(crate) fn back<C>(cleared: Cleared, done: Done<C>, cx: &mut Cx<'_>) -> Done<
             if loops(&made) >= loops(&body) {
                 continue;
             }
-            match crate::replace::one_loop_verdict(&made, f, cx.stop) {
+            // the loop as it stands, not by the cut that joined it: a touch is what is looked for
+            let (as_it_stands, mut budget) = (crate::replace::SeamsCut::new(), cx.budget());
+            let paid = (&mut *budget, cx.stop);
+            match crate::replace::one_loop_verdict(&made, f, &as_it_stands, paid) {
                 Ok(Some(Verdict::Refused(ReplaceRefusal::LoopCrossesItself { .. }))) => {
                     crossed.push(f);
                 }

@@ -27,7 +27,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 use scx_p21::Exchange;
 
-use super::{Result, build_body, instead};
+use super::{Result, instead, old, unnumbered};
 use crate::import::{BuildError, Built, BuiltBodies, HollowDoubt, Note};
 use crate::{ImportWarning, ImportedBody, ReadOptions, ShellPlan, SolidOrSheet};
 
@@ -83,7 +83,7 @@ pub(super) fn split<'a>(
         let made = if cx.stop.is_set() {
             Err(BuildError::Cancelled)
         } else {
-            build_body(ex, &plan, opts, cx)
+            unnumbered(ex, &plan, opts, cx)
         };
         (plan, made)
     };
@@ -92,7 +92,8 @@ pub(super) fn split<'a>(
         let whole = of(0, body.shells.clone());
         let made = match why {
             BuildError::Cancelled => Err(why),
-            why => instead(ex, &whole, why, opts, cx),
+            why => instead(ex, &whole, why, opts, cx)
+                .and_then(|made| old::numbered(ex, &whole, opts, made, cx)),
         };
         BuiltBodies {
             bodies: vec![(Cow::Owned(whole), made)],
@@ -166,6 +167,14 @@ pub(super) fn split<'a>(
             every.retain(|_| !gone.next().unwrap_or_default());
         }
         Err(why) => return together(why, cx),
+    }
+    // To 0.8.0 the model was one body, and its faces had their numbers in that.
+    let mut built: Vec<&mut Built> = (every.iter_mut())
+        .filter_map(|(_, made)| made.as_mut().ok())
+        .collect();
+    let numbered = old::number(ex, body, opts, &mut built, cx);
+    if let Err(why) = numbered {
+        return together(why, cx);
     }
     // A body stopped above may be refused for another reason, so the stop itself is asked.
     if cx.stop.is_set() {

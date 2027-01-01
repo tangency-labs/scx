@@ -10,10 +10,11 @@
 //! be wider than the face (never narrower).
 
 use scx_brep::Face;
+use scx_num::expansion::{difference3, dot3, vec3};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, round_up};
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::error::{BodyqDefect, BodyqError};
@@ -102,6 +103,22 @@ pub fn box_along(bx: Extent3d, d: Vec3) -> Ivl {
 /// for a part of a turn.
 #[must_use]
 pub fn round_range_along(face: Face<'_>, d: Vec3) -> Option<Ivl> {
+    round_range(face, d, |o| {
+        let part = |a: f64, b: f64| Ivl::from(a) * Ivl::from(b);
+        part(d.x, o.x) + part(d.y, o.y) + part(d.z, o.z)
+    })
+}
+
+/// [`round_range_along`] of `d . (p - from)`, the difference of the axis' own point and `from` taken
+/// before it is multiplied: near `from` it is rounded by the size of the face, not by how far out it lies.
+pub(crate) fn round_range_from(face: Face<'_>, d: Vec3, from: Point3) -> Option<Ivl> {
+    round_range(face, d, |o| {
+        dot3(&difference3(o, from), &vec3(d)).enclosure()
+    })
+}
+
+/// The range of a cylinder's or a cone's face along `d`, `foot` the height of a point of its axis.
+fn round_range(face: Face<'_>, d: Vec3, foot: impl Fn(Point3) -> Ivl) -> Option<Ivl> {
     let (frame, sense, radius, slope) = match face.surface() {
         Surface::Cylinder(c) => (c.frame(), c.sense(), c.radius(), 0.0),
         Surface::Cone(c) => (c.frame(), c.sense(), c.radius(), c.slope()),
@@ -118,7 +135,7 @@ pub fn round_range_along(face: Face<'_>, d: Vec3) -> Option<Ivl> {
     let widest = (Ivl::from(radius.mm()) + Ivl::from(slope) * v).mag();
     let across = dot(frame.x().into()).square() + dot(frame.y().into()).square();
     let about = round_up(widest * across.sqrt().hi);
-    Some(dot(frame.origin().to_vec()) + dot(frame.z().into()) * up + Ivl::new(-about, about))
+    Some(foot(frame.origin()) + dot(frame.z().into()) * up + Ivl::new(-about, about))
 }
 
 #[cfg(test)]

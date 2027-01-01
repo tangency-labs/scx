@@ -170,6 +170,11 @@ impl BodyCells {
             .map(|cell| cell.get_or_init(|| UsesByEdge::of(rec)))
     }
 
+    /// Whether [`uses_of`](Self::uses_of) has been asked.
+    pub(crate) fn has_uses(&self) -> bool {
+        self.uses.get().is_some()
+    }
+
     /// Whether nothing is filled.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {

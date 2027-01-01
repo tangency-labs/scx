@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Method;
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -18,6 +19,7 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Collapse, CollapseCause, Net, NurbsSurface, ParamAxis};
 
 use super::*;
+use crate::approximate::{Bound, CellBound};
 use crate::procedural::{Definition, NetProof, Procedural};
 use crate::{Cylinder, Plane, Sphere, Torus};
 
@@ -892,8 +894,9 @@ fn a_joint_where_the_base_is_once_differentiable_is_a_kink_of_the_net() {
     assert!(least >= 1.0 / 64.0, "a span of {least}");
 }
 
-/// The wall of an ellipse of half axes `a` and `b` as its four rational quarters, 36 high.
-fn elliptic_wall(a: f64, b: f64) -> Surface {
+/// The wall of an ellipse of half axes `a` and `b` as its four rational quarters, 36 high, each
+/// `quarter` long in its parameter.
+fn elliptic_wall(a: f64, b: f64, quarter: f64) -> Surface {
     let h = core::f64::consts::FRAC_1_SQRT_2;
     let section = [
         [a, 0.0, 1.0],
@@ -911,7 +914,8 @@ fn elliptic_wall(a: f64, b: f64) -> Surface {
         .flat_map(|&[x, y, _]| [[x, y, 0.0], [x, y, 36.0]])
         .collect();
     let weights = section.iter().flat_map(|&[_, _, w]| [w, w]).collect();
-    let quarters = vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.5, 1.5, 2.0, 2.0, 2.0];
+    let quarters = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let quarters = quarters.map(|k| k * quarter).to_vec();
     Surface::Nurbs(Arc::new(
         NurbsSurface::new(
             KnotVector::new(2, quarters).unwrap(),
@@ -926,34 +930,42 @@ fn elliptic_wall(a: f64, b: f64) -> Surface {
 /// The arcs of an ellipse meet at its axes with one curvature, their speeds alone turning, so
 /// the wall's offset keeps its first partial there (row PF12341): its net, which takes those knots
 /// three times, turns by rounding across them and across the seam. Fitted alone it turned by 3e-5
-/// rad there, and a ball rolling along it stopped at the ridge.
+/// rad there, and a ball rolling along it stopped at the ridge. The mean of three equal knots may
+/// be a rounding off them: such a knot is one like the others (row PF12559).
 #[test]
 fn the_offset_of_an_ellipse_does_not_turn_at_its_axes() {
-    let base = elliptic_wall(17.0, 14.0);
-    let over = boxed(0.0, 0.0, 2.0, 1.0);
-    let quarters = vec![0.5, 1.0, 1.5];
-    let (joints_u, kinks_u) = joints(&base, ParamAxis::U, over.x_interval()).unwrap();
-    assert_eq!(joints_u, quarters);
-    assert_eq!(kinks_u, quarters);
-    let o = try_offset(&base, -1.5, over, 1e-5).unwrap();
-    assert!(o.proof().is_certified(), "{:?}", o.proof());
-    assert!(o.bound() <= 1e-5);
-    let along = |u: f64, v: f64, side: Approach| {
-        let jet = o.net().jet::<1>([u, v], [side, Approach::Above]).unwrap();
-        let [x, y, z] = jet.get(1, 0).unwrap();
-        Vec3::new(x, y, z).normalized().unwrap()
-    };
-    for v in [0.0, 0.3, 1.0] {
-        let meets = [(0.5, 0.5), (1.0, 1.0), (1.5, 1.5), (2.0, 0.0)];
-        for (below, above) in meets {
-            let (p, q) = (
-                along(below, v, Approach::Below),
-                along(above, v, Approach::Above),
-            );
-            let turn = p.cross(*q).length();
-            assert!(turn <= 1e-12, "{turn:e} at {below}, {v}");
+    let off_its_mean = |k: f64| (k + k + k) / 3.0 != k;
+    let mut seen = 0;
+    for quarter in [0.5, 0.1, 0.7, core::f64::consts::FRAC_PI_2, 24.3] {
+        let base = elliptic_wall(17.0, 14.0, quarter);
+        let turn = 4.0 * quarter;
+        let over = boxed(0.0, 0.0, turn, 1.0);
+        let quarters = vec![quarter, 2.0 * quarter, 3.0 * quarter];
+        seen += quarters.iter().filter(|&&k| off_its_mean(k)).count();
+        let (joints_u, kinks_u) = joints(&base, ParamAxis::U, over.x_interval()).unwrap();
+        assert_eq!(joints_u, quarters);
+        assert_eq!(kinks_u, quarters);
+        let o = try_offset(&base, -1.5, over, 1e-5).unwrap();
+        assert!(o.proof().is_certified(), "{:?}", o.proof());
+        assert!(o.bound() <= 1e-5);
+        let along = |u: f64, v: f64, side: Approach| {
+            let jet = o.net().jet::<1>([u, v], [side, Approach::Above]).unwrap();
+            let [x, y, z] = jet.get(1, 0).unwrap();
+            Vec3::new(x, y, z).normalized().unwrap()
+        };
+        for v in [0.0, 0.3, 1.0] {
+            let meets = quarters.iter().map(|&k| (k, k)).chain([(turn, 0.0)]);
+            for (below, above) in meets {
+                let (p, q) = (
+                    along(below, v, Approach::Below),
+                    along(above, v, Approach::Above),
+                );
+                let turn = p.cross(*q).length();
+                assert!(turn <= 1e-12, "{turn:e} at {below} of {quarter}, {v}");
+            }
         }
     }
+    assert!(seen > 0, "a knot whose mean is off it");
 }
 
 /// [`Offset::creased`] says before the fit where its net takes a knot three times: across a line
@@ -2895,6 +2907,169 @@ fn a_sampled_offset_is_fitted_coarser_past_its_cap_or_on_a_large_wall() {
         assert_eq!(coarse.aim(), fit_floor(aim, -1.2, zone));
         assert!(points(&coarse) < points(&fine));
     }
+}
+
+/// A strip 1 wide and `n / 10` long in `n` spans of degree 4, wavy along it (0.003 high, a wave
+/// each 0.8) and straight across.
+fn wavy_strip(n: u32) -> Surface {
+    let p = 4;
+    let at = |i: u32| 0.1 * f64::from(i);
+    let mut knots = vec![0.0; p + 1];
+    knots.extend((1..n).map(at));
+    knots.extend(vec![at(n); p + 1]);
+    let u = KnotVector::new(p, knots).unwrap();
+    let points: Vec<[f64; 3]> = (0..u.point_count())
+        .map(|i| u.knots()[i + 1..=i + p].iter().sum::<f64>() / 4.0)
+        .flat_map(|x| {
+            let z = 0.003 * scx_num::fmath::cos(core::f64::consts::TAU / 0.8 * x);
+            [[x, 0.0, z], [x, 1.0, z]]
+        })
+        .collect();
+    let net = Net::new(u.point_count(), 2, points).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+}
+
+/// Issue #4013: a base of many spans has more knots to spend than the search's cap holds, so its
+/// fit ends at the cap and is never given up. The strip of 2,100 spans offset by 0.5 within 1e-9
+/// ends so, past the aim but far within the coarser one: that fit is taken, held to the coarser
+/// aim, certified under Prove and within it under Sample. With no coarser aim it stays past its
+/// own, as before.
+#[test]
+fn a_fit_ended_at_its_cap_is_taken_where_it_is_within_the_coarser_aim() {
+    let (d, aim, zone) = (0.5, 1e-9, 1e-5);
+    let over = boxed(0.0, 0.0, 210.0, 1.0);
+    let fit = |coarser: Coarser, proofs: Proofs| {
+        Offset::regular_within(
+            wavy_strip(2_100),
+            Length::from_mm(d),
+            over,
+            (over, &WholeBox),
+            (aim, coarser, proofs),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    let strict = fit(Coarser::none(aim), Proofs::Sample);
+    let OffsetProof::Deferred { ended, .. } = strict.proof() else {
+        panic!("{:?}", strict.proof())
+    };
+    assert_eq!(ended, Ended::Cap);
+    assert!(strict.aim() == aim && strict.bound() > aim);
+    let floor = fit_floor(aim, d, zone);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let taken = fit(Coarser::allowed(aim, d, (211.0, zone)), proofs);
+        assert_eq!(taken.aim(), floor);
+        assert!(
+            taken.bound() > aim && taken.bound() <= floor,
+            "{}",
+            taken.bound()
+        );
+        assert_eq!(taken.proof().is_certified(), !proofs.defers());
+        assert_eq!(taken.proof().is_deferred_within(), proofs.defers());
+        if proofs.defers() {
+            assert_eq!(taken.net(), strict.net());
+        }
+    }
+}
+
+/// The fit taken from the search's cap is paid for once: a grant of what it charged gives it again,
+/// and one unit less, or a stop, ends it as such and never as a fit past its aim. Where the last
+/// fit is past the coarser aim too, the source is fitted a second time on the same grant.
+#[test]
+fn a_fit_ended_at_its_cap_is_paid_for_and_hears_a_stop() {
+    let (d, aim, zone) = (0.5, 1e-9, 1e-5);
+    let over = boxed(0.0, 0.0, 210.0, 1.0);
+    let base = wavy_strip(2_100);
+    let fit = |coarser: Coarser, budget: &mut Budget, stop: &Stop| {
+        Offset::regular_within(
+            base.clone(),
+            Length::from_mm(d),
+            over,
+            (over, &WholeBox),
+            (aim, coarser, Proofs::Sample),
+            budget,
+            stop,
+        )
+    };
+    let work = |coarser: Coarser| {
+        let mut budget = Budget::unlimited();
+        let made = fit(coarser, &mut budget, &Stop::new()).unwrap();
+        (made.bound(), budget.used())
+    };
+    let allowed = Coarser::allowed(aim, d, (211.0, zone));
+    let (bound, once) = work(Coarser::none(aim));
+    let (taken, paid) = work(allowed);
+    assert_eq!(bound, taken);
+    // its cells are read once more, one unit each: fewer than the points it was sampled at
+    assert!(once < paid && paid - once < once / 4, "{once} {paid}");
+    let again = fit(allowed, &mut Budget::new(paid), &Stop::new()).unwrap();
+    assert_eq!(again.bound(), taken);
+    let short = fit(allowed, &mut Budget::new(paid - 1), &Stop::new());
+    assert!(matches!(
+        short,
+        Err(ProceduralError::Fit(ApproximateError::Exhausted(_)))
+    ));
+    let stop = Stop::new();
+    stop.set();
+    let stopped = fit(allowed, &mut Budget::unlimited(), &stop).unwrap_err();
+    assert_eq!(stopped.kind(), ErrorKind::Cancelled);
+    // a coarser aim under the last fit's bound: both fits are made and paid for
+    let tight = Coarser {
+        aim: 0.5 * bound,
+        ..allowed
+    };
+    assert!(tight.aim > aim);
+    let (_, both) = work(tight);
+    assert!(both > paid, "{both} for both, {paid} for the first");
+}
+
+/// Issue #4013: under Prove a fit ended at its cap is taken by proved bounds alone. One cell known
+/// only at its samples, though within the coarser aim, is no proof; under Sample it is enough. A
+/// cell past the aim is never within it.
+#[test]
+fn a_fit_ended_at_its_cap_is_not_taken_by_an_unproven_bound() {
+    let base = wavy_strip(1);
+    let over = boxed(0.0, 0.0, 0.1, 1.0);
+    let bounds = |last: Bound| {
+        let Surface::Nurbs(net) = &base else {
+            panic!("a net base")
+        };
+        let method = Method::Interval;
+        let first = Bound::Certified {
+            bound: 1e-6,
+            method,
+        };
+        Approximation {
+            surface: (**net).clone(),
+            cells: [first, last]
+                .map(|bound| CellBound { uv: over, bound })
+                .to_vec(),
+            bound: last,
+            fits: 1,
+            ended: Ended::Cap,
+        }
+    };
+    let within = |fit: &Approximation<3>, aim: f64, sampled: bool| {
+        had_within(fit, aim, sampled, &mut Budget::new(2), &Stop::new()).unwrap()
+    };
+    let sampled = bounds(Bound::Unproven { sampled: 2e-6 });
+    assert!(!within(&sampled, 1e-5, false));
+    assert!(within(&sampled, 1e-5, true));
+    let proved = bounds(Bound::Certified {
+        bound: 2e-6,
+        method: Method::Interval,
+    });
+    assert!(within(&proved, 1e-5, false));
+    assert!(!within(&proved, 1.5e-6, false) && !within(&proved, 1.5e-6, true));
+    // the two cells are paid for before they are read, and a stop is heard first
+    let short = had_within(&proved, 1e-5, false, &mut Budget::new(1), &Stop::new());
+    assert!(matches!(short, Err(ApproximateError::Exhausted(_))));
+    let stop = Stop::new();
+    stop.set();
+    let stopped = had_within(&proved, 1e-5, false, &mut Budget::new(0), &stop);
+    assert!(matches!(stopped, Err(ApproximateError::Stopped(_))));
 }
 
 /// The pin's `a_base_patch_on_its_sample_grid_is_its_points_one_by_one` (#35100): a net base's

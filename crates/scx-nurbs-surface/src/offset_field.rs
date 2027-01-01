@@ -36,10 +36,12 @@
 //! | `OffsetField { degrees, u_knots, v_knots, vectors }` | [`OffsetField`], its parts checked once ([`OffsetField::new`]) |
 //! | ops `surface_cvs::offset_field` (the field from plain parts) | [`OffsetField::new`] |
 //! | `OffsetField::from_moves`, `is_zero`, `on_net`, `apply` | the same names |
+//! | `OffsetField::plus` | [`OffsetField::plus`], which takes the locks again, and refuses a held point and one named twice |
 //! | `moved_sides(&Surface, &Surface)` | [`moved_sides`] |
 //! | `SolidError::InvalidInput` with a reason string | [`FieldError`], a typed cause each |
 
 use core::fmt;
+use std::collections::BTreeSet;
 
 use scx_num::error::ErrorKind;
 use scx_nurbs::{Approach, KnotVector};
@@ -71,6 +73,13 @@ pub enum FieldError {
     NotFinite,
     /// A moved control point a locked side holds.
     Held {
+        /// Its u index.
+        row: usize,
+        /// Its v index.
+        column: usize,
+    },
+    /// A control point named twice in one weighted move ([`OffsetField::plus`]).
+    Twice {
         /// Its u index.
         row: usize,
         /// Its v index.
@@ -109,6 +118,7 @@ impl FieldError {
             Self::OutsideNet { .. } => "field_outside_net",
             Self::NotFinite => "field_not_finite",
             Self::Held { .. } => "field_held",
+            Self::Twice { .. } => "field_twice",
             Self::Shape => "field_shape",
             Self::OtherNet => "field_other_net",
             Self::Merge => "field_merge",
@@ -130,6 +140,9 @@ impl fmt::Display for FieldError {
                     f,
                     "a moved point ({row}, {column}) is held by a locked side"
                 )
+            }
+            Self::Twice { row, column } => {
+                write!(f, "a moved point ({row}, {column}) is named twice")
             }
             Self::Shape => f.write_str("the field's displacements are not a net on its knots"),
             Self::OtherNet => {
@@ -416,6 +429,57 @@ impl OffsetField {
         let [ku, kv] = knots;
         Ok(Self {
             knots: [ku?, kv?],
+            vectors,
+        })
+    }
+
+    /// The field with the points `weights` names (net index, weight) moved by `by` more, each by
+    /// its weight of it: 1 all the way, 0.5 half of it, below 0 the other way. On the field's own
+    /// net and knots, so an edit made of several such moves is the sum of them, and one of them can
+    /// be made again with another `by`. No points give the field back as it is.
+    ///
+    /// The field does not keep the locks it was made with, so `locks` is given again: a point a
+    /// locked side holds is refused, whatever its weight, as [`Self::from_moves`] refuses it. That
+    /// one adds two moves of one point; here a point is named once, as its weight is its share of
+    /// one move.
+    ///
+    /// # Errors
+    ///
+    /// [`FieldError::NotFinite`] for a weight, a displacement or a sum that is not finite,
+    /// [`FieldError::OutsideNet`] for a point past the net, [`FieldError::Held`] for a point `locks`
+    /// holds, [`FieldError::Twice`] for a point named twice (checked in the order given).
+    pub fn plus(
+        &self,
+        weights: &[(Index, f64)],
+        by: [f64; 3],
+        locks: Locks,
+    ) -> Result<Self, FieldError> {
+        if !by.iter().all(|x| x.is_finite()) {
+            return Err(FieldError::NotFinite);
+        }
+        let mut vectors = self.vectors.clone();
+        let dims = (vectors.nrows(), vectors.ncols());
+        let mut seen = BTreeSet::new();
+        for &((i, j), weight) in weights {
+            let cell = vectors
+                .row_mut(i)
+                .and_then(|row| row.get_mut(j))
+                .ok_or(FieldError::OutsideNet { row: i, column: j })?;
+            if locks.holds((i, j), dims) {
+                return Err(FieldError::Held { row: i, column: j });
+            }
+            if !seen.insert((i, j)) {
+                return Err(FieldError::Twice { row: i, column: j });
+            }
+            for (c, d) in cell.iter_mut().zip(by) {
+                *c += weight * d;
+            }
+            if !(weight.is_finite() && cell.iter().all(|x| x.is_finite())) {
+                return Err(FieldError::NotFinite);
+            }
+        }
+        Ok(Self {
+            knots: self.knots.clone(),
             vectors,
         })
     }

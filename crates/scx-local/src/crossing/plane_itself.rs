@@ -48,7 +48,7 @@ use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin, VertexId};
+use scx_brep::{Brep, EdgeShape, FaceId, LoopRecord, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
@@ -57,8 +57,8 @@ use scx_planar::{PlanarError, Region, Segment};
 use scx_surface::{Plane, Surface};
 
 use super::{
-    Crossing, On, Resolved, Stretch, absent, carrier_meets, curve_crossings, cut_at, is_carrier,
-    on_edge, segments, unwritten,
+    Crossing, On, Resolved, Stretch, absent, add_derived_face, carrier_meets, combine_done,
+    curve_crossings, cut_at, is_carrier, on_edge, segments, stretch_use,
 };
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
@@ -139,14 +139,7 @@ pub fn resolve_plane_loops_crossing_themselves(
         let Some(next) = resolve_face(now, f, cavity, cx)? else {
             continue;
         };
-        made = Some(match made {
-            None => next,
-            Some(was) => {
-                let changes = was.changes.then(next.changes, &next.body, |o| o);
-                let work = was.report.work.saturating_add(next.report.work);
-                Done::new(next.body, changes, Report::empty(work))
-            }
-        });
+        made = Some(combine_done(made, next));
     }
     Ok(made)
 }
@@ -331,20 +324,19 @@ fn resolve_face(
             return Ok(None);
         }
     }
-    let to_use = |s: &Stretch| EdgeUse::new(s.edge, s.sense, unwritten());
     let mut written: Vec<FaceId> = vec![f];
     for (k, lp) in kept.iter().enumerate() {
-        let loops = vec![LoopRecord::new(lp.iter().map(to_use).collect())];
+        let loops = vec![LoopRecord::new(lp.iter().map(stretch_use).collect())];
         if k == 0 {
             draft
                 .edit_face(f, |rec| rec.loops = loops)
                 .ok_or_else(|| absent(f.into()))?;
         } else {
-            let rec = FaceRecord::new(record.surface.clone(), record.sides, loops);
-            let new = draft.add_face(rec)?;
-            if draft.derive(new, Origin::Face(f)).is_err() {
+            let Some(new) =
+                add_derived_face(&mut draft, record.surface.clone(), record.sides, loops, f)?
+            else {
                 return Ok(None);
-            }
+            };
             written.push(new);
         }
     }
@@ -352,7 +344,7 @@ fn resolve_face(
         let Some(turned) = Frame::new(fr.origin(), -fr.z().as_vec(), fr.x().as_vec()) else {
             return Ok(None);
         };
-        let loops = vec![LoopRecord::new(lp.iter().map(to_use).collect())];
+        let loops = vec![LoopRecord::new(lp.iter().map(stretch_use).collect())];
         // The face turned over whole: the floor stays on it.
         if kept.is_empty() {
             draft
@@ -363,11 +355,16 @@ fn resolve_face(
                 .ok_or_else(|| absent(f.into()))?;
             continue;
         }
-        let rec = FaceRecord::new(Surface::Plane(Plane::new(turned)), record.sides, loops);
-        let new = draft.add_face(rec)?;
-        if draft.derive(new, Origin::Face(f)).is_err() {
+        let Some(new) = add_derived_face(
+            &mut draft,
+            Surface::Plane(Plane::new(turned)),
+            record.sides,
+            loops,
+            f,
+        )?
+        else {
             return Ok(None);
-        }
+        };
         written.push(new);
     }
     for g in &written {

@@ -199,6 +199,13 @@ pub(crate) fn offset_unsaid(
     }
     let mark = cx.scratch.owed_mark();
     cx.rest_on_poles(body);
+    if join == Join::Extend
+        && let &[(face, distance)] = asks
+        && let Some(mut done) = crate::ring_step::one(body, face, distance, cx)?
+    {
+        done.settle(cx.scratch, mark);
+        return Ok(done);
+    }
     // A whole torus (one face) moved out past its hole is the solid's offset, its section
     // outside the axis turned, chosen by geometry before anything is built (the pin's
     // `offset_faces_with` -> `torus_grown_past_its_hole`, #34708). A body with no edges has no

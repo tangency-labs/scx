@@ -729,23 +729,14 @@ mod tests {
     use scx_testkit::bodies::made;
 
     use super::*;
+    use crate::past_opening::tests::{fail_after, fails_here};
 
-    /// The stop (by address) set at a payment here, and how many payments go first.
-    static LATE: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
-
-    fn key(stop: &Stop) -> usize {
-        core::ptr::from_ref(stop).addr()
-    }
+    /// The kind of step at which a test sets a call's stop: a payment here.
+    const STOP: &str = "stop at a ceiling";
 
     pub(super) fn sets_the_stop(stop: &Stop) {
-        let mut at = LATE.lock().unwrap();
-        match &mut *at {
-            Some((k, 0)) if *k == key(stop) => {
-                stop.set();
-                *at = None;
-            }
-            Some((k, left)) if *k == key(stop) => *left -= 1,
-            _ => {}
+        if fails_here(stop, STOP) {
+            stop.set();
         }
     }
 
@@ -1164,9 +1155,7 @@ mod tests {
         const MANY: u32 = 10_000;
         let read = |body: &Brep, limit: u64, late: Option<usize>| {
             let (mut budget, stop) = (Budget::new(limit), Stop::new());
-            if let Some(k) = late {
-                *LATE.lock().unwrap() = Some((key(&stop), k));
-            }
+            let _stops = late.map(|k| fail_after(&stop, (STOP, k)));
             let got = pay_box(body, &mut budget, &stop);
             (got, budget.used())
         };
@@ -1367,9 +1356,7 @@ mod tests {
                 let (mut scratch, stop) = (Scratch::new(), Stop::new());
                 let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
                 let mut budget = Budget::new(limit);
-                if let Some(k) = late {
-                    *LATE.lock().unwrap() = Some((key(&stop), k));
-                }
+                let _stops = late.map(|k| fail_after(&stop, (STOP, k)));
                 let got = ask(&mut budget, &cx);
                 (got, budget.used())
             };

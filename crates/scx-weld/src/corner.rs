@@ -305,6 +305,42 @@ pub enum OutsideCorner {
     Mitre,
 }
 
+/// How each outside corner of a weld is met: as `at` says for it, else as `all` says
+/// ([`crate::beads_at`]; the pin's `OutsideCorners`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OutsideCorners {
+    /// The corners not in `at`.
+    pub all: OutsideCorner,
+    /// Single corners: a place within the weld's fit (0.01 mm) of the corner's point, and how
+    /// that corner is met.
+    pub at: Vec<(Point3, OutsideCorner)>,
+}
+
+impl From<OutsideCorner> for OutsideCorners {
+    fn from(all: OutsideCorner) -> Self {
+        Self {
+            all,
+            at: Vec::new(),
+        }
+    }
+}
+
+/// An outside corner of a weld as it was built ([`crate::beads_at`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CornerRead {
+    /// The corner's point.
+    pub at: Point3,
+    /// How it was met. Three or more beads are mitred whichever is asked for all corners.
+    pub how: OutsideCorner,
+    /// Whether the checks before a mitre pass there: its two beads have the same legs, their
+    /// walls are square to the floor, their ends turn into each other and their joints are
+    /// straight between planes. Read from the beads' ends; no mitre is built to find out.
+    ///
+    /// One case is missed: a leg past its flat face runs on over a round only on a bead with no
+    /// mitre. This is `true` there, and a mitre asked for is refused with the bead's own error.
+    pub mitre_builds: bool,
+}
+
 /// Why beads meeting at a corner are not built (the pin refuses each as
 /// `BeadsMeetAtVertex`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,6 +389,9 @@ pub enum CornerWhy {
     /// Wrapped outside, a wall leans back from its bead past the weld's fit: the wrap's
     /// section would reach behind its turning axis (the pin refuses the corner too).
     LeansAway,
+    /// A wrap is asked for this one corner ([`OutsideCorners::at`]) where three or more beads
+    /// meet: their outside pair is always mitred.
+    WrapOfMany,
 }
 
 impl CornerWhy {
@@ -375,6 +414,7 @@ impl CornerWhy {
             Self::LegsDiffer => "legs_differ",
             Self::TurnedGap => "turned_gap",
             Self::LeansAway => "leans_away",
+            Self::WrapOfMany => "wrap_of_many",
         }
     }
 }
@@ -490,47 +530,54 @@ pub(crate) struct Wrap {
 /// What a corner adds: the cuts on each end's bead (by end index) with the bound on the
 /// bead's part behind the wall (`lead / sine`; none for a mitre's cut), the wraps, how far
 /// each mitred end's bead is carried past the vertex (by end index), and the pairs of ends
-/// that run on smoothly into each other (by end index). A bead no longer than its part
-/// behind a wall has the cut placed on the beads it runs on into as well (the pin's T29: a
-/// tube's foot split by its seam near the corner), across corners
-/// ([`crate::beads`]).
+/// that run on smoothly into each other (by end index); `outside` how its outside pair is
+/// met, none where it has none. A bead no longer than its part behind a wall has the cut
+/// placed on the beads it runs on into as well (the pin's T29: a tube's foot split by its
+/// seam near the corner), across corners ([`crate::beads`]).
 pub(crate) struct CornerPlan {
     pub cuts: Vec<(usize, WallCut, Option<f64>)>,
     pub wraps: Vec<Wrap>,
     pub carry: Vec<(usize, f64)>,
     pub smooth: Vec<[usize; 2]>,
+    pub outside: Option<OutsideRead>,
+}
+
+/// How a corner's outside pair of beads is met, and whether a mitre builds there
+/// ([`mitre_holds`]).
+#[derive(Clone, Copy)]
+pub(crate) struct OutsideRead {
+    pub how: OutsideCorner,
+    pub mitre_builds: bool,
 }
 
 /// The corner at `at` of `ends` with the signed sagitta `sagitta`, an outside pair met as
-/// `outside` asks, read pair by pair (the module docs; the pin's `corner_beads`).
+/// `outside` asks, read pair by pair (the module docs; the pin's `corner_beads`); and how its
+/// outside pair is met, known also where the corner is then refused.
 pub(crate) fn plan(
     at: Point3,
     ends: &[CornerEnd],
     sagitta: f64,
     outside: OutsideCorner,
-) -> Result<CornerPlan, CornerWhy> {
+) -> (Option<OutsideRead>, Result<CornerPlan, CornerWhy>) {
     let mut out = CornerPlan {
         cuts: Vec::new(),
         wraps: Vec::new(),
         carry: Vec::new(),
         smooth: Vec::new(),
+        outside: None,
     };
     for a in 0..ends.len() {
         for b in (a + 1)..ends.len() {
             let (Some(ea), Some(eb)) = (ends.get(a), ends.get(b)) else {
                 continue;
             };
-            pair(
-                at,
-                ends.len(),
-                [(a, ea), (b, eb)],
-                sagitta,
-                outside,
-                &mut out,
-            )?;
+            let two = [(a, ea), (b, eb)];
+            if let Err(why) = pair(at, ends.len(), two, sagitta, outside, &mut out) {
+                return (out.outside, Err(why));
+            }
         }
     }
-    Ok(out)
+    (out.outside, Ok(out))
 }
 
 /// Whether bead `b` at a corner lies against the back of bead `a`'s wall (support `wa`, a
@@ -701,10 +748,20 @@ fn pair(
         -normal
     };
     let angle = fmath::acos(ua.dot(ub).clamp(-1.0, 1.0));
+    let mitre = mitre_holds([(ea, ja), (eb, jb)], axis, angle);
+    let wrapped = count == 2 && outside == OutsideCorner::Wrap;
+    out.outside = Some(OutsideRead {
+        how: if wrapped {
+            OutsideCorner::Wrap
+        } else {
+            OutsideCorner::Mitre
+        },
+        mitre_builds: mitre.is_ok(),
+    });
     // two beads: wrapped round, the section blending from the first's to the second's,
     // whatever their legs and faces and however the walls lean (the pin's Q06), unless a
     // mitre is asked (Q03)
-    if count == 2 && outside == OutsideCorner::Wrap {
+    if wrapped {
         let (Some(sa), Some(sb)) = (ea.stand(ja, wa), eb.stand(jb, wb)) else {
             return Err(CornerWhy::NoFloor);
         };
@@ -740,28 +797,13 @@ fn pair(
         return Ok(());
     }
     // mitred on request, or more beads (an L of sheets welded on both sides): the outside
-    // pair is mitred, two beads of the same legs
-    if ea.leg(ja) != eb.leg(jb) || ea.leg(wa) != eb.leg(wb) {
-        return Err(CornerWhy::LegsDiffer);
-    }
-    if off(ea, ja, wa) + off(eb, jb, wb) > FIT {
-        return Err(CornerWhy::WallNotSquare);
-    }
-    // the first end's profile turned to the second's meets it within the weld's fit, the
-    // gap bounded over the whole profile
-    let turned = ea.profile(ja).turned(ea.end.root, axis, angle);
-    let receiving = eb.profile(jb);
-    if !turned_gap(&turned, &receiving).is_some_and(|g| g <= FIT) {
-        return Err(CornerWhy::TurnedGap);
-    }
+    // pair is mitred
+    mitre?;
     {
         // each bead carried past the vertex along its own line and kept to its cell,
         // `(p - v)·a_i >= (p - v)·a_j` (`a` the beads' directions away from the vertex): a
         // block behind the plane between the two cells is cut from each. Straight joints
         // between planes only
-        if !(ea.straight && eb.straight) {
-            return Err(CornerWhy::NotStraight);
-        }
         let cos = away_a.dot(away_b);
         for (me, mine, other) in [(a, ea, eb), (b, eb, ea)] {
             // a point of the section `lead` at most from the root, carried `s` past the
@@ -778,6 +820,33 @@ fn pair(
             out.cuts.push((me, cut, None));
             out.carry.push((me, carry));
         }
+    }
+    Ok(())
+}
+
+/// Whether a mitre builds between two beads' ends (each with its floor support) that turn into
+/// each other by `angle` about `axis`: two beads of the same legs, their walls square to the
+/// floor, the first end's profile turned to the second's meeting it within the weld's fit (the
+/// gap bounded over the whole profile), and straight joints between planes.
+fn mitre_holds(
+    [(ea, ja), (eb, jb)]: [(&CornerEnd, usize); 2],
+    axis: Vec3,
+    angle: f64,
+) -> Result<(), CornerWhy> {
+    let (wa, wb) = (1 - ja, 1 - jb);
+    if ea.leg(ja) != eb.leg(jb) || ea.leg(wa) != eb.leg(wb) {
+        return Err(CornerWhy::LegsDiffer);
+    }
+    let off = |e: &CornerEnd, j: usize, w: usize| e.off_square(j, w).unwrap_or(f64::INFINITY);
+    if off(ea, ja, wa) + off(eb, jb, wb) > FIT {
+        return Err(CornerWhy::WallNotSquare);
+    }
+    let turned = ea.profile(ja).turned(ea.end.root, axis, angle);
+    if !turned_gap(&turned, &eb.profile(jb)).is_some_and(|g| g <= FIT) {
+        return Err(CornerWhy::TurnedGap);
+    }
+    if !(ea.straight && eb.straight) {
+        return Err(CornerWhy::NotStraight);
     }
     Ok(())
 }
@@ -1180,7 +1249,7 @@ mod tests {
                 end(x, -y, 1, lean, plane, flat),
                 end(y, -x, 2, 0.0, true, true),
             ];
-            plan(Point3::new(0.0, 0.0, 0.0), &ends, 0.0, OutsideCorner::Wrap)
+            plan(Point3::new(0.0, 0.0, 0.0), &ends, 0.0, OutsideCorner::Wrap).1
         };
         let lean = 4.0 * FIT;
         for (plane, flat) in [(true, true), (false, true)] {
@@ -1217,7 +1286,7 @@ mod tests {
         };
         let mitred = |ends: &[CornerEnd; 2]| {
             let made = plan(Point3::new(0.0, 0.0, 0.0), ends, 0.0, OutsideCorner::Mitre);
-            made.map(|p| {
+            made.1.map(|p| {
                 assert!(p.wraps.is_empty() && p.smooth.is_empty());
                 p.cuts.len()
             })
