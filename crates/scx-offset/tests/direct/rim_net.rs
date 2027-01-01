@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A wall moved a little along its own axis off the round about its mouth, all but the planes held as
-//! nets and geometry promotion disabled (row `PF9882`): the round stands as the plain face it is, and the
-//! wall meets it on the round's own side of the old rim, or the move is refused. The body is the solid of revolution of the
-//! moved wall and the standing round, whose volume is known in closed form.
+//! nets and geometry promotion disabled. A round is told by its shape (row `PF13676`, D214), so it goes
+//! along with the wall at its radius, or the move is refused: never the wall cut by a round that stayed
+//! (before, row `PF9882`). The volume of the body, a solid of revolution, is known in closed form.
 use scx_num::{fmath::asin, vector3d::sqrt};
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -42,41 +42,23 @@ fn tool(wall: Wall, axis: Vec3, cx: &mut Cx<'_>) -> Brep {
     }
 }
 
-/// The volume of the block with the wall moved by `d` along y while the round stands: `boss` stands on
-/// the block's top, else the wall is a pocket's.
-fn standing(wall: Wall, boss: bool, d: f64) -> f64 {
+/// The volume of the block with the wall and its round moved by `d` along y: `boss` stands on the
+/// block's top, else the wall is a pocket's.
+fn rolled(wall: Wall, boss: bool, d: f64) -> f64 {
     let out = if boss { 1. } else { -1. };
     let mid = 10. + out * ROUND;
-    // The round's middle line, and the way from the wall square to it, `(radius, y)`.
-    let (ring, [nr, ny]) = match wall {
+    // The round's middle line, and the height of the way from the wall square to it.
+    let (ring, ny) = match wall {
         Wall::Ball => {
-            let (reach, up) = (5. + ROUND, mid - 8.);
-            let ring = sqrt(reach * reach - up * up);
-            (ring, [ring / reach, up / reach])
+            let (reach, up) = (5. + ROUND, mid - 8. - d);
+            (sqrt(reach * reach - up * up), up / reach)
         }
         Wall::Cone { foot, slope } => {
             let long = sqrt(1. + slope * slope);
-            (
-                foot + slope * (mid - 3.) + ROUND * long,
-                [1. / long, -slope / long],
-            )
+            (foot + slope * (mid - d - 3.) + ROUND * long, -slope / long)
         }
     };
-    // How far the moved wall stands past the round, square to the two, and their meeting on the
-    // side of the block's top: off the foot of the round's middle on the wall, along the wall.
-    let (gap, [er, ey]) = match wall {
-        Wall::Ball => {
-            let up = mid - 8. - d;
-            let apart = sqrt(ring * ring + up * up);
-            // from the round's middle to the chord the two circles share
-            let to = (apart * apart + ROUND * ROUND - 25.) / (2. * apart);
-            (to, [ring / apart, up / apart])
-        }
-        Wall::Cone { .. } => (ROUND + d * ny, [nr, ny]),
-    };
-    let half = sqrt(ROUND * ROUND - gap * gap);
-    // Along the wall toward the block's top: down for a boss, up for a pocket.
-    let meet = mid - gap * ey - out * half * er;
+    let meet = mid - ROUND * ny;
     let arc = |z: f64| {
         let high = sqrt((ROUND * ROUND - z * z).max(0.));
         let turn = z * high + ROUND * ROUND * asin((z / ROUND).clamp(-1., 1.));
@@ -127,7 +109,8 @@ fn on_nets(body: &Brep, doc: Document) -> Brep {
     draft.finish(&doc).unwrap().0
 }
 
-/// The volume built, its check clean, less that of the body whose round stands; or the refusal.
+/// The volume built, its check clean, less that of the body whose round follows; or the
+/// refusal.
 /// `far` turns the part and puts it 9 m off first; `whole` takes each surface's whole net, not that of
 /// the face's own part.
 fn moved(
@@ -184,26 +167,17 @@ fn moved(
     } else {
         on_nets(&part, doc)
     };
-    assert!((volume(&nets) - standing(wall, boss, 0.)).abs() < 2e-5);
+    assert!((volume(&nets) - rolled(wall, boss, 0.)).abs() < 2e-5);
     let up = Vec3::new(0., d, 0.);
     let by = Motion::Translate(if far { turn.apply_vec(up) } else { up });
     let done = direct::move_faces(&nets, &[side], by, cx).map_err(|e| format!("{e:?}"))?;
     let check = scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap();
     assert!(check.is_clean(), "{:?} {:?}", check.list, check.undecided);
-    Ok(volume(&done.body) - standing(wall, boss, d))
-}
-
-/// The standing body to its volume, or a refusal by name: never the body with the wall's other
-/// meeting with the round, past the old rim.
-fn stands_or_refused(what: &str, got: Result<f64, String>) {
-    match got {
-        Ok(off) => assert!(off.abs() < 2e-5, "{what}: off by {off:e}"),
-        Err(e) => assert!(e.contains("Refused(Replace(GapDoesNotClose"), "{what}: {e}"),
-    }
+    Ok(volume(&done.body) - rolled(wall, boss, d))
 }
 
 #[test]
-fn a_cone_moved_off_a_standing_round_never_meets_it_past_the_rim() {
+fn a_cone_moved_takes_the_round_about_its_mouth_along() {
     for (far, boss, d) in [
         (false, false, 0.002),
         (false, false, 0.05),
@@ -213,23 +187,27 @@ fn a_cone_moved_off_a_standing_round_never_meets_it_past_the_rim() {
     ] {
         let (foot, slope, d) = if boss { (5., -0.2, d) } else { (3., 0.2, -d) };
         let got = moved(Wall::Cone { foot, slope }, Vec3::Y, (boss, far, false), d);
-        stands_or_refused(&format!("boss {boss} far {far} {d}"), got);
+        let off = got.unwrap_or_else(|e| panic!("boss {boss} far {far} {d}: {e}"));
+        assert!(
+            off.abs() < 2e-5,
+            "boss {boss} far {far} {d}: off by {off:e}"
+        );
     }
 }
 
+/// A ball's net ends at its old mouth, and the round doesn't come off it yet.
 #[test]
-fn a_ball_moved_off_a_standing_round_never_meets_it_past_the_rim() {
-    for d in [0.01, 0.09] {
-        let got = moved(Wall::Ball, Vec3::Z, (true, true, false), d);
-        stands_or_refused(&format!("{d}"), got);
-    }
-}
-
-#[test]
-fn a_leaning_balls_whole_net_meets_the_standing_round_on_the_rounds_side() {
+fn a_ball_moved_takes_the_round_about_its_mouth_along_or_is_refused() {
     let lean = Vec3::new(1., 2., 3.);
-    for (boss, d) in [(false, 0.01), (true, 0.05)] {
-        let off = moved(Wall::Ball, lean, (boss, false, true), d).unwrap();
-        assert!(off.abs() < 1e-9, "boss {boss} {d}: off by {off:e}");
+    for (axis, how, d) in [
+        (Vec3::Z, (true, true, false), 0.01),
+        (Vec3::Z, (true, true, false), 0.09),
+        (lean, (false, false, true), 0.01),
+        (lean, (true, false, true), 0.05),
+    ] {
+        match moved(Wall::Ball, axis, how, d) {
+            Ok(off) => assert!(off.abs() < 2e-5, "{how:?} {d}: off by {off:e}"),
+            Err(e) => assert!(e.contains("GapDoesNotClose"), "{how:?} {d}: {e}"),
+        }
     }
 }

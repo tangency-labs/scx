@@ -281,11 +281,11 @@ fn a_ball_moved_past_its_net_has_a_volume_at_every_accuracy() {
     }
 }
 
-/// Lifted off the fill it ran into smoothly, which no net says is a fill, the ball would meet the
-/// fill's continuation somewhere up its side and lose its top there (2 to 5 mm3 of it): refused.
+/// Lifted off the fill it ran into smoothly, the ball would meet the fill's continuation somewhere up
+/// its side and lose its top there (2 to 5 mm3 of it). The fill is told by its shape and has to go
+/// along (row `PF13676`), which isn't built yet for a ball on its net: no body.
 #[test]
 fn a_ball_that_leaves_its_fill_is_not_cut_by_the_fill_gone_on() {
-    use scx_local::{LocalError, LocalRefusal, ReplaceRefusal};
     unread(|cx| {
         let (body, wall) = part(true, cx);
         for far in [Vec3::ZERO, Vec3::new(5000., -3000., 7000.)] {
@@ -296,15 +296,7 @@ fn a_ball_that_leaves_its_fill_is_not_cut_by_the_fill_gone_on() {
                 let by = Motion::Translate(Vec3::Y * up);
                 let made = direct::move_faces(&body, &[wall], by, cx);
                 let made = made.map(|d| d.body.faces().len());
-                assert!(
-                    matches!(
-                        made,
-                        Err(scx_offset::OffsetError::Local(LocalError::Refused(
-                            LocalRefusal::Replace(ReplaceRefusal::GapDoesNotClose { .. })
-                        )))
-                    ),
-                    "{far:?} {up}: {made:?}"
-                );
+                assert!(made.is_err(), "{far:?} {up}: {made:?}");
             }
         }
     });
