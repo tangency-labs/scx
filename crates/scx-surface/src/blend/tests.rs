@@ -1647,3 +1647,70 @@ fn radius_band_follows_a_ball_round_a_post() {
         }
     }
 }
+
+#[test]
+fn hold_line_station_and_net_from_hold_line() {
+    let kept_plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let cliff_frame = Frame::from_axes(Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let cliff_plane = Surface::Plane(Plane::new(cliff_frame));
+
+    // Cliff rim along y = 0, z = 2; kept rail along y = 2, z = 0 => circle of radius 2 centered at (t, 2, 2).
+    let cliff_curve = Curve::Line(Line::new(Point3::new(0.0, 0.0, 2.0), Vec3::X).unwrap());
+    let kept_rail = Curve2::Line(Line2::new(Point2::new(0.0, 2.0), Vec2::new(1.0, 0.0)).unwrap());
+    let cliff_rail = Curve2::Line(Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap());
+
+    let kept_sup = Support::new(Arc::new(kept_plane), Side::Front, kept_rail);
+    let cliff_sup = Support::new(Arc::new(cliff_plane), Side::Front, cliff_rail);
+    let base = Blend::new(
+        [kept_sup, cliff_sup],
+        cliff_curve.clone(),
+        Size::Constant(mm(3.0)),
+        Section::Circle,
+    )
+    .unwrap();
+    let hl = HoldLine {
+        kept_support: 0,
+        cliff_curve,
+        cliff_span: [0.0, 10.0],
+        min_effective_r: mm(2.0),
+    };
+    let blend = base.clone().with_hold_line(hl.clone());
+    assert_eq!(blend.hold_line(), Some(&hl));
+
+    for t in [0.0, 3.5, 10.0] {
+        let ev = blend.hold_line_station(t).unwrap();
+        assert!((ev.effective_r - 2.0).abs() < 1.0e-12);
+        assert!(ev.center.distance(Point3::new(t, 2.0, 2.0)) < 1.0e-12);
+        assert!(ev.kept_point.distance(Point3::new(t, 2.0, 0.0)) < 1.0e-12);
+        assert!(ev.cliff_point.distance(Point3::new(t, 0.0, 2.0)) < 1.0e-12);
+    }
+
+    // Swapping support order via `other_way()` flips `kept_support` (0 -> 1) and preserves station evaluation.
+    let flipped = blend.other_way();
+    assert_eq!(flipped.hold_line().map(|h| h.kept_support), Some(1));
+    let ev_f = flipped.hold_line_station(3.5).unwrap();
+    assert!((ev_f.effective_r - 2.0).abs() < 1.0e-12);
+    assert!(ev_f.center.distance(Point3::new(3.5, 2.0, 2.0)) < 1.0e-12);
+
+    // BlendNet::from_hold_line accepts hold-line Blend and rejects non-hold-line Blend.
+    let nurbs = {
+        let u_knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap();
+        let v_knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let ctrl = scx_nurbs_surface::Net::new(
+            2,
+            2,
+            vec![
+                [0.0, 2.0, 0.0],
+                [0.0, 0.0, 2.0],
+                [10.0, 2.0, 0.0],
+                [10.0, 0.0, 2.0],
+            ],
+        )
+        .unwrap();
+        scx_nurbs_surface::NurbsSurface::new(u_knots, v_knots, ctrl, None).unwrap()
+    };
+    let along = scx_num::extent1d::Extent1d::new(0.0, 10.0).unwrap();
+    assert!(BlendNet::from_hold_line(base, along, 1.0e-4, nurbs.clone()).is_err());
+    let built = BlendNet::from_hold_line(blend, along, 1.0e-4, nurbs).unwrap();
+    assert!(built.blend().hold_line().is_some());
+}

@@ -3759,3 +3759,86 @@ fn smooth_rounds_written_before_the_lead_in_read_back_the_same() {
     same_body(include_str!("data/body_v37_smooth_unimodal.txt"));
     same_body(include_str!("data/body_v38_smooth_equal_area.txt"));
 }
+
+/// Format version 41 introduces `SurfaceKind::BlendHoldLine` (tag 17): it round-trips through
+/// both binary and text records at version 41 and is rejected as `BadTag` under version 40.
+#[test]
+fn blend_hold_line_roundtrips_at_v41_and_rejects_v40() {
+    let base_blend = square(Size::Constant(mm(3.0)), Section::Circle);
+    let hl_curve = x_line(Point3::new(0.0, 0.0, -1.5));
+    let hold_line = scx_surface::blend::HoldLine {
+        kept_support: 0,
+        cliff_curve: hl_curve,
+        cliff_span: [0.0, 20.0],
+        min_effective_r: mm(2.5),
+    };
+    let hl_blend = base_blend.with_hold_line(hold_line.clone());
+
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [0.0, 3.0, 0.0],
+        [0.0, 0.0, -1.5],
+        [20.0, 3.0, 0.0],
+        [20.0, 0.0, -1.5],
+    ];
+    let nurbs = NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap();
+    let net = BlendNet::from_hold_line(hl_blend, Extent1d::new(0.0, 20.0).unwrap(), 1.0e-4, nurbs)
+        .unwrap();
+    let face = BlendSurface::placed(net, &Affine::IDENTITY, [false, false]).unwrap();
+    let surf = Surface::Procedural(Arc::new(Procedural::new(Definition::Blend(face)).unwrap()));
+
+    let magic = scx_record::Magic::new(*b"TEST").unwrap();
+
+    // Binary round-trip at FORMAT_VERSION (41).
+    let mut bw = Writer::new();
+    bw.header(magic);
+    surf.put(&mut bw).unwrap();
+    let bytes = bw.finish();
+    assert_eq!(
+        &bytes[4..6],
+        &scx_record::FORMAT_VERSION.to_le_bytes(),
+        "expected FORMAT_VERSION 41 header"
+    );
+    let mut br = Reader::new(&bytes);
+    assert_eq!(br.header(magic).unwrap(), scx_record::FORMAT_VERSION);
+    let decoded_bin = Surface::take(&mut br).unwrap();
+    br.finish().unwrap();
+    let Surface::Procedural(p_bin) = &decoded_bin else {
+        panic!("expected Procedural blend surface, got {decoded_bin:?}");
+    };
+    let Definition::Blend(b_bin) = p_bin.definition() else {
+        panic!("expected Definition::Blend");
+    };
+    assert_eq!(b_bin.base().blend().hold_line(), Some(&hold_line));
+
+    // Text round-trip at FORMAT_VERSION (41).
+    let mut tw = TextWriter::new();
+    tw.header(magic);
+    surf.put(&mut tw).unwrap();
+    let text = tw.finish();
+    let mut tr = TextReader::new(&text);
+    assert_eq!(tr.header(magic).unwrap(), scx_record::FORMAT_VERSION);
+    let decoded_txt = Surface::take(&mut tr).unwrap();
+    tr.finish().unwrap();
+    let Surface::Procedural(p_txt) = &decoded_txt else {
+        panic!("expected Procedural blend surface from text, got {decoded_txt:?}");
+    };
+    let Definition::Blend(b_txt) = p_txt.definition() else {
+        panic!("expected Definition::Blend from text");
+    };
+    assert_eq!(b_txt.base().blend().hold_line(), Some(&hold_line));
+
+    // Version 40 header must reject tag 17 (`blend_hold_line`) as `ReadCause::BadTag`.
+    let mut old_bytes = bytes;
+    old_bytes[4..6].copy_from_slice(&40_u16.to_le_bytes());
+    let mut old_r = Reader::new(&old_bytes);
+    assert_eq!(old_r.header(magic).unwrap(), 40);
+    let err = Surface::take(&mut old_r).unwrap_err();
+    assert_eq!(
+        err.cause,
+        ReadCause::BadTag {
+            record: "surface",
+            found: 17,
+        }
+    );
+}
