@@ -435,6 +435,35 @@ pub fn surface_turns_back(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[f64; 2]>, PatchError> {
+    opposed(s, Tight::Bend, budget, stop)
+}
+
+/// [`surface_turns_back`], a smooth bend too: two normals more than a right angle apart about a cell
+/// 1/64 of a patch each way are enough, whether or not the surface is seen to bend between them.
+pub(super) fn surface_turns_or_bends(
+    s: &NurbsSurface<3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, PatchError> {
+    opposed(s, Tight::Turn, budget, stop)
+}
+
+/// What a last cell whose normals oppose counts as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tight {
+    /// A bend where it is shown to be one ([`turn_in`]), a turn otherwise.
+    Bend,
+    /// A turn.
+    Turn,
+}
+
+/// The place of [`surface_turns_back`], a last cell whose normals oppose read as `tight` says.
+fn opposed(
+    s: &NurbsSurface<3>,
+    tight: Tight,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 2]>, PatchError> {
     let net = s.points().points();
     let knots = s.knots(ParamAxis::U).len() + s.knots(ParamAxis::V).len();
     // the net twice, its weights with it, and the knots
@@ -478,11 +507,25 @@ pub fn surface_turns_back(
             cells.extend(cell.quarters());
             continue;
         }
-        if let Some(uv) = turn_in(s, cell, size, budget, stop)? {
-            return Ok(Some(uv));
+        let found = match tight {
+            Tight::Bend => turn_in(s, cell, size, budget, stop)?,
+            Tight::Turn => {
+                // each knot is read up to five times
+                pay(budget, stop, 5 * knots)?;
+                normals_oppose(s, &cell, size)?.then(|| middle(&cell))
+            }
+        };
+        if found.is_some() {
+            return Ok(found);
         }
     }
     Ok(None)
+}
+
+/// The middle of a cell.
+const fn middle(c: &Cell) -> [f64; 2] {
+    let [u0, u1, v0, v1] = c.rect;
+    [f64::midpoint(u0, u1), f64::midpoint(v0, v1)]
 }
 
 /// Where in the last cell `cell` the surface turns. Its normals oppose, no direction has all of them
@@ -496,10 +539,6 @@ fn turn_in(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[f64; 2]>, PatchError> {
-    let middle = |c: &Cell| {
-        let [u0, u1, v0, v1] = c.rect;
-        [f64::midpoint(u0, u1), f64::midpoint(v0, v1)]
-    };
     let knots = s.knots(ParamAxis::U).len() + s.knots(ParamAxis::V).len();
     let whole = middle(&cell);
     let mut cells = vec![cell];
