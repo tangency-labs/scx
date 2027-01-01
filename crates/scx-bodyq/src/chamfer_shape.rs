@@ -1281,7 +1281,7 @@ impl<'a> Work<'a, '_> {
             return Ok(Cut::NONE);
         };
         let mut found: Option<f64> = None;
-        let (mut whole, mut sure, mut two) = (true, true, false);
+        let (mut whole, mut sure, mut most) = (true, true, 0.0_f64);
         for (i, beyond) in beside.iter().enumerate() {
             let Some(own) = beside.get(own).filter(|_| i != own) else {
                 continue;
@@ -1292,11 +1292,12 @@ impl<'a> Work<'a, '_> {
             let d = fit.setbacks[0];
             whole &= own.whole && beyond.whole;
             sure &= fit.sure;
-            two |= found.is_some_and(|x| (x - d).abs() > SAME * x.max(d));
+            most = most.max(d);
             found = Some(found.map_or(d, |x| x.min(d)));
         }
         // two that differ are no one setback, unless one of them may be none
-        let (Some(back), Some(own)) = (found.filter(|_| !(two && sure)), beside.get(own)) else {
+        let one = found.filter(|x| !sure || most - x <= SAME * most);
+        let (Some(back), Some(own)) = (one, beside.get(own)) else {
             return Ok(Cut { whole, ..Cut::NONE });
         };
         let smooth = self.smooth(own, behind)?;
