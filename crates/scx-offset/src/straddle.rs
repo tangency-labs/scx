@@ -560,22 +560,19 @@ fn apart(
         hollow_of: Some(&hollow_of),
         wall,
     };
-    let way = if sides.runs_through(&seen, budget, cx.stop)? {
-        let site = Site {
-            body,
-            boss: &boss,
-            alone: &alone.body,
-            rest: &rest.body,
-            opened,
-            wall,
-        };
-        let Some(way) = site.way(budget, cx.stop)? else {
-            return Ok(None);
-        };
-        Some(way)
-    } else {
-        None
+    // Over a corner of the body each window alone may be narrow and the two together wide, so a way is looked for first.
+    let site = Site {
+        body,
+        boss: &boss,
+        alone: &alone.body,
+        rest: &rest.body,
+        opened,
+        wall,
     };
+    let way = site.way(budget, cx.stop)?;
+    if way.is_none() && sides.runs_through(&seen, budget, cx.stop)? {
+        return Ok(None);
+    }
     Ok(Some(Level {
         rest: rest.body.clone(),
         before: rest.kind(),
@@ -626,6 +623,13 @@ impl Parted {
         };
         let none = BTreeSet::new();
         let mut made = whole;
+        // The way first: a moved side that only touches the moved wall touches it inside the way.
+        if let Some(way) = way {
+            let Some(both) = way.joined_to(&made.body, budget, cx)? else {
+                return Ok(None);
+            };
+            made = made.then(both);
+        }
         // A narrow boss holds nothing of its own. A mixed term still may: each is asked below.
         let left = part.narrow(&alone, budget, cx.stop)?;
         if let (Left::Film(film), Some(&f)) = (left, boss.faces.first()) {
@@ -634,12 +638,6 @@ impl Parted {
         if matches!(left, Left::Room) {
             let own = part.moved_in(&alone, &none, 0.0, budget, cx)?;
             let Some(both) = part.united(&made.body, own, &none, budget, cx)? else {
-                return Ok(None);
-            };
-            made = made.then(both);
-        }
-        if let Some(way) = way {
-            let Some(both) = way.joined_to(&made.body, budget, cx)? else {
                 return Ok(None);
             };
             made = made.then(both);

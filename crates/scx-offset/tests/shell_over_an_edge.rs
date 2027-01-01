@@ -700,3 +700,69 @@ fn zz_how() {
         );
     }
 }
+
+#[test]
+fn zz_seam() {
+    use scx_local::delete_faces;
+    let corner = fmath::acos(1.5 / 2.5);
+    for z in [15.0, 19.0] {
+        for (k, turn) in [
+            corner,
+            corner + 1e-9,
+            corner + 1e-7,
+            corner + 2e-6,
+            corner + 1e-5,
+            corner + 1e-4,
+            PI - corner,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pin = round([30.0, 23.0, z], 2.5, 23.0 - z, turn);
+            let b = op(&pocketed(), &pin, BooleanOp::Union);
+            let own: Vec<FaceId> = b
+                .faces()
+                .filter(|f| {
+                    f.uses().all(|u| {
+                        let p = u.start().point();
+                        (p.x - 30.0).hypot(p.y - 23.0) < 2.6
+                    })
+                })
+                .map(Face::id)
+                .collect();
+            let short = |e: String| e.chars().take(200).collect::<String>();
+            let rest = with_cx(MODES[1], |cx| delete_faces(&b, &own, cx).map(|d| d.body));
+            println!(
+                "SEAM {z} {k} own {} faces {} rest {:?}",
+                own.len(),
+                b.faces().count(),
+                rest.as_ref().map(vol).map_err(|e| short(format!("{e:?}")))
+            );
+            let Ok(rest) = rest else { continue };
+            let took = op(&b, &rest, BooleanOp::Subtract);
+            let caps: Vec<FaceId> = took
+                .faces()
+                .filter(|f| {
+                    let flat = |k: usize, at: f64| {
+                        f.uses().all(|u| {
+                            let p = u.start().point();
+                            ([p.x, p.y, p.z][k] - at).abs() < 1e-6
+                        })
+                    };
+                    flat(1, 25.0) || flat(2, 20.0)
+                })
+                .map(Face::id)
+                .collect();
+            let alone = with_cx(MODES[1], |cx| {
+                delete_faces(&took, &caps, cx).map(|d| d.body)
+            });
+            println!(
+                "SEAM {z} {k} took {} faces {} caps {} alone {:?}",
+                vol(&took),
+                took.faces().count(),
+                caps.len(),
+                alone.as_ref().map(vol).map_err(|e| short(format!("{e:?}")))
+            );
+        }
+    }
+}
