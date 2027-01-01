@@ -71,6 +71,7 @@ use scx_surface::{
     Definition, OffsetError as SurfaceOffsetError, RevolvedError, Surface, collapses_everywhere,
 };
 
+use crate::bevels::Bevels;
 use crate::blends::{PIN_TANGENCY_DEG, normal_at_middle, rules};
 use crate::capped::RunOn;
 use crate::error::{
@@ -704,6 +705,9 @@ pub(crate) struct Dropped {
     /// Those of [`Self::faces`] that are flats beside an opening, with where each closes: a gap
     /// of the deletion that is one's own is refused by its name (`crate::strip::opening`).
     pub(crate) strips: BTreeMap<FaceId, crate::strip::opening::Closes>,
+    /// The chamfer runs of [`Self::faces`] that close in part or whole along a round, a net among
+    /// their parts: what the parts not gone still take is cut from the offset (`crate::bevels`).
+    pub(crate) bevels: Option<Bevels>,
 }
 
 impl Dropped {
@@ -736,12 +740,21 @@ pub(crate) fn dropped(
         BTreeSet::new()
     };
     first.extend(riding(body, &faces, nothing_left, cx)?);
+    // A chamfer that runs on over a round at a changing angle goes whole or not at all.
+    let bevels = crate::bevels::closing(body, asks, &strips, cx)?;
     faces.extend(strips);
+    if let Some(runs) = &bevels {
+        if !runs.walls.is_disjoint(&faces) {
+            first.extend(runs.faces.iter().copied());
+        }
+        faces.extend(runs.faces.iter().copied());
+    }
     Ok(Dropped {
         faces,
         first,
         run_on: None,
         strips: BTreeMap::new(),
+        bevels,
     })
 }
 
@@ -829,7 +842,11 @@ pub(crate) fn offset_dropped(
 ) -> Result<Done<Offset>, OffsetError> {
     let (deleted, other) = source_offset(body, &BTreeSet::new(), dropped, distance, cx)?;
     let changes = deleted.then(other.changes, &other.body, |o| o);
-    Ok(Done::new(other.body, changes, other.report))
+    let done = Done::new(other.body, changes, other.report);
+    match &dropped.bevels {
+        Some(runs) => runs.cut(body, &BTreeSet::new(), dropped, distance, done, cx),
+        None => Ok(done),
+    }
 }
 
 /// The offset of `delete(body, dropped)` by `distance`, every face asked but `opened`, apexes
@@ -842,14 +859,22 @@ fn source_offset(
     distance: Length,
     cx: &mut Cx<'_>,
 ) -> Result<(scx_brep::Changes, Done<Offset>), OffsetError> {
-    let source = delete(body, dropped, cx)?;
+    let source = delete(body, dropped, cx).map_err(|e| named(dropped, e))?;
     offset_source(source, opened, distance, cx)
+}
+
+/// A refusal of the deletion where chamfer runs go with it, named for them.
+fn named(dropped: &Dropped, e: OffsetError) -> OffsetError {
+    match &dropped.bevels {
+        Some(runs) => runs.named(e),
+        None => e,
+    }
 }
 
 /// `delete(body, dropped)`, the cavity's source: from the body with its domes run on
 /// ([`Dropped::run_on`]) where it has one, [`Dropped::first`] deleted first where it is not
 /// empty, then the rest from that body.
-fn delete(
+pub(crate) fn delete(
     body: &Brep,
     dropped: &Dropped,
     cx: &mut Cx<'_>,
@@ -860,6 +885,7 @@ fn delete(
             first: dropped.first.clone(),
             run_on: None,
             strips: BTreeMap::new(),
+            bevels: None,
         };
         let ran = Done::new(on.body.clone(), on.changes.clone(), Report::empty(0));
         if rest.is_empty() {
@@ -936,7 +962,7 @@ pub(crate) fn hollow_dropped(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let others = dropped.run_on.is_some() || dropped.faces.len() > dropped.strips.len();
-    let source = delete(body, dropped, cx).map_err(|e| match e {
+    let source = delete(body, dropped, cx).map_err(|e| match named(dropped, e) {
         OffsetError::Local(e) => {
             crate::strip::opening::of_deletion(e, body, &dropped.strips, others)
         }
@@ -999,6 +1025,9 @@ pub(crate) fn hollow_dropped(
     // run from `body`, so every origin `by_boolean` reads names an entity of the input (as in
     // `offset_dropped`; review 1218zz56).
     other.changes = deleted.then(other.changes, &other.body, |o| o);
+    if let Some(runs) = &dropped.bevels {
+        other = runs.cut(body, opened, dropped, thickness, other, cx)?;
+    }
     // Whether a dome run on over its flat meets what the cavity keeps of it is the Boolean's to
     // find: the cavity's begins above a low cut.
     let (on_each_other, read) = match (&dropped.run_on, outer.joined) {

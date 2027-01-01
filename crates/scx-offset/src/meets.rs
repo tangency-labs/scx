@@ -13,8 +13,10 @@
 //!   included; otherwise [`NetWhy::Uncertified`]. Under `Proofs::Defer` (row PF2827, research
 //!   99 §9.1a option (b)) the net is fitted by the pin's sampled rule and stands in where a
 //!   certified one would (its stated estimate within the bar, folds still proved); the join
-//!   records the deferral (`Owed::OffsetFit`). A deferred search that misses is refused as
-//!   under Prove: the pin's retry certified is not ported.
+//!   records the deferral (`Owed::OffsetFit`). A deferred search that misses is fitted once
+//!   more certified, as the pin retries it (#2996: a chamfer's ruled part moved by 1, its box
+//!   running to where its rulings nearly meet, took 696 sampled knots and missed; certified it
+//!   takes 92), and refused only where that has no net either.
 //! - **Room to grow.** An outward offset moves a face's edges past its old box. The base is
 //!   continued past its domain where it must be ([`scx_surface::extend`], the same surface
 //!   on the old domain), and the net is fitted over the face's box grown past each side by
@@ -89,6 +91,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_base::error::ErrorKind;
 use scx_brep::op::{Cx, MarginFold};
 use scx_brep::{Brep, Face, FaceId, UvSide};
 use scx_local::Fit;
@@ -255,21 +258,33 @@ impl Ask {
                 None => m.push((me, 1)),
             }
         }
-        let made = crate::surface::fitted(
-            &self.base,
-            self.along,
-            (self.over, Some(regular)),
-            (aim, Some(self.zone), proofs),
-            budget,
-            stop,
-        )?;
-        Ok(taken_net(
-            &made,
-            &self.base,
-            self.closes,
-            self.owed,
-            (aim, proofs),
-        ))
+        let mut fit = |proofs: Proofs| -> Result<Meet, OffsetSurfaceError> {
+            let made = crate::surface::fitted(
+                &self.base,
+                self.along,
+                (self.over, Some(regular)),
+                (aim, Some(self.zone), proofs),
+                budget,
+                stop,
+            )?;
+            let owed = self.owed.clone();
+            Ok(taken_net(
+                &made,
+                &self.base,
+                self.closes,
+                owed,
+                (aim, proofs),
+            ))
+        };
+        let met = fit(proofs)?;
+        if !(proofs.defers() && matches!(met, Meet::No(NetWhy::Uncertified))) {
+            return Ok(met);
+        }
+        // The sampled net misses: the certified one, or the miss where there is none.
+        match fit(Proofs::Prove) {
+            Err(e) if !matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => Ok(met),
+            again => again,
+        }
     }
 }
 

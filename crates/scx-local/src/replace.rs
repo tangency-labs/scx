@@ -4800,6 +4800,16 @@ impl Work<'_, '_> {
                     Ok((p, apex)) => {
                         at_apex.extend(apex);
                         self.cut.insert(v);
+                        // On every face within the tolerance and off an edge, it is no corner of
+                        // them all: it came apart (#2996, [`split`]).
+                        if let Some(c) = &corners
+                            && let Some(s) = self.came_apart(v, p, &curves, c)?
+                        {
+                            let p = s.a;
+                            splits.push(s);
+                            vertices.insert(v, p);
+                            continue;
+                        }
                         // A given edge whose curve misses the faces' meet is linked to it
                         // there (row `PF2667`, [`split`]).
                         if let Some(c) = &corners {

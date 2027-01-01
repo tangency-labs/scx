@@ -22,6 +22,7 @@ mod abuts;
 mod apex;
 mod bend_holes;
 mod between;
+mod bevels;
 mod blends;
 mod bosses;
 mod breakthrough;

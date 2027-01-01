@@ -1469,13 +1469,47 @@ fn spline_lens(
     }))
 }
 
+/// Whether the offset `done` of `body` without its face `f`, kept as a net, is shown to stand `wall`
+/// off that face within the resolution, in the body's material ([`spline_clear`]), by a search of at
+/// most `most` boxes for each face of it. A search that runs out shows nothing.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`].
+pub(crate) fn keeps_clear(
+    body: &Brep,
+    f: FaceId,
+    wall: f64,
+    done: &Brep,
+    most: u64,
+    cx: &mut Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    let Surface::Procedural(p) = face.surface() else {
+        return Ok(false);
+    };
+    let Some(uv) = face.uv_box() else {
+        return Ok(false);
+    };
+    let Some((net, pad)) = p.net_over(&uv).filter(|n| n.1.is_finite()) else {
+        return Ok(false);
+    };
+    match spline_clear(body, done, (net, uv, wall + pad), Some(most), cx) {
+        Err(OffsetError::Exhausted) => Ok(false),
+        shown => shown,
+    }
+}
+
 /// Whether the offset `done` of the body without a NURBS lens (`net` over `uv`, kept `keep`
 /// from: [`spline_lens`]) is shown clear of the lens's far side grown by `keep`: every face's
 /// box keeps `keep` from the surface over `uv`, within the resolution ([`keeps_off`] with
 /// [`box_gap`]), and every shell of `done` lies in `body`'s material. The second is read at
 /// one vertex of each shell ([`classify_point`]): a shell keeps off the face and, being an
 /// offset inward, off the rest of `body`'s boundary, so it never crosses that boundary and
-/// lies wholly on the side of its vertex. A shell with no vertex is not shown.
+/// lies wholly on the side of its vertex. A shell with no vertex is not shown. `most` is the most
+/// boxes the search for one face takes, where the caller sets fewer than the context's budget.
 ///
 /// # Errors
 ///
@@ -1484,6 +1518,7 @@ fn spline_clear(
     body: &Brep,
     done: &Brep,
     (net, uv, keep): (&NurbsSurface<3>, Extent2d, f64),
+    most: Option<u64>,
     cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
     let tol = done.resolution().xsect().mm();
@@ -1503,7 +1538,9 @@ fn spline_clear(
         // perf: a face whose box comes within `keep` of a piece of the far side is read over
         // cells of its uv box (ledger-offset-43 slice 2).
         let mut cells = f.uv_box().and_then(|uv| FaceCells::new(f, uv));
-        if !keeps_off(
+        let mut whole = cx.budget();
+        let mut few = most.map(|n| Budget::new(n.min(whole.remaining())));
+        if !keeps_off_within(
             net,
             uv,
             (least, tol),
@@ -1514,7 +1551,8 @@ fn spline_clear(
                     _ => g,
                 }
             },
-            cx,
+            few.as_mut().unwrap_or(&mut whole),
+            cx.stop,
         )? {
             return Ok(false);
         }
@@ -1682,9 +1720,21 @@ impl<'a> FaceCells<'a> {
 fn keeps_off(
     net: &NurbsSurface<3>,
     uv: Extent2d,
+    lengths: (f64, f64),
+    gap: impl FnMut(Point3, Point3) -> f64,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
+    keeps_off_within(net, uv, lengths, gap, &mut cx.budget(), cx.stop)
+}
+
+/// [`keeps_off`] on a budget of the caller's.
+fn keeps_off_within(
+    net: &NurbsSurface<3>,
+    uv: Extent2d,
     (least, tol): (f64, f64),
     mut gap: impl FnMut(Point3, Point3) -> f64,
-    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, OffsetError> {
     // The hull holds the surface only where every weight is positive.
     if !net
@@ -1693,13 +1743,12 @@ fn keeps_off(
     {
         return Ok(false);
     }
-    let mut budget = cx.budget();
     let Ok(whole) = net.restrict(&uv) else {
         return Ok(false);
     };
     let mut pieces = vec![(uv, whole)];
     while let Some((b, piece)) = pieces.pop() {
-        cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+        stop.check().map_err(|_| OffsetError::Stopped)?;
         budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
         let points = piece.points();
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -2282,7 +2331,7 @@ impl Lens {
                 .faces()
                 .all(|f| extent(f, n).is_some_and(|(lo, _)| lo >= level - tol)),
             Side::Spline { net, uv, keep } => {
-                spline_clear(body, done, (net.as_ref(), *uv, *keep), cx)?
+                spline_clear(body, done, (net.as_ref(), *uv, *keep), None, cx)?
             }
         };
         if shown {

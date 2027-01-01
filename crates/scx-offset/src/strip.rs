@@ -267,7 +267,7 @@ fn band(body: &Brep, p: FaceId, d: f64, tol: f64, moved: &BTreeSet<FaceId>) -> O
 }
 
 /// The face beyond edge `e` of face `p`: its one other fin's face.
-fn neighbour(body: &Brep, p: FaceId, e: EdgeId) -> Option<FaceId> {
+pub(crate) fn neighbour(body: &Brep, p: FaceId, e: EdgeId) -> Option<FaceId> {
     let edge = body.edge(e)?;
     if edge.fins().len() != 2 {
         return None;
@@ -589,7 +589,7 @@ fn meet(a: Halfspace, b: Halfspace) -> Option<Point3> {
 
 /// Where the rail of `p` on `near` stands from `far`: the signed distance of the line
 /// P ∩ `near` from `far`'s plane, negative on its material side.
-fn rail_from(p: Halfspace, near: Halfspace, far: Halfspace) -> Option<f64> {
+pub(crate) fn rail_from(p: Halfspace, near: Halfspace, far: Halfspace) -> Option<f64> {
     let x = meet(p, near)?;
     let h = far.outward.dot(x - far.origin);
     h.is_finite().then_some(h)
@@ -598,7 +598,7 @@ fn rail_from(p: Halfspace, near: Halfspace, far: Halfspace) -> Option<f64> {
 /// `h(d)` of the module docs: how far the ridge of the insets by `d` of `n1` and `n2` stands
 /// outside the inset of `p`, negative on its material side. `None` where `n1` and `n2` are
 /// parallel, where `p`'s normal is not strictly between theirs, or the value is not finite.
-fn ridge_outside(p: Halfspace, n1: Halfspace, n2: Halfspace, d: f64) -> Option<f64> {
+pub(crate) fn ridge_outside(p: Halfspace, n1: Halfspace, n2: Halfspace, d: f64) -> Option<f64> {
     let c = n1.outward.dot(n2.outward);
     let den = 1.0 - c * c;
     if den <= 0.0 {
