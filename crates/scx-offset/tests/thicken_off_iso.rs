@@ -529,3 +529,99 @@ fn a_wall_no_thicker_than_its_rim_s_gap_is_refused() {
         close(&name, vol(&made), right, 12.0 * t * 0.0099);
     }
 }
+
+/// The panel of #4777, ruled between two cubics, moved by `far` along each axis.
+fn ruled(far: f64) -> NurbsSurface<3> {
+    let low = [
+        [12.496089815379731, 11.61081846417533, 0.0],
+        [12.585292841455965, 10.374350896642262, -5.70256366639567],
+        [12.674495867532197, 9.137883329109197, -11.40512733279134],
+        [12.763698893608431, 7.90141576157613, -17.10769099918701],
+    ];
+    let high = [
+        [-19.23736495765292, 4.701999806772769, 0.0],
+        [-18.095447193348384, 5.578050696746255, -6.119265971692109],
+        [-16.953529429043847, 6.454101586719741, -12.238531943384219],
+        [-15.81161166473931, 7.330152476693226, -18.35779791507633],
+    ];
+    let points = low.into_iter().zip(high).flat_map(|(a, b)| [a, b]);
+    let points = points.map(|p| p.map(|x| x + far)).collect();
+    let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    NurbsSurface::new(u, v, Net::new(4, 2, points).unwrap(), None).unwrap()
+}
+
+/// `s` over `from <= v <= 1`, its edges and corners at `from` and the pcurves there at `read`.
+fn panel(s: &NurbsSurface<3>, from: f64, read: f64) -> Brep {
+    let surface = Surface::Nurbs(Arc::new(s.clone()));
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let corners =
+        |v: f64| [(0.0, v), (1.0, v), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| Point2::new(u, v));
+    let (at, seen) = (corners(from), corners(read));
+    let (mut edges, mut pcurves) = (Vec::new(), Vec::new());
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        let curve = scx_nurbs_surface::parameter_line::extract(
+            s,
+            [at[i].x, at[i].y],
+            [at[j].x, at[j].y],
+            &mut Budget::unlimited(),
+        )
+        .unwrap();
+        edges.push(SplineEdge {
+            curve: Curve::Nurbs(Arc::new(curve)),
+            interval: unit,
+            ends: [i, j],
+            accuracy: None,
+        });
+        pcurves.push(SplinePcurve {
+            edge: i,
+            sense: Sense::Forward,
+            pcurve: Curve2::Line(Line2::new(seen[i], seen[j] - seen[i]).unwrap()),
+            interval: unit,
+        });
+    }
+    let body = SplineBody {
+        points: at.iter().map(|&uv| surface.point(uv)).collect(),
+        edges,
+        collapsed: Vec::new(),
+        faces: vec![SplineFace {
+            surface,
+            front: Sense::Forward,
+            loops: vec![(0..4).map(|i| (i, Sense::Forward)).collect()],
+            pcurves,
+        }],
+        kind: BodyKind::Sheet,
+    };
+    scx_make::spline_body(&body, &PlainCx::new().cx(&Document::default()))
+        .unwrap()
+        .body
+}
+
+/// #4777: a panel whose corner is a few roundings off the place its pcurves give it. The corner's normal is read at the
+/// corner's foot on the panel, the walk there from so near a start ended at none, and the panel was refused as
+/// `Sheet(Corner)`. Where it is, and as far from the origin as a part may be.
+#[test]
+fn a_corner_a_few_roundings_off_its_pcurves_thickens() {
+    let from = 0.0006805888884683579;
+    for (far, read) in [
+        (0.0, 0.0006805888884686101),
+        (1e3, from + 1e-14),
+        (1e4, from + 1e-13),
+    ] {
+        let s = ruled(far);
+        let sheet = panel(&s, from, read);
+        for (side, how, t) in [
+            ("out", Thicken::Out(Length::from_mm(0.5)), 0.5),
+            ("in", Thicken::In(Length::from_mm(0.5)), -0.5),
+        ] {
+            let name = format!("{far} {side}");
+            let made = thick(&sheet, how);
+            sound(&name, &made);
+            assert_eq!(made.faces().len(), 6, "{name}");
+            let want = steiner(&s, t, |_| 1.0, 8) - steiner(&s, t, |_| from, 8);
+            // the net is within its aim (half the zone) of the offset over the area (about 600)
+            close(&name, vol(&made), want, 1e-6 * 600.0);
+        }
+    }
+}
