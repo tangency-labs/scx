@@ -162,18 +162,116 @@ fn a_pin_far_or_a_little_over_the_edge_has_the_volume_worked_out_by_hand() {
     }
 }
 
-/// The pin goes 10 deep down the pocket's wall and 3 wide into it: a hollow of a wall of 0.4 would go
-/// through there from the pin into the block, and how it ends beside the pin is not built.
+/// The area, seen along the axis, of the way from a pin of radius `r` into a body whose wall is `c` from the
+/// axis, the axis on the open side: the strip and the triangle less what lies within `w` of the two
+/// corner lines, and less the pin's own hollow.
+fn way(r: f64, c: f64, w: f64) -> f64 {
+    let half = (r * r - c * c).sqrt();
+    let turn = fmath::acos(c / r);
+    half * c + 2.0 * half * w - w * w * (PI - turn) - (r - w) * (r - w) * turn
+}
+
+/// The pin goes 10 deep down the pocket's wall and 3 wide into it: a hollow goes through there from the pin into
+/// the block, rounded about the two lines where the pin's side leaves the wall (issue 2651).
 #[test]
-fn a_way_into_the_block_wider_than_the_walls_is_refused() {
-    let b = op(
-        &pocketed(),
-        &round([30.0, 23.0, 10.0], 2.5, 13.0, 0.0),
-        BooleanOp::Union,
-    );
-    for proofs in MODES {
-        let made = shelled(&b, 0.4, proofs);
-        assert!(matches!(made, Err(OffsetError::Unsupported(_))), "{made:?}");
+fn a_way_into_the_block_wider_than_the_walls_is_rounded_beside_the_pin() {
+    for (over, turn) in [(0.5, 0.0), (0.5, 0.6131), (0.7, 2.0), (0.3, 4.0)] {
+        for z in [10.0, 15.0] {
+            let pin = round([30.0, 22.5 + over, z], 2.5, 23.0 - z, turn);
+            let b = op(&pocketed(), &pin, BooleanOp::Union);
+            for (w, proofs) in [(0.4, MODES[0]), (0.4, MODES[1]), (0.9, MODES[1])] {
+                let c = 2.5 - over;
+                let what = format!("{over} over, from {z}, wall {w}, seam {turn}, {proofs:?}");
+                let wide = 2.0 * (6.25 - c * c).sqrt();
+                let through = wide > 2.0 * w && over <= 2.0 * w;
+                let made = shelled(&b, w, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                sound(&made, proofs, &what);
+                let body = 45_600.0 + PI * 6.25 * (23.0 - z) - segment(2.5, over) * (20.0 - z);
+                let block = (60.0 - 2.0 * w) * (40.0 - w) * (20.0 - 2.0 * w)
+                    - (20.0 + 2.0 * w) * (10.0 + 2.0 * w) * 12.0;
+                let own = PI * (2.5 - w) * (2.5 - w) * (23.0 - z - 2.0 * w);
+                let deep = 20.0 - z - 2.0 * w;
+                let between = if through { way(2.5, c, w) * deep } else { 0.0 };
+                let (got, want) = (vol(&made), body - block - own - between);
+                assert!((got - want).abs() < 1e-7 * want, "{what}: {got}, {want}");
+            }
+        }
+    }
+}
+
+/// A post over the corner of a block and one over the corner of a pocket: the way runs round the corner.
+/// What is between the post's hollow and the block's is a polygon less three sectors.
+#[test]
+fn a_way_over_a_corner_goes_round_it() {
+    type P = [f64; 2];
+    let sector = |at: P, a: P, b: P| {
+        let (u, v) = ([a[0] - at[0], a[1] - at[1]], [b[0] - at[0], b[1] - at[1]]);
+        let turn = fmath::atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]);
+        0.5 * turn.abs() * (u[0] * u[0] + u[1] * u[1])
+    };
+    let (r, w) = (4.0, 1.0);
+    // the axis, as far outside both walls of the block's corner, and outside both of the pocket's
+    for (outer, off) in [(true, 0.5), (false, 1.5)] {
+        let (body, at, h) = if outer {
+            (
+                boxed([0.0; 3], [50.0, 36.0, 18.0]),
+                [50.0 + off, 36.0 + off],
+                14.0,
+            )
+        } else {
+            let block = boxed([0.0; 3], [50.0, 36.0, 18.0]);
+            let pocket = boxed([14.0, 12.0, 4.0], [34.0, 25.0, 30.0]);
+            let b = op(&block, &pocket, BooleanOp::Subtract);
+            (b, [34.0 - off, 25.0 - off], 14.0)
+        };
+        let b = op(
+            &body,
+            &round([at[0], at[1], 8.0], r, h, 0.3),
+            BooleanOp::Union,
+        );
+        // about the axis, the block where x or y is `off` and more (pocket), or both are (outer)
+        let far = (r * r - off * off).sqrt();
+        let (l, k) = if outer {
+            ([off, far], off + w)
+        } else {
+            ([off, -far], off + w)
+        };
+        let (a, t) = ([l[0] * 0.75, l[1] * 0.75], [l[0] + w, l[1]]);
+        // half of it, by the diagonal
+        let shoelace: f64 = [[0.0, 0.0], a, l, t, [k, k]]
+            .windows(2)
+            .map(|p| 0.5 * (p[0][0] * p[1][1] - p[0][1] * p[1][0]))
+            .sum();
+        let half = shoelace.abs()
+            - sector(l, a, t)
+            - sector(
+                [0.0; 2],
+                a,
+                [1.0, 1.0].map(|d| d * (r - w) / 2.0_f64.sqrt()),
+            );
+        let between = 2.0 * half * (18.0 - 8.0 - 2.0 * w);
+        // what the post covers of the block's section
+        let corner = [off, off];
+        let covered = if outer {
+            2.0 * (sector([0.0; 2], l, [1.0, 1.0].map(|d| d * r / 2.0_f64.sqrt()))
+                - 0.5 * (l[0] * corner[1] - l[1] * corner[0]).abs())
+        } else {
+            2.0 * (sector([0.0; 2], l, [1.0, 1.0].map(|d| d * r / 2.0_f64.sqrt()))
+                - 0.5 * (l[0] * corner[1] - l[1] * corner[0]).abs())
+        };
+        let solid = vol(&body) + PI * r * r * h - covered * 10.0;
+        let own = PI * (r - w) * (r - w) * (h - 2.0 * w);
+        let block = 48.0 * 35.0 * 16.0 - if outer { 0.0 } else { 22.0 * 15.0 * 14.0 };
+        for proofs in MODES {
+            let what = format!("outer {outer}, {proofs:?}");
+            let made = shelled(&b, w, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            sound(&made, proofs, &what);
+            let (got, want) = (vol(&made), solid - own - block - between);
+            assert!(
+                (got - want).abs() < 1e-7 * want,
+                "{what}: {got}, {want}, {between}"
+            );
+        }
     }
 }
 
@@ -274,6 +372,10 @@ fn a_pin_that_leans_by_a_hair_is_read_as_the_upright_one() {
             let (deep, shallow) = (tipped(15.0, 8.0, tip), tipped(19.0, 4.0, tip));
             for proofs in MODES {
                 let made = shelled(&deep, 1.0, proofs);
+                if tip == 0.0 {
+                    sound(&made.unwrap(), proofs, "upright");
+                    continue;
+                }
                 assert!(
                     matches!(made, Err(OffsetError::Unsupported(_))),
                     "{tip}, {proofs:?}: {made:?}"
@@ -329,7 +431,7 @@ fn a_bar_across_an_edge_is_shelled_where_its_hollow_meets_the_blocks() {
         let (got, want) = (vol(&made), 9_905.083_9);
         assert!((got - want).abs() < 2e-4, "{proofs:?}: {got}, {want}");
     }
-    for (tilt, lean) in [(0.0, 0.0), (PI / 9.0, PI / 12.0), (PI / 4.0, 0.0)] {
+    for (tilt, lean) in [(PI / 9.0, PI / 12.0), (PI / 4.0, 0.0)] {
         let b = barred(tilt, lean);
         for open in [on(&b, 1, 0.0), on(&b, 2, 0.0), Vec::new()] {
             // at 45 degrees the two do meet where the front is open, just
@@ -343,6 +445,31 @@ fn a_bar_across_an_edge_is_shelled_where_its_hollow_meets_the_blocks() {
                 matches!(made, Err(OffsetError::Unsupported(_))),
                 "{tilt}, {lean}, {open:?}: {made:?}"
             );
+        }
+    }
+}
+
+/// The level bar's hollow goes into the block under it, rounded about the two lines where its side leaves the top.
+#[test]
+fn a_level_bar_across_an_edge_opens_into_the_block() {
+    let b = barred(0.0, 0.0);
+    let body = 64_000.0 + PI * 25.0 * 24.0 - segment(5.0, 3.0) * 12.0;
+    let (front, bottom) = (on(&b, 1, 0.0), on(&b, 2, 0.0));
+    for (open, block, deep) in [
+        (front, 36.0 * 38.0 * 16.0, 10.0),
+        (bottom, 36.0 * 36.0 * 18.0, 8.0),
+        (Vec::new(), 36.0 * 36.0 * 16.0, 8.0),
+    ] {
+        for proofs in MODES {
+            let what = format!("{open:?}, {proofs:?}");
+            let made = with_cx(proofs, |cx| {
+                shell(&b, &open, Length::from_mm(-2.0), Join::Extend, cx).map(|d| d.body)
+            })
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            sound(&made, proofs, &what);
+            let want = body - block - PI * 9.0 * 20.0 - way(5.0, 2.0, 2.0) * deep;
+            let got = vol(&made);
+            assert!((got - want).abs() < 1e-7 * want, "{what}: {got}, {want}");
         }
     }
 }

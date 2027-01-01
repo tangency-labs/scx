@@ -42,12 +42,17 @@
 //! **A round face over the edge.** A pin's one side meets both `T` and `W`. Where it reaches no more than
 //! twice the wall past `W`, its moved side does not come to the moved `W`. If the piece of `W` that the pin
 //! covers is wider than twice the wall both ways, a hollow would still run through it from the pin into the
-//! body, and the moved faces say nothing of how it would end beside the pin. Such a shell is declined. The
+//! body, and the moved faces say nothing of how it would end beside the pin. An upright round pin's is made
+//! (**The way through**); any other such shell is declined. The
 //! reach is read at both ends of the covered piece, along the pin's axis and the wall further, so a pin that
 //! leans and would meet the moved `W` only far away does not count as meeting it, and neither does one
 //! that meets it for a part of the way. Of the planes a round side meets, the one that lies most
 //! across its axis is not asked, if the boss passes through it whole: the way through that one is the
 //! others' too. This is a rule on extents, no proof that nothing else runs through.
+//!
+//! **The way through.** Beside the pin the way is rounded about the two lines where the pin's side leaves `W`,
+//! so that the full wall stands there and nothing more ([`way`]). It is made for a cylinder with both
+//! ends square to its axis, `W` along the axis and `T` across it, over one wall or over the corner of two.
 //!
 //! **Several bosses** are taken off one after another until what is left can be moved in, then put back in
 //! turn. One whose parts cannot be made is passed over for the next; once one is off, no other order is tried.
@@ -77,6 +82,10 @@ use crate::join::{Join, Offset, counted, offset_faces_opened};
 use crate::shell::{collapses, offset_origins, operands_as};
 use crate::terms::{pay, pay_trims};
 use crate::thin::{outward_plane, thin_pins};
+
+use way::{Site, Way, upright};
+
+mod way;
 
 /// The most faces of a boss along its foot of which every choice is read (`2^6` terms at most).
 const MAX_SIDES: usize = 6;
@@ -169,7 +178,7 @@ fn taken_apart(
                 continue;
             }
         }
-        let Some(next) = parted(at, wall, budget, cx)? else {
+        let Some(next) = parted(at, opened, wall, budget, cx)? else {
             return Ok(None);
         };
         levels.push(next);
@@ -209,12 +218,13 @@ fn taken_apart(
 /// The first boss of `body` over an edge that can be told apart, taken off.
 fn parted(
     body: &Brep,
+    opened: &BTreeSet<FaceId>,
     wall: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Level>, OffsetError> {
     for boss in bosses(body, budget, cx.stop)? {
-        let level = match apart(body, boss, wall, budget, cx) {
+        let level = match apart(body, boss, opened, wall, budget, cx) {
             Err(e) => kept(e)?,
             Ok(level) => level,
         };
@@ -469,6 +479,8 @@ struct Parted {
     alone: Brep,
     /// The [`hollows`] of the rest.
     hollow_of: BTreeMap<FaceId, usize>,
+    /// The way between its hollow and the rest's, where the moved faces do not say how it ends.
+    way: Option<Way>,
     /// What the steps said.
     read: Report<Offset>,
 }
@@ -482,6 +494,7 @@ struct Parted {
 fn apart(
     body: &Brep,
     boss: Boss,
+    opened: &BTreeSet<FaceId>,
     wall: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -489,7 +502,9 @@ fn apart(
     let Some(terms) = mixed(&boss.foot, budget, cx.stop)? else {
         return Ok(None);
     };
-    if runs_through_beforehand(body, &boss, wall, budget, cx.stop)? {
+    if runs_through_beforehand(body, &boss, wall, budget, cx.stop)?
+        && !upright(body, &boss, budget, cx.stop)?
+    {
         return Ok(None);
     }
     let rest = without(body, &boss.faces, budget, cx)?;
@@ -545,9 +560,22 @@ fn apart(
         hollow_of: Some(&hollow_of),
         wall,
     };
-    if sides.runs_through(&seen, budget, cx.stop)? {
-        return Ok(None);
-    }
+    let way = if sides.runs_through(&seen, budget, cx.stop)? {
+        let site = Site {
+            body,
+            boss: &boss,
+            alone: &alone.body,
+            rest: &rest.body,
+            opened,
+            wall,
+        };
+        let Some(way) = site.way(budget, cx.stop)? else {
+            return Ok(None);
+        };
+        Some(way)
+    } else {
+        None
+    };
     Ok(Some(Level {
         rest: rest.body.clone(),
         before: rest.kind(),
@@ -556,6 +584,7 @@ fn apart(
             terms,
             alone: alone.body,
             hollow_of,
+            way,
             read,
         }),
     }))
@@ -586,6 +615,7 @@ impl Parted {
             terms,
             alone,
             hollow_of,
+            way,
             mut read,
         } = self;
         let part = Part {
@@ -604,6 +634,12 @@ impl Parted {
         if matches!(left, Left::Room) {
             let own = part.moved_in(&alone, &none, 0.0, budget, cx)?;
             let Some(both) = part.united(&made.body, own, &none, budget, cx)? else {
+                return Ok(None);
+            };
+            made = made.then(both);
+        }
+        if let Some(way) = way {
+            let Some(both) = way.joined_to(&made.body, budget, cx)? else {
                 return Ok(None);
             };
             made = made.then(both);
