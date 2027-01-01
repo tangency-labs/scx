@@ -309,10 +309,7 @@ fn plain_box(surface: &Surface, uv: Extent2d) -> Option<Extent3d> {
     match p.definition() {
         Definition::Offset(o) => {
             let base = plain_box(o.base(), through(o.flip())?)?;
-            placed_box(
-                o.place(),
-                sides_of(grown(Some(base), unit(o.distance().mm()))?),
-            )
+            placed_box(o.place(), sides_of(base.grown(unit(o.distance().mm()))?))
         }
         Definition::InVolume(i) => {
             let base = plain_box(i.base(), through(i.flip())?)?;
@@ -323,7 +320,7 @@ fn plain_box(surface: &Surface, uv: Extent2d) -> Option<Extent3d> {
             let v = Ivl::new(uv.min().y, uv.max().y);
             let lean = unit(d.slope() * v.mag());
             let up = d.up().as_vec().map(Ivl::from);
-            let raised = sides_of(grown(Some(g), lean)?) + up * v;
+            let raised = sides_of(g.grown(lean)?) + up * v;
             placed_box(d.place(), raised)
         }
         Definition::Sweep(s) => section_box(s, uv),
@@ -460,11 +457,7 @@ fn profile_off(generator: &Generator, range: Extent1d) -> f64 {
 
 /// `b` grown by `off`; `None`, no bound, where that is not finite.
 fn grown_by_off(b: Extent3d, off: f64) -> Option<Extent3d> {
-    if off == 0.0 {
-        Some(b)
-    } else {
-        grown(Some(b), off)
-    }
+    if off == 0.0 { Some(b) } else { b.grown(off) }
 }
 
 /// The edge's loose box ([`Edge::bounding_box`]), holding the stored curve ([`stored_off`]).
@@ -838,7 +831,7 @@ impl Run<'_> {
                 let acc = v.accuracy().map(|r| r.acc.length().mm());
                 let no_box = BodyqError::Defect(BodyqDefect::NoNormal { at: e });
                 let inner = Extent3d::from_point(v.point()).ok_or(no_box)?;
-                let outer = grown(Some(inner), self.margin(acc)).ok_or(no_box)?;
+                let outer = inner.grown(self.margin(acc)).ok_or(no_box)?;
                 Ok(TightBox {
                     inner,
                     outer,
@@ -976,7 +969,9 @@ impl Run<'_> {
         let acc = edge.accuracy().map(|r| r.acc.length().mm());
         let raw = self.edge_raw(id)?;
         let m = self.margin(acc);
-        let out = grown(Some(raw.outer), m)
+        let out = raw
+            .outer
+            .grown(m)
             .ok_or(BodyqError::Defect(BodyqDefect::NoEdgeBox { edge: id }))?;
         // The loose box holds the same set, so the two meet.
         Ok(TightBox {
@@ -1274,7 +1269,9 @@ impl Run<'_> {
         // The face's own accuracy over the whole, then each rim edge and vertex grown by its
         // own record: a record counts where it is (research 98, PF2329 S3).
         let acc = face.accuracy().map(|a| a.length().mm());
-        let mut out = grown(Some(raw.outer), self.margin(acc))
+        let mut out = raw
+            .outer
+            .grown(self.margin(acc))
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoFaceBox { face: face.id() }))?;
         let mut rim = BTreeSet::new();
         for u in face.uses() {
@@ -2631,22 +2628,6 @@ fn in_reach(e: &EdgeIn) -> f64 {
             .filter(|x| x.is_finite())
             .fold(0.0, f64::max),
     }
-}
-
-/// `bx` with every side moved out by `d`, rounded outward; `None` for no box.
-fn grown(bx: Option<Extent3d>, d: f64) -> Option<Extent3d> {
-    let bx = bx?;
-    let (lo, hi) = (bx.min(), bx.max());
-    let down = |x: f64| round_down(x - d);
-    let up = |x: f64| round_up(x + d);
-    Extent3d::from_bounds(
-        down(lo.x),
-        down(lo.y),
-        down(lo.z),
-        up(hi.x),
-        up(hi.y),
-        up(hi.z),
-    )
 }
 
 fn edge_key(words: &EdgeWords, tol: f64) -> u64 {

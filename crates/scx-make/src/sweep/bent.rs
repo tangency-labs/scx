@@ -768,7 +768,7 @@ fn pieces_at_axis(
     // band ([`PIN_CUT`])
     let fine =
         Resolution::new(Length::from_mm(PIN_CUT)).ok_or(MakeError::Defect(Defect::Interval))?;
-    scx_planar::boolean_with_sources_points(
+    let pieces = scx_planar::boolean_with_sources_points(
         &[mapped],
         &[&half],
         RegionOp::Intersect,
@@ -779,7 +779,15 @@ fn pieces_at_axis(
     .map_err(|e| match e {
         RegionBooleanError::Stopped => MakeError::Stopped(Stopped),
         e => MakeError::Unsupported(Unsupported::BendCut(e)),
-    })
+    })?;
+    // A piece the cut itself pinches would turn into walls that touch along a curve.
+    let pinches: usize = pieces.iter().map(|p| p.region.pinches().len()).sum();
+    if pinches > mapped.pinches().len() {
+        return Err(MakeError::Unsupported(Unsupported::BendCut(
+            RegionBooleanError::Pinched,
+        )));
+    }
+    Ok(pieces)
 }
 
 /// The walls of a sweep of the piece `region` of `profile`, by the profile's loops and segments,
@@ -2716,6 +2724,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
+    use scx_base::error::ErrorKind;
     use scx_brep::Document;
     use scx_num::budget::{Budget, Stop};
 
@@ -3167,5 +3176,38 @@ mod tests {
             ..seen_from(&region)
         };
         assert!(!drawn.seen(zone).touches(p(10.0, 0.0), 10.0));
+    }
+
+    /// A budget that runs out while the profile is cut along the bend's axis is a spent budget, and
+    /// a stop there a stop.
+    #[test]
+    fn a_stop_and_a_spent_budget_in_the_cut_along_the_axis_are_told_as_themselves() {
+        let doc = Document::default();
+        let res = doc.resolution();
+        let corners = [p(-5.0, 0.0), p(5.0, 0.0), p(5.0, 2.0), p(-5.0, 2.0)];
+        let sides = (0..4).map(|i| Segment::line(corners[i], corners[(i + 1) % 4]));
+        let bar = Region::new(sides.collect(), Vec::new(), res).unwrap();
+        let start = Point3::new(10.0, 0.0, 0.0);
+        let quarter = Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: UnitVec3::Z,
+            start,
+            angle: FRAC_PI_2,
+        };
+        let path = Path::new(&[quarter], res).unwrap();
+        let plane = Frame::new(start, Vec3::Y, Vec3::X).unwrap();
+        let bends = axes(&bar, &plane, &path, res.zone().mm(), &[]).unwrap();
+        let bend = bends[0].as_ref().unwrap();
+        let cut = |limit: u64, stop: &Stop| {
+            let mut plain = scx_brep::op::PlainCx::with_budget(limit);
+            let made = pieces_at_axis(&bar, true, bend, &bar, &plain.cx_stopping(&doc, stop));
+            made.map(|pieces| pieces.len())
+        };
+        let stop = Stop::new();
+        assert_eq!(cut(u64::MAX, &stop), Ok(1));
+        let spent = cut(0, &stop).unwrap_err();
+        assert_eq!(spent.kind(), ErrorKind::Exhausted, "{spent:?}");
+        stop.set();
+        assert_eq!(cut(u64::MAX, &stop), Err(MakeError::Stopped(Stopped)));
     }
 }

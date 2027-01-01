@@ -9,7 +9,7 @@ use scx_num::budget::Stopped;
 use scx_num::error::ErrorKind;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::Point3;
-use scx_planar::{PastError, SegmentRef};
+use scx_planar::{PastError, RegionBooleanError, SegmentRef};
 use scx_surface::SurfaceError;
 
 use scx_brep::PcurveWriteError;
@@ -261,9 +261,14 @@ impl TaperError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
+            // the work ran out, whatever the outline
+            Self::Unsupported(TaperUnsupported::Past {
+                why: PastError::Arrangement(RegionBooleanError::Exhausted(_)),
+                ..
+            })
+            | Self::Full(_) => ErrorKind::Exhausted,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
-            Self::Full(_) => ErrorKind::Exhausted,
             Self::Stopped(e) => e.kind(),
             Self::Straight(e) => e.kind(),
         }

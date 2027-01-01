@@ -598,6 +598,10 @@ impl Joiner<'_> {
                 _ => BodyqError::Refused(BodyqRefusal::Joint { circle }),
             },
         )?;
+        // A sheet that touches itself at a point is no face's.
+        if pieces.iter().any(|p| !p.region.pinches().is_empty()) {
+            return Err(BodyqError::Refused(BodyqRefusal::Joint { circle }));
+        }
         Ok(pieces
             .into_iter()
             .map(|p| {

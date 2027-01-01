@@ -91,6 +91,11 @@ pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[
         "shallower_second",
         "which of two crossing rim rounds is cut first: no decision is sampled by it, the two orders make one body, and where proofs run each order refuses some sizes the other builds, so Prove and Defer keep plan order (row PF12013)",
     ),
+    (
+        "scx-local/src/replace.rs",
+        "stands",
+        "whether the reading that cut a seam, once it owes a debt, also answers for the loops' check of that seam: nothing is sampled here, the result carries the reading's own debt, and Prove and Defer read the loops as before (row PF12950)",
+    ),
 ];
 
 /// Modules named `sampled` that hold debt (A) code, no site's arm, by file (L8): their

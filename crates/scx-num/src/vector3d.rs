@@ -16,6 +16,7 @@
 // `IndexMut<Axis>` on `Vec3` and `Point3`. Angle tolerances are radians:
 // `is_parallel_to(o, max_angle)`, `is_perpendicular_to(o, max_angle)`, and
 // `alignment(o, max_angle) -> Alignment` in place of `parallel_sense`'s `(bool, Option<bool>)`.
+// Then `Point3::value_cmp` is new.
 //! Three-dimensional vectors, points and unit vectors ([`Vec3`] / [`Point3`] /
 //! [`UnitVec3`]): affine arithmetic, lengths,
 //! angles, projections, rotation, orthonormal frames and derivatives of unit vectors,
@@ -400,6 +401,16 @@ impl Point3 {
             || (self.y - o.y).abs() > max
             || (self.z - o.z).abs() > max
             || self.distance_squared(o) > max * max)
+    }
+
+    /// The order of places: by `x`, then `y`, then `z`, each by [`value_cmp`](crate::value_cmp), so
+    /// equal points are level whatever the signs of their zeros. Not upstream.
+    #[must_use]
+    #[inline]
+    pub fn value_cmp(self, o: Self) -> core::cmp::Ordering {
+        crate::value_cmp(self.x, o.x)
+            .then_with(|| crate::value_cmp(self.y, o.y))
+            .then_with(|| crate::value_cmp(self.z, o.z))
     }
 
     /// Upstream's tolerant equality (`operator==`) on points: the L1 distance is below

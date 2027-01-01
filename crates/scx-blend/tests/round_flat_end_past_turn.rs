@@ -338,10 +338,7 @@ fn a_plane_that_does_not_lead_away_is_refused_where_it_comes_to_the_joint() {
                 assert_eq!(end, low_vertex(&plate.body, 0.0, 0.0));
                 assert!((told - most).abs() < 1e-6, "{told}, not {most}");
                 // the size said is the size told, and the plane does not stand in the way of it
-                assert!(
-                    said.contains(&format!("a radius below {told} mm")),
-                    "{said}"
-                );
+                assert!(said.contains(&format!("a size below {told} mm")), "{said}");
                 if let Err(e) = stopped(&plate, told, Proofs::Prove) {
                     assert!(!matches!(e, InsertError::EndPlaneStays { .. }), "{e:?}");
                 }

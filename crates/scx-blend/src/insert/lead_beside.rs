@@ -13,6 +13,8 @@ use super::{
     FaceId, InsertError, Ivl, MadeFace, Origin, Point3, Stop, Vec3, round_up,
 };
 
+mod bent;
+
 /// The faces a lead pass made, by the faces of the body asked that they were rolled on, for the
 /// picks left beside them (row `PF13219`).
 pub(super) struct LeadBeside {
@@ -55,8 +57,8 @@ impl LeadBeside {
     ///
     /// - A chamfer took a face of `e` whole and ended on `e` itself (as wide as the face to the
     ///   resolution). The edge there now is the chamfer's with the other face.
-    /// - `e` is chamfered, and across a flat its foot lies past a round of the pass
-    ///   ([`Strip`]). The rail would run on along that round, and the chamfer's plane
+    /// - `e` is chamfered, and across a flat its foot lies past a round of the pass ([`Strip`], or
+    ///   [`bent::Band`] where `e` or its other face is not straight). The rail would run on along that round, and the chamfer's plane
     ///   would lean over with it.
     ///
     /// # Errors
@@ -88,7 +90,7 @@ impl LeadBeside {
                     by_chamfer = true;
                 } else if chord(ask.section) && !share_an_end(body, e, m.edge) {
                     if strip.is_none() {
-                        strip = Some(Strip::of(normals, body, (e, ask), f, budget, stop)?);
+                        strip = Some(Taken::of(normals, body, (e, ask), f, budget, stop)?);
                     }
                     if let Some(Some(strip)) = &strip
                         && strip.holds_a_rail(first, (f, m), budget, stop)?
@@ -165,6 +167,93 @@ fn share_an_end(body: &Brep, a: EdgeId, b: EdgeId) -> bool {
     matches!((ends(a), ends(b)), (Some(a), Some(b)) if a.iter().any(|v| b.contains(v)))
 }
 
+/// How far the size `size` of a chamfer of `e` sets its foot back on `faces[on]` where the faces are
+/// `wedge` apart; under a law no less than anywhere. `None` for a size with no foot there.
+fn foot(
+    size: &crate::Size,
+    e: EdgeId,
+    (faces, on): ([FaceId; 2], usize),
+    wedge: f64,
+) -> Option<f64> {
+    let half = 0.5 * wedge;
+    let back = match size {
+        crate::Size::Law(_) => {
+            // the radii or the chord widths of its law
+            let most = size.scale().mm();
+            let (tan, sin) = (scx_num::fmath::tan(half), scx_num::fmath::sin(half));
+            return Some((most / tan).max(0.5 * most / sin));
+        }
+        crate::Size::Radius(r) => return Some(r.mm() / scx_num::fmath::tan(half)),
+        size => size.setbacks(e, faces, wedge).ok().flatten()?,
+    };
+    back.get(on).copied()
+}
+
+/// What a chamfer takes of a flat.
+enum Taken<'a> {
+    Strip(Strip),
+    Band(bent::Band<'a>),
+}
+
+impl<'a> Taken<'a> {
+    /// What the chamfer `ask` of `e` takes of the flat `f`. `None` where `f` is no flat, or the size
+    /// has no foot of its own on it.
+    // perf: that of the one it is
+    fn of(
+        normals: &mut BTreeMap<FaceId, Option<Vec3>>,
+        body: &'a Brep,
+        (e, ask): (EdgeId, &BlendAsk),
+        f: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, InsertError> {
+        let Some(faces) = crate::flat_corner::two_faces(body, e) else {
+            return Ok(None);
+        };
+        if normal(normals, body, f, budget, stop)?.is_none() {
+            return Ok(None);
+        }
+        if let Some(strip) = Strip::of(normals, body, (e, ask), f, budget, stop)? {
+            return Ok(Some(Self::Strip(strip)));
+        }
+        Ok(bent::Band::of(body, (e, ask), (f, faces), budget, stop)?.map(Self::Band))
+    }
+
+    /// Whether the edge that the round `m` of the pass `first` left on the flat `f` is somewhere under
+    /// the foot, by more than the resolution. That edge may be straight or curved, lean over the picked
+    /// one by any angle, or run into it.
+    // perf: a unit a use of the round's face, and the pieces read of the edges it left on `f`
+    fn holds_a_rail(
+        &self,
+        first: &Blended,
+        (f, m): (FaceId, &MadeFace),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        let Some(round) = first.done.body.face(m.face) else {
+            return Ok(false);
+        };
+        for u in round.loops().flat_map(scx_brep::Loop::uses) {
+            crate::flat::pay(1, budget, stop)?;
+            let rail = u.edge();
+            if !rail.fins().any(|x| piece_of(first, x.face, f)) {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = rail.shape() else {
+                continue;
+            };
+            let held = match self {
+                Self::Strip(s) => s.holds_some_of(curve, *interval, budget, stop)?,
+                Self::Band(b) => b.may_hold(curve, *interval, budget, stop)?,
+            };
+            if held {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
 /// The part of a flat that a chamfer of a straight edge takes, square over the edge.
 struct Strip {
     from: Point3,
@@ -221,15 +310,8 @@ impl Strip {
         let across = if across.dot(o) < 0.0 { across } else { -across };
         // the turn of the outward normals over the edge
         let turn = scx_num::fmath::atan2(n.cross(o).length(), n.dot(o));
-        let foot = match &ask.size {
-            crate::Size::Radius(r) => r.mm() * scx_num::fmath::tan(0.5 * turn),
-            size => match size.held(e, faces, core::f64::consts::PI - turn, ask.section) {
-                Ok(Some(held)) => {
-                    let [one, two] = held.setbacks;
-                    (if on == 1 { two } else { one }).mm()
-                }
-                Ok(None) | Err(_) => return Ok(None),
-            },
+        let Some(foot) = foot(&ask.size, e, (faces, on), core::f64::consts::PI - turn) else {
+            return Ok(None);
         };
         let mut strip = Self {
             from: p,
@@ -330,36 +412,6 @@ impl Strip {
             u = if on { u.next() } else { u.prev() };
         }
         Ok(most)
-    }
-
-    /// Whether the edge that the round `m` of the pass `first` left on the flat `f` is somewhere under
-    /// the foot, by more than the resolution. That edge may be straight or curved, lean over the picked
-    /// one by any angle, or run into it.
-    // perf: a unit a use of the round's face, and the pieces read of the edges it left on `f`
-    fn holds_a_rail(
-        &self,
-        first: &Blended,
-        (f, m): (FaceId, &MadeFace),
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<bool, InsertError> {
-        let Some(round) = first.done.body.face(m.face) else {
-            return Ok(false);
-        };
-        for u in round.loops().flat_map(scx_brep::Loop::uses) {
-            crate::flat::pay(1, budget, stop)?;
-            let rail = u.edge();
-            if !rail.fins().any(|x| piece_of(first, x.face, f)) {
-                continue;
-            }
-            let EdgeShape::Curve { curve, interval } = rail.shape() else {
-                continue;
-            };
-            if self.holds_some_of(curve, *interval, budget, stop)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// Whether `curve` has a point over `over` that lies inside by more than the resolution, or cannot

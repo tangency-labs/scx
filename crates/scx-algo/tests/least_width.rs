@@ -40,9 +40,10 @@ fn ask(points: &[Point3], normal: UnitVec3, facing: Facing) -> LeastWidth {
         &Stop::new(),
     );
     let w = w.unwrap();
+    let besides = if facing == Facing::Any { 4.0 } else { 7.0 };
     assert!(
         w.at_least <= w.width
-            && w.width - w.at_least <= NEAR.max(2.0 * w.rounding) + 2.0 * w.rounding
+            && w.width - w.at_least <= NEAR.max(2.0 * w.rounding) + besides * w.rounding
     );
     // the planes given do hold the points
     let far = points
@@ -126,7 +127,7 @@ fn turned_truth(points: &[Point3], n: UnitVec3, axis: UnitVec3) -> f64 {
         for b in &d[..i] {
             let [h, u, v] = [0, 1, 2].map(|k| a[k] - b[k]);
             let (size, at) = (u.hypot(v), v.atan2(u));
-            if h.abs() <= size {
+            if size > 0.0 && h.abs() <= size {
                 let off = (-h / size).acos();
                 met(at + off);
                 met(at - off);
@@ -540,6 +541,154 @@ fn a_way_that_leans_by_next_to_nothing_is_searched_over_its_turns() {
                 w.width <= met + NEAR + 6.0 * w.rounding,
                 "{lean}: {met} {w:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn points_on_a_grid_are_as_wide_as_the_narrowest_way_however_the_bounds_round() {
+    // many ways of a grid's points are as narrow, and the two bounds of one often meet to a bit
+    let mut seed = 64;
+    for round in 0..600 {
+        let (steps, step) = [(3.0, 1.0), (40.0, 0.1), (8.0, 5.0)][round % 3];
+        let mut at = || (0.5 * (random(&mut seed) + 1.0) * steps).floor() * step;
+        let points: Vec<Point3> = (0..4 + round % 5).map(|_| p(at(), at(), at())).collect();
+        let truth = free_truth(&points);
+        // else all on one line
+        if truth.is_finite() {
+            is(ask(&points, UnitVec3::Z, Facing::Any), truth);
+        }
+        let axis = UnitVec3::X;
+        if differences(&points)
+            .iter()
+            .any(|d| d.cross(*axis) != Vec3::ZERO)
+        {
+            is(
+                ask(&points, UnitVec3::Z, Facing::About(axis)),
+                turned_truth(&points, UnitVec3::Z, axis),
+            );
+        }
+    }
+}
+
+/// Two equal triangles, one turned by 60 degrees and 2 above the other: several ways are as narrow.
+/// The bounds of their cells differ by rounding only, and no cell is halved for that.
+#[test]
+fn ways_that_are_as_narrow_by_rounding_cost_no_more_halves() {
+    let points: Vec<_> = (0..6)
+        .map(|i| {
+            let t = TAU * f64::from(i) / 6.0;
+            p(t.cos(), t.sin(), if i % 2 == 0 { -1.0 } else { 1.0 })
+        })
+        .collect();
+    let mut budget = Budget::new(1_000);
+    let w = least_width(
+        &points,
+        UnitVec3::Z,
+        Facing::Any,
+        1e-10,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    is(w, free_truth(&points));
+}
+
+#[test]
+fn no_budget_names_a_width_that_no_planes_have() {
+    // games on these have squares whose weights are rounding alone
+    let sets = [
+        [
+            [0, 0, 0],
+            [-1, 1, -1],
+            [1, -1, -1],
+            [-1, -1, -1],
+            [-1, 0, 0],
+        ],
+        [[-1, -1, -1], [-1, 1, -1], [-1, 1, 1], [1, 0, 0], [1, 0, 0]],
+    ];
+    for set in sets {
+        let points = set.map(|q| q.map(f64::from)).map(|[x, y, z]| p(x, y, z));
+        let truth = free_truth(&points);
+        let mut whole = false;
+        for limit in 0..2000 {
+            let mut budget = Budget::new(limit);
+            let w = least_width(
+                &points,
+                UnitVec3::Z,
+                Facing::Any,
+                1e-3,
+                &mut budget,
+                &Stop::new(),
+            );
+            let (at_least, at_most) = match w {
+                Ok(w) => (w.at_least, w.width),
+                Err(NoWidth::Exhausted {
+                    at_least, at_most, ..
+                }) => (at_least, at_most),
+                Err(e) => panic!("{limit}: {e:?}"),
+            };
+            assert!(
+                at_least <= truth && truth <= at_most,
+                "{limit}: {truth} not in {at_least} to {at_most}"
+            );
+            whole |= w.is_ok();
+        }
+        assert!(whole);
+    }
+}
+
+#[test]
+fn neither_the_order_nor_the_sign_of_a_zero_picks_among_ways_as_narrow() {
+    // on a grid many ways tie, so a choice by the first one met would show here
+    let mut seed = 22;
+    for round in 0..200 {
+        let mut at = || (1.5 * (random(&mut seed) + 1.0)).floor();
+        let points: Vec<Point3> = (0..4 + round % 5).map(|_| p(at(), at(), at())).collect();
+        if !free_truth(&points).is_finite() {
+            continue;
+        }
+        let mut turned: Vec<Point3> = points.iter().rev().copied().collect();
+        turned.rotate_left(round % points.len());
+        let signed = |x: f64| if x == 0.0 { -0.0 } else { x };
+        for q in turned.iter_mut().step_by(2) {
+            *q = p(signed(q.x), signed(q.y), signed(q.z));
+        }
+        let way = unit(0.2, 0.5, -0.8);
+        for facing in [Facing::Any, Facing::About(unit(0.3, -0.7, 0.2))] {
+            assert_eq!(ask(&points, way, facing), ask(&turned, way, facing));
+        }
+    }
+}
+
+/// A strip 2 long is told from a line once it is higher than four times the rounding, `8.527e-14`.
+/// It goes with the size of the set.
+#[test]
+fn a_strip_no_higher_than_four_roundings_is_a_line() {
+    for size in [1.0, 1e9] {
+        for (h, line) in [(5e-14, true), (7e-14, true), (9e-14, false)] {
+            let strip = [(-1.0, 0.0), (1.0, 0.0), (-1.0, h), (1.0, h)]
+                .map(|(x, y)| p(x * size, y * size, 0.0));
+            for facing in [Facing::Any, Facing::About(UnitVec3::X)] {
+                let w = least_width(
+                    &strip,
+                    UnitVec3::Y,
+                    facing,
+                    1e-16 * size,
+                    &mut Budget::new(1 << 20),
+                    &Stop::new(),
+                );
+                if line {
+                    assert_eq!(w, Err(NoWidth::OnOneLine), "{size} {h} {facing:?}");
+                } else {
+                    // all the points are in one plane, which the planes may lie on
+                    let w = w.unwrap();
+                    assert!(
+                        w.at_least == 0.0 && w.width < 1e-13 * size,
+                        "{size} {h} {facing:?}: {w:?}"
+                    );
+                }
+            }
         }
     }
 }

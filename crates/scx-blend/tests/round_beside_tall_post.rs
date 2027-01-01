@@ -23,7 +23,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Size, SurfaceExtension, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, EndStyle, Size, SurfaceExtension, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -838,4 +838,204 @@ fn a_small_grant_is_spent_and_nothing_else() {
         }
     }
     assert!(spent > 4, "{spent}");
+}
+
+/// How much wider the post of [`widening`] is for each millimetre of height.
+const GROWTH: f64 = 0.1;
+
+/// The plate and a post that widens upwards, 36 high: a cone of radius [`POST`] at the plate's top, its seam at
+/// `seam` degrees, joined with an upright prism that ends flat at the pick. The prism stands before the plate's side
+/// alone, or goes on `inside` the cone, with a corner that the plate hides.
+fn widening(seam: f64, inside: bool) -> Brep {
+    let mm = Length::from_mm;
+    let [v, _] = at_the_pick();
+    let low = Point2::new(-2.311_018, -5.0);
+    let corners = if inside {
+        vec![
+            low,
+            v,
+            AXIS,
+            Point2::new(AXIS.x, 13.0),
+            Point2::new(-12.0, 13.0),
+            Point2::new(-12.0, -5.0),
+        ]
+    } else {
+        vec![low, v, Point2::new(-12.0, 0.0), Point2::new(-12.0, -5.0)]
+    };
+    let next = corners.iter().cycle().skip(1);
+    let sides = corners.iter().zip(next).map(|(a, b)| Segment::line(*a, *b));
+    let sides: Vec<_> = sides.take(corners.len()).collect();
+    with_cx(Proofs::Prove, |cx| {
+        let at = Frame::new(Point3::new(-2.5, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let plate = scx_make::block(&at, [mm(7.7), mm(12.0), mm(TOP)], cx);
+        let plate = plate.unwrap().body;
+        let (s, c) = seam.to_radians().sin_cos();
+        let at = Point3::new(AXIS.x, AXIS.y, 0.0);
+        let at = Frame::new(at, Vec3::Z, Vec3::X * c + Vec3::Y * s).unwrap();
+        let radii = [mm(POST - GROWTH * TOP), mm(POST + GROWTH * 6.0)];
+        let cone = scx_make::cone(&at, radii, mm(36.0), cx).unwrap().body;
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let prism = scx_make::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(36.0)), cx);
+        let prism = prism.unwrap().body;
+        let post = boolean(&cone, &prism, BooleanOp::Union, cx).unwrap().body;
+        boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body
+    })
+}
+
+/// The volume of `b` less what a blend of `size` takes beside the cone alone: `depth(y)` under the plate's top at `y`.
+fn beside_the_cone(b: &Brep, size: f64, depth: impl Fn(f64) -> f64) -> f64 {
+    let bare = |y: f64| {
+        let deep = depth(y);
+        let steps = 200_u32;
+        let at = |i: u32| {
+            let r = POST - GROWTH * deep * (f64::from(i) + 0.5) / f64::from(steps);
+            (5.2 - AXIS.x - (r * r - (y - 6.0) * (y - 6.0)).sqrt()).max(0.0)
+        };
+        deep * (0..steps).map(at).sum::<f64>() / f64::from(steps)
+    };
+    volume_of(b) - integral(bare, 0.0, size)
+}
+
+/// The round of 4 on `b`, sampled, ends on the cone alone under every choice, and the body is whole.
+fn ends_on_the_cone(b: &Brep, what: &str) {
+    let want = beside_the_cone(b, 4.0, |y| 4.0 - (8.0 * y - y * y).max(0.0).sqrt());
+    for end in CHOICES {
+        let made = rounded(b, picked(b, Pick::Side, 5.2), 4.0, end, Proofs::Sample);
+        let got = volume_of(&made);
+        assert!(
+            (got - want).abs() < 2e-4,
+            "{what} {end:?}: {got} for {want}"
+        );
+        let found = with_cx(Proofs::Prove, |cx| scx_check::check(&made, cx, Scope::Full));
+        let found = found.unwrap();
+        assert!(found.is_clean(), "{what} {end:?}: {found:?}");
+        assert_eq!(found.class, Class::Solid, "{what}");
+    }
+}
+
+/// The cone, as it goes on down, ends a round of 4 alone: the flat front keeps no fin, and a corner of the post
+/// inside the plate, which the part no longer holds, counts for nothing (issue #3967).
+#[test]
+fn a_post_that_widens_upwards_ends_the_round_on_its_own_wall() {
+    for inside in [false, true] {
+        ends_on_the_cone(&widening(0.0, inside), &format!("inside {inside}"));
+    }
+}
+
+/// Wherever the cone's seam lies: in the blend, before the plate and away from both. Exactly at the pick's end the
+/// round is still refused.
+#[test]
+fn the_seam_of_a_post_that_widens_says_nothing() {
+    for seam in [-48.0, -45.0, -30.0, 35.13, 90.0, 180.0, 270.0] {
+        ends_on_the_cone(&widening(seam, true), &format!("seam at {seam}"));
+    }
+}
+
+/// A small blend is no other case: the round and the chamfer end on the cone alone at every size, however the ends are
+/// asked to end. Exact proofs refuse it by name, at every size too.
+#[test]
+fn a_small_blend_beside_a_post_that_widens_keeps_no_fin() {
+    let b = widening(0.0, false);
+    let edge = picked(&b, Pick::Side, 5.2);
+    for d in [0.5, 1.0, 2.0, 4.0] {
+        let round = beside_the_cone(&b, d, |y| d - (2.0 * d * y - y * y).max(0.0).sqrt());
+        let chamfer = beside_the_cone(&b, d, |y| d - y);
+        let equal = Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(d)));
+        for (size, section, want) in [
+            (Size::Radius(Length::from_mm(d)), Section::Circle, round),
+            (equal, Section::Chord, chamfer),
+        ] {
+            for ends in [EndStyle::AsBefore, EndStyle::Square, EndStyle::RunOn] {
+                for proofs in MODES {
+                    let what = format!("{size:?} {ends:?} {proofs:?}");
+                    let ask = BlendAsk {
+                        edges: vec![edge],
+                        size: size.clone(),
+                        section,
+                    };
+                    let opts = BlendOptions {
+                        ends,
+                        ..BlendOptions::default()
+                    };
+                    let made = with_cx(proofs, |cx| {
+                        blend_with(&b, std::slice::from_ref(&ask), &opts, cx)
+                    });
+                    if proofs == Proofs::Prove {
+                        // the cone's column is read by samples, which exact proofs do not take
+                        let refused = made.map(|_| ()).unwrap_err();
+                        let named = matches!(refused, scx_blend::InsertError::IntoMaterial { .. });
+                        assert!(named, "{what}: {refused}");
+                        continue;
+                    }
+                    let made = made.unwrap_or_else(|e| panic!("{what}: {e}")).done.body;
+                    let got = volume_of(&made);
+                    assert!((got - want).abs() < 2e-4, "{what}: {got} for {want}");
+                    let found =
+                        with_cx(Proofs::Prove, |cx| scx_check::check(&made, cx, Scope::Full));
+                    assert!(found.unwrap().is_clean(), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Beside a cone too: a grant that is short, or a stop, ends the blend as that, never as the refusal of the wall.
+#[test]
+fn a_small_grant_beside_a_post_that_widens_is_spent_and_nothing_else() {
+    use scx_num::error::ErrorKind;
+    let b = widening(0.0, false);
+    let want = beside_the_cone(&b, 2.0, |y| 2.0 - (4.0 * y - y * y).max(0.0).sqrt());
+    let ask = BlendAsk {
+        edges: vec![picked(&b, Pick::Side, 5.2)],
+        size: Size::Radius(Length::from_mm(2.0)),
+        section: Section::Circle,
+    };
+    let run = |grant: Option<u64>, stopped: bool| {
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let settings = grant.map_or(settings, |g| settings.with_budget(g));
+        let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks = std::slice::from_ref(&ask);
+        blend_with(&b, asks, &BlendOptions::default(), &mut cx)
+    };
+    let work = run(None, false).unwrap().done.report.work;
+    let mut spent = 0;
+    // the first steps of the search one by one, then the whole blend in sixteenths
+    for grant in (0..64).chain((1..=16).map(|n| work * n / 16)) {
+        match run(Some(grant), false) {
+            Ok(made) => assert!((volume_of(&made.done.body) - want).abs() < 2e-4, "{grant}"),
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}: {e}");
+                spent += 1;
+            }
+        }
+    }
+    assert!(spent > 64, "{spent}");
+    assert_eq!(run(None, true).unwrap_err().kind(), ErrorKind::Cancelled);
+}
+
+/// With every face stored as a net the cone is not carried on: refused by name at every size, and no fin.
+#[test]
+fn a_post_that_widens_stored_as_nets_is_refused_by_name() {
+    let b = scx_bodyq::nurbs_twin(&widening(0.0, false), &[])
+        .unwrap()
+        .body;
+    for r in [1.0, 2.0, 4.0] {
+        let ask = BlendAsk {
+            edges: vec![picked(&b, Pick::Side, 5.2)],
+            size: Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        };
+        for proofs in MODES {
+            let made = with_cx(proofs, |cx| {
+                let asks = std::slice::from_ref(&ask);
+                blend_with(&b, asks, &BlendOptions::default(), cx).map(|_| ())
+            });
+            let named = matches!(made, Err(scx_blend::InsertError::IntoMaterial { .. }));
+            assert!(named, "{r} {proofs:?}: {made:?}");
+        }
+    }
 }

@@ -19,6 +19,7 @@ use scx_algo::krawczyk::{Invert, contraction, k_operator};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
+use scx_num::interval_box::within;
 use scx_num::jet::Jet2;
 use scx_nurbs::fit::CurveFn;
 
@@ -80,11 +81,6 @@ pub(crate) struct Crossing {
 struct Proved {
     root: Box2,
     region: Box2,
-}
-
-/// `a ⊂ b`.
-fn within(a: Box2, b: Box2) -> bool {
-    a.iter().zip(&b).all(|(x, y)| x.lo >= y.lo && x.hi <= y.hi)
 }
 
 /// `a ∩ b`, `None` where empty.
@@ -268,13 +264,13 @@ pub(crate) fn crossing(
     let mut waiting = vec![whole];
     while let Some(b) = waiting.pop() {
         let Some(b) = search.narrow(b)? else { continue };
-        if best.is_some_and(|p| b[0].lo > p.root[0].hi || within(b, p.region)) {
+        if best.is_some_and(|p| b[0].lo > p.root[0].hi || within(&b, &p.region)) {
             continue;
         }
         let image = match search.step(widened(b))? {
             Step::Empty => continue,
             Step::Proved(p) => {
-                if !within(p.root, whole) {
+                if !within(&p.root, &whole) {
                     if meet(p.root, whole).is_some() {
                         return Err(unproved);
                     }
@@ -282,7 +278,7 @@ pub(crate) fn crossing(
                 }
                 best = match best {
                     None => Some(p),
-                    Some(q) if within(p.root, q.region) || within(q.root, p.region) => {
+                    Some(q) if within(&p.root, &q.region) || within(&q.root, &p.region) => {
                         // One root, by its uniqueness in each region: keep the tighter box.
                         Some(if width(p.root[0]) < width(q.root[0]) {
                             p

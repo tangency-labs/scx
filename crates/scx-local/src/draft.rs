@@ -105,7 +105,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, NotHonoured, Rad, Report, Undrafted, Warning, WarningKind};
-use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, FirstUses, RegionId, UvSide, VertexId};
+use scx_brep::{Brep, EdgeShape, Entity, FaceId, FaceSide, RegionId, UvSide, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::{Expansion, difference3, dot3, vec3};
@@ -132,8 +132,7 @@ use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::motion::TANGENT_ANGLE;
 use crate::motion::{AtPlate, Tilt, Tilted, closing_end, stop_named, tilted};
 use crate::replace::{
-    Finish, Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, loops_hold_read,
-    replace_open,
+    Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, loops_hold_read, replace_open,
 };
 use crate::roof::{Roof, roof_draft, solid_behind};
 
@@ -930,24 +929,11 @@ fn draft_standing(
     // Drafted faces sharing a smooth ruling have no transverse section there: give
     // the common line (`wall`).
     let known = Known {
-        carry: None,
         given: wall::given_edges(body, &leans, draft),
-        records: BTreeMap::new(),
         fits,
-        images: BTreeMap::new(),
-        moves: crate::replace::Moves::default(),
-        finish: Finish::Oriented,
-        open: BTreeSet::new(),
-        inverts: false,
-        passing: false,
-        stage: crate::replace::Stage::Final,
-        reaches: BTreeMap::new(),
-        walls: BTreeMap::new(),
-        pinches: crate::replace::Pinches::Part,
-        definitions: Vec::new(),
-        keep_pieces: false,
+        ..Known::default()
     };
-    let (replaced, touched) = match replace_open(body, &with, known, cx) {
+    let (replaced, mut met) = match replace_open(body, &with, known, cx) {
         Err(e) => {
             return Err(passed_wall(body, &with, &e)?.map_or(e, |m| DraftRefusal::from(m).into()));
         }
@@ -957,9 +943,10 @@ fn draft_standing(
     // `resolve_crossing_loops` on its offset faces (`crossing` module docs), before the
     // checks read the body.
     let (rebuilt, crossed) =
-        crate::crossing::resolved(&replaced.body, &touched, &BTreeSet::new(), cx)?;
+        crate::crossing::resolved(&replaced.body, &met.faces, &BTreeSet::new(), cx)?;
     let (replaced, caps) = match rebuilt {
         Some(r) => {
+            met.cut.clear();
             // The faces rebuilt: their surfaces cap the band the drafted faces sweep.
             let caps: Vec<Surface> = crossed
                 .iter()
@@ -977,7 +964,7 @@ fn draft_standing(
     // (PF1998); one of a kind not rebuilt is refused by `loops_hold` below.
     // perf: a face found crossing itself pays the meetings of each pair of its edges and one
     // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
-    let (replaced, found) = crate::replace::themselves_resolved(replaced, &touched, cx)?;
+    let (replaced, found) = crate::replace::themselves_resolved(replaced, &mut met, cx)?;
     // It reads boxes in uv before `loops_hold` below judges the loops: a flat face with none, having
     // lost its outer loop, is named as that here.
     let checked = break_through(
@@ -991,7 +978,13 @@ fn draft_standing(
     .map_err(|e| crate::replace::no_box(body, &replaced.body, e, cx.stop))?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
-    loops_hold_read(body, &replaced.body, &touched, &found.read, cx)?;
+    loops_hold_read(
+        body,
+        &replaced.body,
+        &met.faces,
+        (&found.read, &met.cut),
+        cx,
+    )?;
     Ok(Done::new(
         replaced.body,
         replaced.changes,
@@ -1903,53 +1896,7 @@ pub fn missed_wall(
 
 /// What the break-through check reads the sections of `body` with.
 fn reading<'a, 'b>(body: &'a Brep, budget: &'b mut Budget, stop: &'b Stop) -> Work<'a, 'b> {
-    let res = body.resolution();
-    Work {
-        body,
-        new: BTreeMap::new(),
-        res,
-        tol: res.xsect().mm(),
-        budget,
-        stop,
-        calls: 0,
-        off_trims: BTreeMap::new(),
-        balls: BTreeMap::new(),
-        largest: None,
-        carry: None,
-        given: BTreeMap::new(),
-        images: BTreeMap::new(),
-        touching: BTreeMap::new(),
-        moves: crate::replace::Moves::default(),
-        wide: BTreeMap::new(),
-        no_wide: false,
-        owed: Vec::new(),
-        traced: Vec::new(),
-        feet: crate::feet::Feet::default(),
-        first: FirstUses::default(),
-        sampled: None,
-        fits: BTreeMap::new(),
-        definitions: Vec::new(),
-        reaches: BTreeMap::new(),
-        walls: BTreeMap::new(),
-        proposed: None,
-        grown: None,
-        riding: BTreeMap::new(),
-        rounds: BTreeMap::new(),
-        noded: Vec::new(),
-        unplaced: None,
-        doubted: BTreeSet::new(),
-        barred: crate::replace::same_sense::Barred::default(),
-        turns: BTreeMap::new(),
-        node_runs: Vec::new(),
-        cone_pairs: crate::replace::cone_pair::ConePairs::default(),
-        held: crate::delete::Held::WORLD,
-        open: BTreeSet::new(),
-        inverts: false,
-        passing: false,
-        stage: crate::replace::Stage::Final,
-        cut: BTreeSet::new(),
-        distances: crate::delete::Distances::Automatic,
-    }
+    Work::new(body, body.resolution(), budget, stop)
 }
 
 /// Whether the two faces `walls` of `body` meet anywhere but at the touch `at`.

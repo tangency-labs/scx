@@ -667,7 +667,7 @@ pub(super) fn pieces_about(n: &NurbsSurface<3>, at: Point2, uv: [Ivl; 2]) -> Opt
             ],
         ))
     };
-    rough_pieces(n, uv)?.into_iter().map(of).collect()
+    rough_pieces(n, uv, 2)?.into_iter().map(of).collect()
 }
 
 /// One surface's first partials over a span's box and over that box widened about its
@@ -771,12 +771,12 @@ fn piece(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<([usize; 2], [[f64; 2]; 2]
 }
 
 /// The pieces of `n` whose cells meet the box `uv`, when the box crosses a knot line
-/// strictly inside it across which `n` is not twice differentiable (its multiplicity above
-/// the degree less two: [`March::residual`]'s second-order form needs the second partials
-/// bounded and the first continuous along the span); `None` when it crosses none. Every
+/// strictly inside it across which `n` is not `smooth` times differentiable (its multiplicity above
+/// the degree less that: twice for [`March::residual`]'s second-order form, which needs the second partials
+/// bounded and the first continuous along the span, and three times for its fourth-order one); `None` when it crosses none. Every
 /// piece meeting the box is listed, in `u` then `v` order, so each point of the box lies in
 /// the closed cell of one of them.
-fn rough_pieces(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<Vec<[usize; 2]>> {
+fn rough_pieces(n: &NurbsSurface<3>, uv: [Ivl; 2], smooth: usize) -> Option<Vec<[usize; 2]>> {
     let mut rough = false;
     let [us, vs] = [(ParamAxis::U, uv[0]), (ParamAxis::V, uv[1])].map(|(axis, t)| {
         let kv = n.knot_vector(axis);
@@ -796,7 +796,7 @@ fn rough_pieces(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<Vec<[usize; 2]>> {
                 .get(i..)
                 .map_or(0, |r| r.iter().take_while(|&&k| k == at).count());
             if at > lo {
-                rough |= run + 2 > kv.degree();
+                rough |= run + smooth > kv.degree();
                 spans.push(kv.span(at, Approach::Above).ok()?);
             }
             i += run.max(1);
@@ -939,8 +939,8 @@ pub(in crate::general) fn span_residuals(
     let delta = span_length(a.p, a.t, b.p, b.t);
     let [pa, pb] = pcs;
     Some([
-        m.residual(0, &a, &b, pa, &c, delta)?,
-        m.residual(1, &a, &b, pb, &c, delta)?,
+        m.residual(0, &a, &b, pa, &c, delta, 2)?,
+        m.residual(1, &a, &b, pb, &c, delta, 2)?,
     ])
 }
 
@@ -980,7 +980,7 @@ fn box2(b: &[Point2; 4]) -> [Ivl; 2] {
 }
 
 /// Vertex `v`'s velocity on surface `k` across `axis`.
-fn comp(v: &Vert, k: usize, axis: usize) -> f64 {
+pub(super) fn comp(v: &Vert, k: usize, axis: usize) -> f64 {
     let [va, vb] = v.vel;
     let w = if k == 0 { va } else { vb };
     if axis == 0 { w.x } else { w.y }
@@ -2002,8 +2002,14 @@ impl March<'_, '_> {
     /// Whether the span from `a` to `b` stays in one cell of each surface ([`Self::cell`]) as it is:
     /// nothing in [`Self::certify`] would then cut it or limit its velocities.
     pub(super) fn stays(&self, a: &Vert, b: &Vert) -> bool {
-        self.straddle(a, b).is_none()
-            && (0..2).all(|k| (0..2).all(|axis| self.leaves(a, b, k, axis).is_none()))
+        self.straddle(a, b).is_none() && self.keeps_in(a, b)
+    }
+
+    /// Whether the span from `a` to `b` has its control points in the cell its ends are in: its
+    /// velocities would then not be limited ([`Self::limit`]). It may still be cut at a line between
+    /// its ends ([`Self::straddle`]).
+    pub(super) fn keeps_in(&self, a: &Vert, b: &Vert) -> bool {
+        (0..2).all(|k| (0..2).all(|axis| self.leaves(a, b, k, axis).is_none()))
     }
 
     /// The first surface and axis on which the span from `a` to `b` has its pcurve's extreme
@@ -2094,7 +2100,7 @@ impl March<'_, '_> {
     /// The range a span from `x0` to `x1` on surface `k`'s `axis` may cover: the extent, cut
     /// at the nearest knot line on each side the march cuts at ([`Self::cuts_at`]; one
     /// between the ends is cut at by [`Self::straddle`] instead).
-    fn cell(&self, k: usize, axis: usize, x0: f64, x1: f64) -> (f64, f64) {
+    pub(super) fn cell(&self, k: usize, axis: usize, x0: f64, x1: f64) -> (f64, f64) {
         let sd = self.side(k);
         let (mut lo, mut hi) = (sd.lo(axis), sd.hi(axis));
         let (l, h) = (x0.min(x1), x0.max(x1));
@@ -2143,13 +2149,27 @@ impl March<'_, '_> {
         let ([va, vb], [xa, xb]) = (a.vel, b.vel);
         let pc = [bez2(ua, va, wa, xa, delta), bez2(ub, vb, wb, xb, delta)];
         let bar = RESIDUAL * self.tol;
-        let x = self.residual(0, a, b, &pc[0], &c, delta)?;
-        let y = self.residual(1, a, b, &pc[1], &c, delta)?;
+        let x = self.residual(0, a, b, &pc[0], &c, delta, 3)?;
+        let y = self.residual(1, a, b, &pc[1], &c, delta, 3)?;
         (x <= bar && y <= bar).then_some([x, y])
     }
 
     /// The test of the span from `a` to `b` (module docs).
     fn span(&mut self, a: &Vert, b: &Vert, s: &Span, nodes: &[(Point3, f64)]) -> Verdict {
+        // The span from a stated end to the curve that passes it by ([`Self::tied_span`]) stands for
+        // the section there, and the end's accuracy, how far off the curve passes, is no measure of
+        // it: it is judged and recorded by its own distance from both surfaces, enclosed, in either
+        // mode, as a span in a crossing strip is (below). Before any cut at a knot line: a vertex there is
+        // on the curve that passes the end by, and the bound reads each piece it crosses by itself.
+        let tied = self.tied_span(a, b);
+        if tied && let Some([x, y]) = self.tied_bound(a, b) {
+            return Verdict::Proved(Proved {
+                on: [x, y],
+                dist: x.max(y),
+                def: None,
+                read: None,
+            });
+        }
         if s.knots
             && let Some((k, axis, at)) = self.straddle(a, b)
         {
@@ -2171,22 +2191,10 @@ impl March<'_, '_> {
             };
             bez2(ua, va, ub, vb, delta)
         });
-        // The span from a stated end to the curve that passes it by ([`Self::tied_span`]) stands for
-        // the section there, and the end's accuracy, how far off the curve passes, is no measure of
-        // it: it is judged and recorded by its own distance from both surfaces, enclosed, in either
-        // mode, as a span in a crossing strip is (below).
-        if self.tied_span(a, b) {
-            return match self.tied_bound(a, b) {
-                Some([x, y]) => Verdict::Proved(Proved {
-                    on: [x, y],
-                    dist: x.max(y),
-                    def: None,
-                    read: None,
-                }),
-                None => Verdict::Split {
-                    conceded: None,
-                    stuck: false,
-                },
+        if tied {
+            return Verdict::Split {
+                conceded: None,
+                stuck: false,
             };
         }
         if self.rule.samples() {
@@ -2209,9 +2217,11 @@ impl March<'_, '_> {
         // The second surface's residual only where the first's
         // passed (either failing splits the span alike).
         let bar = RESIDUAL * self.tol;
-        let first = self.residual(0, a, b, pa, &c, delta).filter(|&x| x <= bar);
+        let first = self
+            .residual(0, a, b, pa, &c, delta, 2)
+            .filter(|&x| x <= bar);
         let second = match first {
-            Some(_) => self.residual(1, a, b, pb, &c, delta),
+            Some(_) => self.residual(1, a, b, pb, &c, delta, 2),
             None => None,
         };
         // The bound by the nearest node, and whether the span lies no nearer it than its
@@ -3321,7 +3331,10 @@ impl March<'_, '_> {
     /// piece's polynomial, continued over the whole box, is smooth, so the residual of the
     /// span against each piece is bounded as above, its ends read on that piece, and the
     /// largest of these bounds holds against the surface. The route is chosen from the knot
-    /// lines the box crosses, before any bound is tried.
+    /// lines the box crosses, before any bound is tried: those across which the surface is not `smooth`
+    /// times differentiable, two for a span the march splits. A span to a stated end is not split
+    /// ([`Self::tied_bound`]), and the order-two form is no use to one that turns: its error is about
+    /// the span's length times its turn, 2e-3 of a span of 3e-3 (row PF13366). It asks for three.
     fn residual(
         &mut self,
         k: usize,
@@ -3330,11 +3343,12 @@ impl March<'_, '_> {
         pc: &[Point2; 4],
         c: &Hermite,
         delta: f64,
+        smooth: usize,
     ) -> Option<f64> {
         let n = self.side(k).n.clone()?;
         let bx = box2(pc);
         let gap = self.side(k).gap_over(bx);
-        let on = match rough_pieces(&n, bx) {
+        let on = match rough_pieces(&n, bx, smooth) {
             None => self.residual_on(k, &n, None, a, b, pc, c, delta),
             // Never empty: each axis lists the piece its range starts in.
             Some(pieces) => pieces.into_iter().try_fold(0.0_f64, |m, piece| {
@@ -4342,18 +4356,23 @@ mod tests {
         // u, span 1 in v.
         let roof = roof();
         assert_eq!(
-            rough_pieces(&roof, [r(0.5 - 1e-10, 0.5 + 1e-10), r(0.2, 0.3)]),
+            rough_pieces(&roof, [r(0.5 - 1e-10, 0.5 + 1e-10), r(0.2, 0.3)], 2),
             Some(vec![[1, 1], [2, 1]])
         );
         // A box ending on the ridge crosses no line.
-        assert_eq!(rough_pieces(&roof, [r(0.4, 0.5), r(0.2, 0.3)]), None);
+        assert_eq!(rough_pieces(&roof, [r(0.4, 0.5), r(0.2, 0.3)], 2), None);
         // The bicubic patch's u = 0.5 is twice differentiable (degree 3, multiplicity 1):
         // left to the enclosure. Its v = 0.4 (degree 2) is not: a box across both lists
         // the four pieces.
         let n = surface();
-        assert_eq!(rough_pieces(&n, [r(0.45, 0.55), r(0.1, 0.2)]), None);
+        assert_eq!(rough_pieces(&n, [r(0.45, 0.55), r(0.1, 0.2)], 2), None);
+        // Not three times: a span that is not split is read on both pieces there (row PF13366).
         assert_eq!(
-            rough_pieces(&n, [r(0.45, 0.55), r(0.35, 0.45)]),
+            rough_pieces(&n, [r(0.45, 0.55), r(0.1, 0.2)], 3).map(|p| p.len()),
+            Some(2)
+        );
+        assert_eq!(
+            rough_pieces(&n, [r(0.45, 0.55), r(0.35, 0.45)], 2),
             Some(vec![[3, 2], [3, 3], [4, 2], [4, 3]])
         );
     }

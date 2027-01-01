@@ -105,6 +105,7 @@ use scx_surface::{
     pcurve_through, spline_pcurve,
 };
 
+use crate::geom::padded;
 use crate::graze::{Wall, breaks_wall};
 use crate::leave::{self, Candidate};
 use crate::link_edge::LinkEdge;
@@ -3669,14 +3670,6 @@ fn grazes(rail: &Curve, edge: &Curve, within: f64) -> bool {
 /// whole circle within its radius times this.
 fn short_of_turn(over: &Extent1d) -> f64 {
     (core::f64::consts::TAU - over.length()).max(0.0)
-}
-
-/// `b` widened by a quarter of each side (and a little where a side has no width).
-pub(crate) fn padded(b: &Extent2d) -> Option<Extent2d> {
-    let (x, y) = (b.x_interval(), b.y_interval());
-    let px = 0.25 * x.length() + 1e-6;
-    let py = 0.25 * y.length() + 1e-6;
-    Extent2d::from_bounds(x.min() - px, y.min() - py, x.max() + px, y.max() + py)
 }
 
 fn up(x: f64) -> f64 {

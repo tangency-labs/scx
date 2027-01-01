@@ -22,7 +22,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::check::Sets;
+use scx_base::union_find;
+
 use crate::draft::Draft;
 use crate::error::TableFull;
 use crate::id::{FaceId, ShellId, VertexId};
@@ -152,7 +153,7 @@ impl Draft {
     /// `faces` (each with its side on the shell) in pieces joined through shared vertices,
     /// each piece in face order, the pieces by their first face.
     fn pieces(&self, faces: &[(FaceId, usize)]) -> Vec<Vec<(FaceId, usize)>> {
-        let mut sets = Sets::new(faces.len());
+        let mut parent: Vec<usize> = (0..faces.len()).collect();
         let mut at: Vec<(VertexId, usize)> = Vec::new();
         for (i, &(f, _)) in faces.iter().enumerate() {
             let Some(face) = self.t.faces.get(f) else {
@@ -169,14 +170,10 @@ impl Draft {
             if let [(v0, a), (v1, b)] = *w
                 && v0 == v1
             {
-                sets.join(a, b);
+                union_find::join(&mut parent, a, b);
             }
         }
-        let mut by_root: BTreeMap<usize, Vec<(FaceId, usize)>> = BTreeMap::new();
-        for (i, &fk) in faces.iter().enumerate() {
-            by_root.entry(sets.root(i)).or_default().push(fk);
-        }
-        let mut out: Vec<_> = by_root.into_values().collect();
+        let mut out = union_find::groups(&mut parent, faces.iter().copied().enumerate());
         out.sort_by_key(|p| p.first().map(|x| x.0));
         out
     }

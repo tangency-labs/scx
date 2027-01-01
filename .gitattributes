@@ -19,3 +19,6 @@ crates/scx-blend/tests/data/smooth_v40_*.bin binary
 crates/scx-record/tests/data/body_v*_gaps.txt text eol=lf
 crates/scx-record/tests/data/body_v*_gaps.ids text eol=lf
 crates/scx-record/tests/data/body_v*_gaps.bin binary
+# A face kept in both encodings from the version that brought its kind.
+crates/scx-record/tests/data/face_v*.txt text eol=lf
+crates/scx-record/tests/data/face_v*.bin binary

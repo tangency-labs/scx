@@ -7,6 +7,8 @@
 //! its raw offset along there ([`again`](super::again)). It refuses some of these moves that the direct one has right,
 //! so the whole move is not handed to it.
 //!
+//! [`parted`] also makes the move in stages where two corners were joined into one ([`Planar::Parts`](super::Planar::Parts)).
+//!
 //! **So** each stage passes one place where the wall comes to a corner. It ends between that one and
 //! the next, and the rest is made on the body it leaves, where the wall ends at the next roof face. Every stage is a
 //! face offset.

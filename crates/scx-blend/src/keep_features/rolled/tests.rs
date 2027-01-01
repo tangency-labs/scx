@@ -142,7 +142,7 @@ fn the_prism_clears_a_leaning_mouth_between_the_places_read() {
         low.face = bare.faces().find(level).unwrap().id();
         let ending = BTreeMap::new();
         let cx = &mut plain.cx(&doc);
-        let told = fill_heights(&b, &bare, (&[low], &ending), f, &[], &[], 200.0, cx);
+        let told = fill_heights(&b, &bare, (&[low], &ending), f, &[], &[], (200.0, true), cx);
         let Heights { fill, sign, .. } = told.unwrap().unwrap();
         assert!(sign > 0.0);
         assert!(

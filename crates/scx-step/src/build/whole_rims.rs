@@ -98,7 +98,7 @@ impl Reading<'_> {
         let near = self.asm.allowance();
         let run = geom::trims::run(&read, &curve, [a, z], same, near, budget, stop);
         let ends = if run.ok()?.same { [a, z] } else { [z, a] };
-        if self.asm.is_over_the_gap(&curve, ends, g, budget, stop) {
+        if self.asm.is_over_the_gap(&curve, ends, g, budget, stop)? {
             return Some(Run::Gap);
         }
         let short = Assembler::length_at_most(&curve, ends, 2.0 * apart, g, budget, stop);

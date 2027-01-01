@@ -190,6 +190,10 @@ fn meridian_solid(
     let [region] = made.as_slice() else {
         return Ok(None);
     };
+    // Walls that touch along a circle bound no solid: the general route names them.
+    if !region.pinches().is_empty() {
+        return Ok(None);
+    }
     // On the axis's side only: a strip past the axis would turn through itself.
     let left = core::iter::once(region.outer())
         .chain(region.holes())

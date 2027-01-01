@@ -34,7 +34,11 @@
 //!   out of the end's reach. A root out of the reach of an end that is the seam's vertex, reached
 //!   without going farther off the line than that end is recorded, is undecided too;
 //! - on the line for longer than the reach: the curve runs **along** it, and what it shares with
-//!   the piece is given, every stretch, each cut at the piece's ends.
+//!   the piece is given, every stretch, each cut at the piece's ends. But a few zones ([`GRAZE`]) on it,
+//!   with what is joined to them by a curve never farther from the seam than one zone, are one place
+//!   beside the piece's inside where the curve goes off it on a known side both ways: a touch, or a
+//!   crossing, by those sides. The zones are the document's resolution, not the reach, where the
+//!   piece is read from an edge ([`SeamEdge`]); a piece made by itself has its reach for a zone.
 //!
 //! So a miss, a touch and two crossings are three answers down to the curve's own gap, and what
 //! is not known of the curve makes no miss.
@@ -78,7 +82,7 @@ use crate::record::{EdgeShape, EdgeUse, LoopRecord, UseGeom};
 
 mod walk;
 
-use walk::{Walk, copies};
+use walk::{Gaps, Walk, copies};
 
 /// Cuts of one stretch before it is given up: past them its two ends are one double.
 const CUTS: u32 = 60;
@@ -103,6 +107,14 @@ const LINE_CUTS: u32 = 256;
 /// bends away from the seam: an arc of radius `r` that touches the seam's line leaves the zone after
 /// `sqrt(2 r / zone)` of them, 1000 for 5 mm.
 const RUN: f64 = 1024.0;
+/// How many zones a curve may lie on the seam's line ([`FLAT`]) and still meet it in one place. An arc of
+/// radius `r` that touches the line lies on it for `2 sqrt(2 r FLAT / zone)` of them: 2 for 5 mm, 28 for
+/// 1 m, 62 for 5 m. Measured by the diagonal of the box about that stretch, not along it; just as many
+/// may be left untold. A choice, not a bound: what makes them one meeting is that all of it is
+/// proved within a zone of the seam.
+const GRAZE: f64 = 64.0;
+/// The most spans of a curve read at once between two looks at the stop, where such places are looked for.
+const PIECE: usize = 16;
 /// Copies of a seam's line a curve is read against, and turns of the piece a run is: more than
 /// any thread has.
 const COPIES: f64 = 4096.0;
@@ -321,10 +333,18 @@ enum Halt {
 impl Halt {
     /// One step of work.
     fn charge(budget: &mut Budget, stop: &Stop) -> Result<(), Self> {
+        Self::charge_by(budget, stop, 1)
+    }
+
+    /// `n` steps of work.
+    fn charge_by(budget: &mut Budget, stop: &Stop, n: usize) -> Result<(), Self> {
+        #[cfg(test)]
+        looks::look(stop, n);
         if stop.is_set() {
             return Err(Self::Stopped);
         }
-        budget.charge(1).map_err(|_| Self::Exhausted)
+        let n = u64::try_from(n).unwrap_or(u64::MAX);
+        budget.charge(n).map_err(|_| Self::Exhausted)
     }
 }
 
@@ -645,6 +665,9 @@ pub struct SeamPiece {
     pcurve: Curve2,
     interval: Extent1d,
     reach: f64,
+    /// The document's resolution where the piece is an edge's ([`SeamEdge`]), the reach then being the edge's
+    /// accuracy where that is more. A piece made by itself has its reach here.
+    zone: f64,
     /// How far the curve stands from the nearer known of its two pcurves, as recorded.
     gap: Bound,
     /// The most either is recorded to stand off.
@@ -697,7 +720,11 @@ fn turned_back(x: Ivl, turns: f64, period: Option<f64>) -> Ivl {
 
 /// The diagonal of the box `curve` keeps in over `[a, b]`.
 fn spread(curve: &Curve, a: f64, b: f64) -> f64 {
-    let held = curve.enclose_over(a, b);
+    box_size(curve.enclose_over(a, b))
+}
+
+/// The diagonal of a box.
+fn box_size(held: Point3<Ivl>) -> f64 {
     let wide = |x: Ivl| x.hi - x.lo;
     hypot(hypot(wide(held.x), wide(held.y)), wide(held.z))
 }
@@ -780,6 +807,7 @@ impl SeamPiece {
             pcurve: one.pcurve.clone(),
             interval,
             reach,
+            zone: reach,
             gap,
             most: one.gap.value().max(two.gap.value()),
             own: OnceLock::new(),
@@ -1482,7 +1510,7 @@ impl SeamPiece {
                 gap,
                 own,
                 chart: gaps.is_none(),
-                tight: Vec::new(),
+                tight: Gaps::default(),
                 speeds: &speeds,
             };
             // So many turns off that the seam's line is not told from one its reach away.
@@ -1714,11 +1742,13 @@ impl SeamEdge {
         };
         let e = draft.edge(edge)?;
         let reach = e.accuracy().map_or(zone, |a| a.acc.length().mm().max(zone));
+        let mut piece = SeamPiece::paid(was, curve, uses, *interval, reach, pay);
+        piece.zone = zone;
         Some(Self {
             edge,
             ends: e.ends(),
             slit,
-            piece: SeamPiece::paid(was, curve, uses, *interval, reach, pay),
+            piece,
         })
     }
 }
@@ -1926,6 +1956,72 @@ pub(super) fn root(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> f64 {
         }
     }
     0.5 * (a + b)
+}
+
+/// The looks a reading takes at the stop, counted, and a stop set at one of them.
+#[cfg(test)]
+mod looks {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    use super::Stop;
+
+    #[derive(Debug, Clone, Copy, Default)]
+    pub(super) struct Looks {
+        pub all: u64,
+        /// The most charged between two.
+        pub most: u64,
+        /// The measured bounds looked at, and the most for one stretch.
+        pub entries: [u64; 2],
+        stop_at: Option<u64>,
+    }
+
+    /// The stops being watched, each by where it lies: a reading with any other stop isn't counted.
+    static WATCHED: Mutex<Vec<(usize, Looks)>> = Mutex::new(Vec::new());
+
+    fn watched() -> MutexGuard<'static, Vec<(usize, Looks)>> {
+        WATCHED.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn place(stop: &Stop) -> usize {
+        std::ptr::from_ref(stop).addr()
+    }
+
+    pub(super) fn look(stop: &Stop, n: usize) {
+        let mut all = watched();
+        let Some((_, looks)) = all.iter_mut().find(|(at, _)| *at == place(stop)) else {
+            return;
+        };
+        if looks.stop_at == Some(looks.all) {
+            stop.set();
+        }
+        looks.all += 1;
+        looks.most = looks.most.max(n as u64);
+    }
+
+    /// Adds what one walk looked at of its measured bounds.
+    pub(super) fn entries(stop: &Stop, seen: &[AtomicU64; 2]) {
+        let mut all = watched();
+        if let Some((_, looks)) = all.iter_mut().find(|(at, _)| *at == place(stop)) {
+            let [n, most] = seen.each_ref().map(|n| n.load(Ordering::Relaxed));
+            looks.entries = [looks.entries[0] + n, looks.entries[1].max(most)];
+        }
+    }
+
+    /// What `read` gives with a stop set at its `stop_at`-th look, and the looks it took.
+    pub(super) fn watch<T>(stop_at: Option<u64>, read: impl FnOnce(&Stop) -> T) -> (T, Looks) {
+        let stop = Stop::new();
+        let looks = Looks {
+            stop_at,
+            ..Looks::default()
+        };
+        watched().push((place(&stop), looks));
+        let got = read(&stop);
+        let mut all = watched();
+        let i = all.iter().position(|(at, _)| *at == place(&stop));
+        let looks = i.map_or_else(Looks::default, |i| all.swap_remove(i).1);
+        (got, looks)
+    }
 }
 
 #[cfg(test)]
@@ -2699,6 +2795,412 @@ mod tests {
             on: true,
         };
         assert_eq!(met.ends, [None, Some(on)]);
+    }
+
+    /// The heights the curve `u = f(t)` over `[-h, h]` meets the seam from `a` up to `b` at, and how, read
+    /// up the seam and down it, off one side and off the other, with the pcurve the curve and within a
+    /// gap: the same each time, turned about with the curve. `None` where it runs along the seam.
+    fn grazed(f: impl Fn(f64) -> f64, h: f64, (a, b): (f64, f64)) -> Option<Vec<(f64, Turn)>> {
+        let mut out: Option<Option<Vec<(f64, Turn)>>> = None;
+        for (up, off) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            let r = rail(-h, h, bernstein(|t| off * f(up * t), -h, h), 0.0);
+            let ends = if up > 0.0 { (a, b) } else { (-b, -a) };
+            for gap in [0.0, 1e-7] {
+                let met = proved(read(&seam(ends.0, ends.1), &r, (-h, h), gap, [None; 2]));
+                let mut events: Vec<(f64, Turn)> = met
+                    .events
+                    .iter()
+                    .map(|e| {
+                        let turn = match e.turn {
+                            Turn::Cross { ahead } => Turn::Cross {
+                                ahead: ahead == (up * off > 0.0),
+                            },
+                            Turn::Touch { side } => Turn::Touch { side: side * off },
+                        };
+                        (up * e.t, turn)
+                    })
+                    .collect();
+                events.sort_by(|p, q| p.0.total_cmp(&q.0));
+                let got = met.along.is_empty().then_some(events);
+                let first = out.get_or_insert_with(|| got.clone());
+                let same = match (&*first, &got) {
+                    (None, None) => true,
+                    (Some(p), Some(q)) => {
+                        p.len() == q.len()
+                            && p.iter()
+                                .zip(q)
+                                .all(|(p, q)| p.1 == q.1 && (p.0 - q.0).abs() <= REACH)
+                    }
+                    _ => false,
+                };
+                assert!(same, "{up} {off} {gap}: {met:?}, first {first:?}");
+            }
+        }
+        out.unwrap()
+    }
+
+    /// A curve that lies on the seam's line for a few zones and goes off it both ways meets it once: a
+    /// touch where both ways are one side, else a crossing. For far longer, or by the seam's end, it runs
+    /// along it.
+    #[test]
+    fn a_few_zones_on_the_line_are_one_meeting() {
+        let whole = (-9.0, 9.0);
+        // An arc of radius `r` lies on it for `2 sqrt(2 r FLAT REACH)`: 2.5 zones for 8.
+        for r in [8.0, 50.0, 1000.0, 3000.0] {
+            let got = grazed(|t| 0.5 * t * t / r, 0.5, whole);
+            let Some([(at, Turn::Touch { side: 1.0 })]) = got.as_deref() else {
+                panic!("{r}: {got:?}")
+            };
+            assert!(at.abs() <= REACH, "{r}: {at}");
+        }
+        for (k, h) in [(100.0, 0.05), (1.0, 0.3)] {
+            let got = grazed(|t| k * t * t * t, h, whole);
+            let Some([(at, Turn::Cross { ahead: true })]) = got.as_deref() else {
+                panic!("{k}: {got:?}")
+            };
+            assert!(at.abs() <= REACH, "{k}: {at}");
+        }
+        // 140 zones on it, and 6 with the seam's end in them.
+        assert_eq!(grazed(|t| 0.03 * t * t * t, 1.0, whole), None);
+        let r = rail(-0.5, 0.5, bernstein(|t| t * t / 100.0, -0.5, 0.5), 0.0);
+        let met = proved(read(&seam(0.0, 9.0), &r, (-0.5, 0.5), 1e-7, [None; 2]));
+        assert_eq!((met.events.len(), met.along.len()), (0, 1), "{met:?}");
+    }
+
+    /// A curve that comes to the seam's line, lies on it for more than a zone, leaves it by a hair and
+    /// crosses it within a few zones: one crossing, wherever the hair splits the stretch, not a run and a
+    /// crossing.
+    #[test]
+    fn a_stretch_on_the_line_and_a_crossing_beside_it_are_one_meeting() {
+        let e = 6.0 * REACH;
+        for i in 0..80 {
+            // How far it leaves the line, in what counts as on it.
+            let hair = 0.9 + 0.01 * f64::from(i);
+            let k = hair * FLAT * REACH * 6.75 / (e * e * e);
+            let f = |t: f64| k * t * t * (t - e);
+            let got = grazed(f, 0.01, (-9.0, 9.0));
+            let Some([(at, Turn::Cross { ahead: true })]) = got.as_deref() else {
+                panic!("{hair}: {got:?}")
+            };
+            assert!((-REACH..=e + REACH).contains(at), "{hair}: {at}");
+        }
+    }
+
+    /// Three crossings 100 zones apart, so flat that the curve lies on the line for a zone or two at each,
+    /// are three meetings where the curve is known, and none is told where it is known to its gap only.
+    #[test]
+    fn meetings_far_apart_on_the_line_stay_apart() {
+        let f = |t: f64| t * (t * t - 1e-6);
+        let got = grazed(f, 0.3, (-9.0, 9.0));
+        let Some([p, q, r]) = got.as_deref() else {
+            panic!("{got:?}")
+        };
+        for ((at, turn), (want, ahead)) in
+            [p, q, r]
+                .into_iter()
+                .zip([(-1e-3, true), (0.0, false), (1e-3, true)])
+        {
+            assert!((at - want).abs() <= REACH, "{got:?}");
+            assert_eq!(*turn, Turn::Cross { ahead }, "{got:?}");
+        }
+        let r = fit(-0.3, 0.3, bernstein(f, -0.3, 0.3));
+        let met = read(&seam(-9.0, 9.0), &r, (-0.3, 0.3), 1e-6, [None; 2]);
+        assert!(is_undecided(&met), "{met:?}");
+    }
+
+    /// A stretch on the line is not read past its budget or a stop.
+    #[test]
+    fn a_stretch_on_the_line_is_paid_for() {
+        let r = rail(-1.0, 1.0, bernstein(|t| t * t / 100.0, -1.0, 1.0), 0.0);
+        let rail = OnWall {
+            curve: &r.0,
+            pcurve: &r.1,
+            over: over(-1.0, 1.0),
+            gap: Bound::Proved(0.0),
+            held: [None; 2],
+        };
+        let piece = seam(-9.0, 9.0);
+        let mut all = Budget::new(100_000);
+        let want = piece.meets(&rail, &mut all, &Stop::new()).unwrap();
+        let used = all.used();
+        let got = piece.meets(&rail, &mut Budget::new(used), &Stop::new());
+        assert_eq!(got, Ok(want));
+        let short = piece.meets(&rail, &mut Budget::new(used - 1), &Stop::new());
+        assert_eq!(short, Err(Unread::Exhausted));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = piece.meets(&rail, &mut Budget::new(used), &stop);
+        assert_eq!(stopped, Err(Unread::Stopped));
+    }
+
+    /// The rail of degree one through `pts`, off the seam and up it in zones, a knot step for each: the pcurve
+    /// unweighted, the curve with weights of 2 all along where `weighted`. The curve is on the wall to the
+    /// second order in how far it is off the seam.
+    fn poly(pts: &[(f64, f64)], weighted: bool) -> (Curve, Curve2) {
+        let n = pts.len() - 1;
+        let knots = [
+            vec![0.0],
+            (0..=n).map(|k| k as f64).collect(),
+            vec![n as f64],
+        ]
+        .concat();
+        let knots = || KnotVector::new(1, knots.clone()).unwrap();
+        let three = pts.iter().map(|p| [1.0, p.0 * REACH, p.1 * REACH]);
+        // How fast the unit cylinder's `u` runs at 0.
+        let speed = 2.0 * std::f64::consts::SQRT_2 / std::f64::consts::PI;
+        let two = pts
+            .iter()
+            .map(|p| [p.0 * REACH / speed, p.1 * REACH])
+            .collect();
+        let weights = weighted.then(|| vec![2.0; pts.len()]);
+        (
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::new(knots(), three.collect(), weights).unwrap(),
+            )),
+            Curve2::Nurbs(Arc::new(NurbsCurve::new(knots(), two, None).unwrap())),
+        )
+    }
+
+    /// What `pts` ([`poly`]) meets the seam at, each with its height in zones, in the order of the points:
+    /// `None` where it is not all told, as where it runs along the seam. The same read from the other end,
+    /// with and without weights, off the other side: only the order and the sense change.
+    fn told(piece: &SeamPiece, pts: &[(f64, f64)]) -> Option<Vec<(f64, Turn)>> {
+        let mut out: Vec<Option<Vec<(f64, Turn)>>> = Vec::new();
+        for (back, off, weighted) in [
+            (false, 1.0, true),
+            (true, 1.0, true),
+            (false, -1.0, true),
+            (true, -1.0, true),
+            (false, 1.0, false),
+            (true, 1.0, false),
+        ] {
+            let mut pts: Vec<_> = pts.iter().map(|p| (off * p.0, p.1)).collect();
+            if back {
+                pts.reverse();
+            }
+            let r = poly(&pts, weighted);
+            let met = read(piece, &r, (0.0, pts.len() as f64 - 1.0), 1e-9, [None; 2]);
+            let events = match met.unwrap() {
+                Met::Contacts(c) if c.along.is_empty() => Some(c.events),
+                _ => None,
+            };
+            out.push(events.map(|events| {
+                let mut events: Vec<_> = events
+                    .iter()
+                    .map(|e| {
+                        let turn = match e.turn {
+                            Turn::Cross { ahead } => Turn::Cross {
+                                ahead: ahead == (back == (off < 0.0)),
+                            },
+                            Turn::Touch { side } => Turn::Touch { side: side * off },
+                        };
+                        (r.0.point(e.t).z / REACH, turn)
+                    })
+                    .collect();
+                if back {
+                    events.reverse();
+                }
+                events
+            }));
+        }
+        let first = out[0].clone();
+        for got in &out {
+            let same = match (&first, got) {
+                (None, None) => true,
+                (Some(p), Some(q)) => {
+                    p.len() == q.len()
+                        && p.iter()
+                            .zip(q)
+                            .all(|(p, q)| p.1 == q.1 && (p.0 - q.0).abs() < 0.1)
+                }
+                _ => false,
+            };
+            assert!(same, "{pts:?}: {out:?}");
+        }
+        first
+    }
+
+    /// Whether `got` is these events, to a tenth of a zone.
+    fn are(got: Option<&[(f64, Turn)]>, want: &[(f64, Turn)]) -> bool {
+        got.is_some_and(|got| {
+            got.len() == want.len()
+                && got
+                    .iter()
+                    .zip(want)
+                    .all(|(p, q)| p.1 == q.1 && (p.0 - q.0).abs() < 0.1)
+        })
+    }
+
+    /// A curve that lies on the line for 20 zones, comes off it by `d` and crosses 46 zones up. Off by less than
+    /// a zone all of it is one crossing, where it changes sides; off by more it is a touch and a crossing;
+    /// and by just a zone, that is not told. Read from either end, and with a point more on the line,
+    /// it is the same.
+    #[test]
+    fn a_rail_is_read_the_same_from_either_end() {
+        let piece = seam(-9.0, 9.0);
+        let e = 0.2 * FLAT;
+        let (touch, cross) = (
+            (10.0, Turn::Touch { side: 1.0 }),
+            (46.0, Turn::Cross { ahead: false }),
+        );
+        for on in [
+            vec![(e, 0.0), (0.0, 10.0), (e, 20.0)],
+            vec![(e, 0.0), (0.0, 3.0), (e, 20.0)],
+            vec![(0.0, 0.0), (0.0, 20.0)],
+            vec![(0.0, 0.0), (0.0, 18.0), (0.0, 20.0)],
+            vec![(0.0, 0.0), (0.0, 0.5), (0.0, 20.0)],
+        ] {
+            for (d, want) in [
+                (0.2, Some(vec![cross])),
+                (0.99, Some(vec![cross])),
+                (1.0, None),
+                (1.01, Some(vec![touch, cross])),
+                (1.5, Some(vec![touch, cross])),
+                (30.0, Some(vec![touch, cross])),
+            ] {
+                let pts = [
+                    vec![(2.0, -3.0)],
+                    on.clone(),
+                    vec![(d, 24.0), (0.0, 46.0), (-2.0, 50.0)],
+                ]
+                .concat();
+                let got = told(&piece, &pts);
+                match want {
+                    Some(want) => assert!(are(got.as_deref(), &want), "{on:?} {d}: {got:?}"),
+                    None => assert_eq!(got, None, "{on:?} {d}"),
+                }
+            }
+        }
+    }
+
+    /// The zones are the document's, not the edge's accuracy: 63 of them on the line are one meeting and 65
+    /// are not, and a dip of a zone and a half is none, on a seam as loose as four zones too.
+    #[test]
+    fn the_few_zones_are_the_documents() {
+        for loose in [1.0, 4.0] {
+            let mut piece = seam(-9.0, 9.0);
+            piece.reach = loose * REACH;
+            assert_eq!(piece.zone.to_bits(), REACH.to_bits());
+            for after in [3.0, -3.0] {
+                let run = |l: f64| [(3.0, -3.0), (0.0, 0.0), (0.0, l), (after, l + 3.0)];
+                let turn = if after > 0.0 {
+                    Turn::Touch { side: 1.0 }
+                } else {
+                    Turn::Cross { ahead: false }
+                };
+                let got = told(&piece, &run(63.0));
+                assert!(are(got.as_deref(), &[(31.5, turn)]), "{loose}: {got:?}");
+                assert_eq!(told(&piece, &run(65.0)), None, "{loose}");
+            }
+            let dip = |d: f64| [(3.0, -9.0), (0.0, 0.0), (0.0, 9.0), (d, 20.0), (3.0, 40.0)];
+            let got = told(&piece, &dip(0.9));
+            let touch = Turn::Touch { side: 1.0 };
+            assert!(are(got.as_deref(), &[(4.5, touch)]), "{loose}: {got:?}");
+        }
+        // Two crossings with a dip of a zone and a half between them, on a seam of two zones: no touch.
+        let mut piece = seam(-9.0, 9.0);
+        piece.reach = 2.0 * REACH;
+        let pts = [
+            (3.0, -9.0),
+            (0.0, 0.0),
+            (0.0, 5.0),
+            (-1.5, 8.0),
+            (0.0, 11.0),
+            (0.0, 16.0),
+            (3.0, 25.0),
+        ];
+        let got = told(&piece, &pts);
+        let cross = |at: f64, ahead: bool| (at, Turn::Cross { ahead });
+        let want = [cross(2.5, false), cross(13.5, true)];
+        assert!(are(got.as_deref(), &want), "{got:?}");
+    }
+
+    /// The rail with weights through `pts` ([`poly`]), known to `gap`, read against `piece`: what it meets, its
+    /// work and its looks. The same comes of just that grant; less is spent, and a stop at any of the
+    /// looks comes out as itself.
+    fn read_and_paid(piece: &SeamPiece, pts: &[(f64, f64)], gap: f64) -> (Met, f64, looks::Looks) {
+        let (curve, pcurve) = poly(pts, true);
+        let r = OnWall {
+            curve: &curve,
+            pcurve: &pcurve,
+            over: over(0.0, pts.len() as f64 - 1.0),
+            gap: Bound::Proved(gap),
+            held: [None; 2],
+        };
+        let mut all = Budget::new(10_000_000);
+        let want = piece.meets(&r, &mut all, &Stop::new()).unwrap();
+        let used = all.used();
+        for less in [1, used / 7, used / 3, used / 2, 2 * used / 3, used] {
+            let got = piece.meets(&r, &mut Budget::new(used - less), &Stop::new());
+            assert_eq!(got, Err(Unread::Exhausted), "{} {less}", pts.len());
+        }
+        let read = |stop: &Stop| piece.meets(&r, &mut Budget::new(used), stop);
+        let (got, looks) = looks::watch(None, read);
+        assert_eq!(got.as_ref(), Ok(&want));
+        assert!(looks.all > 0 && looks.most <= 1 + PIECE as u64, "{looks:?}");
+        for at in (0..looks.all).step_by(1 + looks.all as usize / 40) {
+            let (got, _) = looks::watch(Some(at), read);
+            assert_eq!(got, Err(Unread::Stopped), "{} {at}", pts.len());
+        }
+        (want, used as f64, looks)
+    }
+
+    /// A run of `n` crossings beside a stretch on the line, on a rail with weights: what it is charged
+    /// grows as its length, and no box is read past what is paid.
+    #[test]
+    fn many_meetings_beside_a_stretch_on_the_line_are_paid_by_their_spans() {
+        let piece = seam(-9.0, 9.0);
+        // `every`: whether each of them has a stretch on the line of its own.
+        let rail = |n: usize, every: bool| {
+            let mut pts = vec![(2.0, -3.0), (0.0, 0.0), (0.0, 2.0)];
+            let side = |i: usize| if i.is_multiple_of(2) { 1.5 } else { -1.5 };
+            for i in 0..=n {
+                if every {
+                    let v = 100.0 * i as f64;
+                    pts.extend([(side(i), v + 50.0), (0.0, v + 98.0), (0.0, v + 100.0)]);
+                } else {
+                    pts.push((side(i), 3.0 + 24.0 * i as f64 / n as f64));
+                }
+            }
+            let top = pts.last().unwrap().1;
+            pts.push((2.0, top + 3.0));
+            pts
+        };
+        for every in [false, true] {
+            let work = |n: usize| read_and_paid(&piece, &rail(n, every), 1e-9).1;
+            let (small, large) = (work(128), work(512));
+            assert!(large < 4.5 * small, "{every}: {small} {large}");
+        }
+    }
+
+    /// `n` touches, each five zones long, on a rail known only to half a zone: a closer bound is measured at
+    /// each. To find the least one over a stretch looks at a few of them, not at all (review 1428Y).
+    #[test]
+    fn the_bounds_measured_at_many_touches_are_not_all_read_for_each() {
+        let piece = seam(-9.0, 9.0);
+        let read = |n: usize| {
+            let mut pts = vec![(2.0, -3.0)];
+            for i in 0..n {
+                let y = 20.0 * i as f64;
+                pts.extend([(0.0, y), (0.0, y + 5.0), (2.0, y + 8.0), (2.0, y + 17.0)]);
+            }
+            let (met, used, looks) = read_and_paid(&piece, &pts, 5e-6);
+            let Met::Contacts(met) = met else {
+                panic!("{n}: {met:?}")
+            };
+            assert_eq!(met.events.len(), n);
+            assert!(met.along.is_empty());
+            let touch = Turn::Touch { side: 1.0 };
+            assert!(met.events.iter().all(|e| e.turn == touch), "{n}");
+            (used, looks.entries)
+        };
+        let (small, large) = (read(128), read(512));
+        let told = format!("{small:?} {large:?}");
+        assert!(small.1[0] > 0, "{told}");
+        assert!(large.0 < 4.5 * small.0, "{told}");
+        // Four times as many, each found in the square of one more bit or two: all read would be 16.
+        assert!((large.1[0] as f64) < 7.0 * small.1[0] as f64, "{told}");
+        assert!(large.1[1] <= 100, "{told}");
     }
 
     /// A fit that swings about the seam inside its own gap: where it crosses is not known, along
@@ -3568,7 +4070,12 @@ mod tests {
                 assert!(e.t.abs() < 1e-8, "{gap} {c}: {}", e.t);
             }
             assert_eq!(at(4.0 * gap, gap), Ok(Met::Miss), "{gap}");
-            assert_eq!(proved(at(-4.0 * gap, gap)).events.len(), 2, "{gap}");
+            // The lens between two crossings half a zone apart, no deeper than what counts as on the line:
+            // the curve is on it all the way for more than the reach, and that is one meeting,
+            // however its knots cut it.
+            let one = 4.0 * gap <= FLAT * REACH;
+            let met = proved(at(-4.0 * gap, gap));
+            assert_eq!(met.events.len(), if one { 1 } else { 2 }, "{gap}");
         }
         assert!(is_undecided(&at(0.0, 6e-6)));
     }

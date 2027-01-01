@@ -68,6 +68,7 @@ mod reach;
 mod read_nets;
 mod regions;
 mod revolved;
+mod ring_step;
 mod room;
 mod round;
 mod round_end;
@@ -87,6 +88,7 @@ mod spline_rim;
 mod spline_seams;
 mod standing;
 mod stations;
+mod straddle;
 mod strip;
 mod surface;
 mod sweep;
@@ -99,6 +101,7 @@ mod thread_bands;
 mod thread_separator;
 mod tip;
 pub mod under;
+mod uneven_bend;
 mod unsplit;
 mod used_up;
 
@@ -118,7 +121,8 @@ pub use mid_surface::{MidSurface, MidSurfaceError, mid_surface};
 pub use net::{OffsetNet, OffsetNetError, certified_offset_net};
 pub use outline::{OutlineTouch, outline_touch};
 pub use sheets::{
-    DefectCause, EdgeImage, OffsetSheets, OffsetSheetsError, Rail, SheetFace, offset_sheets,
+    DefectCause, EdgeImage, NotJoined, OffsetSheets, OffsetSheetsError, Rail, SheetCorners,
+    SheetFace, offset_sheets, offset_sheets_with,
 };
 pub use shell::{Shelled, offset_sheet, shell};
 pub use surface::{Route, SurfaceOffset, offset_surface};

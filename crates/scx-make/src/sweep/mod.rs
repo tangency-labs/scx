@@ -103,6 +103,7 @@ use core::fmt;
 use scx_brep::op::Cx;
 
 use scx_brep::Document;
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
@@ -1986,7 +1987,12 @@ fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
 ///   is not at the path's start along its tangent along a path with a corner or a closed one
 ///   (and is not carried back there, nor tilted at the start with its plane not holding the
 ///   tangent), [`Refusal::Law`] crossing for a chain carried from where it lies, or tilted,
-///   that a piece carries along its own plane or across it both ways, [`Refusal::TightArc`] (also where an arc
+///   that a piece carries along its own plane or across it both ways, [`Refusal::TurnsBack`] for a
+///   leaning chain an arc carries back into the walls of the piece before or after it (where that is
+///   not decided the sheet is built and owes it,
+///   [`Owed::CrossingUndecided`];
+///   [`Unsupported::CrossingWork`] where the budget runs out first),
+///   [`Refusal::TightArc`] (also where an arc
 ///   piece's axis comes within the chain's corner band: a chain does not turn in place on the
 ///   axis), [`Refusal::MitresMeet`], [`Refusal::ArcTurn`], [`Refusal::ClosedTurned`],
 ///   [`Refusal::ShortPiece`], [`Refusal::Path`], [`Unsupported::HelixPiece`],
@@ -2167,6 +2173,17 @@ fn open_from_start(
     } else {
         walls::build_open(profile, joins, plane, path, doc)?
     };
+    // an arc that carries a leaning chain back may carry it into the walls beside it
+    let used = left.used();
+    let mut asks = walls::crossing::Asks::of_sheet(&mut left);
+    let mut pay = |work| walls::crossing::charge(&mut asks, work, cx.stop);
+    let res = doc.resolution();
+    let asked = walls::carried_back_at(profile, plane, path, res, &mut pay).and_then(|back| {
+        walls::crossing::turned_back(&made, &back, path.is_closed(res), &mut asks, cx.stop)
+    });
+    cx.scratch
+        .note_charged(left.used().min(left.limit()).saturating_sub(used));
+    let decided = asked?;
     if profile.closed() {
         // the chain's length, area and middle are read for the direction
         cx.stop.check()?;
@@ -2179,6 +2196,11 @@ fn open_from_start(
                 crate::closed_walls_face_out(made.body, profile, plane, along, cx)
             })?;
         }
+    }
+    if !decided {
+        let mark = cx.scratch.owed_mark();
+        cx.scratch.owe(Owed::CrossingUndecided, None);
+        return crate::owing(Ok(made), cx, mark);
     }
     Ok(made)
 }

@@ -206,6 +206,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", numbering: File"),
     ("opts", ", net_goal: Approx"),
     ("opts", ", wedges: []"),
+    ("opts", ", old_ends: []"),
 ];
 
 /// How a case's replay landed.

@@ -22,7 +22,7 @@ How scx's crates are published, and how a fix in scx reaches SolidCraft.
   2. The SolidCraft side of the scx work: SolidCraft builds and works with it, by its short tests: `release/solidcraft`. `release/solidcraft-full` says how the full tests went, for information only.
   3. The publisher: the packages are right. The publisher then publishes them.
 - **A published version is permanent.** It can be yanked, not changed or deleted. A mistake is normally fixed by a newer version, because SolidCraft's dependency check refuses yanked crates.
-- **What holds a release up:** only a critical fault, one that a user would meet in common parts, above all a wrong shape without a message that the last published version didn't give. Fix or revert it on `main` first. Any of the three can call a fault critical. Other faults don't hold a release up: the release notes name those that are worse than in the last version, and each known one is an issue with the label `known issue`.
+- **What holds a release up:** only a critical fault, one that a user would meet in common parts, above all a wrong shape without a message that the last published version didn't give. Fix or revert it on `main` first. Any of the three can call a fault critical. Other faults don't hold a release up: the release notes name those that are worse than in the last version, and each has an open issue whose text says which version has it, and a way round if there is one.
 - **A regression that only SolidCraft finds** doesn't hold a release up either. SolidCraft stays on its older version until a newer one has the fix.
 
 ### Checks on the packages

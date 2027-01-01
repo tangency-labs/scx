@@ -63,6 +63,7 @@
 //! | [`Extent3d::intersect_line`], [`LineHit`] | `IntersectLine`                             |
 //! | [`Extent3d::x_interval`], [`Extent3d::y_interval`], [`Extent3d::z_interval`] | `GetUInterval`, `GetVInterval`, `GetWInterval` |
 //! | [`Extent3d::with_x_interval`], [`Extent3d::with_y_interval`], [`Extent3d::with_z_interval`] | `SetUInterval`, `SetVInterval`; with [`Extent1d::with_min`] and [`Extent1d::with_max`], `SetUMin`..`SetVMax` |
+//! | [`Extent3d::grown`]                    | (not upstream) every side moved out, rounded outward |
 //! | [`Extent3d::max_distance_to_point`]    | (not upstream) the farthest of the corners from a point |
 //! | [`Extent3d::span_along`]               | (not upstream) the box's reach along a direction |
 //! | [`Extent3d::meets_ray`]                | (not upstream) whether a forward ray meets the padded box |
@@ -98,7 +99,7 @@
 
 use crate::error::{Invalid, NumError, Result};
 use crate::extent1d::{Extent1d, Hull1d};
-use crate::interval::Ivl;
+use crate::interval::{Ivl, round_down, round_up};
 use crate::math::{BIG_DOUBLE, EFF_ZERO, EFF_ZERO_SQ, PI, Point3, Vec3};
 use crate::vector3d::{Axis, UnitVec3, asin, sqrt};
 
@@ -663,6 +664,28 @@ impl Extent3d {
         ))
     }
 
+    /// (not upstream) Every side moved outwards by `d`, at least 0, and rounded outward, so the
+    /// box holds every point within `d` of this one on each axis. [`Extent3d::expanded`] rounds
+    /// to nearest and can fall short of that. Every end is rounded, so the box is a little
+    /// larger for a `d` of 0 too.
+    ///
+    /// `None` when an end would not be finite, a NaN `d` included. A `d` below zero moves the
+    /// sides inwards, `None` where that inverts an axis.
+    #[must_use]
+    #[inline]
+    pub fn grown(self, d: f64) -> Option<Self> {
+        let down = |x: f64| round_down(x - d);
+        let up = |x: f64| round_up(x + d);
+        Self::from_bounds(
+            down(self.min.x),
+            down(self.min.y),
+            down(self.min.z),
+            up(self.max.x),
+            up(self.max.y),
+            up(self.max.z),
+        )
+    }
+
     /// Every side moved inwards by `d` (`ExpandAbsolute(-d)`), `None` when that inverts an
     /// axis or an end is not finite.
     #[must_use]
@@ -1217,6 +1240,68 @@ mod tests {
             boxes.push(Extent3d::spanning(at(), at()).unwrap());
         }
         boxes
+    }
+
+    /// The box grown by `d` holds the exact ends `min - d` and `max + d`, also where the sum
+    /// rounds inwards, and is larger than the box for a `d` of 0. No double lies between an exact
+    /// end and its rounded one, so a grown end past the rounded one is past both.
+    #[test]
+    fn a_grown_box_holds_its_exact_ends() {
+        use crate::eft::two_sum;
+
+        let mut inexact = 0;
+        for e in sample_boxes() {
+            for d in [0.0, 5e-324, 1e-300, 1e-17, 1e-6, 0.1, 1.0, 1e6, 1e300] {
+                let Some(g) = e.grown(d) else {
+                    // Only the largest box has no room to grow.
+                    assert_eq!(e.x_max(), f64::MAX, "{e:?} {d}");
+                    continue;
+                };
+                for axis in Axis::ALL {
+                    let (lo, lo_off) = two_sum(e.min_at(axis), -d);
+                    let (hi, hi_off) = two_sum(e.max_at(axis), d);
+                    let past = g.min_at(axis) < lo && hi < g.max_at(axis);
+                    assert!(past, "{e:?} {d}: {g:?}");
+                    inexact += usize::from(lo_off < 0.0) + usize::from(hi_off > 0.0);
+                }
+            }
+        }
+        assert!(inexact > 100, "{inexact}");
+    }
+
+    /// Bit for bit `round_down(min - d)` and `round_up(max + d)`, and no box exactly where one
+    /// of those is not finite or an axis is inverted.
+    #[test]
+    fn a_grown_box_is_none_for_an_end_that_is_none() {
+        let inf = f64::INFINITY;
+        let out = [0.0, 5e-324, 1e-300, 1e-9, 0.1, 1.0, 1e300, f64::MAX, inf];
+        let by: Vec<f64> = (out.iter().flat_map(|&d| [d, -d]))
+            .chain([f64::NAN])
+            .collect();
+        let (mut some, mut none) = (0, 0);
+        for e in sample_boxes() {
+            for &d in &by {
+                let lo = e.min().to_array().map(|x| round_down(x - d));
+                let hi = e.max().to_array().map(|x| round_up(x + d));
+                let ends = |(a, b): (&f64, &f64)| a.is_finite() && b.is_finite() && a <= b;
+                let fits = lo.iter().zip(&hi).all(ends);
+                let got = e.grown(d);
+                assert_eq!(got.is_some(), fits, "{e:?} {d}");
+                let Some(g) = got else {
+                    none += 1;
+                    continue;
+                };
+                some += 1;
+                assert_eq!(g.min().to_array().map(f64::to_bits), lo.map(f64::to_bits));
+                assert_eq!(g.max().to_array().map(f64::to_bits), hi.map(f64::to_bits));
+            }
+        }
+        assert!(some > 1000 && none > 500, "{some} {none}");
+        let e = bx(0.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+        for d in [inf, -inf, f64::NAN, -0.6] {
+            assert_eq!(e.grown(d), None, "{d}");
+        }
+        assert!(e.grown(-0.4).is_some());
     }
 
     /// Each corner takes the box's own bound on every axis, to the bit, in the documented order:

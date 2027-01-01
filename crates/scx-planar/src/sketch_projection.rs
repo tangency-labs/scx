@@ -81,6 +81,7 @@ use scx_num::math::{EFF_ZERO, is_square_to_radius_2d, tangent_arc_centre_2d, uni
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
 use crate::Segment;
@@ -1159,16 +1160,6 @@ fn proved_sweep(
     }
 }
 
-/// The angle `a` in (-pi, pi]: unchanged when it is already.
-fn principal(a: f64) -> f64 {
-    use core::f64::consts::{PI, TAU};
-    if a > -PI && a <= PI {
-        return a;
-    }
-    let r = a.rem_euclid(TAU);
-    if r > PI { r - TAU } else { r }
-}
-
 /// `l` (from `a` to `b`) as one arc about `centre` of `radius` when it is proved on that
 /// circle with its sweep ([`proved_sweep`], within [`EDGE_WORK`]) and the arc ends within
 /// `tol` (at most [`ARC_END`]) of `b`; a whole turn (`a` and `b` within `tol`) as one arc
@@ -1247,7 +1238,7 @@ fn arc_of_sweep(
     Some(Seg2::Arc {
         centre,
         radius,
-        start: principal(start),
+        start: wrap_angle(start),
         sweep,
     })
 }
@@ -1357,7 +1348,7 @@ pub fn read_in_plane(
             Some(vec![SketchPiece::Seg(Seg2::Arc {
                 centre: local2(target, f.origin()),
                 radius: c.radius().mm(),
-                start: principal(phase + turn * lo),
+                start: wrap_angle(phase + turn * lo),
                 sweep: turn * (hi - lo),
             })])
         }

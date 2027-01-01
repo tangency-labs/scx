@@ -27,6 +27,7 @@
 use core::cmp::Ordering;
 
 use scx_num::predicates::orient2d;
+use scx_num::value_cmp;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
@@ -274,7 +275,7 @@ fn lowest(ps: &[Point2]) -> usize {
         .min_by(|&i, &j| {
             let (a, b) = (ps.get(i), ps.get(j));
             a.zip(b).map_or(Ordering::Equal, |(a, b)| {
-                a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x))
+                value_cmp(a.y, b.y).then_with(|| value_cmp(a.x, b.x))
             })
         })
         .unwrap_or(0)
@@ -526,6 +527,37 @@ mod tests {
             let moved = warp_station(&station, &us, &targets, normal, 20.0, place, rules).unwrap();
             for (got, from) in points_of(&moved).iter().zip(points_of(&station)) {
                 assert!(got.distance(from + step) < 1e-12, "{got:?} from {from:?}");
+            }
+        }
+    }
+
+    /// Five rails in a rectangle, one in the middle of its lowest side. Off the station's plane its
+    /// place in the plane is `(-2, -0)`, where the other two of that side are at a height of `+0`: it
+    /// isn't the lowest corner for that, so rails that swap places are found, and only they.
+    #[test]
+    fn a_rail_off_the_plane_in_the_lowest_side_is_not_its_corner() {
+        let p = Point3::new;
+        let (e1, e2) = (Vec3::X, Vec3::new(0.0, -1.0, 0.0));
+        let us = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let rails = |z: f64, [d, e]: [f64; 2]| {
+            [
+                p(0.0, 0.0, 0.0),
+                p(-2.0, 0.0, z),
+                p(-4.0, 0.0, 0.0),
+                p(d, -3.0, 0.0),
+                p(e, -3.0, 0.0),
+            ]
+        };
+        let off = (rails(-1.0, [-4.0, 0.0])[1] - Point3::ORIGIN).dot(e2);
+        assert_eq!(off.to_bits(), (-0.0_f64).to_bits());
+        for guided in [0.0, -1.0, 1.0] {
+            for target in [0.0, -1.0, 1.0] {
+                let g = rails(guided, [-4.0, 0.0]);
+                let kept = folded(&g, &rails(target, [-4.0, 0.0]), &us, e1, e2);
+                assert_eq!(kept, None, "{guided} {target}");
+                // the last two change places: the sides that lead to them and from them cross
+                let crossed = folded(&g, &rails(target, [0.0, -4.0]), &us, e1, e2);
+                assert_eq!(crossed, Some([2, 4]), "{guided} {target}");
             }
         }
     }

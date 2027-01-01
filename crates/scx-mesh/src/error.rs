@@ -11,7 +11,9 @@ use scx_num::units::Length;
 
 use scx_boolean::BooleanError;
 use scx_brep::{EdgeId, FaceId};
-use scx_make::MakeError;
+use scx_curve::CurveError;
+use scx_make::{Defect, MakeError, Unsupported};
+use scx_planar::RegionBooleanError;
 
 use crate::mesh::{TriangleId, VertexId};
 
@@ -24,7 +26,8 @@ pub enum MeshError {
     /// The input is valid but holds a kind the operation does not handle yet.
     Unsupported(MeshCause),
     /// The body a recognition or the faceted build makes was not made (MK14's error, other than the form
-    /// not fitting, which is `NotRecognised`). Boxed: the error is large.
+    /// not fitting, which is `NotRecognised`, and a stop or a spent budget, which are
+    /// [`MeshError::Stopped`] and [`MeshError::Exhausted`]). Boxed: the error is large.
     Make(Box<MakeError>),
     /// The operation's own fault: a result its construction rules out.
     Defect(MeshDefect),
@@ -240,6 +243,23 @@ pub enum MeshRefusal {
 }
 
 impl MeshError {
+    /// A maker's error as the mesh operation's own: a stop and a spent budget met in the maker
+    /// are the caller's, and anything else is [`MeshError::Make`]. The budget is taken from the
+    /// two causes [`scx_make::prism`] and [`scx_make::revolve`] hold it in, and not by its kind:
+    /// a full table is [`ErrorKind::Exhausted`] too, but no budget ran out there.
+    pub(crate) fn of_maker(e: MakeError) -> Self {
+        if e.kind() == ErrorKind::Cancelled {
+            return Self::Stopped;
+        }
+        match e {
+            MakeError::Defect(Defect::Curve(CurveError::Exhausted(spent)))
+            | MakeError::Unsupported(Unsupported::RegionUnion(RegionBooleanError::Exhausted(
+                spent,
+            ))) => Self::Exhausted(spent),
+            e => Self::Make(Box::new(e)),
+        }
+    }
+
     /// The kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
@@ -488,5 +508,102 @@ impl scx_brep::Located for MeshError {
                 Vec::new()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{Document, EntityKind, TableFull};
+    use scx_make::{Span, Turn, prism, revolve};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    fn ring([x0, x1]: [f64; 2], [y0, y1]: [f64; 2]) -> Vec<Segment> {
+        let q = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[x, y]| Point2::new(x, y));
+        (0..4)
+            .map(|i| Segment::line(q[i], q[(i + 1) % 4]))
+            .collect()
+    }
+
+    fn region(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Region {
+        Region::new(outer, holes, Document::default().resolution()).unwrap()
+    }
+
+    /// What `make` ends with on a budget of `limit`, as the mesh operation passes it on.
+    fn ended<T>(
+        limit: u64,
+        stopped: bool,
+        make: impl FnOnce(&mut Cx<'_>) -> Result<T, MakeError>,
+    ) -> Option<MeshError> {
+        let doc = Document::default();
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        make(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+            .err()
+            .map(MeshError::of_maker)
+    }
+
+    fn drawn(regions: &[Region], height: f64, cx: &mut Cx<'_>) -> Result<(), MakeError> {
+        let span = Span::new(Length::ZERO, Length::from_mm(height));
+        prism(regions, &Frame::WORLD, span, cx).map(|_| ())
+    }
+
+    fn turned(region: &Region, cx: &mut Cx<'_>) -> Result<(), MakeError> {
+        revolve(region, &Frame::WORLD, Turn::Full, cx).map(|_| ())
+    }
+
+    #[test]
+    fn a_stop_in_a_maker_is_the_callers_stop() {
+        let plate = region(ring([1.0, 3.0], [0.0, 2.0]), Vec::new());
+        let one = core::slice::from_ref(&plate);
+        for e in [
+            ended(u64::MAX, true, |cx| drawn(one, 1.0, cx)),
+            ended(u64::MAX, true, |cx| turned(&plate, cx)),
+        ] {
+            assert_eq!(e, Some(MeshError::Stopped));
+        }
+    }
+
+    #[test]
+    fn a_budget_spent_in_a_maker_is_the_callers_budget() {
+        let spent = Some(MeshError::Exhausted(Exhausted { limit: 0 }));
+        // Two regions that meet are united on the budget.
+        let two = [0.0, 1.0].map(|d| region(ring([d, d + 2.0], [d, d + 2.0]), Vec::new()));
+        assert_eq!(ended(0, false, |cx| drawn(&two, 1.0, cx)), spent);
+        // A wall told from none by the rounding of its coordinates is looked at on it.
+        let k = f64::from(1 << 25);
+        let hole = ring([4.0, 6.0], [k + 9.997e-6, k + 3.0]);
+        let thin = region(ring([2.0, 17.0], [k, k + 10.0]), vec![hole]);
+        assert!(thin.told_by_rounding() > 0);
+        let one = core::slice::from_ref(&thin);
+        assert_eq!(ended(0, false, |cx| drawn(one, 1.0, cx)), spent);
+        assert_eq!(ended(0, false, |cx| turned(&thin, cx)), spent);
+    }
+
+    #[test]
+    fn any_other_error_of_a_maker_stays_with_it() {
+        let plate = region(ring([1.0, 3.0], [0.0, 2.0]), Vec::new());
+        let flat = ended(u64::MAX, false, |cx| drawn(&[plate], 0.0, cx));
+        assert!(
+            matches!(&flat, Some(MeshError::Make(e)) if e.kind() == ErrorKind::Refused),
+            "{flat:?}"
+        );
+        // No budget ran out where a table did.
+        let full = MakeError::Full(TableFull {
+            kind: EntityKind::Vertex,
+        });
+        assert_eq!(
+            MeshError::of_maker(full.clone()),
+            MeshError::Make(Box::new(full))
+        );
     }
 }

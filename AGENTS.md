@@ -48,11 +48,54 @@ another cut will meet it. Make the operation work through the seam, and test the
 the seam in several places. The full rule is in the
 [conventions](docs/07-conventions.md#3-parameter-domains), rule 5.
 
-## Shared helpers (`scx-base`)
+## Shared helpers
 
-Before writing a general non-numeric helper, check `crates/scx-base`. If you
-find yourself writing the same helper a second time across unrelated crates,
-move it to `scx-base` with thorough tests when it meets all four rules:
+### Look before you write one
+
+Before you write a function, a type or a mechanism that isn't special to your
+change, see whether it exists:
+
+1. in the crate you are in
+2. in the crates it depends on, nearest first: the [API index](docs/11-api.md)
+   leads to every public item of each
+3. as a private function in another crate. Search for what it does (the loop, the
+   formula, the words of its doc comment), not only for the name you would give it
+
+If one does nearly what you need, find out whether the difference is meant. If it
+is, say so in a comment at yours. If it isn't, use the one that is there. If you
+can't tell, ask.
+
+Some copies are meant, and stay: each feature family carries the frame it needs
+([conventions](docs/07-conventions.md) §10), and a reference in `scx-testkit` stands
+apart from the library it checks.
+
+### Put it where it makes sense, not as low as it can go
+
+A helper that more than one crate needs belongs in the lowest crate that
+
+- knows every type it takes, without a new dependency
+- can be reached by each crate that uses it
+- has it as part of its subject ([architecture](docs/01-architecture.md) §1.1)
+
+| It is about | Its home |
+|---|---|
+| indices, keys, hashes, errors | `scx-base`, by the four rules below |
+| numbers, vectors, boxes, intervals | `scx-num`; an algorithm over them `scx-algo` |
+| curves, surfaces, plane regions | `scx-curve`, `scx-surface`, `scx-planar` |
+| the faces, edges and shells of a body | `scx-brep` |
+| a question about a finished body | `scx-bodyq`; its volume and signs `scx-mass` |
+| one operation or feature | that crate, written once and not public |
+
+So what `scx-blend` and `scx-local` both need often belongs in `scx-bodyq` or
+`scx-brep`, not in `scx-num` or `scx-base`. What only `scx-blend` uses stays there.
+
+If you need a helper a second time, move it and use it in both places, with its
+tests. If that is too much for your pull request, open an issue that names both
+places.
+
+### What goes in `scx-base`
+
+A helper goes there when it meets all four rules:
 
 - no geometry, tolerances or numerics
 - depends on nothing else in the workspace

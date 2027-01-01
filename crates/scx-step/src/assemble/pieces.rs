@@ -17,8 +17,6 @@
 //! accuracies, the rounding of copies read at the vertices' largest coordinate), so pieces
 //! apart are refused at the finish as written, at its cost.
 
-use std::collections::BTreeMap;
-
 use scx_base::union_find;
 use scx_brep::VertexId;
 use scx_num::tol::coincidence_reach_3d;
@@ -138,13 +136,8 @@ impl Assembler<'_> {
         if (0..faces.len()).all(|i| union_find::root(&mut parent, i) == 0) {
             return vec![faces];
         }
-        let mut by_root: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (i, &fi) in faces.iter().enumerate() {
-            let r = union_find::root(&mut parent, i);
-            by_root.entry(r).or_default().push(fi);
-        }
         // Roots are each set's least index, so the pieces come in order of their first faces.
-        by_root.into_values().collect()
+        union_find::groups(&mut parent, faces.into_iter().enumerate())
     }
 
     /// Whether every piece of `parts` lies within coincidence of another at a vertex, the

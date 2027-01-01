@@ -339,6 +339,87 @@ fn a_huge_scale_line_enclosure_holds_the_exact_ends_and_is_tight() {
     }
 }
 
+/// The ellipse a plane cuts from a cylinder, scaled square to the cylinder's axis, stays on that
+/// plane's image: its axes stay square, so each point keeps its parameter (a shift of exactly 0),
+/// whichever way the plane leans. With the shorter axis turned by 1e-12 in the plane they aren't square,
+/// and the image is turned: its shift is that of the closed form, `atan2(2 U.V, |U|^2 - |V|^2) / 2`.
+#[test]
+fn an_ellipse_scaled_about_its_cylinders_axis_keeps_its_parameter() {
+    let r = 30.0;
+    for factor in [29.0 / 30.0, 31.0 / 30.0, 0.5, 3.0] {
+        let scale = Affine::from_axes(Vec3::X * factor, Vec3::Y * factor, Vec3::Z, Point3::ORIGIN);
+        for slope in [0.001_f64, 0.1, 0.5, 1.0, 3.0] {
+            for k in 0..72 {
+                let (sn, cs) = (f64::from(k) * PI / 36.0).sin_cos();
+                // The plane rises by `slope` towards (cs, sn): the long axis runs that way.
+                let (long, across) = (Vec3::new(cs, sn, slope), Vec3::new(-sn, cs, 0.0));
+                let frame = Frame::new(Point3::new(0.0, 0.0, 20.0), long.cross(across), long);
+                let (a, b) = (Length::from_mm(r * long.length()), Length::from_mm(r));
+                for sense in SENSES {
+                    let e = Ellipse::new(frame.unwrap(), a, b, sense).unwrap();
+                    let (image, shift) = e.transformed(&scale).unwrap();
+                    assert_eq!(shift.by(), 0.0, "{factor} {slope} {k} {sense:?}");
+                    for t in [-1.0, 0.0, 0.8, 2.0, 5.0] {
+                        let want = scale.apply(Curve::Ellipse(e).point(t));
+                        let off = Curve::Ellipse(image).point(t).distance(want);
+                        assert!(
+                            off <= 1e-14 * a.mm() * factor.max(1.0),
+                            "{factor} {slope} {k}: {off}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // x to (1, 0, 0), y to (tilt, 1, 0): U = 4 (1, 0), V = 1.5 (tilt, 1).
+    for tilt in [1e-12, 1e-6, 0.3] {
+        let shear = Affine::from_axes(Vec3::X, Vec3::new(tilt, 1.0, 0.0), Vec3::Z, Point3::ORIGIN);
+        let (a, b) = (Length::from_mm(4.0), Length::from_mm(1.5));
+        let e = Ellipse::new(Frame::WORLD, a, b, Sense::Forward).unwrap();
+        let (_, shift) = e.transformed(&shear).unwrap();
+        let (across, apart) = (4.0 * 1.5 * tilt, 16.0 - 2.25 * (1.0 + tilt * tilt));
+        let want = -0.5 * (2.0 * across).atan2(apart);
+        assert!(
+            (shift.by() - want).abs() <= 1e-14 * want.abs(),
+            "{tilt}: {} {want}",
+            shift.by()
+        );
+    }
+}
+
+/// What the limit on `U.V` leaves out moves no point by more than the limit: axes that lean by up to 15
+/// roundings keep the parameter, those that lean by 17 or more are turned, and either way each point
+/// stands within 20 roundings of the ellipse's size of where the map puts it. That holds as the image
+/// comes near a circle, where the turn of the principal axes left out is up to an eighth of a turn.
+#[test]
+fn axes_a_rounding_off_square_keep_each_point_however_round_the_image() {
+    for size in [1e-2, 1.0, 1e5] {
+        for apart in [0.0, 1e-15, 1e-12, 1e-6, 0.5, 0.999] {
+            // x is doubled, so the half axes of the image are 2 a and b.
+            let (a, b) = (0.5 * size * (1.0 - apart), size);
+            let sizes = (Length::from_mm(a), Length::from_mm(b));
+            for lean in [0.0, 1.0, 8.0, 15.0, 17.0, 64.0, 1e6] {
+                let y = Vec3::new(lean * f64::EPSILON, 1.0, 0.0);
+                let map = Affine::from_axes(Vec3::X * 2.0, y, Vec3::Z, Point3::ORIGIN);
+                for sense in SENSES {
+                    let e = Ellipse::new(Frame::WORLD, sizes.0, sizes.1, sense).unwrap();
+                    let (image, shift) = e.transformed(&map).unwrap();
+                    assert_eq!(shift.by() == 0.0, lean < 16.0, "{size} {apart} {lean}");
+                    for k in 0..24 {
+                        let t = f64::from(k) * PI / 12.0;
+                        let want = map.apply(Curve::Ellipse(e).point(t));
+                        let off = Curve::Ellipse(image).point(shift.apply(t)).distance(want);
+                        assert!(
+                            off <= 20.0 * f64::EPSILON * size,
+                            "{size} {apart} {lean} at {t}: {off}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The shadow of a tilted circle or ellipse on its own plane's projection along z. A circle of
 /// radius `r` turned by `theta` about the x axis projects to an ellipse of semi-axes `r` along x and
 /// `r cos theta` along y, a shadow of area `pi r^2 |cos theta|`; each point of the image is the

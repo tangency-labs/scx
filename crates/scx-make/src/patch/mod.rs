@@ -641,6 +641,15 @@ pub enum PatchRefusal {
         /// brought toward 1 in the same proportion).
         largest: f64,
     },
+    /// The surface through a network's curves turns back on itself (#4531): beside this place its
+    /// normals are more than a right angle apart. Every curve is met; it is the sheet between them
+    /// that folds. Not every sheet that runs through itself is found, and a smooth bend that isn't
+    /// told from a turn within 1/4096 of a patch may be refused too (module docs of `gordon`, "It runs
+    /// on").
+    SurfaceTurnsBack {
+        /// The surface's parameters there.
+        uv: [f64; 2],
+    },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
     /// points included: the largest bound reached. Or a held loft whose curves were brought to
     /// one weight isn't proved within the zone of a curve as it was given: that curve's bound.
@@ -986,6 +995,7 @@ impl PatchError {
             | R::CreasedCorner { .. }
             | R::StrengthOutOfRange { .. }
             | R::StrengthFolds { .. }
+            | R::SurfaceTurnsBack { .. }
             | R::PastTolerance { .. }
             | R::Domain(_)
             | R::CornerDerivative { .. }
@@ -1033,6 +1043,7 @@ impl PatchError {
             Self::Refused(PatchRefusal::CreasedCorner { .. }) => "patch_creased_corner",
             Self::Refused(PatchRefusal::StrengthOutOfRange { .. }) => "patch_strength_range",
             Self::Refused(PatchRefusal::StrengthFolds { .. }) => "patch_strength_folds",
+            Self::Refused(PatchRefusal::SurfaceTurnsBack { .. }) => "patch_surface_turns_back",
             Self::Refused(PatchRefusal::Domain(_)) => "patch_coons_domain",
             Self::Refused(PatchRefusal::CornerDerivative { .. }) => "patch_corner_derivative",
             Self::Refused(PatchRefusal::Twist { .. }) => "patch_twist",
@@ -1134,10 +1145,11 @@ pub use bicubic::{
 };
 pub use coons::{coons, coons_by_length, coons_chamfer};
 pub use dome::{LoopDome, LoopPointFn, MAX_CONTACT, dome_loop};
+pub use folds::surface_turns_back;
 pub use gordon::rings::{Seamed, is_ring, seamed, tube};
 pub use gordon::{
     GordonFaces, GordonFit, HeldGordonFaces, LoftCurvesFaces, MAX_CURVES, MIN_CURVES, gordon,
-    gordon_across, loft_curves,
+    gordon_across, gordon_across_or_flat, gordon_or_flat, loft_curves,
 };
 pub use iso::{
     IsoAchieved, IsoFaces, IsoLayout, IsoSpec, MAX_CROWN, MAX_ISO_SPANS, MIN_CROWN, SpokeFoot,

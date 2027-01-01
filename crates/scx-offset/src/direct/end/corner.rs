@@ -1480,6 +1480,7 @@ pub(in crate::direct) fn leaves(
             },
             |s| Some(&s.done.report),
         )?;
+        cut.all_on_a_side().map_err(OffsetError::Boolean)?;
         let past = if behind { &cut.front } else { &cut.back };
         let waste = cut.done.body.part(past, cx.doc).map_err(|_| refused())?.0;
         let clipped = stage(

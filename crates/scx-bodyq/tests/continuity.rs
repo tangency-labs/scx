@@ -539,7 +539,7 @@ fn a_huge_count_ends_at_the_grant_or_the_stop() {
 
 /// `body` with the NURBS face `f`'s net given interior knots at `at` along u: the same
 /// surface, cut into more cells.
-fn refined(body: &Brep, f: FaceId, at: &[f64]) -> Brep {
+pub fn refined(body: &Brep, f: FaceId, at: &[f64]) -> Brep {
     let face = body.faces().find(|x| x.id() == f).unwrap();
     let Surface::Nurbs(n) = face.surface() else {
         panic!("not a net")

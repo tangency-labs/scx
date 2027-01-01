@@ -17,6 +17,12 @@
 //! It goes on round its post: it bends along an edge, or its next piece leans up from the same flat. One straight
 //! round or bevel between two faces, a ramp or a gusset is a feature of its own, and where its wall ends beside it
 //! is no plate drawn from under a foot (row `PF8955`).
+//!
+//! **An underside lies under its foot.** A foot stands up from the plane of its flat, so where it hangs it meets the
+//! underside in an outer edge, or a round smoothly. The faces of a flat hollow can read as a foot about one of
+//! its walls. Where a wall stops at the plane of the next one and leaves a flat lip there, the lip lies in that plane
+//! and looks back too, but the face beside it goes on behind the plane and meets the lip in a hollow edge: nothing
+//! hangs (row `PF13598`).
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
@@ -315,7 +321,8 @@ impl<'b> Read<'b> {
         Ok(false)
     }
 
-    /// Whether `f` ends in a face that lies in the plane it stands on and looks the other way, one of
+    /// Whether `f` ends in a face that lies in the plane it stands on and looks the other way, `f` itself not
+    /// behind that plane there (module docs), one of
     /// `among` where that is given. That plane is `on`, or, where the flat moved as well, the one
     /// beside `f` now that faces as `on` does.
     fn has_underside(
@@ -336,7 +343,8 @@ impl<'b> Read<'b> {
                 .map(|s| (s.at, s.other)),
         );
         for s in &sides {
-            if !with(-s.other) || among.is_some_and(|a| !a.contains(&s.face)) {
+            let behind = s.other.dot(s.into) > PARALLEL;
+            if behind || !with(-s.other) || among.is_some_and(|a| !a.contains(&s.face)) {
                 continue;
             }
             crate::room::pay(flats.len(), budget, stop)?;

@@ -410,7 +410,7 @@ impl Spans {
 }
 
 /// How many equal conic spans of at most a quarter turn an arc of `sweep` is cut into.
-fn quarters(sweep: f64) -> f64 {
+pub(super) fn quarters(sweep: f64) -> f64 {
     (sweep.abs() / FRAC_PI_2 - 1e-9).ceil().max(1.0)
 }
 

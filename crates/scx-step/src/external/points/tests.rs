@@ -15,6 +15,7 @@ struct Reads {
     records: u64,
     params: u64,
     bytes: usize,
+    sizes: u64,
 }
 
 impl Reads {
@@ -24,6 +25,7 @@ impl Reads {
             Seen::Record => self.records += 1,
             Seen::Param => self.params += 1,
             Seen::Text(n) => self.bytes += n,
+            Seen::Size => self.sizes += 1,
         }
     }
 }
@@ -242,4 +244,208 @@ fn a_long_text_costs_its_length_wherever_it_stands() {
         let (reads, _, done) = bound(&root, &part, price);
         assert!(!done && reads.bytes < long, "{what}: {reads:?}");
     }
+}
+
+const CONTEXT: &str = "GLOBAL_UNIT_ASSIGNED_CONTEXT";
+
+/// A context #99 that lists `units`.
+fn context(units: impl IntoIterator<Item = Param>) -> (u64, Instance) {
+    let list = Param::List(units.into_iter().collect());
+    (99, Instance::simple(CONTEXT, vec![list]))
+}
+
+/// The point #7 that `<p>` names, and beside it a context #99 that lists `more` and, from #1000 on,
+/// a unit of each of `sizes` in millimetres.
+fn stating(sizes: &[f64], more: &[Param]) -> Exchange {
+    let text = |s: &str| Param::Str(s.to_owned());
+    let word = |s: &str| Param::Enum(s.to_owned());
+    let mm = vec![Param::Derived, word("MILLI"), word("METRE")];
+    let ids = || (1000..).step_by(2);
+    let listed = ids().take(sizes.len()).map(Param::Ref);
+    let mut all = vec![
+        (7, point(String::new())),
+        context(more.iter().cloned().chain(listed)),
+        (100, Instance::simple("SI_UNIT", mm)),
+    ];
+    for (id, size) in ids().zip(sizes) {
+        let unit = vec![Param::Derived, text("U"), Param::Ref(id + 1)];
+        let measure = vec![Param::Real(*size), Param::Ref(100)];
+        all.push((id, Instance::simple("CONVERSION_BASED_UNIT", unit)));
+        all.push((
+            id + 1,
+            Instance::simple("LENGTH_MEASURE_WITH_UNIT", measure),
+        ));
+    }
+    let mut file = data(all);
+    file.anchor = Some("<p>=#7;".to_owned());
+    file
+}
+
+/// 1, 2, 3 and so on, `count` of them.
+fn sizes(count: u32) -> Vec<f64> {
+    (1..=count).map(f64::from).collect()
+}
+
+/// Has `with` do its work on the delivery of a root that states `root` and takes a point from each
+/// of `parts`.
+fn delivered<T>(root: &[f64], parts: &[Exchange], with: impl FnOnce(&Delivery<'_>) -> T) -> T {
+    let names: Vec<_> = (0..parts.len()).map(|k| format!("part{k:03}")).collect();
+    let mut file = stating(root, &[]);
+    let links = names.iter().zip(1_000_000..);
+    let links: Vec<_> = links.map(|(n, id)| format!("#{id}=<{n}#p>;")).collect();
+    file.reference = Some(links.concat());
+    let files = names.iter().map(String::as_str).zip(parts);
+    let files = files.chain([("root", &file)]).collect();
+    let delivery = Delivery::new("root", files).unwrap();
+    with(&delivery)
+}
+
+/// The notes, each with its document and its units, and the units of budget used.
+fn noted(root: &[f64], parts: &[Exchange]) -> (Vec<(String, Vec<f64>)>, u64) {
+    delivered(root, parts, |delivery| {
+        let mut budget = Budget::unlimited();
+        let bound = delivery.bind_points(&mut budget, &Stop::new()).unwrap();
+        assert!(bound.findings.is_empty(), "{:?}", bound.findings);
+        let note = |o: &OtherUnits<'_>| {
+            assert_eq!(*o.root, *root);
+            (o.document.to_owned(), o.units.clone())
+        };
+        (bound.other_units.iter().map(note).collect(), budget.used())
+    })
+}
+
+/// However many files state another unit than a root with a long list, there is that list once, and
+/// each file costs the same as beside a root with two units.
+#[test]
+fn many_notes_share_one_list_of_the_roots_units() {
+    let parts = |count| vec![stating(&[25.4], &[]); count];
+    let long = sizes(400);
+    delivered(&long, &parts(60), |delivery| {
+        let bound = delivery.bind_points(&mut Budget::unlimited(), &Stop::new());
+        let notes = bound.unwrap().other_units;
+        assert_eq!(notes.len(), 60);
+        for note in &notes {
+            assert_eq!((&*note.root, &note.units[..]), (&long[..], &[25.4][..]));
+            assert!(core::ptr::eq(note.root.as_ptr(), notes[0].root.as_ptr()));
+        }
+    });
+    let each = |root: &[f64]| noted(root, &parts(60)).1 - noted(root, &parts(20)).1;
+    let (two, many) = (each(&[1., 2.]), each(&long));
+    // The parts that are left of a unit can shift it.
+    assert!(two.abs_diff(many) <= 2, "{two}, {many}");
+}
+
+/// Files with as many units as the root, all but the last the same: each size held to the root's is
+/// paid for, a grant that ends there ends the binding, and so does a stop.
+#[test]
+fn holding_long_lists_to_the_roots_is_paid_for_and_can_be_stopped() {
+    let (count, files) = (200, 5);
+    let root = sizes(count);
+    let mut other = root.clone();
+    *other.last_mut().unwrap() += 0.5;
+    let parts = vec![stating(&other, &[]); files];
+    let run = |limit, stop_at| {
+        delivered(&root, &parts, |delivery| {
+            let (stop, mut reads) = (Stop::new(), Reads::default());
+            let mut budget = Budget::new(limit);
+            let got = delivery.bind(Targets::Points, &mut budget, &stop, |s| {
+                reads.add(s);
+                if s == Seen::Size && reads.sizes == stop_at {
+                    stop.set();
+                }
+            });
+            (got.map(|b| b.other_units.len()), reads.sizes, budget.used())
+        })
+    };
+    let (count, files) = (u64::from(count), files as u64);
+    let (notes, all, used) = run(u64::MAX, 0);
+    // The list of each file and the root's are made, and then each file's is held to the root's.
+    let made = (files + 1) * count;
+    assert_eq!((notes, all), (Ok(5), made + files * count));
+    assert_eq!(run(used, 0), (Ok(5), all, used));
+    let held = files * count / PARTS_PER_UNIT;
+    for short in [1, 2, held / 2, held] {
+        let limit = used - short;
+        let (got, read, _) = run(limit, 0);
+        assert_eq!(got, Err(Unbound::Exhausted(Exhausted { limit })));
+        assert!(
+            read <= all && all - read <= (short + 1) * PARTS_PER_UNIT,
+            "{short}: {read}"
+        );
+    }
+    for at in [1, made, made + 1, all - count] {
+        let (got, read, _) = run(u64::MAX, at);
+        assert_eq!(got, Err(Unbound::Stopped(Stopped)), "{at}");
+        assert!((at..at + PARTS_PER_UNIT).contains(&read), "{at}: {read}");
+    }
+    // Where the first size differs, no other is held to it.
+    let far: Vec<_> = root.iter().map(|size| size + 0.5).collect();
+    let near = noted(&root, &parts).1;
+    let far = noted(&root, &vec![stating(&far, &[]); parts.len()]).1;
+    assert!(
+        (held - 5..=held + 2).contains(&(near - far)),
+        "{near}, {far}"
+    );
+}
+
+/// What a context lists beside its units, a number that nothing has, a point and a text, states no
+/// unit. Each is paid for before it is kept, and no more are looked up than the budget holds or
+/// than the stop lets.
+#[test]
+fn a_listed_reference_to_no_unit_is_paid_for_and_left_out() {
+    let nowhere = Param::Ref(5000);
+    let no_unit = [nowhere.clone(), Param::Ref(7), Param::Str("mm".to_owned())];
+    let inch = || vec![("part000".to_owned(), vec![25.4])];
+    assert_eq!(noted(&[1.], &[stating(&[25.4], &no_unit)]).0, inch());
+    assert_eq!(noted(&[1.], &[stating(&[], &no_unit)]).0, []);
+    assert_eq!(noted(&[1.], &[stating(&[1.], &no_unit)]).0, []);
+    // Two readings of an inch are one.
+    let twice = stating(&[25.4, 25.4 * (1. + 1e-13)], &[]);
+    assert_eq!(noted(&[1.], &[twice]).0, inch());
+
+    for to in [nowhere, Param::Ref(7)] {
+        let many = |count| stating(&[25.4], &vec![to.clone(); count]);
+        let (few, lots) = (many(10), many(5010));
+        let more = noted(&[1.], core::slice::from_ref(&lots)).1 - noted(&[1.], &[few]).1;
+        // One to look each up, and what a parameter costs.
+        let params = 5000 / PARTS_PER_UNIT;
+        assert!((5000 + params..=5002 + params).contains(&more), "{more}");
+    }
+
+    let long = stating(&sizes(100), &[]);
+    let looked = |limit, stop: &Stop| {
+        let paid = Paid {
+            exchange: &long,
+            budget: Budget::new(limit),
+            stop,
+            used: AtomicU64::new(0),
+        };
+        let units = listed(&paid, 99).len();
+        (units, paid.used.into_inner())
+    };
+    let stop = Stop::new();
+    // The context, and for each unit itself, its measure and what that is in.
+    assert_eq!(looked(301, &stop), (100, 301));
+    assert_eq!(looked(31, &stop).0, 10);
+    assert_eq!(looked(0, &stop), (0, 1));
+    stop.set();
+    assert_eq!(looked(301, &stop), (0, 1));
+}
+
+/// Of a context that several sections define, the first is read, and once.
+#[test]
+fn a_context_defined_again_is_not_read_again() {
+    let once = stating(&[25.4], &vec![Param::Ref(5000); 1000]);
+    let again = |count| {
+        let mut file = once.clone();
+        let mut sections = file.sections.to_vec();
+        let second = DataSection::new(None, vec![context([Param::Ref(100)])]).0;
+        sections.extend(vec![second; count]);
+        file.sections = sections.into();
+        noted(&[1.], &[file])
+    };
+    let (notes, used) = again(0);
+    assert_eq!(notes, [("part000".to_owned(), vec![25.4])]);
+    // A section and a record each.
+    assert_eq!(again(50), (notes, used + 100));
 }

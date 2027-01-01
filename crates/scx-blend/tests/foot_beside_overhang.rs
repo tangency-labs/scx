@@ -11,18 +11,19 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, InsertError, blend_with};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_blend::{BlendAsk, BlendOptions, EndStyle, InsertError, blend_with};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::sc::b3::{
-    chamfer_ask, cut, cylinder, edge_at, extrude_on, frame, full_clean, g2_ask, p3, plane_xy,
-    plane_xz, polygon, round_ask, union, vol,
+    block, chamfer_ask, cut, cylinder, edge_at, extrude_on, frame, full_clean, g2_ask, p3,
+    plane_xy, plane_xz, polygon, round_ask, union, vol,
 };
 
 /// The part: how far the step runs past the plate at both ends, and what leans.
@@ -213,6 +214,174 @@ fn a_flat_slope_out_over_a_front_ends_on_the_front() {
             let gain = -0.5 * 0.9 * 0.9 * (fmath::hypot(run, 6.0) - short);
             let what = format!("{out:?}, over {run}");
             gains(&what, &b, |b| chamfer_ask(vec![edge_at(b, on)], 0.9), gain);
+        }
+    }
+}
+
+/// A block 20 x 20 x 5 with its front at x = 0 and its top at z = 0, and on it the rib 2 wide whose end
+/// slopes 6 up over `run` out over that front, in the frame `at`. Each face's ring starts `start`
+/// corners on, which turns the axes the face, and so its net, is written in.
+fn sloping_rib(run: f64, at: &Frame, start: usize) -> Brep {
+    let points = [
+        [-20.0, -10.0, -5.0],
+        [0.0, -10.0, -5.0],
+        [0.0, 10.0, -5.0],
+        [-20.0, 10.0, -5.0],
+        [-20.0, -10.0, 0.0],
+        [0.0, -10.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [-20.0, 10.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-15.0, 1.0, 0.0],
+        [-15.0, -1.0, 0.0],
+        [run, -1.0, 6.0],
+        [run, 1.0, 6.0],
+        [-15.0, 1.0, 6.0],
+        [-15.0, -1.0, 6.0],
+    ]
+    .map(|[x, y, z]| at.to_world(Point3::new(x, y, z)));
+    let rings: [&[usize]; 11] = [
+        &[0, 3, 2, 1],
+        &[0, 1, 5, 4],
+        &[2, 3, 7, 6],
+        &[3, 0, 4, 7],
+        &[1, 2, 6, 9, 8, 5],
+        &[4, 5, 8, 11, 10, 9, 6, 7],
+        &[8, 9, 13, 12],
+        &[12, 13, 14, 15],
+        &[10, 11, 15, 14],
+        &[8, 12, 15, 11],
+        &[9, 10, 14, 13],
+    ];
+    let rings = rings.map(|ring| {
+        let mut ring = ring.to_vec();
+        let n = ring.len();
+        ring.rotate_left(start % n);
+        ring
+    });
+    let doc = Document::default();
+    scx_make::polyhedron(&points, &rings, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The rib's slope blended on its edge at y = 1: from over 10 degrees on the blend goes on down to the
+/// block's top, whichever way the part lies and its faces are written, on planes and on nets. Its
+/// section `area` runs the slope's whole length: what the top end takes off it the foot gives back.
+///
+/// Under 18.4 degrees the rail on the rib's side meets the block's top more than three sizes past the
+/// edge's end, and the blend ended on the block's front carried up, but on a net with rounding in it.
+#[test]
+fn a_slope_over_ten_degrees_ends_on_the_blocks_top() {
+    let (s, c) = (fmath::sin(0.65), fmath::cos(0.65));
+    let lies = [
+        (Vec3::Z, Vec3::X),
+        (Vec3::Z, Vec3::Y),
+        (Vec3::X, Vec3::Z),
+        (Vec3::Z, Vec3::new(c, s, 0.0)),
+        (Vec3::new(0.0, -s, c), Vec3::new(c, s * s, s * c)),
+    ];
+    let chamfer: fn(Vec<scx_brep::EdgeId>, f64) -> BlendAsk = chamfer_ask;
+    for (i, (z, x)) in lies.into_iter().enumerate() {
+        let x = x - z * x.dot(z);
+        let at = frame(Point3::ORIGIN, z, x);
+        for (j, run) in [34.02, 28.0, 20.0, 18.0, 6.0].into_iter().enumerate() {
+            let b = sloping_rib(run, &at, i + j);
+            let on = at.to_world(Point3::new(0.5 * run, 1.0, 3.0));
+            let long = fmath::hypot(run, 6.0);
+            let asks = [
+                ("chamfer", chamfer, 0.5 * 0.9 * 0.9),
+                ("round", round_ask, (1.0 - PI / 4.0) * 0.9 * 0.9),
+            ];
+            for (kind, ask, area) in asks {
+                let what = format!("{kind}, lying {i}, over {run}");
+                gains(&what, &b, |b| ask(vec![edge_at(b, on)], 0.9), -area * long);
+            }
+        }
+    }
+}
+
+/// Both edges of the slope, and the same rib as a hollow, on nets whose axes are turned.
+#[test]
+fn both_edges_of_a_slope_and_a_hollow_end_on_the_blocks_top() {
+    let at = frame(Point3::ORIGIN, Vec3::Z, Vec3::Y);
+    let run = 28.0;
+    let gain = -0.5 * 0.9 * 0.9 * fmath::hypot(run, 6.0);
+    let on = |y: f64| at.to_world(Point3::new(0.5 * run, y, 3.0));
+    for start in 0..4 {
+        let b = sloping_rib(run, &at, start);
+        let both = |b: &Brep| chamfer_ask(vec![edge_at(b, on(1.0)), edge_at(b, on(-1.0))], 0.9);
+        gains(&format!("both, {start}"), &b, both, 2.0 * gain);
+        let hollow = cut(&block([-30.0, -40.0, -20.0], [30.0, 50.0, 20.0]), &b);
+        let one = |b: &Brep| chamfer_ask(vec![edge_at(b, on(1.0))], 0.9);
+        gains(&format!("hollow, {start}"), &hollow, one, -gain);
+    }
+}
+
+/// On either side of 10 degrees: up to it the slope counts as the block's top carried on, and the blend
+/// ends on the front; past it, on the top. The end style asked changes neither.
+#[test]
+fn the_ten_degrees_part_the_two_ends() {
+    let at = frame(Point3::ORIGIN, Vec3::Z, Vec3::Y);
+    for (degrees, top) in [(9.99, false), (10.01, true), (17.0, true)] {
+        let run = 6.0 / fmath::tan(f64::to_radians(degrees));
+        let b = sloping_rib(run, &at, 0);
+        let short = if top {
+            0.0
+        } else {
+            0.3 * (6.0 / run + run / 6.0)
+        };
+        let gain = -0.5 * 0.9 * 0.9 * (fmath::hypot(run, 6.0) - short);
+        let on = at.to_world(Point3::new(0.5 * run, 1.0, 3.0));
+        for ends in [EndStyle::AsBefore, EndStyle::Square, EndStyle::RunOn] {
+            let opts = BlendOptions {
+                ends,
+                ..BlendOptions::default()
+            };
+            let ask = chamfer_ask(vec![edge_at(&b, on)], 0.9);
+            let settings = Settings::new();
+            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend_with(&b, &[ask], &opts, &mut cx).unwrap().done.body;
+            let off = vol(&made) - vol(&b) - gain;
+            assert!(off.abs() < 1e-5, "{degrees}, {ends:?}: off by {off:e}");
+        }
+    }
+}
+
+/// At 10 degrees itself the blend ends on the front, and a hair past it on the top, wherever the part
+/// stands and however it is turned: the last bits of the directions do not choose.
+#[test]
+fn just_ten_degrees_ends_on_the_front_wherever_the_part_stands() {
+    let (s, c) = (fmath::sin(0.65), fmath::cos(0.65));
+    let lies = [
+        (Vec3::Z, Vec3::X),
+        (Vec3::Z, Vec3::new(c, s, 0.0)),
+        (Vec3::new(0.0, -s, c), Vec3::X),
+    ];
+    let angles = [
+        (9.999_99, false),
+        (10.0, false),
+        (10.000_01, true),
+        (10.001, true),
+    ];
+    for (degrees, top) in angles {
+        let run = 6.0 / fmath::tan(f64::to_radians(degrees));
+        let short = if top {
+            0.0
+        } else {
+            0.3 * (6.0 / run + run / 6.0)
+        };
+        let gain = -0.5 * 0.9 * 0.9 * (fmath::hypot(run, 6.0) - short);
+        for x in [0.0, 1000.0] {
+            for (i, (up, along)) in lies.into_iter().enumerate() {
+                let at = frame(Point3::new(x, 0.0, 0.0), up, along);
+                let b = sloping_rib(run, &at, 0);
+                let on = at.to_world(Point3::new(0.5 * run, 1.0, 3.0));
+                let what = format!("{degrees} degrees at {x}, lying {i}");
+                gains(&what, &b, |b| chamfer_ask(vec![edge_at(b, on)], 0.9), gain);
+            }
         }
     }
 }

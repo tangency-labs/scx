@@ -10,7 +10,7 @@
 use scx_brep::op::{Outcome, PlainCx, Scratch, Warning, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
-    CurveSection, Loft, LoftError, LoftRefusal, LoftRules, Section, SpaceEnds, loft_rails,
+    CurveSection, Loft, LoftError, LoftRefusal, LoftRules, Section, SpaceEnds, loft, loft_rails,
     loft_rails_space,
 };
 use scx_make::{MakeError, RailFit};
@@ -86,11 +86,21 @@ fn built(
     rails: &[NurbsCurve<3>],
     fit: RailFit,
 ) -> Result<(Brep, Vec<Owed>), LoftError> {
+    built_by(LoftRules::as_saved(), sections, rails, fit)
+}
+
+/// [`built`], made by `rules`.
+fn built_by(
+    rules: LoftRules,
+    sections: &[Section],
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+) -> Result<(Brep, Vec<Owed>), LoftError> {
     let doc = Document::with_resolution(Resolution::default());
     let tolerance = Accuracy::new(Length::from_mm(1e-3)).unwrap();
     let made = loft_rails(
         sections,
-        &Loft::new(LoftRules::as_saved()),
+        &Loft::new(rules),
         rails,
         fit,
         tolerance,
@@ -941,6 +951,537 @@ fn the_refusal_says_between_which_two_sections_the_rails_pass() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// With the rule `own_walls` a loft along rails that all lie on the walls its sections have by
+/// themselves is that loft: helices that go a quarter and nearly half round a cylinder side by side,
+/// where the stretch fit drew the tube in to 4895.55 and 3084.64, and helices of 225 and 270 degrees
+/// past a rail that stays, that were guided the short way back, wherever they begin.
+#[test]
+fn rails_round_a_cylinder_leave_it_by_the_rule() {
+    let cylinder = core::f64::consts::PI * 64.0 * HIGH;
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    for turn in [0.0, 30.0, 90.0, 1.226_f64.to_degrees()] {
+        for (a, b) in [
+            ((0.0, 90.0), (180.0, 90.0)),
+            ((0.0, 170.0), (180.0, 170.0)),
+            ((0.0, 225.0), (100.0, 0.0)),
+            ((0.0, 225.0), (200.0, 0.0)),
+            ((0.0, -270.0), (-100.0, 0.0)),
+        ] {
+            let rails = orders(&helix(turn + a.0, a.1), &helix(turn + b.0, b.1));
+            for (fit, rails) in FITS.into_iter().zip(rails) {
+                let what = format!("{turn}: {a:?} {b:?} {fit:?}");
+                let (body, _) = built_by(rule, &circles(), &rails, fit).unwrap();
+                full_clean(&body, &what);
+                let v = volume(&body);
+                assert!((v - cylinder).abs() < 1e-4 * cylinder, "{what}: {v}");
+                let [least, most] = off_the_axis(&body);
+                assert!(least > 7.999 && most < 8.001, "{what}: {least} {most}");
+            }
+        }
+    }
+}
+
+/// By the rule, two rails that run 2.4 and 2 sides round a prism leave it, with both fits; and a
+/// third beside them changes nothing.
+#[test]
+fn rails_round_a_prism_leave_it_by_the_rule() {
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    let second = |by: f64| {
+        let corners = corners(8.0, 8.0);
+        along(600, move |f| {
+            let u = (1.0 + by * f).rem_euclid(4.0);
+            let (a, b) = (corners[u as usize % 4], corners[(u as usize + 1) % 4]);
+            [0, 1].map(|i| a[i] + (b[i] - a[i]) * u.fract())
+        })
+    };
+    let two = orders(&round_the_square(2.4), &second(2.0));
+    let three = [
+        round_the_square(2.4),
+        second(2.0),
+        line([-8.0, 3.0], [-8.0, 3.0]),
+    ];
+    for fit in FITS {
+        for rails in [&two[0][..], &two[1][..], &three[..]] {
+            let (body, _) = built_by(rule, &squares(), rails, fit).unwrap();
+            full_clean(&body, "round the prism");
+            let v = volume(&body);
+            assert!((v - 7680.0).abs() < 1e-6 * 7680.0, "{v}");
+        }
+    }
+}
+
+/// The rule asks nothing of rails that leave those walls, nor of rails on the loft they guide
+/// already: the same volume to the last bit. Without it a loft made before keeps its waist.
+#[test]
+fn the_rule_changes_only_lofts_that_leave_the_walls_their_rails_lie_on() {
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    let bow = |a: [f64; 2], b: [f64; 2], out: f64| {
+        along(64, move |f| {
+            let over = 4.0 * out * f * (1.0 - f);
+            [a[0] + (b[0] - a[0]) * f + over, a[1] + (b[1] - a[1]) * f]
+        })
+    };
+    for fit in FITS {
+        for out in [0.0, 6.0, 20.0] {
+            let a = bow([-8.0, 1.0], [-8.0, -1.0], out);
+            for rails in orders(&a, &bow([8.0, -1.0], [8.0, 1.0], out)) {
+                let [old, new] = [LoftRules::as_saved(), rule].map(|rules| {
+                    let (body, _) = built_by(rules, &squares(), &rails, fit).unwrap();
+                    volume(&body)
+                });
+                assert_eq!(old.to_bits(), new.to_bits(), "{out}: {old} {new}");
+            }
+        }
+    }
+    let quarter = [helix(0.0, 90.0), helix(180.0, 90.0)];
+    let (body, _) = built(&circles(), &quarter, RailFit::Stretch).unwrap();
+    assert!((volume(&body) - 4895.548).abs() < 1e-2);
+}
+
+/// Rails on the walls that the loft without rails has by the same rules leave that loft as it is.
+/// Circles of 20, 10 and 20 at 0, 5 and 40 are spaced by their control points in a loft made before
+/// and by points on them in a new one, and the two walls differ by far more than the tolerance: each
+/// loft is compared with its own.
+#[test]
+fn rails_on_the_walls_of_three_curved_sections_keep_the_loft_of_the_same_rules() {
+    let sections = [(0.0, 20.0), (5.0, 10.0), (40.0, 20.0)].map(|(z, r)| {
+        let circle = Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward);
+        Section::new(level(z), vec![circle])
+    });
+    let free = |rules: LoftRules| {
+        let doc = Document::with_resolution(Resolution::default());
+        loft(&sections, &Loft::new(rules), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let saved = LoftRules::as_saved().with_own_walls(true);
+    let bodies = [LoftRules::for_new_loft(), saved].map(|rules| (rules, free(rules)));
+    let volumes = [volume(&bodies[0].1), volume(&bodies[1].1)];
+    assert!((volumes[0] - volumes[1]).abs() > 1.0, "{volumes:?}");
+    for ((rules, body), want) in bodies.iter().zip(volumes) {
+        // a wall round one axis: a line up it gives its radius by height
+        let wall = (body.faces())
+            .find_map(|f| match f.surface() {
+                Surface::Nurbs(wall) => Some(wall.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let d = wall.domain();
+        let up: Vec<[f64; 2]> = (0..=800)
+            .map(|i| {
+                let v = d.y_min() + (d.y_max() - d.y_min()) * f64::from(i) / 800.0;
+                let p = wall.point([d.x_min(), v], [Approach::Above; 2]).unwrap();
+                [fmath::hypot(p[0], p[1]), p[2]]
+            })
+            .collect();
+        let round = |from: f64, by: f64| {
+            let at = |&[r, z]: &[f64; 2]| {
+                let a = (from + by * z / 40.0).to_radians();
+                [r * fmath::cos(a), r * fmath::sin(a), z]
+            };
+            polyline(up.iter().map(at).collect())
+        };
+        for (a, b) in [
+            ((0.0, 0.0), (120.0, 0.0)),
+            ((10.0, 135.0), (100.0, 0.0)),
+            ((0.0, 225.0), (100.0, 0.0)),
+        ] {
+            for (fit, rails) in FITS
+                .into_iter()
+                .zip(orders(&round(a.0, a.1), &round(b.0, b.1)))
+            {
+                let what = format!("{a:?} {b:?} {fit:?} new {}", rules.curve_spacing);
+                let (made, _) = built_by(*rules, &sections, &rails, fit)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                full_clean(&made, &what);
+                let v = volume(&made);
+                assert!((v - want).abs() < 1e-7 * want, "{what}: {v} for {want}");
+            }
+        }
+    }
+}
+
+/// The same cylinder drawn in two or three arcs, cut at places a drilled hole's seam may stand at:
+/// by the rule it is left as it is too.
+#[test]
+fn a_cylinder_cut_in_arcs_is_left_by_the_rule() {
+    let cylinder = core::f64::consts::PI * 64.0 * HIGH;
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    for (cut, arcs) in [(0.6131, 2), (1.226, 3), (1.9, 2)] {
+        let at = |k: u32| {
+            let a = cut + core::f64::consts::TAU * f64::from(k % arcs) / f64::from(arcs);
+            Point2::new(8.0 * fmath::cos(a), 8.0 * fmath::sin(a))
+        };
+        let sections = [0.0, HIGH].map(|z| {
+            let arc = |k| Segment::arc(Point2::new(0.0, 0.0), at(k), at(k + 1), Sense::Forward);
+            Section::new(level(z), (0..arcs).map(arc).collect())
+        });
+        for (a, b) in [
+            ((0.0, 225.0), (100.0, 0.0)),
+            ((0.0, 170.0), (180.0, 170.0)),
+            ((40.0, -90.0), (200.0, -90.0)),
+        ] {
+            let rails = orders(&helix(a.0, a.1), &helix(b.0, b.1));
+            for (fit, rails) in FITS.into_iter().zip(rails) {
+                let what = format!("{cut} {arcs}: {a:?} {b:?} {fit:?}");
+                let (body, _) = built_by(rule, &sections, &rails, fit)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                full_clean(&body, &what);
+                let v = volume(&body);
+                assert!((v - cylinder).abs() < 1e-4 * cylinder, "{what}: {v}");
+            }
+        }
+    }
+}
+
+/// Rails off the walls are asked their way round by the rule: a helix of 225 or 360 degrees that swells
+/// out by a fifth half way and passes a rail that swells alike, but stays. Sent the short way it doesn't pass
+/// it, and the loft shrank to a third and less without a refusal; the way it runs the two pass
+/// where no size is told, and the loft is refused.
+#[test]
+fn a_long_rail_off_the_walls_is_not_sent_the_short_way_by_the_rule() {
+    let swollen = |from: f64, by: f64| {
+        let at = |i: u32| {
+            let f = f64::from(i) / 720.0;
+            let (r, a) = (
+                8.0 * (1.0 + 0.8 * f * (1.0 - f)),
+                (from + by * f).to_radians(),
+            );
+            [r * fmath::cos(a), r * fmath::sin(a), HIGH * f]
+        };
+        polyline((0..=720).map(at).collect())
+    };
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    for (by, stays) in [(225.0, 100.0), (-225.0, -100.0), (360.0, 200.0)] {
+        for (fit, rails) in FITS
+            .into_iter()
+            .zip(orders(&swollen(0.0, by), &swollen(stays, 0.0)))
+        {
+            let made = built_by(rule, &circles(), &rails, fit).map(|(body, _)| volume(&body));
+            let named = matches!(
+                &made,
+                Err(LoftError::Refused(
+                    LoftRefusal::RailsMeetApart { .. } | LoftRefusal::CrossingUnsized { .. }
+                ))
+            );
+            assert!(named, "{by} past {stays} {fit:?}: {made:?}");
+        }
+    }
+}
+
+/// Three rails off the walls give the same answer in every order, by the rule: a loft of the same volume,
+/// or a refusal of the same name.
+#[test]
+fn three_rails_off_the_walls_are_asked_alike_in_every_order() {
+    let swollen = |[from, by]: [f64; 2]| {
+        let at = |i: u32| {
+            let f = f64::from(i) / 360.0;
+            let (r, a) = (
+                8.0 * (1.0 + 0.8 * f * (1.0 - f)),
+                (from + by * f).to_radians(),
+            );
+            [r * fmath::cos(a), r * fmath::sin(a), HIGH * f]
+        };
+        polyline((0..=360).map(at).collect())
+    };
+    let six = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let rule = LoftRules::as_saved().with_own_walls(true);
+    for turns in [
+        [[0.0, 225.0], [100.0, 0.0], [300.0, 0.0]],
+        [[0.0, 170.0], [90.0, 170.0], [200.0, 170.0]],
+        [[0.0, 200.0], [61.0, 200.0], [180.0, 200.0]],
+        [[0.0, 0.0], [110.0, 40.0], [230.0, 75.0]],
+    ] {
+        let three = turns.map(swollen);
+        for fit in FITS {
+            let answers = six.map(|order| {
+                let made = built_by(rule, &circles(), &order.map(|i| three[i].clone()), fit);
+                made.map(|(body, _)| volume(&body))
+            });
+            for (order, answer) in six.iter().zip(&answers) {
+                let alike = match (answer, &answers[0]) {
+                    (Ok(v), Ok(first)) => (v - first).abs() < 1e-3 * first,
+                    (Err(LoftError::Refused(e)), Err(LoftError::Refused(first))) => {
+                        core::mem::discriminant(e) == core::mem::discriminant(first)
+                    }
+                    _ => false,
+                };
+                assert!(alike, "{turns:?} {fit:?} {order:?}: {answers:?}");
+            }
+        }
+    }
+}
+
+/// By the rule the loft is matched and skinned once more, and the rails asked against it and for their way
+/// round: all of it is charged. The charge is grant enough, less of it is not, and neither that nor a
+/// stop is taken for "not on the walls" or for a refusal of the rails.
+#[test]
+fn asking_the_rails_by_the_rule_is_paid_for() {
+    let doc = Document::with_resolution(Resolution::default());
+    let tolerance = Accuracy::new(Length::from_mm(1e-3)).unwrap();
+    let swollen = |n: u32, from: f64, by: f64, out: f64| {
+        along(n, |f| {
+            let (r, a) = (
+                8.0 * (1.0 + 4.0 * out * f * (1.0 - f)),
+                (from + by * f).to_radians(),
+            );
+            [r * fmath::cos(a), r * fmath::sin(a)]
+        })
+    };
+    // on the walls: the loft; off them: asked their way round, and refused where they pass
+    for (out, built) in [(0.0, true), (0.2, false)] {
+        let cost = |n: u32| {
+            let rails = [swollen(n, 0.0, 225.0, out), swollen(n, 100.0, 0.0, out)];
+            let ask = |mut plain: PlainCx, stop: &Stop| {
+                let cx = &mut plain.cx_stopping(&doc, stop);
+                let how = Loft::new(LoftRules::for_new_loft());
+                let made = loft_rails(&circles(), &how, &rails, RailFit::Scale, tolerance, cx);
+                let walls = made.map(|m| m.body.faces().count() as u64 - 2);
+                (walls.map_err(|e| e.kind()), plain.charged())
+            };
+            let (whole, all) = ask(PlainCx::with_budget(1 << 40), &Stop::new());
+            let want = if built {
+                Ok(1)
+            } else {
+                Err(ErrorKind::Refused)
+            };
+            assert_eq!(whole, want, "{out}");
+            // (the step that writes the faces has a budget of its own, a unit for each wall)
+            let enough = all - want.unwrap_or(0);
+            assert_eq!(ask(PlainCx::with_budget(enough), &Stop::new()).0, want);
+            let short = (1..=12).map(|i| all * i / 13).chain([0, 1, enough - 1]);
+            for grant in short {
+                let made = ask(PlainCx::with_budget(grant), &Stop::new()).0;
+                assert_eq!(made, Err(ErrorKind::Exhausted), "{out}: {grant} of {all}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(ask(PlainCx::new(), &stop).0, Err(ErrorKind::Cancelled));
+            all as f64
+        };
+        let (some, many) = (cost(720), cost(2880));
+        assert!(many < 4.5 * some, "{out}: {some} {many}");
+    }
+}
+
+/// How a rail leaves its wall and comes back to it.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Peak,
+    Plateau,
+    /// A cubic out and one back, square to nothing: smooth where they begin and end.
+    Smooth,
+}
+
+/// A rail up the middle of a side of the square prism, at `side * 8`, that goes `out` from it from `from`
+/// on over `long` and back; `high` is where it ends.
+fn leaves_the_wall(side: f64, way: Way, out: f64, [from, long, high]: [f64; 3]) -> NurbsCurve<3> {
+    let at = |f: f64, out: f64| [side * (8.0 + out), 0.0, from + f * long];
+    let (first, last) = ([side * 8.0, 0.0, 0.0], [side * 8.0, 0.0, high]);
+    let points = match way {
+        Way::Peak => vec![first, at(0.0, 0.0), at(0.5, out), at(1.0, 0.0), last],
+        Way::Plateau => {
+            let flat = [at(0.25, out), at(0.75, out)];
+            vec![first, at(0.0, 0.0), flat[0], flat[1], at(1.0, 0.0), last]
+        }
+        Way::Smooth => {
+            let third = |a: [f64; 3], b: [f64; 3], f: f64| {
+                let z = a[2] + (b[2] - a[2]) * f;
+                [if f < 0.5 { a[0] } else { b[0] }, 0.0, z]
+            };
+            let on = [first, at(0.0, 0.0), at(0.5, out), at(1.0, 0.0), last];
+            let mut points = vec![first];
+            let mut knots = vec![0.0; 4];
+            for (i, w) in on.windows(2).enumerate() {
+                let (f, g) = (third(w[0], w[1], 1.0 / 3.0), third(w[0], w[1], 2.0 / 3.0));
+                points.extend([f, g, w[1]]);
+                knots.extend([(i + 1) as f64; 3]);
+            }
+            knots.push(4.0);
+            return NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+        }
+    };
+    polyline(points)
+}
+
+/// Two rails up a prism that leave its walls for less than the distance between two of the places the
+/// rule reads, and are on them at every one: the loft follows them, as one made before does. Between two
+/// sections and between the first two of three, in either order. By hand the walls gain the
+/// rails' own profile on both sides, 16 wide.
+#[test]
+fn rails_that_leave_the_walls_between_two_readings_are_followed() {
+    for (way, share) in [(Way::Peak, 0.5), (Way::Plateau, 0.75), (Way::Smooth, 0.5)] {
+        for out in [0.2, -0.2, 0.002, 7e-4] {
+            for high in [HIGH, 2.0 * HIGH] {
+                // (two of the sixteenths of the first 30)
+                let place = [HIGH / 2.0, HIGH / 16.0, high];
+                let [a, b] = [1.0, -1.0].map(|side| leaves_the_wall(side, way, out, place));
+                let mut sections = squares().to_vec();
+                if high > HIGH {
+                    let last = corners(8.0, 8.0);
+                    sections.push(ring(&last, 0, high, false));
+                }
+                for rails in orders(&a, &b) {
+                    let what = format!("{way:?} {out} {high}");
+                    let made = |rules| {
+                        let (body, _) =
+                            built_by(rules, &sections, &rails, RailFit::Stretch).expect(&what);
+                        full_clean(&body, &what);
+                        body
+                    };
+                    let (new, saved) =
+                        (made(LoftRules::for_new_loft()), made(LoftRules::as_saved()));
+                    let want = 256.0 * high + 2.0 * 16.0 * out * HIGH / 16.0 * share;
+                    // (each rail within the tolerance of its wall, over the span it is guided in)
+                    let near = 2.0 * 16.0 * HIGH * 1e-3;
+                    for body in [&new, &saved] {
+                        let v = volume(body);
+                        assert!((v - want).abs() < near, "{what}: {v}, not {want}");
+                    }
+                    // (0.0007 is within the tolerance of the prism, 0.002 is not)
+                    let [least, most] = across(&new);
+                    let reached = if out < 0.0 {
+                        least.min(8.0)
+                    } else {
+                        most.max(8.0)
+                    };
+                    // (the grid may miss a peak by a twentieth of it)
+                    let off = (reached - 8.0 - out).abs();
+                    assert!(off < 1.001e-3 + 0.05 * out.abs(), "{what}: {reached}");
+                }
+            }
+        }
+    }
+}
+
+/// How far the walls of `body` that face along x reach from the middle of the prism, at least and at
+/// most, read on a grid at half their width.
+fn across(body: &Brep) -> [f64; 2] {
+    let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
+    for face in body.faces() {
+        let Surface::Nurbs(wall) = face.surface() else {
+            continue;
+        };
+        let d = wall.domain();
+        for i in 0..=4 {
+            for j in 0..=960 {
+                let at = |lo: f64, hi: f64, f: f64| lo + (hi - lo) * f;
+                let u = at(d.x_min(), d.x_max(), f64::from(i) / 4.0);
+                let v = at(d.y_min(), d.y_max(), f64::from(j) / 960.0);
+                let p = wall.point([u, v], [Approach::Above; 2]).unwrap();
+                if p[1].abs() < 7.0 {
+                    (least, most) = (least.min(p[0].abs()), most.max(p[0].abs()));
+                }
+            }
+        }
+    }
+    [least, most]
+}
+
+/// Two rails that go two sides of four round a square prism, either way as near: a loft made before
+/// is refused as undecided still, and is not asked whether it is the prism. A new one is the prism.
+#[test]
+fn rails_half_round_a_prism_are_undecided_in_a_saved_loft() {
+    // (a point of each at every corner it goes round)
+    let rail = |from: f64| {
+        let corners = corners(8.0, 8.0);
+        along(96, move |f| {
+            let u = (from - 2.0 * f).rem_euclid(4.0);
+            let (a, b) = (corners[u as usize % 4], corners[(u as usize + 1) % 4]);
+            [0, 1].map(|i| a[i] + (b[i] - a[i]) * u.fract())
+        })
+    };
+    for rails in orders(&rail(0.75), &rail(0.9375)) {
+        for fit in FITS {
+            let saved = built(&squares(), &rails, fit).map(|(body, _)| volume(&body));
+            assert!(
+                matches!(
+                    saved,
+                    Err(LoftError::Refused(LoftRefusal::TurnUndecided { span: 0 }))
+                ),
+                "{fit:?}: {saved:?}"
+            );
+            let (body, _) = built_by(LoftRules::for_new_loft(), &squares(), &rails, fit).unwrap();
+            full_clean(&body, "half round the prism");
+            let v = volume(&body);
+            assert!((v - 7680.0).abs() < 1e-6 * 7680.0, "{fit:?}: {v}");
+        }
+    }
+}
+
+/// Two rails that go twice round a cone in 720 chords each, one evenly and one slowly at first and faster
+/// on: more places than the wires of a guided skin are needed to prove them on it, and they are.
+/// As guides they make the loft of circles between two at different paces, 5717 for 4053 by scale.
+#[test]
+fn rails_of_many_chords_at_two_paces_leave_the_cone_by_the_rule() {
+    let cone = [(0.0, 8.0), (HIGH, 5.0)].map(|(z, r)| {
+        let ring = Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward);
+        Section::new(level(z), vec![ring])
+    });
+    let rail = |from: f64, even: bool| {
+        along(720, move |f| {
+            let on = if even { f } else { f * f.sqrt().sqrt() };
+            let (r, a) = (8.0 - 3.0 * f, (from + 720.0 * on).to_radians());
+            [r * fmath::cos(a), r * fmath::sin(a)]
+        })
+    };
+    let want = core::f64::consts::PI * HIGH / 3.0 * (64.0 + 40.0 + 25.0);
+    for (rails, fit) in orders(&rail(0.0, false), &rail(105.0, true))
+        .iter()
+        .zip(FITS)
+    {
+        let (body, _) = built_by(LoftRules::for_new_loft(), &cone, rails, fit).unwrap();
+        full_clean(&body, "twice round the cone");
+        let v = volume(&body);
+        assert!((v - want).abs() < 1e-6 * want, "{fit:?}: {v}, not {want}");
+    }
+}
+
+/// A rail that goes two sides round a tapering prism, past its corners at no simple share of its height,
+/// beside one straight up it: it bends at the edges, so it is proved there only over the shortest
+/// steps. The loft is the prism's, whichever rail comes first.
+#[test]
+fn a_rail_past_the_corners_of_a_tapering_prism_leaves_it_by_the_rule() {
+    let small = [(0.0, 8.0), (HIGH, 4.8)].map(|(z, a)| ring(&corners(a, a), 0, z, false));
+    let rail = |from: f64, by: f64| {
+        let edges = (1..4).map(|k| (f64::from(k) - from) / by);
+        let mut at: Vec<f64> = (0..=120).map(|i| f64::from(i) / 120.0).collect();
+        at.extend(edges.filter(|f| (0.0..1.0).contains(f)));
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        let corners = corners(8.0, 8.0);
+        let on = |f: f64| {
+            let u = from + by * f;
+            // (a corner is the end of the side before it)
+            let side = (u - 1e-12).floor();
+            let (a, b) = (corners[side as usize % 4], corners[(side as usize + 1) % 4]);
+            let [x, y] = [0, 1].map(|i| (a[i] + (b[i] - a[i]) * (u - side)) * (1.0 - 0.4 * f));
+            [x, y, HIGH * f]
+        };
+        let points: Vec<[f64; 3]> = at.into_iter().map(on).collect();
+        let mut knots = vec![0.0];
+        knots.extend(points.iter().map(|p| p[2]));
+        knots.push(HIGH);
+        NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap()
+    };
+    let want = 256.0 * HIGH / 3.0 * (1.0 + 0.6 + 0.36);
+    for rails in orders(&rail(0.55, 2.0), &rail(2.15, 1e-9)) {
+        for fit in FITS {
+            let (body, _) = built_by(LoftRules::for_new_loft(), &small, &rails, fit).unwrap();
+            full_clean(&body, "past the corners");
+            let v = volume(&body);
+            assert!((v - want).abs() < 1e-9 * want, "{fit:?}: {v}, not {want}");
         }
     }
 }

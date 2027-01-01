@@ -413,8 +413,7 @@ fn a_wall_that_stops_before_the_ball_is_refused() {
 }
 
 /// What is no such pair of walls stays refused by name: two flat walls side by side, a plane that
-/// leans to the axis or lies square to it, a bore, a wall that faces away from the boss, and
-/// walls that cross.
+/// lies square to the axis, a bore, a wall that faces away from the boss, and walls that cross.
 #[test]
 fn other_flat_walls_are_refused() {
     let wall_of = |e: BetweenError, what: &str| {
@@ -441,22 +440,6 @@ fn other_flat_walls_are_refused() {
         .id();
     let e = refused(&b, &one_ask([boss.clone(), vec![top]], 10.0), "a top");
     assert_eq!(wall_of(e, "a top"), top);
-    for lean in [1e-6, 0.1] {
-        let tilt = Affine::rotation(p3(25.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), lean).unwrap();
-        let slab = moved(&block([25.0, -50.0, -5.0], [45.0, 50.0, 30.0]), &tilt);
-        let b = stood(&[post(0.0, 15.0, [0.0, 30.0], PI), slab]);
-        let leans = b
-            .faces()
-            .find(|f| {
-                matches!(f.surface(), Surface::Plane(p) if p.frame().z().x.abs() > 0.9
-                    && (p.frame().origin() - p3(25.0, 0.0, 0.0)).dot(p.frame().z().into()).abs() < 1e-9)
-            })
-            .unwrap()
-            .id();
-        let boss = walls(&b, p3(0.0, 0.0, 0.0), 15.0);
-        let e = refused(&b, &one_ask([boss, vec![leans]], 10.0), "a leaning wall");
-        assert_eq!(wall_of(e, "a leaning wall"), leans);
-    }
     let bored = cut(&b, &cylinder([-40.0, 0.0, -20.0], UP, 5.0, 40.0));
     let bore = walls(&bored, p3(-40.0, 0.0, 0.0), 5.0);
     let e = refused(

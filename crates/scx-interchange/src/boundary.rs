@@ -3,6 +3,7 @@
 //! `faceted_exchange::boundary`). Outcomes do not depend on hash order.
 
 use scx_algo::geom::line::segment_point_distance;
+use scx_base::union_find;
 use scx_num::vector3d::Point3;
 
 use crate::Map;
@@ -26,32 +27,22 @@ fn around([x, y, z]: [i64; 3]) -> impl Iterator<Item = [i64; 3]> {
 /// These representatives describe connectivity; they do not move the source vertices.
 #[must_use]
 pub fn coincident_vertices(points: &[Point3], tolerance: f64) -> Vec<usize> {
-    fn root(parent: &mut Map<usize, usize>, mut at: usize) -> usize {
-        while let Some(&next) = parent.get(&at) {
-            let grandparent = parent.get(&next).copied().unwrap_or(next);
-            parent.insert(at, grandparent);
-            at = grandparent;
-        }
-        at
-    }
     let mut cells: Map<[i64; 3], Vec<(usize, Point3)>> = Map::default();
-    let mut parent = Map::default();
+    let mut group: Vec<usize> = (0..points.len()).collect();
     for (i, &p) in points.iter().enumerate() {
         let here = cell(p, tolerance);
         for near in around(here) {
             for &(j, q) in cells.get(&near).into_iter().flatten() {
                 if p.distance_squared(q) <= tolerance * tolerance {
-                    let a = root(&mut parent, i);
-                    let b = root(&mut parent, j);
-                    if a != b {
-                        parent.insert(a.max(b), a.min(b));
-                    }
+                    union_find::join(&mut group, i, j);
                 }
             }
         }
         cells.entry(here).or_default().push((i, p));
     }
-    (0..points.len()).map(|i| root(&mut parent, i)).collect()
+    (0..points.len())
+        .map(|i| union_find::root(&mut group, i))
+        .collect()
 }
 
 #[derive(Clone, Copy)]

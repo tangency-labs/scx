@@ -700,6 +700,13 @@ pub enum ShapeOpen {
     /// The piece of the curve over the edge's interval could not be cut (an interval past
     /// the curve's domain, which the gaps report).
     Piece(NurbsError),
+    /// The curve turns a corner at `at` ([`ShapeTest::Kink`]) near a full knot line of one of
+    /// its faces, and neither that the two faces turn there so nor that they do not is proved. No
+    /// other test fails.
+    Corner {
+        /// The curve's parameter.
+        at: f64,
+    },
 }
 
 /// Which shape test a UV trim fails ([`Finding::TrimShape`]).

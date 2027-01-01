@@ -1428,6 +1428,28 @@ fn eigen(rows: impl Iterator<Item = Vec3>) -> Option<([f64; 3], [Vec3; 3])> {
     mat.compute_3x3_eigen_vectors().ok()
 }
 
+/// The normal of the plane through their mean that lies nearest the points `rows`, given from that mean.
+///
+/// It is the direction the points spread least in, but read as that eigenvector it is lost on a long narrow
+/// face: beside the square of the length the square of the width is a few roundings, so the plane turned
+/// about the length by the rounding times the square of their ratio (5e-8 on a face 3 by 100000). The way
+/// they spread most in is good to the rounding; the way across it is read from what is left of the points
+/// off it, made as large as the rest was ([`eigen`] turns nothing under a fixed size), and the normal is
+/// square to both.
+fn plane_normal(rows: impl Iterator<Item = Vec3> + Clone) -> Option<Vec3> {
+    let (_, [least, _, along]) = eigen(rows.clone())?;
+    let along: Vec3 = along.normalized()?.into();
+    let off = rows.map(|q| q - along * q.dot(along));
+    let wide = off.clone().fold(0.0, |m: f64, q| m.max(q.length()));
+    // points along one line have no way across it
+    if wide == 0.0 {
+        return Some(least);
+    }
+    let across = eigen(off.map(|q| q / wide)).map(|(_, [_, _, most])| most);
+    let n = across.and_then(|w| along.cross(w).normalized());
+    Some(n.map_or(least, Vec3::from))
+}
+
 /// `x` with `A x = b` for the 3 x 3 `A`, `None` where it is near singular.
 fn solve3(a: [f64; 9], b: Vec3) -> Option<Vec3> {
     let m = Matrix::from_row_major(3, 3, a.to_vec()).ok()?;
@@ -1466,8 +1488,7 @@ fn candidate(kind: Kind, samples: &[Sample]) -> Option<Theta> {
     match kind {
         Kind::Plane => {
             let c = mean3(qs());
-            let (_, vecs) = eigen(qs().map(|q| q - c))?;
-            let n = *vecs.first()?;
+            let n = plane_normal(qs().map(|q| q - c))?;
             Some(vec![c.x, c.y, c.z, n.x, n.y, n.z])
         }
         Kind::Sphere => {
@@ -2252,6 +2273,44 @@ fn certify(
 mod straight_tests {
     use super::*;
     use scx_nurbs::KnotVector;
+
+    /// The nearest plane of a long narrow face's points is good to the rounding over its width, whichever way
+    /// it stands, not to that times its length over its width once more.
+    #[test]
+    fn a_long_narrow_face_keeps_its_plane() {
+        for lean in [0.0_f64, 0.372, 0.6131, 1.226] {
+            for turn in [0.0_f64, 0.3, 0.927] {
+                let (s, c) = (fmath::sin(lean), fmath::cos(lean));
+                let (st, ct) = (fmath::sin(turn), fmath::cos(turn));
+                let along = Vec3::new(s, 0.0, c);
+                let across = Vec3::new(c * ct, st, -s * ct);
+                let n = along.cross(across);
+                for ratio in [1.0, 0.1, 3e-5, 3e-6, 3e-7, 3e-9] {
+                    let row = |i: i32| f64::from(i) / 8.0;
+                    let points = (-4..=4).flat_map(|i| {
+                        (-4..=4).map(move |j| along * row(i) + across * (ratio * row(j)))
+                    });
+                    let got = Vec3::from(plane_normal(points).unwrap().normalized().unwrap());
+                    let off = got.cross(n).length();
+                    assert!(
+                        off <= 4.0 * f64::EPSILON / ratio,
+                        "{lean} {turn} {ratio}: {off:e}"
+                    );
+                }
+            }
+        }
+        // points along one line still give a direction square to it: along an axis nothing at all is left
+        // off it, and the direction of least spread is the answer as it is
+        for way in [Vec3::new(0.6, 0.0, 0.8), Vec3::X, Vec3::Y, Vec3::Z] {
+            let line = (-4..=4).map(|i| way * f64::from(i));
+            let n = plane_normal(line.clone()).unwrap();
+            assert!(n.length() > 0.5 && n.dot(way).abs() <= 1e-12 * n.length());
+            if way.x * way.z == 0.0 {
+                let (_, [least, ..]) = eigen(line).unwrap();
+                assert_eq!(n.to_array(), least.to_array());
+            }
+        }
+    }
 
     /// A cubic arc of 0.3 rad and radius 2 swept 0.2 along `z`, each upright line of its net cut
     /// into `spans` straight pieces; its last line bulges by `bulge` in the middle.

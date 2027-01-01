@@ -759,6 +759,17 @@ fn a_long_chain_of_placements_is_followed_without_recursion() {
     let (out, refused) = only(&r);
     assert!(refused.is_empty(), "{refused:?}");
     assert!((volume(&out.as_ref().unwrap().body) - 1.0).abs() < 1e-12);
+
+    // The chain is paid from the region's budget: one that does not reach its end is no reason to
+    // refuse the face and to read the rest as a sheet.
+    let (doc, settings) = (Document::default(), Settings::new().with_budget(n / 2));
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let r = read(&m, Gaps::Closing, &mut cx).unwrap();
+    let (out, refused) = only(&r);
+    assert!(refused.is_empty(), "{refused:?}");
+    let why = out.as_ref().expect_err("half of the chain").kind();
+    assert_eq!(why, ErrorKind::Exhausted);
 }
 
 /// The tetrahedron (0,0,0), (1,0,0), (0,1,0), (0,0,1) with its apex split in two at `gap` mm

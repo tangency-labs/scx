@@ -1062,6 +1062,44 @@ fn a_round_ended_notch_tangent_to_the_back_once_shelled_stays_refused() {
     );
 }
 
+/// A 40 x 30 x 10 block with a hole of radius 5 through it, `y` from its front, its walls rounded
+/// outward and 2 thick, open at the top. The cavity is the inset rectangle less a disc of radius 7:
+/// at 9 the disc touches the rectangle's side, and the planar Boolean that makes the section pinches
+/// it there, so the shell is refused; a little to either side it is built.
+#[test]
+fn a_hole_whose_wall_touches_the_front_walls_inside_is_refused() {
+    let made = |y: f64| {
+        let b = op(
+            &block([0.0; 3], [40.0, 30.0, 10.0]),
+            &cylinder([20.0, y, -1.0], 5.0, 12.0),
+            BooleanOp::Subtract,
+        );
+        let top = face_in_box(&b, [0.0, 0.0, 10.0], [40.0, 30.0, 10.0]);
+        with_cx(|cx| shell(&b, &[top], mm(-2.0), Join::Round, cx)).map(|done| done.body)
+    };
+    // The disc of radius 7 about (20, y) past the line y = 2.
+    let past = |y: f64| {
+        let h = y - 2.0;
+        if h >= 7.0 {
+            0.0
+        } else {
+            49.0 * fmath::acos(h / 7.0) - h * f64::sqrt(49.0 - h * h)
+        }
+    };
+    for y in [8.9, 9.1] {
+        let s = made(y).unwrap_or_else(|e| panic!("{y}: {e:?}"));
+        assert_eq!(class(&s), Class::Solid, "{y}");
+        let cavity = 8.0 * (36.0 * 26.0 - 49.0 * PI + past(y));
+        let want = 10.0 * (1200.0 - 25.0 * PI) - cavity;
+        assert!((vol(&s) - want).abs() < 1e-6 * want, "{y}: {}", vol(&s));
+    }
+    let e = made(9.0).unwrap_err();
+    assert!(
+        matches!(e, scx_offset::OffsetError::WallsTouch { .. }),
+        "{e:?}"
+    );
+}
+
 /// Row `PF6814`: [`round_ended_notch`] shelled closed by `t` past 2: the round's offset passes the
 /// back wall's, so the cavity comes apart in two, one each side of the notch. It is the inset
 /// square less the notch grown by `t`: a strip of half width `3 + t` up to the round's axis at

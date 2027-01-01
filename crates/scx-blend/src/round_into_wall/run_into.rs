@@ -21,6 +21,14 @@
 //! holds (a thin or a leaning post), the route is what it was if neither `F` carried on nor the column keeps such plate
 //! beside the pick; if one does, or that is not told, the route is not taken.
 //!
+//! One more end is read here (row `PF13233`, issue #3967), before the blend ([`beside_widening`]): the
+//! crease leaves the plane of `B`, for `W` is a cone ([`Stands`]). It is then planned as its own solid, for such an end
+//! alone. `W` is the post, whatever `F` would keep behind `B`; only in a convex corner that comes in under `A` it is
+//! what lies behind both.
+//!
+//! An `F` that stands on the plate itself, up to a wall set back behind it, is no such end: there the blend's end is
+//! the caller's choice ([`crate::EndStyle`]).
+//!
 //! All ends are decided before a column goes: `F`'s goes only where the blend runs on at every pick's end it
 //! has, and an end that then has to keep its column does not run on either. So the order of the picks says nothing.
 //!
@@ -39,6 +47,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Loop, Place as Place2, Region, RegionBooleanError, RegionOp, Segment};
+use scx_surface::Surface;
 
 use super::{
     Boxed, Cut, GROW, Hull, Pick, REACH, RoundWall, WallColumn, column_above, end_vertex, ends,
@@ -52,6 +61,7 @@ use crate::fill_past_rim::{SQUARE, frame_square_to, seen};
 use crate::insert::InsertError;
 use crate::opening::pay;
 use crate::past_opening::{faces_of, prism};
+use crate::plan::BlendAsk;
 
 /// How far past the pick's end the blend may run on, in its reaches: the longest first.
 const LENGTHS: [f64; 3] = [REACH, 0.5 * REACH, 0.25 * REACH];
@@ -64,6 +74,10 @@ const LAYER: f64 = 0.0625;
 pub(super) struct Past {
     /// The pick's end.
     pub vertex: VertexId,
+    /// `W`'s foot there.
+    pub foot: EdgeId,
+    /// What `W`'s column keeps of the plate, where that is not its own.
+    pub above: Option<Brep>,
     /// The box before the pick's other face whose material is taken away for the blend.
     pub front: Brep,
 }
@@ -99,6 +113,22 @@ struct Place {
     /// `F`, and its foot on `side`.
     front: FaceId,
     foot: EdgeId,
+    /// `W`'s foot from the end.
+    stood: EdgeId,
+    /// How `F` and `W` stand to the plate.
+    stands: Stands,
+}
+
+/// How the front wall `F` stands to the plate at a pick's end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Stands {
+    /// Before it: the crease with `W` runs up in the plane of the plate's side.
+    Before,
+    /// Before it, and over it above `A`: the post widens upwards, and the crease leans in over the plate.
+    Over,
+    /// Before it over `A`, and carried on, on it under `A`, where the corner of the two is convex: the post is what
+    /// lies behind both, and `F` is the plane of this outward normal.
+    Under(Vec3),
 }
 
 impl Place {
@@ -268,7 +298,7 @@ impl Place {
         (each, cuts): (&[Pick], &[Cut]),
         paid: Paid<'_, '_, '_>,
     ) -> Result<Option<Brep>, InsertError> {
-        let Some((frame, outline, span)) = self.before(body, to) else {
+        let Some((frame, outline, span)) = self.before(body, (to, column.carried.is_some())) else {
             return Ok(None);
         };
         let clear = Boxed::of_outline(&frame, &outline, span).is_some_and(|b| {
@@ -284,7 +314,11 @@ impl Place {
 
     /// The box before `side`, from [`GROW`] reaches beside the pick to `to` past its end, as deep along `side`
     /// and as far as the part goes.
-    fn before(&self, body: &Brep, to: f64) -> Option<(Frame, Vec<Segment>, [f64; 2])> {
+    fn before(
+        &self,
+        body: &Brep,
+        (to, carried): (f64, bool),
+    ) -> Option<(Frame, Vec<Segment>, [f64; 2])> {
         let frame = frame_square_to(self.at, self.out)?;
         let corners = body.bounding_box()?.corners();
         let far = corners.iter().map(|c| (*c - self.at).dot(self.out));
@@ -292,7 +326,15 @@ impl Place {
         let grown = GROW * self.reach;
         // what stands over `A` is taken away already; a slanted `A` leaves a wedge under it
         let square = self.up.dot(self.out).abs() <= SQUARE;
-        let top = if square { 0.0 } else { -grown };
+        let top = if carried {
+            // a wall's own solid takes away itself alone: the front goes to its top
+            let high = corners.iter().map(|c| (*c - self.at).dot(self.up));
+            -(high.fold(0.0_f64, f64::max) + self.reach)
+        } else if square {
+            0.0
+        } else {
+            -grown
+        };
         let at = |x: f64, s: f64| self.at + self.on * x + self.down * s;
         let corners = [
             at(-grown, top),
@@ -570,51 +612,68 @@ fn places(
     for (p, &reach) in each.iter().zip(reaches) {
         pay(budget, cx.stop)?;
         let tol = body.resolution().approx().mm();
-        let Some(EdgeShape::Curve { curve, interval }) =
-            body.edge(p.edge).map(scx_brep::Edge::shape)
-        else {
-            continue;
-        };
-        let line = curve.line_within_paid(*interval, tol, || pay(budget, cx.stop))?;
-        if line.is_none() {
+        if !straight(body, p.edge, tol, budget, cx)? {
             continue;
         }
         for v in ends(body, p.edge).into_iter().flatten() {
             for (i, c) in columns.iter().enumerate() {
                 pay(budget, cx.stop)?;
-                out.extend(place(body, (i, c), (p.edge, v, reach), budget, cx)?);
+                let cone = c.carried.as_ref().map(|c| (c.axis().1, c.inside));
+                let wall = (c.face, &c.feet[..], cone);
+                out.extend(place(body, (i, wall), (p.edge, v, reach), budget, cx)?);
             }
         }
     }
     Ok(out)
 }
 
-/// The end `v` of `pick` beside the wall of `column`, where that is as the module says.
+/// Whether the edge `e` is straight to within `tol`.
+fn straight(
+    body: &Brep,
+    e: EdgeId,
+    tol: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape) else {
+        return Ok(false);
+    };
+    let line = curve.line_within_paid(*interval, tol, || pay(budget, cx.stop))?;
+    Ok(line.is_some())
+}
+
+/// A wall as [`place`] reads it: the face it stands on, its feet there, and where it is a cone its axis and whether the
+/// material is inside it.
+type Standing<'a> = (FaceId, &'a [EdgeId], Option<(Vec3, bool)>);
+
+/// The end `v` of `pick` beside the wall of the `i`th column, where that is as the module says.
 fn place(
     body: &Brep,
-    (i, column): (usize, &WallColumn),
+    (i, (over, feet, cone)): (usize, Standing<'_>),
     (pick, v, reach): (EdgeId, VertexId, f64),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Place>, InsertError> {
     let tol = body.resolution().approx().mm();
     let sides = faces_of(body, pick);
-    let over = column.face;
     let (Some(vertex), Some(&side)) = (body.vertex(v), sides.iter().find(|f| **f != over)) else {
         return Ok(None);
     };
-    if !sides.contains(&over) || column.carried.is_some() {
+    if !sides.contains(&over) {
         return Ok(None);
     }
     // `W` by its foot here, `F` by its own, and the crease between them
     let mut wall = None;
-    for &g in &column.feet {
+    for &g in feet {
         pay(budget, cx.stop)?;
         if ends(body, g).is_some_and(|vs| vs.contains(&v)) {
-            wall = faces_of(body, g).into_iter().find(|w| *w != over);
+            wall = faces_of(body, g)
+                .into_iter()
+                .find(|w| *w != over)
+                .map(|w| (w, g));
         }
     }
-    let Some(wall) = wall else {
+    let Some((wall, stood)) = wall else {
         return Ok(None);
     };
     let (mut front, mut crease) = (None, None);
@@ -625,41 +684,19 @@ fn place(
             let other = on.into_iter().find(|f| *f != side);
             front = other.map(|f| (f, e.id()));
         } else if on.contains(&wall) && !on.contains(&over) {
-            crease = on.into_iter().find(|f| *f != wall).map(|f| (f, e));
+            // (`W`'s own seam may run up from here too)
+            let across = on.into_iter().find(|f| *f != wall);
+            crease = across.map(|f| (f, e)).or(crease);
         }
     }
-    let (Some((front, foot)), Some((across, crease))) = (front, crease) else {
+    let Some((front, foot)) = front else {
         return Ok(None);
     };
-    if across != front || front == wall {
-        return Ok(None);
-    }
-    let normal = |f| scx_bodyq::outward_plane(body, f).ok().map(|p| p.outward);
-    let (Some(up), Some(facing)) = (normal(over), normal(side)) else {
+    let mut normal = |f| outward(body, f, vertex.point(), budget, cx);
+    let (Some(up), Some(facing), flat) = (normal(over)?, normal(side)?, normal(front)?) else {
         return Ok(None);
     };
-    // the crease runs up from here in the plane of `side`
-    let EdgeShape::Curve { curve, interval } = crease.shape() else {
-        return Ok(None);
-    };
-    let line = curve.line_within_paid(*interval, tol, || pay(budget, cx.stop))?;
     let at = vertex.point();
-    let far = crease.ends().into_iter().find(|w| *w != v);
-    let far = far.and_then(|w| body.vertex(w)).map(|w| w.point() - at);
-    let (Some(_), Some(far)) = (line, far) else {
-        return Ok(None);
-    };
-    if far.dot(facing).abs() > tol || far.dot(up) <= tol {
-        return Ok(None);
-    }
-    // one wall in two faces is followed as one ([`super::standing`])
-    let two = BTreeSet::from([wall, front]);
-    let read = crate::keep_features::read_walls(body, &two, budget, cx)?;
-    if let [a, b] = read.as_slice()
-        && crate::keep_features::one_wall(body, a, b)
-    {
-        return Ok(None);
-    }
     // along one of the two faces, away from the other's outer side
     let away = |own: Vec3, other: Vec3| {
         let w = (own * other.dot(own) - other).normalized();
@@ -669,6 +706,43 @@ fn place(
     let (Some(back), Some(into), Some(down)) = (back, away(up, facing), away(facing, up)) else {
         return Ok(None);
     };
+    let Some((across, crease)) = crease.filter(|_| front != wall) else {
+        return Ok(None);
+    };
+    let far = crease.ends().into_iter().find(|w| *w != v);
+    let far = far.and_then(|w| body.vertex(w)).map(|w| w.point() - at);
+    let (EdgeShape::Curve { curve, interval }, Some(far)) = (crease.shape(), far) else {
+        return Ok(None);
+    };
+    let line = curve.line_within_paid(*interval, tol, || pay(budget, cx.stop))?;
+    if across != front || far.dot(up) <= tol {
+        return Ok(None);
+    }
+    let ahead = far.dot(facing);
+    let stands = match (cone, line) {
+        (None, Some(_)) if ahead.abs() <= tol => Stands::Before,
+        // flat walls that lean go on by the rules of [`super::Leaning`]
+        (None, _) => return Ok(None),
+        (Some((axis, inside)), _) => {
+            let along = leaving(body, stood, v).and_then(Vec3::normalized);
+            let (Some(along), Some(flat)) = (along, flat) else {
+                return Ok(None);
+            };
+            let lean = [axis.cross(up).length(), flat.dot(up), facing.dot(up)];
+            if !inside || lean.iter().any(|l| l.abs() > SQUARE) {
+                return Ok(None);
+            }
+            beside_cone(flat, (Vec3::from(along), ahead))
+        }
+    };
+    // one wall in two faces is followed as one ([`super::standing`])
+    let two = BTreeSet::from([wall, front]);
+    let read = crate::keep_features::read_walls(body, &two, budget, cx)?;
+    if let [a, b] = read.as_slice()
+        && crate::keep_features::one_wall(body, a, b)
+    {
+        return Ok(None);
+    }
     let others = ends(body, pick).into_iter().flatten();
     let others = others.filter_map(|w| body.vertex(w));
     let length = others.map(|w| (w.point() - at).length());
@@ -688,7 +762,143 @@ fn place(
         side,
         front,
         foot,
+        stood,
+        stands,
     }))
+}
+
+/// An end beside a post that widens upwards: the pick, the cone's foot there, the face it stands on, and whether the
+/// cone is stored as a net.
+pub(crate) type Widening = (EdgeId, EdgeId, FaceId, bool);
+
+/// The first end of a pick of `asks`, by the edge and the end, where the wall over one of its faces is a cone that widens
+/// upwards, and the blend can run on into it: with the cone's foot there, that face, and whether the cone is stored as
+/// a net. `tol` or less of growth over the blend's reach is none.
+///
+/// No other route builds such an end: the plane of the front that meets the cone there, carried on, keeps a fin.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(super) fn beside_widening(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Widening>, InsertError> {
+    let paid = |_| pay(budget, cx.stop);
+    let Some(each) = super::picks_by(asks, paid)? else {
+        return Ok(None);
+    };
+    let tol = body.resolution().approx().mm();
+    let mut first: Option<Widening> = None;
+    for p in &each {
+        for v in ends(body, p.edge).into_iter().flatten() {
+            let Some(vertex) = body.vertex(v) else {
+                continue;
+            };
+            let sides = faces_of(body, p.edge);
+            for g in vertex
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|g| *g != p.edge)
+            {
+                pay(budget, cx.stop)?;
+                let on = faces_of(body, g);
+                let Some(&over) = on.iter().find(|f| sides.contains(f)) else {
+                    continue;
+                };
+                let Some(w) = on.into_iter().find(|w| *w != over) else {
+                    continue;
+                };
+                let Some((cone, net)) = cone_of(body, w, budget, cx)? else {
+                    continue;
+                };
+                let Some(p0) = super::edge_point(body, g, 0.5) else {
+                    continue;
+                };
+                let n = match scx_bodyq::outward_normal_near(body, w, p0, budget, cx.stop) {
+                    Ok(Some(n)) => n,
+                    Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+                    Ok(None) | Err(_) => continue,
+                };
+                // (how far the cone's face goes along its axis is read once the route is chosen: a walk of its edges)
+                let Some(inside) = super::inside_cone(&cone, (p0, n)) else {
+                    continue;
+                };
+                let axis = super::cone_axis(&cone).1;
+                let wall = (over, &[g][..], Some((axis, inside)));
+                let Some(at) = place(body, (0, wall), (p.edge, v, p.reach), budget, cx)? else {
+                    continue;
+                };
+                if !straight(body, p.edge, tol, budget, cx)? {
+                    continue;
+                }
+                let growth = cone.slope() * axis.dot(at.up) * p.reach;
+                let ends_it = matches!(at.stands, Stands::Over | Stands::Under(_));
+                if growth > tol
+                    && ends_it
+                    && super::concave_edge(body, p.edge, p.reach, budget, cx)? == Some(false)
+                    && first.is_none_or(|x| (p.edge, g) < (x.0, x.1))
+                {
+                    first = Some((p.edge, g, over, net));
+                }
+            }
+        }
+    }
+    Ok(first)
+}
+
+/// The cone the face `w` is, and whether it is stored as a net proved to be one.
+fn cone_of(
+    body: &Brep,
+    w: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(scx_surface::Cone, bool)>, InsertError> {
+    match body.face(w).map(scx_brep::Face::surface) {
+        Some(Surface::Cone(c)) => Ok(Some((*c, false))),
+        Some(Surface::Nurbs(_)) => {
+            let found = crate::flat::cone_named(body, w, budget, cx)?;
+            Ok(found.map(|c| (c, true)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The outward normal of the face `f` where it is a plane, a net proved to be one included, at its point nearest `p`.
+fn outward(
+    body: &Brep,
+    f: FaceId,
+    p: Point3,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec3>, InsertError> {
+    if let Ok(plane) = scx_bodyq::outward_plane(body, f) {
+        return Ok(Some(plane.outward));
+    }
+    let Some(plane) = crate::flat::Flats::default().plane(body, f, 0, budget, cx)? else {
+        return Ok(None);
+    };
+    match scx_bodyq::outward_normal_near(body, f, p, budget, cx.stop) {
+        Ok(n) => Ok(n.map(|n| *plane.frame().z() * n.dot(*plane.frame().z()).signum())),
+        Err(e) if stops(e.kind()) => Err(stopped(e.kind(), cx)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// How an upright flat front of outward normal `front` stands beside the cone that the post is over `A`, their crease
+/// leaning `ahead` of the plate's side; `along` is the way the cone's foot leaves the pick's end.
+///
+/// Where the cone goes on inside the front's plane and the crease leans out, the corner of the two is convex and comes
+/// in under `A`. Everywhere else the cone alone is the post: whether the front goes on behind the plate's side the
+/// body does not say.
+fn beside_cone(front: Vec3, (along, ahead): (Vec3, f64)) -> Stands {
+    if ahead < 0.0 || along.dot(front) > 0.0 {
+        Stands::Over
+    } else {
+        Stands::Under(front)
+    }
 }
 
 /// What a step is paid from: what is left of the blend's grant, every step of this module on the one balance.
@@ -833,7 +1043,10 @@ pub(super) fn into_walls(
         let Some(column) = columns.get(place.column) else {
             return Ok(Into::Untold);
         };
-        let above = on_left((&mut *left, &mut *cx), |cx| column_above(column, cx))?;
+        let mut above = on_left((&mut *left, &mut *cx), |cx| column_above(column, cx))?;
+        if let (Some(whole), Stands::Under(out)) = (&above, place.stands) {
+            above = behind(place, whole, out, (&mut *left, &mut *cx))?;
+        }
         let Some(above) = above else {
             return Ok(Into::Untold);
         };
@@ -888,8 +1101,11 @@ pub(super) fn into_walls(
     let mut out = BTreeSet::new();
     for (place, end) in read.iter().zip(all) {
         if let Some(front) = end.front {
+            let own = matches!(place.stands, Stands::Under(_));
             runs.push(Past {
                 vertex: place.vertex,
+                foot: place.stood,
+                above: own.then_some(end.above),
                 front,
             });
             out.extend(end.fronts);
@@ -898,8 +1114,12 @@ pub(super) fn into_walls(
         let Some(column) = columns.get(place.column) else {
             return Ok(Into::Untold);
         };
+        // the walls' columns are not the post there
+        if matches!(place.stands, Stands::Under(_)) {
+            return Ok(Into::Untold);
+        }
         // the column itself would keep plate beside the pick that no post stands on
-        if column.leaning.is_none() && !place.covered(body, column, 0.0, (&mut *left, &mut *cx))? {
+        if upright(column) && !place.covered(body, column, 0.0, (&mut *left, &mut *cx))? {
             return Ok(Into::Untold);
         }
         let asked = noted(left, cx, |left, cx| {
@@ -912,6 +1132,11 @@ pub(super) fn into_walls(
         }
     }
     Ok(Into::Runs(runs, out))
+}
+
+/// Whether `column` is its outline carried straight down.
+fn upright(column: &WallColumn) -> bool {
+    column.leaning.is_none() && column.carried.is_none()
 }
 
 /// `n` steps of a search paid before it.
@@ -974,8 +1199,7 @@ fn run_on(
             return Ok(None);
         };
         if within(&tail, above, (&mut *left, &mut *cx))? == Some(true)
-            && (column.leaning.is_some()
-                || place.covered(body, column, length, (&mut *left, &mut *cx))?)
+            && (!upright(column) || place.covered(body, column, length, (&mut *left, &mut *cx))?)
         {
             return Ok(Some(length));
         }
@@ -1069,6 +1293,173 @@ mod tests {
             standing: Vec::new(),
         };
         (pick, v, column)
+    }
+
+    /// A plate as [`post`]'s, joined with a cone of radius 8 at the plate's top, `growth` for each mm of height, and a flat
+    /// front before the plate's side; the rim of the cone at 36 in `n` pieces, every face a net where `net`. Answers
+    /// the pick too.
+    fn beside_a_cone(growth: f64, n: u32, net: bool) -> (Brep, EdgeId, FaceId) {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mm = Length::from_mm;
+        let at = |x, y| Frame::new(Point3::new(x, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let plate = scx_make::block(
+            &at(-2.5, 0.0),
+            [mm(7.7), mm(12.0), mm(30.0)],
+            &mut plain.cx(&doc),
+        );
+        let radii = [mm(8.0 - growth * 30.0), mm(8.0 + growth * 6.0)];
+        let cone = scx_make::cone(&at(-2.5, 6.0), radii, mm(36.0), &mut plain.cx(&doc));
+        let corners = [
+            Point2::new(-2.311_018, -5.0),
+            V,
+            Point2::new(-12.0, 0.0),
+            Point2::new(-12.0, -5.0),
+        ];
+        let ring = (0..4).map(|i| Segment::line(corners[i], corners[(i + 1) % 4]));
+        let front = Region::new(ring.collect(), Vec::new(), doc.resolution()).unwrap();
+        let span = scx_make::Span::new(mm(0.0), mm(36.0));
+        let front = scx_make::extrude(&front, &Frame::WORLD, span, &mut plain.cx(&doc));
+        let mut join = |a: &Brep, b: &Brep| {
+            boolean(a, b, BooleanOp::Union, &mut plain.cx(&doc))
+                .unwrap()
+                .body
+        };
+        let post = join(&cone.unwrap().body, &front.unwrap().body);
+        let body = join(&plate.unwrap().body, &post);
+        let is_cone = |f: &FaceId| matches!(body.face(*f).unwrap().surface(), Surface::Cone(_));
+        // the longest edge of the cone at the top
+        let point = |e: EdgeId, t| super::super::edge_point(&body, e, t).unwrap();
+        let on_top = |e: &EdgeId| {
+            (0..=4).all(|i| (point(*e, f64::from(i) / 4.0).z - 36.0).abs() < 1e-9)
+                && faces_of(&body, *e).iter().any(is_cone)
+        };
+        let long = |e: &EdgeId| -> f64 {
+            let at = |i: u32| point(*e, f64::from(i) / 8.0);
+            (0..8).map(|i| (at(i + 1) - at(i)).length()).sum()
+        };
+        let edges = || body.edges().map(scx_brep::Edge::id);
+        let rim = edges()
+            .filter(on_top)
+            .max_by(|a, b| long(a).total_cmp(&long(b)));
+        let rim = rim.unwrap();
+        let EdgeShape::Curve { interval, .. } = body.edge(rim).unwrap().shape() else {
+            panic!("no curve");
+        };
+        let (a, b) = (interval.min(), interval.max());
+        let cuts: Vec<f64> = (1..n)
+            .map(|i| a + (b - a) * f64::from(i) / f64::from(n))
+            .collect();
+        let mut draft = body.edit();
+        draft.split_edge_at(rim, &cuts).unwrap();
+        let mut body = draft.finish(&doc).unwrap().0;
+        if net {
+            body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        }
+        let near = |v: VertexId, x: f64, y: f64| {
+            let p = body.vertex(v).unwrap().point();
+            (p - Point3::new(x, y, 30.0)).length() < 1e-4
+        };
+        let pick = body.edges().map(scx_brep::Edge::id).find(|e| {
+            let [p, q] = ends(&body, *e).unwrap();
+            [(p, q), (q, p)]
+                .iter()
+                .any(|&(p, q)| near(p, V.x, V.y) && near(q, 5.2, 0.0))
+        });
+        let cone = body.faces().max_by_key(|f| f.uses().count()).unwrap().id();
+        let most = body.face(cone).unwrap().uses().count();
+        assert!(most >= n as usize, "{most} of {n}");
+        (body, pick.unwrap(), cone)
+    }
+
+    /// The round of 2 on `pick`.
+    fn a_round(pick: EdgeId) -> [BlendAsk; 1] {
+        [BlendAsk {
+            edges: vec![pick],
+            size: crate::Size::Radius(Length::from_mm(2.0)),
+            section: scx_surface::blend::Section::Circle,
+        }]
+    }
+
+    /// Whether a cone widens at a pick's end is told by its axis and its side alone: the pieces of its rim far from there
+    /// add no step, where it widens and where it does not, and every step is paid for.
+    #[test]
+    fn far_pieces_of_a_cones_rim_add_nothing_to_the_reading_of_an_end() {
+        for (growth, widens) in [(0.02, true), (-0.02, false)] {
+            let used = [1, 32, 128].map(|n| {
+                let (body, pick, _) = beside_a_cone(growth, n, false);
+                let asks = a_round(pick);
+                let (found, used) = paid(|budget, stop| {
+                    let (doc, settings, mut scratch) =
+                        (Document::default(), Settings::new(), Scratch::new());
+                    let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                    Ok(beside_widening(&body, &asks, budget, &cx)?.is_some())
+                });
+                assert_eq!(found, widens, "{growth} in {n}");
+                used
+            });
+            assert_eq!(used[0], used[1], "{growth}");
+            assert_eq!(used[1], used[2], "{growth}");
+        }
+    }
+
+    /// Of a cone stored as a net the whole boundary is read, and paid for by the use before it is: with less than
+    /// that, or stopped there, the reading ends as that.
+    #[test]
+    fn the_boundary_of_a_cone_stored_as_a_net_is_paid_for() {
+        for growth in [0.02, -0.02] {
+            let used = [32_u32, 128].map(|n| {
+                let run = |grant: Budget, stopped: bool| {
+                    // (made anew, so that nothing of the boundary is read yet)
+                    let (body, pick, _) = beside_a_cone(growth, n, true);
+                    let asks = a_round(pick);
+                    let (doc, settings, mut scratch, stop) = (
+                        Document::default(),
+                        Settings::new(),
+                        Scratch::new(),
+                        Stop::new(),
+                    );
+                    if stopped {
+                        stop.set();
+                    }
+                    let mut budget = grant;
+                    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let found = beside_widening(&body, &asks, &mut budget, &cx);
+                    (found.map(|f| f.map(|f| f.3)), budget.used())
+                };
+                let (found, used) = run(Budget::unlimited(), false);
+                assert_eq!(
+                    found.unwrap(),
+                    (growth > 0.0).then_some(true),
+                    "{growth} {n}"
+                );
+                assert_eq!(run(Budget::new(used), false).1, used);
+                for grant in [0, u64::from(n) / 2, u64::from(n), used / 2, used - 1] {
+                    let short = run(Budget::new(grant), false).0;
+                    assert!(
+                        matches!(short, Err(InsertError::Exhausted(_))),
+                        "{grant} of {used}: {short:?}"
+                    );
+                }
+                let stopped = run(Budget::unlimited(), true).0;
+                assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
+                used
+            });
+            assert!(used[1] >= used[0] + 96, "{growth}: {used:?}");
+        }
+        // a stop that comes while the boundary is read is heard at the next step of it
+        let (body, _, cone) = beside_a_cone(0.02, 32, true);
+        let (stop, mut told) = (Stop::new(), 0);
+        let mut budget = Budget::unlimited();
+        let read = crate::flat::cover_paid(body.face(cone).unwrap(), |n| {
+            told += 1;
+            if told == 16 {
+                stop.set();
+            }
+            crate::flat::pay(n, &mut budget, &stop)
+        });
+        assert!(matches!(read, Err(crate::flat::Halt::Stopped)), "{read:?}");
+        assert_eq!(told, 16);
     }
 
     /// What an end takes is paid whole from the one grant: it runs on with what it spends, noted once, and with less it
@@ -1279,7 +1670,7 @@ mod tests {
                 let (got, used) = paid(|budget, stop| {
                     let mut scratch = Scratch::new();
                     let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-                    let got = place(&body, (0, &column), (pick, v, 4.0), budget, &cx)?;
+                    let got = place(&body, (0, wall(&column)), (pick, v, 4.0), budget, &cx)?;
                     Ok(got.map(|p| (p.vertex, p.height)))
                 });
                 let (at, height) = got.unwrap();
@@ -1290,6 +1681,10 @@ mod tests {
             let [none, some, many] = [0, 40, 160].map(read);
             assert_eq!([some - none, many - none], [40, 160]);
         }
+    }
+
+    fn wall(c: &WallColumn) -> Standing<'_> {
+        (c.face, &c.feet[..], None)
     }
 
     /// The pick's end at the post is one, also where the front runs on smoothly into the round wall; its end at the
@@ -1303,7 +1698,7 @@ mod tests {
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let read = |at: (EdgeId, VertexId, f64)| {
-            place(&body, (0, &column), at, &mut Budget::unlimited(), &cx).unwrap()
+            place(&body, (0, wall(&column)), at, &mut Budget::unlimited(), &cx).unwrap()
         };
         assert!(read((pick, v, 4.0)).is_some());
         let far = ends(&body, pick).unwrap().into_iter().find(|w| *w != v);
@@ -1388,6 +1783,8 @@ mod tests {
             side: f,
             front: f,
             foot: e,
+            stood: e,
+            stands: Stands::Before,
         };
         (place, column)
     }

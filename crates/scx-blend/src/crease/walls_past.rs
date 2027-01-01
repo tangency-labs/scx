@@ -19,7 +19,9 @@
 //! Past a turn it can come close to the edge again without
 //! passing the joint. Nothing of the part ends there, so it cuts nothing.
 //!
-//! **A round's flat end** ([`crate::SurfaceExtension::Tangent`], #3729) is carried on alike: the plane ends
+//! **A flat end** is carried on alike, whatever blend ends on it: a round on the tangent plane it asked for
+//! ([`crate::SurfaceExtension::Tangent`], #3729), and a chamfer, or a round that is flat on a level face alone, at
+//! a level nose (#4247). The plane ends
 //! every region it comes to over a joint, as it would end the edge in one piece. Past a turn it may no
 //! longer lead away from the edge ([`leads_away`]). Then it would take a whole strip of the next region as soon
 //! as it touches the joint, a jump over the size, and may leave part of a picked edge sharp. So that
@@ -40,11 +42,11 @@ use super::{
     Check, CreaseError, Cut, Round, at_end, end_hull, ended_on, half_of, in_one_piece, on_round,
     paid, unit,
 };
+use crate::EndStyle;
 use crate::InsertError;
 use crate::crease_end::EndWall;
 use crate::overflow::RollWhy;
 use crate::plan::Plan;
-use crate::{EndStyle, SurfaceExtension};
 
 /// The steps of a search along one line: the last is `0.618^40`, under `1e-8`, of its length.
 /// It is a search by numbers: where the depth is just the resolution it encloses nothing.
@@ -61,19 +63,18 @@ const READS: usize = STEPS + 4;
 pub(super) enum Carried {
     /// A curved end face.
     Wall(EndWall),
-    /// The tangent plane a round ends on, its unit normal into the round's region.
+    /// The plane of a flat end ([`Cut::ledge`]), its unit normal into the blend's region.
     Flat(Plane),
 }
 
 impl Carried {
-    /// What the cut of `r` at its end `v` carries on. The plane of a chamfer's end, and of a round's
-    /// that follows its end face, is not carried.
-    fn of(plan: &Plan, (r, v): (&Round, VertexId), cut: &Cut) -> Option<Self> {
+    /// What `cut`, a blend's at an open end, carries on: the curved end face, or the plane of a flat end.
+    /// Any other cut is the end face's own plane or a joint's, and is not carried.
+    fn of(cut: &Cut) -> Option<Self> {
         if let Some(wall) = cut.end_wall {
             return wall.foot().is_none().then_some(Self::Wall(wall));
         }
-        let asked = plan.extension(r.edge, v) == Some(SurfaceExtension::Tangent);
-        if !cut.ledge || !asked || plan.chamfered(r.edge) {
+        if !cut.ledge {
             return None;
         }
         Some(Self::Flat((cut.at, unit(cut.normal)?)))
@@ -134,8 +135,8 @@ fn reaches((at, n): Plane, section: &[Point3], (joint, d): (Plane, Vec3), tol: f
     depth((at, n), section) >= tol - doubt
 }
 
-/// Whether the plane a round ends on leads away from the next edge, which runs in the unit direction
-/// `d` from the joint: it leaves every line of that round's region for good. Running alike is no
+/// Whether the plane a blend ends on leads away from the next edge, which runs in the unit direction
+/// `d` from the joint: it leaves every line of that edge's region for good. Running alike is no
 /// leading away, to the rounding of the two directions.
 fn leads_away((_, n): Plane, d: Vec3) -> bool {
     const ROUNDING: f64 = 1e-12;
@@ -194,7 +195,7 @@ pub(super) fn passed(
             continue;
         }
         for ((k, cut), &start) in cuts.iter().enumerate().zip(&r.ends) {
-            let Some(wall) = cut.and_then(|c| Carried::of(plan, (r, start), &c)) else {
+            let Some(wall) = cut.and_then(|c| Carried::of(&c)) else {
                 continue;
             };
             // the wall stands where the rounds end
@@ -220,8 +221,8 @@ pub(super) fn passed(
                 };
                 // the same face stands at the chain's other end, and ends that region there
                 let same = |w: &Carried| w.same(&wall);
-                if (ours.iter().zip(&o.ends))
-                    .filter_map(|(c, &v)| Carried::of(plan, (o, v), c.as_ref()?))
+                if (ours.iter())
+                    .filter_map(|c| Carried::of(c.as_ref()?))
                     .any(|w| same(&w))
                 {
                     break;
@@ -294,8 +295,8 @@ pub(super) fn passed(
                         if !(leads_away(*p, part.d) && clear_by.is_some_and(|c| c > 0.0)) {
                             // the section grows from the joint with the size
                             let most = (clear_by.filter(|&c| own && clear.is_empty() && c > 0.0))
-                                .zip(o.circle.filter(|_| o.taper.is_none()))
-                                .map(|(c, (_, radius))| radius * c / (c + depth(*p, &section)));
+                                .zip(one_size(o))
+                                .map(|(c, size)| size * c / (c + depth(*p, &section)));
                             return Err(InsertError::EndPlaneStays {
                                 edge: o.edge,
                                 joint: v,
@@ -318,7 +319,16 @@ pub(super) fn passed(
     Ok(Ok(Passed { ends: out, dropped }))
 }
 
-/// Whether the end of the round of an edge at a vertex keeps the rule before D166.
+/// The one size `r` has all along, a round's radius or an equal chamfer's distance. `None` for a law's
+/// round, and for a chamfer of two sizes.
+fn one_size(r: &Round) -> Option<f64> {
+    if r.taper.is_some() {
+        return None;
+    }
+    r.circle.map(|(_, radius)| radius).or(r.equal_chamfer)
+}
+
+/// Whether the end of the blend of an edge at a vertex keeps the rule before D166.
 fn by_the_old_rule(plan: &Plan, at: (EdgeId, VertexId)) -> bool {
     plan.style_at(at) == EndStyle::AsBefore
 }
@@ -396,7 +406,7 @@ fn before_plane(
     Ok(Some(made))
 }
 
-/// The phase a region's cut at a round's flat end begins with.
+/// The phase a region's cut at a blend's flat end begins with.
 const FLAT_END: &str = "crease.flat_end";
 
 /// An end of a round: the round's index, and which of its ends.

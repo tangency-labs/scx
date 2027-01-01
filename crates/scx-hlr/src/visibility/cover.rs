@@ -25,7 +25,9 @@
 //!   where the image turns and where the other pass has a hidden end, so the way back is
 //!   whole spans lying on the way out, which cover them.
 
+use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_num::budget::Exhausted;
+use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_planar::Curve2;
 
@@ -203,7 +205,7 @@ impl Work<'_, '_> {
             .collect();
         let grid = scx_algo::box_grid2d::BoxGrid2d::new(&reach, pad);
         let mut found = Vec::new();
-        let mut near_bands = Vec::new();
+        let mut near_bands = Overlaps::new();
         let mut scratch = Vec::new();
         // Only drawn spans cover, so every covered span lies within the coincidence of a
         // drawn one (never of one itself covered). Seen spans are covered only by seen
@@ -262,39 +264,46 @@ impl Work<'_, '_> {
                     }
                 }
             }
+            // One unit a band for the tree over them, and one for each piece judged.
+            self.stop.check()?;
+            if let Err(e) = self.budget.charge(bands.len() as u64) {
+                return Ok((covers, Some(e)));
+            }
             // perf: each piece of the span is judged only against the bands that can reach
             // it (a band's segment box grown by its distance and the coincidence), found by a
-            // grid over the bands; a band outside that box is more than its distance from every
-            // point of the piece and so holds none of it (PF2569).
-            let index = scx_algo::box_grid2d::BoxGrid2d::new(
-                &bands
-                    .iter()
-                    .map(|&(c, e, r)| {
-                        let g = r + pad;
-                        Some([
-                            c.x.min(e.x) - g,
-                            c.y.min(e.y) - g,
-                            c.x.max(e.x) + g,
-                            c.y.max(e.y) + g,
-                        ])
-                    })
-                    .collect::<Vec<_>>(),
-                pad,
-            );
+            // box tree over the bands; a band outside that box is more than its distance from
+            // every point of the piece and so holds none of it (PF2569). A tree and not a
+            // grid: a curve's thousands of chords that lie along a slope of the sheet fall in
+            // the grid's few cells on its diagonal.
+            // (a band that has no box leaves the span drawn)
+            let Some(index) = band_tree(&bands, pad) else {
+                continue;
+            };
             let near = Near {
                 bands: &bands,
                 index: &index,
             };
-            if !mine.iter().all(|(image, sag)| {
-                part_covered(
+            let mut under_all = true;
+            for (step, (image, sag)) in mine.iter().enumerate() {
+                if step % POLL == 0 {
+                    self.stop.check()?;
+                }
+                if let Err(e) = self.budget.charge(1) {
+                    return Ok((covers, Some(e)));
+                }
+                if !part_covered(
                     image,
                     sag + margin,
                     pad,
                     &near,
                     &mut near_bands,
                     &mut scratch,
-                )
-            }) {
+                ) {
+                    under_all = false;
+                    break;
+                }
+            }
+            if !under_all {
                 continue;
             }
             // the line of the first coverer whose bands hold the span's first point
@@ -349,10 +358,24 @@ const fn hidden(s: &Open) -> bool {
     matches!(s.done, Some(Visibility::Hidden { .. }))
 }
 
-/// The coverers' bands and a grid of them by their reach.
+/// A tree of the boxes of `bands`, band `k` the tree's item `k`: each band's segment, grown by
+/// its distance and by `pad`. `None` where a band has no box.
+fn band_tree(bands: &[Band], pad: f64) -> Option<BoxTree<Extent2d>> {
+    let boxes: Option<Vec<Extent2d>> = bands
+        .iter()
+        .map(|&(c, e, r)| {
+            let [x0, y0, x1, y1] = hull([c, e]);
+            let g = r + pad;
+            super::extent([x0 - g, y0 - g, x1 + g, y1 + g])
+        })
+        .collect();
+    boxes.map(|b| BoxTree::new(&b))
+}
+
+/// The coverers' bands and a tree of them by their reach.
 struct Near<'a> {
     bands: &'a [Band],
-    index: &'a scx_algo::box_grid2d::BoxGrid2d,
+    index: &'a BoxTree<Extent2d>,
 }
 
 impl Near<'_> {
@@ -364,14 +387,15 @@ impl Near<'_> {
         p: Point2,
         q: Point2,
         less: f64,
-        found: &mut Vec<usize>,
+        found: &mut Overlaps,
         out: &mut Vec<Band>,
     ) -> bool {
-        found.clear();
-        self.index.near(
-            [p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)],
-            found,
-        );
+        let own = [p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)];
+        let Some(own) = super::extent(own) else {
+            // no box to ask with: judged on them all
+            return covered(p, q, self.bands, less);
+        };
+        let found = self.index.overlapping_in(&own, 0.0, found);
         out.clear();
         out.extend(found.iter().filter_map(|&k| self.bands.get(k).copied()));
         covered(p, q, out, less)
@@ -388,7 +412,7 @@ fn part_covered(
     less: f64,
     pad: f64,
     near: &Near<'_>,
-    found: &mut Vec<usize>,
+    found: &mut Overlaps,
     out: &mut Vec<Band>,
 ) -> bool {
     match *image {
@@ -509,26 +533,14 @@ mod tests {
             };
             bands.push((a(i), a(i + 1), pad * (0.5 + 0.5 * next())));
         }
-        // and one band whose box is not finite, found by every segment
+        // and one band with an end that is no point, which holds nothing
         bands.push((Point2::new(f64::NAN, 0.0), Point2::new(1.0, 1.0), pad));
-        let boxes: Vec<Option<[f64; 4]>> = bands
-            .iter()
-            .map(|&(c, e, r)| {
-                let g = r + pad;
-                Some([
-                    c.x.min(e.x) - g,
-                    c.y.min(e.y) - g,
-                    c.x.max(e.x) + g,
-                    c.y.max(e.y) + g,
-                ])
-            })
-            .collect();
-        let index = scx_algo::box_grid2d::BoxGrid2d::new(&boxes, pad);
+        let index = band_tree(&bands, pad).unwrap();
         let near = Near {
             bands: &bands,
             index: &index,
         };
-        let (mut found, mut out) = (Vec::new(), Vec::new());
+        let (mut found, mut out) = (Overlaps::new(), Vec::new());
         let (mut yes, mut no) = (0, 0);
         for _ in 0..20_000 {
             // a point on or near a chord, run along the chords a little way (over the next

@@ -18,7 +18,7 @@ use scx_blend::{BlendAsk, BlendOptions, Chamfer, GeomError, InsertError, Size, b
 use scx_bodyq::{faces_at, nurbs_twin};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{NoTrace, Proofs, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FinishCause, GeometryCause};
 use scx_local::split_edge;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -498,6 +498,14 @@ fn a_conic_chamfer_is_refused_from_the_same_size() {
                     cause: GeomError::Empty { .. } | GeomError::RunOut { .. },
                     ..
                 }) => {}
+                // the two ends meet in a point there: the foot between them has no length left
+                Err(InsertError::Finish(cause, _)) if name == "both ends" && d <= limit => {
+                    let FinishCause::Geometry(GeometryCause::EdgeTooShort { length, .. }) = *cause
+                    else {
+                        panic!("{name}, conic, {d}: {cause:?}")
+                    };
+                    assert_eq!(length.mm(), 0.0);
+                }
                 Ok(x) => panic!("{name}, conic, {d}: built, {} taken", vol(&b) - vol(&x)),
                 Err(x) => panic!("{name}, conic, {d}: {x:?}"),
             }

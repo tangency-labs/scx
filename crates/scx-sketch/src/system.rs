@@ -18,6 +18,7 @@
 use core::f64::consts::TAU;
 use core::fmt;
 
+use scx_base::union_find;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -1841,33 +1842,13 @@ impl System {
     pub fn parts(&self) -> Vec<Part> {
         let n = self.len_vars();
         let mut parent: Vec<usize> = (0..n).collect();
-        let find = |parent: &mut Vec<usize>, mut i: usize| {
-            while let Some(&p) = parent.get(i) {
-                if p == i {
-                    break;
-                }
-                let gp = parent.get(p).copied().unwrap_or(p);
-                if let Some(e) = parent.get_mut(i) {
-                    *e = gp;
-                }
-                i = gp;
-            }
-            i
-        };
         for c in &self.constraints {
             let (vars, k) = c.vars();
             let mut first: Option<usize> = None;
             for v in vars.iter().take(k).filter(|v| !self.is_fixed(**v)) {
-                let rv = find(&mut parent, v.index());
                 match first {
-                    None => first = Some(rv),
-                    Some(r0) if r0 != rv => {
-                        if let Some(e) = parent.get_mut(r0.max(rv)) {
-                            *e = r0.min(rv);
-                        }
-                        first = Some(r0.min(rv));
-                    }
-                    Some(_) => {}
+                    None => first = Some(v.index()),
+                    Some(f) => union_find::join(&mut parent, f, v.index()),
                 }
             }
         }
@@ -1878,7 +1859,7 @@ impl System {
             let Some(v) = vars.iter().take(k).find(|v| !self.is_fixed(**v)) else {
                 continue;
             };
-            let root = find(&mut parent, v.index());
+            let root = union_find::root(&mut parent, v.index());
             let at = match index_of_root.get_mut(root) {
                 Some(Some(at)) => *at,
                 Some(slot) => {
@@ -1898,7 +1879,7 @@ impl System {
             if self.is_fixed(var) {
                 continue;
             }
-            let root = find(&mut parent, v);
+            let root = union_find::root(&mut parent, v);
             if let Some(Some(at)) = index_of_root.get(root)
                 && let Some(part) = out.get_mut(*at)
             {

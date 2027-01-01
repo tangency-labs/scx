@@ -421,6 +421,21 @@ fn rounds(
                 }
                 let label = format!("{} seed {seed} size {size} round {round}", kind.name());
                 let touched = outcome(d.clone().finish(&doc));
+                // Deliberately leave some jobs to the caller, and complete
+                // the others in the opposite order to the validation walk.
+                let scheduled = outcome(d.clone().finish_scheduled(&doc, &|n, run| {
+                    for i in (0..n).rev().step_by(2) {
+                        run(i);
+                    }
+                }));
+                match (&touched, &scheduled) {
+                    (Ok(a), Ok(b)) => {
+                        assert!(a.same_content(b), "{label}");
+                        same_boxes(a, b, &label);
+                    }
+                    (Err(a), Err(b)) => assert_eq!(a, b, "{label}"),
+                    _ => panic!("scheduling changed the outcome of {label}"),
+                }
                 let all = outcome(d.finish_checking_all(&doc));
                 match (touched, all) {
                     (Ok(a), Ok(b)) => {
@@ -492,4 +507,129 @@ fn the_radial_order_is_checked_where_an_edit_wrote_its_inputs() {
         tally.get("Geometry RadialOrder").is_some_and(|&n| n >= 10),
         "{tally:?}"
     );
+}
+
+#[test]
+fn scheduled_long_spline_rims_keep_the_first_bad_use_in_walk_order() {
+    use scx_brep::EdgeShape;
+    use scx_curve::Curve;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let doc = Document::default();
+    let outline: Vec<_> = (0..48)
+        .map(|k| {
+            let a = f64::from(k) * core::f64::consts::TAU / 48.;
+            [8. * scx_num::fmath::cos(a), 8. * scx_num::fmath::sin(a)]
+        })
+        .collect();
+    let mut d = scx_testkit::bodies::bowed_prism(&outline, 4., (0.25, [0., 4.]), &doc).unwrap();
+    let cap = faces(&d)
+        .into_iter()
+        .find(|&f| d.face(f).unwrap().record().loops[0].uses.len() == 48)
+        .unwrap();
+    let rim = d.face(cap).unwrap().record().loops[0].uses.clone();
+    for u in &rim {
+        let ends = d.edge(u.edge).unwrap().ends();
+        let [a, b] = ends.map(|v| d.vertex(v).unwrap().point());
+        let points = [a, a + (b - a) * 0.5, b].map(Point3::to_array).to_vec();
+        let curve = NurbsCurve::new(
+            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+            points,
+            Some(vec![2.; 3]),
+        )
+        .unwrap();
+        let EdgeShape::Curve { curve: c, .. } = &mut d.edge_mut(u.edge).unwrap().shape else {
+            panic!()
+        };
+        *c = Curve::Nurbs(Arc::new(curve));
+    }
+    let mut d = d.finish(&doc).unwrap().0.edit();
+    d.transform(&Affine::translation(Vec3::new(1., -3., 5.)), &doc)
+        .unwrap();
+    let rim = d.face(cap).unwrap().record().loops[0].uses.clone();
+    for bad in [false, true] {
+        let mut trial = d.clone();
+        if bad {
+            // Different 12-use chunks. Dispatch the later one first.
+            for k in [17, 39] {
+                trial.face_mut(cap).unwrap().loops[0].uses[k].geom = rim[k + 1].geom.clone();
+            }
+        }
+        let a = outcome(trial.clone().finish(&doc));
+        let jobs = AtomicUsize::new(0);
+        let b = outcome(trial.finish_scheduled(&doc, &|n, run| {
+            jobs.fetch_max(n, Ordering::Relaxed);
+            for i in (0..n).rev() {
+                run(i);
+            }
+        }));
+        assert!(jobs.load(Ordering::Relaxed) >= 8);
+        match (bad, a, b) {
+            (false, Ok(x), Ok(y)) => {
+                assert!(x.same_content(&y));
+                same_boxes(&x, &y, "split spline cap");
+            }
+            (true, Err(FinishCause::Geometry(x)), Err(FinishCause::Geometry(y))) => {
+                assert_eq!(x, y);
+            }
+            (_, x, y) => panic!("unexpected results {:?}, {:?}", x.err(), y.err()),
+        }
+    }
+}
+
+#[test]
+fn spline_shells_keep_their_side_after_a_frame_change() {
+    use scx_brep::OrientationCause;
+    use scx_nurbs_surface::{
+        Net, NurbsSurface,
+        ParamAxis::{U, V},
+    };
+    use scx_surface::Surface;
+    let doc = Document::default();
+    let poly = [[-2., -1.], [2., -1.], [3., 1.], [0.5, 2.], [-2., 1.]];
+    let base = scx_testkit::bodies::bowed_prism(&poly, 4., (0.25, [0., 4.]), &doc).unwrap();
+    let turn = Affine::rotation(Point3::new(0.1, -0.5, 1.3), Vec3::new(2., -3., 1.), 0.7).unwrap();
+    let mirror = Affine::reflection(Point3::ORIGIN, Vec3::new(1., 2., 3.)).unwrap();
+    for rational in [false, true] {
+        let mut d = base.clone();
+        if rational {
+            for id in faces(&d) {
+                let f = d.face_mut(id).unwrap();
+                if let Surface::Nurbs(n) = &f.surface {
+                    let p = n.points();
+                    let weights =
+                        Net::new(p.nrows(), p.ncols(), vec![2.; p.points().len()]).unwrap();
+                    f.surface = Surface::Nurbs(Arc::new(
+                        NurbsSurface::new(
+                            n.knot_vector(U).clone(),
+                            n.knot_vector(V).clone(),
+                            p.clone(),
+                            Some(weights),
+                        )
+                        .unwrap(),
+                    ));
+                }
+            }
+        }
+        for change in [None, Some(&turn), Some(&mirror)] {
+            let mut placed = d.clone();
+            if let Some(a) = change {
+                placed.transform(a, &doc).unwrap();
+            }
+            let body = placed.finish_checking_all(&doc).unwrap().0;
+            let mut inverted = body.edit();
+            for f in body.faces() {
+                inverted.face_mut(f.id()).unwrap().sides.swap(0, 1);
+            }
+            let err = inverted.finish_checking_all(&doc).unwrap_err();
+            assert!(
+                matches!(
+                    err.cause,
+                    FinishCause::Orientation(OrientationCause::Inward { .. })
+                ),
+                "{err}"
+            );
+        }
+    }
 }

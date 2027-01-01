@@ -2993,6 +2993,11 @@ impl Joins {
             .unwrap_or(f)
     }
 
+    /// The components by their lowest face, the faces of each in id order.
+    pub(crate) fn groups(&mut self) -> Vec<Vec<FaceId>> {
+        scx_base::union_find::groups(&mut self.up, self.faces.iter().copied().enumerate())
+    }
+
     /// Joins the components of two members, keeping the lower root.
     pub(crate) fn join(&mut self, f: FaceId, g: FaceId) {
         if let (Ok(a), Ok(b)) = (self.faces.binary_search(&f), self.faces.binary_search(&g)) {

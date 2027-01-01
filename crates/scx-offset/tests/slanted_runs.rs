@@ -1,0 +1,271 @@
+// Written for solidcorex. Apache-2.0.
+//! A bar with a slanted run in its wall and in its roof, one run of each moved at once by different
+//! distances. Past a fold of the roof the wall's run goes on under the roof's next run, and the edge
+//! between the runs beside them is gone: it is not the same edge turned over, as in a shell.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::{Scope, check};
+use scx_make::{Span, extrude};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, offset_faces};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+
+type Prof = Vec<[f64; 2]>;
+
+fn run<T>(p: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(p);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn prism(o: &[[f64; 2]], way: Vec3, span: [f64; 2]) -> Brep {
+    let pt = |i: usize| Point2::new(o[i][0], o[i][1]);
+    let sides = (0..o.len()).map(|i| Segment::line(pt(i), pt((i + 1) % o.len())));
+    run(Proofs::Prove, |cx| {
+        let region = Region::new(sides.collect(), vec![], cx.doc.resolution()).unwrap();
+        let at = Frame::new(Point3::ORIGIN, way, Vec3::X).unwrap();
+        let [a, b] = span.map(Length::from_mm);
+        extrude(&region, &at, Span::new(a, b), cx).unwrap().body
+    })
+}
+
+fn vol(b: &Brep) -> f64 {
+    let (mut s, mut g) = (Scratch::new(), Budget::unlimited());
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut s,
+        &mut g,
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn bar(wall: &Prof, roof: &Prof) -> Brep {
+    let (x0, x1) = (wall[0][0], wall[wall.len() - 1][0]);
+    let mut plan = vec![[x0, 0.], [x1, 0.]];
+    plan.extend(wall.iter().rev());
+    let n = roof.len();
+    // the roof's first and last run go on past the ends
+    let on = |p: [f64; 2], q: [f64; 2], x: f64| p[1] + (x - p[0]) * (q[1] - p[1]) / (q[0] - p[0]);
+    let mut side = vec![[x0 - 5., 0.], [x1 + 5., 0.]];
+    side.push([x1 + 5., on(roof[n - 2], roof[n - 1], x1 + 5.)]);
+    side.extend(roof[1..n - 1].iter().rev());
+    side.push([x0 - 5., on(roof[0], roof[1], x0 - 5.)]);
+    let (p, q) = (
+        prism(&plan, Vec3::Z, [-5., 60.]),
+        prism(&side, -Vec3::Y, [-60., 20.]),
+    );
+    run(Proofs::Prove, |cx| {
+        boolean(&p, &q, BooleanOp::Intersect, cx)
+    })
+    .unwrap()
+    .body
+}
+
+fn face(b: &Brep, p: &Prof, i: usize, axis: Vec3, into: f64) -> FaceId {
+    let (a, c) = (p[i], p[i + 1]);
+    let m = (c[1] - a[1]) / (c[0] - a[0]);
+    let n = (axis - Vec3::X * m) * (into / (1.0 + m * m).sqrt());
+    let on = Point3::ORIGIN + Vec3::X * a[0] + axis * a[1];
+    b.faces()
+        .find(|f| {
+            f.outward_flat()
+                .is_some_and(|(q, o)| (o - n).length() < 1e-9 && (q - on).dot(n).abs() < 1e-9)
+        })
+        .unwrap()
+        .id()
+}
+
+/// The line `y = m x + c` of each run of `p`, run `i` moved out by `d` square to itself.
+fn lines(p: &Prof, (i, d): (usize, f64)) -> Vec<[f64; 2]> {
+    let mut l: Vec<[f64; 2]> = p
+        .windows(2)
+        .map(|w| {
+            let m = (w[1][1] - w[0][1]) / (w[1][0] - w[0][0]);
+            [m, w[0][1] - m * w[0][0]]
+        })
+        .collect();
+    l[i][1] += d * (1.0 + l[i][0] * l[i][0]).sqrt();
+    l
+}
+
+/// The runs of `l` that are left and where each two of them meet, between the bar's ends: a run whose ends
+/// passed each other is used up, and those beside it meet.
+fn left(mut l: Vec<[f64; 2]>) -> (Vec<[f64; 2]>, Vec<f64>) {
+    loop {
+        let mut x = vec![-15.0];
+        x.extend(
+            l.windows(2)
+                .map(|w| (w[1][1] - w[0][1]) / (w[0][0] - w[1][0])),
+        );
+        x.push(10.0);
+        match x.windows(2).position(|w| w[1] <= w[0]) {
+            Some(i) => drop(l.remove(i)),
+            None => return (l, x),
+        }
+    }
+}
+
+fn at(l: &[[f64; 2]], folds: &[f64], x: f64) -> f64 {
+    let i = (1..l.len()).find(|&i| x < folds[i]).unwrap_or(l.len());
+    l[i - 1][0] * x + l[i - 1][1]
+}
+
+/// The bar's volume, its width times its height along x, and its corners over the folds of both.
+/// Three Gauss points are exact on each piece, a square in x.
+fn by_hand(w: Vec<[f64; 2]>, r: Vec<[f64; 2]>) -> (f64, Vec<Point3>) {
+    let ((w, fw), (r, fr)) = (left(w), left(r));
+    let mut x: Vec<f64> = fw.iter().chain(&fr).copied().collect();
+    x.sort_by(f64::total_cmp);
+    x.dedup();
+    let y = |x: f64| at(&w, &fw, x);
+    let z = |x: f64| at(&r, &fr, x);
+    let v = x
+        .windows(2)
+        .map(|s| {
+            let (m, h) = ((s[0] + s[1]) / 2.0, (s[1] - s[0]) / 2.0 * 0.6_f64.sqrt());
+            let f = |x: f64| y(x) * z(x);
+            (s[1] - s[0]) / 18.0 * (5.0 * f(m - h) + 8.0 * f(m) + 5.0 * f(m + h))
+        })
+        .sum();
+    (v, x.iter().map(|&x| Point3::new(x, y(x), z(x))).collect())
+}
+
+/// `body` with every flat face on a spline net.
+fn on_nets(body: &Brep) -> Brep {
+    let doc = Document::default();
+    let mut d = body.edit();
+    for face in body.faces() {
+        let Surface::Plane(p) = face.surface() else {
+            panic!("a flat face")
+        };
+        let over = Extent2d::from_corners(Point2::new(-150., -150.), Point2::new(150., 150.));
+        let net = Surface::Nurbs(std::sync::Arc::new(p.to_nurbs(&over.unwrap()).unwrap()));
+        let loops: Vec<Vec<_>> = (face.loops())
+            .map(|l| l.uses().map(|u| (u.edge().id(), u.sense())).collect())
+            .collect();
+        let (mut g, s) = (Budget::unlimited(), Stop::new());
+        let (written, _) = d
+            .fitted_loops(&net, &loops, &[], &doc, Proofs::Prove, &mut g, &s)
+            .unwrap();
+        let f = d.face_mut(face.id()).unwrap();
+        f.surface = net;
+        f.loops = written;
+    }
+    d.finish(&doc).unwrap().0
+}
+
+/// Run `i` of the wall moved by `d` and run `j` of the roof by `e`, out of the bar, on the bar and on the
+/// pocket of its shape, flat and with `nets` on nets too, both modes, in either order: by hand.
+fn moves(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64), nets: bool) {
+    let (want, corners) = by_hand(lines(wall, i), lines(roof, j));
+    let bar = bar(wall, roof);
+    let stands = Frame::new(Point3::new(-15., -10., -10.), Vec3::Z, Vec3::X).unwrap();
+    let size = [35., 50., 40.].map(Length::from_mm);
+    let pocket = run(Proofs::Prove, |cx| {
+        let block = scx_make::block(&stands, size, cx).unwrap().body;
+        boolean(&block, &bar, BooleanOp::Subtract, cx).unwrap().body
+    });
+    for (body, into, want) in [(&bar, 1.0, want), (&pocket, -1.0, 70_000.0 - want)] {
+        let (f, g) = (
+            face(body, wall, i.0, Vec3::Y, into),
+            face(body, roof, j.0, Vec3::Z, into),
+        );
+        let on_nets = nets.then(|| ("nets", on_nets(body)));
+        for (on, body) in [("flat", body.clone())].into_iter().chain(on_nets) {
+            for p in [Proofs::Prove, Proofs::Sample] {
+                for asks in [[(f, i.1), (g, j.1)], [(g, j.1), (f, i.1)]] {
+                    let said = format!("{on} {into} {p:?} {asks:?}");
+                    let asks = asks.map(|(f, d)| (f, Length::from_mm(into * d)));
+                    let made = run(p, |cx| {
+                        let made = offset_faces(&body, &asks, Join::Extend, cx);
+                        let made = made.unwrap_or_else(|e| panic!("{said}: {e:?}")).body;
+                        assert!(check(&made, cx, Scope::Full).unwrap().is_clean(), "{said}");
+                        made
+                    });
+                    let got = vol(&made);
+                    assert!((got - want).abs() < 1e-3, "{said}: {got} for {want}");
+                    for c in &corners {
+                        let near = made.vertices().map(|v| v.point().distance(*c));
+                        let near = near.fold(f64::INFINITY, f64::min);
+                        assert!(near < 1e-5, "{said}: no corner at {c:?}, {near} off");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A wall, a roof, the runs of each that move, how far, and the volume by hand.
+type Row = (Prof, Prof, (usize, f64), (usize, f64), f64);
+
+/// Whether all runs of both are left: on nets a move that uses one up can be refused (`EdgeVanishes`).
+fn all_left(wall: &Prof, roof: &Prof, i: (usize, f64), j: (usize, f64)) -> bool {
+    [lines(wall, i), lines(roof, j)]
+        .into_iter()
+        .all(|l| left(l.clone()).0.len() == l.len())
+}
+
+fn all(rows: Vec<Row>) {
+    for (wall, roof, i, j, want) in rows {
+        let (hand, _) = by_hand(lines(&wall, i), lines(&roof, j));
+        assert!((hand - want).abs() < 1e-4, "{i:?} {j:?}: {hand}, {want}");
+        moves(&wall, &roof, i, j, all_left(&wall, &roof, i, j));
+    }
+}
+
+fn falls() -> Prof {
+    vec![[-15., 10.], [-1., 10.], [1., 5.], [10., 5.]]
+}
+
+fn widens() -> Prof {
+    vec![[-15., 8.], [0., 8.], [10., 9.5]]
+}
+
+fn narrows() -> Prof {
+    vec![[-15., 8.], [-2., 8.], [3., 6.5], [10., 6.5]]
+}
+
+/// The wall's slanted run goes out past the roof's last fold. What the two runs beside them enclosed
+/// there was left open: 1952.5763 for 1954.1087, without a word. And the roof's low run goes up until next
+/// to nothing is left of the slanted one: 2075.0087 for 2075.0587.
+#[test]
+fn a_run_goes_on_past_the_next_fold() {
+    let hump = || vec![[-15., 10.], [-3., 10.], [2., 11.], [6., 9.], [10., 9.]];
+    let far = (1, 2.001_435_198_964_417_2);
+    all(vec![
+        (narrows(), hump(), far, (2, 0.01), 1_954.108_706),
+        (narrows(), hump(), far, (2, 0.5), 1_972.133_6),
+        (narrows(), hump(), far, (2, 1.0), 1_991.539_6),
+        (widens(), falls(), (1, 0.01), (2, 4.99), 2_075.058_741),
+    ]);
+}
+
+/// Two faces moved out by one distance, the faces at the ends of the edge between them staying.
+#[test]
+fn two_runs_moved_alike_go_on_past_the_next_fold() {
+    let rises = || vec![[-15., 8.], [-1., 8.], [1., 11.], [10., 11.]];
+    let dips = vec![[-20., 10.], [-1., 8.5], [1., 8.6], [12., 10.]];
+    all(vec![
+        (widens(), falls(), (0, 0.3), (1, 0.3), 1_697.409_060),
+        (widens(), falls(), (0, 2.0), (1, 2.0), 2_107.703_296),
+        (widens(), rises(), (1, 0.3), (1, 0.3), 1_967.200_388),
+        (widens(), rises(), (1, 1.0), (1, 1.0), 2_093.087_581),
+        (narrows(), falls(), (2, 1.0), (2, 1.0), 1_638.129_630),
+        (narrows(), dips, (1, 0.3), (1, 0.3), 1_706.051_191),
+    ]);
+}

@@ -116,7 +116,7 @@ pub enum Recognised<T> {
 #[non_exhaustive]
 pub enum NotAFillet {
     /// Its surface is not a cylinder, cone, torus, sphere or NURBS surface, nor a stored
-    /// blend definition (planes, other procedural faces).
+    /// blend definition (planes, other procedural faces), or it is a round held on an edge.
     Kind,
     /// A stored blend definition whose net is neither certified within its aim nor marked
     /// sampled: the face is only near the round, by a bound that may be infinite.
@@ -1280,6 +1280,10 @@ fn tangent_of(
 /// on a support's surface (its base's, moved by the net's `place`; [`on_support`]), every
 /// other edge is transverse. No tangency proof: the definition is the round.
 fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
+    // one held on an edge is tangent to one of its supports only
+    if !b.base().blend().two_sided() {
+        return Local::Not(NotAFillet::Kind);
+    }
     // a net marked sampled claims no bound (a held chamfer's, row PF1992), but its definition and
     // supports are the blend's all the same; only one with neither a bound nor a mark is no blend
     if !b.bound().is_finite() && b.base().sampled().is_none() {

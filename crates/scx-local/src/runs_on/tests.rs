@@ -402,8 +402,44 @@ fn a_dense_rim_of_a_flat_net_is_paid_for_as_it_is_read() {
             });
             (paid, flat.unwrap())
         };
-        let (paid, (_, normal, past)) = count();
+        // A support proof can leave the boundary unread. Stop on the first
+        // enclosure, after the stored uses, without filling a cold cache.
+        let warm = face.uv_box_is_read();
+        let uses = face.uses().count();
+        let mut calls = 0;
+        let interrupted = face.outward_flat_by(|_| {
+            calls += 1;
+            if calls > uses { Err(()) } else { Ok(()) }
+        });
+        assert_eq!(interrupted.err(), Some(()));
+        assert_eq!(face.uv_box_is_read(), warm);
+
+        let (first, answer) = count();
+        let (_, normal, past) = answer;
         assert!((normal - Vec3::Z).length() < 1e-9 && past > 0.0);
+        assert!(first.iter().all(|&n| n < 2_000), "{first:?}");
+        assert!(face.uv_box_is_read());
+
+        // Face::uv_box_by charges each enclosure on a cold read and the
+        // same work in one call on reuse. Only that block may coalesce.
+        let (paid, repeated) = count();
+        assert_eq!(repeated, answer);
+        let mut box_work = Vec::new();
+        let Ok(_) = face.uv_box_by(|n| {
+            box_work.push(n);
+            Ok::<_, core::convert::Infallible>(())
+        });
+        let (before, after) = paid.split_at(uses);
+        let (whole, tail) = after.split_first().unwrap();
+        assert_eq!(box_work, [*whole]);
+        let (start, rest) = first.split_at(uses);
+        let (parts, end) = rest.split_at(rest.len() - tail.len());
+        assert_eq!(start, before);
+        assert_eq!(parts.iter().sum::<u64>(), *whole);
+        assert_eq!(end, tail);
+        if warm {
+            assert_eq!(first, paid);
+        }
         assert!(paid.iter().all(|&n| n < 2_000), "{paid:?}");
         assert_eq!(count().0, paid);
         let rim: u64 = paid.iter().sum();

@@ -342,12 +342,9 @@ fn planar(
 ) -> Result<Vec<Region>, SweepSolidError> {
     let mut budget = cx.budget();
     let refs: Vec<&Region> = a.iter().collect();
-    Ok(
+    crate::sweep_turn::unpinched(
         scx_planar::boolean(&refs, b, op, cx.doc.resolution(), &mut budget, cx.stop)
-            .map_err(SweepSolidError::Planar)?
-            .into_iter()
-            .map(|piece| piece.region)
-            .collect(),
+            .map_err(SweepSolidError::Planar)?,
     )
 }
 

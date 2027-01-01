@@ -180,6 +180,13 @@ impl Groove {
     }
 }
 
+/// The issue's groove, 30 long, and its walls.
+pub(crate) fn groove() -> (Brep, [Vec<FaceId>; 2]) {
+    let b = bar(&STD.drawn(), 30.0);
+    let walls = STD.walls(&b);
+    (b, walls)
+}
+
 /// The issue's groove, 30 long, its floor 4 wide and its walls 30 degrees off upright, under a
 /// ball of radius 10: whichever wall is named first, over a thick bottom and over a thin one,
 /// where the walls cannot run on to the line they cross in, 3.46 under the floor.

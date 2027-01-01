@@ -3583,7 +3583,7 @@ pub(crate) fn circle_radius(f: &BlendFace) -> Option<f64> {
 /// The radius of `blend` where it is a round of constant radius and a circle section.
 pub(crate) fn circle_of(blend: &Blend) -> Option<f64> {
     match (blend.size(), blend.section()) {
-        (Size::Constant(r), Section::Circle) if r.mm() > 0.0 => Some(r.mm()),
+        (Size::Constant(r), Section::Circle) if r.mm() > 0.0 && blend.two_sided() => Some(r.mm()),
         _ => None,
     }
 }

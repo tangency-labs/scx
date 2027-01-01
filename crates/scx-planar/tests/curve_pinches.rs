@@ -135,6 +135,36 @@ fn a_hole_touching_at_a_vertex_is_a_pinch_only_when_asked() {
     );
 }
 
+/// Two triangle holes whose corners touch the square's left side, on x = 0: the pinches are in the
+/// order of `y` and the region is equal to the one with every zero +0, whichever of them are -0.
+#[test]
+fn the_order_of_pinches_does_not_turn_on_the_signs_of_zeros() {
+    let at = |signs: u32| {
+        let z = |k: u32| if (signs >> k) & 1 == 1 { -0.0 } else { 0.0 };
+        let outer = poly(&[
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [0.0, 4.0],
+            [z(0), 3.0],
+            [z(1), 1.0],
+        ]);
+        let low = poly(&[[z(2), 1.0], [1.0, 0.75], [1.0, 1.25]]);
+        let high = poly(&[[z(3), 3.0], [1.0, 2.75], [1.0, 3.25]]);
+        Region::with_pinches(outer, vec![high, low], res()).unwrap()
+    };
+    let plain = at(0);
+    let (low, high) = (Point2::new(0.0, 1.0), Point2::new(0.0, 3.0));
+    assert_eq!(plain.pinches(), &[low, high]);
+    for signs in 1..16 {
+        let r = at(signs);
+        assert_eq!(r.pinches(), &[low, high], "{signs:04b}");
+        assert_eq!(r, plain, "{signs:04b}");
+        let e = r.unpinched().unwrap_err();
+        assert_eq!(e, PlanarError::Pinched { at: low }, "{signs:04b}");
+    }
+}
+
 /// Two holes meeting at a vertex: a bow tie of two triangles inside a square builds with the
 /// pinch; a triangle with a ray into the other's wedge is refused as crossing.
 #[test]

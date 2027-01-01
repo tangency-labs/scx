@@ -12,7 +12,7 @@
 //! ([`arc_hull`]). The rest is the pin's, step for step ([`CoplanarCircles::arcs_within`]).
 
 use core::cmp::Ordering;
-use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_curve::{Circle, Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -22,6 +22,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig as _;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_num::wrap_angle;
 
 /// The most pieces the pin's loop halves a run into before it gives up (its
 /// `RUN_ALONG_PIECES`).
@@ -191,17 +192,6 @@ fn cos_lower(x: f64) -> Option<f64> {
         return None;
     }
     Some(fmath::cos(x).next_down().max(0.0))
-}
-
-/// An angle difference in `[-2π, 2π]` wrapped to `(-π, π]` (the pin's `wrap_angle`).
-fn wrap_angle(d: f64) -> f64 {
-    if d > PI {
-        d - TAU
-    } else if d <= -PI {
-        d + TAU
-    } else {
-        d
-    }
 }
 
 /// The angles about `centre`, measured in `frame`, of points each within its slack of a

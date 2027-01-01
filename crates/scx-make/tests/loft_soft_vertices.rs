@@ -214,7 +214,7 @@ fn sections_of_several_curves_keep_each_curve_and_every_corner() {
             if s % 2 == 0 {
                 segs.extend(poly(&[(-r, -20.0), (r, -20.0)]));
             } else {
-                segs.extend(poly(&[(-r, -20.0), (0.0, -20.0), (r, -20.0)]));
+                segs.extend(poly(&[(-r, -20.0), (0.0, -20.5), (r, -20.0)]));
             }
             segs.extend(catmull_rom(&right, false));
             let len = segs.len();

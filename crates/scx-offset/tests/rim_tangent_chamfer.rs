@@ -116,31 +116,86 @@ fn refused_by_name(e: &OffsetError) -> bool {
     e.kind() != ErrorKind::Defect
 }
 
-/// The chamfer split at both of its rim's joints (hx 13, d 8.1) is Full clean; offset out 0.1, and
-/// shelled inward 0.5 with no face open, it is refused by name: never a body across the new edges
-/// that is not one, and never a defect (row `PF1992`: the offset net's fit ran in on a place of
-/// the held net it can't follow until its breaks were a few roundings apart). Offset in 0.1 it is
-/// built at its truth since row `PF12044` ([`offset_in_at_its_truth`]). At hx 12, d 1, whose
-/// pieces turn 0.03 degrees, the offsets are refused so too and the shell is built at its truth
+/// A solid with no fault in a full check, its volume `truth` to within what the chamfer's faces are
+/// held to, the zone, over their area: the other faces are exact planes and cylinders. What the
+/// check may leave undecided is where two of the chamfer's nets meet at the rib between them, and
+/// only where `creased`.
+fn at_its_truth(b: &Brep, truth: f64, creased: bool, what: &str) {
+    let chamfer = |f: FaceId| {
+        let f = b.face(f).unwrap();
+        !matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_))
+    };
+    let report = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    assert!(
+        report.list.is_empty() && report.class == Class::Solid,
+        "{what}: {report:?}"
+    );
+    for u in &report.undecided {
+        assert!(
+            matches!(u, Undecided::SsiRefused { a, b, .. } if creased && chamfer(*a) && chamfer(*b)),
+            "{what}: {u:?}"
+        );
+    }
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let rel = RelAccuracy::new(1e-12).unwrap();
+    let v = volume(b, rel, &mut Scratch::new(), &mut budget, &stop)
+        .unwrap()
+        .value;
+    let rel = RelAccuracy::new(1e-6).unwrap();
+    let area: f64 = b
+        .faces()
+        .filter(|f| chamfer(f.id()))
+        .map(|f| {
+            face_area(f, rel, &mut Scratch::new(), &mut budget, &stop)
+                .unwrap()
+                .value
+        })
+        .sum();
+    let allowed = Document::default().resolution().zone().mm() * area;
+    assert!(
+        (v - truth).abs() <= allowed,
+        "{what}: {v} against {truth}, {allowed:e} allowed"
+    );
+}
+
+/// The chamfer split at both of its rim's joints (hx 13, d 8.1) is Full clean; offset either way it
+/// is built at its truth, and shelled inward 0.5 with no face open it is refused by name: never a
+/// body across the new edges that is not one, and never a defect (row `PF1992`: the offset net's fit
+/// ran in on a place of the held net it can't follow until its breaks were a few roundings apart).
+/// At hx 12, d 1, whose pieces turn 0.03 degrees, the shell is built at its truth too
 /// ([`shelled_at_its_truth`]).
+///
+/// The offsets were refused before issue 2996: where the chamfer's foot on the top comes to the
+/// round's tangent line two smooth edges cross at a corner of four faces, which comes apart as they
+/// move.
+///
+/// The truth: every face moved `t` along its normal and extended. The stock, a closed form and a
+/// quadrature over the hole's disc, less what the moved chamfer cuts off it. The chamfer is made
+/// from its definition alone: the chord between the two feet, each d along the section in the plane
+/// square to the rim. It is moved along the normal of that ruled surface, and what is between it and
+/// the top or the round is integrated about the hole's axis, with both pieces at a joint run on
+/// till they meet. Not moved it gives 23127.081840 and 21565.863140 where the bodies have
+/// 23127.081833 and 21565.863125.
 #[test]
-fn a_rim_chamfer_split_at_its_joints_is_refused_by_offset_by_name_or_shelled_at_its_truth() {
-    for (hx, d) in [(13.0, 8.1), (12.0, 1.0)] {
+fn a_rim_chamfer_split_at_its_joints_is_offset_at_its_truth() {
+    for (hx, d, truths) in [
+        (13.0, 8.1, [22_248.545_854, 20_892.636_325]),
+        (12.0, 1.0, [23_819.330_885, 22_443.834_768]),
+    ] {
         let body = chamfered(hx, d);
         let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
         assert!(
             report.is_clean() && report.class == Class::Solid,
             "hx {hx} d {d}: {report:?}"
         );
-        for t in [0.1, -0.1] {
-            if (hx, t) == (13.0, -0.1) {
-                offset_in_at_its_truth(&body);
-                continue;
-            }
-            let e = grown(&body, t).map(|_| ()).unwrap_err();
-            assert!(refused_by_name(&e), "hx {hx} d {d} offset {t}: {e:?}");
+        let slight = (hx, d) == (12.0, 1.0);
+        for (t, truth) in [0.1, -0.1].into_iter().zip(truths) {
+            let what = format!("hx {hx} d {d} offset {t}");
+            let made = grown(&body, t).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            assert_eq!(made.faces().len(), body.faces().len(), "{what}");
+            at_its_truth(&made, truth, !slight, &what);
         }
-        if (hx, d) == (12.0, 1.0) {
+        if slight {
             shelled_at_its_truth(&body);
             continue;
         }
@@ -149,40 +204,6 @@ fn a_rim_chamfer_split_at_its_joints_is_refused_by_offset_by_name_or_shelled_at_
             .unwrap_err();
         assert!(refused_by_name(&e), "hx {hx} d {d} shell: {e:?}");
     }
-}
-
-/// The body at hx 13, d 8.1 with every face moved in 0.1, at its truth.
-///
-/// The truth is an integral without a kernel. The unchamfered body moved in, in closed form and a
-/// quadrature over the hole's disc, is 22456.797566. Off it comes the height, over the plan,
-/// between its top and the chamfer's rulings moved in along their normals, 1564.370692. The rib at
-/// each joint, where the pieces turn 2.55 degrees and overlap moved in, is taken once: 0.209462
-/// back on. (The same integral with nothing moved gives the body's D59 truth, 21565.863141.)
-///
-/// The check finds nothing. It may leave open only whether the chamfer's pieces meet anywhere but
-/// at the rib or the joint they share.
-fn offset_in_at_its_truth(body: &Brep) {
-    const TRUTH: f64 = 20_892.636_336;
-    let made = grown(body, -0.1).unwrap();
-    let report = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
-    let chamfer = |f: FaceId| {
-        let s = made.face(f).unwrap().surface();
-        !matches!(s, Surface::Plane(_) | Surface::Cylinder(_))
-    };
-    assert!(
-        report.list.is_empty()
-            && report.class == Class::Solid
-            && (report.undecided.iter()).all(|u| {
-                matches!(*u, Undecided::SsiRefused { a, b, .. } if chamfer(a) && chamfer(b))
-            }),
-        "{report:?}"
-    );
-    let rel = RelAccuracy::new(1e-12).unwrap();
-    let mut budget = Budget::unlimited();
-    let v = volume(&made, rel, &mut Scratch::new(), &mut budget, &Stop::new())
-        .unwrap()
-        .value;
-    assert!((v - TRUTH).abs() < 1e-3, "{v} against {TRUTH}");
 }
 
 /// The body at hx 12, d 1 shelled inward 0.5 with no face open, at its truth.

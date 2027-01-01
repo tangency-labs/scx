@@ -184,3 +184,18 @@ fn a_crease_round_an_elliptic_post_is_rounded_over_its_seam() {
 fn a_crease_round_an_elliptic_post_is_rounded_over_a_turned_seam() {
     rounds(45.0, 90.0, 2, Proofs::Sample, &[(0.5, 1.120_671_886)]);
 }
+
+/// The ellipse started on its other axis, with the ring's seam elsewhere and in the same place
+/// (row PF12559). The wall's net has a knot there that is a rounding off its three copies' mean.
+#[test]
+fn a_crease_round_an_elliptic_post_started_at_its_short_axis_is_rounded() {
+    rounds(90.0, 0.0, 2, Proofs::Sample, &[(0.5, 1.120_671_886)]);
+    rounds(90.0, 90.0, 1, Proofs::Prove, &[(0.5, 1.120_671_886)]);
+}
+
+/// 45 degrees of the ellipse and 45 of the ring are two places about the axis: the crease has a
+/// short edge between the two seams and a long one, and is rounded over both.
+#[test]
+fn a_crease_with_a_short_edge_between_its_two_seams_is_rounded() {
+    rounds(45.0, 45.0, 2, Proofs::Sample, &[(0.5, 1.120_671_886)]);
+}

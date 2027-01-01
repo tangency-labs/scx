@@ -35,8 +35,7 @@
 //! box's). A ray that ends before the circle, or whose crossing is not proved, leaves the
 //! order undecided: the pinch is refused as a touch.
 
-use core::cmp::Ordering;
-
+use scx_base::union_find::{join, root};
 use scx_num::certified::{Verdict, gamma};
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
@@ -56,34 +55,18 @@ pub(crate) fn points(loops: &[&[Segment]]) -> Vec<Point2> {
     for (k, l) in loops.iter().enumerate() {
         starts.extend(l.iter().map(|s| (s.start(), k)));
     }
-    starts.sort_by(|a, b| by_value(a.0, b.0));
-    let mut out: Vec<Point2> = starts
+    starts.sort_by(|a, b| a.0.value_cmp(b.0));
+    starts
         .chunk_by(|a, b| a.0 == b.0)
         .filter(|at| at.len() >= 2 && at.is_sorted_by(|a, b| a.1 < b.1))
         .filter_map(|at| at.first().map(|(p, _)| *p))
-        .collect();
-    out.sort_by(|a, b| in_order(*a, *b));
-    out
+        .collect()
 }
 
-/// The order of pinches: by `x`, then by `y`.
-pub(crate) fn in_order(a: Point2, b: Point2) -> Ordering {
-    a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
-}
-
-/// [`in_order`], where the two zeros are one number: equal points stand together.
-pub(crate) fn by_value(a: Point2, b: Point2) -> Ordering {
-    let plain = |p: Point2| Point2::new(p.x + 0.0, p.y + 0.0);
-    in_order(plain(a), plain(b))
-}
-
-/// Where a point equal to `p` stands in `pinches`, which are [`in_order`].
+/// Where a point equal to `p` stands in `pinches`, which are in the order of [`points`]
+/// ([`Point2::value_cmp`]).
 pub(crate) fn position(pinches: &[Point2], p: Point2) -> Option<usize> {
-    // A zero is looked for with either sign.
-    let signs = |v: f64| [v, -v].into_iter().take(if v == 0.0 { 2 } else { 1 });
-    signs(p.x)
-        .flat_map(|x| signs(p.y).map(move |y| Point2::new(x, y)))
-        .find_map(|p| pinches.binary_search_by(|q| in_order(*q, p)).ok())
+    pinches.binary_search_by(|q| q.value_cmp(p)).ok()
 }
 
 /// The pinches two segments of different loops share: each one an end of both.
@@ -429,15 +412,6 @@ pub(crate) fn ring<E>(
 ) -> Result<Option<Point2>, E> {
     let all = loops.iter().map(|l| l.len()).sum();
     let mut parent: Vec<usize> = (0..loops.len()).collect();
-    let root = |parent: &[usize], mut k: usize| {
-        while let Some(&p) = parent.get(k) {
-            if p == k {
-                break;
-            }
-            k = p;
-        }
-        k
-    };
     for &p in pinches {
         pay(scan(all))?;
         let through: Vec<usize> = loops
@@ -450,13 +424,10 @@ pub(crate) fn ring<E>(
             continue;
         };
         for &other in rest {
-            let (a, b) = (root(&parent, first), root(&parent, other));
-            if a == b {
+            if root(&mut parent, first) == root(&mut parent, other) {
                 return Ok(Some(p));
             }
-            if let Some(slot) = parent.get_mut(a.max(b)) {
-                *slot = a.min(b);
-            }
+            join(&mut parent, first, other);
         }
     }
     Ok(None)

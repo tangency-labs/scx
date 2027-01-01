@@ -29,7 +29,7 @@ pub(super) fn read(
     ask: usize,
 ) -> Result<(Length, Option<Point3>), BetweenError> {
     match &request.size {
-        Size::Radius(r) => Ok((*r, None)),
+        Size::Radius(r) | Size::ChordWidth(r) => Ok((*r, None)),
         Size::Law(law) if law.measure() == Measure::Radius => {
             if let Some(r) = law.constant() {
                 return Ok((Length::from_mm(r), None));

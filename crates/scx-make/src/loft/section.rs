@@ -82,14 +82,19 @@ use super::free::Free;
 use super::grid::thin_point;
 use super::nurbs;
 use super::pair::{Event, Mark, Marked, about_start, align_marked};
+use super::parts::{Drawn, Whole, drawn};
 use super::rails::{Crossing, crossings};
 use super::rules::LoftRules;
 use super::runs::runs_on;
+use super::stack::{A_DERIVATIVE, Meter};
 use super::warp::points_of;
 use crate::sweep::rail::Rail;
 
 /// The smallest arc a circle is split into (radians), and the least step between breaks.
 pub(super) const MIN_SWEEP: f64 = 1e-9;
+/// A piece no longer (mm) than this on a given segment does not lie on it: twice what a whole arc's
+/// length can be off that of the arcs it was drawn in, each within the resolution of it.
+pub(super) const END_SLACK: f64 = 2.0 * TAU * MIN_EDGE;
 /// Two lone vertices whose shares of the gap between two pairs are closer than this pair.
 const SAME_SHARE: f64 = 1e-9;
 /// Two points of a loop whose distances to another are this close, as a share of its length, are
@@ -209,7 +214,7 @@ impl Section {
 /// A section as a loft reads it, without its points ([`Section::without_points`]).
 pub(super) struct Kept<'a> {
     pub(super) section: Cow<'a, Section>,
-    /// The segment as given that each of its segments is.
+    /// The segment as given that each of its segments is, or starts on.
     from: Vec<usize>,
     /// Every segment of it is a point.
     points: bool,
@@ -968,6 +973,9 @@ pub(super) struct Matched {
     /// The sections two of whose segments may cross ([`WarningKind::SectionMayCross`]) or were not
     /// told apart ([`WarningKind::SectionNotChecked`]).
     pub(super) warnings: Vec<Warning>,
+    /// The sections on the whole curves they run along, where one was drawn in parts
+    /// ([`LoftRules::whole_curves`]).
+    pub(super) drawn: Option<Vec<Drawn>>,
 }
 
 impl Matched {
@@ -1025,11 +1033,25 @@ pub(super) fn matched(
         }
         kept.push(one);
     }
-    let connectors = connectors_on(to.connectors, sections, &kept, true);
-    let read: Vec<&Section> = kept.iter().map(|k| k.section.as_ref()).collect();
+    let mut connectors = connectors_on(to.connectors, sections, &kept, true);
+    // (a wall for each piece as given is what `piecewise` asks for)
+    let whole_curves = to.rules.whole_curves && !to.piecewise;
+    let mut meter = Meter::new(budget, stop);
+    // each segment read, and each place of a connector looked for among them
+    let each = A_DERIVATIVE + connectors.len();
+    let whole = (kept.iter())
+        .map(|k| k.read_by(whole_curves, res, &mut || meter.step(each)))
+        .collect::<Result<Vec<Whole<'_>>, _>>()?;
+    meter.settle()?;
+    for c in &mut connectors {
+        for (p, whole) in c.iter_mut().zip(&whole) {
+            *p = whole.place(*p);
+        }
+    }
+    let read: Vec<&Section> = whole.iter().map(|w| w.section.as_ref()).collect();
     let sections = read.as_slice();
     let (mut loops, turned) =
-        Loops::new(sections, to.apex, to.way, res).map_err(|e| named_as_given(&kept, e))?;
+        Loops::new(sections, to.apex, to.way, res).map_err(|e| named_as_given(&kept, &whole, e))?;
     let warnings = not_crossed(&kept, res, budget, stop)?;
     loops.piecewise = to.piecewise;
     let crossings = crossings(&loops.placed, to.rails, res, res.max(to.within), to.apex)?;
@@ -1102,22 +1124,34 @@ pub(super) fn matched(
         crossings,
         owed,
         warnings,
+        drawn: drawn(whole),
     })
 }
 
 /// `e` of the sections `kept`, its segment the one as given.
-fn named_as_given(kept: &[Kept<'_>], e: LoftError) -> LoftError {
-    let (LoftError::Segment { section, .. }
+fn named_as_given(kept: &[Kept<'_>], whole: &[Whole<'_>], mut e: LoftError) -> LoftError {
+    let (LoftError::Segment {
+        section, segment, ..
+    }
     | LoftError::Refused(
-        LoftRefusal::Open { section, .. } | LoftRefusal::Degenerate { section, .. },
-    )) = e
+        LoftRefusal::Open { section, segment } | LoftRefusal::Degenerate { section, segment },
+    )) = &mut e
     else {
         return e;
     };
-    match kept.get(section) {
-        Some(k) => k.named(e),
-        None => e,
+    let (Some(k), Some(w)) = (kept.get(*section), whole.get(*section)) else {
+        return e;
+    };
+    let (first, last) = (w.kept(*segment), w.last_kept(*segment));
+    if let LoftError::Refused(LoftRefusal::Open { segment, .. }) = &mut e {
+        // open past its end
+        *segment = last;
+    } else if let LoftError::Segment { segment, .. }
+    | LoftError::Refused(LoftRefusal::Degenerate { segment, .. }) = &mut e
+    {
+        *segment = first;
     }
+    k.named(e)
 }
 
 /// Refuses a section with two segments proved to cross, as drawn and as the skin closes it
@@ -1434,6 +1468,7 @@ impl Loops {
                 crossings: Vec::new(),
                 owed,
                 warnings: Vec::new(),
+                drawn: None,
             });
         }
         let kept = |j: usize| marks.iter().any(|m| m.get(j).is_some_and(|m| m.kept()));
@@ -1457,6 +1492,7 @@ impl Loops {
             crossings: Vec::new(),
             owed,
             warnings: Vec::new(),
+            drawn: None,
         })
     }
 
@@ -1840,9 +1876,11 @@ pub(super) fn stations(pieces: &[Piece]) -> (Vec<f64>, f64) {
 /// over, `[section][piece]`, increasing: the pin's `MatchedSection::from`
 /// (`ops::sweep::match_loft_section_runs`). Matching only cuts, turns and restarts a section's
 /// pieces, so each matched piece lies on one given segment: the one whose stretch of the loop,
-/// as given and placed alike ([`pieces_in`]), holds the piece's middle. A given segment no piece
+/// as given and placed alike ([`pieces_in`]), holds the piece's middle. A piece along a curve drawn
+/// in parts ([`super::parts`]) lies on each it has a length of. A given segment no piece
 /// lies on has no length (a corner drawn twice): as in the pin, the piece before it runs over it,
-/// the one whose middle comes last before it.
+/// the one whose middle comes last before it. One longer than [`MIN_EDGE`] is a short part of a side,
+/// and the piece that holds its middle runs over it.
 ///
 /// # Errors
 ///
@@ -1863,22 +1901,63 @@ pub(super) fn piece_sources(
         // answer would be linear. Measured in the slice report.
         for piece in &p.pieces {
             let at = nearest(&given, &before, piece.point(0.5), 0.0);
-            from.push(vec![before.partition_point(|&b| b <= at).saturating_sub(1)]);
+            let holds = before.partition_point(|&b| b <= at).saturating_sub(1);
+            let half = 0.5 * piece.length();
+            // Whether it has a length of the segment, once round the loop either way.
+            let runs_over = |i: usize| {
+                let (lo, hi) = (
+                    before.get(i).copied().unwrap_or(total),
+                    before.get(i + 1).copied().unwrap_or(total),
+                );
+                [-total, 0.0, total].iter().any(|round| {
+                    (hi + round).min(at + half) - (lo + round).max(at - half) > END_SLACK
+                })
+            };
+            // The others it may have a length of begin before its end, or end after its start: on from
+            // the one that holds its middle, and back.
+            let n = given.len();
+            let start = |i: usize| before.get(i % n).copied().unwrap_or(total);
+            let on = (1..n)
+                .take_while(|&k| (start(holds + k) - at).rem_euclid(total) < half)
+                .map(|k| (holds + k) % n);
+            let back = (1..n)
+                .take_while(|&k| (at - start(holds + n + 1 - k)).rem_euclid(total) < half)
+                .map(|k| (holds + n - k) % n);
+            let mut over: Vec<usize> = on.chain(back).filter(|&i| runs_over(i)).collect();
+            over.push(holds);
+            over.sort_unstable();
+            over.dedup();
+            from.push(over);
             middles.push(at);
         }
-        let named: Vec<bool> = (0..given.len())
-            .map(|i| from.iter().any(|f| f.contains(&i)))
-            .collect();
+        let mut named = vec![false; given.len()];
+        for &i in from.iter().flatten() {
+            if let Some(named) = named.get_mut(i) {
+                *named = true;
+            }
+        }
         for (i, &b) in before.iter().enumerate() {
             if named.get(i) == Some(&true) {
                 continue;
             }
-            let back = |at: f64| (b - at).rem_euclid(total.max(f64::MIN_POSITIVE));
-            let last = middles
-                .iter()
-                .enumerate()
-                .min_by(|x, y| back(*x.1).total_cmp(&back(*y.1)))
-                .map(|(j, _)| j);
+            let round = total.max(f64::MIN_POSITIVE);
+            let back = |at: f64| (b - at).rem_euclid(round);
+            let length = before.get(i + 1).copied().unwrap_or(total) - b;
+            let last = if length > MIN_EDGE {
+                // how far its middle is past the end of a piece, either way round
+                let past = |(at, piece): (&f64, &Piece)| {
+                    let off = (b + 0.5 * length - at).rem_euclid(round);
+                    off.min(round - off) - 0.5 * piece.length()
+                };
+                let on = middles.iter().zip(&p.pieces).map(past).enumerate();
+                on.min_by(|x, y| x.1.total_cmp(&y.1)).map(|(j, _)| j)
+            } else {
+                middles
+                    .iter()
+                    .enumerate()
+                    .min_by(|x, y| back(*x.1).total_cmp(&back(*y.1)))
+                    .map(|(j, _)| j)
+            };
             if let Some(f) = last.and_then(|j| from.get_mut(j)) {
                 f.push(i);
             }

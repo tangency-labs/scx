@@ -325,15 +325,11 @@ fn merged_on(
             round.near.entry(a).or_default().push(b);
             round.near.entry(b).or_default().push(a);
         }
-        let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-        for f in sets.keys() {
-            groups.entry(sets.root(f)).or_default().push(f);
-        }
-        for members in groups.values() {
+        for members in sets.groups() {
             settle(
                 &mut draft,
                 body,
-                members,
+                &members,
                 &mut round,
                 approx,
                 doc,

@@ -244,6 +244,57 @@ pub(crate) fn split_points<P: Control>(points: &[P], u: f64) -> Option<Halves<P>
     Some((left, right))
 }
 
+/// The part `[from, to]` of the Bezier curve `points`, reparametrised to `[0, 1]`: its control
+/// points, as many as the curve's. The curve is cut at `to` and what is before it at
+/// `from / to`, each cut a [`split`].
+///
+/// - **An end of the curve is not cut.** A `from` of 0 keeps the first control point and a `to` of 1
+///   the last, and `[0, 1]` gives `points` back, bit for bit. An end past the curve's
+///   own, as a share rounds to, is that end: the part never runs on past the curve, which
+///   [`split`] does.
+/// - **An empty range** is the curve's point there, once for each control point, where the control
+///   points are finite.
+/// - **Two parts that meet** have their common end from different cuts, which round apart.
+///
+/// Errors when a parameter is not finite, when `to` is below `from` or the range lies outside
+/// `[0, 1]`, and when there are no points.
+pub fn part<const D: usize>(points: &[[f64; D]], [from, to]: [f64; 2]) -> Result<Vec<[f64; D]>> {
+    for end in [from, to] {
+        if !end.is_finite() {
+            return Err(NurbsError::ParameterNotFinite { parameter: end });
+        }
+    }
+    if to < 0.0 {
+        return Err(NurbsError::ParameterOutside {
+            parameter: to,
+            domain: [0.0, 1.0],
+        });
+    }
+    let to = to.min(1.0);
+    if from > to {
+        return Err(NurbsError::ParameterOutside {
+            parameter: from,
+            domain: [0.0, to],
+        });
+    }
+    if points.is_empty() {
+        return Err(NurbsError::PointCount {
+            count: 0,
+            expected: 1,
+        });
+    }
+    let before = if to < 1.0 {
+        split(points, to)?.0
+    } else {
+        points.to_vec()
+    };
+    if from > 0.0 {
+        Ok(split(&before, from / to)?.1)
+    } else {
+        Ok(before)
+    }
+}
+
 /// One Bezier span's homogeneous control points: each weighted point and its weight.
 pub type HomogeneousSpan<const D: usize> = Vec<([f64; D], f64)>;
 
@@ -340,5 +391,119 @@ mod tests {
         assert_eq!(l, [[0.0], [0.5], [1.25]]);
         assert_eq!(r, [[1.25], [2.0], [3.0]]);
         assert!(split(&pts, f64::NAN).is_err());
+    }
+
+    /// The bits of `points`, so that `-0` is not `0`.
+    fn bits<const D: usize>(points: &[[f64; D]]) -> Vec<[u64; D]> {
+        points.iter().map(|p| p.map(f64::to_bits)).collect()
+    }
+
+    #[test]
+    fn a_part_is_the_curve_between_its_parameters() {
+        // `t^2` and `t` over [1/4, 1/2]: every number here is exact.
+        let pts = [[0.0, 0.0], [0.0, 0.5], [1.0, 1.0]];
+        let cut = part(&pts, [0.25, 0.5]).unwrap();
+        assert_eq!(cut, [[0.0625, 0.25], [0.125, 0.375], [0.25, 0.5]]);
+
+        // A rational quintic, by its homogeneous points: the same point at the same parameter.
+        let pts = [
+            [0.0, 0.0, 1.0],
+            [1.0, 2.5, 0.8],
+            [2.0, -3.0, 1.5],
+            [4.5, 1.0, 1.0],
+            [5.0, 0.5, 2.0],
+            [7.0, 7.0, 0.6],
+        ];
+        let at = |p: &[[f64; 3]], t: f64| *split(p, t).unwrap().0.last().unwrap();
+        for [from, to] in [
+            [0.1, 0.9],
+            [0.3, 0.31],
+            [0.0, 0.4],
+            [0.7, 1.0],
+            [1e-9, 2e-9],
+        ] {
+            let cut = part(&pts, [from, to]).unwrap();
+            assert_eq!(cut.len(), pts.len());
+            for s in [0.0, 0.2, 0.5, 1.0] {
+                let (a, b) = (at(&cut, s), at(&pts, from + s * (to - from)));
+                let off = a.iter().zip(&b).map(|(a, b)| (a - b).abs());
+                assert!(off.fold(0.0, f64::max) < 1e-14, "{from} {to} {s}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_from_an_end_of_the_curve_keeps_that_end() {
+        let pts = [[-0.0, 0.1], [0.1, 0.1], [0.7, 0.3], [-0.0, 0.9]];
+        // Nothing to cut: the points themselves, also for an end past the curve's own.
+        for whole in [
+            [0.0, 1.0],
+            [-0.0, 1.0],
+            [-1e-17, 1.0 + f64::EPSILON],
+            [-3.0, 5.0],
+        ] {
+            assert_eq!(bits(&part(&pts, whole).unwrap()), bits(&pts), "{whole:?}");
+        }
+        // One cut: the half of a split.
+        for t in [1e-300, 0.1, 0.3, 0.5, 1.0 - f64::EPSILON] {
+            let (before, after) = split(&pts, t).unwrap();
+            for from in [0.0, -1e-17] {
+                assert_eq!(bits(&part(&pts, [from, t]).unwrap()), bits(&before), "{t}");
+            }
+            for to in [1.0, 1.0 + f64::EPSILON] {
+                assert_eq!(bits(&part(&pts, [t, to]).unwrap()), bits(&after), "{t}");
+            }
+        }
+        // An end past the curve's own is that end for the other cut too.
+        let held = part(&pts, [0.5, 1.0]).unwrap();
+        assert_eq!(part(&pts, [0.5, 2.0]).unwrap(), held);
+    }
+
+    #[test]
+    fn an_empty_part_is_a_point() {
+        let pts = [[1.0, 0.1], [2.0, 0.7], [-3.0, 0.2], [5.0, 0.9]];
+        assert_eq!(part(&pts, [0.0, 0.0]).unwrap(), [pts[0]; 4]);
+        assert_eq!(part(&pts, [1.0, 1.0]).unwrap(), [pts[3]; 4]);
+        for t in [1e-300, 0.3, 0.5, 0.999] {
+            let point = *split(&pts, t).unwrap().0.last().unwrap();
+            assert_eq!(part(&pts, [t, t]).unwrap(), [point; 4], "{t}");
+        }
+        // A curve of degree 0 is its one point whatever the range.
+        assert_eq!(part(&[[2.5]], [0.2, 0.6]).unwrap(), [[2.5]]);
+    }
+
+    #[test]
+    fn a_part_refuses_what_is_no_range() {
+        let pts = [[0.0], [1.0], [3.0]];
+        for ([from, to], outside) in [
+            ([0.6, 0.4], 0.6),
+            ([1.0, 0.0], 1.0),
+            ([1.5, 2.0], 1.5),
+            ([-2.0, -1.0], -1.0),
+            ([0.5, -0.5], -0.5),
+        ] {
+            let named = match part(&pts, [from, to]) {
+                Err(NurbsError::ParameterOutside { parameter, .. }) => Some(parameter),
+                _ => None,
+            };
+            assert_eq!(named, Some(outside), "{from} {to}");
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for range in [[bad, 0.5], [0.5, bad]] {
+                assert!(
+                    matches!(
+                        part(&pts, range),
+                        Err(NurbsError::ParameterNotFinite { .. })
+                    ),
+                    "{range:?}"
+                );
+            }
+        }
+        for range in [[0.0, 1.0], [0.2, 0.6]] {
+            assert!(matches!(
+                part::<2>(&[], range),
+                Err(NurbsError::PointCount { count: 0, .. })
+            ));
+        }
     }
 }

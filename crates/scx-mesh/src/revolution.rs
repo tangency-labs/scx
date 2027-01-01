@@ -410,7 +410,7 @@ fn build<T>(
         Ok(m) => m,
         Err(MakeError::Refused(r)) => return not(NotRevolution::Refused(r)),
         Err(MakeError::Unsupported(u)) => return not(NotRevolution::Unsupported(u)),
-        Err(e) => return Err(MeshError::Make(Box::new(e))),
+        Err(e) => return Err(MeshError::of_maker(e)),
     };
     Ok(
         match accept(

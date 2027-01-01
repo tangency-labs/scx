@@ -6,6 +6,7 @@ mod bodies;
 mod brep_pin;
 mod content;
 mod finish;
+mod finish_side;
 mod heal;
 mod loop_area_crescent;
 mod loop_area_sign;

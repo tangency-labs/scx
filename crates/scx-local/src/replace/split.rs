@@ -90,6 +90,17 @@
 //! one edge unlike the others as well: a pair whose two places stand, but not on the sides that rule asks
 //! for, may still be taken here.
 //!
+//! **On every face and off an edge** (#2996). Where two of the four faces are tangent, and the
+//! other two are, the two corners stand near each other and near all four surfaces: a bar's top runs
+//! into the round of a leaning end, and the chamfer along both runs from a flat into a ruled part.
+//! Moved by 0.2, the two smooth edges miss each other by 0.008, and each corner is within the
+//! tolerance of the face it is not on. The crossing that places the vertex is then on every face and
+//! off an edge that ends there, which no curve could reach. Such a corner is split as one with no
+//! place is ([`Work::came_apart`]). How high its two corners stand over a face tells nothing there, so
+//! a plane face is asked for its tangent edges as a curved one is: the end may lean either way.
+//! Only an edge along which the new faces still touch says so: two that were tangent and now cross
+//! by a hair leave their old edge as far, and that is no such corner.
+//!
 //! A given edge whose curve misses its vertex's new place (row `PF2667`, a chord a Boolean's
 //! lens collapse left within its stated accuracy of one face but not on it, moved by the
 //! caller with the other): the vertex splits into that place and the curve's crossing with
@@ -118,6 +129,7 @@ use std::sync::Arc;
 use scx_nurbs::{Approach, NurbsCurve};
 
 use super::odd_corner::Odd;
+use super::shared_corner::{self, CornerEdge};
 use super::{NewCurve, Taken, Work, absent, nearest_piece};
 use crate::error::{LocalDefect, LocalError};
 use crate::feet::Feet;
@@ -255,6 +267,18 @@ impl Work<'_, '_> {
         v: VertexId,
         curves: &BTreeMap<EdgeId, NewCurve>,
         corners: &[Point3; 8],
+    ) -> Result<Option<Split>, LocalError> {
+        self.split_of(v, curves, corners, false)
+    }
+
+    /// [`Self::split`], also for a corner on every face (`near`): how high its two corners stand over
+    /// a face tells nothing there, so a plane face is asked for its tangent edges too.
+    fn split_of(
+        &mut self,
+        v: VertexId,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        corners: &[Point3; 8],
+        near: bool,
     ) -> Result<Option<Split>, LocalError> {
         let body = self.body;
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
@@ -445,7 +469,8 @@ impl Work<'_, '_> {
                 }
                 // A curved face continued past its own tangent edge is not the body there: a
                 // corner past it is not reached by the face (module docs).
-                if odd.is_none() && matches!(new.get(i % 4), Some(Side::Curved(_))) {
+                let curved = matches!(new.get(i % 4), Some(Side::Curved(_)));
+                if odd.is_none() && (curved || near) {
                     let (f, ends) = (at(i)?, [edge(i + 3)?, edge(i)?]);
                     for (e, other) in [(ends[0], ends[1]), (ends[1], ends[0])] {
                         if me.past_tangent(v, f, [e, other], x, curves)? == Some(true) {
@@ -516,6 +541,41 @@ impl Work<'_, '_> {
             picks.is_some_and(|ps| ps.certified().iter().any(|p| p.contact == Contact::Tangent))
         });
         Ok(Some(split))
+    }
+
+    /// The split of the corner `v` of four faces placed at `p`, where `p` misses one of its edges along
+    /// which the new faces touch (module docs, "On every face and off an edge"); `None` where it lies
+    /// on each, or the split is none.
+    pub(super) fn came_apart(
+        &mut self,
+        v: VertexId,
+        p: Point3,
+        curves: &BTreeMap<EdgeId, NewCurve>,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Split>, LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        // One more than the four asked for tells a corner of more.
+        let edges: Vec<EdgeId> = vx.edges().map(scx_brep::Edge::id).take(5).collect();
+        if edges.len() != 4 {
+            return Ok(None);
+        }
+        let mut smooth: Vec<CornerEdge> = Vec::with_capacity(4);
+        for e in edges {
+            let picks = curves.get(&e).and_then(NewCurve::picks);
+            for piece in picks.map_or(&[][..], super::kept::Picks::certified) {
+                shared_corner::pay(self.budget, self.stop)?;
+                if piece.contact == Contact::Tangent {
+                    smooth.push(CornerEdge::Section(e));
+                    break;
+                }
+            }
+        }
+        let at = (p, self.tol);
+        let edges = (smooth.as_slice(), curves);
+        if shared_corner::on_edges(edges, at, &mut self.feet, self.budget, self.stop)? {
+            return Ok(None);
+        }
+        self.split_of(v, curves, corners, true)
     }
 
     /// Whether the corner `v` at `old` with a curved face is one of the air (module docs): on which side
@@ -1060,7 +1120,7 @@ impl Work<'_, '_> {
     }
 
     /// The unit normal of face `f` as given, out of the solid, at the foot of `x`.
-    fn outward(&mut self, f: FaceId, x: Point3) -> Result<Option<Vec3>, LocalError> {
+    pub(super) fn outward(&mut self, f: FaceId, x: Point3) -> Result<Option<Vec3>, LocalError> {
         let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
         let Some(behind) = self.solid_behind(f) else {
             return Ok(None);
@@ -1090,6 +1150,7 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         let mut held: Vec<(Point3, bool)> = Vec::with_capacity(2);
+        let mut undecided = None;
         'hits: for &(e, f) in tries {
             let Some(c) = self.new_curve(e, old, curves)? else {
                 continue;
@@ -1098,7 +1159,14 @@ impl Work<'_, '_> {
             // Hits as near as each other (a line along a round's rail plane, offset: one on
             // each side of the rail) are told apart by the way the edge runs.
             let far = self.far_end(e, old)?;
-            let Some(p) = self.hit_toward(&c, &s, old, far, corners)? else {
+            let hit = match self.hit_toward(&c, &s, old, far, corners) {
+                Err(e) if leaves_open(&e) => {
+                    undecided.get_or_insert(e);
+                    continue;
+                }
+                hit => hit?,
+            };
+            let Some(p) = hit else {
                 continue;
             };
             for g in three {
@@ -1109,7 +1177,10 @@ impl Work<'_, '_> {
             }
             held.push((p, self.touches(&c, &s, p)?));
         }
-        Ok(placed(&held, old))
+        match undecided {
+            Some(e) if held.iter().all(|&(_, touch)| touch) => Err(e),
+            _ => Ok(placed(&held, old)),
+        }
     }
 
     /// The old point of edge `e`'s end farther from `old`, one of its ends; `None` for a closed
@@ -1745,6 +1816,18 @@ fn placed(held: &[(Point3, bool)], old: Point3) -> Option<Point3> {
     held.iter()
         .min_by(|(p, tp), (q, tq)| tp.cmp(tq).then(p.distance(old).total_cmp(&q.distance(old))))
         .map(|&(p, _)| p)
+}
+
+/// Whether `e` says that a curve's crossings with a surface were not decided, which another curve
+/// through the same point may answer.
+const fn leaves_open(e: &LocalError) -> bool {
+    matches!(
+        e,
+        LocalError::Defect(LocalDefect::Surface(
+            scx_surface::SurfaceError::NurbsIntersection
+                | scx_surface::SurfaceError::Undecided { .. }
+        ))
+    )
 }
 
 /// Whether curve `c` meets surface `s` tangentially at its hit (`c` at `t`, its foot on `s`

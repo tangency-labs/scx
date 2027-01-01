@@ -546,6 +546,8 @@ mod tests {
             stood: None,
             swept: Vec::new(),
             ways: Vec::new(),
+            parts: None,
+            unparted: false,
             given: None,
             past: Vec::new(),
             alone: Vec::new(),

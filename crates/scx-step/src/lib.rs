@@ -166,8 +166,8 @@ pub use import::{
     SourceSolid, TreeFault, Unbuilt, Waits,
 };
 pub use places::{
-    Became, BodyPlacement, BodySource, FaceOrigin, FoundFace, Made, Numbering, Occurrence,
-    SavedFace, SourceFace,
+    Became, BodyPlacement, BodySource, FaceOrigin, FoundFace, Made, Numbering, Occurrence, OldFace,
+    SavedFace, SourceFace, Unresolved,
 };
 pub use products::{
     BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED,

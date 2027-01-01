@@ -68,7 +68,7 @@ use crate::cells::{Membership, Rule};
 use crate::contact::{once_round, wire_cuts};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{Operands, Side};
-use crate::intersect::{join, joined, merge_shells};
+use crate::intersect::merge_shells;
 use crate::junction::{Corners, End, Node, Place, settle};
 
 /// Whether `body` has a shell of wires or lone vertices.
@@ -848,11 +848,13 @@ fn write(
     // Each group of stretches joined at a kept vertex goes into that vertex's face shell; a
     // group at vertices of two shells makes them one, as `intersect` does.
     let mut into: BTreeMap<usize, ShellId> = BTreeMap::new();
-    let mut merged: BTreeMap<ShellId, ShellId> = BTreeMap::new();
+    let mut merged: Sets<ShellId> = Sets::default();
     for (i, shell) in joins {
         let root = sets.root(i);
         match into.get(&root).copied() {
-            Some(s) => join(&mut merged, s, shell),
+            Some(s) => {
+                merged.join(s, shell);
+            }
             None => {
                 into.insert(root, shell);
             }
@@ -861,7 +863,7 @@ fn write(
     merge_shells(&mut draft, &merged)?;
     for (i, region, edge) in written {
         let root = sets.root(i);
-        if let Some(s) = into.get(&root).map(|&s| joined(&merged, s)) {
+        if let Some(s) = into.get(&root).map(|&s| merged.root(s)) {
             draft
                 .shell_mut(s)
                 .ok_or(BooleanError::Defect(BooleanDefect::Draft))?

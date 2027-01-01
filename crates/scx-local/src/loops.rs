@@ -11,7 +11,7 @@ use core::ops::RangeInclusive;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::{Drafting, EdgeId, EdgeShape, Face, FaceSide, Stage, Use, UseGeom, VertexId};
+use scx_brep::{Drafting, EdgeId, EdgeShape, Face, FaceSide, Loop, Stage, Use, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Stop, Stopped};
 use scx_num::eft::two_prod;
@@ -418,74 +418,96 @@ fn held_ends(u: Use<'_>, held: bool) -> Ends<'_> {
 fn pieces_with<'a, S: Stage, E>(
     face: Face<'a, S>,
     fr: &Frame,
-    Reading { arcs, every }: Reading,
+    read: Reading,
     ends: impl Fn(Use<'a, S>) -> Option<Ends<'a>>,
     toll: Toll<'_, E>,
 ) -> Result<Option<Vec<Vec<Vec<Segment>>>>, E> {
     let mut loops = Vec::new();
     for lp in face.loops() {
-        toll(1)?;
-        let mut uses = Vec::new();
-        for u in lp.uses() {
-            toll(1)?;
-            let Some((shape, points, closed, allow)) = ends(u) else {
-                return Ok(None);
-            };
-            let EdgeShape::Curve { curve, interval } = shape else {
-                return Ok(None);
-            };
-            let read = match curve {
-                Curve::Nurbs(n) => {
-                    let mut read = None;
-                    if let Some(tol) = arcs
-                        && n.is_rational()
-                    {
-                        stored(n, toll)?;
-                        read = curve.as_arc(*interval, tol).and_then(|(circle, _)| {
-                            let arc = Curve::Circle(circle);
-                            let seg = use_segment(&arc, u.sense(), points, closed, fr)?;
-                            Some(vec![seg.held_on_circle(allow[0].max(allow[1]))])
-                        });
-                    }
-                    if read.is_none() {
-                        // (a line, before spans: at a high degree the one reading there is)
-                        let line = match arcs {
-                            Some(tol) if every && (n.is_rational() || n.degree() > 3) => {
-                                straight(n, *interval, fr, tol, toll)?
-                            }
-                            _ => None,
-                        };
-                        let spans = match line {
-                            Some(line) if u.sense() == Sense::Reversed => {
-                                Some(vec![line.reversed()])
-                            }
-                            Some(line) => Some(vec![line]),
-                            None => paid_spans(n, *interval, u.sense(), fr, every, toll)?,
-                        };
-                        read = spans.map(|s| ended(s, points.map(|p| plane_point(fr, p)), allow));
-                    }
-                    read
-                }
-                // A whole ellipse is two arcs (`Segment::Ellipse`): from the use's vertex to
-                // the point half its parameter round, and back.
-                Curve::Ellipse(_) if closed => {
-                    let half = curve.point(interval.mid());
-                    let [s, e] = points;
-                    let arc = |ends| use_segment(curve, u.sense(), ends, false, fr);
-                    arc([s, half]).zip(arc([half, e])).map(|(a, b)| vec![a, b])
-                }
-                // An arc read through its ends where they carry a record (ruling A).
-                _ => use_segment(curve, u.sense(), points, closed, fr)
-                    .map(|seg| vec![seg.held_on_circle(allow[0].max(allow[1]))]),
-            };
-            let Some(piece) = read else {
-                return Ok(None);
-            };
-            uses.push(piece);
-        }
+        let Some(uses) = loop_pieces_with(lp, fr, read, &ends, toll)? else {
+            return Ok(None);
+        };
         loops.push(uses);
     }
     Ok(Some(loops))
+}
+
+/// One loop's part of [`plane_use_pieces`], in the plane frame `fr`, `toll` asked before the loop, each
+/// use and each block of a spline: for a caller that needs a few of a face's loops.
+pub(crate) fn paid_loop_pieces<E>(
+    lp: Loop<'_>,
+    fr: &Frame,
+    toll: Toll<'_, E>,
+) -> Result<Option<Vec<Vec<Segment>>>, E> {
+    loop_pieces_with(lp, fr, Reading::PLAIN, &|u| Some(held_ends(u, false)), toll)
+}
+
+/// [`pieces_with`] of one loop.
+fn loop_pieces_with<'a, S: Stage, E>(
+    lp: Loop<'a, S>,
+    fr: &Frame,
+    Reading { arcs, every }: Reading,
+    ends: &impl Fn(Use<'a, S>) -> Option<Ends<'a>>,
+    toll: Toll<'_, E>,
+) -> Result<Option<Vec<Vec<Segment>>>, E> {
+    toll(1)?;
+    let mut uses = Vec::new();
+    for u in lp.uses() {
+        toll(1)?;
+        let Some((shape, points, closed, allow)) = ends(u) else {
+            return Ok(None);
+        };
+        let EdgeShape::Curve { curve, interval } = shape else {
+            return Ok(None);
+        };
+        let read = match curve {
+            Curve::Nurbs(n) => {
+                let mut read = None;
+                if let Some(tol) = arcs
+                    && n.is_rational()
+                {
+                    stored(n, toll)?;
+                    read = curve.as_arc(*interval, tol).and_then(|(circle, _)| {
+                        let arc = Curve::Circle(circle);
+                        let seg = use_segment(&arc, u.sense(), points, closed, fr)?;
+                        Some(vec![seg.held_on_circle(allow[0].max(allow[1]))])
+                    });
+                }
+                if read.is_none() {
+                    // (a line, before spans: at a high degree the one reading there is)
+                    let line = match arcs {
+                        Some(tol) if every && (n.is_rational() || n.degree() > 3) => {
+                            straight(n, *interval, fr, tol, toll)?
+                        }
+                        _ => None,
+                    };
+                    let spans = match line {
+                        Some(line) if u.sense() == Sense::Reversed => Some(vec![line.reversed()]),
+                        Some(line) => Some(vec![line]),
+                        None => paid_spans(n, *interval, u.sense(), fr, every, toll)?,
+                    };
+                    read = spans.map(|s| ended(s, points.map(|p| plane_point(fr, p)), allow));
+                }
+                read
+            }
+            // A whole ellipse is two arcs (`Segment::Ellipse`): from the use's vertex to
+            // the point half its parameter round, and back.
+            Curve::Ellipse(_) if closed => {
+                let half = curve.point(interval.mid());
+                let [s, e] = points;
+                let arc = |ends| use_segment(curve, u.sense(), ends, false, fr);
+                arc([s, half]).zip(arc([half, e])).map(|(a, b)| vec![a, b])
+            }
+            // An arc read through its ends where they carry a record (ruling A).
+            _ => use_segment(curve, u.sense(), points, closed, fr)
+                .map(|seg| vec![seg.held_on_circle(allow[0].max(allow[1]))]),
+        };
+        let Some(piece) = read else {
+            return Ok(None);
+        };
+        uses.push(piece);
+    }
+    Ok(Some(uses))
 }
 
 /// A spline's `spans`, the first's start and the last's end moved onto the use's ends `[a, b]`
@@ -2937,6 +2959,84 @@ pub(crate) fn uv_boxes_apart(
     zone: f64,
     stop: &Stop,
 ) -> Result<BoxVerdict, Stopped> {
+    uv_boxes(face, zone, None, stop)
+}
+
+/// Whether two places of the uv `gap` apart are within `zone` in space, by the scales `sc`.
+fn one_place(gap: Vec2, sc: [f64; 2], zone: f64) -> bool {
+    gap.x.abs() * sc[0] <= zone && gap.y.abs() * sc[1] <= zone
+}
+
+/// Where a use of a loop starts: its vertex, its place in the lifted uv, and its first piece.
+type Lobe = (VertexId, Point2, usize);
+
+/// `ring` as the loops it is made of where it comes back to a vertex at the same place, each a ring that
+/// closes there: a hole joined to the seam where it touches it, and the loop it was joined to. `starts`
+/// are its uses' in order. Each use is taken up and put off once.
+fn lobes<'c>(ring: Ring<'c>, starts: &[Lobe], sc: [f64; 2], zone: f64) -> Vec<Ring<'c>> {
+    let mut open: Vec<usize> = Vec::new();
+    let mut at: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+    let mut closed: Vec<Vec<usize>> = Vec::new();
+    for (k, &(v, p, _)) in starts.iter().enumerate() {
+        let again = at.get(&v).and_then(|on| {
+            let same = |j: &&usize| {
+                starts
+                    .get(**j)
+                    .is_some_and(|s| one_place(p - s.1, sc, zone))
+            };
+            on.iter().rev().find(same).copied()
+        });
+        if let Some(j) = again {
+            let from = open.partition_point(|&i| i < j);
+            let lobe = open.split_off(from);
+            for i in &lobe {
+                if let Some(on) = starts.get(*i).and_then(|s| at.get_mut(&s.0)) {
+                    on.pop();
+                }
+            }
+            closed.push(lobe);
+        }
+        open.push(k);
+        at.entry(v).or_default().push(k);
+    }
+    if closed.is_empty() {
+        return vec![ring];
+    }
+    let mut pieces: Vec<Option<(Piece<'c>, bool)>> =
+        (ring.pieces.into_iter().zip(ring.joined).map(Some)).collect();
+    let end = pieces.len();
+    let turns = core::iter::repeat_n([0, 0], closed.len()).chain([ring.turn]);
+    closed.push(open);
+    (closed.iter().zip(turns))
+        .map(|(uses, turn)| {
+            let mut out = Ring {
+                pieces: Vec::new(),
+                joined: Vec::new(),
+                turn,
+            };
+            for &k in uses {
+                let from = starts.get(k).map_or(end, |s| s.2);
+                let to = starts.get(k + 1).map_or(end, |s| s.2);
+                let own = pieces.get_mut(from..to).unwrap_or_default();
+                for (p, j) in own.iter_mut().filter_map(Option::take) {
+                    out.pieces.push(p);
+                    out.joined.push(j);
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// [`uv_boxes_apart`]; with `seam`, the pieces of the face's seam, decided to be crossed by none of its
+/// other edges ([`crate::replace::SeamsCut`]). Those are then not read against the other edges here, which
+/// may touch them, and a loop that comes back to a vertex is read as the loops it is made of ([`lobes`]).
+pub(crate) fn uv_boxes(
+    face: Face<'_>,
+    zone: f64,
+    seam: Option<&BTreeSet<EdgeId>>,
+    stop: &Stop,
+) -> Result<BoxVerdict, Stopped> {
     let pad = 0.5 * zone;
     let domain = face.surface().domain();
     let periods = [domain.u.period(), domain.v.period()];
@@ -2997,6 +3097,7 @@ pub(crate) fn uv_boxes_apart(
         let mut off = Vec2::new(0.0, 0.0);
         let mut last_end: Option<Point2> = None;
         let mut first_start: Option<Point2> = None;
+        let mut starts: Vec<Lobe> = Vec::new();
         for u in l.uses() {
             let UseGeom::Pcurve { curve, interval } = u.geom() else {
                 continue;
@@ -3037,6 +3138,7 @@ pub(crate) fn uv_boxes_apart(
                 }
                 None => first_start = Some(ps),
             }
+            starts.push((u.start().id(), ps + off, pieces.len()));
             let n = 8;
             pieces.extend((0..n).map(|k| {
                 let i = if rev { n - 1 - k } else { k };
@@ -3059,11 +3161,15 @@ pub(crate) fn uv_boxes_apart(
             }
         }
         if !pieces.is_empty() {
-            rings.push(Ring {
+            let ring = Ring {
                 pieces,
                 joined,
                 turn,
-            });
+            };
+            match seam {
+                Some(_) => rings.extend(lobes(ring, &starts, sc, zone)),
+                None => rings.push(ring),
+            }
         }
     }
     let wraps = |d: usize| rings.iter().any(|r| r.turn.get(d).is_some_and(|&t| t != 0));
@@ -3171,6 +3277,9 @@ pub(crate) fn uv_boxes_apart(
                         let (Some(p), Some(q)) = (ring.pieces.get(i), other.pieces.get(j)) else {
                             return Ok(());
                         };
+                        if seam.is_some_and(|s| s.contains(&p.edge) != s.contains(&q.edge)) {
+                            return Ok(());
+                        }
                         let both_small = small(p) && small(q);
                         if li == lj {
                             match along(ring, rs, tree, [i, j], shift) {

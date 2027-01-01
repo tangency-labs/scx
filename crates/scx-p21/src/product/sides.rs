@@ -16,6 +16,7 @@
 
 use super::Representation;
 use crate::units::Unit;
+use scx_base::union_find::{join, root};
 
 /// The order in which a file has the two items of an `ITEM_DEFINED_TRANSFORMATION`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,14 +112,9 @@ impl Sides {
     ) -> Self {
         let mut group: Vec<usize> = (0..reps.len()).collect();
         for (a, b) in plain {
-            let (a, b) = (first(&mut group, a), first(&mut group, b));
-            if let Some(g) = group.get_mut(a.max(b)) {
-                *g = a.min(b);
-            }
+            join(&mut group, a, b);
         }
-        for r in 0..group.len() {
-            first(&mut group, r);
-        }
+        let group: Vec<usize> = (0..group.len()).map(|r| root(&mut group, r)).collect();
         let of = |r: usize| group.get(r).copied().unwrap_or(r);
         Self {
             by_group: Listed::new(reps, of),
@@ -193,23 +189,4 @@ fn agreed(units: impl Iterator<Item = Unit>) -> Unit {
         Some((least, most)) if most - least <= 4.0 * f64::EPSILON * most => Unit::Named(least),
         Some(_) => Unit::Conflicting,
     }
-}
-
-/// The first representation of the group `r` is in. Every step leads to a lower index, so a ring
-/// of links ends too; the way there is shortened to one step, so the next asking is short.
-fn first(group: &mut [usize], r: usize) -> usize {
-    let next = |group: &[usize], r: usize| group.get(r).copied().unwrap_or(r);
-    let mut top = r;
-    while next(group, top) != top {
-        top = next(group, top);
-    }
-    let mut at = r;
-    while at != top {
-        let up = next(group, at);
-        if let Some(g) = group.get_mut(at) {
-            *g = top;
-        }
-        at = up;
-    }
-    top
 }

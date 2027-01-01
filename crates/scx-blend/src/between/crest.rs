@@ -160,7 +160,8 @@ impl Crest {
             wider = at;
         }
         let foot = track.foot_height(i, track.saddle() - start * start);
-        let round = track.flanks.get(i)?.at(foot) > least;
+        let flank = track.flanks.get(i)?;
+        let round = flank.flat || flank.at(foot) > least;
         let (s, once) = match end {
             Top::Wall => (contact, true),
             // the plane is followed by the sections, each passing it above its own lowest point

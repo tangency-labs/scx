@@ -364,3 +364,88 @@ fn a_rational_net_takes_its_points_moved_with_their_weights() {
     // the two straight sides lean out with the rim; the bottom stays
     assert_eq!(moved_sides(&s, &edited).unwrap(), [true, true, false, true]);
 }
+
+/// A flat cubic patch 30 x 30 with 4 x 4 control points 10 apart, its four inner points lifted by 1,
+/// 0.5, 0.5 and 0.25: each weighs 9/64 at the middle, so it rises by 2.25 x 9/64 there. In one call
+/// or two, and on top of an earlier move; and a move made again with its sign turned is gone.
+#[test]
+fn points_moved_by_their_weights_add_up() {
+    let step = [0.0, 10.0, 20.0, 30.0];
+    let pts = step
+        .iter()
+        .flat_map(|&x| step.map(|y| [x, y, 0.0]))
+        .collect();
+    let ends = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(4, 4, pts).unwrap();
+    let flat = NurbsSurface::new(ends(), ends(), net, None).unwrap();
+    let still = OffsetField::from_moves(&flat, &[], Locks::default()).unwrap();
+    let (up, free) = ([0.0, 0.0, 1.0], Locks::default());
+    let weights = [((1, 1), 1.0), ((1, 2), 0.5), ((2, 1), 0.5), ((2, 2), 0.25)];
+    let height = |f: &OffsetField| at(&f.apply(&flat).unwrap(), 0.5, 0.5)[2];
+
+    let one = still.plus(&weights, up, free).unwrap();
+    assert!(
+        (height(&one) - 0.316_406_25).abs() < 1e-15,
+        "{}",
+        height(&one)
+    );
+    let two = still.plus(&weights[..2], up, free).unwrap();
+    assert_eq!(two.plus(&weights[2..], up, free).unwrap(), one);
+    assert_eq!(one.plus(&[], up, free).unwrap(), one);
+
+    // on top of a corner lifted by 6.4, which weighs 1/64
+    let first = OffsetField::from_moves(&flat, &[((0, 0), [0.0, 0.0, 6.4])], Locks::default());
+    let both = first.unwrap().plus(&weights, up, free).unwrap();
+    assert!(
+        (height(&both) - 0.416_406_25).abs() < 1e-15,
+        "{}",
+        height(&both)
+    );
+    assert!(
+        one.plus(&weights, [0.0, 0.0, -1.0], free)
+            .unwrap()
+            .is_zero()
+    );
+
+    for (bad, by, why) in [
+        (
+            vec![((4, 0), 1.0)],
+            up,
+            FieldError::OutsideNet { row: 4, column: 0 },
+        ),
+        (
+            vec![((0, 9), 1.0)],
+            up,
+            FieldError::OutsideNet { row: 0, column: 9 },
+        ),
+        (
+            vec![((1, 1), 1.0), ((1, 1), 0.5)],
+            up,
+            FieldError::Twice { row: 1, column: 1 },
+        ),
+        (vec![((1, 1), f64::NAN)], up, FieldError::NotFinite),
+        (
+            vec![((1, 1), 1.0)],
+            [0.0, f64::INFINITY, 0.0],
+            FieldError::NotFinite,
+        ),
+        (
+            vec![((1, 1), 1e300)],
+            [0.0, 0.0, 1e300],
+            FieldError::NotFinite,
+        ),
+    ] {
+        assert_eq!(still.plus(&bad, by, free), Err(why), "{bad:?}");
+    }
+
+    // a locked side's points stay, at any weight; the points it leaves free move
+    let locks = Locks {
+        u_min: Lock::G0,
+        ..Locks::default()
+    };
+    for weight in [1.0, 0.0] {
+        let held = one.plus(&[((1, 1), 1.0), ((0, 2), weight)], up, locks);
+        assert_eq!(held, Err(FieldError::Held { row: 0, column: 2 }));
+    }
+    assert_eq!(still.plus(&weights, up, locks).unwrap(), one);
+}

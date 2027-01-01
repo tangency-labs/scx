@@ -418,11 +418,46 @@ impl Curve {
         limit: f64,
         most: usize,
     ) -> crate::Result<Option<bool>> {
+        self.at_most(range, limit, most, &mut |_| Ok(()))
+    }
+
+    /// [`Curve::length_at_most`], the same answer, every piece charged to `budget`, and `stop` asked,
+    /// before the piece is made. `most` bounds the halving: the pieces a NURBS curve's knots cut are
+    /// made, and charged, however many they are.
+    ///
+    /// # Errors
+    ///
+    /// As [`Curve::length_at_most`]; [`CurveError::Exhausted`] and [`CurveError::Stopped`].
+    pub fn length_at_most_paid(
+        &self,
+        range: Extent1d,
+        limit: f64,
+        most: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> crate::Result<Option<bool>> {
+        let mut pay = |pieces: u64| -> crate::Result<()> {
+            stop.check()?;
+            Ok(budget.charge(pieces)?)
+        };
+        // asked of nothing: a poll
+        pay(0)?;
+        self.at_most(range, limit, most, &mut pay)
+    }
+
+    fn at_most(
+        &self,
+        range: Extent1d,
+        limit: f64,
+        most: usize,
+        pay: &mut impl FnMut(u64) -> crate::Result<()>,
+    ) -> crate::Result<Option<bool>> {
         if !(limit.is_finite() && limit >= 0.0) {
             return Err(LengthError::Width { width: limit }.into());
         }
         match self {
             Self::Line(_) | Self::Circle(_) => {
+                pay(1)?;
                 let b = self.length_bracket(range, 0.0)?;
                 Ok(if b.upper <= limit {
                     Some(true)
@@ -434,15 +469,14 @@ impl Curve {
             }
             Self::Nurbs(n) => {
                 self.length_range(range)?;
-                Ok(n.length_at_most(range, limit, most)?)
+                n.length_at_most_paid(range, limit, most, pay)
             }
             _ => {
                 let (conic, lo, hi) = self.conic_parts(range)?;
-                Ok(scx_nurbs::length::at_most_by_halving(
-                    conic.parts(lo, hi)?,
-                    limit,
-                    most,
-                )?)
+                pay(1)?;
+                let parts = conic.parts(lo, hi)?;
+                pay(u64::try_from(parts.len().saturating_sub(1)).unwrap_or(u64::MAX))?;
+                scx_nurbs::length::at_most_by_halving_paid(parts, limit, most, pay)
             }
         }
     }

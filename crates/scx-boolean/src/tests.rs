@@ -51,6 +51,7 @@ mod rim_fold;
 mod runs_beside;
 mod sampled_span;
 pub(crate) mod seam_on_rim;
+mod seam_past_a_rim;
 mod seams;
 mod short_cut;
 mod shortened_held;
