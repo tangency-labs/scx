@@ -1552,8 +1552,8 @@ fn fractions() -> impl Iterator<Item = f64> {
     })
 }
 
-/// The verdict on the piece of `curve` over `t` against `faces`; `ends` are the points cut at
-/// its two ends, `None` at an open one. `read` is the distance a stage-2 span was read at
+/// The verdict on the piece of `curve` over `t` against `faces`, at most one of each side; `ends`
+/// are the points cut at its two ends, `None` at an open one. `read` is the distance a stage-2 span was read at
 /// ([`Span::read`]), by which its open ends are judged ([`left_at_rim`]); `None` for a section.
 /// `from` is what `curve` is a stretch of where it is a screw wall's row ([`Source`]), and `flats`
 /// the planes the two faces were read as where `curve` is their crossing ([`Flats`]).
@@ -1579,12 +1579,8 @@ fn judge(
     {
         // Along `e` against its own face; the others judge the piece as before (inside or
         // along one of theirs: along `e`; outside one: dropped).
-        let others: Vec<Of<'_>> = faces
-            .iter()
-            .enumerate()
-            .filter(|&(j, _)| j != i)
-            .map(|(_, of)| *of)
-            .collect();
+        let other = (faces.iter().enumerate()).find_map(|(j, of)| (j != i).then_some(*of));
+        let others = other.as_slice();
         if others.is_empty() {
             return Ok(Verdict::Along(side, e));
         }
@@ -1592,7 +1588,7 @@ fn judge(
             match judge(
                 ops,
                 ix,
-                &others,
+                others,
                 curve,
                 t,
                 ends,
@@ -1928,10 +1924,10 @@ fn check_bulge(
     // perf: one closed-form point and its place per face, only for a circle's piece along
     // a line, a line's along a circle, or a circle's along another in a parallel plane.
     if let Some(p) = bulge_candidate(ops, side, nearest, curve, t, budget, stop)? {
-        // Whether it is inside every face of `side`, and the faces of the other side whose
+        // Whether it is inside every face of `side`, and the face of the other side whose
         // boundary it is on.
         let (mut inside, mut own_inside) = (true, true);
-        let mut on_other: Vec<Of<'_>> = Vec::new();
+        let mut on_other: Option<Of<'_>> = None;
         for of in faces {
             let at = on_face(*of, p, read, budget, stop)?;
             let acc = acc_at(at);
@@ -1947,7 +1943,7 @@ fn check_bulge(
                 Place::Inside => {}
                 Place::Boundary(_) if of.side != side => {
                     inside = false;
-                    on_other.push(*of);
+                    on_other = Some(*of);
                 }
                 Place::Boundary(_) | Place::Near => {
                     inside = false;
@@ -1971,11 +1967,11 @@ fn check_bulge(
                     ..
                 })
             );
-        if circles && own_inside && !on_other.is_empty() && on_other.len() < faces.len() {
+        if circles && own_inside && on_other.is_some() && faces.len() > 1 {
             return judge(
                 ops,
                 ix,
-                &on_other,
+                on_other.as_slice(),
                 curve,
                 t,
                 ends,
