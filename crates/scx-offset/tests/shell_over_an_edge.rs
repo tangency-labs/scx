@@ -449,7 +449,7 @@ fn a_bar_across_an_edge_is_shelled_where_its_hollow_meets_the_blocks() {
 #[test]
 fn a_level_bar_across_an_edge_opens_into_the_block() {
     let b = barred(0.0, 0.0);
-    let body = 64_000.0 + PI * 25.0 * 24.0 - segment(5.0, 3.0) * 12.0;
+    let body = 32_000.0 + PI * 25.0 * 24.0 - segment(5.0, 3.0) * 12.0;
     let (front, bottom) = (on(&b, 1, 0.0), on(&b, 2, 0.0));
     for (open, block, deep) in [
         (front, 36.0 * 38.0 * 16.0, 10.0),
@@ -571,4 +571,132 @@ fn the_work_is_counted_and_a_stop_is_heard() {
     let stop = Stop::new();
     stop.set();
     assert!(matches!(run(None, &stop), Err(OffsetError::Stopped)));
+}
+
+#[test]
+fn zz_sweep() {
+    let block = boxed([0.0; 3], [50.0, 36.0, 18.0]);
+    let pocket = boxed([14.0, 12.0, 4.0], [34.0, 24.0, 30.0]);
+    let base = op(&block, &pocket, BooleanOp::Subtract);
+    let (mut n, mut good) = (0, 0);
+    for r in [1.5, 2.2, 3.0, 4.5] {
+        for over in [0.05, 0.3, 0.8, 1.0, 1.7, 2.6, 4.0] {
+            for z in [4.5, 8.0, 12.0, 15.0, 17.0] {
+                for w in [0.3, 0.5, 0.8, 1.2, 1.5] {
+                    if over >= 2.0 * r || 24.0 + over - 2.0 * r < 12.0 + 2.0 * w {
+                        continue;
+                    }
+                    let c = r - over;
+                    let half = (r * r - c * c).max(0.0).sqrt();
+                    if r <= w || half <= w || over > 2.0 * w || 18.0 - z <= 2.0 * w {
+                        continue;
+                    }
+                    n += 1;
+                    let seam = [0.0, 0.6131, PI / 2.0, 3.0, fmath::acos(half / r)][n % 5];
+                    let (x, h) = ([24.0, 20.0, 28.7][n % 3], 23.0 - z);
+                    let pin = round([x, 24.0 - c, z], r, h, seam);
+                    let b = op(&base, &pin, BooleanOp::Union);
+                    let proofs = MODES[n % 2];
+                    let body = 50.0 * 36.0 * 18.0 - 20.0 * 12.0 * 14.0 + PI * r * r * h
+                        - segment(r, over) * (18.0 - z);
+                    let hollow = (50.0 - 2.0 * w) * (36.0 - w) * (18.0 - 2.0 * w)
+                        - (20.0 + 2.0 * w) * (12.0 + 2.0 * w) * 14.0;
+                    let want = body
+                        - hollow
+                        - PI * (r - w) * (r - w) * (h - 2.0 * w)
+                        - way(r, c, w) * (18.0 - z - 2.0 * w);
+                    let what =
+                        format!("SWEEP r {r} over {over} z {z} w {w} seam {seam:.3} {proofs:?}");
+                    match shelled(&b, w, proofs) {
+                        Ok(made) => {
+                            let clean = with_cx(proofs, |cx| check(&made, cx, Scope::Full))
+                                .unwrap()
+                                .is_clean();
+                            let d = vol(&made) - want;
+                            if clean && d.abs() < 1e-7 * want {
+                                good += 1;
+                            } else {
+                                println!("{what}: BAD clean {clean} by {d:.6}");
+                            }
+                        }
+                        Err(e) => println!(
+                            "{what}: {}",
+                            format!("{e:?}").chars().take(160).collect::<String>()
+                        ),
+                    }
+                }
+            }
+        }
+    }
+    println!("SWEEP {good} of {n} right");
+}
+
+#[test]
+fn zz_how() {
+    let deep = op(
+        &pocketed(),
+        &round([30.0, 23.0, 15.0], 2.5, 8.0, 0.0),
+        BooleanOp::Union,
+    );
+    let flat = op(&pocketed(), &pin(23.0, 0.0), BooleanOp::Union);
+    for (name, b) in [("deep", &deep), ("flat", &flat)] {
+        let front = on(b, 1, 0.0);
+        let all: Vec<FaceId> = b.faces().map(Face::id).collect();
+        let twin = scx_bodyq::nurbs_twin_of(b, &all).unwrap().body;
+        let doc = Document::default();
+        let mut draft = b.clone().edit();
+        let turn = scx_num::math::Affine::rotation(
+            Point3::new(3.0, 1.0, 2.0),
+            Vec3::new(1.0, 2.0, -0.7),
+            0.83,
+        )
+        .unwrap();
+        draft.transform(&turn, &doc).unwrap();
+        let turned = draft.finish(&doc).unwrap().0;
+        for (how, b) in [("splines", &twin), ("turned", &turned)] {
+            for proofs in MODES {
+                for promote in [false, true] {
+                    let settings = Settings::new()
+                        .with_proofs(proofs)
+                        .with_geometry_promotion_disabled(promote);
+                    let made = with(settings, &Stop::new(), |cx| {
+                        shell(b, &front, Length::from_mm(-1.0), Join::Extend, cx).map(|d| d.body)
+                    });
+                    match made {
+                        Ok(m) => println!(
+                            "HOW {name} {how} {proofs:?} {promote} {} clean {}",
+                            vol(&m),
+                            with_cx(proofs, |cx| check(&m, cx, Scope::Full))
+                                .unwrap()
+                                .is_clean()
+                        ),
+                        Err(e) => println!(
+                            "HOW {name} {how} {proofs:?} {promote} {}",
+                            format!("{e:?}").chars().take(200).collect::<String>()
+                        ),
+                    }
+                }
+            }
+        }
+    }
+    // a hole in the block near the pin, 0.5 to 3 behind the way
+    for gap in [0.5, 0.99, 1.0, 1.5, 3.0] {
+        let b = op(
+            &deep,
+            &round([30.0, 26.0 + gap + 2.0, -1.0], 2.0, 30.0, 0.0),
+            BooleanOp::Subtract,
+        );
+        let made = shelled(&b, 1.0, MODES[1]);
+        println!(
+            "HOLE {gap} {:?}",
+            made.map(|m| (
+                vol(&m),
+                vol(&b),
+                with_cx(MODES[1], |cx| check(&m, cx, Scope::Full))
+                    .unwrap()
+                    .is_clean()
+            ))
+            .map_err(|e| format!("{e:?}").chars().take(160).collect::<String>())
+        );
+    }
 }
