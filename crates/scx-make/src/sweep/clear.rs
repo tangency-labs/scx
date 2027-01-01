@@ -971,15 +971,14 @@ impl Stretch {
         };
         let ((a, e0), (b, e1)) = ends(self)?;
         let ((c, e2), _) = ends(next)?;
-        let there = match self.course {
+        let (turn, off) = match self.course {
             // the least turn would lose which way round a half turn goes
-            Course::Arc { axis, angle, .. } => Rotation::about(axis, angle).after(&from),
-            _ => least(a, b).map_or(from, |turn| turn.after(&from)),
+            Course::Arc { axis, angle, .. } => (Rotation::about(axis, angle), gamma(32)),
+            _ => least((a, e0), (b, e1))?,
         };
-        let off = gamma(32);
         Some((
-            angle(b, c) + e1 + e2 + off,
-            there.angle_to(&to) + e0 + e1 + off,
+            angle(b, c) + e1 + e2 + gamma(32),
+            turn.after(&from).angle_to(&to) + off,
         ))
     }
 
@@ -1068,14 +1067,15 @@ impl Stretch {
                 let (_, tail) = split(n, &head, if t1 > 0.0 { t0 / t1 } else { 0.0 });
                 let length = polygon(n, &tail);
                 // the start's frame turned as the tangent, the twist up to here and over the piece
-                // in its spin
+                // in its spin; none where that turn does not show
                 if let Some(f) = self.frame
-                    && let Some((a, e0)) = start_tangent(n, &h)
-                    && let Some((b, e1)) = start_tangent(n, &tail)
+                    && let Some(a) = start_tangent(n, &h)
+                    && let Some(b) = start_tangent(n, &tail)
+                    && let Some((turn, off)) = least(a, b)
                     && let Some(more) = twist(n, &tail, self.kappa * length)
                 {
-                    frame = Some(least(a, b).map_or(f, |turn| turn.after(&f)));
-                    spin = self.spin + more + e0 + e1 + gamma(32);
+                    frame = Some(turn.after(&f));
+                    spin = self.spin + more + off;
                 }
                 // the frame turns with the tangent: in a plane about its normal (module docs,
                 // "Bent window"), in space by the least turn within a bound (module docs,
@@ -1089,15 +1089,16 @@ impl Stretch {
                         (normal, self.slack)
                     } else {
                         // perf: two least turns a cut of a span of a path in space
-                        let (t_end, e2) = end_tangent(n, &h)?;
+                        let t_end = end_tangent(n, &h)?;
                         let whole = self.kappa * self.length * (1.0 + gamma(8));
                         if whole.is_nan() || whole > 2.0 {
                             return None;
                         }
-                        let off = angle(least_turn(t_start, t_end, self.normal), self.to?);
+                        let (to_end, e_end) = least((t_start, e0), t_end)?;
+                        let (to_here, e_here) = least((t_start, e0), (t_here, e1))?;
+                        let off = angle(to_end.apply(self.normal), self.to?) + e_end + e_here;
                         let twist = 0.5 * whole * whole;
-                        let normal = least_turn(t_start, t_here, self.normal);
-                        (normal, off + twist + e2 + gamma(32))
+                        (to_here.apply(self.normal), off + twist)
                     };
                     let turn = self.kappa * length * (1.0 + gamma(8)) + slack + e0 + e1 + gamma(16);
                     Some((normal, turn))
@@ -1146,9 +1147,8 @@ fn polygon(n: usize, h: &[H; MOST_CTRL]) -> f64 {
     sum * (1.0 + gamma(n + 8))
 }
 
-/// The span's tangent direction at its start (the first control point apart from the first,
-/// less it), and how far its direction may be off by rounding (radians). `None` for a span
-/// of one point.
+/// The span's unit tangent at its start (towards the first control point apart from the first), and
+/// how far it may be off by rounding (radians). `None` for a span of one point.
 fn start_tangent(n: usize, h: &[H; MOST_CTRL]) -> Option<(Vec3, f64)> {
     let mut pts = points(n, h);
     let first = pts.next()?;
@@ -1156,10 +1156,11 @@ fn start_tangent(n: usize, h: &[H; MOST_CTRL]) -> Option<(Vec3, f64)> {
     for q in pts {
         scale = scale.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
         let d = q - first;
-        let len = d.length();
-        if len > 0.0 {
+        if d != Vec3::ZERO {
+            // of any length: a piece cut short has its direction still
+            let (len, way) = d.length_and_unit()?;
             // the split points' and the quotients' rounding, against the chord's length
-            return Some((d, gamma(64) * scale / len));
+            return Some((way.as_vec(), gamma(64) * scale / len + gamma(16)));
         }
     }
     None
@@ -1179,15 +1180,30 @@ fn angle(a: Vec3, b: Vec3) -> f64 {
     fmath::atan2(a.cross(b).length(), a.dot(b))
 }
 
-/// `v` turned as the least rotation taking `a`'s direction to `b`'s does.
-fn least_turn(a: Vec3, b: Vec3, v: Vec3) -> Vec3 {
-    least(a, b).map_or(v, |turn| turn.apply(v))
-}
+/// The most two directions may be off by rounding, each, for the turn between them to be read.
+const SHOWN: f64 = 1e-3;
 
-/// The least rotation taking `a`'s direction to `b`'s; `None` where they run one way.
-fn least(a: Vec3, b: Vec3) -> Option<Rotation> {
-    let axis = a.cross(b).normalized()?;
-    Some(Rotation::about(axis, angle(a, b)))
+/// The least rotation taking the direction `a` to `b`, each with how far it may be off (radians),
+/// and how far the rotation may be off by that and by rounding. The identity only for two that run
+/// one way to the last bit; `None` where the turn does not show: no direction, one too far off, or
+/// two that run opposite ways.
+fn least((a, e0): (Vec3, f64), (b, e1): (Vec3, f64)) -> Option<(Rotation, f64)> {
+    if !(e0 <= SHOWN && e1 <= SHOWN) {
+        return None;
+    }
+    // made unit first: the product of two short vectors says nothing of the angle between them
+    let [(_, a), (_, b)] = [a.length_and_unit()?, b.length_and_unit()?];
+    let (a, b) = (a.as_vec(), b.as_vec());
+    // an end off by `e` moves the rotation by `e` over the cosine of half its angle
+    let half = 0.5 * (a + b).length();
+    if half <= SHOWN {
+        return None;
+    }
+    let off = (1.01 * (e0 + e1) + gamma(32)) / half;
+    let turn = (a.cross(b).length_and_unit()).map_or(Rotation::IDENTITY, |(_, axis)| {
+        Rotation::about(axis, angle(a, b))
+    });
+    Some((turn, off))
 }
 
 /// The most the frames along the span `h` (degree `n`), its tangent turning at most `whole`, turn
@@ -1201,9 +1217,8 @@ fn spin_over(
     (from, to): (&Rotation, &Rotation),
 ) -> Option<f64> {
     let twist = twist(n, h, whole)?;
-    let ((a, e0), (b, e1)) = (start_tangent(n, h)?, end_tangent(n, h)?);
-    let met = least(a, b).map_or(*from, |turn| turn.after(from));
-    Some(met.angle_to(to) + twist + e0 + e1 + gamma(32))
+    let (turn, off) = least(start_tangent(n, h)?, end_tangent(n, h)?)?;
+    Some(turn.after(from).angle_to(to) + twist + off)
 }
 
 /// The most the rotation-minimising frame turns about the tangent besides the least turn from the
@@ -1225,7 +1240,7 @@ fn twist(n: usize, h: &[H; MOST_CTRL], whole: f64) -> Option<f64> {
     let plain = 0.5 * whole * whole;
     let flat = || {
         let ((a, e0), (b, e1)) = (start_tangent(n, h)?, end_tangent(n, h)?);
-        let (a, up) = (a.normalized()?.as_vec(), a.cross(b).normalized()?.as_vec());
+        let up = a.cross(b).normalized()?.as_vec();
         // the circle is off by the ends' own rounding over the angle between them
         let between = angle(a, b);
         let (mut height, mut least) = ((e0 + e1) / between, 1.0_f64);
@@ -1235,10 +1250,11 @@ fn twist(n: usize, h: &[H; MOST_CTRL], whole: f64) -> Option<f64> {
         for p in ends {
             let side = p - last;
             last = p;
-            let Some(way) = side.normalized() else {
-                continue;
-            };
-            let off = gamma(64) * scale / side.length();
+            // a side of any length counts: near where the others' weights vanish it turns the
+            // tangent alone. One of no length shows no direction: the plain bound
+            let (len, way) = side.length_and_unit()?;
+            let way = way.as_vec();
+            let off = gamma(64) * scale / len;
             height = height.max((e0 + e1) / between + way.dot(up).abs() + off);
             least = least.min(way.dot(a) - off - e0);
         }

@@ -182532,6 +182532,9 @@ Tests: scx-offset `part_gone`, volumes, turns and places by hand.
 - **The frame between two tangents.** The twist left between the least turn and the rotation-minimising frame is the area on the
   sphere between the tangents' curve and the great arc. It is bounded by how far the control polygon's sides stand off the plane of the end
   tangents, of third order for a short span, where `L^2 / 2` was used before (and still is for "Planes apart").
+- **Short pieces.** The least turn between two tangents is read from unit directions: from the control points' differences themselves
+  the cross product of a short enough piece was too small to read, and the piece was carried unturned. Where the turn does not show (an end off by more than 1e-3, or two that run
+  opposite ways) the piece has no frame and nothing is proved by it. In the twist a side of any length counts, and one of no length gives the plain bound.
 - **Budget.** The guard along free-form paths is paid by the caller and hears the stop now, before it works. Where the outlines are read the most pairs grow
   with the path's turning (16,384 a turn, never under `MOST_PAIRS`).
 - **Measured** (CI, one run, best of 3, Sample, main 9a18bf7e7f / branch): bar 1 x 6 at pitch 12.5, 4 turns 3,263 / 88 ms; at 14, 10 turns 7,977 / 255 ms; round

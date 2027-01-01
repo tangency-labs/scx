@@ -75,16 +75,26 @@ fn spring(
 
 /// The volume by hand (module docs) for the area `area` with its centroid `out` and `up` from the
 /// path's start.
-fn volume((area, out, up): (f64, f64, f64), (pitch, turns, hand): (f64, u32, f64)) -> f64 {
+fn volume(section: (f64, f64, f64), (pitch, turns, hand): (f64, u32, f64)) -> f64 {
+    volume_over(section, (pitch, TAU * f64::from(turns), hand), 0.0)
+}
+
+/// [`volume`] for a helix through the angle `round`, with straight ends `straight` long together:
+/// along those the section does not turn.
+fn volume_over(
+    (area, out, up): (f64, f64, f64),
+    (pitch, round, hand): (f64, f64, f64),
+    straight: f64,
+) -> f64 {
     let c = pitch / TAU;
     let s = hypot(RADIUS, c);
     let (kappa, tau) = (RADIUS / (s * s), hand * c / (s * s));
-    let long = TAU * f64::from(turns) * s;
+    let long = round * s;
     let t = Vec3::new(0.0, hand * RADIUS / s, c / s);
     let b = t.cross(Vec3::new(-1.0, 0.0, 0.0));
     let turned = b * (sin(tau * long) / tau) + t.cross(b) * ((1.0 - cos(tau * long)) / tau);
     let n = Vec3::new(0.0, hand, 0.0);
-    area * (long * n.dot(t) + kappa * n.dot(turned.cross(Vec3::new(out, 0.0, up))))
+    area * ((long + straight) * n.dot(t) + kappa * n.dot(turned.cross(Vec3::new(out, 0.0, up))))
 }
 
 fn bar() -> Vec<Segment> {
@@ -253,4 +263,142 @@ fn a_spring_pays_for_its_turns_being_told_apart() {
             assert!(said.contains("Exhausted"), "{units}: {said}");
         }
     }
+}
+
+/// A path that comes back over itself once: straight in, three quarters round, straight out over
+/// the way in, the bar beside it all along. At a pitch of 7 it passes
+/// 7.48 over the way in, clear of the bar's 6; at 4, 4.27 over it, through the bar.
+#[test]
+fn a_path_that_crosses_over_itself_builds_while_its_sections_stay_apart() {
+    let mut wrong = Wrong::default();
+    for k in BOTH.map(Kit) {
+        for (pitch, hand) in [(7.0, 1.0), (7.0, -1.0), (4.0, 1.0), (4.0, -1.0)] {
+            let PathPiece::Segs(all) = helix(pitch, 1, hand).pieces.remove(0) else {
+                unreachable!()
+            };
+            let c = pitch / TAU;
+            // 20 long in plan, each on the helix's own tangent
+            let straight = |a: Point3, way: Vec3| {
+                let on = |t: f64| a + way * t;
+                let c = [a, on(1.0 / 3.0), on(2.0 / 3.0), on(1.0)];
+                PathSeg::Bezier(SpaceBezier::cubic(c).unwrap())
+            };
+            let rise = 20.0 / RADIUS * c;
+            let first = Vec3::new(0.0, 20.0 * hand, rise);
+            let start = Point3::new(RADIUS, 0.0, 0.0) + -first;
+            let mut segs = vec![straight(start, first)];
+            segs.extend(all.into_iter().take(SPANS as usize * 3 / 4));
+            let turned = Point3::new(0.0, -hand * RADIUS, 0.75 * pitch);
+            segs.push(straight(turned, Vec3::new(20.0, 0.0, rise)));
+            let path = PointPath {
+                pieces: vec![PathPiece::Segs(segs)],
+            };
+            let at = [start.x, start.y, start.z];
+            let upright = frame(at, [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+            let region = k.region(bar());
+            let r = k.cx(|cx| {
+                let how = PathFrame::Shaped(Shape::PLAIN);
+                let mut budget = Budget::unlimited();
+                sweep_point_path(&region, &upright, &path, &how, cx, &mut budget).map(|m| m.body)
+            });
+            let what = format!("{pitch} {hand}");
+            if pitch < 6.0 {
+                if !met(&r) {
+                    wrong.say(&what, k, short(&r.map(|_| "built")));
+                }
+                continue;
+            }
+            let straight = 2.0 * hypot(20.0, rise);
+            let how = (pitch, 0.75 * TAU, hand);
+            let want = volume_over((6.0, 0.5, 3.0), how, straight);
+            let r = r.map_err(|e| short(&e));
+            wrong.solid((&what, k), r, (want, 1e-6 * want), None);
+        }
+    }
+    wrong.done();
+}
+
+/// A path that comes back 4 beside itself, nearer than the section is tall: a bar 1 wide and 6 tall,
+/// leaning 30 degrees to the path in plan, goes there and back. Its centroid stands over the path,
+/// so the volume is the area across times the path's length. Closed to a ring, the path takes
+/// no leaning section: that is refused for its placement, before its parts are told apart.
+#[test]
+fn a_tall_section_goes_there_and_back() {
+    let pull = 2.0 * 4.0 / 3.0 * (core::f64::consts::SQRT_2 - 1.0);
+    let q = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let on = |a: Point3, b: Point3| [a, a.lerp(b, 1.0 / 3.0), a.lerp(b, 2.0 / 3.0), b];
+    let ctrls = [
+        on(q(0.0, 0.0), q(14.0, 0.0)),
+        [
+            q(14.0, 0.0),
+            q(14.0 + pull, 0.0),
+            q(16.0, 2.0 - pull),
+            q(16.0, 2.0),
+        ],
+        [
+            q(16.0, 2.0),
+            q(16.0, 2.0 + pull),
+            q(14.0 + pull, 4.0),
+            q(14.0, 4.0),
+        ],
+        on(q(14.0, 4.0), q(0.0, 4.0)),
+        [
+            q(0.0, 4.0),
+            q(-pull, 4.0),
+            q(-2.0, 2.0 + pull),
+            q(-2.0, 2.0),
+        ],
+        [
+            q(-2.0, 2.0),
+            q(-2.0, 2.0 - pull),
+            q(-pull, 0.0),
+            q(0.0, 0.0),
+        ],
+    ];
+    let long: f64 = ctrls[..4]
+        .iter()
+        .map(|c| {
+            let steps = 4000;
+            let speed = |t: f64| {
+                let s = 1.0 - t;
+                let [a, b, d, e] = c.map(Point3::to_vec);
+                (((b - a) * (s * s) + (d - b) * (2.0 * s * t) + (e - d) * (t * t)) * 3.0).length()
+            };
+            (0..steps)
+                .map(|i| speed((f64::from(i) + 0.5) / f64::from(steps)) / f64::from(steps))
+                .sum::<f64>()
+        })
+        .sum();
+    let (s, c) = sin_cos(TAU / 12.0);
+    let leaning = frame([0.0; 3], [c, s, 0.0], [-s, c, 0.0]);
+    let want = 6.0 * c * long;
+    let mut wrong = Wrong::default();
+    for k in BOTH.map(Kit) {
+        let region = k.region(polygon(&[[-0.5, 0.0], [0.5, 0.0], [0.5, 6.0], [-0.5, 6.0]]));
+        let along = |n: usize| {
+            let segs = ctrls[..n].iter();
+            let segs = segs.map(|c| PathSeg::Bezier(SpaceBezier::cubic(*c).unwrap()));
+            let path = PointPath {
+                pieces: vec![PathPiece::Segs(segs.collect())],
+            };
+            k.cx(|cx| {
+                let how = PathFrame::Shaped(Shape::PLAIN);
+                let mut budget = Budget::unlimited();
+                sweep_point_path(&region, &leaning, &path, &how, cx, &mut budget).map(|m| m.body)
+            })
+        };
+        let r = along(4).map_err(|e| short(&e));
+        wrong.solid(("there and back", k), r, (want, 1e-6 * want), None);
+        let closed = along(6);
+        let placement = matches!(
+            closed,
+            Err(PathSweepCause::Make(MakeError::Refused(
+                Refusal::Placement { .. }
+            )))
+        );
+        if !placement {
+            wrong.say("closed", k, short(&closed.map(|_| "built")));
+        }
+    }
+    wrong.done();
 }

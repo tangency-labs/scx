@@ -2,6 +2,7 @@
 //! "Outlines apart": its bound holds every section, and its answers don't turn on the order.
 
 use scx_base::hash::Rng;
+use scx_num::budget::{Stop, Stopped};
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_planar::Segment;
@@ -33,7 +34,7 @@ fn carried(c: &[Point3; 4], start: Rotation) -> Vec<Rotation> {
     let mut out = vec![start];
     let mut frame = start;
     for i in 0..STEPS {
-        if let Some(turn) = least(tangent(i), tangent(i + 1)) {
+        if let Some((turn, _)) = least((tangent(i), 0.0), (tangent(i + 1), 0.0)) {
             frame = turn.after(&frame);
         }
         out.push(frame);
@@ -253,4 +254,150 @@ fn the_walk_asks_before_each_pair_of_outlines() {
     for limit in [whole - 1, whole / 2, 0] {
         assert!(run(Some(&outline), limit).0.is_err(), "{limit}");
     }
+    // a stop set part of the way through ends the walk at the next asking, and is no verdict
+    for share in 1..8 {
+        let stop = Stop::new();
+        let (mut used, mut asked) = (0, 0);
+        let r = path.clear_of_itself_on(&sections, 1e-5, Some(&outline), &mut |n| {
+            asked += usize::from(stop.is_set());
+            stop.check()?;
+            used += n;
+            if used > whole * share / 8 {
+                stop.set();
+            }
+            Ok(())
+        });
+        assert_eq!((r, asked), (Err(Stopped), 1), "{share}");
+    }
+}
+
+/// `(1e-4 t, 1e-5 t^2, 0)`, its frames turning with its tangent by `atan(0.2 t)` about Z.
+fn short_bend() -> Stretch {
+    let end = Rotation::about(UnitVec3::Z, fmath::atan2(0.2, 1.0));
+    let lean = Vec3::new(1.0, 0.0, 0.01).normalized().unwrap().as_vec();
+    let mut path = Stretches::new();
+    path.span_framed(
+        &[
+            [0.0, 0.0, 0.0, 1.0],
+            [5e-5, 0.0, 0.0, 1.0],
+            [1e-4, 1e-5, 0.0, 1.0],
+        ],
+        (lean, end.apply(lean)),
+        Some((Rotation::IDENTITY, end)),
+        2000.0001,
+        [0.0, 1.0],
+    )
+    .unwrap();
+    path.list[0]
+}
+
+/// However short a piece is cut, its frame is the span's there: turned with the tangent, within
+/// what its spin allows, or not given.
+#[test]
+fn a_piece_of_any_length_carries_the_turned_frame() {
+    let whole = short_bend();
+    let (mut read, mut long) = (0, 1.0);
+    for deep in 1..50 {
+        long *= 0.5;
+        for from in [0.5, 1.0 - long] {
+            let piece = whole.sub(from, from + long);
+            let true_turn = Rotation::about(UnitVec3::Z, fmath::atan2(0.2 * from, 1.0));
+            let normal = true_turn.apply(whole.normal);
+            assert!(angle(piece.normal, normal) <= piece.turn, "{deep} {from}");
+            if let Some(frame) = piece.frame {
+                read += 1;
+                let off = frame.angle_to(&true_turn);
+                assert!(off <= piece.spin, "{deep} {from}: {off} {}", piece.spin);
+            }
+        }
+    }
+    assert!(read > 60, "{read}");
+}
+
+/// A short piece whose frame has turned by 11 degrees, and a straight stretch whose section shares
+/// a point with one of the piece's: never told apart, in either order.
+#[test]
+fn a_short_turned_piece_is_not_told_apart_from_what_it_meets() {
+    let sides: Vec<Segment> = {
+        let c = [(-1e-4, -6e-6), (1e-4, -6e-6), (1e-4, 6e-6), (-1e-4, 6e-6)];
+        let c = c.map(|(x, y)| Point2::new(x, y));
+        (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect()
+    };
+    let plane = Frame::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.01), Vec3::Y).unwrap();
+    let outline = Outline::of(&sides, &plane, (Point3::ORIGIN, UnitVec3::X), &mut free);
+    let outline = outline.unwrap().unwrap();
+    let whole = short_bend();
+    for deep in 5..20 {
+        let long = 1.0 / f64::from(1_u32 << deep);
+        // a point of the section in the middle of the piece
+        let t = 1.0 - 0.5 * long;
+        let turned = Rotation::about(UnitVec3::Z, fmath::atan2(0.2 * t, 1.0));
+        let q = Point3::new(1e-4 * t, 1e-5 * t * t, 0.0) + turned.apply(Vec3::Y * 9.5e-5);
+        let run = [-2e-5, 2e-5].map(|z| Point3::new(q.x, 1e-4, z));
+        let b = Carried {
+            from: run[0],
+            tangent: (Vec3::Z, 0.0),
+            hull: &run,
+            frame: Rotation::about(UnitVec3::Y, -core::f64::consts::FRAC_PI_2),
+            turn: 0.0,
+            spin: 0.0,
+            long: 0.0,
+            strays: 0.0,
+        };
+        let piece = whole.sub(1.0 - long, 1.0);
+        let (hull, n) = piece.hull();
+        if let Some(a) = piece.carried(&hull[..n]) {
+            assert!(!outline.apart(&a, &b, 1e-5), "{deep}");
+            assert!(!outline.apart(&b, &a, 1e-5), "{deep}");
+        }
+    }
+}
+
+/// A cubic whose middle side is short and points aside: near its middle that side alone lifts the
+/// tangent, so the twist is never less than the area the tangents go round, however short it is.
+#[test]
+fn a_short_side_counts_in_the_twist() {
+    // the area for `d` 8e-13, which it grows with: with X = (1-t)^2 + t^2, Y = 0.2 t^2,
+    // Z = 1.6e-9 t (1-t) the integral of Z / |(X, Y, Z)| times 0.4 t (1-t) / (X^2 + Y^2)
+    let steps = 2000;
+    let area: f64 = (0..steps)
+        .map(|i| {
+            let t = (f64::from(i) + 0.5) / f64::from(steps);
+            let s = 1.0 - t;
+            let (x, y, z) = (s * s + t * t, 0.2 * t * t, 1.6e-9 * t * s);
+            z / Vec3::new(x, y, z).length() * 0.4 * t * s / (x * x + y * y)
+        })
+        .sum::<f64>()
+        / f64::from(steps);
+    assert!((area - 1.23368e-10).abs() < 1e-14, "{area}");
+    for times in [1e-6, 1e-3, 0.1, 1.0, 1.3, 2.0, 10.0, 1e3] {
+        let d = 8e-13 * times;
+        let mut h = [[0.0; 4]; MOST_CTRL];
+        h[0] = [0.0, 0.0, 0.0, 1.0];
+        h[1] = [1e-3, 0.0, 0.0, 1.0];
+        h[2] = [1e-3, 0.0, d, 1.0];
+        h[3] = [2e-3, 2e-4, d, 1.0];
+        let bound = twist(3, &h, 0.8).unwrap();
+        assert!(bound >= area * times, "{d}: {bound}");
+    }
+}
+
+/// The least turn is read from directions, whatever the vectors' lengths; the identity is for two
+/// that run one way, and two that run opposite ways have none.
+#[test]
+fn the_least_turn_shows_at_any_length() {
+    let (a, b) = (Vec3::X, Vec3::new(1.0, 0.2, 0.0));
+    let want = Rotation::about(UnitVec3::Z, fmath::atan2(0.2, 1.0));
+    for long in [1.0, 1e-5, 1e-9, 1e-30, 1e-200, 1e100] {
+        let (turn, off) = least((a * long, 0.0), (b * long, 0.0)).unwrap();
+        assert!(turn.angle_to(&want) <= off && off < 1e-13, "{long:e}");
+        let (turn, off) = least((a * long, 0.0), (a, 0.0)).unwrap();
+        assert!(turn == Rotation::IDENTITY && off < 1e-13, "{long:e}");
+        assert!(least((a * long, 0.0), (-a, 0.0)).is_none(), "{long:e}");
+    }
+    assert!(least((a, 0.01), (b, 0.0)).is_none());
+    assert!(least((a, f64::NAN), (b, 0.0)).is_none());
+    assert!(least((Vec3::ZERO, 0.0), (b, 0.0)).is_none());
 }
