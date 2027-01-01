@@ -3372,10 +3372,37 @@ fn hair_under(least: f64, allowed: f64) -> bool {
     least >= (1.0 - ROOM_SHARE) * allowed
 }
 
+/// The nearer of the two knots bracketing the middle on either trim,
+/// strictly inside the piece. Repeated knots do not need separate cuts.
+fn trim_cut(trims: [&Curve2; 2], a: f64, m: f64, b: f64) -> Option<f64> {
+    trims
+        .into_iter()
+        .filter_map(|p| match p {
+            Curve2::Nurbs(c) => Some(c.knots()),
+            _ => None,
+        })
+        .flat_map(|knots| {
+            let i = knots.partition_point(|&t| t < m);
+            [i.checked_sub(1).and_then(|k| knots.get(k)), knots.get(i)]
+                .into_iter()
+                .flatten()
+                .copied()
+        })
+        .filter(|&t| a < t && t < b)
+        .min_by(|x, y| (x - m).abs().total_cmp(&(y - m).abs()))
+}
+
 /// A certified bound, in mm, on how far apart the images `S_a(p_a(t))` and `S_b(p_b(t))` of
 /// the edge's two pcurves lie over `[t0, t1]` (module doc, "Images measured against each
 /// other"); `None` when the budget runs out, an enclosure fails, or the bound is not under
 /// `cap`.
+///
+/// On a piece that needs further refinement, two exact nets can instead be
+/// composed with their trims. Split at the trims' knots and take the bound
+/// on their difference ([`scx_surface::pcurve_pair_bound`]) only if, including
+/// the steps, it uses at most [`ROOM_SHARE`] of the cap. This leaves at least
+/// as much room as the tangent test below. A missing or wider bound falls
+/// through to that test on the very same piece.
 ///
 /// Over a piece `[a, b]` with rounded middle `m`,
 /// `|g(t)| <= |g(m)| + max(m-a,b-m) sup |g'|` for
@@ -3400,9 +3427,14 @@ fn images_apart(
     }
     let (sa, sb) = (&*on_a.surface, &*on_b.surface);
     let step = padded(on_a.step, on_b.step);
+    let nets = sa.exact_net().zip(sb.exact_net()).filter(|_| {
+        [pa, pb]
+            .into_iter()
+            .all(|p| matches!(p, Curve2::Nurbs(_) | Curve2::Line(_)))
+    });
     let up = 1.0 + 16.0 * f64::EPSILON;
     let mut worst = 0.0f64;
-    let mut todo: Vec<(f64, f64)> = (0..FIRST_PIECES)
+    let mut todo: Vec<(f64, f64, bool)> = (0..FIRST_PIECES)
         .map(|k| {
             let at = |k: usize| {
                 if k >= FIRST_PIECES {
@@ -3411,10 +3443,10 @@ fn images_apart(
                     t0 + (t1 - t0) * (k as f64 / FIRST_PIECES as f64)
                 }
             };
-            (at(k), at(k + 1))
+            (at(k), at(k + 1), false)
         })
         .collect();
-    while let Some((a, b)) = todo.pop() {
+    while let Some((a, b, compose)) = todo.pop() {
         budget.charge(1).ok()?;
         if !a.is_finite() || !b.is_finite() || b < a {
             return None;
@@ -3423,6 +3455,22 @@ fn images_apart(
             continue;
         }
         let m = a.midpoint(b);
+        if let Some((na, nb)) = nets.filter(|_| compose) {
+            if let Some(t) = trim_cut([pa, pb], a, m, b) {
+                todo.push((a, t, true));
+                todo.push((t, b, true));
+                continue;
+            }
+            if let Some(bound) = scx_surface::pcurve_pair_bound([na, nb], [pa, pb], (a, b)) {
+                let gap = padded(bound, step);
+                if gap < cap && gap <= ROOM_SHARE * cap {
+                    worst = worst.max(gap);
+                    continue;
+                }
+            }
+            // Charge the tangent enclosure separately after a missed proof.
+            budget.charge(1).ok()?;
+        }
         let at_m = upper_norm(image_at(sa, pa, m)? - image_at(sb, pb, m)?)?;
         let at_m = padded(at_m, step);
         if at_m >= cap {
@@ -3436,8 +3484,11 @@ fn images_apart(
                 return None;
             }
         } else {
-            todo.push((a, m));
-            todo.push((m, b));
+            // Only pay for the composition when the tangent term alone
+            // exceeds the room, and a bound below half the cap is plausible.
+            let try_net = nets.is_some() && at_m <= ROOM_SHARE * cap && term > cap - at_m;
+            todo.push((a, m, try_net));
+            todo.push((m, b, try_net));
         }
     }
     Some(worst)
@@ -5643,6 +5694,57 @@ mod tests {
         let knots = scx_nurbs::KnotVector::new(1, knots).unwrap_or_else(|_| unreachable!());
         let c = scx_nurbs::NurbsCurve::new(knots, at, None);
         Curve2::Nurbs(std::sync::Arc::new(c.unwrap_or_else(|_| unreachable!())))
+    }
+
+    /// A rational rim described by different trims on the two walls. The
+    /// individual tangent boxes lose the shared turn. A small allowance of
+    /// work still suffices for the matched images, never for a hidden gap.
+    #[test]
+    fn curved_images_cancel_but_an_interior_excursion_still_counts() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let wall = |r: f64| {
+            let pts = [[r, 0.], [r, r], [0., r]]
+                .into_iter()
+                .flat_map(|[x, y]| [[x, y, 0.], [x, y, 1.]])
+                .collect();
+            let w = core::f64::consts::FRAC_1_SQRT_2;
+            let surface = NurbsSurface::new(
+                KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+                KnotVector::new(1, vec![0., 0., 1., 1.]).unwrap(),
+                Net::new(3, 2, pts).unwrap(),
+                Some(Net::new(3, 2, vec![1., 1., w, w, 1., 1.]).unwrap()),
+            )
+            .unwrap();
+            Surface::Nurbs(surface.into())
+        };
+        let surfaces = [wall(40.), wall(40. + 2e-6)];
+        let line =
+            Curve2::Line(scx_curve::Line2::new(Point2::new(0., 0.), Vec2::new(1., 0.)).unwrap());
+        let limit = 1e-5;
+        let measure = |bump, step, work| {
+            let trim = through(
+                (0..=32)
+                    .map(|k| [f64::from(k) / 32., if k == 3 { bump } else { 0. }])
+                    .collect(),
+            );
+            let pair = surfaces.each_ref().map(|s| Unrolled {
+                surface: Cow::Borrowed(s),
+                step,
+            });
+            images_apart(
+                &pair,
+                [&trim, &line],
+                (0., 1.),
+                limit,
+                &mut Budget::new(work),
+            )
+        };
+        let bound = measure(0., 0., 256).unwrap();
+        assert!((1.999e-6..limit).contains(&bound));
+        assert!(measure(0., 0., 1).is_none());
+        assert!(measure(1.1e-5, 0., 100_000).is_none());
+        assert!(measure(0., 4.5e-6, 100_000).is_none());
     }
 
     /// Row PF9421: an image that meets the cut of a closed net steps by what its ends stand apart,
