@@ -3012,9 +3012,11 @@ fn sampled(
 /// a torus or a net, which one can be written as. What stands on a net is not read as a blend
 /// (`turn::stop` reads those on a cylinder), and left in place while its round comes off it is
 /// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138). A net that is a plane all over is
-/// none, as a plane is none: a plate's top on an exact spline copy (issue 3968).
+/// none, as a plane is none: a plate's top on an exact spline copy (issue 3968). Nor is one that is a
+/// cylinder: the wall of a hole through the round (row `PF13676`). A net that is neither, an oval
+/// hole's wall, can't be told from a blend here, and the move is refused, naming the round.
 ///
-/// perf: the plane's certificate for each net across the round's ends.
+/// perf: the certificate of a plane or a cylinder for each net across the round's ends.
 ///
 /// # Errors
 ///
@@ -3043,7 +3045,7 @@ fn ends_on_a_blend(
             Some(Surface::Cone(_) | Surface::Torus(_)) => true,
             Some(s @ Surface::Nurbs(n)) => {
                 feet::pay((&mut *budget, stop))?;
-                !is_a_plane((s, n.domain()), body.resolution(), (&mut *budget, stop))?
+                !is_a_wall((s, n.domain()), body.resolution(), (&mut *budget, stop))?
             }
             Some(Surface::Procedural(p)) => matches!(p.definition(), Definition::Blend(_)),
             _ => false,
@@ -3055,19 +3057,21 @@ fn ends_on_a_blend(
     Ok(false)
 }
 
-/// Whether the net `s` is proved a plane over its domain `over`, within the resolution.
+/// Whether the net `s` is proved a plane or a cylinder over its domain `over`, within the resolution.
 ///
 /// # Errors
 ///
 /// The budget's end and a stop.
-fn is_a_plane(
+fn is_a_wall(
     (s, over): (&Surface, Extent2d),
     res: Resolution,
     (budget, stop): (&mut Budget, &Stop),
 ) -> Result<bool, OffsetError> {
-    let (within, kind) = (res.zone_accuracy(), RecognizeKinds::Plane);
+    let (within, kind) = (res.zone_accuracy(), RecognizeKinds::UpToCylinder);
     match recognize_kinds(s, &over, within, kind, budget, stop) {
-        Ok(read) => Ok(read.is_some()),
+        Ok(read) => Ok(read.is_some_and(|r| {
+            r.owed.is_empty() && matches!(r.surface, Surface::Plane(_) | Surface::Cylinder(_))
+        })),
         Err(SurfaceError::Exhausted(_)) => Err(OffsetError::Exhausted),
         Err(SurfaceError::Stopped) => Err(OffsetError::Stopped),
         Err(e) => Err(OffsetError::Local(e.into())),
