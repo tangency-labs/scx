@@ -6640,23 +6640,7 @@ impl Found {
             });
         }
         join_at_nodes(&mut arcs, t.nodes.len(), tol.mm(), budget, stop)?;
-        // An arc leaving across a rim where another comes back in: the rim is a periodic
-        // box's seam (the box is one period), which the curve crosses, on a face whose own
-        // boundary has no edge there (a seam a Boolean dropped). In space it is one curve,
-        // joined as at a seam node; its pcurves join where they meet in uv a whole number
-        // of periods apart (75 §13.85d).
-        // Each search for a pair scans the arcs twice over: a unit and a stop poll a search
-        // (PF1443).
-        loop {
-            budget.charge(1)?;
-            stop.check()?;
-            let Some((i, j, shift)) = rim_join(&arcs, seams, tol.mm()) else {
-                break;
-            };
-            if !merge_arcs(&mut arcs, i, j, Some(shift), tol.mm())? {
-                break;
-            }
-        }
+        join_across_rims(&mut arcs, seams, tol.mm(), budget, stop)?;
         // An arc from a seam or pole node to a rim at the same point: the node is on the
         // other box's seam too, where the curve crosses both seams at once (crossed
         // cylinders whose seams meet on the curve). In space it is a loop, closed as two
@@ -6763,6 +6747,36 @@ fn join_at_nodes(
             continue;
         }
         merge_arcs(arcs, i, j, None, tol)?;
+    }
+    Ok(())
+}
+
+/// Joins each of `arcs` that leaves across a rim to the one that comes back in there: the rim is a
+/// periodic box's seam (the box is one period), which the curve crosses, on a face whose own
+/// boundary has no edge there (a seam a Boolean dropped). In space it is one curve, joined as at a
+/// seam node; its pcurves join where they meet in uv a whole number of periods apart (75 §13.85d,
+/// [`rim_join`]). Each search for a pair scans the arcs twice over: a unit and a stop poll a search
+/// (PF1443).
+///
+/// # Errors
+///
+/// As [`join_at_nodes`].
+fn join_across_rims(
+    arcs: &mut Vec<Arc3>,
+    seams: [[Option<f64>; 2]; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), SsiError> {
+    loop {
+        budget.charge(1)?;
+        stop.check()?;
+        let Some((i, j, shift)) = rim_join(arcs, seams, tol) else {
+            break;
+        };
+        if !merge_arcs(arcs, i, j, Some(shift), tol)? {
+            break;
+        }
     }
     Ok(())
 }
