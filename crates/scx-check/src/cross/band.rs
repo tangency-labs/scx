@@ -297,6 +297,10 @@
 //! askew). At an end where no ball reaching past the run is proved it is cut a level finer, and the
 //! first cut whose runs are all sized so is taken ([`first_held`]); where none is, or the
 //! edge's share runs out, the band above stands.
+//! On these finer cuts the narrow tubes are tried first. A shorter run can still leave the
+//! kept tube's first box as wide as before. On a widening block's foot round (#4426), a run
+//! of 0.012 mm then wants a ball of 0.31 mm where only 0.125 mm reads. The narrow tubes on
+//! the same cut bring that to 0.028 mm. Both widths are proved on the same edge's share.
 //! The graded band is taken where it brings every such run within its ball; otherwise the
 //! band first proved is, as where the ball cannot be read at all. Sizing chosen from the
 //! geometry before anything is asked, not after a refusal.
@@ -2526,7 +2530,7 @@ fn band_of(
                 let [sa, sb] = stretches;
                 [strip(&sides[0], ta, sa), strip(&sides[1], tb, sb)]
             };
-            // A graded cut whose full-width tubes fail is proved once more with narrow tubes
+            // The first graded cut whose full-width tubes fail is proved once more with narrow tubes
             // (`tube` module doc, "Narrow tubes"), a proof search over a stated sizing: the graded
             // pieces near the end grow as they leave it, and a full-width box runs into another
             // edge leaving the vertex at a shallow angle (row `PF5823`: the coil groove's rim-1
@@ -2534,7 +2538,7 @@ fn band_of(
             // the pieces before anything is asked; the band first proved is taken where neither
             // proves.
             // perf: row PF5823: one more proof of the band on the graded cut, narrowed, only where
-            // the full-width graded band is not proved; at a smooth joint's graded cut too (rows
+            // the full-width graded band is not proved; at a smooth joint's first graded cut too (rows
             // PF1983, PF2945), where it fired at no joint in scx-check's own tests, the sliver rim
             // round's or the offset tube flare's (their instructions equal within 0.01% without
             // it).
@@ -2551,7 +2555,7 @@ fn band_of(
                 }
                 any.then_some(n)
             };
-            let mut graded_proof = |n: usize, graded: &Graded, narrow: bool, b: &mut Budget| {
+            let mut graded_proof = |n: usize, graded: &Graded, widths: Widths, b: &mut Budget| {
                 let cut = Cut::of(n, graded);
                 let mut prove = |sides: &[Side<'_>; 2], budget: &mut Budget| {
                     proved(
@@ -2569,11 +2573,20 @@ fn band_of(
                         stop,
                     )
                 };
-                match prove(sides, b)? {
-                    Verdict::Not if narrow => match narrowed_sides() {
-                        Some(n) => prove(&n, b),
-                        None => Some(Verdict::Not),
-                    },
+                let narrow = match widths {
+                    Widths::Full => return prove(sides, b),
+                    Widths::FullFirst | Widths::NarrowFirst => narrowed_sides(),
+                };
+                let Some(narrow) = narrow else {
+                    return prove(sides, b);
+                };
+                let (first, next) = if matches!(widths, Widths::NarrowFirst) {
+                    (&narrow, sides)
+                } else {
+                    (sides, &narrow)
+                };
+                match prove(first, b)? {
+                    Verdict::Not => prove(next, b),
                     v => Some(v),
                 }
             };
@@ -2600,9 +2613,9 @@ fn band_of(
                 // where they run out (t2 1218zzGH: a frustum crease at a limit of 2,301 lost its
                 // proved band to the graded proof's exhaustion).
                 let v = if smooth {
-                    graded_proof(n, &graded, true, budget)?
+                    graded_proof(n, &graded, Widths::FullFirst, budget)?
                 } else {
-                    match finer.prove(budget, |b| graded_proof(n, &graded, true, b)) {
+                    match finer.prove(budget, |b| graded_proof(n, &graded, Widths::FullFirst, b)) {
                         Some(v) => v,
                         None => return Some(found(band)),
                     }
@@ -2612,13 +2625,13 @@ fn band_of(
                 // the search and leaves the band proved before: `cross::pair` reads it next.
                 let mut last = reach;
                 let graded_at_count = |m: usize, b: &mut Budget| {
-                    let even = graded_proof(m, &[None; 2], false, b)?;
+                    let even = graded_proof(m, &[None; 2], Widths::Full, b)?;
                     let Verdict::Proved(tubes, stretches) = even else {
                         return Some(None);
                     };
                     let (g, r) = (grades(m, &tubes, b)?, reach_of(&tubes));
                     let band = if finer_ends(&g) {
-                        taken(&g, graded_proof(m, &g, false, b)?)
+                        taken(&g, graded_proof(m, &g, Widths::Full, b)?)
                     } else {
                         Some((tubes, stretches))
                     };
@@ -2710,7 +2723,7 @@ fn band_of(
                 most_levels(n, k, widest.map_or(0, more_levels))
             };
             let cut = |graded: &Graded, budget: &mut Budget| {
-                graded_proof(n, graded, true, budget).and_then(|v| taken(graded, v))
+                graded_proof(n, graded, Widths::NarrowFirst, budget).and_then(|v| taken(graded, v))
             };
             let finer = first_held(&band, graded, finer, budget, held, most, cut);
             Some(found(finer.unwrap_or(band)))
@@ -2819,6 +2832,18 @@ fn finest_long(curve: &Curve, (t0, t1): (f64, f64), reach: f64) -> usize {
         n *= 2;
     }
     n
+}
+
+/// Which tubes to prove on a cut (module doc, "Runs within the ball"). A second width
+/// is tried only where the first gives no band.
+#[derive(Clone, Copy)]
+enum Widths {
+    /// Another piece count.
+    Full,
+    /// The first graded cut.
+    FullFirst,
+    /// A finer cut to fit the run and its box inside the corner ball.
+    NarrowFirst,
 }
 
 /// The counts of pieces one search of [`band_of`] tries, each twice the last.
