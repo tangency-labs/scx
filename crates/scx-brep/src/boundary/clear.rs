@@ -355,15 +355,16 @@ impl Boundary {
                             let UseGeom::Pcurve { curve: p, interval } = &u.geom else {
                                 continue;
                             };
-                            if !step(&mut steps, 5 * part_work(p, lo, hi), pay)? {
+                            if !step(&mut steps, 4 * part_work(p, lo, hi), pay)? {
                                 return Some(false);
                             }
                             let whole = ran_on(p, [interval.min(), interval.max()]);
                             match lifted.compared([a, b], (p, whole), [lo, hi], slack) {
-                                Ok(c) if within.holds(&c, (p, whole), own_bound(u)) => {
-                                    continue 'pieces;
+                                Ok(c) => {
+                                    if within.holds(&c, (p, whole), own_bound(u), pay)? {
+                                        continue 'pieces;
+                                    }
                                 }
-                                Ok(_) => {}
                                 Err(at) => cut = cut.or(at),
                             }
                         }
@@ -387,7 +388,14 @@ impl OnBoundary {
     /// How far the two are apart along the chord is no distance where the pcurve has a point abreast:
     /// while its speed along the chord keeps off zero over a window that reaches far enough to both
     /// sides, it has one, and lies no farther across from it than `|D_y| + k |D_x|` (module docs).
-    fn holds(&self, c: &Compared, (p, [first, last]): (&Curve2, [f64; 2]), bound: f64) -> bool {
+    /// `None` where `pay` ends it.
+    fn holds(
+        &self,
+        c: &Compared,
+        (p, [first, last]): (&Curve2, [f64; 2]),
+        bound: f64,
+        pay: &mut impl Payer,
+    ) -> Option<bool> {
         let [x, y] = c.off.map(|x| Ivl::from(x.mag()));
         let near = |x: Ivl, y: Ivl| {
             let (cx, cy) = (Ivl::from(c.along.x.abs()), Ivl::from(c.along.y.abs()));
@@ -401,7 +409,7 @@ impl OnBoundary {
                 && (u * per_u + v * per_v + Ivl::from(self.off) + Ivl::from(bound)).hi <= self.most
         };
         if near(x, y) {
-            return true;
+            return Some(true);
         }
         let [t0, _, t1] = c.feet;
         let (lo, hi) = (t0.min(t1), t0.max(t1));
@@ -413,25 +421,31 @@ impl OnBoundary {
             round_up(hi + more).min(last),
         ];
         if !(more.is_finite() && window[0] < window[1]) {
-            return false;
+            return Some(false);
         }
         let Some(past) = c.past(p, window) else {
-            return false;
+            return Some(false);
         };
-        let [run, rise] = c.runs(p, window);
-        run.mig() > 0.0
-            && (x / Ivl::from(run.mig())).hi <= round_down(more)
-            && near(Ivl::from(past), y + Ivl::from((rise / run).mag()) * x)
+        let [run, rise] = c.runs(p, window, pay)?;
+        Some(
+            run.mig() > 0.0
+                && (x / Ivl::from(run.mig())).hi <= round_down(more)
+                && near(Ivl::from(past), y + Ivl::from((rise / run).mag()) * x),
+        )
     }
 }
 
 impl Compared {
     /// How `p` runs along the chord and across it per unit of its parameter, over `window` and every
-    /// parameter compared at.
-    fn runs(&self, p: &Curve2, window: [f64; 2]) -> [Ivl; 2] {
-        let [d] =
-            (p.enclose_jet_over(window[0].min(self.reach.lo), window[1].max(self.reach.hi))).d;
-        turned(self.along, d.x, d.y)
+    /// parameter compared at. All of it is paid for before it is read, for a window goes on past the
+    /// stretch the piece was met over, to any number of knots; `None` where `pay` ends it.
+    fn runs(&self, p: &Curve2, window: [f64; 2], pay: &mut impl Payer) -> Option<[Ivl; 2]> {
+        let (lo, hi) = (window[0].min(self.reach.lo), window[1].max(self.reach.hi));
+        if !pay.takes(|| part_work(p, lo, hi)) {
+            return None;
+        }
+        let [d] = p.enclose_jet_over(lo, hi).d;
+        Some(turned(self.along, d.x, d.y))
     }
 
     /// How far the way runs on along its chord past the points of `p` at the two ends of `window`, at
@@ -556,10 +570,10 @@ impl Lifted<'_> {
                 if self.crosses([a, b], tube, with, m) {
                     return Some(false);
                 }
-                if !step(steps, 4 * part_work(pcurve, lo, hi), pay)? {
+                if !step(steps, 3 * part_work(pcurve, lo, hi), pay)? {
                     return Some(false);
                 }
-                match self.beside([a, b], tube, with, [lo, hi]) {
+                match self.beside([a, b], tube, with, [lo, hi], pay)? {
                     Beside::Clear(window) => clear.push(window),
                     Beside::Met => return Some(false),
                     Beside::Open(at) => {
@@ -789,17 +803,18 @@ impl Lifted<'_> {
     }
 
     /// Whether the way over `over`, its tube `tube` about it, is proved clear of the pcurve `p` near its
-    /// stretch `near` (module docs).
+    /// stretch `near` (module docs); `None` where `pay` ends it.
     fn beside(
         &self,
         [a, b]: [f64; 2],
         [du, dv]: [f64; 2],
         (p, within): (&Curve2, [f64; 2]),
         near: [f64; 2],
-    ) -> Beside {
+        pay: &mut impl Payer,
+    ) -> Option<Beside> {
         let compared = match self.compared([a, b], (p, within), near, 0.0) {
             Ok(c) => c,
-            Err(at) => return Beside::Open(at),
+            Err(at) => return Some(Beside::Open(at)),
         };
         let Compared {
             along,
@@ -819,14 +834,14 @@ impl Lifted<'_> {
             (t0.min(t1).min(near[0]) - more).max(first),
             (t0.max(t1).max(near[1]) + more).min(last),
         ];
-        let [run, rise] = compared.runs(p, window);
+        let [run, rise] = compared.runs(p, window, pay)?;
         if run.mig() > 0.0 {
             let slope = (rise / run).mag();
             let need = Ivl::from(slope) * (Ivl::from(off_x.mag()) + tube_x) + tube_y;
             if off_y.mig() > need.hi
                 || self.passes_end(&compared, [a, b], (p, window, slope), [tube_x, tube_y])
             {
-                return Beside::Clear(window);
+                return Some(Beside::Clear(window));
             }
         }
         // the ways cross, or their tubes touch: halving shows nothing. Read from the points themselves, and
@@ -847,9 +862,9 @@ impl Lifted<'_> {
         let touched = level().any(|y| y.abs() <= tube_y.lo);
         let crossed = level().any(|y| y > 0.0) && level().any(|y| y < 0.0);
         if touched || crossed {
-            return Beside::Met;
+            return Some(Beside::Met);
         }
-        Beside::Open(None)
+        Some(Beside::Open(None))
     }
 }
 

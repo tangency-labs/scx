@@ -322,6 +322,103 @@ fn the_look_is_paid_for_and_ends_when_told() {
     }
 }
 
+/// A triangle whose first side, from (0, 0) to (1, 1), is a rational line of one long span to its middle,
+/// `n` spans over the next 0.00005 and one more.
+fn crowded(n: u32) -> FaceRecord {
+    let inner = (0..=n).map(|i| 0.5 + 0.000_05 * f64::from(i) / f64::from(n));
+    let places: Vec<f64> = core::iter::once(0.0).chain(inner).chain([1.0]).collect();
+    let mut knots = vec![0.0];
+    knots.extend(&places);
+    knots.push(1.0);
+    let mut weights = vec![1.25; places.len()];
+    weights[0] = 1.0;
+    let points = places.iter().map(|&t| [t, t]).collect();
+    let n = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, Some(weights)).unwrap();
+    let mut sides = vec![used(Curve2::Nurbs(Arc::new(n)), [0.0, 1.0], Sense::Forward)];
+    let all = polygon(&[(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+    sides.extend(all.into_iter().skip(1));
+    face(vec![sides])
+}
+
+/// A window past the piece compared may meet any number of knots: both questions pay for each of them before
+/// they read it, so a short grant ends them, and so does a stop at any payment.
+#[test]
+fn a_window_over_many_knots_is_paid_for_before_it_is_read() {
+    const MANY: u32 = 8192;
+    let beside = |d: f64| {
+        let w = way(
+            [0.2, 0.299_999_9, 0.399_999_8, 0.499_999_7].map(|x| Point2::new(x, x + d)),
+            0.0,
+        );
+        move |f: &FaceRecord, pay: &mut dyn FnMut(u64) -> Result<(), u64>| {
+            Boundary::build(f)
+                .side_way_by(f, &w, None, &mut |n| pay(n))
+                .map(|side| side.unwrap() == UvSide::Inside)
+        }
+    };
+    let on = |f: &FaceRecord, pay: &mut dyn FnMut(u64) -> Result<(), u64>| {
+        let w = way(
+            [0.2, 0.299_999_9, 0.399_999_8, 0.499_999_7].map(|x| Point2::new(x, x)),
+            0.0,
+        );
+        let within = OnBoundary {
+            most: 1e-5,
+            off: 0.0,
+            length_per: [1.0; 2],
+            reach: [1e-5; 2],
+        };
+        Boundary::build(f).way_on_by(f, &w, &within, &mut |n| pay(n))
+    };
+    type Ask<'a> =
+        &'a dyn Fn(&FaceRecord, &mut dyn FnMut(u64) -> Result<(), u64>) -> Result<bool, u64>;
+    let (near, clear) = (beside(0.0), beside(1e-4));
+    let asks: [(&str, Ask<'_>, bool); 3] = [
+        ("near", &near, false),
+        ("clear", &clear, true),
+        ("on", &on, true),
+    ];
+    for (name, ask, want) in asks {
+        // what it pays in all, and in how many payments
+        let paid = |n: u32| {
+            let (mut whole, mut calls) = (0, 0);
+            let got = ask(&crowded(n), &mut |n| {
+                whole += n;
+                calls += 1;
+                Ok(())
+            });
+            assert_eq!(got, Ok(want), "{name} {n}");
+            (whole, calls)
+        };
+        let ((few, _), (whole, calls)) = (paid(16), paid(MANY));
+        println!("{name}: {few} units at 16 spans, {whole} at {MANY} in {calls} payments");
+        assert!(whole >= few + u64::from(MANY) - 16, "{name}: {few} {whole}");
+        let f = crowded(MANY);
+        let granted = |grant: u64| {
+            let (mut left, mut made) = (grant, 0);
+            let got = ask(&f, &mut |n| {
+                made += 1;
+                left = left.checked_sub(n).ok_or(made)?;
+                Ok(())
+            });
+            (got, made)
+        };
+        assert_eq!(granted(whole).0, Ok(want), "{name}");
+        for grant in [0, few, u64::from(MANY), whole - 1] {
+            let (got, made) = granted(grant);
+            assert_eq!(got, Err(made), "{name}: {grant} of {whole}");
+        }
+        // stopped at each payment in turn
+        for at in 1..=calls {
+            let mut made = 0;
+            let got = ask(&f, &mut |_| {
+                made += 1;
+                if made == at { Err(at) } else { Ok(()) }
+            });
+            assert_eq!((got, made), (Err(at), at), "{name}");
+        }
+    }
+}
+
 /// A way along a rim is told on it, as far off as it is and no farther, over the rim's start and a spline's
 /// knots too; one that leaves it is not.
 #[test]
