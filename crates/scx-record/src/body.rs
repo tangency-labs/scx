@@ -147,8 +147,8 @@ pub fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, Read
 /// surfaces that are proved, or built, again as they are read, and the body is finished within the same
 /// budget ([`scx_brep::Draft::finish_within`]). Not yet within the budget nor ended by `stop`: path
 /// sweeps, canals, tapered walls, the check of a stored blend net
-/// ([`scx_surface::blend::BlendNet::from_parts`]), and the finish's checks of the body's geometry and
-/// orientation. Reading the numbers themselves charges nothing and does not look at `stop`.
+/// ([`scx_surface::blend::BlendNet::from_parts`]), and the finish's check of the shells' orientation.
+/// Reading the numbers themselves charges nothing and does not look at `stop`.
 ///
 /// # Errors
 ///

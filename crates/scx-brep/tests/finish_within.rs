@@ -244,7 +244,7 @@ fn the_units_grow_with_the_body() {
         println!("{} {small:?} {large:?}", kind.name());
         assert!(large.0 <= small.0 * (ratio + 1), "{}", kind.name());
         if !large.2 {
-            assert!(large.0 <= 12 * large.1, "{}", kind.name());
+            assert!(large.0 <= 50 * large.1, "{}", kind.name());
         }
     }
 }

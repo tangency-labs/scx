@@ -117,7 +117,7 @@ pub(crate) fn stored(t: &Tables) -> usize {
 const SHELL_PASSES: usize = 8;
 
 /// Every check over the whole body, in order; the first failure is the cause. `purse` pays for the
-/// structure checks and the radial order before each step of them, not yet for the geometry and the
+/// structure checks, the geometry and the radial order before each step of them, not yet for the
 /// orientation.
 pub(crate) fn run(
     t: &Tables,
@@ -131,7 +131,8 @@ pub(crate) fn run(
     }
     references(t, purse)?;
     structure(t, purse)?;
-    geometry::check(t, res, Sel::All, Sel::All).map_err(FinishCause::Geometry)?;
+    let pay = &mut |points| purse.units::<FinishCause>(|| points);
+    geometry::check(t, res, Sel::All, Sel::All, pay)?;
     let owed = radial::check(t, res, Sel::All, purse)?;
     if oriented {
         orient::check(t, Sel::All).map_err(FinishCause::Orientation)?;
@@ -247,8 +248,8 @@ pub(crate) fn run_touched(
     if let Some(schedule) = schedule.filter(|_| edges.len().saturating_add(faces.len()) >= 64) {
         geometry::grouped(t, res, &edges, &faces, schedule).map_err(FinishCause::Geometry)?;
     } else {
-        geometry::check(t, res, Sel::Only(&edges), Sel::Only(&faces))
-            .map_err(FinishCause::Geometry)?;
+        let pay = &mut |points| purse.units::<FinishCause>(|| points);
+        geometry::check(t, res, Sel::Only(&edges), Sel::Only(&faces), pay)?;
     }
     // The radial order reads an edge's curve and fins and its faces' surfaces and uses:
     // a write to any of them marks the edge (research 63 §6.15).

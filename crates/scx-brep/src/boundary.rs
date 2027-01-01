@@ -44,7 +44,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_nurbs::Approach;
 
-use crate::cells::parts;
+use crate::cells::{FaceCell, parts};
 use crate::paying::{Counted, Free, Parts, Payer, READ_PER_UNIT, paid, paid_whole};
 use crate::record::{EdgeUse, FaceRecord, LoopRecord, UseGeom};
 
@@ -584,6 +584,26 @@ impl Boundary {
             &mut Parts::new(|w| each(w).map_err(|e| ended = Some(e)).is_ok()),
         );
         ended.map_or(Ok(made), Err)
+    }
+
+    /// The boundary of `rec`, filled now if no read has filled it, `each` asked as by
+    /// [`Boundary::made_by`]: for all of it at once where it is filled, so that what it comes to is the
+    /// same whoever read the record before.
+    ///
+    /// # Errors
+    ///
+    /// `each`'s, at once: the cell stays as it was.
+    pub(crate) fn of_by<E>(
+        rec: &FaceRecord,
+        mut each: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<&Self, E> {
+        let cell = <Self as FaceCell>::slot(&rec.cells);
+        if let Some(b) = cell.get() {
+            each(b.work())?;
+            return Ok(b);
+        }
+        let made = Self::made_by(rec, rec.cells.seed(), each)?;
+        Ok(cell.get_or_init(|| Box::new(made)))
     }
 
     /// What the enclosures made for it come to ([`Boundary::made_by`]).
