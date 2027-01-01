@@ -11179,6 +11179,26 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF12341): builds this body's like (half axes 20 and 16, ring 20 and 5, 2 thick, 40 high) from 0.01 to 9.4, the added volume within 2e-7 of the integral up to 0.5; under Prove the check leaves a pair undecided from 7 up.
 - Row: PF12341. Evidence: scx-offset `tests/ring_groove_post.rs`.
 
+### `shelled-posts-on-a-block-keep-a-fin`
+
+**A closed shell of a block with two crossing posts on top keeps a fin between the posts' hollows that is thicker than the wall.**
+
+- Input: a block 100 x 100 x 50 with two posts of radius 10 and height 20 on its top, their axes 18 apart, shelled closed by 2, so that the moved sides of the posts (radius 8) miss each other.
+- Truth, by an integral over the posts' section: 80117.578013, the hollow being every point at least 2 from the surface beside the edge where the posts cross.
+- solidcore (pin ad0b97bd24): 80352.989794, valid. Two such posts without the block it builds right (radius 5, height 60, 8 apart, wall 2: 5487.626615). At a wall of 1, where the moved sides touch, it refuses with the block and builds without it.
+- scx (PF13967): 80117.578 within 1e-3. Up to 0.11.0 refused by name.
+- Row: PF13967. Evidence: scx-offset `tests/sc_b11_shells.rs`, `tests/shell_gist_1207.rs`.
+
+### `shell-of-two-crossing-balls-refused`
+
+**A closed shell of two balls that cross is refused once the wall pulls their moved surfaces apart.**
+
+- Input: two balls of radius 10, centres 14 apart, shelled closed by 3.5 and by 5.
+- Truth, by an integral over the section: 5465.850079 and 6734.126348, one hollow, rounded about the circle where the balls meet.
+- solidcore (pin ad0b97bd24): `OffsetRefused` for both; by 2, where the moved balls still meet, it builds 3627.492317.
+- scx (PF13967): right at 3.1, 3.5, 5 and 8 within 1e-6 of the volume.
+- Row: PF13967. Evidence: scx-offset `tests/shell_parted_edges.rs`.
+
 ### `seam-a-hair-beside-an-edge-refused`
 
 **A box and a round body can't be joined, cut or intersected where the body's seam passes about the resolution beside a box edge.**
