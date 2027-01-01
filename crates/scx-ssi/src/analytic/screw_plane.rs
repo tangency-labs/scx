@@ -162,16 +162,6 @@ impl Ruled {
         self.farthest(cutter) + (s[0].abs().max(s[1].abs()) * along.length())
     }
 
-    /// As [`Self::reach_between`], of the part between the places `s` alone: what is worked out
-    /// from that part's own two rows is this large, however far the wall runs on.
-    pub(super) fn reach_within(&self, s: [f64; 2], cutter: f64) -> f64 {
-        let (o, along) = self.across();
-        s.iter()
-            .map(|&s| (o + along * s).to_vec().length())
-            .fold(cutter, f64::max)
-            + (s[1] - s[0]).abs() * along.length()
-    }
-
     /// The farther end's distance from the origin, or `cutter` if that is more.
     fn farthest(&self, cutter: f64) -> f64 {
         self.ends

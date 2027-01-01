@@ -222,3 +222,26 @@ fn a_short_part_of_a_long_flank_is_cut_by_a_cylinder_as_the_part_alone() {
         }
     }
 }
+
+/// The same millimetre, cut by the cylinder stated 40 m long: how far that runs on says nothing
+/// about the rounding beside the flank, and the section stays.
+#[test]
+fn a_short_part_of_a_long_flank_is_cut_by_a_long_cylinder_alike() {
+    let [short, ..] = cuts();
+    let f = Frame::new(Point3::new(-2e4, 0.0, -17.75), Vec3::X, Vec3::Y).unwrap();
+    let long = Cut {
+        name: "long cylinder",
+        surface: Surface::Cylinder(
+            Cylinder::new(f, Length::from_mm(20.0), Sense::Forward).unwrap(),
+        ),
+        over: Extent2d::from_bounds(0.0, 0.0, TAU * 20.0, 4e4).unwrap(),
+        off: short.off,
+    };
+    for whole in [[0.0, 1.0], [-3e4, 1.0], [-1e5, 1.0]] {
+        for over in [[0.0, 1.0], [0.25, 0.75]] {
+            let alone = checked(PLAIN, over, &short);
+            let part = checked_part(PLAIN, whole, over, &long);
+            assert_eq!(part, alone, "{whole:?} {over:?}");
+        }
+    }
+}

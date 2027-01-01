@@ -205,15 +205,9 @@ fn section(
         .map(|s| s.far)
         .fold(line.reach([v0, v1], cutter_reach), f64::max);
     let rounding = 64.0 * f64::EPSILON * reach;
-    // The rounding of `G`, products of two lengths between the window's rows and the axis, each
-    // off by the rounding of the wall's own rows they are read from: the size of the window times
-    // that of the wall. By the line's own origin far away, or by the square of a wall far longer
-    // than the window, it would pass any tolerance. Each span counts its own points at least
+    // How far the wall's own rows and the cylinder lie, at least: what the rounding of `G` goes by
     // ([`Ctx::g_round`]).
-    let g_reach = [
-        line.reach_between(places, cutter_reach) + r,
-        line.reach_within(places, cutter_reach) + r,
-    ];
+    let whole = line.reach_between(places, cutter_reach) + r;
     let room = tol - wall.bound() - rounding;
     if !(room > 0.0) {
         return None;
@@ -226,7 +220,7 @@ fn section(
         cutter,
         tol,
         rounding,
-        g_reach,
+        whole,
         goal: 0.5 * room,
         order,
     };
@@ -356,9 +350,9 @@ struct Ctx<'a> {
     cutter: Cutter<'a>,
     tol: f64,
     rounding: f64,
-    /// How far the line's own points lie, along the wall and in the window, and the cylinder's: the
-    /// least that [`Ctx::g_round`] counts.
-    g_reach: [f64; 2],
+    /// How far the line's own points lie along the wall, and the cylinder's: the least that
+    /// [`Ctx::g_round`] counts for the points' own rounding.
+    whole: f64,
     /// The most a curve may stand from the net's section (module docs).
     goal: f64,
     order: Order,
@@ -383,13 +377,13 @@ impl Ctx<'_> {
     }
 
     /// The rounding of a value of `G` over the span `s`: a product of two lengths from the cylinder's
-    /// axis, each off by the rounding of points as far from the origin. Both are taken where the
-    /// screw has carried the points, which for an axis far from the cylinder is much farther than
-    /// the line lies, and over the whole span: a coefficient of `G` near the cylinder holds
-    /// products of the span's far points too.
+    /// axis, each off by the rounding of points as far from the origin as the wall's own rows. Both
+    /// are taken where the screw has carried the points, which for an axis far from the cylinder is
+    /// much farther than the line lies, and over the whole span: a coefficient of `G` near the
+    /// cylinder holds products of the span's far points too. The lengths from the axis are the
+    /// window's alone ([`Span`]): neither the cylinder's length nor the place of the pair counts.
     fn g_round(&self, s: &Span) -> f64 {
-        let [whole, part] = self.g_reach;
-        64.0 * f64::EPSILON * whole.max(s.far) * part.max(s.off)
+        64.0 * f64::EPSILON * self.whole.max(s.far) * s.off
     }
 
     /// `G` on both rows at `t`, over `w^2` (`rho^2 - R^2` of each row's point); `None` where
