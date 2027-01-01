@@ -208,7 +208,7 @@ fn deep(z: f64) -> Brep {
 #[test]
 fn a_moved_side_that_touches_the_moved_wall_lies_in_the_way() {
     let (r, over, w) = (2.25, 1.0, 0.5);
-    for (z, turn) in [(12.0, 0.0), (15.0, PI / 2.0), (8.0, 3.0)] {
+    for (z, turn) in [(12.0, 0.0), (15.0, PI / 2.0), (9.5, 3.0)] {
         let pin = round([30.0, 25.0 - r + over, z], r, 23.0 - z, turn);
         let b = op(&pocketed(), &pin, BooleanOp::Union);
         let body = 45_600.0 + PI * r * r * (23.0 - z) - segment(r, over) * (20.0 - z);
