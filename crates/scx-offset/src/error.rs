@@ -546,7 +546,8 @@ pub enum BlendWhy {
     /// replace it. With the rounds taken off and made again the edit has a patch it knows.
     OtherPatch,
     /// The blend meets another blend (a chain or a corner), and they are not a chain of rounds
-    /// that all follow the asked faces.
+    /// that all follow the asked faces. Also where two rounds that met directly would come back with a
+    /// patch between them (row `PF13677`).
     Chain,
     /// Three rounds or more meet in one point with no other face there, so that one blend of them all may
     /// give another corner ([`BlendWhy::Chain`]), and which of them each new edge belongs to is not told:

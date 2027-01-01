@@ -4147,6 +4147,24 @@ fn carried_mitres(
     turns
 }
 
+/// A round of `rounds` at a corner of `direct` ([`carried_mitres`]) that `made` closed with a patch:
+/// where the blend has no mitre of two nets it fills the corner, also where the mitre is asked. The
+/// rounds met there directly, so the patch is another body (row `PF13677`).
+fn filled_mitre(
+    made: &scx_blend::Blended,
+    direct: &[scx_blend::EdgeTurn],
+    rounds: &[(EdgeId, FaceId)],
+) -> Option<FaceId> {
+    let filled: BTreeSet<VertexId> = made.fills().iter().map(|c| c.vertex()).collect();
+    let turn = direct
+        .iter()
+        .find(|t| t.vertex.is_some_and(|v| filled.contains(&v)))?;
+    rounds
+        .iter()
+        .find(|(edge, _)| *edge == turn.edge)
+        .map(|&(_, face)| face)
+}
+
 /// [`charged`], the work added to `work` as well, which the report tells: once, however `f` ends.
 fn tallied<T>(
     cx: &mut Cx<'_>,
@@ -4481,12 +4499,13 @@ fn rebuild<K>(
             styles.again(&moved, &blend_asks, whose, cx)
         })?;
         styling += budget.used() - spent;
+        let direct = carried_mitres(body, &moved, &rounds, bridges);
         let opts = scx_blend::BlendOptions {
             edge_overflow: scx_blend::EdgeOverflow::RollPast,
             // a round moved into a cavity is refused, as the pin's: only a blend asked for
             // opens one (row PF7217)
             voids: scx_blend::Voids::Keep,
-            edge_turns: carried_mitres(body, &moved, &rounds, bridges),
+            edge_turns: direct.clone(),
             mixed_patch,
             surface_extension: scx_blend::SurfaceExtension::Follow,
             edge_extensions: ends.listed.clone(),
@@ -4503,6 +4522,9 @@ fn rebuild<K>(
             },
             |m| Some(&m.done.report),
         )?;
+        if let Some(face) = filled_mitre(&made, &direct, &rounds) {
+            return Err(unsupported(face, BlendWhy::Chain));
+        }
         let unasked = ends.said(&moved, &made, cx)?;
         for m in &made.made {
             if asks_sampled.get(m.ask()) == Some(&true) {
