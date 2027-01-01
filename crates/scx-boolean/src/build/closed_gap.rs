@@ -472,10 +472,10 @@ impl Way {
 
     /// Whether `curve` over `over` is proved to keep off the way. `out` says of either end of it whether
     /// it is an end of the way too, and which way along is then out of the way: there it has to leave, to
-    /// one side or outward, and not come back.
+    /// one side or outward, and not come back. The curve's own end need not be the way's to the bit: what it
+    /// meets of the way within the zone of that end counts as the end ([`Way::leaves`]).
     ///
-    /// The curve is halved until each part has a box clear of the way, or runs from a shared end in one
-    /// sense across the way or out of it.
+    /// The curve is halved until each part has a box clear of the way, or is proved to leave a shared end.
     fn is_clear_of(
         &self,
         curve: &Curve2,
@@ -496,14 +496,23 @@ impl Way {
                 continue;
             }
             let [d] = jet.d;
-            let [dx, dy] = self.turned(d);
-            // `on` is the sense of the parameter away from the end
-            let leaves = |out: Option<f64>, on: f64| {
-                out.is_some_and(|o| {
-                    dy.lo > 0.0 || dy.hi < 0.0 || (dx * Ivl::from(o * on)).is_positive()
-                })
-            };
-            if (s <= over.min() && leaves(first, 1.0)) || (t >= over.max() && leaves(last, -1.0)) {
+            let d = self.turned(d);
+            // each end of the curve this part reaches, and the sense of the parameter away from it
+            let reached = [
+                (first, s <= over.min(), s, 1.0),
+                (last, t >= over.max(), t, -1.0),
+            ];
+            let mut left = false;
+            for (out, here, at, on) in reached {
+                let Some(out) = out.filter(|_| here && !left) else {
+                    continue;
+                };
+                pay(spans_read(curve, [at, at]), budget, stop)?;
+                let p = curve.point_over(Ivl::from(at));
+                let p = self.turned(Vec2::new(p.x - from.x, p.y - from.y));
+                left = self.leaves(out, p, d.map(|d| d * Ivl::from(on)));
+            }
+            if left {
                 continue;
             }
             let mid = 0.5 * (s + t);
@@ -514,6 +523,37 @@ impl Way {
             parts.extend([[mid, t], [s, mid]]);
         }
         Ok(true)
+    }
+
+    /// Whether a curve that starts at `(x, y)`, beside the end of the way from which `out` is the sense along and
+    /// out of it, and runs on with a derivative in `(dx, dy)`, meets the way within the zone of that end or not at
+    /// all. Both are along the way and across it.
+    ///
+    /// It runs outward all the way, or its distance across grows or falls all the way. Then it meets the line
+    /// of the way once at most: where what it starts off on the other side is used up.
+    fn leaves(&self, out: f64, [x, y]: [Ivl; 2], [dx, dy]: [Ivl; 2]) -> bool {
+        // how far into the way from the end, and how fast further in
+        let inward = if out < 0.0 {
+            x
+        } else {
+            Ivl::from(self.length) - x
+        };
+        let speed = dx * Ivl::from(-out);
+        if speed.hi < 0.0 && inward.hi <= self.zone {
+            return true;
+        }
+        let zero = Ivl::from(0.0);
+        let (y, dy) = if dy.hi < 0.0 {
+            (zero - y, zero - dy)
+        } else {
+            (y, dy)
+        };
+        if dy.lo <= 0.0 {
+            return false;
+        }
+        let back = Ivl::new(0.0, (-y.lo).max(0.0));
+        let reach = inward + back / dy * Ivl::new(0.0, speed.hi.max(0.0));
+        y.lo > 0.0 || reach.hi <= self.zone
     }
 
     /// Whether `p` is further than the zone from the way.

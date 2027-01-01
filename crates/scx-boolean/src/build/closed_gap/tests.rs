@@ -307,3 +307,57 @@ fn the_holes_are_placed_on_the_budget() {
         "{none}, {one}, {five}"
     );
 }
+
+/// Edges that share an end with the way from (0, 0) to (0.01, 0), their own end a little off it. One that
+/// starts on the other side of the way and comes across far from the end is not clear of it, whichever end
+/// it shares and whichever way round it is. One that comes across within the zone, or runs outward, is.
+#[test]
+fn an_edge_that_shares_an_end_is_clear_only_where_it_leaves_there() {
+    let way = Way {
+        from: Point2::new(0.0, 0.0),
+        along: Vec2::new(1.0, 0.0),
+        length: 0.01,
+        zone: 1e-5,
+    };
+    // from the shared end, into the way and across it: where the edge starts, and how it goes on
+    for (at, d, clear) in [
+        ([0.0, -5e-6], [1.0, 0.001], false),
+        ([0.0, -5e-6], [1.0, 1.0], true),
+        ([0.0, 5e-6], [1.0, 0.001], true),
+        ([0.0, 0.0], [1.0, 0.001], true),
+        ([5e-6, -5e-6], [-1.0, 0.001], true),
+        ([-5e-6, -5e-6], [-1.0, 0.0], true),
+        ([2e-5, 0.0], [-1.0, 0.0], false),
+    ] {
+        for i in 0..8 {
+            let (last, mirrored, reversed) = (i & 1 != 0, i & 2 != 0, i & 4 != 0);
+            let put = |[x, y]: [f64; 2]| {
+                let x = if last { 0.01 - x } else { x };
+                Point2::new(x, if mirrored { -y } else { y })
+            };
+            let [p, q] = [at, [at[0] + d[0], at[1] + d[1]]].map(put);
+            let out = Some(if last { 1.0 } else { -1.0 });
+            let (ends, shared) = if reversed {
+                ([q, p], [None, out])
+            } else {
+                ([p, q], [out, None])
+            };
+            let edge = Curve2::Line(Line2::through(ends[0], ends[1]).unwrap());
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            let under = |units: u64| {
+                let mut budget = Budget::new(units);
+                let told = way.is_clear_of(&edge, over, shared, &mut budget, &Stop::new());
+                (told, budget.used())
+            };
+            let (told, all) = under(u64::MAX);
+            assert_eq!(told.unwrap(), clear, "{at:?} {d:?}, {i}");
+            for units in 0..all {
+                let (short, _) = under(units);
+                assert!(
+                    matches!(short, Err(BooleanError::Exhausted { .. })),
+                    "{units} of {all}"
+                );
+            }
+        }
+    }
+}
