@@ -1346,10 +1346,7 @@ impl Offset {
         let b = base.box_cut(over, cuts)?;
         let n = base
             .normal_cut(over, cuts)
-            .map_or([Ivl::new(-1.0, 1.0); 3], |m| {
-                let len = (m.x.sqr() + m.y.sqr() + m.z.sqr()).sqrt();
-                [m.x, m.y, m.z].map(|c| (c / len).clip(-1.0, 1.0))
-            });
+            .map_or([Ivl::new(-1.0, 1.0); 3], |m| unit_over([m.x, m.y, m.z]));
         let d = Ivl::from(self.distance);
         let p = Point3::new(
             Ivl::new(b.min().x, b.max().x) + d * n[0],
@@ -2040,6 +2037,29 @@ impl Def<'_> {
             placed(self.place, p)
         }
     }
+}
+
+/// The components of `m / |m|` for every `m` in the box. Each is `x / sqrt(x^2 + r)`, `r` the
+/// other two's squares: it rises with `x`, and falls in size with `r`, so its ends are at ends of
+/// both. (`x` over a length read from the same box has `x` in it twice: on a flat face, where the
+/// other two are 0, that is as wide as the normal's length varies, and this is 1.)
+fn unit_over(m: [Ivl; 3]) -> [Ivl; 3] {
+    let [x, y, z] = m.map(Ivl::sqr);
+    let at = |x: f64, r: f64| {
+        let x = Ivl::from(x);
+        (x / (x.sqr() + Ivl::from(r)).sqrt()).clip(-1.0, 1.0)
+    };
+    let one = |c: Ivl, r: Ivl| {
+        let r = Ivl::new(r.lo.max(0.0), r.hi);
+        let hi = at(c.hi, if c.hi >= 0.0 { r.lo } else { r.hi }).hi;
+        let lo = at(c.lo, if c.lo >= 0.0 { r.hi } else { r.lo }).lo;
+        if lo <= hi {
+            Ivl::new(lo, hi)
+        } else {
+            Ivl::new(-1.0, 1.0)
+        }
+    };
+    [one(m[0], y + z), one(m[1], z + x), one(m[2], x + y)]
 }
 
 /// The offset read on the pieces `side` picks, for [`Offset::jet`].
