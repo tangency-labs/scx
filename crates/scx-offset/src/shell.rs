@@ -587,6 +587,9 @@ fn piece_by_piece(
         };
         let mut shut = Vec::new();
         if near {
+            // the pieces' shells are made of faces so read
+            let plain = plainly(body, budget, cx)?;
+            let body = plain.as_ref().unwrap_or(body);
             for (face, left) in unopened(body, open, &done, budget, cx)? {
                 let why = match left {
                     Left::Whole => NotHonoured::ShellSealed,
@@ -2354,6 +2357,23 @@ fn analytic(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<ReadRepaired>, Offset
     let read = with_analytics_repaired(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
     cx.scratch.note_unreported(budget.used());
     read.map_err(|e| unread(&e))
+}
+
+/// `body` read as [`analytic`] does, on `budget` and with nothing said of it: for a look alone.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`].
+pub(crate) fn plainly(
+    body: &Brep,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    if !cx.promotes() {
+        return Ok(None);
+    }
+    let read = with_analytics_repaired(body, cx.doc, cx.settings.proofs, budget, cx.stop);
+    Ok(read.map_err(|e| unread(&e))?.map(|(read, _)| read))
 }
 
 /// The error of a reading of a net that stopped.

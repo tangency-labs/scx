@@ -37,7 +37,7 @@ use crate::between::{outward_flat, read};
 use crate::by_shell::touches_as_before;
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::Join;
-use crate::shell::{Shelled, opened_a_line};
+use crate::shell::{Shelled, opened_a_line, plainly};
 
 /// A body's shell so far, and the picks a wall of another piece covers.
 pub(crate) struct Joined {
@@ -96,11 +96,18 @@ pub(crate) fn shelled(
         let (solid, cut) = body.part(&[lump], cx.doc).map_err(part_error)?;
         let open = picks.remove(&lump).unwrap_or_default();
         let piece = Piece { solid, cut, open };
-        let full = t < 0.0 && stays_solid(&piece.solid, &piece.open, -t, budget, cx.stop)?;
+        // a spline face that is a plane or a cylinder counts as one
+        let plain = if t < 0.0 {
+            plainly(&piece.solid, budget, cx)?
+        } else {
+            None
+        };
+        let solid = plain.as_ref().unwrap_or(&piece.solid);
+        let full = t < 0.0 && stays_solid(solid, &piece.open, -t, budget, cx.stop)?;
         roomy |= !full;
         pieces.push((piece, full));
     }
-    let mut made: Option<Done<Shelled>> = None;
+    let mut row = Vec::with_capacity(pieces.len());
     let mut boxes = Vec::with_capacity(pieces.len());
     for (piece, full) in &pieces {
         let done = if *full && roomy {
@@ -117,13 +124,21 @@ pub(crate) fn shelled(
             |o| o,
             |n| read(budget, n, cx.stop),
         )?;
-        let next = Done::new(done.body, changes, done.report);
-        made = Some(match made {
-            None => next,
-            Some(made) => united(made, next, budget, cx)?,
-        });
+        row.push(Done::new(done.body, changes, done.report));
     }
-    let Some(mut made) = made else {
+    // two and two, so that no wall is gone over more often than the pieces can be halved
+    while row.len() > 1 {
+        let mut joined = Vec::with_capacity(row.len().div_ceil(2));
+        let mut rest = row.into_iter();
+        while let Some(made) = rest.next() {
+            joined.push(match rest.next() {
+                Some(next) => united(made, next, budget, cx)?,
+                None => made,
+            });
+        }
+        row = joined;
+    }
+    let Some(mut made) = row.pop() else {
         return Ok(None);
     };
     let mut near = false;

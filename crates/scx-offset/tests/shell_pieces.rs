@@ -16,6 +16,7 @@ use scx_brep::{Brep, Changes, Document, Entity, FaceId, Origin};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -261,102 +262,6 @@ fn beside(gap: f64) -> Cell {
     Cell([20.0 + gap, 0.0, 0.0], [40.0 + gap, 20.0, 20.0])
 }
 
-#[test]
-#[ignore = "look"]
-fn look() {
-    let mut cases: Vec<(String, Case)> = Vec::new();
-    let opens: [(&str, &[Side], &[Side]); 6] = [
-        ("both", &[TOP], &[TOP]),
-        ("one", &[TOP], &[]),
-        ("two", &[], &[TOP]),
-        ("none", &[], &[]),
-        ("face", &[EAST], &[WEST]),
-        ("face1", &[EAST], &[]),
-    ];
-    for (n, a, b) in opens {
-        for gap in [10.0, 4.5, 4.0, 3.0, 2.0, 1.5, 0.5] {
-            for w in [-2.0, 2.0] {
-                cases.push((
-                    format!("bb{gap} {n} {w}"),
-                    Case::of(&[(A, a), (beside(gap), b)], w),
-                ));
-            }
-        }
-        for gap in [3.0, 2.0, 1.5] {
-            let c = Cell([20.0 + gap, 0.0, 0.0], [40.0 + gap, 12.0, 15.0]);
-            cases.push((format!("step{gap} {n} 2"), Case::of(&[(A, a), (c, b)], 2.0)));
-        }
-    }
-    for h in [1.5, 2.0, 3.0, 3.9, 4.0, 4.1] {
-        let c = Cell([30.0, 0.0, 0.0], [50.0, 20.0, h]);
-        for (n, a, b) in opens {
-            cases.push((format!("thin{h} {n} -2"), Case::of(&[(A, a), (c, b)], -2.0)));
-        }
-    }
-    for (n, c) in [
-        ("edge", Cell([20.0, 20.0, 0.0], [40.0, 40.0, 20.0])),
-        ("corner", Cell([20.0; 3], [40.0; 3])),
-    ] {
-        for w in [-2.0, 2.0] {
-            cases.push((
-                format!("{n} both {w}"),
-                Case::of(&[(A, &[TOP]), (c, &[TOP])], w),
-            ));
-            cases.push((
-                format!("{n} west {w}"),
-                Case::of(&[(A, &[WEST]), (c, &[])], w),
-            ));
-            cases.push((format!("{n} none {w}"), Case::of(&[(A, &[]), (c, &[])], w)));
-        }
-    }
-    for n in [2_usize, 8, 32] {
-        let row: Vec<(Cell, &[Side])> = (0..n)
-            .map(|i| {
-                let x = i as f64 * 25.0;
-                (Cell([x, 0.0, 0.0], [x + 20.0, 20.0, 20.0]), &[TOP][..])
-            })
-            .collect();
-        cases.push((format!("row{n} -2"), Case::of(&row, -2.0)));
-    }
-    for (n, case) in cases {
-        let body = case.body();
-        let open = case.open(&body);
-        let want = case.volume();
-        for (copy, b) in [("plain", body.clone()), ("spline", nets(&body))] {
-            for proofs in MODES {
-                let t = std::time::Instant::now();
-                let said = match shelled(&b, &open, case.wall, proofs) {
-                    Ok(m) => {
-                        let full = with(proofs, |cx| {
-                            scx_check::check(&m.body, cx, Scope::Full).unwrap()
-                        });
-                        let v = vol(&m.body);
-                        format!(
-                            "{} {v:.6} {}f {:?} clean={} warn={:?} work={}",
-                            if (v - want).abs() < 1e-4 {
-                                "OK"
-                            } else {
-                                "WRONG"
-                            },
-                            m.body.faces().len(),
-                            full.class,
-                            full.is_clean(),
-                            m.warnings,
-                            m.work
-                        )
-                    }
-                    Err(e) => format!("REFUSED {e:?}"),
-                };
-                let said: String = said.chars().take(330).collect();
-                println!(
-                    "@ {n} {copy} {proofs:?} want {want:.3} {:?}: {said}",
-                    t.elapsed()
-                );
-            }
-        }
-    }
-}
-
 /// Two boxes 10 apart: inward each is 8000 less its hollow, 16 x 16 x 18 under an open top and 16^3
 /// closed; outward 24 x 24 x 22 or 24^3 less the 8000.
 #[test]
@@ -376,4 +281,261 @@ fn two_boxes_apart() {
             assert_eq!(made.body.lumps().count(), 2);
         }
     }
+}
+
+/// Walls of 2 outward of boxes nearer than 4, level or not: what both fill is one wall, and the other box stays hollow
+/// where a wall reaches into it. At 0.5 and 1.5 a wall reaches into the box beside it, at 2 it ends at its side.
+#[test]
+fn walls_outward_that_meet_are_one() {
+    for gap in [0.5, 1.5, 2.0, 3.0, 4.0, 4.5] {
+        let low = Cell([20.0 + gap, 0.0, 0.0], [40.0 + gap, 12.0, 15.0]);
+        for other in [beside(gap), low] {
+            for open in [[&[TOP][..], &[TOP][..]], [&[TOP], &[]], [&[], &[]]] {
+                let case = Case::of(&[(A, open[0]), (other, open[1])], 2.0);
+                case_holds(&format!("gap {gap}, {other:?}, {open:?}"), &case);
+                let turned = Case::of(&[(other, open[1]), (A, open[0])], 2.0);
+                case_holds(&format!("gap {gap}, the other first"), &turned);
+            }
+        }
+    }
+}
+
+/// The side that looks at the box beside it is picked, and that box's wall covers all of it: the pick can't open, so it
+/// gets its wall and is named. With both sides picked the two hollows are one way through, and nothing is covered.
+#[test]
+fn a_pick_the_other_wall_covers_is_named() {
+    for gap in [0.5, 1.5, 2.0] {
+        let case = Case::of(&[(A, &[EAST]), (beside(gap), &[])], 2.0);
+        let body = case.body();
+        let open = case.open(&body);
+        let want = Case::of(&[(A, &[]), (beside(gap), &[])], 2.0).volume();
+        for b in [body.clone(), nets(&body)] {
+            for proofs in MODES {
+                let made = shelled(&b, &open, 2.0, proofs).unwrap();
+                assert!((vol(&made.body) - want).abs() < 1e-7 * want, "{gap}");
+                let named = Warning {
+                    entity: Entity::Face(open[0]),
+                    kind: WarningKind::PickNotHonoured {
+                        why: NotHonoured::ShellSealed,
+                    },
+                };
+                assert!(
+                    made.warnings.contains(&named),
+                    "{gap}, {proofs:?}: {:?}",
+                    made.warnings
+                );
+            }
+        }
+        let both = Case::of(&[(A, &[EAST]), (beside(gap), &[WEST])], 2.0);
+        let (_, _, made) = case_holds("both sides", &both);
+        assert!(made.warnings.is_empty(), "{:?}", made.warnings);
+    }
+}
+
+/// A plate beside the box with no room for its walls stays solid, and is named: by its pick, or with none
+/// by its region. At 4 thick, closed, its walls just meet; at 4.1 it has a hollow.
+#[test]
+fn a_piece_without_room_stays_solid() {
+    for (high, open, solid) in [
+        (1.5, &[TOP][..], true),
+        (2.0, &[TOP], true),
+        (3.0, &[TOP], false),
+        (3.0, &[WEST], true),
+        (3.0, &[], true),
+        (4.0, &[], true),
+        (4.1, &[], false),
+    ] {
+        let plate = Cell([30.0, 0.0, 0.0], [50.0, 20.0, high]);
+        let case = Case::of(&[(A, &[TOP]), (plate, open)], -2.0);
+        let (_, picks, made) = case_holds(&format!("plate {high}, {open:?}"), &case);
+        let named = |w: &Warning| match w.kind {
+            WarningKind::PickNotHonoured {
+                why: NotHonoured::ShellWallsMeet,
+            } => w.entity == Entity::Face(picks[1]),
+            WarningKind::CavityGone => open.is_empty(),
+            _ => false,
+        };
+        let said = &made.warnings;
+        assert_eq!(said.len(), usize::from(solid), "{high}, {open:?}: {said:?}");
+        assert!(said.iter().all(named), "{high}, {open:?}: {said:?}");
+    }
+}
+
+/// A pin too thin for its walls, its cylinder in place of flat sides: it stays solid too, upright and on its side.
+#[test]
+fn a_thin_pin_beside_a_box_stays_solid() {
+    for z in [Vec3::Z, Vec3::new(0.0, 1.0, 0.0)] {
+        let at = Frame::new(Point3::new(30.0, 2.0, 3.0), z, Vec3::X).unwrap();
+        let pin = with(Proofs::Prove, |cx| {
+            scx_make::cylinder(&at, mm(1.5), mm(14.0), cx)
+        })
+        .unwrap()
+        .body;
+        let body = union(&A.body(), &pin);
+        let open = face_at(&body, A.on(TOP));
+        let want = 8000.0 - 16.0 * 16.0 * 18.0 + PI * 2.25 * 14.0;
+        let made = holds("thin pin", &body, &[open], -2.0, want);
+        assert_eq!(made.warnings.len(), 1, "{:?}", made.warnings);
+        assert_eq!(made.warnings[0].kind, WarningKind::CavityGone);
+    }
+}
+
+/// A box and a round post of radius 10 and height 14, its seam in three places: inward the post is hollow to radius 8,
+/// outward it grows to 12.
+#[test]
+fn a_box_and_a_post() {
+    for seam in [0.0, 0.6131, 2.5_f64] {
+        let x = Vec3::new(seam.cos(), seam.sin(), 0.0);
+        let at = Frame::new(Point3::new(50.0, 10.0, 0.0), Vec3::Z, x).unwrap();
+        let post = with(Proofs::Prove, |cx| {
+            scx_make::cylinder(&at, mm(10.0), mm(14.0), cx)
+        })
+        .unwrap()
+        .body;
+        let body = union(&A.body(), &post);
+        let top = face_at(&body, A.on(TOP));
+        let lid = face_at(&body, Point3::new(51.0, 11.0, 14.0));
+        for (open, closed) in [
+            (&[top, lid][..], false),
+            (&[lid, top], false),
+            (&[top], true),
+        ] {
+            let end = if closed { 2.0 } else { 0.0 };
+            let inward = 8000.0 - 16.0 * 16.0 * 18.0 + PI * (1400.0 - 64.0 * (12.0 - end));
+            holds("post", &body, open, -2.0, inward);
+            let outward = 24.0 * 24.0 * 22.0 - 8000.0 + PI * (144.0 * (16.0 + end) - 1400.0);
+            holds("post", &body, open, 2.0, outward);
+        }
+    }
+}
+
+/// A block cut in two by a slot, each half open at the top.
+#[test]
+fn a_block_cut_in_two_by_a_slot() {
+    let whole = Cell([0.0; 3], [60.0, 20.0, 20.0]).body();
+    let body = minus(&whole, &Cell([25.0, -1.0, -1.0], [35.0, 21.0, 21.0]).body());
+    let halves = [
+        (Cell([0.0; 3], [25.0, 20.0, 20.0]), &[TOP][..]),
+        (Cell([35.0, 0.0, 0.0], [60.0, 20.0, 20.0]), &[TOP][..]),
+    ];
+    for wall in [-2.0, 2.0] {
+        let case = Case::of(&halves, wall);
+        holds("slot", &body, &case.open(&body), wall, case.volume());
+    }
+}
+
+/// A box of 10 in the hollow of a block, inward: the block's own walls, the skin about its hollow, and the
+/// inner box's walls.
+#[test]
+fn a_piece_in_the_hollow_of_another() {
+    let (outer, hollow) = (Cell([0.0; 3], [40.0; 3]), Cell([8.0; 3], [32.0; 3]));
+    let inner = Cell([15.0; 3], [25.0; 3]);
+    let body = union(&minus(&outer.body(), &hollow.body()), &inner.body());
+    for wall in [2.0, 3.0] {
+        for (out, own) in [
+            (&[][..], &[][..]),
+            (&[TOP], &[]),
+            (&[], &[TOP]),
+            (&[TOP], &[TOP]),
+        ] {
+            let walls = |c: Cell, open| count(&[c], &[c.grown(-wall, open)]);
+            let skin = count(&[hollow.grown(wall, &[])], &[hollow]);
+            let want = walls(outer, out) + skin + walls(inner, own);
+            let mut open: Vec<FaceId> = out.iter().map(|&s| face_at(&body, outer.on(s))).collect();
+            open.extend(own.iter().map(|&s| face_at(&body, inner.on(s))));
+            holds(
+                &format!("nested {out:?} {own:?}"),
+                &body,
+                &open,
+                -wall,
+                want,
+            );
+        }
+    }
+}
+
+/// Every face of the shell comes from a face of the body: it is a piece of it, in its plane, or its offset, 2 from that
+/// plane. Every face of the body is named, the second box's as the first's.
+#[test]
+fn each_wall_comes_from_its_face() {
+    for (gap, wall) in [(10.0, -2.0), (10.0, 2.0), (1.5, 2.0)] {
+        let case = Case::of(&[(A, &[TOP]), (beside(gap), &[TOP])], wall);
+        let body = case.body();
+        let made = shelled(&body, &case.open(&body), wall, Proofs::Prove).unwrap();
+        let mut named = std::collections::BTreeSet::new();
+        for f in made.body.faces() {
+            let from: Vec<Origin> = (made.changes.faces.origins(f.id())).map_or_else(
+                || vec![Origin::Face(f.id())],
+                |o| o.iter().copied().collect(),
+            );
+            assert!(!from.is_empty());
+            for o in from {
+                let (of, by) = match o {
+                    Origin::Face(x) => (x, 0.0),
+                    Origin::Offset(Entity::Face(x)) => (x, 2.0),
+                    o => panic!("gap {gap}, wall {wall}: {:?} from {o:?}", f.id()),
+                };
+                let scx_surface::Surface::Plane(p) = body.face(of).unwrap().surface() else {
+                    panic!("no plane");
+                };
+                let at = f.uses().next().unwrap().start().point();
+                let off = (at - p.frame().origin()).dot(p.frame().z().into()).abs();
+                assert!((off - by).abs() < 1e-9, "{:?} from {o:?}: {off}", f.id());
+                named.insert(of);
+            }
+        }
+        assert_eq!(named.len(), body.faces().len(), "gap {gap}, wall {wall}");
+    }
+}
+
+/// A shell on exactly the work it tells builds, on one unit less it runs out, and a stop set before ends it.
+#[test]
+fn the_work_of_all_pieces_is_one_grant() {
+    for (gap, wall) in [(10.0, -2.0), (1.5, 2.0)] {
+        let case = Case::of(&[(A, &[TOP]), (beside(gap), &[TOP])], wall);
+        let body = case.body();
+        let open = case.open(&body);
+        let on = |grant: u64, stop: &Stop| {
+            let (doc, mut scratch) = (Document::default(), Scratch::new());
+            let settings = Settings::new().with_budget(grant);
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            shell(&body, &open, mm(wall), Join::Extend, &mut cx)
+                .map(|d| vol(&d.body))
+                .map_err(|e| e.kind())
+        };
+        let work = shelled(&body, &open, wall, Proofs::Prove).unwrap().work;
+        let (go, halt) = (Stop::new(), Stop::new());
+        halt.set();
+        let full = on(work, &go).unwrap();
+        assert!((full - case.volume()).abs() < 1e-6, "{full}");
+        for short in [0, 1, work / 4, work / 2, work - 1] {
+            assert_eq!(
+                on(short, &go),
+                Err(ErrorKind::Exhausted),
+                "{short} of {work}"
+            );
+        }
+        assert_eq!(on(work, &halt), Err(ErrorKind::Cancelled));
+    }
+}
+
+/// Four times as many boxes take well under sixteen times the work.
+#[test]
+fn a_row_of_boxes() {
+    let work = [8_u32, 32].map(|n| {
+        let row: Vec<(Cell, &[Side])> = (0..n)
+            .map(|i| {
+                let x = f64::from(i) * 25.0;
+                (Cell([x, 0.0, 0.0], [x + 20.0, 20.0, 20.0]), &[TOP][..])
+            })
+            .collect();
+        let case = Case::of(&row, -2.0);
+        let body = case.body();
+        let made = shelled(&body, &case.open(&body), -2.0, Proofs::Prove).unwrap();
+        let want = 3392.0 * f64::from(n);
+        assert!((vol(&made.body) - want).abs() < 1e-7 * want);
+        made.work
+    });
+    println!("@ work {work:?}");
+    assert!(work[1] < 10 * work[0], "{work:?}");
 }
