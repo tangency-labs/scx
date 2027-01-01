@@ -955,11 +955,15 @@ impl<'a> Piece<'a> {
 ///   face's own, for a place and its image to be one place of it;
 /// - or `a` moved by that count ([`shifted`]) is `b`'s form, with the same numbers but for the
 ///   rounding of the sum along `k` ([`same_but_rounding`]): a seam up a rod, round it and up again
-///   (row PF14082).
+///   (row PF14082). A spline's numbers are its controls, and they bound the difference of two only
+///   inside the knots' domain, where the weights of the controls are none negative and add up to one.
+///   Past it the end polynomials run on and part by any multiple of it, so the whole interval has to
+///   lie inside.
 ///
 /// Run opposite ways by the loops, the two then undo each other in how often a place is covered,
 /// and so do any other two curves a like count apart between the same ends, taken for them. What the
-/// rounding leaves between the two is no wider along `k` than that.
+/// rounding leaves between the two is at most some [`PLACE_GRAIN`] of a period along `k`, wherever
+/// they lie: on a round wall under the resolution up to 1e8 mm about.
 fn mated(a: &UseGeom, b: &UseGeom, k: usize, period: f64) -> bool {
     let (
         UseGeom::Pcurve {
@@ -974,7 +978,14 @@ fn mated(a: &UseGeom, b: &UseGeom, k: usize, period: f64) -> bool {
     else {
         return false;
     };
-    if ia != ib {
+    let inside = |c: &Curve2| match c {
+        Curve2::Nurbs(n) => {
+            let domain = n.domain();
+            domain.min() <= ia.min() && ia.max() <= domain.max()
+        }
+        _ => true,
+    };
+    if ia != ib || !inside(ca) || !inside(cb) {
         return false;
     }
     if let (Curve2::OnChart(ca), Curve2::OnChart(cb)) = (ca, cb) {
@@ -995,10 +1006,14 @@ fn mated(a: &UseGeom, b: &UseGeom, k: usize, period: f64) -> bool {
 }
 
 /// Whether `a` and `b` are one form with the same numbers, those of their place along `k` to
-/// [`PLACE_GRAIN`] of it. `false` for a kind not read here.
+/// [`PLACE_GRAIN`] of a period. `false` for a kind not read here.
+///
+/// The part is of the period and not of the place: a part of a place a billion millimetres round would
+/// be more than the resolution. Images so far round that one sum rounds by more are followed piece
+/// by piece.
 fn same_but_rounding(a: &Curve2, b: &Curve2, k: usize, period: f64) -> bool {
     // `turn` is a whole period in the numbers' own unit.
-    let near = |x: f64, y: f64, turn: f64| (x - y).abs() <= PLACE_GRAIN * (x.abs() + turn);
+    let near = |x: f64, y: f64, turn: f64| (x - y).abs() <= PLACE_GRAIN * turn;
     let same = |[pu, pv]: [f64; 2], [qu, qv]: [f64; 2]| {
         if k == 0 {
             near(pu, qu, period) && pv == qv
@@ -1015,7 +1030,13 @@ fn same_but_rounding(a: &Curve2, b: &Curve2, k: usize, period: f64) -> bool {
         (Curve2::AngleLine(a), Curve2::AngleLine(b)) => {
             let own = (a.axis() == AngleAxis::U) == (k == 0);
             let angle = if own {
-                near(a.start(), b.start(), tau) && near(a.offset(), b.offset(), period)
+                // A single arc's map steepens without bound towards its far end.
+                let start = if a.arcs().is_mobius() {
+                    a.start() == b.start()
+                } else {
+                    near(a.start(), b.start(), tau)
+                };
+                start && near(a.offset(), b.offset(), period)
             } else {
                 a.start() == b.start() && a.offset() == b.offset()
             };
@@ -1057,20 +1078,21 @@ fn same_but_rounding(a: &Curve2, b: &Curve2, k: usize, period: f64) -> bool {
 /// - A use and its mate, the edge's only other one ([`mated`]), are a chord each.
 fn pieces_of(face: &FaceRecord, k: usize, period: f64) -> Option<Vec<Piece<'_>>> {
     let undone: Vec<Vec<usize>> = face.loops.iter().map(LoopRecord::undone).collect();
-    let kept = || {
-        let loops = face.loops.iter().zip(&undone);
-        loops.flat_map(|(l, undone)| {
-            let uses = l.uses.iter().enumerate();
-            uses.filter_map(|(i, u)| undone.binary_search(&i).is_err().then_some(u))
+    let kept = face.loops.iter().zip(&undone).flat_map(|(l, undone)| {
+        let uses = l.uses.iter().enumerate();
+        uses.filter_map(|(i, u)| undone.binary_search(&i).is_err().then_some(u))
+    });
+    // The edges whose two uses are mates, in order: each edge's uses are met once.
+    let mut by_edge: Vec<&EdgeUse> = kept.collect();
+    by_edge.sort_by_key(|u| u.edge);
+    let mates: Vec<EdgeId> = by_edge
+        .chunk_by(|a, b| a.edge == b.edge)
+        .filter_map(|uses| match uses {
+            [a, b] => (a.sense != b.sense && mated(&a.geom, &b.geom, k, period)).then_some(a.edge),
+            _ => None,
         })
-    };
-    let has_mate = |u: &EdgeUse| {
-        let mut others = kept().filter(|o| o.edge == u.edge);
-        match (others.next(), others.next(), others.next()) {
-            (Some(a), Some(b), None) => a.sense != b.sense && mated(&a.geom, &b.geom, k, period),
-            _ => false,
-        }
-    };
+        .collect();
+    let has_mate = |u: &EdgeUse| mates.binary_search(&u.edge).is_ok();
     let mut pieces: Vec<Piece<'_>> = Vec::new();
     for (l, undone) in face.loops.iter().zip(&undone) {
         // Where each piece of the loop starts and ends, those left out with them.

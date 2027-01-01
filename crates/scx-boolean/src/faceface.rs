@@ -7248,29 +7248,65 @@ const fn joins(kind: NodeKind) -> bool {
 /// then elsewhere (row PF14082: up a rod, round it, and up again) leaves the rest of the rim
 /// inside the face, so the period stands: a curve across the part that is the seam is cut at
 /// the seam's own merged points.
-pub(crate) fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
-    let mut uses: Vec<_> = face
-        .loops()
-        .flat_map(|l| l.uses().map(Use::record))
-        .collect();
+///
+/// A seam edge is read at its two ends and its middle: one that leaves the rim and returns to it
+/// between two of those is taken to run along it.
+///
+/// Work: a unit a loop and a use, a sort of the uses and, for each direction the box spans a period
+/// of, one of the seam edges with a search for each. Nought where it spans none. Each is charged and
+/// the stop asked before it is done, a walk by [`SEAM_BLOCK`] entries.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`], [`BooleanError::Cancelled`].
+pub(crate) fn seams(
+    face: Face<'_>,
+    uv: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Option<f64>; 2], BooleanError> {
+    let spanned = |dom: ParamDomain, e: Extent1d| dom.period().filter(|&p| e.length() >= p);
+    let d = face.surface().domain();
+    let (us, vs) = (uv.x_interval(), uv.y_interval());
+    let periods = [spanned(d.u, us), spanned(d.v, vs)];
+    if periods == [None, None] {
+        return Ok(periods);
+    }
+    let mut uses = Vec::new();
+    for l in face.loops() {
+        crate::geom::pay(1, budget, stop)?;
+        let mut left = l.uses().len();
+        for (i, u) in l.uses().enumerate() {
+            if i.is_multiple_of(SEAM_BLOCK) {
+                crate::geom::pay(left.min(SEAM_BLOCK) as u64, budget, stop)?;
+                left = left.saturating_sub(SEAM_BLOCK);
+            }
+            uses.push(u.record());
+        }
+    }
+    crate::geom::pay(sort_units(uses.len()), budget, stop)?;
     uses.sort_unstable_by_key(|u| u.edge);
     let kept: Vec<_> = uses
         .array_windows::<2>()
         .filter(|[a, b]| a.edge == b.edge)
         .flatten()
+        .copied()
         .collect();
-    let d = face.surface().domain();
-    let axis = |dom: ParamDomain, e: Extent1d, long: Extent1d, turned: bool| match dom {
-        ParamDomain::Periodic { period, .. } if e.length() >= period => {
-            // (the place across the rim, the place along it)
-            let split = |p: Point2| if turned { (p.y, p.x) } else { (p.x, p.y) };
-            let on_rim = |p: Point2| {
-                let turns = (split(p).0 - e.min()) / period;
-                (turns - turns.round()).abs() <= SEAM_ON_RIM
-            };
-            // What each kept seam edge runs over in the rim's direction, on the rim and off it.
-            let (mut on, mut off) = (Vec::new(), Vec::new());
-            for u in &kept {
+    let mut axis = |period: Option<f64>, e: Extent1d, long: Extent1d, turned: bool| {
+        let Some(period) = period else {
+            return Ok::<_, BooleanError>(None);
+        };
+        // (the place across the rim, the place along it)
+        let split = |p: Point2| if turned { (p.y, p.x) } else { (p.x, p.y) };
+        let on_rim = |p: Point2| {
+            let turns = (split(p).0 - e.min()) / period;
+            (turns - turns.round()).abs() <= SEAM_ON_RIM
+        };
+        // What each kept seam edge runs over in the rim's direction, on the rim and off it.
+        let (mut on, mut off) = (Vec::new(), Vec::new());
+        for block in kept.chunks(SEAM_BLOCK) {
+            crate::geom::pay(block.len() as u64, budget, stop)?;
+            for u in block {
                 let (rim, ends) = match &u.geom {
                     UseGeom::Pcurve { curve, interval } => {
                         let [a, m, b] = [interval.min(), interval.mid(), interval.max()]
@@ -7282,19 +7318,40 @@ pub(crate) fn seams(face: Face<'_>, uv: Extent2d) -> [Option<f64>; 2] {
                 let run = (ends[0].min(ends[1]), ends[0].max(ends[1]));
                 if rim { on.push(run) } else { off.push(run) }
             }
-            let slack = 1e-12 * long.length();
-            let on = run_together(on, slack);
-            // An edge that stays at one place along the rim runs over none of it.
-            let along = !on.is_empty()
-                && (off.iter()).all(|&run| run.1 - run.0 <= slack || held(run, &on, slack));
-            (!along).then_some(period)
         }
-        _ => None,
+        if on.is_empty() {
+            return Ok(Some(period));
+        }
+        let slack = 1e-12 * long.length();
+        crate::geom::pay(sort_units(on.len()), budget, stop)?;
+        let on = run_together(on, slack);
+        for block in off.chunks(SEAM_BLOCK) {
+            crate::geom::pay(block.len() as u64 * search_units(on.len()), budget, stop)?;
+            // An edge that stays at one place along the rim runs over none of it.
+            let past = |&run: &(f64, f64)| run.1 - run.0 > slack && !held(run, &on, slack);
+            if block.iter().any(past) {
+                return Ok(Some(period));
+            }
+        }
+        Ok(None)
     };
-    [
-        axis(d.u, uv.x_interval(), uv.y_interval(), false),
-        axis(d.v, uv.y_interval(), uv.x_interval(), true),
-    ]
+    Ok([
+        axis(periods[0], us, vs, false)?,
+        axis(periods[1], vs, us, true)?,
+    ])
+}
+
+/// The entries [`seams`] reads between two looks at the stop.
+const SEAM_BLOCK: usize = 64;
+
+/// The units of a search among `n` sorted entries.
+fn search_units(n: usize) -> u64 {
+    u64::from(n.checked_ilog2().unwrap_or(0)) + 1
+}
+
+/// The units of a sort of `n` entries.
+fn sort_units(n: usize) -> u64 {
+    n as u64 * search_units(n)
 }
 
 /// The runs `of` with those that meet, to the rounding `slack`, made one, in order.
@@ -10266,7 +10323,10 @@ fn pairs<'o>(
                     one_period(&ta.0, one_period(sa, va)),
                     one_period(&tb.0, one_period(sb, vb)),
                 );
-                let seams = [seams(face_a, wa), seams(face_b, wb)];
+                let seams = [
+                    seams(face_a, wa, budget, stop)?,
+                    seams(face_b, wb, budget, stop)?,
+                ];
                 let within = res.approx();
                 let (na, nb) = (&*ta.0, &*tb.0);
                 let moved = |side, walls, windows| {
