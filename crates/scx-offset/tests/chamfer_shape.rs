@@ -275,7 +275,9 @@ fn expected(name: &str) -> String {
         // the edge of the plate is 3 - 2 d wide: half of it is reached at 3 / 4.82843 = 0.621
         "plate 3, 0.3 twice" => "0.3000 0.3000".to_owned(),
         "plate 3, 0.6 twice" => "0.6000 0.6000".to_owned(),
-        n if n.starts_with("plate 3") => "wide".to_owned(),
+        // all of it at 3 / 3.41421 = 0.879
+        "plate 3, 0.8 twice" => "wide".to_owned(),
+        "plate 3, 1 twice" => "other".to_owned(),
         _ => EQUAL.to_owned(),
     }
 }
@@ -348,8 +350,10 @@ fn a_strip_that_widens_is_no_chamfer() {
         (0.1, false),
         (1.0, false),
     ] {
-        let b = slanted(widens / 40.0);
-        let got = read(&b, face_at(&b, [20.0, 0.75, 19.25]));
+        let e = widens / 40.0;
+        let b = slanted(e);
+        let off = 0.75 / (1.0 + e * e).sqrt();
+        let got = read(&b, face_at(&b, [20.0 - e * off, off, 19.25]));
         assert_eq!(
             matches!(got, StripShape::Chamfer(_)),
             known,
@@ -393,7 +397,7 @@ fn a_seam_in_another_place_changes_nothing() {
         for w in &widths {
             for k in [0, 1] {
                 let off = (w[k] - widths[0][k]).abs();
-                assert!(off < 0.1 * w[k], "{bore}: {widths:?}");
+                assert!(off < 0.02 * w[k], "{bore}: {widths:?}");
             }
         }
     }
@@ -415,7 +419,8 @@ fn holed(n: usize) -> Brep {
     chamfer(&b, &[[200.0, 0.0, 20.0]], 1.5)
 }
 
-/// The work grows as the edges beside the strip do. A grant of just what it takes is enough, one less is
+/// The work grows with the edges beside the strip, and with the square of the number of faces behind a
+/// face beside it: four times the holes take less than the sixteen times of that square. A grant of just what it takes is enough, one less is
 /// not, and a stop comes out as a stop.
 #[test]
 fn the_look_is_paid_for_and_can_be_stopped() {
@@ -431,7 +436,7 @@ fn the_look_is_paid_for_and_can_be_stopped() {
     assert_eq!(short(&got.unwrap()), EQUAL);
     let (got, more) = look(&many, u64::MAX, &stop);
     assert_eq!(short(&got.unwrap()), EQUAL);
-    assert!(more > 2 * used && more < 5 * used, "{used} {more}");
+    assert!(more > 2 * used && more < 8 * used, "{used} {more}");
     assert!(look(&few, used, &stop).0.is_ok());
     for grant in [0, 1, used / 3, used / 2, used - 1] {
         let (got, _) = look(&few, grant, &stop);

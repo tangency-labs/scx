@@ -25,7 +25,7 @@
 //!
 //! Analytic faces and their spline copies are read alike: a net that is proved to be an analytic surface
 //! is read as that one ([`FaceSurface::recognized`](crate::FaceSurface::recognized)), any other is carried
-//! on by its own continuation.
+//! on by its own continuation, and a procedural surface is read on its net.
 //!
 //! **What is proved.** Between planes along straight edges a setback is linear along the edge, and both
 //! ends are read. Everything else is read at places ([`ChamferShape::sampled`]).
@@ -132,6 +132,9 @@ struct Place {
     weight: f64,
 }
 
+/// A place, and the normal of the section through it.
+type Section = (Place, Vec3);
+
 /// A face beside the strip, its pieces joined.
 struct Side<'b> {
     /// The least id of its faces: the name that no order of reading changes.
@@ -148,7 +151,7 @@ struct Fit {
     setbacks: [f64; 2],
     width: f64,
     /// For each side and each of its places with a weight: the place, and the section's normal.
-    sections: [Vec<(Place, Vec3)>; 2],
+    sections: [Vec<Section>; 2],
 }
 
 struct Work<'a> {
@@ -376,12 +379,13 @@ impl<'a> Work<'a> {
                 return Ok((found.surface, read.domain()));
             }
         }
-        Ok((own.clone(), read.domain()))
+        Ok((drawn(own), read.domain()))
     }
 
     /// The edge as a [`Rim`]; `None` for one collapsed to a point.
     fn rim(&mut self, edge: EdgeId) -> Result<Option<Rim<'a>>, BodyqError> {
-        let Some(EdgeShape::Curve { curve, interval }) = self.body.edge(edge).map(|e| e.shape())
+        let Some(EdgeShape::Curve { curve, interval }) =
+            self.body.edge(edge).map(scx_brep::Edge::shape)
         else {
             return Ok(None);
         };
@@ -414,7 +418,10 @@ impl<'a> Work<'a> {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Ok(None);
         };
-        let inner = PLACES.max(steps(curve, interval) / 2);
+        let inner = match curve {
+            Curve::Line(_) => PLACES,
+            _ => (2 * PLACES).max(steps(curve, interval) / 2),
+        };
         let length: f64 = rim
             .points
             .windows(2)
@@ -545,9 +552,9 @@ impl<'a> Work<'a> {
 
     /// The surface of `a`, carried on far enough to meet `b`'s where it is a net.
     fn carried(&mut self, a: &Side<'_>, b: &Side<'_>) -> Result<Surface, BodyqError> {
-        if !matches!(a.surface, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        let Surface::Nurbs(net) = &a.surface else {
             return Ok(a.surface.clone());
-        }
+        };
         let Some(from) = a.places.iter().find(|p| p.weight > 0.0) else {
             return Ok(a.surface.clone());
         };
@@ -556,6 +563,8 @@ impl<'a> Work<'a> {
         let gap = points()
             .map(|(_, q)| q.distance(from.at))
             .fold(f64::INFINITY, f64::min);
+        // the continuation writes the net's points again, at most twice for each of the four sides
+        self.pay(8 * net.points().points().len())?;
         Ok(if gap.is_finite() {
             extend_by_margin(&a.surface, a.over, 4.0 * gap).0
         } else {
@@ -569,7 +578,7 @@ impl<'a> Work<'a> {
         places: &[Place],
         own: &Surface,
         other: &Surface,
-    ) -> Result<Option<(f64, Vec<(Place, Vec3)>)>, BodyqError> {
+    ) -> Result<Option<(f64, Vec<Section>)>, BodyqError> {
         let (mut least, mut most, mut error) = (f64::INFINITY, 0.0_f64, 0.0_f64);
         let (mut sections, mut all) = (Vec::new(), Vec::new());
         for &place in places {
@@ -603,18 +612,17 @@ impl<'a> Work<'a> {
         b: &Side<'_>,
         fit: &Fit,
     ) -> Result<bool, BodyqError> {
-        let Some(strip) = self.body.face(face) else {
+        let Some(strip) = self.body.face(face).map(|f| drawn(f.surface())) else {
             return Ok(false);
         };
-        for (from, to, sections) in [(a, b, &fit.sections[0]), (b, a, &fit.sections[1])] {
-            debug_assert!(!from.faces.is_empty());
+        for (to, sections) in [(b, &fit.sections[0]), (a, &fit.sections[1])] {
             for &(place, along) in sections {
                 self.pay(count(&to.rails))?;
                 let Some(q) = nearest(to, place.at, along) else {
                     continue;
                 };
                 let mid = place.at + (q - place.at) * 0.5;
-                let Some((on, _)) = self.foot(strip.surface(), None, mid)? else {
+                let Some((on, _)) = self.foot(&strip, None, mid)? else {
                     return Ok(false);
                 };
                 if on.distance(mid) > (BOW * fit.width).max(2.0 * self.approx) {
@@ -626,7 +634,7 @@ impl<'a> Work<'a> {
     }
 
     /// The width of `side` beside the strip (module docs, 4).
-    fn width(&mut self, side: &Side<'_>, sections: &[(Place, Vec3)]) -> Result<f64, BodyqError> {
+    fn width(&mut self, side: &Side<'_>, sections: &[Section]) -> Result<f64, BodyqError> {
         let mut rims = Vec::new();
         for (edge, ..) in self.outline(&side.faces)? {
             rims.extend(self.rim(edge)?);
@@ -671,7 +679,7 @@ impl<'a> Work<'a> {
         strip: &[FaceId],
         near: &Side<'_>,
         far: &Side<'a>,
-        sections: &[(Place, Vec3)],
+        sections: &[Section],
     ) -> Result<bool, BodyqError> {
         let but: BTreeSet<FaceId> = strip.iter().chain(&far.faces).copied().collect();
         for behind in self.beside(&near.faces, &but)? {
@@ -733,18 +741,32 @@ fn nearest(side: &Side<'_>, p: Point3, along: Vec3) -> Option<Point3> {
         .min_by(|a, b| a.distance(p).total_cmp(&b.distance(p)))
 }
 
-/// The value that half of the weight lies below.
+/// The value that half of the weight lies below. Between two values it is read on the line between
+/// them, so that it moves little where the places are others along the same run (a seam elsewhere).
 fn median(mut of: Vec<(f64, f64)>) -> Option<f64> {
     of.sort_by(|a, b| a.0.total_cmp(&b.0));
     let half = 0.5 * of.iter().map(|x| x.1).sum::<f64>();
-    let mut sum = 0.0;
+    let (mut sum, mut before) = (0.0, None);
     for &(x, weight) in &of {
-        sum += weight;
-        if sum >= half {
-            return Some(x);
+        let at = sum + 0.5 * weight;
+        if at >= half {
+            return Some(match before {
+                Some((y, from)) if at > from => y + (x - y) * ((half - from) / (at - from)),
+                _ => x,
+            });
         }
+        (sum, before) = (sum + weight, Some((x, at)));
     }
-    None
+    before.map(|(x, _)| x)
+}
+
+/// `s`, a procedural surface as the net it is drawn by: a definition is carried on and dropped to by
+/// work of its own that no caller here could bound.
+fn drawn(s: &Surface) -> Surface {
+    match s {
+        Surface::Procedural(p) => Surface::Nurbs(std::sync::Arc::clone(p.shared_net())),
+        _ => s.clone(),
+    }
 }
 
 /// Into how many pieces a curve is read.
