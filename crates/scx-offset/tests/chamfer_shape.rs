@@ -14,7 +14,8 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, Net, NurbsCurve, NurbsSurface};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Corner, Region};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -826,7 +827,7 @@ fn between(b: &Brep, f: FaceId, g: FaceId) -> EdgeId {
         .unwrap()
         .uses()
         .map(|u| u.edge().id())
-        .find(|e| b.edge_faces(*e).any(|h| h == g))
+        .find(|e| b.edge_faces(*e).contains(&g))
         .unwrap()
 }
 
@@ -960,5 +961,82 @@ fn one_reader_for_all_faces_says_the_same_for_less() {
             }
             assert!(one.used() < each.used(), "{name}");
         }
+    }
+}
+
+/// What a look costs beside the number of faces and edges round the strip.
+#[test]
+fn cost_table() {
+    let sides = |n: usize| {
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let at: Vec<[f64; 2]> = (0..n)
+            .map(|k| 2.0 * PI * k as f64 / n as f64)
+            .map(|a| [100.0 * fmath::cos(a), 100.0 * fmath::sin(a)])
+            .collect();
+        extrude_in(&f, polygon(&at), Vec::new(), 0.0, 20.0)
+    };
+    let mut parts: Vec<(String, Brep, [f64; 3])> = Vec::new();
+    for n in [5, 20, 80, 320] {
+        parts.push((format!("plate, {n} holes"), holed(n), [200.0, 28.0, 20.0]));
+    }
+    for n in [6, 24, 96, 384] {
+        let b = sides(n);
+        let edges: Vec<EdgeId> = b
+            .edges()
+            .map(|e| e.id())
+            .filter(|e| {
+                let e = b.edge(*e).unwrap();
+                e.start().point().z > 19.0 && e.end().point().z > 19.0
+            })
+            .collect();
+        let c = blended(
+            &b,
+            edges,
+            Size::Chamfer(Chamfer::Equal(mm(0.1))),
+            Section::Chord,
+        );
+        parts.push((format!("{n} sides"), b, [0.0, 0.0, 20.0]));
+        parts.push((format!("{n} sides, rim cut"), c, [0.0, 0.0, 20.0]));
+    }
+    for (name, b, top) in parts {
+        let top = face_at(&b, top);
+        let mut beside: Vec<FaceId> = b
+            .face(top)
+            .unwrap()
+            .uses()
+            .flat_map(|u| b.edge_faces(u.edge().id()))
+            .filter(|f| *f != top)
+            .collect();
+        beside.sort_unstable();
+        beside.dedup();
+        let (mut one, mut each, mut most) = (Budget::unlimited(), 0, 0);
+        let mut shapes = ChamferShapes::new(&b);
+        let at = std::time::Instant::now();
+        let mut found = 0;
+        for &f in &beside {
+            let got = shapes.shape(f, &mut one, &Stop::new()).unwrap();
+            found += usize::from(matches!(got, StripShape::Chamfer(_)));
+        }
+        let took = at.elapsed().as_secs_f64() * 1e3;
+        if beside.len() < 100 {
+            for &f in &beside {
+                let mut b1 = Budget::unlimited();
+                chamfer_shape(&b, f, &mut b1, &Stop::new()).unwrap();
+                each += b1.used();
+                most = most.max(b1.used());
+            }
+        }
+        let mut wall = Budget::unlimited();
+        let at = std::time::Instant::now();
+        chamfer_shape(&b, top, &mut wall, &Stop::new()).unwrap();
+        println!(
+            "COST | {name} | {} faces | {} edges | {} asked | {found} chamfers | one reader {} | {took:.2} ms | single {each} | dearest {most} | the top itself {} | {:.2} ms",
+            b.faces().len(),
+            b.edges().len(),
+            beside.len(),
+            one.used(),
+            wall.used(),
+            at.elapsed().as_secs_f64() * 1e3,
+        );
     }
 }
