@@ -1228,6 +1228,19 @@ mod tests {
         [s, a, b]
     }
 
+    /// How far `x` is carried past each side of `s`, in shares of its size there.
+    fn reach(s: &Surface, x: &CarriedPast) -> [[f64; 2]; 2] {
+        let Surface::Nurbs(n) = s else {
+            panic!("a net")
+        };
+        let d = n.domain();
+        let (lo, hi) = (d.min(), d.max());
+        let past =
+            |[a, b]: [f64; 2], lo: f64, hi: f64| [(lo - a) / (hi - lo), (b - hi) / (hi - lo)];
+        let [u, v] = x.run;
+        [past(u, lo.x, hi.x), past(v, lo.y, hi.y)]
+    }
+
     fn flat_wall(end: f64, lift: f64) -> Vec<[Point3; 2]> {
         vec![
             [Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 5.0, 0.0)],
@@ -1252,18 +1265,18 @@ mod tests {
         for s in ways(flat_wall(2.5, 0.0), None) {
             let got = carried(&s, true).unwrap();
             assert!(matches!(got.keeps, Keeps::Normal(_)), "{got:?}");
-            let [u, v] = got.run;
+            let [u, v] = reach(&s, &got);
             assert!(
-                u[0] <= -1.5 && u[1] >= 2.5 && v[0] <= -6.0 && v[1] >= 7.0,
+                u.iter().all(|x| *x >= 1.5) && v.iter().all(|x| *x >= 6.0),
                 "{got:?}"
             );
         }
         for s in ways(arc(), Some(vec![1.0, 0.5_f64.sqrt(), 1.0])) {
             let got = carried(&s, true).unwrap();
             assert!(matches!(got.keeps, Keeps::Along(_)), "{got:?}");
-            let [u, v] = got.run;
+            let [u, v] = reach(&s, &got);
             assert!(
-                u[0] < 0.0 && u[1] > 1.0 && v[0] <= -3.0 && v[1] >= 4.0,
+                u.iter().all(|x| *x > 0.0) && v.iter().all(|x| *x >= 3.0),
                 "{got:?}"
             );
         }
@@ -1279,15 +1292,10 @@ mod tests {
     #[test]
     fn a_wall_is_not_carried_past_the_point_it_narrows_to() {
         for s in ways(flat_wall(0.5, 0.0), None) {
-            let Surface::Nurbs(n) = &s else {
-                panic!("a net")
-            };
             let got = carried(&s, true).unwrap();
             assert!(matches!(got.keeps, Keeps::Normal(_)), "{got:?}");
-            let narrow = n.domain().max().x.max(1.0);
-            let [u, _] = got.run;
-            let ends = [u[0] < 0.0, u[1] > narrow];
-            assert!(ends[0] != ends[1], "{got:?}");
+            let [[a, b], _] = reach(&s, &got);
+            assert!(a.min(b) == 0.0 && a.max(b) >= 1.5, "{got:?}");
         }
     }
 
