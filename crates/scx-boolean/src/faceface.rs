@@ -679,6 +679,14 @@ impl Index {
         put(&self.undecided, owing.undecided);
     }
 
+    /// Records `edges` as placed by a sampled foot each ([`FaceFace::feet`]).
+    fn owe_feet(&self, edges: impl IntoIterator<Item = (Side, EdgeId)>) {
+        self.feet
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(edges);
+    }
+
     /// Records `side`'s edge `e` as one a piece was read along by its samples alone
     /// ([`FaceFace::runs`]).
     fn owe_run(&self, side: Side, e: EdgeId) {
@@ -1056,10 +1064,7 @@ fn place(
 ) -> Result<Place, BooleanError> {
     let mut owed = Vec::new();
     let place = place_owing(ops, ix, of, p, acc, want, &mut owed, budget, stop);
-    ix.feet
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .extend(owed);
+    ix.owe_feet(owed);
     place
 }
 
@@ -1105,10 +1110,7 @@ fn touch_on(
     };
     let done = all();
     if !tried {
-        ix.feet
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(owed);
+        ix.owe_feet(owed);
     }
     done.map(|()| (outside, boundary, edges))
 }
@@ -4501,10 +4503,7 @@ fn on_rim_within(
         return Ok(false);
     };
     if f.owed.is_some() {
-        ix.feet
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert((side, ed.id()));
+        ix.owe_feet([(side, ed.id())]);
     }
     Ok(f.distance <= reach)
 }
@@ -4883,10 +4882,7 @@ fn across(
         );
         if placed.is_err() {
             // a refusal after a foot reads that foot's edge, as [`place`] records it
-            ix.feet
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend(owed.drain(..));
+            ix.owe_feet(owed.drain(..));
         }
         let edges = match placed? {
             Place::Boundary(edges) => edges,
@@ -4911,10 +4907,7 @@ fn across(
             || lies_on(ops, side, e, curve, t, rounding)
                 && edges_end_there(ops, faces, (curve, t), ends, (side, e), budget)?)
     {
-        ix.feet
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(owed);
+        ix.owe_feet(owed);
         return Ok(Verdict::Along(side, e));
     }
     let mut on = None;
@@ -11755,10 +11748,7 @@ fn pole_points(
                 inside: Vec::new(),
             };
             if rimmed {
-                ix.feet
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .extend(owed);
+                ix.owe_feet(owed);
                 on_rims.push(EdgeEnd {
                     point,
                     spans: Vec::new(),
@@ -12354,10 +12344,7 @@ fn branches(
             inside: Vec::new(),
         };
         if rimmed {
-            ix.feet
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .extend(owed);
+            ix.owe_feet(owed);
             on_lying.push(EdgeEnd {
                 point,
                 spans: Vec::new(),
@@ -18284,10 +18271,7 @@ fn missed_end(
                 };
                 if proved {
                     if foot.owed.is_some() {
-                        ix.feet
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .insert((side, e));
+                        ix.owe_feet([(side, e)]);
                     }
                     return Ok(Some(j));
                 }
@@ -18529,10 +18513,7 @@ fn edge_end(
                     let (lain, by, owed) =
                         lain_edges(ops, ix, (side, e), other.face.id(), p, acc, budget, stop)?;
                     gap = gap.max(by);
-                    ix.feet
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .extend(owed.into_iter().map(|oe| (side, oe)));
+                    ix.owe_feet(owed.into_iter().map(|oe| (side, oe)));
                     slot.extend(lain);
                     slot.sort_by_key(On::key);
                 }
@@ -18545,9 +18526,7 @@ fn edge_end(
                     // certified foot, as stage 3 merges an edge-edge contact; one on a curved
                     // NURBS edge owes `NurbsEdgeFoot`, as `E`'s does.
                     let (rim, by, owed) = rim_edges(ops, ix, other, p, acc, budget, stop)?;
-                    let mut feet = ix.feet.lock().unwrap_or_else(PoisonError::into_inner);
-                    feet.extend(owed.into_iter().map(|oe| (other.side, oe)));
-                    drop(feet);
+                    ix.owe_feet(owed.into_iter().map(|oe| (other.side, oe)));
                     gap = gap.max(by);
                     slot.extend(rim);
                     slot.push(On::Face {
@@ -18561,10 +18540,7 @@ fn edge_end(
                     [other.face.id(), mine.face.id()]
                 };
                 if foot.owed.is_some() {
-                    ix.feet
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert((side, e));
+                    ix.owe_feet([(side, e)]);
                 }
                 return Ok(Some(EdgeEnd {
                     faces,
