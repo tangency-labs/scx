@@ -19,17 +19,30 @@
 //! into the edge farther on. Who builds a body with such a face has to prove that, or record it as
 //! owed; no operation builds one yet.
 //!
-//! The section is the shorter arc of the rolling-ball envelope's **characteristic circle** on the
-//! ball, where the plane `(X - C) . C' + r r' = 0` cuts the sphere `|X - C| = r`:
+//! The section at `t` is controlled by [`HoldLine::section`]:
 //!
-//! ```text
-//! O_char = C - (r r' / |C'|) c_hat,    rho_char = r sqrt(1 - (r' / |C'|)^2)
-//! ```
+//! - [`HoldSection::Envelope`] (the default for newly built held rounds): the shorter arc of the
+//!   rolling-ball envelope's **characteristic circle** on the ball, where the plane
+//!   `(X - C) . C' + r r' = 0` cuts the sphere `|X - C| = r`:
 //!
-//! with `c_hat = C' / |C'|`. Where the radius is constant (`r' = 0`) this reduces to the shorter
-//! great arc about `C` of radius `r`. Where the radius varies, every point of the characteristic
-//! arc lies on both the sphere and the envelope plane; where `|r'| >= |C'|` no real characteristic
-//! circle exists and the station is refused ([`HoldLineError::EnvelopeFolds`]).
+//!   ```text
+//!   O_section = C - (r r' / |C'|) c_hat,    rho_section = r sqrt(1 - (r' / |C'|)^2)
+//!   ```
+//!
+//!   with `c_hat = C' / |C'|`. Where the radius is constant (`r' = 0`) this reduces to the shorter
+//!   great arc about `C` of radius `r`. Where the ball's path has a corner (disagreeing one-sided
+//!   sections) the station is refused with [`HoldLineError::PathCorner`]; where no real section
+//!   circle exists it is refused with [`HoldLineError::NoSection`]; where the shorter arc jumps
+//!   across 180 degrees to the opposite side it is refused with [`HoldLineError::NoArc`]. Whether
+//!   neighbouring balls fold over one another is still not decided here.
+//! - [`HoldSection::GreatCircle`]: the shorter great arc of the ball from `K` to `P`, preserved
+//!   for faces saved under format versions 41 and 42 so previously saved records read back with
+//!   their original shape and keep it when rewritten.
+//!
+//! **Sensitivity note:** where the ball's centre hardly moves relative to the edge's speed
+//! (`|C'| << |P'|`), the characteristic plane `(X - C) . C' + r r' = 0` is sensitive to small
+//! perturbations in the contact curve, which can tilt the section noticeably even for a small
+//! radius variation.
 //!
 //! Such a blend is no blend of two tangent supports ([`Blend::two_sided`]): what solves, fits,
 //! offsets or recognises those refuses it, or has no answer for it. Its net is made elsewhere and
@@ -71,6 +84,19 @@ const PARTS: u32 = 64;
 /// The least sine, of an angle between two directions, that gives them a plane or a side.
 const LEAST_SINE: f64 = 1e-6;
 
+/// Which circle on each rolling ball defines the section of a round held on an edge
+/// ([`HoldLine::section`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum HoldSection {
+    /// The shorter great arc on the ball between the two contacts (format versions 41 and 42;
+    /// preserved when older saved faces are read and rewritten).
+    GreatCircle,
+    /// The shorter arc of the rolling-ball envelope's characteristic circle
+    /// `(X - C) . C' + r r' = 0` on the ball (default for newly built held rounds, format 43+).
+    #[default]
+    Envelope,
+}
+
 /// The edge a round is held on, and which of the blend's supports it stays tangent to
 /// ([`Blend::with_hold_line`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -88,10 +114,13 @@ pub struct HoldLine {
     /// ([`Blend::least_hold_radius`]), to rounding: above zero. Between them the ball may be
     /// smaller.
     pub min_effective_r: Length,
+    /// Which section circle on each ball defines the round ([`HoldSection::Envelope`] for new
+    /// builds; [`HoldSection::GreatCircle`] for records saved under format versions 41–42).
+    pub section: HoldSection,
 }
 
-/// The ball and rolling-ball envelope characteristic circle of a round held on an edge, at one
-/// parameter ([`Blend::hold_line_station`]).
+/// The ball and section circle of a round held on an edge, at one parameter
+/// ([`Blend::hold_line_station`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HoldLineEval {
     /// Where the ball touches the kept support, in its parameters.
@@ -104,22 +133,26 @@ pub struct HoldLineEval {
     pub center: Point3,
     /// The ball's radius, in millimetres.
     pub effective_r: f64,
-    /// Rate of change of the ball's radius along the spine parameter, `r'(t)`.
+    /// Rate of change of the ball's radius along the spine parameter, `r'(t)` (`0.0` for
+    /// [`HoldSection::GreatCircle`]).
     pub effective_r_deriv: f64,
-    /// Velocity of the ball's centre along the spine parameter, `C'(t)`.
+    /// Velocity of the ball's centre along the spine parameter, `C'(t)` (zero vector for
+    /// [`HoldSection::GreatCircle`]).
     pub center_deriv: Vec3,
-    /// Centre of the characteristic circle `(X - C) . C' + r r' = 0` on the ball.
-    pub char_center: Point3,
-    /// Radius of the characteristic circle, `r sqrt(1 - (r' / |C'|)^2)`, in millimetres.
-    pub char_radius: f64,
-    /// Unit normal of the characteristic circle's plane, oriented so the shorter arc from
-    /// `kept_point` to `cliff_point` turns positively about it.
-    pub char_normal: Vec3,
+    /// Centre of the section circle on the ball (`C - (r r' / |C'|) c_hat` for
+    /// [`HoldSection::Envelope`], `C` for [`HoldSection::GreatCircle`]).
+    pub section_center: Point3,
+    /// Radius of the section circle in millimetres (`r sqrt(1 - (r' / |C'|)^2)` for
+    /// [`HoldSection::Envelope`], `r` for [`HoldSection::GreatCircle`]).
+    pub section_radius: f64,
+    /// Unit normal of the section circle's plane, oriented so the shorter arc from `kept_point` to
+    /// `cliff_point` turns positively about it.
+    pub section_normal: Vec3,
 }
 
 impl HoldLineEval {
-    /// Evaluates the characteristic arc at normalized fraction `v` in `[0, 1]`, with `0` at
-    /// `kept_point` and `1` at `cliff_point`.
+    /// Evaluates the section arc at normalized fraction `v` in `[0, 1]`, with `0` at `kept_point`
+    /// and `1` at `cliff_point`.
     ///
     /// Returns `None` if `v` is outside `[0, 1]` or the contacts leave no shorter arc.
     #[must_use]
@@ -192,13 +225,20 @@ pub enum HoldLineError {
         /// The parameter.
         t: f64,
     },
-    /// The rolling-ball envelope folds (`|r'(t)| >= |C'(t)|`), leaving no real characteristic
-    /// circle.
-    EnvelopeFolds {
+    /// The envelope equation `(X - C) . C' + r r' = 0` yields no real section circle on the ball
+    /// (`|r'(t)| >= |C'(t)|`).
+    NoSection {
         /// The parameter.
         t: f64,
     },
-    /// The two contacts are one point or opposite on the ball, so no shorter arc joins them.
+    /// The ball's path has a corner at `t` (for example a curvature jump on the kept support or a
+    /// corner in the contact rail), so the two one-sided section circles disagree.
+    PathCorner {
+        /// The parameter.
+        t: f64,
+    },
+    /// The two contacts are one point or opposite on the section circle, or the shorter arc jumps
+    /// to the opposite side across 180 degrees.
     NoArc {
         /// The parameter.
         t: f64,
@@ -252,7 +292,8 @@ impl HoldLineError {
             Self::Behind { .. } => "hold_line_behind",
             Self::NotSquare { .. } => "hold_line_not_square",
             Self::EdgeInside { .. } => "hold_line_edge_inside",
-            Self::EnvelopeFolds { .. } => "hold_line_envelope_folds",
+            Self::NoSection { .. } => "hold_line_no_section",
+            Self::PathCorner { .. } => "hold_line_path_corner",
             Self::NoArc { .. } => "hold_line_no_arc",
             Self::LeastRadius { .. } => "hold_line_least_radius",
             Self::NetRun => "hold_line_net_run",
@@ -295,8 +336,11 @@ impl fmt::Display for HoldLineError {
                 "the ball's centre is {by} mm off the plane square to the edge at t = {t}"
             ),
             Self::EdgeInside { t } => write!(f, "the edge bends into the ball at t = {t}"),
-            Self::EnvelopeFolds { t } => {
-                write!(f, "the rolling-ball envelope folds at t = {t}")
+            Self::NoSection { t } => {
+                write!(f, "the ball has no real envelope section at t = {t}")
+            }
+            Self::PathCorner { t } => {
+                write!(f, "the ball's path has a corner at t = {t}")
             }
             Self::NoArc { t } => write!(
                 f,
@@ -318,36 +362,37 @@ impl fmt::Display for HoldLineError {
 
 impl core::error::Error for HoldLineError {}
 
-/// The section at one station: the shorter characteristic arc from the kept contact to the edge.
+/// The section at one station: the shorter arc from the kept contact to the edge.
 struct HeldArc {
     /// Its contacts, the kept one first.
     ends: [Point3; 2],
     centre: Point3,
     radius: f64,
-    /// Unit, from the characteristic centre to the first contact; square to it towards the second;
-    /// and the characteristic plane normal.
+    /// Unit, from the section centre to the first contact; square to it towards the second;
+    /// and the section plane normal.
     axes: [Vec3; 3],
-    /// The angle between the contacts along the characteristic circle.
+    /// The angle between the contacts along the section circle.
     turn: f64,
 }
 
 impl HeldArc {
     /// `None` where the contacts give no arc ([`HoldLineError::NoArc`]).
     fn of(s: &HoldLineEval) -> Option<Self> {
-        let r = s.char_radius;
+        let r = s.section_radius;
         if !r.is_finite() || r <= 0.0 {
             return None;
         }
-        let z = s.char_normal.normalized()?.as_vec();
-        let from_k = s.kept_point - s.char_center;
-        let from_p = s.cliff_point - s.char_center;
+        let z = s.section_normal.normalized()?.as_vec();
+        let inv_r = 1.0 / r;
+        let from_k = (s.kept_point - s.section_center) * inv_r;
+        let from_p = (s.cliff_point - s.section_center) * inv_r;
         let x = (from_k - z * from_k.dot(z)).normalized()?.as_vec();
         let y = z.cross(x);
         let to_in_plane = from_p - z * from_p.dot(z);
         let tx = to_in_plane.dot(x);
         let ty = to_in_plane.dot(y);
         let len = fmath::hypot(tx, ty);
-        if !len.is_finite() || len <= LEAST_SINE * r {
+        if !len.is_finite() || len <= LEAST_SINE {
             return None;
         }
         let sine = ty / len;
@@ -357,7 +402,7 @@ impl HeldArc {
         }
         Some(Self {
             ends: [s.kept_point, s.cliff_point],
-            centre: s.char_center,
+            centre: s.section_center,
             radius: r,
             axes: [x, y, z],
             turn: fmath::atan2(sine, cosine),
@@ -389,18 +434,39 @@ fn is_within(by: f64, most: f64) -> bool {
     by <= most
 }
 
-/// Analytic first-order envelope kinematics and characteristic circle on one side of `t`.
+/// Dimensionless unit normal of the great circle through `kept_point` and `cliff_point` on the
+/// ball `(center, effective_r)`. Returns the zero vector if the contacts are coincident or
+/// antipodal within [`LEAST_SINE`].
+fn great_circle_normal(
+    kept_point: Point3,
+    cliff_point: Point3,
+    center: Point3,
+    effective_r: f64,
+) -> Vec3 {
+    let inv_r = 1.0 / effective_r;
+    let x = (kept_point - center) * inv_r;
+    let to = (cliff_point - center) * inv_r;
+    let z = x.cross(to);
+    let sine = z.length();
+    if sine.is_finite() && sine > LEAST_SINE {
+        z * (1.0 / sine)
+    } else {
+        Vec3::new(0.0, 0.0, 0.0)
+    }
+}
+
+/// Analytic first-order envelope kinematics and section circle on one side of `t`.
 #[derive(Clone, Copy)]
-struct SideChar {
+struct SideSection {
     r_deriv: f64,
     c_deriv: Vec3,
-    char_center: Point3,
-    char_radius: f64,
-    char_normal: Vec3,
+    section_center: Point3,
+    section_radius: f64,
+    section_normal: Vec3,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn side_characteristic(
+fn side_section(
     kept: &Support,
     kept_uv: Point2,
     kept_point: Point3,
@@ -413,7 +479,7 @@ fn side_characteristic(
     edge_speed: Vec3,
     side: Approach,
     t: f64,
-) -> Result<SideChar, HoldLineError> {
+) -> Result<SideSection, HoldLineError> {
     let no_frame = HoldLineError::NoFrame { t };
     let uv_d = kept.rail().jet::<1>(t, side).d[0];
     if !uv_d.is_finite() {
@@ -462,52 +528,113 @@ fn side_characteristic(
         return Err(no_frame);
     }
 
+    // Normalize rates by edge speed `|P'|` so the degeneracy test is invariant to parameter scale.
+    let p_speed = edge_speed.length();
     let vc = c_deriv.length();
-    let (char_center, char_radius, char_normal) = if vc <= LEAST_SINE {
-        if r_deriv.abs() > WITHIN {
-            return Err(HoldLineError::EnvelopeFolds { t });
+    let vc_rel = vc / p_speed;
+    let r_deriv_rel = r_deriv / p_speed;
+    let (section_center, section_radius, section_normal) = if vc_rel <= LEAST_SINE {
+        if r_deriv_rel.abs() > WITHIN {
+            return Err(HoldLineError::NoSection { t });
         }
-        let z = (kept_point - center)
-            .cross(cliff_point - center)
-            .normalized()
-            .map_or(Vec3::new(0.0, 0.0, 0.0), UnitVec3::as_vec);
+        let z = great_circle_normal(kept_point, cliff_point, center, effective_r);
         (center, effective_r, z)
     } else {
         let c_hat = c_deriv * (1.0 / vc);
         let s = r_deriv / vc;
         let one_minus_s2 = 1.0 - s * s;
         if !one_minus_s2.is_finite() || one_minus_s2 <= LEAST_SINE * LEAST_SINE {
-            return Err(HoldLineError::EnvelopeFolds { t });
+            return Err(HoldLineError::NoSection { t });
         }
-        let char_center = center - c_hat * (effective_r * s);
-        let char_radius = effective_r * one_minus_s2.sqrt();
-        if !(char_center.is_finite() && char_radius.is_finite() && char_radius > 0.0) {
-            return Err(HoldLineError::EnvelopeFolds { t });
+        let section_center = center - c_hat * (effective_r * s);
+        let section_radius = effective_r * one_minus_s2.sqrt();
+        if !(section_center.is_finite() && section_radius.is_finite() && section_radius > 0.0) {
+            return Err(HoldLineError::NoSection { t });
         }
-        let raw_cross = (kept_point - char_center).cross(cliff_point - char_center);
-        let char_normal = if raw_cross.dot(c_hat) < 0.0 {
+        let inv_sr = 1.0 / section_radius;
+        let raw_cross =
+            ((kept_point - section_center) * inv_sr).cross((cliff_point - section_center) * inv_sr);
+        let section_normal = if raw_cross.dot(c_hat) < 0.0 {
             -c_hat
         } else {
             c_hat
         };
-        (char_center, char_radius, char_normal)
+        (section_center, section_radius, section_normal)
     };
 
-    Ok(SideChar {
+    Ok(SideSection {
         r_deriv,
         c_deriv,
-        char_center,
-        char_radius,
-        char_normal,
+        section_center,
+        section_radius,
+        section_normal,
     })
 }
 
+/// Tracks continuous orientation of the shorter section arc along a run, refusing any jump to the
+/// opposite side of the section circle (when the turn passes 180 degrees between samples).
+#[derive(Default)]
+struct ArcSideTracker {
+    /// Sign of `section_normal . ref_dir` (`c_hat` for moving-centre `Envelope`, `edge_dir` for
+    /// `GreatCircle`), constant along any continuous arc side even over a full 360-degree loop.
+    ref_sign: Option<f64>,
+    /// Previous station's unit `section_normal`, fallback when `ref_dir` is nearly orthogonal.
+    prev_normal: Option<Vec3>,
+}
+
+impl ArcSideTracker {
+    fn check(
+        &mut self,
+        s: &HoldLineEval,
+        section: HoldSection,
+        edge: &Curve,
+        span: [f64; 2],
+        t: f64,
+    ) -> Result<(), HoldLineError> {
+        let z = s.section_normal;
+        let ref_dir = match section {
+            HoldSection::Envelope => s.center_deriv.normalized().map(UnitVec3::as_vec),
+            HoldSection::GreatCircle => {
+                let side = if t >= span[1] {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                };
+                edge.jet::<1>(t, side).d[0]
+                    .normalized()
+                    .map(UnitVec3::as_vec)
+            }
+        };
+        let mut checked_ref = false;
+        if let Some(rdir) = ref_dir {
+            let dot = z.dot(rdir);
+            if dot.abs() > 0.5 {
+                checked_ref = true;
+                let sign = if dot > 0.0 { 1.0 } else { -1.0 };
+                if self.ref_sign.is_some_and(|prev| prev * sign < 0.0) {
+                    return Err(HoldLineError::NoArc { t });
+                }
+                self.ref_sign = Some(sign);
+            }
+        }
+        if !checked_ref
+            && let Some(prev) = self.prev_normal
+            && prev.dot(z) < 0.0
+        {
+            return Err(HoldLineError::NoArc { t });
+        }
+        self.prev_normal = Some(z);
+        Ok(())
+    }
+}
+
 /// The ball of `kept` and the edge at `t` (module docs), `edge` its curve over `span`, the other
-/// support `across` it.
+/// support `across` it, using `section`.
 fn station(
     [kept, across]: [&Support; 2],
     edge: &Curve,
     span: [f64; 2],
+    section: HoldSection,
     t: f64,
 ) -> Result<HoldLineEval, HoldLineError> {
     let [lo, hi] = span;
@@ -545,7 +672,7 @@ fn station(
         return Err(HoldLineError::Behind { t });
     }
     // on each side of `t` the edge has: a corner of it is square to no one plane
-    let mut chosen: Option<SideChar> = None;
+    let mut chosen: Option<SideSection> = None;
     for side in [Approach::Below, Approach::Above] {
         if (side == Approach::Below && t == lo) || (side == Approach::Above && t == hi) {
             continue;
@@ -563,48 +690,69 @@ fn station(
         if !is_within(-from.dot(bend), square * (1.0 + 1e-9)) {
             return Err(HoldLineError::EdgeInside { t });
         }
-        let cur = side_characteristic(
-            kept,
-            kept_uv,
-            kept_point,
-            cliff_point,
-            m,
-            d,
-            rise,
-            effective_r,
-            center,
-            speed,
-            side,
-            t,
-        )?;
-        if let Some(prev) = chosen {
-            let center_diff = (prev.char_center - cur.char_center).length();
-            let radius_diff = (prev.char_radius - cur.char_radius).abs();
-            let normal_diff = (prev.char_normal - cur.char_normal).length();
-            if !is_within(center_diff, WITHIN)
-                || !is_within(radius_diff, WITHIN)
-                || (prev.char_normal.length() > 0.5
-                    && cur.char_normal.length() > 0.5
-                    && !is_within(normal_diff, LEAST_SINE))
-            {
-                return Err(no_frame);
+        if section == HoldSection::Envelope {
+            let cur = side_section(
+                kept,
+                kept_uv,
+                kept_point,
+                cliff_point,
+                m,
+                d,
+                rise,
+                effective_r,
+                center,
+                speed,
+                side,
+                t,
+            )?;
+            if let Some(prev) = chosen {
+                let center_diff = (prev.section_center - cur.section_center).length();
+                let radius_diff = (prev.section_radius - cur.section_radius).abs();
+                let normal_diff = (prev.section_normal - cur.section_normal).length();
+                if !is_within(center_diff, WITHIN)
+                    || !is_within(radius_diff, WITHIN)
+                    || (prev.section_normal.length() > 0.5
+                        && cur.section_normal.length() > 0.5
+                        && !is_within(normal_diff, LEAST_SINE))
+                {
+                    return Err(HoldLineError::PathCorner { t });
+                }
             }
+            chosen = Some(cur);
         }
-        chosen = Some(cur);
     }
-    let ch = chosen.ok_or(no_frame)?;
-    Ok(HoldLineEval {
-        kept_uv,
-        kept_point,
-        cliff_point,
-        center,
-        effective_r,
-        effective_r_deriv: ch.r_deriv,
-        center_deriv: ch.c_deriv,
-        char_center: ch.char_center,
-        char_radius: ch.char_radius,
-        char_normal: ch.char_normal,
-    })
+    match section {
+        HoldSection::GreatCircle => {
+            let section_normal = great_circle_normal(kept_point, cliff_point, center, effective_r);
+            Ok(HoldLineEval {
+                kept_uv,
+                kept_point,
+                cliff_point,
+                center,
+                effective_r,
+                effective_r_deriv: 0.0,
+                center_deriv: Vec3::new(0.0, 0.0, 0.0),
+                section_center: center,
+                section_radius: effective_r,
+                section_normal,
+            })
+        }
+        HoldSection::Envelope => {
+            let ch = chosen.ok_or(no_frame)?;
+            Ok(HoldLineEval {
+                kept_uv,
+                kept_point,
+                cliff_point,
+                center,
+                effective_r,
+                effective_r_deriv: ch.r_deriv,
+                center_deriv: ch.c_deriv,
+                section_center: ch.section_center,
+                section_radius: ch.section_radius,
+                section_normal: ch.section_normal,
+            })
+        }
+    }
 }
 
 /// The unit normal of `kept` at `uv` towards the ball; `None` where there is none, or where the
@@ -652,9 +800,13 @@ impl Blend {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, BlendError> {
-        let (kept, span) = (hold_line.kept_support, hold_line.cliff_span);
+        let (kept, span, section) = (
+            hold_line.kept_support,
+            hold_line.cliff_span,
+            hold_line.section,
+        );
         let read = self
-            .least_hold_radius(kept, &hold_line.cliff_curve, span, budget, stop)
+            .least_hold_radius_for(kept, &hold_line.cliff_curve, span, section, budget, stop)
             .map_err(BlendError::HoldLine)?
             .mm();
         let stated = hold_line.min_effective_r.mm();
@@ -670,8 +822,9 @@ impl Blend {
     }
 
     /// What [`HoldLine::min_effective_r`] is for this blend held on `cliff_curve` over
-    /// `cliff_span`, tangent to `kept_support`: the least radius at 65 stations evenly along the
-    /// run, each paid from `budget` and `stop` asked before it is read.
+    /// `cliff_span`, tangent to `kept_support`, using [`HoldSection::Envelope`]: the least radius
+    /// at 65 stations evenly along the run, each paid from `budget` and `stop` asked before it is
+    /// read.
     ///
     /// # Errors
     ///
@@ -681,6 +834,30 @@ impl Blend {
         kept_support: usize,
         cliff_curve: &Curve,
         cliff_span: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Length, HoldLineError> {
+        self.least_hold_radius_for(
+            kept_support,
+            cliff_curve,
+            cliff_span,
+            HoldSection::Envelope,
+            budget,
+            stop,
+        )
+    }
+
+    /// Like [`Self::least_hold_radius`], evaluating stations under an explicit [`HoldSection`].
+    ///
+    /// # Errors
+    ///
+    /// Every [`HoldLineError`] but those of the stated radius and of a net.
+    pub fn least_hold_radius_for(
+        &self,
+        kept_support: usize,
+        cliff_curve: &Curve,
+        cliff_span: [f64; 2],
+        section: HoldSection,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Length, HoldLineError> {
@@ -696,6 +873,7 @@ impl Blend {
             return Err(HoldLineError::Span { span: cliff_span });
         }
         let mut least = f64::INFINITY;
+        let mut tracker = ArcSideTracker::default();
         for i in 0..=PARTS {
             stop.check().map_err(|_| HoldLineError::Stopped)?;
             budget.charge(1).map_err(HoldLineError::Exhausted)?;
@@ -704,8 +882,9 @@ impl Blend {
             } else {
                 lo + long * (f64::from(i) / f64::from(PARTS))
             };
-            let s = station(sides, cliff_curve, cliff_span, t)?;
+            let s = station(sides, cliff_curve, cliff_span, section, t)?;
             HeldArc::of(&s).ok_or(HoldLineError::NoArc { t })?;
+            tracker.check(&s, section, cliff_curve, cliff_span, t)?;
             least = least.min(s.effective_r);
         }
         Ok(Length::from_mm(least))
@@ -748,7 +927,7 @@ impl Blend {
     pub fn hold_line_station(&self, t: f64) -> Result<HoldLineEval, HoldLineError> {
         let h = self.hold_line().ok_or(HoldLineError::NoHoldLine)?;
         let sides = self.held_sides(h.kept_support)?;
-        station(sides, &h.cliff_curve, h.cliff_span, t)
+        station(sides, &h.cliff_curve, h.cliff_span, h.section, t)
     }
 
     /// How far `net` is from this round held on an edge over `along`, for each of the net's spans
@@ -786,6 +965,7 @@ impl Blend {
         let least = h.min_effective_r.mm();
         let row = net.knots(ParamAxis::V).len() as u64;
         let mut out: Vec<([f64; 2], f64)> = Vec::new();
+        let mut tracker = ArcSideTracker::default();
         for (a, b) in pieces(net.knots(ParamAxis::U)) {
             let mut most = 0.0_f64;
             for part in SAMPLE_V {
@@ -800,6 +980,9 @@ impl Blend {
                     }));
                 }
                 let arc = HeldArc::of(&s).ok_or_else(|| refused(HoldLineError::NoArc { t }))?;
+                tracker
+                    .check(&s, h.section, &h.cliff_curve, h.cliff_span, t)
+                    .map_err(refused)?;
                 most = most.max(row_off(&arc, h.kept_support, net, t, tolerance, stop)?);
             }
             out.push(([a, b], most));
