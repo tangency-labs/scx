@@ -1136,13 +1136,15 @@ fn held_is_stored(
     for (j, w) in shapes.windows(2).enumerate() {
         let [left, right] = w else { return Err(short) };
         let want = span(left, right, step, degree, along.held.len())?;
+        // the span's slopes at the first held station and the last
+        let mut sides: [Vec<Arr>; 2] = [Vec::new(), Vec::new()];
         for (m, &station) in along.held.iter().enumerate() {
             let at = |row: &Vec<Arr>| row.get(m).copied().ok_or(short);
-            let most = (want.iter()).try_fold(0.0_f64, |s, row| Ok(s.max(length(at(row)?))))?;
+            let most = (want.iter()).try_fold(0.0_f64, |s, row| Ok(s.max(norm(at(row)?))))?;
             for (k, row) in want.iter().enumerate() {
                 let want = at(row)?;
                 // the rows between may meet in a point, where theirs is none
-                let own = length(want);
+                let own = norm(want);
                 let scale = if (k == 0 || k == degree) && own > 0.0 {
                     own
                 } else {
@@ -1154,7 +1156,17 @@ fn held_is_stored(
                 if !kept(got, want, scale) {
                     return Err(rounded(if 2 * k <= degree { j } else { j + 1 }));
                 }
+                if m == 0 {
+                    sides[0].push(got);
+                } else if m + 1 == along.held.len() {
+                    sides[1].push(got);
+                }
             }
+        }
+        // a held station inside has one slope, its double knot's; a seam has two
+        if along.ring {
+            let [out, back] = sides;
+            runs_on(out, back).map_err(|u| rounded(if u < 0.5 { j } else { j + 1 }))?;
         }
     }
     for (section, data) in [(0, ends[0]), (last, ends[1])] {
@@ -1190,7 +1202,9 @@ fn held_is_stored(
                     .point(t, Approach::Below)
                     .map_err(BlendError::Curves)?;
                 let want = scale(want, each);
-                let room = length(want).max(length(first) * step);
+                // nothing asked for is measured against how the end leaves
+                let own = norm(want);
+                let room = if own > 0.0 { own } else { norm(first) * step };
                 if !kept(scale(got, size), want, room) {
                     return Err(rounded(section));
                 }
@@ -1200,9 +1214,102 @@ fn held_is_stored(
     Ok(())
 }
 
-/// Whether `got` is `want` to [`KEPT`] of `size`; not where one of them is no number.
+/// Whether `got` is `want` to [`KEPT`] of `size`; not where one of them, or what they are apart, is
+/// no finite number.
 fn kept(got: Arr, want: Arr, size: f64) -> bool {
-    length(sub(got, want)) <= KEPT * size
+    let apart = sub(got, want);
+    size.is_finite() && finite(got) && finite(want) && finite(apart) && norm(apart) <= KEPT * size
+}
+
+/// The length of a finite `a`, its squares neither past the numbers nor lost below them.
+fn norm(a: Arr) -> f64 {
+    let most = a.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if most > 0.0 {
+        most * length(a.map(|x| x / most))
+    } else {
+        0.0
+    }
+}
+
+/// The most pieces of a span [`runs_on`] looks at, and the shortest, in parts of the span.
+const PIECES: u32 = 256;
+const SHORTEST: f64 = 1.0 / 1_073_741_824.0;
+
+/// Whether the curves with the Bezier points `out` and `back`, the slopes of a span on the two sides
+/// of a seam, are one to [`KEPT`] of the slope itself everywhere between the span's ends: else the
+/// place, from 0 to 1, where that could not be shown. Each row's two slopes may agree and the
+/// blend's not, where the rows' slopes cancel between them.
+///
+/// Over a piece the curves are apart by no more than their points are, and the slope is no less
+/// than the least its points reach along one direction; a piece where that does not settle it is
+/// halved.
+fn runs_on(out: Vec<Arr>, back: Vec<Arr>) -> Result<(), f64> {
+    if !out.iter().chain(&back).all(|&a| finite(a)) {
+        return Err(0.5);
+    }
+    let most = (out.iter().chain(&back)).fold(0.0_f64, |m, &a| m.max(norm(a)));
+    if most <= 0.0 {
+        return Err(0.5);
+    }
+    // the rounding of the slopes and of 30 halvings of a curve of degree 7 at most
+    let noise = 256.0 * f64::EPSILON * most;
+    let mut open = vec![(0.0, 1.0, out, back)];
+    let mut looked = 0;
+    while let Some((from, width, out, back)) = open.pop() {
+        looked += 1;
+        let apart = (out.iter().zip(&back)).fold(0.0_f64, |m, (&a, &b)| m.max(norm(sub(a, b))));
+        let (Some(&first), Some(&last)) = (out.first(), out.last()) else {
+            return Err(from);
+        };
+        // a part of each point, so that no sum is past the numbers
+        let part = 1.0 / most;
+        let along = out.iter().fold([0.0; 3], |s, &a| add(s, scale(a, part)));
+        let size = norm(along);
+        let least = if size > 0.0 {
+            let along = scale(along, 1.0 / size);
+            (out.iter()).fold(f64::INFINITY, |m, &a| m.min(dot(scale(a, part), along)))
+        } else {
+            f64::NEG_INFINITY
+        };
+        if apart + noise <= KEPT * (least * most - noise) {
+            continue;
+        }
+        for (at, a, b) in [
+            (from, Some(&first), back.first()),
+            (from + width, Some(&last), back.last()),
+        ] {
+            if let (Some(&a), Some(&b)) = (a, b)
+                && norm(sub(a, b)) > KEPT * norm(a) + 2.0 * noise
+            {
+                return Err(at);
+            }
+        }
+        if looked >= PIECES || width <= SHORTEST {
+            return Err(from + 0.5 * width);
+        }
+        let ((a0, a1), (b0, b1)) = (halves(out), halves(back));
+        let half = 0.5 * width;
+        open.push((from, half, a0, b0));
+        open.push((from + half, half, a1, b1));
+    }
+    Ok(())
+}
+
+/// The Bezier points of the two halves of the curve with the points `row`.
+fn halves(mut row: Vec<Arr>) -> (Vec<Arr>, Vec<Arr>) {
+    let (mut first, mut second) = (Vec::with_capacity(row.len()), Vec::with_capacity(row.len()));
+    while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
+        first.push(a);
+        second.push(b);
+        row = (row.windows(2))
+            .filter_map(|w| match w {
+                [a, b] => Some(add(scale(*a, 0.5), scale(*b, 0.5))),
+                _ => None,
+            })
+            .collect();
+    }
+    second.reverse();
+    (first, second)
 }
 
 /// The slope of the curve of degree 3 with control points `row` at a held station: the `i`-th
